@@ -34,8 +34,7 @@ pub(crate) struct PackageState {
     /// PackageIfneededVersionsListsRegistered；第三元 = 注册发生时正在
     /// source 的 pkgIndex（`package files` 的归属凭证，oracle 跨 require
     /// 归属同形）。require 在 provided 未命中时按最高满足版本取脚本执行。
-    pub(crate) packages_ifneeded:
-        HashMap<String, Vec<(String, String, Option<String>)>>,
+    pub(crate) packages_ifneeded: HashMap<String, Vec<(String, String, Option<String>)>>,
     /// pkgIndex 递归扫描的当前 source 对象（`package ifneeded` 登记时
     /// 捕捉归属——扫描循环置位/清位）。
     pub(crate) pkg_sourcing_pkgindex: Option<String>,
@@ -658,7 +657,10 @@ impl Default for NsState {
         Self {
             namespaces: {
                 let mut ns = varmap::FxHashedMap::default();
-                ns.insert("::".to_string(), commands::namespace::NamespaceInfo::default());
+                ns.insert(
+                    "::".to_string(),
+                    commands::namespace::NamespaceInfo::default(),
+                );
                 ns
             },
             ns_order: vec!["::".to_string()],

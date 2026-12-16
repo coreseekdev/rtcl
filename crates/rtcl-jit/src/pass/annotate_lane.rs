@@ -2,7 +2,7 @@
 //! 抽象值栈上传播「确定是 tagged 立即数」的信息；`plan_guards` 据此
 //! 决定哪些 op 可以省守卫。
 
-use crate::ir::{L1, L1Op, Lane};
+use crate::ir::{L1Op, Lane, L1};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
 use rustc_hash::FxHashMap;
@@ -50,8 +50,13 @@ pub fn run(code: &ByteCode) -> L1 {
         let (pops, pushes) = crate::pass::stack_effect(op);
         let pops = pops as usize;
         let in_lanes = [
-            stack.get(stack.len().saturating_sub(pops)).copied().unwrap_or(Lane::Any),
-            stack.get(stack.len().saturating_sub(pops).saturating_add(1)).copied()
+            stack
+                .get(stack.len().saturating_sub(pops))
+                .copied()
+                .unwrap_or(Lane::Any),
+            stack
+                .get(stack.len().saturating_sub(pops).saturating_add(1))
+                .copied()
                 .unwrap_or(Lane::Any),
         ];
         for _ in 0..pops {
@@ -71,10 +76,15 @@ pub fn run(code: &ByteCode) -> L1 {
                 // 里只供展示/未来优化，plan_guards 不消费 out_lane。
                 if in_lanes.contains(&Lane::Float) {
                     match other {
-                        OpCode::Eq | OpCode::Ne | OpCode::Lt | OpCode::Gt
-                        | OpCode::Le | OpCode::Ge => Lane::Imm,
-                        OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div
-                        | OpCode::Neg => Lane::Float,
+                        OpCode::Eq
+                        | OpCode::Ne
+                        | OpCode::Lt
+                        | OpCode::Gt
+                        | OpCode::Le
+                        | OpCode::Ge => Lane::Imm,
+                        OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Neg => {
+                            Lane::Float
+                        }
                         _ => Lane::Any,
                     }
                 } else {
@@ -96,7 +106,12 @@ pub fn run(code: &ByteCode) -> L1 {
             }
             _ => {}
         }
-        ops.push(L1Op { op: op.clone(), in_lanes, out_lane, guarded: false });
+        ops.push(L1Op {
+            op: op.clone(),
+            in_lanes,
+            out_lane,
+            guarded: false,
+        });
     }
     depth_at[n] = stack.len() as u32;
     let _ = (join_lane, depth_at);

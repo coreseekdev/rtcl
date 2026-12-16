@@ -5,11 +5,10 @@
     reason = "wasm 单线程 JS 互操作胶水：RefCell 回调桶 + HashMap 实例索引为 wasm-bindgen 标准模式"
 )]
 
-
+use rtcl_core::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
-use rtcl_core::Value;
 
 thread_local! {
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
@@ -47,16 +46,26 @@ pub fn next_interp_id() -> u64 {
     clippy::result_large_err,
     reason = "rtcl_core::Error 是全解释器统一错误通道——wasm-bindgen 边界直传，不改签名"
 )]
-pub fn js_dispatch_cmd(_interp: &mut rtcl_core::Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
+pub fn js_dispatch_cmd(
+    _interp: &mut rtcl_core::Interp,
+    args: &[Value],
+) -> rtcl_core::error::Result<Value> {
     if args.len() < 3 {
-        return Err(rtcl_core::error::Error::wrong_args("_js_dispatch", 3, args.len()));
+        return Err(rtcl_core::error::Error::wrong_args(
+            "_js_dispatch",
+            3,
+            args.len(),
+        ));
     }
 
     let interp_id = _interp.host_instance_id();
     let cmd_name = args[2].to_string();
 
     let callback = JS_COMMANDS.with(|cmds| {
-        cmds.borrow().get(&interp_id).and_then(|b| b.get(&cmd_name)).cloned()
+        cmds.borrow()
+            .get(&interp_id)
+            .and_then(|b| b.get(&cmd_name))
+            .cloned()
     });
 
     match callback {
@@ -89,7 +98,7 @@ pub fn js_dispatch_cmd(_interp: &mut rtcl_core::Interp, args: &[Value]) -> rtcl_
                 let msg = js_error_message(&e);
                 rtcl_core::error::Error::runtime(
                     format!("JS command '{}' error: {}", cmd_name, msg),
-                    rtcl_core::error::ErrorCode::Generic
+                    rtcl_core::error::ErrorCode::Generic,
                 )
             })?;
 
@@ -99,8 +108,8 @@ pub fn js_dispatch_cmd(_interp: &mut rtcl_core::Interp, args: &[Value]) -> rtcl_
         }
         None => Err(rtcl_core::error::Error::runtime(
             format!("No JS callback registered for '{}'", cmd_name),
-            rtcl_core::error::ErrorCode::NotFound
-        ))
+            rtcl_core::error::ErrorCode::NotFound,
+        )),
     }
 }
 
@@ -129,7 +138,12 @@ pub fn js_error_message(e: &JsValue) -> String {
 /// dispatches back to this interpreter's bucket.  `false` when `name`
 /// cannot be a command name (braces or backslashes in it: the wrapper
 /// spells the name in a braced word).
-pub fn register_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, name: &str, func: js_sys::Function) -> bool {
+pub fn register_js_command(
+    interp: &mut rtcl_core::Interp,
+    interp_id: u64,
+    name: &str,
+    func: js_sys::Function,
+) -> bool {
     if name.is_empty() || name.contains(['{', '}', '\\']) {
         return false;
     }
@@ -156,7 +170,8 @@ pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, nam
         return false;
     }
     let existed = JS_COMMANDS.with(|cmds| {
-        cmds.borrow_mut().get_mut(&interp_id)
+        cmds.borrow_mut()
+            .get_mut(&interp_id)
             .map(|b| b.remove(name).is_some())
             .unwrap_or(false)
     });

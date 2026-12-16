@@ -65,12 +65,17 @@ fn validation_errors_are_tcl_errors() {
     assert!(e.to_string().contains("unknown option \"-nope\""), "{e}");
 
     // enum 越界
-    let e = interp.eval(r#"ui::button .s.b -variant danger"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::button .s.b -variant danger"#)
+        .unwrap_err();
     assert!(e.to_string().contains("must be one of"), "{e}");
 
     // 父路径不存在
     let e = interp.eval(r#"ui::button .nope.b"#).unwrap_err();
-    assert!(e.to_string().contains("parent \".nope\" does not exist"), "{e}");
+    assert!(
+        e.to_string().contains("parent \".nope\" does not exist"),
+        "{e}"
+    );
 
     // 路径非法
     let e = interp.eval(r#"ui::button s"#).unwrap_err();
@@ -94,7 +99,10 @@ fn batch_accumulates_into_one_crossing_and_discards_on_error() {
         .unwrap();
     let log = op_log(&mut interp);
     assert_eq!(log.lines().count(), 1, "batch = one crossing: {log}");
-    assert!(log.contains(r#""path":".s.a"#) && log.contains(r#""path":".s.b"#), "{log}");
+    assert!(
+        log.contains(r#""path":".s.a"#) && log.contains(r#""path":".s.b"#),
+        "{log}"
+    );
 
     // 错误：半个批次不过桥，且批内已登记的 widget 要回滚
     interp.eval("set ::ui_test_log {}").unwrap();
@@ -112,16 +120,21 @@ fn batch_accumulates_into_one_crossing_and_discards_on_error() {
 fn command_handler_stays_tcl_side_and_fires_via_events() {
     let mut interp = setup();
     interp
-        .eval(r#"
+        .eval(
+            r#"
             ui::surface .s
             ui::text .s.count -text 0
             ui::button .s.inc -text +1 -command {ui::configure .s.count -text [incr ::n]}
-        "#)
+        "#,
+        )
         .unwrap();
     // create op 里带 events:["click"]，但脚本不过桥
     let log = op_log(&mut interp);
     assert!(log.contains(r#""events":["click"]"#), "{log}");
-    assert!(!log.contains("incr"), "callback script must not cross the bridge: {log}");
+    assert!(
+        !log.contains("incr"),
+        "callback script must not cross the bridge: {log}"
+    );
 
     // JS 侧点击 → dispatch_event 回灌 → 回调执行 → configure op 发出
     interp.post_event("::ui::fire .s.inc click");
@@ -129,22 +142,33 @@ fn command_handler_stays_tcl_side_and_fires_via_events() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(interp.eval("set ::n").unwrap().as_str(), "1");
     let log = op_log(&mut interp);
-    assert!(log.contains(r#"{"op":"set","path":".s.count","props":{"text":"1"}"#), "{log}");
+    assert!(
+        log.contains(r#"{"op":"set","path":".s.count","props":{"text":"1"}"#),
+        "{log}"
+    );
 }
 
 #[test]
 fn model_domain_roundtrip() {
     let mut interp = setup();
     interp.eval(r#"ui::surface .s"#).unwrap();
-    interp.eval(r#"ui::model set /pods {[{"name":"a"}]}"#).unwrap();
+    interp
+        .eval(r#"ui::model set /pods {[{"name":"a"}]}"#)
+        .unwrap();
     interp.eval(r#"ui::model set /title Hello"#).unwrap();
 
     // 模型在 Tcl 侧可读
-    assert_eq!(interp.eval("ui::model get /title").unwrap().as_str(), "Hello");
+    assert_eq!(
+        interp.eval("ui::model get /title").unwrap().as_str(),
+        "Hello"
+    );
 
     // JSON 文本原样过线，纯文本按 string 编码（json encode 把 / 转义为 \/）
     let log = op_log(&mut interp);
-    assert!(log.contains(r#""path":"\/pods","value":[{"name":"a"}]"#), "{log}");
+    assert!(
+        log.contains(r#""path":"\/pods","value":[{"name":"a"}]"#),
+        "{log}"
+    );
     assert!(log.contains(r#""path":"\/title","value":"Hello""#), "{log}");
 
     // unset
@@ -152,7 +176,10 @@ fn model_domain_roundtrip() {
     let e = interp.eval(r#"ui::model get /title"#).unwrap_err();
     assert!(e.to_string().contains("no such path"), "{e}");
     let log = op_log(&mut interp);
-    assert!(log.contains(r#"{"op":"model","sub":"unset","path":"\/title"}"#), "{log}");
+    assert!(
+        log.contains(r#"{"op":"model","sub":"unset","path":"\/title"}"#),
+        "{log}"
+    );
 
     // 裸标量字面量原样过线（rtcl json decode 根须 object/array，见 ui.tcl 注释）
     interp.eval(r#"ui::model set /flag false"#).unwrap();
@@ -165,10 +192,15 @@ fn model_domain_roundtrip() {
 #[test]
 fn configure_and_destroy() {
     let mut interp = setup();
-    interp.eval(r#"ui::surface .s; ui::text .s.t -text A"#).unwrap();
+    interp
+        .eval(r#"ui::surface .s; ui::text .s.t -text A"#)
+        .unwrap();
     interp.eval(r#"ui::configure .s.t -text B"#).unwrap();
     let log = op_log(&mut interp);
-    assert!(log.contains(r#"{"op":"set","path":".s.t","props":{"text":"B"}"#), "{log}");
+    assert!(
+        log.contains(r#"{"op":"set","path":".s.t","props":{"text":"B"}"#),
+        "{log}"
+    );
 
     // destroy 清理子孙注册表
     interp.eval(r#"ui::text .s.t.sub -text C"#).unwrap(); // 父 .s.t 存在即可
@@ -176,26 +208,35 @@ fn configure_and_destroy() {
     let e = interp.eval(r#"ui::configure .s.t -text C"#).unwrap_err();
     assert!(e.to_string().contains("unknown widget"), "{e}");
     // 子孙一并注销
-    let e = interp.eval(r#"ui::configure .s.t.sub -text C"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::configure .s.t.sub -text C"#)
+        .unwrap_err();
     assert!(e.to_string().contains("unknown widget"), "{e}");
 }
 
 #[test]
 fn layout_options_pass_through_and_validate() {
     let mut interp = setup();
-    interp.eval(r#"ui::surface .s; ui::row .s.r -gap 8"#).unwrap();
+    interp
+        .eval(r#"ui::surface .s; ui::row .s.r -gap 8"#)
+        .unwrap();
     interp
         .eval(r#"ui::text .s.r.t -text hi -weight 2 -fill y -align center -width 30%"#)
         .unwrap();
     let log = op_log(&mut interp);
     assert!(log.contains(r#""gap":"8""#), "size 过线为 string: {log}");
-    assert!(log.contains(r#""weight":2"#), "number 过线为 JSON number: {log}");
+    assert!(
+        log.contains(r#""weight":2"#),
+        "number 过线为 JSON number: {log}"
+    );
     assert!(log.contains(r#""fill":"y""#), "{log}");
     assert!(log.contains(r#""align":"center""#), "{log}");
     assert!(log.contains(r#""width":"30%""#), "{log}");
 
     // 布局选项的校验同样严格
-    let e = interp.eval(r#"ui::text .s.r.t2 -fill everywhere"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::text .s.r.t2 -fill everywhere"#)
+        .unwrap_err();
     assert!(e.to_string().contains("must be one of"), "{e}");
     let e = interp.eval(r#"ui::text .s.r.t2 -width abc"#).unwrap_err();
     assert!(e.to_string().contains("expected size"), "{e}");
@@ -203,8 +244,15 @@ fn layout_options_pass_through_and_validate() {
     assert!(e.to_string().contains("expected number"), "{e}");
 
     // catalog 内省含公共布局选项（LLM 词表来源）
-    let c = interp.eval("ui::catalog Text").unwrap().as_str().to_string();
-    assert!(c.contains("-weight") && c.contains("-fill") && c.contains("-gap"), "{c}");
+    let c = interp
+        .eval("ui::catalog Text")
+        .unwrap()
+        .as_str()
+        .to_string();
+    assert!(
+        c.contains("-weight") && c.contains("-fill") && c.contains("-gap"),
+        "{c}"
+    );
 }
 
 #[test]
@@ -239,7 +287,10 @@ fn snapshot_replays_to_equivalent_state() {
     let mut interp2 = setup();
     interp2.eval(&snap).unwrap();
     let log2 = op_log(&mut interp2);
-    assert!(log2.contains(r#""path":".s.t"#) && log2.contains(r#""text":"world""#), "{log2}");
+    assert!(
+        log2.contains(r#""path":".s.t"#) && log2.contains(r#""text":"world""#),
+        "{log2}"
+    );
     assert!(log2.contains(r#""weight":2"#), "{log2}");
     assert!(log2.contains(r#""events":["click"]"#), "{log2}");
     assert_eq!(
@@ -256,7 +307,11 @@ fn catalog_is_introspectable() {
     let mut interp = setup();
     let all = interp.eval("ui::catalog").unwrap().as_str().to_string();
     assert!(all.contains("Button") && all.contains("-command"), "{all}");
-    let btn = interp.eval("ui::catalog Button").unwrap().as_str().to_string();
+    let btn = interp
+        .eval("ui::catalog Button")
+        .unwrap()
+        .as_str()
+        .to_string();
     assert!(btn.contains("enum"), "{btn}");
     let e = interp.eval("ui::catalog Nope").unwrap_err();
     assert!(e.to_string().contains("unknown component type"), "{e}");
@@ -267,11 +322,13 @@ fn table_create_emits_shape_and_scripts_stay_tcl_side() {
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
     interp
-        .eval(r#"
+        .eval(
+            r#"
             ui::table .s.t -path /pods -columns {name status restarts age} \
                 -rowactions {open {puts open} del {puts del}} \
                 -weight 2 -fill y
-        "#)
+        "#,
+        )
         .unwrap();
     let log = op_log(&mut interp);
     // op 形状：bind 类 -path 过线为 props.bind；-columns 过线为 JSON
@@ -285,8 +342,14 @@ fn table_create_emits_shape_and_scripts_stay_tcl_side() {
         "table create op: {log}"
     );
     // -rowactions 的脚本本身不过桥（只有事件名过线）
-    assert!(!log.contains("puts open"), "rowaction script must not cross: {log}");
-    assert!(!log.contains("puts del"), "rowaction script must not cross: {log}");
+    assert!(
+        !log.contains("puts open"),
+        "rowaction script must not cross: {log}"
+    );
+    assert!(
+        !log.contains("puts del"),
+        "rowaction script must not cross: {log}"
+    );
     assert!(log.contains(r#""events":["rowopen","rowdel"]"#), "{log}");
 }
 
@@ -308,7 +371,11 @@ fn table_rowactions_validation_errors() {
     assert!(e.to_string().contains("bad rowaction name"), "{e}");
 
     // 校验失败不发 op（.s 的 create 之外无多余批次）
-    assert_eq!(op_log(&mut interp).lines().count(), 1, "errors must not emit ops");
+    assert_eq!(
+        op_log(&mut interp).lines().count(),
+        1,
+        "errors must not emit ops"
+    );
 }
 
 #[test]
@@ -316,9 +383,11 @@ fn table_row_event_passes_row_index_via_ui_row() {
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
     interp
-        .eval(r#"
+        .eval(
+            r#"
             ui::table .s.t -path /pods -columns name -rowactions {open {set ::got $ui_row}}
-        "#)
+        "#,
+        )
         .unwrap();
     // JS 回灌 "::ui::fire .s.t rowopen 42"，行号进回调脚本作用域
     interp.post_event("::ui::fire .s.t rowopen 42");
@@ -340,7 +409,9 @@ fn table_row_event_passes_row_index_via_ui_row() {
 fn table_model_incremental_subpath_ops() {
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
-    interp.eval(r#"ui::table .s.t -path /pods -columns name"#).unwrap();
+    interp
+        .eval(r#"ui::table .s.t -path /pods -columns name"#)
+        .unwrap();
     // 游标喂数：不预置 /pods（dict set 自动建父——与 tclsh 一致，
     // 预置标量再下钻会报 "missing value to go with key"）。
     // 行值以运行时字符串构造（词法 {…} 会被去外壳，json decode 的
@@ -371,9 +442,20 @@ fn table_model_incremental_subpath_ops() {
 #[test]
 fn table_catalog_shows_options_and_layout() {
     let mut interp = setup();
-    let c = interp.eval("ui::catalog Table").unwrap().as_str().to_string();
+    let c = interp
+        .eval("ui::catalog Table")
+        .unwrap()
+        .as_str()
+        .to_string();
     // 组件自身选项 + 公共布局选项（词表层单一事实源，喂 LLM 的 prompt）
-    for opt in ["-path", "-columns", "-rowactions", "-fill", "-weight", "-gap"] {
+    for opt in [
+        "-path",
+        "-columns",
+        "-rowactions",
+        "-fill",
+        "-weight",
+        "-gap",
+    ] {
         assert!(c.contains(opt), "catalog Table missing {opt}: {c}");
     }
     assert!(c.contains("bind"), "{c}");
@@ -411,8 +493,12 @@ fn log_create_emits_shape_and_cursor_appends() {
         "append op one-row-per-op: {log}"
     );
     // 标量行值也过线（渲染器 fallback info）
-    interp.eval(r#"ui::model set /deploylog/1 {{"level":"warn","text":"slow"}}"#).unwrap();
-    interp.eval(r#"ui::model set /deploylog/2 plain-text"#).unwrap();
+    interp
+        .eval(r#"ui::model set /deploylog/1 {{"level":"warn","text":"slow"}}"#)
+        .unwrap();
+    interp
+        .eval(r#"ui::model set /deploylog/2 plain-text"#)
+        .unwrap();
     let log = op_log(&mut interp);
     assert!(
         log.contains(r#""path":"\/deploylog\/1","value":{"level":"warn","text":"slow"}"#),
@@ -524,7 +610,11 @@ fn kv_tree_catalog_shows_options_and_layout() {
     }
     assert!(c.contains("bind"), "{c}");
 
-    let t = interp.eval("ui::catalog Tree").unwrap().as_str().to_string();
+    let t = interp
+        .eval("ui::catalog Tree")
+        .unwrap()
+        .as_str()
+        .to_string();
     for opt in ["-path", "-fill", "-weight"] {
         assert!(t.contains(opt), "catalog Tree missing {opt}: {t}");
     }
@@ -560,7 +650,9 @@ fn chart_create_passes_vegalite_spec_raw() {
 fn chart_invalid_json_is_tcl_error() {
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
-    let e = interp.eval(r#"ui::chart .s.c -vegalite {not json}"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::chart .s.c -vegalite {not json}"#)
+        .unwrap_err();
     assert!(e.to_string().contains("expected JSON"), "{e}");
     // 坏 spec 不产生 op
     assert_eq!(op_log(&mut interp).lines().count(), 1, "no op for bad spec");
@@ -569,7 +661,11 @@ fn chart_invalid_json_is_tcl_error() {
 #[test]
 fn chart_catalog_shows_options_and_layout() {
     let mut interp = setup();
-    let c = interp.eval("ui::catalog Chart").unwrap().as_str().to_string();
+    let c = interp
+        .eval("ui::catalog Chart")
+        .unwrap()
+        .as_str()
+        .to_string();
     for opt in ["-vegalite", "-fill", "-weight", "-gap"] {
         assert!(c.contains(opt), "catalog Chart missing {opt}: {c}");
     }
@@ -599,7 +695,11 @@ fn trace_create_emits_shape() {
 #[test]
 fn trace_catalog_shows_options_and_layout() {
     let mut interp = setup();
-    let c = interp.eval("ui::catalog Trace").unwrap().as_str().to_string();
+    let c = interp
+        .eval("ui::catalog Trace")
+        .unwrap()
+        .as_str()
+        .to_string();
     for opt in ["-path", "-fill", "-weight"] {
         assert!(c.contains(opt), "catalog Trace missing {opt}: {c}");
     }
@@ -626,7 +726,10 @@ fn confirm_create_binds_command_to_ok_event() {
         )),
         "confirm create op: {log}"
     );
-    assert!(!log.contains("set ::ran"), "command script must not cross: {log}");
+    assert!(
+        !log.contains("set ::ran"),
+        "command script must not cross: {log}"
+    );
 }
 
 #[test]
@@ -674,14 +777,20 @@ fn confirm_decision_relay_is_async() {
 fn confirm_invalid_preview_is_tcl_error() {
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
-    let e = interp.eval(r#"ui::confirm .s.c -preview {not json} -command {}"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::confirm .s.c -preview {not json} -command {}"#)
+        .unwrap_err();
     assert!(e.to_string().contains("expected JSON"), "{e}");
 }
 
 #[test]
 fn confirm_catalog_shows_options_and_layout() {
     let mut interp = setup();
-    let c = interp.eval("ui::catalog Confirm").unwrap().as_str().to_string();
+    let c = interp
+        .eval("ui::catalog Confirm")
+        .unwrap()
+        .as_str()
+        .to_string();
     for opt in ["-danger", "-preview", "-command", "-fill", "-weight"] {
         assert!(c.contains(opt), "catalog Confirm missing {opt}: {c}");
     }
@@ -696,7 +805,9 @@ fn json_kind_accepts_scalars_rejects_empty() {
     // 空串会破坏 ops payload，必须拒绝。
     let mut interp = setup();
     interp.eval("ui::surface .s").unwrap();
-    interp.eval(r#"ui::confirm .s.a -preview {"executed — re-armed"}"#).unwrap();
+    interp
+        .eval(r#"ui::confirm .s.a -preview {"executed — re-armed"}"#)
+        .unwrap();
     interp.eval(r#"ui::confirm .s.b -preview 42"#).unwrap();
     interp.eval(r#"ui::confirm .s.c -preview true"#).unwrap();
     interp.eval(r#"ui::confirm .s.d -preview null"#).unwrap();
@@ -727,7 +838,10 @@ fn form_create_emits_shape_and_binds_commit() {
         )),
         "form create op: {log}"
     );
-    assert!(!log.contains("set ::submitted"), "command script must not cross: {log}");
+    assert!(
+        !log.contains("set ::submitted"),
+        "command script must not cross: {log}"
+    );
 }
 
 #[test]
@@ -738,21 +852,30 @@ fn form_commit_relay_and_error_path() {
         .eval(r#"ui::form .s.f -path /form -schema {{"type":"object","properties":{}}} -command {set ::submitted 1}"#)
         .unwrap();
     // 创建后脚本跑到底（不阻塞）
-    assert_eq!(interp.eval("info exists ::submitted").unwrap().as_str(), "0");
+    assert_eq!(
+        interp.eval("info exists ::submitted").unwrap().as_str(),
+        "0"
+    );
     interp.post_event("::ui::fire .s.f commit");
     let errors = interp.pump_events();
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(interp.eval("set ::submitted").unwrap().as_str(), "1");
 
     // 非法 schema JSON → Tcl 错误
-    let e = interp.eval(r#"ui::form .s.bad -schema {nope}"#).unwrap_err();
+    let e = interp
+        .eval(r#"ui::form .s.bad -schema {nope}"#)
+        .unwrap_err();
     assert!(e.to_string().contains("expected JSON"), "{e}");
 }
 
 #[test]
 fn form_catalog_shows_options_and_layout() {
     let mut interp = setup();
-    let c = interp.eval("ui::catalog Form").unwrap().as_str().to_string();
+    let c = interp
+        .eval("ui::catalog Form")
+        .unwrap()
+        .as_str()
+        .to_string();
     for opt in ["-path", "-schema", "-command", "-fill", "-weight"] {
         assert!(c.contains(opt), "catalog Form missing {opt}: {c}");
     }
@@ -768,9 +891,15 @@ fn model_json_string_normalized_on_store() {
     // 空串同理（否则回推会变成 2 字符的 ""，表单控件可见垃圾）。
     let mut interp = setup();
     interp.eval(r#"ui::model set /m {"hello world"}"#).unwrap();
-    assert_eq!(interp.eval("ui::model get /m").unwrap().as_str(), "hello world");
+    assert_eq!(
+        interp.eval("ui::model get /m").unwrap().as_str(),
+        "hello world"
+    );
     let log = op_log(&mut interp);
-    assert!(log.contains(r#""path":"\/m","value":"hello world""#), "{log}");
+    assert!(
+        log.contains(r#""path":"\/m","value":"hello world""#),
+        "{log}"
+    );
 
     interp.eval(r#"ui::model set /m2 {""}"#).unwrap();
     let log = op_log(&mut interp);

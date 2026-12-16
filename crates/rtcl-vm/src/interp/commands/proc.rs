@@ -8,8 +8,8 @@ use super::super::Rc;
 
 use super::list::{set_error_code, strict_list, tcl_get_int};
 
-use crate::interp::varmap::FxHashedMap as HashMap;
 use crate::interp::error_code as ec;
+use crate::interp::varmap::FxHashedMap as HashMap;
 
 /// Parse a proc/lambda parameter list into (name, default) pairs.
 /// Tcl validates the specifiers at definition time, per parameter, in
@@ -144,7 +144,10 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclsh 8.6's standard usage — proc-old-5.1..5.3).
     if args.len() < 4 || args.len() > 5 {
         return Err(Error::wrong_args_with_usage(
-            "proc", 4, args.len(), "name args body",
+            "proc",
+            4,
+            args.len(),
+            "name args body",
         ));
     }
 
@@ -157,33 +160,38 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // (`proc ns:: ...` -> key `::ns::`; `proc {}` in ns -> `::ns::`;
     // namespace-old-1.27/2.1/2.2): preserve that empty tail instead of
     // collapsing it away in `normalise`.
-    let name = if raw_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::" {
-        let ns_s = interp.syms.borrow().get(interp.current_namespace).to_string();
-        let joined = if raw_name.starts_with("::") {
-            raw_name.to_string()
-        } else if ns_s == "::" {
-            format!("::{}", raw_name)
-        } else {
-            format!("{}::{}", ns_s, raw_name)
-        };
-        let bytes = joined.as_bytes();
-        let mut colon_start = bytes.len();
-        while colon_start > 0 && bytes[colon_start - 1] == b':' {
-            colon_start -= 1;
-        }
-        let trailing_sep = bytes.len() - colon_start >= 2;
-        if trailing_sep {
-            let mut norm = super::namespace::normalise(&joined[..colon_start]);
-            if norm != "::" {
-                norm.push_str("::");
+    let name =
+        if raw_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::" {
+            let ns_s = interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string();
+            let joined = if raw_name.starts_with("::") {
+                raw_name.to_string()
+            } else if ns_s == "::" {
+                format!("::{}", raw_name)
+            } else {
+                format!("{}::{}", ns_s, raw_name)
+            };
+            let bytes = joined.as_bytes();
+            let mut colon_start = bytes.len();
+            while colon_start > 0 && bytes[colon_start - 1] == b':' {
+                colon_start -= 1;
             }
-            norm
+            let trailing_sep = bytes.len() - colon_start >= 2;
+            if trailing_sep {
+                let mut norm = super::namespace::normalise(&joined[..colon_start]);
+                if norm != "::" {
+                    norm.push_str("::");
+                }
+                norm
+            } else {
+                super::namespace::normalise(&joined)
+            }
         } else {
-            super::namespace::normalise(&joined)
-        }
-    } else {
-        raw_name.to_string()
-    };
+            raw_name.to_string()
+        };
 
     let (param_arg, statics_arg, body_arg) = if args.len() == 5 {
         // 4-arg form: proc name argList statics body
@@ -357,15 +365,23 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         body_cl,
         qualified_name: Some(qname),
     };
-    let (src_file, body_base, src_anchored) = body_provenance(interp, body_word_idx, body_arg, args.len());
-    let proc_def = ProcDef { src_file, body_base, body_braced, src_anchored, ..proc_def };
+    let (src_file, body_base, src_anchored) =
+        body_provenance(interp, body_word_idx, body_arg, args.len());
+    let proc_def = ProcDef {
+        src_file,
+        body_base,
+        body_braced,
+        src_anchored,
+        ..proc_def
+    };
 
     // 自删体帧窗口的复活（basic-15.3 钉形；oracle n7/n8 实测）：窗口
     // 内重建的命令名若在 ns 自删时的命令名单上，整个 ns 以**新空表**
     // 归位（exists→1，旧命令不复返），本次定义落进复活后的 ns。名单
     // 外的新名字无此效果（tclsh 只活到体帧退出，ns_eval 出口清扫）。
     let resurrect_ns = interp
-        .ns.ns_resurrect_cmds
+        .ns
+        .ns_resurrect_cmds
         .iter()
         .find(|(ns, names)| {
             (name.starts_with(&format!("{}::", ns.as_str())) || name.as_str() == ns.as_str())
@@ -432,7 +448,11 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // ensemble/alias 条目定义即摘（旧的三路 remove 被覆写律吸收——
     // 同键恰一条目）。is_none 分岔 = 旧 procs 表记序律（新键入序 =
     // note_new；proc 重定义 = note_reinsert 换位）。
-    if interp.cmd.proc_insert(name.clone(), super::super::Rc::new(proc_def)).is_none() {
+    if interp
+        .cmd
+        .proc_insert(name.clone(), super::super::Rc::new(proc_def))
+        .is_none()
+    {
         interp.note_new_command(&name);
     } else {
         interp.cmd.note_reinsert(&name);
@@ -490,11 +510,7 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Dispatch a canonical-list command for `eval`/`uplevel` with the exact
 /// construct exit-frame error semantics of [`eval_tagged_cl`].
-fn dispatch_pure_list_tagged(
-    interp: &mut Interp,
-    elems: &[Value],
-    tag: &str,
-) -> Result<Value> {
+fn dispatch_pure_list_tagged(interp: &mut Interp, elems: &[Value], tag: &str) -> Result<Value> {
     let saved_source = std::mem::replace(&mut interp.cur_source, Rc::from(""));
     let saved_text = std::mem::replace(
         &mut interp.cur_cmd_text,
@@ -526,10 +542,7 @@ fn dispatch_pure_list_tagged(
             // 出口已复原到本层；err_line 是最内层失败命令的行，跨 proc
             // 边界泄漏——oracle：`("uplevel" body line 1)`，init-4.x 的
             // unknown trim 依赖此行匹配 $expect）。
-            interp.err_exit_frame_at(
-                &format!("\"{}\" body", tag),
-                interp.cur_cmd_line.max(1),
-            );
+            interp.err_exit_frame_at(&format!("\"{}\" body", tag), interp.cur_cmd_line.max(1));
         }
     }
     r
@@ -546,7 +559,11 @@ fn eval_tagged_cl(
 ) -> Result<Value> {
     // Tcl_EvalEx parses one command at a time; an early command's output
     // survives a later syntax error.
-    let r = interp.eval_site_plain(super::super::eval_site::EvalSite::EvalString, script, cl_locs);
+    let r = interp.eval_site_plain(
+        super::super::eval_site::EvalSite::EvalString,
+        script,
+        cl_locs,
+    );
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             if interp.error_state.info_is_none() {
@@ -606,8 +623,10 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Optional third element: namespace in which the lambda body runs
     // (tclsh: `apply {{args} {body} ::ns}` — must already exist).
     let ns_override = if lambda.len() == 3 {
-        let qualified =
-            super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), lambda[2].as_str());
+        let qualified = super::namespace::qualify(
+            interp.syms.borrow().get(interp.current_namespace),
+            lambda[2].as_str(),
+        );
         if !interp.ns_exists(&qualified) {
             super::list::set_error_code(
                 interp,
@@ -699,7 +718,9 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         interp.cc.lambda_code_cache_bytes = 0;
                     }
                     interp.const_pool_insert(code);
-                    interp.cc.lambda_code_cache
+                    interp
+                        .cc
+                        .lambda_code_cache
                         .insert(term.to_string(), Rc::clone(code));
                     interp.cc.lambda_code_cache_bytes += cost;
                 }
@@ -713,12 +734,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // （`apply $lam`）= 未锚 type proc（oracle C 钉形）。
     let (src_file, mut body_base, src_anchored) = body_provenance(interp, 1, &args[1], args.len());
     if src_file.is_some() {
-        body_base += rtcl_ir::bytecode::count_lines_with_cl(
-            term,
-            term_cl.as_deref(),
-            0,
-            body_off,
-        );
+        body_base += rtcl_ir::bytecode::count_lines_with_cl(term, term_cl.as_deref(), 0, body_off);
     }
     let proc_def = ProcDef {
         params: Rc::from(defaults),
@@ -751,7 +767,12 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     level0.extend(args[2..].iter().cloned());
     interp.frame_level0_args = Some(level0);
 
-    let r = interp.call_proc(&proc_def, &call_args, "apply lambdaExpr", ns_override.as_deref());
+    let r = interp.call_proc(
+        &proc_def,
+        &call_args,
+        "apply lambdaExpr",
+        ns_override.as_deref(),
+    );
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             // F5: `(lambda term "{} {boomap}" line N)` — the lambda TERM's
@@ -849,8 +870,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // oracle TclNRUplevelObjCmd 单参快捷分支（uplevel-8.0）：
     // `!TclHasStringRep(objv[1]) && objc == 2` 且 TclListObjLength>1 →
     // 首参按 script（level 1）处理，**不生成 string rep**。
-    let mut has_level = if args.len() == 2
-        && args[1].list_length_no_string().is_some_and(|n| n > 1)
+    let mut has_level = if args.len() == 2 && args[1].list_length_no_string().is_some_and(|n| n > 1)
     {
         false
     } else {
@@ -881,8 +901,8 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // [ns evals below frame 0] frame 0 [ns evals between 0 and 1] …
     // X15/B 批：ns 真帧不入计数（帧 + 其 scope 同一层级——原和式
     // 双计，NE-uplevel-lvl 钉形）。
-    let scopes_total = interp.frames.iter().filter(|f| !f.is_ns_frame).count()
-        + interp.ns.ns_stack.len();
+    let scopes_total =
+        interp.frames.iter().filter(|f| !f.is_ns_frame).count() + interp.ns.ns_stack.len();
     let (num_to_pop_frames, ns_trim, target_ns, target_is_ns) = match &spec {
         LevelSpec::Abs(n, word) => {
             // `#N` names the absolute Nth scope above the global level
@@ -971,7 +991,11 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let saved_ns = interp.current_namespace;
     interp.current_namespace = interp.syms.borrow_mut().intern(&target_ns);
     if std::env::var_os("RTCL_X12_DBG").is_some() {
-        eprintln!("X12DBG uplevel-set ns={} target_ns={}", interp.syms.borrow().get(interp.current_namespace), target_ns);
+        eprintln!(
+            "X12DBG uplevel-set ns={} target_ns={}",
+            interp.syms.borrow().get(interp.current_namespace),
+            target_ns
+        );
     }
     // D-3 -errorstack：uplevel 求值期间的错误日志事件记
     // `UP <framePtr.level - varFramePtr.level>`（tclsh Tcl_LogCommandInfo
@@ -981,7 +1005,10 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if up_delta > 0 {
         // (delta, 帧基)：UP 条目只在 frames.len() == 帧基（当前帧仍是
         // uplevel 帧）时记——uplevel 脚本里调用的 proc 帧记 CALL。
-        interp.error_state.stack.push_uplevel((up_delta, interp.frames.len()));
+        interp
+            .error_state
+            .stack
+            .push_uplevel((up_delta, interp.frames.len()));
     }
     let saved_offset = interp.line_offset;
     interp.line_offset = 0;
@@ -1041,7 +1068,8 @@ fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, Strin
             fi += 1;
         }
         // 下一占位者：scope si（若其创建序在帧 fi 之前）或帧 fi。
-        let take_scope = si < ns_len && (fi >= interp.frames.len() || si < interp.frames[fi].ns_depth.min(ns_len).max(si));
+        let take_scope = si < ns_len
+            && (fi >= interp.frames.len() || si < interp.frames[fi].ns_depth.min(ns_len).max(si));
         if take_scope {
             if target == pos {
                 // 目标 = ns 作用域 si：其上的帧（fi..）全弹，其下作用域
@@ -1071,14 +1099,20 @@ fn uplevel_resolve_inner(interp: &Interp, target: usize) -> (usize, usize, Strin
 
 #[inline]
 fn f_ns_of(interp: &Interp, fi: usize) -> String {
-    interp.frames
+    interp
+        .frames
         .get(fi)
         .and_then(|f| f.ns.map(|id| interp.syms.borrow().get(id).to_string()))
         .unwrap_or_else(|| "::".to_string())
 }
 pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), crate::interp::registry::usage("upvar")));
+        return Err(Error::wrong_args_with_usage(
+            "upvar",
+            3,
+            args.len(),
+            crate::interp::registry::usage("upvar"),
+        ));
     }
 
     // Level-word detection: PARITY decides everywhere — an even argument
@@ -1115,7 +1149,12 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let start = if has_level { 2usize } else { 1usize };
     if start >= args.len() {
-        return Err(Error::wrong_args_with_usage("upvar", 3, args.len(), crate::interp::registry::usage("upvar")));
+        return Err(Error::wrong_args_with_usage(
+            "upvar",
+            3,
+            args.len(),
+            crate::interp::registry::usage("upvar"),
+        ));
     }
 
     // `next` 帧对调用方不可见（tclOO InvokeNext 同层）——层号计数跳过。
@@ -1215,10 +1254,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if !quals.is_empty() {
                     let parent = crate::interp::commands::namespace::normalise(quals);
                     if parent != "::" && !interp.ns_exists(&parent) {
-                        set_error_code(
-                            interp,
-                            &ec::lookup_varname(&other_var),
-                        );
+                        set_error_code(interp, &ec::lookup_varname(&other_var));
                         return Err(Error::runtime(
                             format!(
                                 "can't access \"{}\": parent namespace doesn't exist",
@@ -1390,10 +1426,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if !quals.is_empty() {
                     let parent = crate::interp::commands::namespace::normalise(quals);
                     if parent != "::" && !interp.ns_exists(&parent) {
-                        set_error_code(
-                            interp,
-                            &ec::lookup_varname(&other_var),
-                        );
+                        set_error_code(interp, &ec::lookup_varname(&other_var));
                         return Err(Error::runtime(
                             format!(
                                 "can't access \"{}\": parent namespace doesn't exist",
@@ -1406,7 +1439,8 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 UpvarLink::Global(interp.syms.borrow_mut().intern(key))
             }
             UpvarTarget::Ns(ns) => {
-                let canonical = interp.canonical_global_in(interp.syms.borrow().get(*ns), &other_var);
+                let canonical =
+                    interp.canonical_global_in(interp.syms.borrow().get(*ns), &other_var);
                 UpvarLink::Global(interp.syms.borrow_mut().intern(&canonical))
             }
             UpvarTarget::Frame(fi) => {
@@ -1417,16 +1451,11 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 元素路由全被绕过）。
                 match other_var.strip_prefix("::") {
                     Some(key) => {
-                        let (quals, _) =
-                            crate::interp::commands::namespace::split_ns_tail(key);
+                        let (quals, _) = crate::interp::commands::namespace::split_ns_tail(key);
                         if !quals.is_empty() {
-                            let parent =
-                                crate::interp::commands::namespace::normalise(quals);
+                            let parent = crate::interp::commands::namespace::normalise(quals);
                             if parent != "::" && !interp.ns_exists(&parent) {
-                                set_error_code(
-                                    interp,
-                                    &ec::lookup_varname(&other_var),
-                                );
+                                set_error_code(interp, &ec::lookup_varname(&other_var));
                                 return Err(Error::runtime(
                                     format!(
                                         "can't access \"{}\": parent namespace doesn't exist",
@@ -1453,18 +1482,13 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 .and_then(|f| f.ns)
                                 .map(|id| interp.syms.borrow().get(id).to_string())
                                 .unwrap_or_else(|| "::".to_string());
-                            let canonical =
-                                interp.canonical_global_in(&frame_ns, &other_var);
+                            let canonical = interp.canonical_global_in(&frame_ns, &other_var);
                             let (quals, _) =
                                 crate::interp::commands::namespace::split_ns_tail(&other_var);
                             if !quals.is_empty() {
-                                let parent =
-                                    crate::interp::commands::namespace::normalise(quals);
+                                let parent = crate::interp::commands::namespace::normalise(quals);
                                 if parent != "::" && !interp.ns_exists(&parent) {
-                                    set_error_code(
-                                        interp,
-                                        &ec::lookup_varname(&other_var),
-                                    );
+                                    set_error_code(interp, &ec::lookup_varname(&other_var));
                                     return Err(Error::runtime(
                                         format!(
                                             "can't access \"{}\": parent namespace doesn't exist",
@@ -1476,41 +1500,37 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             }
                             UpvarLink::Global(interp.syms.borrow_mut().intern(&canonical))
                         } else {
-                        // 数元素形基的帧内链接解析：`Opt(-tmpdir)` 的基
-                        // `Opt` 若是帧 upvar（`variable Option` 链接），
-                        // 目标 = 该全局数组的元素（oracle 9.1 tcltest
-                        // Option 机制钉形：upvar 0 Opt(-tmpdir) 的链接
-                        // 目标 = ::tcltest::Opt(-tmpdir)，非帧局部）。
-                        let element_base_global: Option<String> =
-                            if other_var.contains('(') {
+                            // 数元素形基的帧内链接解析：`Opt(-tmpdir)` 的基
+                            // `Opt` 若是帧 upvar（`variable Option` 链接），
+                            // 目标 = 该全局数组的元素（oracle 9.1 tcltest
+                            // Option 机制钉形：upvar 0 Opt(-tmpdir) 的链接
+                            // 目标 = ::tcltest::Opt(-tmpdir)，非帧局部）。
+                            let element_base_global: Option<String> = if other_var.contains('(') {
                                 crate::interp::util::split_array_ref(&other_var)
                                     .and_then(|(base, _)| {
-                                        let base_sym =
-                                            interp.syms.borrow_mut().intern(base);
-                                        interp.frames
-                                            .get(*fi)
-                                            .and_then(|f| f.upvars.get(&base_sym))
+                                        let base_sym = interp.syms.borrow_mut().intern(base);
+                                        interp.frames.get(*fi).and_then(|f| f.upvars.get(&base_sym))
                                     })
                                     .and_then(|l| match l {
-                                        UpvarLink::Global(g) => Some(
-                                            interp.syms.borrow().get(*g).to_string(),
-                                        ),
+                                        UpvarLink::Global(g) => {
+                                            Some(interp.syms.borrow().get(*g).to_string())
+                                        }
                                         _ => None,
                                     })
                             } else {
                                 None
                             };
-                        if let Some(gbase) = element_base_global {
-                            let open = other_var.find('(').unwrap();
-                            let close = other_var.len() - 1;
-                            let gkey = format!("{}({})", gbase, &other_var[open + 1..close]);
-                            UpvarLink::Global(interp.syms.borrow_mut().intern(&gkey))
-                        } else {
-                            UpvarLink::Frame {
-                                frame_index: *fi,
-                                var_name: interp.syms.borrow_mut().intern(&other_var),
+                            if let Some(gbase) = element_base_global {
+                                let open = other_var.find('(').unwrap();
+                                let close = other_var.len() - 1;
+                                let gkey = format!("{}({})", gbase, &other_var[open + 1..close]);
+                                UpvarLink::Global(interp.syms.borrow_mut().intern(&gkey))
+                            } else {
+                                UpvarLink::Frame {
+                                    frame_index: *fi,
+                                    var_name: interp.syms.borrow_mut().intern(&other_var),
+                                }
                             }
-                        }
                         }
                     }
                 }
@@ -1518,7 +1538,10 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         for _ in 0..=interp.frames.len() {
             let next = match &link {
-                UpvarLink::Frame { frame_index, var_name } => interp
+                UpvarLink::Frame {
+                    frame_index,
+                    var_name,
+                } => interp
                     .frames
                     .get(*frame_index)
                     .and_then(|f| f.upvars.get(var_name))
@@ -1534,7 +1557,11 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // A frame-target link must land in the target's name-keyed store
         // (slot cells and upvar links do not alias): degrade the target
         // frame when the linked name sits in its slot table.
-        if let UpvarLink::Frame { frame_index, var_name } = &link {
+        if let UpvarLink::Frame {
+            frame_index,
+            var_name,
+        } = &link
+        {
             let vn = interp.syms.borrow().get(*var_name).to_string();
             interp.degrade_frame_local(*frame_index, &vn);
             // tclsh ObjMakeUpvar 的 otherVar 帧内解析（createPart1/2=1）：
@@ -1545,35 +1572,39 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （S1 钉形）；全局同名不顶替（S3：链落帧局部占位）。宿主
             // unset 后别名转 dangling（deaden_element_links → Dead），
             // 写报 element in deleted array（var-1.17/trv_p11 ③④）。
-                let vn_c = interp.syms.borrow().get(*var_name).to_string();
-                if let Some(paren) = vn_c.find('(') {
-                    let base = vn_c[..paren].to_string();
-                    if let Some(f) = interp.frames.get_mut(*frame_index) {
-                        // D1 步骤 2：在席/数组基位走帧 vt 咽喉（debug 双
-                        // 读对拍）。占位（flag-only 数组基）入日志——
-                        // 日志 ⊇ vt 条目不变式恢复（array_elements 的
-                        // 快径守卫 log.len == 活条目数在占位在场时不再
-                        // 误判；重放的 in_table 过滤按有值域把占位滤
-                        // 出——列举输出不变）。
-                        if super::super::vars::frame_local_contains(f, &base)
-                            && !super::super::vars::frame_local_is_array(f, &base)
-                        {
-                            set_error_code(interp, &ec::lookup_varname(&base));
-                            return Err(Error::runtime(
-                                format!("can't access \"{}\": variable isn't array", other_var),
-                                crate::error::ErrorCode::Generic,
-                            ));
-                        }
-                        if !super::super::vars::frame_local_is_array(f, &base) {
-                            super::super::vars::frame_local_mark_array(f, &base);
-                            super::super::vars::frame_log_link(f, &base);
-                        }
+            let vn_c = interp.syms.borrow().get(*var_name).to_string();
+            if let Some(paren) = vn_c.find('(') {
+                let base = vn_c[..paren].to_string();
+                if let Some(f) = interp.frames.get_mut(*frame_index) {
+                    // D1 步骤 2：在席/数组基位走帧 vt 咽喉（debug 双
+                    // 读对拍）。占位（flag-only 数组基）入日志——
+                    // 日志 ⊇ vt 条目不变式恢复（array_elements 的
+                    // 快径守卫 log.len == 活条目数在占位在场时不再
+                    // 误判；重放的 in_table 过滤按有值域把占位滤
+                    // 出——列举输出不变）。
+                    if super::super::vars::frame_local_contains(f, &base)
+                        && !super::super::vars::frame_local_is_array(f, &base)
+                    {
+                        set_error_code(interp, &ec::lookup_varname(&base));
+                        return Err(Error::runtime(
+                            format!("can't access \"{}\": variable isn't array", other_var),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                    if !super::super::vars::frame_local_is_array(f, &base) {
+                        super::super::vars::frame_local_mark_array(f, &base);
+                        super::super::vars::frame_log_link(f, &base);
                     }
                 }
+            }
         }
 
         // Self-reference, direct or through a link chain.
-        if let UpvarLink::Frame { frame_index, var_name } = &link {
+        if let UpvarLink::Frame {
+            frame_index,
+            var_name,
+        } = &link
+        {
             if *frame_index == current_idx && interp.syms.borrow().get(*var_name) == local_var {
                 set_error_code(interp, ec::TCL_UPVAR_SELF);
                 return Err(Error::Msg(
@@ -1617,7 +1648,10 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let has_link = interp.frames[current_idx].upvars.contains_key(&local_sym);
         if !has_link
             && (super::super::vars::frame_local_contains(&interp.frames[current_idx], &local_var)
-                || super::super::vars::frame_local_is_array(&interp.frames[current_idx], &local_var)
+                || super::super::vars::frame_local_is_array(
+                    &interp.frames[current_idx],
+                    &local_var,
+                )
                 || interp.frames[current_idx].slot_value(&local_var).is_some())
         {
             set_error_code(interp, ec::TCL_UPVAR_EXISTS);
@@ -1664,7 +1698,11 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Frame 元素链接同面（in-proc `upvar 0 b(k) y`：upvar 0 = 当前
         // 层，链接落 Frame 域——base 数组化此前只盖 Global 面，tclsh
         // 安装即建基：info exists b=1 + info locals 列 b）。
-        if let UpvarLink::Frame { frame_index, var_name } = &link {
+        if let UpvarLink::Frame {
+            frame_index,
+            var_name,
+        } = &link
+        {
             let vn_a = interp.syms.borrow().get(*var_name).to_string();
             if let Some(paren) = super::super::util::find_paren(&vn_a) {
                 interp.mark_frame_array_base(*frame_index, &vn_a[..paren]);
@@ -1676,12 +1714,19 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // link.
         let mirror: Option<Value> = match &link {
             // D1 步骤 1：读经 arena。
-            UpvarLink::Global(gname) => interp.global_get(interp.syms.borrow().get(*gname)).cloned(),
+            UpvarLink::Global(gname) => {
+                interp.global_get(interp.syms.borrow().get(*gname)).cloned()
+            }
             // D1 步骤 2：帧目标值读走 vt（frame_local_get）。
-            UpvarLink::Frame { frame_index, var_name } => interp
+            UpvarLink::Frame {
+                frame_index,
+                var_name,
+            } => interp
                 .frames
                 .get(*frame_index)
-                .and_then(|f| super::super::vars::frame_local_get(f, interp.syms.borrow().get(*var_name)))
+                .and_then(|f| {
+                    super::super::vars::frame_local_get(f, interp.syms.borrow().get(*var_name))
+                })
                 .cloned(),
             UpvarLink::Dead { .. } => None,
         };
@@ -1737,7 +1782,12 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         }
         let below = f.ns_depth.min(interp.ns.ns_stack.len());
         if idx < below {
-            return UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns.ns_stack[idx].as_str()));
+            return UpvarTarget::Ns(
+                interp
+                    .syms
+                    .borrow_mut()
+                    .intern(interp.ns.ns_stack[idx].as_str()),
+            );
         }
         idx -= below;
         if idx == 0 {
@@ -1746,7 +1796,12 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
         idx -= 1;
     }
     if idx < interp.ns.ns_stack.len() {
-        UpvarTarget::Ns(interp.syms.borrow_mut().intern(interp.ns.ns_stack[idx].as_str()))
+        UpvarTarget::Ns(
+            interp
+                .syms
+                .borrow_mut()
+                .intern(interp.ns.ns_stack[idx].as_str()),
+        )
     } else {
         UpvarTarget::GlobalNs
     }
@@ -1805,8 +1860,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // runs collapse, a trailing run survives — var-6.3's
         // `global ::test_ns_var::test_ns_nested::` links the empty-named
         // variable), plain names are verbatim.
-        let target =
-            crate::interp::Interp::global_key(name).unwrap_or_else(|| name.to_string());
+        let target = crate::interp::Interp::global_key(name).unwrap_or_else(|| name.to_string());
         // The alias name leaves the slot model (links and slot cells
         // don't alias); link-only aliasing keeps the frame's other slots
         // on their compiled fast path — the frame's own ops on the name
@@ -1826,10 +1880,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || interp.frames[current_idx].slot_value(&local).is_some())
         {
             set_error_code(interp, ec::TCL_UPVAR_EXISTS);
-            return Err(Error::Msg(format!(
-                "variable \"{}\" already exists",
-                local
-            )));
+            return Err(Error::Msg(format!("variable \"{}\" already exists", local)));
         }
         // The global has an entry from now on, value or not.
         interp.note_global_key(&target);
@@ -1863,7 +1914,12 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage("rename", 3, args.len(), crate::interp::registry::usage("rename")));
+        return Err(Error::wrong_args_with_usage(
+            "rename",
+            3,
+            args.len(),
+            crate::interp::registry::usage("rename"),
+        ));
     }
 
     let old_name = args[1].as_str().to_string();
@@ -1880,14 +1936,15 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // nb::pp nb::qq` finds the proc registered as `::nb::pp`).
     let old_key = resolve_command_key(interp, &old_name).ok_or_else(|| {
         // tclsh: can't rename "name": command doesn't exist
-        super::list::set_error_code(
-            interp,
-            &ec::lookup_command(&old_name),
-        );
+        super::list::set_error_code(interp, &ec::lookup_command(&old_name));
         Error::runtime(
             format!(
                 "can't {} \"{}\": command doesn't exist",
-                if new_name.is_empty() { "delete" } else { "rename" },
+                if new_name.is_empty() {
+                    "delete"
+                } else {
+                    "rename"
+                },
                 old_name
             ),
             crate::error::ErrorCode::NotFound,
@@ -1895,12 +1952,16 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     })?;
     let new_key = if new_name.is_empty() {
         String::new()
-    } else if new_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::" {
+    } else if new_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::"
+    {
         // Namespace-qualified targets store fully-qualified, exactly like
         // `proc` definition does (basic-18.6: `rename q test_ns_basic::p`
         // must land on the key the ns-first dispatch — and the namespace
         // deletion sweep — looks up: ::test_ns_basic::p).
-        super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), &new_name)
+        super::namespace::qualify(
+            interp.syms.borrow().get(interp.current_namespace),
+            &new_name,
+        )
     } else {
         new_name.clone()
     };
@@ -1918,15 +1979,10 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // "gg": command already exists`，N4.2/4.4 钉形 X4）；同名自迁
     // （rename x x）静默 no-op。
     if !new_key.is_empty() && new_key != old_key {
-        if interp.cmd.entries.contains_key(&new_key)
-            || interp.aliases.contains_key(&new_key)
-        {
+        if interp.cmd.entries.contains_key(&new_key) || interp.aliases.contains_key(&new_key) {
             super::list::set_error_code(interp, ec::TCL_COMMAND_EXISTS);
             return Err(Error::runtime(
-                format!(
-                    "can't rename to \"{}\": command already exists",
-                    new_name
-                ),
+                format!("can't rename to \"{}\": command already exists", new_name),
                 crate::error::ErrorCode::Generic,
             ));
         }
@@ -1996,7 +2052,10 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let record_key = [
             old_key.clone(),
             format!("::{}", old_key.trim_start_matches("::")),
-            super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), &old_name),
+            super::namespace::qualify(
+                interp.syms.borrow().get(interp.current_namespace),
+                &old_name,
+            ),
         ]
         .into_iter()
         .find(|k| interp.coro.coroutines.contains_key(k));
@@ -2004,8 +2063,10 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if new_key.is_empty() {
                 super::coro::destroy_record(interp, &record_key);
             } else {
-                let new_record_key =
-                    super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), &new_name);
+                let new_record_key = super::namespace::qualify(
+                    interp.syms.borrow().get(interp.current_namespace),
+                    &new_name,
+                );
                 if let Some(rec) = interp.coro.coroutines.remove(&record_key) {
                     interp.coro.coroutines.insert(new_record_key.clone(), rec);
                 }
@@ -2160,7 +2221,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map(|(a, _)| a.clone())
                 .collect();
             for dep in moved {
-                if interp.cmd.alias_insert(dep.clone(), new_alias_key.clone()).is_none() {
+                if interp
+                    .cmd
+                    .alias_insert(dep.clone(), new_alias_key.clone())
+                    .is_none()
+                {
                     interp.note_new_command(&dep);
                 }
             }
@@ -2240,7 +2305,11 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
             .map(|(a, _)| a.clone())
             .collect();
         for alias in moved {
-            if interp.cmd.alias_insert(alias.clone(), new_key.to_string()).is_none() {
+            if interp
+                .cmd
+                .alias_insert(alias.clone(), new_key.to_string())
+                .is_none()
+            {
                 interp.note_new_command(&alias);
             }
         }
@@ -2268,7 +2337,9 @@ mod tests {
     #[test]
     fn test_proc_statics_counter() {
         let mut interp = Interp::new();
-        interp.eval("proc counter {} {{count 0}} { incr count; return $count }").unwrap();
+        interp
+            .eval("proc counter {} {{count 0}} { incr count; return $count }")
+            .unwrap();
         assert_eq!(interp.eval("counter").unwrap().as_str(), "1");
         assert_eq!(interp.eval("counter").unwrap().as_str(), "2");
         assert_eq!(interp.eval("counter").unwrap().as_str(), "3");
@@ -2287,7 +2358,9 @@ mod tests {
     fn test_proc_statics_default_empty() {
         let mut interp = Interp::new();
         // Static with no initial value defaults to empty string
-        interp.eval("proc setter {} {x} { if {$x eq {}} { set x hello }; return $x }").unwrap();
+        interp
+            .eval("proc setter {} {x} { if {$x eq {}} { set x hello }; return $x }")
+            .unwrap();
         assert_eq!(interp.eval("setter").unwrap().as_str(), "hello");
         assert_eq!(interp.eval("setter").unwrap().as_str(), "hello");
     }
@@ -2295,7 +2368,9 @@ mod tests {
     #[test]
     fn test_proc_statics_persists_across_calls() {
         let mut interp = Interp::new();
-        interp.eval("proc tracker {} {{items {}}} { append items x; return $items }").unwrap();
+        interp
+            .eval("proc tracker {} {{items {}}} { append items x; return $items }")
+            .unwrap();
         assert_eq!(interp.eval("tracker").unwrap().as_str(), "x");
         assert_eq!(interp.eval("tracker").unwrap().as_str(), "xx");
         assert_eq!(interp.eval("tracker").unwrap().as_str(), "xxx");
@@ -2304,7 +2379,11 @@ mod tests {
     #[test]
     fn test_proc_statics_with_args() {
         let mut interp = Interp::new();
-        interp.eval("proc add_to {val} {{total 0}} { set total [expr {$total + $val}]; return $total }").unwrap();
+        interp
+            .eval(
+                "proc add_to {val} {{total 0}} { set total [expr {$total + $val}]; return $total }",
+            )
+            .unwrap();
         assert_eq!(interp.eval("add_to 5").unwrap().as_str(), "5");
         assert_eq!(interp.eval("add_to 3").unwrap().as_str(), "8");
         assert_eq!(interp.eval("add_to 2").unwrap().as_str(), "10");
@@ -2321,7 +2400,9 @@ mod tests {
     #[test]
     fn test_info_statics_shows_values() {
         let mut interp = Interp::new();
-        interp.eval("proc counter {} {{count 0}} { incr count; return $count }").unwrap();
+        interp
+            .eval("proc counter {} {{count 0}} { incr count; return $count }")
+            .unwrap();
         interp.eval("counter").unwrap();
         interp.eval("counter").unwrap();
         let r = interp.eval("info statics counter").unwrap();
@@ -2461,7 +2542,9 @@ mod apply_rename_tests {
     fn test_rename_qualified_delete() {
         let mut interp = Interp::new();
         let r = interp
-            .eval("namespace eval nb2 {proc pp {} {return 1}}; rename nb2::pp {}; info procs nb2::*")
+            .eval(
+                "namespace eval nb2 {proc pp {} {return 1}}; rename nb2::pp {}; info procs nb2::*",
+            )
             .unwrap()
             .as_str()
             .to_string();

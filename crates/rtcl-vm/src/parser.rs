@@ -15,10 +15,7 @@ pub fn parse(source: &str) -> Result<Vec<Command>> {
 }
 
 /// Parse with explicit parser options.
-pub fn parse_with_options(
-    source: &str,
-    opts: rtcl_parser::ParseOptions,
-) -> Result<Vec<Command>> {
+pub fn parse_with_options(source: &str, opts: rtcl_parser::ParseOptions) -> Result<Vec<Command>> {
     rtcl_parser::parse_with_options(source, opts)
         .map_err(|e| Error::syntax(e.message, e.line, e.column))
 }

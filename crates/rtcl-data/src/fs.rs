@@ -12,7 +12,10 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let tmp = parent.join(format!(".tmp-{}-{nanos}", std::process::id()));
     let write_all = || -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
@@ -66,9 +69,11 @@ mod tests {
         atomic_write(&p, "v2\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "v2\n");
         // 无临时文件残留
-        let leftovers: Vec<_> = std::fs::read_dir(&d).unwrap()
+        let leftovers: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n != "card.yaml").collect();
+            .filter(|n| n != "card.yaml")
+            .collect();
         assert!(leftovers.is_empty(), "leftover: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&d);
     }

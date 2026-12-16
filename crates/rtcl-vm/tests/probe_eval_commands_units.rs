@@ -180,7 +180,11 @@ mkgen Surface {
 }
 surface .s -title Demo
 "#;
-    case("generated-proc", GEN, "t=<Surface> path=<.s> args=<-title Demo>");
+    case(
+        "generated-proc",
+        GEN,
+        "t=<Surface> path=<.s> args=<-title Demo>",
+    );
 
     // 定义/调用分单元（挂载形：先挂定义单元，后直呼调用单元）
     let def_unit = r#"
@@ -276,7 +280,10 @@ fn matrix_multiline_braced_args() {
     );
     case(
         "nested-call",
-        &format!("{}\nproc outer {{}} {{\n  pp {{\ninner-first\n}} {{\ninner-second\n}}\n}}\nouter", P1),
+        &format!(
+            "{}\nproc outer {{}} {{\n  pp {{\ninner-first\n}} {{\ninner-second\n}}\n}}\nouter",
+            P1
+        ),
         "a=<\ninner-first\n> b=<\ninner-second\n>",
     );
     case(
@@ -398,6 +405,9 @@ fn ui_tcl_mounted_via_eval_commands() {
         );
         let log = tree_unit(&mut interp, "set ::ui_test_log");
         assert!(log.contains("hello"), "[{name}] text prop lost: {log}");
-        assert!(log.contains("\"title\":\"Demo\""), "[{name}] surface props lost: {log}");
+        assert!(
+            log.contains("\"title\":\"Demo\""),
+            "[{name}] surface props lost: {log}"
+        );
     }
 }

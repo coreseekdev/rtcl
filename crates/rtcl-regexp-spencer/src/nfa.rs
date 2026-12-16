@@ -13,7 +13,11 @@ pub enum Trans {
     Char(CharSet, usize),
     Assert(AssertKind, usize),
     /// 前向断言（子 Prog 从当前位置起做 anchored 匹配）。
-    Lacon { negative: bool, prog: usize, to: usize },
+    Lacon {
+        negative: bool,
+        prog: usize,
+        to: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -72,16 +76,15 @@ impl Builder {
             NodeKind::Empty => Ok(next),
             NodeKind::Char(c) => {
                 let st = self.new_state();
-                self.states[st]
-                    .trans
-                    .push(Trans::Char(CharSet::from_char(char::from_u32(*c).unwrap_or('\u{FFFD}')), next));
+                self.states[st].trans.push(Trans::Char(
+                    CharSet::from_char(char::from_u32(*c).unwrap_or('\u{FFFD}')),
+                    next,
+                ));
                 Ok(st)
             }
             NodeKind::Class(set) => {
                 let st = self.new_state();
-                self.states[st]
-                    .trans
-                    .push(Trans::Char(set.clone(), next));
+                self.states[st].trans.push(Trans::Char(set.clone(), next));
                 Ok(st)
             }
             NodeKind::Assert(k) => {
@@ -104,12 +107,8 @@ impl Builder {
                 }
                 Ok(st)
             }
-            NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => {
-                self.compile(node, next)
-            }
-            NodeKind::Repeat { node, min, max } => {
-                self.compile_repeat(node, *min, *max, next)
-            }
+            NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => self.compile(node, next),
+            NodeKind::Repeat { node, min, max } => self.compile_repeat(node, *min, *max, next),
             NodeKind::Look { negative, node } => {
                 let sub = compile(node, self.icase)?;
                 let idx = self.lacons.len();
@@ -226,7 +225,9 @@ fn pure_literal_of(node: &Node) -> Option<String> {
         }
         NodeKind::Alt(v) => {
             let first = pure_literal_of(v.first()?)?;
-            if v.iter().all(|b| pure_literal_of(b).as_deref() == Some(first.as_str())) {
+            if v.iter()
+                .all(|b| pure_literal_of(b).as_deref() == Some(first.as_str()))
+            {
                 Some(first)
             } else {
                 None
@@ -251,7 +252,9 @@ fn required_literal(node: &Node) -> Option<String> {
         }
         NodeKind::Alt(v) => {
             let first = required_literal(v.first()?)?;
-            if v.iter().all(|b| required_literal(b).as_deref() == Some(first.as_str())) {
+            if v.iter()
+                .all(|b| required_literal(b).as_deref() == Some(first.as_str()))
+            {
                 Some(first)
             } else {
                 None
@@ -269,9 +272,7 @@ fn required_literal(node: &Node) -> Option<String> {
                     }
                     run.clear();
                     if let Some(lit) = required_literal(p) {
-                        if lit.chars().count()
-                            > best.as_ref().map_or(0, |b| b.chars().count())
-                        {
+                        if lit.chars().count() > best.as_ref().map_or(0, |b| b.chars().count()) {
                             best = Some(lit);
                         }
                     }
@@ -295,9 +296,7 @@ fn required_char(node: &Node) -> Option<char> {
         NodeKind::Class(set) => {
             if !set.neg && !set.no_newline {
                 match set.items.as_slice() {
-                    [super::charset::Item::Range(lo, hi)] if lo == hi => {
-                        char::from_u32(*lo)
-                    }
+                    [super::charset::Item::Range(lo, hi)] if lo == hi => char::from_u32(*lo),
                     _ => None,
                 }
             } else {
@@ -321,9 +320,7 @@ fn required_char(node: &Node) -> Option<char> {
                 None
             }
         }
-        NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => {
-            required_char(node)
-        }
+        NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => required_char(node),
         _ => None,
     }
 }

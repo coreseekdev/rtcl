@@ -22,14 +22,22 @@ fn tick(interp: &mut Interp, ms: u64) {
 #[test]
 fn add_validates_options() {
     let mut interp = setup();
-    let e = interp.eval("rules::add r -every 0 -do {set x 1}").unwrap_err();
+    let e = interp
+        .eval("rules::add r -every 0 -do {set x 1}")
+        .unwrap_err();
     assert!(e.to_string().contains("positive integer"), "{e}");
     let e = interp.eval("rules::add r -when {1}").unwrap_err();
     assert!(e.to_string().contains("-do"), "{e}");
-    let e = interp.eval("rules::add r -every 1000 -oops 1 -do {set x 1}").unwrap_err();
+    let e = interp
+        .eval("rules::add r -every 1000 -oops 1 -do {set x 1}")
+        .unwrap_err();
     assert!(e.to_string().contains("unknown option"), "{e}");
-    interp.eval("rules::add r -every 1000 -do {set x 1}").unwrap();
-    let e = interp.eval("rules::add r -every 1000 -do {set x 1}").unwrap_err();
+    interp
+        .eval("rules::add r -every 1000 -do {set x 1}")
+        .unwrap();
+    let e = interp
+        .eval("rules::add r -every 1000 -do {set x 1}")
+        .unwrap_err();
     assert!(e.to_string().contains("already exists"), "{e}");
     interp.eval("rules::remove r").unwrap();
 }
@@ -70,13 +78,20 @@ fn errors_count_and_loop_survives() {
         .unwrap();
     interp.eval("set ::flag off; set ::hits 0").unwrap();
     tick(&mut interp, 10);
-    let errs: u32 = interp.eval("rules::errors").unwrap().as_str().parse().unwrap();
+    let errs: u32 = interp
+        .eval("rules::errors")
+        .unwrap()
+        .as_str()
+        .parse()
+        .unwrap();
     assert!(errs >= 1, "expected condition errors, got {errs}");
     // 坏规则不杀好规则
     interp.eval("set ::flag on").unwrap();
     tick(&mut interp, 10);
     assert_eq!(interp.eval("set ::hits").unwrap().as_str(), "1");
-    interp.eval("rules::remove bad; rules::remove good").unwrap();
+    interp
+        .eval("rules::remove bad; rules::remove good")
+        .unwrap();
 }
 
 #[test]
@@ -88,12 +103,26 @@ fn action_error_consumes_the_edge_and_counts() {
         .unwrap();
     interp.eval("set ::go 1").unwrap();
     tick(&mut interp, 10);
-    let errs: u32 = interp.eval("rules::errors").unwrap().as_str().parse().unwrap();
+    let errs: u32 = interp
+        .eval("rules::errors")
+        .unwrap()
+        .as_str()
+        .parse()
+        .unwrap();
     assert!(errs >= 1, "expected action error, got {errs}");
-    assert_eq!(interp.eval("rules::fires a").unwrap().as_str(), "0", "failed action does not count as fire");
+    assert_eq!(
+        interp.eval("rules::fires a").unwrap().as_str(),
+        "0",
+        "failed action does not count as fire"
+    );
     // 消耗沿：仍为真不再重试；回落-再掀才再来一次
     tick(&mut interp, 10);
-    let errs2: u32 = interp.eval("rules::errors").unwrap().as_str().parse().unwrap();
+    let errs2: u32 = interp
+        .eval("rules::errors")
+        .unwrap()
+        .as_str()
+        .parse()
+        .unwrap();
     assert_eq!(errs2, errs, "edge consumed, no retry storm");
     interp.eval("rules::remove a").unwrap();
 }
@@ -128,5 +157,5 @@ fn stop_start_remove_and_list() {
     interp.eval("rules::remove r").unwrap();
     let e = interp.eval("rules::fires r").unwrap_err();
     assert!(e.to_string().contains("unknown rule"), "{e}");
-    tick(&mut interp, 10);   // 已取消：无事件可泵、无错
+    tick(&mut interp, 10); // 已取消：无事件可泵、无错
 }

@@ -69,7 +69,9 @@ pub fn set_fast_invoke(f: fn(i32, i32, i32, i32) -> i64) {
 /// Host-provided fast dispatcher；`None` = 未接线（调用方回落 classic）。
 #[inline]
 pub fn fast_invoke(entry: i32, slot: i32, argc: i32, argv: i32) -> Option<i64> {
-    FAST_INVOKE.with(|cell| *cell.borrow()).map(|f| f(entry, slot, argc, argv))
+    FAST_INVOKE
+        .with(|cell| *cell.borrow())
+        .map(|f| f(entry, slot, argc, argv))
 }
 
 /// Stable linear-memory base address of the shared JIT scratch/cache buffer.
@@ -291,8 +293,7 @@ impl WasmSession {
     fn direct_flag_write(v: i32) {
         unsafe {
             core::ptr::write_unaligned(
-                (crate::wasm_abi::jit_mem_base() + crate::abi::cache::DIRECT_FLAG)
-                    as *mut i32,
+                (crate::wasm_abi::jit_mem_base() + crate::abi::cache::DIRECT_FLAG) as *mut i32,
                 v,
             );
         }
@@ -362,7 +363,8 @@ impl WasmSession {
     }
 
     fn site_text(&self, site: u32) -> &str {
-        self.tpl.sites
+        self.tpl
+            .sites
             .get(site as usize)
             .map(|sp| sp.slice(&self.tpl.source))
             .unwrap_or("")
@@ -786,9 +788,17 @@ pub fn abi_fail(fail_id: i32) -> i32 {
             return 0;
         };
         if e.is_break() {
-            if e.loop_level() > 1 { 3 } else { 1 }
+            if e.loop_level() > 1 {
+                3
+            } else {
+                1
+            }
         } else if e.is_continue() {
-            if e.loop_level() > 1 { 4 } else { 2 }
+            if e.loop_level() > 1 {
+                4
+            } else {
+                2
+            }
         } else if e.is_return() {
             5
         } else if e.is_exit() {
@@ -907,12 +917,14 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
                 let list = st.lists.get(gi);
                 for (vi, vspec) in g.iter().enumerate() {
                     let name = if let Some(slot) = vspec.slot {
-                        s.tpl.local_names
+                        s.tpl
+                            .local_names
                             .get(slot as usize)
                             .cloned()
                             .unwrap_or_default()
                     } else {
-                        s.tpl.consts
+                        s.tpl
+                            .consts
                             .get(vspec.name_idx as usize)
                             .cloned()
                             .unwrap_or_default()
@@ -1115,9 +1127,8 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
         if direct {
             #[allow(unsafe_code)]
             for i in 0..n {
-                let w = unsafe {
-                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
-                };
+                let w =
+                    unsafe { core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64) };
                 vals.push(s.value_of(w));
             }
         } else {
@@ -1154,8 +1165,7 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     #[allow(unsafe_code)]
     let mirror = unsafe {
         core::ptr::read_unaligned(
-            (crate::wasm_abi::jit_mem_base() + crate::abi::cache::FAST_DEPTH_MIRROR)
-                as *const i32,
+            (crate::wasm_abi::jit_mem_base() + crate::abi::cache::FAST_DEPTH_MIRROR) as *const i32,
         )
     };
     let slot_base = crate::wasm_abi::jit_mem_base()
@@ -1165,7 +1175,11 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(tpl) {
         // 唯一持有（常规路径）：直接拆出三件，零克隆。
         Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
-        Err(rc) => (Rc::clone(&rc.tpl), Rc::clone(&rc.fast_slot_names), rc.nparams),
+        Err(rc) => (
+            Rc::clone(&rc.tpl),
+            Rc::clone(&rc.fast_slot_names),
+            rc.nparams,
+        ),
     };
     let mut session = WasmSession::new(interp, tpl);
     session.slot = slot;
@@ -1214,9 +1228,8 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
         #[allow(unsafe_code)]
         let vals: Vec<Value> = (0..n)
             .map(|i| {
-                let w = unsafe {
-                    core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64)
-                };
+                let w =
+                    unsafe { core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64) };
                 old.value_of(w)
             })
             .collect();
@@ -1229,7 +1242,11 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
         };
         let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(fc) {
             Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
-            Err(rc) => (Rc::clone(&rc.tpl), Rc::clone(&rc.fast_slot_names), rc.nparams),
+            Err(rc) => (
+                Rc::clone(&rc.tpl),
+                Rc::clone(&rc.fast_slot_names),
+                rc.nparams,
+            ),
         };
         // 3) 原地替换：新 arena 出池；ctx/词（站点文本首词）/槽名表。
         let mut new_arena = ARENA_POOL.with(|pool| {
@@ -1444,7 +1461,12 @@ macro_rules! export_wasm_abi {
             $crate::wasm_abi::abi_sync_var(name_h)
         }
         #[no_mangle]
-        pub extern "C" fn rtcl_jit_frame_enter(slot: i32, entry_id: i32, argc: i32, scratch: i32) -> i32 {
+        pub extern "C" fn rtcl_jit_frame_enter(
+            slot: i32,
+            entry_id: i32,
+            argc: i32,
+            scratch: i32,
+        ) -> i32 {
             $crate::wasm_abi::abi_frame_enter(slot, entry_id, argc, scratch)
         }
         #[no_mangle]

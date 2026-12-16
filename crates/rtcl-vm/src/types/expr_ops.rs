@@ -433,10 +433,10 @@ pub(crate) fn cmp_bool(left: &Value, right: &Value, cc: u8) -> bool {
     ) {
         if le || re {
             return match cc {
-                0 => le && !re,    // "" < X 仅 X 非空
-                1 => re && !le,    // X > "" 仅 X 非空
-                2 => le || !re,    // NOT (X > "")
-                3 => re || !le,    // NOT ("" < X)
+                0 => le && !re, // "" < X 仅 X 非空
+                1 => re && !le, // X > "" 仅 X 非空
+                2 => le || !re, // NOT (X > "")
+                3 => re || !le, // NOT ("" < X)
                 4 => le && re,
                 _ => le != re,
             };
@@ -586,9 +586,7 @@ pub fn op_pow(base: Value, exp: Value) -> Result<Value> {
                 };
             }
             bignum::IntRep::I64(1) => return Ok(Value::from_int(1)),
-            bignum::IntRep::I64(-1) => {
-                return Ok(Value::from_int(if b_even { 1 } else { -1 }))
-            }
+            bignum::IntRep::I64(-1) => return Ok(Value::from_int(if b_even { 1 } else { -1 })),
             _ => {}
         }
         // Integer base with negative exponent yields 0
@@ -615,9 +613,7 @@ pub fn op_pow(base: Value, exp: Value) -> Result<Value> {
         // Overflow — or a bignum base — widens to an exact bignum
         // (expr-23.48: 2**81 is 2417851639229258349412352; D5:
         // (2**64)**2 stays exact through the Big rep).
-        return Ok(bignum::to_value(bignum::IntRep::Big(
-            ia.to_big().pow(b32),
-        )));
+        return Ok(bignum::to_value(bignum::IntRep::Big(ia.to_big().pow(b32))));
     }
     match (base.as_float(), exp.as_float()) {
         (Some(a), Some(b)) => {

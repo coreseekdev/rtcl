@@ -541,37 +541,135 @@ pub fn install(interp: &mut Interp) {
         // included), so `event info` matches real Tk.
         for (name, sequences) in [
             ("ContextMenu", ["<Button-3>"].as_slice()),
-            ("Copy", ["<Control-Key-c>", "<Key-F16>", "<Control-Lock-Key-C>", "<Meta-Key-w>", "<Lock-Meta-Key-W>", "<Control-Key-Insert>"].as_slice()),
-            ("Cut", ["<Control-Key-x>", "<Key-F20>", "<Control-Lock-Key-X>", "<Control-Key-w>", "<Control-Lock-Key-W>", "<Shift-Key-Delete>"].as_slice()),
-            ("LineEnd", ["<Key-End>", "<Control-Key-e>", "<Control-Lock-Key-E>"].as_slice()),
-            ("LineStart", ["<Key-Home>", "<Control-Key-a>", "<Control-Lock-Key-A>"].as_slice()),
-            ("NextChar", ["<Key-Right>", "<Control-Key-f>", "<Control-Lock-Key-F>"].as_slice()),
-            ("NextLine", ["<Key-Down>", "<Control-Key-n>", "<Control-Lock-Key-N>"].as_slice()),
+            (
+                "Copy",
+                [
+                    "<Control-Key-c>",
+                    "<Key-F16>",
+                    "<Control-Lock-Key-C>",
+                    "<Meta-Key-w>",
+                    "<Lock-Meta-Key-W>",
+                    "<Control-Key-Insert>",
+                ]
+                .as_slice(),
+            ),
+            (
+                "Cut",
+                [
+                    "<Control-Key-x>",
+                    "<Key-F20>",
+                    "<Control-Lock-Key-X>",
+                    "<Control-Key-w>",
+                    "<Control-Lock-Key-W>",
+                    "<Shift-Key-Delete>",
+                ]
+                .as_slice(),
+            ),
+            (
+                "LineEnd",
+                ["<Key-End>", "<Control-Key-e>", "<Control-Lock-Key-E>"].as_slice(),
+            ),
+            (
+                "LineStart",
+                ["<Key-Home>", "<Control-Key-a>", "<Control-Lock-Key-A>"].as_slice(),
+            ),
+            (
+                "NextChar",
+                ["<Key-Right>", "<Control-Key-f>", "<Control-Lock-Key-F>"].as_slice(),
+            ),
+            (
+                "NextLine",
+                ["<Key-Down>", "<Control-Key-n>", "<Control-Lock-Key-N>"].as_slice(),
+            ),
             ("NextPara", ["<Control-Key-Down>"].as_slice()),
             ("NextWindow", ["<Key-Tab>"].as_slice()),
             ("NextWord", ["<Control-Key-Right>"].as_slice()),
-            ("Paste", ["<Control-Key-v>", "<Key-F18>", "<Control-Lock-Key-V>", "<Control-Key-y>", "<Control-Lock-Key-Y>", "<Shift-Key-Insert>"].as_slice()),
+            (
+                "Paste",
+                [
+                    "<Control-Key-v>",
+                    "<Key-F18>",
+                    "<Control-Lock-Key-V>",
+                    "<Control-Key-y>",
+                    "<Control-Lock-Key-Y>",
+                    "<Shift-Key-Insert>",
+                ]
+                .as_slice(),
+            ),
             ("PasteSelection", ["<ButtonRelease-2>"].as_slice()),
-            ("PrevChar", ["<Key-Left>", "<Control-Key-b>", "<Control-Lock-Key-B>"].as_slice()),
-            ("PrevLine", ["<Key-Up>", "<Control-Key-p>", "<Control-Lock-Key-P>"].as_slice()),
+            (
+                "PrevChar",
+                ["<Key-Left>", "<Control-Key-b>", "<Control-Lock-Key-B>"].as_slice(),
+            ),
+            (
+                "PrevLine",
+                ["<Key-Up>", "<Control-Key-p>", "<Control-Lock-Key-P>"].as_slice(),
+            ),
             ("PrevPara", ["<Control-Key-Up>"].as_slice()),
-            ("PrevWindow", ["<Key-ISO_Left_Tab>", "<Key-hpBackTab>", "<Shift-Key-Tab>"].as_slice()),
+            (
+                "PrevWindow",
+                ["<Key-ISO_Left_Tab>", "<Key-hpBackTab>", "<Shift-Key-Tab>"].as_slice(),
+            ),
             ("PrevWord", ["<Control-Key-Left>"].as_slice()),
-            ("Redo", ["<Control-Key-Z>", "<Control-Lock-Key-z>"].as_slice()),
+            (
+                "Redo",
+                ["<Control-Key-Z>", "<Control-Lock-Key-z>"].as_slice(),
+            ),
             ("SelectAll", ["<Control-Key-slash>"].as_slice()),
-            ("SelectLineEnd", ["<Shift-Key-End>", "<Control-Key-E>", "<Control-Lock-Key-e>"].as_slice()),
-            ("SelectLineStart", ["<Shift-Key-Home>", "<Control-Key-A>", "<Control-Lock-Key-a>"].as_slice()),
-            ("SelectNextChar", ["<Shift-Key-Right>", "<Control-Key-F>", "<Control-Lock-Key-f>"].as_slice()),
-            ("SelectNextLine", ["<Shift-Key-Down>", "<Control-Key-N>", "<Control-Lock-Key-n>"].as_slice()),
+            (
+                "SelectLineEnd",
+                ["<Shift-Key-End>", "<Control-Key-E>", "<Control-Lock-Key-e>"].as_slice(),
+            ),
+            (
+                "SelectLineStart",
+                [
+                    "<Shift-Key-Home>",
+                    "<Control-Key-A>",
+                    "<Control-Lock-Key-a>",
+                ]
+                .as_slice(),
+            ),
+            (
+                "SelectNextChar",
+                [
+                    "<Shift-Key-Right>",
+                    "<Control-Key-F>",
+                    "<Control-Lock-Key-f>",
+                ]
+                .as_slice(),
+            ),
+            (
+                "SelectNextLine",
+                [
+                    "<Shift-Key-Down>",
+                    "<Control-Key-N>",
+                    "<Control-Lock-Key-n>",
+                ]
+                .as_slice(),
+            ),
             ("SelectNextPara", ["<Control-Shift-Key-Down>"].as_slice()),
             ("SelectNextWord", ["<Control-Shift-Key-Right>"].as_slice()),
             ("SelectNone", ["<Control-Key-backslash>"].as_slice()),
-            ("SelectPrevChar", ["<Shift-Key-Left>", "<Control-Key-B>", "<Control-Lock-Key-b>"].as_slice()),
-            ("SelectPrevLine", ["<Shift-Key-Up>", "<Control-Key-P>", "<Control-Lock-Key-p>"].as_slice()),
+            (
+                "SelectPrevChar",
+                [
+                    "<Shift-Key-Left>",
+                    "<Control-Key-B>",
+                    "<Control-Lock-Key-b>",
+                ]
+                .as_slice(),
+            ),
+            (
+                "SelectPrevLine",
+                ["<Shift-Key-Up>", "<Control-Key-P>", "<Control-Lock-Key-p>"].as_slice(),
+            ),
             ("SelectPrevPara", ["<Control-Shift-Key-Up>"].as_slice()),
             ("SelectPrevWord", ["<Control-Shift-Key-Left>"].as_slice()),
             ("ToggleSelection", ["<Control-Button-1>"].as_slice()),
-            ("Undo", ["<Control-Key-z>", "<Control-Lock-Key-Z>"].as_slice()),
+            (
+                "Undo",
+                ["<Control-Key-z>", "<Control-Lock-Key-Z>"].as_slice(),
+            ),
         ] {
             rt.virtual_events
                 .entry(name.to_string())
@@ -878,8 +976,7 @@ fn create_widget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     created?;
 
     initialize_widget(interp, &path, kind)?;
-    if kind == WidgetKind::Progressbar && effective_option(interp, &path, "-variable").is_empty()
-    {
+    if kind == WidgetKind::Progressbar && effective_option(interp, &path, "-variable").is_empty() {
         let value = effective_option(interp, &path, "-value")
             .parse::<f64>()
             .unwrap_or(0.0);
@@ -1194,9 +1291,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let (index, _line_no) = if requested >= total {
                         let (_line_no, _) = char_to_linecol(&content, total.saturating_sub(1))
                             .split_once('.')
-                            .map(|(line, _)| {
-                                (line.parse::<usize>().unwrap_or(1), 0usize)
-                            })
+                            .map(|(line, _)| (line.parse::<usize>().unwrap_or(1), 0usize))
                             .unwrap_or((1, 0));
                         let wanted = args[2]
                             .as_str()
@@ -1214,16 +1309,11 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .take(wanted - 1)
                             .map(|line| line.chars().count() + 1)
                             .sum::<usize>();
-                        (
-                            before + line_text.chars().count().saturating_sub(1),
-                            wanted,
-                        )
+                        (before + line_text.chars().count().saturating_sub(1), wanted)
                     } else {
                         let (line_no, _) = char_to_linecol(&content, requested)
                             .split_once('.')
-                            .map(|(line, _)| {
-                                (line.parse::<usize>().unwrap_or(1), 0usize)
-                            })
+                            .map(|(line, _)| (line.parse::<usize>().unwrap_or(1), 0usize))
                             .unwrap_or((1, 0));
                         (requested, line_no)
                     };
@@ -1246,18 +1336,13 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         return Ok(Value::from_str(""));
                     }
                     let (_, _, line_text) = display[number - 1].clone();
-                    let (x, y_base, width, height, ascent) =
-                        match font_measure_text(&effective_option(interp, path, "-font"), &line_text)
-                        {
-                            Some(m) => (1.5, 1.5, m.width, m.linespace, m.ascent),
-                            None => (
-                                3.0,
-                                3.0,
-                                line_text.chars().count() as f64 * 8.0,
-                                18.0,
-                                14.0,
-                            ),
-                        };
+                    let (x, y_base, width, height, ascent) = match font_measure_text(
+                        &effective_option(interp, path, "-font"),
+                        &line_text,
+                    ) {
+                        Some(m) => (1.5, 1.5, m.width, m.linespace, m.ascent),
+                        None => (3.0, 3.0, line_text.chars().count() as f64 * 8.0, 18.0, 14.0),
+                    };
                     let y = y_base + (number - 1) as f64 * height;
                     Ok(list_value([
                         format!("{x:.0}"),
@@ -1928,9 +2013,9 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     })
                     .unwrap_or_default();
                     let entry = with_state(interp, |rt| {
-                        rt.treeviews.get(path).and_then(|tv| {
-                            tv.items.iter().find(|i| i.id == item).cloned()
-                        })
+                        rt.treeviews
+                            .get(path)
+                            .and_then(|tv| tv.items.iter().find(|i| i.id == item).cloned())
                     })
                     .flatten();
                     let Some(entry) = entry else {
@@ -1952,11 +2037,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let slot = treeview_value_slot(&column.unwrap_or_default());
                     let value = match slot {
                         TreeSlot::Text => entry.text,
-                        TreeSlot::Index(at) => entry
-                            .values
-                            .get(at)
-                            .cloned()
-                            .unwrap_or_default(),
+                        TreeSlot::Index(at) => entry.values.get(at).cloned().unwrap_or_default(),
                     };
                     Ok(Value::from_str(&value))
                 }
@@ -1975,19 +2056,17 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         // the widget: nothing (Tk's region names).
                         let (width, height) = requested_size(interp, path);
                         let heading_bottom = 24.0;
-                        return Ok(Value::from_str(if y < 0.0
-                            || x < 0.0
-                            || y > height as f64
-                            || x > width as f64
-                        {
-                            "nothing"
-                        } else if y < heading_bottom {
-                            "heading"
-                        } else if x < 20.0 {
-                            "tree"
-                        } else {
-                            "cell"
-                        }));
+                        return Ok(Value::from_str(
+                            if y < 0.0 || x < 0.0 || y > height as f64 || x > width as f64 {
+                                "nothing"
+                            } else if y < heading_bottom {
+                                "heading"
+                            } else if x < 20.0 {
+                                "tree"
+                            } else {
+                                "cell"
+                            },
+                        ));
                     }
                     // The row under y: rows are 20 px tall from the body
                     // top, in visible order.
@@ -2004,7 +2083,9 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                                 .find(|parent| {
                                                     Some(&parent.id) == item.parent.as_ref()
                                                 })
-                                                .is_some_and(|parent| parent.open && !parent.hidden))
+                                                .is_some_and(|parent| {
+                                                    parent.open && !parent.hidden
+                                                }))
                                 })
                                 .map(|item| item.id.clone())
                                 .collect::<Vec<_>>()
@@ -2072,17 +2153,15 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         let siblings: Vec<String> = tv
                             .items
                             .iter()
-                            .filter(|i| {
-                                i.id != item && i.parent.as_deref() == Some(parent)
-                            })
+                            .filter(|i| i.id != item && i.parent.as_deref() == Some(parent))
                             .map(|i| i.id.clone())
                             .collect();
                         tv.items.retain(|i| i.id != item);
                         let at = match position {
                             "end" => siblings.len(),
-                            position => position
-                                .parse::<usize>()
-                                .unwrap_or_else(|_| siblings.len()),
+                            position => {
+                                position.parse::<usize>().unwrap_or_else(|_| siblings.len())
+                            }
                         };
                         let insert_after = at.min(siblings.len());
                         let at_id = if insert_after == siblings.len() {
@@ -2090,13 +2169,15 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         } else {
                             Some(siblings[insert_after].clone())
                         };
-                        let parent_of = if parent == "" { None } else { Some(parent.to_string()) };
+                        let parent_of = if parent == "" {
+                            None
+                        } else {
+                            Some(parent.to_string())
+                        };
                         let mut moved = entry;
                         moved.parent = parent_of;
                         moved.hidden = false;
-                        match at_id.and_then(|id| {
-                            tv.items.iter().position(|i| i.id == id)
-                        }) {
+                        match at_id.and_then(|id| tv.items.iter().position(|i| i.id == id)) {
                             Some(at) => tv.items.insert(at, moved),
                             None => {
                                 // After the parent's last child, or at the
@@ -2119,10 +2200,8 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::empty())
                 }
                 "detach" => {
-                    let items: Vec<String> = args[2..]
-                        .iter()
-                        .map(|v| v.as_str().to_string())
-                        .collect();
+                    let items: Vec<String> =
+                        args[2..].iter().map(|v| v.as_str().to_string()).collect();
                     with_state_mut(interp, |rt| {
                         let Some(tv) = rt.treeviews.get_mut(path) else {
                             return Err(bad_window(path));
@@ -2174,8 +2253,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let column = args[2].as_str();
                     let exists = with_state(interp, |rt| {
                         rt.treeviews.get(path).is_some_and(|tv| {
-                            column == "#0"
-                                || tv.columns.iter().any(|name| *name == column)
+                            column == "#0" || tv.columns.iter().any(|name| *name == column)
                         })
                     })
                     .unwrap_or(false);
@@ -2218,11 +2296,9 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             }
                         };
                         let mut before = 0i64;
-                        if tv
-                            .column_options
-                            .get("#0")
-                            .is_none_or(|options| options.get("-hide").map(|h| h != "1").unwrap_or(true))
-                        {
+                        if tv.column_options.get("#0").is_none_or(|options| {
+                            options.get("-hide").map(|h| h != "1").unwrap_or(true)
+                        }) {
                             before += width_of("#0");
                         }
                         for slot in 1.. {
@@ -2296,9 +2372,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                         || tv
                                             .items
                                             .iter()
-                                            .find(|parent| {
-                                                Some(&parent.id) == item.parent.as_ref()
-                                            })
+                                            .find(|parent| Some(&parent.id) == item.parent.as_ref())
                                             .is_some_and(|parent| parent.open && !parent.hidden))
                             })
                             .collect();
@@ -2324,11 +2398,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     })
                     .unwrap_or(false);
                     if args.len() == 2 {
-                        return Ok(Value::from_str(if disabled {
-                            "disabled"
-                        } else {
-                            ""
-                        }));
+                        return Ok(Value::from_str(if disabled { "disabled" } else { "" }));
                     }
                     let spec = args[2].as_str();
                     let mut disable = disabled;
@@ -2338,9 +2408,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             "!disabled" => disable = false,
                             "" => {}
                             other => {
-                                return Err(generic(format!(
-                                    "Invalid state name {other}"
-                                )));
+                                return Err(generic(format!("Invalid state name {other}")));
                             }
                         }
                     }
@@ -2372,9 +2440,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             "!disabled" => all &= wanted != disabled,
                             "" => {}
                             other => {
-                                return Err(generic(format!(
-                                    "Invalid state name {other}"
-                                )));
+                                return Err(generic(format!("Invalid state name {other}")));
                             }
                         }
                     }
@@ -3303,7 +3369,9 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
                 let text = text_of("-text");
                 font_measure_text(&opt("-font"), &text)
                     .map(|m| m.width.round() as i64)
-                    .unwrap_or_else(|| text.chars().count().max(1) as i64 * char_width(&opt("-font")) as i64)
+                    .unwrap_or_else(|| {
+                        text.chars().count().max(1) as i64 * char_width(&opt("-font")) as i64
+                    })
             }
             _ => 0,
         };
@@ -3382,9 +3450,7 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
                     (natural, 24)
                 }
             }
-            WidgetKind::Button | WidgetKind::Menubutton => {
-                (text_units.max(1) + 14, 24)
-            }
+            WidgetKind::Button | WidgetKind::Menubutton => (text_units.max(1) + 14, 24),
             WidgetKind::Checkbutton | WidgetKind::Radiobutton => {
                 // Tk adds the indicator (~20 px) beside the text.
                 (text_units.max(1) + 22, 24)
@@ -5244,10 +5310,7 @@ fn font_options(interp: &Interp, name: &str) -> Option<BTreeMap<String, String>>
         if rt.deleted_fonts.contains(name) {
             return None;
         }
-        rt.fonts
-            .get(name)
-            .cloned()
-            .or_else(|| standard_font(name))
+        rt.fonts.get(name).cloned().or_else(|| standard_font(name))
     })
     .flatten()
 }
@@ -5272,7 +5335,9 @@ fn font_spec_of(interp: &Interp, spec: &str) -> Option<FontSpec> {
         return Some(FontSpec {
             family: options.get("-family").cloned().unwrap_or_default(),
             size: number("-size").unwrap_or(0.0),
-            bold: options.get("-weight").is_some_and(|weight| weight == "bold"),
+            bold: options
+                .get("-weight")
+                .is_some_and(|weight| weight == "bold"),
             italic: options.get("-slant").is_some_and(|slant| slant == "italic"),
             underline: flag("-underline"),
             overstrike: flag("-overstrike"),
@@ -5323,8 +5388,14 @@ fn parse_font_description(spec: &str) -> FontSpec {
             size: number("-size").unwrap_or(0.0),
             bold: text("-weight").eq_ignore_ascii_case("bold"),
             italic: text("-slant").eq_ignore_ascii_case("italic"),
-            underline: !matches!(text("-underline").as_str(), "" | "0" | "false" | "no" | "off"),
-            overstrike: !matches!(text("-overstrike").as_str(), "" | "0" | "false" | "no" | "off"),
+            underline: !matches!(
+                text("-underline").as_str(),
+                "" | "0" | "false" | "no" | "off"
+            ),
+            overstrike: !matches!(
+                text("-overstrike").as_str(),
+                "" | "0" | "false" | "no" | "off"
+            ),
         };
     }
     // Tk's styles follow the size. Before it a word is the family's,
@@ -5332,7 +5403,14 @@ fn parse_font_description(spec: &str) -> FontSpec {
     // are read as styles there ("Courier bold").
     let style = |word: &str, after_size: bool| {
         let names: &[&str] = if after_size {
-            &["normal", "bold", "roman", "italic", "underline", "overstrike"]
+            &[
+                "normal",
+                "bold",
+                "roman",
+                "italic",
+                "underline",
+                "overstrike",
+            ]
         } else {
             &["normal", "bold", "italic", "underline", "overstrike"]
         };
@@ -5831,24 +5909,28 @@ const STANDARD_FONTS: [&str; 9] = [
 
 fn standard_font(name: &str) -> Option<BTreeMap<String, String>> {
     let (family, size, weight) = match name {
-        "TkDefaultFont" | "TkTextFont" | "TkMenuFont" | "TkIconFont" => ("sans-serif", "10", "normal"),
+        "TkDefaultFont" | "TkTextFont" | "TkMenuFont" | "TkIconFont" => {
+            ("sans-serif", "10", "normal")
+        }
         "TkFixedFont" => ("monospace", "10", "normal"),
         "TkHeadingFont" => ("sans-serif", "10", "bold"),
         "TkCaptionFont" => ("sans-serif", "12", "bold"),
         "TkSmallCaptionFont" | "TkTooltipFont" => ("sans-serif", "9", "normal"),
         _ => return None,
     };
-    Some([
-        ("-family", family),
-        ("-size", size),
-        ("-weight", weight),
-        ("-slant", "roman"),
-        ("-underline", "0"),
-        ("-overstrike", "0"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect())
+    Some(
+        [
+            ("-family", family),
+            ("-size", size),
+            ("-weight", weight),
+            ("-slant", "roman"),
+            ("-underline", "0"),
+            ("-overstrike", "0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect(),
+    )
 }
 
 /// Whether `name` is a user-created or standard named font (as opposed to
@@ -5873,8 +5955,16 @@ fn font_actual_values(interp: &Interp, spec: &str) -> Vec<String> {
     vec![
         family,
         font_points(font.size).round().to_string(),
-        if font.bold { "bold".to_string() } else { "normal".to_string() },
-        if font.italic { "italic".to_string() } else { "roman".to_string() },
+        if font.bold {
+            "bold".to_string()
+        } else {
+            "normal".to_string()
+        },
+        if font.italic {
+            "italic".to_string()
+        } else {
+            "roman".to_string()
+        },
         on(font.underline).to_string(),
         on(font.overstrike).to_string(),
     ]
@@ -5989,16 +6079,40 @@ fn ttk_theme_builtin(theme: &str, style: &str, option: &str) -> Option<String> {
     let value = match (style, option) {
         ("TButton", "-padding") => button_pad,
         ("TButton", "-background") => colors,
-        ("TButton", "-foreground") => if theme == "default" { "#000000" } else { "black" },
+        ("TButton", "-foreground") => {
+            if theme == "default" {
+                "#000000"
+            } else {
+                "black"
+            }
+        }
         ("TButton", "-borderwidth") => borders,
         ("TLabel", "-background") => colors,
-        ("TLabel", "-foreground") => if theme == "default" { "#000000" } else { "black" },
+        ("TLabel", "-foreground") => {
+            if theme == "default" {
+                "#000000"
+            } else {
+                "black"
+            }
+        }
         ("TLabel", "-borderwidth") => borders,
         ("TEntry", "-padding") => entry_pad,
         ("TEntry", "-background") => colors,
-        ("TEntry", "-foreground") => if theme == "default" { "#000000" } else { "black" },
+        ("TEntry", "-foreground") => {
+            if theme == "default" {
+                "#000000"
+            } else {
+                "black"
+            }
+        }
         ("TFrame", "-background") => colors,
-        ("TFrame", "-foreground") => if theme == "default" { "#000000" } else { "black" },
+        ("TFrame", "-foreground") => {
+            if theme == "default" {
+                "#000000"
+            } else {
+                "black"
+            }
+        }
         _ => "",
     };
     (!value.is_empty()).then(|| value.to_string())
@@ -6281,7 +6395,12 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             match args[1].as_str() {
-                "names" => Ok(list_value(TTK_THEMES.iter().map(|name| name.to_string()).collect::<Vec<_>>())),
+                "names" => Ok(list_value(
+                    TTK_THEMES
+                        .iter()
+                        .map(|name| name.to_string())
+                        .collect::<Vec<_>>(),
+                )),
                 "current" => Ok(Value::from_str(&ttk_active_theme(_interp))),
                 "use" if args.len() == 2 => Ok(Value::from_str(&ttk_active_theme(_interp))),
                 "use" => {
@@ -7563,8 +7682,7 @@ fn selection_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     rt.selection_window = None;
                 }
                 // A cleared selection has no data: the handlers go with it.
-                rt.selection_handlers
-                    .retain(|key, _| key.0 != selection);
+                rt.selection_handlers.retain(|key, _| key.0 != selection);
             });
             Ok(Value::empty())
         }
@@ -8316,8 +8434,16 @@ fn photo_size(image: &PhotoImage) -> (i64, i64) {
         return (image.pixel_w, image.pixel_h);
     }
     (
-        if image.width > 0 { image.width } else { image.natural.0 },
-        if image.height > 0 { image.height } else { image.natural.1 },
+        if image.width > 0 {
+            image.width
+        } else {
+            image.natural.0
+        },
+        if image.height > 0 {
+            image.height
+        } else {
+            image.natural.1
+        },
     )
 }
 
@@ -8369,9 +8495,9 @@ fn photo_over(dst: &mut [u8], src: [u8; 4]) {
         dst.copy_from_slice(&[0, 0, 0, 0]);
     } else {
         for channel in 0..3 {
-            dst[channel] =
-                ((u32::from(src[channel]) * sa + u32::from(dst[channel]) * da * (255 - sa) / 255)
-                    / oa) as u8;
+            dst[channel] = ((u32::from(src[channel]) * sa
+                + u32::from(dst[channel]) * da * (255 - sa) / 255)
+                / oa) as u8;
         }
         dst[3] = oa.min(255) as u8;
     }
@@ -8384,11 +8510,12 @@ fn photo_sync_pixels(image: &mut PhotoImage) {
         return;
     }
     image.natural = (image.pixel_w, image.pixel_h);
-    let png = png_encode(image.pixel_w.max(0) as u32, image.pixel_h.max(0) as u32, &image.pixels);
-    image.source = format!(
-        "data:image/png;base64,{}",
-        encode_base64(&png)
+    let png = png_encode(
+        image.pixel_w.max(0) as u32,
+        image.pixel_h.max(0) as u32,
+        &image.pixels,
     );
+    image.source = format!("data:image/png;base64,{}", encode_base64(&png));
 }
 
 /// Grows the pixel array to include the rectangle, transparent-filled.
@@ -8417,7 +8544,11 @@ fn crc32(data: &[u8]) -> u32 {
     for (i, entry) in table.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *entry = c;
     }
@@ -8538,10 +8669,7 @@ fn png_encode(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// A photo image's reported size.
 pub fn image_dimensions(name: &str) -> Option<(i64, i64)> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
-        rt.images.get(name).map(photo_size)
-    })
-    .flatten()
+    with_state(unsafe { &*ptr }, |rt| rt.images.get(name).map(photo_size)).flatten()
 }
 
 /// Re-reads a photo's configured source: its intrinsic size and the
@@ -8563,7 +8691,8 @@ fn photo_refresh(image: &mut PhotoImage) -> Result<()> {
     } else if !data.is_empty() {
         if let Some(rest) = data.strip_prefix("data:") {
             let payload = rest.splitn(2, ',').nth(1).unwrap_or("");
-            decode_base64_payload(payload).ok_or_else(|| generic("couldn't recognize image data"))?
+            decode_base64_payload(payload)
+                .ok_or_else(|| generic("couldn't recognize image data"))?
         } else if image_intrinsic_size(data.as_bytes()).is_some() {
             data.as_bytes().to_vec()
         } else {
@@ -9243,16 +9372,14 @@ pub fn menu_bar_path() -> Option<String> {
 /// Whether `index` is selectable for keyboard focus (not a separator and
 /// not disabled).
 fn menu_item_focusable(menu: &Menu, index: usize) -> bool {
-    menu.items
-        .get(index)
-        .is_some_and(|item| {
-            item.kind != "separator"
-                && item
-                    .options
-                    .get("-state")
-                    .map(|state| state != "disabled")
-                    .unwrap_or(true)
-        })
+    menu.items.get(index).is_some_and(|item| {
+        item.kind != "separator"
+            && item
+                .options
+                .get("-state")
+                .map(|state| state != "disabled")
+                .unwrap_or(true)
+    })
 }
 
 /// The keyboard focus of the open cascade, for the renderer's highlight.
@@ -9573,8 +9700,8 @@ fn event_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // this model reads: -when, -data, -above,
                     // -borderwidth, -override, -place, -root, -subwindow,
                     // -warp, -window.
-                    "-when" | "-data" | "-above" | "-borderwidth" | "-override"
-                    | "-place" | "-root" | "-subwindow" | "-warp" | "-window" => {}
+                    "-when" | "-data" | "-above" | "-borderwidth" | "-override" | "-place"
+                    | "-root" | "-subwindow" | "-warp" | "-window" => {}
                     other => {
                         return Err(generic(format!(
                             "bad option \"{other}\": must be -when, -above, -borderwidth, -button, -count, -data, -delta, -detail, -focus, -height, -keycode, -keysym, -mode, -override, -place, -root, -rootx, -rooty, -sendevent, -serial, -state, -subwindow, -time, -warp, -width, -window, -x, or -y"
@@ -11390,9 +11517,9 @@ pub fn treeview_has_column(path: &str, column: &str) -> bool {
     };
     let interp = unsafe { &*ptr };
     with_state(interp, |rt| {
-        rt.treeviews.get(path).is_some_and(|tv| {
-            column == "#0" || tv.columns.iter().any(|name| *name == column)
-        })
+        rt.treeviews
+            .get(path)
+            .is_some_and(|tv| column == "#0" || tv.columns.iter().any(|name| *name == column))
     })
     .unwrap_or(false)
 }
@@ -13512,9 +13639,8 @@ pub fn canvas_snapshot(path: &str) -> Option<CanvasState> {
 /// A `text` tag option's Tk default, reported by `tag cget` when unset.
 fn text_tag_default(option: &str) -> &'static str {
     match option {
-        "-borderwidth" | "-lmargin1" | "-lmargin2" | "-rmargin" | "-spacing1"
-        | "-spacing2" | "-spacing3" | "-offset" | "-overstrike" | "-underline"
-        | "-elide" | "-wrap" => "0",
+        "-borderwidth" | "-lmargin1" | "-lmargin2" | "-rmargin" | "-spacing1" | "-spacing2"
+        | "-spacing3" | "-offset" | "-overstrike" | "-underline" | "-elide" | "-wrap" => "0",
         "-justify" => "left",
         "-relief" => "raised",
         "-tabstyle" => "tabular",
@@ -14050,20 +14176,14 @@ fn text_elided_ranges(interp: &Interp, path: &str, content: &str) -> Vec<(usize,
             .get(path)
             .map(|tags| {
                 tags.iter()
-                    .filter(|(_, tag)| {
-                        tag.options
-                            .get("-elide")
-                            .is_some_and(|value| truthy(value))
-                    })
+                    .filter(|(_, tag)| tag.options.get("-elide").is_some_and(|value| truthy(value)))
                     .flat_map(|(_, tag)| tag.ranges.iter().copied())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
     })
     .unwrap_or_default();
-    ranges.retain(|(start, end)| {
-        *start < content.chars().count() && end > start
-    });
+    ranges.retain(|(start, end)| *start < content.chars().count() && end > start);
     ranges
 }
 
@@ -14072,11 +14192,7 @@ fn text_elided_ranges(interp: &Interp, path: &str, content: &str) -> Vec<(usize,
 /// width (`-width` characters measured with the "0" advance), breaking
 /// words at spaces (`word`), anywhere (`char`) or never (`none`); a word
 /// wider than the line stands alone, as Tk's does.
-fn text_display_lines(
-    interp: &Interp,
-    path: &str,
-    content: &str,
-) -> Vec<(usize, usize, String)> {
+fn text_display_lines(interp: &Interp, path: &str, content: &str) -> Vec<(usize, usize, String)> {
     let font = effective_option(interp, path, "-font");
     let wrap = effective_option(interp, path, "-wrap");
     let chars_w = effective_option(interp, path, "-width")
@@ -14129,8 +14245,7 @@ fn text_display_lines(
                     while index < logical_chars && chars[index] != ' ' {
                         index += 1;
                     }
-                    let word_w =
-                        measure(&chars[begin..index].iter().collect::<String>());
+                    let word_w = measure(&chars[begin..index].iter().collect::<String>());
                     let space_w = if line_at == begin { 0.0 } else { measure(" ") };
                     if line_at != begin && line_width + space_w + word_w > width_px {
                         // The line ends before the space that precedes
@@ -14310,9 +14425,7 @@ fn text_search(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
     if !include_elided && !matches.is_empty() {
         let elided = text_elided_ranges(interp, path, &content);
         if !elided.is_empty() {
-            matches.retain(|(start, end)| {
-                !elided.iter().any(|(a, b)| *start < *b && *a < *end)
-            });
+            matches.retain(|(start, end)| !elided.iter().any(|(a, b)| *start < *b && *a < *end));
         }
     }
     if let Some(var) = count_var {
@@ -15850,11 +15963,11 @@ mod tests {
 
     /// A 1x1 transparent PNG, for photo sources that must really exist.
     const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
-        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
-        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
-        0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
     /// Writes [`TINY_PNG`] to the temp dir, as a forward-slash path Tcl can
@@ -15900,11 +16013,17 @@ mod tests {
             font("{Nimbus Roman} 12 roman"),
             ("Nimbus Roman".to_string(), 12.0, false)
         );
-        assert_eq!(font("Helvetica 12 roman"), ("Helvetica".to_string(), 12.0, false));
+        assert_eq!(
+            font("Helvetica 12 roman"),
+            ("Helvetica".to_string(), 12.0, false)
+        );
 
         // Negative sizes are pixels: 16 px is 12 pt at 96 dpi; zero is the
         // default size.
-        assert_eq!(font("Helvetica -16"), ("Helvetica".to_string(), 12.0, false));
+        assert_eq!(
+            font("Helvetica -16"),
+            ("Helvetica".to_string(), 12.0, false)
+        );
         assert_eq!(font("Helvetica 0"), ("Helvetica".to_string(), 12.0, false));
 
         // The option-list form, and named fonts, with the same size rule.
@@ -15921,10 +16040,7 @@ mod tests {
         let mut i = Interp::new();
         install(&mut i);
         // Without a measurer the size-based approximations hold.
-        assert_eq!(
-            eval(&mut i, "font measure {Helvetica 10} abc"),
-            "18"
-        );
+        assert_eq!(eval(&mut i, "font measure {Helvetica 10} abc"), "18");
         assert_eq!(eval(&mut i, "font metrics {Helvetica 10} -ascent"), "8");
 
         // A measurer replaces them everywhere: queries, canvas geometry.
@@ -15963,14 +16079,19 @@ mod tests {
         assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -linespace"), "10");
         let metrics = eval(&mut i, "font metrics {Helvetica 8}");
         assert!(
-            metrics.contains("-ascent 8") && metrics.contains("-descent 2")
-                && metrics.contains("-linespace 10") && metrics.contains("-fixed 0"),
+            metrics.contains("-ascent 8")
+                && metrics.contains("-descent 2")
+                && metrics.contains("-linespace 10")
+                && metrics.contains("-fixed 0"),
             "{metrics}"
         );
         // Fixed pitch is narrow and wide glyphs advancing alike, not one
         // glyph repeating linearly (which every font does).
         assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -fixed"), "0");
-        assert_eq!(eval(&mut i, "font metrics {{DejaVu Sans Mono} 8} -fixed"), "1");
+        assert_eq!(
+            eval(&mut i, "font metrics {{DejaVu Sans Mono} 8} -fixed"),
+            "1"
+        );
         assert_eq!(eval(&mut i, "font measure {Helvetica 10} iW"), "20");
         assert_eq!(eval(&mut i, "font measure {Helvetica 10} WW"), "30");
 
@@ -15980,7 +16101,10 @@ mod tests {
         // Canvas text bboxes measure their longest line (Tk rounds the
         // bounds outwards).
         eval(&mut i, "canvas .c -width 300 -height 200");
-        let id = eval(&mut i, ".c create text 50 50 -text abcd -font {Helvetica 10}");
+        let id = eval(
+            &mut i,
+            ".c create text 50 50 -text abcd -font {Helvetica 10}",
+        );
         // Tk's text bounds extend one device pixel horizontally.
         assert_eq!(eval(&mut i, &format!(".c bbox {id}")), "29 43 71 57");
         eval(&mut i, &format!(".c itemconfigure {id} -text {{a\nbc}}"));
@@ -16090,7 +16214,11 @@ mod tests {
         assert_eq!(lines.last().unwrap().1, content.chars().count());
         for (start, end, text) in &lines {
             assert_eq!(
-                content.chars().skip(*start).take(end - start).collect::<String>(),
+                content
+                    .chars()
+                    .skip(*start)
+                    .take(end - start)
+                    .collect::<String>(),
                 *text
             );
         }
@@ -16152,7 +16280,10 @@ mod tests {
         eval(&mut i, "toplevel .a; toplevel .b");
 
         // attributes: defaults, get, set with clamping and bools.
-        assert_eq!(eval(&mut i, "wm attributes .a"), "-alpha 1.0 -fullscreen 0 -topmost 0 -type 0 -zoomed 0 -modified 0 -toolwindow 0");
+        assert_eq!(
+            eval(&mut i, "wm attributes .a"),
+            "-alpha 1.0 -fullscreen 0 -topmost 0 -type 0 -zoomed 0 -modified 0 -toolwindow 0"
+        );
         assert_eq!(eval(&mut i, "wm attributes .a -alpha"), "1.0");
         eval(&mut i, "wm attributes .a -alpha 0.5");
         assert_eq!(eval(&mut i, "wm attributes .a -alpha"), "0.5");
@@ -16259,7 +16390,10 @@ mod tests {
         // same bytes on disk.
         let png = eval(&mut i, "p data -format png -from 0 0 2 2");
         let png_bytes = decode_base64_payload(&png).unwrap();
-        eprintln!("PROBE decoded={:?}", decode_stored_png(&png_bytes).map(|(w,h,_)|(w,h)));
+        eprintln!(
+            "PROBE decoded={:?}",
+            decode_stored_png(&png_bytes).map(|(w, h, _)| (w, h))
+        );
         eval(&mut i, &format!("image create photo t -data {png}"));
         assert_eq!(eval(&mut i, "image width t"), "2");
         assert_eq!(eval(&mut i, "t get 0 1"), "0 0 255");
@@ -16280,7 +16414,10 @@ mod tests {
         assert_eq!(eval(&mut i, "p transparency get 0 0"), "1");
         eval(&mut i, "p put {{#ff0000 #ffffff}}");
         let gray = eval(&mut i, "p data -grayscale 1 -from 0 0 2 1");
-        assert!(gray.contains("#5f0000") || gray.contains("#5f"), "red luma 0x5f in {gray}");
+        assert!(
+            gray.contains("#5f0000") || gray.contains("#5f"),
+            "red luma 0x5f in {gray}"
+        );
     }
 
     #[test]
@@ -16306,7 +16443,9 @@ mod tests {
         };
         assert_eq!(bmp, Some((5, 9)));
         let jpeg = {
-            let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+            let mut b = vec![
+                0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00,
+            ];
             b.extend_from_slice(&[0u8; 13]);
             // SOI, APP0 with a 16-byte segment, then SOF0: h=11 w=22.
             b.extend_from_slice(&[0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x0b, 0x00, 0x16]);
@@ -16325,7 +16464,10 @@ mod tests {
         assert_eq!(eval(&mut i, "t cget -file"), png);
 
         // -width/-height override the report; cget keeps what was configured.
-        eval(&mut i, &format!("image create photo c -file {{{png}}} -width 9 -height 8"));
+        eval(
+            &mut i,
+            &format!("image create photo c -file {{{png}}} -width 9 -height 8"),
+        );
         assert_eq!(eval(&mut i, "image width c"), "9");
         assert_eq!(eval(&mut i, "c height"), "8");
         assert_eq!(eval(&mut i, "c cget -width"), "9");
@@ -16344,7 +16486,10 @@ mod tests {
         );
 
         // A full data: URI passes through.
-        eval(&mut i, &format!("image create photo u -data {{{}}}", uri_of(&b64)));
+        eval(
+            &mut i,
+            &format!("image create photo u -data {{{}}}", uri_of(&b64)),
+        );
         assert_eq!(eval(&mut i, "image width u"), "1");
         assert_eq!(eval(&mut i, "u cget -data"), uri_of(&b64));
 
@@ -16380,7 +16525,6 @@ mod tests {
     fn uri_of(b64: &str) -> String {
         format!("data:image/png;base64,{b64}")
     }
-
 
     #[test]
     fn widget_creation_configure_cget() {
@@ -17569,7 +17713,11 @@ mod tests {
         assert_eq!(eval(&mut i, "tk_dialog .d T M {} {}"), "0");
         set_dialog_handler(choose_second);
         assert_eq!(eval(&mut i, "tk_dialog .d Title Text {} 0 Yes No"), "1");
-        let request = LAST_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
+        let request = LAST_DIALOG
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .unwrap();
         assert_eq!(request.title, "Title");
         assert_eq!(request.message, "Text");
         assert_eq!(request.buttons, vec!["Yes", "No"]);
@@ -17592,7 +17740,11 @@ mod tests {
             ),
             "#0000ff"
         );
-        let request = LAST_COLOR_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
+        let request = LAST_COLOR_DIALOG
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .unwrap();
         assert_eq!(request.title, "Pick");
         assert_eq!(request.initial, "#ff0000");
         assert_eq!(request.parent, ".");
@@ -17615,7 +17767,11 @@ mod tests {
             ),
             "/tmp/a.txt"
         );
-        let request = LAST_FILE_DIALOG.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
+        let request = LAST_FILE_DIALOG
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .unwrap();
         assert_eq!(request.kind, FileDialogKind::Open);
         assert_eq!(request.title, "T");
         assert_eq!(request.initial_dir, "/tmp");
@@ -17689,7 +17845,11 @@ mod tests {
             ),
             "no"
         );
-        let request = LAST_MESSAGE_BOX.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap();
+        let request = LAST_MESSAGE_BOX
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .unwrap();
         assert_eq!(request.kind, "yesno");
         assert_eq!(request.title, "T");
         assert_eq!(request.message, "M");
@@ -18659,7 +18819,9 @@ mod png_probe {
 
     #[test]
     fn probe_png_roundtrip() {
-        let rgba = vec![255u8, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 250, 0, 0, 128];
+        let rgba = vec![
+            255u8, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 250, 0, 0, 128,
+        ];
         let png = png_encode(2, 2, &rgba);
         eprintln!("PROBE sig={:?}", &png[..8]);
         let mut at = 8;
@@ -18668,7 +18830,13 @@ mod png_probe {
             eprintln!("PROBE chunk kind={:?} len={len}", &png[at + 4..at + 8]);
             at += 12 + len;
         }
-        eprintln!("PROBE decode={:?}", decode_stored_png(&png).map(|(w, h, _)| (w, h)));
-        assert_eq!(decode_stored_png(&png).map(|(w, h, _)| (w, h)), Some((2, 2)));
+        eprintln!(
+            "PROBE decode={:?}",
+            decode_stored_png(&png).map(|(w, h, _)| (w, h))
+        );
+        assert_eq!(
+            decode_stored_png(&png).map(|(w, h, _)| (w, h)),
+            Some((2, 2))
+        );
     }
 }

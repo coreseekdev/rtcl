@@ -1087,7 +1087,8 @@ const SCALE_OPTIONS: &[&str] = &[
     "-to",
     "-troughcolor",
     "-variable",
-    "-width",    "-value",
+    "-width",
+    "-value",
 ];
 
 const TEXT_OPTIONS: &[&str] = &[

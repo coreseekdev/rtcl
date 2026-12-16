@@ -76,13 +76,12 @@ pub(crate) fn op_word_91(w: &str) -> String {
             return f.to_string();
         }
         if rest == "1Imm" || rest == "4Imm" {
-// perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
+            // perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
             return format!("{}Imm", f);
         }
     }
     w.to_string()
 }
-
 
 impl ErrorStack {
     fn new() -> Self {
@@ -409,11 +408,7 @@ impl ErrorState {
         std::mem::take(&mut self.err_expr_origin)
     }
     /// Save the log-event fields around a nested evaluation window.
-    pub(crate) fn save_log_state(
-        &mut self,
-        with_subst: bool,
-        with_raised: bool,
-    ) -> SavedLogState {
+    pub(crate) fn save_log_state(&mut self, with_subst: bool, with_raised: bool) -> SavedLogState {
         SavedLogState {
             info: self.err_info.take(),
             fresh: std::mem::take(&mut self.err_fresh),

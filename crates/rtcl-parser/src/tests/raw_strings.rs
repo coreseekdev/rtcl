@@ -67,7 +67,11 @@ fn raw_recognized_only_at_word_start_and_after_expand() {
 #[test]
 fn trailing_garbage_and_unclosed_errors() {
     let err = parse_with_options("set x \"\"\"a\"\"\"x", RAW).unwrap_err();
-    assert!(err.message.contains("extra characters after close-raw-string"), "{err:?}");
+    assert!(
+        err.message
+            .contains("extra characters after close-raw-string"),
+        "{err:?}"
+    );
     assert!(!err.incomplete);
 
     let err = parse_with_options("set x \"\"\"abc", RAW).unwrap_err();
@@ -76,7 +80,10 @@ fn trailing_garbage_and_unclosed_errors() {
     assert_eq!(err.offset, 6);
 
     let err = parse_with_options("set x \"\"\"abc", ParseOptions::default()).unwrap_err();
-    assert!(err.message.contains("close-quote") || err.message.contains("extra characters"), "{err:?}");
+    assert!(
+        err.message.contains("close-quote") || err.message.contains("extra characters"),
+        "{err:?}"
+    );
 }
 
 #[test]

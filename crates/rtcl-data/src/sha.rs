@@ -64,18 +64,14 @@ mod tests {
     #[test]
     fn cmd_sha1_happy_path() {
         let mut i = rtcl_core::interp::Interp::new();
-        let v = cmd_sha1(&mut i, &[
-            Value::from_str("sha1"), Value::from_str("abc"),
-        ]).unwrap();
+        let v = cmd_sha1(&mut i, &[Value::from_str("sha1"), Value::from_str("abc")]).unwrap();
         assert_eq!(v.as_str(), "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 
     #[test]
     fn cmd_sha256_happy_path() {
         let mut i = rtcl_core::interp::Interp::new();
-        let v = cmd_sha256(&mut i, &[
-            Value::from_str("sha256"), Value::from_str("abc"),
-        ]).unwrap();
+        let v = cmd_sha256(&mut i, &[Value::from_str("sha256"), Value::from_str("abc")]).unwrap();
         assert_eq!(
             v.as_str(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -86,9 +82,15 @@ mod tests {
     fn cmd_sha_arity_errors() {
         let mut i = rtcl_core::interp::Interp::new();
         assert!(cmd_sha1(&mut i, &[Value::from_str("sha1")]).is_err());
-        assert!(cmd_sha1(&mut i, &[
-            Value::from_str("sha1"), Value::from_str("a"), Value::from_str("b"),
-        ]).is_err());
+        assert!(cmd_sha1(
+            &mut i,
+            &[
+                Value::from_str("sha1"),
+                Value::from_str("a"),
+                Value::from_str("b"),
+            ]
+        )
+        .is_err());
         assert!(cmd_sha256(&mut i, &[Value::from_str("sha256")]).is_err());
     }
 }

@@ -6,14 +6,14 @@
 
 use crate::abi::{self, code};
 use crate::classic::compile_cached;
-use crate::exec::Host;
-use crate::exec;
-use crate::emit;
-use crate::fast::shared::{
-    sh_binary_op, sh_bool_test, sh_call_dispatch, sh_fail, sh_get_var,
-    sh_incr_var, sh_proc_exit_frame, sh_rc_to_i64, sh_set_var, sh_sync_var,
-};
 use crate::classic::PoolKey;
+use crate::emit;
+use crate::exec;
+use crate::exec::Host;
+use crate::fast::shared::{
+    sh_binary_op, sh_bool_test, sh_call_dispatch, sh_fail, sh_get_var, sh_incr_var,
+    sh_proc_exit_frame, sh_rc_to_i64, sh_set_var, sh_sync_var,
+};
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
 use rtcl_ir::ByteCode;
@@ -93,11 +93,7 @@ fn retire_host(ptr: usize) {
         let Some(store) = cell.as_ref() else { return };
         let h = store.data();
         let owner = h.sh.interp as usize;
-        let hit = h
-            .sh
-            .slots
-            .keys()
-            .any(|k| k.0 == owner && k.1 == ptr);
+        let hit = h.sh.slots.keys().any(|k| k.0 == owner && k.1 == ptr);
         if hit {
             *cell = None;
         }
@@ -171,7 +167,10 @@ fn fast_read_words(c: &mut wasmi::Caller<'_, FastHost>, base: i32, n: i32) -> Ve
 /// fast 共享 Store 的 linker：per-instance 重建（闭包注册一次/proc，
 /// 冷）；共享 memory/table/fuel/epoch/caching/cur_proc/fast_depth 的同
 /// 一句柄 + 每实例独立 site_cache_base（初值 = 本 slot 的缓存段基）。
-fn fast_linker<C: wasmi::AsContextMut<Data = FastHost>>(store: &mut C, site_cache_base: i32) -> wasmi::Linker<FastHost> {
+fn fast_linker<C: wasmi::AsContextMut<Data = FastHost>>(
+    store: &mut C,
+    site_cache_base: i32,
+) -> wasmi::Linker<FastHost> {
     use wasmi::{Caller, Extern, Linker, Val};
     let (engine, memory, table, g_fuel, g_epoch, g_caching, g_cur, g_depth) = {
         let ctx = store.as_context();
@@ -188,235 +187,437 @@ fn fast_linker<C: wasmi::AsContextMut<Data = FastHost>>(store: &mut C, site_cach
         )
     };
     let mut linker = <Linker<FastHost>>::new(&engine);
-    linker.define("rtcl", "memory", Extern::Memory(memory)).unwrap();
+    linker
+        .define("rtcl", "memory", Extern::Memory(memory))
+        .unwrap();
     linker.define("rtcl", "funs", Extern::Table(table)).unwrap();
-    linker.define("rtcl", "fuel", Extern::Global(g_fuel.clone())).unwrap();
-    linker.define("rtcl", "epoch", Extern::Global(g_epoch.clone())).unwrap();
-    linker.define("rtcl", "caching", Extern::Global(g_caching)).unwrap();
-    linker.define("rtcl", "cur_proc", Extern::Global(g_cur)).unwrap();
-    linker.define("rtcl", "fast_depth", Extern::Global(g_depth)).unwrap();
+    linker
+        .define("rtcl", "fuel", Extern::Global(g_fuel.clone()))
+        .unwrap();
+    linker
+        .define("rtcl", "epoch", Extern::Global(g_epoch.clone()))
+        .unwrap();
+    linker
+        .define("rtcl", "caching", Extern::Global(g_caching))
+        .unwrap();
+    linker
+        .define("rtcl", "cur_proc", Extern::Global(g_cur))
+        .unwrap();
+    linker
+        .define("rtcl", "fast_depth", Extern::Global(g_depth))
+        .unwrap();
     let g_dirty = {
         let ctx = store.as_context();
         ctx.data().o_dirty.clone().expect("fast store init")
     };
-    linker.define("rtcl", "dirty", Extern::Global(g_dirty)).unwrap();
-    let g_scb = wasmi::Global::new(&mut *store, Val::I32(site_cache_base), wasmi::Mutability::Var);
-    linker.define("rtcl", "site_cache_base", Extern::Global(g_scb)).unwrap();
+    linker
+        .define("rtcl", "dirty", Extern::Global(g_dirty))
+        .unwrap();
+    let g_scb = wasmi::Global::new(
+        &mut *store,
+        Val::I32(site_cache_base),
+        wasmi::Mutability::Var,
+    );
+    linker
+        .define("rtcl", "site_cache_base", Extern::Global(g_scb))
+        .unwrap();
 
     // ── 宿主路由（热路径不触达；冷路径经 cur_proc 路由到 per-proc Host ──
-    linker.func_wrap("rtcl", "unbox_int", |mut c: Caller<'_, FastHost>, h: i32| -> (i32, i64) {
-        let cur = read_cur(&mut c);
-        c.data_mut().sh.hosts[cur].unbox_int_raw(h)
-    }).unwrap();
-    linker.func_wrap("rtcl", "unbox_float", |mut c: Caller<'_, FastHost>, h: i32| -> (i32, f64) {
-        let cur = read_cur(&mut c);
-        c.data_mut().sh.hosts[cur].unbox_float_raw(h)
-    }).unwrap();
-    linker.func_wrap("rtcl", "box", |mut c: Caller<'_, FastHost>, v: i64| -> i32 {
-        let cur = read_cur(&mut c);
-        c.data_mut().sh.hosts[cur].box_raw(v)
-    }).unwrap();
-    linker.func_wrap("rtcl", "box_float", |mut c: Caller<'_, FastHost>, f: f64| -> i32 {
-        let cur = read_cur(&mut c);
-        c.data_mut().sh.hosts[cur].box_float_raw(f)
-    }).unwrap();
-    linker.func_wrap("rtcl", "binary_op", |mut c: Caller<'_, FastHost>, op: i32, a: i64, b: i64| -> i64 {
-        let cur = read_cur(&mut c);
-        refresh_epoch(&mut c);
-        sh_binary_op(&mut c.data_mut().sh, cur, op, a, b)
-    }).unwrap();
-    linker.func_wrap("rtcl", "get_var", |mut c: Caller<'_, FastHost>, name_h: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        sh_get_var(&mut c.data_mut().sh, cur, name_h)
-    }).unwrap();
-    linker.func_wrap("rtcl", "set_var", |mut c: Caller<'_, FastHost>, name_h: i32, v: i64| -> i32 {
-        let cur = read_cur(&mut c);
-        sh_set_var(&mut c.data_mut().sh, cur, name_h, v)
-    }).unwrap();
-    linker.func_wrap("rtcl", "call", |_c: Caller<'_, FastHost>, _a: i32, _b: i32, _d: i32| -> i64 {
-        // fast 体从不发射 site-eval 路由（RTCL_JIT_SITE_EVAL 仅经典体）
-        unreachable!("call import in fast store")
-    }).unwrap();
-    linker.func_wrap("rtcl", "set_result", |_c: Caller<'_, FastHost>, _v: i64| {}).unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_int",
+            |mut c: Caller<'_, FastHost>, h: i32| -> (i32, i64) {
+                let cur = read_cur(&mut c);
+                c.data_mut().sh.hosts[cur].unbox_int_raw(h)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_float",
+            |mut c: Caller<'_, FastHost>, h: i32| -> (i32, f64) {
+                let cur = read_cur(&mut c);
+                c.data_mut().sh.hosts[cur].unbox_float_raw(h)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "box",
+            |mut c: Caller<'_, FastHost>, v: i64| -> i32 {
+                let cur = read_cur(&mut c);
+                c.data_mut().sh.hosts[cur].box_raw(v)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "box_float",
+            |mut c: Caller<'_, FastHost>, f: f64| -> i32 {
+                let cur = read_cur(&mut c);
+                c.data_mut().sh.hosts[cur].box_float_raw(f)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "binary_op",
+            |mut c: Caller<'_, FastHost>, op: i32, a: i64, b: i64| -> i64 {
+                let cur = read_cur(&mut c);
+                refresh_epoch(&mut c);
+                sh_binary_op(&mut c.data_mut().sh, cur, op, a, b)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "get_var",
+            |mut c: Caller<'_, FastHost>, name_h: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                sh_get_var(&mut c.data_mut().sh, cur, name_h)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "set_var",
+            |mut c: Caller<'_, FastHost>, name_h: i32, v: i64| -> i32 {
+                let cur = read_cur(&mut c);
+                sh_set_var(&mut c.data_mut().sh, cur, name_h, v)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "call",
+            |_c: Caller<'_, FastHost>, _a: i32, _b: i32, _d: i32| -> i64 {
+                // fast 体从不发射 site-eval 路由（RTCL_JIT_SITE_EVAL 仅经典体）
+                unreachable!("call import in fast store")
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap("rtcl", "set_result", |_c: Caller<'_, FastHost>, _v: i64| {})
+        .unwrap();
     let fuel_g = {
         let ctx = store.as_context();
         let h = ctx.data();
         h.fuel_g()
     };
-    linker.func_wrap("rtcl", "refuel", move |mut c: Caller<'_, FastHost>| -> i64 {
-        let chunk = abi::REFUEL_CHUNK;
-        for _ in 0..chunk {
-            if let Err(e) = rtcl_vm::VmContext::charge_step(unsafe { &mut *c.data().sh.interp }) {
-                c.data_mut().sh.pending = Some(crate::exec::Pending { err: e, from_eval: false });
-                return abi::ERR_SENTINEL;
-            }
-        }
-        let _ = fuel_g.set(&mut c, Val::I64(chunk));
-        0
-    }).unwrap();
-    linker.func_wrap("rtcl", "fail", |mut c: Caller<'_, FastHost>, fail_id: i32| -> i32 {
-        let cur = read_cur(&mut c);
-        sh_fail(&mut c.data_mut().sh, cur, fail_id)
-    }).unwrap();
-    linker.func_wrap("rtcl", "bool_test", |mut c: Caller<'_, FastHost>, v: i64| -> i64 {
-        let cur = read_cur(&mut c);
-        sh_bool_test(&mut c.data_mut().sh, cur, v)
-    }).unwrap();
-    linker.func_wrap("rtcl", "incr_var", |mut c: Caller<'_, FastHost>, name_h: i32, n: i64| -> i64 {
-        let cur = read_cur(&mut c);
-        sh_incr_var(&mut c.data_mut().sh, cur, name_h, n)
-    }).unwrap();
-    linker.func_wrap("rtcl", "push_const", |_c: Caller<'_, FastHost>, idx: i32| -> i64 {
-        abi::const_handle(idx as u32)
-    }).unwrap();
-    linker.func_wrap("rtcl", "exit", |mut c: Caller<'_, FastHost>, code: i32| {
-        c.data_mut().sh.pending_exit = Some(code);
-    }).unwrap();
-    linker.func_wrap("rtcl", "concat_n", |_c: Caller<'_, FastHost>, _b: i32, _n: i32| -> i64 {
-        unreachable!("concat in fast store (gated)")
-    }).unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "refuel",
+            move |mut c: Caller<'_, FastHost>| -> i64 {
+                let chunk = abi::REFUEL_CHUNK;
+                for _ in 0..chunk {
+                    if let Err(e) =
+                        rtcl_vm::VmContext::charge_step(unsafe { &mut *c.data().sh.interp })
+                    {
+                        c.data_mut().sh.pending = Some(crate::exec::Pending {
+                            err: e,
+                            from_eval: false,
+                        });
+                        return abi::ERR_SENTINEL;
+                    }
+                }
+                let _ = fuel_g.set(&mut c, Val::I64(chunk));
+                0
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "fail",
+            |mut c: Caller<'_, FastHost>, fail_id: i32| -> i32 {
+                let cur = read_cur(&mut c);
+                sh_fail(&mut c.data_mut().sh, cur, fail_id)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "bool_test",
+            |mut c: Caller<'_, FastHost>, v: i64| -> i64 {
+                let cur = read_cur(&mut c);
+                sh_bool_test(&mut c.data_mut().sh, cur, v)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "incr_var",
+            |mut c: Caller<'_, FastHost>, name_h: i32, n: i64| -> i64 {
+                let cur = read_cur(&mut c);
+                sh_incr_var(&mut c.data_mut().sh, cur, name_h, n)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "push_const",
+            |_c: Caller<'_, FastHost>, idx: i32| -> i64 { abi::const_handle(idx as u32) },
+        )
+        .unwrap();
+    linker
+        .func_wrap("rtcl", "exit", |mut c: Caller<'_, FastHost>, code: i32| {
+            c.data_mut().sh.pending_exit = Some(code);
+        })
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "concat_n",
+            |_c: Caller<'_, FastHost>, _b: i32, _n: i32| -> i64 {
+                unreachable!("concat in fast store (gated)")
+            },
+        )
+        .unwrap();
     // v4 foreach 真路由（gate 放行后 fast 体可达）：与经典闭包同语义，
     // 经 cur_proc 路由到 per-proc Host。bind 写帧变量——调用方（wasm
     // ForeachBind 臂）随后 emit_resync_slots 拉回槽。
-    linker.func_wrap("rtcl", "foreach_start", |mut c: Caller<'_, FastHost>, info: i32, base: i32, ngroups: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        let words = fast_read_words(&mut c, base, ngroups);
-        let h = &mut c.data_mut().sh.hosts[cur];
-        let r = h.foreach_start_raw(info, &words);
-        if r == abi::ERR_SENTINEL {
-            let e = h.pending.take().map(|p| p.err)
-                .unwrap_or_else(|| Error::Msg("fast foreach_start failed".into()));
-            c.data_mut().sh.pending = Some(crate::exec::Pending { err: e, from_eval: false });
-        }
-        r
-    }).unwrap();
-    linker.func_wrap("rtcl", "foreach_collect", |mut c: Caller<'_, FastHost>, v: i64| -> () {
-        let cur = read_cur(&mut c);
-        c.data_mut().sh.hosts[cur].foreach_collect_raw(v);
-    }).unwrap();
-    linker.func_wrap("rtcl", "foreach_end", |mut c: Caller<'_, FastHost>| -> i64 {
-        let cur = read_cur(&mut c);
-        let h = &mut c.data_mut().sh.hosts[cur];
-        let r = h.foreach_end_raw();
-        if r == abi::ERR_SENTINEL {
-            let e = h.pending.take().map(|p| p.err)
-                .unwrap_or_else(|| Error::Msg("fast foreach_end failed".into()));
-            c.data_mut().sh.pending = Some(crate::exec::Pending { err: e, from_eval: false });
-        }
-        r
-    }).unwrap();
-    linker.func_wrap("rtcl", "eval_script", |_c: Caller<'_, FastHost>, _v: i64| -> i64 {
-        unreachable!("eval_script in fast store (gated)")
-    }).unwrap();
-    linker.func_wrap("rtcl", "eval_expr", |_c: Caller<'_, FastHost>, _v: i64| -> i64 {
-        unreachable!("eval_expr in fast store (gated)")
-    }).unwrap();
-    linker.func_wrap("rtcl", "lappend_var", |_c: Caller<'_, FastHost>, _n: i32, _v: i64| -> i64 {
-        unreachable!("lappend in fast store (gated)")
-    }).unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "foreach_start",
+            |mut c: Caller<'_, FastHost>, info: i32, base: i32, ngroups: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                let words = fast_read_words(&mut c, base, ngroups);
+                let h = &mut c.data_mut().sh.hosts[cur];
+                let r = h.foreach_start_raw(info, &words);
+                if r == abi::ERR_SENTINEL {
+                    let e = h
+                        .pending
+                        .take()
+                        .map(|p| p.err)
+                        .unwrap_or_else(|| Error::Msg("fast foreach_start failed".into()));
+                    c.data_mut().sh.pending = Some(crate::exec::Pending {
+                        err: e,
+                        from_eval: false,
+                    });
+                }
+                r
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "foreach_collect",
+            |mut c: Caller<'_, FastHost>, v: i64| -> () {
+                let cur = read_cur(&mut c);
+                c.data_mut().sh.hosts[cur].foreach_collect_raw(v);
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "foreach_end",
+            |mut c: Caller<'_, FastHost>| -> i64 {
+                let cur = read_cur(&mut c);
+                let h = &mut c.data_mut().sh.hosts[cur];
+                let r = h.foreach_end_raw();
+                if r == abi::ERR_SENTINEL {
+                    let e = h
+                        .pending
+                        .take()
+                        .map(|p| p.err)
+                        .unwrap_or_else(|| Error::Msg("fast foreach_end failed".into()));
+                    c.data_mut().sh.pending = Some(crate::exec::Pending {
+                        err: e,
+                        from_eval: false,
+                    });
+                }
+                r
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "eval_script",
+            |_c: Caller<'_, FastHost>, _v: i64| -> i64 {
+                unreachable!("eval_script in fast store (gated)")
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "eval_expr",
+            |_c: Caller<'_, FastHost>, _v: i64| -> i64 {
+                unreachable!("eval_expr in fast store (gated)")
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "lappend_var",
+            |_c: Caller<'_, FastHost>, _n: i32, _v: i64| -> i64 {
+                unreachable!("lappend in fast store (gated)")
+            },
+        )
+        .unwrap();
 
     // call_argv：resolve 未命中（cache=-1）后的常驻回落——统一
     // 优先，dispatch_values 兜底；④ epoch 门同 call_argv_raw。
-    linker.func_wrap("rtcl", "sync_var", |mut c: Caller<'_, FastHost>, name_h: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        sh_sync_var(&mut c.data_mut().sh, cur, name_h)
-    }).unwrap();
-    linker.func_wrap("rtcl", "foreach_bind", |mut c: Caller<'_, FastHost>, info: i32, idx: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        if crate::fast::shared::FastShared::ft_trace_on() {
-            eprintln!("[ft] foreach_bind info={info} idx={idx}");
-        }
-        let h = &mut c.data_mut().sh.hosts[cur];
-        let r = h.foreach_bind_raw(info, idx);
-        if r == abi::ERR_SENTINEL {
-            let e = h.pending.take().map(|p| p.err)
-                .unwrap_or_else(|| Error::Msg("fast foreach_bind failed".into()));
-            c.data_mut().sh.pending = Some(crate::exec::Pending { err: e, from_eval: false });
-        }
-        r
-    }).unwrap();
-    linker.func_wrap("rtcl", "call_argv", |mut c: Caller<'_, FastHost>, base: i32, argc: i32, site: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        refresh_epoch(&mut c);
-        let words = fast_read_words(&mut c, base, argc);
-        let mut args: Vec<Value> = Vec::with_capacity(words.len());
-        {
-            let h = &c.data().sh.hosts[cur];
-            for w in words {
-                args.push(h.value_of(w as i64));
-            }
-        }
-        let epoch0 = c.data().sh.epoch_at_entry;
-        let (r, cross) = sh_call_dispatch(&mut c.data_mut().sh, cur, args, site, epoch0, true);
-        if cross {
-            if let Some(g) = c.data().o_dirty.clone() {
-                let _ = g.set(&mut c, wasmi::Val::I32(1));
-            }
-        }
-        r
-    }).unwrap();
-
-    // resolve_proc：冷融合——解析目标 → fast 化则实例化+填 cache+代打；
-    // 否则 cache=-1 + 分派代打。首调后纯 wasm call_indirect。
-    linker.func_wrap("rtcl", "resolve_proc", |mut c: Caller<'_, FastHost>, site: i32, argc: i32, base: i32| -> i64 {
-        let cur = read_cur(&mut c);
-        refresh_epoch(&mut c);
-        let words = fast_read_words(&mut c, base, argc);
-        let name = c.data().sh.hosts[cur].value_of(words[0] as i64).as_str().to_string();
-        let interp = unsafe { &mut *c.data().sh.interp };
-        let epoch0 = c.data().sh.epoch_at_entry;
-        let target = interp.jit_proc_code(&name);
-        // cache 写辅助：本实例 site_cache_base global + 共享 memory。
-        let write_cache = |c: &mut Caller<'_, FastHost>, slot: i32| {
-            let cur0 = read_cur(c);
-            let base = c.data().sh.scb_of.get(cur0).copied().unwrap_or(0);
-            if let Some(wasmi::Extern::Memory(m)) = c.get_export("memory") {
-                let addr = (base + site * 4).max(0) as usize;
-                let _ = m.write(&mut *c, addr, &slot.to_le_bytes());
-            }
-        };
-        let slot = target.as_ref().and_then(|code| fast_ensure_slot(&mut c, interp, code));
-        match slot {
-            Some(slot) => {
-                write_cache(&mut c, slot as i32);
-                let tf = c.data().runs[slot];
-                match tf.call(&mut c, (slot as i32, argc, base)) {
-                    Ok((val, rc)) => sh_rc_to_i64(&mut c.data_mut().sh, val, rc),
-                    Err(_) => {
-                        c.data_mut().sh.pending = Some(crate::exec::Pending {
-                            err: Error::recursion_limit(),
-                            from_eval: false,
-                        });
-                        abi::ERR_SENTINEL
-                    }
+    linker
+        .func_wrap(
+            "rtcl",
+            "sync_var",
+            |mut c: Caller<'_, FastHost>, name_h: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                sh_sync_var(&mut c.data_mut().sh, cur, name_h)
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "foreach_bind",
+            |mut c: Caller<'_, FastHost>, info: i32, idx: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                if crate::fast::shared::FastShared::ft_trace_on() {
+                    eprintln!("[ft] foreach_bind info={info} idx={idx}");
                 }
-            }
-            None => {
-                write_cache(&mut c, -1);
+                let h = &mut c.data_mut().sh.hosts[cur];
+                let r = h.foreach_bind_raw(info, idx);
+                if r == abi::ERR_SENTINEL {
+                    let e = h
+                        .pending
+                        .take()
+                        .map(|p| p.err)
+                        .unwrap_or_else(|| Error::Msg("fast foreach_bind failed".into()));
+                    c.data_mut().sh.pending = Some(crate::exec::Pending {
+                        err: e,
+                        from_eval: false,
+                    });
+                }
+                r
+            },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "call_argv",
+            |mut c: Caller<'_, FastHost>, base: i32, argc: i32, site: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                refresh_epoch(&mut c);
+                let words = fast_read_words(&mut c, base, argc);
                 let mut args: Vec<Value> = Vec::with_capacity(words.len());
                 {
                     let h = &c.data().sh.hosts[cur];
-                    for w in &words {
-                        args.push(h.value_of(*w as i64));
+                    for w in words {
+                        args.push(h.value_of(w as i64));
                     }
                 }
-                // 无条件 dirty 在 sh_call_dispatch 内（非 proc 命令可能
-                // 改任意帧变量——catch_error 实证）。
-                let (r, cross) = sh_call_dispatch(&mut c.data_mut().sh, cur, args, site, epoch0, false);
+                let epoch0 = c.data().sh.epoch_at_entry;
+                let (r, cross) =
+                    sh_call_dispatch(&mut c.data_mut().sh, cur, args, site, epoch0, true);
                 if cross {
                     if let Some(g) = c.data().o_dirty.clone() {
                         let _ = g.set(&mut c, wasmi::Val::I32(1));
                     }
                 }
                 r
-            }
-        }
-    }).unwrap();
+            },
+        )
+        .unwrap();
+
+    // resolve_proc：冷融合——解析目标 → fast 化则实例化+填 cache+代打；
+    // 否则 cache=-1 + 分派代打。首调后纯 wasm call_indirect。
+    linker
+        .func_wrap(
+            "rtcl",
+            "resolve_proc",
+            |mut c: Caller<'_, FastHost>, site: i32, argc: i32, base: i32| -> i64 {
+                let cur = read_cur(&mut c);
+                refresh_epoch(&mut c);
+                let words = fast_read_words(&mut c, base, argc);
+                let name = c.data().sh.hosts[cur]
+                    .value_of(words[0] as i64)
+                    .as_str()
+                    .to_string();
+                let interp = unsafe { &mut *c.data().sh.interp };
+                let epoch0 = c.data().sh.epoch_at_entry;
+                let target = interp.jit_proc_code(&name);
+                // cache 写辅助：本实例 site_cache_base global + 共享 memory。
+                let write_cache = |c: &mut Caller<'_, FastHost>, slot: i32| {
+                    let cur0 = read_cur(c);
+                    let base = c.data().sh.scb_of.get(cur0).copied().unwrap_or(0);
+                    if let Some(wasmi::Extern::Memory(m)) = c.get_export("memory") {
+                        let addr = (base + site * 4).max(0) as usize;
+                        let _ = m.write(&mut *c, addr, &slot.to_le_bytes());
+                    }
+                };
+                let slot = target
+                    .as_ref()
+                    .and_then(|code| fast_ensure_slot(&mut c, interp, code));
+                match slot {
+                    Some(slot) => {
+                        write_cache(&mut c, slot as i32);
+                        let tf = c.data().runs[slot];
+                        match tf.call(&mut c, (slot as i32, argc, base)) {
+                            Ok((val, rc)) => sh_rc_to_i64(&mut c.data_mut().sh, val, rc),
+                            Err(_) => {
+                                c.data_mut().sh.pending = Some(crate::exec::Pending {
+                                    err: Error::recursion_limit(),
+                                    from_eval: false,
+                                });
+                                abi::ERR_SENTINEL
+                            }
+                        }
+                    }
+                    None => {
+                        write_cache(&mut c, -1);
+                        let mut args: Vec<Value> = Vec::with_capacity(words.len());
+                        {
+                            let h = &c.data().sh.hosts[cur];
+                            for w in &words {
+                                args.push(h.value_of(*w as i64));
+                            }
+                        }
+                        // 无条件 dirty 在 sh_call_dispatch 内（非 proc 命令可能
+                        // 改任意帧变量——catch_error 实证）。
+                        let (r, cross) =
+                            sh_call_dispatch(&mut c.data_mut().sh, cur, args, site, epoch0, false);
+                        if cross {
+                            if let Some(g) = c.data().o_dirty.clone() {
+                                let _ = g.set(&mut c, wasmi::Val::I32(1));
+                            }
+                        }
+                        r
+                    }
+                }
+            },
+        )
+        .unwrap();
 
     // proc_exit_frame：fast 错误冷路径——本层补 (procedure "name" line N)。
-    linker.func_wrap("rtcl", "proc_exit_frame", |mut c: Caller<'_, FastHost>, slot: i32| {
-        sh_proc_exit_frame(&mut c.data_mut().sh, slot);
-    }).unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "proc_exit_frame",
+            |mut c: Caller<'_, FastHost>, slot: i32| {
+                sh_proc_exit_frame(&mut c.data_mut().sh, slot);
+            },
+        )
+        .unwrap();
 
     linker
 }
@@ -474,12 +675,20 @@ fn fast_ensure_slot(
     }
     let scb = crate::abi::cache::SITE_CACHE_BASE + (slot as u32) * crate::abi::cache::SITE_STRIDE;
     let mut linker = fast_linker(c, scb as i32);
-    let host = Host::new(interp as *mut Interp, crate::exec::arena_of(code), code, &module);
+    let host = Host::new(
+        interp as *mut Interp,
+        crate::exec::arena_of(code),
+        code,
+        &module,
+    );
     let inst = linker.instantiate_and_start(&mut *c, &wmodule).ok()?;
-    let f = inst.get_export(&mut *c, "proc_main").and_then(wasmi::Extern::into_func)?;
+    let f = inst
+        .get_export(&mut *c, "proc_main")
+        .and_then(wasmi::Extern::into_func)?;
     let tf = f.typed::<(i32, i32, i32), (i64, i32)>(&mut *c).ok()?;
     let tbl = c.data().tbl();
-    tbl.set(&mut *c, slot as u64, wasmi::Ref::Func(f.into())).ok()?;
+    tbl.set(&mut *c, slot as u64, wasmi::Ref::Func(f.into()))
+        .ok()?;
     // site-cache 段预失效（0xFF = -1）：新鲜内存是 0——slot 0 恒「命中」
     // 表[0]（第一个实例自己）→ 自调用死循环（t5 栈耗尽/judge 25 fail
     // 的根因）。
@@ -501,7 +710,8 @@ fn fast_ensure_slot(
 
 /// 初始化共享 fast Store（二阶段：实体句柄须在 Store 存在后创建）。
 fn init_fast_store(interp: &mut Interp) -> wasmi::Store<FastHost> {
-    let engine = crate::classic::wasmi::WASMI_ENGINE.with(|e| e.get_or_init(wasmi::Engine::default).clone());
+    let engine =
+        crate::classic::wasmi::WASMI_ENGINE.with(|e| e.get_or_init(wasmi::Engine::default).clone());
     let mut store = wasmi::Store::new(
         &engine,
         FastHost {
@@ -565,7 +775,10 @@ pub(crate) fn execute_fast_top_wasmi(
     Some(crate::exec::map_fast_top_run(r))
 }
 
-pub(crate) fn fast_try(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core::Result<Value>> {
+pub(crate) fn fast_try(
+    interp: &mut Interp,
+    code: &Rc<ByteCode>,
+) -> Option<rtcl_core::Result<Value>> {
     if crate::fast::fast_in_call() {
         return None;
     }
@@ -647,9 +860,7 @@ fn execute_fast(
         // （fast_try 传 ctx=None）在此不可达：compile_cached 回填。
         let slot = match store.data().sh.slot_of(pool_key) {
             Some(s) => s,
-            None
-                if store.data().sh.hosts.len() < crate::abi::cache::MAX_FAST_SLOTS =>
-            {
+            None if store.data().sh.hosts.len() < crate::abi::cache::MAX_FAST_SLOTS => {
                 // 快臂误达 + 缓存缺席（retire 后重建窗口）：回编译
                 // 兜底（冷路径）。
                 let fallback = match &ctx {
@@ -684,7 +895,10 @@ fn execute_fast(
                                     c.set(n + 1);
                                     n
                                 });
-                                let _ = std::fs::write(format!("/tmp/jitdbg/fm{n}.wasm"), &module.bytes[..]);
+                                let _ = std::fs::write(
+                                    format!("/tmp/jitdbg/fm{n}.wasm"),
+                                    &module.bytes[..],
+                                );
                             }
                             Ok(w)
                         }
@@ -710,7 +924,8 @@ fn execute_fast(
                     .and_then(wasmi::Extern::into_func)?;
                 let tf = f.typed::<(i32, i32, i32), (i64, i32)>(&mut *store).ok()?;
                 let tbl = store.data().tbl();
-                tbl.set(&mut *store, slot as u64, wasmi::Ref::Func(f.into())).ok()?;
+                tbl.set(&mut *store, slot as u64, wasmi::Ref::Func(f.into()))
+                    .ok()?;
                 {
                     let mem = store.data().mem();
                     let fill = vec![0xFFu8; crate::abi::cache::SITE_STRIDE as usize];
@@ -754,8 +969,7 @@ fn execute_fast(
             let _ = gd.set(&mut *store, wasmi::Val::I32(0));
         }
         // 参数 → per-depth 切片（wrapper depth++ 后 = 1 → base = PARAMS+STRIDE）
-        let arg_base =
-            (crate::abi::cache::PARAMS + crate::abi::cache::PARAM_STRIDE) as usize;
+        let arg_base = (crate::abi::cache::PARAMS + crate::abi::cache::PARAM_STRIDE) as usize;
         {
             let mut buf: Vec<u8> = Vec::with_capacity(nparams * 8);
             // 直读快臂：slot_mode 帧（slot_table 与本 code 同源 + 参数段
@@ -786,10 +1000,7 @@ fn execute_fast(
         }
         let tf = store.data().runs[slot];
         crate::fast::set_fast_in_call(true);
-        let r = tf.call(
-            &mut *store,
-            (slot as i32, nparams as i32, arg_base as i32),
-        );
+        let r = tf.call(&mut *store, (slot as i32, nparams as i32, arg_base as i32));
         crate::fast::set_fast_in_call(false);
         let (val, rc) = match r {
             Ok(pair) => pair,

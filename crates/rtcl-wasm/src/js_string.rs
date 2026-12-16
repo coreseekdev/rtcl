@@ -24,14 +24,13 @@
     reason = "wasm 单线程 lazy-string 背衬：RefCell 池 + Rc<JsString> 句柄为 wasm-bindgen 标准模式"
 )]
 
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use js_sys::JsString;
 use wasm_bindgen::prelude::*;
 
-use rtcl_core::host_string::{self, HostStringBacking, HostStrBytes};
+use rtcl_core::host_string::{self, HostStrBytes, HostStringBacking};
 use rtcl_core::Value;
 
 struct Slot {
@@ -62,8 +61,11 @@ thread_local! {
 pub fn ensure_backing() {
     #[cfg(target_arch = "wasm32")]
     {
-        if js_sys::Reflect::has(&js_sys::global(), &JsValue::from_str("RTCL_DISABLE_LAZY_STRING"))
-            .unwrap_or(false)
+        if js_sys::Reflect::has(
+            &js_sys::global(),
+            &JsValue::from_str("RTCL_DISABLE_LAZY_STRING"),
+        )
+        .unwrap_or(false)
         {
             return;
         }
@@ -80,7 +82,9 @@ pub fn ensure_backing() {
 
 /// 取池（边界取串用；未注册 = 不可能，RtclHandle::new 保证）。
 fn with_pool<R>(f: impl FnOnce(&JsStringPool) -> R) -> Option<R> {
-    POOL.try_with(|slot| slot.borrow().as_deref().map(f)).ok().flatten()
+    POOL.try_with(|slot| slot.borrow().as_deref().map(f))
+        .ok()
+        .flatten()
 }
 
 impl JsStringPool {
@@ -195,14 +199,13 @@ pub fn value_from_js(cmd_name: &str, v: JsValue) -> Result<Value, rtcl_core::Err
         // JsValue → JsString 不转码（同一 externref 重包）。
         return Ok(js_string_to_value(&JsString::unchecked_from_js(v)));
     }
-    let string_fn = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("String")).map_err(
-        |e| {
+    let string_fn =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("String")).map_err(|e| {
             rtcl_core::Error::runtime(
                 format!("global String() not available: {:?}", e),
                 rtcl_core::error::ErrorCode::Generic,
             )
-        },
-    )?;
+        })?;
     let s = js_sys::Function::from(string_fn)
         .call1(&JsValue::NULL, &v)
         .map_err(|e| {

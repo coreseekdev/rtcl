@@ -59,8 +59,12 @@ pub fn try_compile_expr_with_options(
     // any expression mixing the two would compare "1" where tclsh
     // compares "01" (expr-8.17).  Such expressions stay on the runtime
     // evaluator, which keeps literal text.
-    let has_numeric = tokens.iter().any(|t| matches!(t, Token::Int(_) | Token::Float(_)));
-    let has_strcmp = tokens.iter().any(|t| matches!(t, Token::StrEq | Token::StrNe));
+    let has_numeric = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Int(_) | Token::Float(_)));
+    let has_strcmp = tokens
+        .iter()
+        .any(|t| matches!(t, Token::StrEq | Token::StrNe));
     if has_numeric && has_strcmp {
         return false;
     }
@@ -110,15 +114,34 @@ enum Token {
     Float(f64),
     Var(String),
     // Operators
-    Plus, Minus, Star, Slash, Percent, StarStar,
-    Eq, Ne, Lt, Gt, Le, Ge,
-    And, Or, Not,
-    BitAnd, BitOr, BitXor, BitNot, Shl, Shr,
-    StrEq, StrNe,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    StarStar,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
+    Not,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    Shl,
+    Shr,
+    StrEq,
+    StrNe,
     /// Simple literal string (double-quoted or braced with no
     /// substitution/escape characters).
     Str(String),
-    LParen, RParen,
+    LParen,
+    RParen,
     /// `[script]` command substitution — the script text and the byte
     /// offset of its content within the expression string (for span
     /// rebasing into the enclosing unit).
@@ -261,22 +284,14 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
 
         // Opt-in raw-string literal at a lexeme start.
         if raw_strings && chars[i] == '"' {
-            if let Some((hashes, open_len)) =
-                crate::rd::scan::raw_opener_at(chars.as_slice(), i)
-            {
-                let after = match crate::rd::scan::skip_raw_string(
-                    chars.as_slice(),
-                    i,
-                    hashes,
-                    open_len,
-                ) {
-                    Ok(after) => after,
-                    Err(_) => return None,
-                };
+            if let Some((hashes, open_len)) = crate::rd::scan::raw_opener_at(chars.as_slice(), i) {
+                let after =
+                    match crate::rd::scan::skip_raw_string(chars.as_slice(), i, hashes, open_len) {
+                        Ok(after) => after,
+                        Err(_) => return None,
+                    };
                 let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
-                let content: String = chars[i + open_len..after - closer_len]
-                    .iter()
-                    .collect();
+                let content: String = chars[i + open_len..after - closer_len].iter().collect();
                 i = after;
                 tokens.push(Token::Str(content));
                 continue;
@@ -314,7 +329,40 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
         }
 
         // Number (integer or float)
-        if chars[i].is_ascii_digit() || (chars[i] == '-' && i + 1 < len && chars[i + 1].is_ascii_digit() && (tokens.is_empty() || matches!(tokens.last(), Some(Token::LParen | Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent | Token::Eq | Token::Ne | Token::Lt | Token::Gt | Token::Le | Token::Ge | Token::And | Token::Or | Token::Not | Token::BitAnd | Token::BitOr | Token::BitXor | Token::BitNot | Token::Shl | Token::Shr | Token::StrEq | Token::StrNe)))) {
+        if chars[i].is_ascii_digit()
+            || (chars[i] == '-'
+                && i + 1 < len
+                && chars[i + 1].is_ascii_digit()
+                && (tokens.is_empty()
+                    || matches!(
+                        tokens.last(),
+                        Some(
+                            Token::LParen
+                                | Token::Plus
+                                | Token::Minus
+                                | Token::Star
+                                | Token::Slash
+                                | Token::Percent
+                                | Token::Eq
+                                | Token::Ne
+                                | Token::Lt
+                                | Token::Gt
+                                | Token::Le
+                                | Token::Ge
+                                | Token::And
+                                | Token::Or
+                                | Token::Not
+                                | Token::BitAnd
+                                | Token::BitOr
+                                | Token::BitXor
+                                | Token::BitNot
+                                | Token::Shl
+                                | Token::Shr
+                                | Token::StrEq
+                                | Token::StrNe
+                        )
+                    )))
+        {
             let start = i;
             if chars[i] == '-' {
                 i += 1;
@@ -328,7 +376,13 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                             i += 1;
                         }
                         let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(s.trim_start_matches('-').trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+                        let val = i64::from_str_radix(
+                            s.trim_start_matches('-')
+                                .trim_start_matches("0x")
+                                .trim_start_matches("0X"),
+                            16,
+                        )
+                        .ok()?;
                         let val = if chars[start] == '-' { -val } else { val };
                         tokens.push(Token::Int(val));
                         continue;
@@ -339,7 +393,13 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                             i += 1;
                         }
                         let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(s.trim_start_matches('-').trim_start_matches("0o").trim_start_matches("0O"), 8).ok()?;
+                        let val = i64::from_str_radix(
+                            s.trim_start_matches('-')
+                                .trim_start_matches("0o")
+                                .trim_start_matches("0O"),
+                            8,
+                        )
+                        .ok()?;
                         let val = if chars[start] == '-' { -val } else { val };
                         tokens.push(Token::Int(val));
                         continue;
@@ -350,7 +410,13 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                             i += 1;
                         }
                         let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(s.trim_start_matches('-').trim_start_matches("0b").trim_start_matches("0B"), 2).ok()?;
+                        let val = i64::from_str_radix(
+                            s.trim_start_matches('-')
+                                .trim_start_matches("0b")
+                                .trim_start_matches("0B"),
+                            2,
+                        )
+                        .ok()?;
                         let val = if chars[start] == '-' { -val } else { val };
                         tokens.push(Token::Int(val));
                         continue;
@@ -400,15 +466,51 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
         if i + 1 < len {
             let two: String = chars[i..i + 2].iter().collect();
             match two.as_str() {
-                "**" => { tokens.push(Token::StarStar); i += 2; continue; }
-                "==" => { tokens.push(Token::Eq); i += 2; continue; }
-                "!=" => { tokens.push(Token::Ne); i += 2; continue; }
-                "<=" => { tokens.push(Token::Le); i += 2; continue; }
-                ">=" => { tokens.push(Token::Ge); i += 2; continue; }
-                "&&" => { tokens.push(Token::And); i += 2; continue; }
-                "||" => { tokens.push(Token::Or); i += 2; continue; }
-                "<<" => { tokens.push(Token::Shl); i += 2; continue; }
-                ">>" => { tokens.push(Token::Shr); i += 2; continue; }
+                "**" => {
+                    tokens.push(Token::StarStar);
+                    i += 2;
+                    continue;
+                }
+                "==" => {
+                    tokens.push(Token::Eq);
+                    i += 2;
+                    continue;
+                }
+                "!=" => {
+                    tokens.push(Token::Ne);
+                    i += 2;
+                    continue;
+                }
+                "<=" => {
+                    tokens.push(Token::Le);
+                    i += 2;
+                    continue;
+                }
+                ">=" => {
+                    tokens.push(Token::Ge);
+                    i += 2;
+                    continue;
+                }
+                "&&" => {
+                    tokens.push(Token::And);
+                    i += 2;
+                    continue;
+                }
+                "||" => {
+                    tokens.push(Token::Or);
+                    i += 2;
+                    continue;
+                }
+                "<<" => {
+                    tokens.push(Token::Shl);
+                    i += 2;
+                    continue;
+                }
+                ">>" => {
+                    tokens.push(Token::Shr);
+                    i += 2;
+                    continue;
+                }
                 _ => {}
             }
         }
@@ -421,8 +523,14 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             }
             let word: String = chars[start..i].iter().collect();
             match word.as_str() {
-                "eq" => { tokens.push(Token::StrEq); continue; }
-                "ne" => { tokens.push(Token::StrNe); continue; }
+                "eq" => {
+                    tokens.push(Token::StrEq);
+                    continue;
+                }
+                "ne" => {
+                    tokens.push(Token::StrNe);
+                    continue;
+                }
                 // Boolean keywords, function calls, "in"/"ni", etc — bail
                 // out.  `expr true` must evaluate to the STRING "true"
                 // (the runtime evaluator preserves it; an Int(1) token
@@ -491,7 +599,9 @@ impl<'a> ExprCodegen<'a> {
 
     fn advance(&mut self) -> Option<&Token> {
         let t = self.tokens.get(self.pos);
-        if t.is_some() { self.pos += 1; }
+        if t.is_some() {
+            self.pos += 1;
+        }
         t
     }
 
@@ -1000,10 +1110,7 @@ mod tests {
         // （旧恒等折叠对非 0/1 操作数错误，2026-12-04 退役）。
         let ops = compile_expr_with_peephole("!!$x").unwrap();
         assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        let nots = ops
-            .iter()
-            .filter(|o| matches!(o, OpCode::Not))
-            .count();
+        let nots = ops.iter().filter(|o| matches!(o, OpCode::Not)).count();
         assert_eq!(nots, 2, "both Not ops must survive: {ops:?}");
     }
 

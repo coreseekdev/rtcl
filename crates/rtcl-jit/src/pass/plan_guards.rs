@@ -2,7 +2,7 @@
 //! 双输入 lane 至少一侧为 Any 的 lane-tracked op 计划「双立即数守卫」；
 //! 全走宿主的 op（§4 的 div/mod、StrEq/StrNe、And/Or 一律宿主）不标。
 
-use crate::ir::{L1, L1Op, Lane};
+use crate::ir::{L1Op, Lane, L1};
 use rtcl_ir::opcode::OpCode;
 
 fn guardable(op: &OpCode) -> bool {

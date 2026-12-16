@@ -4,7 +4,10 @@
 //! 打印每个用例的 status/结果/耗时。验证 ABI 载入→eval→取回文本全链路。
 
 use std::time::Instant;
-use wasmtime::{bail, Caller, Engine, ExternType, Instance, Linker, Memory, Module, Result, Store, TypedFunc, Val, ValType};
+use wasmtime::{
+    bail, Caller, Engine, ExternType, Instance, Linker, Memory, Module, Result, Store, TypedFunc,
+    Val, ValType,
+};
 
 struct Guest {
     store: Store<()>,
@@ -51,8 +54,14 @@ impl Guest {
                                     let data = mem.data(&caller);
                                     for i in 0..n {
                                         let base = iovs + i * 8;
-                                        let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
-                                        let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+                                        let ptr = u32::from_le_bytes(
+                                            data[base..base + 4].try_into().unwrap(),
+                                        )
+                                            as usize;
+                                        let len = u32::from_le_bytes(
+                                            data[base + 4..base + 8].try_into().unwrap(),
+                                        )
+                                            as usize;
                                         buf.extend_from_slice(&data[ptr..ptr + len]);
                                     }
                                 }
@@ -87,7 +96,11 @@ impl Guest {
                         },
                     )?;
                 }
-                other => bail!("unsupported import {}.{} kind {other:?}", import.module(), import.name()),
+                other => bail!(
+                    "unsupported import {}.{} kind {other:?}",
+                    import.module(),
+                    import.name()
+                ),
             }
         }
         let mut store = Store::new(&engine, ());
@@ -131,7 +144,9 @@ impl Guest {
 
     fn eval(&mut self, handle: u32, script: &str) -> Result<(i32, String)> {
         let ptr = self.write_bytes(script.as_bytes())?;
-        let status = self.eval.call(&mut self.store, (handle, ptr, script.len() as u32))?;
+        let status = self
+            .eval
+            .call(&mut self.store, (handle, ptr, script.len() as u32))?;
         let (len_fn, copy_fn) = if status == 0 {
             (self.result_len.clone(), self.result_copy.clone())
         } else {
@@ -142,7 +157,8 @@ impl Guest {
         let n = copy_fn.call(&mut self.store, (handle, out, len))?;
         let text = self.read_string(out, n);
         self.free.call(&mut self.store, (out, len.max(1)))?;
-        self.free.call(&mut self.store, (ptr, script.len() as u32))?;
+        self.free
+            .call(&mut self.store, (ptr, script.len() as u32))?;
         Ok((status, text))
     }
 }
@@ -165,7 +181,11 @@ fn main() -> Result<()> {
         ("expr", "expr {1+1}", 0),
         ("puts", "puts hello-rtcl-wasi", 0),
         ("string", "string map {a A} banana", 0),
-        ("loop100k", "set acc 0; for {set i 0} {$i < 100000} {incr i} {incr acc $i}; set acc", 0),
+        (
+            "loop100k",
+            "set acc 0; for {set i 0} {$i < 100000} {incr i} {incr acc $i}; set acc",
+            0,
+        ),
         ("error", "error boom", 1),
     ];
     let mut failures = 0u32;
@@ -184,8 +204,21 @@ fn main() -> Result<()> {
         );
     }
     let t0 = Instant::now();
-    let (status, text) = g.eval(handle, "set acc 0; for {set i 0} {$i < 1000000} {incr i} {incr acc $i}; set acc")?;
-    println!("[bench] 1M-loop: status={status} result={text} [{:?}]", t0.elapsed());
-    println!("{}", if failures == 0 { "RESULT: ALL PASS" } else { "RESULT: FAILURES" });
+    let (status, text) = g.eval(
+        handle,
+        "set acc 0; for {set i 0} {$i < 1000000} {incr i} {incr acc $i}; set acc",
+    )?;
+    println!(
+        "[bench] 1M-loop: status={status} result={text} [{:?}]",
+        t0.elapsed()
+    );
+    println!(
+        "{}",
+        if failures == 0 {
+            "RESULT: ALL PASS"
+        } else {
+            "RESULT: FAILURES"
+        }
+    );
     std::process::exit(if failures == 0 { 0 } else { 1 });
 }

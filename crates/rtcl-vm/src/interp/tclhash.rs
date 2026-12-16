@@ -281,7 +281,10 @@ pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a 
 /// arr-list 批：同 [`tcl_order`] 的重放，但载荷 `K` 随键重排（调用方
 /// 免去重排后的二次查找/重探测——array get 批径把 (键, 值格) 对整列
 /// 直排）。
-pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) -> &'a str) -> Vec<K> {
+pub(crate) fn tcl_order_payload<'a, K: Copy>(
+    items: &[K],
+    key_of: impl Fn(&K) -> &'a str,
+) -> Vec<K> {
     let mut table = TclTable::<'a, K, &'a str>::new();
     for item in items {
         table.insert(key_of(item), *item);
@@ -350,7 +353,11 @@ pub(crate) fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
         }
         entries += len;
     }
-    let avg = if entries > 0 { distance as f64 / entries as f64 } else { 0.0 };
+    let avg = if entries > 0 {
+        distance as f64 / entries as f64
+    } else {
+        0.0
+    };
     (table.buckets.len() as u64, hist, avg)
 }
 
@@ -395,8 +402,7 @@ mod tests {
     fn dict_info_buckets_match_tclsh() {
         // tclsh: dict info [dict create k1 1 ... k12 12] → 16 buckets,
         // 7 empty / 6 with one / 3 with two entries.
-        let keys: Vec<String> =
-            (1..=12).map(|i| format!("k{i}")).collect();
+        let keys: Vec<String> = (1..=12).map(|i| format!("k{i}")).collect();
         let (buckets, hist, avg) = tcl_table_stats(&keys);
         assert_eq!(buckets, 16);
         assert_eq!(hist[0], 7);

@@ -7,8 +7,8 @@
 use crate::error::Result;
 use crate::value::Value;
 
-use super::{Interp, Rc};
 use super::tip280::CmdFrameKind;
+use super::{Interp, Rc};
 
 /// The construct requesting a script-fragment evaluation.  The variant
 /// (not scattered booleans) decides body-memo vs plain eval and the
@@ -62,9 +62,7 @@ impl Interp {
             | EvalSite::LoopArg
             | EvalSite::DictArg
             | EvalSite::EvalString
-            | EvalSite::ForStart => {
-                self.eval_arg_with_cmd_frame(word_idx, body_val, total_args)
-            }
+            | EvalSite::ForStart => self.eval_arg_with_cmd_frame(word_idx, body_val, total_args),
             EvalSite::LoopBody
             | EvalSite::ArrayForBody
             | EvalSite::LmapBody
@@ -178,5 +176,4 @@ impl Interp {
         self.line_offset = saved_offset;
         r
     }
-
 }

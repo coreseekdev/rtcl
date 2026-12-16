@@ -1,11 +1,11 @@
 //! Word-level parsing: braced, quoted, bare, variable, command substitution.
 
-use crate::{ParseError, ParseResult, Word};
 use super::cursor::Cursor;
+use super::escape::{backslash_subst, backslash_subst_ex, process_braced_backslash_newline};
 use super::scan::{self, ScanFail};
 use super::token::Token;
-use super::escape::{backslash_subst, backslash_subst_ex, process_braced_backslash_newline};
 use super::tokens::Tokens;
+use crate::{ParseError, ParseResult, Word};
 
 // ---------------------------------------------------------------------------
 // Top-level word dispatch
@@ -45,9 +45,7 @@ pub fn parse_next_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word
         }
         Token::DoubleQuote => {
             if cur.raw_strings() {
-                if let Some((hashes, open_len)) =
-                    scan::raw_opener_at(cur.src_bytes(), cur.pos())
-                {
+                if let Some((hashes, open_len)) = scan::raw_opener_at(cur.src_bytes(), cur.pos()) {
                     return parse_raw_string_word(cur, hashes, open_len, bracket_term);
                 }
             }
@@ -62,11 +60,7 @@ pub fn parse_next_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word
 /// Tcl forbids concatenating anything onto a word that began with `"` or
 /// `{`: after the closer only whitespace, `;`, newline, `]` or EOF may
 /// follow (`set v "ab"cd` -> "extra characters after close-quote").
-fn check_no_trailing_garbage(
-    cur: &Cursor,
-    bracket_term: bool,
-    closer: &str,
-) -> ParseResult<()> {
+fn check_no_trailing_garbage(cur: &Cursor, bracket_term: bool, closer: &str) -> ParseResult<()> {
     if cur.at_end_of_command(bracket_term) || cur.next_is_line_white() {
         Ok(())
     } else if cur.is(Token::Backslash) && cur.peek_at(1) == Token::Newline {
@@ -95,8 +89,8 @@ fn parse_raw_string_word(
     let err_line = cur.line();
     let opener = cur.pos();
     let content_start = opener + open_len;
-    let after = scan::skip_raw_string(cur.src_bytes(), opener, hashes, open_len).map_err(
-        |_| ParseError {
+    let after = scan::skip_raw_string(cur.src_bytes(), opener, hashes, open_len).map_err(|_| {
+        ParseError {
             message: "missing close-raw-string".into(),
             line: err_line,
             column: 0,
@@ -104,10 +98,12 @@ fn parse_raw_string_word(
             cmd_start: None,
             cmd_line: None,
             incomplete: true,
-        },
-    )?;
+        }
+    })?;
     let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
-    let content = cur.slice_range(content_start, after - closer_len).to_string();
+    let content = cur
+        .slice_range(content_start, after - closer_len)
+        .to_string();
     let line = scan::line_at(cur.src_bytes(), after);
     cur.reset_to(after, line);
     check_no_trailing_garbage(cur, bracket_term, "close-raw-string")?;
@@ -125,19 +121,20 @@ fn parse_braced_word(cur: &mut Cursor) -> ParseResult<Word> {
     cur.advance(); // skip '{'
     let start = cur.pos();
     // 配对循环 = rd::scan::skip_braced（G1 1.4 单一规则源）。
-    let after = scan::skip_braced(cur.src_bytes(), opener, "missing close-brace").map_err(
-        |_| ParseError {
-            message: "missing close-brace".into(),
-            line: err_line,
-            column: 0,
-            // tclsh logs the partial command THROUGH the unclosed opener
-            // (`set x {`) — report the opener's offset, not scan end.
-            offset: opener,
-            cmd_start: None,
-            cmd_line: None,
-            incomplete: true,
-        },
-    )?;
+    let after =
+        scan::skip_braced(cur.src_bytes(), opener, "missing close-brace").map_err(|_| {
+            ParseError {
+                message: "missing close-brace".into(),
+                line: err_line,
+                column: 0,
+                // tclsh logs the partial command THROUGH the unclosed opener
+                // (`set x {`) — report the opener's offset, not scan end.
+                offset: opener,
+                cmd_start: None,
+                cmd_line: None,
+                incomplete: true,
+            }
+        })?;
     let text = cur.slice_range(start, after - 1);
     let line = scan::line_at(cur.src_bytes(), after);
     cur.reset_to(after, line);
@@ -510,12 +507,13 @@ pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<Strin
     let err_line = cur.line();
     let opener = cur.pos();
     let src = cur.src_bytes();
-    let after = scan::skip_bracket_script_with_options(src, opener, 0, cur.raw_strings()).map_err(|f| {
-        // EOF 归因 = 最内层未闭合 `[`（f.offset），行号沿用调用点的
-        // err_line（原栈实现语义）；其余失败（词区未闭/trailing-garbage/
-        // 嵌套上限）blame 点即行号。
-        scan_fail_error(src, err_line, f)
-    })?;
+    let after =
+        scan::skip_bracket_script_with_options(src, opener, 0, cur.raw_strings()).map_err(|f| {
+            // EOF 归因 = 最内层未闭合 `[`（f.offset），行号沿用调用点的
+            // err_line（原栈实现语义）；其余失败（词区未闭/trailing-garbage/
+            // 嵌套上限）blame 点即行号。
+            scan_fail_error(src, err_line, f)
+        })?;
     let content = cur.slice_range(opener + 1, after - 1).to_string();
     let line = scan::line_at(src, after);
     cur.reset_to(after, line);
@@ -541,4 +539,3 @@ fn scan_fail_error(src: &[u8], err_line: usize, f: ScanFail) -> ParseError {
         incomplete: f.incomplete,
     }
 }
-

@@ -128,9 +128,8 @@ impl CharSet {
             let mut hit = self.ascii[(u >> 6) as usize] & (1u64 << (u & 63)) != 0;
             if !hit && icase {
                 for v in fold_variants(c) {
-                    if v != c && self.ascii[((v as u32) >> 6) as usize]
-                        & (1u64 << ((v as u32) & 63))
-                        != 0
+                    if v != c
+                        && self.ascii[((v as u32) >> 6) as usize] & (1u64 << ((v as u32) & 63)) != 0
                     {
                         hit = true;
                         break;

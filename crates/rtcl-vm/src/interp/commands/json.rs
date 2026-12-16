@@ -23,7 +23,10 @@ pub fn cmd_json(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "decode" => cmd_json_decode(interp, args),
         "encode" => cmd_json_encode(interp, args),
         other => Err(Error::runtime(
-            format!("unknown json subcommand \"{}\": must be decode or encode", other),
+            format!(
+                "unknown json subcommand \"{}\": must be decode or encode",
+                other
+            ),
             ErrorCode::InvalidOp,
         )),
     }
@@ -32,7 +35,11 @@ pub fn cmd_json(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `::rtcl::json::decode ?-index? ?-null string? ?-schema? json-string`
 pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Parse options — skip args[0] ("json") and args[1] ("decode")
-    let start = if args.len() > 1 && args[1].as_str() == "decode" { 2 } else { 1 };
+    let start = if args.len() > 1 && args[1].as_str() == "decode" {
+        2
+    } else {
+        1
+    };
     let mut index_mode = false;
     let mut null_value = "null".to_string();
     let mut schema_mode = false;
@@ -40,23 +47,35 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     while i < args.len() {
         match args[i].as_str() {
-            "-index" => { index_mode = true; i += 1; }
+            "-index" => {
+                index_mode = true;
+                i += 1;
+            }
             "-null" => {
                 i += 1;
                 if i >= args.len() {
                     return Err(Error::runtime(
-                        "-null requires a value", ErrorCode::InvalidOp));
+                        "-null requires a value",
+                        ErrorCode::InvalidOp,
+                    ));
                 }
                 null_value = args[i].as_str().to_string();
                 i += 1;
             }
-            "-schema" => { schema_mode = true; i += 1; }
+            "-schema" => {
+                schema_mode = true;
+                i += 1;
+            }
             _ => break,
         }
     }
     if i >= args.len() {
         return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::decode", 1, 0, crate::interp::registry::usage("::rtcl::json::decode")));
+            "::rtcl::json::decode",
+            1,
+            0,
+            crate::interp::registry::usage("::rtcl::json::decode"),
+        ));
     }
     let json_str = args[i].as_str();
 
@@ -68,7 +87,10 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let (value, schema) = parser.parse_root(&null_value, index_mode)?;
 
     if schema_mode {
-        Ok(Value::from_list_cached(vec![value, Value::from_str(&schema)]))
+        Ok(Value::from_list_cached(vec![
+            value,
+            Value::from_str(&schema),
+        ]))
     } else {
         Ok(value)
     }
@@ -76,10 +98,18 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `::rtcl::json::encode value ?schema?`
 pub fn cmd_json_encode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let start = if args.len() > 1 && args[1].as_str() == "encode" { 2 } else { 1 };
+    let start = if args.len() > 1 && args[1].as_str() == "encode" {
+        2
+    } else {
+        1
+    };
     if args.len() <= start {
         return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::encode", 1, 0, crate::interp::registry::usage("::rtcl::json::encode")));
+            "::rtcl::json::encode",
+            1,
+            0,
+            crate::interp::registry::usage("::rtcl::json::encode"),
+        ));
     }
     let value = &args[start];
     let schema_str = if args.len() > start + 1 {
@@ -114,7 +144,12 @@ struct JsonParser<'a> {
 
 impl<'a> JsonParser<'a> {
     fn new(s: &'a str, build_schema: bool) -> Self {
-        JsonParser { input: s.as_bytes(), pos: 0, build_schema, depth: 0 }
+        JsonParser {
+            input: s.as_bytes(),
+            pos: 0,
+            build_schema,
+            depth: 0,
+        }
     }
 
     /// One level of array/object nesting.
@@ -141,7 +176,11 @@ impl<'a> JsonParser<'a> {
     /// Return a schema string only when schema mode is active; empty otherwise.
     #[inline]
     fn schema(&self, s: &str) -> String {
-        if self.build_schema { s.to_string() } else { String::new() }
+        if self.build_schema {
+            s.to_string()
+        } else {
+            String::new()
+        }
     }
 
     fn skip_ws(&mut self) {
@@ -164,7 +203,9 @@ impl<'a> JsonParser<'a> {
             Some(b'{') => self.parse_object(null_val, index_mode),
             Some(b'[') => self.parse_array(null_val, index_mode),
             Some(_) => Err(Error::runtime(
-                "root element must be an object or an array", ErrorCode::InvalidOp)),
+                "root element must be an object or an array",
+                ErrorCode::InvalidOp,
+            )),
             None => Err(Error::runtime("empty JSON string", ErrorCode::InvalidOp)),
         }
     }
@@ -194,8 +235,12 @@ impl<'a> JsonParser<'a> {
             Some(c) if c == b'+' || c.is_ascii_digit() => self.parse_number(),
             Some(c) => Err(Error::runtime(
                 format!("invalid JSON: unexpected character '{}'", c as char),
-                ErrorCode::InvalidOp)),
-            None => Err(Error::runtime("truncated JSON string", ErrorCode::InvalidOp)),
+                ErrorCode::InvalidOp,
+            )),
+            None => Err(Error::runtime(
+                "truncated JSON string",
+                ErrorCode::InvalidOp,
+            )),
         }
     }
 
@@ -224,10 +269,14 @@ impl<'a> JsonParser<'a> {
 
             self.skip_ws();
             match self.peek() {
-                Some(b',') => { self.pos += 1; }
-                Some(b'}') => { self.pos += 1; break; }
-                _ => return Err(Error::runtime(
-                    "invalid JSON string", ErrorCode::InvalidOp)),
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b'}') => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => return Err(Error::runtime("invalid JSON string", ErrorCode::InvalidOp)),
             }
         }
 
@@ -262,7 +311,10 @@ impl<'a> JsonParser<'a> {
         if self.peek() == Some(b']') {
             self.pos += 1;
             return if index_mode {
-                Ok((Value::from_dict_cached(DictMap::ordered()), self.schema("list")))
+                Ok((
+                    Value::from_dict_cached(DictMap::ordered()),
+                    self.schema("list"),
+                ))
             } else {
                 Ok((Value::from_list_cached(vec![]), self.schema("list")))
             };
@@ -277,10 +329,14 @@ impl<'a> JsonParser<'a> {
 
             self.skip_ws();
             match self.peek() {
-                Some(b',') => { self.pos += 1; }
-                Some(b']') => { self.pos += 1; break; }
-                _ => return Err(Error::runtime(
-                    "invalid JSON string", ErrorCode::InvalidOp)),
+                Some(b',') => {
+                    self.pos += 1;
+                }
+                Some(b']') => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => return Err(Error::runtime("invalid JSON string", ErrorCode::InvalidOp)),
             }
         }
 
@@ -292,7 +348,9 @@ impl<'a> JsonParser<'a> {
         } else {
             let first = &schemas[0];
             let all_same = schemas.iter().all(|s| s == first);
-            if all_same && !first.starts_with("obj") && !first.starts_with("list")
+            if all_same
+                && !first.starts_with("obj")
+                && !first.starts_with("list")
                 && !first.starts_with("mixed")
             {
                 format!("list {}", first)
@@ -330,16 +388,24 @@ impl<'a> JsonParser<'a> {
 
         loop {
             if self.pos >= self.input.len() {
-                return Err(Error::runtime("truncated JSON string", ErrorCode::InvalidOp));
+                return Err(Error::runtime(
+                    "truncated JSON string",
+                    ErrorCode::InvalidOp,
+                ));
             }
             let b = self.input[self.pos];
             match b {
-                b'"' => { self.pos += 1; return Ok(s); }
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(s);
+                }
                 b'\\' => {
                     self.pos += 1;
                     if self.pos >= self.input.len() {
                         return Err(Error::runtime(
-                            "truncated JSON string", ErrorCode::InvalidOp));
+                            "truncated JSON string",
+                            ErrorCode::InvalidOp,
+                        ));
                     }
                     match self.input[self.pos] {
                         b'"' => s.push('"'),
@@ -364,38 +430,56 @@ impl<'a> JsonParser<'a> {
                                     let low = self.parse_hex4()?;
                                     if !(0xDC00..=0xDFFF).contains(&low) {
                                         return Err(Error::runtime(
-                                            format!("invalid surrogate pair: \\u{:04X}\\u{:04X}", cp, low),
-                                            ErrorCode::InvalidOp));
+                                            format!(
+                                                "invalid surrogate pair: \\u{:04X}\\u{:04X}",
+                                                cp, low
+                                            ),
+                                            ErrorCode::InvalidOp,
+                                        ));
                                     }
                                     let combined = 0x10000
                                         + ((cp as u32 - 0xD800) << 10)
                                         + (low as u32 - 0xDC00);
                                     match char::from_u32(combined) {
                                         Some(c) => s.push(c),
-                                        None => return Err(Error::runtime(
-                                            format!("invalid unicode codepoint U+{:X}", combined),
-                                            ErrorCode::InvalidOp)),
+                                        None => {
+                                            return Err(Error::runtime(
+                                                format!(
+                                                    "invalid unicode codepoint U+{:X}",
+                                                    combined
+                                                ),
+                                                ErrorCode::InvalidOp,
+                                            ))
+                                        }
                                     }
                                 } else {
                                     return Err(Error::runtime(
                                         format!("lone high surrogate \\u{:04X}", cp),
-                                        ErrorCode::InvalidOp));
+                                        ErrorCode::InvalidOp,
+                                    ));
                                 }
                             } else if (0xDC00..=0xDFFF).contains(&cp) {
                                 return Err(Error::runtime(
                                     format!("lone low surrogate \\u{:04X}", cp),
-                                    ErrorCode::InvalidOp));
+                                    ErrorCode::InvalidOp,
+                                ));
                             } else {
                                 match char::from_u32(cp as u32) {
                                     Some(c) => s.push(c),
-                                    None => return Err(Error::runtime(
-                                        format!("invalid unicode codepoint U+{:04X}", cp),
-                                        ErrorCode::InvalidOp)),
+                                    None => {
+                                        return Err(Error::runtime(
+                                            format!("invalid unicode codepoint U+{:04X}", cp),
+                                            ErrorCode::InvalidOp,
+                                        ))
+                                    }
                                 }
                             }
                             continue; // Don't advance pos again
                         }
-                        c => { s.push('\\'); s.push(c as char); }
+                        c => {
+                            s.push('\\');
+                            s.push(c as char);
+                        }
                     }
                     self.pos += 1;
                 }
@@ -405,15 +489,24 @@ impl<'a> JsonParser<'a> {
                         s.push(b as char);
                         self.pos += 1;
                     } else {
-                        let seq_len = if b & 0xE0 == 0xC0 { 2 }
-                            else if b & 0xF0 == 0xE0 { 3 }
-                            else if b & 0xF8 == 0xF0 { 4 }
-                            else { 1 };
+                        let seq_len = if b & 0xE0 == 0xC0 {
+                            2
+                        } else if b & 0xF0 == 0xE0 {
+                            3
+                        } else if b & 0xF8 == 0xF0 {
+                            4
+                        } else {
+                            1
+                        };
                         let end = (self.pos + seq_len).min(self.input.len());
                         match std::str::from_utf8(&self.input[self.pos..end]) {
                             Ok(ch) => s.push_str(ch),
-                            Err(_) => return Err(Error::runtime(
-                                "invalid UTF-8 in JSON string", ErrorCode::InvalidOp)),
+                            Err(_) => {
+                                return Err(Error::runtime(
+                                    "invalid UTF-8 in JSON string",
+                                    ErrorCode::InvalidOp,
+                                ))
+                            }
                         }
                         self.pos = end;
                     }
@@ -425,13 +518,18 @@ impl<'a> JsonParser<'a> {
     fn parse_hex4(&mut self) -> Result<u16> {
         if self.pos + 4 > self.input.len() {
             return Err(Error::runtime(
-                "truncated unicode escape", ErrorCode::InvalidOp));
+                "truncated unicode escape",
+                ErrorCode::InvalidOp,
+            ));
         }
         let hex_str = std::str::from_utf8(&self.input[self.pos..self.pos + 4])
             .map_err(|_| Error::runtime("invalid unicode escape", ErrorCode::InvalidOp))?;
-        let val = u16::from_str_radix(hex_str, 16)
-            .map_err(|_| Error::runtime(
-                format!("invalid unicode escape: \\u{}", hex_str), ErrorCode::InvalidOp))?;
+        let val = u16::from_str_radix(hex_str, 16).map_err(|_| {
+            Error::runtime(
+                format!("invalid unicode escape: \\u{}", hex_str),
+                ErrorCode::InvalidOp,
+            )
+        })?;
         self.pos += 4;
         Ok(val)
     }
@@ -481,7 +579,12 @@ impl<'a> JsonParser<'a> {
         Ok((Value::from_str(num_str), self.schema("num")))
     }
 
-    fn parse_literal(&mut self, expected: &str, tcl_value: &str, schema: &str) -> Result<(Value, String)> {
+    fn parse_literal(
+        &mut self,
+        expected: &str,
+        tcl_value: &str,
+        schema: &str,
+    ) -> Result<(Value, String)> {
         let eb = expected.as_bytes();
         if self.pos + eb.len() > self.input.len()
             || &self.input[self.pos..self.pos + eb.len()] != eb
@@ -513,7 +616,7 @@ enum Schema {
     Str,
     Num,
     Bool,
-    Obj(Vec<(String, Schema)>),  // named fields + optional wildcard (key="*")
+    Obj(Vec<(String, Schema)>), // named fields + optional wildcard (key="*")
     List(Box<Schema>),
     Mixed(Vec<Schema>),
 }
@@ -537,9 +640,15 @@ fn parse_schema_at(s: &str, depth: usize) -> Result<Schema> {
         return Err(too_deep_schema());
     }
     let s = s.trim();
-    if s.is_empty() || s == "str" { return Ok(Schema::Str); }
-    if s == "num" { return Ok(Schema::Num); }
-    if s == "bool" { return Ok(Schema::Bool); }
+    if s.is_empty() || s == "str" {
+        return Ok(Schema::Str);
+    }
+    if s == "num" {
+        return Ok(Schema::Num);
+    }
+    if s == "bool" {
+        return Ok(Schema::Bool);
+    }
 
     // Peel off leading keyword
     let (keyword, rest) = split_first_word(s);
@@ -600,8 +709,12 @@ fn split_tcl_words(s: &str) -> Vec<String> {
     let mut i = 0;
 
     while i < chars.len() {
-        while i < chars.len() && chars[i].is_whitespace() { i += 1; }
-        if i >= chars.len() { break; }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
 
         if chars[i] == '{' {
             // Braced word
@@ -610,8 +723,16 @@ fn split_tcl_words(s: &str) -> Vec<String> {
             let mut word = String::new();
             while i < chars.len() && depth > 0 {
                 match chars[i] {
-                    '{' => { depth += 1; word.push('{'); }
-                    '}' => { depth -= 1; if depth > 0 { word.push('}'); } }
+                    '{' => {
+                        depth += 1;
+                        word.push('{');
+                    }
+                    '}' => {
+                        depth -= 1;
+                        if depth > 0 {
+                            word.push('}');
+                        }
+                    }
                     c => word.push(c),
                 }
                 i += 1;
@@ -633,9 +754,18 @@ fn split_tcl_words(s: &str) -> Vec<String> {
 
 fn encode_value(value: &Value, schema: &Schema, buf: &mut String) -> Result<()> {
     match schema {
-        Schema::Str => { encode_string(value.as_str(), buf); Ok(()) }
-        Schema::Num => { encode_num(value.as_str(), buf); Ok(()) }
-        Schema::Bool => { encode_bool(value, buf); Ok(()) }
+        Schema::Str => {
+            encode_string(value.as_str(), buf);
+            Ok(())
+        }
+        Schema::Num => {
+            encode_num(value.as_str(), buf);
+            Ok(())
+        }
+        Schema::Bool => {
+            encode_bool(value, buf);
+            Ok(())
+        }
         Schema::Obj(fields) => encode_object(value, fields, buf),
         Schema::List(elem_schema) => encode_list(value, elem_schema, buf),
         Schema::Mixed(schemas) => encode_mixed(value, schemas, buf),
@@ -716,12 +846,15 @@ fn encode_object(value: &Value, fields: &[(String, Schema)], buf: &mut String) -
     buf.push('{');
     let mut first = true;
     for key in &sorted_keys {
-        if !first { buf.push_str(", "); }
+        if !first {
+            buf.push_str(", ");
+        }
         first = false;
         encode_string(key, buf);
         buf.push_str(": ");
         if let Some(val) = dict.get(key) {
-            let schema = field_map.get(key.as_str())
+            let schema = field_map
+                .get(key.as_str())
                 .copied()
                 .or(wildcard_schema)
                 .unwrap_or(&Schema::Str);
@@ -736,7 +869,9 @@ fn encode_list(value: &Value, elem_schema: &Schema, buf: &mut String) -> Result<
     let items = value.as_list().unwrap_or_default();
     buf.push('[');
     for (i, item) in items.iter().enumerate() {
-        if i > 0 { buf.push_str(", "); }
+        if i > 0 {
+            buf.push_str(", ");
+        }
         encode_value(item, elem_schema, buf)?;
     }
     buf.push(']');
@@ -747,7 +882,9 @@ fn encode_mixed(value: &Value, schemas: &[Schema], buf: &mut String) -> Result<(
     let items = value.as_list().unwrap_or_default();
     buf.push('[');
     for (i, item) in items.iter().enumerate() {
-        if i > 0 { buf.push_str(", "); }
+        if i > 0 {
+            buf.push_str(", ");
+        }
         let schema = schemas.get(i).unwrap_or(&Schema::Str);
         encode_value(item, schema, buf)?;
     }
@@ -770,7 +907,11 @@ mod tests {
         interp.eval("::rtcl::json::decode $_json_")
     }
 
-    fn decode_opts(interp: &mut Interp, opts: &str, json: &str) -> crate::error::Result<crate::value::Value> {
+    fn decode_opts(
+        interp: &mut Interp,
+        opts: &str,
+        json: &str,
+    ) -> crate::error::Result<crate::value::Value> {
         interp.set_var("_json_", crate::value::Value::from_str(json))?;
         interp.eval(&format!("::rtcl::json::decode {} $_json_", opts))
     }
@@ -820,7 +961,10 @@ mod tests {
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"greeting":"hello world"}"#).unwrap();
         interp.set_var("d", r).unwrap();
-        assert_eq!(interp.eval("dict get $d greeting").unwrap().as_str(), "hello world");
+        assert_eq!(
+            interp.eval("dict get $d greeting").unwrap().as_str(),
+            "hello world"
+        );
     }
 
     #[test]
@@ -876,7 +1020,10 @@ mod tests {
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"{"a":"line1\nline2","b":"tab\there"}"#).unwrap();
         interp.set_var("d", r).unwrap();
-        assert_eq!(interp.eval("dict get $d a").unwrap().as_str(), "line1\nline2");
+        assert_eq!(
+            interp.eval("dict get $d a").unwrap().as_str(),
+            "line1\nline2"
+        );
         assert_eq!(interp.eval("dict get $d b").unwrap().as_str(), "tab\there");
     }
 
@@ -908,7 +1055,11 @@ mod tests {
         let r = decode_opts(&mut interp, "-schema", r#"{"a":1,"b":"hello"}"#).unwrap();
         interp.set_var("result", r).unwrap();
         let schema = interp.eval("lindex $result 1").unwrap();
-        assert!(schema.as_str().contains("obj"), "schema should contain 'obj': {}", schema.as_str());
+        assert!(
+            schema.as_str().contains("obj"),
+            "schema should contain 'obj': {}",
+            schema.as_str()
+        );
     }
 
     #[test]
@@ -969,8 +1120,14 @@ mod tests {
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let r = decode(&mut interp, r#"[{"a":1},{"b":2}]"#).unwrap();
         interp.set_var("r", r).unwrap();
-        assert_eq!(interp.eval("dict get [lindex $r 0] a").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("dict get [lindex $r 1] b").unwrap().as_str(), "2");
+        assert_eq!(
+            interp.eval("dict get [lindex $r 0] a").unwrap().as_str(),
+            "1"
+        );
+        assert_eq!(
+            interp.eval("dict get [lindex $r 1] b").unwrap().as_str(),
+            "2"
+        );
     }
 
     #[test]
@@ -988,7 +1145,9 @@ mod tests {
     fn test_encode_string_default() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode "hello world""#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode "hello world""#)
+            .unwrap();
         assert_eq!(r.as_str(), r#""hello world""#);
     }
 
@@ -1004,16 +1163,34 @@ mod tests {
     fn test_encode_bool_true() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        assert_eq!(interp.eval("::rtcl::json::encode 1 bool").unwrap().as_str(), "true");
-        assert_eq!(interp.eval("::rtcl::json::encode yes bool").unwrap().as_str(), "true");
+        assert_eq!(
+            interp.eval("::rtcl::json::encode 1 bool").unwrap().as_str(),
+            "true"
+        );
+        assert_eq!(
+            interp
+                .eval("::rtcl::json::encode yes bool")
+                .unwrap()
+                .as_str(),
+            "true"
+        );
     }
 
     #[test]
     fn test_encode_bool_false() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        assert_eq!(interp.eval("::rtcl::json::encode 0 bool").unwrap().as_str(), "false");
-        assert_eq!(interp.eval("::rtcl::json::encode no bool").unwrap().as_str(), "false");
+        assert_eq!(
+            interp.eval("::rtcl::json::encode 0 bool").unwrap().as_str(),
+            "false"
+        );
+        assert_eq!(
+            interp
+                .eval("::rtcl::json::encode no bool")
+                .unwrap()
+                .as_str(),
+            "false"
+        );
     }
 
     #[test]
@@ -1028,7 +1205,9 @@ mod tests {
     fn test_encode_list_of_nums() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {1 2 3} {list num}"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {1 2 3} {list num}"#)
+            .unwrap();
         assert_eq!(r.as_str(), "[1, 2, 3]");
     }
 
@@ -1036,7 +1215,9 @@ mod tests {
     fn test_encode_object_simple() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {a 1 b hello} obj"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {a 1 b hello} obj"#)
+            .unwrap();
         assert_eq!(r.as_str(), r#"{"a": "1", "b": "hello"}"#);
     }
 
@@ -1044,7 +1225,9 @@ mod tests {
     fn test_encode_object_typed() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {a 1 b hello} {obj a num b str}"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {a 1 b hello} {obj a num b str}"#)
+            .unwrap();
         assert_eq!(r.as_str(), r#"{"a": 1, "b": "hello"}"#);
     }
 
@@ -1052,7 +1235,9 @@ mod tests {
     fn test_encode_object_wildcard() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {a 1 b 2 c hello} {obj c str * num}"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {a 1 b 2 c hello} {obj c str * num}"#)
+            .unwrap();
         assert_eq!(r.as_str(), r#"{"a": 1, "b": 2, "c": "hello"}"#);
     }
 
@@ -1060,7 +1245,9 @@ mod tests {
     fn test_encode_mixed() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {{a b c} 42} {mixed list num}"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {{a b c} 42} {mixed list num}"#)
+            .unwrap();
         assert_eq!(r.as_str(), r#"[["a", "b", "c"], 42]"#);
     }
 
@@ -1077,22 +1264,42 @@ mod tests {
     fn test_encode_infinity() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        assert_eq!(interp.eval("::rtcl::json::encode Inf num").unwrap().as_str(), "Infinity");
-        assert_eq!(interp.eval("::rtcl::json::encode -Inf num").unwrap().as_str(), "-Infinity");
+        assert_eq!(
+            interp
+                .eval("::rtcl::json::encode Inf num")
+                .unwrap()
+                .as_str(),
+            "Infinity"
+        );
+        assert_eq!(
+            interp
+                .eval("::rtcl::json::encode -Inf num")
+                .unwrap()
+                .as_str(),
+            "-Infinity"
+        );
     }
 
     #[test]
     fn test_encode_null() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        assert_eq!(interp.eval("::rtcl::json::encode null num").unwrap().as_str(), "null");
+        assert_eq!(
+            interp
+                .eval("::rtcl::json::encode null num")
+                .unwrap()
+                .as_str(),
+            "null"
+        );
     }
 
     #[test]
     fn test_encode_booleans_list() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let r = interp.eval(r#"::rtcl::json::encode {1 0 yes no true false} {list bool}"#).unwrap();
+        let r = interp
+            .eval(r#"::rtcl::json::encode {1 0 yes no true false} {list bool}"#)
+            .unwrap();
         assert_eq!(r.as_str(), "[true, false, true, false, true, false]");
     }
 
@@ -1104,7 +1311,9 @@ mod tests {
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
         let d = decode(&mut interp, r#"{"name":"test","count":42}"#).unwrap();
         interp.set_var("d", d).unwrap();
-        let encoded = interp.eval(r#"::rtcl::json::encode $d {obj count num name str}"#).unwrap();
+        let encoded = interp
+            .eval(r#"::rtcl::json::encode $d {obj count num name str}"#)
+            .unwrap();
         assert!(encoded.as_str().contains(r#""count": 42"#));
         assert!(encoded.as_str().contains(r#""name": "test""#));
     }
@@ -1172,7 +1381,10 @@ mod tests {
         // CJK characters directly embedded in JSON (multi-byte UTF-8)
         let r = decode(&mut interp, r#"{"name":"你好世界"}"#).unwrap();
         interp.set_var("d", r).unwrap();
-        assert_eq!(interp.eval("dict get $d name").unwrap().as_str(), "你好世界");
+        assert_eq!(
+            interp.eval("dict get $d name").unwrap().as_str(),
+            "你好世界"
+        );
     }
 
     // ── Complex nested structure ───────────────────────────────
@@ -1181,15 +1393,22 @@ mod tests {
     fn test_decode_complex_nested() {
         let mut interp = Interp::new();
         let _ = interp.eval("namespace import ::rtcl::* ::rtcl::json::*");
-        let json = r#"{"users":[{"name":"Alice","scores":[95,87,92]},{"name":"Bob","scores":[78,88]}]}"#;
+        let json =
+            r#"{"users":[{"name":"Alice","scores":[95,87,92]},{"name":"Bob","scores":[78,88]}]}"#;
         let d = decode(&mut interp, json).unwrap();
         interp.set_var("d", d).unwrap();
         assert_eq!(
-            interp.eval("dict get [lindex [dict get $d users] 0] name").unwrap().as_str(),
+            interp
+                .eval("dict get [lindex [dict get $d users] 0] name")
+                .unwrap()
+                .as_str(),
             "Alice"
         );
         assert_eq!(
-            interp.eval("lindex [dict get [lindex [dict get $d users] 0] scores] 2").unwrap().as_str(),
+            interp
+                .eval("lindex [dict get [lindex [dict get $d users] 0] scores] 2")
+                .unwrap()
+                .as_str(),
             "92"
         );
     }

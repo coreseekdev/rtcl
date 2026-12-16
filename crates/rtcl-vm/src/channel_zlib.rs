@@ -136,7 +136,11 @@ impl ZlibTransformChannel {
             // **raw inflate 恒 0**（tcl 变换的解压向 raw 视图与流命令
             // 的恒 1 不同源）、zlib 格式 adler 自 1 起；压缩侧走引擎
             //（compress/gzip 初值与 one-shot 同源）。
-            read_checksum: if mode.uses_crc() || mode == ZMode::DecRaw { 0 } else { 1 },
+            read_checksum: if mode.uses_crc() || mode == ZMode::DecRaw {
+                0
+            } else {
+                1
+            },
         }
     }
 
@@ -241,7 +245,8 @@ impl ZlibTransformChannel {
             let take = 5 - self.first_five.len();
             self.first_five.extend_from_slice(&buf[..take.min(n)]);
         }
-        self.pre_check_zlib_header(&buf[..n]).map_err(PullError::Fatal)?;
+        self.pre_check_zlib_header(&buf[..n])
+            .map_err(PullError::Fatal)?;
         if let Err(e) = self.engine.put(&buf[..n], PutFlush::None) {
             return Err(PullError::Fatal(self.classify_engine_error(e)));
         }
@@ -257,12 +262,10 @@ impl ZlibTransformChannel {
             if !self.engine.compressing() {
                 match self.engine_mode_class() {
                     ModeClass::Gzip => {
-                        self.read_checksum =
-                            zlib_crc32(&drained, self.read_checksum);
+                        self.read_checksum = zlib_crc32(&drained, self.read_checksum);
                     }
                     ModeClass::Zlib => {
-                        self.read_checksum =
-                            zlib_adler32(&drained, self.read_checksum);
+                        self.read_checksum = zlib_adler32(&drained, self.read_checksum);
                     }
                     ModeClass::Raw => {}
                 }
@@ -278,9 +281,7 @@ impl ZlibTransformChannel {
             // 按楔死态归档语义丢弃。
             let leftover = self.engine.pending_leftover();
             if leftover > 0 {
-                let back = self
-                    .inner
-                    .seek(io::SeekFrom::Current(-(leftover as i64)));
+                let back = self.inner.seek(io::SeekFrom::Current(-(leftover as i64)));
                 if back.is_ok() {
                     self.engine.clear_pending();
                 }
@@ -559,7 +560,10 @@ impl Channel for ZlibTransformChannel {
 
     fn tell(&mut self) -> io::Result<u64> {
         // oracle：`chan tell` 恒 -1（cmd_tell 把 Err 映射为 -1）。
-        Err(io::Error::new(io::ErrorKind::Unsupported, "no position on transform channel"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no position on transform channel",
+        ))
     }
 
     /// EOF 视图：真 EOF（stream_done/底层尽）——**瞬态 blocked 面不视
@@ -728,7 +732,10 @@ impl Channel for ZlibTransformChannel {
         // oracle 成功面优先；内层状态不受影响）。内层占位换出（原包装
         // 随 pop 丢弃，占位即终结态）。
         let _ = self.finalize_write();
-        Some(std::mem::replace(&mut self.inner, Box::new(crate::channel::SinkChannel)))
+        Some(std::mem::replace(
+            &mut self.inner,
+            Box::new(crate::channel::SinkChannel),
+        ))
     }
 
     fn zlib_transform_info(&self) -> Option<ZlibTransformInfo> {
@@ -744,7 +751,11 @@ impl Channel for ZlibTransformChannel {
             // -dictionary 键：gzip 形无（gunzip 单键报 bad option、gzip
             // 全查询无此键——zlib-8.7 oracle 钉形），其余模式有（回显
             // push 的 -dictionary 原值）。
-            dict: if self.engine.gzip_format() { None } else { Some(self.dict_echo.clone()) },
+            dict: if self.engine.gzip_format() {
+                None
+            } else {
+                Some(self.dict_echo.clone())
+            },
             // -header 键：仅 gunzip（memset-0 两态视图，流命令 $s header
             // 同源）。gzip 写侧的 -header 不回显（oracle 单键查询 bad
             // option 钉形）。
@@ -803,15 +814,13 @@ impl Channel for ZlibTransformChannel {
             // READLIMIT 错、5 合法 = 转发父通道 → file 无 setproc =
             // bad option——limit-decomp-rd 钉形）。压缩侧落 Bad
             //（limit-comp 钉形）。
-            "-limit" if !self.engine.compressing() => {
-                match value.parse::<i64>() {
-                    Ok(n) if (1..=65536).contains(&n) => ZlibSetOutcome::Bad,
-                    _ => ZlibSetOutcome::Err {
-                        msg: "-limit must be between 1 and 65536".to_string(),
-                        error_code: "TCL VALUE READLIMIT",
-                    },
-                }
-            }
+            "-limit" if !self.engine.compressing() => match value.parse::<i64>() {
+                Ok(n) if (1..=65536).contains(&n) => ZlibSetOutcome::Bad,
+                _ => ZlibSetOutcome::Err {
+                    msg: "-limit must be between 1 and 65536".to_string(),
+                    error_code: "TCL VALUE READLIMIT",
+                },
+            },
             _ => ZlibSetOutcome::Bad,
         })
     }

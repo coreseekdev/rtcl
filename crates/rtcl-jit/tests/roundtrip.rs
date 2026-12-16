@@ -40,7 +40,10 @@ fn jit_file_mode(script: &str, file: &str) -> (String, i32) {
             0 | 5 => (String::new(), 0),
             // 顶层 return = 正常完成（jitsh main：静默 rc 0）。
             2 => (String::new(), 0),
-            6 => (rtcl_core::Error::exit(Some(exit_code.unwrap_or(0))).to_string(), 1),
+            6 => (
+                rtcl_core::Error::exit(Some(exit_code.unwrap_or(0))).to_string(),
+                1,
+            ),
             _ => {
                 if let Some(e) = run.eval_error {
                     (interp.error_report(&e, file), 1)
@@ -77,13 +80,17 @@ fn assert_same(script: &str) {
     let file = "t.tcl";
     let a = interp_file_mode(script, file);
     let b = jit_file_mode(script, file);
-    assert_eq!(a, b, "divergence for {script:?}:\n  interp={a:?}\n  jit   ={b:?}");
+    assert_eq!(
+        a, b,
+        "divergence for {script:?}:\n  interp={a:?}\n  jit   ={b:?}"
+    );
 }
 
 #[test]
 fn wasm_magic_prefix_and_size() {
-    let unit = ScriptUnit::parse("set s 0\nfor {set i 0} {$i < 100} {incr i} {set s [expr {$s + $i}]}")
-        .expect("parse");
+    let unit =
+        ScriptUnit::parse("set s 0\nfor {set i 0} {$i < 100} {incr i} {set s [expr {$s + $i}]}")
+            .expect("parse");
     let bc = Compiler::compile_unit(unit.source, &unit.commands, false).unfused();
     let m = rtcl_jit::emit::compile(&bc, &Default::default()).expect("compiles");
     assert_eq!(&m.bytes[..4], b"\0asm");
@@ -106,8 +113,8 @@ fn acceptance_subset() {
         "set s {puts hi}\nputs a[eval $s]b",
         "while {1} {break}",
         "set cmd puts\n$cmd hello",
-        "set x [eval {puts 1}]",      // Call-in-Sub（call_argv 直连后允许）
-        "puts [expr {min(2, 3)}]",    // mathfunc → EVAL_EXPR 宿主路由
+        "set x [eval {puts 1}]",   // Call-in-Sub（call_argv 直连后允许）
+        "puts [expr {min(2, 3)}]", // mathfunc → EVAL_EXPR 宿主路由
     ] {
         assert!(accepted(src), "must accept: {src:?}");
     }
@@ -115,7 +122,7 @@ fn acceptance_subset() {
     // 顶层 `eval {...}`/`string ...` 本身是 Call（接受）；拒绝的是这些
     // op 出现在单元内的形状（经实证 disassemble 校准）。
     for src in [
-        "set a(1) 2\nputs $a($x)",   // 数组元素引用（下标替换语义）
+        "set a(1) 2\nputs $a($x)", // 数组元素引用（下标替换语义）
     ] {
         assert!(!accepted(src), "must reject: {src:?}");
     }
@@ -173,7 +180,9 @@ fn tier1_bump_falls_back_to_interpreter() {
     // JIT 驱动：同一 Interp 上 bump 后 run_top_with ⇒ 必须 Fallback
     // （bc.epoch(0) != tier1_epoch(1)），终局与基线一致。
     let mut bumped = Interp::new();
-    bumped.eval("proc set {args} {return 99}").expect("bump eval");
+    bumped
+        .eval("proc set {args} {return 99}")
+        .expect("bump eval");
     assert_ne!(bumped.tier1_epoch(), 0, "bump must have fired");
     let (mut interp, run) = exec::run_top_with(bumped, script, "t.tcl", exec::EngineKind::Wasmi);
     match run.outcome {

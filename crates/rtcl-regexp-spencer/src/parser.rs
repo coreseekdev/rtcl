@@ -118,10 +118,7 @@ impl Parser {
         }
         if self.i < self.chars.len() {
             // 顶层多余的 ')' 或未消费字符。
-            return Err(Error::new(
-                "REG_EPAREN",
-                "parentheses () not balanced",
-            ));
+            return Err(Error::new("REG_EPAREN", "parentheses () not balanced"));
         }
         Ok((node, self.opts))
     }
@@ -357,8 +354,7 @@ impl Parser {
         // 约束（^ $ \A \Z \y ... 与 lookahead）不得带量词。
         let begins_quantifier = match mode {
             Mode::Bre => {
-                self.peek() == Some('*')
-                    || (self.peek() == Some('\\') && self.at(1) == Some('{'))
+                self.peek() == Some('*') || (self.peek() == Some('\\') && self.at(1) == Some('{'))
             }
             _ => {
                 matches!(self.peek(), Some('*') | Some('+') | Some('?'))
@@ -460,8 +456,7 @@ impl Parser {
         self.skip_ws();
         let consecutive = match mode {
             Mode::Bre => {
-                self.peek() == Some('*')
-                    || (self.peek() == Some('\\') && self.at(1) == Some('{'))
+                self.peek() == Some('*') || (self.peek() == Some('\\') && self.at(1) == Some('{'))
             }
             _ => {
                 matches!(self.peek(), Some('*') | Some('+') | Some('?'))
@@ -710,8 +705,8 @@ impl Parser {
 
     fn parse_ere_group(&mut self) -> Result<Node, Error> {
         self.i += 1; // '('
-        // ERE 没有 `(?:` / `(?=` / `(?i` 等扩展：`?` 紧跟 `(` 是
-        // 没有操作数的量词（tclsh 报 quantifier operand invalid）。
+                     // ERE 没有 `(?:` / `(?=` / `(?i` 等扩展：`?` 紧跟 `(` 是
+                     // 没有操作数的量词（tclsh 报 quantifier operand invalid）。
         if self.peek() == Some('?') {
             return Err(Self::err("REG_BADRPT", "invalid quantifier operand"));
         }
@@ -785,24 +780,14 @@ impl Parser {
             '1'..='9' => {
                 // 只允许单数字回引；`\10` 是 invalid backreference。
                 if self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                    return Err(Self::err(
-                        "REG_ESUBREG",
-                        "invalid backreference number",
-                    ));
+                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
                 let subno = e as usize - '0' as usize;
                 let closed = self.closed.get(subno).copied().unwrap_or(false);
                 if !closed {
-                    return Err(Self::err(
-                        "REG_ESUBREG",
-                        "invalid backreference number",
-                    ));
+                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
-                let (fw, lw) = self
-                    .cap_words
-                    .get(subno)
-                    .copied()
-                    .unwrap_or((3, 3));
+                let (fw, lw) = self.cap_words.get(subno).copied().unwrap_or((3, 3));
                 Ok(Node::backref(subno, 1, 1, Flags::NONE, fw, lw))
             }
             '<' => Ok(Node::assert(AssertKind::WordStart)),
@@ -888,20 +873,32 @@ impl Parser {
         };
         self.i += 1;
         match c {
-            'd' => Ok(Node::class(CharSet::new(false, false, vec![Item::Pred(Pred::Digit)]))),
+            'd' => Ok(Node::class(CharSet::new(
+                false,
+                false,
+                vec![Item::Pred(Pred::Digit)],
+            ))),
             // REG_NLSTOP：否定简写与 `[^...]` 一样不匹配换行。
             'D' => Ok(Node::class(CharSet::new(
                 false,
                 self.opts.class_stops_newline(),
                 vec![Item::Pred(Pred::NotDigit)],
             ))),
-            's' => Ok(Node::class(CharSet::new(false, false, vec![Item::Pred(Pred::Space)]))),
+            's' => Ok(Node::class(CharSet::new(
+                false,
+                false,
+                vec![Item::Pred(Pred::Space)],
+            ))),
             'S' => Ok(Node::class(CharSet::new(
                 false,
                 self.opts.class_stops_newline(),
                 vec![Item::Pred(Pred::NotSpace)],
             ))),
-            'w' => Ok(Node::class(CharSet::new(false, false, vec![Item::Pred(Pred::Word)]))),
+            'w' => Ok(Node::class(CharSet::new(
+                false,
+                false,
+                vec![Item::Pred(Pred::Word)],
+            ))),
             'W' => Ok(Node::class(CharSet::new(
                 false,
                 self.opts.class_stops_newline(),
@@ -924,9 +921,9 @@ impl Parser {
             't' => Ok(Node::char('\t' as u32)),
             'v' => Ok(Node::char(0x0b)),
             'c' => {
-                let x = self.peek().ok_or_else(|| {
-                    Self::err("REG_EESCAPE", "invalid escape \\ sequence")
-                })?;
+                let x = self
+                    .peek()
+                    .ok_or_else(|| Self::err("REG_EESCAPE", "invalid escape \\ sequence"))?;
                 self.i += 1;
                 Ok(Node::char(x as u32 & 0x1f))
             }
@@ -990,7 +987,9 @@ impl Parser {
         let mut val = 0usize;
         let mut overflow = false;
         for c in &digits {
-            val = val.saturating_mul(10).saturating_add(*c as usize - '0' as usize);
+            val = val
+                .saturating_mul(10)
+                .saturating_add(*c as usize - '0' as usize);
             if val == usize::MAX {
                 overflow = true;
             }
@@ -1000,21 +999,11 @@ impl Parser {
             let is_backref = single || (!overflow && val >= 1 && val <= self.closed.len() - 1);
             if is_backref {
                 if self.lacon > 0 {
-                    return Err(Self::err(
-                        "REG_ESUBREG",
-                        "invalid backreference number",
-                    ));
+                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
-                let closed = self
-                    .closed
-                    .get(val)
-                    .copied()
-                    .unwrap_or(false);
+                let closed = self.closed.get(val).copied().unwrap_or(false);
                 if !closed {
-                    return Err(Self::err(
-                        "REG_ESUBREG",
-                        "invalid backreference number",
-                    ));
+                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
                 let (fw, lw) = self.cap_words.get(val).copied().unwrap_or((3, 3));
                 return Ok(Node::backref(val, 1, 1, Flags::NONE, fw, lw));
@@ -1085,20 +1074,12 @@ impl Parser {
                         }
                         Err(e) => {
                             if bad_range {
-                                return Err(Self::err(
-                                    "REG_ERANGE",
-                                    "invalid character range",
-                                ));
+                                return Err(Self::err("REG_ERANGE", "invalid character range"));
                             }
                             // 外层 class 没有闭合 `]` 时，tclsh 先报
                             // EBRACK（`[a-b[:foo:]`）。
-                            if e.code == "REG_ECTYPE"
-                                && !self.chars[self.i..].contains(&']')
-                            {
-                                return Err(Self::err(
-                                    "REG_EBRACK",
-                                    "brackets [] not balanced",
-                                ));
+                            if e.code == "REG_ECTYPE" && !self.chars[self.i..].contains(&']') {
+                                return Err(Self::err("REG_EBRACK", "brackets [] not balanced"));
                             }
                             return Err(e);
                         }
@@ -1139,10 +1120,7 @@ impl Parser {
                     // 还有字符且已到串尾，tclsh 报 ERANGE
                     //（`[{-n+\`、`[z-a+\q`）。
                     if bad_range && class_start != bad_range_at {
-                        return Err(Self::err(
-                            "REG_ERANGE",
-                            "invalid character range",
-                        ));
+                        return Err(Self::err("REG_ERANGE", "invalid character range"));
                     }
                     return Err(e);
                 }
@@ -1153,10 +1131,7 @@ impl Parser {
                 ClassAtom::Pred(_) => None,
             };
             if let Some(lo_c) = lo_char {
-                if self.peek() == Some('-')
-                    && self.at(1).is_some()
-                    && self.at(1) != Some(']')
-                {
+                if self.peek() == Some('-') && self.at(1).is_some() && self.at(1) != Some(']') {
                     self.i += 1; // '-'
                     match self.parse_class_char()? {
                         ClassAtom::Char(hi_c) => {
@@ -1182,10 +1157,7 @@ impl Parser {
                     first_content = false;
                     continue;
                 }
-            } else if self.peek() == Some('-')
-                && self.at(1).is_some()
-                && self.at(1) != Some(']')
-            {
+            } else if self.peek() == Some('-') && self.at(1).is_some() && self.at(1) != Some(']') {
                 // `[\d-a]`：谓词端点同样非法。
                 if !bad_range {
                     bad_range_at = self.i;
@@ -1232,10 +1204,7 @@ impl Parser {
                         let mut it = name.chars();
                         match (it.next(), it.next()) {
                             (Some(c), None) => Ok(Some(Item::Range(c as u32, c as u32))),
-                            _ => Err(Self::err(
-                                "REG_ECOLLATE",
-                                "invalid collating element",
-                            )),
+                            _ => Err(Self::err("REG_ECOLLATE", "invalid collating element")),
                         }
                     }
                 };
@@ -1270,9 +1239,7 @@ impl Parser {
             'd' => Ok(ClassAtom::Pred(Pred::Digit)),
             // ARE 字符类里只允许小写 \d\s\w；大写否定简写是非法
             // 转义（tclsh：invalid escape \ sequence）。
-            'D' | 'S' | 'W' => {
-                Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"))
-            }
+            'D' | 'S' | 'W' => Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence")),
             's' => Ok(ClassAtom::Pred(Pred::Space)),
             'w' => Ok(ClassAtom::Pred(Pred::Word)),
             'b' => Ok(ClassAtom::Char('\u{8}')),
@@ -1285,11 +1252,13 @@ impl Parser {
             't' => Ok(ClassAtom::Char('\t')),
             'v' => Ok(ClassAtom::Char('\u{b}')),
             'c' => {
-                let x = self.peek().ok_or_else(|| {
-                    Self::err("REG_EESCAPE", "invalid escape \\ sequence")
-                })?;
+                let x = self
+                    .peek()
+                    .ok_or_else(|| Self::err("REG_EESCAPE", "invalid escape \\ sequence"))?;
                 self.i += 1;
-                Ok(ClassAtom::Char(char::from_u32(x as u32 & 0x1f).unwrap_or('\0')))
+                Ok(ClassAtom::Char(
+                    char::from_u32(x as u32 & 0x1f).unwrap_or('\0'),
+                ))
             }
             'u' | 'U' | 'x' => {
                 let max = match e {
@@ -1335,9 +1304,7 @@ impl Parser {
                         break;
                     }
                 }
-                if first != '0'
-                    && (run.len() == 1 || !(first as u8).is_ascii_octal())
-                {
+                if first != '0' && (run.len() == 1 || !(first as u8).is_ascii_octal()) {
                     return Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"));
                 }
                 let mut oct = 0u32;
@@ -1386,9 +1353,9 @@ fn has_capture(n: &Node) -> bool {
     match &n.kind {
         NodeKind::Capture { .. } => true,
         NodeKind::Concat(v) | NodeKind::Alt(v) => v.iter().any(has_capture),
-        NodeKind::Repeat { node, .. }
-        | NodeKind::NoRecord(node)
-        | NodeKind::Look { node, .. } => has_capture(node),
+        NodeKind::Repeat { node, .. } | NodeKind::NoRecord(node) | NodeKind::Look { node, .. } => {
+            has_capture(node)
+        }
         _ => false,
     }
 }

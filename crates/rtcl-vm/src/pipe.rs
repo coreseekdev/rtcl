@@ -46,8 +46,8 @@ struct State {
 
 pub struct Pipe {
     state: Mutex<State>,
-    readable: Condvar,  // 读端等待：有数据 / EOF
-    writable: Condvar,  // 写端等待：有空间 / BROKEN
+    readable: Condvar, // 读端等待：有数据 / EOF
+    writable: Condvar, // 写端等待：有空间 / BROKEN
 }
 
 pub struct PipeReader {
@@ -72,8 +72,14 @@ pub fn pipe(cap: usize) -> (PipeReader, PipeWriter) {
         writable: Condvar::new(),
     });
     (
-        PipeReader { pipe: p.clone(), owner: true },
-        PipeWriter { pipe: p, owner: true },
+        PipeReader {
+            pipe: p.clone(),
+            owner: true,
+        },
+        PipeWriter {
+            pipe: p,
+            owner: true,
+        },
     )
 }
 
@@ -81,7 +87,10 @@ impl PipeWriter {
     /// 简化版 `dup(2)`：共享同一管道（drop 任一 handle 即关闭写端；仅在
     /// "写完结果即关"的短命场景使用）。
     pub fn try_clone(&self) -> PipeWriter {
-        PipeWriter { pipe: self.pipe.clone(), owner: false }
+        PipeWriter {
+            pipe: self.pipe.clone(),
+            owner: false,
+        }
     }
 
     /// 非阻塞写：写入 0..=n 字节（短写正常）；满或无空间 → WouldBlock。
@@ -152,7 +161,10 @@ impl Drop for PipeWriter {
 impl PipeReader {
     /// 简化版 `dup(2)`：非拥有句柄（drop 不关闭管道）。
     pub fn try_clone(&self) -> PipeReader {
-        PipeReader { pipe: self.pipe.clone(), owner: false }
+        PipeReader {
+            pipe: self.pipe.clone(),
+            owner: false,
+        }
     }
 
     /// 非阻塞读：`Ok(0)` = EOF；空且写端未关 → WouldBlock。
@@ -232,7 +244,11 @@ mod tests {
         let mut buf = [0u8; 16];
         assert_eq!(r.read_blocking(&mut buf).unwrap(), 3);
         assert_eq!(&buf[..3], b"abc");
-        assert_eq!(r.read_blocking(&mut buf).unwrap(), 0, "empty + writer closed = EOF");
+        assert_eq!(
+            r.read_blocking(&mut buf).unwrap(),
+            0,
+            "empty + writer closed = EOF"
+        );
     }
 
     #[test]
@@ -262,7 +278,10 @@ mod tests {
             // 线程结束时 drop w → 关闭写端 → 读端见 EOF
         });
         std::thread::sleep(Duration::from_millis(20));
-        assert!(rx.try_recv().is_err(), "writer must be blocked (backpressure)");
+        assert!(
+            rx.try_recv().is_err(),
+            "writer must be blocked (backpressure)"
+        );
         let mut got = Vec::new();
         let mut buf = [0u8; 8];
         loop {

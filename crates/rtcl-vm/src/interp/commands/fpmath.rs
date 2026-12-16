@@ -145,10 +145,7 @@ pub fn cmd_divmod(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         q = q.wrapping_sub(1);
     }
     let r = (xi as u64).wrapping_sub((yi as u64).wrapping_mul(q as u64)) as i64;
-    Ok(Value::from_list(&[
-        Value::from_int(q),
-        Value::from_int(r),
-    ]))
+    Ok(Value::from_list(&[Value::from_int(q), Value::from_int(r)]))
 }
 
 fn big_value(b: num_bigint::BigInt) -> Value {

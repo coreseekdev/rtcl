@@ -32,7 +32,6 @@ pub(crate) fn wt_engine() -> wasmtime::Engine {
     WT_ENGINE.with(|e| e.clone())
 }
 
-
 pub fn execute(
     interp: Interp,
     bc: &ByteCode,
@@ -45,7 +44,12 @@ pub fn execute(
     // upvar/uplevel 全挂——proc_scope/list_basic 差分实证）。
     let epoch0 = interp.tier1_epoch() as i64;
     let mut interp_cell = interp;
-    let host = Host::new(&mut interp_cell as *mut rtcl_core::Interp, crate::exec::arena_of(bc), bc, module);
+    let host = Host::new(
+        &mut interp_cell as *mut rtcl_core::Interp,
+        crate::exec::arena_of(bc),
+        bc,
+        module,
+    );
     let watermark = host.arena_len();
 
     let engine = wt_engine();
@@ -65,10 +69,14 @@ pub fn execute(
     {
         let nvars = module.l2.vars.len().min(crate::abi::cache::MAX_VARS);
         if nvars > 0 {
-            let mem = instance.get_export(&mut store, "memory").and_then(|e| e.into_memory());
+            let mem = instance
+                .get_export(&mut store, "memory")
+                .and_then(|e| e.into_memory());
             if let Some(m) = mem {
                 let mut states = vec![0u8; nvars];
-                if m.read(&mut store, crate::abi::cache::STATE as usize, &mut states).is_ok() {
+                if m.read(&mut store, crate::abi::cache::STATE as usize, &mut states)
+                    .is_ok()
+                {
                     let mut vals = vec![0u8; nvars * 8];
                     let _ = m.read(&mut store, crate::abi::cache::VALUES as usize, &mut vals);
                     for (k, v) in module.l2.vars.iter().enumerate() {
@@ -90,7 +98,10 @@ pub fn execute(
     let rc = if rc == code::STALE {
         let stale = { store.data().stale_site };
         match stale.and_then(|site| {
-            store.data_mut().interp_mut().jit_redispatch_after(&bc, site)
+            store
+                .data_mut()
+                .interp_mut()
+                .jit_redispatch_after(&bc, site)
         }) {
             Some((true, Ok(v))) => {
                 store.data_mut().result = Some(v);
@@ -131,64 +142,86 @@ pub(crate) fn register_wasmtime_abi(
     use wasmtime::{Caller, Val};
     let mut linker = <Linker<Host>>::new(store.engine());
 
-    let mut_g =
-        |ty: wasmtime::ValType| wasmtime::GlobalType::new(ty, wasmtime::Mutability::Var);
-    let g_fuel =
-        wasmtime::Global::new(&mut *store, mut_g(wasmtime::ValType::I64), Val::I64(0))
-            .expect("fuel global");
+    let mut_g = |ty: wasmtime::ValType| wasmtime::GlobalType::new(ty, wasmtime::Mutability::Var);
+    let g_fuel = wasmtime::Global::new(&mut *store, mut_g(wasmtime::ValType::I64), Val::I64(0))
+        .expect("fuel global");
     let g_epoch =
         wasmtime::Global::new(&mut *store, mut_g(wasmtime::ValType::I64), Val::I64(epoch0))
             .expect("epoch global");
-    let g_caching =
-        wasmtime::Global::new(&mut *store, mut_g(wasmtime::ValType::I32), Val::I32(1))
-            .expect("caching global");
+    let g_caching = wasmtime::Global::new(&mut *store, mut_g(wasmtime::ValType::I32), Val::I32(1))
+        .expect("caching global");
     linker.define(&mut *store, "rtcl", "fuel", g_fuel).unwrap();
-    linker.define(&mut *store, "rtcl", "epoch", g_epoch).unwrap();
-    linker.define(&mut *store, "rtcl", "caching", g_caching).unwrap();
+    linker
+        .define(&mut *store, "rtcl", "epoch", g_epoch)
+        .unwrap();
+    linker
+        .define(&mut *store, "rtcl", "caching", g_caching)
+        .unwrap();
     // fast 模块附加导入 stub（wasmtime 路径不实现 fast 驱动——
     // fast 模块经此注册时走 run() 经典行为）。
     let mem = wasmtime::Memory::new(&mut *store, wasmtime::MemoryType::new(1, None))
         .expect("stub memory");
-    linker.define(&mut *store, "rtcl", "memory", wasmtime::Extern::Memory(mem)).unwrap();
+    linker
+        .define(&mut *store, "rtcl", "memory", wasmtime::Extern::Memory(mem))
+        .unwrap();
     let tbl = wasmtime::Table::new(
         &mut *store,
         wasmtime::TableType::new(wasmtime::RefType::FUNCREF, 256, None),
         wasmtime::Ref::Func(None),
-    ).expect("stub table");
-    linker.define(&mut *store, "rtcl", "funs", wasmtime::Extern::Table(tbl)).unwrap();
+    )
+    .expect("stub table");
+    linker
+        .define(&mut *store, "rtcl", "funs", wasmtime::Extern::Table(tbl))
+        .unwrap();
     let mk_g = |store: &mut wasmtime::Store<Host>| {
         wasmtime::Global::new(
             store,
             wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Var),
             Val::I32(0),
-        ).expect("stub global")
+        )
+        .expect("stub global")
     };
     let g_cur = mk_g(&mut *store);
     let g_scb = mk_g(&mut *store);
     let g_fd = mk_g(&mut *store);
-    linker.define(&mut *store, "rtcl", "cur_proc", g_cur).unwrap();
-    linker.define(&mut *store, "rtcl", "site_cache_base", g_scb).unwrap();
-    linker.define(&mut *store, "rtcl", "fast_depth", g_fd).unwrap();
+    linker
+        .define(&mut *store, "rtcl", "cur_proc", g_cur)
+        .unwrap();
+    linker
+        .define(&mut *store, "rtcl", "site_cache_base", g_scb)
+        .unwrap();
+    linker
+        .define(&mut *store, "rtcl", "fast_depth", g_fd)
+        .unwrap();
     let g_dty = wasmtime::Global::new(
         &mut *store,
         wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Var),
         Val::I32(0),
-    ).expect("stub dirty");
+    )
+    .expect("stub dirty");
     linker.define(&mut *store, "rtcl", "dirty", g_dty).unwrap();
-    linker.func_wrap("rtcl", "resolve_proc", |_s: i32, _a: i32, _b: i32| -> i64 {
-        unreachable!("resolve_proc stub (wasmtime store)")
-    }).unwrap();
-    linker.func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {}).unwrap();
-
     linker
-        .func_wrap("rtcl", "unbox_int", |c: Caller<'_, Host>, h: i32| -> (i32, i64) {
-            c.data().unbox_int_raw(h)
+        .func_wrap("rtcl", "resolve_proc", |_s: i32, _a: i32, _b: i32| -> i64 {
+            unreachable!("resolve_proc stub (wasmtime store)")
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "unbox_float", |c: Caller<'_, Host>, h: i32| -> (i32, f64) {
-            c.data().unbox_float_raw(h)
-        })
+        .func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {})
+        .unwrap();
+
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_int",
+            |c: Caller<'_, Host>, h: i32| -> (i32, i64) { c.data().unbox_int_raw(h) },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_float",
+            |c: Caller<'_, Host>, h: i32| -> (i32, f64) { c.data().unbox_float_raw(h) },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "box", |mut c: Caller<'_, Host>, v: i64| -> i32 {
@@ -196,31 +229,47 @@ pub(crate) fn register_wasmtime_abi(
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "box_float", |mut c: Caller<'_, Host>, f: f64| -> i32 {
-            c.data_mut().box_float_raw(f)
-        })
+        .func_wrap(
+            "rtcl",
+            "box_float",
+            |mut c: Caller<'_, Host>, f: f64| -> i32 { c.data_mut().box_float_raw(f) },
+        )
         .unwrap();
     let caching_bin = g_caching;
     linker
-        .func_wrap("rtcl", "binary_op", move |mut c: Caller<'_, Host>, op: i32, a: i64, b: i64| -> i64 {
-            let _ = caching_bin.set(&mut c, Val::I32(0));
-            c.data_mut().binary_op_raw(op, a, b)
-        })
+        .func_wrap(
+            "rtcl",
+            "binary_op",
+            move |mut c: Caller<'_, Host>, op: i32, a: i64, b: i64| -> i64 {
+                let _ = caching_bin.set(&mut c, Val::I32(0));
+                c.data_mut().binary_op_raw(op, a, b)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "get_var", |mut c: Caller<'_, Host>, name_h: i32| -> i64 {
-            c.data_mut().get_var_raw(name_h)
-        })
+        .func_wrap(
+            "rtcl",
+            "get_var",
+            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().get_var_raw(name_h) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "set_var", |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i32 {
-            c.data_mut().set_var_raw(name_h, v)
-        })
+        .func_wrap(
+            "rtcl",
+            "set_var",
+            |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i32 {
+                c.data_mut().set_var_raw(name_h, v)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "incr_var", |mut c: Caller<'_, Host>, name_h: i32, n: i64| -> i64 {
-            c.data_mut().incr_var_raw(name_h, n)
-        })
+        .func_wrap(
+            "rtcl",
+            "incr_var",
+            |mut c: Caller<'_, Host>, name_h: i32, n: i64| -> i64 {
+                c.data_mut().incr_var_raw(name_h, n)
+            },
+        )
         .unwrap();
     let caching_call = g_caching;
     linker
@@ -254,9 +303,11 @@ pub(crate) fn register_wasmtime_abi(
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "sync_var", |mut c: Caller<'_, Host>, name_h: i32| -> i64 {
-            c.data_mut().sync_var_raw(name_h)
-        })
+        .func_wrap(
+            "rtcl",
+            "sync_var",
+            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().sync_var_raw(name_h) },
+        )
         .unwrap();
     let fuel_g = g_fuel;
     linker
@@ -273,19 +324,25 @@ pub(crate) fn register_wasmtime_abi(
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "fail", |mut c: Caller<'_, Host>, fail_id: i32| -> i32 {
-            c.data_mut().fail_raw(fail_id)
-        })
+        .func_wrap(
+            "rtcl",
+            "fail",
+            |mut c: Caller<'_, Host>, fail_id: i32| -> i32 { c.data_mut().fail_raw(fail_id) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "bool_test", |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            c.data_mut().bool_test_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "bool_test",
+            |mut c: Caller<'_, Host>, v: i64| -> i64 { c.data_mut().bool_test_raw(v) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "push_const", |_c: Caller<'_, Host>, idx: i32| -> i64 {
-            crate::abi::const_handle(idx as u32)
-        })
+        .func_wrap(
+            "rtcl",
+            "push_const",
+            |_c: Caller<'_, Host>, idx: i32| -> i64 { crate::abi::const_handle(idx as u32) },
+        )
         .unwrap();
     let caching_fs = g_caching;
     linker
@@ -311,9 +368,13 @@ pub(crate) fn register_wasmtime_abi(
         )
         .unwrap();
     linker
-        .func_wrap("rtcl", "foreach_collect", |mut c: Caller<'_, Host>, v: i64| {
-            c.data_mut().foreach_collect_raw(v);
-        })
+        .func_wrap(
+            "rtcl",
+            "foreach_collect",
+            |mut c: Caller<'_, Host>, v: i64| {
+                c.data_mut().foreach_collect_raw(v);
+            },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "foreach_end", |mut c: Caller<'_, Host>| -> i64 {
@@ -322,30 +383,46 @@ pub(crate) fn register_wasmtime_abi(
         .unwrap();
     let caching_es = g_caching;
     linker
-        .func_wrap("rtcl", "eval_script", move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            let _ = caching_es.set(&mut c, Val::I32(0));
-            c.data_mut().eval_script_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "eval_script",
+            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
+                let _ = caching_es.set(&mut c, Val::I32(0));
+                c.data_mut().eval_script_raw(v)
+            },
+        )
         .unwrap();
     let caching_ee = g_caching;
     linker
-        .func_wrap("rtcl", "eval_expr", move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            let _ = caching_ee.set(&mut c, Val::I32(0));
-            c.data_mut().eval_expr_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "eval_expr",
+            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
+                let _ = caching_ee.set(&mut c, Val::I32(0));
+                c.data_mut().eval_expr_raw(v)
+            },
+        )
         .unwrap();
     let caching_lap = g_caching;
     linker
-        .func_wrap("rtcl", "lappend_var", move |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i64 {
-            let _ = caching_lap.set(&mut c, Val::I32(0));
-            c.data_mut().lappend_var_raw(name_h, v)
-        })
+        .func_wrap(
+            "rtcl",
+            "lappend_var",
+            move |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i64 {
+                let _ = caching_lap.set(&mut c, Val::I32(0));
+                c.data_mut().lappend_var_raw(name_h, v)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "concat_n", |mut c: Caller<'_, Host>, base: i32, n: i32| -> i64 {
-            let words = read_words_wt(&mut c, base, n);
-            c.data_mut().concat_raw(&words)
-        })
+        .func_wrap(
+            "rtcl",
+            "concat_n",
+            |mut c: Caller<'_, Host>, base: i32, n: i32| -> i64 {
+                let words = read_words_wt(&mut c, base, n);
+                c.data_mut().concat_raw(&words)
+            },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "exit", |mut c: Caller<'_, Host>, code: i32| {

@@ -21,9 +21,9 @@
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::Interp;
 use crate::interp::commands::list::set_error_code;
 use crate::interp::error_code as ec;
+use crate::interp::Interp;
 use crate::value::Value;
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -36,15 +36,8 @@ type UEnumeration = c_void;
 
 /// `UConverterFromUCallback` / `UConverterToUCallback` 的 ABI 形（只取
 /// 地址传给 ICU，不由 Rust 调用）。
-type UcnvCallback = unsafe extern "C" fn(
-    *const c_void,
-    *mut c_void,
-    *const c_void,
-    i32,
-    i32,
-    u32,
-    *mut UErrorCode,
-);
+type UcnvCallback =
+    unsafe extern "C" fn(*const c_void, *mut c_void, *const c_void, i32, i32, u32, *mut UErrorCode);
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 extern "C" {
@@ -79,8 +72,10 @@ struct Syms {
         *mut *mut c_void,
         *mut UErrorCode,
     ),
-    ucnv_fromUChars: unsafe fn(*mut UConverter, *mut c_char, i32, *const u16, i32, *mut UErrorCode) -> i32,
-    ucnv_toUChars: unsafe fn(*mut UConverter, *mut u16, i32, *const c_char, i32, *mut UErrorCode) -> i32,
+    ucnv_fromUChars:
+        unsafe fn(*mut UConverter, *mut c_char, i32, *const u16, i32, *mut UErrorCode) -> i32,
+    ucnv_toUChars:
+        unsafe fn(*mut UConverter, *mut u16, i32, *const c_char, i32, *mut UErrorCode) -> i32,
     ucnv_countAvailable: unsafe fn() -> i32,
     ucnv_getAvailableName: unsafe fn(i32) -> *const c_char,
     ucnv_countAliases: unsafe fn(*const c_char, *mut UErrorCode) -> u16,
@@ -91,7 +86,8 @@ struct Syms {
     unorm2_getNFDInstance: unsafe fn(*mut UErrorCode) -> *const UNormalizer2,
     unorm2_getNFKCInstance: unsafe fn(*mut UErrorCode) -> *const UNormalizer2,
     unorm2_getNFKDInstance: unsafe fn(*mut UErrorCode) -> *const UNormalizer2,
-    unorm2_normalize: unsafe fn(*const UNormalizer2, *const u16, i32, *mut u16, i32, *mut UErrorCode) -> i32,
+    unorm2_normalize:
+        unsafe fn(*const UNormalizer2, *const u16, i32, *mut u16, i32, *mut UErrorCode) -> i32,
     uenum_close: unsafe fn(*mut UEnumeration),
     uenum_count: unsafe fn(*mut UEnumeration, *mut UErrorCode) -> i32,
     uenum_next: unsafe fn(*mut UEnumeration, *mut i32, *mut UErrorCode) -> *const c_char,
@@ -99,9 +95,11 @@ struct Syms {
     ucsdet_close: unsafe fn(*mut UCharsetDetector),
     ucsdet_setText: unsafe fn(*mut UCharsetDetector, *const c_char, i32, *mut UErrorCode) -> i32,
     ucsdet_detect: unsafe fn(*mut UCharsetDetector, *mut UErrorCode) -> *const UCharsetMatch,
-    ucsdet_detectAll: unsafe fn(*mut UCharsetDetector, *mut i32, *mut UErrorCode) -> *mut *const UCharsetMatch,
+    ucsdet_detectAll:
+        unsafe fn(*mut UCharsetDetector, *mut i32, *mut UErrorCode) -> *mut *const UCharsetMatch,
     ucsdet_getName: unsafe fn(*const UCharsetMatch, *mut UErrorCode) -> *const c_char,
-    ucsdet_getAllDetectableCharsets: unsafe fn(*mut UCharsetDetector, *mut UErrorCode) -> *mut UEnumeration,
+    ucsdet_getAllDetectableCharsets:
+        unsafe fn(*mut UCharsetDetector, *mut UErrorCode) -> *mut UEnumeration,
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -175,12 +173,14 @@ unsafe fn load_library_pair(version: &str) -> Option<(Box<Syms>, bool)> {
         ucnv_getAvailableName: std::mem::transmute(sym!(uc, "ucnv_getAvailableName")),
         ucnv_countAliases: std::mem::transmute(sym!(uc, "ucnv_countAliases")),
         ucnv_getAlias: std::mem::transmute(sym!(uc, "ucnv_getAlias")),
-        from_u_stop: std::mem::transmute::<*mut c_void, Option<UcnvCallback>>(
-            sym!(uc, "UCNV_FROM_U_CALLBACK_STOP"),
-        ),
-        to_u_stop: std::mem::transmute::<*mut c_void, Option<UcnvCallback>>(
-            sym!(uc, "UCNV_TO_U_CALLBACK_STOP"),
-        ),
+        from_u_stop: std::mem::transmute::<*mut c_void, Option<UcnvCallback>>(sym!(
+            uc,
+            "UCNV_FROM_U_CALLBACK_STOP"
+        )),
+        to_u_stop: std::mem::transmute::<*mut c_void, Option<UcnvCallback>>(sym!(
+            uc,
+            "UCNV_TO_U_CALLBACK_STOP"
+        )),
         unorm2_getNFCInstance: std::mem::transmute(sym!(uc, "unorm2_getNFCInstance")),
         unorm2_getNFDInstance: std::mem::transmute(sym!(uc, "unorm2_getNFDInstance")),
         unorm2_getNFKCInstance: std::mem::transmute(sym!(uc, "unorm2_getNFKCInstance")),
@@ -277,7 +277,11 @@ fn function_not_available(interp: &mut Interp) -> Error {
 
 /// `Tcl_GetIndexFromObj` 的 unique-prefix 解析（exact 优先），错误文 =
 /// `bad option "x": must be a, b, or c`（2 项 "a or b"——oracle 渲染形）。
-fn get_index_from<'a>(word: &str, table: &[&'a str], msg: &str) -> std::result::Result<&'a str, Error> {
+fn get_index_from<'a>(
+    word: &str,
+    table: &[&'a str],
+    msg: &str,
+) -> std::result::Result<&'a str, Error> {
     if let Some(exact) = table.iter().find(|t| **t == word) {
         return Ok(exact);
     }
@@ -378,7 +382,9 @@ fn utf16_to_string(units: &[u16], strict: bool) -> std::result::Result<String, E
 /// ICU 输出缓冲的伸缩环（C 的 U_BUFFER_OVERFLOW 分支：以报告长度
 /// 重试一次；仍错 = 真错误。警告（status < 0）按成功放行——C 的
 /// U_STRING_NOT_TERMINATED_WARNING 同支）。UChar（u16）输出版。
-fn retry_u16(mut call: impl FnMut(*mut u16, i32, *mut UErrorCode) -> i32) -> std::result::Result<Vec<u16>, UErrorCode> {
+fn retry_u16(
+    mut call: impl FnMut(*mut u16, i32, *mut UErrorCode) -> i32,
+) -> std::result::Result<Vec<u16>, UErrorCode> {
     let mut cap: i32 = 64;
     loop {
         let mut buf = vec![0u16; cap as usize];
@@ -397,7 +403,9 @@ fn retry_u16(mut call: impl FnMut(*mut u16, i32, *mut UErrorCode) -> i32) -> std
 }
 
 /// 字节（char*，ucnv_fromUChars 的编码字节输出）版。
-fn retry_u8(mut call: impl FnMut(*mut c_char, i32, *mut UErrorCode) -> i32) -> std::result::Result<Vec<u8>, UErrorCode> {
+fn retry_u8(
+    mut call: impl FnMut(*mut c_char, i32, *mut UErrorCode) -> i32,
+) -> std::result::Result<Vec<u8>, UErrorCode> {
     let mut cap: i32 = 64;
     loop {
         let mut buf: Vec<u8> = vec![0u8; cap as usize];
@@ -492,22 +500,23 @@ pub fn cmd_detect(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if name.is_null() || nstatus > 0 {
                 vec!["unknown".to_string()]
             } else {
-                vec![std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()]
+                vec![std::ffi::CStr::from_ptr(name)
+                    .to_string_lossy()
+                    .into_owned()]
             }
         };
         (s.ucsdet_close)(csd);
         Ok(Value::from_list(
-            &names.into_iter().map(|s| Value::from_str(&s)).collect::<Vec<_>>(),
+            &names
+                .into_iter()
+                .map(|s| Value::from_str(&s))
+                .collect::<Vec<_>>(),
         ))
     }
 }
 
 /// ucsdet_getName 逐项（失败项落 "unknown"——C 同）。
-unsafe fn collect_names(
-    s: &Syms,
-    matches: *mut *const UCharsetMatch,
-    n: usize,
-) -> Vec<String> {
+unsafe fn collect_names(s: &Syms, matches: *mut *const UCharsetMatch, n: usize) -> Vec<String> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let m = *matches.add(i);
@@ -520,7 +529,11 @@ unsafe fn collect_names(
         if name.is_null() || status > 0 {
             out.push("unknown".to_string());
         } else {
-            out.push(std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned());
+            out.push(
+                std::ffi::CStr::from_ptr(name)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
     out
@@ -547,7 +560,11 @@ fn detectable_encodings(interp: &mut Interp, s: &Syms) -> Result<Value> {
         if status > 0 {
             (s.uenum_close)(en);
             (s.ucsdet_close)(csd);
-            return Err(icu_error(interp, "Could not get charset enumerator count", status));
+            return Err(icu_error(
+                interp,
+                "Could not get charset enumerator count",
+                status,
+            ));
         }
         let mut names = Vec::with_capacity(count.max(0) as usize);
         for _ in 0..count {
@@ -557,13 +574,20 @@ fn detectable_encodings(interp: &mut Interp, s: &Syms) -> Result<Value> {
                 names.push("unknown".to_string());
                 status = 0;
             } else {
-                names.push(std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned());
+                names.push(
+                    std::ffi::CStr::from_ptr(name)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
         (s.uenum_close)(en);
         (s.ucsdet_close)(csd);
         Ok(Value::from_list(
-            &names.into_iter().map(|s| Value::from_str(&s)).collect::<Vec<_>>(),
+            &names
+                .into_iter()
+                .map(|s| Value::from_str(&s))
+                .collect::<Vec<_>>(),
         ))
     }
 }
@@ -577,10 +601,7 @@ pub fn cmd_converters(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // icu_load_matrix 钉形；cmd_load_icu 同形）。
         set_error_code(interp, ec::TCL_WRONGARGS);
         return Err(Error::runtime(
-            format!(
-                "wrong # args: should be \"{} \"",
-                args[0].as_str()
-            ),
+            format!("wrong # args: should be \"{} \"", args[0].as_str()),
             ErrorCode::InvalidOp,
         ));
     }
@@ -738,7 +759,11 @@ pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut status: UErrorCode = 0;
         let conv = (s.ucnv_open)(cname.as_ptr(), &mut status);
         if conv.is_null() || status > 0 {
-            return Err(icu_error(interp, "Could not get encoding converter", status));
+            return Err(icu_error(
+                interp,
+                "Could not get encoding converter",
+                status,
+            ));
         }
         if strict {
             status = 0;
@@ -752,7 +777,11 @@ pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
             if status > 0 {
                 (s.ucnv_close)(conv);
-                return Err(icu_error(interp, "Could not set conversion callback", status));
+                return Err(icu_error(
+                    interp,
+                    "Could not set conversion callback",
+                    status,
+                ));
             }
         }
         let out = retry_u8(|dst, cap, st| {
@@ -780,7 +809,11 @@ pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut status: UErrorCode = 0;
         let conv = (s.ucnv_open)(cname.as_ptr(), &mut status);
         if conv.is_null() || status > 0 {
-            return Err(icu_error(interp, "Could not get encoding converter", status));
+            return Err(icu_error(
+                interp,
+                "Could not get encoding converter",
+                status,
+            ));
         }
         if strict {
             status = 0;
@@ -794,7 +827,11 @@ pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
             if status > 0 {
                 (s.ucnv_close)(conv);
-                return Err(icu_error(interp, "Could not set conversion callback", status));
+                return Err(icu_error(
+                    interp,
+                    "Could not set conversion callback",
+                    status,
+                ));
             }
         }
         let raw = bytes.as_ptr() as *const c_char;

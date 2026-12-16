@@ -20,7 +20,11 @@ fn bridge_recorder(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Res
         .map(|a| a.as_str().to_string())
         .collect::<Vec<_>>()
         .join("|");
-    let new = if cur.is_empty() { line } else { format!("{cur}\n{line}") };
+    let new = if cur.is_empty() {
+        line
+    } else {
+        format!("{cur}\n{line}")
+    };
     interp.set_var("::http_test_log", Value::from_str(&new))?;
     Ok(Value::empty())
 }
@@ -65,10 +69,17 @@ fn done_runs_callback_with_http_vars_then_resets() {
     interp
         .eval(r#"::http::_done 1 200 {} {hello world}"#)
         .unwrap();
-    assert_eq!(interp.eval("set ::r").unwrap().as_str(), "200 {} {hello world}");
+    assert_eq!(
+        interp.eval("set ::r").unwrap().as_str(),
+        "200 {} {hello world}"
+    );
     // 变量跑完复位（$ui_row 同款）
     for v in ["::http_status", "::http_error", "::http_body"] {
-        assert_eq!(interp.eval(&format!("info exists {v}")).unwrap().as_str(), "0", "{v} must reset");
+        assert_eq!(
+            interp.eval(&format!("info exists {v}")).unwrap().as_str(),
+            "0",
+            "{v} must reset"
+        );
     }
     // 迟到/未知 id 静默
     interp.eval(r#"::http::_done 99 200 {} x"#).unwrap();
@@ -78,7 +89,9 @@ fn done_runs_callback_with_http_vars_then_resets() {
 fn post_carries_body_and_content_type() {
     let mut interp = setup();
     interp
-        .eval(r#"http::post http://x/echo {{"a":1}} -content-type text/plain -command {set ::got 1}"#)
+        .eval(
+            r#"http::post http://x/echo {{"a":1}} -content-type text/plain -command {set ::got 1}"#,
+        )
         .unwrap();
     assert_eq!(
         log(&mut interp),
@@ -91,7 +104,9 @@ fn argument_errors_are_tcl_errors() {
     let mut interp = setup();
     let e = interp.eval("http::get http://x").unwrap_err();
     assert!(e.to_string().contains("-command is required"), "{e}");
-    let e = interp.eval("http::get http://x -command {} -oops 1").unwrap_err();
+    let e = interp
+        .eval("http::get http://x -command {} -oops 1")
+        .unwrap_err();
     assert!(e.to_string().contains("unknown option"), "{e}");
     let e = interp.eval("http::get http://x -command").unwrap_err();
     assert!(e.to_string().contains("-name value pairs"), "{e}");
@@ -101,16 +116,26 @@ fn argument_errors_are_tcl_errors() {
     // 桥未注册 → 清晰错误（wasm 提示）
     let mut bare = Interp::new();
     bare.load_http().unwrap();
-    let e = bare.eval("http::get http://x -command {puts x}").unwrap_err();
-    assert!(e.to_string().contains("__rtcl_http is not registered"), "{e}");
+    let e = bare
+        .eval("http::get http://x -command {puts x}")
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("__rtcl_http is not registered"),
+        "{e}"
+    );
 
     // 桥抛错 → 包装错误，calls 表不留悬挂（重试仍能用同 id 序列）
     let mut failing = Interp::new();
     failing.register_command("__rtcl_http", |_i, _a| {
-        Err(rtcl_core::error::Error::runtime("no route", rtcl_core::error::ErrorCode::Generic))
+        Err(rtcl_core::error::Error::runtime(
+            "no route",
+            rtcl_core::error::ErrorCode::Generic,
+        ))
     });
     failing.load_http().unwrap();
-    let e = failing.eval("http::get http://x -command {puts x}").unwrap_err();
+    let e = failing
+        .eval("http::get http://x -command {puts x}")
+        .unwrap_err();
     assert!(e.to_string().contains("host bridge failed"), "{e}");
 }
 
@@ -122,7 +147,10 @@ fn callback_error_propagates_after_state_reset() {
         .unwrap();
     let e = interp.eval("::http::_done 1 500 oops body").unwrap_err();
     assert!(e.to_string().contains("boom 500"), "{e}");
-    assert_eq!(interp.eval("info exists ::http_body").unwrap().as_str(), "0");
+    assert_eq!(
+        interp.eval("info exists ::http_body").unwrap().as_str(),
+        "0"
+    );
 }
 
 #[test]
@@ -132,6 +160,12 @@ fn jsonl_splits_nonempty_trimmed_lines() {
         .eval(r#"set lines [http::jsonl "{\"a\":1}\n\n  {\"b\":2}  \n"]"#)
         .unwrap();
     assert_eq!(interp.eval("llength $lines").unwrap().as_str(), "2");
-    assert_eq!(interp.eval("lindex $lines 0").unwrap().as_str(), r#"{"a":1}"#);
-    assert_eq!(interp.eval("lindex $lines 1").unwrap().as_str(), r#"{"b":2}"#);
+    assert_eq!(
+        interp.eval("lindex $lines 0").unwrap().as_str(),
+        r#"{"a":1}"#
+    );
+    assert_eq!(
+        interp.eval("lindex $lines 1").unwrap().as_str(),
+        r#"{"b":2}"#
+    );
 }

@@ -24,9 +24,7 @@ pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(Str
         None
     } else {
         Some(Rc::from(
-            list.iter()
-                .map(|n| (n.clone(), epoch))
-                .collect::<Vec<_>>(),
+            list.iter().map(|n| (n.clone(), epoch)).collect::<Vec<_>>(),
         ))
     }
 }
@@ -43,7 +41,13 @@ pub(super) fn lookup_ns(interp: &Interp) -> String {
     interp
         .cmd_lookup_in
         .map(|id| interp.syms.borrow().get(id).to_string())
-        .unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string())
+        .unwrap_or_else(|| {
+            interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string()
+        })
 }
 
 /// Resolve an as-typed name to a canonical interned object/class `NameId` (`u32`).
@@ -53,11 +57,7 @@ pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32>
 
 /// Resolve `typed` in an explicit namespace context (`GetClassInOuterContext`
 /// 等：解析语境的 ns 由调用方给出，而非当前 ns)。
-pub(super) fn resolve_object_key_id_in(
-    interp: &Interp,
-    ns: &str,
-    typed: &str,
-) -> Option<u32> {
+pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -> Option<u32> {
     if typed.starts_with("::") && !typed.contains(":::") {
         if let Some(id) = interp.oo.lookup_name(typed) {
             if interp.oo.objects.contains_key(&id) {
@@ -131,9 +131,7 @@ pub(super) fn resolve_object_key<'a>(interp: &'a Interp, typed: &str) -> Option<
 /// Does a command (builtin, proc, ensemble, alias or object) exist under
 /// this canonical key?
 pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
-    if interp.cmd.entries.contains_key(canonical)
-        || interp.aliases.contains_key(canonical)
-    {
+    if interp.cmd.entries.contains_key(canonical) || interp.aliases.contains_key(canonical) {
         return true;
     }
     if interp.oo.resolve_virtual_my_owner(canonical).is_some()
@@ -151,7 +149,7 @@ pub(super) fn command_exists_any(interp: &Interp, canonical: &str) -> bool {
 // ── C3 linearisation ───────────────────────────────────────────────────
 
 pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+    // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     let mut cache: HashMap<String, Vec<String>> = HashMap::default();
     lin_rec(interp, class, &mut cache, 0)
 }
@@ -159,7 +157,7 @@ pub(super) fn linearize(interp: &Interp, class: &str) -> Vec<String> {
 pub(super) fn lin_rec(
     interp: &Interp,
     class: &str,
-// perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
+    // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     cache: &mut HashMap<String, Vec<String>>,
     depth: usize,
 ) -> Vec<String> {
@@ -175,8 +173,10 @@ pub(super) fn lin_rec(
         Some(cls) => cls.superclasses.clone(),
         None => vec![],
     };
-    let mut lists: Vec<Vec<String>> =
-        parents.iter().map(|p| lin_rec(interp, p, cache, depth + 1)).collect();
+    let mut lists: Vec<Vec<String>> = parents
+        .iter()
+        .map(|p| lin_rec(interp, p, cache, depth + 1))
+        .collect();
     lists.push(parents.clone());
 
     let mut out = vec![class.to_string()];
@@ -300,7 +300,7 @@ pub(super) fn push_class_entry(
     class: &str,
     method: &str,
     include_private: bool,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     hidden: &mut HashSet<String>,
     forced: &HashSet<String>,
     out: &mut Vec<ChainEntry>,
@@ -330,8 +330,7 @@ pub(super) fn push_class_entry(
             && !def.private
             && !forced.contains(method)
             && matches!(&def.kind, MethodKind::Builtin(b) if *b != "unknown");
-        if !def.private
-            && (def.exported || forced.contains(method) || include_private || internal)
+        if !def.private && (def.exported || forced.contains(method) || include_private || internal)
         {
             // AddMethodToCallChain 的移尾律（oo-14.8 机制映射）：
             // "methods come as *late* in the call chain as possible"——
@@ -354,7 +353,7 @@ pub(super) fn push_class_entry(
                 internal,
                 private_vars: private_map,
                 is_filter: false,
-            filter_declarer: None,
+                filter_declarer: None,
             });
             hidden.remove(method);
         }
@@ -372,7 +371,7 @@ pub(super) fn build_chain(
     ctx: Option<Owner>,
 ) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
     let forced = forced_export_names(interp, key);
 
@@ -400,7 +399,9 @@ pub(super) fn build_chain(
                             Owner::Object => interp
                                 .oo
                                 .obj_get(key)
-                                .and_then(|o| o.methods().iter().find(|(n, d)| n == method && d.private))
+                                .and_then(|o| {
+                                    o.methods().iter().find(|(n, d)| n == method && d.private)
+                                })
                                 .is_some(),
                             Owner::Class(cid) => {
                                 let cn = interp.oo.name_of(cid);
@@ -409,7 +410,9 @@ pub(super) fn build_chain(
                                     && interp
                                         .oo
                                         .class_of(cn)
-                                        .and_then(|c| c.methods.iter().find(|(n, d)| n == method && d.private))
+                                        .and_then(|c| {
+                                            c.methods.iter().find(|(n, d)| n == method && d.private)
+                                        })
                                         .is_some_and(|_| true)
                             }
                         };
@@ -434,7 +437,7 @@ pub(super) fn build_chain(
                                     .1
                                     .clone(),
                                 is_filter: false,
-                            filter_declarer: None,
+                                filter_declarer: None,
                             }),
                             Owner::Class(cid) => {
                                 let cn = interp.oo.name_of(cid);
@@ -452,7 +455,7 @@ pub(super) fn build_chain(
                                         .1
                                         .clone(),
                                     is_filter: false,
-                                filter_declarer: None,
+                                    filter_declarer: None,
                                 })
                             }
                         };
@@ -475,9 +478,7 @@ pub(super) fn build_chain(
                             Owner::Class(cid) => Some(cid),
                             Owner::Object => None,
                         };
-                        let walk_chain = |classes: &[String],
-                                              out: &mut Vec<ChainEntry>|
-                         -> bool {
+                        let walk_chain = |classes: &[String], out: &mut Vec<ChainEntry>| -> bool {
                             for c in classes {
                                 if let Some(cid) = interp.oo.lookup_name(c) {
                                     if Some(cid) == ctx_cid {
@@ -488,9 +489,7 @@ pub(super) fn build_chain(
                             false
                         };
                         for m in obj.mixins() {
-                            if ctx_cid.is_some()
-                                && walk_chain(&linearize(interp, m), &mut out)
-                            {
+                            if ctx_cid.is_some() && walk_chain(&linearize(interp, m), &mut out) {
                                 break 'privates;
                             }
                         }
@@ -525,7 +524,15 @@ pub(super) fn build_chain(
             let mut walk: Vec<String> = Vec::new();
             class_walk_order(interp, m, 0, &mut walk);
             for c in walk {
-                push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
+                push_class_entry(
+                    interp,
+                    &c,
+                    method,
+                    include_private,
+                    &mut hidden,
+                    &forced,
+                    &mut out,
+                );
             }
         }
         hidden = base_hidden;
@@ -533,8 +540,8 @@ pub(super) fn build_chain(
             // 对象自有**真私有**方法仅 AddInstancePrivateToCallContext
             // 语境（调用方对象 == 本对象）可见（oo-39.4 钉形：clsA 的
             // act 里 my step 不见 obj 私有 step，obj 自有 act 才见）。
-            let obj_private_ok = !def.private
-                || (include_private && matches!(ctx, Some(Owner::Object)));
+            let obj_private_ok =
+                !def.private || (include_private && matches!(ctx, Some(Owner::Object)));
             if (def.exported || include_private) && obj_private_ok && !obj_hides(method) {
                 out.push(ChainEntry {
                     vars: obj.variables_opt().cloned(),
@@ -544,14 +551,22 @@ pub(super) fn build_chain(
                     internal: false,
                     private_vars: None,
                     is_filter: false,
-                filter_declarer: None,
+                    filter_declarer: None,
                 });
             }
         }
         let mut walk: Vec<String> = Vec::new();
         class_walk_order(interp, interp.oo.name_of(obj.class), 0, &mut walk);
         for c in walk {
-            push_class_entry(interp, &c, method, include_private, &mut hidden, &forced, &mut out);
+            push_class_entry(
+                interp,
+                &c,
+                method,
+                include_private,
+                &mut hidden,
+                &forced,
+                &mut out,
+            );
         }
     }
     out
@@ -560,7 +575,7 @@ pub(super) fn build_chain(
 /// All (name, entry) pairs reachable from `key`, in resolution order.
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
 
     macro_rules! take_class {
@@ -573,16 +588,24 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
                 }
                 for (name, def) in &cls.methods {
                     if !out.iter().any(|(n, _)| n == name) && !hidden.contains(name) {
-                        out.push((name.clone(), ChainEntry {
-                            vars: Some(Rc::clone(&cls.variables)),
-                            owner: Owner::Class(interp.oo.lookup_name(&$class).expect("linearized class interned")),
-                            def: def.clone(),
-                            name: name.clone(),
-                            internal: false,
-                            private_vars: None,
-                            is_filter: false,
-                        filter_declarer: None,
-                        }));
+                        out.push((
+                            name.clone(),
+                            ChainEntry {
+                                vars: Some(Rc::clone(&cls.variables)),
+                                owner: Owner::Class(
+                                    interp
+                                        .oo
+                                        .lookup_name(&$class)
+                                        .expect("linearized class interned"),
+                                ),
+                                def: def.clone(),
+                                name: name.clone(),
+                                internal: false,
+                                private_vars: None,
+                                is_filter: false,
+                                filter_declarer: None,
+                            },
+                        ));
                         hidden.remove(name);
                     }
                 }
@@ -598,20 +621,27 @@ pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)>
         }
         for (name, def) in obj.methods() {
             if !out.iter().any(|(n, _)| n == name) {
-                out.push((name.clone(), ChainEntry {
-                    vars: obj.variables_opt().cloned(),
-                    owner: Owner::Object,
-                    def: def.clone(),
-                    name: name.clone(),
-                    internal: false,
-                    private_vars: None,
-                    is_filter: false,
-                filter_declarer: None,
-                }));
+                out.push((
+                    name.clone(),
+                    ChainEntry {
+                        vars: obj.variables_opt().cloned(),
+                        owner: Owner::Object,
+                        def: def.clone(),
+                        name: name.clone(),
+                        internal: false,
+                        private_vars: None,
+                        is_filter: false,
+                        filter_declarer: None,
+                    },
+                ));
             }
         }
         for c in linearize(interp, interp.oo.name_of(obj.class)) {
-            let mixins = interp.oo.class_of(&c).map(|x| x.mixins.clone()).unwrap_or_default();
+            let mixins = interp
+                .oo
+                .class_of(&c)
+                .map(|x| x.mixins.clone())
+                .unwrap_or_default();
             for mx in &mixins {
                 for c2 in linearize(interp, mx) {
                     take_class!(c2);
@@ -632,9 +662,10 @@ pub(super) fn owner_private_variables(
     key: &str,
 ) -> Option<Rc<[(String, usize)]>> {
     match owner {
-        Owner::Object => interp.oo.obj_get(key).and_then(|o| {
-            make_private_map(o.private_variables(), o.epoch)
-        }),
+        Owner::Object => interp
+            .oo
+            .obj_get(key)
+            .and_then(|o| make_private_map(o.private_variables(), o.epoch)),
         Owner::Class(cid) => {
             let cn = interp.oo.name_of(*cid);
             interp.oo.class_of(cn).and_then(|cls| {
@@ -651,11 +682,14 @@ pub(super) fn owner_variables<'a>(
     interp: &'a Interp,
     owner: &'a Owner,
     key: &str,
-// perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
+    // perf-lint:expect(PERF009, reason = "returns Rc identity for O(1) pointer-eq memo lookup")
 ) -> Option<&'a Rc<[String]>> {
     match owner {
         Owner::Object => interp.oo.obj_get(key).and_then(|o| o.variables_opt()),
-        Owner::Class(cid) => interp.oo.class_of(interp.oo.name_of(*cid)).map(|cls| &cls.variables),
+        Owner::Class(cid) => interp
+            .oo
+            .class_of(interp.oo.name_of(*cid))
+            .map(|cls| &cls.variables),
     }
 }
 
@@ -737,7 +771,8 @@ pub(super) fn unknown_method_error(
     ctx: Option<Owner>,
 ) -> Error {
     let hidden: Vec<String> = interp
-        .oo.obj_get(key)
+        .oo
+        .obj_get(key)
         .map(|o| o.hidden().to_vec())
         .unwrap_or_default();
     let forced = forced_export_names(interp, key);
@@ -807,7 +842,11 @@ pub(super) fn unknown_method_error(
         return Error::Msg(format!(
             "object \"{}\" has no {}",
             key,
-            if include_private { "methods" } else { "visible methods" }
+            if include_private {
+                "methods"
+            } else {
+                "visible methods"
+            }
         ));
     }
     let _ = typed;
@@ -820,4 +859,3 @@ pub(super) fn unknown_method_error(
         render_or_list(&names)
     ))
 }
-

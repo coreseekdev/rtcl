@@ -37,7 +37,9 @@ pub struct ReplInput {
 
 impl ReplInput {
     pub fn new() -> Self {
-        ReplInput { buffer: String::new() }
+        ReplInput {
+            buffer: String::new(),
+        }
     }
 
     /// Lines accumulated so far (empty when waiting for a fresh command).
@@ -65,11 +67,7 @@ impl ReplInput {
     }
 
     /// [`feed_tcl_main`] under explicit parser options.
-    pub fn feed_tcl_main_with_options(
-        &mut self,
-        line: &str,
-        opts: ParseOptions,
-    ) -> Option<String> {
+    pub fn feed_tcl_main_with_options(&mut self, line: &str, opts: ParseOptions) -> Option<String> {
         self.buffer.push_str(line);
         self.buffer.push('\n');
         if rtcl_parser::is_complete_with_options(&self.buffer, opts) {

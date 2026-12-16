@@ -6,7 +6,7 @@
 
 use crate::abi;
 use crate::emit::Unsupported;
-use crate::ir::{Backedge, BodyKind, FailInfo, FailKind, L1, L2, VarSlot};
+use crate::ir::{Backedge, BodyKind, FailInfo, FailKind, VarSlot, L1, L2};
 use crate::pass::{classify, stack_effect, Flow};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
@@ -130,12 +130,15 @@ pub fn rewrite_slots(l1: &mut L1, code: &ByteCode) {
                 _ => {}
             }
         }
-        l1.ops = rewritten.into_iter().map(|op| crate::ir::L1Op {
-            op,
-            in_lanes: [crate::ir::Lane::Any, crate::ir::Lane::Any],
-            out_lane: crate::ir::Lane::Any,
-            guarded: false,
-        }).collect();
+        l1.ops = rewritten
+            .into_iter()
+            .map(|op| crate::ir::L1Op {
+                op,
+                in_lanes: [crate::ir::Lane::Any, crate::ir::Lane::Any],
+                out_lane: crate::ir::Lane::Any,
+                guarded: false,
+            })
+            .collect();
     }
 }
 
@@ -220,7 +223,9 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         let (pops, pushes) = match op {
             // ngroups 由 info 表决定（stack_effect 无 ByteCode 访问）。
             OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info).map(|f| f.groups.len() as u32).unwrap_or(0),
+                code.foreach_info(*info)
+                    .map(|f| f.groups.len() as u32)
+                    .unwrap_or(0),
                 0,
             ),
             OpCode::ForeachEnd => (0, 1),
@@ -234,10 +239,10 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             OpCode::StoreVar(_) => (vec![depth - 1], None),
             OpCode::LappendVar(_) => (vec![depth - 1], Some(depth - 1)),
             OpCode::Neg | OpCode::Not | OpCode::BitNot => (vec![depth - 1], Some(depth - 1)),
-            OpCode::EvalScript | OpCode::EvalExpr | OpCode::EvalExprCond => (vec![depth - 1], Some(depth - 1)),
-            OpCode::Call { .. } | OpCode::DynCall { .. } => {
-                ((base..depth).collect(), Some(base))
+            OpCode::EvalScript | OpCode::EvalExpr | OpCode::EvalExprCond => {
+                (vec![depth - 1], Some(depth - 1))
             }
+            OpCode::Call { .. } | OpCode::DynCall { .. } => ((base..depth).collect(), Some(base)),
             OpCode::Concat(_) => ((base..depth).collect(), Some(base)),
             OpCode::ForeachStart { .. } => ((base..depth).collect(), None),
             OpCode::ForeachEnd => (vec![], Some(depth)),
@@ -253,8 +258,8 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
 
         // 变量槽与常量引用。
         let intern_var = |idx: u32,
-                              vars: &mut Vec<VarSlot>,
-                              var_of_const: &mut rustc_hash::FxHashMap<u32, u32>|
+                          vars: &mut Vec<VarSlot>,
+                          var_of_const: &mut rustc_hash::FxHashMap<u32, u32>|
          -> Result<(), Unsupported> {
             if var_of_const.contains_key(&idx) {
                 return Ok(());
@@ -273,10 +278,17 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                     .to_string()
             };
             if vars.len() >= abi::cache::MAX_VARS {
-                return Err(Unsupported(format!("> {} distinct vars", abi::cache::MAX_VARS)));
+                return Err(Unsupported(format!(
+                    "> {} distinct vars",
+                    abi::cache::MAX_VARS
+                )));
             }
             let cache = vars.len() as u32;
-            vars.push(VarSlot { const_idx: idx, name, cache });
+            vars.push(VarSlot {
+                const_idx: idx,
+                name,
+                cache,
+            });
             var_of_const.insert(idx, cache);
             Ok(())
         };
@@ -284,12 +296,8 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             OpCode::LoadVar(i)
             | OpCode::StoreVar(i)
             | OpCode::IncrVar(i, _)
-            | OpCode::LappendVar(i) => {
-                intern_var(*i, &mut vars, &mut var_of_const)?
-            }
-            OpCode::StoreVarPop(i) => {
-                intern_var(u32::from(*i), &mut vars, &mut var_of_const)?
-            }
+            | OpCode::LappendVar(i) => intern_var(*i, &mut vars, &mut var_of_const)?,
+            OpCode::StoreVarPop(i) => intern_var(u32::from(*i), &mut vars, &mut var_of_const)?,
             OpCode::PushConst(i) => used_consts.push(*i as u32),
             OpCode::PushConstWide(i) => used_consts.push(*i),
             _ => {}
@@ -297,10 +305,24 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
 
         // 失败点（可失败的宿主交互）。
         let fail = match op {
-            OpCode::LoadVar(_) => Some(snap(pc, cur_site, &bodies, &loops, true, FailKind::Cold, &mut fails)),
-            OpCode::StoreVar(_) | OpCode::StoreVarPop(_) | OpCode::IncrVar(_, _) => {
-                Some(snap(pc, cur_site, &bodies, &loops, false, FailKind::Cold, &mut fails))
-            }
+            OpCode::LoadVar(_) => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                true,
+                FailKind::Cold,
+                &mut fails,
+            )),
+            OpCode::StoreVar(_) | OpCode::StoreVarPop(_) | OpCode::IncrVar(_, _) => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                false,
+                FailKind::Cold,
+                &mut fails,
+            )),
             OpCode::Add
             | OpCode::Sub
             | OpCode::Mul
@@ -326,7 +348,15 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             | OpCode::StrEq
             | OpCode::StrNe
             | OpCode::JumpTrue(_)
-            | OpCode::JumpFalse(_) => Some(snap(pc, cur_site, &bodies, &loops, false, FailKind::Cold, &mut fails)),
+            | OpCode::JumpFalse(_) => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                false,
+                FailKind::Cold,
+                &mut fails,
+            )),
             OpCode::Call { .. } | OpCode::DynCall { .. } => Some(snap(
                 pc,
                 cur_site,
@@ -336,9 +366,33 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                 FailKind::Call,
                 &mut fails,
             )),
-            OpCode::EvalScript => Some(snap(pc, cur_site, &bodies, &loops, true, FailKind::EvalScript, &mut fails)),
-            OpCode::LappendVar(_) => Some(snap(pc, cur_site, &bodies, &loops, false, FailKind::Cold, &mut fails)),
-            OpCode::EvalExpr | OpCode::EvalExprCond => Some(snap(pc, cur_site, &bodies, &loops, false, FailKind::EvalExpr, &mut fails)),
+            OpCode::EvalScript => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                true,
+                FailKind::EvalScript,
+                &mut fails,
+            )),
+            OpCode::LappendVar(_) => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                false,
+                FailKind::Cold,
+                &mut fails,
+            )),
+            OpCode::EvalExpr | OpCode::EvalExprCond => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                false,
+                FailKind::EvalExpr,
+                &mut fails,
+            )),
             OpCode::ForeachStart { .. } | OpCode::ForeachNext { .. } => Some(snap(
                 pc,
                 cur_site,
@@ -350,9 +404,15 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             )),
             // 单元级裸 break/continue（无 enclosing loop）：顶层解码
             // 是错误（D-11），帧归属快照（site/bodies）随 fail 表烘焙。
-            OpCode::Break | OpCode::Continue if loops.last().is_none() => {
-                Some(snap(pc, cur_site, &bodies, &loops, false, FailKind::Cold, &mut fails))
-            }
+            OpCode::Break | OpCode::Continue if loops.last().is_none() => Some(snap(
+                pc,
+                cur_site,
+                &bodies,
+                &loops,
+                false,
+                FailKind::Cold,
+                &mut fails,
+            )),
             _ => None,
         };
         fail_of.push(fail);
@@ -418,7 +478,9 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                 let lmap = foreaches.last().map(|(_, l)| *l).unwrap_or(false);
                 bodies.push((if lmap { 6 } else { 5 }, cur_site));
             }
-            OpCode::ForeachStart { info, next, end, .. } => {
+            OpCode::ForeachStart {
+                info, next, end, ..
+            } => {
                 let lmap = code.foreach_info(*info).map(|f| f.lmap).unwrap_or(false);
                 foreaches.push((*info, lmap));
                 loops.push((*next, *end, bodies.len(), cur_site));
@@ -465,8 +527,20 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
 
         for &(src, t) in &pending_backedges {
             if src == pc as u32 {
-                let bf = snap(pc, cur_site, &bodies, &loops, false, FailKind::Cold, &mut fails);
-                backedges.push(Backedge { src, target: t, fail: bf });
+                let bf = snap(
+                    pc,
+                    cur_site,
+                    &bodies,
+                    &loops,
+                    false,
+                    FailKind::Cold,
+                    &mut fails,
+                );
+                backedges.push(Backedge {
+                    src,
+                    target: t,
+                    fail: bf,
+                });
             }
         }
         pending_backedges.retain(|(src, _)| *src != pc as u32);
@@ -528,4 +602,3 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         const_base: CONST_BASE,
     })
 }
-

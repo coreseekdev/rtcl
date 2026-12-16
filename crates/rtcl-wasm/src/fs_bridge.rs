@@ -81,7 +81,12 @@ fn call_unit(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Resul
     let f = js_sys::Reflect::get(obj, &JsValue::from_str(method))
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, format!("fs.{} is not a function", method)))?;
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("fs.{} is not a function", method),
+            )
+        })?;
     let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
     f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
         .map_err(|e| js_err(&e))?;
@@ -92,7 +97,12 @@ fn call_ret(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result
     let f = js_sys::Reflect::get(obj, &JsValue::from_str(method))
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, format!("fs.{} is not a function", method)))?;
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("fs.{} is not a function", method),
+            )
+        })?;
     let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
     f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
         .map_err(|e| js_err(&e))
@@ -129,11 +139,20 @@ fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
 }
 
 impl HostFs for JsFs {
-    fn open(&mut self, path: &str, mode: &str, _permissions: u32) -> io::Result<(Box<dyn Channel>, bool)> {
+    fn open(
+        &mut self,
+        path: &str,
+        mode: &str,
+        _permissions: u32,
+    ) -> io::Result<(Box<dyn Channel>, bool)> {
         let obj = fs_obj(self.id)?;
-        let binary = mode.to_ascii_lowercase().contains("binary")
-            || mode.to_ascii_lowercase().contains('b');
-        let handle = call_ret(&obj, "open", &[&JsValue::from_str(path), &JsValue::from_str(mode)])?;
+        let binary =
+            mode.to_ascii_lowercase().contains("binary") || mode.to_ascii_lowercase().contains('b');
+        let handle = call_ret(
+            &obj,
+            "open",
+            &[&JsValue::from_str(path), &JsValue::from_str(mode)],
+        )?;
         if !handle.is_object() {
             return Err(io::Error::new(
                 io::ErrorKind::Other,
@@ -149,14 +168,18 @@ impl HostFs for JsFs {
     }
 
     fn exists(&self, path: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else { return false };
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
         matches!(
             call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
             Ok(v) if v.is_object()
         )
     }
     fn is_file(&self, path: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else { return false };
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
         matches!(
             call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
             Ok(v) if v.is_object()
@@ -166,7 +189,9 @@ impl HostFs for JsFs {
         )
     }
     fn is_dir(&self, path: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else { return false };
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
         matches!(
             call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
             Ok(v) if v.is_object()
@@ -180,10 +205,12 @@ impl HostFs for JsFs {
         let obj = fs_obj(self.id)?;
         let v = call_ret(&obj, "stat", &[&JsValue::from_str(path)])?;
         if !v.is_object() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file or directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such file or directory",
+            ));
         }
-        let n = js_sys::Reflect::get(&v, &JsValue::from_str("size"))
-            .map_err(|e| js_err(&e))?;
+        let n = js_sys::Reflect::get(&v, &JsValue::from_str("size")).map_err(|e| js_err(&e))?;
         Ok(n.as_f64().unwrap_or(0.0) as u64)
     }
 
@@ -191,7 +218,10 @@ impl HostFs for JsFs {
         let obj = fs_obj(self.id)?;
         let v = call_ret(&obj, "stat", &[&JsValue::from_str(path)])?;
         if !v.is_object() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file or directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such file or directory",
+            ));
         }
         let n = js_sys::Reflect::get(&v, &JsValue::from_str("mtime")).map_err(|e| js_err(&e))?;
         Ok(n.as_f64().unwrap_or(0.0) as i64)
@@ -202,7 +232,9 @@ impl HostFs for JsFs {
     }
 
     fn readable(&self, path: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else { return false };
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
         matches!(
             call_ret(&obj, "access", &[&JsValue::from_str(path)]),
             Ok(v) if v.is_object()
@@ -212,7 +244,9 @@ impl HostFs for JsFs {
         )
     }
     fn writable(&self, path: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else { return false };
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
         matches!(
             call_ret(&obj, "access", &[&JsValue::from_str(path)]),
             Ok(v) if v.is_object()
@@ -227,7 +261,11 @@ impl HostFs for JsFs {
 
     fn mkdir(&mut self, path: &str, all: bool) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
-        call_unit(&obj, "mkdir", &[&JsValue::from_str(path), &JsValue::from_bool(all)])
+        call_unit(
+            &obj,
+            "mkdir",
+            &[&JsValue::from_str(path), &JsValue::from_bool(all)],
+        )
     }
     fn delete(&mut self, path: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
@@ -235,11 +273,19 @@ impl HostFs for JsFs {
     }
     fn rename(&mut self, src: &str, dst: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
-        call_unit(&obj, "rename", &[&JsValue::from_str(src), &JsValue::from_str(dst)])
+        call_unit(
+            &obj,
+            "rename",
+            &[&JsValue::from_str(src), &JsValue::from_str(dst)],
+        )
     }
     fn copy(&mut self, src: &str, dst: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
-        call_unit(&obj, "copy", &[&JsValue::from_str(src), &JsValue::from_str(dst)])
+        call_unit(
+            &obj,
+            "copy",
+            &[&JsValue::from_str(src), &JsValue::from_str(dst)],
+        )
     }
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>> {
         let obj = fs_obj(self.id)?;
@@ -256,7 +302,9 @@ impl HostFs for JsFs {
         Ok(out)
     }
     fn pwd(&self) -> String {
-        let Ok(obj) = fs_obj(self.id) else { return "/".into() };
+        let Ok(obj) = fs_obj(self.id) else {
+            return "/".into();
+        };
         call_ret(&obj, "pwd", &[])
             .ok()
             .and_then(|v| v.as_string())
@@ -270,25 +318,32 @@ impl HostFs for JsFs {
         let obj = fs_obj(self.id)?;
         call_ret(&obj, "readfile", &[&JsValue::from_str(path)])?
             .as_string()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "fs.readfile did not return a string"))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Other, "fs.readfile did not return a string")
+            })
     }
     fn tempfile(&mut self, prefix: &str) -> io::Result<String> {
         let obj = fs_obj(self.id)?;
         call_ret(&obj, "tempfile", &[&JsValue::from_str(prefix)])?
             .as_string()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "fs.tempfile did not return a string"))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Other, "fs.tempfile did not return a string")
+            })
     }
 
     fn stat_full(&self, path: &str, follow: bool) -> io::Result<rtcl_vm::host::FsStat> {
         let obj = fs_obj(self.id)?;
         let follow_v = JsValue::from_bool(follow);
-        let v = call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v])
-            .or_else(|_| {
+        let v =
+            call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v]).or_else(|_| {
                 // 契约的最小形：宿主只给 stat(path) 时由基础面合成。
                 call_ret(&obj, "stat", &[&JsValue::from_str(path)])
             })?;
         if !v.is_object() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "no such file or directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such file or directory",
+            ));
         }
         let g = |k: &str| -> i64 {
             js_sys::Reflect::get(&v, &JsValue::from_str(k))
@@ -330,12 +385,7 @@ impl HostFs for JsFs {
         })
     }
 
-    fn set_times(
-        &mut self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> io::Result<()> {
+    fn set_times(&mut self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         let av = atime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
         let mv = mtime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
@@ -346,9 +396,7 @@ impl HostFs for JsFs {
         let obj = fs_obj(self.id)?;
         call_ret(&obj, "readlink", &[&JsValue::from_str(path)])?
             .as_string()
-            .ok_or_else(|| {
-                io::Error::from_raw_os_error(22)
-            })
+            .ok_or_else(|| io::Error::from_raw_os_error(22))
     }
 }
 
@@ -427,7 +475,9 @@ impl Channel for JsChannel {
     }
 
     fn eof(&self) -> bool {
-        let Ok(obj) = file_obj(self.fid) else { return true };
+        let Ok(obj) = file_obj(self.fid) else {
+            return true;
+        };
         matches!(
             call_ret(&obj, "eof", &[]),
             Ok(v) if v.is_truthy()

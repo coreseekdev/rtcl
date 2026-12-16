@@ -54,7 +54,11 @@ fn test_parse_1_5_braced_bracket() {
 fn test_parse_1_9_backslash_newline() {
     let cmds = parse("set x 123;\\\nset y 456").unwrap();
     // `set x 123` ; `\ + newline` is line continuation → `set y 456`
-    assert!(cmds.len() >= 2, "should have at least 2 commands, got {:?}", cmds);
+    assert!(
+        cmds.len() >= 2,
+        "should have at least 2 commands, got {:?}",
+        cmds
+    );
 }
 
 /// parse-1.10: Backslash newline in quotes → space
@@ -65,10 +69,13 @@ fn test_parse_1_10_backslash_newline_in_quotes() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc def"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc def");
         }
         w => panic!("expected literal 'abc def', got {:?}", w),
@@ -117,7 +124,9 @@ fn test_parse_1_19_orphan_dollar_in_quotes() {
                 Word::Literal(s) => s.contains('6'),
                 _ => false,
             });
-            let has_sub = parts.iter().any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
+            let has_sub = parts
+                .iter()
+                .any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
             assert!(has_6, "should contain literal 6, got {:?}", parts);
             assert!(has_sub, "should contain CommandSub(set y), got {:?}", parts);
         }
@@ -136,7 +145,9 @@ fn test_parse_1_20_orphan_dollar_bare() {
                 Word::Literal(s) => s.contains('6'),
                 _ => false,
             });
-            let has_sub = parts.iter().any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
+            let has_sub = parts
+                .iter()
+                .any(|p| matches!(p, Word::CommandSub(c) if c == "set y"));
             assert!(has_6, "should contain literal 6, got {:?}", parts);
             assert!(has_sub, "should contain CommandSub(set y), got {:?}", parts);
         }
@@ -156,7 +167,12 @@ fn test_parse_1_21_comment() {
 #[test]
 fn test_parse_1_22_hash_in_word() {
     let cmds = parse("append y #").unwrap();
-    assert_eq!(cmds[0].words.len(), 3, "# should be a word, not a comment: {:?}", cmds);
+    assert_eq!(
+        cmds[0].words.len(),
+        3,
+        "# should be a word, not a comment: {:?}",
+        cmds
+    );
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "#"),
         w => panic!("expected literal '#', got {:?}", w),
@@ -170,8 +186,11 @@ fn test_parse_1_23_newline_in_cmd_sub() {
     assert_eq!(cmds[0].words.len(), 3);
     match &cmds[0].words[2] {
         Word::CommandSub(cmd) => {
-            assert!(cmd.contains("incr y") && cmd.contains("incr z"),
-                "cmd sub should contain both commands: {:?}", cmd);
+            assert!(
+                cmd.contains("incr y") && cmd.contains("incr z"),
+                "cmd sub should contain both commands: {:?}",
+                cmd
+            );
         }
         w => panic!("expected cmd_sub, got {:?}", w),
     }
@@ -183,8 +202,11 @@ fn test_parse_1_24_semicolon_in_cmd_sub() {
     let cmds = parse("set x [list a; list b c; list d e f]").unwrap();
     match &cmds[0].words[2] {
         Word::CommandSub(cmd) => {
-            assert!(cmd.contains("list a") && cmd.contains("list d e f"),
-                "cmd sub should contain commands: {:?}", cmd);
+            assert!(
+                cmd.contains("list a") && cmd.contains("list d e f"),
+                "cmd sub should contain commands: {:?}",
+                cmd
+            );
         }
         w => panic!("expected cmd_sub, got {:?}", w),
     }
@@ -274,10 +296,13 @@ fn test_parse_1_47_backslash_newline_in_quotes_spaces() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc def"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc def");
         }
         w => panic!("expected 'abc def', got {:?}", w),
@@ -292,10 +317,13 @@ fn test_parse_1_62_quoted_orphan_dollar_end() {
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
             // "x" + "$"
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "x$");
         }
         Word::Literal(s) => assert_eq!(s, "x$"),
@@ -310,10 +338,13 @@ fn test_parse_1_63_unquoted_orphan_dollar_end() {
     assert_eq!(cmds[0].words.len(), 3);
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "x$");
         }
         Word::Literal(s) => assert_eq!(s, "x$"),
@@ -330,7 +361,12 @@ fn test_parse_1_64_backslash_in_comment() {
     // So `incr x` after `\<newline>` is part of the comment
     // Only the second `incr x` is a real command
     // Commands: set x 0, incr x (the second one)
-    assert_eq!(cmds.len(), 2, "backslash-newline should continue comment: {:?}", cmds);
+    assert_eq!(
+        cmds.len(),
+        2,
+        "backslash-newline should continue comment: {:?}",
+        cmds
+    );
 }
 
 /// parse-1.65: Double backslash in comment (NOT line continuation)
@@ -341,7 +377,12 @@ fn test_parse_1_65_double_backslash_in_comment() {
     // `\\` means escaped backslash, so newline ends the comment
     // Both `incr x` lines are commands
     // Commands: set x 0, incr x, incr x
-    assert_eq!(cmds.len(), 3, "double backslash should not continue comment: {:?}", cmds);
+    assert_eq!(
+        cmds.len(),
+        3,
+        "double backslash should not continue comment: {:?}",
+        cmds
+    );
 }
 
 /// Inline comment after semicolon
@@ -349,7 +390,12 @@ fn test_parse_1_65_double_backslash_in_comment() {
 fn test_inline_comment_after_semicolon() {
     let src = "set x 1 ;# this is a comment\nset y 2";
     let cmds = parse(src).unwrap();
-    assert_eq!(cmds.len(), 2, "inline comment should be ignored: {:?}", cmds);
+    assert_eq!(
+        cmds.len(),
+        2,
+        "inline comment should be ignored: {:?}",
+        cmds
+    );
 }
 
 /// parse-1.8: Dict/array sugar with command sub in index
@@ -359,8 +405,16 @@ fn test_parse_1_8_cmd_sub_in_array_index() {
     assert_eq!(cmds[0].words.len(), 3);
     match &cmds[0].words[2] {
         Word::VarRef(name) => {
-            assert!(name.starts_with("a("), "var name should start with 'a(': {}", name);
-            assert!(name.contains("[set y b]"), "index should contain cmd sub text: {}", name);
+            assert!(
+                name.starts_with("a("),
+                "var name should start with 'a(': {}",
+                name
+            );
+            assert!(
+                name.contains("[set y b]"),
+                "index should contain cmd sub text: {}",
+                name
+            );
         }
         w => panic!("expected var_ref with array index, got {:?}", w),
     }
@@ -384,9 +438,16 @@ fn test_parse_1_28_nested_dict_sugar() {
     let cmds = parse("set x $b($a(V))").unwrap();
     match &cmds[0].words[2] {
         Word::VarRef(name) => {
-            assert!(name.starts_with("b("), "should be array access on b: {}", name);
-            assert!(name.contains("$a(V)") || name.contains("a(V)"),
-                "should contain nested access: {}", name);
+            assert!(
+                name.starts_with("b("),
+                "should be array access on b: {}",
+                name
+            );
+            assert!(
+                name.contains("$a(V)") || name.contains("a(V)"),
+                "should contain nested access: {}",
+                name
+            );
         }
         w => panic!("expected var_ref, got {:?}", w),
     }
@@ -413,10 +474,13 @@ fn test_double_dollar() {
         Word::Literal(s) => assert_eq!(s, "$$"),
         // PEG parser produces separate parts: Concat([Literal("$"), Literal("$")])
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "$$");
         }
         w => panic!("expected '$$', got {:?}", w),
@@ -483,7 +547,10 @@ fn test_braced_hex_escape() {
 fn test_braced_trailing_backslash() {
     // In Tcl, {foo\} is unterminated because \} escapes the }
     let result = parse(r#"set x {foo\}"#);
-    assert!(result.is_err(), "should be parse error (unterminated brace)");
+    assert!(
+        result.is_err(),
+        "should be parse error (unterminated brace)"
+    );
 }
 
 /// Backslash-brace inside braces: {foo\}bar} → foo\}bar
@@ -518,10 +585,13 @@ fn test_parse_1_13_newline_in_quotes() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc\ndef"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc\ndef");
         }
         w => panic!("expected 'abc\\ndef', got {:?}", w),
@@ -539,8 +609,11 @@ fn test_parse_1_14_newline_in_quotes_after_var() {
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
             // Should contain: "abc", VarRef("y"), "\ndef"
-            assert!(parts.iter().any(|p| matches!(p, Word::VarRef(_))),
-                "should contain var ref: {:?}", parts);
+            assert!(
+                parts.iter().any(|p| matches!(p, Word::VarRef(_))),
+                "should contain var ref: {:?}",
+                parts
+            );
         }
         w => panic!("expected concat with var ref, got {:?}", w),
     }
@@ -581,7 +654,12 @@ fn test_parse_1_22_hash_in_quoted_string() {
 #[test]
 fn test_parse_1_32_comment_after_semicolon_in_script() {
     let cmds = parse("set x 3; # this is a comment").unwrap();
-    assert_eq!(cmds.len(), 1, "should be one command, # is a comment: {:?}", cmds);
+    assert_eq!(
+        cmds.len(),
+        1,
+        "should be one command, # is a comment: {:?}",
+        cmds
+    );
 }
 
 /// parse-1.41: Braced string containing quoted newline (preserved literally)
@@ -616,10 +694,13 @@ fn test_parse_1_49_backslash_newline_tabs_newline() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc \ndef"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc \ndef");
         }
         w => panic!("expected 'abc \\ndef', got {:?}", w),
@@ -700,8 +781,11 @@ fn test_parse_1_66_backslash_newline_in_cmd_sub() {
     let cmds = parse("set x [\"abc\\\n\tdef\" 4]").unwrap();
     match &cmds[0].words[2] {
         Word::CommandSub(cmd) => {
-            assert!(cmd.contains("abc") && cmd.contains("def"),
-                "cmd sub should contain both parts: {:?}", cmd);
+            assert!(
+                cmd.contains("abc") && cmd.contains("def"),
+                "cmd sub should contain both parts: {:?}",
+                cmd
+            );
         }
         w => panic!("expected cmd_sub, got {:?}", w),
     }
@@ -756,7 +840,11 @@ fn test_braced_line_continuation() {
 #[test]
 fn test_multiple_semicolons() {
     let cmds = parse("set x 1;;; set y 2").unwrap();
-    assert_eq!(cmds.len(), 2, "multiple semicolons should separate commands");
+    assert_eq!(
+        cmds.len(),
+        2,
+        "multiple semicolons should separate commands"
+    );
 }
 
 /// Tab and multiple whitespace between words
@@ -784,8 +872,11 @@ fn test_parse_1_11_backslash_newline_after_var_in_quotes() {
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
             // Should have "abc" + VarRef(y) + " def" (backslash-newline → space)
-            assert!(parts.iter().any(|p| matches!(p, Word::VarRef(_))),
-                "should contain var ref: {:?}", parts);
+            assert!(
+                parts.iter().any(|p| matches!(p, Word::VarRef(_))),
+                "should contain var ref: {:?}",
+                parts
+            );
         }
         w => panic!("expected concat with var ref, got {:?}", w),
     }
@@ -834,10 +925,13 @@ fn test_parse_1_48_backslash_newline_tabs() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc def"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc def");
         }
         w => panic!("expected 'abc def', got {:?}", w),
@@ -851,10 +945,13 @@ fn test_parse_1_50_backslash_newline_no_whitespace() {
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "abc def"),
         Word::Concat(parts) => {
-            let text: String = parts.iter().map(|p| match p {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let text: String = parts
+                .iter()
+                .map(|p| match p {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert_eq!(text, "abc def");
         }
         w => panic!("expected 'abc def', got {:?}", w),
@@ -908,7 +1005,9 @@ fn test_parse_1_4_var_in_quoted_string() {
         Word::VarRef(name) => assert_eq!(name, "lb"),
         Word::Concat(parts) => {
             // Some backends may wrap single VarRef in Concat
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(n) if n == "lb")));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::VarRef(n) if n == "lb")));
         }
         w => panic!("expected VarRef(lb), got {:?}", w),
     }
@@ -925,10 +1024,13 @@ fn test_parse_1_37_unicode_escape_partial() {
             assert!(s.len() >= 2, "should have unicode char + 'x': {:?}", s);
         }
         Word::Concat(parts) => {
-            let full: String = parts.iter().map(|w| match w {
-                Word::Literal(s) => s.as_str(),
-                _ => "",
-            }).collect();
+            let full: String = parts
+                .iter()
+                .map(|w| match w {
+                    Word::Literal(s) => s.as_str(),
+                    _ => "",
+                })
+                .collect();
             assert!(full.ends_with('x'), "should end with 'x': {:?}", full);
         }
         w => panic!("expected literal with unicode+x, got {:?}", w),
@@ -956,8 +1058,11 @@ fn test_parse_1_53_escaped_bracket_in_index() {
         Word::VarRef(name) => {
             assert!(name.starts_with("a("), "should be array: {:?}", name);
             // Index content is raw text including the backslash
-            assert!(name.contains(r"x\[") || name.contains("x["),
-                "index should contain bracket: {:?}", name);
+            assert!(
+                name.contains(r"x\[") || name.contains("x["),
+                "index should contain bracket: {:?}",
+                name
+            );
         }
         w => panic!("expected VarRef, got {:?}", w),
     }

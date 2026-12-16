@@ -19,8 +19,14 @@ use rtcl_vm::{Interp, Value};
 /// itself**, user arguments start at `args[1]` — same contract as every
 /// builtin in `interp/commands/`.
 fn host_repeat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let s = args.get(1).map(|v| v.as_str().to_string()).unwrap_or_default();
-    let n = args.get(2).and_then(|v| v.as_str().parse::<usize>().ok()).unwrap_or(1);
+    let s = args
+        .get(1)
+        .map(|v| v.as_str().to_string())
+        .unwrap_or_default();
+    let n = args
+        .get(2)
+        .and_then(|v| v.as_str().parse::<usize>().ok())
+        .unwrap_or(1);
     Ok(Value::from_str(&s.repeat(n)))
 }
 
@@ -31,7 +37,9 @@ fn main() {
     interp.register_command("host_repeat", host_repeat);
 
     // 2. Push host state into the interpreter before eval.
-    interp.set_var("greeting", Value::from_str("hello")).unwrap();
+    interp
+        .set_var("greeting", Value::from_str("hello"))
+        .unwrap();
 
     // 3. Interpret a script: Tcl core + loops + expr + host commands.
     //    仅解释执行——同一份脚本在 JIT 构建下也逐字节同语义。

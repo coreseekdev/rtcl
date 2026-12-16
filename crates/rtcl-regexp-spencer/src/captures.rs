@@ -11,8 +11,8 @@
 //! lookahead/回引的完整执行属 M4；回引按已捕获文本做等长比较，lookahead
 //! 暂不支持（返回 false）。
 
-use std::cell::RefCell;
 use crate::fxhash::FxMap as HashMap;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::ast::{Node, NodeKind, DUPINF};
@@ -26,12 +26,7 @@ pub struct Captures {
 }
 
 /// 执行一次匹配并返回捕获 span（无匹配 → None）。
-pub fn exec(
-    prog: &Prog,
-    text: &[char],
-    from: usize,
-    search_start: usize,
-) -> Option<Captures> {
+pub fn exec(prog: &Prog, text: &[char], from: usize, search_start: usize) -> Option<Captures> {
     let mut m = Matcher::new(prog);
     exec_with(prog, text, from, search_start, &mut m)
 }
@@ -84,7 +79,7 @@ struct Dissect<'a> {
     depth: core::cell::Cell<u32>,
     /// NFA programs of the backreference-free subtrees, by node address
     /// (see [`Dissect::split_points`]).
-// perf-lint:expect(PERF004, reason = "shared compile cache values — per-entry Rc is the sharing design")
+    // perf-lint:expect(PERF004, reason = "shared compile cache values — per-entry Rc is the sharing design")
     progs: RefCell<HashMap<usize, Rc<Prog>>>,
 }
 
@@ -109,7 +104,9 @@ impl<'a> Dissect<'a> {
             NodeKind::Class(set) => {
                 end == begin + 1 && set.matches(self.text[begin], self.prog.icase)
             }
-            NodeKind::Assert(k) => begin == end && assert_ok(*k, begin, self.text, self.search_start),
+            NodeKind::Assert(k) => {
+                begin == end && assert_ok(*k, begin, self.text, self.search_start)
+            }
             NodeKind::Capture { subno, node } => {
                 if !self.node(node, begin, end, record, caps) {
                     return false;
@@ -134,7 +131,9 @@ impl<'a> Dissect<'a> {
             NodeKind::Repeat { node, min, max } => {
                 self.repeat(node, *min, *max, begin, end, record, caps)
             }
-            NodeKind::Backref { subno, min, max, .. } => self.backref(*subno, *min, *max, begin, end, caps),
+            NodeKind::Backref {
+                subno, min, max, ..
+            } => self.backref(*subno, *min, *max, begin, end, caps),
             NodeKind::Look { negative, node } => {
                 let Ok(sub) = nfa::compile(node, self.prog.icase) else {
                     return false;
@@ -166,7 +165,11 @@ impl<'a> Dissect<'a> {
         let span = limit - pos;
         if span <= DIRECT_SPLIT_SPAN || node.flags.backr {
             let all: Vec<usize> = (pos..=limit).collect();
-            return if ascending { all } else { all.into_iter().rev().collect() };
+            return if ascending {
+                all
+            } else {
+                all.into_iter().rev().collect()
+            };
         }
         self.split_points(node, pos, limit, ascending)
             .unwrap_or_else(|| (pos..=limit).collect())
@@ -180,7 +183,13 @@ impl<'a> Dissect<'a> {
     /// without a backreference; with one the NFA is a placeholder and
     /// `None` sends the caller back to every offset. The span is always
     /// past [`DIRECT_SPLIT_SPAN`] here.
-    fn split_points(&self, node: &Node, pos: usize, limit: usize, ascending: bool) -> Option<Vec<usize>> {
+    fn split_points(
+        &self,
+        node: &Node,
+        pos: usize,
+        limit: usize,
+        ascending: bool,
+    ) -> Option<Vec<usize>> {
         if node.flags.backr {
             return None;
         }

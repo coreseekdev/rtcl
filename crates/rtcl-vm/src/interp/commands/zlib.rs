@@ -60,6 +60,7 @@
 
 use crate::error::{Error, Result};
 use crate::interp::commands::list::{set_error_code, tcl_err, wrong_args, wrong_args_f};
+use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
 use miniz_oxide::deflate::core::{
@@ -67,7 +68,6 @@ use miniz_oxide::deflate::core::{
 };
 use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-use crate::interp::error_code as ec;
 
 // ── byte-view conventions ──────────────────────────────────────────
 
@@ -113,7 +113,10 @@ fn int_overflow() -> Error {
 /// `TCL VALUE NUMBER`, genuine overflow → `ARITH IOVERFLOW {...}`.
 fn int_parse_err(interp: &mut Interp, e: Error) -> Error {
     if e.to_string() == "integer value too large to represent" {
-        set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
+        set_error_code(
+            interp,
+            ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
+        );
     } else {
         set_error_code(interp, ec::TCL_VALUE_NUMBER);
     }
@@ -250,11 +253,17 @@ pub(crate) struct ZErr {
 }
 
 fn zdata() -> ZErr {
-    ZErr { message: "data error", code: "TCL ZLIB DATA".into() }
+    ZErr {
+        message: "data error",
+        code: "TCL ZLIB DATA".into(),
+    }
 }
 
 fn zstream() -> ZErr {
-    ZErr { message: "stream error", code: "TCL ZLIB STREAM".into() }
+    ZErr {
+        message: "stream error",
+        code: "TCL ZLIB STREAM".into(),
+    }
 }
 
 /// zlib FDICT 面（预设字典缺失）：errorCode 尾部携带字典 adler32
@@ -264,9 +273,7 @@ fn zstream() -> ZErr {
 /// data error（oracle：`zlib decompress garbage` = data error），不能
 /// 被误判为预设字典请求。
 fn valid_zlib_header(cmf: u8, flg: u8) -> bool {
-    cmf & 0x0f == 8
-        && cmf >> 4 <= 7
-        && ((cmf as u32) * 256 + flg as u32) % 31 == 0
+    cmf & 0x0f == 8 && cmf >> 4 <= 7 && ((cmf as u32) * 256 + flg as u32) % 31 == 0
 }
 
 fn need_dict(adler: u32) -> ZErr {
@@ -285,8 +292,16 @@ fn raise(interp: &mut Interp, ze: ZErr) -> Error {
 
 pub fn cmd_zlib(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const SUBCOMMANDS: &[&str] = &[
-        "adler32", "compress", "crc32", "decompress", "deflate", "gunzip", "gzip", "inflate",
-        "push", "stream",
+        "adler32",
+        "compress",
+        "crc32",
+        "decompress",
+        "deflate",
+        "gunzip",
+        "gzip",
+        "inflate",
+        "push",
+        "stream",
     ];
     if args.len() < 2 {
         return Err(Error::wrong_args_msg(
@@ -358,11 +373,7 @@ fn resolve_prefix<'t>(table: &[&'t str], s: &str) -> Option<&'t str> {
 
 /// Option resolution with tclsh's `bad option` / `ambiguous option`
 /// distinction (oracle-pinned for stream instance options).
-fn resolve_option<'t>(
-    interp: &mut Interp,
-    table: &[&'t str],
-    s: &str,
-) -> Result<&'t str> {
+fn resolve_option<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Result<&'t str> {
     let mut hit: Option<&'t str> = None;
     let mut count = 0;
     for t in table {
@@ -379,7 +390,11 @@ fn resolve_option<'t>(
     }
     set_error_code(interp, &ec::lookup_index_option(&s));
     Err(tcl_err(if count > 1 {
-        format!("ambiguous option \"{}\": must be {}", s, render_or_list(table))
+        format!(
+            "ambiguous option \"{}\": must be {}",
+            s,
+            render_or_list(table)
+        )
     } else {
         format!("bad option \"{}\": must be {}", s, render_or_list(table))
     }))
@@ -389,7 +404,11 @@ fn resolve_option<'t>(
 
 fn checksum_cmd(interp: &mut Interp, which: &str, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?startValue?", which)));
+        return Err(wrong_args_f(
+            interp,
+            "zlib",
+            &format!("{} data ?startValue?", which),
+        ));
     }
     let data = bytes_of(interp, &args[2])?;
     let start: u32 = match args.get(3) {
@@ -499,7 +518,11 @@ fn deflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
         ZFmt::Raw => "deflate",
     };
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?level?", sub)));
+        return Err(wrong_args_f(
+            interp,
+            "zlib",
+            &format!("{} data ?level?", sub),
+        ));
     }
     let data = bytes_of(interp, &args[2])?;
     let level = level_of(interp, args.get(3))?;
@@ -513,7 +536,11 @@ fn inflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
         ZFmt::Raw => "inflate",
     };
     if args.len() < 3 || args.len() > 4 {
-        return Err(wrong_args_f(interp, "zlib", &format!("{} data ?bufferSize?", sub)));
+        return Err(wrong_args_f(
+            interp,
+            "zlib",
+            &format!("{} data ?bufferSize?", sub),
+        ));
     }
     let data = bytes_of(interp, &args[2])?;
     let bufsize = match args.get(3) {
@@ -551,7 +578,12 @@ fn inflate_all(
         if pos == out.len() {
             out.resize(out.len() * 2, 0);
         }
-        let res = inflate(&mut state, &input[consumed..], &mut out[pos..], MZFlush::None);
+        let res = inflate(
+            &mut state,
+            &input[consumed..],
+            &mut out[pos..],
+            MZFlush::None,
+        );
         consumed += res.bytes_consumed;
         pos += res.bytes_written;
         match res.status {
@@ -929,8 +961,11 @@ fn gunzip_one_shot(input: &[u8], bufsize: usize) -> std::result::Result<(Vec<u8>
     if body.len() < 8 {
         return Err(zstream());
     }
-    let (out, consumed) =
-        inflate_all(InflateState::new(DataFormat::Raw), &body[..body.len() - 8], bufsize)?;
+    let (out, consumed) = inflate_all(
+        InflateState::new(DataFormat::Raw),
+        &body[..body.len() - 8],
+        bufsize,
+    )?;
     let footer = &body[consumed..];
     if footer.len() < 8 {
         return Err(zstream());
@@ -1021,10 +1056,19 @@ fn resolve_push_mode<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Res
 
 fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const MODES: &[&str] = &[
-        "compress", "decompress", "deflate", "gunzip", "gzip", "inflate",
+        "compress",
+        "decompress",
+        "deflate",
+        "gunzip",
+        "gzip",
+        "inflate",
     ];
     if args.len() < 4 {
-        return Err(wrong_args_f(interp, "zlib", "push mode channel ?options...?"));
+        return Err(wrong_args_f(
+            interp,
+            "zlib",
+            "push mode channel ?options...?",
+        ));
     }
     let modename = args[2].as_str();
     let modename = resolve_push_mode(interp, MODES, modename)?;
@@ -1049,11 +1093,15 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     if zmode.compressing() && !ch_write {
         set_error_code(interp, ec::TCL_ZIP_UNWRITABLE);
-        return Err(tcl_err("compression may only be applied to writable channels"));
+        return Err(tcl_err(
+            "compression may only be applied to writable channels",
+        ));
     }
     if !zmode.compressing() && !ch_read {
         set_error_code(interp, ec::TCL_ZIP_UNREADABLE);
-        return Err(tcl_err("decompression may only be applied to readable channels"));
+        return Err(tcl_err(
+            "decompression may only be applied to readable channels",
+        ));
     }
     // 选项在通道之后（`zlib push deflate -level 1 $w` 报 can not find
     // channel named "-level"——oracle 实测）；三选项全模式同表。
@@ -1102,14 +1150,11 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .channels
         .take_keep_config(&chan)
         .unwrap_or_else(|| unreachable!("contains 已核对"));
-    let wrapper = crate::channel_zlib::ZlibTransformChannel::new(
-        inner,
-        engine,
-        zmode,
-        dict_echo,
-        buffering,
-    );
-    interp.channels.install_transformed(&chan, Box::new(wrapper));
+    let wrapper =
+        crate::channel_zlib::ZlibTransformChannel::new(inner, engine, zmode, dict_echo, buffering);
+    interp
+        .channels
+        .install_transformed(&chan, Box::new(wrapper));
     // tclsh 9.1：push 返回原通道名（名字不变，chan names 不增不减）。
     Ok(Value::from_str(&chan))
 }
@@ -1236,7 +1281,11 @@ impl ZStreamState {
             // z_stream.adler view: adler32 starts at 1, crc32 at 0; RAW
             // streams never update it (zlib computes no raw checksum).
             checksum: if mode.uses_crc() { 0 } else { 1 },
-            gz_out_header: if mode == ZMode::CompGzip { gz_header } else { None },
+            gz_out_header: if mode == ZMode::CompGzip {
+                gz_header
+            } else {
+                None
+            },
             gz_header_emitted: false,
             gz_header_dict: None,
             gz_body_crc: 0,
@@ -1448,8 +1497,7 @@ impl ZStreamState {
                     let h = zlib_wrapper_header(self.level, self.dict.is_some());
                     self.out_buf.extend_from_slice(&h);
                     if let Some(d) = &self.dict {
-                        self.out_buf
-                            .extend_from_slice(&adler32(d, 0).to_be_bytes());
+                        self.out_buf.extend_from_slice(&adler32(d, 0).to_be_bytes());
                     }
                 }
                 self.gz_header_emitted = true;
@@ -1461,8 +1509,13 @@ impl ZStreamState {
                 PutFlush::Finish => TDEFLFlush::Finish,
             };
             if !data.is_empty() || mflush != TDEFLFlush::None {
-                compress_feed(self.compressor.as_mut().unwrap(), data, &mut self.out_buf, mflush)
-                    .map_err(|_| zdata())?;
+                compress_feed(
+                    self.compressor.as_mut().unwrap(),
+                    data,
+                    &mut self.out_buf,
+                    mflush,
+                )
+                .map_err(|_| zdata())?;
             }
             if mflush == TDEFLFlush::Finish {
                 self.finalized = true;
@@ -1470,7 +1523,8 @@ impl ZStreamState {
                     ZMode::CompGzip => {
                         // gzip footer: CRC32 + ISIZE over the whole input.
                         self.out_buf.extend_from_slice(&self.checksum.to_le_bytes());
-                        self.out_buf.extend_from_slice(&(self.input_total as u32).to_le_bytes());
+                        self.out_buf
+                            .extend_from_slice(&(self.input_total as u32).to_le_bytes());
                     }
                     ZMode::CompZlib => {
                         // zlib trailer: adler32 of the whole input.
@@ -1612,8 +1666,7 @@ impl ZStreamState {
         }
         // Consume exactly what the engine ate (pending may not have been
         // touched on early exits).
-        self.pending
-            .drain(..consumed_total.min(self.pending.len()));
+        self.pending.drain(..consumed_total.min(self.pending.len()));
         if result.is_err() {
             self.pending.clear();
         }
@@ -1680,10 +1733,16 @@ impl ZStreamState {
                         return Ok(()); // wait for the footer
                     }
                     let c = u32::from_le_bytes([
-                        self.pending[0], self.pending[1], self.pending[2], self.pending[3],
+                        self.pending[0],
+                        self.pending[1],
+                        self.pending[2],
+                        self.pending[3],
                     ]);
                     let n = u32::from_le_bytes([
-                        self.pending[4], self.pending[5], self.pending[6], self.pending[7],
+                        self.pending[4],
+                        self.pending[5],
+                        self.pending[6],
+                        self.pending[7],
                     ]);
                     if c != self.gz_body_crc || n != self.gz_body_len as u32 {
                         // 具体失败面留档（channel_zlib 的 oracle 文案分类：
@@ -1714,11 +1773,20 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let users = &args[2..];
     // Odd user count (mode + pairs); even → wrongargs (oracle-pinned).
     if users.is_empty() || users.len() % 2 == 0 {
-        return Err(wrong_args_f(interp, "zlib", "stream mode ?-option value...?"));
+        return Err(wrong_args_f(
+            interp,
+            "zlib",
+            "stream mode ?-option value...?",
+        ));
     }
     let modename = users[0].as_str();
     const MODES: &[&str] = &[
-        "compress", "decompress", "deflate", "gunzip", "gzip", "inflate",
+        "compress",
+        "decompress",
+        "deflate",
+        "gunzip",
+        "gzip",
+        "inflate",
     ];
     let mode = resolve_prefix(MODES, modename).ok_or_else(|| {
         set_error_code(interp, &ec::lookup_index_mode(&modename));
@@ -1770,8 +1838,17 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `interp.zlib.zlib_streams[args[0]]`.
 fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const CMDS: &[&str] = &[
-        "add", "checksum", "close", "eof", "finalize", "flush", "fullflush", "get", "header",
-        "put", "reset",
+        "add",
+        "checksum",
+        "close",
+        "eof",
+        "finalize",
+        "flush",
+        "fullflush",
+        "get",
+        "header",
+        "put",
+        "reset",
     ];
     let raw_name = args[0].as_str().to_string();
     if args.len() < 2 {
@@ -1804,7 +1881,9 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 2 {
                 return Err(wrong_args(&name, subname));
             }
-            Ok(Value::from_int(interp.zlib.zlib_streams.get(&name).unwrap().checksum as i64))
+            Ok(Value::from_int(
+                interp.zlib.zlib_streams.get(&name).unwrap().checksum as i64,
+            ))
         }
         "eof" => {
             if args.len() != 2 {
@@ -1820,7 +1899,9 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let st = interp.zlib.zlib_streams.get(&name).unwrap();
             if st.mode != ZMode::DecGzip {
                 set_error_code(interp, ec::TCL_ZIP_BADOP);
-                return Err(tcl_err("only gunzip streams can produce header information"));
+                return Err(tcl_err(
+                    "only gunzip streams can produce header information",
+                ));
             }
             match &st.gz_header_dict {
                 Some(d) => {
@@ -1894,7 +1975,13 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "put" | "add" => {
             // add = put + get (get all, or up to the -buffer size).
             let optnames: &[&str] = if sub == "add" {
-                &["-buffer", "-dictionary", "-finalize", "-flush", "-fullflush"]
+                &[
+                    "-buffer",
+                    "-dictionary",
+                    "-finalize",
+                    "-flush",
+                    "-fullflush",
+                ]
             } else {
                 &["-dictionary", "-finalize", "-flush", "-fullflush"]
             };

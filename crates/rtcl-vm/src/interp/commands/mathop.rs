@@ -191,7 +191,11 @@ fn fold(interp: &mut Interp, op: &str, rest: &[Value]) -> Result<Value> {
     // (`+ abc 1` → cannot use non-numeric string "abc" as left operand
     // of "+"; 单操作数 `+ abc` 同为 left)。
     if op == "+" || op == "*" {
-        let identity = if op == "+" { Value::from_int(0) } else { Value::from_int(1) };
+        let identity = if op == "+" {
+            Value::from_int(0)
+        } else {
+            Value::from_int(1)
+        };
         let mut acc = rest[0].clone();
         if rest.len() == 1 {
             // 单操作数仍要过数值校验（9.1：`+ abc` 报 left operand 错）
@@ -250,14 +254,10 @@ mod compile_tests {
         );
 
         // Runtime (dynamic-name) mathop calls keep the left fold.
-        let e = interp
-            .eval("::tcl::mathop::& {*}{1 2 3.0}")
-            .unwrap_err();
+        let e = interp.eval("::tcl::mathop::& {*}{1 2 3.0}").unwrap_err();
         assert!(
             e.message_text().contains("as right operand of \"&\""),
             "runtime form must stay left-folded: {e}"
         );
     }
 }
-
-

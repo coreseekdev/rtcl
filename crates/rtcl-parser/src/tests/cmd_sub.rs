@@ -65,7 +65,11 @@ fn test_cmd_sub_midword_quote() {
     let cmds = parse("set x [list a\"b]").unwrap();
     match &cmds[0].words[2] {
         Word::CommandSub(s) => {
-            assert!(s.contains("a\"b"), "midword quote should be literal: {:?}", s);
+            assert!(
+                s.contains("a\"b"),
+                "midword quote should be literal: {:?}",
+                s
+            );
         }
         w => panic!("expected CommandSub, got {:?}", w),
     }
@@ -78,7 +82,11 @@ fn test_cmd_sub_quoted_bracket_inside() {
     let cmds = parse("set x [list \"a]b\"]").unwrap();
     match &cmds[0].words[2] {
         Word::CommandSub(s) => {
-            assert!(s.contains("\"a]b\""), "bracket inside quotes should not close: {:?}", s);
+            assert!(
+                s.contains("\"a]b\""),
+                "bracket inside quotes should not close: {:?}",
+                s
+            );
         }
         w => panic!("expected CommandSub, got {:?}", w),
     }
@@ -91,7 +99,11 @@ fn test_cmd_sub_braced_bracket_inside() {
     let cmds = parse("set x [list {a]b}]").unwrap();
     match &cmds[0].words[2] {
         Word::CommandSub(s) => {
-            assert!(s.contains("{a]b}"), "bracket inside braces should not close: {:?}", s);
+            assert!(
+                s.contains("{a]b}"),
+                "bracket inside braces should not close: {:?}",
+                s
+            );
         }
         w => panic!("expected CommandSub, got {:?}", w),
     }

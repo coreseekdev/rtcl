@@ -98,7 +98,9 @@ fn check_url(url: &str) -> Result<(), String> {
         .split_once("://")
         .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
     if !scheme_ok {
-        return Err(format!("http: unsupported url scheme (http/https only): {url}"));
+        return Err(format!(
+            "http: unsupported url scheme (http/https only): {url}"
+        ));
     }
     let guard = url_guard().read().unwrap_or_else(|p| p.into_inner()) /* was expect("url guard lock") */;
     if let Some(g) = guard.as_ref() {
@@ -278,15 +280,14 @@ pub fn bridge(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<V
         if let Some(pairs) = h.as_list() {
             for chunk in pairs.chunks(2) {
                 if chunk.len() == 2 {
-                    headers.push((
-                        chunk[0].as_str().to_string(),
-                        chunk[1].as_str().to_string(),
-                    ));
+                    headers.push((chunk[0].as_str().to_string(), chunk[1].as_str().to_string()));
                 }
             }
         }
     }
-    let has_ctype = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    let has_ctype = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
     if !body.is_empty() && !has_ctype {
         headers.push(("content-type".to_string(), ctype));
     }
@@ -534,7 +535,12 @@ mod tests {
                 r#"http::post $::u body -headers {Authorization {Bearer tok-123} X-A 1} -command {set ::final [list $http_status $http_body]}"#,
             )
             .unwrap();
-        let req = mock.captured.lock().unwrap_or_else(|p| p.into_inner()).clone().to_lowercase();
+        let req = mock
+            .captured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .to_lowercase();
         assert!(req.contains("authorization: bearer tok-123"), "{req}");
         assert!(req.contains("x-a: 1"), "{req}");
         assert!(req.contains("content-type: application/json"), "{req}");
@@ -579,7 +585,10 @@ http::get $::u -stream {lappend ::parts $::http_chunk} -command {set ::final [li
             .unwrap()
             .as_str()
             .to_string();
-        assert_eq!(joined, expected, "streamed chunks must reassemble losslessly");
+        assert_eq!(
+            joined, expected,
+            "streamed chunks must reassemble losslessly"
+        );
 
         let n_parts: usize = get(&mut interp, "llength $::parts").parse().unwrap();
         let first_len: usize = get(&mut interp, "string length [lindex $::parts 0]")
@@ -676,7 +685,11 @@ http::get $::u -stream {append ::acc $::http_chunk} -command {set ::final [list 
 http::get $::u -stream {incr ::n; if {$::n == 1} {http::cancel $::http_id}} -command {set ::final [list $http_status $http_error]}"#,
             )
             .unwrap();
-        assert_eq!(get(&mut interp, "set ::n"), "1", "only the first delta should be seen");
+        assert_eq!(
+            get(&mut interp, "set ::n"),
+            "1",
+            "only the first delta should be seen"
+        );
         assert_eq!(get(&mut interp, "lindex $::final 0"), "0");
         assert!(
             get(&mut interp, "lindex $::final 1").contains("cancel"),
@@ -692,7 +705,10 @@ http::get $::u -stream {incr ::n; if {$::n == 1} {http::cancel $::http_id}} -com
         assert_eq!(DEFAULT_TIMEOUT_MS, 300_000);
         assert_eq!(DEFAULT_MAX_BODY_BYTES, 64 * 1024 * 1024);
         // 无环境变量时取默认（Some = 生效）。
-        assert_eq!(connect_timeout().map(|d| d.as_millis() as u64), Some(30_000));
+        assert_eq!(
+            connect_timeout().map(|d| d.as_millis() as u64),
+            Some(30_000)
+        );
         assert_eq!(total_timeout().map(|d| d.as_millis() as u64), Some(300_000));
         assert_eq!(max_body_bytes(None), 64 * 1024 * 1024);
         // 逐请求字段优先于默认。
@@ -708,7 +724,9 @@ http::get $::u -stream {incr ::n; if {$::n == 1} {http::cancel $::http_id}} -com
         interp
             .eval(r#"proc ::http::_done_vars {} { set ::final [list $::http_status $::http_error $::http_body] }"#)
             .unwrap();
-        interp.eval("__rtcl_http s38sch GET file:///etc/passwd {} {}").unwrap();
+        interp
+            .eval("__rtcl_http s38sch GET file:///etc/passwd {} {}")
+            .unwrap();
         let err = get(&mut interp, "lindex $::final 1");
         assert!(
             err.contains("http/https only"),

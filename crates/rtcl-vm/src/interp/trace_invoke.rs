@@ -34,7 +34,8 @@ pub(crate) enum GuardKey {
 
 impl GuardKey {
     pub(crate) fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
-        let total = 2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
+        let total =
+            2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
         if total <= 96 {
             let mut buf = [0u8; 96];
             let mut n = 0usize;
@@ -198,7 +199,6 @@ pub(crate) fn quote_word(v: &str) -> String {
     Value::from_list(&[Value::from_str(v)]).as_str().to_string()
 }
 
-
 /// State saved around an unset-trace callback (tclsh
 /// SaveInterpState/RestoreInterpState): handler errors are swallowed and
 /// leave no errorInfo/errorCode residue.
@@ -254,11 +254,11 @@ impl Interp {
             return;
         };
         let display = match elem {
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per trace fire")
+            // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per trace fire")
             Some(el) => format!("{}({})", name1, el),
             None => name1.to_string(),
         };
-// perf-lint:expect(PERF012, reason = "cold error-exit construction")
+        // perf-lint:expect(PERF012, reason = "cold error-exit construction")
         self.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
         if let Some(code) = policy.error_code() {
             crate::interp::commands::list::set_error_code(self, code);

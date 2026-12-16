@@ -26,7 +26,10 @@ fn error_and_result_size_budget() {
     // exceed Error + 8 rounded.
     assert!(res <= 72, "Result<Value, Error> grew past budget: {res}");
     // ControlFlow itself is a Copy discriminant.
-    assert!(cf <= 1, "ControlFlow should stay a 1-byte discriminant: {cf}");
+    assert!(
+        cf <= 1,
+        "ControlFlow should stay a 1-byte discriminant: {cf}"
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! `~/.tclshrc`（tcl_rcFileName）；非 tty stdin 不回显结果；脚本跑完
 //! 求值 `exit %d`（X1，ARCH-TODO 第二轮审查 N1）。
 
-use rtcl_core::{Interp, Error, Value};
+use rtcl_core::{Error, Interp, Value};
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Config, EditMode, Editor};
@@ -16,10 +16,16 @@ mod repl;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+#[cfg(all(
+    feature = "alloc-stats",
+    not(all(target_os = "linux", feature = "jemalloc"))
+))]
 use alloc_probe as alloc_counter;
 
-#[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+#[cfg(all(
+    feature = "alloc-stats",
+    not(all(target_os = "linux", feature = "jemalloc"))
+))]
 #[global_allocator]
 static GLOBAL: alloc_probe::CountingAlloc = alloc_probe::CountingAlloc;
 
@@ -53,9 +59,7 @@ fn new_interp() -> Session {
     // 留 2MB 余量）——复合重入链的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
     let mut interp = Interp::new();
     interp.set_stack_budget(stack_budget());
-    if std::env::var_os("RTCL_RAW_STRINGS")
-        .is_some_and(|v| !v.is_empty() && v != "0")
-    {
+    if std::env::var_os("RTCL_RAW_STRINGS").is_some_and(|v| !v.is_empty() && v != "0") {
         interp.set_raw_strings(true);
     }
     #[cfg(feature = "net")]
@@ -72,12 +76,17 @@ fn stack_budget() -> usize {
     const BASE: usize = 6 * 1024 * 1024;
     const HEADROOM: u64 = 2 * 1024 * 1024;
     const FLOOR: usize = 512 * 1024;
-    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut rl) } == 0
         && rl.rlim_cur != libc::RLIM_INFINITY
         && rl.rlim_cur > HEADROOM
     {
-        return BASE.min(rl.rlim_cur as usize - HEADROOM as usize).max(FLOOR);
+        return BASE
+            .min(rl.rlim_cur as usize - HEADROOM as usize)
+            .max(FLOOR);
     }
     if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut rl) } == 0
         && rl.rlim_cur != libc::RLIM_INFINITY
@@ -155,7 +164,10 @@ fn main() {
         }
     })();
 
-    #[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+    #[cfg(all(
+        feature = "alloc-stats",
+        not(all(target_os = "linux", feature = "jemalloc"))
+    ))]
     alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
 
     match result {
@@ -230,7 +242,11 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
                 Ok(_) => {}
                 Err(e) => {
                     let e = interp.decode_toplevel_flow(e);
-                    let code = if e.is_exit() { repl::exit_code_of(&e) } else { 0 };
+                    let code = if e.is_exit() {
+                        repl::exit_code_of(&e)
+                    } else {
+                        0
+                    };
                     drop(interp);
                     alloc_stats_exit(code);
                 }
@@ -252,13 +268,19 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
 /// `process::exit` 直落臂上也出 `ALLOC_STATS`（run_script 不回落到
 /// main 尾部的 `print_stats_if_env`——那是主循环路径专属）。零
 /// feature 构建下 cfg 剥离为裸 `exit`，字节面不变。
-#[cfg(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc"))))]
+#[cfg(all(
+    feature = "alloc-stats",
+    not(all(target_os = "linux", feature = "jemalloc"))
+))]
 fn alloc_stats_exit(code: i32) -> ! {
     alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
     std::process::exit(code)
 }
 
-#[cfg(not(all(feature = "alloc-stats", not(all(target_os = "linux", feature = "jemalloc")))))]
+#[cfg(not(all(
+    feature = "alloc-stats",
+    not(all(target_os = "linux", feature = "jemalloc"))
+)))]
 fn alloc_stats_exit(code: i32) -> ! {
     std::process::exit(code)
 }
@@ -335,8 +357,7 @@ fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
         .completion_type(CompletionType::List)
         .edit_mode(EditMode::Emacs)
         .build();
-    let mut rl: Editor<(), DefaultHistory> = Editor::with_config(config)
-        .map_err(|_| TopExit(1))?;
+    let mut rl: Editor<(), DefaultHistory> = Editor::with_config(config).map_err(|_| TopExit(1))?;
     let mut input = repl::ReplInput::new();
 
     loop {
@@ -523,7 +544,11 @@ enum MainPrompt {
 /// ::errorInfo, writes the result message to stderr and falls back to the
 /// default prompt.  Always flushes stdout afterward.
 fn issue_prompt(interp: &mut Session, state: MainPrompt) {
-    let var = if state == MainPrompt::Continue { "tcl_prompt2" } else { "tcl_prompt1" };
+    let var = if state == MainPrompt::Continue {
+        "tcl_prompt2"
+    } else {
+        "tcl_prompt1"
+    };
     let script = interp
         .get_var(&format!("::{}", var))
         .ok()
@@ -620,18 +645,10 @@ fn decode_script(bytes: &[u8], enc: &str) -> Result<String, String> {
     }
     match lower.as_str() {
         "utf8" | "unicode" => Ok(String::from_utf8_lossy(bytes).into_owned()),
-        "iso88591" | "latin1" | "cp1252" => {
-            Ok(bytes.iter().map(|&b| b as char).collect())
-        }
+        "iso88591" | "latin1" | "cp1252" => Ok(bytes.iter().map(|&b| b as char).collect()),
         "ascii" => Ok(bytes
             .iter()
-            .map(|&b| {
-                if b < 0x80 {
-                    b as char
-                } else {
-                    '\u{fffd}'
-                }
-            })
+            .map(|&b| if b < 0x80 { b as char } else { '\u{fffd}' })
             .collect()),
         _ => Err(format!("unknown encoding \"{}\"", enc)),
     }

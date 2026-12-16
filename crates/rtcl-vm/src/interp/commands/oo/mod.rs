@@ -35,8 +35,7 @@ use crate::value::Value;
 use core::cell::RefCell;
 
 use crate::interp::varmap::FxHashedMap as HashMap;
-type FxMapK<K, V> =
-    crate::interp::varmap::FxHashedMap<K, V>;
+type FxMapK<K, V> = crate::interp::varmap::FxHashedMap<K, V>;
 
 use crate::interp::varmap::FxHashedSet as HashSet;
 
@@ -75,15 +74,15 @@ mod lifecycle;
 mod model;
 mod resolve;
 
-pub(crate) use info::cmd_info_entry;
-pub(crate) use resolve::method_context_live;
-pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use dispatch::cleanup_linked_cmds;
+pub(crate) use info::cmd_info_entry;
+pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
 pub(crate) use model::{
     cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
-    oo_ctx_resume, oo_ctx_suspend,
-    oo_frame_keys, oo_frame_keys_at, oo_method_exit_tag, ActiveMethod, OoState,
+    oo_ctx_resume, oo_ctx_suspend, oo_frame_keys, oo_frame_keys_at, oo_method_exit_tag,
+    ActiveMethod, OoState,
 };
+pub(crate) use resolve::method_context_live;
 
 use defwords::*;
 use dispatch::*;
@@ -120,43 +119,30 @@ pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<Str
     resolve::resolve_object_key(interp, typed).map(|s| s.to_string())
 }
 
-pub(crate) fn bytecode_lookup_class(
-    interp: &mut Interp,
-    typed: &str,
-) -> Result<String> {
+pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> {
     info::resolve_class_arg(interp, typed)
 }
 
-pub(crate) fn bytecode_class_method_body(
-    interp: &Interp,
-    key: &str,
-    meth: &str,
-) -> Option<String> {
-    info::class_method_def(interp, key, meth)
-        .map(|d| interp.oo.name_of(d.body).to_string())
+pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
+    info::class_method_def(interp, key, meth).map(|d| interp.oo.name_of(d.body).to_string())
 }
 
-pub(crate) fn bytecode_obj_method_body(
-    interp: &Interp,
-    key: &str,
-    meth: &str,
-) -> Option<String> {
+pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
     if let Some(o) = interp.oo.obj_get(key) {
         if let Some((_, d)) = o.methods().iter().find(|(n, _)| n == meth) {
             return Some(interp.oo.name_of(d.body).to_string());
         }
     }
-    info::class_method_def(interp, key, meth)
-        .map(|d| interp.oo.name_of(d.body).to_string())
+    info::class_method_def(interp, key, meth).map(|d| interp.oo.name_of(d.body).to_string())
 }
 
-pub(crate) fn bytecode_ctor_dtor_body(
-    interp: &Interp,
-    key: &str,
-    ctor: bool,
-) -> Option<String> {
+pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
     let cp = interp.oo.class_of(key)?;
-    let m = if ctor { cp.constructor.as_ref() } else { cp.destructor.as_ref() }?;
+    let m = if ctor {
+        cp.constructor.as_ref()
+    } else {
+        cp.destructor.as_ref()
+    }?;
     Some(interp.oo.name_of(m.body).to_string())
 }
 
@@ -175,7 +161,12 @@ fn register_object_command(interp: &mut Interp, key: &str, func: crate::command:
     interp.invalidate(InvalidationReason::TableMutated);
 }
 
-fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func: crate::command::CommandFunc) {
+fn register_oo_command(
+    interp: &mut Interp,
+    key: &str,
+    usage: &'static str,
+    func: crate::command::CommandFunc,
+) {
     if interp.cmd.builtin_insert(key.to_string(), func).is_none() {
         interp.note_new_command(key);
     }
@@ -184,7 +175,11 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
         .insert(key.to_string(), crate::command::CommandCategory::Extension);
     interp.command_meta.insert(
         key.to_string(),
-        crate::command::CommandMeta { usage, help: "TclOO command", split: None },
+        crate::command::CommandMeta {
+            usage,
+            help: "TclOO command",
+            split: None,
+        },
     );
     interp.invalidate(InvalidationReason::TableMutated);
 }
@@ -209,30 +204,78 @@ fn register_oo_command(interp: &mut Interp, key: &str, usage: &'static str, func
 /// ::oo::define/::oo::objdefine 命名空间（oracle 无此命令；define 体
 /// 经 defwords 词表仍可用）。
 const DEFINE_WORDS: &[&str] = &[
-    "classmethod", "constructor", "definitionnamespace", "deletemethod",
-    "destructor", "export", "forward", "initialise", "initialize", "method",
-    "private", "renamemethod", "self", "unexport", "filter", "mixin",
-    "superclass", "variable",
+    "classmethod",
+    "constructor",
+    "definitionnamespace",
+    "deletemethod",
+    "destructor",
+    "export",
+    "forward",
+    "initialise",
+    "initialize",
+    "method",
+    "private",
+    "renamemethod",
+    "self",
+    "unexport",
+    "filter",
+    "mixin",
+    "superclass",
+    "variable",
 ];
 /// Slot words: implemented by `::oo::Slot` instance objects.
 const DEFINE_SLOTS: &[&str] = &["mixin", "superclass", "variable", "filter"];
 /// 注册序 = tclsh objdefCmds[]（字母序）+ slots[] 追加段
 /// （objdefine::filter/mixin/variable）——oo22 k5 钉形重放。
 const OBJDEFINE_WORDS: &[&str] = &[
-    "class", "deletemethod", "export", "forward", "method", "private",
-    "renamemethod", "self", "unexport", "filter", "mixin", "variable",
+    "class",
+    "deletemethod",
+    "export",
+    "forward",
+    "method",
+    "private",
+    "renamemethod",
+    "self",
+    "unexport",
+    "filter",
+    "mixin",
+    "variable",
 ];
 const OBJDEFINE_SLOTS: &[&str] = &["filter", "variable", "mixin"];
 /// `::oo::InfoClass` / `::oo::InfoObject` subcommand words, in the
 /// namespace-table insertion order (== iteration order; replay-verified).
 const INFOCLASS_ORDER: &[&str] = &[
-    "instances", "mixins", "subclasses", "variables", "definition", "filters",
-    "methodtype", "call", "forward", "superclasses", "constructor", "destructor",
-    "methods", "properties", "definitionnamespace",
+    "instances",
+    "mixins",
+    "subclasses",
+    "variables",
+    "definition",
+    "filters",
+    "methodtype",
+    "call",
+    "forward",
+    "superclasses",
+    "constructor",
+    "destructor",
+    "methods",
+    "properties",
+    "definitionnamespace",
 ];
 const INFOOBJECT_ORDER: &[&str] = &[
-    "mixins", "definition", "filters", "variables", "methodtype", "call",
-    "forward", "isa", "namespace", "methods", "vars", "class", "creationid", "properties",
+    "mixins",
+    "definition",
+    "filters",
+    "variables",
+    "methodtype",
+    "call",
+    "forward",
+    "isa",
+    "namespace",
+    "methods",
+    "vars",
+    "class",
+    "creationid",
+    "properties",
 ];
 
 /// Create the core classes and commands.  Called once from `Interp::new`.
@@ -254,11 +297,21 @@ pub(crate) fn init(interp: &mut Interp) {
     // BOTH the fresh-boot state (15 children) and the oo4 x2 state (33
     // children after user objects); replay-verified.
     for ns in [
-        boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10),
-        "::oo::Helpers".to_string(), boot_ns(9), boot_ns(2),
-        "::oo::InfoObject".to_string(), "::oo::InfoClass".to_string(),
-        boot_ns(5), boot_ns(1), boot_ns(3), boot_ns(8),
-        "::oo::objdefine".to_string(), boot_ns(4),
+        boot_ns(7),
+        boot_ns(6),
+        "::oo::define".to_string(),
+        boot_ns(10),
+        "::oo::Helpers".to_string(),
+        boot_ns(9),
+        boot_ns(2),
+        "::oo::InfoObject".to_string(),
+        "::oo::InfoClass".to_string(),
+        boot_ns(5),
+        boot_ns(1),
+        boot_ns(3),
+        boot_ns(8),
+        "::oo::objdefine".to_string(),
+        boot_ns(4),
     ] {
         interp.ensure_ns_path(&ns);
     }
@@ -294,7 +347,10 @@ pub(crate) fn init(interp: &mut Interp) {
     let root_ns_str = boot_ns(1);
     let root_ns = interp.oo.intern_name(&root_ns_str);
     let oid = interp.oo.intern_name("::oo::object");
-    interp.oo.obj_insert("::oo::object", OoObject::new_class(root_ns, base + 1, metaclass_id, root));
+    interp.oo.obj_insert(
+        "::oo::object",
+        OoObject::new_class(root_ns, base + 1, metaclass_id, root),
+    );
     interp.oo.creation_order.push(oid);
     interp.oo.record_ns_insert(&root_ns_str);
     interp.oo.ns_to_owner.insert(root_ns, oid);
@@ -326,7 +382,10 @@ pub(crate) fn init(interp: &mut Interp) {
     }
     let cls_ns_str = boot_ns(2);
     let cls_ns = interp.oo.intern_name(&cls_ns_str);
-    interp.oo.obj_insert("::oo::class", OoObject::new_class(cls_ns, base + 2, metaclass_id, metaclass));
+    interp.oo.obj_insert(
+        "::oo::class",
+        OoObject::new_class(cls_ns, base + 2, metaclass_id, metaclass),
+    );
     interp.oo.creation_order.push(metaclass_id);
     interp.oo.record_ns_insert(&cls_ns_str);
     interp.oo.ns_to_owner.insert(cls_ns, metaclass_id);
@@ -427,7 +486,11 @@ pub(crate) fn init(interp: &mut Interp) {
     // （oo34 钉形）。
     fn slot_accessor(interp: &Interp, kid: u32, which: u8, word: &'static str) -> MethodDef {
         let mut md = plain_method(interp);
-        md.kind = MethodKind::SlotAccessor { slot: kid, word, which };
+        md.kind = MethodKind::SlotAccessor {
+            slot: kid,
+            word,
+            which,
+        };
         md.exported = false;
         md
     }
@@ -448,10 +511,30 @@ pub(crate) fn init(interp: &mut Interp) {
         ("::oo::objdefine::filter", 8, "filter", false),
         ("::oo::objdefine::mixin", 9, "mixin", true),
         ("::oo::objdefine::variable", 10, "variable", false),
-        ("::oo::configuresupport::readableproperties", 11, "readableproperties", false),
-        ("::oo::configuresupport::writableproperties", 12, "writableproperties", false),
-        ("::oo::configuresupport::objreadableproperties", 13, "objreadableproperties", false),
-        ("::oo::configuresupport::objwritableproperties", 14, "objwritableproperties", false),
+        (
+            "::oo::configuresupport::readableproperties",
+            11,
+            "readableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::writableproperties",
+            12,
+            "writableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::objreadableproperties",
+            13,
+            "objreadableproperties",
+            false,
+        ),
+        (
+            "::oo::configuresupport::objwritableproperties",
+            14,
+            "objwritableproperties",
+            false,
+        ),
     ];
     // ::oo::configuresupport — 9.1 boot 即建的 ns（tclOO.c
     // InitFoundation），4 个 property slot 对象住在这里。
@@ -464,12 +547,24 @@ pub(crate) fn init(interp: &mut Interp) {
         let mut obj = OoObject::new(nid, base + offset, slot_class_id);
         if !word.is_empty() {
             let mut methods: Vec<(String, MethodDef)> = vec![
-                ("Get".to_string(), slot_accessor(interp, kid, SLOT_GETTER, word)),
-                ("Set".to_string(), slot_accessor(interp, kid, SLOT_SETTER, word)),
+                (
+                    "Get".to_string(),
+                    slot_accessor(interp, kid, SLOT_GETTER, word),
+                ),
+                (
+                    "Set".to_string(),
+                    slot_accessor(interp, kid, SLOT_SETTER, word),
+                ),
             ];
             if resolver {
-                methods.push(("Resolve".to_string(), slot_accessor(interp, kid, SLOT_RESOLVER, word)));
-                methods.push(("--default-operation".to_string(), slot_defop(interp, "-set")));
+                methods.push((
+                    "Resolve".to_string(),
+                    slot_accessor(interp, kid, SLOT_RESOLVER, word),
+                ));
+                methods.push((
+                    "--default-operation".to_string(),
+                    slot_defop(interp, "-set"),
+                ));
             }
             obj.extra_mut().methods = methods;
         }
@@ -478,7 +573,10 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.oo.creation_order.push(kid);
         interp.oo.record_ns_insert(&ns_str);
         if !word.is_empty() {
-            interp.oo.slot_words.insert(key.to_string(), word.to_string());
+            interp
+                .oo
+                .slot_words
+                .insert(key.to_string(), word.to_string());
         }
     }
 
@@ -501,21 +599,57 @@ pub(crate) fn init(interp: &mut Interp) {
 
     // ::oo commands, in the ::oo namespace-table insertion order
     // (tclhash replay of `info commands ::oo::*`).
-    register_oo_command(interp, "::oo::UnknownDefinition", "?arg ...?", cmd_oo_unknown_definition);
+    register_oo_command(
+        interp,
+        "::oo::UnknownDefinition",
+        "?arg ...?",
+        cmd_oo_unknown_definition,
+    );
     // 定义语境 ns 的 unknown 处理器（tclOO.c InitFoundation：
     // Tcl_SetNamespaceUnknownHandler(define/objdef, ::oo::UnknownDefinition)
     // ——oo-1.11-1.16 缩写机制的机制面：定义脚本内未知命令按当前定义
     // ns 的命令表做唯一前缀匹配）。
-    interp.ns.ns_unknown.insert("::oo::define".to_string(), "::oo::UnknownDefinition".to_string());
-    interp.ns.ns_unknown.insert("::oo::objdefine".to_string(), "::oo::UnknownDefinition".to_string());
+    interp.ns.ns_unknown.insert(
+        "::oo::define".to_string(),
+        "::oo::UnknownDefinition".to_string(),
+    );
+    interp.ns.ns_unknown.insert(
+        "::oo::objdefine".to_string(),
+        "::oo::UnknownDefinition".to_string(),
+    );
     register_object_command(interp, "::oo::class", cmd_oo_object);
-    register_oo_command(interp, "::oo::objdefine", "objectName arg ?arg ...?", cmd_oo_objdefine);
-    register_oo_command(interp, "::oo::InfoClass", "subcommand ?arg ...?", cmd_oo_infoclass);
+    register_oo_command(
+        interp,
+        "::oo::objdefine",
+        "objectName arg ?arg ...?",
+        cmd_oo_objdefine,
+    );
+    register_oo_command(
+        interp,
+        "::oo::InfoClass",
+        "subcommand ?arg ...?",
+        cmd_oo_infoclass,
+    );
     register_object_command(interp, "::oo::Slot", cmd_oo_object);
     register_object_command(interp, "::oo::object", cmd_oo_object);
-    register_oo_command(interp, "::oo::define", "className arg ?arg ...?", cmd_oo_define);
-    register_oo_command(interp, "::oo::copy", "sourceName ?targetName? ?targetNamespace?", cmd_oo_copy);
-    register_oo_command(interp, "::oo::InfoObject", "subcommand ?arg ...?", cmd_oo_infoobject);
+    register_oo_command(
+        interp,
+        "::oo::define",
+        "className arg ?arg ...?",
+        cmd_oo_define,
+    );
+    register_oo_command(
+        interp,
+        "::oo::copy",
+        "sourceName ?targetName? ?targetNamespace?",
+        cmd_oo_copy,
+    );
+    register_oo_command(
+        interp,
+        "::oo::InfoObject",
+        "subcommand ?arg ...?",
+        cmd_oo_infoobject,
+    );
     register_oo_command(interp, "::oo::DelegateName", "class", cmd_oo_delegate_name);
     register_oo_command(interp, "::tcl::oo::def", "word ?arg ...?", cmd_oo_def);
 
@@ -524,7 +658,7 @@ pub(crate) fn init(interp: &mut Interp) {
     // table insertion order; slot words register their slot OBJECT's
     // command (cmd_oo_slot) at the word's position.
     for word in DEFINE_WORDS {
-// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::define::{}", word);
         if DEFINE_SLOTS.contains(&word) {
             register_object_command(interp, &key, cmd_oo_slot);
@@ -536,10 +670,16 @@ pub(crate) fn init(interp: &mut Interp) {
     // **对清单隐藏**（oracle `info commands ::oo::define::*` 无此名；
     // oo_hidden_ns_cmds 摘除）。
     register_define_word(interp, "::oo::define", "property");
-    interp.oo.oo_hidden_ns_cmds.insert("::oo::define::property".to_string());
-    interp.oo.oo_hidden_ns_cmds.insert("::oo::objdefine::property".to_string());
+    interp
+        .oo
+        .oo_hidden_ns_cmds
+        .insert("::oo::define::property".to_string());
+    interp
+        .oo
+        .oo_hidden_ns_cmds
+        .insert("::oo::objdefine::property".to_string());
     for word in OBJDEFINE_WORDS {
-// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::objdefine::{}", word);
         if OBJDEFINE_SLOTS.contains(&word) {
             register_object_command(interp, &key, cmd_oo_slot);
@@ -550,13 +690,33 @@ pub(crate) fn init(interp: &mut Interp) {
     register_define_word(interp, "::oo::objdefine", "property");
 
     // ::oo::Helpers — self/next/nextto (nextto newly implemented).
-    register_oo_command(interp, "::oo::Helpers::nextto", "className ?arg ...?", cmd_oo_nextto);
+    register_oo_command(
+        interp,
+        "::oo::Helpers::nextto",
+        "className ?arg ...?",
+        cmd_oo_nextto,
+    );
     // 9.1 Helpers 增补（tclOO.c helpCmds[]：callback/mymethod 同实现、
     // link 对象 ns 变量链接）。
-    register_oo_command(interp, "::oo::Helpers::callback", "cmd ?arg ...?", cmd_oo_callback);
-    register_oo_command(interp, "::oo::Helpers::mymethod", "name ?arg ...?", cmd_oo_mymethod);
+    register_oo_command(
+        interp,
+        "::oo::Helpers::callback",
+        "cmd ?arg ...?",
+        cmd_oo_callback,
+    );
+    register_oo_command(
+        interp,
+        "::oo::Helpers::mymethod",
+        "name ?arg ...?",
+        cmd_oo_mymethod,
+    );
     register_oo_command(interp, "::oo::Helpers::link", "?name...?", cmd_oo_link);
-    register_oo_command(interp, "::oo::Helpers::self", "subcommand ?arg ...?", cmd_oo_self);
+    register_oo_command(
+        interp,
+        "::oo::Helpers::self",
+        "subcommand ?arg ...?",
+        cmd_oo_self,
+    );
     register_oo_command(interp, "::oo::Helpers::next", "?arg ...?", cmd_oo_next);
     register_oo_command(
         interp,
@@ -569,13 +729,13 @@ pub(crate) fn init(interp: &mut Interp) {
     // delegation to the info machinery with the invoked name as the usage
     // prefix (tclsh: `::oo::InfoClass::forward A` names itself in wrong-args).
     for word in INFOCLASS_ORDER {
-// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::InfoClass::{}", word);
         register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoclass_sub);
         interp.oo.slot_words.insert(key, word.to_string());
     }
     for word in INFOOBJECT_ORDER {
-// perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
         let key = format!("::oo::InfoObject::{}", word);
         register_oo_command(interp, &key, "?arg ...?", cmd_oo_infoobject_sub);
         interp.oo.slot_words.insert(key, word.to_string());
@@ -813,7 +973,9 @@ mod tests {
             "5"
         );
         assert_eq!(
-            eval_err("oo::class create W {variable wx; method get {} {return $wx}}; W create w; w get"),
+            eval_err(
+                "oo::class create W {variable wx; method get {} {return $wx}}; W create w; w get"
+            ),
             "can't read \"wx\": no such variable"
         );
     }
@@ -823,7 +985,13 @@ mod tests {
         let mut interp = Interp::new();
         let r = interp.eval("catch {oo::define oo::object {error foo}} msg; set errorInfo");
         let out = r.unwrap().as_str().to_string();
-        assert!(out.contains("(in definition script for class \"::oo::object\" line 1)"), "{out}");
-        assert!(out.contains("invoked from within\n\"oo::define oo::object {error foo}\""), "{out}");
+        assert!(
+            out.contains("(in definition script for class \"::oo::object\" line 1)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("invoked from within\n\"oo::define oo::object {error foo}\""),
+            "{out}"
+        );
     }
 }

@@ -2,8 +2,8 @@
 
 use std::borrow::Cow;
 
-use super::{CallFrame, InvalidationReason, Interp, ProcDef, UpvarMap};
 use super::util::{has_double_colon, rfind_ns_sep};
+use super::{CallFrame, Interp, InvalidationReason, ProcDef, UpvarMap};
 use crate::error::{Error, Result};
 use crate::value::Value;
 
@@ -35,8 +35,13 @@ impl Interp {
     ///
     /// `ns_override` pins the frame's namespace for `apply {p b ::ns}`
     /// (the lambda runs in `::ns` regardless of its synthetic name).
-    pub(crate) fn call_proc(&mut self, proc_def: &ProcDef, args: &[Value], proc_name: &str, ns_override: Option<&str>) -> Result<Value> {
-
+    pub(crate) fn call_proc(
+        &mut self,
+        proc_def: &ProcDef,
+        args: &[Value],
+        proc_name: &str,
+        ns_override: Option<&str>,
+    ) -> Result<Value> {
         // Apply's one-shot `info level 0` word (consumed even when the
         // arity check fails, so it can't leak into a later call).
         // Same guard as the tailcall marker: `take()` on the (24-byte)
@@ -70,7 +75,7 @@ impl Interp {
         // Static variables ride the def's shared map: the common (empty)
         // case is one refcount bump, not a map clone per call; write-backs
         // COW via `Rc::make_mut`.
-// perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
+        // perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
         let mut current_statics: Rc<HashMap<String, Value>> = Rc::clone(&proc_def.statics);
         // Borrowed until a tail-call rebind owns its target's name: plain
         // global proc calls pay no per-call String for the frame name.
@@ -96,7 +101,7 @@ impl Interp {
         let mut tailcall_rebound = false;
         // A `tailcall` to anything but a proc, waiting for the frame to
         // go: the namespace its command is looked up in, and the words.
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+        // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         let mut tailcall_deferred: Option<(perf_guard::SymId, Vec<Value>)> = None;
 
         // Execution traces (tclsh 8.6.17): `enter` fires before the frame
@@ -594,7 +599,9 @@ impl Interp {
                                     )
                                 }
                             };
-                            if let Some(info) = self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part)) {
+                            if let Some(info) =
+                                self.ns.namespaces.get_mut(self.syms.borrow().get(ns_part))
+                            {
                                 let qs = self.syms.borrow().get(qualified).to_string();
                                 if !info.variables.contains(qs.as_str()) {
                                     info.variables.insert(qs);
@@ -626,7 +633,11 @@ impl Interp {
 
             // ── Inject static variables into the frame ─────────────
             for (sname, sval) in current_statics.iter() {
-                super::vars::frame_local_insert(self.frames.last_mut().unwrap(), sname.clone(), sval.clone());
+                super::vars::frame_local_insert(
+                    self.frames.last_mut().unwrap(),
+                    sname.clone(),
+                    sval.clone(),
+                );
             }
 
             // ── Execute body ───────────────────────────────────────
@@ -667,41 +678,41 @@ impl Interp {
                 self.coro.unit_frame_pending = true;
                 let mut body_ctx = super::ctx_guard::ProcBodyGuard::arm(self);
                 match &effective {
-                Some(code) => {
-                    // M2 seam: the process-level JIT hook (if installed)
-                    // gets first shot at this body; None keeps the
-                    // bytecode executor.  All downstream decoding (ret /
-                    // (procedure …) frames / break conversion) is shared.
-                    if code.jit_skip.get() {
-                        super::vm_exec::exec_bytecode(&mut *body_ctx, code)
-                    } else {
-                        match super::vm_exec::proc_body_executor(&mut *body_ctx, code) {
-                            Some(r) => r,
-                            None => super::vm_exec::exec_bytecode(&mut *body_ctx, code),
+                    Some(code) => {
+                        // M2 seam: the process-level JIT hook (if installed)
+                        // gets first shot at this body; None keeps the
+                        // bytecode executor.  All downstream decoding (ret /
+                        // (procedure …) frames / break conversion) is shared.
+                        if code.jit_skip.get() {
+                            super::vm_exec::exec_bytecode(&mut *body_ctx, code)
+                        } else {
+                            match super::vm_exec::proc_body_executor(&mut *body_ctx, code) {
+                                Some(r) => r,
+                                None => super::vm_exec::exec_bytecode(&mut *body_ctx, code),
+                            }
                         }
                     }
-                }
-                // The tree-walked body IS the proc's unit when a compiled
-                // form exists but was bypassed (stale Tier1 epoch, exec
-                // traces, RTCL_NO_BYTECODE, fallback ops): the unit the
-                // compiler built inlines loop/if bodies and brackets, so
-                // the tree-walked twin must keep the compiled-context
-                // semantics through those constructs.  Bodies with NO
-                // compiled form (apply lambdas, OO synthetics — and
-                // non-parsing bodies) stay dispatched: in the bytecode
-                // engine they run through `eval`'s fast path as plain
-                // compile_units, and the two engines must agree byte-exact
-                // (tclsh compiling lambda/method bodies like procs is a
-                // recorded follow-up, not this change).
-                _ => {
-                    if def.compiled.is_some() {
-                        body_ctx.next_eval_lexical = true;
+                    // The tree-walked body IS the proc's unit when a compiled
+                    // form exists but was bypassed (stale Tier1 epoch, exec
+                    // traces, RTCL_NO_BYTECODE, fallback ops): the unit the
+                    // compiler built inlines loop/if bodies and brackets, so
+                    // the tree-walked twin must keep the compiled-context
+                    // semantics through those constructs.  Bodies with NO
+                    // compiled form (apply lambdas, OO synthetics — and
+                    // non-parsing bodies) stay dispatched: in the bytecode
+                    // engine they run through `eval`'s fast path as plain
+                    // compile_units, and the two engines must agree byte-exact
+                    // (tclsh compiling lambda/method bodies like procs is a
+                    // recorded follow-up, not this change).
+                    _ => {
+                        if def.compiled.is_some() {
+                            body_ctx.next_eval_lexical = true;
+                        }
+                        // 树遍历回落点（诊断写点）：编译体在席但门未过
+                        // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
+                        crate::interp::dbgtrace::event("tf_proc", "");
+                        body_ctx.eval(&def.body)
                     }
-                    // 树遍历回落点（诊断写点）：编译体在席但门未过
-                    // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
-                    crate::interp::dbgtrace::event("tf_proc", "");
-                    body_ctx.eval(&def.body)
-                }
                 }
             };
 
@@ -752,9 +763,7 @@ impl Interp {
                     let target_key = tailcall_proc
                         .as_ref()
                         .map(|(_, k)| k.clone())
-                        .or_else(|| {
-                            super::commands::proc::resolve_command_key(self, &cmd_name)
-                        });
+                        .or_else(|| super::commands::proc::resolve_command_key(self, &cmd_name));
                     if let Some((new_proc, key)) = tailcall_proc {
                         // Tail-call to another proc — reuse the frame (no depth increase)
                         let (rk, rf, rb) = match &new_proc.src_file {
@@ -786,11 +795,10 @@ impl Interp {
                         // entry pushed one — without the guard this would
                         // clobber the CALLER's context.
                         if traced_entry {
-                            let new_key = target_key
-                                .clone()
-                                .unwrap_or_else(|| cmd_name.clone());
+                            let new_key = target_key.clone().unwrap_or_else(|| cmd_name.clone());
                             let ids = self
-                                .trace.exec_traces
+                                .trace
+                                .exec_traces
                                 .get(&new_key)
                                 .map(|v| {
                                     v.iter()
@@ -899,16 +907,15 @@ impl Interp {
                 // 调用报 show（namespace_uplevel 钉形）；rtcl 的注册键是
                 // 规范全名，帧上 level0[0] 才是调用词。lambda 帧的
                 // (lambda term …) 标签由 cmd_apply 出。
-                let tag = super::commands::oo::oo_method_exit_tag(self)
-                    .unwrap_or_else(|| {
-                        let invoked = self
-                            .frames
-                            .last()
-                            .and_then(|f| f.level0.first())
-                            .map(|v| v.as_str().to_string())
-                            .unwrap_or_else(|| current_proc_name.to_string());
-                        format!("procedure \"{}\"", invoked)
-                    });
+                let tag = super::commands::oo::oo_method_exit_tag(self).unwrap_or_else(|| {
+                    let invoked = self
+                        .frames
+                        .last()
+                        .and_then(|f| f.level0.first())
+                        .map(|v| v.as_str().to_string())
+                        .unwrap_or_else(|| current_proc_name.to_string());
+                    format!("procedure \"{}\"", invoked)
+                });
                 self.err_exit_frame(&tag);
                 // tclsh 在 proc 边界把已累加的 errorInfo **写回全局变量**
                 // （Tcl_AddErrorInfo → 写 trace 在 proc 帧仍在时触发，
@@ -919,7 +926,8 @@ impl Interp {
                 // errorInfo（h_teardown 3：错误后 info exists -> 0）。
                 let prepop = self.trace.trace_guards.unset_depth() == 0;
                 let info = self
-                    .error_state.info_slot()
+                    .error_state
+                    .info_slot()
                     .clone()
                     .unwrap_or_else(|| e.message_text());
                 let saved_log = self.error_state.save_log_state(false, true);
@@ -931,8 +939,9 @@ impl Interp {
         }
         // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期
         // 失败不记——tclsh 只留 INNER）。每次出口都写，防陈旧。
-        self.error_state.stack.set_call_body(body_entered
-            && matches!(&final_result, Err(e) if self.err_is_error(e)));
+        self.error_state
+            .stack
+            .set_call_body(body_entered && matches!(&final_result, Err(e) if self.err_is_error(e)));
 
         // Write back static variables to the proc definition
         // 帧重优化批：回写装配离驻留链（帧出口同款 helpers——判空后的
@@ -1097,9 +1106,7 @@ impl Interp {
                 if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
                     let pair = match &final_result {
                         Ok(v) => Some(("0", v.as_str().to_string())),
-                        Err(e) if self.err_is_error(e) => {
-                            Some(("1", e.message_text().to_string()))
-                        }
+                        Err(e) if self.err_is_error(e) => Some(("1", e.message_text().to_string())),
                         Err(e) if e.is_return() => {
                             let code = e.deferred_code();
                             if code == 0 || code < 0 {
@@ -1119,8 +1126,8 @@ impl Interp {
                         _ => None,
                     };
                     if let Some((code, res)) = pair {
-                        if let Err(le) = self
-                            .exec_fire_leave(exec_key, exec_cmdtext, code, &res, None)
+                        if let Err(le) =
+                            self.exec_fire_leave(exec_key, exec_cmdtext, code, &res, None)
                         {
                             return Err(le);
                         }
@@ -1186,7 +1193,8 @@ impl Interp {
         // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
         // 时参与（leave 用现表；step 用本快照）。
         let entry_ids: Vec<u64> = self
-            .trace.exec_traces
+            .trace
+            .exec_traces
             .get(&exec_key)
             .map(|v| v.iter().map(|t| t.id).collect())
             .unwrap_or_default();
@@ -1195,10 +1203,13 @@ impl Interp {
         // 本命令）：缺失即 `invalid command name`，不再调用 proc 体
         // （trace-25.x）。
         if resolved_key.is_some() && !self.cmd.entries.contains_key(&exec_key) {
-            return Err(Error::InvalidCommand { name: proc_name.to_string() });
+            return Err(Error::InvalidCommand {
+                name: proc_name.to_string(),
+            });
         }
         let step_ids: Vec<u64> = self
-            .trace.exec_traces
+            .trace
+            .exec_traces
             .get(&exec_key)
             .map(|v| {
                 v.iter()
@@ -1207,7 +1218,9 @@ impl Interp {
                     .collect()
             })
             .unwrap_or_default();
-        self.trace.trace_guards.push_step((exec_key.clone(), step_ids));
+        self.trace
+            .trace_guards
+            .push_step((exec_key.clone(), step_ids));
         Ok((exec_key, exec_cmdtext, entry_ids))
     }
 
@@ -1242,7 +1255,8 @@ impl Interp {
         // (an expr parse error's `(parsing expression …)` line, or frames
         // logged in a body the command ran).
         let msg = e.message_text();
-        self.error_state.set_err_while_exec(self.error_state.info() == Some(msg.as_str()));
+        self.error_state
+            .set_err_while_exec(self.error_state.info() == Some(msg.as_str()));
         // The parked form goes on the stack only when the raise site
         // logged: the first frame of an error builds a fresh stack, an
         // error logged deeper already carries the deeper entry.
@@ -1276,8 +1290,10 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
         && !name.starts_with("::")
         && !has_double_colon(name)
     {
-        let qualified =
-            super::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
+        let qualified = super::commands::namespace::qualify(
+            interp.syms.borrow().get(interp.current_namespace),
+            name,
+        );
         if let Some(p) = interp.cmd.proc_get(&qualified) {
             return Some((Rc::clone(p), qualified));
         }
@@ -1406,7 +1422,11 @@ fn proc_arity_error(
 #[inline(never)]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 // perf-lint:expect(PERF009, reason = "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer")
-fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value>>, proc_name: &str) {
+fn statics_writeback(
+    interp: &mut Interp,
+    statics: &mut Rc<HashMap<String, Value>>,
+    proc_name: &str,
+) {
     if statics.is_empty() {
         return;
     }
@@ -1437,7 +1457,11 @@ fn statics_writeback(interp: &mut Interp, statics: &mut Rc<HashMap<String, Value
 #[inline(never)]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 // perf-lint:expect(PERF009, reason = "conditionally clones Rc<HashMap> for epilogue writeback")
-fn statics_writeback_epilogue(interp: &mut Interp, statics: &Rc<HashMap<String, Value>>, proc_name: &str) {
+fn statics_writeback_epilogue(
+    interp: &mut Interp,
+    statics: &Rc<HashMap<String, Value>>,
+    proc_name: &str,
+) {
     if let Some(frame) = interp.frames.last() {
         let mut updated = Rc::clone(statics);
         for sname in updated.keys().cloned().collect::<Vec<_>>() {
@@ -1480,7 +1504,8 @@ fn ns_of_qualified(interp: &mut Interp, name: &str) -> perf_guard::SymId {
                 }
                 return interp.syms.borrow_mut().intern(prefix);
             }
-            interp.syms
+            interp
+                .syms
                 .borrow_mut()
                 .intern(&format!("::{}", prefix.trim_start_matches("::")))
         }
@@ -1555,8 +1580,7 @@ impl Interp {
             let name: &str = k.as_ref();
             let matched = if prefix.is_empty() {
                 // 全局命名空间：不含 "::" 或仅含前导 "::" 且无子命名空间。
-                !has_double_colon(name)
-                    || (name.starts_with("::") && !has_double_colon(&name[2..]))
+                !has_double_colon(name) || (name.starts_with("::") && !has_double_colon(&name[2..]))
             } else {
                 name.starts_with(&prefix) && !has_double_colon(&name[prefix.len()..])
             };
@@ -1606,8 +1630,10 @@ impl Interp {
             }
             _ => {}
         }
-        let qualified =
-            crate::interp::commands::namespace::qualify(self.syms.borrow().get(self.current_namespace), name);
+        let qualified = crate::interp::commands::namespace::qualify(
+            self.syms.borrow().get(self.current_namespace),
+            name,
+        );
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.cmd.proc_get(cand.as_str()) {
@@ -1686,10 +1712,7 @@ impl Interp {
                 self.error_state.clear_pending_chain();
                 self.error_state.set_err_force_inner(true);
                 self.error_state.set_err_while_exec(
-                    error_info
-                        .as_deref()
-                        .map(|s| s.is_empty())
-                        .unwrap_or(true),
+                    error_info.as_deref().map(|s| s.is_empty()).unwrap_or(true),
                 );
                 if let Some(info) = &error_info {
                     let _ = self.set_var("::errorInfo", Value::from_str(info));
@@ -1732,7 +1755,7 @@ impl Interp {
 
     /// 精简帧出口的弹帧+池归还+trace 键清理（epilogue 共用；命名空间
     /// 恢复由调用方持有 prev_namespace）。
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     #[allow(dead_code)]
     fn jit_frame_epilogue_pop(&mut self, prev_namespace: perf_guard::SymId) {
         // The frame's `global`/`upvar #0` links die with it (d27 p21).
@@ -1797,7 +1820,9 @@ impl Interp {
     #[allow(dead_code)]
     fn decode_proc_return_dbg(&self, e: &crate::error::Error) -> String {
         match e {
-            crate::error::Error::ControlFlow { level, ret_code, .. } => format!("(l={},c={})", level, ret_code),
+            crate::error::Error::ControlFlow {
+                level, ret_code, ..
+            } => format!("(l={},c={})", level, ret_code),
             _ => "?".to_string(),
         }
     }

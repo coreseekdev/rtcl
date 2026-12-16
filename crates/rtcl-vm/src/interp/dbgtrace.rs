@@ -37,8 +37,8 @@ pub fn event(kind: &str, detail: &str) {
 
 #[cfg(feature = "rtcl-dbg")]
 mod imp {
-    use std::cell::RefCell;
     use crate::interp::varmap::FxHashedMap as HashMap;
+    use std::cell::RefCell;
 
     pub struct Dbg {
         pub enabled: bool,
@@ -47,7 +47,7 @@ mod imp {
         pub seq_cap: u64,
         pub emitted: u64,
         pub seen: u64,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+        // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         pub counts: HashMap<String, u64>,
         pub order: Vec<String>,
     }
@@ -70,7 +70,16 @@ mod imp {
                 .ok()
                 .and_then(|n| n.parse::<u64>().ok())
                 .unwrap_or(20000);
-            Dbg { enabled, seq, seq_skip, seq_cap, emitted: 0, seen: 0, counts: HashMap::default(), order: Vec::new() }
+            Dbg {
+                enabled,
+                seq,
+                seq_skip,
+                seq_cap,
+                emitted: 0,
+                seen: 0,
+                counts: HashMap::default(),
+                order: Vec::new(),
+            }
         }
 
         fn bump(&mut self, key: &str) {
@@ -89,11 +98,14 @@ mod imp {
             if !self.enabled {
                 return;
             }
-            eprintln!("== RTCL_DBG totals (events={} seq_emitted={}) ==", self.seen, self.emitted);
+            eprintln!(
+                "== RTCL_DBG totals (events={} seq_emitted={}) ==",
+                self.seen, self.emitted
+            );
             let mut keys = self.order.clone();
             keys.sort();
             for k in keys {
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+                // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                 eprintln!("T {} {}", k, self.counts[&k]);
             }
         }
@@ -111,7 +123,11 @@ mod imp {
                 return;
             }
             d.seen += 1;
-            let key = if detail.is_empty() { kind.to_string() } else { format!("{kind}:{detail}") };
+            let key = if detail.is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind}:{detail}")
+            };
             d.bump(&key);
             if d.seq && d.seen > d.seq_skip && d.emitted < d.seq_cap {
                 d.emitted += 1;

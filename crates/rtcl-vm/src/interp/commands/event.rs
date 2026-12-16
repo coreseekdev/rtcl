@@ -15,9 +15,9 @@
 //! scripts to the event-driven `after ms script` form (docs/UI-DSL.md §4).
 
 use crate::error::{Error, ErrorCode, Result};
+use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
-use crate::interp::error_code as ec;
 
 /// Current monotonic time in milliseconds, from the host clock.
 /// X13/timer-1.1.2（oracle 钟源律）：`timer at` 绝对时间的 epoch µs
@@ -118,10 +118,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let resolved = match resolve_event_prefix(event) {
         Ok(m) => m,
         Err(()) => {
-            super::list::set_error_code(
-                interp,
-                &ec::lookup_index_event_name(&event),
-            );
+            super::list::set_error_code(interp, &ec::lookup_index_event_name(&event));
             return Err(Error::Msg(format!(
                 "bad event name \"{}\": must be readable or writable",
                 event
@@ -191,10 +188,7 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             result
         }
         other => {
-            super::list::set_error_code(
-                interp,
-                &ec::lookup_index_event_name(&other),
-            );
+            super::list::set_error_code(interp, &ec::lookup_index_event_name(&other));
             Err(Error::Msg(format!(
                 "bad event name \"{}\": must be readable or writable",
                 other
@@ -211,7 +205,8 @@ pub fn cmd_fileevent(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn tree_has_pending_handlers(interp: &Interp) -> bool {
     interp.channels.has_pending_file_handlers()
         || interp
-            .sub.child_interps
+            .sub
+            .child_interps
             .values()
             .flatten()
             .any(|child| tree_has_pending_handlers(child))
@@ -226,12 +221,12 @@ fn tree_watchable(interp: &mut Interp) -> bool {
         return true;
     }
     interp
-        .sub.child_interps
+        .sub
+        .child_interps
         .values_mut()
         .flatten()
         .any(|child| tree_watchable(child))
 }
-
 
 /// `after ms ?script ...?`
 pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -279,9 +274,7 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // **单调钟 µs**（clock monotonic 同源；tclTimer 内部比较的
             // 钟源，12.9 注「内部比较只到秒级」）；ms 域加法不溢，µs 域
             // 才溢；i128 宽化判（release 回绕曾吞检）。
-            if (monotonic_base_us() as i128)
-                + (ms as i128).saturating_mul(1000)
-                > i64::MAX as i128
+            if (monotonic_base_us() as i128) + (ms as i128).saturating_mul(1000) > i64::MAX as i128
             {
                 super::list::set_error_code(interp, ec::TCL_TIME_OVERFLOW);
                 return Err(Error::runtime("time too far away", ErrorCode::Generic));
@@ -300,17 +293,15 @@ pub fn cmd_after(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let limit_on = interp.resource_limits.active & 2 != 0;
                     let slice = if limit_on {
                         let now = now_epoch_ms_pub();
-                        let until_dl =
-                            interp.resource_limits.time_moment_ms.saturating_sub(now);
+                        let until_dl = interp.resource_limits.time_moment_ms.saturating_sub(now);
                         remaining.min(until_dl)
                     } else {
                         remaining
                     };
                     if slice > 0 {
-                        interp
-                            .host.clock
-                            .sleep_ms(slice)
-                            .map_err(|e| Error::runtime(format!("after: {e}"), ErrorCode::Generic))?;
+                        interp.host.clock.sleep_ms(slice).map_err(|e| {
+                            Error::runtime(format!("after: {e}"), ErrorCode::Generic)
+                        })?;
                         remaining -= slice;
                     }
                     if limit_on {
@@ -462,10 +453,7 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .strip_prefix("after#")
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(|| {
-            super::list::set_error_code(
-                interp,
-                &ec::lookup_event(&target),
-            );
+            super::list::set_error_code(interp, &ec::lookup_event(&target));
             Error::runtime(
                 format!("event \"{}\" doesn't exist", target),
                 ErrorCode::NotFound,
@@ -485,8 +473,16 @@ fn after_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // {script timer|idle}；域 1/2 = 3 元 {script monotonic|wallclock
     // 绝对µs}。脚本经列表词括（6.22/8.3 D1 钉形——含空格脚本不裂元）。
     Ok(Value::from_str(&match info_domain {
-        1 => format!("{} monotonic {}", crate::value::tcl_quote(&script), info_abs_us),
-        2 => format!("{} wallclock {}", crate::value::tcl_quote(&script), info_abs_us),
+        1 => format!(
+            "{} monotonic {}",
+            crate::value::tcl_quote(&script),
+            info_abs_us
+        ),
+        2 => format!(
+            "{} wallclock {}",
+            crate::value::tcl_quote(&script),
+            info_abs_us
+        ),
         _ => {
             let kind = if is_idle { "idle" } else { "timer" };
             format!("{} {}", crate::value::tcl_quote(&script), kind)
@@ -522,8 +518,8 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 保变量窗口对齐；无参数面落当前 rtcl 语义（忽略）。
                 match args[i].as_str() {
                     "-timeout" | "-variable" | "-readable" | "-writable" => i += 2,
-                    "-all" | "-extended" | "-nofileevents" | "-noidleevents"
-                    | "-notimerevents" | "-nowindowevents" | "--" => i += 1,
+                    "-all" | "-extended" | "-nofileevents" | "-noidleevents" | "-notimerevents"
+                    | "-nowindowevents" | "--" => i += 1,
                     _ => {
                         out.push(args[i].as_str().to_string());
                         i += 1;
@@ -564,9 +560,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.bg_error_break = false;
     let (flag, saved_flag, saved_hit) = crate::interp::eventloop::stop_push(interp);
     if !interp.cmd.is_live("__rtcl_vwait_mark") {
-        let _ = interp.eval(
-            "proc ::__rtcl_vwait_mark {flag args} {uplevel #0 [list set $flag 1]}",
-        );
+        let _ = interp.eval("proc ::__rtcl_vwait_mark {flag args} {uplevel #0 [list set $flag 1]}");
     }
     let flagq = crate::value::tcl_quote(&flag);
     // 多变量（f2/X15 tclEvent.c:1718-1730）：每变量各挂同一 mark——
@@ -596,165 +590,162 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let outcome = (|| -> Result<Value> {
-
-    loop {
-        // interp limit 到期轮（oracle tclEvent.c:1779 的 LimitExceeded
-        // 面 + tclTimer timeEvent 唤醒律，γ2 批 34.8/34.13）：时间
-        // limit 到点即查——handler 续期则清位续等；仍超置粘滞位，
-        // vwait 以 "limit exceeded"（EC TCL EVENT LIMIT）断出。粘滞位
-        // 在席（命令 limit 经事件分派 trips）同断。
-        if (interp.resource_limits.active & 2 != 0
-            && interp.resource_limits.time_moment_ms <= now_epoch_ms_pub())
-            || interp.resource_limits_exceeded()
-        {
-            let _ = interp.resource_limit_check_direct();
-            if interp.resource_limits_exceeded() {
-                super::list::set_error_code(interp, ec::TCL_EVENT_LIMIT);
-                interp.error_state.set_err_info(None);
-                interp.error_state.set_err_fresh(false);
-                return Err(Error::runtime("limit exceeded", ErrorCode::Generic));
-            }
-        }
-        // Process at least one round of events（分派单点——线程级队列，
-        // 全部 interp 的到期事件在各自所有者语境求值）
-        let processed = process_events(interp, false, None, true)?;
-
-        // X13/io.test：事件处理器内的 exit（cat 子进程：fileevent readable
-        // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
-        // （CLI decode_toplevel_flow → TopExit → process::exit）。跨
-        // interp 事件的 exit 由 process_events 直接上抛（Error::exit）。
-        if let Some(code) = interp.pending_exit.take() {
-            return Err(Error::exit(Some(code)));
-        }
-
-        // Check the write flag (X15 trace 律——任意写即触发，含同值重写；
-        // 绝对名——旗由 mark proc 写全局，见上)。E 批：旗随队列走线程级
-        //（hit 位 + 旗主旗变量）。
-        if crate::interp::eventloop::stop_fired(interp) {
-            break;
-        }
-
-        // If no events were processed and variable hasn't changed, sleep briefly to avoid busy-wait
-        if processed == 0 {
-            // socket 面（侦听/处理器通道）可等 → 与 tclsh 同为"等事件"，
-            // 不再 would-wait-forever（server sockets depend on the Tcl
-            // event mechanism；tclsh vwait 无事件时也是无限等待）。
-            // 挂 fileevent 处理器的文件/管道通道同样可等（X13/io.test cat
-            // 子进程 2026-12-09：vwait forever + fileevent readable →
-            // 处理器读 EOF → close → exit——oracle 同为无限等待面）。
-            // X13：可等面 = 全树（子 interp 的处理器/通道同属进程事件
-            // 面——io-29.35 的 update 泵全树同律）+ pending 后台拷贝
-            // （io-53.3：拷贝期间源 fd 的 notifier 兴趣保持——数据到达
-            // 即唤醒泵程续拷，would-wait-forever 不触发）。
-            #[cfg(feature = "io")]
-            let copy_pending = !interp.copy_jobs.is_empty();
-            #[cfg(not(feature = "io"))]
-            let copy_pending = false;
-            #[cfg(all(feature = "net", unix))]
-            let watchable = tree_watchable(interp) || copy_pending;
-            #[cfg(not(all(feature = "net", unix)))]
-            let watchable = tree_has_pending_handlers(interp) || copy_pending;
-            #[cfg(all(feature = "net", unix, feature = "io"))]
-            let copy_sources: Vec<crate::channel::ChannelId> = interp
-                .copy_jobs
-                .iter()
-                .map(|j| j.from.clone())
-                .collect();
-            #[cfg(all(feature = "net", unix, not(feature = "io")))]
-            let copy_sources: Vec<crate::channel::ChannelId> = Vec::new();
-            // E 批：线程级队列——任一 interp 的在队可见事件都占等面
-            //（oracle notifier 进程级：child 的计时器同样可能经 alias
-            // 写本 vwait 的变量——跨 interp vwait 编排面）。
-            if std::env::var_os("RTCL_EVDBG").is_some() {
-                eprintln!(
-                    "EVDBG processed={} vis_any={} watchable={} next={:?}",
-                    processed,
-                    crate::interp::eventloop::has_visible_events_any(),
-                    watchable,
-                    crate::interp::eventloop::next_fire_ms(interp),
-                );
-            }
-            // interp limit 时限在席 = 一张在途事件（oracle timeEvent
-            // timer 律）——would-wait-forever 不触发，等的是 deadline。
-            let limit_pending = interp.resource_limits.active & 2 != 0;
-            if !crate::interp::eventloop::has_visible_events_any() && !watchable && !limit_pending
+        loop {
+            // interp limit 到期轮（oracle tclEvent.c:1779 的 LimitExceeded
+            // 面 + tclTimer timeEvent 唤醒律，γ2 批 34.8/34.13）：时间
+            // limit 到点即查——handler 续期则清位续等；仍超置粘滞位，
+            // vwait 以 "limit exceeded"（EC TCL EVENT LIMIT）断出。粘滞位
+            // 在席（命令 limit 经事件分派 trips）同断。
+            if (interp.resource_limits.active & 2 != 0
+                && interp.resource_limits.time_moment_ms <= now_epoch_ms_pub())
+                || interp.resource_limits_exceeded()
             {
-                // No events pending at all — variable can only change if we break out
-                return Err(Error::runtime(
-                    format!(
-                        "can't wait for variable \"{}\": would wait forever",
-                        varnames[0]
-                    ),
-                    ErrorCode::Generic,
-                ));
+                let _ = interp.resource_limit_check_direct();
+                if interp.resource_limits_exceeded() {
+                    super::list::set_error_code(interp, ec::TCL_EVENT_LIMIT);
+                    interp.error_state.set_err_info(None);
+                    interp.error_state.set_err_fresh(false);
+                    return Err(Error::runtime("limit exceeded", ErrorCode::Generic));
+                }
             }
-            // Sleep until the next timed event or channel event（线程级
-            // 队列的最早到期——oracle notifier maxBlockTime 律）。时限
-            // 在席：睡眠截到 deadline（limitDiff 律——到点回轮检查）。
-            let next_fire = crate::interp::eventloop::next_fire_ms(interp);
-            let next_fire = if limit_pending {
-                let dl_delta = interp
-                    .resource_limits
-                    .time_moment_ms
-                    .saturating_sub(now_epoch_ms_pub())
-                    .max(1);
-                Some(match next_fire {
-                    Some(d) => d.min(dl_delta),
-                    None => dl_delta,
-                })
-            } else {
-                next_fire
-            };
-            match next_fire {
-                Some(delta) => {
-                    if delta > 0 {
-                        // 有 socket 面时用 poll 睡眠：fd 事件即时唤醒
-                        //（内核睡眠，非 busy-wait），计时器按时醒（超时
-                        // 即回泵）。无 socket 面保持纯 sleep（poll 空集
-                        // 不睡——会热旋）。
+            // Process at least one round of events（分派单点——线程级队列，
+            // 全部 interp 的到期事件在各自所有者语境求值）
+            let processed = process_events(interp, false, None, true)?;
+
+            // X13/io.test：事件处理器内的 exit（cat 子进程：fileevent readable
+            // → read EOF → close → exit 0）= 终止进程——pending_exit 在此上抛
+            // （CLI decode_toplevel_flow → TopExit → process::exit）。跨
+            // interp 事件的 exit 由 process_events 直接上抛（Error::exit）。
+            if let Some(code) = interp.pending_exit.take() {
+                return Err(Error::exit(Some(code)));
+            }
+
+            // Check the write flag (X15 trace 律——任意写即触发，含同值重写；
+            // 绝对名——旗由 mark proc 写全局，见上)。E 批：旗随队列走线程级
+            //（hit 位 + 旗主旗变量）。
+            if crate::interp::eventloop::stop_fired(interp) {
+                break;
+            }
+
+            // If no events were processed and variable hasn't changed, sleep briefly to avoid busy-wait
+            if processed == 0 {
+                // socket 面（侦听/处理器通道）可等 → 与 tclsh 同为"等事件"，
+                // 不再 would-wait-forever（server sockets depend on the Tcl
+                // event mechanism；tclsh vwait 无事件时也是无限等待）。
+                // 挂 fileevent 处理器的文件/管道通道同样可等（X13/io.test cat
+                // 子进程 2026-12-09：vwait forever + fileevent readable →
+                // 处理器读 EOF → close → exit——oracle 同为无限等待面）。
+                // X13：可等面 = 全树（子 interp 的处理器/通道同属进程事件
+                // 面——io-29.35 的 update 泵全树同律）+ pending 后台拷贝
+                // （io-53.3：拷贝期间源 fd 的 notifier 兴趣保持——数据到达
+                // 即唤醒泵程续拷，would-wait-forever 不触发）。
+                #[cfg(feature = "io")]
+                let copy_pending = !interp.copy_jobs.is_empty();
+                #[cfg(not(feature = "io"))]
+                let copy_pending = false;
+                #[cfg(all(feature = "net", unix))]
+                let watchable = tree_watchable(interp) || copy_pending;
+                #[cfg(not(all(feature = "net", unix)))]
+                let watchable = tree_has_pending_handlers(interp) || copy_pending;
+                #[cfg(all(feature = "net", unix, feature = "io"))]
+                let copy_sources: Vec<crate::channel::ChannelId> =
+                    interp.copy_jobs.iter().map(|j| j.from.clone()).collect();
+                #[cfg(all(feature = "net", unix, not(feature = "io")))]
+                let copy_sources: Vec<crate::channel::ChannelId> = Vec::new();
+                // E 批：线程级队列——任一 interp 的在队可见事件都占等面
+                //（oracle notifier 进程级：child 的计时器同样可能经 alias
+                // 写本 vwait 的变量——跨 interp vwait 编排面）。
+                if std::env::var_os("RTCL_EVDBG").is_some() {
+                    eprintln!(
+                        "EVDBG processed={} vis_any={} watchable={} next={:?}",
+                        processed,
+                        crate::interp::eventloop::has_visible_events_any(),
+                        watchable,
+                        crate::interp::eventloop::next_fire_ms(interp),
+                    );
+                }
+                // interp limit 时限在席 = 一张在途事件（oracle timeEvent
+                // timer 律）——would-wait-forever 不触发，等的是 deadline。
+                let limit_pending = interp.resource_limits.active & 2 != 0;
+                if !crate::interp::eventloop::has_visible_events_any()
+                    && !watchable
+                    && !limit_pending
+                {
+                    // No events pending at all — variable can only change if we break out
+                    return Err(Error::runtime(
+                        format!(
+                            "can't wait for variable \"{}\": would wait forever",
+                            varnames[0]
+                        ),
+                        ErrorCode::Generic,
+                    ));
+                }
+                // Sleep until the next timed event or channel event（线程级
+                // 队列的最早到期——oracle notifier maxBlockTime 律）。时限
+                // 在席：睡眠截到 deadline（limitDiff 律——到点回轮检查）。
+                let next_fire = crate::interp::eventloop::next_fire_ms(interp);
+                let next_fire = if limit_pending {
+                    let dl_delta = interp
+                        .resource_limits
+                        .time_moment_ms
+                        .saturating_sub(now_epoch_ms_pub())
+                        .max(1);
+                    Some(match next_fire {
+                        Some(d) => d.min(dl_delta),
+                        None => dl_delta,
+                    })
+                } else {
+                    next_fire
+                };
+                match next_fire {
+                    Some(delta) => {
+                        if delta > 0 {
+                            // 有 socket 面时用 poll 睡眠：fd 事件即时唤醒
+                            //（内核睡眠，非 busy-wait），计时器按时醒（超时
+                            // 即回泵）。无 socket 面保持纯 sleep（poll 空集
+                            // 不睡——会热旋）。
+                            #[cfg(all(feature = "net", unix))]
+                            if watchable {
+                                let timeout = if delta > i32::MAX as u64 {
+                                    i32::MAX
+                                } else {
+                                    delta as i32
+                                };
+                                let _ = interp
+                                    .channels
+                                    .poll_socket_watch_extra(timeout, &copy_sources);
+                                continue;
+                            }
+                            // Blocking wait. Hosts that cannot sleep (browser
+                            // Worker) reject this — waiting on external events
+                            // there must be event-driven, not `vwait`-driven.
+                            interp.host.clock.sleep_ms(delta).map_err(|e| {
+                                Error::runtime(format!("vwait: {e}"), ErrorCode::Generic)
+                            })?;
+                        }
+                    }
+                    None => {
                         #[cfg(all(feature = "net", unix))]
                         if watchable {
-                            let timeout = if delta > i32::MAX as u64 {
-                                i32::MAX
+                            // 无计时器、有 socket 面：idle 先泵（不空转），
+                            // 然后阻塞 poll 等 socket 事件（tclsh vwait 无限
+                            // 等待面；变量只能由事件改）。
+                            if crate::interp::eventloop::has_idle_events_any() {
+                                crate::interp::eventloop::process_events(
+                                    interp, true, None, false,
+                                )?;
                             } else {
-                                delta as i32
-                            };
-                            let _ = interp
-                                .channels
-                                .poll_socket_watch_extra(timeout, &copy_sources);
+                                let _ = interp.channels.poll_socket_watch_extra(-1, &copy_sources);
+                            }
                             continue;
                         }
-                        // Blocking wait. Hosts that cannot sleep (browser
-                        // Worker) reject this — waiting on external events
-                        // there must be event-driven, not `vwait`-driven.
-                        interp
-                            .host.clock
-                            .sleep_ms(delta)
-                            .map_err(|e| Error::runtime(format!("vwait: {e}"), ErrorCode::Generic))?;
+                        // Only idle events — process them
+                        crate::interp::eventloop::process_events(interp, true, None, false)?;
                     }
-                }
-                None => {
-                    #[cfg(all(feature = "net", unix))]
-                    if watchable {
-                        // 无计时器、有 socket 面：idle 先泵（不空转），
-                        // 然后阻塞 poll 等 socket 事件（tclsh vwait 无限
-                        // 等待面；变量只能由事件改）。
-                        if crate::interp::eventloop::has_idle_events_any() {
-                            crate::interp::eventloop::process_events(interp, true, None, false)?;
-                        } else {
-                            let _ = interp
-                                .channels
-                                .poll_socket_watch_extra(-1, &copy_sources);
-                        }
-                        continue;
-                    }
-                    // Only idle events — process them
-                    crate::interp::eventloop::process_events(interp, true, None, false)?;
                 }
             }
         }
-    }
-    Ok(Value::empty())
+        Ok(Value::empty())
     })();
     let mut remove_script = String::new();
     for vn in &varnames {
@@ -946,7 +937,12 @@ fn process_events(
     // E 批：线程级队列分派单点（计时器/idle 快照趟 + 通道入队事件——
     // oracle Tcl_DoOneEvent 律：任一 interp 的泵消费全部 interp 的到期
     // 事件、在各事件所有者语境求值）。
-    fired += crate::interp::eventloop::process_events(interp, idle_only, errors.as_deref_mut(), stop_on_hit)?;
+    fired += crate::interp::eventloop::process_events(
+        interp,
+        idle_only,
+        errors.as_deref_mut(),
+        stop_on_hit,
+    )?;
 
     Ok(fired)
 }
@@ -1032,10 +1028,12 @@ fn background_error_options(interp: &Interp, dump: &str) -> Value {
         Value::from_str("-errorinfo"),
         Value::from_str(dump),
         Value::from_str("-errorcode"),
-        Value::from_str(&interp
-            .get_var("errorCode")
-            .map(|v| v.as_str().to_string())
-            .unwrap_or_else(|_| "NONE".to_string())),
+        Value::from_str(
+            &interp
+                .get_var("errorCode")
+                .map(|v| v.as_str().to_string())
+                .unwrap_or_else(|_| "NONE".to_string()),
+        ),
     ])
 }
 
@@ -1066,7 +1064,10 @@ pub(crate) fn dispatch_background_error(
         call.push(options);
         if let Err(he) = interp.dispatch_values(&call) {
             use std::io::Write;
-            let hdump = interp.error_state.take_info().unwrap_or_else(|| he.to_string());
+            let hdump = interp
+                .error_state
+                .take_info()
+                .unwrap_or_else(|| he.to_string());
             let _ = writeln!(std::io::stderr(), "{}", hdump);
         }
     } else if interp.cmd.is_live("bgerror")
@@ -1100,7 +1101,10 @@ pub(crate) fn queue_background_error(interp: &mut Interp, e: &Error) {
 /// (`("after" script)`) to the -errorinfo text.
 pub(crate) fn queue_background_error_with(interp: &mut Interp, e: &Error, suffix: Option<&str>) {
     let msg = e.to_string();
-    let mut dump = interp.error_state.take_info().unwrap_or_else(|| msg.clone());
+    let mut dump = interp
+        .error_state
+        .take_info()
+        .unwrap_or_else(|| msg.clone());
     if let Some(sfx) = suffix {
         dump.push_str(sfx);
     }
@@ -1296,8 +1300,11 @@ fn timer_unit_us(interp: &mut Interp, word: &str) -> Result<u64> {
             _ => unreachable!(),
         }
     } else {
-        let hits: Vec<&str> =
-            TIMER_UNITS.iter().copied().filter(|u| u.starts_with(word)).collect();
+        let hits: Vec<&str> = TIMER_UNITS
+            .iter()
+            .copied()
+            .filter(|u| u.starts_with(word))
+            .collect();
         match hits.as_slice() {
             [one] => match *one {
                 "us" | "microseconds" => 1u64,
@@ -1306,10 +1313,7 @@ fn timer_unit_us(interp: &mut Interp, word: &str) -> Result<u64> {
                 _ => unreachable!(),
             },
             _ => {
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_index_unit(&word),
-                );
+                super::list::set_error_code(interp, &ec::lookup_index_unit(&word));
                 let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
                 return Err(Error::runtime(
                     format!("{} unit \"{}\": must be {}", kind, word, UNIT_LIST),
@@ -1358,15 +1362,15 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub = if TIMER_SUBCMDS.contains(&raw) {
         raw.to_string()
     } else {
-        let hits: Vec<&str> =
-            TIMER_SUBCMDS.iter().copied().filter(|s| s.starts_with(raw)).collect();
+        let hits: Vec<&str> = TIMER_SUBCMDS
+            .iter()
+            .copied()
+            .filter(|s| s.starts_with(raw))
+            .collect();
         match hits.as_slice() {
             [one] => (*one).to_string(),
             _ => {
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_subcommand(&raw),
-                );
+                super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
                 return Err(Error::runtime(
                     format!(
                         "unknown or ambiguous subcommand \"{}\": must be at, cancel, idle, in, info, or sleep",
@@ -1404,7 +1408,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", rest[0].as_str()),
                         ErrorCode::Generic,
- ))
+                    ));
                 }
             };
             let delay_us = if sub == "in" {
@@ -1431,8 +1435,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let ms = delay_us.saturating_mul(unit_us).div_ceil(1_000);
                 // X13/timer-14.1：info 域 = monotonic，绝对 µs = 单调现值
                 // + delay×unit（i128 和——int64 内钳存）。
-                let abs =
-                    (monotonic_base_us() as i128) + (delay_us as i128) * (unit_us as i128);
+                let abs = (monotonic_base_us() as i128) + (delay_us as i128) * (unit_us as i128);
                 let abs = abs.clamp(0, i64::MAX as i128) as i64;
                 let id = schedule_event_info(interp, ms, script, false, 1, abs);
                 Ok(Value::from_str(&format!("after#{}", id)))
@@ -1488,10 +1491,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let mode = rest[0].as_str();
             if mode != "for" && mode != "until" {
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_index_option(&mode),
-                );
+                super::list::set_error_code(interp, &ec::lookup_index_option(&mode));
                 return Err(Error::runtime(
                     format!("bad option \"{}\": must be for or until", mode),
                     ErrorCode::Generic,
@@ -1521,7 +1521,8 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if mode == "for" {
                 let ms = total_us.div_ceil(1_000);
                 interp
-                    .host.clock
+                    .host
+                    .clock
                     .sleep_ms(ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             } else {
@@ -1529,7 +1530,8 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let now_us = epoch_microseconds(interp);
                 let delta_ms = total_us.saturating_sub(now_us).div_ceil(1_000);
                 interp
-                    .host.clock
+                    .host
+                    .clock
                     .sleep_ms(delta_ms)
                     .map_err(|e| Error::runtime(format!("timer: {e}"), ErrorCode::Generic))?;
             }
@@ -1555,12 +1557,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // timer idle script
         "idle" => {
             if rest.len() != 1 {
-                return Err(Error::wrong_args_with_usage(
-                    "timer",
-                    0,
-                    0,
-                    "idle script",
-                ));
+                return Err(Error::wrong_args_with_usage("timer", 0, 0, "idle script"));
             }
             let id = schedule_event(interp, 0, rest[0].as_str().to_string(), true);
             Ok(Value::from_str(&format!("after#{}", id)))
@@ -1568,12 +1565,7 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // timer info ?id?
         "info" => {
             if rest.len() > 1 {
-                return Err(Error::wrong_args_with_usage(
-                    "timer",
-                    0,
-                    0,
-                    "info ?id?",
-                ));
+                return Err(Error::wrong_args_with_usage("timer", 0, 0, "info ?id?"));
             }
             let mut info_args = vec![Value::from_str("after"), Value::from_str("info")];
             if rest.len() == 1 {

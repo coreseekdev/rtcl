@@ -29,8 +29,12 @@ fn test_tokens_complex_concat() {
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
             assert!(parts.len() >= 4, "should have 4+ parts: {:?}", parts);
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(n) if n == "name")));
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(s) if s == "greet")));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::VarRef(n) if n == "name")));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::CommandSub(s) if s == "greet")));
         }
         w => panic!("expected Concat, got {:?}", w),
     }

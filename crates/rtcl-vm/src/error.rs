@@ -3,8 +3,8 @@
 use core::fmt;
 use core::result;
 
-use crate::value::Value;
 use crate::interp::error_code as ec;
+use crate::value::Value;
 
 /// Ensemble rewrite 状态（tclEnsemble.c `ensembleRewrite` 的 rtcl 形，
 /// namespace-50.x 钉族）：wrong-args 消息头改写为根 ensemble 调用词。
@@ -42,15 +42,10 @@ pub enum Error {
     },
 
     /// Runtime error during execution
-    Runtime {
-        message: String,
-        code: ErrorCode,
-    },
+    Runtime { message: String, code: ErrorCode },
 
     /// Invalid command name
-    InvalidCommand {
-        name: String,
-    },
+    InvalidCommand { name: String },
 
     /// Wrong number of arguments
     WrongNumArgs {
@@ -67,24 +62,17 @@ pub enum Error {
     WrongArgsMsg(String),
 
     /// Variable not found: no table has an entry for the name.
-    VarNotFound {
-        name: String,
-    },
+    VarNotFound { name: String },
 
     /// A variable whose entry IS in its table but holds no value — a
     /// traced one, the target of a link, a proc's compiled local before
     /// its first `set` or after `unset`.  The message is the same as
     /// [`Self::VarNotFound`]'s; tclsh found the Var, and says so in the
     /// errorCode.
-    VarUndefined {
-        name: String,
-    },
+    VarUndefined { name: String },
 
     /// Type mismatch
-    TypeMismatch {
-        expected: String,
-        actual: String,
-    },
+    TypeMismatch { expected: String, actual: String },
 
     /// Division by zero
     DivisionByZero,
@@ -113,9 +101,7 @@ pub enum Error {
     /// Tail-call request — signals that `tailcall` wants the
     /// current proc frame to be replaced with a new command.
     /// `args[0]` is the command name, `args[1..]` are arguments.
-    TailCall {
-        args: Vec<Value>,
-    },
+    TailCall { args: Vec<Value> },
 
     /// Coroutine suspension (`yield`/`yieldto`): a frameless completion
     /// like break/continue — the pending value lives on the coroutine
@@ -486,12 +472,32 @@ impl Error {
     /// Get the Tcl return code for this error
     pub fn return_code(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Return, level: 0, ret_code, .. } => *ret_code,
-            Error::ControlFlow { kind: ControlFlow::Return, .. } => 2,
-            Error::ControlFlow { kind: ControlFlow::Break, .. } => 3,
-            Error::ControlFlow { kind: ControlFlow::Continue, .. } => 4,
-            Error::ControlFlow { kind: ControlFlow::Exit, .. } => 5,
-            Error::ControlFlow { kind: ControlFlow::Error, .. } => 1,
+            Error::ControlFlow {
+                kind: ControlFlow::Return,
+                level: 0,
+                ret_code,
+                ..
+            } => *ret_code,
+            Error::ControlFlow {
+                kind: ControlFlow::Return,
+                ..
+            } => 2,
+            Error::ControlFlow {
+                kind: ControlFlow::Break,
+                ..
+            } => 3,
+            Error::ControlFlow {
+                kind: ControlFlow::Continue,
+                ..
+            } => 4,
+            Error::ControlFlow {
+                kind: ControlFlow::Exit,
+                ..
+            } => 5,
+            Error::ControlFlow {
+                kind: ControlFlow::Error,
+                ..
+            } => 1,
             _ => 1, // all other errors are code 1
         }
     }
@@ -503,14 +509,24 @@ impl Error {
 
     /// Check if this is a return
     pub fn is_return(&self) -> bool {
-        matches!(self, Error::ControlFlow { kind: ControlFlow::Return, .. })
+        matches!(
+            self,
+            Error::ControlFlow {
+                kind: ControlFlow::Return,
+                ..
+            }
+        )
     }
 
     /// The completion code carried by a `ControlFlow::Return` (`0`=ok, `1`=error,
     /// `2`=return, `3`=break, `4`=continue, or any arbitrary `i32` user code).
     pub fn deferred_code(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Return, ret_code, .. } => *ret_code,
+            Error::ControlFlow {
+                kind: ControlFlow::Return,
+                ret_code,
+                ..
+            } => *ret_code,
             _ => 0,
         }
     }
@@ -519,19 +535,35 @@ impl Error {
     /// materialized user code, `>= 1` = pending `TCL_RETURN` levels).
     pub fn deferred_ret_level(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Return, level, .. } => *level,
+            Error::ControlFlow {
+                kind: ControlFlow::Return,
+                level,
+                ..
+            } => *level,
             _ => 0,
         }
     }
 
     /// Check if this is a break
     pub fn is_break(&self) -> bool {
-        matches!(self, Error::ControlFlow { kind: ControlFlow::Break, .. })
+        matches!(
+            self,
+            Error::ControlFlow {
+                kind: ControlFlow::Break,
+                ..
+            }
+        )
     }
 
     /// Check if this is a continue
     pub fn is_continue(&self) -> bool {
-        matches!(self, Error::ControlFlow { kind: ControlFlow::Continue, .. })
+        matches!(
+            self,
+            Error::ControlFlow {
+                kind: ControlFlow::Continue,
+                ..
+            }
+        )
     }
 
     /// Check if this is a coroutine suspension (`yield`/`yieldto`)
@@ -543,8 +575,16 @@ impl Error {
     /// Returns 1 for a simple break/continue; >1 for multi-level.
     pub fn loop_level(&self) -> i32 {
         match self {
-            Error::ControlFlow { kind: ControlFlow::Break | ControlFlow::Continue, level, .. } => {
-                if *level <= 0 { 1 } else { *level }
+            Error::ControlFlow {
+                kind: ControlFlow::Break | ControlFlow::Continue,
+                level,
+                ..
+            } => {
+                if *level <= 0 {
+                    1
+                } else {
+                    *level
+                }
             }
             _ => 1,
         }
@@ -553,16 +593,34 @@ impl Error {
     /// Return a copy with the loop level decremented by 1 (for propagation).
     pub fn with_decremented_loop_level(self) -> Self {
         match self {
-            Error::ControlFlow { kind, value, level, ret_code, error_info, error_code } => {
-                Error::ControlFlow { kind, value, level: level - 1, ret_code, error_info, error_code }
-            }
+            Error::ControlFlow {
+                kind,
+                value,
+                level,
+                ret_code,
+                error_info,
+                error_code,
+            } => Error::ControlFlow {
+                kind,
+                value,
+                level: level - 1,
+                ret_code,
+                error_info,
+                error_code,
+            },
             other => other,
         }
     }
 
     /// Check if this is an exit
     pub fn is_exit(&self) -> bool {
-        matches!(self, Error::ControlFlow { kind: ControlFlow::Exit, .. })
+        matches!(
+            self,
+            Error::ControlFlow {
+                kind: ControlFlow::Exit,
+                ..
+            }
+        )
     }
 
     /// Get error code (for Tcl compatibility)
@@ -597,7 +655,10 @@ impl Error {
     /// `ARITH DIVZERO {divide by zero}`).
     pub fn tcl_error_code(&self) -> String {
         match self {
-            Error::ControlFlow { error_code: Some(c), .. } => c.to_string(),
+            Error::ControlFlow {
+                error_code: Some(c),
+                ..
+            } => c.to_string(),
             Error::DivisionByZero => "ARITH DIVZERO {divide by zero}".to_string(),
             Error::Runtime { message, .. } if message.starts_with("domain error") => {
                 "ARITH DOMAIN {domain error: argument not in valid range}".to_string()
@@ -617,9 +678,7 @@ impl Error {
             Error::Msg(m) if m.starts_with("cannot use floating-point value") => {
                 "ARITH DOMAIN {floating-point value}".to_string()
             }
-            Error::Msg(m) if m.starts_with("cannot use a list") => {
-                "ARITH DOMAIN list".to_string()
-            }
+            Error::Msg(m) if m.starts_with("cannot use a list") => "ARITH DOMAIN list".to_string(),
             Error::Msg(m) if m == "exponentiation of zero by negative power" => {
                 "ARITH DOMAIN {exponentiation of zero by negative power}".to_string()
             }
@@ -633,7 +692,9 @@ impl Error {
             }
             // tailcall 的 proc/lambda/method 合法性错误（9.1 实测
             // TCL TAILCALL ILLEGAL；顶层与 namespace eval 体同码）。
-            Error::Runtime { message, .. } if message.starts_with("tailcall can only be called") => {
+            Error::Runtime { message, .. }
+                if message.starts_with("tailcall can only be called") =>
+            {
                 "TCL TAILCALL ILLEGAL".to_string()
             }
             // expr 数学函数的数值转换（int()/wide()/double()/abs()/
@@ -657,7 +718,8 @@ impl Error {
             // VARNAME` / `TCL WRITE VARNAME`.  The write codes used to be
             // left at whatever the previous error had put there.
             Error::Runtime { message, .. }
-                if message.starts_with("can't read \"") && !message.contains("no such variable") =>
+                if message.starts_with("can't read \"")
+                    && !message.contains("no such variable") =>
             {
                 if message.ends_with(": variable isn't array") {
                     lookup_varname(message)
@@ -681,9 +743,7 @@ impl Error {
             Error::Runtime { message, .. } if message.starts_with("can't read \"") => {
                 lookup_varname(message)
             }
-            Error::InvalidCommand { name } => {
-                ec::lookup_command(&crate::value::tcl_quote(name))
-            }
+            Error::InvalidCommand { name } => ec::lookup_command(&crate::value::tcl_quote(name)),
             // The message says "no such variable", but the entry is there:
             // tclsh found the Var, which makes it a read, not a lookup.
             Error::VarUndefined { .. } => "TCL READ VARNAME".to_string(),
@@ -693,9 +753,7 @@ impl Error {
                 let base = name.split('(').next().unwrap_or(name);
                 ec::lookup_varname(&crate::value::tcl_quote(base))
             }
-            Error::WrongNumArgs { .. } | Error::WrongArgsMsg(_) => {
-                "TCL WRONGARGS".to_string()
-            }
+            Error::WrongNumArgs { .. } | Error::WrongArgsMsg(_) => "TCL WRONGARGS".to_string(),
             // D-3 收尾：list.rs::tcl_err 系（47 处 wrong_args/命令错误）
             // 把 wrong-args 包成 Msg/Runtime——按消息形状识别（join-2.1/
             // split-2.1 回归根因）。channel 找不到 → TCL LOOKUP CHANNEL
@@ -722,10 +780,14 @@ impl Error {
             Error::Runtime { message: m, .. } if m.starts_with("wrong # args") => {
                 "TCL WRONGARGS".to_string()
             }
-            Error::Runtime { code: ErrorCode::StackOverflow, .. } => "TCL LIMIT STACK".to_string(),
-            Error::Runtime { message: m, code: ErrorCode::Io }
-                if m.starts_with("can not find channel named \"") =>
-            {
+            Error::Runtime {
+                code: ErrorCode::StackOverflow,
+                ..
+            } => "TCL LIMIT STACK".to_string(),
+            Error::Runtime {
+                message: m,
+                code: ErrorCode::Io,
+            } if m.starts_with("can not find channel named \"") => {
                 let rest = &m["can not find channel named \"".len()..];
                 let name = rest.split('"').next().unwrap_or("");
                 ec::lookup_channel(&name)
@@ -748,7 +810,12 @@ impl fmt::Display for Error {
             Error::InvalidCommand { name } => {
                 write!(f, "invalid command name \"{}\"", name)
             }
-            Error::WrongNumArgs { command, expected, usage, .. } => {
+            Error::WrongNumArgs {
+                command,
+                expected,
+                usage,
+                ..
+            } => {
                 // Tcl renders arity errors as a single line:
                 //   wrong # args: should be "cmd arg ..."
                 // ARCH-TODO D2：ensemble rewrite 的头改写不再在 Display
@@ -763,7 +830,11 @@ impl fmt::Display for Error {
                         write!(f, "wrong # args: should be \"{} {}\"", command, u)
                     }
                     None => {
-                        write!(f, "wrong # args: should be \"{} {} args\"", command, expected)
+                        write!(
+                            f,
+                            "wrong # args: should be \"{} {} args\"",
+                            command, expected
+                        )
                     }
                 }
             }

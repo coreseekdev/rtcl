@@ -2,9 +2,9 @@
 
 use super::Interp;
 use crate::error::{Error, Result};
+use crate::interp::error_code as ec;
 use crate::value::Value;
 use crate::VmContext;
-use crate::interp::error_code as ec;
 
 impl Interp {
     /// Tcl renders every arity error with the command's usage text and the
@@ -30,7 +30,12 @@ impl Interp {
                 })
         };
         match result {
-            Err(Error::WrongNumArgs { command, expected, actual, usage }) => {
+            Err(Error::WrongNumArgs {
+                command,
+                expected,
+                actual,
+                usage,
+            }) => {
                 let usage = usage
                     .or_else(|| lookup_usage(cmd_name))
                     .or_else(|| lookup_usage(command.as_str()));
@@ -62,7 +67,12 @@ impl Interp {
                     };
                     return Err(Error::wrong_args_plain(&rewritten_cmd, expected, &usage));
                 }
-                Err(Error::WrongNumArgs { command, expected, actual, usage })
+                Err(Error::WrongNumArgs {
+                    command,
+                    expected,
+                    actual,
+                    usage,
+                })
             }
             Err(e)
                 if self.ens_rewrite.is_none()
@@ -161,8 +171,13 @@ impl VmContext for Interp {
             && !cmd_name.starts_with("::")
             && !crate::interp::util::has_double_colon(cmd_name)
         {
-            let qualified = super::commands::namespace::qualify(&self.syms.borrow().get(self.current_namespace), cmd_name);
-            self.cmd.proc_get(&qualified).cloned()
+            let qualified = super::commands::namespace::qualify(
+                &self.syms.borrow().get(self.current_namespace),
+                cmd_name,
+            );
+            self.cmd
+                .proc_get(&qualified)
+                .cloned()
                 .or_else(|| self.cmd.proc_get(cmd_name).cloned())
         } else {
             self.cmd
@@ -200,10 +215,7 @@ impl VmContext for Interp {
         // (tclsh: `set errorCode` after `nosuchcmd` → `TCL LOOKUP COMMAND
         // nosuchcmd`).
         let name = cmd_name.to_string();
-        super::commands::list::set_error_code(
-            self,
-            &ec::lookup_command(&name),
-        );
+        super::commands::list::set_error_code(self, &ec::lookup_command(&name));
         Err(Error::invalid_command(name))
     }
 

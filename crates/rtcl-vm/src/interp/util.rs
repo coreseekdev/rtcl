@@ -110,7 +110,9 @@ pub(crate) fn has_double_colon(name: &str) -> bool {
 #[inline]
 pub(crate) fn rfind_ns_sep(name: &str) -> Option<usize> {
     let b = name.as_bytes();
-    (0..b.len().saturating_sub(1)).rev().find(|&i| &b[i..i + 2] == b"::")
+    (0..b.len().saturating_sub(1))
+        .rev()
+        .find(|&i| &b[i..i + 2] == b"::")
 }
 
 /// Glob pattern matching, a faithful port of tclsh's `TclUniCharMatch`
@@ -121,7 +123,10 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     // Fast exits for the overwhelmingly common shapes: a metacharacter-free
     // pattern is an exact comparison, and pure-ASCII inputs match byte-wise
     // (no UTF-8 -> char-vector conversion per call).
-    if !pattern.bytes().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) {
+    if !pattern
+        .bytes()
+        .any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\'))
+    {
         return pattern == text;
     }
     if pattern.is_ascii() && text.is_ascii() {
@@ -180,9 +185,7 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
                             }
                             let end = p[pi];
                             pi += 1;
-                            if (start <= ch1 && ch1 <= end)
-                                || (end <= ch1 && ch1 <= start)
-                            {
+                            if (start <= ch1 && ch1 <= end) || (end <= ch1 && ch1 <= start) {
                                 break;
                             }
                         } else if start == ch1 {
@@ -313,7 +316,6 @@ fn glob_match_bytes(p: &[u8], t: &[u8]) -> bool {
     }
     match_helper(p, 0, t, 0)
 }
-
 
 /// Borrowed word source spans of the command currently dispatching: a raw
 /// slice into the owning unit's/AST's `word_srcs` vector.

@@ -27,8 +27,8 @@
 //! native dlopen 可用；FFI 面（c99.rs 数学面、compat stub、icu_ffi）
 //! 全部按此单形门控，wasm 组合下 dlopen 符号不进链接面。
 
-use crate::interp::error_code as ec;
 use crate::error::{Error, ErrorCode, Result};
+use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
 
@@ -193,7 +193,13 @@ impl Interp {
     /// of an already-loaded file is equally forgiving).
     pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) {
         let key = name.trim_start_matches("::").to_string();
-        self.dyn_modules.insert(key, DynModule { def, installed: Vec::new() });
+        self.dyn_modules.insert(
+            key,
+            DynModule {
+                def,
+                installed: Vec::new(),
+            },
+        );
     }
 
     /// v2 形态便捷注册：abi = [`DynAbi::V2List`]（列表值单词协议）。
@@ -241,7 +247,7 @@ impl Interp {
                 // Also uninstall the commands (the instance is gone).
                 let installed = rec.installed.clone();
                 for full in installed {
-// perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
+                    // perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
                     let _ = self.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
                 }
             }
@@ -440,7 +446,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 DynAbi::V2List => call.push_str("{*}$args"),
                 DynAbi::V1Join => call.push_str("[join $args \"\\u0001\"]"),
             }
-// perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
+            // perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
             let script = format!(
                 "proc {} {{args}} {{ {} }}",
                 crate::value::tcl_quote(&full),
@@ -558,7 +564,7 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let installed = rec.installed.clone();
         for full in installed {
-// perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
+            // perf-lint:expect(PERF012, reason = "once-per-invocation eval construction")
             let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
         }
         let rec = interp.dyn_modules.get_mut(&key).expect("record");
@@ -579,8 +585,8 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // 特性缺席（如 embedded 内嵌子集）时命令面不存在，整套用例随之门控。
 #[cfg(all(test, feature = "load-cmd"))]
 mod tests {
-    use crate::interp::Interp;
     use crate::interp::commands::dynmod::DynAbi;
+    use crate::interp::Interp;
     use crate::value::Value;
     use std::cell::RefCell;
 
@@ -612,10 +618,22 @@ mod tests {
             "myext",
             super::DynModuleDef {
                 commands: vec![
-                    ("add".to_string(),
-                     vec!["fake_bridge".to_string(), "myext".to_string(), "add".to_string()]),
-                    ("version".to_string(),
-                     vec!["fake_bridge".to_string(), "myext".to_string(), "version".to_string()]),
+                    (
+                        "add".to_string(),
+                        vec![
+                            "fake_bridge".to_string(),
+                            "myext".to_string(),
+                            "add".to_string(),
+                        ],
+                    ),
+                    (
+                        "version".to_string(),
+                        vec![
+                            "fake_bridge".to_string(),
+                            "myext".to_string(),
+                            "version".to_string(),
+                        ],
+                    ),
                 ],
                 abi: super::DynAbi::V1Join,
             },
@@ -678,8 +696,14 @@ mod tests {
         interp.register_dyn_module_v2(
             "binmod",
             super::DynModuleDef {
-                commands: vec![("echo".to_string(),
-                    vec!["v2_bridge".to_string(), "binmod".to_string(), "echo".to_string()])],
+                commands: vec![(
+                    "echo".to_string(),
+                    vec![
+                        "v2_bridge".to_string(),
+                        "binmod".to_string(),
+                        "echo".to_string(),
+                    ],
+                )],
                 abi: DynAbi::V2List,
             },
         );

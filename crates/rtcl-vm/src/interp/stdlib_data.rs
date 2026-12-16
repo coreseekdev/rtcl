@@ -148,8 +148,14 @@ pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
             include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl")),
         ),
         ("ui.tcl", include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"))),
-        ("http.tcl", include_str!(concat!(env!("OUT_DIR"), "/http.tcl"))),
-        ("log.tcl", include_str!(concat!(env!("OUT_DIR"), "/log.tcl"))),
+        (
+            "http.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/http.tcl")),
+        ),
+        (
+            "log.tcl",
+            include_str!(concat!(env!("OUT_DIR"), "/log.tcl")),
+        ),
         (
             "rules.tcl",
             include_str!(concat!(env!("OUT_DIR"), "/rules.tcl")),
@@ -258,14 +264,20 @@ pub fn override_tree_shared(
         clippy::disallowed_methods,
         reason = "启动期一次性覆盖诊断（boot-time，进程级一次）"
     )]
-    if std::env::var("RTCL_QUIET").map(|v| v != "1" && !v.is_empty()).unwrap_or(true) {
+    if std::env::var("RTCL_QUIET")
+        .map(|v| v != "1" && !v.is_empty())
+        .unwrap_or(true)
+    {
         eprintln!(
             "rtcl: RTCL_TCL_LIBRARY override active: {dir} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)"
         );
     }
     let table = std::rc::Rc::new(files);
     if !table.is_empty() {
-        OVERRIDES.with(|m| m.borrow_mut().insert(dir.to_string(), std::rc::Rc::clone(&table)));
+        OVERRIDES.with(|m| {
+            m.borrow_mut()
+                .insert(dir.to_string(), std::rc::Rc::clone(&table))
+        });
     }
     Ok(table)
 }

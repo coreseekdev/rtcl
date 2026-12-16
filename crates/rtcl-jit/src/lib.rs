@@ -52,7 +52,6 @@ pub(crate) fn env_enabled(name: &str) -> bool {
     }
 }
 
-
 /// C2d 尾调用开关：native 默认随 RTCL_JIT_TAIL 环境变量；wasm 轨默认
 /// 关（env 不可达），经 `::rtcl::jit tail on|off` 运行时切换。原子读
 /// 进发射门（每单元发射期一次，非热路径）。
@@ -73,8 +72,7 @@ pub(crate) fn tail_enabled() -> bool {
             reason = "进程级一次性开关读取（OnceLock 缓存）——非热路径 env 查找"
         )]
         let tail_env = std::env::var_os("RTCL_JIT_TAIL").is_some();
-        *V.get_or_init(|| tail_env)
-            || TAIL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+        *V.get_or_init(|| tail_env) || TAIL_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -133,7 +131,6 @@ pub(crate) fn env_value(name: &str) -> Option<String> {
     }
 }
 
-
 pub mod abi;
 #[cfg(feature = "aot")]
 pub mod aot;
@@ -159,14 +156,14 @@ pub mod exec;
 pub mod host;
 
 #[cfg(feature = "jit-exec")]
+pub(crate) mod classic;
+#[cfg(feature = "jit-exec")]
+pub(crate) mod fast;
+#[cfg(feature = "jit-exec")]
 // fast-tier 驱动持 *mut Interp（单线程作用域借用，与 exec.rs 同一安全
 // 论证）——crate 级 deny(unsafe_code) 在此放开。
 #[allow(unsafe_code)]
 pub mod proc_exec;
-#[cfg(feature = "jit-exec")]
-pub(crate) mod classic;
-#[cfg(feature = "jit-exec")]
-pub(crate) mod fast;
 
 #[cfg(all(feature = "jit-exec", feature = "jit-native"))]
 pub mod exec_wasmtime;

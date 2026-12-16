@@ -6,8 +6,8 @@
 //! accept Tcl index forms (`end`, `end-1`) and clamp negative starts to 0.
 
 use crate::error::{Error, Result};
-use crate::interp::Interp;
 use crate::interp::commands::list::parse_tcl_index;
+use crate::interp::Interp;
 use crate::value::Value;
 
 fn is_word_char(c: char) -> bool {
@@ -17,14 +17,22 @@ fn is_word_char(c: char) -> bool {
 /// Shared argument handling: (chars, clamped start index).
 fn word_args(interp: &mut Interp, args: &[Value], name: &str) -> Result<(Vec<char>, usize)> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(name, 2, args.len(),crate::interp::usage::U_STRING_STARTINDEX));
+        return Err(Error::wrong_args_with_usage(
+            name,
+            2,
+            args.len(),
+            crate::interp::usage::U_STRING_STARTINDEX,
+        ));
     }
     let chars: Vec<char> = args[1].as_str().chars().collect();
     let raw = args[2].as_str();
     // tclsh: a whitespace-only index acts as 0; real parse garbage raises
     // the standard bad-index error.
-    let effective =
-        if crate::interp::commands::list::trim_tcl_space(raw).is_empty() { "0" } else { raw };
+    let effective = if crate::interp::commands::list::trim_tcl_space(raw).is_empty() {
+        "0"
+    } else {
+        raw
+    };
     let start = parse_tcl_index(effective, chars.len())
         .ok_or_else(|| crate::interp::commands::list::bad_index(interp, raw))?;
     let start = start.clamp(0, chars.len() as i64) as usize;

@@ -31,9 +31,9 @@ impl Error {
     }
 }
 
-pub use ast::{AssertKind, Flags, Node, DUPMAX, DUPINF};
-pub use charset::{CharSet, Item, Pred};
+pub use ast::{AssertKind, Flags, Node, DUPINF, DUPMAX};
 pub use captures::Captures;
+pub use charset::{CharSet, Item, Pred};
 pub use matcher::Match;
 pub use nfa::Prog;
 pub use parser::Options;
@@ -45,10 +45,7 @@ pub fn compile(pattern: &str, opts: Options) -> Result<Prog, Error> {
 
 /// 编译并返回前缀/内嵌选项生效后的 Options（-about 需要判断
 /// expanded/quote 等最终状态）。
-pub fn compile_with_options(
-    pattern: &str,
-    opts: Options,
-) -> Result<(Prog, Options), Error> {
+pub fn compile_with_options(pattern: &str, opts: Options) -> Result<(Prog, Options), Error> {
     let (tree, effective) = parser::parse_with_options(pattern, opts)?;
     Ok((nfa::compile(&tree, effective.icase)?, effective))
 }
@@ -212,9 +209,23 @@ mod tests {
 
     #[test]
     fn parse_ok_shapes() {
-        for p in ["", "a", "a|", "|a", "a||b", "()", "(?:a)", "(?=a)", "a{2,}",
-                  "a{,2}", "***=", "***:a", "(?i)a", "(?x) a # c\n b", "\\Q"]
-        {
+        for p in [
+            "",
+            "a",
+            "a|",
+            "|a",
+            "a||b",
+            "()",
+            "(?:a)",
+            "(?=a)",
+            "a{2,}",
+            "a{,2}",
+            "***=",
+            "***:a",
+            "(?i)a",
+            "(?x) a # c\n b",
+            "\\Q",
+        ] {
             let _ = parse(p, Options::default());
         }
     }
@@ -225,11 +236,17 @@ mod tests {
     }
 
     fn bre() -> Options {
-        Options { bre: true, ..Options::default() }
+        Options {
+            bre: true,
+            ..Options::default()
+        }
     }
 
     fn ere() -> Options {
-        Options { ere: true, ..Options::default() }
+        Options {
+            ere: true,
+            ..Options::default()
+        }
     }
 
     #[test]
@@ -248,14 +265,8 @@ mod tests {
         assert_eq!(m_mode(r"\d", "d", bre()), Some((0, 1)));
         assert_eq!(m_mode(r"\[", "[", bre()), Some((0, 1)));
         assert_eq!(m_mode(r"[\n]", "\\", bre()), Some((0, 1)));
-        assert_eq!(
-            compile(r"a\{2", bre()).unwrap_err().code,
-            "REG_EBRACE"
-        );
-        assert_eq!(
-            compile(r"a\{2,1\}", bre()).unwrap_err().code,
-            "REG_BADBR"
-        );
+        assert_eq!(compile(r"a\{2", bre()).unwrap_err().code, "REG_EBRACE");
+        assert_eq!(compile(r"a\{2,1\}", bre()).unwrap_err().code, "REG_BADBR");
         assert_eq!(compile(r"\10", bre()).unwrap_err().code, "REG_ESUBREG");
     }
 
@@ -337,8 +348,14 @@ mod tests {
         let prog = compile(r"\W", Options::default()).unwrap();
         assert!(is_match(&prog, "\n", 0));
         // ARE 字符类内只允许小写 \d\s\w。
-        assert_eq!(compile(r"[\W]", Options::default()).unwrap_err().code, "REG_EESCAPE");
-        assert_eq!(compile(r"[\D]", Options::default()).unwrap_err().code, "REG_EESCAPE");
+        assert_eq!(
+            compile(r"[\W]", Options::default()).unwrap_err().code,
+            "REG_EESCAPE"
+        );
+        assert_eq!(
+            compile(r"[\D]", Options::default()).unwrap_err().code,
+            "REG_EESCAPE"
+        );
         assert!(compile(r"[\W]", bre()).is_ok());
     }
 
@@ -385,19 +402,30 @@ mod tests {
     #[test]
     fn required_literal_prefilter_is_sound() {
         assert_eq!(
-            compile("[a-z]*abc", Options::default()).unwrap().required_literal.as_deref(),
+            compile("[a-z]*abc", Options::default())
+                .unwrap()
+                .required_literal
+                .as_deref(),
             Some("abc")
         );
         assert_eq!(
-            compile("a.*bc", Options::default()).unwrap().required_literal.as_deref(),
+            compile("a.*bc", Options::default())
+                .unwrap()
+                .required_literal
+                .as_deref(),
             Some("bc")
         );
         assert_eq!(
-            compile("(?:abc)", Options::default()).unwrap().required_literal.as_deref(),
+            compile("(?:abc)", Options::default())
+                .unwrap()
+                .required_literal
+                .as_deref(),
             Some("abc")
         );
         assert_eq!(
-            compile("(ab|ac)", Options::default()).unwrap().required_literal,
+            compile("(ab|ac)", Options::default())
+                .unwrap()
+                .required_literal,
             None
         );
     }
@@ -409,9 +437,20 @@ mod tests {
         assert!(!is_match(&prog, "abc", 0));
         assert!(is_match(&prog, "abz", 0));
         // 可选/分支不同则不产生必需字符。
-        assert_eq!(compile("z?", Options::default()).unwrap().required_char, None);
-        assert_eq!(compile("(a|b)", Options::default()).unwrap().required_char, None);
-        assert_eq!(compile("(ab|ac)", Options::default()).unwrap().required_char, Some('a'));
+        assert_eq!(
+            compile("z?", Options::default()).unwrap().required_char,
+            None
+        );
+        assert_eq!(
+            compile("(a|b)", Options::default()).unwrap().required_char,
+            None
+        );
+        assert_eq!(
+            compile("(ab|ac)", Options::default())
+                .unwrap()
+                .required_char,
+            Some('a')
+        );
         // -nocase 下必需字符需按折叠变体匹配。
         let ic = Options {
             icase: true,

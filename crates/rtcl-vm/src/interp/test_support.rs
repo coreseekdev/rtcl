@@ -172,7 +172,6 @@ pub fn cmd_testbytelength(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 /// 用）：note_new_command 维护 command_order（info commands 可列性 =
 /// tcltest testConstraint 检测依赖）。
 
-
 /// `testpreferstable` — tclTest.c TestpreferstableCmd：当前 interp 的
 /// `package prefer` 置回 stable（无条件覆盖，无视粘性下移——测试装置
 /// 语义，非 `package prefer stable` 的粘性面）。存在动机（tclTest.c

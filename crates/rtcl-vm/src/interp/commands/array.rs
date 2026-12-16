@@ -6,14 +6,25 @@ use crate::interp::{glob_match, split_array_ref, ArraySearch, ArraySearchList, I
 use crate::value::Value;
 
 use super::list::{set_error_code, strict_list, tcl_err};
-use core::fmt::Write as _;
 use crate::interp::error_code as ec;
+use core::fmt::Write as _;
 
 /// tclsh 9.1.0's `array` subcommand list, in the order it prints on an
 /// unknown-or-ambiguous error (`default` and `for` are 9.x additions).
 const ARRAY_SUBCMDS: &[&str] = &[
-    "anymore", "default", "donesearch", "exists", "for", "get", "names", "nextelement",
-    "set", "size", "startsearch", "statistics", "unset",
+    "anymore",
+    "default",
+    "donesearch",
+    "exists",
+    "for",
+    "get",
+    "names",
+    "nextelement",
+    "set",
+    "size",
+    "startsearch",
+    "statistics",
+    "unset",
 ];
 
 /// Exact matches win; otherwise a unique prefix resolves, and anything
@@ -33,7 +44,9 @@ fn resolve_array_subcmd(raw: &str) -> Result<String> {
             format!(
                 "unknown or ambiguous subcommand \"{}\": must be {}",
                 raw,
-                ARRAY_SUBCMDS.join(", ").replacen(", unset", ", or unset", 1)
+                ARRAY_SUBCMDS
+                    .join(", ")
+                    .replacen(", unset", ", or unset", 1)
             ),
             crate::error::ErrorCode::NotFound,
         )),
@@ -47,15 +60,8 @@ fn resolve_array_subcmd(raw: &str) -> Result<String> {
 /// 「array <sub>」+ usage 体。
 fn usage(interp: &Interp, sub: &str, usage: &str) -> Error {
     match &interp.ns_split_head {
-        Some(head) => Error::wrong_args_msg(format!(
-            "wrong # args: should be \"{head} {usage}\""
-        )),
-        None => Error::wrong_args_with_usage(
-            "array",
-            3,
-            0,
-            format!("{sub} {usage}"),
-        ),
+        Some(head) => Error::wrong_args_msg(format!("wrong # args: should be \"{head} {usage}\"")),
+        None => Error::wrong_args_with_usage("array", 3, 0, format!("{sub} {usage}")),
     }
 }
 
@@ -116,7 +122,10 @@ fn validate_search(interp: &Interp, array_name: &str, id: &str) -> Result<()> {
             crate::error::ErrorCode::NotFound,
         )),
         IdShape::ForOther => Err(Error::runtime(
-            format!("search identifier \"{}\" isn't for variable \"{}\"", id, array_name),
+            format!(
+                "search identifier \"{}\" isn't for variable \"{}\"",
+                id, array_name
+            ),
             crate::error::ErrorCode::Generic,
         )),
         IdShape::Illegal => Err(Error::runtime(
@@ -129,7 +138,10 @@ fn validate_search(interp: &Interp, array_name: &str, id: &str) -> Result<()> {
 pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
-            "array", 2, args.len(), "subcommand ?arg ...?",
+            "array",
+            2,
+            args.len(),
+            "subcommand ?arg ...?",
         ));
     }
 
@@ -153,8 +165,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // X7/N6.4（9.1 钉形 2026-12-07）：**标量不触发**——是数组或不存在
     // 才触发（`set b 0; array size b` 无 fire；`array exists new1` 于
     // 不存在名触发）。8.6 矩阵的「无论存在与否」未分标量/缺失两态。
-    if matches!(subcmd.as_str(), "set" | "get" | "names" | "size" | "exists" | "unset")
-        && args.len() > 2
+    if matches!(
+        subcmd.as_str(),
+        "set" | "get" | "names" | "size" | "exists" | "unset"
+    ) && args.len() > 2
         && (interp.is_array_semantic(array_name) || !interp.var_exists(array_name))
     {
         let n = array_name.to_string();
@@ -181,9 +195,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "donesearch" => "donesearch arrayName searchId",
                     _ => "nextelement arrayName searchId",
                 };
-                return Err(Error::wrong_args_with_usage(
-                    "array", 4, args.len(), u,
-                ));
+                return Err(Error::wrong_args_with_usage("array", 4, args.len(), u));
             }
             require_array(interp, array_name)?;
             let id = args[3].as_str();
@@ -218,7 +230,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let list = interp
                 .array_searches
                 .entry(key)
-                .or_insert_with(|| ArraySearchList { ctr: 0, active: Vec::new() });
+                .or_insert_with(|| ArraySearchList {
+                    ctr: 0,
+                    active: Vec::new(),
+                });
             list.ctr += 1;
             let n = list.ctr;
             let rendered = format!("s-{}-{}", n, array_name);
@@ -262,15 +277,13 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut report = format!("{} entries in table, {} buckets\n", live.len(), buckets);
             for (n, count) in hist.iter().enumerate() {
                 if n == 10 {
-                    let _ = write!(report, 
+                    let _ = write!(
+                        report,
                         "number of buckets with 10 or more entries: {}\n",
                         count
                     );
                 } else {
-                    let _ = write!(report, 
-                        "number of buckets with {} entries: {}\n",
-                        n, count
-                    );
+                    let _ = write!(report, "number of buckets with {} entries: {}\n", n, count);
                 }
             }
             // (No newline after the last line, as tclsh prints it.)
@@ -313,9 +326,9 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // element write produces "can't set" via set_var (set-old-8.35).
             // An empty list on a MISSING variable still creates the array
             // (set-old-8.38: `info exists` -> 1, read -> "is array").
-            let created =
-                !interp.is_array_semantic(array_name) && !interp.var_exists(array_name);
-            if !interp.is_array_semantic(array_name) && interp.var_exists(array_name)
+            let created = !interp.is_array_semantic(array_name) && !interp.var_exists(array_name);
+            if !interp.is_array_semantic(array_name)
+                && interp.var_exists(array_name)
                 && list.is_empty()
             {
                 return Err(Error::runtime(
@@ -341,7 +354,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             for chunk in list.chunks(2) {
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
+                // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                 let var_name = format!("{}({})", array_name, chunk[0].as_str());
                 interp.set_var(&var_name, chunk[1].clone())?;
             }
@@ -351,7 +364,11 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() < 3 || args.len() > 4 {
                 return Err(usage(interp, "get", "arrayName ?pattern?"));
             }
-            let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
+            let pattern = if args.len() > 3 {
+                Some(args[3].as_str())
+            } else {
+                None
+            };
             // env 数组枚举先整表刷新为当前 environ（TclSetupEnv 面——
             // 子 interp 写入的 putenv 即时可见，env.test 1.3/envprep）。
             if is_env_array_name(array_name) {
@@ -381,7 +398,11 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let vars: Vec<String> = interp
                 .array_element_names(array_name)
                 .into_iter()
-                .filter(|elem| pattern.map(|pat| glob_match(pat, elem.as_str())).unwrap_or(true))
+                .filter(|elem| {
+                    pattern
+                        .map(|pat| glob_match(pat, elem.as_str()))
+                        .unwrap_or(true)
+                })
                 .collect();
             let mut result: Vec<Value> = Vec::with_capacity(vars.len() * 2);
             for elem in vars {
@@ -436,10 +457,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     pattern = Some(first);
                 }
             }
-            let _prefix = format!(
-                "{}(",
-                interp.array_owner(array_name).1
-            );
+            let _prefix = format!("{}(", interp.array_owner(array_name).1);
             // A regular expression is compiled once, before the elements
             // are looked at — tclsh does the same, and reports a bad
             // pattern as its error.  It was compiled for every element,
@@ -499,7 +517,9 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             // `regexp` matched it.
                             #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
                             {
-                                regex_engine.as_ref().is_some_and(|engine| engine.is_match(elem))
+                                regex_engine
+                                    .as_ref()
+                                    .is_some_and(|engine| engine.is_match(elem))
                             }
                             #[cfg(not(any(feature = "regexp", feature = "regexp-lite")))]
                             {
@@ -569,15 +589,15 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let dopt = if opts.contains(&option) {
                 option.to_string()
             } else {
-                let matches: Vec<&str> =
-                    opts.iter().copied().filter(|s| s.starts_with(option)).collect();
+                let matches: Vec<&str> = opts
+                    .iter()
+                    .copied()
+                    .filter(|s| s.starts_with(option))
+                    .collect();
                 match matches.as_slice() {
                     [one] => (*one).to_string(),
                     _ => {
-                        set_error_code(
-                            interp,
-                            &ec::lookup_index_option(&option),
-                        );
+                        set_error_code(interp, &ec::lookup_index_option(&option));
                         return Err(tcl_err(format!(
                             "bad option \"{}\": must be get, set, exists, or unset",
                             option
@@ -598,9 +618,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if !interp.is_array_semantic(name) {
                         return Err(tcl_err(format!("\"{}\" isn't an array", name)));
                     }
-                    Ok(Value::from_bool(
-                        interp.array_default_of(name).is_some(),
-                    ))
+                    Ok(Value::from_bool(interp.array_default_of(name).is_some()))
                 }
                 ("get", 4) => {
                     require_array(interp, name)?;
@@ -678,7 +696,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // default-answer array reads defaults; a vanished element
                 // errors).
                 let value = interp
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
+                    // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                     .read_var(&format!("{}({})", array_name2, key));
                 let value = match value {
                     Ok(v) => v,
@@ -686,7 +704,9 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 };
                 interp.set_var(var_list[0].as_str(), Value::from_str(key))?;
                 interp.set_var(var_list[1].as_str(), value)?;
-                match interp.eval_site_body(super::super::eval_site::EvalSite::ArrayForBody, &args[4]) {
+                match interp
+                    .eval_site_body(super::super::eval_site::EvalSite::ArrayForBody, &args[4])
+                {
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_break() {
@@ -732,7 +752,11 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() < 3 || args.len() > 4 {
                 return Err(usage(interp, "unset", "arrayName ?pattern?"));
             }
-            let pattern = if args.len() > 3 { Some(args[3].as_str()) } else { None };
+            let pattern = if args.len() > 3 {
+                Some(args[3].as_str())
+            } else {
+                None
+            };
             if pattern.is_none() {
                 // tclsh：无 pattern 的 array unset = 整数组 unset——变量
                 // 本身移除（D-35）、一次 {a {} unset}（n2= 空，9.1 实测）
@@ -784,7 +808,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 整数组扫描的元素 unset trace 的 name1 = 裸数组名
                 // （9.1 实测 {tb j unset}，与 unset tb(j) 直元素的
                 // {tb(j) j unset} 相对，C 阶段钉形）。
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
+                // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
                 let _ = interp.unset_var_form(&format!("{}({})", array_name, elem), false);
             }
             Ok(Value::empty())
@@ -946,21 +970,58 @@ mod search_tests {
     fn test_array_usage_strings() {
         let mut interp = Interp::new();
         let cases: &[(&str, &str)] = &[
-            ("catch {array} m", "wrong # args: should be \"array subcommand ?arg ...?\""),
-            ("catch {array get} m", "wrong # args: should be \"array get arrayName ?pattern?\""),
-            ("catch {array get a b c} m", "wrong # args: should be \"array get arrayName ?pattern?\""),
-            ("catch {array exists a b} m", "wrong # args: should be \"array exists arrayName\""),
-            ("catch {array names a 4 5} m", "bad option \"4\": must be -exact, -glob, or -regexp"),
-            ("catch {array names a b c d} m", "wrong # args: should be \"array names arrayName ?mode? ?pattern?\""),
-            ("catch {array start a b} m", "wrong # args: should be \"array startsearch arrayName\""),
-            ("catch {array start} m", "wrong # args: should be \"array startsearch arrayName\""),
+            (
+                "catch {array} m",
+                "wrong # args: should be \"array subcommand ?arg ...?\"",
+            ),
+            (
+                "catch {array get} m",
+                "wrong # args: should be \"array get arrayName ?pattern?\"",
+            ),
+            (
+                "catch {array get a b c} m",
+                "wrong # args: should be \"array get arrayName ?pattern?\"",
+            ),
+            (
+                "catch {array exists a b} m",
+                "wrong # args: should be \"array exists arrayName\"",
+            ),
+            (
+                "catch {array names a 4 5} m",
+                "bad option \"4\": must be -exact, -glob, or -regexp",
+            ),
+            (
+                "catch {array names a b c d} m",
+                "wrong # args: should be \"array names arrayName ?mode? ?pattern?\"",
+            ),
+            (
+                "catch {array start a b} m",
+                "wrong # args: should be \"array startsearch arrayName\"",
+            ),
+            (
+                "catch {array start} m",
+                "wrong # args: should be \"array startsearch arrayName\"",
+            ),
             // `array d` 在 9.1 歧义（default/donesearch）——改为精确名
-            ("catch {array donesearch} m", "wrong # args: should be \"array donesearch arrayName searchId\""),
-            ("catch {array e a b} m", "wrong # args: should be \"array exists arrayName\""),
-            ("catch {array u a b c} m", "wrong # args: should be \"array unset arrayName ?pattern?\""),
+            (
+                "catch {array donesearch} m",
+                "wrong # args: should be \"array donesearch arrayName searchId\"",
+            ),
+            (
+                "catch {array e a b} m",
+                "wrong # args: should be \"array exists arrayName\"",
+            ),
+            (
+                "catch {array u a b c} m",
+                "wrong # args: should be \"array unset arrayName ?pattern?\"",
+            ),
         ];
         for (expr, expected) in cases {
-            let m = interp.eval(&format!("{}; set m", expr)).unwrap().as_str().to_string();
+            let m = interp
+                .eval(&format!("{}; set m", expr))
+                .unwrap()
+                .as_str()
+                .to_string();
             assert_eq!(m, *expected, "expr={}", expr);
         }
     }

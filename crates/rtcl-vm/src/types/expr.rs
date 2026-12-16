@@ -6,10 +6,10 @@
 //!   `==` `!=` `eq` `ne` `in` `ni`, `<` `<=` `>` `>=`, `<<` `>>`,
 //!   `+` `-`, `*` `/` `%`, `**`, unary `- + ! ~`
 
-use crate::error::{Error, Result};
 use super::expr_ops;
-use crate::interp::Interp;
+use crate::error::{Error, Result};
 use crate::interp::commands::list::strict_list;
+use crate::interp::Interp;
 use crate::value::Value;
 
 /// Evaluate a Tcl expression
@@ -57,14 +57,21 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
                     interp.cc.expr_check_cache.clear();
                     interp.cc.expr_check_cache_bytes = 0;
                 }
-                interp.cc.expr_check_cache.insert(expr.to_string(), v.clone());
+                interp
+                    .cc
+                    .expr_check_cache
+                    .insert(expr.to_string(), v.clone());
                 interp.cc.expr_check_cache_bytes += cost;
             }
             v
         }
     };
     if let Err(msg) = verdict {
-        interp.error_state.set_err_info(Some(format!("{}\n{}", msg, super::expr_check::parsing_frame(expr))));
+        interp.error_state.set_err_info(Some(format!(
+            "{}\n{}",
+            msg,
+            super::expr_check::parsing_frame(expr)
+        )));
         interp.error_state.set_err_fresh(false);
         // C3（2026-11-16）：expr **解析**错误的 -errorcode =
         // TCL PARSE EXPR <CLASS>（tclsh 8.6.17 实测分类：MISSING/
@@ -79,7 +86,13 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
         (r, parser.err_fold)
     };
     match result {
-        Ok(v) => if canon { canonicalize_result(v) } else { Ok(v) },
+        Ok(v) => {
+            if canon {
+                canonicalize_result(v)
+            } else {
+                Ok(v)
+            }
+        }
         Err(e) => {
             // C2（2026-11-16）：ARITH 运行期错误的 tclsh **双日志事件**
             // 模型——表达式机先记一次裸消息（无帧），expr 命令帧随后以
@@ -91,8 +104,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
             // 双日志模型（`invoked from within`）；含运行期值（变量、
             // 命令替换、函数调用）的节点错误是普通命令错误，帧关键词
             // 是 `while executing`（`expr {1/$z}`、`expr {sqrt(-1)}`）。
-            if interp.error_state.info_is_none() && fold_err == Some(true)
-            {
+            if interp.error_state.info_is_none() && fold_err == Some(true) {
                 interp.error_state.set_err_info(Some(e.message_text()));
                 interp.error_state.set_err_fresh(false);
                 interp.error_state.set_err_force_inner(true);
@@ -458,9 +470,7 @@ impl<'a> ExprParser<'a> {
             } else if self.match_op("=*") {
                 // Glob match: left =* pattern
                 let right = self.parse_relational()?;
-                left = Value::from_bool(
-                    crate::interp::glob_match(right.as_str(), left.as_str()),
-                );
+                left = Value::from_bool(crate::interp::glob_match(right.as_str(), left.as_str()));
             } else if self.match_op("=~") {
                 // Regexp match: left =~ pattern
                 let right = self.parse_relational()?;
@@ -602,7 +612,7 @@ impl<'a> ExprParser<'a> {
                 let right = self.parse_multiplicative()?;
                 let rp = self.rt_events == e1;
                 lp &= rp;
-                left = self.fold_classify(lp, expr_ops::numeric_binop(&left, &right, '+' ))?;
+                left = self.fold_classify(lp, expr_ops::numeric_binop(&left, &right, '+'))?;
             } else if self.peek() == '-' {
                 // Distinguish unary minus from binary minus.
                 // Binary minus: there must have been a value on the left.
@@ -709,7 +719,8 @@ impl<'a> ExprParser<'a> {
             {
                 // tclsh: -9223372036854775808 is a valid integer literal
                 // (the digits alone overflow, the sign rescues them).
-                if self.chars[self.pos..].iter().take(19).collect::<String>() == "9223372036854775808"
+                if self.chars[self.pos..].iter().take(19).collect::<String>()
+                    == "9223372036854775808"
                     && !self
                         .chars
                         .get(self.pos + 19)
@@ -924,7 +935,6 @@ impl<'a> ExprParser<'a> {
         value
     }
 
-
     /// The digit region of a scanned literal with `_` separators stripped.
     fn strip_digit_separators(raw: &str, run: usize, stop: usize) -> String {
         raw.as_bytes()[run..stop]
@@ -947,12 +957,7 @@ impl<'a> ExprParser<'a> {
     /// text (`expr {017 eq 17}` is false — tclsh compares the literal as
     /// written; the top-level result still canonicalizes); oversized
     /// digits widen to an exact bignum in decimal form.
-    fn number_value(
-        &self,
-        raw: &str,
-        stop: usize,
-        scan: &super::bignum::NumScan,
-    ) -> Result<Value> {
+    fn number_value(&self, raw: &str, stop: usize, scan: &super::bignum::NumScan) -> Result<Value> {
         // tclsh keeps the literal's own text as the int's string rep until
         // the top-level result canonicalizes: `expr {017 eq 17}`,
         // `{1_000 eq 1000}`, `{0x10 eq 16}` are all false (the raw form
@@ -990,11 +995,7 @@ impl<'a> ExprParser<'a> {
                     };
                 }
                 if !overflow && mag <= i64::MAX as u64 {
-                    let n = if scan.neg {
-                        -(mag as i64)
-                    } else {
-                        mag as i64
-                    };
+                    let n = if scan.neg { -(mag as i64) } else { mag as i64 };
                     return Ok(in_range_rep(n, raw));
                 }
                 if !overflow && scan.neg && mag == (i64::MAX as u64) + 1 {
@@ -1135,16 +1136,24 @@ impl<'a> ExprParser<'a> {
                     }
                     continue;
                 }
-                if c == '{' { depth += 1; }
+                if c == '{' {
+                    depth += 1;
+                }
                 if c == '}' {
                     depth -= 1;
-                    if depth == 0 { self.advance(); break; }
+                    if depth == 0 {
+                        self.advance();
+                        break;
+                    }
                 }
                 s.push(self.advance());
             } else {
                 // Double-quoted word: perform $ / [] / backslash substitution
                 match self.peek() {
-                    c if c == close => { self.advance(); break; }
+                    c if c == close => {
+                        self.advance();
+                        break;
+                    }
                     '\\' => {
                         self.advance();
                         if !self.is_at_end() {
@@ -1175,16 +1184,16 @@ impl<'a> ExprParser<'a> {
                             .filter(|c| **c == '\n')
                             .count();
                         // 括号内容的行 1 = 其 `[` 所在行：基 = 命令在**当前单元**的
-            // 绝对行。文件执行语境（TclEvalEx 逐命令，括号内容是独立
-            // 编译单元）保持树走旧口径（cur_cmd_line + line_offset）；
-            // 编译语境用 cur_cmd_line_abs（site.line——tclsh 编译单元的
-            // 行表 = 单元绝对行，单 Cmd token 表达式留在运行时求值器
-            // 时 site.line_rel 是括号内容相对行，不可用）。
-            let base = if self.interp.in_file_script {
-                (self.interp.cur_cmd_line + self.interp.line_offset).max(1)
-            } else {
-                self.interp.cur_cmd_line_abs.max(1)
-            };
+                        // 绝对行。文件执行语境（TclEvalEx 逐命令，括号内容是独立
+                        // 编译单元）保持树走旧口径（cur_cmd_line + line_offset）；
+                        // 编译语境用 cur_cmd_line_abs（site.line——tclsh 编译单元的
+                        // 行表 = 单元绝对行，单 Cmd token 表达式留在运行时求值器
+                        // 时 site.line_rel 是括号内容相对行，不可用）。
+                        let base = if self.interp.in_file_script {
+                            (self.interp.cur_cmd_line + self.interp.line_offset).max(1)
+                        } else {
+                            self.interp.cur_cmd_line_abs.max(1)
+                        };
                         let saved_offset = self.interp.line_offset;
                         self.interp.line_offset = base - 1 + bracket_line - 1;
                         let cmd = self.collect_bracket_command();
@@ -1320,12 +1329,7 @@ impl<'a> ExprParser<'a> {
                         ok = ok && i > 0;
                         break;
                     }
-                    if !(c.is_ascii_digit()
-                        || c == '-'
-                        || c == '+'
-                        || c == ' '
-                        || c == '\t')
-                    {
+                    if !(c.is_ascii_digit() || c == '-' || c == '+' || c == ' ' || c == '\t') {
                         ok = false;
                         break;
                     }
@@ -1348,11 +1352,17 @@ impl<'a> ExprParser<'a> {
         let parsed = (|| -> Result<()> {
             loop {
                 self.skip_whitespace();
-                if self.peek() == ')' { break; }
+                if self.peek() == ')' {
+                    break;
+                }
                 let arg = self.parse_ternary()?;
                 args.push(arg);
                 self.skip_whitespace();
-                if self.peek() == ',' { self.advance(); } else { break; }
+                if self.peek() == ',' {
+                    self.advance();
+                } else {
+                    break;
+                }
             }
             Ok(())
         })();
@@ -1412,7 +1422,9 @@ impl<'a> ExprParser<'a> {
         self.skip_whitespace();
         let op_chars: Vec<char> = op.chars().collect();
         if self.pos + op_chars.len() <= self.chars.len() {
-            let slice: String = self.chars[self.pos..self.pos + op_chars.len()].iter().collect();
+            let slice: String = self.chars[self.pos..self.pos + op_chars.len()]
+                .iter()
+                .collect();
             if slice == op {
                 self.pos += op_chars.len();
                 return true;
@@ -1451,11 +1463,7 @@ impl<'a> ExprParser<'a> {
 
     fn expect(&mut self, s: &str) -> Result<()> {
         if !self.match_op(s) {
-            Err(Error::syntax(
-                format!("expected '{}'", s),
-                0,
-                self.pos,
-            ))
+            Err(Error::syntax(format!("expected '{}'", s), 0, self.pos))
         } else {
             Ok(())
         }
@@ -1497,7 +1505,7 @@ impl<'a> ExprParser<'a> {
     /// `:` is not mistaken for the enclosing separator. A `:` that is part
     /// of a `::` namespace qualifier is never a stop token.
     fn skip_ternary_operand(&mut self) -> Result<()> {
-        let mut depth: i32 = 0;         // parenthesis depth
+        let mut depth: i32 = 0; // parenthesis depth
         let mut ternary_depth: i32 = 0; // nested ?: opened while skipping
 
         loop {
@@ -1531,7 +1539,10 @@ impl<'a> ExprParser<'a> {
 
             let c = self.peek();
             match c {
-                '(' => { self.advance(); depth += 1; }
+                '(' => {
+                    self.advance();
+                    depth += 1;
+                }
                 ')' => {
                     if depth <= 0 {
                         break; // unmatched — let caller handle
@@ -1552,17 +1563,12 @@ impl<'a> ExprParser<'a> {
                     self.pos = after;
                 }
                 '"' if self.raw_strings
-                    && rtcl_parser::rd::scan::raw_opener_at(
-                        self.chars.as_slice(),
-                        self.pos,
-                    )
-                    .is_some() =>
+                    && rtcl_parser::rd::scan::raw_opener_at(self.chars.as_slice(), self.pos)
+                        .is_some() =>
                 {
-                    let (hashes, open_len) = rtcl_parser::rd::scan::raw_opener_at(
-                        self.chars.as_slice(),
-                        self.pos,
-                    )
-                    .unwrap();
+                    let (hashes, open_len) =
+                        rtcl_parser::rd::scan::raw_opener_at(self.chars.as_slice(), self.pos)
+                            .unwrap();
                     self.pos = rtcl_parser::rd::scan::skip_raw_string(
                         self.chars.as_slice(),
                         self.pos,
@@ -1592,12 +1598,16 @@ impl<'a> ExprParser<'a> {
                         match self.advance() {
                             '{' => bdepth += 1,
                             '}' => bdepth -= 1,
-                            '\\' => { self.advance(); }
+                            '\\' => {
+                                self.advance();
+                            }
                             _ => {}
                         }
                     }
                 }
-                _ => { self.advance(); }
+                _ => {
+                    self.advance();
+                }
             }
         }
 
@@ -1628,7 +1638,8 @@ impl<'a> ExprParser<'a> {
                 for op in stop_ops {
                     let op_len = op.len();
                     if self.pos + op_len <= self.chars.len() {
-                        let slice: String = self.chars[self.pos..self.pos + op_len].iter().collect();
+                        let slice: String =
+                            self.chars[self.pos..self.pos + op_len].iter().collect();
                         if slice == *op {
                             return Ok(()); // don't consume the stop op
                         }
@@ -1638,7 +1649,10 @@ impl<'a> ExprParser<'a> {
 
             let c = self.peek();
             match c {
-                '(' => { self.advance(); depth += 1; }
+                '(' => {
+                    self.advance();
+                    depth += 1;
+                }
                 ')' => {
                     if depth <= 0 {
                         break; // unmatched — let caller handle
@@ -1659,17 +1673,12 @@ impl<'a> ExprParser<'a> {
                     self.pos = after;
                 }
                 '"' if self.raw_strings
-                    && rtcl_parser::rd::scan::raw_opener_at(
-                        self.chars.as_slice(),
-                        self.pos,
-                    )
-                    .is_some() =>
+                    && rtcl_parser::rd::scan::raw_opener_at(self.chars.as_slice(), self.pos)
+                        .is_some() =>
                 {
-                    let (hashes, open_len) = rtcl_parser::rd::scan::raw_opener_at(
-                        self.chars.as_slice(),
-                        self.pos,
-                    )
-                    .unwrap();
+                    let (hashes, open_len) =
+                        rtcl_parser::rd::scan::raw_opener_at(self.chars.as_slice(), self.pos)
+                            .unwrap();
                     self.pos = rtcl_parser::rd::scan::skip_raw_string(
                         self.chars.as_slice(),
                         self.pos,
@@ -1699,12 +1708,16 @@ impl<'a> ExprParser<'a> {
                         match self.advance() {
                             '{' => bdepth += 1,
                             '}' => bdepth -= 1,
-                            '\\' => { self.advance(); }
+                            '\\' => {
+                                self.advance();
+                            }
                             _ => {}
                         }
                     }
                 }
-                _ => { self.advance(); }
+                _ => {
+                    self.advance();
+                }
             }
         }
 
@@ -1720,12 +1733,20 @@ mod tests;
 /// so `-10 / 3 == -4`. Precondition: `b != 0`.
 pub(crate) fn floor_div(a: i64, b: i64) -> i64 {
     let q = a / b;
-    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+    if (a % b != 0) && ((a < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
 }
 
 /// Tcl integer modulo: result takes the sign of the divisor,
 /// so `-10 % 3 == 2` and `10 % -3 == -2`. Precondition: `b != 0`.
 pub(crate) fn floor_mod(a: i64, b: i64) -> i64 {
     let r = a % b;
-    if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r }
+    if r != 0 && ((r < 0) != (b < 0)) {
+        r + b
+    } else {
+        r
+    }
 }

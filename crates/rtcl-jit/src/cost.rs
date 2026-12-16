@@ -227,9 +227,7 @@ impl FnFeatures {
 /// both name-keyed and local-slot opcodes present in unfused `ByteCode`.
 fn op_stack_effect(op: &OpCode) -> (u32, u32) {
     match op {
-        OpCode::LoadLocal(_)
-        | OpCode::IncrLocal(_, _)
-        | OpCode::IncrLocalLocal(_, _) => (0, 1),
+        OpCode::LoadLocal(_) | OpCode::IncrLocal(_, _) | OpCode::IncrLocalLocal(_, _) => (0, 1),
         OpCode::StoreLocal(_) => (1, 1),
         OpCode::StoreLocalPop(_) => (1, 0),
         OpCode::IncrVarPop(_, _) | OpCode::IncrLocalPop(_, _) => (0, 0),
@@ -377,7 +375,9 @@ impl RuntimeProfile {
     pub fn record_wasm(&mut self, guard_fallbacks: u32, host_bounces: u32, backedges: u32) {
         self.calls = self.calls.saturating_add(1);
         self.wasm_calls = self.wasm_calls.saturating_add(1);
-        self.guard_fallbacks = self.guard_fallbacks.saturating_add(u64::from(guard_fallbacks));
+        self.guard_fallbacks = self
+            .guard_fallbacks
+            .saturating_add(u64::from(guard_fallbacks));
         self.host_bounces = self.host_bounces.saturating_add(u64::from(host_bounces));
         if backedges > 0 {
             let sample = u64::from(backedges) << 4;
@@ -485,15 +485,14 @@ impl CostOracle {
         };
 
         // 1. Interpreter per-call cost inside rtcl.wasm.
-        let interp_body = est_iters
-            .saturating_mul(
-                u64::from(features.total_ops)
-                    .saturating_mul(w.interp_op)
-                    .saturating_add(
-                        u64::from(features.host_fallback_ops + features.intra_module_calls)
-                            .saturating_mul(w.interp_host_call),
-                    ),
-            );
+        let interp_body = est_iters.saturating_mul(
+            u64::from(features.total_ops)
+                .saturating_mul(w.interp_op)
+                .saturating_add(
+                    u64::from(features.host_fallback_ops + features.intra_module_calls)
+                        .saturating_mul(w.interp_host_call),
+                ),
+        );
         let interp_cost = w.interp_entry.saturating_add(interp_body);
 
         // 2. Compiled Wasm per-call cost (incorporating observed guard fallbacks).
@@ -679,7 +678,13 @@ mod tests {
         let bc = compile_proc_body(&["x"], "return $x");
         let feat = FnFeatures::analyze(&bc, Some("id"), &[], true, None);
         let oracle = CostOracle::default();
-        let est = oracle.evaluate(&feat, &RuntimeProfile::default(), true, JitMode::Auto, false);
+        let est = oracle.evaluate(
+            &feat,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::Auto,
+            false,
+        );
         assert_eq!(
             est.recommended_tier,
             ExecTier::Interpret,
@@ -693,7 +698,13 @@ mod tests {
         let bc = compile_proc_body(&["s"], "string length [string trim $s]");
         let feat = FnFeatures::analyze(&bc, Some("slen"), &[], true, None);
         let oracle = CostOracle::default();
-        let est = oracle.evaluate(&feat, &RuntimeProfile::default(), true, JitMode::Auto, false);
+        let est = oracle.evaluate(
+            &feat,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::Auto,
+            false,
+        );
         assert_eq!(
             est.recommended_tier,
             ExecTier::Interpret,
@@ -716,7 +727,10 @@ mod tests {
         let mut prof = RuntimeProfile::default();
         prof.record_interp();
         let est_cold = oracle.evaluate(&feat, &prof, false, JitMode::Auto, false);
-        assert!(est_cold.should_compile, "loop proc should trigger compile: {est_cold:?}");
+        assert!(
+            est_cold.should_compile,
+            "loop proc should trigger compile: {est_cold:?}"
+        );
 
         // Once compiled: selects CallWasm.
         let est_hot = oracle.evaluate(&feat, &prof, true, JitMode::Auto, false);
@@ -731,10 +745,19 @@ mod tests {
             "if {$n <= 1} { return $n }; set a [fib [expr {$n - 1}]]; set b [fib [expr {$n - 2}]]; return [expr {$a + $b}]",
         );
         let feat = FnFeatures::analyze(&bc, Some("fib"), &[], true, None);
-        assert!(feat.self_recursive, "expected self_recursive detection: {feat:?}");
+        assert!(
+            feat.self_recursive,
+            "expected self_recursive detection: {feat:?}"
+        );
         assert!(feat.intra_module_calls >= 2);
         let oracle = CostOracle::default();
-        let est = oracle.evaluate(&feat, &RuntimeProfile::default(), true, JitMode::Auto, false);
+        let est = oracle.evaluate(
+            &feat,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::Auto,
+            false,
+        );
         assert_eq!(est.recommended_tier, ExecTier::CallWasm, "{est:?}");
     }
 
@@ -773,16 +796,25 @@ mod tests {
             "set a [helper1 $x]; set b [helper2 $a]; expr {$a + $b + $x * 2}",
         );
         let standalone = FnFeatures::analyze(&bc, Some("entry"), &[], true, None);
-        let bundled =
-            FnFeatures::analyze(&bc, Some("entry"), &["helper1", "helper2"], true, None);
+        let bundled = FnFeatures::analyze(&bc, Some("entry"), &["helper1", "helper2"], true, None);
         assert_eq!(standalone.intra_module_calls, 0);
         assert_eq!(bundled.intra_module_calls, 2);
 
         let oracle = CostOracle::default();
-        let est_single =
-            oracle.evaluate(&standalone, &RuntimeProfile::default(), true, JitMode::Auto, false);
-        let est_mod =
-            oracle.evaluate(&bundled, &RuntimeProfile::default(), true, JitMode::Auto, false);
+        let est_single = oracle.evaluate(
+            &standalone,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::Auto,
+            false,
+        );
+        let est_mod = oracle.evaluate(
+            &bundled,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::Auto,
+            false,
+        );
         assert!(
             est_mod.wasm_cost < est_single.wasm_cost,
             "module bundling must lower wasm_cost via direct calls: mod={} vs single={}",
@@ -796,8 +828,20 @@ mod tests {
         let bc = compile_proc_body(&["x"], "return $x");
         let feat = FnFeatures::analyze(&bc, Some("id"), &[], true, None);
         let oracle = CostOracle::default();
-        let fi = oracle.evaluate(&feat, &RuntimeProfile::default(), true, JitMode::ForceInterpret, false);
-        let fw = oracle.evaluate(&feat, &RuntimeProfile::default(), true, JitMode::ForceWasm, false);
+        let fi = oracle.evaluate(
+            &feat,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::ForceInterpret,
+            false,
+        );
+        let fw = oracle.evaluate(
+            &feat,
+            &RuntimeProfile::default(),
+            true,
+            JitMode::ForceWasm,
+            false,
+        );
         assert_eq!(fi.recommended_tier, ExecTier::Interpret);
         assert_eq!(fw.recommended_tier, ExecTier::CallWasm);
     }

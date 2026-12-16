@@ -162,7 +162,10 @@ pub(crate) fn owner_handle(interp: &Interp) -> OwnerHandle {
     } else {
         super::commands::interp_cmd::path_down(root, ptr).unwrap_or_default()
     };
-    OwnerHandle { id: interp.id, path }
+    OwnerHandle {
+        id: interp.id,
+        path,
+    }
 }
 
 /// 句柄解析：自 `current` 的树根按名字链下行，id 合缝才算在席。
@@ -208,7 +211,11 @@ pub(crate) fn schedule_event(
             EventKind::After => {
                 let id = el.next_event_id;
                 el.next_event_id += 1;
-                let fire_at_ms = if is_idle { 0 } else { now_ms(interp) + delay_ms };
+                let fire_at_ms = if is_idle {
+                    0
+                } else {
+                    now_ms(interp) + delay_ms
+                };
                 (id, fire_at_ms)
             }
             EventKind::Channel { .. } => {
@@ -237,7 +244,10 @@ pub(crate) fn cancel_by_id(interp: &Interp, id: u64) -> bool {
     let mine = interp.id;
     EVENT_LOOP.with(|el| {
         let mut el = el.borrow_mut();
-        let hit = el.queue.iter().any(|ev| ev.visible() && ev.id == id && ev.owner.id == mine);
+        let hit = el
+            .queue
+            .iter()
+            .any(|ev| ev.visible() && ev.id == id && ev.owner.id == mine);
         el.queue.retain(|ev| !(ev.id == id && ev.owner.id == mine));
         if let Some(b) = el.batch.as_mut() {
             b.retain(|ev| !(ev.id == id && ev.owner.id == mine));
@@ -256,7 +266,8 @@ pub(crate) fn cancel_by_script(interp: &Interp, script: &str) -> bool {
             .queue
             .iter()
             .any(|ev| ev.visible() && ev.script == script && ev.owner.id == mine);
-        el.queue.retain(|ev| !(ev.script == script && ev.owner.id == mine));
+        el.queue
+            .retain(|ev| !(ev.script == script && ev.owner.id == mine));
         if let Some(b) = el.batch.as_mut() {
             b.retain(|ev| !(ev.script == script && ev.owner.id == mine));
         }
@@ -304,7 +315,14 @@ pub(crate) fn info_lookup(interp: &Interp, id: u64) -> Option<(String, bool, u8,
                     .find(|ev| ev.id == id && ev.owner.id == mine && ev.visible());
             }
         }
-        found.map(|ev| (ev.script.clone(), ev.is_idle, ev.info_domain, ev.info_abs_us))
+        found.map(|ev| {
+            (
+                ev.script.clone(),
+                ev.is_idle,
+                ev.info_domain,
+                ev.info_abs_us,
+            )
+        })
     })
 }
 
@@ -313,7 +331,9 @@ pub(crate) fn has_visible_events_for(interp: &Interp) -> bool {
     let mine = interp.id;
     EVENT_LOOP.with(|el| {
         let el = el.borrow();
-        el.queue.iter().any(|ev| ev.visible() && ev.owner.id == mine)
+        el.queue
+            .iter()
+            .any(|ev| ev.visible() && ev.owner.id == mine)
             || el
                 .batch
                 .as_ref()
@@ -344,15 +364,16 @@ pub(crate) fn has_idle_events_any() -> bool {
 /// 线程队列里下一到期可见事件的绝对时刻（全部 interp 的计时器一并
 /// 计——oracle notifier 的 maxBlockTime 律）；None = 只有 idle 或无。
 pub(crate) fn next_fire_ms(interp: &Interp) -> Option<u64> {
-    EVENT_LOOP.with(|el| {
-        el.borrow()
-            .queue
-            .iter()
-            .filter(|ev| ev.visible() && !ev.is_idle)
-            .map(|ev| ev.fire_at_ms)
-            .min()
-    })
-    .map(|fire_at| fire_at.saturating_sub(now_ms(interp)))
+    EVENT_LOOP
+        .with(|el| {
+            el.borrow()
+                .queue
+                .iter()
+                .filter(|ev| ev.visible() && !ev.is_idle)
+                .map(|ev| ev.fire_at_ms)
+                .min()
+        })
+        .map(|fire_at| fire_at.saturating_sub(now_ms(interp)))
 }
 
 // ── vwait 停止旗（线程级；旗随队列走）──────────────────────────
@@ -366,7 +387,10 @@ pub(crate) fn stop_push(current: &Interp) -> (String, Option<StopEntry>, bool) {
         el.vwait_seq = seq.wrapping_add(1);
         let saved_hit = el.stop_hit;
         let flag = format!("::__rtcl_vwait_fired_{}", seq);
-        let saved = el.stop.replace(StopEntry { owner_id: current.id, name: flag.clone() });
+        let saved = el.stop.replace(StopEntry {
+            owner_id: current.id,
+            name: flag.clone(),
+        });
         el.stop_hit = false;
         (flag, saved, saved_hit)
     })
@@ -395,7 +419,10 @@ pub(crate) fn stop_check(owner_id: u64, interp: &Interp) {
         let mut el = el.borrow_mut();
         if let Some(s) = el.stop.as_ref() {
             if s.owner_id == owner_id
-                && interp.get_var(&s.name).map(|v| v.as_str() == "1").unwrap_or(false)
+                && interp
+                    .get_var(&s.name)
+                    .map(|v| v.as_str() == "1")
+                    .unwrap_or(false)
             {
                 el.stop_hit = true;
             }
@@ -411,9 +438,10 @@ pub(crate) fn stop_fired(current: &Interp) -> bool {
             return true;
         }
         match el.stop.as_ref() {
-            Some(s) if s.owner_id == current.id => {
-                current.get_var(&s.name).map(|v| v.as_str() == "1").unwrap_or(false)
-            }
+            Some(s) if s.owner_id == current.id => current
+                .get_var(&s.name)
+                .map(|v| v.as_str() == "1")
+                .unwrap_or(false),
             _ => false,
         }
     })
@@ -457,7 +485,10 @@ fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> b
     let mut did = false;
     for h in handles {
         if h.id == interp.id {
-            if super::commands::event::drain_pending_background_errors(interp, errors.as_deref_mut()) {
+            if super::commands::event::drain_pending_background_errors(
+                interp,
+                errors.as_deref_mut(),
+            ) {
                 did = true;
             }
         } else {
@@ -470,7 +501,10 @@ fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> b
             let root_mut = unsafe { &mut *root };
             let mut local_did = false;
             let _ = super::commands::interp_cmd::with_child_names(root_mut, &h.path, |owner| {
-                if super::commands::event::drain_pending_background_errors(owner, errors.as_deref_mut()) {
+                if super::commands::event::drain_pending_background_errors(
+                    owner,
+                    errors.as_deref_mut(),
+                ) {
                     local_did = true;
                 }
             });
@@ -491,7 +525,15 @@ pub(crate) fn enqueue_channel_event(
     dir: Option<u8>,
     invocation: String,
 ) -> u64 {
-    schedule_event(interp, 0, invocation, false, 0, 0, EventKind::Channel { chan, dir })
+    schedule_event(
+        interp,
+        0,
+        invocation,
+        false,
+        0,
+        0,
+        EventKind::Channel { chan, dir },
+    )
 }
 
 /// 从线程队列把到期事件取成快照批（X13/timer-5.1/8.3：仅到期者——
@@ -501,19 +543,18 @@ pub(crate) fn enqueue_channel_event(
 fn take_due_batch(idle_only: bool, now: u64) {
     EVENT_LOOP.with(|el| {
         let mut el = el.borrow_mut();
-        let (due, rest): (Vec<OwnedEvent>, Vec<OwnedEvent>) =
-            std::mem::take(&mut el.queue)
-                .into_iter()
-                .partition(|ev| match ev.kind {
-                    EventKind::After => {
-                        if idle_only {
-                            ev.is_idle
-                        } else {
-                            ev.is_idle || ev.fire_at_ms <= now
-                        }
+        let (due, rest): (Vec<OwnedEvent>, Vec<OwnedEvent>) = std::mem::take(&mut el.queue)
+            .into_iter()
+            .partition(|ev| match ev.kind {
+                EventKind::After => {
+                    if idle_only {
+                        ev.is_idle
+                    } else {
+                        ev.is_idle || ev.fire_at_ms <= now
                     }
-                    EventKind::Channel { .. } => !idle_only,
-                });
+                }
+                EventKind::Channel { .. } => !idle_only,
+            });
         el.queue = rest;
         // 重入泵送（事件处理器内 update/vwait——io-54.1 递归事件环钉
         // 形）：合并进在途批（外层趟的未派发残余保序留存，两级一并按
@@ -565,11 +606,7 @@ fn batch_pick(idle_only: bool, now: u64) -> Option<OwnedEvent> {
 }
 
 /// 在所有者上触发一个事件（本/跨 interp 同一体）。返回是否错误。
-fn fire_owned(
-    owner: &mut Interp,
-    ev: &OwnedEvent,
-    mut errors: Option<&mut Vec<String>>,
-) -> bool {
+fn fire_owned(owner: &mut Interp, ev: &OwnedEvent, mut errors: Option<&mut Vec<String>>) -> bool {
     let suffix = match ev.kind {
         EventKind::After => Some("\n    (\"after\" script)"),
         EventKind::Channel { .. } => None,
@@ -612,7 +649,9 @@ pub(crate) fn process_events(
 
     take_due_batch(idle_only, now);
     loop {
-        let Some(ev) = batch_pick(idle_only, now) else { break };
+        let Some(ev) = batch_pick(idle_only, now) else {
+            break;
+        };
 
         // 本 interp 快路径（所有者 = 调用者）。通道事件在席复核：同趟
         // 更早求值的事件可能已把通道关掉（close 面——静默跳过，与旧
@@ -666,26 +705,24 @@ pub(crate) fn process_events(
         // with_child 摘出所有者（含 owner == 根时直呼 f——空链），
         // 求值期不重入其它解释器求值路径（分派单点）。
         let root_mut = unsafe { &mut *root };
-        let wc_result = super::commands::interp_cmd::with_child_names(
-            root_mut,
-            &ev.owner.path,
-            |owner| {
-            // 通道事件在席复核：入队→分派之间通道可能已被关
-            // （close 面——静默跳过）。
-            if let EventKind::Channel { chan, .. } = &ev.kind {
-                if !owner.channels.contains(chan) {
-                    return;
+        let wc_result =
+            super::commands::interp_cmd::with_child_names(root_mut, &ev.owner.path, |owner| {
+                // 通道事件在席复核：入队→分派之间通道可能已被关
+                // （close 面——静默跳过）。
+                if let EventKind::Channel { chan, .. } = &ev.kind {
+                    if !owner.channels.contains(chan) {
+                        return;
+                    }
                 }
-            }
-            fired += 1;
-            fire_owned(owner, &ev, errors.as_deref_mut());
-            // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
-            // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
-            // 由本泵出场收口）。
-            if let Some(code) = owner.pending_exit.take() {
-                exited = Some(code);
-            }
-        });
+                fired += 1;
+                fire_owned(owner, &ev, errors.as_deref_mut());
+                // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
+                // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
+                // 由本泵出场收口）。
+                if let Some(code) = owner.pending_exit.take() {
+                    exited = Some(code);
+                }
+            });
         // with_child 解析在分派前已过句柄合缝（resolve_owner）；此处的
         // Err 只剩重命名竞态面——事件按句柄失效自弃（不计数）。
         let _ = wc_result;
@@ -710,7 +747,10 @@ pub(crate) fn process_events(
             EventKind::Channel { .. } => !idle_only,
         })
     });
-    if !has_due && !(stop_on_hit && stop_fired(interp)) && drain_bg_idle(interp, errors.as_deref_mut()) {
+    if !has_due
+        && !(stop_on_hit && stop_fired(interp))
+        && drain_bg_idle(interp, errors.as_deref_mut())
+    {
         fired += 1;
     }
 
@@ -749,9 +789,21 @@ mod tests {
         let mut c = Interp::new();
         let cid = c.eval("after 100000 {set b 1}").unwrap();
         let mid = m.eval("after 100000 {set a 1}").unwrap();
-        assert!(!m.eval("after info").unwrap().as_str().contains(cid.as_str()));
-        assert!(m.eval("after info").unwrap().as_str().contains(mid.as_str()));
-        assert!(c.eval("after info").unwrap().as_str().contains(cid.as_str()));
+        assert!(!m
+            .eval("after info")
+            .unwrap()
+            .as_str()
+            .contains(cid.as_str()));
+        assert!(m
+            .eval("after info")
+            .unwrap()
+            .as_str()
+            .contains(mid.as_str()));
+        assert!(c
+            .eval("after info")
+            .unwrap()
+            .as_str()
+            .contains(cid.as_str()));
         // 查他人 id = 事件不存在（assocPtr 视图律）。
         assert!(m.eval(&format!("after info {}", cid.as_str())).is_err());
     }

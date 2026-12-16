@@ -11,9 +11,9 @@
 //! Zero dependencies — this crate is the shared bridge between the front-end
 //! (parser/compiler) and the back-end (VM executor).
 
-pub mod opcode;
 pub mod bytecode;
+pub mod opcode;
 pub mod opspec;
 
-pub use opcode::{OpCode, CmdId};
 pub use bytecode::{ByteCode, CmdSite, SrcSpan};
+pub use opcode::{CmdId, OpCode};

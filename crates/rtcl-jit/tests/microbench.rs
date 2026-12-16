@@ -52,9 +52,18 @@ fn per_proc_compile_latency() {
 
     let bodies: &[(&str, &str)] = &[
         ("trivial  (return 42)", "return 42"),
-        ("arith    (sum loop)", "set s 0\nfor {set i 0} {$i < 100000} {incr i} {set s [expr {$s + $i * 2}]}\nputs $s"),
-        ("fib      (proc body)", "if {$n < 2} {return $n}\nexpr {[fib [expr {$n - 1}]] + [fib [expr {$n - 2}]]}"),
-        ("stringy  (concat/lindex)", "set l [list a b c]\nset r {}\nforeach x $l {append r $x-x}\nreturn $r"),
+        (
+            "arith    (sum loop)",
+            "set s 0\nfor {set i 0} {$i < 100000} {incr i} {set s [expr {$s + $i * 2}]}\nputs $s",
+        ),
+        (
+            "fib      (proc body)",
+            "if {$n < 2} {return $n}\nexpr {[fib [expr {$n - 1}]] + [fib [expr {$n - 2}]]}",
+        ),
+        (
+            "stringy  (concat/lindex)",
+            "set l [list a b c]\nset r {}\nforeach x $l {append r $x-x}\nreturn $r",
+        ),
     ];
     for (name, src) in bodies {
         let src: &'static str = Box::leak(src.to_string().into_boxed_str());
@@ -72,9 +81,14 @@ fn per_proc_compile_latency() {
     });
 
     // 引擎侧：wasmi 编译 + 实例化（~600 指令模块 ≈ arith_loop lower 产物）
-    for (label, size) in [("wasmi compile  600-op mod", 600), ("wasmi compile 2000-op mod", 2000)] {
+    for (label, size) in [
+        ("wasmi compile  600-op mod", 600),
+        ("wasmi compile 2000-op mod", 2000),
+    ] {
         let bytes = fat_loop_module(size);
-        bench(label, 200, || wasmi::Module::new(&wasmi::Engine::default(), &bytes).expect("w"));
+        bench(label, 200, || {
+            wasmi::Module::new(&wasmi::Engine::default(), &bytes).expect("w")
+        });
     }
     let bytes = fat_loop_module(600);
     bench("wasmi Module+instantiate 600-op", 200, || {
@@ -82,7 +96,9 @@ fn per_proc_compile_latency() {
         let module = wasmi::Module::new(&engine, &bytes).expect("w");
         let mut store = wasmi::Store::new(&engine, ());
         let linker = <wasmi::Linker<()>>::new(&engine);
-        linker.instantiate_and_start(&mut store, &module).expect("inst")
+        linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("inst")
     });
     println!("(all reps release-mode, best-effort single-thread)");
 }

@@ -1,12 +1,12 @@
 use super::*;
 
 mod basic;
-mod jimtcl;
+mod braces;
+mod cmd_sub;
+mod cursor;
 mod edge_cases;
 mod escape;
-mod braces;
-mod variables;
-mod cmd_sub;
-mod tokens;
-mod cursor;
+mod jimtcl;
 mod raw_strings;
+mod tokens;
+mod variables;

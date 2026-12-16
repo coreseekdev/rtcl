@@ -29,17 +29,17 @@ rtcl_jit::export_wasm_abi!();
 
 // ── JS 面（浏览器 / Node；wasm32-unknown-unknown + native 测试宿主）──────
 #[cfg(not(target_os = "wasi"))]
-mod js_command;
+mod clock;
 #[cfg(not(target_os = "wasi"))]
 mod fs_bridge;
 #[cfg(not(target_os = "wasi"))]
-mod clock;
-#[cfg(not(target_os = "wasi"))]
-mod output;
-#[cfg(not(target_os = "wasi"))]
 pub mod jit_abi;
 #[cfg(not(target_os = "wasi"))]
+mod js_command;
+#[cfg(not(target_os = "wasi"))]
 pub mod js_string;
+#[cfg(not(target_os = "wasi"))]
+mod output;
 
 // ── WASI 面（wasm32-wasip1；原 rtcl-wasi）───────────────────────────────
 #[cfg(target_os = "wasi")]
@@ -48,11 +48,11 @@ mod wasi_abi;
 mod wasi_host;
 
 #[cfg(not(target_os = "wasi"))]
-use wasm_bindgen::prelude::*;
-#[cfg(not(target_os = "wasi"))]
 use rtcl_core::Interp;
 #[cfg(not(target_os = "wasi"))]
 use rtcl_vm::interp::commands::dynmod::DynAbi;
+#[cfg(not(target_os = "wasi"))]
+use wasm_bindgen::prelude::*;
 
 #[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
@@ -112,7 +112,9 @@ mod rtcl_handle {
             // The interpreter carries its own instance id: the JS dispatch
             // bridge finds its callbacks by it, not by anything a script says.
             handle.interp.set_host_instance_id(handle.id);
-            handle.interp.register_command("_js_dispatch", js_command::js_dispatch_cmd);
+            handle
+                .interp
+                .register_command("_js_dispatch", js_command::js_dispatch_cmd);
             handle.interp.set_clock(Box::new(clock::JsClock));
             // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
             // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),
@@ -171,7 +173,11 @@ mod rtcl_handle {
         }
 
         /// Register a JavaScript function as a Tcl command.
-        pub fn register_command(&mut self, name: &str, callback: js_sys::Function) -> Result<(), JsValue> {
+        pub fn register_command(
+            &mut self,
+            name: &str,
+            callback: js_sys::Function,
+        ) -> Result<(), JsValue> {
             if rtcl_vm::interp::jit_call_in_flight() {
                 return Err(JsValue::from_str(
                     "reentrant registration during JIT call is not supported",
@@ -198,7 +204,11 @@ mod rtcl_handle {
             clippy::needless_pass_by_value,
             reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
         )]
-        pub fn register_module(&mut self, name: &str, exports: js_sys::Object) -> Result<(), JsValue> {
+        pub fn register_module(
+            &mut self,
+            name: &str,
+            exports: js_sys::Object,
+        ) -> Result<(), JsValue> {
             if rtcl_vm::interp::jit_call_in_flight() {
                 return Err(JsValue::from_str(
                     "reentrant registration during JIT call is not supported",
@@ -225,11 +235,10 @@ mod rtcl_handle {
                 // (`::name::cmd`, installed by `load`); the second is a slot
                 // the bridge ignores.
                 self.interp.hide_command(&internal);
-                commands.push((fname, vec![
-                    "_js_dispatch".to_string(),
-                    self.id.to_string(),
-                    internal,
-                ]));
+                commands.push((
+                    fname,
+                    vec!["_js_dispatch".to_string(), self.id.to_string(), internal],
+                ));
             }
             if commands.is_empty() {
                 return Err(JsValue::from_str(
@@ -237,7 +246,13 @@ mod rtcl_handle {
                 ));
             }
             // v2 协议（列表值单词 + 前置词数）——二进制/Unicode 安全
-            self.interp.register_dyn_module_v2(name, rtcl_vm::interp::commands::dynmod::DynModuleDef { commands, abi: DynAbi::V2List });
+            self.interp.register_dyn_module_v2(
+                name,
+                rtcl_vm::interp::commands::dynmod::DynModuleDef {
+                    commands,
+                    abi: DynAbi::V2List,
+                },
+            );
             Ok(())
         }
 
@@ -273,7 +288,11 @@ mod rtcl_handle {
                     "reentrant unregistration during JIT call is not supported",
                 ));
             }
-            Ok(js_command::unregister_js_command(&mut self.interp, self.id, name))
+            Ok(js_command::unregister_js_command(
+                &mut self.interp,
+                self.id,
+                name,
+            ))
         }
 
         /// Tcl reader check: is `code` a complete script (braces, quotes and
@@ -307,7 +326,11 @@ mod rtcl_handle {
         /// hosts call it before each top-level `exec`. Waiting (`vwait`,
         /// `update`, timers) does not spend steps.
         pub fn set_step_budget(&mut self, steps: u32) {
-            self.interp.set_max_steps(if steps == 0 { None } else { Some(u64::from(steps)) });
+            self.interp.set_max_steps(if steps == 0 {
+                None
+            } else {
+                Some(u64::from(steps))
+            });
         }
 
         /// Bound recursion and script re-entry: proc calls, and the re-entry
@@ -399,7 +422,11 @@ mod native_tests {
         // 的非 wasm stub 对 JsValue 构造一律 panic，与本 crate 其余
         // js_sys 路径一致）。
         assert_eq!(
-            handle.interp().eval("hj_double 21").expect("eval").to_string(),
+            handle
+                .interp()
+                .eval("hj_double 21")
+                .expect("eval")
+                .to_string(),
             "42"
         );
     }
@@ -426,11 +453,9 @@ mod native_tests {
     #[test]
     fn native_registration_is_isolated_from_js_bridge() {
         let mut handle = RtclHandle::new().expect("handle");
-        handle
-            .interp()
-            .register_command("mk", |_interp, args| {
-                Ok(Value::from_str(&format!("native<{}>", args[1].as_str())))
-            });
+        handle.interp().register_command("mk", |_interp, args| {
+            Ok(Value::from_str(&format!("native<{}>", args[1].as_str())))
+        });
         assert_eq!(
             handle.interp().eval("mk x").expect("eval").to_string(),
             "native<x>"

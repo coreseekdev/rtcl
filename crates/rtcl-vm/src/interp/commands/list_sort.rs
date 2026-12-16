@@ -1,18 +1,35 @@
 //! List search and sort commands: lsearch, lsort.
 
 use crate::error::{Error, Result};
+use crate::interp::error_code as ec;
 use crate::interp::{glob_match, Interp};
 use crate::value::Value;
-use crate::interp::error_code as ec;
 
 /// The lsearch option table, in tclsh 8.6.17's order. `-bool`, `-command`
 /// and `-stride` are rtcl extensions: accepted (and prefix-matched), but
 /// matching tclsh they never appear in the bad-option error message.
 const LSEARCH_OPTIONS: [&str; 21] = [
-    "-all", "-ascii", "-bisect", "-bool", "-command", "-decreasing",
-    "-dictionary", "-exact", "-glob", "-increasing", "-index", "-inline",
-    "-integer", "-nocase", "-not", "-real", "-regexp", "-sorted", "-start",
-    "-stride", "-subindices",
+    "-all",
+    "-ascii",
+    "-bisect",
+    "-bool",
+    "-command",
+    "-decreasing",
+    "-dictionary",
+    "-exact",
+    "-glob",
+    "-increasing",
+    "-index",
+    "-inline",
+    "-integer",
+    "-nocase",
+    "-not",
+    "-real",
+    "-regexp",
+    "-sorted",
+    "-start",
+    "-stride",
+    "-subindices",
 ];
 
 /// The documented (tclsh 9.1) option list, for error messages.
@@ -38,9 +55,12 @@ fn lsearch_option_list() -> String {
 }
 
 pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    use super::list::{bad_index, parse_tcl_index, set_error_code, strict_list, tcl_err, tcl_get_int, trim_tcl_space, scan_tcl_int};
-    use crate::value::SeriesRep;
+    use super::list::{
+        bad_index, parse_tcl_index, scan_tcl_int, set_error_code, strict_list, tcl_err,
+        tcl_get_int, trim_tcl_space,
+    };
     use crate::value::is_tcl_space;
+    use crate::value::SeriesRep;
     use std::cmp::Ordering;
 
     /// lsearch source: ordinary list or lazy lseq series.  All option
@@ -185,12 +205,19 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let opt: &str = if let Some(exact) = LSEARCH_OPTIONS.iter().find(|o| **o == arg) {
             exact
         } else {
-            let cands: Vec<&str> =
-                LSEARCH_OPTIONS.iter().copied().filter(|o| o.starts_with(arg)).collect();
+            let cands: Vec<&str> = LSEARCH_OPTIONS
+                .iter()
+                .copied()
+                .filter(|o| o.starts_with(arg))
+                .collect();
             match cands.len() {
                 1 => cands[0],
                 _ => {
-                    let kind = if cands.is_empty() { "bad option" } else { "ambiguous option" };
+                    let kind = if cands.is_empty() {
+                        "bad option"
+                    } else {
+                        "ambiguous option"
+                    };
                     set_error_code(interp, ec::TCL_LOOKUP_INDEX_OPTION);
                     return Err(tcl_err(format!(
                         "{} \"{}\": {}",
@@ -252,7 +279,9 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-stride" => {
                 if i > args.len() - 4 {
                     set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
-                    return Err(tcl_err("\"-stride\" option must be followed by stride length"));
+                    return Err(tcl_err(
+                        "\"-stride\" option must be followed by stride length",
+                    ));
                 }
                 i += 1;
                 let Some(w) = tcl_get_int(args[i].as_str()) else {
@@ -291,8 +320,15 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     #[cfg(feature = "regexp")]
     let re = if mode == Mode::Regexp {
         Some(
-            super::regexp_cmds::compile_engine_cached(interp, pat_val.as_str(), nocase, false, false, false)
-                .map_err(tcl_err)?,
+            super::regexp_cmds::compile_engine_cached(
+                interp,
+                pat_val.as_str(),
+                nocase,
+                false,
+                false,
+                false,
+            )
+            .map_err(tcl_err)?,
         )
     } else {
         None
@@ -381,7 +417,10 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let real_of = |item: &Value| -> Result<f64> {
         parse_tcl_double(item.as_str()).ok_or_else(|| {
-            tcl_err(format!("expected floating-point number but got \"{}\"", item.as_str()))
+            tcl_err(format!(
+                "expected floating-point number but got \"{}\"",
+                item.as_str()
+            ))
         })
     };
 
@@ -473,7 +512,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 select_from_sublist(interp, &list.get(ui), &index_specs)?
             };
             let mut m = if let Some(ref cmd) = command {
-// perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
+                // perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
                 let script = format!(
                     "{} {} {}",
                     cmd,
@@ -508,9 +547,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         #[cfg(feature = "regexp")]
                         {
                             re.as_ref()
-                                .map(|eng| {
-                                    eng.is_match(item.as_str())
-                                })
+                                .map(|eng| eng.is_match(item.as_str()))
                                 .unwrap_or(false)
                         }
                         #[cfg(not(feature = "regexp"))]
@@ -579,7 +616,11 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str(""));
     }
     if subindices {
-        return select_from_sublist(interp, &list.get((index + group_offset) as usize), index_specs);
+        return select_from_sublist(
+            interp,
+            &list.get((index + group_offset) as usize),
+            index_specs,
+        );
     }
     if stride > 1 {
         let ui = index as usize;
@@ -618,16 +659,28 @@ enum Key {
 
 impl Key {
     fn as_str(&self) -> &str {
-        match self { Key::Str(s) => s, _ => unreachable!("string key expected") }
+        match self {
+            Key::Str(s) => s,
+            _ => unreachable!("string key expected"),
+        }
     }
     fn as_wide(&self) -> i64 {
-        match self { Key::Wide(n) => *n, _ => unreachable!("integer key expected") }
+        match self {
+            Key::Wide(n) => *n,
+            _ => unreachable!("integer key expected"),
+        }
     }
     fn as_real(&self) -> f64 {
-        match self { Key::Real(f) => *f, _ => unreachable!("real key expected") }
+        match self {
+            Key::Real(f) => *f,
+            _ => unreachable!("real key expected"),
+        }
     }
     fn as_obj(&self) -> &Value {
-        match self { Key::Obj(v) => v, _ => unreachable!("object key expected") }
+        match self {
+            Key::Obj(v) => v,
+            _ => unreachable!("object key expected"),
+        }
     }
 }
 
@@ -657,8 +710,18 @@ struct SortState {
 }
 
 const LSORT_OPTIONS: [&str; 12] = [
-    "-ascii", "-command", "-decreasing", "-dictionary", "-increasing",
-    "-index", "-indices", "-integer", "-nocase", "-real", "-stride", "-unique",
+    "-ascii",
+    "-command",
+    "-decreasing",
+    "-dictionary",
+    "-increasing",
+    "-index",
+    "-indices",
+    "-integer",
+    "-nocase",
+    "-real",
+    "-stride",
+    "-unique",
 ];
 
 fn option_must_be() -> String {
@@ -724,7 +787,10 @@ fn validate_index_spec(interp: &mut Interp, s: &str) -> Result<IndexSpec> {
     // select an element from any list" with a glued INDEXOUTOFRANGE).
     let reject = |interp: &mut Interp, s: &str| -> Result<IndexSpec> {
         super::list::set_error_code(interp, ec::TCL_VALUE_INDEX_OUTOFRANGE);
-        Err(super::list::tcl_err(format!("index \"{}\" out of range", s)))
+        Err(super::list::tcl_err(format!(
+            "index \"{}\" out of range",
+            s
+        )))
     };
     // TclGetIntForIndex grammar: integer?[+-]integer? or end?[+-]integer?
     let t = super::list::trim_tcl_space(s);
@@ -738,10 +804,7 @@ fn validate_index_spec(interp: &mut Interp, s: &str) -> Result<IndexSpec> {
     if let Some((first, used)) = super::list::scan_tcl_int(t) {
         let rest = &t[used..];
         let rb = rest.as_bytes();
-        if rb.len() >= 2
-            && (rb[0] == b'+' || rb[0] == b'-')
-            && !is_tcl_space(rb[1])
-        {
+        if rb.len() >= 2 && (rb[0] == b'+' || rb[0] == b'-') && !is_tcl_space(rb[1]) {
             if let Some(second) = super::list::tcl_get_int(&rest[1..]) {
                 let n = if rb[0] == b'+' {
                     first.saturating_add(second)
@@ -761,8 +824,7 @@ fn validate_index_spec(interp: &mut Interp, s: &str) -> Result<IndexSpec> {
         } else {
             let rb = rest.as_bytes();
             if rb[0] == b'+' || rb[0] == b'-' {
-                super::list::tcl_get_int(&rest[1..])
-                    .map(|v| if rb[0] == b'-' { -v } else { v })
+                super::list::tcl_get_int(&rest[1..]).map(|v| if rb[0] == b'-' { -v } else { v })
             } else {
                 None
             }
@@ -785,7 +847,10 @@ fn select_from_sublist(interp: &mut Interp, obj: &Value, specs: &[IndexSpec]) ->
         let idx = spec.decode(elems.len() as i64 - 1);
         if idx < 0 {
             super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_INDEXFAILED);
-            let off = match spec { IndexSpec::End(o) => -*o, IndexSpec::Plain(_) => 0 };
+            let off = match spec {
+                IndexSpec::End(o) => -*o,
+                IndexSpec::Plain(_) => 0,
+            };
             return Err(super::list::tcl_err(format!(
                 "element end-{} missing from sublist \"{}\"",
                 off,
@@ -976,7 +1041,10 @@ fn sort_compare(
                 Ok(v) => match v.as_int() {
                     Some(n) => n,
                     None => {
-                        super::list::set_error_code(interp, ec::TCL_OPERATION_LSORT_COMPARISONFAILED);
+                        super::list::set_error_code(
+                            interp,
+                            ec::TCL_OPERATION_LSORT_COMPARISONFAILED,
+                        );
                         st.error = Some(super::list::tcl_err(
                             "-compare command returned non-integer result",
                         ));
@@ -993,7 +1061,11 @@ fn sort_compare(
             }
         }
     };
-    if st.increasing { order } else { -order }
+    if st.increasing {
+        order
+    } else {
+        -order
+    }
 }
 
 /// MergeLists, ported from tclCmdIL.c: on `cmp > 0` the right run supplies
@@ -1098,11 +1170,12 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match matches.as_slice() {
                 [only] => *only,
                 _ => {
-                    let kind = if matches.is_empty() { "bad option" } else { "ambiguous option" };
-                    super::list::set_error_code(
-                        interp,
-                        &ec::lookup_index_option(&name),
-                    );
+                    let kind = if matches.is_empty() {
+                        "bad option"
+                    } else {
+                        "ambiguous option"
+                    };
+                    super::list::set_error_code(interp, &ec::lookup_index_option(&name));
                     return Err(super::list::tcl_err(format!(
                         "{} \"{}\": {}",
                         kind,
@@ -1197,17 +1270,27 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // every element.  Only the option shapes whose order equals the
     // sequence order are eligible; -ascii/-dictionary/-index/-stride/
     // -command still need the general sort.
-    if !group && index_specs.is_empty() && command_value.is_none()
+    if !group
+        && index_specs.is_empty()
+        && command_value.is_none()
         && matches!(mode, SortMode::Integer | SortMode::Real)
     {
         if let Some(s) = args[args.len() - 1].series() {
             if s.len <= 0 {
                 return Ok(Value::from_list(&[]));
             }
-            let asc = if s.is_double { s.dstep >= 0.0 } else { s.step >= 0 };
+            let asc = if s.is_double {
+                s.dstep >= 0.0
+            } else {
+                s.step >= 0
+            };
             let want_asc = !decreasing;
             let already = asc == want_asc;
-            let constant = if s.is_double { s.dstep == 0.0 } else { s.step == 0 };
+            let constant = if s.is_double {
+                s.dstep == 0.0
+            } else {
+                s.step == 0
+            };
             if unique && constant {
                 if indices {
                     return Ok(Value::from_int(0));
@@ -1251,7 +1334,11 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "list size must be a multiple of the stride length",
         ));
     }
-    let effective_len = if group { list.len() / group_size as usize } else { list.len() };
+    let effective_len = if group {
+        list.len() / group_size as usize
+    } else {
+        list.len()
+    };
 
     // With -stride, the leading -index value selects the in-group offset to
     // sort by; the rest index within each element.
@@ -1330,7 +1417,11 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Payload::Obj(list[idx].clone())
         };
 
-        arena.push(SortElement { key, payload, next: None });
+        arena.push(SortElement {
+            key,
+            payload,
+            next: None,
+        });
         let mut cur = arena.len() - 1;
         let mut j = 0;
         while j < NUM_LISTS && sublists[j].is_some() {
@@ -1398,7 +1489,9 @@ mod tests {
     #[test]
     fn test_lsearch_nocase_glob() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsearch -nocase -glob {Hello World Foo} w*").unwrap();
+        let r = interp
+            .eval("lsearch -nocase -glob {Hello World Foo} w*")
+            .unwrap();
         assert_eq!(r.as_str(), "1");
     }
 
@@ -1415,7 +1508,9 @@ mod tests {
     #[test]
     fn test_lsearch_regexp() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"lsearch -regexp {abc def 123} {^\d+$}"#).unwrap();
+        let r = interp
+            .eval(r#"lsearch -regexp {abc def 123} {^\d+$}"#)
+            .unwrap();
         assert_eq!(r.as_str(), "2");
     }
 
@@ -1423,7 +1518,9 @@ mod tests {
     #[test]
     fn test_lsearch_regexp_all_inline() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"lsearch -all -inline -regexp {abc def 123} {[a-z]+}"#).unwrap();
+        let r = interp
+            .eval(r#"lsearch -all -inline -regexp {abc def 123} {[a-z]+}"#)
+            .unwrap();
         assert_eq!(r.as_str(), "abc def");
     }
 
@@ -1431,35 +1528,45 @@ mod tests {
     #[test]
     fn test_lsearch_regexp_nocase() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"lsearch -regexp -nocase {ABC def GHI} {^abc$}"#).unwrap();
+        let r = interp
+            .eval(r#"lsearch -regexp -nocase {ABC def GHI} {^abc$}"#)
+            .unwrap();
         assert_eq!(r.as_str(), "0");
     }
 
     #[test]
     fn test_lsearch_index() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsearch -index 1 {{a 1} {b 2} {c 3}} 2").unwrap();
+        let r = interp
+            .eval("lsearch -index 1 {{a 1} {b 2} {c 3}} 2")
+            .unwrap();
         assert_eq!(r.as_str(), "1");
     }
 
     #[test]
     fn test_lsearch_stride() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsearch -stride 2 {k1 v1 k2 v2 k3 v3} k2").unwrap();
+        let r = interp
+            .eval("lsearch -stride 2 {k1 v1 k2 v2 k3 v3} k2")
+            .unwrap();
         assert_eq!(r.as_str(), "2");
     }
 
     #[test]
     fn test_lsearch_stride_inline() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsearch -stride 2 -inline {k1 v1 k2 v2 k3 v3} k2").unwrap();
+        let r = interp
+            .eval("lsearch -stride 2 -inline {k1 v1 k2 v2 k3 v3} k2")
+            .unwrap();
         assert_eq!(r.as_str(), "k2 v2");
     }
 
     #[test]
     fn test_lsearch_command() {
         let mut interp = Interp::new();
-        interp.eval("proc mycmp {a b} { string equal $a $b }").unwrap();
+        interp
+            .eval("proc mycmp {a b} { string equal $a $b }")
+            .unwrap();
         let r = interp.eval("lsearch -command mycmp {a b c} b").unwrap();
         assert_eq!(r.as_str(), "1");
     }
@@ -1499,9 +1606,14 @@ mod tests {
         // tclsh 8.6.17: leading-case mismatch is only a secondary tiebreak,
         // so Bigboy < bigBoy < bigboy (all letters compare lowercase-equal).
         let mut interp = Interp::new();
-        let r = interp.eval("lsort -dictionary {bigBoy Bigboy bigboy}").unwrap();
+        let r = interp
+            .eval("lsort -dictionary {bigBoy Bigboy bigboy}")
+            .unwrap();
         assert_eq!(r.as_str(), "Bigboy bigBoy bigboy");
-        assert_eq!(interp.eval("lsort -dictionary {Z z A a}").unwrap().as_str(), "A a Z z");
+        assert_eq!(
+            interp.eval("lsort -dictionary {Z z A a}").unwrap().as_str(),
+            "A a Z z"
+        );
     }
 
     #[test]
@@ -1514,7 +1626,9 @@ mod tests {
     #[test]
     fn test_lsort_stride_index() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsort -stride 2 -index 1 -integer {c 3 a 1 b 2}").unwrap();
+        let r = interp
+            .eval("lsort -stride 2 -index 1 -integer {c 3 a 1 b 2}")
+            .unwrap();
         assert_eq!(r.as_str(), "a 1 b 2 c 3");
     }
 
@@ -1545,7 +1659,11 @@ mod tests {
     fn test_lsort_integer_rejects_non_integer() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -integer {a 1}").unwrap_err();
-        assert!(e.to_string().contains("expected integer but got \"a\""), "{}", e);
+        assert!(
+            e.to_string().contains("expected integer but got \"a\""),
+            "{}",
+            e
+        );
     }
 
     #[test]
@@ -1553,21 +1671,36 @@ mod tests {
         // Tcl validates keys even when no comparison is needed.
         let mut interp = Interp::new();
         let e = interp.eval("lsort -integer {a}").unwrap_err();
-        assert!(e.to_string().contains("expected integer but got \"a\""), "{}", e);
+        assert!(
+            e.to_string().contains("expected integer but got \"a\""),
+            "{}",
+            e
+        );
     }
 
     #[test]
     fn test_lsort_real_rejects_non_float() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -real {x 1.5}").unwrap_err();
-        assert!(e.to_string().contains("expected floating-point number but got \"x\""), "{}", e);
+        assert!(
+            e.to_string()
+                .contains("expected floating-point number but got \"x\""),
+            "{}",
+            e
+        );
     }
 
     #[test]
     fn test_lsort_integer_accepts_whitespace_and_hex() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("lsort -integer { 42 7}").unwrap().as_str(), "7 42");
-        assert_eq!(interp.eval("lsort -integer {0x10 2}").unwrap().as_str(), "2 0x10");
+        assert_eq!(
+            interp.eval("lsort -integer { 42 7}").unwrap().as_str(),
+            "7 42"
+        );
+        assert_eq!(
+            interp.eval("lsort -integer {0x10 2}").unwrap().as_str(),
+            "2 0x10"
+        );
     }
 
     // -- L5: -unique dedupes on the comparison key, Tcl merge order --
@@ -1629,7 +1762,11 @@ mod tests {
     fn test_lsort_malformed_list_is_error() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort \"{\"").unwrap_err();
-        assert!(e.to_string().contains("unmatched open brace in list"), "{}", e);
+        assert!(
+            e.to_string().contains("unmatched open brace in list"),
+            "{}",
+            e
+        );
     }
 
     #[test]
@@ -1666,7 +1803,8 @@ mod tests {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -index 1 {{a b} {c}}").unwrap_err();
         assert!(
-            e.to_string().contains("element 1 missing from sublist \"c\""),
+            e.to_string()
+                .contains("element 1 missing from sublist \"c\""),
             "{}",
             e
         );
@@ -1678,14 +1816,22 @@ mod tests {
     fn test_lsort_option_abbreviation() {
         let mut interp = Interp::new();
         assert_eq!(interp.eval("lsort -de {b a c}").unwrap().as_str(), "c b a");
-        assert_eq!(interp.eval("lsort -u {a A B b}").unwrap().as_str(), "A B a b");
+        assert_eq!(
+            interp.eval("lsort -u {a A B b}").unwrap().as_str(),
+            "A B a b"
+        );
     }
 
     #[test]
     fn test_lsort_ambiguous_option() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -d {b a}").unwrap_err();
-        assert!(e.to_string().starts_with("ambiguous option \"-d\": must be -ascii,"), "{}", e);
+        assert!(
+            e.to_string()
+                .starts_with("ambiguous option \"-d\": must be -ascii,"),
+            "{}",
+            e
+        );
     }
 
     #[test]
@@ -1715,11 +1861,7 @@ mod tests {
     fn test_lsort_index_negative_is_out_of_range() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -index -1 {{a 1} {b 0}}").unwrap_err();
-        assert!(
-            e.to_string().contains("index \"-1\" out of range"),
-            "{}",
-            e
-        );
+        assert!(e.to_string().contains("index \"-1\" out of range"), "{}", e);
     }
 
     #[test]
@@ -1736,7 +1878,9 @@ mod tests {
     #[test]
     fn test_lsort_index_overflow_is_bad_index() {
         let mut interp = Interp::new();
-        let e = interp.eval("lsort -index 99999999999999999999 {{a}}").unwrap_err();
+        let e = interp
+            .eval("lsort -index 99999999999999999999 {{a}}")
+            .unwrap_err();
         assert!(
             e.to_string().contains("bad index \"99999999999999999999\""),
             "{}",
@@ -1751,12 +1895,18 @@ mod tests {
         // while -integer -index end keys are the LAST elements "9"/"1".
         let r = interp.eval("lsort -index end-1 {{c 9} {a 1}}").unwrap();
         assert_eq!(r.as_str(), "{a 1} {c 9}");
-        let r = interp.eval("lsort -integer -index end {{c 9} {a 1}}").unwrap();
+        let r = interp
+            .eval("lsort -integer -index end {{c 9} {a 1}}")
+            .unwrap();
         assert_eq!(r.as_str(), "{a 1} {c 9}");
         let e = interp
             .eval("lsort -integer -index end-1 {{c 9} {a 1}}")
             .unwrap_err();
-        assert!(e.to_string().contains("expected integer but got \"c\""), "{}", e);
+        assert!(
+            e.to_string().contains("expected integer but got \"c\""),
+            "{}",
+            e
+        );
     }
 
     // -- numeric key parsing mirrors TclGetWideIntFromObj/GetDouble (probes) --
@@ -1793,8 +1943,14 @@ mod tests {
     #[test]
     fn test_lsort_real_hex_and_inf() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("lsort -real {0x10 1}").unwrap().as_str(), "1 0x10");
-        assert_eq!(interp.eval("lsort -real {Inf -Inf 1 2}").unwrap().as_str(), "-Inf 1 2 Inf");
+        assert_eq!(
+            interp.eval("lsort -real {0x10 1}").unwrap().as_str(),
+            "1 0x10"
+        );
+        assert_eq!(
+            interp.eval("lsort -real {Inf -Inf 1 2}").unwrap().as_str(),
+            "-Inf 1 2 Inf"
+        );
     }
 
     // -- stride + indices + unique combinations (probes / cmdIL) --
@@ -1812,16 +1968,21 @@ mod tests {
     #[test]
     fn test_lsort_stride_unique_drops_groups() {
         let mut interp = Interp::new();
-        let r = interp.eval("lsort -stride 2 -unique {a b c d a b}").unwrap();
+        let r = interp
+            .eval("lsort -stride 2 -unique {a b c d a b}")
+            .unwrap();
         assert_eq!(r.as_str(), "a b c d");
     }
 
     #[test]
     fn test_lsort_stride_index_within_group_error() {
         let mut interp = Interp::new();
-        let e = interp.eval("lsort -stride 3 -index 3 {a b c d}").unwrap_err();
+        let e = interp
+            .eval("lsort -stride 3 -index 3 {a b c d}")
+            .unwrap_err();
         assert!(
-            e.to_string().contains("list size must be a multiple of the stride length"),
+            e.to_string()
+                .contains("list size must be a multiple of the stride length"),
             "{}",
             e
         );
@@ -1851,7 +2012,11 @@ mod tests {
     fn test_lsort_command_error_propagates() {
         let mut interp = Interp::new();
         let e = interp.eval("lsort -command nosuchcmd {a b}").unwrap_err();
-        assert!(e.to_string().contains("invalid command name \"nosuchcmd\""), "{}", e);
+        assert!(
+            e.to_string().contains("invalid command name \"nosuchcmd\""),
+            "{}",
+            e
+        );
     }
 
     #[test]
@@ -1860,7 +2025,8 @@ mod tests {
         interp.eval("proc ret {a b} { return xyz }").unwrap();
         let e = interp.eval("lsort -command ret {a b}").unwrap_err();
         assert!(
-            e.to_string().contains("-compare command returned non-integer result"),
+            e.to_string()
+                .contains("-compare command returned non-integer result"),
             "{}",
             e
         );
@@ -1882,9 +2048,18 @@ mod tests {
     #[test]
     fn test_lsort_dictionary_embedded_numbers() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("lsort -dictionary {10 9 2 1}").unwrap().as_str(), "1 2 9 10");
         assert_eq!(
-            interp.eval("lsort -dictionary {aB Ab a1 A0}").unwrap().as_str(),
+            interp
+                .eval("lsort -dictionary {10 9 2 1}")
+                .unwrap()
+                .as_str(),
+            "1 2 9 10"
+        );
+        assert_eq!(
+            interp
+                .eval("lsort -dictionary {aB Ab a1 A0}")
+                .unwrap()
+                .as_str(),
             "A0 a1 Ab aB"
         );
     }
@@ -1892,7 +2067,13 @@ mod tests {
     #[test]
     fn test_lsort_nocase_ignored_for_dictionary() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("lsort -nocase -dictionary {b A}").unwrap().as_str(), "A b");
+        assert_eq!(
+            interp
+                .eval("lsort -nocase -dictionary {b A}")
+                .unwrap()
+                .as_str(),
+            "A b"
+        );
     }
 
     // -- misc shapes --
@@ -1902,7 +2083,8 @@ mod tests {
         let mut interp = Interp::new();
         let e = interp.eval("lsort").unwrap_err();
         assert!(
-            e.to_string().contains("wrong # args: should be \"lsort ?-option value ...? list\""),
+            e.to_string()
+                .contains("wrong # args: should be \"lsort ?-option value ...? list\""),
             "{}",
             e
         );
@@ -1925,29 +2107,50 @@ mod tests {
     #[test]
     fn test_lsearch_huge_series_is_lazy() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("lsearch [lseq 0x7fffffff] 5").unwrap().as_str(), "5");
         assert_eq!(
-            interp.eval("lsearch -exact [lseq 0x7fffffff] 5").unwrap().as_str(),
+            interp.eval("lsearch [lseq 0x7fffffff] 5").unwrap().as_str(),
             "5"
         );
         assert_eq!(
-            interp.eval("lsearch -inline [lseq 0x7fffffff] 5").unwrap().as_str(),
+            interp
+                .eval("lsearch -exact [lseq 0x7fffffff] 5")
+                .unwrap()
+                .as_str(),
             "5"
         );
         assert_eq!(
-            interp.eval("lsearch -start 4 [lseq 0x7fffffff] 5").unwrap().as_str(),
+            interp
+                .eval("lsearch -inline [lseq 0x7fffffff] 5")
+                .unwrap()
+                .as_str(),
             "5"
         );
         assert_eq!(
-            interp.eval("lsearch -not [lseq 0x7fffffff] 0").unwrap().as_str(),
+            interp
+                .eval("lsearch -start 4 [lseq 0x7fffffff] 5")
+                .unwrap()
+                .as_str(),
+            "5"
+        );
+        assert_eq!(
+            interp
+                .eval("lsearch -not [lseq 0x7fffffff] 0")
+                .unwrap()
+                .as_str(),
             "1"
         );
         assert_eq!(
-            interp.eval("lsearch -integer [lseq 0x7fffffff] 5").unwrap().as_str(),
+            interp
+                .eval("lsearch -integer [lseq 0x7fffffff] 5")
+                .unwrap()
+                .as_str(),
             "5"
         );
         assert_eq!(
-            interp.eval("lsearch -stride 2 -index 1 [lseq 0x7ffffffe] 1").unwrap().as_str(),
+            interp
+                .eval("lsearch -stride 2 -index 1 [lseq 0x7ffffffe] 1")
+                .unwrap()
+                .as_str(),
             "0"
         );
     }
@@ -1979,7 +2182,10 @@ mod tests {
             "0 99999"
         );
         assert_eq!(
-            interp.eval("lindex [lsort -real -decreasing -indices $s] 0").unwrap().as_str(),
+            interp
+                .eval("lindex [lsort -real -decreasing -indices $s] 0")
+                .unwrap()
+                .as_str(),
             "99999"
         );
 
@@ -1993,7 +2199,16 @@ mod tests {
             precision: 0,
         });
         interp.set_var("c", c).unwrap();
-        assert_eq!(interp.eval("lsort -integer -unique $c").unwrap().as_str(), "2");
-        assert_eq!(interp.eval("lsort -integer -unique -indices $c").unwrap().as_str(), "0");
+        assert_eq!(
+            interp.eval("lsort -integer -unique $c").unwrap().as_str(),
+            "2"
+        );
+        assert_eq!(
+            interp
+                .eval("lsort -integer -unique -indices $c")
+                .unwrap()
+                .as_str(),
+            "0"
+        );
     }
 }

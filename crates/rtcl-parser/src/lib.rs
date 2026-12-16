@@ -22,23 +22,23 @@
 
 use core::fmt;
 
-pub mod rd;
-pub mod opcode;
 pub mod bytecode;
 pub mod compiler;
-pub mod validate;
-pub mod expr_compile;
 mod completeness;
+pub mod expr_compile;
+pub mod opcode;
+pub mod rd;
+pub mod validate;
 
 // Re-exports
+pub use bytecode::ByteCode;
+pub use compiler::split_varlist_simple;
+pub use compiler::CompileDepth;
+pub use compiler::Compiler;
+pub use opcode::CmdId;
 pub use opcode::OpCode;
 pub use rd::escape::decode_backslash_chars;
 pub use rd::escape::decode_backslash_chars_ex;
-pub use opcode::CmdId;
-pub use bytecode::ByteCode;
-pub use compiler::Compiler;
-pub use compiler::CompileDepth;
-pub use compiler::split_varlist_simple;
 
 // ---------------------------------------------------------------------------
 // AST types
@@ -70,7 +70,7 @@ pub struct ParseOptions {
 /// function source the same way).
 #[derive(Debug, Clone)]
 pub struct ScriptUnit {
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: std::rc::Rc<str>,
     pub commands: Vec<Command>,
 }

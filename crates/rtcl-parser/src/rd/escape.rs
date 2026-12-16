@@ -132,9 +132,9 @@ pub fn backslash_subst(cur: &mut Cursor) -> char {
 pub fn backslash_subst_ex(cur: &mut Cursor) -> (char, bool) {
     debug_assert!(cur.is(Token::Backslash));
     cur.advance(); // skip '\'
-    // 续行单独走 cursor 面：空白游程**无界**（char-slice 解码器用 10
-    // 字符窗口，不能覆盖任意长的缩进）；规则本体与 decode 的 '\n' 臂
-    // 一致 = 丢换行 + 吞行空白。
+                   // 续行单独走 cursor 面：空白游程**无界**（char-slice 解码器用 10
+                   // 字符窗口，不能覆盖任意长的缩进）；规则本体与 decode 的 '\n' 臂
+                   // 一致 = 丢换行 + 吞行空白。
     if cur.is(Token::Newline) {
         // tclParse.c ParseTokens：`\`+换行 且**恰在此结束**（numBytes==2）
         // = 命令未完（info complete 0）；换行后还有任何字符则不置。
@@ -218,10 +218,7 @@ pub fn cook_with_cl(
         }
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
             // `\`+换行+空白 → 单空格（LF 与 CRLF 同）。
-            let cont = if bytes[i + 1] == b'\r'
-                && i + 2 < bytes.len()
-                && bytes[i + 2] == b'\n'
-            {
+            let cont = if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
                 Some(3usize)
             } else if bytes[i + 1] == b'\n' {
                 Some(2usize)
@@ -305,11 +302,7 @@ pub fn process_braced_backslash_newline_with_cl(
 /// TIP #280 continuation-line extraction for a quoted literal word
 /// （`"..."` 含 `$`/`[` 替换时的词值 CL 用；[`cook_with_cl`] 的 quoted
 /// 语境——cooked 串丢弃，只取 CL）。
-pub fn derive_quoted_literal_cl(
-    raw_inner: &str,
-    base: u32,
-    outer_cl: Option<&[u32]>,
-) -> Vec<u32> {
+pub fn derive_quoted_literal_cl(raw_inner: &str, base: u32, outer_cl: Option<&[u32]>) -> Vec<u32> {
     cook_with_cl(raw_inner, base, outer_cl, CookMode::Quoted).1
 }
 
@@ -346,7 +339,7 @@ mod decode_tests {
         assert_eq!(dec("U0001E950"), ('\u{1E950}', 9));
         assert_eq!(dec("UFFFFFFFF"), ('\u{FFFFF}', 6)); // 累计 >0x10FFF 停，余 FFF
         assert_eq!(dec("U00110000"), ('\u{11000}', 8)); // 累计 >0x10FFF 停，余 "0"
-        // 八进制：越 0xFF 即停（\777 → \77='?' + '7'；\400 → \40=' ' + '0'）
+                                                        // 八进制：越 0xFF 即停（\777 → \77='?' + '7'；\400 → \40=' ' + '0'）
         assert_eq!(dec("777"), ('?', 2));
         assert_eq!(dec("400"), (' ', 2));
         assert_eq!(dec("101"), ('A', 3));

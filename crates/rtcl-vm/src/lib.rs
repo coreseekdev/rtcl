@@ -30,26 +30,26 @@
 //! `cargo test -p rtcl-vm --no-default-features --features embedded --lib`
 //! (gate `vm-embedded` in `judge/gates/quick-gates.sh`).
 
-pub mod error;
-pub mod value;
-/// mem_epoch 区域分配器（per-epoch arena，窄区首期形）——specs/
-/// region-arena-census.md 的实现批。区面 = 纯分配层（oracle 对应
-/// tclObj.c/tclThreadAlloc.c 分配器层），行为面零变化。
-pub mod region;
-pub mod context;
-pub mod command;
-pub mod host;
-pub mod host_string;
-pub mod parser;
-pub mod types;
-pub mod interp;
 #[cfg(feature = "std")]
 pub mod channel;
-pub mod zipfs;
 /// zlib push 活通道变换包装（ZlibTransformChannel——变换栈缝的实现体，
 /// 与 zlib 命令族/通道表配套；std 面）。
 #[cfg(feature = "std")]
 pub mod channel_zlib;
+pub mod command;
+pub mod context;
+pub mod error;
+pub mod host;
+pub mod host_string;
+pub mod interp;
+pub mod parser;
+/// mem_epoch 区域分配器（per-epoch arena，窄区首期形）——specs/
+/// region-arena-census.md 的实现批。区面 = 纯分配层（oracle 对应
+/// tclObj.c/tclThreadAlloc.c 分配器层），行为面零变化。
+pub mod region;
+pub mod types;
+pub mod value;
+pub mod zipfs;
 // 遗留总账 #2 收口：bare dynmod（dynmod 而无 std）不在支持矩阵——
 // dynmod 的 dlopen 面 std-bound（libloading），下游会以三处互不相干
 // 的 unresolved-import 报错腐烂（host.rs channel 根路径 /
@@ -61,11 +61,10 @@ pub mod encoding;
 #[cfg(feature = "std")]
 pub mod pipe;
 
-pub use error::{Error, Result, ErrorCode, ControlFlow};
-pub use value::Value;
 pub use context::VmContext;
+pub use error::{ControlFlow, Error, ErrorCode, Result};
 pub use interp::Interp;
+pub use value::Value;
 
 // Re-export IR types from rtcl-ir for convenience
-pub use rtcl_ir::{ByteCode, OpCode, CmdId};
-
+pub use rtcl_ir::{ByteCode, CmdId, OpCode};

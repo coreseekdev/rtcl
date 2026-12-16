@@ -259,7 +259,9 @@ impl MemEpoch {
             if f.block >= self.blocks.len() {
                 return false;
             }
-            let Some(b) = &self.blocks[f.block] else { return false };
+            let Some(b) = &self.blocks[f.block] else {
+                return false;
+            };
             let base = b.ptr.as_ptr();
             let start = base.wrapping_add(f.mark);
             let end = base.wrapping_add(self.cur_off.max(f.mark));
@@ -302,7 +304,13 @@ impl MemEpoch {
             // 区块分配失败：压哑帧（block = usize::MAX）——分配面按游标
             // 无效自动回退堆档；回卷/清场照常配平。
             let id = self.frames.len();
-            self.frames.push(RegionFrame { block: usize::MAX, mark: 0, prev_block, prev_off, frozen: false });
+            self.frames.push(RegionFrame {
+                block: usize::MAX,
+                mark: 0,
+                prev_block,
+                prev_off,
+                frozen: false,
+            });
             return id;
         }
         self.block_refs[self.cur_block] += 1;
@@ -340,7 +348,9 @@ impl MemEpoch {
                     self.cur_block = f.prev_block;
                     self.cur_off = f.prev_off;
                 } else if let Some(top) = self.frames.last() {
-                    if top.block != usize::MAX && self.blocks.get(top.block).is_some_and(|b| b.is_some()) {
+                    if top.block != usize::MAX
+                        && self.blocks.get(top.block).is_some_and(|b| b.is_some())
+                    {
                         self.cur_block = f.block;
                         self.cur_off = f.mark;
                     } else {
@@ -527,8 +537,6 @@ pub(crate) fn region_ptr_live(_p: *const u8, _len: usize) -> bool {
     true
 }
 
-
-
 /// 当前真帧栈深（脚本边界入口记基线用）。
 pub(crate) fn region_depth() -> usize {
     let p = epoch_fast();
@@ -566,7 +574,9 @@ pub(crate) fn region_epoch() -> u64 {
 /// 丢弃）。真帧归属律：`FRAME_PUSHED_AT == FRAME_OPEN` ⇒ 本层 enter
 /// 之后推入的真帧待本层回卷（内层已配平；推帧层恒为栈顶——惰性律）。
 #[inline]
-pub(crate) fn funnel_settle(r: Result<crate::value::Value, crate::error::Error>) -> Result<crate::value::Value, crate::error::Error> {
+pub(crate) fn funnel_settle(
+    r: Result<crate::value::Value, crate::error::Error>,
+) -> Result<crate::value::Value, crate::error::Error> {
     let mine = FRAME_OPEN.get() != 0 && FRAME_PUSHED_AT.get() == FRAME_OPEN.get();
     match r {
         Ok(mut v) => {
@@ -644,9 +654,10 @@ mod tests {
         let v_inner = Value::from_str_fresh("inner_frame_allocation_yyyyyyyy!");
         assert!(v_inner.is_region_payload());
         // 内层 Err 臂：载荷提升 + 冻结（首分配者 = 内层）。
-        let r: Result<Value, crate::error::Error> =
-            Err(crate::error::Error::Msg("boom".into()));
-        let Err(_) = funnel_settle(r) else { panic!("expect Err") };
+        let r: Result<Value, crate::error::Error> = Err(crate::error::Error::Msg("boom".into()));
+        let Err(_) = funnel_settle(r) else {
+            panic!("expect Err")
+        };
         // 冻结真帧之上的新语境：分配照常落区（新真帧供给）。
         let late = Value::from_str_fresh("late_allocation_after_freeze_zzzz!");
         assert!(late.is_region_payload(), "冻结帧之上的新真帧照常供给分配");
@@ -802,11 +813,12 @@ mod tests {
         region_frame_enter();
         let payload = Value::from_str_fresh("error_payload_region_value_16b++!");
         assert!(payload.is_region_payload());
-        let r: Result<Value, crate::error::Error> =
-            Err(crate::error::Error::ret(Some(payload)));
+        let r: Result<Value, crate::error::Error> = Err(crate::error::Error::ret(Some(payload)));
         let settled = funnel_settle(r);
         region_truncate_to(base);
-        let Err(e) = settled else { panic!("expect Err") };
+        let Err(e) = settled else {
+            panic!("expect Err")
+        };
         let crate::error::Error::ControlFlow { value: Some(v), .. } = e else {
             panic!("expect ControlFlow payload")
         };
@@ -876,7 +888,7 @@ mod tests {
         assert!(v.is_region_payload());
         let d = region_depth();
         region_truncate_to(d); // 无帧弹出
-        // 仍可安全提升且字节完好（游标未被回卷）。
+                               // 仍可安全提升且字节完好（游标未被回卷）。
         let mut promoted = v;
         promoted.promote_if_region();
         assert_eq!(promoted.as_str(), "live_payload_across_eval_boundary_zz!");

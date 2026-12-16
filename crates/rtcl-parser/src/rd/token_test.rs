@@ -23,7 +23,10 @@ fn main() {
         let input = "a\rb";
         let mut tz = rtcl_parser::rd::token::Tokenizer::new(input);
         assert_eq!(tz.next_token(), rtcl_parser::rd::token::Token::Other('a'));
-        assert_eq!(tz.next_token(), rtcl_parser::rd::token::Token::CarriageReturn);
+        assert_eq!(
+            tz.next_token(),
+            rtcl_parser::rd::token::Token::CarriageReturn
+        );
         assert_eq!(tz.next_token(), rtcl_parser::rd::token::Token::Other('b'));
         println!("✓ Test 2: Standalone CR as whitespace passed");
     }

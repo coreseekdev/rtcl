@@ -18,32 +18,22 @@ fn roundtrip(src: &str) {
     ip.eval(src).expect("interp eval");
     let base = probe(&ip);
     // wasmi 产物
-    let (iw, rw) = rtcl_jit::exec::execute_artifact_wasmi(
-        Interp::new(),
-        &art.bc,
-        &art.module,
-        "roundtrip",
-    );
+    let (iw, rw) =
+        rtcl_jit::exec::execute_artifact_wasmi(Interp::new(), &art.bc, &art.module, "roundtrip");
     assert!(
         !matches!(rw.outcome, rtcl_jit::exec::Outcome::Fallback),
         "wasmi fell back"
     );
     // wasmtime 产物
-    let (it, _rt) = rtcl_jit::exec_wasmtime::execute(
-        Interp::new(),
-        &art.bc,
-        &art.module,
-        "roundtrip",
-    );
+    let (it, _rt) =
+        rtcl_jit::exec_wasmtime::execute(Interp::new(), &art.bc, &art.module, "roundtrip");
     assert_eq!(base, probe(&iw), "wasmi probe mismatch");
     assert_eq!(base, probe(&it), "wasmtime probe mismatch");
 }
 
 #[test]
 fn arith() {
-    roundtrip(
-        "set __tw_probe [expr {6 * 7}]\n",
-    );
+    roundtrip("set __tw_probe [expr {6 * 7}]\n");
 }
 
 #[test]
@@ -62,9 +52,7 @@ fn strings() {
 
 #[test]
 fn proc_call() {
-    roundtrip(
-        "proc add {a b} { expr {$a + $b} }\nset __tw_probe [add 20 22]\n",
-    );
+    roundtrip("proc add {a b} { expr {$a + $b} }\nset __tw_probe [add 20 22]\n");
 }
 
 #[test]
@@ -87,8 +75,8 @@ fn manifest_lists_abi() {
     assert!(!art.manifest.contains("reference-types"));
     // 产物只含顶层单元（jiterpreter 模式）——proc 体运行时编译，
     // 清单如实标注（AOT 模块集 = towasm 路线图）。
-    let art2 = compile_script("proc f {n} { expr {$n * 2} }\nset __tw_probe [f 21]\n")
-        .expect("compile");
+    let art2 =
+        compile_script("proc f {n} { expr {$n * 2} }\nset __tw_probe [f 21]\n").expect("compile");
     assert!(art2.manifest.contains("proc-bodies: runtime-compiled"));
     assert!(art2.manifest.contains("func run"));
 }
@@ -129,4 +117,3 @@ set __tw_probe [::math::sum_sq 5]
     assert!(app_art.manifest.contains("func run"));
     assert!(app_art.manifest.contains("func module_entry"));
 }
-

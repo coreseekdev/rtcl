@@ -50,23 +50,13 @@ pub(crate) fn find(prog: &Prog, text: &[char], from: usize, search_start: usize)
                 best = *e;
             }
         }
-        return Some(Match {
-            start,
-            end: best,
-        });
+        return Some(Match { start, end: best });
     }
     None
 }
 
 impl<'a> Bt<'a> {
-    fn node(
-        &mut self,
-        n: &Node,
-        pos: usize,
-        record: bool,
-        caps: &mut Caps,
-        out: &mut Vec<State>,
-    ) {
+    fn node(&mut self, n: &Node, pos: usize, record: bool, caps: &mut Caps, out: &mut Vec<State>) {
         if self.budget == 0 || out.len() >= MAX_ENDS {
             super::over_budget();
             return;
@@ -116,7 +106,9 @@ impl<'a> Bt<'a> {
             NodeKind::Repeat { node, min, max } => {
                 self.repeat(node, *min, *max, pos, record, caps, out)
             }
-            NodeKind::Backref { subno, min, max, .. } => {
+            NodeKind::Backref {
+                subno, min, max, ..
+            } => {
                 let Some(Some((cs, ce))) = caps.get(*subno).copied() else {
                     return;
                 };
@@ -263,7 +255,16 @@ impl<'a> Bt<'a> {
         self.node(child, pos, record, &mut c, &mut inner);
         inner.retain(|(e, _)| *e > pos); // 迭代必须推进（回引/空子式除外见 min）
         for (e, mut nc) in inner {
-            self.repeat_from(child, min.saturating_sub(1), maxc, e, count + 1, record, &mut nc, out);
+            self.repeat_from(
+                child,
+                min.saturating_sub(1),
+                maxc,
+                e,
+                count + 1,
+                record,
+                &mut nc,
+                out,
+            );
         }
     }
 

@@ -8,15 +8,13 @@
 //! `max_depth+3 .. +bregs = 布尔寄存器(i32)`、最后一枚 = FAIL kind(i32)。
 
 use crate::abi::{self, cache, code, import, ty, BinOp};
-use crate::ir::{
-    ConstWhat,CmpOp, Instr, L2, L3};
+use crate::ir::{CmpOp, ConstWhat, Instr, L2, L3};
 use crate::pass::EmitConfig;
 use rtcl_ir::bytecode::ByteCode;
 use wasm_encoder::{
     BlockType, CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
-    GlobalSection, GlobalType, ImportSection, Instruction, MemArg, MemorySection, MemoryType, RefType,
-    TableType,
-    Module, TypeSection, ValType,
+    GlobalSection, GlobalType, ImportSection, Instruction, MemArg, MemorySection, MemoryType,
+    Module, RefType, TableType, TypeSection, ValType,
 };
 
 const I64: ValType = ValType::I64;
@@ -186,7 +184,10 @@ impl<'a> Env<'a> {
                 f.instruction(&Instruction::GlobalSet(2));
             }
             f.instruction(&Instruction::I32Const(funs_slot as i32));
-            f.instruction(&Instruction::CallIndirect { type_index: ty_idx, table_index: 0 });
+            f.instruction(&Instruction::CallIndirect {
+                type_index: ty_idx,
+                table_index: 0,
+            });
         } else {
             f.instruction(&Instruction::Call(imp));
         }
@@ -242,7 +243,11 @@ pub(crate) fn build_imports(
     handler_table: bool,
 ) -> ImportSection {
     let mut imports = ImportSection::new();
-    let mut_g = |t: ValType| GlobalType { val_type: t, mutable: true, shared: false };
+    let mut_g = |t: ValType| GlobalType {
+        val_type: t,
+        mutable: true,
+        shared: false,
+    };
     imports.import("rtcl", "fuel", EntityType::Global(mut_g(I64)));
     imports.import("rtcl", "epoch", EntityType::Global(mut_g(I64)));
     imports.import("rtcl", "caching", EntityType::Global(mut_g(I32)));
@@ -262,47 +267,123 @@ pub(crate) fn build_imports(
     imports.import("rtcl", "push_const", EntityType::Function(ty::I32_TO_I64));
     imports.import("rtcl", "exit", EntityType::Function(ty::I32_VOID));
     imports.import("rtcl", "concat_n", EntityType::Function(ty::CONCAT_TY));
-    imports.import("rtcl", "foreach_start", EntityType::Function(ty::FOREACH_START));
-    imports.import("rtcl", "foreach_bind", EntityType::Function(ty::FOREACH_BIND));
-    imports.import("rtcl", "foreach_collect", EntityType::Function(ty::FOREACH_COLLECT));
-    imports.import("rtcl", "foreach_end", EntityType::Function(ty::FOREACH_END_TY));
+    imports.import(
+        "rtcl",
+        "foreach_start",
+        EntityType::Function(ty::FOREACH_START),
+    );
+    imports.import(
+        "rtcl",
+        "foreach_bind",
+        EntityType::Function(ty::FOREACH_BIND),
+    );
+    imports.import(
+        "rtcl",
+        "foreach_collect",
+        EntityType::Function(ty::FOREACH_COLLECT),
+    );
+    imports.import(
+        "rtcl",
+        "foreach_end",
+        EntityType::Function(ty::FOREACH_END_TY),
+    );
     imports.import("rtcl", "eval_script", EntityType::Function(ty::I64_TO_I64));
     imports.import("rtcl", "eval_expr", EntityType::Function(ty::I64_TO_I64));
     imports.import("rtcl", "lappend_var", EntityType::Function(ty::INCR_VAR));
     imports.import("rtcl", "call_argv", EntityType::Function(ty::CALL));
     imports.import("rtcl", "resolve_proc", EntityType::Function(ty::CALL));
-    imports.import("rtcl", "proc_exit_frame", EntityType::Function(ty::I32_VOID));
+    imports.import(
+        "rtcl",
+        "proc_exit_frame",
+        EntityType::Function(ty::I32_VOID),
+    );
     imports.import("rtcl", "sync_var", EntityType::Function(ty::I32_TO_I64));
     // handler-table 模式（C1）：经典模块也要 funs 表（表导入不影响
     // 函数索引空间——追加安全）；fast 模块下方已有同款导入。
     if handler_table && !with_fast {
-        imports.import("rtcl", "funs", EntityType::Table(TableType {
-            element_type: RefType::FUNCREF, minimum: 256, maximum: None, shared: false, table64: false,
-        }));
+        imports.import(
+            "rtcl",
+            "funs",
+            EntityType::Table(TableType {
+                element_type: RefType::FUNCREF,
+                minimum: 256,
+                maximum: None,
+                shared: false,
+                table64: false,
+            }),
+        );
     }
     if with_fast {
-        imports.import("rtcl", "memory", EntityType::Memory(MemoryType {
-            minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None,
-        }));
-        imports.import("rtcl", "funs", EntityType::Table(TableType {
-            element_type: RefType::FUNCREF, minimum: 256, maximum: None, shared: false, table64: false,
-        }));
-        imports.import("rtcl", "cur_proc", EntityType::Global(GlobalType {
-            val_type: I32, mutable: true, shared: false,
-        }));
-        imports.import("rtcl", "site_cache_base", EntityType::Global(GlobalType {
-            val_type: I32, mutable: true, shared: false,
-        }));
-        imports.import("rtcl", "fast_depth", EntityType::Global(GlobalType {
-            val_type: I32, mutable: true, shared: false,
-        }));
-        imports.import("rtcl", "dirty", EntityType::Global(GlobalType {
-            val_type: I32, mutable: true, shared: false,
-        }));
+        imports.import(
+            "rtcl",
+            "memory",
+            EntityType::Memory(MemoryType {
+                minimum: 1,
+                maximum: None,
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            }),
+        );
+        imports.import(
+            "rtcl",
+            "funs",
+            EntityType::Table(TableType {
+                element_type: RefType::FUNCREF,
+                minimum: 256,
+                maximum: None,
+                shared: false,
+                table64: false,
+            }),
+        );
+        imports.import(
+            "rtcl",
+            "cur_proc",
+            EntityType::Global(GlobalType {
+                val_type: I32,
+                mutable: true,
+                shared: false,
+            }),
+        );
+        imports.import(
+            "rtcl",
+            "site_cache_base",
+            EntityType::Global(GlobalType {
+                val_type: I32,
+                mutable: true,
+                shared: false,
+            }),
+        );
+        imports.import(
+            "rtcl",
+            "fast_depth",
+            EntityType::Global(GlobalType {
+                val_type: I32,
+                mutable: true,
+                shared: false,
+            }),
+        );
+        imports.import(
+            "rtcl",
+            "dirty",
+            EntityType::Global(GlobalType {
+                val_type: I32,
+                mutable: true,
+                shared: false,
+            }),
+        );
     } else if import_memory {
-        imports.import("rtcl", "memory", EntityType::Memory(MemoryType {
-            minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None,
-        }));
+        imports.import(
+            "rtcl",
+            "memory",
+            EntityType::Memory(MemoryType {
+                minimum: 1,
+                maximum: None,
+                memory64: false,
+                shared: false,
+                page_size_log2: None,
+            }),
+        );
     }
     imports
 }
@@ -327,11 +408,7 @@ pub(crate) fn emit_unit_bodies(
     let nv = l2.max_depth + 1;
     #[cfg(not(target_family = "wasm"))]
     if crate::env_enabled("JIT_L3") {
-        crate::diag_line(&format!(
-            "=== L3 (sites={}) ===\n{}",
-            code.sites.len(),
-            l3
-        ));
+        crate::diag_line(&format!("=== L3 (sites={}) ===\n{}", code.sites.len(), l3));
     }
     let bregs = count_bregs(l3);
     let nf = count_foreach(l3);
@@ -536,7 +613,11 @@ pub(crate) fn emit_unit_bodies(
                         for t in g {
                             if let Some(ls) = t.slot {
                                 if let Some(fs) = slot_of_local.get(&(ls as u32)) {
-                                    list.push((*fs, crate::abi::const_handle(env.map_const(t.name_idx as u32)) as i32));
+                                    list.push((
+                                        *fs,
+                                        crate::abi::const_handle(env.map_const(t.name_idx as u32))
+                                            as i32,
+                                    ));
                                 }
                             }
                         }
@@ -633,12 +714,14 @@ pub(crate) fn emit_unit_bodies(
         // fast_impl：局部 = run 布局（无参数移位）+ slot_base i32
         // + M2 缓存组（icache i64 × nvars、ivalid i32 × nvars）。
         let mut fb = Function::new(vec![
-            (nv + 4 + 2 * nf + fb_ic, I64), // +TMP64（resync 临时）+ icache
+            (nv + 4 + 2 * nf + fb_ic, I64),    // +TMP64（resync 临时）+ icache
             (bregs + 2 + 2 * nf + fb_ic, I32), // +slot_base（i32 组首位）+ ivalid
-            (2, ValType::F64),              // C-float 暂存（fa/fb）
+            (2, ValType::F64),                 // C-float 暂存（fa/fb）
         ]);
         // 入口：slot_base = mem_base + PARAMS + fast_depth * PARAM_STRIDE
-        fb.instruction(&Instruction::I32Const((cfg.mem_base + cache::PARAMS) as i32));
+        fb.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::PARAMS) as i32,
+        ));
         fb.instruction(&Instruction::GlobalGet(5));
         fb.instruction(&Instruction::I32Const(cache::PARAM_STRIDE as i32));
         fb.instruction(&Instruction::I32Mul);
@@ -685,7 +768,11 @@ pub(crate) fn emit_unit_bodies(
             (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
         ));
         fw.instruction(&Instruction::GlobalGet(5));
-        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+        fw.instruction(&Instruction::I32Store(MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
@@ -699,7 +786,11 @@ pub(crate) fn emit_unit_bodies(
             (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
         ));
         fw.instruction(&Instruction::GlobalGet(5));
-        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+        fw.instruction(&Instruction::I32Store(MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
         // C2b：帧协议入帧（handler_table 轨）——depth++/镜像/闸之后、
         // **参数拷贝之前**（frame_enter 负责 SCRATCH 实参就位：直连 =
         // 调用方句柄转挂，宿主 = 按 ctx 形参名读 interp 帧填入——次序
@@ -718,10 +809,12 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::I32Const(
                 (cfg.mem_base + cache::WORD_MIRROR) as i32,
             ));
-            fw.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
-            fw.instruction(&Instruction::I32Const(
-                crate::abi::funs::FRAME_ENTER as i32,
-            ));
+            fw.instruction(&Instruction::I32Load(MemArg {
+                offset: 0,
+                align: 2,
+                memory_index: 0,
+            }));
+            fw.instruction(&Instruction::I32Const(crate::abi::funs::FRAME_ENTER as i32));
             fw.instruction(&Instruction::CallIndirect {
                 type_index: ty::FRAME_ENTER,
                 table_index: 0,
@@ -738,7 +831,11 @@ pub(crate) fn emit_unit_bodies(
                 (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
             ));
             fw.instruction(&Instruction::GlobalGet(5));
-            fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+            fw.instruction(&Instruction::I32Store(MemArg {
+                offset: 0,
+                align: 2,
+                memory_index: 0,
+            }));
             fw.instruction(&Instruction::LocalGet(3));
             fw.instruction(&Instruction::GlobalSet(3));
             fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
@@ -747,7 +844,9 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::End);
         }
         // param_base = mem_base + PARAMS + depth * PARAM_STRIDE
-        fw.instruction(&Instruction::I32Const((cfg.mem_base + cache::PARAMS) as i32));
+        fw.instruction(&Instruction::I32Const(
+            (cfg.mem_base + cache::PARAMS) as i32,
+        ));
         fw.instruction(&Instruction::GlobalGet(5));
         fw.instruction(&Instruction::I32Const(cache::PARAM_STRIDE as i32));
         fw.instruction(&Instruction::I32Mul);
@@ -762,8 +861,16 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::LocalGet(2));
             fw.instruction(&Instruction::I32Const(((i + 1) * 8) as i32));
             fw.instruction(&Instruction::I32Add);
-            fw.instruction(&Instruction::I64Load(MemArg { offset: 0, align: 3, memory_index: 0 }));
-            fw.instruction(&Instruction::I64Store(MemArg { offset: 0, align: 3, memory_index: 0 }));
+            fw.instruction(&Instruction::I64Load(MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
+            fw.instruction(&Instruction::I64Store(MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
         }
         // 局部段清零 [np, nvars)：上一同深度调用残留即脏帧。
         for i in np as u32..nvars as u32 {
@@ -771,7 +878,11 @@ pub(crate) fn emit_unit_bodies(
             fw.instruction(&Instruction::I32Const((i * 8) as i32));
             fw.instruction(&Instruction::I32Add);
             fw.instruction(&Instruction::I64Const(0));
-            fw.instruction(&Instruction::I64Store(MemArg { offset: 0, align: 3, memory_index: 0 }));
+            fw.instruction(&Instruction::I64Store(MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
         }
         // 脏位掩码清零（切片末字）——同上，防残留（纯读单元免）。
         if has_slot_writes {
@@ -797,7 +908,10 @@ pub(crate) fn emit_unit_bodies(
         fw.instruction(&Instruction::If(BlockType::Empty));
         if cfg.handler_table {
             fw.instruction(&Instruction::I32Const(crate::abi::funs::REFUEL as i32));
-            fw.instruction(&Instruction::CallIndirect { type_index: ty::REFUEL, table_index: 0 });
+            fw.instruction(&Instruction::CallIndirect {
+                type_index: ty::REFUEL,
+                table_index: 0,
+            });
             // 原 JS refuel 包装器职责搬进 wasm：r != 哨兵(2) → fuel 充值
             // CHUNK（哨兵 = interp 预算耗尽，pending 已置，不充值）。
             fw.instruction(&Instruction::LocalSet(fw_refuel_tmp));
@@ -825,7 +939,11 @@ pub(crate) fn emit_unit_bodies(
             (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
         ));
         fw.instruction(&Instruction::GlobalGet(5));
-        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+        fw.instruction(&Instruction::I32Store(MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
@@ -847,79 +965,90 @@ pub(crate) fn emit_unit_bodies(
         //（DIRECT_FLAG 置位）无 interp 帧——名字写会落最外层帧，整
         // 段跳过（局部帧私有，随帧消亡）。
         if has_slot_writes {
-        fw.instruction(&Instruction::I32Const(
-            (cfg.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
-        ));
-        fw.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
-        fw.instruction(&Instruction::If(BlockType::Empty));
-        fw.instruction(&Instruction::Else);
-        fw.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
-        fw.instruction(&Instruction::LocalGet(4));
-        fw.instruction(&Instruction::I64Load(MemArg {
-            offset: cache::SLOT_MASK_OFF as u64,
-            align: 3,
-            memory_index: 0,
-        }));
-        fw.instruction(&Instruction::I64Eqz);
-        fw.instruction(&Instruction::BrIf(0));
-        for slot in 0..nvars as u32 {
-            fw.instruction(&Instruction::Block(BlockType::Empty));
+            fw.instruction(&Instruction::I32Const(
+                (cfg.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
+            ));
+            fw.instruction(&Instruction::I32Load(MemArg {
+                offset: 0,
+                align: 2,
+                memory_index: 0,
+            }));
+            fw.instruction(&Instruction::If(BlockType::Empty));
+            fw.instruction(&Instruction::Else);
+            fw.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
             fw.instruction(&Instruction::LocalGet(4));
             fw.instruction(&Instruction::I64Load(MemArg {
                 offset: cache::SLOT_MASK_OFF as u64,
                 align: 3,
                 memory_index: 0,
             }));
-            fw.instruction(&Instruction::I64Const(slot as i64));
-            fw.instruction(&Instruction::I64ShrU);
-            fw.instruction(&Instruction::I64Const(1));
-            fw.instruction(&Instruction::I64And);
             fw.instruction(&Instruction::I64Eqz);
             fw.instruction(&Instruction::BrIf(0));
-            fw.instruction(&Instruction::I32Const(slot_names[slot as usize]));
+            for slot in 0..nvars as u32 {
+                fw.instruction(&Instruction::Block(BlockType::Empty));
+                fw.instruction(&Instruction::LocalGet(4));
+                fw.instruction(&Instruction::I64Load(MemArg {
+                    offset: cache::SLOT_MASK_OFF as u64,
+                    align: 3,
+                    memory_index: 0,
+                }));
+                fw.instruction(&Instruction::I64Const(slot as i64));
+                fw.instruction(&Instruction::I64ShrU);
+                fw.instruction(&Instruction::I64Const(1));
+                fw.instruction(&Instruction::I64And);
+                fw.instruction(&Instruction::I64Eqz);
+                fw.instruction(&Instruction::BrIf(0));
+                fw.instruction(&Instruction::I32Const(slot_names[slot as usize]));
+                fw.instruction(&Instruction::LocalGet(4));
+                fw.instruction(&Instruction::I64Load(MemArg {
+                    offset: (slot * 8) as u64,
+                    align: 3,
+                    memory_index: 0,
+                }));
+                if cfg.handler_table {
+                    fw.instruction(&Instruction::I32Const(crate::abi::funs::SET_VAR as i32));
+                    fw.instruction(&Instruction::CallIndirect {
+                        type_index: ty::SET_VAR,
+                        table_index: 0,
+                    });
+                } else {
+                    fw.instruction(&Instruction::Call(import::SET_VAR));
+                }
+                // 失败（pending 已由宿主置）：恢复栈，(哨兵, ERROR)。
+                // 镜像回写（flush 错误出口，同上）。
+                fw.instruction(&Instruction::I32Const(0));
+                fw.instruction(&Instruction::I32Ne);
+                fw.instruction(&Instruction::If(BlockType::Empty));
+                fw.instruction(&Instruction::GlobalGet(5));
+                fw.instruction(&Instruction::I32Const(1));
+                fw.instruction(&Instruction::I32Sub);
+                fw.instruction(&Instruction::GlobalSet(5));
+                fw.instruction(&Instruction::I32Const(
+                    (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
+                ));
+                fw.instruction(&Instruction::GlobalGet(5));
+                fw.instruction(&Instruction::I32Store(MemArg {
+                    offset: 0,
+                    align: 2,
+                    memory_index: 0,
+                }));
+                fw.instruction(&Instruction::LocalGet(3));
+                fw.instruction(&Instruction::GlobalSet(3));
+                fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
+                fw.instruction(&Instruction::I32Const(code::ERROR));
+                fw.instruction(&Instruction::Return);
+                fw.instruction(&Instruction::End);
+                fw.instruction(&Instruction::End);
+            }
             fw.instruction(&Instruction::LocalGet(4));
-            fw.instruction(&Instruction::I64Load(MemArg {
-                offset: (slot * 8) as u64,
+            fw.instruction(&Instruction::I64Const(0));
+            fw.instruction(&Instruction::I64Store(MemArg {
+                offset: cache::SLOT_MASK_OFF as u64,
                 align: 3,
                 memory_index: 0,
             }));
-            if cfg.handler_table {
-                fw.instruction(&Instruction::I32Const(crate::abi::funs::SET_VAR as i32));
-                fw.instruction(&Instruction::CallIndirect { type_index: ty::SET_VAR, table_index: 0 });
-            } else {
-                fw.instruction(&Instruction::Call(import::SET_VAR));
-            }
-            // 失败（pending 已由宿主置）：恢复栈，(哨兵, ERROR)。
-            // 镜像回写（flush 错误出口，同上）。
-            fw.instruction(&Instruction::I32Const(0));
-            fw.instruction(&Instruction::I32Ne);
-            fw.instruction(&Instruction::If(BlockType::Empty));
-            fw.instruction(&Instruction::GlobalGet(5));
-            fw.instruction(&Instruction::I32Const(1));
-            fw.instruction(&Instruction::I32Sub);
-            fw.instruction(&Instruction::GlobalSet(5));
-            fw.instruction(&Instruction::I32Const(
-                (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
-            ));
-            fw.instruction(&Instruction::GlobalGet(5));
-            fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
-            fw.instruction(&Instruction::LocalGet(3));
-            fw.instruction(&Instruction::GlobalSet(3));
-            fw.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
-            fw.instruction(&Instruction::I32Const(code::ERROR));
-            fw.instruction(&Instruction::Return);
-            fw.instruction(&Instruction::End);
-            fw.instruction(&Instruction::End);
-        }
-        fw.instruction(&Instruction::LocalGet(4));
-        fw.instruction(&Instruction::I64Const(0));
-        fw.instruction(&Instruction::I64Store(MemArg {
-            offset: cache::SLOT_MASK_OFF as u64,
-            align: 3,
-            memory_index: 0,
-        }));
-        fw.instruction(&Instruction::End); // $noflush
-        fw.instruction(&Instruction::End); // direct-skip if
+            fw.instruction(&Instruction::End); // $noflush
+            fw.instruction(&Instruction::End); // direct-skip if
         }
         // C2b：帧协议退帧（handler_table 轨）——flush 之后、depth-- 之
         // 前：解值（本帧 arena）→ 弹本帧 → pending/exit/遥测向上传播 →
@@ -945,7 +1074,11 @@ pub(crate) fn emit_unit_bodies(
             (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i32,
         ));
         fw.instruction(&Instruction::GlobalGet(5));
-        fw.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+        fw.instruction(&Instruction::I32Store(MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
         fw.instruction(&Instruction::LocalGet(3));
         fw.instruction(&Instruction::GlobalSet(3));
         fw.instruction(&Instruction::LocalGet(5));
@@ -954,17 +1087,28 @@ pub(crate) fn emit_unit_bodies(
         fw.instruction(&Instruction::End);
         fast_wrap = Some(fw);
 
-        fast_meta = Some(crate::emit::FastMeta { nparams: np, epoch: code.epoch });
+        fast_meta = Some(crate::emit::FastMeta {
+            nparams: np,
+            epoch: code.epoch,
+        });
     }
 
     let fast = match (fast_impl, fast_wrap, fast_meta) {
         (Some(fb), Some(fw), Some(meta)) => Some((fb, fw, meta)),
         _ => None,
     };
-    EmittedUnit { run_body: body, fast }
+    EmittedUnit {
+        run_body: body,
+        fast,
+    }
 }
 
-pub fn run(l3: &L3, l2: &L2, code: &ByteCode, cfg: &EmitConfig) -> (Vec<u8>, Option<crate::emit::FastMeta>) {
+pub fn run(
+    l3: &L3,
+    l2: &L2,
+    code: &ByteCode,
+    cfg: &EmitConfig,
+) -> (Vec<u8>, Option<crate::emit::FastMeta>) {
     let has_fast_probe = is_fast_eligible(l2, l3, code);
     let cur_site_global = if has_fast_probe { 7 } else { 3 };
     let emitted = emit_unit_bodies(
@@ -993,7 +1137,11 @@ pub fn run(l3: &L3, l2: &L2, code: &ByteCode, cfg: &EmitConfig) -> (Vec<u8>, Opt
 
     let mut globals = GlobalSection::new();
     globals.global(
-        GlobalType { val_type: I32, mutable: true, shared: false },
+        GlobalType {
+            val_type: I32,
+            mutable: true,
+            shared: false,
+        },
         &wasm_encoder::ConstExpr::i32_const(-1),
     );
 
@@ -1009,7 +1157,13 @@ pub fn run(l3: &L3, l2: &L2, code: &ByteCode, cfg: &EmitConfig) -> (Vec<u8>, Opt
 
     let mut memory = MemorySection::new();
     if !import_mem {
-        memory.memory(MemoryType { minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None });
+        memory.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
     }
 
     let mut code_section = CodeSection::new();
@@ -1188,7 +1342,8 @@ fn count_foreach(l3: &L3) -> u32 {
     walk(l3, &mut |n| {
         let L3::Instr(i) = n else { return };
         let c = match i {
-            Instr::ForeachStart { counter, .. } | Instr::ForeachBind { counter, .. }
+            Instr::ForeachStart { counter, .. }
+            | Instr::ForeachBind { counter, .. }
             | Instr::ForeachStep { counter, .. } => *counter + 1,
             _ => 0,
         };
@@ -1235,42 +1390,71 @@ pub(crate) fn walk(n: &L3, f: &mut impl FnMut(&L3)) {
 /// Reg 操作数枚举（uses/defs 分计——非 SSA 即放弃融合）。
 fn reg_use_def(i: &Instr, r: u32, uses: &mut usize, defs: &mut usize) {
     match i {
-        Instr::Const { dst, .. } | Instr::BoxFloat { dst, .. } | Instr::LoadVar { dst, .. }
-        | Instr::IncrVar { dst, .. } | Instr::ForeachEnd { dst } => {
-            if dst.0 == r { *defs += 1 }
+        Instr::Const { dst, .. }
+        | Instr::BoxFloat { dst, .. }
+        | Instr::LoadVar { dst, .. }
+        | Instr::IncrVar { dst, .. }
+        | Instr::ForeachEnd { dst } => {
+            if dst.0 == r {
+                *defs += 1
+            }
         }
         Instr::Copy { dst, src }
         | Instr::EvalScript { dst, src, .. }
         | Instr::EvalExpr { dst, src, .. }
         | Instr::LappendVar { dst, src, .. } => {
-            if dst.0 == r { *defs += 1 }
-            if src.0 == r { *uses += 1 }
+            if dst.0 == r {
+                *defs += 1
+            }
+            if src.0 == r {
+                *uses += 1
+            }
         }
         Instr::Concat { dst, srcs, .. } | Instr::CallSite { dst, srcs, .. } => {
-            if dst.0 == r { *defs += 1 }
+            if dst.0 == r {
+                *defs += 1
+            }
             for x in srcs {
-                if x.0 == r { *uses += 1 }
+                if x.0 == r {
+                    *uses += 1
+                }
             }
         }
         Instr::ForeachStart { srcs, .. } => {
             for x in srcs {
-                if x.0 == r { *uses += 1 }
+                if x.0 == r {
+                    *uses += 1
+                }
             }
         }
         Instr::ForeachCollect { src } | Instr::StoreVar { src, .. } | Instr::SetResult { src } => {
-            if src.0 == r { *uses += 1 }
+            if src.0 == r {
+                *uses += 1
+            }
         }
         Instr::Arith { dst, a, b, .. } | Instr::Cmp { dst, a, b, .. } => {
-            if dst.0 == r { *defs += 1 }
-            if a.0 == r { *uses += 1 }
-            if b.0 == r { *uses += 1 }
+            if dst.0 == r {
+                *defs += 1
+            }
+            if a.0 == r {
+                *uses += 1
+            }
+            if b.0 == r {
+                *uses += 1
+            }
         }
         Instr::Unary { dst, a, .. } => {
-            if dst.0 == r { *defs += 1 }
-            if a.0 == r { *uses += 1 }
+            if dst.0 == r {
+                *defs += 1
+            }
+            if a.0 == r {
+                *uses += 1
+            }
         }
         Instr::BoolTest { v, .. } | Instr::BoolOfBool { v, .. } => {
-            if v.0 == r { *uses += 1 }
+            if v.0 == r {
+                *uses += 1
+            }
         }
         _ => {}
     }
@@ -1321,7 +1505,9 @@ fn scan_fused_cmps(l3: &L3) -> rustc_hash::FxHashMap<u32, u32> {
 fn emit_node(n: &L3, e: &Env, f: &mut Function) {
     match n {
         L3::Seq(items) => items.iter().for_each(|i| emit_node(i, e, f)),
-        L3::If { cond, then_, else_, .. } => {
+        L3::If {
+            cond, then_, else_, ..
+        } => {
             f.instruction(&Instruction::LocalGet(e.b(cond.0)));
             f.instruction(&Instruction::If(BlockType::Empty));
             emit_node(then_, e, f);
@@ -1341,8 +1527,15 @@ fn emit_node(n: &L3, e: &Env, f: &mut Function) {
             emit_node(body, e, f);
             f.instruction(&Instruction::End);
         }
-        L3::Br { depth, .. } => { f.instruction(&Instruction::Br(*depth)); }
-        L3::BrIf { depth, cond, when_zero, .. } => {
+        L3::Br { depth, .. } => {
+            f.instruction(&Instruction::Br(*depth));
+        }
+        L3::BrIf {
+            depth,
+            cond,
+            when_zero,
+            ..
+        } => {
             f.instruction(&Instruction::LocalGet(e.b(cond.0)));
             if *when_zero {
                 f.instruction(&Instruction::I32Eqz);
@@ -1355,16 +1548,28 @@ fn emit_node(n: &L3, e: &Env, f: &mut Function) {
 
 fn ld8(f: &mut Function, off: u32) {
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32Load8U(MemArg { offset: off as u64, align: 0, memory_index: 0 }));
+    f.instruction(&Instruction::I32Load8U(MemArg {
+        offset: off as u64,
+        align: 0,
+        memory_index: 0,
+    }));
 }
 fn st8(f: &mut Function, off: u32, val: i32) {
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::I32Const(val));
-    f.instruction(&Instruction::I32Store8(MemArg { offset: off as u64, align: 0, memory_index: 0 }));
+    f.instruction(&Instruction::I32Store8(MemArg {
+        offset: off as u64,
+        align: 0,
+        memory_index: 0,
+    }));
 }
 fn ld64(f: &mut Function, off: u32) {
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I64Load(MemArg { offset: off as u64, align: 3, memory_index: 0 }));
+    f.instruction(&Instruction::I64Load(MemArg {
+        offset: off as u64,
+        align: 3,
+        memory_index: 0,
+    }));
 }
 /// 站点原文 eval 回退开关（启动读一次；CallProc 直连的逐 shape 对照）。
 pub fn site_eval_fallback() -> bool {
@@ -1381,7 +1586,11 @@ pub fn site_eval_fallback() -> bool {
 fn st64_local(f: &mut Function, off: u32, src: u32) {
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::LocalGet(src));
-    f.instruction(&Instruction::I64Store(MemArg { offset: off as u64, align: 3, memory_index: 0 }));
+    f.instruction(&Instruction::I64Store(MemArg {
+        offset: off as u64,
+        align: 3,
+        memory_index: 0,
+    }));
 }
 
 /// 哨兵检查：栈顶（刚 local.set 过的寄存器 reg）== 2 → fail 路径。
@@ -1417,7 +1626,13 @@ fn fail_path(e: &Env, f: &mut Function, fail: u32) {
         f.instruction(&Instruction::I32GtU);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::GlobalGet(3)); // cur_proc（wrapper 设置）
-        e.call_import(f, import::PROC_EXIT_FRAME, ty::I32_VOID, crate::abi::funs::PROC_EXIT_FRAME, false);
+        e.call_import(
+            f,
+            import::PROC_EXIT_FRAME,
+            ty::I32_VOID,
+            crate::abi::funs::PROC_EXIT_FRAME,
+            false,
+        );
         f.instruction(&Instruction::End);
         ret_fast_sentinel(f, code::ERROR);
         f.instruction(&Instruction::End);
@@ -1500,17 +1715,17 @@ fn imm_guard_br_slow(f: &mut Function, reg: u32) {
 fn emit_float_operand(f: &mut Function, r: u32, dst_f: u32, exact_only: bool) {
     f.instruction(&Instruction::Block(BlockType::Empty)); // $op
     f.instruction(&Instruction::Block(BlockType::Empty)); // $imm
-    // **imm 检查前置**（2026-11-18 t3b/t3e SEGFAULT 教训）：unbox_float
-    // 的入参是 I32WrapI64——大 imm 的 tagged 值（如 2^54+3）截断成小
-    // 偶数 → 被当句柄探进 arena → clone 越界值 → SIGSEGV（2^62-1 截断
-    // 成 -1 探空侥幸存活）。imm 永非 Float rep，先分派：imm 直接走
-    // 提升/精确守卫，只有真句柄（even，wrap 精确）才调 unbox。
+                                                          // **imm 检查前置**（2026-11-18 t3b/t3e SEGFAULT 教训）：unbox_float
+                                                          // 的入参是 I32WrapI64——大 imm 的 tagged 值（如 2^54+3）截断成小
+                                                          // 偶数 → 被当句柄探进 arena → clone 越界值 → SIGSEGV（2^62-1 截断
+                                                          // 成 -1 探空侥幸存活）。imm 永非 Float rep，先分派：imm 直接走
+                                                          // 提升/精确守卫，只有真句柄（even，wrap 精确）才调 unbox。
     f.instruction(&Instruction::LocalGet(r));
     f.instruction(&Instruction::I64Const(1));
     f.instruction(&Instruction::I64And);
     f.instruction(&Instruction::I64Eqz);
     f.instruction(&Instruction::BrIf(0)); // 非 imm → 退出 $imm → unbox 路径
-    // imm 臂：
+                                          // imm 臂：
     if exact_only {
         // 精确域守卫：v = r>>1，|v| < 2^53 才提升（>>53 ∈ {0,-1}）；
         // 越界（如 2^53 邻域的 wide imm）→ host 精确比较（tclsh 对
@@ -1545,23 +1760,23 @@ fn emit_float_operand(f: &mut Function, r: u32, dst_f: u32, exact_only: bool) {
     // br 2 = 退出 $imm+$op → float 运算段。
     f.instruction(&Instruction::Br(2));
     f.instruction(&Instruction::End); // $imm
-    // unbox 路径（仅真句柄到达；even tagged → wrap 无损）：
+                                      // unbox 路径（仅真句柄到达；even tagged → wrap 无损）：
     f.instruction(&Instruction::LocalGet(r));
     f.instruction(&Instruction::I32WrapI64);
     f.instruction(&Instruction::Call(import::UNBOX_FLOAT)); // [ok, v]
     f.instruction(&Instruction::LocalSet(dst_f)); // [ok]
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty)); // ok==0：非 Float rep
-    // If 内深度：If=0, op=1, flt=2——br 2 = 退出 flt → 宿主代码。
+                                                       // If 内深度：If=0, op=1, flt=2——br 2 = 退出 flt → 宿主代码。
     f.instruction(&Instruction::Br(2)); // 串 shimmer/整值句柄/bignum → 宿主
     f.instruction(&Instruction::End); // if
-    // NaN 操作数守卫：interp 的 binary_op 对 NaN 值操作数报错
-    //（"can't use non-numeric floating-point value as operand of"——
-    // NaN 可经 Inf*0.0 存在但禁再入算术；NaN 值比较=0、Neg=NaN 不报
-    // 错）。守卫统一落宿主：宿主就是 interp 本体，报错/结果自然对齐
-    // （NaN 值在栈上存在但不再入 f64 内联）。$op 内深度：op=0, flt=1,
-    // host=2, done=3——br 1 = 退出 flt → 宿主代码（br 2 会连宿主一起
-    // 跳过）。
+                                      // NaN 操作数守卫：interp 的 binary_op 对 NaN 值操作数报错
+                                      //（"can't use non-numeric floating-point value as operand of"——
+                                      // NaN 可经 Inf*0.0 存在但禁再入算术；NaN 值比较=0、Neg=NaN 不报
+                                      // 错）。守卫统一落宿主：宿主就是 interp 本体，报错/结果自然对齐
+                                      // （NaN 值在栈上存在但不再入 f64 内联）。$op 内深度：op=0, flt=1,
+                                      // host=2, done=3——br 1 = 退出 flt → 宿主代码（br 2 会连宿主一起
+                                      // 跳过）。
     f.instruction(&Instruction::LocalGet(dst_f));
     f.instruction(&Instruction::LocalGet(dst_f));
     f.instruction(&Instruction::F64Ne);
@@ -1610,14 +1825,23 @@ fn emit_float_op(kind: BinOp, dst: u32, fused: Option<u32>, e: &Env, f: &mut Fun
         _ => unreachable!("float op kind"),
     };
     f.instruction(op);
-    if matches!(kind, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge) {
+    if matches!(
+        kind,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+    ) {
         if let Some(br) = fused {
             f.instruction(&Instruction::LocalSet(e.b(br))); // i32 在栈顶
         } else {
             tag_bool(f, dst); // i32 在栈顶
         }
     } else {
-        e.call_import(f, import::BOX_FLOAT, ty::BOX_FLOAT, crate::abi::funs::BOX_FLOAT, false);
+        e.call_import(
+            f,
+            import::BOX_FLOAT,
+            ty::BOX_FLOAT,
+            crate::abi::funs::BOX_FLOAT,
+            false,
+        );
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::LocalSet(dst));
     }
@@ -1646,7 +1870,13 @@ fn emit_fuel(e: &Env, f: &mut Function, fail: u32) {
     f.instruction(&Instruction::If(BlockType::Empty));
     // fuel 充足：无操作。
     f.instruction(&Instruction::Else);
-    e.call_import(f, import::REFUEL, ty::REFUEL, crate::abi::funs::REFUEL, false);
+    e.call_import(
+        f,
+        import::REFUEL,
+        ty::REFUEL,
+        crate::abi::funs::REFUEL,
+        false,
+    );
     f.instruction(&Instruction::LocalSet(e.scratch));
     if e.handler_table {
         // 原 JS refuel 包装器职责搬进 wasm：r != 哨兵(2) → fuel 充值
@@ -1741,7 +1971,11 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
     f.instruction(&Instruction::I32Const(
         (e.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
     ));
-    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
+    f.instruction(&Instruction::I32Load(MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: 0,
+    }));
     f.instruction(&Instruction::If(BlockType::Empty));
     fast_slot_base(f, fc.slot_base);
     f.instruction(&Instruction::I64Const(0));
@@ -1755,7 +1989,13 @@ fn emit_resync_slots(e: &Env, f: &mut Function) {
         let slot = fc.param_slot.get(&(vi as u32)).copied().unwrap_or(0);
         let name_h = fc.var_names.get(vi).copied().unwrap_or(0);
         f.instruction(&Instruction::I32Const(name_h));
-        e.call_import(f, import::SYNC_VAR, ty::I32_TO_I64, crate::abi::funs::SYNC_VAR, false);
+        e.call_import(
+            f,
+            import::SYNC_VAR,
+            ty::I32_TO_I64,
+            crate::abi::funs::SYNC_VAR,
+            false,
+        );
         f.instruction(&Instruction::LocalSet(fc.tmp64));
         f.instruction(&Instruction::LocalGet(fc.slot_base));
         f.instruction(&Instruction::LocalGet(fc.tmp64));
@@ -1787,12 +2027,16 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
     }
     // 掩码空早退：一次 load+test（纯读形状每次调用边界 ~4 指令）。
     f.instruction(&Instruction::Block(BlockType::Empty)); // $noflush
-    // 直连无帧单元（DIRECT_FLAG）：set_var 名字写会落最外层 interp
-    // 帧（本帧无 interp 对应，局部本就帧私有）——跳过。
+                                                          // 直连无帧单元（DIRECT_FLAG）：set_var 名字写会落最外层 interp
+                                                          // 帧（本帧无 interp 对应，局部本就帧私有）——跳过。
     f.instruction(&Instruction::I32Const(
         (e.mem_base + crate::abi::cache::DIRECT_FLAG) as i32,
     ));
-    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
+    f.instruction(&Instruction::I32Load(MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: 0,
+    }));
     f.instruction(&Instruction::BrIf(0));
     fast_slot_base(f, fc.slot_base);
     f.instruction(&Instruction::I64Load(MemArg {
@@ -1823,7 +2067,13 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
             align: 3,
             memory_index: 0,
         }));
-        e.call_import(f, import::SET_VAR, ty::SET_VAR, crate::abi::funs::SET_VAR, false);
+        e.call_import(
+            f,
+            import::SET_VAR,
+            ty::SET_VAR,
+            crate::abi::funs::SET_VAR,
+            false,
+        );
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32Ne);
         f.instruction(&Instruction::If(BlockType::Empty));
@@ -1868,7 +2118,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
         }
         Instr::BoxFloat { dst, v } => {
             f.instruction(&Instruction::F64Const((*v).into()));
-            e.call_import(f, import::BOX_FLOAT, ty::BOX_FLOAT, crate::abi::funs::BOX_FLOAT, false);
+            e.call_import(
+                f,
+                import::BOX_FLOAT,
+                ty::BOX_FLOAT,
+                crate::abi::funs::BOX_FLOAT,
+                false,
+            );
             f.instruction(&Instruction::I64ExtendI32U);
             f.instruction(&Instruction::LocalSet(dst.0));
         }
@@ -1894,7 +2150,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::Br(1)); // done
                     f.instruction(&Instruction::End); // host:
                     f.instruction(&Instruction::I32Const(e.name_handle(var)));
-                    e.call_import(f, import::GET_VAR, ty::I32_TO_I64, crate::abi::funs::GET_VAR, false);
+                    e.call_import(
+                        f,
+                        import::GET_VAR,
+                        ty::I32_TO_I64,
+                        crate::abi::funs::GET_VAR,
+                        false,
+                    );
                     f.instruction(&Instruction::LocalSet(dst.0));
                     check_sentinel(e, f, dst.0, *fail);
                     f.instruction(&Instruction::End); // done
@@ -1911,8 +2173,8 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             let iv = e.iv_base + var;
             f.instruction(&Instruction::Block(BlockType::Empty)); // done
             f.instruction(&Instruction::Block(BlockType::Empty)); // miss
-            // 有效臂双门：caching==1（读/写 trace、别名读全在 caching=0
-            // 世界走宿主——逐 op 可观察性不被缓存短路）且 iv==1。
+                                                                  // 有效臂双门：caching==1（读/写 trace、别名读全在 caching=0
+                                                                  // 世界走宿主——逐 op 可观察性不被缓存短路）且 iv==1。
             f.instruction(&Instruction::GlobalGet(2)); // caching
             f.instruction(&Instruction::I32Eqz);
             f.instruction(&Instruction::BrIf(0)); // → miss
@@ -1927,7 +2189,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::GlobalGet(2)); // caching
             f.instruction(&Instruction::I32Eqz);
             f.instruction(&Instruction::BrIf(0)); // → host
-            // 值槽 0 = 未缓存（合法值恒非 0：imm 为奇、句柄 ≥4）。
+                                                  // 值槽 0 = 未缓存（合法值恒非 0：imm 为奇、句柄 ≥4）。
             ld64(f, vals);
             f.instruction(&Instruction::I64Eqz);
             f.instruction(&Instruction::BrIf(0)); // absent → host
@@ -1942,7 +2204,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::Br(1)); // → done
             f.instruction(&Instruction::End); // host:
             f.instruction(&Instruction::I32Const(e.name_handle(var)));
-            e.call_import(f, import::GET_VAR, ty::I32_TO_I64, crate::abi::funs::GET_VAR, false);
+            e.call_import(
+                f,
+                import::GET_VAR,
+                ty::I32_TO_I64,
+                crate::abi::funs::GET_VAR,
+                false,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
             check_sentinel(e, f, dst.0, *fail);
             st64_local(f, vals, dst.0);
@@ -1955,7 +2223,12 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::LocalSet(iv));
             f.instruction(&Instruction::End); // done
         }
-        Instr::StoreVar { src, var, keep: _, fail } => {
+        Instr::StoreVar {
+            src,
+            var,
+            keep: _,
+            fail,
+        } => {
             let var = *var;
             if let Some(fc) = &e.fast {
                 if let Some(slot) = fc.param_slot.get(&var) {
@@ -1993,7 +2266,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::End); // host:
             f.instruction(&Instruction::I32Const(e.name_handle(var)));
             f.instruction(&Instruction::LocalGet(src.0));
-            e.call_import(f, import::SET_VAR, ty::SET_VAR, crate::abi::funs::SET_VAR, false);
+            e.call_import(
+                f,
+                import::SET_VAR,
+                ty::SET_VAR,
+                crate::abi::funs::SET_VAR,
+                false,
+            );
             // set_var 返回 i32 状态（ABI 加法：错误信令），0=ok。
             f.instruction(&Instruction::I32Const(0));
             f.instruction(&Instruction::I32Ne);
@@ -2008,7 +2287,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::LocalSet(iv));
             f.instruction(&Instruction::End); // done
         }
-        Instr::IncrVar { dst, var, amount, fail, site } => {
+        Instr::IncrVar {
+            dst,
+            var,
+            amount,
+            fail,
+            site,
+        } => {
             let var = *var;
             if let Some(fc) = &e.fast {
                 if let Some(slot) = fc.param_slot.get(&var) {
@@ -2070,7 +2355,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // 约定）——发射端必须送 tagged 立即数，否则 amount 被
                     // 右移折半（inc1：incr i 5 实际加 2）。
                     f.instruction(&Instruction::I64Const(abi::tag_imm(*amount)));
-                    e.call_import(f, import::INCR_VAR, ty::INCR_VAR, crate::abi::funs::INCR_VAR, false);
+                    e.call_import(
+                        f,
+                        import::INCR_VAR,
+                        ty::INCR_VAR,
+                        crate::abi::funs::INCR_VAR,
+                        false,
+                    );
                     f.instruction(&Instruction::LocalSet(dst.0));
                     check_sentinel(e, f, dst.0, *fail);
                     slot_addr(&mut *f);
@@ -2093,8 +2384,8 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             let iv = e.iv_base + var;
             f.instruction(&Instruction::Block(BlockType::Empty)); // done
             f.instruction(&Instruction::Block(BlockType::Empty)); // miss
-            // 有效臂双门（同 LoadVar）：caching==1 且 iv==1——caching=0
-            // 世界 incr 必须走宿主 CALL（interp 写 → trace/别名可观察）。
+                                                                  // 有效臂双门（同 LoadVar）：caching==1 且 iv==1——caching=0
+                                                                  // 世界 incr 必须走宿主 CALL（interp 写 → trace/别名可观察）。
             f.instruction(&Instruction::GlobalGet(2)); // caching
             f.instruction(&Instruction::I32Eqz);
             f.instruction(&Instruction::BrIf(0)); // → miss
@@ -2143,12 +2434,12 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             st8(f, state, 2);
             f.instruction(&Instruction::Br(1)); // → done（host/miss 兄弟块）
             f.instruction(&Instruction::End); // host:
-            // 降级走站点原文 eval 路由（rtcl.call 全语义）：incr_var
-            // 公共入口的错误文本与 cmd_incr（tclsh 对齐面）不同
-            // （fuzz f004106："expected integer, got yes" vs
-            // "expected integer but got \"yes\""）。**先 flush**：
-            // 缓存里的旧值（如 "on"）必须写回 interp——否则 incr 在
-            // interp 上把不存在/过期的变量当 0 创建（f004881/f002484）。
+                                              // 降级走站点原文 eval 路由（rtcl.call 全语义）：incr_var
+                                              // 公共入口的错误文本与 cmd_incr（tclsh 对齐面）不同
+                                              // （fuzz f004106："expected integer, got yes" vs
+                                              // "expected integer but got \"yes\""）。**先 flush**：
+                                              // 缓存里的旧值（如 "on"）必须写回 interp——否则 incr 在
+                                              // interp 上把不存在/过期的变量当 0 创建（f004881/f002484）。
             emit_flush(e, f, *fail);
             f.instruction(&Instruction::I32Const(0));
             f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
@@ -2162,7 +2453,20 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             invalidate_int_caches(e, f);
             f.instruction(&Instruction::End); // done
         }
-        Instr::CallSite { dst, cmd_id, argc, fail, site, srcs, cont_back, brk_depth, cont_depth, esc, esc_depth, .. } => {
+        Instr::CallSite {
+            dst,
+            cmd_id,
+            argc,
+            fail,
+            site,
+            srcs,
+            cont_back,
+            brk_depth,
+            cont_depth,
+            esc,
+            esc_depth,
+            ..
+        } => {
             emit_flush(e, f, *fail);
             // ── fast-tier 直呼：epoch 门 + 槽缓存 → call_indirect；
             // 未命中 resolve_proc 冷融合（解析+代打+回填缓存）。
@@ -2213,8 +2517,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 // 发射——fuel 经 call_import 双模式；RTCL_JIT_TAIL 门
                 // 控语义安全）。
                 let tail_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
-                let tail_hit =
-                    e.tail_sites.contains(&(*site, dst.0)) && tail_edge.is_some();
+                let tail_hit = e.tail_sites.contains(&(*site, dst.0)) && tail_edge.is_some();
                 if tail_hit {
                     let ed = tail_edge.as_ref().expect("tail_edge checked above");
                     // 自边 = 同帧（tag 本帧 arena 有效，直写槽区）；跨边 =
@@ -2222,7 +2525,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // 区；被调 ctx/词经 handler 原地改写）。
                     let is_self = ed.entry_id == fc.self_entry_id;
                     f.instruction(&Instruction::Block(BlockType::Empty)); // $tail_fallback（epoch 失配 / 换帧失败）
-                    // epoch 门（失配 → br 到块后 = 既有直连路径）
+                                                                          // epoch 门（失配 → br 到块后 = 既有直连路径）
                     f.instruction(&Instruction::GlobalGet(1));
                     f.instruction(&Instruction::I64Const(fc.epoch as i64));
                     f.instruction(&Instruction::I64Ne);
@@ -2242,9 +2545,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                         // FRAME_TAIL_REPLACE(entry_id, argc, SCRATCH, site)
                         f.instruction(&Instruction::I32Const(ed.entry_id));
                         f.instruction(&Instruction::I32Const(*argc as i32));
-                        f.instruction(&Instruction::I32Const(
-                            (e.mem_base + cache::SCRATCH) as i32,
-                        ));
+                        f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                         f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                         f.instruction(&Instruction::I32Const(
                             crate::abi::funs::FRAME_TAIL_REPLACE as i32,
@@ -2349,7 +2650,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 let direct_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $done
                 f.instruction(&Instruction::Block(BlockType::Empty)); // $fallback
-                // epoch 失配（宿主 impure 路由会刷新共享 epoch）→ 回落。
+                                                                      // epoch 失配（宿主 impure 路由会刷新共享 epoch）→ 回落。
                 f.instruction(&Instruction::GlobalGet(1));
                 f.instruction(&Instruction::I64Const(fc.epoch as i64));
                 f.instruction(&Instruction::I64Ne);
@@ -2377,7 +2678,11 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                             (e.mem_base + cache::WORD_MIRROR) as i32,
                         ));
                         f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
-                        f.instruction(&Instruction::I32Store(MemArg { offset: 0, align: 2, memory_index: 0 }));
+                        f.instruction(&Instruction::I32Store(MemArg {
+                            offset: 0,
+                            align: 2,
+                            memory_index: 0,
+                        }));
                     }
                     // (slot=cur_proc 转发, argc, SCRATCH) → call wrapper
                     // → [val, rc]（帧协议在 wrapper 内：入帧/退帧均由
@@ -2386,9 +2691,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     // DIRECT_FLAG）
                     f.instruction(&Instruction::GlobalGet(3));
                     f.instruction(&Instruction::I32Const(*argc as i32));
-                    f.instruction(&Instruction::I32Const(
-                        (e.mem_base + cache::SCRATCH) as i32,
-                    ));
+                    f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                     f.instruction(&Instruction::Call(ed.wrap_idx));
                     // [i64 val, i32 rc] → kind=rc，dst=val
                     f.instruction(&Instruction::LocalSet(e.kind));
@@ -2398,7 +2701,11 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::GlobalGet(4));
                     f.instruction(&Instruction::I32Const((*site as i32) * 4));
                     f.instruction(&Instruction::I32Add);
-                    f.instruction(&Instruction::I32Load(MemArg { offset: 0, align: 2, memory_index: 0 }));
+                    f.instruction(&Instruction::I32Load(MemArg {
+                        offset: 0,
+                        align: 2,
+                        memory_index: 0,
+                    }));
                     f.instruction(&Instruction::LocalTee(e.kind));
                     f.instruction(&Instruction::I32Const(-1));
                     f.instruction(&Instruction::I32Eq);
@@ -2410,7 +2717,10 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     f.instruction(&Instruction::I32Const(*argc as i32));
                     f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
                     f.instruction(&Instruction::LocalGet(e.kind));
-                    f.instruction(&Instruction::CallIndirect { type_index: ty::PROC_MAIN as u32, table_index: 0 });
+                    f.instruction(&Instruction::CallIndirect {
+                        type_index: ty::PROC_MAIN as u32,
+                        table_index: 0,
+                    });
                     // [i64 val, i32 rc] → kind=rc，dst=val（分支内——直连
                     // 分支在 RETAIN/LEAVE 前已各自落 local）
                     f.instruction(&Instruction::LocalSet(e.kind));
@@ -2439,11 +2749,16 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 f.instruction(&Instruction::LocalGet(e.kind));
                 f.instruction(&Instruction::Return);
                 f.instruction(&Instruction::End); // $fallback:
-                // resolve_proc(site, argc, SCRATCH) → i64（冷融合）
+                                                  // resolve_proc(site, argc, SCRATCH) → i64（冷融合）
                 f.instruction(&Instruction::I32Const(e.site_id(*site) as i32));
                 f.instruction(&Instruction::I32Const(*argc as i32));
                 f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
-                e.call_import_impure(f, import::RESOLVE_PROC, ty::CALL, crate::abi::funs::RESOLVE_PROC);
+                e.call_import_impure(
+                    f,
+                    import::RESOLVE_PROC,
+                    ty::CALL,
+                    crate::abi::funs::RESOLVE_PROC,
+                );
                 f.instruction(&Instruction::LocalSet(dst.0));
                 // 哨兵分支内：fail_path（kind 0 → 帧+(哨兵,ERROR) 返回）
                 // + kind 臂（1-4/6 → (哨兵, 映射 rc) 返回）。**必须在 If
@@ -2521,13 +2836,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 // TMP64 临时（fc.tmp64），不碰 dst（调用结果仍在途）。
                 // 仅体含 CallSite 时发射（纯算术叶子无人可写本帧）。
                 if fc.resync_on {
-                // dirty 门：被调方实际执行了跨帧 upvar/global 才重拉
-                //（宿主置位；此处检查+清除）。常见路径零宿主读。
-                f.instruction(&Instruction::GlobalGet(6)); // dirty（fuel0 epoch1 caching2 cur_proc3 site_cache_base4 fast_depth5 dirty6）
-                f.instruction(&Instruction::If(BlockType::Empty));
-                f.instruction(&Instruction::I32Const(0));
-                f.instruction(&Instruction::GlobalSet(6));
-                emit_resync_slots(e, f);
+                    // dirty 门：被调方实际执行了跨帧 upvar/global 才重拉
+                    //（宿主置位；此处检查+清除）。常见路径零宿主读。
+                    f.instruction(&Instruction::GlobalGet(6)); // dirty（fuel0 epoch1 caching2 cur_proc3 site_cache_base4 fast_depth5 dirty6）
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    f.instruction(&Instruction::I32Const(0));
+                    f.instruction(&Instruction::GlobalSet(6));
+                    emit_resync_slots(e, f);
                 }
                 f.instruction(&Instruction::End); // dirty end
                 f.instruction(&Instruction::End); // $done
@@ -2651,9 +2966,25 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::Return);
             f.instruction(&Instruction::End);
         }
-        Instr::Arith { kind, dst, a, b, fail } => emit_arith(*kind, dst.0, a.0, b.0, *fail, e, f),
-        Instr::Cmp { cc, dst, a, b, fail } => {
-            let fused = e.fast.as_ref().and_then(|fc| fc.fused_cmp.get(&dst.0)).copied();
+        Instr::Arith {
+            kind,
+            dst,
+            a,
+            b,
+            fail,
+        } => emit_arith(*kind, dst.0, a.0, b.0, *fail, e, f),
+        Instr::Cmp {
+            cc,
+            dst,
+            a,
+            b,
+            fail,
+        } => {
+            let fused = e
+                .fast
+                .as_ref()
+                .and_then(|fc| fc.fused_cmp.get(&dst.0))
+                .copied();
             // C-float（§5）：float lane on 时同 emit_arith 的三段式——
             // imm-imm → i64 单调比较；Float/混合 → f64 比较（IEEE754 =
             // C double，NaN 恒假 = tclsh）；其余 → 宿主。融合表三臂贯通：
@@ -2770,7 +3101,10 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
         Instr::BoolOfBool { dst, v } => {
             // 融合臂：Cmp fast 路径已直写 b 寄存器（慢路径也在 Cmp 臂
             // 补写）——此处空转。
-            if e.fast.as_ref().is_some_and(|fc| fc.fused_cmp.contains_key(&v.0)) {
+            if e.fast
+                .as_ref()
+                .is_some_and(|fc| fc.fused_cmp.contains_key(&v.0))
+            {
                 return;
             }
             // tagged 0/1 → bool：v != 1（tag(0)=1）。
@@ -2791,7 +3125,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::Br(1));
             f.instruction(&Instruction::End); // host:
             f.instruction(&Instruction::LocalGet(v.0));
-            e.call_import(f, import::BOOL_TEST, ty::BOOL_TEST, crate::abi::funs::BOOL_TEST, false);
+            e.call_import(
+                f,
+                import::BOOL_TEST,
+                ty::BOOL_TEST,
+                crate::abi::funs::BOOL_TEST,
+                false,
+            );
             f.instruction(&Instruction::LocalSet(e.scratch));
             check_sentinel(e, f, e.scratch, *fail);
             // host 返回 tagged 0/1：tag(1)=3 → bool
@@ -2814,10 +3154,22 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             }
             f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
             f.instruction(&Instruction::I32Const(srcs.len() as i32));
-            e.call_import(f, import::CONCAT, ty::CONCAT_TY, crate::abi::funs::CONCAT_N, false);
+            e.call_import(
+                f,
+                import::CONCAT,
+                ty::CONCAT_TY,
+                crate::abi::funs::CONCAT_N,
+                false,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
         }
-        Instr::ForeachStart { info, ngroups: _, counter, srcs, fail } => {
+        Instr::ForeachStart {
+            info,
+            ngroups: _,
+            counter,
+            srcs,
+            fail,
+        } => {
             // 数据值写暂存区（升序 = 组序；宿主逆序弹组对齐 vm_exec）。
             for (i, r) in srcs.iter().enumerate() {
                 f.instruction(&Instruction::I32Const(0));
@@ -2838,7 +3190,12 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::I32Const(e.info_id(*info) as i32));
             f.instruction(&Instruction::I32Const((e.mem_base + cache::SCRATCH) as i32));
             f.instruction(&Instruction::I32Const(srcs.len() as i32));
-            e.call_import_impure(f, import::FOREACH_START, ty::FOREACH_START, crate::abi::funs::FOREACH_START);
+            e.call_import_impure(
+                f,
+                import::FOREACH_START,
+                ty::FOREACH_START,
+                crate::abi::funs::FOREACH_START,
+            );
             f.instruction(&Instruction::LocalSet(e.scratch));
             // foreach_start 闭包置 caching=0（循环变量写 interp 帧）。
             invalidate_int_caches(e, f);
@@ -2879,7 +3236,11 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::I64LtS);
             f.instruction(&Instruction::LocalSet(e.b(b.0)));
         }
-        Instr::ForeachBind { info, counter, fail } => {
+        Instr::ForeachBind {
+            info,
+            counter,
+            fail,
+        } => {
             emit_flush(e, f, *fail);
             // fast：bind 前先落盘脏槽——bind 宿主侧要读/写 interp 帧
             //（循环变量），且紧随的 resync 按「interp 真值」覆盖全部
@@ -2891,7 +3252,12 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::I32Const(e.info_id(*info) as i32));
             f.instruction(&Instruction::LocalGet(e.foreach_base + counter * 2));
             f.instruction(&Instruction::I32WrapI64);
-            e.call_import_impure(f, import::FOREACH_BIND, ty::FOREACH_BIND, crate::abi::funs::FOREACH_BIND);
+            e.call_import_impure(
+                f,
+                import::FOREACH_BIND,
+                ty::FOREACH_BIND,
+                crate::abi::funs::FOREACH_BIND,
+            );
             f.instruction(&Instruction::LocalSet(e.scratch));
             // foreach_bind 闭包置 caching=0（bind 写帧变量）。
             invalidate_int_caches(e, f);
@@ -2905,16 +3271,33 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
         }
         Instr::ForeachCollect { src } => {
             f.instruction(&Instruction::LocalGet(src.0));
-            e.call_import(f, import::FOREACH_COLLECT, ty::FOREACH_COLLECT, crate::abi::funs::FOREACH_COLLECT, false);
+            e.call_import(
+                f,
+                import::FOREACH_COLLECT,
+                ty::FOREACH_COLLECT,
+                crate::abi::funs::FOREACH_COLLECT,
+                false,
+            );
         }
         Instr::ForeachEnd { dst } => {
-            e.call_import(f, import::FOREACH_END, ty::FOREACH_END_TY, crate::abi::funs::FOREACH_END, false);
+            e.call_import(
+                f,
+                import::FOREACH_END,
+                ty::FOREACH_END_TY,
+                crate::abi::funs::FOREACH_END,
+                false,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
         }
         Instr::EvalScript { dst, src, fail } => {
             emit_flush(e, f, *fail);
             f.instruction(&Instruction::LocalGet(src.0));
-            e.call_import_impure(f, import::EVAL_SCRIPT, ty::I64_TO_I64, crate::abi::funs::EVAL_SCRIPT);
+            e.call_import_impure(
+                f,
+                import::EVAL_SCRIPT,
+                ty::I64_TO_I64,
+                crate::abi::funs::EVAL_SCRIPT,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
             // eval 闭包置 caching=0（脚本可写任意变量）。
             invalidate_int_caches(e, f);
@@ -2923,16 +3306,31 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
         Instr::EvalExpr { dst, src, fail } => {
             emit_flush(e, f, *fail);
             f.instruction(&Instruction::LocalGet(src.0));
-            e.call_import_impure(f, import::EVAL_EXPR, ty::I64_TO_I64, crate::abi::funs::EVAL_EXPR);
+            e.call_import_impure(
+                f,
+                import::EVAL_EXPR,
+                ty::I64_TO_I64,
+                crate::abi::funs::EVAL_EXPR,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
             invalidate_int_caches(e, f);
             check_sentinel(e, f, dst.0, *fail);
         }
-        Instr::LappendVar { dst, src, var, fail } => {
+        Instr::LappendVar {
+            dst,
+            src,
+            var,
+            fail,
+        } => {
             emit_flush(e, f, *fail);
             f.instruction(&Instruction::I32Const(e.name_handle(*var)));
             f.instruction(&Instruction::LocalGet(src.0));
-            e.call_import_impure(f, import::LAPPEND_VAR, ty::INCR_VAR, crate::abi::funs::LAPPEND_VAR);
+            e.call_import_impure(
+                f,
+                import::LAPPEND_VAR,
+                ty::INCR_VAR,
+                crate::abi::funs::LAPPEND_VAR,
+            );
             f.instruction(&Instruction::LocalSet(dst.0));
             // lappend 闭包置 caching=0（写帧变量）。
             invalidate_int_caches(e, f);
@@ -2951,7 +3349,13 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 fc.res_reg.set(Some(src.0));
             } else {
                 f.instruction(&Instruction::LocalGet(src.0));
-                e.call_import(f, import::SET_RESULT, ty::SET_RESULT, crate::abi::funs::SET_RESULT, false);
+                e.call_import(
+                    f,
+                    import::SET_RESULT,
+                    ty::SET_RESULT,
+                    crate::abi::funs::SET_RESULT,
+                    false,
+                );
             }
         }
         Instr::ReturnCode { code } => {
@@ -3040,7 +3444,13 @@ fn call_binary_op(op: BinOp, a: u32, b: u32, dst: u32, fail: u32, e: &Env, f: &m
     f.instruction(&Instruction::I32Const(op as i32));
     f.instruction(&Instruction::LocalGet(a));
     f.instruction(&Instruction::LocalGet(b));
-    e.call_import(f, import::BINARY_OP, ty::BINARY_OP, crate::abi::funs::BINARY_OP, false);
+    e.call_import(
+        f,
+        import::BINARY_OP,
+        ty::BINARY_OP,
+        crate::abi::funs::BINARY_OP,
+        false,
+    );
     f.instruction(&Instruction::LocalSet(dst));
     // binary_op 闭包置 caching=0 → M2 缓存整表失效（表达式可含
     // [cmd] 替换——宿主注释原文）。classic-only（fast 无 caching 语义）。
@@ -3080,7 +3490,13 @@ fn emit_flush(e: &Env, f: &mut Function, fail: u32) {
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::I32Const(name_h));
         ld64(f, vals);
-        e.call_import(f, import::SET_VAR, ty::SET_VAR, crate::abi::funs::SET_VAR, false);
+        e.call_import(
+            f,
+            import::SET_VAR,
+            ty::SET_VAR,
+            crate::abi::funs::SET_VAR,
+            false,
+        );
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32Ne);
         f.instruction(&Instruction::If(BlockType::Empty));
@@ -3123,7 +3539,13 @@ fn emit_unary(kind: BinOp, dst: u32, a: u32, fail: u32, e: &Env, f: &mut Functio
         emit_float_operand(f, a, e.fa, false);
         f.instruction(&Instruction::LocalGet(e.fa));
         f.instruction(&Instruction::F64Neg);
-        e.call_import(f, import::BOX_FLOAT, ty::BOX_FLOAT, crate::abi::funs::BOX_FLOAT, false);
+        e.call_import(
+            f,
+            import::BOX_FLOAT,
+            ty::BOX_FLOAT,
+            crate::abi::funs::BOX_FLOAT,
+            false,
+        );
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::LocalSet(dst));
         f.instruction(&Instruction::Br(2));
@@ -3217,12 +3639,15 @@ fn emit_arith(kind: BinOp, dst: u32, a: u32, b: u32, fail: u32, e: &Env, f: &mut
     // 因此死码——2026-11-18 修正）。守卫失败（溢出/除零）经 slow_br=1
     // 落宿主全语义。
     if e.float_lane && float_capable(kind) {
-        let exact = matches!(kind, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        let exact = matches!(
+            kind,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+        );
         f.instruction(&Instruction::Block(BlockType::Empty)); // done
         f.instruction(&Instruction::Block(BlockType::Empty)); // host
         f.instruction(&Instruction::Block(BlockType::Empty)); // flt
         f.instruction(&Instruction::Block(BlockType::Empty)); // intp
-        // imm 守卫：失败（非 imm）→ br 0 = 退出 intp → float path。
+                                                              // imm 守卫：失败（非 imm）→ br 0 = 退出 intp → float path。
         f.instruction(&Instruction::LocalGet(a));
         f.instruction(&Instruction::I64Const(1));
         f.instruction(&Instruction::I64And);
@@ -3246,7 +3671,7 @@ fn emit_arith(kind: BinOp, dst: u32, a: u32, b: u32, fail: u32, e: &Env, f: &mut
         f.instruction(&Instruction::End); // flt 终 → host 兜底
         call_binary_op(kind, a, b, dst, fail, e, f);
         f.instruction(&Instruction::End); // host 终（半成品漏写——4 开 3 闭，
-        // wasm 校验 "control frames remain"，2026-11-18 补）
+                                          // wasm 校验 "control frames remain"，2026-11-18 补）
         f.instruction(&Instruction::End); // done
         return;
     }
@@ -3374,7 +3799,7 @@ fn emit_int_inline(kind: BinOp, dst: u32, a: u32, b: u32, slow_br: u32, e: &Env,
             f.instruction(&Instruction::LocalGet(e.scratch));
             f.instruction(&Instruction::I64Eqz);
             f.instruction(&Instruction::BrIf(slow_br)); // vb == 0 → 宿主
-            // dst = 截断商/余数
+                                                        // dst = 截断商/余数
             f.instruction(&Instruction::LocalGet(a));
             f.instruction(&Instruction::I64Const(1));
             f.instruction(&Instruction::I64ShrS);

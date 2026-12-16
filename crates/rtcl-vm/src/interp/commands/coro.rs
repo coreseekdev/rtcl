@@ -166,15 +166,21 @@ pub(crate) struct CoroCtx {
 /// feed; it may itself yield and freeze new levels above the remaining
 /// stack).
 pub(crate) enum LevelEntry {
-    Code(Rc<rtcl_parser::ByteCode>, crate::interp::vm_exec::SuspendedState),
-    Inject { cmd_vals: Vec<Value>, suspend_cmd: String },
+    Code(
+        Rc<rtcl_parser::ByteCode>,
+        crate::interp::vm_exec::SuspendedState,
+    ),
+    Inject {
+        cmd_vals: Vec<Value>,
+        suspend_cmd: String,
+    },
 }
 
 /// One suspended coroutine.
 pub(crate) struct Coroutine {
     /// Frames above the entry base, moved out at suspension and pushed
     /// back on resume (empty while running).
-// perf-lint:expect(PERF004, reason = "coroutine suspend/resume moves frame lists by 8B pointer — deliberate Box (clippy vec_box whitelisted)")
+    // perf-lint:expect(PERF004, reason = "coroutine suspend/resume moves frame lists by 8B pointer — deliberate Box (clippy vec_box whitelisted)")
     pub frames: Vec<Box<crate::interp::CallFrame>>,
     /// Frozen continuation entries, innermost LAST (resume pops the
     /// tail).
@@ -215,8 +221,8 @@ pub(crate) struct Coroutine {
     pub resume_arity: ResumeArity,
 }
 
-use std::rc::Rc;
 use crate::interp::error_code as ec;
+use std::rc::Rc;
 
 /// `coroutine name cmd ?arg ...?` — create the coroutine, register the
 /// resume command `name` (deleted on completion), then run the first
@@ -233,7 +239,10 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let raw_name = args[1].as_str();
-    let name = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), raw_name);
+    let name = super::namespace::qualify(
+        &interp.syms.borrow().get(interp.current_namespace),
+        raw_name,
+    );
     // tclsh allows re-creating a live coroutine of the same name: the
     // new one replaces the old (its resume command is overwritten too).
     interp.coro.coroutines.insert(
@@ -340,12 +349,19 @@ fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
 /// (coroutine-1.5/1.6: the entry command IS a `yield`; 7.7 invokehidden).
 /// Source = the `coroutine` command's original text (info frame 0's
 /// `cmd` key = the outer command verbatim — coroutine-3.7).
-fn build_entry_unit(interp: &Interp, invocation: &[Value], text: &str) -> Rc<rtcl_parser::ByteCode> {
+fn build_entry_unit(
+    interp: &Interp,
+    invocation: &[Value],
+    text: &str,
+) -> Rc<rtcl_parser::ByteCode> {
     use rtcl_ir::bytecode::{ByteCode, CmdSite};
     let mut code = ByteCode::new();
     code.source = Rc::from(text);
     code.sites.push(CmdSite {
-        text: rtcl_parser::SrcSpan { start: 0, end: text.len() as u32 },
+        text: rtcl_parser::SrcSpan {
+            start: 0,
+            end: text.len() as u32,
+        },
         line: 1,
         line_rel: 1,
         line_delta: 0,
@@ -353,7 +369,12 @@ fn build_entry_unit(interp: &Interp, invocation: &[Value], text: &str) -> Rc<rtc
         count_cmd: true,
     });
     code.emit(rtcl_ir::OpCode::BeginCmd(0), 1);
-    code.emit(rtcl_ir::OpCode::DynCall { argc: invocation.len() as u32 }, 1);
+    code.emit(
+        rtcl_ir::OpCode::DynCall {
+            argc: invocation.len() as u32,
+        },
+        1,
+    );
     code.epoch = interp.tier1_epoch;
     Rc::new(code)
 }
@@ -362,7 +383,12 @@ fn build_entry_unit(interp: &Interp, invocation: &[Value], text: &str) -> Rc<rtc
 /// invocation dispatches INSIDE a compiled unit (a mid-command suspend
 /// freezes it — the entry command may itself be a `yield`), on the coro
 /// floor.
-fn run_coro_entry(interp: &mut Interp, name: &str, invocation: Vec<Value>, entry_text: String) -> Result<Value> {
+fn run_coro_entry(
+    interp: &mut Interp,
+    name: &str,
+    invocation: Vec<Value>,
+    entry_text: String,
+) -> Result<Value> {
     let floor = coro_floor_take(interp);
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
@@ -407,7 +433,12 @@ fn drain_cmd_above(interp: &mut Interp, cmd_base: usize) -> Vec<crate::interp::t
 /// the record on completion or error.  `floor` (the resumer's popped
 /// state) comes back at every exit — before the pending yieldto
 /// dispatch, which runs in the resumer's context.
-fn collect_suspend(interp: &mut Interp, name: &str, r: Result<Value>, floor: CoroFloor) -> Result<Value> {
+fn collect_suspend(
+    interp: &mut Interp,
+    name: &str,
+    r: Result<Value>,
+    floor: CoroFloor,
+) -> Result<Value> {
     let ctx = interp.coro.coro_ctx.take();
     match r {
         Err(e) if e.is_suspend() => {
@@ -558,12 +589,11 @@ fn destroy_coro_frames(interp: &mut Interp, frames: Vec<Box<crate::interp::CallF
         // Trace 宿主快照（帧还在手时取走 TraceSet——fire 在弃置后）。
         let traced: Vec<(String, String, Box<crate::interp::vararena::TraceSet>, bool)> =
             if interp.trace.n_trace_hosts != 0 {
-                let keys: Vec<Rc<str>> = f
-                    .vt
-                    .order_entries()
-                    .filter(|(_, v)| v.traces.is_some())
-                    .map(|(k, _)| Rc::from(k))
-                    .collect();
+                let keys: Vec<Rc<str>> =
+                    f.vt.order_entries()
+                        .filter(|(_, v)| v.traces.is_some())
+                        .map(|(k, _)| Rc::from(k))
+                        .collect();
                 let mut out = Vec::new();
                 for k in keys {
                     // local 判据（call_proc 出口 stamp 律的**离栈形**）：
@@ -669,7 +699,9 @@ pub fn cmd_coro_resume(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let word = args[0].as_str();
     let name = resolve_record(interp, word);
     let Some(name) = name else {
-        return Err(Error::InvalidCommand { name: word.to_string() });
+        return Err(Error::InvalidCommand {
+            name: word.to_string(),
+        });
     };
     // tclsh 的 resume 元数律（coroutine-6.3/7.2）：yield 挂起后单可选参
     // （两个以上词 = wrong # args）；yieldto 挂起后任意个——全部实参成
@@ -714,10 +746,16 @@ pub fn cmd_coro_resume(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // No frozen levels: either still running (cannot happen —
             // dispatch is re-entrant only via explicit resume) or a
             // record left behind; treat as gone.
-            return Err(Error::InvalidCommand { name: word.to_string() });
+            return Err(Error::InvalidCommand {
+                name: word.to_string(),
+            });
         }
         Some(_) => {}
-        None => return Err(Error::InvalidCommand { name: word.to_string() }),
+        None => {
+            return Err(Error::InvalidCommand {
+                name: word.to_string(),
+            })
+        }
     };
     let _ = record_frames;
     let saved_ctx = interp.coro.coro_ctx.take();
@@ -735,10 +773,8 @@ fn resolve_record(interp: &Interp, word: &str) -> Option<String> {
     // 相对调用走 `namespace which` 同款限定解析——pns3 钉形：ns eval
     // 体内 `coroutine c ...` 后 `c` 恢复）。
     if !word.contains("::") {
-        let q = super::namespace::qualify(
-            &interp.syms.borrow().get(interp.current_namespace),
-            word,
-        );
+        let q =
+            super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), word);
         cands.push(q);
     }
     for cand in cands {
@@ -753,9 +789,16 @@ fn resolve_record(interp: &Interp, word: &str) -> Option<String> {
 /// argument as the suspended `yield`'s return; a finishing level feeds
 /// its result to the level below.
 fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Value> {
-    let levels = interp.coro.coroutines.get(name).map(|r| r.levels.len()).unwrap_or(0);
+    let levels = interp
+        .coro
+        .coroutines
+        .get(name)
+        .map(|r| r.levels.len())
+        .unwrap_or(0);
     if levels == 0 {
-        return Err(Error::InvalidCommand { name: name.to_string() });
+        return Err(Error::InvalidCommand {
+            name: name.to_string(),
+        });
     }
     // Coro floor (tclsh 同构)：回放期间 resumer 的帧/ns 作用域/深度位
     // 整体离栈——协程帧链 = 全部可见 varFrame 栈（coroutine-3.1 的
@@ -805,11 +848,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
     }
     // 回放语境 ns：栈顶帧的 ns（proc 帧——call_proc 推进器维护的语境）；
     // 无帧回放（frameless 单元挂起）→ 创建语境 ns（body_ns）。
-    interp.current_namespace = interp
-        .frames
-        .last()
-        .and_then(|f| f.ns)
-        .unwrap_or(body_ns);
+    interp.current_namespace = interp.frames.last().and_then(|f| f.ns).unwrap_or(body_ns);
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
         frames_base: 0,
@@ -853,7 +892,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             None => (0, None, None),
         };
         let level = interp
-            .coro.coroutines
+            .coro
+            .coroutines
             .get_mut(name)
             .and_then(|r| r.levels.pop());
         let Some(entry) = level else {
@@ -862,7 +902,9 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             // suspends, errors, or completes).  Treat as done-empty.
             // 回栈帧随终态丢弃（防残留帧钉住作用域/深度）。
             let ctx_ref = interp.coro.coro_ctx.as_ref();
-            let (cb, rns) = ctx_ref.map(|c| (Some(c.cmd_base), c.resumer_ns)).unwrap_or((None, interp.ns_root));
+            let (cb, rns) = ctx_ref
+                .map(|c| (Some(c.cmd_base), c.resumer_ns))
+                .unwrap_or((None, interp.ns_root));
             if let Some(cb) = cb {
                 drain_cmd_above(interp, cb);
             }
@@ -879,7 +921,10 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             return Ok(Value::empty());
         };
         let (code, mut state) = match entry {
-            LevelEntry::Inject { mut cmd_vals, suspend_cmd } => {
+            LevelEntry::Inject {
+                mut cmd_vals,
+                suspend_cmd,
+            } => {
                 cmd_vals.push(Value::from_str(&suspend_cmd));
                 cmd_vals.push(feed.clone());
                 match interp.dispatch_values(&cmd_vals) {
@@ -978,7 +1023,13 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                     }
                     interp.finish_deferred_ns_deletes();
                 }
-                if interp.coro.coroutines.get(name).map(|r| r.levels.is_empty()).unwrap_or(true) {
+                if interp
+                    .coro
+                    .coroutines
+                    .get(name)
+                    .map(|r| r.levels.is_empty())
+                    .unwrap_or(true)
+                {
                     // 终态：回放的 CmdFrame 弹出（协程帧链已终）、OO 活跃
                     // 方法语境摘出丢弃，ns 语境复位（oo-22.3-6——resumer
                     // 在自己的语境里继续）。
@@ -1108,12 +1159,7 @@ fn finish_resuspend(
 
 /// Tear down a coroutine whose running body (or injected command)
 /// raised a real error; the error propagates to the resumer.
-fn finish_coro_error(
-    interp: &mut Interp,
-    name: &str,
-    floor: CoroFloor,
-    e: Error,
-) -> Result<Value> {
+fn finish_coro_error(interp: &mut Interp, name: &str, floor: CoroFloor, e: Error) -> Result<Value> {
     let mut dead: Vec<Box<crate::interp::CallFrame>> = Vec::new();
     if let Some(c) = interp.coro.coro_ctx.as_ref() {
         let (cb, rns) = (c.cmd_base, c.resumer_ns);
@@ -1138,7 +1184,12 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         1 => Value::empty(),
         2 => args[1].clone(),
         _ => {
-            return Err(Error::wrong_args_with_usage("yield", 1, args.len(), crate::interp::registry::usage("yield")));
+            return Err(Error::wrong_args_with_usage(
+                "yield",
+                1,
+                args.len(),
+                crate::interp::registry::usage("yield"),
+            ));
         }
     };
     match interp.coro.coro_ctx.as_mut() {
@@ -1235,10 +1286,7 @@ pub fn cmd_coro_type(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let raw = args[1].as_str();
     // 协程注册表键 = 限定名——resume 同源规范化（resolve_record）。
     let Some(key) = resolve_record(interp, raw) else {
-        super::list::set_error_code(
-            interp,
-            &ec::lookup_coroutine(&crate::value::tcl_quote(raw)),
-        );
+        super::list::set_error_code(interp, &ec::lookup_coroutine(&crate::value::tcl_quote(raw)));
         return Err(Error::Msg(
             "can only get coroutine type of a coroutine".to_string(),
         ));

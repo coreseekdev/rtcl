@@ -30,7 +30,7 @@ use std::rc::Rc;
 
 use crate::command::{CommandCategory, CommandFunc};
 use crate::error::{Error, ErrorCode, Result};
-use crate::interp::{EnsembleDef, InvalidationReason, Interp, ProcDef};
+use crate::interp::{EnsembleDef, Interp, InvalidationReason, ProcDef};
 use crate::value::Value;
 
 use super::list::strict_list;
@@ -40,7 +40,10 @@ use super::list::strict_list;
 #[derive(Clone)]
 pub(crate) enum HiddenCmd {
     /// A built-in, with the name it went by — its arity errors name it.
-    Builtin { func: CommandFunc, key: String },
+    Builtin {
+        func: CommandFunc,
+        key: String,
+    },
     Proc(Rc<ProcDef>),
     Ensemble(Rc<EnsembleDef>),
     /// OO 对象/类命令（X5 facet 迁移——hide/expose/invokehidden 全面）。
@@ -71,26 +74,91 @@ pub(crate) struct CrossAlias {
 /// job/signal/wait 旁路名）保留并集——rtcl 扩展面（超出 oracle 词表
 /// 的进程/网络命令）继续按安全律隐藏。
 const SAFE_HIDDEN: &[&str] = &[
-    "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify", "cd",
-    "encoding", "exec", "exit", "fconfigure", "file", "glob", "http", "job", "load", "open",
-    "pwd", "signal", "socket", "source", "unknown", "unload", "wait", "zipfs",
-    "tcl:clock:add", "tcl:clock:format", "tcl:clock:scan", "tcl:encoding:dirs",
-    "tcl:encoding:system", "tcl:file:atime", "tcl:file:attributes", "tcl:file:copy",
-    "tcl:file:delete", "tcl:file:dirname", "tcl:file:executable", "tcl:file:exists",
-    "tcl:file:extension", "tcl:file:home", "tcl:file:isdirectory", "tcl:file:isfile",
-    "tcl:file:link", "tcl:file:lstat", "tcl:file:mkdir", "tcl:file:mtime",
-    "tcl:file:nativename", "tcl:file:normalize", "tcl:file:owned", "tcl:file:readable",
-    "tcl:file:readlink", "tcl:file:rename", "tcl:file:rootname", "tcl:file:size",
-    "tcl:file:stat", "tcl:file:tail", "tcl:file:tempdir", "tcl:file:tempfile",
-    "tcl:file:tildeexpand", "tcl:file:type", "tcl:file:volumes", "tcl:file:writable",
-    "tcl:info:cmdtype", "tcl:info:nameofexecutable", "tcl:process:autopurge",
-    "tcl:process:list", "tcl:process:purge", "tcl:process:status",
-    "tcl:unsupported:assemble", "tcl:unsupported:corotype", "tcl:unsupported:disassemble",
-    "tcl:unsupported:getbytecode", "tcl:unsupported:loadIcu",
-    "tcl:unsupported:representation", "tcl:zipfs:canonical", "tcl:zipfs:exists",
-    "tcl:zipfs:info", "tcl:zipfs:list", "tcl:zipfs:lmkimg", "tcl:zipfs:lmkzip",
-    "tcl:zipfs:mkimg", "tcl:zipfs:mkkey", "tcl:zipfs:mkzip", "tcl:zipfs:mount",
-    "tcl:zipfs:mountdata", "tcl:zipfs:root", "tcl:zipfs:unmount",
+    "auto_execok",
+    "auto_import",
+    "auto_load",
+    "auto_load_index",
+    "auto_qualify",
+    "cd",
+    "encoding",
+    "exec",
+    "exit",
+    "fconfigure",
+    "file",
+    "glob",
+    "http",
+    "job",
+    "load",
+    "open",
+    "pwd",
+    "signal",
+    "socket",
+    "source",
+    "unknown",
+    "unload",
+    "wait",
+    "zipfs",
+    "tcl:clock:add",
+    "tcl:clock:format",
+    "tcl:clock:scan",
+    "tcl:encoding:dirs",
+    "tcl:encoding:system",
+    "tcl:file:atime",
+    "tcl:file:attributes",
+    "tcl:file:copy",
+    "tcl:file:delete",
+    "tcl:file:dirname",
+    "tcl:file:executable",
+    "tcl:file:exists",
+    "tcl:file:extension",
+    "tcl:file:home",
+    "tcl:file:isdirectory",
+    "tcl:file:isfile",
+    "tcl:file:link",
+    "tcl:file:lstat",
+    "tcl:file:mkdir",
+    "tcl:file:mtime",
+    "tcl:file:nativename",
+    "tcl:file:normalize",
+    "tcl:file:owned",
+    "tcl:file:readable",
+    "tcl:file:readlink",
+    "tcl:file:rename",
+    "tcl:file:rootname",
+    "tcl:file:size",
+    "tcl:file:stat",
+    "tcl:file:tail",
+    "tcl:file:tempdir",
+    "tcl:file:tempfile",
+    "tcl:file:tildeexpand",
+    "tcl:file:type",
+    "tcl:file:volumes",
+    "tcl:file:writable",
+    "tcl:info:cmdtype",
+    "tcl:info:nameofexecutable",
+    "tcl:process:autopurge",
+    "tcl:process:list",
+    "tcl:process:purge",
+    "tcl:process:status",
+    "tcl:unsupported:assemble",
+    "tcl:unsupported:corotype",
+    "tcl:unsupported:disassemble",
+    "tcl:unsupported:getbytecode",
+    "tcl:unsupported:loadIcu",
+    "tcl:unsupported:representation",
+    "tcl:zipfs:canonical",
+    "tcl:zipfs:exists",
+    "tcl:zipfs:info",
+    "tcl:zipfs:list",
+    "tcl:zipfs:lmkimg",
+    "tcl:zipfs:lmkzip",
+    "tcl:zipfs:mkimg",
+    "tcl:zipfs:mkkey",
+    "tcl:zipfs:mkzip",
+    "tcl:zipfs:mount",
+    "tcl:zipfs:mountdata",
+    "tcl:zipfs:root",
+    "tcl:zipfs:unmount",
 ];
 
 struct InFlight {
@@ -132,7 +200,11 @@ fn preserve(target: *mut Interp) {
         let mut v = v.borrow_mut();
         match v.iter_mut().find(|p| p.ptr == key) {
             Some(slot) => slot.count += 1,
-            None => v.push(PreservedInterp { ptr: key, count: 1, boxed: None }),
+            None => v.push(PreservedInterp {
+                ptr: key,
+                count: 1,
+                boxed: None,
+            }),
         }
     });
 }
@@ -164,7 +236,9 @@ fn admit_preserved(target: *mut Interp, boxed: Box<Interp>) {
 /// descendants come out first, wherever they sit.
 fn lift_preserved_children(tree: &mut Interp) {
     for slot in tree.sub.child_interps.values_mut() {
-        let Some(mut child) = slot.take() else { continue };
+        let Some(mut child) = slot.take() else {
+            continue;
+        };
         let p = child.as_mut() as *mut Interp;
         lift_preserved_children(&mut child);
         if is_preserved(p) {
@@ -282,7 +356,10 @@ fn path_names(path: &str) -> Fallible<Vec<String>> {
 
 /// The value under `name`, or under its `::`-qualified spelling.
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-fn lookup<'a, T>(map: &'a crate::interp::varmap::FxHashedMap<String, T>, name: &str) -> Option<&'a T> {
+fn lookup<'a, T>(
+    map: &'a crate::interp::varmap::FxHashedMap<String, T>,
+    name: &str,
+) -> Option<&'a T> {
     // N1（safe-7.x 钉形 2026-12-14）：`::` 限定的调用词（`::source`）的
     // **裸形**回退——别名注册键 = 创建词面（safe.tcl 的 `source`），
     // tclsh 的别名可达性走命令解析（:: 限定与裸名同一命令）；原形只
@@ -581,7 +658,6 @@ fn run_eval(
     }
 }
 
-
 /// [`run_eval`] 的**无完成码物化**变体：oracle ChildInvokeHidden 的
 /// 调用 = 命令分派（TclNRInvoke，无 EvalObjEx 的 UpdateReturnInfo
 /// post）——隐藏命令穿出的 pending-TCL_RETURN（26.5：体里 proc 的
@@ -642,17 +718,16 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
     // Resolve unqualified alias names inside the caller's current namespace
     // (e.g. `::tcltest::cleanupTests` calling `ReportToParent` which was
     // aliased as `::tcltest::ReportToParent` in `package.test`).
-    let qualified = super::namespace::qualify(
-        child.syms.borrow().get(child.current_namespace),
-        name,
-    );
-    let (resolved_name, alias) = if let Some(a) = lookup(&child.sub.cross_aliases, &qualified).cloned() {
-        (qualified, a)
-    } else if let Some(a) = lookup(&child.sub.cross_aliases, name).cloned() {
-        (name.to_string(), a)
-    } else {
-        return Err(Error::invalid_command(name));
-    };
+    let qualified =
+        super::namespace::qualify(child.syms.borrow().get(child.current_namespace), name);
+    let (resolved_name, alias) =
+        if let Some(a) = lookup(&child.sub.cross_aliases, &qualified).cloned() {
+            (qualified, a)
+        } else if let Some(a) = lookup(&child.sub.cross_aliases, name).cloned() {
+            (name.to_string(), a)
+        } else {
+            return Err(Error::invalid_command(name));
+        };
     let mut full: Vec<Value> = alias.words.iter().map(|w| Value::from_str(w)).collect();
     full.extend_from_slice(&args[1..]);
     // The interpreter it runs in is gone; the alias should have gone with
@@ -701,7 +776,12 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
             // 先冻结未渲染的 WrongNumArgs，防外层 fill_wrong_args 用别名名
             // 覆写已判放弃改写的带前缀别名（`alias c a_set1 {} set x; a_set1 y z`）。
             let frozen = match e {
-                Error::WrongNumArgs { command, expected, actual: _, usage } => {
+                Error::WrongNumArgs {
+                    command,
+                    expected,
+                    actual: _,
+                    usage,
+                } => {
                     let usage = usage.or_else(|| {
                         child
                             .command_meta
@@ -782,11 +862,11 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
-    let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), head);
+    let qualified =
+        super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), head);
     let dotted = format!("::{}", head);
     let keys = [head, dotted.as_str(), qualified.as_str()];
-    keys.iter()
-        .any(|k| interp.cmd.proc_contains(*k))
+    keys.iter().any(|k| interp.cmd.proc_contains(*k))
 }
 
 /// 把 wrong-args 消息里的命令名改写为别名调用词（变体保持——
@@ -822,7 +902,12 @@ pub(crate) fn rename_wrong_args(e: &Error, name: &str, name_only: bool) -> Error
     };
     match e {
         Error::WrongArgsMsg(_) => Error::WrongArgsMsg(new_msg),
-        Error::WrongNumArgs { expected, actual, usage, .. } => Error::WrongNumArgs {
+        Error::WrongNumArgs {
+            expected,
+            actual,
+            usage,
+            ..
+        } => Error::WrongNumArgs {
             command: qname,
             expected: *expected,
             actual: *actual,
@@ -890,7 +975,11 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
         // catch 消费）——跨 interp 转移不豁免（alias 交叉调用的
         // d21 a-unknown-target 钉形：master EC = TCL LOOKUP COMMAND，
         // 不是 auto_load_index 父目录 open 失败的 POSIX 残影）。
-        if let Err(Error::ControlFlow { error_code: Some(code), .. }) = &r {
+        if let Err(Error::ControlFlow {
+            error_code: Some(code),
+            ..
+        }) = &r
+        {
             target.global_insert("errorCode".to_string(), Value::from_str(code));
         }
         source.take_error_state(target);
@@ -954,7 +1043,8 @@ fn alias_would_loop(
 /// gone — `gone`, when one was just deleted; any, on a sweep.
 fn drop_dangling(x: &mut Interp, trail: &[*mut Interp], gone: Option<*mut Interp>) {
     let dead: Vec<String> = x
-        .sub.cross_aliases
+        .sub
+        .cross_aliases
         .iter()
         .filter(|(_, alias)| {
             if alias.up >= trail.len() {
@@ -978,19 +1068,14 @@ fn forget_aliases(interp: &mut Interp, gone: Option<*mut Interp>) {
     let top = chain_top(interp);
     let here = interp as *mut Interp;
     let mut own: Option<Vec<*mut Interp>> = None;
-    walk(
-        top,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        &mut |x, trail, _| {
-            if trail.last() == Some(&here) {
-                // `interp` is handled below, through the live reference.
-                own = Some(trail.to_vec());
-                return;
-            }
-            drop_dangling(x, trail, gone);
-        },
-    );
+    walk(top, &mut Vec::new(), &mut Vec::new(), &mut |x, trail, _| {
+        if trail.last() == Some(&here) {
+            // `interp` is handled below, through the live reference.
+            own = Some(trail.to_vec());
+            return;
+        }
+        drop_dangling(x, trail, gone);
+    });
     if let Some(trail) = own {
         drop_dangling(interp, &trail, gone);
     }
@@ -1005,18 +1090,19 @@ fn mark_deleted_recursive(interp: &mut Interp) {
         .sub
         .child_interps
         .values()
-        .filter_map(|b| b.as_ref().map(|b| b.as_ref() as *const Interp as *mut Interp))
+        .filter_map(|b| {
+            b.as_ref()
+                .map(|b| b.as_ref() as *const Interp as *mut Interp)
+        })
         .collect();
     while let Some(k) = kids.pop() {
         // SAFETY: 树内 Box 活（delete_child 的 Box 处置窗内）。
         let kid = unsafe { &mut *k };
         kid.sub.deleted = true;
-        kids.extend(
-            kid.sub
-                .child_interps
-                .values()
-                .filter_map(|b| b.as_ref().map(|b| b.as_ref() as *const Interp as *mut Interp)),
-        );
+        kids.extend(kid.sub.child_interps.values().filter_map(|b| {
+            b.as_ref()
+                .map(|b| b.as_ref() as *const Interp as *mut Interp)
+        }));
     }
 }
 
@@ -1063,7 +1149,8 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
     // …and its command, under whatever name it goes by then (the table
     // is by command name).
     let cmd = holder
-        .sub.interp_path_names
+        .sub
+        .interp_path_names
         .iter()
         .find(|(_, owned)| owned.as_str() == name)
         .map(|(cmd, _)| cmd.clone());
@@ -1093,15 +1180,28 @@ fn make_safe(child: &mut Interp) {
     // 解释器**不存在**（boot 不装 auto 装载面）——摘除而非隐藏
     // （原形 hide 进 interp hidden 清单，oracle HID 无此名）。
     for name in [
-        "auto_execok", "auto_import", "auto_load", "auto_load_index", "auto_qualify",
-        "unknown", "::unknown",
+        "auto_execok",
+        "auto_import",
+        "auto_load",
+        "auto_load_index",
+        "auto_qualify",
+        "unknown",
+        "::unknown",
     ] {
         child.cmd.builtin_remove(name);
         child.cmd.proc_remove(name);
         child.note_delete_command(name);
     }
     for name in SAFE_HIDDEN {
-        if matches!(*name, "auto_execok" | "auto_import" | "auto_load" | "auto_load_index" | "auto_qualify" | "unknown") {
+        if matches!(
+            *name,
+            "auto_execok"
+                | "auto_import"
+                | "auto_load"
+                | "auto_load_index"
+                | "auto_qualify"
+                | "unknown"
+        ) {
             continue;
         }
         // X11 余段（oracle HID 76 钉形 2026-12-08）：`tcl:*` 内部命令 =
@@ -1110,7 +1210,8 @@ fn make_safe(child: &mut Interp) {
         // tclsh 之外部可见面等价）。
         if name.starts_with("tcl:") {
             child
-                .sub.hidden_cmds
+                .sub
+                .hidden_cmds
                 .insert(name.to_string(), HiddenCmd::Virtual);
             continue;
         }
@@ -1164,7 +1265,9 @@ fn make_safe(child: &mut Interp) {
     for (ens, subs) in BAD_ENSEMBLE_SUBS {
         for sub in *subs {
             let name = format!("tcl::{ens}::{}", sub);
-            let _ = child.cmd.builtin_insert(name.clone(), bad_ensemble_subcommand);
+            let _ = child
+                .cmd
+                .builtin_insert(name.clone(), bad_ensemble_subcommand);
             child.note_new_command(&name);
         }
     }
@@ -1185,33 +1288,61 @@ fn make_safe(child: &mut Interp) {
 /// tclProcess.c tclProcessImplMap、tclZipfs.c tclZipfsImplMap 的
 /// unsafe 旗标位，逐名照抄）。
 const BAD_ENSEMBLE_SUBS: &[(&str, &[&str])] = &[
-    (
-        "clock",
-        &["add", "format", "scan"],
-    ),
-    (
-        "encoding",
-        &["dirs", "system"],
-    ),
+    ("clock", &["add", "format", "scan"]),
+    ("encoding", &["dirs", "system"]),
     (
         "file",
         &[
-            "atime", "attributes", "copy", "delete", "dirname", "executable", "exists",
-            "extension", "home", "isdirectory", "isfile", "link", "lstat", "mtime",
-            "mkdir", "nativename", "normalize", "owned", "readable", "readlink",
-            "rename", "rootname", "size", "stat", "tail", "tempdir", "tempfile",
-            "tildeexpand", "type", "volumes", "writable",
+            "atime",
+            "attributes",
+            "copy",
+            "delete",
+            "dirname",
+            "executable",
+            "exists",
+            "extension",
+            "home",
+            "isdirectory",
+            "isfile",
+            "link",
+            "lstat",
+            "mtime",
+            "mkdir",
+            "nativename",
+            "normalize",
+            "owned",
+            "readable",
+            "readlink",
+            "rename",
+            "rootname",
+            "size",
+            "stat",
+            "tail",
+            "tempdir",
+            "tempfile",
+            "tildeexpand",
+            "type",
+            "volumes",
+            "writable",
         ],
     ),
-    (
-        "process",
-        &["list", "status", "purge", "autopurge"],
-    ),
+    ("process", &["list", "status", "purge", "autopurge"]),
     (
         "zipfs",
         &[
-            "mkimg", "mkzip", "lmkimg", "lmkzip", "mount", "mountdata", "unmount",
-            "mkkey", "exists", "info", "list", "canonical", "root",
+            "mkimg",
+            "mkzip",
+            "lmkimg",
+            "lmkzip",
+            "mount",
+            "mountdata",
+            "unmount",
+            "mkkey",
+            "exists",
+            "info",
+            "list",
+            "canonical",
+            "root",
         ],
     ),
 ];
@@ -1287,10 +1418,7 @@ impl Interp {
             .ok_or_else(|| {
                 Failure::new(
                     format!("unknown command \"{}\"", name),
-                    &format!(
-                        "TCL LOOKUP COMMAND {}",
-                        crate::value::tcl_quote(name)
-                    ),
+                    &format!("TCL LOOKUP COMMAND {}", crate::value::tcl_quote(name)),
                 )
             })?;
         if key.trim_start_matches(':').contains("::") {
@@ -1446,13 +1574,7 @@ impl Interp {
     /// `Tcl_TransferResult` does: its code, its frames.  The command that
     /// reached into the other interpreter then logs as one a script
     /// invoked (tclsh's `ERR_ALREADY_LOGGED`), not as one a file ran.
-    fn take_error(
-        &mut self,
-        code: Option<Value>,
-        raised: bool,
-        info: Option<String>,
-        fresh: bool,
-    ) {
+    fn take_error(&mut self, code: Option<Value>, raised: bool, info: Option<String>, fresh: bool) {
         // -errorcode 在席即视为 raised（teardown 保全的显式错误码——
         // namespace-8.7：源 interp 的 raised 位可能在 trace 求值窗口
         // 被清，但 code 是权威）。
@@ -1496,9 +1618,14 @@ impl Interp {
 
     /// The names of the aliases here, each as it was made.
     fn alias_names(&self) -> Value {
-        let keys: Vec<&String> = self.aliases.keys().chain(self.sub.cross_aliases.keys()).collect();
+        let keys: Vec<&String> = self
+            .aliases
+            .keys()
+            .chain(self.sub.cross_aliases.keys())
+            .collect();
         sorted_names(keys.into_iter().map(|key| {
-            self.sub.alias_tokens
+            self.sub
+                .alias_tokens
                 .iter()
                 .find(|(_, current)| current.as_str() == key.as_str())
                 .map_or_else(|| key.clone(), |(token, _)| token.clone())
@@ -1556,11 +1683,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
 
 /// Invoke hidden command `name` (used by the safe-interpreter default
 /// background error handler fallback for a hidden `bgerror`).
-pub(crate) fn invoke_hidden_name(
-    interp: &mut Interp,
-    name: &str,
-    args: &[Value],
-) -> Result<Value> {
+pub(crate) fn invoke_hidden_name(interp: &mut Interp, name: &str, args: &[Value]) -> Result<Value> {
     let mut full = Vec::with_capacity(args.len());
     full.push(Value::from_str(name));
     if args.len() > 1 {
@@ -1639,7 +1762,12 @@ fn invoke_hidden_inner(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// name (tclsh binds an interpreter's command and an alias's record to the
 /// command): those move with it.  An alias whose rename would close a loop
 /// of aliases stays where it was, and the error says so.
-pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, func: CommandFunc) -> Result<()> {
+pub(crate) fn rename_bound(
+    interp: &mut Interp,
+    old_key: &str,
+    new_key: &str,
+    func: CommandFunc,
+) -> Result<()> {
     if std::ptr::fn_addr_eq(func, interp_path_command as CommandFunc) {
         let path = interp.sub.interp_path_names.remove(old_key);
         match (path, new_key.is_empty()) {
@@ -1650,7 +1778,10 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
                 return delete_child(interp, &names, &path).map_err(|f| f.raise(interp));
             }
             (Some(path), false) => {
-                interp.sub.interp_path_names.insert(new_key.to_string(), path);
+                interp
+                    .sub
+                    .interp_path_names
+                    .insert(new_key.to_string(), path);
             }
             (None, _) => {}
         }
@@ -1658,26 +1789,26 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
     }
     let (words, mut record): (Vec<String>, Option<CrossAlias>) =
         if std::ptr::fn_addr_eq(func, cross_alias_dispatch as CommandFunc) {
-        match interp.sub.cross_aliases.remove(old_key) {
-            Some(alias) => {
-                let words = vec![alias.words[0].clone()];
-                (words, Some(alias))
+            match interp.sub.cross_aliases.remove(old_key) {
+                Some(alias) => {
+                    let words = vec![alias.words[0].clone()];
+                    (words, Some(alias))
+                }
+                None => return Ok(()),
             }
-            None => return Ok(()),
-        }
-    } else if std::ptr::fn_addr_eq(func, super::introspect::alias_dispatch as CommandFunc) {
-        match interp.aliases.remove(old_key) {
-            Some(info) => {
-                let words = std::iter::once(info.target.clone())
-                    .chain(info.prefix_args.iter().cloned())
-                    .collect();
-                (words, None)
+        } else if std::ptr::fn_addr_eq(func, super::introspect::alias_dispatch as CommandFunc) {
+            match interp.aliases.remove(old_key) {
+                Some(info) => {
+                    let words = std::iter::once(info.target.clone())
+                        .chain(info.prefix_args.iter().cloned())
+                        .collect();
+                    (words, None)
+                }
+                None => return Ok(()),
             }
-            None => return Ok(()),
-        }
-    } else {
-        return Ok(());
-    };
+        } else {
+            return Ok(());
+        };
     let here = interp as *mut Interp;
     // Where the words run: another interpreter for a cross alias, this one
     // for an alias inside it.
@@ -1693,24 +1824,31 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
                 interp.sub.cross_aliases.insert(old_key.to_string(), alias);
             }
             None => {
-                interp.aliases.insert(old_key.to_string(), super::introspect::AliasInfo {
-                    target: words[0].clone(),
-                    prefix_args: words[1..].to_vec(),
-                });
+                interp.aliases.insert(
+                    old_key.to_string(),
+                    super::introspect::AliasInfo {
+                        target: words[0].clone(),
+                        prefix_args: words[1..].to_vec(),
+                    },
+                );
             }
         }
         return Err(alias_loop(new_key).raise(interp));
     }
     // The alias stays findable by the name it was made under.
     let token = interp
-        .sub.alias_tokens
+        .sub
+        .alias_tokens
         .iter()
         .find(|(_, key)| key.as_str() == old_key)
         .map(|(token, _)| token.clone())
         .unwrap_or_else(|| old_key.to_string());
     interp.sub.alias_tokens.remove(&token);
     if new_key.is_empty() {
-        interp.sub.alias_tokens.retain(|_, key| key.as_str() != old_key);
+        interp
+            .sub
+            .alias_tokens
+            .retain(|_, key| key.as_str() != old_key);
         return Ok(());
     }
     match record.take() {
@@ -1718,10 +1856,13 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
             interp.sub.cross_aliases.insert(new_key.to_string(), alias);
         }
         None => {
-            interp.aliases.insert(new_key.to_string(), super::introspect::AliasInfo {
-                target: words[0].clone(),
-                prefix_args: words[1..].to_vec(),
-            });
+            interp.aliases.insert(
+                new_key.to_string(),
+                super::introspect::AliasInfo {
+                    target: words[0].clone(),
+                    prefix_args: words[1..].to_vec(),
+                },
+            );
         }
     }
     interp.sub.alias_tokens.insert(token, new_key.to_string());
@@ -1730,7 +1871,10 @@ pub(crate) fn rename_bound(interp: &mut Interp, old_key: &str, new_key: &str, fu
 
 fn alias_loop(name: &str) -> Failure {
     Failure::new(
-        format!("cannot define or rename alias \"{}\": would create a loop", name),
+        format!(
+            "cannot define or rename alias \"{}\": would create a loop",
+            name
+        ),
         "TCL OPERATION INTERP ALIASLOOP",
     )
 }
@@ -1811,21 +1955,72 @@ pub(crate) fn run_limit_handlers(interp: &mut Interp, which: u8) {
 
 /// What `interp` takes — tclsh's list, in its order.
 const INTERP_SUBCOMMANDS: &[&str] = &[
-    "alias", "aliases", "bgerror", "cancel", "children", "create", "debug", "delete", "eval",
-    "exists", "expose", "hide", "hidden", "issafe", "invokehidden", "limit", "marktrusted",
-    "recursionlimit", "set", "share", "slaves", "target", "transfer",
+    "alias",
+    "aliases",
+    "bgerror",
+    "cancel",
+    "children",
+    "create",
+    "debug",
+    "delete",
+    "eval",
+    "exists",
+    "expose",
+    "hide",
+    "hidden",
+    "issafe",
+    "invokehidden",
+    "limit",
+    "marktrusted",
+    "recursionlimit",
+    "set",
+    "share",
+    "slaves",
+    "target",
+    "transfer",
 ];
 /// 9.1 的报错词表：已废弃的 `slaves` 仍可分派（前缀 `sl` 亦然）但**不在
 /// bad/ambiguous option 清单里出现**（oracle interp-1.2 钉形 2026-12-15）。
 const INTERP_SUBCOMMANDS_MSG: &[&str] = &[
-    "alias", "aliases", "bgerror", "cancel", "children", "create", "debug", "delete", "eval",
-    "exists", "expose", "hide", "hidden", "issafe", "invokehidden", "limit", "marktrusted",
-    "recursionlimit", "set", "share", "target", "transfer",
+    "alias",
+    "aliases",
+    "bgerror",
+    "cancel",
+    "children",
+    "create",
+    "debug",
+    "delete",
+    "eval",
+    "exists",
+    "expose",
+    "hide",
+    "hidden",
+    "issafe",
+    "invokehidden",
+    "limit",
+    "marktrusted",
+    "recursionlimit",
+    "set",
+    "share",
+    "target",
+    "transfer",
 ];
 /// What an interpreter's own path command takes.
 const PATH_SUBCOMMANDS: &[&str] = &[
-    "alias", "aliases", "bgerror", "debug", "eval", "expose", "hide", "hidden", "issafe",
-    "invokehidden", "limit", "marktrusted", "recursionlimit", "set",
+    "alias",
+    "aliases",
+    "bgerror",
+    "debug",
+    "eval",
+    "expose",
+    "hide",
+    "hidden",
+    "issafe",
+    "invokehidden",
+    "limit",
+    "marktrusted",
+    "recursionlimit",
+    "set",
 ];
 
 /// The index of `word` in `names`, by the tclsh rules: exact, or an
@@ -1856,7 +2051,12 @@ fn sorted_names(names: impl Iterator<Item = String>) -> Value {
 /// `interp cmd ?arg …?`
 pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let Some(sub) = args.get(1) else {
-        return Err(Error::wrong_args_with_usage("interp", 1, args.len(), crate::interp::registry::usage("interp")));
+        return Err(Error::wrong_args_with_usage(
+            "interp",
+            1,
+            args.len(),
+            crate::interp::registry::usage("interp"),
+        ));
     };
     let index = match interp_sub_index(sub.as_str()) {
         Ok(index) => index,
@@ -1975,8 +2175,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 // interp limit：eval 边界 post-check（oracle ChildEval 的
                 // 单命令 fast path 走 EvalObjv post-check 律——34.14 形）。
-                if r.is_ok() && child.resource_limits.active != 0 && child.resource_limits_ready()
-                {
+                if r.is_ok() && child.resource_limits.active != 0 && child.resource_limits_ready() {
                     child.resource_limit_check()?;
                 }
                 r
@@ -2051,10 +2250,8 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     child.set_max_call_depth(limit);
                     // tclInterp.c: setting the limit on the *current*
                     // interpreter while already deeper fails immediately.
-                    if std::ptr::eq(
-                        child as *const Interp,
-                        self_ptr,
-                    ) && child.num_levels > child.limits.max_call_depth
+                    if std::ptr::eq(child as *const Interp, self_ptr)
+                        && child.num_levels > child.limits.max_call_depth
                     {
                         return Err(Failure::new(
                             "falling back due to new recursion limit",
@@ -2193,9 +2390,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .raise(interp));
             }
             let call: Vec<Value> = args[i..].to_vec();
-            return run_eval_raw_return(interp, &path, |child| {
-                invoke_hidden(child, &call, ns_ctx)
-            });
+            return run_eval_raw_return(interp, &path, |child| invoke_hidden(child, &call, ns_ctx));
         }
         "aliases" => {
             if args.len() > 3 {
@@ -2254,10 +2449,14 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 .unwrap_or_else(|_| "NONE".to_string());
                             Err(Failure::new(e.message_text(), &code))
                         } else {
-                            child.read_var(&name).map_err(|e| child_read_failure(child, &e))
+                            child
+                                .read_var(&name)
+                                .map_err(|e| child_read_failure(child, &e))
                         }
                     }
-                    None => child.read_var(&name).map_err(|e| child_read_failure(child, &e)),
+                    None => child
+                        .read_var(&name)
+                        .map_err(|e| child_read_failure(child, &e)),
                 };
                 child.current_namespace = saved_ns;
                 out
@@ -2281,9 +2480,7 @@ pub fn cmd_interp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Ok(child.hop(&name).and_then(|hop| match hop {
                     // An alias inside the interpreter runs there.
                     Hop::Here(_) => Some(child as *mut Interp),
-                    Hop::There(alias) => {
-                        alias_target(child as *mut Interp, alias.up, &alias.down)
-                    }
+                    Hop::There(alias) => alias_target(child as *mut Interp, alias.up, &alias.down),
                 }))
             })?;
             let Some(target) = found else {
@@ -2530,13 +2727,11 @@ fn limit_cmd(interp: &mut Interp, path: &str, head: &[String], rest: &[Value]) -
             dict.push(Value::from_str("-command"));
             dict.push(script);
             dict.push(Value::from_str("-granularity"));
-            dict.push(Value::from_int(
-                if is_commands {
-                    rl.cmd_granularity
-                } else {
-                    rl.time_granularity
-                } as i64,
-            ));
+            dict.push(Value::from_int(if is_commands {
+                rl.cmd_granularity
+            } else {
+                rl.time_granularity
+            } as i64));
             if is_commands {
                 dict.push(Value::from_str("-value"));
                 dict.push(match rl.cmd_value {
@@ -2570,13 +2765,11 @@ fn limit_cmd(interp: &mut Interp, path: &str, head: &[String], rest: &[Value]) -
                     .last()
                     .map(|(_, s)| Value::from_str(s.as_str()))
                     .unwrap_or_else(Value::empty)),
-                Ok(1) => Ok(Value::from_int(
-                    if is_commands {
-                        rl.cmd_granularity
-                    } else {
-                        rl.time_granularity
-                    } as i64,
-                )),
+                Ok(1) => Ok(Value::from_int(if is_commands {
+                    rl.cmd_granularity
+                } else {
+                    rl.time_granularity
+                } as i64)),
                 Ok(i) => {
                     if is_commands {
                         Ok(match rl.cmd_value {
@@ -2883,11 +3076,18 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         names.last().expect("at least two names").clone()
     };
     // SAFETY: see the pointer discipline note.
-    let (already, parent_safe) =
-        unsafe { ((*holder).sub.child_interps.contains_key(&name), (*holder).sub.is_safe) };
+    let (already, parent_safe) = unsafe {
+        (
+            (*holder).sub.child_interps.contains_key(&name),
+            (*holder).sub.is_safe,
+        )
+    };
     if already {
         return Err(Error::runtime(
-            format!("interpreter named \"{}\" already exists, cannot create", name),
+            format!(
+                "interpreter named \"{}\" already exists, cannot create",
+                name
+            ),
             ErrorCode::Generic,
         ));
     }
@@ -2962,7 +3162,10 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if holder.sub.interp_path_names.get(&cmd_name).is_none() {
             holder.replace_command(&cmd_name);
         }
-        holder.sub.interp_path_names.insert(cmd_name.clone(), name.clone());
+        holder
+            .sub
+            .interp_path_names
+            .insert(cmd_name.clone(), name.clone());
         if holder
             .cmd
             .builtin_insert(cmd_name.clone(), interp_path_command)
@@ -2992,7 +3195,11 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // lookup 的 `::word` 臂已覆，再拼必 miss。
     let mut found = None;
     {
-        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let cur = interp
+            .syms
+            .borrow()
+            .get(interp.current_namespace)
+            .to_string();
         if cur != "::" && !word.starts_with("::") {
             let qualified = format!("{}::{}", cur, word);
             found = lookup(&interp.sub.interp_path_names, &qualified).cloned();
@@ -3003,7 +3210,12 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let path: String = found.unwrap_or_else(|| word.clone());
     let Some(sub) = args.get(1) else {
-        return Err(Error::wrong_args_with_usage(&word, 1, args.len(),crate::interp::usage::U_CMD_ARG));
+        return Err(Error::wrong_args_with_usage(
+            &word,
+            1,
+            args.len(),
+            crate::interp::usage::U_CMD_ARG,
+        ));
     };
     let index = match table_index(sub.as_str(), PATH_SUBCOMMANDS, "option") {
         Ok(index) => index,
@@ -3020,25 +3232,60 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         "bgerror" if args.len() > 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} bgerror"), 2, args.len(),crate::interp::usage::U_CMDPREFIX));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} bgerror"),
+                2,
+                args.len(),
+                crate::interp::usage::U_CMDPREFIX,
+            ));
         }
         "debug" if args.len() > 4 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} debug"), 2, args.len(),crate::interp::usage::U_FRAME_BOOL));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} debug"),
+                2,
+                args.len(),
+                crate::interp::usage::U_FRAME_BOOL,
+            ));
         }
         "eval" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} eval"), 2, args.len(),crate::interp::usage::U_ARG_ARG));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} eval"),
+                2,
+                args.len(),
+                crate::interp::usage::U_ARG_ARG,
+            ));
         }
         "expose" if !(3..=4).contains(&args.len()) => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} expose"), 2, args.len(),crate::interp::usage::U_HIDDENCMDNAME_CMDNAME));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} expose"),
+                2,
+                args.len(),
+                crate::interp::usage::U_HIDDENCMDNAME_CMDNAME,
+            ));
         }
         "hide" if !(3..=4).contains(&args.len()) => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} hide"), 2, args.len(),crate::interp::usage::U_CMDNAME_HIDDENCMDNAME));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} hide"),
+                2,
+                args.len(),
+                crate::interp::usage::U_CMDNAME_HIDDENCMDNAME,
+            ));
         }
         "invokehidden" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} invokehidden"), 2, args.len(),crate::interp::usage::U_NAMESPACE_NS_GLOBAL_CMD_ARG));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} invokehidden"),
+                2,
+                args.len(),
+                crate::interp::usage::U_NAMESPACE_NS_GLOBAL_CMD_ARG,
+            ));
         }
         "limit" if args.len() < 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} limit"), 2, args.len(),crate::interp::usage::U_LIMITTYPE_OPTION_VALUE));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} limit"),
+                2,
+                args.len(),
+                crate::interp::usage::U_LIMITTYPE_OPTION_VALUE,
+            ));
         }
         "set" if !(3..=4).contains(&args.len()) => {
             return Err(Error::wrong_args_with_usage(
@@ -3049,7 +3296,12 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         "recursionlimit" if args.len() > 3 => {
-            return Err(Error::wrong_args_with_usage(&format!("{word} recursionlimit"), 2, args.len(),crate::interp::usage::U_NEWLIMIT));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} recursionlimit"),
+                2,
+                args.len(),
+                crate::interp::usage::U_NEWLIMIT,
+            ));
         }
         _ => {}
     }
@@ -3057,7 +3309,12 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if PATH_SUBCOMMANDS[index] == "alias" {
         let usage = "aliasName ?targetName? ?arg ...?";
         let Some(first) = rest.first() else {
-            return Err(Error::wrong_args_with_usage(&format!("{word} alias"), 2, args.len(), usage));
+            return Err(Error::wrong_args_with_usage(
+                &format!("{word} alias"),
+                2,
+                args.len(),
+                usage,
+            ));
         };
         let name = first.as_str().to_string();
         return match rest.get(1) {
@@ -3068,7 +3325,12 @@ fn interp_path_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if rest.len() == 2 {
                     alias_delete(interp, &path, &name)
                 } else {
-                    Err(Error::wrong_args_with_usage(&format!("{word} alias"), 2, args.len(), usage))
+                    Err(Error::wrong_args_with_usage(
+                        &format!("{word} alias"),
+                        2,
+                        args.len(),
+                        usage,
+                    ))
                 }
             }
             // `$path alias name target ?arg …?`: alias in `$path` targeting
@@ -3129,7 +3391,10 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         // 残留即 23.1 的失败形）。
         child.sub.hidden_cmds.remove(&key);
         child.note_delete_command(&key);
-        child.sub.alias_tokens.retain(|_, current| current.as_str() != key.as_str());
+        child
+            .sub
+            .alias_tokens
+            .retain(|_, current| current.as_str() != key.as_str());
         child.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
         child.invalidate(InvalidationReason::TableMutated);
         Ok(Value::empty())
@@ -3141,7 +3406,12 @@ fn interp_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 9.1 用语：slave/master → child/parent（rtcl 原 8.6 时代用词）。
     const USAGE: &str = "childPath childCmd ?parentPath parentCmd? ?arg ...?";
     if args.len() < 4 {
-        return Err(Error::wrong_args_with_usage("interp alias", 2, args.len(), USAGE));
+        return Err(Error::wrong_args_with_usage(
+            "interp alias",
+            2,
+            args.len(),
+            USAGE,
+        ));
     }
     let path = args[2].as_str().to_string();
     // tclsh looks the slave up before it counts the words.
@@ -3157,7 +3427,12 @@ fn interp_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return alias_delete(interp, &path, &name);
     }
     if args.len() == 5 {
-        return Err(Error::wrong_args_with_usage("interp alias", 2, args.len(), USAGE));
+        return Err(Error::wrong_args_with_usage(
+            "interp alias",
+            2,
+            args.len(),
+            USAGE,
+        ));
     }
     let target = match interp.find(&master) {
         Ok(p) => p,
@@ -3217,7 +3492,9 @@ fn alias_create(
             s.cmd.builtin_remove(&name);
             s.command_categories.remove(&name);
             s.command_meta.remove(&name);
-            s.sub.alias_tokens.retain(|_, k| k.as_str() != name.as_str());
+            s.sub
+                .alias_tokens
+                .retain(|_, k| k.as_str() != name.as_str());
             s.note_delete_command(&name);
             s.invalidate(InvalidationReason::TableMutated);
             return Err(Failure::new(
@@ -3228,10 +3505,9 @@ fn alias_create(
                 "TCL OPERATION INTERP DELETED",
             ));
         }
-        s.sub.cross_aliases.insert(
-            name.clone(),
-            CrossAlias { up, down, words },
-        );
+        s.sub
+            .cross_aliases
+            .insert(name.clone(), CrossAlias { up, down, words });
         // 19.6（oracle aliasTable token 律，γ2 批）：表键占用（改名
         // 出走的旧记录仍持原名 token）→ 新记录 token 反复前置 `::`
         // 直到唯一；`interp aliases` 列 token。
@@ -3240,8 +3516,7 @@ fn alias_create(
             token = format!("::{}", token);
         }
         s.sub.alias_tokens.insert(token, name.clone());
-        if s
-            .cmd
+        if s.cmd
             .builtin_insert(name.clone(), cross_alias_dispatch)
             .is_none()
         {
@@ -3292,7 +3567,10 @@ mod tests {
         assert_eq!(eval(&mut interp, "interp eval foo {expr 1 + 2}"), "3");
         assert_eq!(eval(&mut interp, "foo eval {expr 1 + 2}"), "3");
         // An error in the child is the error.
-        assert_eq!(eval(&mut interp, "interp eval foo {error boom}"), "ERR:boom");
+        assert_eq!(
+            eval(&mut interp, "interp eval foo {error boom}"),
+            "ERR:boom"
+        );
     }
 
     #[test]
@@ -3301,7 +3579,9 @@ mod tests {
         interp.eval("set parentvar hello").unwrap();
         interp.eval("interp create foo").unwrap();
         // The child does not see the parent's variable…
-        assert!(eval(&mut interp, "foo eval {catch {set parentvar} e; set e}").contains("parentvar"));
+        assert!(
+            eval(&mut interp, "foo eval {catch {set parentvar} e; set e}").contains("parentvar")
+        );
         // …and the parent does not see the child's.
         assert_eq!(eval(&mut interp, "foo eval {set childvar world}"), "world");
         assert!(eval(&mut interp, "set childvar").starts_with("ERR"));
@@ -3327,20 +3607,27 @@ mod tests {
     #[test]
     fn hidden_command_is_not_callable() {
         let mut interp = Interp::new();
-        interp.eval("interp create foo; interp hide foo clock").unwrap();
+        interp
+            .eval("interp create foo; interp hide foo clock")
+            .unwrap();
         assert_eq!(
             eval(&mut interp, "foo eval {catch {clock seconds} e; set e}"),
             "invalid command name \"clock\""
         );
         assert_eq!(eval(&mut interp, "interp hidden foo"), "clock");
-        assert_eq!(eval(&mut interp, "interp eval foo {info commands clock}"), "");
+        assert_eq!(
+            eval(&mut interp, "interp eval foo {info commands clock}"),
+            ""
+        );
         // Hidden is not gone: the master reaches it.
         assert!(eval(&mut interp, "interp invokehidden foo clock seconds")
             .parse::<i64>()
             .is_ok());
         interp.eval("interp expose foo clock").unwrap();
         assert_eq!(eval(&mut interp, "interp hidden foo"), "");
-        assert!(eval(&mut interp, "foo eval {clock seconds}").parse::<i64>().is_ok());
+        assert!(eval(&mut interp, "foo eval {clock seconds}")
+            .parse::<i64>()
+            .is_ok());
     }
 
     #[test]
@@ -3363,7 +3650,9 @@ mod tests {
             // 子命令钉形。
             interp.eval("interp eval c {clock seconds}").unwrap();
             // A body compiled while `set` was there…
-            interp.eval("interp eval c {proc f {} {set x 1}}; interp eval c {f}").unwrap();
+            interp
+                .eval("interp eval c {proc f {} {set x 1}}; interp eval c {f}")
+                .unwrap();
             interp.eval("interp hide c set").unwrap();
             // (`set` is hidden in the child: the master reads the message.)
             let caught = |interp: &mut Interp, script: &str| {
@@ -3383,11 +3672,17 @@ mod tests {
             interp.eval("interp hide c list").unwrap();
             // Hidden twice over: the command is gone, the token taken.
             assert_eq!(
-                eval(&mut interp, "catch {interp hide c list} e; list $e $::errorCode"),
+                eval(
+                    &mut interp,
+                    "catch {interp hide c list} e; list $e $::errorCode"
+                ),
                 "{unknown command \"list\"} {TCL LOOKUP COMMAND list}",
             );
             assert_eq!(
-                eval(&mut interp, "catch {interp expose c set puts} e; list $e $::errorCode"),
+                eval(
+                    &mut interp,
+                    "catch {interp expose c set puts} e; list $e $::errorCode"
+                ),
                 "{exposed command \"puts\" already exists} {TCL EXPOSE COMMAND_EXISTS}",
             );
             assert_eq!(
@@ -3398,7 +3693,10 @@ mod tests {
             // second command takes it.
             interp.eval("interp hide c clock ck").unwrap();
             assert_eq!(
-                eval(&mut interp, "catch {interp hide c incr ck} e; list $e $::errorCode"),
+                eval(
+                    &mut interp,
+                    "catch {interp hide c incr ck} e; list $e $::errorCode"
+                ),
                 "{hidden command named \"ck\" already exists} {TCL HIDE ALREADY_HIDDEN}",
             );
             assert_eq!(eval(&mut interp, "interp hidden c"), "ck list set");
@@ -3408,8 +3706,13 @@ mod tests {
             interp.eval("interp expose c ck").unwrap();
             let exposed = eval(&mut interp, "interp eval c {ck seconds}");
             assert_eq!(exposed.parse::<i64>().unwrap() > 0, true);
-            interp.eval("interp expose c set; interp expose c list").unwrap();
-            assert_eq!(eval(&mut interp, "interp eval c {list [f] [g] [set z 3]}"), "1 2 3");
+            interp
+                .eval("interp expose c set; interp expose c list")
+                .unwrap();
+            assert_eq!(
+                eval(&mut interp, "interp eval c {list [f] [g] [set z 3]}"),
+                "1 2 3"
+            );
         }
     }
 
@@ -3428,7 +3731,10 @@ mod tests {
         assert_eq!(eval(&mut interp, "foo eval {interp issafe bar}"), "1");
         // …and cannot let a hidden command back.
         assert_eq!(
-            eval(&mut interp, "foo eval {catch {interp expose bar exec} e; set ::e}"),
+            eval(
+                &mut interp,
+                "foo eval {catch {interp expose bar exec} e; set ::e}"
+            ),
             "permission denied: safe interpreter cannot expose commands"
         );
         assert_eq!(
@@ -3436,7 +3742,10 @@ mod tests {
             "TCL OPERATION INTERP UNSAFE"
         );
         assert_eq!(
-            eval(&mut interp, "foo eval {catch {interp invokehidden bar exec ls} e; set ::e}"),
+            eval(
+                &mut interp,
+                "foo eval {catch {interp invokehidden bar exec ls} e; set ::e}"
+            ),
             "not allowed to invoke hidden commands from safe interpreter"
         );
         // No environment, no stdout.
@@ -3452,7 +3761,9 @@ mod tests {
         // What is left works — `clock` through its alias.
         assert_eq!(eval(&mut interp, "foo eval {expr 1 + 1}"), "2");
         assert_eq!(eval(&mut interp, "foo eval {set x 5}"), "5");
-        assert!(eval(&mut interp, "foo eval {clock seconds}").parse::<i64>().is_ok());
+        assert!(eval(&mut interp, "foo eval {clock seconds}")
+            .parse::<i64>()
+            .is_ok());
         assert_eq!(eval(&mut interp, "lsort [interp aliases foo]"), "clock");
         // Marked trusted: the flag goes, the hidden commands stay hidden.
         interp.eval("interp marktrusted foo").unwrap();
@@ -3467,7 +3778,9 @@ mod tests {
     fn alias_into_the_parent() {
         let mut interp = Interp::new();
         interp.eval("interp create foo").unwrap();
-        interp.eval("interp alias foo pv {} set ::parentvar").unwrap();
+        interp
+            .eval("interp alias foo pv {} set ::parentvar")
+            .unwrap();
         interp.eval("interp alias foo add {} expr {2 + 3}").unwrap();
         assert_eq!(eval(&mut interp, "interp eval foo {pv hello}"), "hello");
         assert_eq!(eval(&mut interp, "set ::parentvar"), "hello");
@@ -3477,7 +3790,10 @@ mod tests {
         interp.eval("interp alias foo pv {}").unwrap();
         assert_eq!(eval(&mut interp, "interp aliases foo"), "add");
         assert_eq!(
-            eval(&mut interp, "catch {interp alias foo pv {}} e; list $e $::errorCode"),
+            eval(
+                &mut interp,
+                "catch {interp alias foo pv {}} e; list $e $::errorCode"
+            ),
             "{alias \"pv\" not found} {TCL LOOKUP ALIAS pv}",
         );
     }
@@ -3512,21 +3828,36 @@ mod tests {
             // its descendant.
             assert_eq!(eval(&mut interp, "interp eval a {interp target {} in}"), "");
             assert_eq!(
-                eval(&mut interp, "interp eval a {catch {interp target {} up} m o; dict get $o -errorcode}"),
+                eval(
+                    &mut interp,
+                    "interp eval a {catch {interp target {} up} m o; dict get $o -errorcode}"
+                ),
                 "TCL OPERATION INTERP TARGETSHROUDED",
             );
             // A failing target: the error is the caller's, the alias call
             // logged under it.
             interp.eval("interp alias a boom {} error deep").unwrap();
             assert_eq!(
-                eval(&mut interp, "interp eval a {catch {boom} m o; dict get $o -errorinfo}"),
+                eval(
+                    &mut interp,
+                    "interp eval a {catch {boom} m o; dict get $o -errorinfo}"
+                ),
                 "deep\n    invoked from within\n\"boom\"",
             );
-            assert_eq!(eval(&mut interp, "interp eval a {catch {boom} m o; dict get $o -errorcode}"), "NONE");
+            assert_eq!(
+                eval(
+                    &mut interp,
+                    "interp eval a {catch {boom} m o; dict get $o -errorcode}"
+                ),
+                "NONE"
+            );
             // Deleting the interpreter an alias runs in takes the alias with it.
             interp.eval("interp delete b").unwrap();
             assert_eq!(eval(&mut interp, "interp aliases a"), "boom in up");
-            assert_eq!(eval(&mut interp, "interp eval a {catch {side} e; set e}"), "invalid command name \"side\"");
+            assert_eq!(
+                eval(&mut interp, "interp eval a {catch {side} e; set e}"),
+                "invalid command name \"side\""
+            );
         }
     }
 
@@ -3539,30 +3870,61 @@ mod tests {
                 name
             )
         };
-        assert_eq!(eval(&mut interp, "interp alias {} z {} z"), loop_error(&mut interp, "z"));
-        interp.eval("interp create l4; interp alias l4 x {} y").unwrap();
-        assert_eq!(eval(&mut interp, "interp alias {} y l4 x"), loop_error(&mut interp, "y"));
-        interp.eval("interp create m1; interp create m2; interp alias m1 a m2 b").unwrap();
-        assert_eq!(eval(&mut interp, "interp alias m2 b m1 a"), loop_error(&mut interp, "b"));
-        interp.eval("interp create l5; interp alias l5 x l5 y").unwrap();
-        assert_eq!(eval(&mut interp, "interp alias l5 y l5 x"), loop_error(&mut interp, "y"));
+        assert_eq!(
+            eval(&mut interp, "interp alias {} z {} z"),
+            loop_error(&mut interp, "z")
+        );
+        interp
+            .eval("interp create l4; interp alias l4 x {} y")
+            .unwrap();
+        assert_eq!(
+            eval(&mut interp, "interp alias {} y l4 x"),
+            loop_error(&mut interp, "y")
+        );
+        interp
+            .eval("interp create m1; interp create m2; interp alias m1 a m2 b")
+            .unwrap();
+        assert_eq!(
+            eval(&mut interp, "interp alias m2 b m1 a"),
+            loop_error(&mut interp, "b")
+        );
+        interp
+            .eval("interp create l5; interp alias l5 x l5 y")
+            .unwrap();
+        assert_eq!(
+            eval(&mut interp, "interp alias l5 y l5 x"),
+            loop_error(&mut interp, "y")
+        );
         // No loop: the chain ends in a command that is no alias.
         interp.eval("interp alias {} y l4 z").unwrap();
-        assert_eq!(eval(&mut interp, "interp eval l4 {catch {x} e; set ::e}"), "invalid command name \"z\"");
+        assert_eq!(
+            eval(&mut interp, "interp eval l4 {catch {x} e; set ::e}"),
+            "invalid command name \"z\""
+        );
         // A rename that would close one is refused too.
-        interp.eval("interp create l8; interp alias l8 p {} w; interp alias {} w2 l8 p").unwrap();
-        assert_eq!(eval(&mut interp, "rename w2 w"), loop_error(&mut interp, "w"));
+        interp
+            .eval("interp create l8; interp alias l8 p {} w; interp alias {} w2 l8 p")
+            .unwrap();
+        assert_eq!(
+            eval(&mut interp, "rename w2 w"),
+            loop_error(&mut interp, "w")
+        );
         assert!(eval(&mut interp, "w2").starts_with("ERR"));
         // One that would not, moves the alias.
         interp.eval("rename w2 w3").unwrap();
-        assert_eq!(eval(&mut interp, "interp eval l8 {catch {p} e; set ::e}"), "invalid command name \"w\"");
+        assert_eq!(
+            eval(&mut interp, "interp eval l8 {catch {p} e; set ::e}"),
+            "invalid command name \"w\""
+        );
         assert_eq!(eval(&mut interp, "interp aliases"), "w2 y");
     }
 
     #[test]
     fn renamed_and_nested() {
         let mut interp = Interp::new();
-        interp.eval("interp create s1; interp alias s1 a1 {} list").unwrap();
+        interp
+            .eval("interp create s1; interp alias s1 a1 {} list")
+            .unwrap();
         // An interpreter's command follows a rename; `interp` still finds
         // the interpreter by its name.
         assert_eq!(eval(&mut interp, "rename s1 s1r"), "");
@@ -3572,14 +3934,20 @@ mod tests {
         // A path of two names: `g` in `s1`.
         interp.eval("interp eval s1 {interp create g}").unwrap();
         assert_eq!(eval(&mut interp, "interp eval {s1 g} {set x 1}"), "1");
-        assert_eq!(eval(&mut interp, "interp alias {s1 g} ga {} set ::gg 8"), "ga");
+        assert_eq!(
+            eval(&mut interp, "interp alias {s1 g} ga {} set ::gg 8"),
+            "ga"
+        );
         assert_eq!(eval(&mut interp, "interp eval {s1 g} {ga}"), "8");
         assert_eq!(eval(&mut interp, "set ::gg"), "8");
         assert_eq!(eval(&mut interp, "interp alias {s1 g} ga"), "set ::gg 8");
         assert_eq!(eval(&mut interp, "interp target {s1 g} ga"), "");
         assert_eq!(eval(&mut interp, "interp slaves s1"), "g");
         assert_eq!(
-            eval(&mut interp, "catch {interp eval {s1 nope} x} e; list $e $::errorCode"),
+            eval(
+                &mut interp,
+                "catch {interp eval {s1 nope} x} e; list $e $::errorCode"
+            ),
             "{could not find interpreter \"s1 nope\"} {TCL LOOKUP INTERP {s1 nope}}",
         );
         // Deleting the outer one takes the inner with it.

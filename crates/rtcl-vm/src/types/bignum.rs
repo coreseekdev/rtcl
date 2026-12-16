@@ -103,7 +103,11 @@ pub fn parse_int(s: &str) -> Option<IntRep> {
     }
     if !overflow {
         if mag <= i64::MAX as u64 {
-            return Some(IntRep::I64(if scan.neg { -(mag as i64) } else { mag as i64 }));
+            return Some(IntRep::I64(if scan.neg {
+                -(mag as i64)
+            } else {
+                mag as i64
+            }));
         }
         // `-9223372036854775808`: the magnitude is one past i64::MAX
         // while the signed value fits.
@@ -118,7 +122,11 @@ pub fn parse_int(s: &str) -> Option<IntRep> {
 
 /// Strip `_` separators from a validated digit region.
 fn strip_separators(digits: &str) -> String {
-    digits.bytes().filter(|&b| b != b'_').map(|b| b as char).collect()
+    digits
+        .bytes()
+        .filter(|&b| b != b'_')
+        .map(|b| b as char)
+        .collect()
 }
 
 /// Numeric value of a validated digit byte in the scan's radix (the
@@ -177,9 +185,7 @@ pub fn parse_float_str(s: &str) -> Option<f64> {
             Some(tcl_underflow_parse(&text, f, scan.neg))
         }
         // Integer forms coerce to floats: `"0x10" + 0.5` is 16.5.
-        NumPayload::Int { radix, run } => {
-            int_span_to_f64(s, scan.neg, *radix, *run, scan.stop)
-        }
+        NumPayload::Int { radix, run } => int_span_to_f64(s, scan.neg, *radix, *run, scan.stop),
     }
 }
 
@@ -223,7 +229,11 @@ fn tcl_underflow_parse(text: &str, normal: f64, neg: bool) -> f64 {
     let tiny = safe_ldexp_f64(1.0, -1021 - 53);
     let mut a = refine_approx(tiny, &sig, exp10);
     a = refine_approx(a, &sig, exp10);
-    if neg { -a } else { a }
+    if neg {
+        -a
+    } else {
+        a
+    }
 }
 
 fn tcl_decimal_parts(text: &str) -> Option<(BigInt, i32)> {
@@ -322,10 +332,7 @@ fn frexp_f64(x: f64) -> (f64, i32) {
     let raw_exp = ((bits >> 52) & 0x7ff) as i32;
     let mant = bits & ((1u64 << 52) - 1);
     if raw_exp != 0 {
-        (
-            f64::from_bits(mant | (1022u64 << 52)),
-            raw_exp - 1022,
-        )
+        (f64::from_bits(mant | (1022u64 << 52)), raw_exp - 1022)
     } else {
         // Subnormal: normalize mantissa manually.
         let p = 63 - mant.leading_zeros() as i32; // highest set bit index (0..51)
@@ -378,7 +385,11 @@ fn tcl_bignum_to_double(a: &BigInt) -> f64 {
     }
     let bf = b.to_f64().unwrap_or(f64::INFINITY);
     let r = ldexp_f64(bf, (bits - 53) as i32);
-    if neg { -r } else { r }
+    if neg {
+        -r
+    } else {
+        r
+    }
 }
 
 fn refine_approx(approx: f64, sig: &BigInt, exponent: i32) -> f64 {
@@ -540,7 +551,14 @@ impl NumScan {
 /// supplied where absent; dot-exponent junctions normalized — Rust
 /// rejects "3.e2", tclsh accepts it as 300.0).
 pub fn float_text_from(s: &str, stop: usize, p: &NumPayload, neg: bool) -> Option<String> {
-    let NumPayload::Float { f0, dot, e_at, exp0, exp_neg } = p else {
+    let NumPayload::Float {
+        f0,
+        dot,
+        e_at,
+        exp0,
+        exp_neg,
+    } = p
+    else {
         return None;
     };
     let e_end = e_at.unwrap_or(stop);
@@ -665,9 +683,7 @@ pub fn scan_number(s: &str, integer_only: bool) -> Option<NumScan> {
                 before.map(|c| (b'0'..=b'7').contains(&c)).unwrap_or(false)
                     && after.map(|c| (b'0'..=b'7').contains(&c)).unwrap_or(false)
             }
-            Hex0 | Hex => {
-                before.map(xdigit).unwrap_or(false) && after.map(xdigit).unwrap_or(false)
-            }
+            Hex0 | Hex => before.map(xdigit).unwrap_or(false) && after.map(xdigit).unwrap_or(false),
             _ => before.map(digit).unwrap_or(false) && after.map(digit).unwrap_or(false),
         }
     }
@@ -1163,10 +1179,24 @@ mod tests {
 
     #[test]
     fn parse_literal_forms() {
-        assert_eq!(parse_literal("18446744073709551616").unwrap().to_string(), "18446744073709551616");
-        assert_eq!(parse_literal("-9223372036854775809").unwrap().to_string(), "-9223372036854775809");
-        assert_eq!(parse_literal("0x10000000000000000").unwrap().to_string(), "18446744073709551616");
-        assert_eq!(parse_literal("0b1111111111111111111111111111111111111111111111111111111111111111").unwrap().to_string(), "18446744073709551615");
+        assert_eq!(
+            parse_literal("18446744073709551616").unwrap().to_string(),
+            "18446744073709551616"
+        );
+        assert_eq!(
+            parse_literal("-9223372036854775809").unwrap().to_string(),
+            "-9223372036854775809"
+        );
+        assert_eq!(
+            parse_literal("0x10000000000000000").unwrap().to_string(),
+            "18446744073709551616"
+        );
+        assert_eq!(
+            parse_literal("0b1111111111111111111111111111111111111111111111111111111111111111")
+                .unwrap()
+                .to_string(),
+            "18446744073709551615"
+        );
         assert!(parse_literal("abc").is_none());
     }
 

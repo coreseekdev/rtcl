@@ -113,9 +113,14 @@ impl ReturnOptions {
     ) -> Self {
         let error_code = err.tcl_error_code();
         let payload = matches!(err, Error::InvalidCommand { .. })
-            || matches!(err, Error::ControlFlow { error_code: Some(_), .. });
-        let parse_arith = matches!(err, Error::Syntax { .. })
-            || error_code.starts_with("ARITH");
+            || matches!(
+                err,
+                Error::ControlFlow {
+                    error_code: Some(_),
+                    ..
+                }
+            );
+        let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
         Self::error(
             code,
             level,
@@ -130,11 +135,7 @@ impl ReturnOptions {
 
     /// A `return`-style completion (`catch`'s option variable): the raw
     /// pending level/ret_code as tclsh reports them.
-    pub(crate) fn completion(
-        code: i64,
-        level: i64,
-        error_code: Option<String>,
-    ) -> Self {
+    pub(crate) fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
         let layout = if level == 0 {
             OptionsLayout::Plain
         } else if let Some(_) = &error_code {

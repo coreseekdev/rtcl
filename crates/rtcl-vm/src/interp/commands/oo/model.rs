@@ -26,7 +26,11 @@ pub(crate) enum MethodKind {
     /// 储位（filter/mixin/superclass/variable），读写经 define_stack
     /// 顶目标（ClassFilter_Get 的 GetClassDefineCmdContext 同构）；
     /// `which`：0=Getter 1=Setter 2=Resolver。
-    SlotAccessor { slot: u32, word: &'static str, which: u8 },
+    SlotAccessor {
+        slot: u32,
+        word: &'static str,
+        which: u8,
+    },
     /// TIP 558 标准属性访问器（tclOOProp.c Configurable_Getter/Setter
     /// 对应物，GetterType/SetterType——clientData = 属性名）：读/写
     /// **对象命名空间**变量 `var`。`<ReadProp-x>`/`<WriteProp-x>` 由
@@ -133,7 +137,7 @@ pub(crate) struct MethodDef {
     /// rebuilds (the `define` word also bumps `mutation_ctr`, retiring the
     /// chain memo with it).  A hit hands the frame-prelink list back as an
     /// `Rc`, so a method call allocates nothing for its `variable` links.
-// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
+    // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
     pub proc_memo: Rc<RefCell<ProcMemo>>,
     /// Cached argument head for the invoked method: (the typed name's
     /// `Value`, the method name's `Rc`, the two head Values [typed,
@@ -187,7 +191,8 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
             // 对象自有方法（oo::objdefine）：tclsh 出口帧用对象名——
             // `(object "::oo::Obj12" method "m" line N)`。
             "object \"{}\" method \"{}\"",
-            interp.oo.name_of(a.obj), method
+            interp.oo.name_of(a.obj),
+            method
         )),
     }
 }
@@ -402,12 +407,24 @@ pub(crate) struct OoObject {
 impl OoObject {
     #[inline]
     pub(crate) fn new(ns: u32, epoch: usize, class: u32) -> Self {
-        Self { ns, class, epoch, extra: None, class_part: None }
+        Self {
+            ns,
+            class,
+            epoch,
+            extra: None,
+            class_part: None,
+        }
     }
 
     #[inline]
     pub(crate) fn new_class(ns: u32, epoch: usize, class: u32, part: ClassPart) -> Self {
-        Self { ns, class, epoch, extra: None, class_part: Some(Box::new(part)) }
+        Self {
+            ns,
+            class,
+            epoch,
+            extra: None,
+            class_part: Some(Box::new(part)),
+        }
     }
 
     #[inline]
@@ -453,7 +470,9 @@ impl OoObject {
     /// 对象级空记录旗标名单（export 非自有方法）。
     #[inline]
     pub(crate) fn exported_extra(&self) -> &[String] {
-        self.extra.as_deref().map_or(&[], |e| e.exported_extra.as_slice())
+        self.extra
+            .as_deref()
+            .map_or(&[], |e| e.exported_extra.as_slice())
     }
 
     #[inline]
@@ -598,7 +617,10 @@ impl PropertyStorage {
     /// 按旗标把名字从/到侧列增删；有变化时返回 true。
     pub(crate) fn register(&mut self, name: &str, readable: bool, writable: bool) -> bool {
         let mut changed = false;
-        for (side, on) in [(&mut self.readable, readable), (&mut self.writable, writable)] {
+        for (side, on) in [
+            (&mut self.readable, readable),
+            (&mut self.writable, writable),
+        ] {
             let present = side.iter().any(|s| s == name);
             if present && !on {
                 side.retain(|s| s != name);
@@ -861,7 +883,7 @@ pub(crate) struct OoState {
     /// `my`/`self`/`next` command keys → owning object key.  Entries whose
     /// key no longer holds such a command were renamed away and are swept
     /// when their owner is destroyed (oo-1.20).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub my_commands: FxMapK<String, String>,
     /// Materialised/renamed `myclass` commands (same lifecycle as
     /// [`Self::my_commands`]).
@@ -871,7 +893,7 @@ pub(crate) struct OoState {
     /// "method", `::oo::define::variable` → slot "variable",
     /// `::oo::InfoClass::methods` → "methods", …  Populated at bootstrap
     /// and never mutated afterwards.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub slot_words: FxMapK<String, String>,
     /// Structural mutation stamp: bumped at EVERY mutation of `oo.objects`
     /// structure (create, destroy, every define word — see `bump_mutation_stamp`).
@@ -1143,7 +1165,10 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     let cand = if old_name.starts_with("::") {
         normalise(old_name)
     } else if old_name.contains("::") {
-        let q = qualify(&interp.syms.borrow().get(interp.current_namespace), old_name);
+        let q = qualify(
+            &interp.syms.borrow().get(interp.current_namespace),
+            old_name,
+        );
         if interp.oo.resolve_virtual_my_owner(&q).is_some() {
             q
         } else {
@@ -1154,7 +1179,11 @@ pub(crate) fn materialize_virtual_my(interp: &mut Interp, old_name: &str) {
     } else {
         return;
     };
-    let Some(owner) = interp.oo.resolve_virtual_my_owner(&cand).map(str::to_string) else {
+    let Some(owner) = interp
+        .oo
+        .resolve_virtual_my_owner(&cand)
+        .map(str::to_string)
+    else {
         return;
     };
     let Some(ns) = cand.strip_suffix("::my") else {
@@ -1175,18 +1204,28 @@ pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) {
     let cand = if old_name.starts_with("::") {
         normalise(old_name)
     } else if old_name.contains("::") {
-        let q = qualify(&interp.syms.borrow().get(interp.current_namespace), old_name);
+        let q = qualify(
+            &interp.syms.borrow().get(interp.current_namespace),
+            old_name,
+        );
         if interp.oo.resolve_virtual_myclass_owner(&q).is_some() {
             q
         } else {
             format!("::{}", old_name)
         }
     } else if old_name == "myclass" {
-        qualify(&interp.syms.borrow().get(interp.current_namespace), "myclass")
+        qualify(
+            &interp.syms.borrow().get(interp.current_namespace),
+            "myclass",
+        )
     } else {
         return;
     };
-    let Some(owner) = interp.oo.resolve_virtual_myclass_owner(&cand).map(str::to_string) else {
+    let Some(owner) = interp
+        .oo
+        .resolve_virtual_myclass_owner(&cand)
+        .map(str::to_string)
+    else {
         return;
     };
     let Some(ns) = cand.strip_suffix("::myclass") else {
@@ -1201,4 +1240,3 @@ pub(crate) fn materialize_virtual_myclass(interp: &mut Interp, old_name: &str) {
     interp.oo.myclass_commands.insert(cand, owner);
     interp.oo.has_renamed_my = true;
 }
-

@@ -12,18 +12,39 @@ fn test_arithmetic() {
 #[test]
 fn test_comparison() {
     let mut interp = Interp::new();
-    assert_eq!(eval_expr(&mut interp, "1 < 2").unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, "2 > 1").unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, "1 == 1").unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, "1 != 2").unwrap().as_bool(), Some(true));
+    assert_eq!(
+        eval_expr(&mut interp, "1 < 2").unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, "2 > 1").unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, "1 == 1").unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, "1 != 2").unwrap().as_bool(),
+        Some(true)
+    );
 }
 
 #[test]
 fn test_logical() {
     let mut interp = Interp::new();
-    assert_eq!(eval_expr(&mut interp, "1 && 1").unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, "1 && 0").unwrap().as_bool(), Some(false));
-    assert_eq!(eval_expr(&mut interp, "0 || 1").unwrap().as_bool(), Some(true));
+    assert_eq!(
+        eval_expr(&mut interp, "1 && 1").unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, "1 && 0").unwrap().as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, "0 || 1").unwrap().as_bool(),
+        Some(true)
+    );
     assert_eq!(eval_expr(&mut interp, "!0").unwrap().as_bool(), Some(true));
 }
 
@@ -31,7 +52,10 @@ fn test_logical() {
 fn test_functions() {
     let mut interp = Interp::new();
     assert_eq!(eval_expr(&mut interp, "abs(-5)").unwrap().as_int(), Some(5));
-    assert_eq!(eval_expr(&mut interp, "sqrt(16)").unwrap().as_float(), Some(4.0));
+    assert_eq!(
+        eval_expr(&mut interp, "sqrt(16)").unwrap().as_float(),
+        Some(4.0)
+    );
     // Tcl's pow() always returns a double: pow(2,3) => 8.0
     assert_eq!(eval_expr(&mut interp, "pow(2, 3)").unwrap().as_str(), "8.0");
 }
@@ -48,12 +72,40 @@ fn test_variables() {
 #[test]
 fn test_lt_gt_le_ge() {
     let mut interp = Interp::new();
-    assert_eq!(eval_expr(&mut interp, r#""abc" lt "abd""#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""abd" gt "abc""#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""abc" le "abc""#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""abc" ge "abd""#).unwrap().as_bool(), Some(false));
-    assert_eq!(eval_expr(&mut interp, r#""z" gt "a""#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""abc" le "abd""#).unwrap().as_bool(), Some(true));
+    assert_eq!(
+        eval_expr(&mut interp, r#""abc" lt "abd""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""abd" gt "abc""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""abc" le "abc""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""abc" ge "abd""#)
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""z" gt "a""#).unwrap().as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""abc" le "abd""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
 }
 
 // -- Glob match operator: =* --
@@ -61,9 +113,24 @@ fn test_lt_gt_le_ge() {
 #[test]
 fn test_glob_match_op() {
     let mut interp = Interp::new();
-    assert_eq!(eval_expr(&mut interp, r#""hello" =* "hel*""#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""hello" =* "world""#).unwrap().as_bool(), Some(false));
-    assert_eq!(eval_expr(&mut interp, r#""foo.bar" =* "*.bar""#).unwrap().as_bool(), Some(true));
+    assert_eq!(
+        eval_expr(&mut interp, r#""hello" =* "hel*""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""hello" =* "world""#)
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""foo.bar" =* "*.bar""#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
 }
 
 // -- Regexp match operator: =~ (requires regexp feature) --
@@ -72,9 +139,24 @@ fn test_glob_match_op() {
 #[test]
 fn test_regexp_match_op() {
     let mut interp = Interp::new();
-    assert_eq!(eval_expr(&mut interp, r#""abc" =~ {^[a-z]+$}"#).unwrap().as_bool(), Some(true));
-    assert_eq!(eval_expr(&mut interp, r#""123" =~ {^[a-z]+$}"#).unwrap().as_bool(), Some(false));
-    assert_eq!(eval_expr(&mut interp, r#""hello123" =~ {\d+}"#).unwrap().as_bool(), Some(true));
+    assert_eq!(
+        eval_expr(&mut interp, r#""abc" =~ {^[a-z]+$}"#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""123" =~ {^[a-z]+$}"#)
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        eval_expr(&mut interp, r#""hello123" =~ {\d+}"#)
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
 }
 
 // -- Shift lexing: `<<<`/`>>>` rotate extensions removed (tclsh 8.6.17
@@ -86,7 +168,11 @@ fn test_triple_angle_is_lex_error() {
     // `1 <<< 2`: tclsh consumes `<<`, then the third `<` is an invalid
     // operand position → missing operand, marker right after `<<`.
     let err = eval_expr(&mut interp, "1 <<< 2").unwrap_err();
-    assert!(err.to_string().contains("missing operand at _@_"), "{}", err);
+    assert!(
+        err.to_string().contains("missing operand at _@_"),
+        "{}",
+        err
+    );
     assert!(err.to_string().contains("1 <<_@_< 2"), "{}", err);
     let err = eval_expr(&mut interp, "1 >>> 2").unwrap_err();
     assert!(err.to_string().contains("1 >>_@_> 2"), "{}", err);
@@ -115,9 +201,7 @@ fn test_expr_braced_literal_escaped_brace() {
 fn test_expr_braced_literal_keeps_backslashes_literal() {
     let mut interp = Interp::new();
     // Content keeps backslashes verbatim; \{ does not open a nested brace.
-    let r = interp
-        .eval(r#"string length [expr {{a \{}}]"#)
-        .unwrap();
+    let r = interp.eval(r#"string length [expr {{a \{}}]"#).unwrap();
     assert_eq!(r.as_str(), "4");
 }
 
@@ -177,7 +261,9 @@ fn test_asin_acos_domain_error() {
 fn test_pow_negative_base_fractional_exponent() {
     let mut interp = Interp::new();
     assert_eq!(
-        eval_expr(&mut interp, "pow(-2, 0.5)").unwrap_err().to_string(),
+        eval_expr(&mut interp, "pow(-2, 0.5)")
+            .unwrap_err()
+            .to_string(),
         "domain error: argument not in valid range"
     );
     // integer exponent on negative base is fine
@@ -191,13 +277,17 @@ fn test_pow_negative_base_fractional_exponent() {
 fn test_fmod_by_zero_domain_error() {
     let mut interp = Interp::new();
     assert_eq!(
-        eval_expr(&mut interp, "fmod(1, 0)").unwrap_err().to_string(),
+        eval_expr(&mut interp, "fmod(1, 0)")
+            .unwrap_err()
+            .to_string(),
         "domain error: argument not in valid range"
     );
     // tclsh 8.6.17: -0.0 is a zero too (IEEE ==) — the zero test must
     // catch it, not just +0.0 (guards the Some(0.0) pattern in fmod).
     assert_eq!(
-        eval_expr(&mut interp, "fmod(1, -0.0)").unwrap_err().to_string(),
+        eval_expr(&mut interp, "fmod(1, -0.0)")
+            .unwrap_err()
+            .to_string(),
         "domain error: argument not in valid range"
     );
 }
@@ -269,10 +359,7 @@ fn test_bool_literals_keep_string_form() {
         eval_expr(&mut interp, "false && false").unwrap().as_str(),
         "0"
     );
-    assert_eq!(
-        eval_expr(&mut interp, "true && 1").unwrap().as_str(),
-        "1"
-    );
+    assert_eq!(eval_expr(&mut interp, "true && 1").unwrap().as_str(), "1");
 }
 
 #[test]
@@ -281,7 +368,9 @@ fn test_isqrt_error_messages() {
     let mut interp = Interp::new();
     let e1 = eval_expr(&mut interp, "isqrt(-1)").unwrap_err().to_string();
     assert_eq!(e1, "square root of negative argument");
-    let e2 = eval_expr(&mut interp, "isqrt(1,2)").unwrap_err().to_string();
+    let e2 = eval_expr(&mut interp, "isqrt(1,2)")
+        .unwrap_err()
+        .to_string();
     assert_eq!(e2, "too many arguments for math function \"isqrt\"");
 }
 
@@ -317,10 +406,7 @@ fn test_mathfunc_namespace_commands() {
         interp.eval("::tcl::mathfunc::abs -0").unwrap().as_str(),
         "0"
     );
-    assert_eq!(
-        interp.eval("tcl::mathfunc::abs -3").unwrap().as_str(),
-        "3"
-    );
+    assert_eq!(interp.eval("tcl::mathfunc::abs -3").unwrap().as_str(), "3");
     assert_eq!(
         interp.eval("::tcl::mathfunc::int 3.7").unwrap().as_str(),
         "3"
@@ -343,10 +429,7 @@ fn test_braced_numeric_string_normalized() {
     // (Outer braces are stripped by the script parser, so expr sees
     // `{-0x1234}` — a braced string literal — and normalizes it.)
     let mut interp = Interp::new();
-    assert_eq!(
-        interp.eval("expr {{-0x1234}}").unwrap().as_str(),
-        "-4660"
-    );
+    assert_eq!(interp.eval("expr {{-0x1234}}").unwrap().as_str(), "-4660");
     assert_eq!(interp.eval("expr {{0b101}}").unwrap().as_str(), "5");
 }
 
@@ -365,8 +448,14 @@ fn test_nan_compares_unequal() {
 fn test_int_float_cmp_negative_fraction() {
     let a = Value::from_str("-1.1939373899045318e-41");
     let b = Value::from_int(0);
-    assert!(crate::types::expr_ops::cmp_bool(&a, &b, 0), "tiny negative float < 0");
-    assert!(!crate::types::expr_ops::cmp_bool(&a, &b, 4), "tiny negative float != 0");
+    assert!(
+        crate::types::expr_ops::cmp_bool(&a, &b, 0),
+        "tiny negative float < 0"
+    );
+    assert!(
+        !crate::types::expr_ops::cmp_bool(&a, &b, 4),
+        "tiny negative float != 0"
+    );
     // 正分数仍 Less（5 < 5.5）；零分数 Equal（3 == 3.0）
     let a2 = Value::from_str("5");
     let b2 = Value::from_str("5.5");
@@ -483,14 +572,11 @@ fn collect_bracket_matches_shared_primitive() {
             parser.pos = 1;
             let got = parser.collect_bracket_command();
             // 期望侧：共享原语（Ok → 开闭区间内文本；Err → EOF 前部分）
-            let want: String = match rtcl_parser::rd::scan::skip_bracket_script(
-                chars.as_slice(),
-                0,
-                0,
-            ) {
-                Ok(after) => chars[1..after - 1].iter().collect(),
-                Err(_) => chars[1..].iter().collect(),
-            };
+            let want: String =
+                match rtcl_parser::rd::scan::skip_bracket_script(chars.as_slice(), 0, 0) {
+                    Ok(after) => chars[1..after - 1].iter().collect(),
+                    Err(_) => chars[1..].iter().collect(),
+                };
             cases += 1;
             assert_eq!(got, want, "collect 切片分歧: {wrapped:?}");
             script = mutate(&script, &mut rng);

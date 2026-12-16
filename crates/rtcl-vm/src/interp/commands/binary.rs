@@ -10,13 +10,13 @@
 //! BinaryDecodeHex/64/Uu, including option-pair parsing, strict mode, and
 //! error message/position details verified against tclsh 8.6.17.
 
-use crate::error::{Error, ErrorCode, Result};
-use crate::interp::Interp;
-use crate::interp::commands::list::wrong_args_f;
-use super::list::tcl_err;
 use super::list::set_error_code;
-use crate::value::Value;
+use super::list::tcl_err;
+use crate::error::{Error, ErrorCode, Result};
+use crate::interp::commands::list::wrong_args_f;
 use crate::interp::error_code as ec;
+use crate::interp::Interp;
+use crate::value::Value;
 
 /// Maximum Tcl value size; larger format results are refused (8.6.17:
 /// "max size for a Tcl value (2147483647 bytes) exceeded").
@@ -59,7 +59,10 @@ fn bytes_to_string(bytes: &[u8]) -> String {
     // ByteArray 串表示 = 逐字节 Latin-1（oracle 实跑钉形 2026-12-14：
     // binary format H* 5AE080 的 string index 2 = U+0080——byte array 的
     // 串面每字节一字；testbytestring 的 lenient 面归其自有构造器）。
-    bytes.iter().map(|&b| char::from_u32(b as u32).unwrap()).collect()
+    bytes
+        .iter()
+        .map(|&b| char::from_u32(b as u32).unwrap())
+        .collect()
 }
 
 /// Tcl's isspace set (TclIsSpaceProc).
@@ -108,7 +111,12 @@ fn parse_fields(fmt: &str) -> Result<Vec<Field>> {
             ));
         }
         i += 1;
-        let mut field = Field { ch, count: None, star: false, unsigned: false };
+        let mut field = Field {
+            ch,
+            count: None,
+            star: false,
+            unsigned: false,
+        };
         if i < bytes.len() && bytes[i] == b'u' && ch != b'@' {
             field.unsigned = true;
             i += 1;
@@ -176,8 +184,11 @@ fn resolve_prefix<'a>(name: &str, options: &[&'a str]) -> Option<&'a str> {
     if let Some(exact) = options.iter().find(|o| **o == name) {
         return Some(exact);
     }
-    let matches: Vec<&'a str> =
-        options.iter().filter(|o| o.starts_with(name)).copied().collect();
+    let matches: Vec<&'a str> = options
+        .iter()
+        .filter(|o| o.starts_with(name))
+        .copied()
+        .collect();
     if matches.len() == 1 {
         Some(matches[0])
     } else {
@@ -217,7 +228,11 @@ fn list_count_mismatch() -> Error {
 
 fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(interp, "binary", "format formatString ?arg ...?"));
+        return Err(wrong_args_f(
+            interp,
+            "binary",
+            "format formatString ?arg ...?",
+        ));
     }
     let fields = parse_fields(args[0].as_str())?;
     let mut out: Vec<u8> = Vec::new();
@@ -249,7 +264,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     arg.materialize_str_rep();
                 }
                 let chars: Vec<char> = arg.as_str().chars().collect();
-                let count = if f.star { chars.len() } else { f.count.unwrap_or(1) };
+                let count = if f.star {
+                    chars.len()
+                } else {
+                    f.count.unwrap_or(1)
+                };
                 if pos.saturating_add(count) > MAXOBJ {
                     return Err(max_size_err());
                 }
@@ -265,7 +284,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 argi += 1;
                 let src = arg.as_str();
                 let chars: Vec<char> = src.chars().collect();
-                let count = if f.star { chars.len() } else { f.count.unwrap_or(8) };
+                let count = if f.star {
+                    chars.len()
+                } else {
+                    f.count.unwrap_or(8)
+                };
                 let need = count.div_ceil(8);
                 if pos.saturating_add(need) > MAXOBJ {
                     return Err(max_size_err());
@@ -278,10 +301,7 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         Some('0') => 0u8,
                         Some(_) => {
                             return Err(Error::runtime(
-                                format!(
-                                    "expected binary string but got \"{}\" instead",
-                                    src
-                                ),
+                                format!("expected binary string but got \"{}\" instead", src),
                                 ErrorCode::Generic,
                             ));
                         }
@@ -299,7 +319,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 argi += 1;
                 let src = arg.as_str();
                 let chars: Vec<char> = src.chars().collect();
-                let count = if f.star { chars.len() } else { f.count.unwrap_or(2) };
+                let count = if f.star {
+                    chars.len()
+                } else {
+                    f.count.unwrap_or(2)
+                };
                 if pos.saturating_add(count.div_ceil(2)) > MAXOBJ {
                     return Err(max_size_err());
                 }
@@ -394,7 +418,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 for v in values {
                     let v = v as u64;
                     for k in 0..size {
-                        let shift = if big_endian { 8 * (size - 1 - k) } else { 8 * k };
+                        let shift = if big_endian {
+                            8 * (size - 1 - k)
+                        } else {
+                            8 * k
+                        };
                         bytes.push(((v >> shift) & 0xff) as u8);
                     }
                 }
@@ -402,7 +430,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 pos += bytes.len();
             }
             b'q' | b'Q' | b'd' | b'f' | b'r' | b'R' => {
-                let size: usize = if matches!(f.ch, b'd' | b'q' | b'Q') { 8 } else { 4 };
+                let size: usize = if matches!(f.ch, b'd' | b'q' | b'Q') {
+                    8
+                } else {
+                    4
+                };
                 let big_endian = matches!(f.ch, b'Q' | b'R');
                 let raw_values = select_numeric_args(args, &mut argi, f)?;
                 let total = size.saturating_mul(raw_values.len());
@@ -432,7 +464,11 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                     };
                     for k in 0..size {
-                        let shift = if big_endian { 8 * (size - 1 - k) } else { 8 * k };
+                        let shift = if big_endian {
+                            8 * (size - 1 - k)
+                        } else {
+                            8 * k
+                        };
                         bytes.push(((bits >> shift) & 0xff) as u8);
                     }
                 }
@@ -466,18 +502,18 @@ fn write_at(out: &mut Vec<u8>, pos: usize, bytes: &[u8]) {
 /// Select the value(s) a numeric format field consumes.  Without a count the
 /// argument itself is the single scalar; with a count (or `*`) the argument
 /// is a list — a short list is an error, extra elements are ignored.
-fn select_numeric_args(
-    args: &[Value],
-    argi: &mut usize,
-    f: &Field,
-) -> Result<Vec<Value>> {
+fn select_numeric_args(args: &[Value], argi: &mut usize, f: &Field) -> Result<Vec<Value>> {
     let arg = args.get(*argi).ok_or_else(not_enough_args)?;
     *argi += 1;
     if f.count.is_none() && !f.star {
         return Ok(vec![arg.clone()]);
     }
     let list = arg.as_list().ok_or_else(list_count_mismatch)?;
-    let count = if f.star { list.len() } else { f.count.unwrap_or(0) };
+    let count = if f.star {
+        list.len()
+    } else {
+        f.count.unwrap_or(0)
+    };
     if list.len() < count {
         return Err(list_count_mismatch());
     }
@@ -537,7 +573,11 @@ fn format_float_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Ve
 
 fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(wrong_args_f(interp, "binary", "scan value formatString ?varName ...?"));
+        return Err(wrong_args_f(
+            interp,
+            "binary",
+            "scan value formatString ?varName ...?",
+        ));
     }
     let fields = parse_fields(args[1].as_str())?;
     let data = string_to_bytes(args[0].as_str());
@@ -548,7 +588,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for f in &fields {
         match f.ch {
             b'x' => {
-                let n = if f.star { usize::MAX } else { f.count.unwrap_or(1) };
+                let n = if f.star {
+                    usize::MAX
+                } else {
+                    f.count.unwrap_or(1)
+                };
                 if f.star || n > data.len() - pos {
                     pos = data.len();
                 } else {
@@ -556,7 +600,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             b'X' => {
-                let n = if f.star { usize::MAX } else { f.count.unwrap_or(1) };
+                let n = if f.star {
+                    usize::MAX
+                } else {
+                    f.count.unwrap_or(1)
+                };
                 if f.star || n > pos {
                     pos = 0;
                 } else {
@@ -571,9 +619,16 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 };
             }
             b'a' | b'A' | b'C' => {
-                let name =
-                    args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
-                let count = if f.star { data.len() - pos } else { f.count.unwrap_or(1) };
+                let name = args
+                    .get(var_i)
+                    .ok_or_else(not_enough_args)?
+                    .as_str()
+                    .to_string();
+                let count = if f.star {
+                    data.len() - pos
+                } else {
+                    f.count.unwrap_or(1)
+                };
                 if count > data.len() - pos {
                     break; // short data: scanning stops, variable untouched
                 }
@@ -597,8 +652,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             b'b' | b'B' => {
                 // tclsh scan: an absent count reads ONE bit (unlike format,
                 // which writes 8 by default).
-                let name =
-                    args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
+                let name = args
+                    .get(var_i)
+                    .ok_or_else(not_enough_args)?
+                    .as_str()
+                    .to_string();
                 let count = if f.star {
                     (data.len() - pos) * 8
                 } else {
@@ -624,8 +682,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             b'h' | b'H' => {
                 // tclsh scan: an absent count reads ONE nibble.
-                let name =
-                    args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
+                let name = args
+                    .get(var_i)
+                    .ok_or_else(not_enough_args)?
+                    .as_str()
+                    .to_string();
                 let count = if f.star {
                     (data.len() - pos) * 2
                 } else {
@@ -638,7 +699,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 for k in 0..count {
                     let byte = data[pos + k / 2];
                     let nib = if f.ch == b'h' {
-                        if k % 2 == 0 { byte & 0xf } else { byte >> 4 }
+                        if k % 2 == 0 {
+                            byte & 0xf
+                        } else {
+                            byte >> 4
+                        }
                     } else if k % 2 == 0 {
                         byte >> 4
                     } else {
@@ -654,8 +719,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             b'c' | b's' | b'S' | b't' | b'i' | b'I' | b'n' | b'w' | b'W' | b'm' => {
                 let size = int_size(f.ch);
                 let big_endian = matches!(f.ch, b'S' | b'I' | b'W');
-                let name =
-                    args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
+                let name = args
+                    .get(var_i)
+                    .ok_or_else(not_enough_args)?
+                    .as_str()
+                    .to_string();
                 let count = if f.star {
                     (data.len() - pos) / size
                 } else {
@@ -697,18 +765,28 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     };
                     values.push(out);
                 }
-                let val =
-                    if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };
+                let val = if count == 1 {
+                    values.pop().unwrap()
+                } else {
+                    Value::from_list(&values)
+                };
                 interp.set_var(&name, val)?;
                 sets += 1;
                 var_i += 1;
                 pos += size * count;
             }
             b'q' | b'Q' | b'd' | b'f' | b'r' | b'R' => {
-                let size: usize = if matches!(f.ch, b'd' | b'q' | b'Q') { 8 } else { 4 };
+                let size: usize = if matches!(f.ch, b'd' | b'q' | b'Q') {
+                    8
+                } else {
+                    4
+                };
                 let big_endian = matches!(f.ch, b'Q' | b'R');
-                let name =
-                    args.get(var_i).ok_or_else(not_enough_args)?.as_str().to_string();
+                let name = args
+                    .get(var_i)
+                    .ok_or_else(not_enough_args)?
+                    .as_str()
+                    .to_string();
                 let count = if f.star {
                     (data.len() - pos) / size
                 } else {
@@ -736,8 +814,11 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     };
                     values.push(Value::from_float(v));
                 }
-                let val =
-                    if count == 1 { values.pop().unwrap() } else { Value::from_list(&values) };
+                let val = if count == 1 {
+                    values.pop().unwrap()
+                } else {
+                    Value::from_list(&values)
+                };
                 interp.set_var(&name, val)?;
                 sets += 1;
                 var_i += 1;
@@ -753,10 +834,14 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(interp, "binary", "encode subcommand ?arg ...?"));
+        return Err(wrong_args_f(
+            interp,
+            "binary",
+            "encode subcommand ?arg ...?",
+        ));
     }
-    let sub = resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"])
-        .ok_or_else(|| {
+    let sub =
+        resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"]).ok_or_else(|| {
             Error::runtime(
                 format!(
                     "unknown subcommand \"{}\": must be base64, hex, or uuencode",
@@ -922,10 +1007,7 @@ fn parse_encode_opts(args: &[Value], uu: bool) -> Result<(usize, String)> {
             }
             other => {
                 return Err(Error::runtime(
-                    format!(
-                        "bad option \"{}\": must be -maxlen or -wrapchar",
-                        other
-                    ),
+                    format!("bad option \"{}\": must be -maxlen or -wrapchar", other),
                     ErrorCode::Generic,
                 ));
             }
@@ -945,8 +1027,7 @@ fn uu_char(v: u64) -> char {
 }
 
 fn base64_encode(data: &[u8]) -> String {
-    const TBL: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -955,8 +1036,16 @@ fn base64_encode(data: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TBL[(n >> 18) as usize & 63] as char);
         out.push(TBL[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TBL[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TBL[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TBL[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TBL[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -982,10 +1071,14 @@ fn wrap_encoded(encoded: &str, maxlen: usize, wrapchar: &str) -> String {
 
 fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(interp, "binary", "decode subcommand ?arg ...?"));
+        return Err(wrong_args_f(
+            interp,
+            "binary",
+            "decode subcommand ?arg ...?",
+        ));
     }
-    let sub = resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"])
-        .ok_or_else(|| {
+    let sub =
+        resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"]).ok_or_else(|| {
             Error::runtime(
                 format!(
                     "unknown subcommand \"{}\": must be base64, hex, or uuencode",
@@ -1028,7 +1121,10 @@ fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn invalid_hex_digit(input: &str, pos: usize) -> Error {
-    let ch = input.get(pos..).and_then(|s| s.chars().next()).unwrap_or('\0');
+    let ch = input
+        .get(pos..)
+        .and_then(|s| s.chars().next())
+        .unwrap_or('\0');
     Error::runtime(
         format!(
             "invalid hexadecimal digit \"{}\" (U+{:06X}) at position {}",
@@ -1039,7 +1135,10 @@ fn invalid_hex_digit(input: &str, pos: usize) -> Error {
 }
 
 fn invalid_char(kind: &str, input: &str, pos: usize) -> Error {
-    let ch = input.get(pos..).and_then(|s| s.chars().next()).unwrap_or('\0');
+    let ch = input
+        .get(pos..)
+        .and_then(|s| s.chars().next())
+        .unwrap_or('\0');
     Error::runtime(
         format!(
             "invalid {} character \"{}\" (U+{:06X}) at position {}",
@@ -1205,10 +1304,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
                     return Err(invalid_char("uuencode", input, pos - 1));
                 }
                 if c == b'\n' {
-                    return Err(Error::runtime(
-                        "short uuencode data",
-                        ErrorCode::Generic,
-                    ));
+                    return Err(Error::runtime("short uuencode data", ErrorCode::Generic));
                 }
             }
             // invalid char skipped: d[i] is rewritten by the next char

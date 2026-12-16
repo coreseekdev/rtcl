@@ -75,12 +75,9 @@ enum Lx {
 impl Lx {
     fn cat(self) -> Cat {
         match self {
-            Lx::Number
-            | Lx::Quoted
-            | Lx::Braced
-            | Lx::Script
-            | Lx::Variable
-            | Lx::BoolLit => Cat::Leaf,
+            Lx::Number | Lx::Quoted | Lx::Braced | Lx::Script | Lx::Variable | Lx::BoolLit => {
+                Cat::Leaf
+            }
             Lx::UnaryPlus
             | Lx::UnaryMinus
             | Lx::Not
@@ -105,10 +102,22 @@ impl Lx {
             Lx::BitOr => P_BIT_OR,
             Lx::BitXor => P_BIT_XOR,
             Lx::BitAnd => P_BIT_AND,
-            Lx::Equal | Lx::Neq | Lx::Streq | Lx::Strneq | Lx::In | Lx::Ni
-            | Lx::GlobMatch | Lx::ReMatch => P_EQUAL,
-            Lx::Less | Lx::Greater | Lx::Leq | Lx::Geq | Lx::StrLt | Lx::StrGt
-            | Lx::StrLe | Lx::StrGe => P_COMPARE,
+            Lx::Equal
+            | Lx::Neq
+            | Lx::Streq
+            | Lx::Strneq
+            | Lx::In
+            | Lx::Ni
+            | Lx::GlobMatch
+            | Lx::ReMatch => P_EQUAL,
+            Lx::Less
+            | Lx::Greater
+            | Lx::Leq
+            | Lx::Geq
+            | Lx::StrLt
+            | Lx::StrGt
+            | Lx::StrLe
+            | Lx::StrGe => P_COMPARE,
             Lx::LeftShift | Lx::RightShift => P_SHIFT,
             Lx::Plus | Lx::Minus => P_ADD,
             Lx::Mult | Lx::Div | Lx::Mod => P_MULT,
@@ -558,7 +567,8 @@ impl<'a> Checker<'a> {
         let b = rest[0];
         if b == b'"' && self.raw_strings {
             if let Some((hashes, open_len)) = scan::raw_opener_at(e, start) {
-                let end = scan::skip_raw_string(e, start, hashes, open_len).map_err(scan_fail_err)?;
+                let end =
+                    scan::skip_raw_string(e, start, hashes, open_len).map_err(scan_fail_err)?;
                 return Ok((Lx::Quoted, end - start, start));
             }
         }
@@ -764,8 +774,13 @@ fn scan_quoted(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
             b'[' => {
                 // 边界律走共享原语（G1 1.4 单一规则源）；scan_nested 的
                 // thread_local 深度与原语 depth 参数同口径（每层一个 `[`）.
-                let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
-                    .map_err(scan_fail_err)?;
+                let end = scan::skip_bracket_script_with_options(
+                    e,
+                    i,
+                    SCAN_DEPTH.with(|d| d.get() as usize),
+                    raw,
+                )
+                .map_err(scan_fail_err)?;
                 i = end; // 原语返回已越过 `]` 的索引（scan_script 旧约是 ] 自身）
             }
             // 9.1 expr 引号串（oracle 钉形 2026-12-06）：`$` 后跟名字
@@ -873,8 +888,13 @@ fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
                 // 内部脚本律（注释/词首/$ 下标吞 ]）= 共享原语
                 //（G1 1.4）；SCAN_DEPTH 与原语 depth 同口径（每层一个
                 // `[`），上限同为 1000.
-                let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
-                    .map_err(scan_fail_err)?;
+                let end = scan::skip_bracket_script_with_options(
+                    e,
+                    i,
+                    SCAN_DEPTH.with(|d| d.get() as usize),
+                    raw,
+                )
+                .map_err(scan_fail_err)?;
                 i = end; // 原语返回已越过 `]` 的索引
                 word_start = false;
                 cmd_start = false;
@@ -884,7 +904,11 @@ fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
                 let (hashes, open_len) = scan::raw_opener_at(e, i).unwrap();
                 let after = scan::skip_raw_string(e, i, hashes, open_len).map_err(scan_fail_err)?;
                 if !word_trailer(e, after) {
-                    return Err(("extra characters after close-raw-string".to_string(), after, 0));
+                    return Err((
+                        "extra characters after close-raw-string".to_string(),
+                        after,
+                        0,
+                    ));
                 }
                 word_start = false;
                 i = after;
@@ -892,7 +916,10 @@ fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
             b'"' | b'{' if word_start => {
                 cmd_start = false;
                 let (closed, reason) = if e[i] == b'"' {
-                    (scan_nested(e, i, raw, scan_quoted)?, "extra characters after close-quote")
+                    (
+                        scan_nested(e, i, raw, scan_quoted)?,
+                        "extra characters after close-quote",
+                    )
                 } else {
                     (scan_braced(e, i)?, "extra characters after close-brace")
                 };
@@ -920,8 +947,13 @@ fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
                 // orphan 字面、下标文本吞 `]`、缺 `)` 等 EOF）——dd3
                 // 钉形 2026-12-06（`expr {[string range $$b 0 1]}` →
                 // can't read "b"，非 invalid character）。
-                let end = scan::skip_var_ref_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
-                    .map_err(scan_fail_err)?;
+                let end = scan::skip_var_ref_with_options(
+                    e,
+                    i,
+                    SCAN_DEPTH.with(|d| d.get() as usize),
+                    raw,
+                )
+                .map_err(scan_fail_err)?;
                 i = end;
                 word_start = false;
                 cmd_start = false;
@@ -954,10 +986,7 @@ fn scan_variable(e: &[u8], dollar: usize, raw: bool) -> Result<usize, ScanErr> {
         return Ok(closed + 1);
     }
     while i < e.len()
-        && (e[i].is_ascii_alphanumeric()
-            || e[i] == b'_'
-            || e[i] == b':'
-            || e[i] >= 0x80)
+        && (e[i].is_ascii_alphanumeric() || e[i] == b'_' || e[i] == b':' || e[i] >= 0x80)
     {
         i += 1;
     }
@@ -972,8 +1001,13 @@ fn scan_variable(e: &[u8], dollar: usize, raw: bool) -> Result<usize, ScanErr> {
                 b'[' => {
                     // 下标内的命令替换：共享原语（`[` 恒为整层嵌套，
                     // 与 scan_script 的 `[` 臂同口径）.
-                    let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
-                        .map_err(scan_fail_err)?;
+                    let end = scan::skip_bracket_script_with_options(
+                        e,
+                        i,
+                        SCAN_DEPTH.with(|d| d.get() as usize),
+                        raw,
+                    )
+                    .map_err(scan_fail_err)?;
                     i = end; // 原语返回已越过 `]` 的索引
                 }
                 b'$' => {
@@ -1029,10 +1063,7 @@ fn scan_number(s: &[u8]) -> Option<(usize, bool)> {
     let scan = crate::types::bignum::scan_number(text, false)?;
     Some((
         scan.stop,
-        matches!(
-            scan.payload,
-            crate::types::bignum::NumPayload::Float { .. }
-        ),
+        matches!(scan.payload, crate::types::bignum::NumPayload::Float { .. }),
     ))
 }
 
@@ -1040,7 +1071,10 @@ fn scan_number(s: &[u8]) -> Option<(usize, bool)> {
 pub fn parsing_frame(expr: &str) -> String {
     let b = expr.as_bytes();
     if b.len() < LIMIT {
-        format!("    (parsing expression \"{}\")", String::from_utf8_lossy(b))
+        format!(
+            "    (parsing expression \"{}\")",
+            String::from_utf8_lossy(b)
+        )
     } else {
         // Do not cut a UTF-8 sequence in half: Tcl backs up to the
         // previous character boundary (one extra replacement char
@@ -1055,7 +1089,6 @@ pub fn parsing_frame(expr: &str) -> String {
         )
     }
 }
-
 
 #[cfg(test)]
 mod scan_consistency {
@@ -1141,14 +1174,18 @@ puts "ev=$ev"
         let mut total = 0usize;
         for dir in ["corpus", "probes"] {
             let dir = base.join(dir);
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).collect();
             paths.sort();
             for p in paths {
                 if p.extension().and_then(|e| e.to_str()) != Some("tcl") {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
                 if total + text.len() > 4_000_000 {
                     break;
                 }
@@ -1215,7 +1252,9 @@ puts "ev=$ev"
         match (via_expr, via_prim) {
             // 端点约定：scan_script 返回 `]` 自身索引，原语返回越过索引.
             (Ok(a), Ok(b)) => assert_eq!(a, b - 1, "端点分歧: {wrapped:?}"),
-            (Err(ref m1), Ok(_)) => panic!("预检严于原语(合法仅 $ 校验类): {wrapped:?} expr={m1:?} prim=Ok"),
+            (Err(ref m1), Ok(_)) => {
+                panic!("预检严于原语(合法仅 $ 校验类): {wrapped:?} expr={m1:?} prim=Ok")
+            }
             (Ok(_), Err(f)) => panic!("预检松于原语: {wrapped:?} expr=Ok prim={f:?}"),
             (Err((m1, o1, _)), Err(f2)) => {
                 if m1 == f2.message {
@@ -1272,5 +1311,4 @@ puts "ev=$ev"
             ("extra characters after close-quote", 308, false)
         );
     }
-
 }

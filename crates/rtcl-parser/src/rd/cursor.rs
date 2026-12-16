@@ -5,8 +5,8 @@
 //! - `\n` and `\r\n` are both treated as `Token::Newline`
 //! - Standalone `\r` is treated as `Token::CarriageReturn` (whitespace)
 
+use super::token::{Checkpoint, Token, Tokenizer};
 use crate::ParseError;
-use super::token::{Tokenizer, Token, Checkpoint};
 
 pub(crate) struct Cursor<'a> {
     input: &'a str,

@@ -38,7 +38,11 @@ fn test_braced_escaped_open_brace_no_close() {
 #[test]
 fn test_braced_escaped_close_brace_prevents_close() {
     let result = parse(r"set x {abc\}");
-    assert!(result.is_err(), "\\}} inside braces should prevent closing: {:?}", result);
+    assert!(
+        result.is_err(),
+        "\\}} inside braces should prevent closing: {:?}",
+        result
+    );
 }
 
 /// Braces: `{abc\\}` — double backslash then close brace.

@@ -14,35 +14,34 @@ pub mod commands;
 // unicode 表已抽独立 crate（rtcl-regexp-spencer 双端共用同一份 Tcl
 // 分类/大小写表）——re-export 保持 crate::interp::unicode 路径不变。
 pub use rtcl_unicode as unicode;
-mod registry;
-pub(crate) mod stdlib_data;
-mod vars;
+pub(crate) mod cmd_meta;
 pub(crate) mod error_code;
 mod error_state;
-pub(crate) mod usage;
-mod return_opts;
-pub(crate) mod trace_invoke;
 mod eval_site;
-pub(crate) mod cmd_meta;
+mod registry;
+mod return_opts;
+pub(crate) mod stdlib_data;
+pub(crate) mod trace_invoke;
+pub(crate) mod usage;
+mod vars;
 pub(crate) use error_state::ErrorState;
 pub(crate) use return_opts::ReturnOptions;
-pub(crate) mod eval;
-#[cfg(feature = "test-support")]
-pub(crate) mod test_support;
 pub(crate) mod boot_snapshot;
+mod call;
+pub(crate) mod eval;
 /// E 批：线程级事件环路（队列 + 所有者句柄 + 分派单点——tclTimer.c
 /// ThreadSpecificData / tclEvent.c Tcl_DoOneEvent 的机制对应物）。
 pub(crate) mod eventloop;
-mod call;
-mod vm_bridge;
-mod vm_exec;
+#[cfg(feature = "test-support")]
+pub(crate) mod test_support;
 pub(crate) mod util;
 pub(crate) mod varmap;
+mod vm_bridge;
+mod vm_exec;
 // D1 变量表重写步骤 1（specs/ARCH-DESIGN-20261126.md D1）：基础设施先
 // 落（本模块自带测试）；读写面接线在步骤 1 迁移提交接入——接线后该
 // 模块顶部的 dead_code 暂免收窄到未接线句柄 API。
-pub(crate) mod vararena;
-pub(crate) mod tclhash;
+pub(crate) mod cmd_table;
 /// P2 组件分解（specs/P2-INTERP-COMPONENTS.md）：Interp 单体字段的
 /// 组件化载体——按勘定批次逐组件迁入。
 pub(crate) mod components;
@@ -50,16 +49,21 @@ pub(crate) mod components;
 /// 单点 Drop 收敛）。
 pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
-pub(crate) mod cmd_table;
+pub(crate) mod tclhash;
 pub(crate) mod tip280;
+pub(crate) mod vararena;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
-pub(crate) use util::{split_array_ref, glob_match};
+pub(crate) use util::{glob_match, split_array_ref};
 pub(crate) use varmap::VarMap;
 
-pub use vm_exec::{add_interp_teardown_hook, set_bytecode_disabled, set_bytecode_retire_hook, set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook, InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook};
+pub use vm_exec::{
+    add_interp_teardown_hook, set_bytecode_disabled, set_bytecode_retire_hook,
+    set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
+    InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook,
+};
 
-use crate::command::{CommandFunc, CommandCategory, CommandMeta};
+use crate::command::{CommandCategory, CommandFunc, CommandMeta};
 use crate::value::Value;
 use rtcl_parser::ByteCode;
 
@@ -75,10 +79,10 @@ pub(crate) struct ProcDef {
     /// deep-copying the parameter list, the body text and the statics map
     /// (tclsh's proc record is likewise shared until redefined).
     pub params: Rc<[(String, Option<String>)]>,
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub body: Rc<str>,
     /// Static variables: persist across calls. Key = var name, value = current value.
-// perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
+    // perf-lint:expect(PERF006, reason = "proc statics store — make_mut write-back requires String keys")
     pub statics: Rc<HashMap<String, Value>>,
     /// Body compiled once at definition time (named `proc` only; apply
     /// lambdas and OO synthetics stay on the tree-walk, which their
@@ -128,7 +132,10 @@ pub(crate) enum UpvarLink {
     /// installed on every method call allocated four strings here.
     Global(perf_guard::SymId),
     /// Link to `frames[frame_index].locals[name]`.
-    Frame { frame_index: usize, var_name: perf_guard::SymId },
+    Frame {
+        frame_index: usize,
+        var_name: perf_guard::SymId,
+    },
     /// The link's target was destroyed by a `namespace delete` (or the
     /// containing array was unset) while the alias was live.  Reads keep
     /// working against the alias's seeded local copy; writes error
@@ -138,7 +145,11 @@ pub(crate) enum UpvarLink {
     /// dead target must NOT (a same-named global element would leak
     /// through an alias that never pointed at it — trv_p11 upvar-elem
     /// 的帧局部占位 `arr(1)` vs 全局 `arr(1)`).
-    Dead { array: bool, was_global: bool, target: String },
+    Dead {
+        array: bool,
+        was_global: bool,
+        target: String,
+    },
 }
 
 /// Frame upvar links.  `Rc<str>` keys: a prelinked method's link names
@@ -328,18 +339,30 @@ impl Clone for Level0View {
     fn clone(&self) -> Self {
         match &self.owned {
             Some(v) => Self::from_owned(v.clone()),
-            None => Self { owned: None, ptr: self.ptr, len: self.len },
+            None => Self {
+                owned: None,
+                ptr: self.ptr,
+                len: self.len,
+            },
         }
     }
 }
 
 impl Level0View {
     pub(crate) fn new() -> Self {
-        Self { owned: None, ptr: std::ptr::null(), len: 0 }
+        Self {
+            owned: None,
+            ptr: std::ptr::null(),
+            len: 0,
+        }
     }
     pub(crate) fn from_owned(v: Vec<Value>) -> Self {
         let len = v.len();
-        Self { owned: Some(v), ptr: std::ptr::null(), len }
+        Self {
+            owned: Some(v),
+            ptr: std::ptr::null(),
+            len,
+        }
     }
     /// Borrow `words` (caller guarantees they outlive the frame or the
     /// frame is materialized before the borrow ends).
@@ -594,7 +617,9 @@ pub(crate) fn frame_level0(frame: &CallFrame) -> String {
     if frame.level0.is_empty() {
         return String::new();
     }
-    Value::from_list(frame.level0.as_slice()).as_str().to_string()
+    Value::from_list(frame.level0.as_slice())
+        .as_str()
+        .to_string()
 }
 
 /// One unit's per-call-site resolved-command token table (keyed by the
@@ -630,7 +655,7 @@ pub(crate) struct ConstPoolEntry {
     /// op index of the `Call`/`DynCall` op, sorted.  Shared through the
     /// entry so one pool probe per `exec_bytecode` reaches both the
     /// constants and these — the executor pays no per-call hashing.
-// perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
+    // perf-lint:expect(PERF003, reason = "interp-local interior mutability behind &self accessors — single-threaded by Interp contract")
     pub sites: CmdSites,
 }
 
@@ -643,7 +668,7 @@ pub(crate) struct CmdSite {
     pub gen: u64,
     /// Invocation word this resolution answered (the op may see a
     /// different substituted name each execution).
-// perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
+    // perf-lint:expect(PERF001, reason = "per-command name identity (Prelink/Upvar) — 阶段 4 NameId 迁移候选")
     pub name: Rc<str>,
     /// Namespace the resolution ran under (`cmd_cache`'s outer key).
     pub ns: perf_guard::SymId,
@@ -828,7 +853,7 @@ pub struct Interp {
     // Deliberate Box: see above — frame moves must stay pointer copies
     // (the pool rides them per call); clippy's size heuristic disagrees.
     #[allow(clippy::vec_box)]
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
+    // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) frames: Vec<Box<CallFrame>>,
     /// Recycled call frames: proc return pushes its (emptied) frame here
     /// and the next call pops it, keeping the locals-map allocation and
@@ -837,7 +862,7 @@ pub struct Interp {
     // Deliberate Box: same as `frames` — the recycled frame must not be
     // memcpy'd on pool pop/push.
     #[allow(clippy::vec_box)]
-// perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
+    // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub(crate) frame_pool: Vec<Box<CallFrame>>,
     /// Recycled bytecode-executor states (vm_exec): every exec_bytecode
     /// call borrows one and returns it emptied, so proc calls pay no
@@ -849,10 +874,10 @@ pub struct Interp {
     /// `note_insert` 漏斗，注销经 `note_delete` 漏斗——序表无墓碑。
     pub(crate) cmd: cmd_table::CommandTable,
     /// Command category metadata.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_categories: HashMap<String, CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) command_meta: HashMap<String, CommandMeta>,
     /// 运行时预置层加载中（内嵌 stdlib.tcl / ui.tcl 的 eval 期间置位）。
     /// M4「定义即编译」的排除面：预置层是 rtcl 的 rumble 层对应物
@@ -875,9 +900,7 @@ pub struct Interp {
     /// Host-declared extension modules (`dynmod`): pre-instantiated by
     /// the host (wasm side modules via rtcl-wasm's `register_module`),
     /// attached to the command table by `load` / detached by `unload`.
-    pub(crate) dyn_modules:
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-        varmap::FxHashedMap<String, commands::dynmod::DynModule>,
+    pub(crate) dyn_modules: varmap::FxHashedMap<String, commands::dynmod::DynModule>,
     /// 已载入本 interp 的静态库前缀（tclLoad.c InterpLibrary assoc data
     /// 对应物——`load {} Tcltest` 二次载入 = no-op 的 per-interp 在册
     /// 面；registry 见 dynmod::static_libraries）。
@@ -945,14 +968,14 @@ pub struct Interp {
     /// `tailcall` to anything but a proc (TclNRTailcallEval): the command
     /// is looked up in the namespace of the frame the tailcall ran in and
     /// runs in the caller's.  One dispatch consumes it.
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_ns: Option<perf_guard::SymId>,
     /// The namespace the command now running was looked up in, while that
     /// is not the current one — i.e. during a command dispatched under
     /// [`Self::cmd_lookup_ns`], after the swap ended.  A command that
     /// resolves its own word again (`my`, the object commands) resolves it
     /// here.
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) cmd_lookup_in: Option<perf_guard::SymId>,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
@@ -1126,7 +1149,7 @@ pub struct Interp {
     /// was parsed from — [`Interp::cur_cmd_text`] and
     /// [`Interp::cur_cmd_word_srcs`] are spans into it.  Shared with the
     /// parse cache: swapping it per dispatch is a refcount bump.
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub(crate) cur_source: Rc<str>,
     /// TIP #280 invisible continuation-line offsets of the currently executing
     /// unit (`code.cl_locs` during bytecode execution; `None` otherwise).
@@ -1216,18 +1239,18 @@ pub struct Interp {
     #[allow(dead_code)]
     pub(crate) child_status: HashMap<u32, i32>,
     /// Alias definitions (name → target + prefix args).
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) aliases: HashMap<String, commands::introspect::AliasInfo>,
     /// Reference table for ref/getref/setref.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) references: HashMap<String, commands::introspect::RefInfo>,
     /// Next reference ID counter.
     pub(crate) next_ref_id: u64,
     /// Saved command definitions for upcall support.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) saved_commands: HashMap<String, commands::introspect::SavedCommand>,
     /// Set of tainted variable names.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) tainted_vars: HashMap<String, bool>,
     /// E 批：本解释器的登记表主键（线程级事件环路的 InterpId——
     /// Interp::new 取号；事件的所有者句柄即此 id + 树根名字链，见
@@ -1286,7 +1309,7 @@ pub struct Interp {
     /// Reflected channels created by `chan create`, keyed by handle
     /// (`rc0`, `rc1`, ...). Reads/writes route through the handler script.
     #[cfg(feature = "io")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) reflected: HashMap<String, commands::chan_io::ReflectedChannel>,
     /// Deferred background-error dumps (reflected `chan postevent` 派发的
     /// 处理器脚本错误——tclsh 的 Tcl_BackgroundException 面：报错不落
@@ -1304,7 +1327,7 @@ pub struct Interp {
     /// Transforms pushed with `chan push`, keyed by the channel handle they
     /// wrap.
     #[cfg(feature = "io")]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     pub(crate) transforms: HashMap<String, commands::chan_io::ChannelTransform>,
     /// `zlib stream` 对象面（P2 批次 B-1 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；流表 + 命名序号一体迁入
@@ -1467,7 +1490,10 @@ impl Interp {
             ("tcl::oo", "1.3.1"),
             ("tcl::zlib", "2.0.1"),
         ] {
-            interp.pkg.packages.insert(name.to_string(), ver.to_string());
+            interp
+                .pkg
+                .packages
+                .insert(name.to_string(), ver.to_string());
         }
         // tclOO.c TclOOInit 的 initScript（oo-0.9 机制映射）：
         // `package ifneeded TclOO/tcl::oo 1.3.1 {# Already present, OK?}`
@@ -1475,11 +1501,16 @@ impl Interp {
         // tommath 等纯 provide 包 versions 为空的同形差异由此而来）。
         #[cfg(feature = "package")]
         for name in ["TclOO", "tcl::oo"] {
-            interp.pkg.packages_ifneeded.entry(name.to_string()).or_default().push((
-                "1.3.1".to_string(),
-                "# Already present, OK?".to_string(),
-                None,
-            ));
+            interp
+                .pkg
+                .packages_ifneeded
+                .entry(name.to_string())
+                .or_default()
+                .push((
+                    "1.3.1".to_string(),
+                    "# Already present, OK?".to_string(),
+                    None,
+                ));
         }
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
@@ -1543,8 +1574,7 @@ impl Interp {
         //    与真实库无名字重叠，无让位。
         #[cfg(feature = "ext_rtcl")]
         {
-            const RTCL_EXT_TCL: &str =
-                include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
+            const RTCL_EXT_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
             if let Err(e) = self.eval(RTCL_EXT_TCL) {
                 return Err(format!("rtcl_ext.tcl failed to load: {e}"));
             }
@@ -1624,7 +1654,9 @@ impl Interp {
         //    脱离表借用）。字节面 UTF-8（vendored Tcl 源），借用直读。
         const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
         let init = std::str::from_utf8(
-            table.get("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
+            table
+                .get("init.tcl")
+                .ok_or("vendored tcl stdlib missing init.tcl")?,
         )
         .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
         let hist = std::str::from_utf8(
@@ -1652,13 +1684,10 @@ impl Interp {
         if let Some((container_path, bytes)) =
             crate::interp::stdlib_data::tcl_library_container(&table, deterministic_key)
         {
-            if let Err(e) = self.zipfs.mount_archive(
-                bytes,
-                "//zipfs:/app",
-                &container_path,
-                None,
-                true,
-            ) {
+            if let Err(e) =
+                self.zipfs
+                    .mount_archive(bytes, "//zipfs:/app", &container_path, None, true)
+            {
                 return Err(format!("zipfs stdlib mount failed: {}", e));
             }
         }
@@ -1686,10 +1715,7 @@ impl Interp {
         }
         // Linked variables from tclZipfs.c ZipfsSetup (unsafe interps only;
         // here the main interpreter is always unsafe).
-        let _ = self.set_var(
-            "::tcl::zipfs::wrmax",
-            Value::from_int(2_147_483_647),
-        );
+        let _ = self.set_var("::tcl::zipfs::wrmax", Value::from_int(2_147_483_647));
         let _ = self.set_var(
             "::tcl::zipfs::fallbackEntryEncoding",
             Value::from_str("cp437"),
@@ -1987,8 +2013,6 @@ impl Interp {
         ) && crate::interp::commands::control::catch_inlines(args, !self.frames.is_empty())
     }
 
-
-
     /// The try twin of [`Self::inline_catch_dispatch`]: a compiled
     /// `try body ...` shape adds no runtime command level (tclsh emits
     /// inline exception range opcodes; TclCompileTryCmd).
@@ -2104,7 +2128,8 @@ impl Interp {
     /// 不动 err_line：构造出口帧读的是最内层日志命令的行，tclsh 的
     /// errorLine 只在日志事件处更新）。
     pub fn jit_err_set_pending(&mut self, text: &str, line: usize) {
-        self.error_state.set_pending_top(Some((text.to_string(), line, None)));
+        self.error_state
+            .set_pending_top(Some((text.to_string(), line, None)));
         self.error_state.set_err_pending_unit_frame(true);
     }
 
@@ -2272,7 +2297,10 @@ impl Interp {
                     // oracle：回调若移除/重置 limit（Tcl_LimitSetCommands
                     // 会清 exceeded 位），else if 不成立 → 不报错
                     // （interp-34.5/34.6）。
-                    crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_COMMANDS);
+                    crate::interp::commands::list::set_error_code(
+                        self,
+                        crate::interp::error_code::TCL_LIMIT_COMMANDS,
+                    );
                     return Err(crate::error::Error::runtime(
                         "command count limit exceeded",
                         crate::error::ErrorCode::Generic,
@@ -2293,7 +2321,10 @@ impl Interp {
                 if self.resource_limits.time_moment_ms >= now {
                     self.resource_limits.exceeded &= !2;
                 } else if self.resource_limits.exceeded & 2 != 0 {
-                    crate::interp::commands::list::set_error_code(self, crate::interp::error_code::TCL_LIMIT_TIME);
+                    crate::interp::commands::list::set_error_code(
+                        self,
+                        crate::interp::error_code::TCL_LIMIT_TIME,
+                    );
                     return Err(crate::error::Error::runtime(
                         "time limit exceeded",
                         crate::error::ErrorCode::Generic,
@@ -2367,11 +2398,7 @@ impl Interp {
 
     /// Mark a namespace incarnation deleted (`namespace delete`).
     pub(crate) fn bump_ns_epoch(&mut self, qualified: &str) {
-        let e = self
-            .ns
-            .ns_epochs
-            .entry(qualified.to_string())
-            .or_insert(0);
+        let e = self.ns.ns_epochs.entry(qualified.to_string()).or_insert(0);
         *e = e.wrapping_add(1);
     }
 
@@ -2419,11 +2446,7 @@ impl Interp {
             let was_inside = self.ns.ns_deferred_inside.remove(&ns);
             let saved_inside_name = std::mem::replace(
                 &mut self.ns.ns_force_inside_name,
-                if was_inside {
-                    Some(ns.clone())
-                } else {
-                    None
-                },
+                if was_inside { Some(ns.clone()) } else { None },
             );
             self.ns.ns_delete_busy = true;
             let cmd = [
@@ -2447,8 +2470,7 @@ impl Interp {
     pub(crate) fn current_ns_dying(&self) -> bool {
         let top_frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
         if self.ns.ns_stack.len() > top_frame_ns_depth {
-            if let (Some(fid), Some(name)) =
-                (self.ns.ns_frame_ids.last(), self.ns.ns_stack.last())
+            if let (Some(fid), Some(name)) = (self.ns.ns_frame_ids.last(), self.ns.ns_stack.last())
             {
                 let recorded = self.ns.ns_frame_epochs.get(fid).copied().unwrap_or(0);
                 return recorded != self.ns_epoch_of(name);
@@ -2476,7 +2498,8 @@ impl Interp {
     pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
         if !self.ns.namespaces.contains_key(qualified) {
             if self.oo.is_object_ns(qualified) {
-                self.ns.namespaces
+                self.ns
+                    .namespaces
                     .insert(qualified.to_string(), Default::default());
                 self.ns.ns_order.push(qualified.to_string());
                 // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
@@ -2486,7 +2509,8 @@ impl Interp {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
                 }
-                self.ns.namespaces
+                self.ns
+                    .namespaces
                     .insert(qualified.to_string(), Default::default());
                 self.ns.ns_order.push(qualified.to_string());
             }
@@ -2497,7 +2521,8 @@ impl Interp {
     /// for the `namespace children` replay.
     pub(crate) fn ensure_ns_path(&mut self, qualified: &str) {
         if !self.ns.namespaces.contains_key("::") {
-            self.ns.namespaces
+            self.ns
+                .namespaces
                 .insert("::".to_string(), Default::default());
             self.ns.ns_order.push("::".to_string());
         }
@@ -2509,8 +2534,7 @@ impl Interp {
             path.push_str("::");
             path.push_str(part);
             if !self.ns.namespaces.contains_key(&path) {
-                self.ns.namespaces
-                    .insert(path.clone(), Default::default());
+                self.ns.namespaces.insert(path.clone(), Default::default());
                 self.ns.ns_order.push(path.clone());
                 // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
                 // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
@@ -2557,17 +2581,25 @@ impl Interp {
             if key.to_string_lossy().starts_with("RTCL_") {
                 continue;
             }
-// perf-lint:expect(PERF012, reason = "once-per-env-key name construction")
+            // perf-lint:expect(PERF012, reason = "once-per-env-key name construction")
             let full = format!("env({})", key.to_string_lossy());
             self.global_insert(full, Value::from_str(&val.to_string_lossy()));
             env_elems += 1;
         }
 
         // --- $tcl_platform array (element order replays to tclsh's) ---
-        self.global_insert("tcl_platform(byteOrder)".to_string(),
-            Value::from_str(if cfg!(target_endian = "little") { "littleEndian" } else { "bigEndian" }));
-        self.global_insert("tcl_platform(pointerSize)".to_string(),
-            Value::from_int(std::mem::size_of::<*const ()>() as i64));
+        self.global_insert(
+            "tcl_platform(byteOrder)".to_string(),
+            Value::from_str(if cfg!(target_endian = "little") {
+                "littleEndian"
+            } else {
+                "bigEndian"
+            }),
+        );
+        self.global_insert(
+            "tcl_platform(pointerSize)".to_string(),
+            Value::from_int(std::mem::size_of::<*const ()>() as i64),
+        );
         // osVersion：oracle = `uname -r` 形（Linux /proc 单读，启动一
         // 次；无探针钉空值——2026-12-04 stdlib91 对拍）。
         #[cfg(all(feature = "std", target_os = "linux"))]
@@ -2576,10 +2608,19 @@ impl Interp {
             .unwrap_or_default();
         #[cfg(not(all(feature = "std", target_os = "linux")))]
         let os_version: String = String::new();
-        self.global_insert("tcl_platform(osVersion)".to_string(), Value::from_str(&os_version));
+        self.global_insert(
+            "tcl_platform(osVersion)".to_string(),
+            Value::from_str(&os_version),
+        );
         self.global_insert(
             "tcl_platform(platform)".to_string(),
-            Value::from_str(if cfg!(unix) { "unix" } else if cfg!(windows) { "windows" } else { "unknown" }),
+            Value::from_str(if cfg!(unix) {
+                "unix"
+            } else if cfg!(windows) {
+                "windows"
+            } else {
+                "unknown"
+            }),
         );
         self.global_insert(
             "tcl_platform(machine)".to_string(),
@@ -2590,16 +2631,24 @@ impl Interp {
         // engine：oracle 面为 "Tcl"（同批对拍）。无探针钉旧值。
         self.global_insert("tcl_platform(engine)".to_string(), Value::from_str("Tcl"));
         // os：oracle = `uname -s` 形（Linux/Darwin/Windows 首字母大写）。
-        self.global_insert("tcl_platform(os)".to_string(), Value::from_str(if cfg!(target_os = "linux") {
-            "Linux"
-        } else if cfg!(target_os = "macos") {
-            "Darwin"
-        } else {
-            std::env::consts::OS
-        }));
-        self.global_insert("tcl_platform(pathSeparator)".to_string(), Value::from_str(":"));
-        self.global_insert("tcl_platform(wordSize)".to_string(),
-            Value::from_int(std::mem::size_of::<usize>() as i64));
+        self.global_insert(
+            "tcl_platform(os)".to_string(),
+            Value::from_str(if cfg!(target_os = "linux") {
+                "Linux"
+            } else if cfg!(target_os = "macos") {
+                "Darwin"
+            } else {
+                std::env::consts::OS
+            }),
+        );
+        self.global_insert(
+            "tcl_platform(pathSeparator)".to_string(),
+            Value::from_str(":"),
+        );
+        self.global_insert(
+            "tcl_platform(wordSize)".to_string(),
+            Value::from_int(std::mem::size_of::<usize>() as i64),
+        );
         #[cfg(feature = "std")]
         self.global_insert(
             "tcl_platform(user)".to_string(),
@@ -2634,17 +2683,16 @@ impl Interp {
         // tcl_rcFileName 是 Tcl_Main 在 init.tcl 批**之前**设的应用
         // 变量(IVQ 钉形:`info globals`/`info vars` 全局序以它为首,
         // 同桶链头位)——先插,再进 init.tcl 批。
-        self.global_insert(
-            "tcl_rcFileName".to_string(),
-            Value::from_str("~/.tclshrc"),
-        );
+        self.global_insert("tcl_rcFileName".to_string(), Value::from_str("~/.tclshrc"));
         self.global_insert("tcl_version".to_string(), Value::from_str("9.1"));
         // argv0：oracle 启动形 = 调用方二进制路径（stdin/-c/交互语境）；
         // 文件模式由 CLI 覆写为脚本路径（tclsh Tcl_Main 同语义）。空串
         // 会让 `$argv0 eq [info script]` 双空误真——platform.tcl 的
         // Demo 块因此在 require 时误跑（2026-12-04 stdlib91 里程碑）。
         #[cfg(feature = "std")]
-        let argv0_default: String = std::env::args().next().unwrap_or_else(|| "rtcl".to_string());
+        let argv0_default: String = std::env::args()
+            .next()
+            .unwrap_or_else(|| "rtcl".to_string());
         #[cfg(not(feature = "std"))]
         let argv0_default: String = "rtcl".to_string();
         self.global_insert("argv0".to_string(), Value::from_str(&argv0_default));
@@ -2669,9 +2717,11 @@ impl Interp {
         let tcl_library_value: String = crate::interp::stdlib_data::tcl_library_report()
             .unwrap_or_else(|| crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string());
         #[cfg(not(feature = "tcl-stdlib"))]
-        let tcl_library_value: String =
-            crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string();
-        self.global_insert("tcl_library".to_string(), Value::from_str(&tcl_library_value));
+        let tcl_library_value: String = crate::interp::stdlib_data::TCL_LIBRARY_PATH.to_string();
+        self.global_insert(
+            "tcl_library".to_string(),
+            Value::from_str(&tcl_library_value),
+        );
     }
 
     /// X7（oracle 钉形 2026-12-07）：**stdin/交互模式**的 auto_index
@@ -2740,7 +2790,8 @@ impl Interp {
         // 摘链（note_delete）会被在表残键挡住（ensembles 的
         // ::tcl::history 不在本路径清退面）且保留全史布局——两者枚举
         // 序都不同。CommandTable::prune_order_replay 复刻旧语义。
-        self.cmd.prune_order_replay(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
+        self.cmd
+            .prune_order_replay(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>());
         self.invalidate(InvalidationReason::TableMutated);
     }
 
@@ -2758,7 +2809,9 @@ impl Interp {
             let cached = self.cmd_cache_root.get(name)?;
             return (cached.gen == self.cmd.generation).then(|| cached.target.clone());
         }
-        let inner = self.cmd_cache.get(self.syms.borrow().get(self.current_namespace))?;
+        let inner = self
+            .cmd_cache
+            .get(self.syms.borrow().get(self.current_namespace))?;
         let cached = inner.get(name)?;
         (cached.gen == self.cmd.generation).then(|| cached.target.clone())
     }
@@ -2773,14 +2826,24 @@ impl Interp {
             self.cmd_cache_root.clear();
             self.cmd_cache_len = 0;
         }
-        let entry = CachedCmd { gen: self.cmd.generation, target };
+        let entry = CachedCmd {
+            gen: self.cmd.generation,
+            target,
+        };
         if self.syms.borrow().get(self.current_namespace) == "::" {
-            if self.cmd_cache_root.insert(name.to_string(), entry).is_none() {
+            if self
+                .cmd_cache_root
+                .insert(name.to_string(), entry)
+                .is_none()
+            {
                 self.cmd_cache_len += 1;
             }
             return;
         }
-        match self.cmd_cache.get_mut(self.syms.borrow().get(self.current_namespace)) {
+        match self
+            .cmd_cache
+            .get_mut(self.syms.borrow().get(self.current_namespace))
+        {
             Some(inner) => {
                 if inner.insert(name.to_string(), entry).is_none() {
                     self.cmd_cache_len += 1;
@@ -2789,8 +2852,10 @@ impl Interp {
             None => {
                 let mut inner: VarMap<CachedCmd> = VarMap::default();
                 inner.insert(name.to_string(), entry);
-                self.cmd_cache
-                    .insert(self.syms.borrow().get(self.current_namespace).to_string(), inner);
+                self.cmd_cache.insert(
+                    self.syms.borrow().get(self.current_namespace).to_string(),
+                    inner,
+                );
                 self.cmd_cache_len += 1;
             }
         }
@@ -2838,10 +2903,7 @@ impl Interp {
                 v.set_cl(Rc::clone(cl));
             }
         }
-        let value_bytes: usize = values
-            .iter()
-            .map(|v| v.as_str().len() + 32)
-            .sum();
+        let value_bytes: usize = values.iter().map(|v| v.as_str().len() + 32).sum();
         if self.cc.const_pool.len() >= CONST_POOL_MAX
             || self.cc.const_pool_bytes + value_bytes > CONST_POOL_BYTE_BUDGET
         {
@@ -2872,11 +2934,7 @@ impl Interp {
         for entry in self.cc.const_pool.values() {
             let mut sites = entry.sites.borrow_mut();
             for (_, site) in sites.iter_mut() {
-                if site
-                    .def
-                    .as_ref()
-                    .is_some_and(|d| Rc::ptr_eq(d, def))
-                {
+                if site.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, def)) {
                     site.def = None;
                 }
             }
@@ -2887,7 +2945,8 @@ impl Interp {
     /// call, amortised over every PushConst and call-site token it uses):
     /// the literal slice plus the call-site token table.
     pub(crate) fn const_pool_get(&self, code: &ByteCode) -> Option<LoadedUnitParts> {
-        self.cc.const_pool
+        self.cc
+            .const_pool
             .get(&(code as *const ByteCode as usize))
             .map(|e| (Rc::clone(&e.values), Rc::clone(&e.sites)))
     }
@@ -3000,7 +3059,10 @@ mod tests {
         let mut interp = Interp::new();
         interp.set_max_steps(Some(1000));
         let r = interp.eval("::tcl::unsupported::assemble {label L; jump L}");
-        let msg = format!("{}", r.expect_err("assemble instructions must charge steps"));
+        let msg = format!(
+            "{}",
+            r.expect_err("assemble instructions must charge steps")
+        );
         assert!(msg.contains("step budget"), "{msg}");
     }
 
@@ -3010,11 +3072,15 @@ mod tests {
         // days away. Tcl 9.1 (tclCmdMZ.c Tcl_TimeRateObjCmd) clamps: negative
         // duration stops after 1 iter; negative maxcount yields 0 iters.
         let mut interp = Interp::new();
-        let v1 = interp.eval("timerate {} -1").expect("negative duration returns immediately");
+        let v1 = interp
+            .eval("timerate {} -1")
+            .expect("negative duration returns immediately");
         let list1 = v1.as_list().expect("8-element list");
         assert_eq!(list1.len(), 8);
         assert_eq!(list1[2].as_str(), "1");
-        let v2 = interp.eval("timerate {} 10 -5").expect("negative maxcount returns immediately");
+        let v2 = interp
+            .eval("timerate {} 10 -5")
+            .expect("negative maxcount returns immediately");
         let list2 = v2.as_list().expect("8-element list");
         assert_eq!(list2.len(), 8);
         assert_eq!(list2[2].as_str(), "0");
@@ -3196,7 +3262,9 @@ mod tests {
     fn test_stdlib_throw_ok() {
         // tclsh 8.6 throw 语义：code 是 errorCode（任意串），一律报错。
         let mut interp = Interp::new();
-        let code = interp.eval("catch {throw ok hello} m; list $m $::errorCode").unwrap();
+        let code = interp
+            .eval("catch {throw ok hello} m; list $m $::errorCode")
+            .unwrap();
         assert_eq!(code.as_str(), "hello ok");
     }
 
@@ -3332,7 +3400,7 @@ mod tests {
     #[test]
     fn test_stdlib_function() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("function hello").unwrap();
         assert_eq!(result.as_str(), "hello");
     }
@@ -3341,11 +3409,15 @@ mod tests {
     #[test]
     fn test_stdlib_lambda() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let result = interp
+            .eval(
+                r#"
             set f [lambda {x} { expr {$x * 2} }]
             $f 21
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         assert_eq!(result.as_str(), "42");
     }
 
@@ -3353,11 +3425,15 @@ mod tests {
     #[test]
     fn test_stdlib_curry() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let result = interp
+            .eval(
+                r#"
             set add5 [curry expr 5 +]
             $add5 10
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         assert_eq!(result.as_str(), "15");
     }
 
@@ -3365,13 +3441,17 @@ mod tests {
     #[test]
     fn test_stdlib_loop() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        interp
+            .eval(
+                r#"
             set sum 0
             loop i 1 6 {
                 incr sum $i
             }
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         let result = interp.eval("set sum").unwrap();
         assert_eq!(result.as_str(), "15");
     }
@@ -3380,28 +3460,35 @@ mod tests {
     #[test]
     fn test_stdlib_loop_with_step() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        interp
+            .eval(
+                r#"
             set vals {}
             loop i 0 10 2 {
                 lappend vals $i
             }
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         let result = interp.eval("set vals").unwrap();
         assert_eq!(result.as_str(), "0 2 4 6 8");
     }
 
-    
     #[cfg(feature = "ext")]
     #[test]
     fn test_stdlib_ensemble() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        interp
+            .eval(
+                r#"
             proc {myns add} {a b} { expr {$a + $b} }
             proc {myns mul} {a b} { expr {$a * $b} }
             ensemble myns
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         let result = interp.eval("myns add 3 4").unwrap();
         assert_eq!(result.as_str(), "7");
         let result = interp.eval("myns mul 3 4").unwrap();
@@ -3412,13 +3499,25 @@ mod tests {
     fn test_fileevent_native_surface() {
         let mut interp = Interp::new();
         // 查询/设置/查询 + 方向与未知通道错误（原生命令，不再是 shim）。
-        assert_eq!(interp.eval("fileevent stdin readable").unwrap().as_str(), "");
         assert_eq!(
-            interp.eval("fileevent stdin readable {puts hi}").unwrap().as_str(),
+            interp.eval("fileevent stdin readable").unwrap().as_str(),
             ""
         );
-        assert_eq!(interp.eval("fileevent stdin readable").unwrap().as_str(), "puts hi");
-        assert_eq!(interp.eval("fileevent stdout writable").unwrap().as_str(), "");
+        assert_eq!(
+            interp
+                .eval("fileevent stdin readable {puts hi}")
+                .unwrap()
+                .as_str(),
+            ""
+        );
+        assert_eq!(
+            interp.eval("fileevent stdin readable").unwrap().as_str(),
+            "puts hi"
+        );
+        assert_eq!(
+            interp.eval("fileevent stdout writable").unwrap().as_str(),
+            ""
+        );
         assert!(interp.eval("fileevent nosuch readable {}").is_err());
         assert!(interp.eval("fileevent stdout readable {}").is_err());
         assert!(interp.eval("fileevent stdin writable {}").is_err());
@@ -3427,14 +3526,16 @@ mod tests {
     #[test]
     fn test_stdlib_json_encode_string() {
         let mut interp = Interp::new();
-        let result = interp.eval(r#"::rtcl::json::encode "hello world""#).unwrap();
+        let result = interp
+            .eval(r#"::rtcl::json::encode "hello world""#)
+            .unwrap();
         assert_eq!(result.as_str(), "\"hello world\"");
     }
 
     #[test]
     fn test_stdlib_json_encode_num() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("::rtcl::json::encode 42 num").unwrap();
         assert_eq!(result.as_str(), "42");
     }
@@ -3443,7 +3544,7 @@ mod tests {
     #[test]
     fn test_stdlib_error_info() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval(r#"errorInfo "something failed""#).unwrap();
         assert!(result.as_str().contains("something failed"));
     }
@@ -3451,11 +3552,15 @@ mod tests {
     #[test]
     fn test_stdlib_namespace_inscope() {
         let mut interp = Interp::new();
-        interp.eval(r#"
+        interp
+            .eval(
+                r#"
             namespace eval foo {
                 proc bar {} { return "in foo" }
             }
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         let result = interp.eval("namespace inscope foo bar").unwrap();
         assert_eq!(result.as_str(), "in foo");
     }
@@ -3469,7 +3574,9 @@ mod tests {
         let result = interp.eval("set {path/file.exe}").unwrap();
         assert_eq!(result.as_str(), "hello");
         // Also verify ${} deref syntax in a proc
-        interp.eval("proc getit {} { global {path/file.exe}; set x ${path/file.exe} }").unwrap();
+        interp
+            .eval("proc getit {} { global {path/file.exe}; set x ${path/file.exe} }")
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "hello");
     }
@@ -3478,7 +3585,9 @@ mod tests {
     fn test_var_braced_absolute_path() {
         let mut interp = Interp::new();
         interp.eval(r#"set {/usr/local/bin/prog} "world""#).unwrap();
-        interp.eval("proc getit {} { global {/usr/local/bin/prog}; set x ${/usr/local/bin/prog} }").unwrap();
+        interp
+            .eval("proc getit {} { global {/usr/local/bin/prog}; set x ${/usr/local/bin/prog} }")
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "world");
     }
@@ -3486,8 +3595,12 @@ mod tests {
     #[test]
     fn test_var_braced_dots() {
         let mut interp = Interp::new();
-        interp.eval(r#"set {config.server.host} "localhost""#).unwrap();
-        interp.eval("proc getit {} { global {config.server.host}; set x ${config.server.host} }").unwrap();
+        interp
+            .eval(r#"set {config.server.host} "localhost""#)
+            .unwrap();
+        interp
+            .eval("proc getit {} { global {config.server.host}; set x ${config.server.host} }")
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "localhost");
     }
@@ -3497,7 +3610,9 @@ mod tests {
         let mut interp = Interp::new();
         // $foo.bar should be $foo + ".bar", not variable "foo.bar"
         interp.eval("set foo test").unwrap();
-        interp.eval("proc getit {} { global foo; set x $foo.bar }").unwrap();
+        interp
+            .eval("proc getit {} { global foo; set x $foo.bar }")
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "test.bar");
     }
@@ -3506,7 +3621,9 @@ mod tests {
     fn test_var_braced_with_suffix() {
         let mut interp = Interp::new();
         interp.eval(r#"set {a.b} "test""#).unwrap();
-        interp.eval("proc getit {} { global {a.b}; set x ${a.b}.x }").unwrap();
+        interp
+            .eval("proc getit {} { global {a.b}; set x ${a.b}.x }")
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "test.x");
     }
@@ -3515,7 +3632,9 @@ mod tests {
     fn test_var_braced_in_string() {
         let mut interp = Interp::new();
         interp.eval(r#"set {path/file.exe} "/bin/ls""#).unwrap();
-        interp.eval(r#"proc getit {} { global {path/file.exe}; set x "exe=${path/file.exe}" }"#).unwrap();
+        interp
+            .eval(r#"proc getit {} { global {path/file.exe}; set x "exe=${path/file.exe}" }"#)
+            .unwrap();
         let result = interp.eval("getit").unwrap();
         assert_eq!(result.as_str(), "exe=/bin/ls");
     }
@@ -3523,7 +3642,7 @@ mod tests {
     #[test]
     fn test_var_array_dot_slash_key() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval(r#"set arr(a.b/c) "value""#).unwrap();
         let result = interp.eval("set arr(a.b/c)").unwrap();
         assert_eq!(result.as_str(), "value");
@@ -3533,8 +3652,10 @@ mod tests {
     #[test]
     fn test_stdlib_defer() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval(r#"
+        let _ = interp.eval("namespace import ::rtcl::*");
+        interp
+            .eval(
+                r#"
             set log {}
             proc cleanup {} {
                 global log
@@ -3543,7 +3664,9 @@ mod tests {
                 lappend log "body"
             }
             cleanup
-        "#).unwrap();
+        "#,
+            )
+            .unwrap();
         let result = interp.eval("set log").unwrap();
         // defer runs in reverse order on proc exit
         assert_eq!(result.as_str(), "body deferred2 deferred1");
@@ -3630,9 +3753,7 @@ impl Interp {
     /// 面与自己读脚本的读者互相吞数据（io.test io-53.9 挂死根因）。
     pub fn read_script_line_stdin(&mut self) -> std::io::Result<Option<String>> {
         match self.channels.channel_ctx_mut("stdin") {
-            Some((mut ch, mut cfg)) => {
-                crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg)
-            }
+            Some((mut ch, mut cfg)) => crate::channel::channel_read_line_cfg(&mut *ch, &mut *cfg),
             None => Ok(None),
         }
     }

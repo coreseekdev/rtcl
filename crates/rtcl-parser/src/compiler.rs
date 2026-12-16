@@ -15,9 +15,9 @@
 //!
 //! 3. **Unknown / dynamic commands** fall back to `DynCall { argc }`.
 
-use crate::{Command, Word};
 use crate::bytecode::{ByteCode, CmdSite, ForeachInfo, SrcSpan, VarTarget};
-use crate::opcode::{OpCode, CmdId};
+use crate::opcode::{CmdId, OpCode};
+use crate::{Command, Word};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -42,8 +42,8 @@ struct LoopCtx {
 /// 历史上的编译器/解释器双表 KEEP-IN-SYNC 注记由此收拢——加折叠形状
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
-    "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue",
-    "foreach", "lmap", "lappend",
+    "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
+    "lmap", "lappend",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -77,7 +77,10 @@ pub struct CompileDepth {
 }
 
 impl CompileDepth {
-    pub const UNLIMITED: Self = Self { base_levels: 0, max_depth: usize::MAX };
+    pub const UNLIMITED: Self = Self {
+        base_levels: 0,
+        max_depth: usize::MAX,
+    };
 
     #[inline]
     fn exceeded(&self, levels: usize) -> bool {
@@ -93,7 +96,7 @@ pub struct Compiler {
     /// The compilation unit's source text — every emitted [`CmdSite`] span
     /// points into it.  Inline-compiled bodies rebase their (body-relative)
     /// spans by [`Compiler::span_base`] so all sites share this one string.
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     source: Rc<str>,
     /// Delta added to the AST spans of the text currently being compiled
     /// (0 at unit top level; body-value start offset inside a braced body).
@@ -281,28 +284,63 @@ impl Compiler {
     /// [`Compiler::trace_mode`]）——执行面带 exec trace 的单元编译入
     /// 口传 `true`，树遍历逐字节同形的分派单元。非解释器调用方
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            &[],
+            &[],
+            trace_mode,
+            false,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// [`Self::compile_unit`] under the opt-in raw-string parser mode
     /// (`trace_mode = false`).
-    pub fn compile_unit_raw(
-        source: Rc<str>,
-        commands: &[Command],
-        raw_strings: bool,
-    ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], &[], false, false, None, CompileDepth::UNLIMITED, raw_strings)
+    pub fn compile_unit_raw(source: Rc<str>, commands: &[Command], raw_strings: bool) -> ByteCode {
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            &[],
+            &[],
+            false,
+            false,
+            None,
+            CompileDepth::UNLIMITED,
+            raw_strings,
+        )
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
     /// + 顶层语义保留——framed 错误帧、foreach/lmap 保持分派（bind 写
     /// 帧槽的顶层背衬 = C2）、运行时非 proc 语境信号
     ///（ByteCode.toplevel_slots）。
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            &[],
+            true,
+            &[],
+            &[],
+            false,
+            false,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -310,20 +348,33 @@ impl Compiler {
     /// + 恒 epoch 0」——当前被遮蔽的折叠名分派活绑定（编译产物与树遍历
     /// 逐字节同语义），epoch 戳由调用方（解释器）盖章为当前代。
     pub fn compile_unit_skipping(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            skip_folds,
+            &[],
+            trace_mode,
+            no_fuse,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_skipping_cl(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
@@ -332,26 +383,52 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
     /// [`Compiler::skip_folds`]）。
     pub fn compile_unit_toplevel_skipping(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            &[],
+            true,
+            skip_folds,
+            &[],
+            trace_mode,
+            no_fuse,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_toplevel_skipping_cl(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         skip_folds: &[String],
@@ -360,13 +437,26 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            &[],
+            true,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// Depth-aware [`Self::compile_unit_skipping_cl`] (interp eval units):
     /// TclCompileScript nesting limit per [`CompileDepth`].
     pub fn compile_unit_skipping_cl_depth(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
         // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
         source: Rc<str>,
         commands: &[Command],
@@ -377,7 +467,20 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            false,
+        )
     }
 
     /// Expects explicit parser options for secondary parses.
@@ -392,13 +495,26 @@ impl Compiler {
         depth: CompileDepth,
         raw_strings: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
+        Self::compile_impl(
+            source,
+            commands,
+            false,
+            &[],
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            raw_strings,
+        )
     }
 
     /// Depth-aware [`Self::compile_unit_toplevel_skipping_cl`] (interp
     /// top-level slot units).
     pub fn compile_unit_toplevel_skipping_cl_depth(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
         // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
         source: Rc<str>,
         commands: &[Command],
@@ -409,7 +525,20 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            &[],
+            true,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            false,
+        )
     }
 
     /// Expects explicit parser options for secondary parses.
@@ -424,7 +553,20 @@ impl Compiler {
         depth: CompileDepth,
         raw_strings: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            &[],
+            true,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            raw_strings,
+        )
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -432,18 +574,31 @@ impl Compiler {
     /// of table names compile to slot form.  The frame-side caller binds
     /// parameters positionally into slots — the order here is the contract.
     pub fn compile_unit_locals(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            param_names,
+            false,
+            &[],
+            &[],
+            false,
+            false,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
     /// 里的叶名不内联折叠（分派活绑定）。见 [`Compiler::skip_folds`]。
     pub fn compile_unit_locals_skipping(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         param_names: &[&str],
@@ -451,13 +606,26 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            param_names,
+            false,
+            skip_folds,
+            &[],
+            trace_mode,
+            no_fuse,
+            None,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_locals_skipping_cl(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         param_names: &[&str],
@@ -467,13 +635,26 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            param_names,
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            CompileDepth::UNLIMITED,
+            false,
+        )
     }
 
     /// Depth-aware [`Self::compile_unit_locals_skipping_cl`] (proc bodies).
     #[allow(clippy::too_many_arguments)]
     pub fn compile_unit_locals_skipping_cl_depth(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
         // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
         source: Rc<str>,
         commands: &[Command],
@@ -485,7 +666,20 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            param_names,
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            false,
+        )
     }
 
     /// Expects explicit parser options for secondary parses.
@@ -502,12 +696,25 @@ impl Compiler {
         depth: CompileDepth,
         raw_strings: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
+        Self::compile_impl(
+            source,
+            commands,
+            true,
+            param_names,
+            false,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            raw_strings,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn compile_impl(
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         source: Rc<str>,
         commands: &[Command],
         locals_mode: bool,
@@ -590,7 +797,8 @@ impl Compiler {
         // 一份 match（旧的穷举-编译失败约束由 opspec 普查测试承接）。
         let overflow = c.bytecode.index_overflow();
         c.bytecode.fallback = overflow
-            || !c.bytecode
+            || !c
+                .bytecode
                 .ops()
                 .iter()
                 .all(|op| rtcl_ir::opspec::spec_of(op).emittable);
@@ -616,11 +824,12 @@ impl Compiler {
         source: &str,
         raw_strings: bool,
     ) -> Result<ByteCode, crate::ParseError> {
-        let commands = crate::parse_with_options(
-            source,
-            crate::ParseOptions { raw_strings },
-        )?;
-        Ok(Self::compile_unit_raw(Rc::from(source), &commands, raw_strings))
+        let commands = crate::parse_with_options(source, crate::ParseOptions { raw_strings })?;
+        Ok(Self::compile_unit_raw(
+            Rc::from(source),
+            &commands,
+            raw_strings,
+        ))
     }
 
     // -----------------------------------------------------------------------
@@ -898,10 +1107,7 @@ impl Compiler {
             let Some(Word::Literal(vars)) = cmd.words.get(i + 2) else {
                 return;
             };
-            if vars.contains("::")
-                || vars.contains('(')
-                || vars.split_whitespace().count() > 2
-            {
+            if vars.contains("::") || vars.contains('(') || vars.split_whitespace().count() > 2 {
                 return;
             }
             let Some(Word::Literal(body)) = cmd.words.get(i + 3) else {
@@ -1003,12 +1209,18 @@ impl Compiler {
             Rc::from(
                 cmd.word_srcs
                     .iter()
-                    .map(|s| SrcSpan { start: s.start + base, end: s.end + base })
+                    .map(|s| SrcSpan {
+                        start: s.start + base,
+                        end: s.end + base,
+                    })
                     .collect::<Vec<SrcSpan>>(),
             )
         };
         self.bytecode.sites.push(CmdSite {
-            text: SrcSpan { start: cmd.text.start + base, end: cmd.text.end + base },
+            text: SrcSpan {
+                start: cmd.text.start + base,
+                end: cmd.text.end + base,
+            },
             line,
             line_rel,
             line_delta: self.line_ctx,
@@ -1068,12 +1280,8 @@ impl Compiler {
                 // tclsh's compiledLocals requirement; every other context
                 // (top level, eval, uplevel, namespace eval) keeps the
                 // dispatched command's semantics.
-                "foreach" if !self.toplevel_slots => {
-                    return self.compile_foreach(cmd, false)
-                }
-                "lmap" if !self.toplevel_slots => {
-                    return self.compile_foreach(cmd, true)
-                }
+                "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
+                "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
                 // 顶层 slot 单元：foreach/lmap 保持分派（bind 写帧槽的
                 // 顶层背衬 = C2；framed 装饰语义亦依赖分派路径）。
                 // `lappend <literal-var> <value>` — the list-builder shape
@@ -1095,8 +1303,7 @@ impl Compiler {
                 // command's links become frame-table hash entries).
                 // Execution stays the dispatched builtin.
                 "global" if self.in_proc_body() => {
-                    let tails: Vec<Option<String>> =
-                        cmd.words[1..].iter().map(link_tail).collect();
+                    let tails: Vec<Option<String>> = cmd.words[1..].iter().map(link_tail).collect();
                     if tails.iter().all(|t| t.is_some()) {
                         for t in tails.into_iter().flatten() {
                             self.bytecode.add_local(&t);
@@ -1105,10 +1312,8 @@ impl Compiler {
                     return self.compile_dyncall(cmd);
                 }
                 "variable" if self.in_proc_body() => {
-                    let names: Vec<&Word> =
-                        cmd.words[1..].iter().step_by(2).collect();
-                    let tails: Vec<Option<String>> =
-                        names.iter().map(|w| link_tail(w)).collect();
+                    let names: Vec<&Word> = cmd.words[1..].iter().step_by(2).collect();
+                    let tails: Vec<Option<String>> = names.iter().map(|w| link_tail(w)).collect();
                     if tails.iter().all(|t| t.is_some()) {
                         for t in tails.into_iter().flatten() {
                             self.bytecode.add_local(&t);
@@ -1124,20 +1329,16 @@ impl Compiler {
                     let mut start = 1usize;
                     if let Some(Word::Literal(w0)) = cmd.words.get(1) {
                         let is_level = w0.parse::<i64>().is_ok()
-                            || w0.strip_prefix('#')
+                            || w0
+                                .strip_prefix('#')
                                 .map(|r| r.parse::<i64>().is_ok())
                                 .unwrap_or(false);
                         if is_level {
                             start = 2;
                         }
                     }
-                    let locals: Vec<&Word> = cmd.words[start..]
-                        .iter()
-                        .skip(1)
-                        .step_by(2)
-                        .collect();
-                    let tails: Vec<Option<String>> =
-                        locals.iter().map(|w| link_tail(w)).collect();
+                    let locals: Vec<&Word> = cmd.words[start..].iter().skip(1).step_by(2).collect();
+                    let tails: Vec<Option<String>> = locals.iter().map(|w| link_tail(w)).collect();
                     if tails.iter().all(|t| t.is_some()) {
                         for t in tails.into_iter().flatten() {
                             self.bytecode.add_local(&t);
@@ -1221,8 +1422,12 @@ impl Compiler {
         if !self.locals_mode {
             return;
         }
-        let Some(base) = name.strip_suffix(')') else { return };
-        let Some((base, _)) = base.split_once('(') else { return };
+        let Some(base) = name.strip_suffix(')') else {
+            return;
+        };
+        let Some((base, _)) = base.split_once('(') else {
+            return;
+        };
         if slot_candidate(base) {
             self.bytecode.add_local(base);
         }
@@ -1312,7 +1517,8 @@ impl Compiler {
                     }
                 }
                 if chunks.len() > 1 {
-                    self.bytecode.emit(OpCode::Concat(chunks.len() as u16), line);
+                    self.bytecode
+                        .emit(OpCode::Concat(chunks.len() as u16), line);
                 }
             }
             Word::Expand(inner) => {
@@ -1353,7 +1559,10 @@ impl Compiler {
         let Some(ws) = cmd.word_srcs.get(word_idx) else {
             return self.compile_word(word, line);
         };
-        let abs = SrcSpan { start: ws.start + self.span_base, end: ws.end + self.span_base };
+        let abs = SrcSpan {
+            start: ws.start + self.span_base,
+            end: ws.end + self.span_base,
+        };
         if (abs.end as usize) > self.source.len() || abs.start > abs.end {
             return self.compile_word(word, line);
         }
@@ -1443,7 +1652,8 @@ impl Compiler {
                     }
                 }
                 if chunks.len() > 1 {
-                    self.bytecode.emit(OpCode::Concat(chunks.len() as u16), line);
+                    self.bytecode
+                        .emit(OpCode::Concat(chunks.len() as u16), line);
                 }
             }
             _ => self.compile_word(word, line),
@@ -1492,7 +1702,10 @@ impl Compiler {
         let Some(ws) = cmd.word_srcs.get(word_idx) else {
             return false;
         };
-        let abs = SrcSpan { start: ws.start + self.span_base, end: ws.end + self.span_base };
+        let abs = SrcSpan {
+            start: ws.start + self.span_base,
+            end: ws.end + self.span_base,
+        };
         let src = abs.slice(&self.source);
         if !(src.len() >= 2
             && src.starts_with('[')
@@ -1719,10 +1932,9 @@ impl Compiler {
         let line = self.abs_line(cmd);
 
         // Emit LoopEnter (targets patched later)
-        let loop_enter = self.bytecode.emit(
-            OpCode::LoopEnter { cont: 0, brk: 0 },
-            line,
-        );
+        let loop_enter = self
+            .bytecode
+            .emit(OpCode::LoopEnter { cont: 0, brk: 0 }, line);
 
         // Push a loop context for break/continue resolution
         self.loops.push(LoopCtx {
@@ -1742,11 +1954,14 @@ impl Compiler {
         // X13/for-6.17：条件域 pc 范围声明（LoopCond——条件位
         // break/continue 外传，oracle catch=3/4；范围法不经区域栈，
         // 融合窗完好）。
-        let loop_cond_idx = self.bytecode.emit(OpCode::LoopCond { start: 0, end: 0 }, line);
+        let loop_cond_idx = self
+            .bytecode
+            .emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         self.compile_expr_word_cond(&cmd.words[1], line, cmd, 1);
         let exit_jump = self.bytecode.emit(OpCode::JumpFalse(0), line);
         let cond_end = self.bytecode.current_offset();
-        self.bytecode.patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
+        self.bytecode
+            .patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
 
         // Compile the body inline (pre-checked above)
         self.compile_body_inline(&cmd.words[2], cmd, 2);
@@ -1763,7 +1978,8 @@ impl Compiler {
         self.bytecode.emit(OpCode::LoopExit, line);
 
         // Patch LoopEnter
-        self.bytecode.patch_loop(loop_enter, condition_pc, after_loop);
+        self.bytecode
+            .patch_loop(loop_enter, condition_pc, after_loop);
 
         // Patch any break jumps from the body
         let lctx = self.loops.pop().unwrap();
@@ -1842,7 +2058,9 @@ impl Compiler {
         self.bytecode.emit(OpCode::SubEnd, line);
         self.bytecode.emit(OpCode::Pop, line);
 
-        let loop_enter = self.bytecode.emit(OpCode::LoopEnter { cont: 0, brk: 0 }, line);
+        let loop_enter = self
+            .bytecode
+            .emit(OpCode::LoopEnter { cont: 0, brk: 0 }, line);
         self.loops.push(LoopCtx {
             enter_idx: loop_enter,
             continue_target: 0,
@@ -1853,11 +2071,14 @@ impl Compiler {
 
         // X13/for-6.17：条件域 pc 范围声明（同 while——外传律，融合窗
         // 完好）。start 的 patch 在 JumpFalse 落位后补。
-        let loop_cond_idx = self.bytecode.emit(OpCode::LoopCond { start: 0, end: 0 }, line);
+        let loop_cond_idx = self
+            .bytecode
+            .emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         self.compile_expr_word_cond(&cmd.words[2], line, cmd, 2);
         let exit_jump = self.bytecode.emit(OpCode::JumpFalse(0), line);
         let cond_end = self.bytecode.current_offset();
-        self.bytecode.patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
+        self.bytecode
+            .patch_loop_cond(loop_cond_idx, condition_pc as u32, cond_end as u32);
 
         self.compile_body_inline(&cmd.words[4], cmd, 4);
         self.bytecode.emit(OpCode::Pop, line);
@@ -1964,9 +2185,11 @@ impl Compiler {
         // framed 语义 = 错误帧保留（顶层 slot 单元也要帧——tclsh 顶层
         // 构造错误带帧）；与 locals_mode（槽位资格）解耦。
         let framed = !self.locals_mode || self.toplevel_slots;
-        let info_idx =
-            self.bytecode
-                .add_foreach_info(ForeachInfo { groups, lmap, framed });
+        let info_idx = self.bytecode.add_foreach_info(ForeachInfo {
+            groups,
+            lmap,
+            framed,
+        });
 
         for g in 0..ngroups {
             let wi = 2 + 2 * g;
@@ -1974,7 +2197,11 @@ impl Compiler {
             self.compile_word_spanned(&w, line, cmd, wi);
         }
         let start_idx = self.bytecode.emit(
-            OpCode::ForeachStart { info: info_idx, next: 0, end: 0 },
+            OpCode::ForeachStart {
+                info: info_idx,
+                next: 0,
+                end: 0,
+            },
             line,
         );
 
@@ -1994,13 +2221,20 @@ impl Compiler {
         let jump_idx = self.bytecode.emit(OpCode::Jump(0), line);
 
         let next_pc = self.bytecode.current_offset();
-        self.bytecode.emit(OpCode::ForeachNext { info: info_idx, body: body_pc }, line);
+        self.bytecode.emit(
+            OpCode::ForeachNext {
+                info: info_idx,
+                body: body_pc,
+            },
+            line,
+        );
 
         let end_pc = self.bytecode.current_offset();
         self.bytecode.emit(OpCode::ForeachEnd, line);
 
         self.bytecode.patch_jump(jump_idx, next_pc);
-        self.bytecode.patch_foreach_start(start_idx, next_pc, end_pc);
+        self.bytecode
+            .patch_foreach_start(start_idx, next_pc, end_pc);
     }
 
     /// `expr ...`
@@ -2232,7 +2466,8 @@ impl Compiler {
             }
         }
         if has_expand {
-            self.bytecode.emit(OpCode::CallExpand { cmd_id, argc }, line);
+            self.bytecode
+                .emit(OpCode::CallExpand { cmd_id, argc }, line);
         } else {
             self.bytecode.emit(OpCode::Call { cmd_id, argc }, line);
         }
@@ -2279,8 +2514,7 @@ impl Compiler {
     fn body_inlinable(&self, cmd: &Command, idx: usize) -> bool {
         match &cmd.words[idx] {
             Word::Literal(s) => {
-                s.is_empty()
-                    || (self.is_verbatim_braced(cmd, idx, s) && self.parse_text(s).is_ok())
+                s.is_empty() || (self.is_verbatim_braced(cmd, idx, s) && self.parse_text(s).is_ok())
             }
             _ => false,
         }
@@ -2323,8 +2557,7 @@ impl Compiler {
                         // Rebase into the unit: the body value starts just
                         // after the opening brace; its first line is the
                         // source line holding that byte.
-                        let body_start =
-                            self.span_base + cmd.word_srcs[word_idx].start + 1;
+                        let body_start = self.span_base + cmd.word_srcs[word_idx].start + 1;
                         let saved = (self.span_base, self.line_base, self.line_ctx);
                         self.span_base = body_start;
                         self.line_base = self.line_index.line_of(body_start as usize);
@@ -2402,7 +2635,14 @@ impl Compiler {
         self.compile_expr_word_gen(word, line, cmd, word_idx, true)
     }
 
-    fn compile_expr_word_gen(&mut self, word: &Word, line: u32, cmd: &Command, word_idx: usize, cond: bool) {
+    fn compile_expr_word_gen(
+        &mut self,
+        word: &Word,
+        line: u32,
+        cmd: &Command,
+        word_idx: usize,
+        cond: bool,
+    ) {
         match word {
             Word::Literal(s) => {
                 // Try inline compilation first.  The expression compiler
@@ -2437,7 +2677,11 @@ impl Compiler {
                 // Fallback: runtime eval
                 self.bytecode.emit_push_const(s, line);
                 self.bytecode.emit(
-                    if cond { OpCode::EvalExprCond } else { OpCode::EvalExpr },
+                    if cond {
+                        OpCode::EvalExprCond
+                    } else {
+                        OpCode::EvalExpr
+                    },
                     line,
                 );
             }
@@ -2537,7 +2781,9 @@ mod tests {
                 | OpCode::ForNextIncrVar(_, _, 1, _)
                 | OpCode::ForNextIncrLocal(_, _, 1, _)
         )));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::CmpVarImmJumpFalse(..))));
+        assert!(ops
+            .iter()
+            .any(|o| matches!(o, OpCode::CmpVarImmJumpFalse(..))));
         // Should NOT have EvalExpr (expression was compiled inline)
         assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalExpr)));
     }
@@ -2580,9 +2826,13 @@ mod tests {
         assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
 
         // A literal `continue` in the next script leaves the loop first.
-        let bc = Compiler::compile_script("for {set i 0} {$i < 10} {continue} { set x $i }").unwrap();
+        let bc =
+            Compiler::compile_script("for {set i 0} {$i < 10} {continue} { set x $i }").unwrap();
         let ops = bc.ops();
-        let cont = ops.iter().position(|o| matches!(o, OpCode::Continue)).unwrap();
+        let cont = ops
+            .iter()
+            .position(|o| matches!(o, OpCode::Continue))
+            .unwrap();
         assert!(
             ops[..cont].iter().any(|o| matches!(o, OpCode::LoopExit)),
             "continue in a next script must be preceded by LoopExit"
@@ -2595,7 +2845,10 @@ mod tests {
         let ops = bc.ops();
         assert!(ops.iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
         // Bodies should be compiled inline (Call for puts)
-        let call_count = ops.iter().filter(|o| matches!(o, OpCode::Call { .. })).count();
+        let call_count = ops
+            .iter()
+            .filter(|o| matches!(o, OpCode::Call { .. }))
+            .count();
         assert_eq!(call_count, 2, "expected 2 Call for puts yes / puts no");
     }
 
@@ -2680,9 +2933,14 @@ mod tests {
         let ops = bc.ops();
         assert!(ops.iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
         // The converge region after the arm's Jump pushes a value.
-        let jump_pos = ops.iter().position(|o| matches!(o, OpCode::Jump(_))).unwrap();
+        let jump_pos = ops
+            .iter()
+            .position(|o| matches!(o, OpCode::Jump(_)))
+            .unwrap();
         assert!(
-            ops[jump_pos + 1..].iter().any(|o| matches!(o, OpCode::PushEmpty)),
+            ops[jump_pos + 1..]
+                .iter()
+                .any(|o| matches!(o, OpCode::PushEmpty)),
             "expected PushEmpty after the then-arm Jump"
         );
     }
@@ -2731,7 +2989,11 @@ mod tests {
 
     #[test]
     fn test_return_options_degrade_to_dyncall() {
-        for src in ["return -code error foo", "return -code", "return -level 2 x"] {
+        for src in [
+            "return -code error foo",
+            "return -code",
+            "return -level 2 x",
+        ] {
             let bc = Compiler::compile_script(src).unwrap();
             assert!(
                 bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })),
@@ -2826,7 +3088,13 @@ mod tests {
         assert!(ops
             .iter()
             .any(|o| matches!(o, OpCode::SubMark | OpCode::BeginCmdSubMark(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::SubEnd | OpCode::SubEndStoreLocalPop(_) | OpCode::SubEndStoreVarPop(_) | OpCode::SubEndReturn)));
+        assert!(ops.iter().any(|o| matches!(
+            o,
+            OpCode::SubEnd
+                | OpCode::SubEndStoreLocalPop(_)
+                | OpCode::SubEndStoreVarPop(_)
+                | OpCode::SubEndReturn
+        )));
         assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalScript)));
         let expr_site = bc
             .sites
@@ -2849,7 +3117,6 @@ mod tests {
         // they keep the runtime EvalScript.
         let bc = Compiler::compile_script("set x a[foo]b").unwrap();
         assert!(bc.ops().iter().any(|o| matches!(o, OpCode::EvalScript)));
-
     }
 
     #[test]
@@ -2861,9 +3128,7 @@ mod tests {
         let ops = bc.ops();
         assert!(ops.iter().any(|o| matches!(
             o,
-            OpCode::ExprMark
-                | OpCode::ExprMarkBeginCmd(_)
-                | OpCode::ExprMarkBeginPushConst(_, _)
+            OpCode::ExprMark | OpCode::ExprMarkBeginCmd(_) | OpCode::ExprMarkBeginPushConst(_, _)
         )));
         // The final `+` may ride a bracket-close fusion (SubEndAdd).
         assert!(ops
@@ -2923,14 +3188,12 @@ mod tests {
         assert_eq!(incr_site.word_srcs[0].slice(&bc.source), "incr");
         // The while command's own site keeps its top-level identity.
         assert_eq!(bc.sites[0].line, 1);
-        assert_eq!(bc.sites[0].text.slice(&bc.source), "while {$i < 2} {\n  incr i\n}");
+        assert_eq!(
+            bc.sites[0].text.slice(&bc.source),
+            "while {$i < 2} {\n  incr i\n}"
+        );
     }
 }
-
-
-
-
-
 
 // D2 第一步：白名单金样——`emittable` 行字段（现读
 // rtcl_ir::opspec::OPS）对 pre-table 穷举 match 的逐 op 判定，census
@@ -2969,14 +3232,22 @@ mod whitelist_golden {
             O::VarExists(29),
             O::PushFrame(30),
             O::PopFrame,
-            O::UpVar { level: 31, src: 32, dst: 33 },
+            O::UpVar {
+                level: 31,
+                src: 32,
+                dst: 33,
+            },
             O::Global(34),
             O::Jump(35),
             O::JumpTrue(36),
             O::JumpFalse(37),
             O::LoopEnter { cont: 38, brk: 39 },
             O::LoopExit,
-            O::ForeachStart { info: 40, next: 41, end: 42 },
+            O::ForeachStart {
+                info: 40,
+                next: 41,
+                end: 42,
+            },
             O::ForeachNext { info: 43, body: 44 },
             O::ForeachCollect,
             O::ForeachEnd,
@@ -3039,12 +3310,24 @@ mod whitelist_golden {
             O::StrIndex,
             O::ExpandList,
             O::ExpandMark,
-            O::Call { cmd_id: 94, argc: 95 },
-            O::CallExpand { cmd_id: 96, argc: 97 },
+            O::Call {
+                cmd_id: 94,
+                argc: 95,
+            },
+            O::CallExpand {
+                cmd_id: 96,
+                argc: 97,
+            },
             O::DynCall { argc: 98 },
             O::DynCallExpand { argc: 99 },
-            O::CallProc { proc_id: 100, argc: 101 },
-            O::TailCallProc { proc_id: 102, argc: 103 },
+            O::CallProc {
+                proc_id: 100,
+                argc: 101,
+            },
+            O::TailCallProc {
+                proc_id: 102,
+                argc: 103,
+            },
             O::EvalScript,
             O::EvalExpr,
             O::CatchStart(104),
@@ -3064,15 +3347,30 @@ mod whitelist_golden {
             O::ForNextIncrLocal(120, 121, -122, 123),
             O::ForNextIncrVar(124, 125, -126, 127),
             O::ForeachNextClose(128, 129),
-            O::SlotSetAddSS { set_site: 130, expr_site: 131, a: 132, b: 133, dst: 134 },
-            O::VarSetAddVV { set_site: 135, expr_site: 136, a: 137, b: 138, dst: 139 },
+            O::SlotSetAddSS {
+                set_site: 130,
+                expr_site: 131,
+                a: 132,
+                b: 133,
+                dst: 134,
+            },
+            O::VarSetAddVV {
+                set_site: 135,
+                expr_site: 136,
+                a: 137,
+                b: 138,
+                dst: 139,
+            },
             O::PushConstSubMark(140),
             O::SubMarkBeginCmd(141),
             O::ExprMarkBeginPushConst(142, 143),
             O::SubSlotImm(144, -145),
             O::SubSlotSlot(146, 147),
             O::SubEndDynCall(148),
-            O::SubEndCall { cmd_id: 149, argc: 150 },
+            O::SubEndCall {
+                cmd_id: 149,
+                argc: 150,
+            },
             O::SubEndAdd,
             O::IncrVarStack(151),
             O::SubEndIncrVarStack(152),
@@ -3084,7 +3382,6 @@ mod whitelist_golden {
             O::SubEnd,
             O::ExprMark,
             O::Nop,
-        
         ]
     }
 

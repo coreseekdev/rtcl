@@ -5,11 +5,10 @@
 use std::borrow::Cow;
 
 use crate::error::{Error, Result};
+use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::{is_tcl_space, SeriesRep, Value};
 use core::fmt::Write as _;
-use crate::interp::error_code as ec;
-
 
 /// Build an error whose message survives `catch` verbatim (the interp
 /// stores `e.to_string()` into the result variable, and `Error::Msg`
@@ -134,7 +133,11 @@ pub(crate) fn scan_tcl_int(s: &str) -> Option<(i64, usize)> {
 pub(crate) fn tcl_get_int(s: &str) -> Option<i64> {
     let t = trim_tcl_space(s);
     let (v, used) = scan_tcl_int(t)?;
-    if used == t.len() { Some(v) } else { None }
+    if used == t.len() {
+        Some(v)
+    } else {
+        None
+    }
 }
 
 /// tclsh's static ceilings, both consequences of C-`int` sized lengths:
@@ -180,7 +183,10 @@ pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
             }
             None => {
                 set_error_code(interp, ec::TCL_VALUE_NUMBER);
-                Err(tcl_err(format!("expected integer but got \"{}\"", v.as_str())))
+                Err(tcl_err(format!(
+                    "expected integer but got \"{}\"",
+                    v.as_str()
+                )))
             }
         },
     }
@@ -329,8 +335,11 @@ pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
         };
     }
     let first = if overflow {
-        let stripped: String =
-            digits.bytes().filter(|&b| b != b'_').map(|b| b as char).collect();
+        let stripped: String = digits
+            .bytes()
+            .filter(|&b| b != b'_')
+            .map(|b| b as char)
+            .collect();
         let big = BigInt::parse_bytes(stripped.as_bytes(), radix)?;
         IntRep::Big(if scan.neg { -big } else { big })
     } else if scan.neg && mag == (i64::MAX as u64) + 1 {
@@ -536,7 +545,9 @@ pub fn cmd_lrange(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::from_list(&out));
             }
             return Ok(Value::from_concat(
-                args[1].lazy_slice_segs(first as usize, last as usize).unwrap_or_default(),
+                args[1]
+                    .lazy_slice_segs(first as usize, last as usize)
+                    .unwrap_or_default(),
             ));
         }
         return Ok(Value::empty());
@@ -627,7 +638,11 @@ pub fn cmd_lreplace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let first = first_raw.clamp(0, len as i64) as usize;
         let last = last_raw.min(len as i64 - 1);
         let replacement: Vec<Value> = args[4..].to_vec();
-        let suffix_start = if last >= first as i64 { (last + 1) as usize } else { first };
+        let suffix_start = if last >= first as i64 {
+            (last + 1) as usize
+        } else {
+            first
+        };
         let total = first + replacement.len() + len.saturating_sub(suffix_start);
         let mut segs = Vec::new();
         if first > 0 {
@@ -637,7 +652,11 @@ pub fn cmd_lreplace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             segs.push(crate::value::ListSegment::Values(replacement));
         }
         if suffix_start < len {
-            segs.extend(args[1].lazy_slice_segs(suffix_start, len - 1).unwrap_or_default());
+            segs.extend(
+                args[1]
+                    .lazy_slice_segs(suffix_start, len - 1)
+                    .unwrap_or_default(),
+            );
         }
         let v = Value::from_concat(segs);
         if total as i64 <= SERIES_EAGER_MAX {
@@ -691,7 +710,9 @@ pub fn cmd_lassign(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Series 保真（TclArithSeriesObjRange 同窗算）：尾 = 子
             // arithseries，不物化（lseq-3.9 钉形；全取尽 = 裸空对象）。
             if let Some(s) = args[1].series() {
-                return Ok(Value::from_series(s.slice(vars.len() as i64, len as i64 - 1)));
+                return Ok(Value::from_series(
+                    s.slice(vars.len() as i64, len as i64 - 1),
+                ));
             }
             let rest = len - vars.len();
             if rest as i64 <= SERIES_EAGER_MAX {
@@ -702,7 +723,9 @@ pub fn cmd_lassign(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::from_list(&out));
             }
             return Ok(Value::from_concat(
-                args[1].lazy_slice_segs(vars.len(), len - 1).unwrap_or_default(),
+                args[1]
+                    .lazy_slice_segs(vars.len(), len - 1)
+                    .unwrap_or_default(),
             ));
         }
         return Ok(Value::empty());
@@ -902,7 +925,11 @@ pub fn cmd_split(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if string.is_empty() {
         return Ok(Value::empty());
     }
-    let split_chars = if args.len() == 3 { args[2].as_str() } else { " \t\n\r" };
+    let split_chars = if args.len() == 3 {
+        args[2].as_str()
+    } else {
+        " \t\n\r"
+    };
     let result: Vec<Value> = match parts {
         Some(pp) => {
             if split_chars.is_empty() {
@@ -930,7 +957,10 @@ pub fn cmd_split(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .map(|c| Value::from_str(c.encode_utf8(&mut buf)))
                     .collect()
             } else {
-                string.split(|c| split_chars.contains(c)).map(Value::from_str).collect()
+                string
+                    .split(|c| split_chars.contains(c))
+                    .map(Value::from_str)
+                    .collect()
             }
         }
     };
@@ -943,8 +973,16 @@ pub fn cmd_join(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(wrong_args("join", "list ?joinString?"));
     }
     let list = strict_list(interp, &args[1])?;
-    let sep = if args.len() == 3 { args[2].as_str() } else { " " };
-    let result: String = list.iter().map(|v| v.as_str()).collect::<Vec<&str>>().join(sep);
+    let sep = if args.len() == 3 {
+        args[2].as_str()
+    } else {
+        " "
+    };
+    let result: String = list
+        .iter()
+        .map(|v| v.as_str())
+        .collect::<Vec<&str>>()
+        .join(sep);
     // mem_epoch 归区面（census §1.2 D4 serialize/join）。
     Ok(Value::from_string_fresh(result))
 }
@@ -954,7 +992,10 @@ pub fn cmd_join(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
         set_error_code(interp, ec::TCL_WRONGARGS);
-        return Err(wrong_args("lmap", "varList list ?varList list ...? command"));
+        return Err(wrong_args(
+            "lmap",
+            "varList list ?varList list ...? command",
+        ));
     }
 
     // The compiled shape — identical gates to foreach (tclsh compiles both
@@ -988,7 +1029,8 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 2;
     }
 
-    let max_iters = groups.iter()
+    let max_iters = groups
+        .iter()
         .map(|g| {
             let n = g.vars.len().max(1);
             g.data.len().div_ceil(n)
@@ -1001,16 +1043,28 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     use crate::interp::commands::coro as c;
     let mut resumed = c::take_rust_loop_resume(
         interp,
-        |k| matches!(k, c::RustLoopKind::LmapBodyDone { .. } | c::RustLoopKind::LmapVarBind { .. }),
+        |k| {
+            matches!(
+                k,
+                c::RustLoopKind::LmapBodyDone { .. } | c::RustLoopKind::LmapVarBind { .. }
+            )
+        },
         args,
     );
     let start_idx = match &mut resumed {
-        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapBodyDone { idx, collected: c2 }, feed, .. }) => {
+        Some(c::RustLoopResume {
+            kind: c::RustLoopKind::LmapBodyDone { idx, collected: c2 },
+            feed,
+            ..
+        }) => {
             collected = std::mem::take(c2);
             collected.push(std::mem::take(feed));
             *idx + 1
         }
-        Some(c::RustLoopResume { kind: c::RustLoopKind::LmapVarBind { idx, collected: c2 }, .. }) => {
+        Some(c::RustLoopResume {
+            kind: c::RustLoopKind::LmapVarBind { idx, collected: c2 },
+            ..
+        }) => {
             collected = std::mem::take(c2);
             *idx
         }
@@ -1036,16 +1090,16 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.error_state.set_err_info(Some(e.message_text()));
                         }
                         if let Some(info) = interp.error_state.info_mut() {
-                            let _ = write!(info, 
-                                "\n    (setting lmap loop variable \"{}\")",
-                                var
-                            );
+                            let _ = write!(info, "\n    (setting lmap loop variable \"{}\")", var);
                         }
                     }
                     if e.is_suspend() {
                         c::arm_rust_loop_resume(
                             interp,
-                            c::RustLoopKind::LmapVarBind { idx, collected: collected.clone() },
+                            c::RustLoopKind::LmapVarBind {
+                                idx,
+                                collected: collected.clone(),
+                            },
                             args,
                         );
                     }
@@ -1063,18 +1117,25 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 冻结；resume 回放的体结果经 feed 即刻收集。
                 c::arm_rust_loop_resume(
                     interp,
-                    c::RustLoopKind::LmapBodyDone { idx, collected: collected.clone() },
+                    c::RustLoopKind::LmapBodyDone {
+                        idx,
+                        collected: collected.clone(),
+                    },
                     args,
                 );
                 return Err(e);
             }
             Err(e) => {
                 if e.is_break() {
-                    if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
+                    if e.loop_level() > 1 {
+                        return Err(e.with_decremented_loop_level());
+                    }
                     break;
                 }
                 if e.is_continue() {
-                    if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
+                    if e.loop_level() > 1 {
+                        return Err(e.with_decremented_loop_level());
+                    }
                     continue;
                 }
                 // Dispatched lmap adds its own body exit frame between the
@@ -1096,7 +1157,10 @@ pub fn cmd_lmap(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
         set_error_code(interp, ec::TCL_WRONGARGS);
-        return Err(wrong_args("lfilter", "varList list ?varList list ...? command"));
+        return Err(wrong_args(
+            "lfilter",
+            "varList list ?varList list ...? command",
+        ));
     }
 
     // Same compiled-shape gate as foreach/lmap (tclsh compiles lfilter
@@ -1129,7 +1193,8 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 2;
     }
 
-    let max_iters = groups.iter()
+    let max_iters = groups
+        .iter()
         .map(|g| {
             let n = g.vars.len().max(1);
             g.data.len().div_ceil(n)
@@ -1159,10 +1224,8 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             interp.error_state.set_err_info(Some(e.message_text()));
                         }
                         if let Some(info) = interp.error_state.info_mut() {
-                            let _ = write!(info, 
-                                "\n    (setting lfilter loop variable \"{}\")",
-                                var
-                            );
+                            let _ =
+                                write!(info, "\n    (setting lfilter loop variable \"{}\")", var);
                         }
                     }
                     return Err(e);
@@ -1184,11 +1247,15 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Err(e) => {
                 if e.is_break() {
-                    if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
+                    if e.loop_level() > 1 {
+                        return Err(e.with_decremented_loop_level());
+                    }
                     break;
                 }
                 if e.is_continue() {
-                    if e.loop_level() > 1 { return Err(e.with_decremented_loop_level()); }
+                    if e.loop_level() > 1 {
+                        return Err(e.with_decremented_loop_level());
+                    }
                     continue;
                 }
                 // Dispatched lfilter adds its own body exit frame between
@@ -1315,7 +1382,10 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ErrArg: numeric was allowed but the value is not a number
         // (Tcl_GetNumberFromObj's error, TCL VALUE NUMBER).
         set_error_code(interp, ec::TCL_VALUE_NUMBER);
-        return Err(tcl_err(format!("expected number but got \"{}\"", v.as_str())));
+        return Err(tcl_err(format!(
+            "expected number but got \"{}\"",
+            v.as_str()
+        )));
     }
 
     // ── Shape dispatch (arg_key) ────────────────────────────────────────
@@ -1329,7 +1399,9 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let num_at = |nums: &[(Value, Num)], v: &Option<Value>| -> Option<Num> {
         let v = v.as_ref()?;
-        nums.iter().find(|(val, _)| val.same_allocation(v)).map(|(_, n)| *n)
+        nums.iter()
+            .find(|(val, _)| val.same_allocation(v))
+            .map(|(_, n)| *n)
     };
     match arg_key {
         1 => {
@@ -1432,7 +1504,10 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // shimmer 成 double 再报本错（`set x 1e20; lseq 5 count $x`
         // 变量间接也同报文，双路一致）。
         let ioverflow = |interp: &mut Interp| -> Error {
-            set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
+            set_error_code(
+                interp,
+                ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
+            );
             tcl_err("integer value too large to represent")
         };
         count_val = Some(match num_at(&nums, &count) {
@@ -1460,7 +1535,10 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 对超 wide 的 bignum 报 IOVERFLOW（`lseq 0 10
                 // 0x8000000000000000` → integer value too large to
                 // represent，9.1 实测，start/end/step 同）。
-                set_error_code(interp, ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT);
+                set_error_code(
+                    interp,
+                    ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
+                );
                 Err(tcl_err("integer value too large to represent"))
             }
             Num::Dbl(_) => {
@@ -1471,7 +1549,10 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(d as i64)
                 } else {
                     set_error_code(interp, ec::TCL_VALUE_INTEGER);
-                    Err(tcl_err(format!("expected integer but got \"{}\"", v.as_str())))
+                    Err(tcl_err(format!(
+                        "expected integer but got \"{}\"",
+                        v.as_str()
+                    )))
                 }
             }
         }
@@ -1529,9 +1610,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         (d * scale).round() / scale
     };
     let arith_len_int = |start: i64, end: i64, step: i64| -> i64 {
-        if (step < 0 && end.wrapping_sub(start) > 0)
-            || (step > 0 && end.wrapping_sub(start) < 0)
-        {
+        if (step < 0 && end.wrapping_sub(start) > 0) || (step > 0 && end.wrapping_sub(start) < 0) {
             return 0;
         }
         if step == 0 {
@@ -1544,54 +1623,51 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             len
         }
     };
-    let arith_len_dbl =
-        |mut start: f64, mut end: f64, mut step: f64, precision: u32| -> i64 {
-            if step == 0.0 {
-                return 1;
-            }
-            if precision > 0 {
-                let scale = 10f64.powi(precision as i32);
-                start *= scale;
-                end *= scale;
-                step *= scale;
-            }
-            end -= start;
-            const WIDE_MIN_F: f64 = -9223372036854775808.0;
-            const WIDE_MAX_F: f64 = 9223372036854775808.0;
-            if (WIDE_MIN_F..=WIDE_MAX_F).contains(&end)
-                && (WIDE_MIN_F..=WIDE_MAX_F).contains(&step)
-            {
-                let iend = if end < 0.0 {
-                    (end - 0.5) as i64
-                } else {
-                    (end + 0.5) as i64
-                };
-                let istep = if step < 0.0 {
-                    (step - 0.5) as i64
-                } else {
-                    (step + 0.5) as i64
-                };
-                if istep != 0 {
-                    let ilen = iend.wrapping_div(istep).wrapping_add(1);
-                    return if ilen < 0 { 0 } else { ilen };
-                }
-            }
-            let mut len = (end / step) + 1.0;
-            // TCL_SIZE_MAX (Tcl_Size = wide in 9.1); the C cast of a value
-            // beyond i64 range lands on i64::MIN (x86-64 cvttsd2si), which
-            // NewArithSeriesDbl then treats as empty (lseq 0 1e20 -> {}).
-            if len >= 1.8446744073709552e19 {
-                len = 1.8446744073709552e19;
-            }
-            if len <= 0.0 {
-                len = 1.0;
-            }
-            if len >= 9.223372036854776e18 {
-                i64::MIN
+    let arith_len_dbl = |mut start: f64, mut end: f64, mut step: f64, precision: u32| -> i64 {
+        if step == 0.0 {
+            return 1;
+        }
+        if precision > 0 {
+            let scale = 10f64.powi(precision as i32);
+            start *= scale;
+            end *= scale;
+            step *= scale;
+        }
+        end -= start;
+        const WIDE_MIN_F: f64 = -9223372036854775808.0;
+        const WIDE_MAX_F: f64 = 9223372036854775808.0;
+        if (WIDE_MIN_F..=WIDE_MAX_F).contains(&end) && (WIDE_MIN_F..=WIDE_MAX_F).contains(&step) {
+            let iend = if end < 0.0 {
+                (end - 0.5) as i64
             } else {
-                len as i64
+                (end + 0.5) as i64
+            };
+            let istep = if step < 0.0 {
+                (step - 0.5) as i64
+            } else {
+                (step + 0.5) as i64
+            };
+            if istep != 0 {
+                let ilen = iend.wrapping_div(istep).wrapping_add(1);
+                return if ilen < 0 { 0 } else { ilen };
             }
-        };
+        }
+        let mut len = (end / step) + 1.0;
+        // TCL_SIZE_MAX (Tcl_Size = wide in 9.1); the C cast of a value
+        // beyond i64 range lands on i64::MIN (x86-64 cvttsd2si), which
+        // NewArithSeriesDbl then treats as empty (lseq 0 1e20 -> {}).
+        if len >= 1.8446744073709552e19 {
+            len = 1.8446744073709552e19;
+        }
+        if len <= 0.0 {
+            len = 1.0;
+        }
+        if len >= 9.223372036854776e18 {
+            i64::MIN
+        } else {
+            len as i64
+        }
+    };
 
     // ── Length ──────────────────────────────────────────────────────────
     let len: i64;
@@ -1623,14 +1699,20 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if dend.is_nan() && !dstart.is_nan() {
                     set_error_code_list(
                         interp,
-                        &["ARITH", "DOMAIN", "domain error: argument not in valid range"],
+                        &[
+                            "ARITH",
+                            "DOMAIN",
+                            "domain error: argument not in valid range",
+                        ],
                     );
                     let shown = Value::from_float(dend).as_str().to_string();
                     return Err(tcl_err(format!(
                         "cannot use non-numeric floating-point value \"{shown}\" to estimate length of arith-series",
                     )));
                 }
-                let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
+                let precision = prec_of(&start_obj)
+                    .max(prec_of(&end_obj))
+                    .max(prec_of(&step_obj));
                 len = arith_len_dbl(dstart, dend, dstep, precision);
             } else {
                 len = arith_len_int(istart, iend, istep);
@@ -1653,7 +1735,10 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // ── Validation (NewArithSeriesInt's overflow checks) ────────────────
     let invalid = |interp: &mut Interp| -> Error {
-        set_error_code(interp, ec::ARITH_DOMAIN_INVALID_ARITHMETIC_SERIES_PARAMETER_VALUES);
+        set_error_code(
+            interp,
+            ec::ARITH_DOMAIN_INVALID_ARITHMETIC_SERIES_PARAMETER_VALUES,
+        );
         tcl_err("invalid arithmetic series parameter values")
     };
     if !use_d && len >= 1 {
@@ -1688,7 +1773,11 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if d.is_nan() {
             set_error_code_list(
                 interp,
-                &["ARITH", "DOMAIN", "domain error: argument not in valid range"],
+                &[
+                    "ARITH",
+                    "DOMAIN",
+                    "domain error: argument not in valid range",
+                ],
             );
             return Err(tcl_err("domain error: argument not in valid range"));
         }
@@ -1704,7 +1793,9 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if len < 0 {
         return Ok(Value::empty());
     }
-    let precision = prec_of(&start_obj).max(prec_of(&end_obj)).max(prec_of(&step_obj));
+    let precision = prec_of(&start_obj)
+        .max(prec_of(&end_obj))
+        .max(prec_of(&step_obj));
     Ok(Value::from_series(SeriesRep {
         is_double: use_d,
         start: istart,
@@ -1921,7 +2012,12 @@ pub fn cmd_lset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// Recursively set a nested element in a list.
-fn lset_nested(interp: &mut Interp, list: &[Value], indices: &[Value], value: &Value) -> Result<Value> {
+fn lset_nested(
+    interp: &mut Interp,
+    list: &[Value],
+    indices: &[Value],
+    value: &Value,
+) -> Result<Value> {
     if indices.is_empty() {
         return Ok(value.clone());
     }
@@ -1990,7 +2086,10 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-novariables" => no_variables = true,
             other => {
                 return Err(Error::runtime(
-                    format!("bad option \"{}\": must be -nobackslashes, -nocommands, or -novariables", other),
+                    format!(
+                        "bad option \"{}\": must be -nobackslashes, -nocommands, or -novariables",
+                        other
+                    ),
                     crate::error::ErrorCode::Generic,
                 ));
             }
@@ -2017,7 +2116,9 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             subst_args.push(Value::from_str("-novariables"));
         }
         subst_args.push(Value::from_str(input));
-        super::misc::cmd_subst(interp, &subst_args)?.as_str().to_string()
+        super::misc::cmd_subst(interp, &subst_args)?
+            .as_str()
+            .to_string()
     };
 
     // Split result into a list
@@ -2027,9 +2128,9 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::{concat_trim, parse_tcl_index};
     use crate::interp::Interp;
     use crate::value::{SeriesRep, Value};
-    use super::{concat_trim, parse_tcl_index};
 
     // --- parse_tcl_index: Tcl 8.6 index grammar (all values probed) ---
 
@@ -2128,8 +2229,8 @@ mod tests {
         assert_eq!(concat_trim("  x  "), "x");
         assert_eq!(concat_trim("b\\ "), "b\\ "); // escaped space is kept
         assert_eq!(concat_trim("b\\   "), "b\\ "); // util-4.2
-        // util-4.3: the escaped backslash's trailing space survives too —
-        // tclsh's `a b\\  c` has two spaces before `c`.
+                                                   // util-4.3: the escaped backslash's trailing space survives too —
+                                                   // tclsh's `a b\\  c` has two spaces before `c`.
         assert_eq!(concat_trim("b\\\\   "), "b\\\\ ");
         assert_eq!(concat_trim("x\\\\ "), "x\\\\ "); // probed round 5
         assert_eq!(concat_trim("   "), "");
@@ -2139,8 +2240,8 @@ mod tests {
     #[test]
     fn test_lsubst_simple() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let r = interp.eval("lsubst {a b c}").unwrap();
         assert_eq!(r.as_str(), "a b c");
     }
@@ -2149,8 +2250,8 @@ mod tests {
     #[test]
     fn test_lsubst_variable() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x hello").unwrap();
         let r = interp.eval("lsubst {$x world}").unwrap();
         assert_eq!(r.as_str(), "hello world");
@@ -2160,8 +2261,8 @@ mod tests {
     #[test]
     fn test_lsubst_novariables() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         interp.eval("set x hello").unwrap();
         let r = interp.eval("lsubst -novariables {$x world}").unwrap();
         // $x should not be substituted
@@ -2191,7 +2292,10 @@ mod tests {
             "2147483647"
         );
         assert_eq!(
-            interp.eval("lindex [lseq 0x7fffffff] 0x80000000").unwrap().as_str(),
+            interp
+                .eval("lindex [lseq 0x7fffffff] 0x80000000")
+                .unwrap()
+                .as_str(),
             ""
         );
         assert_eq!(
@@ -2199,15 +2303,24 @@ mod tests {
             "5"
         );
         assert_eq!(
-            interp.eval("lrange [lseq 0x7fffffff] 3 5").unwrap().as_str(),
+            interp
+                .eval("lrange [lseq 0x7fffffff] 3 5")
+                .unwrap()
+                .as_str(),
             "3 4 5"
         );
         assert_eq!(
-            interp.eval("lrange [lseq 0x7fffffff] end-1 end").unwrap().as_str(),
+            interp
+                .eval("lrange [lseq 0x7fffffff] end-1 end")
+                .unwrap()
+                .as_str(),
             "2147483645 2147483646"
         );
         assert_eq!(
-            interp.eval("set r [lreverse [lseq 0x7fffffff]]; list [lindex $r 0] [lindex $r end]").unwrap().as_str(),
+            interp
+                .eval("set r [lreverse [lseq 0x7fffffff]]; list [lindex $r 0] [lindex $r end]")
+                .unwrap()
+                .as_str(),
             "2147483646 0"
         );
         assert_eq!(
@@ -2215,15 +2328,24 @@ mod tests {
             "0 1 {2 3 4} 2147483645"
         );
         assert_eq!(
-            interp.eval("lmap x [lseq 0x7fffffff] {if {$x > 2} break; set x}").unwrap().as_str(),
+            interp
+                .eval("lmap x [lseq 0x7fffffff] {if {$x > 2} break; set x}")
+                .unwrap()
+                .as_str(),
             "0 1 2"
         );
         assert_eq!(
-            interp.eval("lfilter x [lseq 0x7fffffff] {if {$x > 2} break; expr 1}").unwrap().as_str(),
+            interp
+                .eval("lfilter x [lseq 0x7fffffff] {if {$x > 2} break; expr 1}")
+                .unwrap()
+                .as_str(),
             "0 1 2"
         );
         assert_eq!(
-            interp.eval("foreach x [lseq 0x7fffffff] {if {$x > 2} break; set x}; set x").unwrap().as_str(),
+            interp
+                .eval("foreach x [lseq 0x7fffffff] {if {$x > 2} break; set x}; set x")
+                .unwrap()
+                .as_str(),
             "3"
         );
     }
@@ -2277,7 +2399,9 @@ mod tests {
             "pure"
         );
         // lmap/lsort/lreplace 的**结果**是普通 list（oracle 3.13 钉形）
-        interp.eval("set m [lmap i [lseq 15] {expr {$i * 7}}]").unwrap();
+        interp
+            .eval("set m [lmap i [lseq 15] {expr {$i * 7}}]")
+            .unwrap();
         assert_eq!(
             interp
                 .eval("lindex [::tcl::unsupported::representation $m] 3")
@@ -2300,12 +2424,18 @@ mod tests {
             "3.5 4.5 5.5 6.5 7.5 8.5 9.5"
         );
         assert_eq!(
-            interp.eval("lassign [lseq 1.5 9.5] x y; list $x $y").unwrap().as_str(),
+            interp
+                .eval("lassign [lseq 1.5 9.5] x y; list $x $y")
+                .unwrap()
+                .as_str(),
             "1.5 2.5"
         );
         // 换向首元经 precision 取整（ArithSeriesEndDbl 对应物）
         assert_eq!(
-            interp.eval("lreverse [lseq 1.1 29.9 0.3]").unwrap().as_str(),
+            interp
+                .eval("lreverse [lseq 1.1 29.9 0.3]")
+                .unwrap()
+                .as_str(),
             concat!(
                 "29.9 29.6 29.3 29.0 28.7 28.4 28.1 27.8 27.5 27.2 26.9 26.6 26.3 26.0 25.7 ",
                 "25.4 25.1 24.8 24.5 24.2 23.9 23.6 23.3 23.0 22.7 22.4 22.1 21.8 21.5 21.2 ",
@@ -2335,7 +2465,10 @@ mod tests {
             "ARITH DOMAIN {domain error: argument not in valid range}"
         );
         assert_eq!(
-            interp2.eval("dict getd $o -errorcode \"\"").unwrap().as_str(),
+            interp2
+                .eval("dict getd $o -errorcode \"\"")
+                .unwrap()
+                .as_str(),
             "ARITH DOMAIN {domain error: argument not in valid range}"
         );
         let mut interp3 = Interp::new();
@@ -2369,19 +2502,31 @@ mod tests {
     }
 
     #[test]
-    fn test_series_lazy_and_eager_paths_agree() {        let mut interp = Interp::new();
+    fn test_series_lazy_and_eager_paths_agree() {
+        let mut interp = Interp::new();
         // Small series: operations take the eager (non-lazy) path.
         let small = series(0, 2, 10);
         assert_eq!(
-            small.as_list().unwrap().iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>(),
+            small
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().to_string())
+                .collect::<Vec<_>>(),
             vec!["0", "2", "4", "6", "8", "10", "12", "14", "16", "18"]
         );
         interp.set_var("s", small).unwrap();
         assert_eq!(interp.eval("lrange $s 2 4").unwrap().as_str(), "4 6 8");
-        assert_eq!(interp.eval("lreverse $s").unwrap().as_str(), "18 16 14 12 10 8 6 4 2 0");
+        assert_eq!(
+            interp.eval("lreverse $s").unwrap().as_str(),
+            "18 16 14 12 10 8 6 4 2 0"
+        );
         assert_eq!(interp.eval("lsearch $s 6").unwrap().as_str(), "3");
         assert_eq!(
-            interp.eval("set rest [lassign $s a b]; list $a $b $rest").unwrap().as_str(),
+            interp
+                .eval("set rest [lassign $s a b]; list $a $b $rest")
+                .unwrap()
+                .as_str(),
             "0 2 {4 6 8 10 12 14 16 18}"
         );
 
@@ -2390,10 +2535,22 @@ mod tests {
         let big = series(0, 1, 100_000);
         interp.set_var("b", big).unwrap();
         assert_eq!(interp.eval("lrange $b 0 3").unwrap().as_str(), "0 1 2 3");
-        assert_eq!(interp.eval("llength [lrange $b 0 end]").unwrap().as_str(), "100000");
-        assert_eq!(interp.eval("lindex [lrange $b 0 end] 99999").unwrap().as_str(), "99999");
         assert_eq!(
-            interp.eval("list [lindex [lreverse $b] 0] [llength [lreverse $b]]").unwrap().as_str(),
+            interp.eval("llength [lrange $b 0 end]").unwrap().as_str(),
+            "100000"
+        );
+        assert_eq!(
+            interp
+                .eval("lindex [lrange $b 0 end] 99999")
+                .unwrap()
+                .as_str(),
+            "99999"
+        );
+        assert_eq!(
+            interp
+                .eval("list [lindex [lreverse $b] 0] [llength [lreverse $b]]")
+                .unwrap()
+                .as_str(),
             "99999 100000"
         );
     }
@@ -2403,13 +2560,19 @@ mod tests {
         let mut interp = Interp::new();
         interp.set_var("s", series(0, 1, 100_000)).unwrap();
         assert_eq!(
-            interp.eval("set a [linsert $s 2 X]; list [llength $a] [lrange $a 0 3] [lindex $a 3]").unwrap().as_str(),
+            interp
+                .eval("set a [linsert $s 2 X]; list [llength $a] [lrange $a 0 3] [lindex $a 3]")
+                .unwrap()
+                .as_str(),
             "100001 {0 1 X 2} 2"
         );
         assert_eq!(interp.eval("lsearch $a X").unwrap().as_str(), "2");
         assert_eq!(interp.eval("lsearch -exact $a 2").unwrap().as_str(), "3");
         assert_eq!(
-            interp.eval("lmap x $a {if {$x eq {X}} break; set x}").unwrap().as_str(),
+            interp
+                .eval("lmap x $a {if {$x eq {X}} break; set x}")
+                .unwrap()
+                .as_str(),
             "0 1"
         );
         assert_eq!(
@@ -2417,7 +2580,10 @@ mod tests {
             "0"
         );
         assert_eq!(
-            interp.eval("list [lindex [lreverse $a] 0] [llength [lreverse $a]]").unwrap().as_str(),
+            interp
+                .eval("list [lindex [lreverse $a] 0] [llength [lreverse $a]]")
+                .unwrap()
+                .as_str(),
             "99999 100001"
         );
 
@@ -2426,11 +2592,17 @@ mod tests {
             "100000 {0 X Y 3 4} 99999"
         );
         assert_eq!(
-            interp.eval("set c [linsert $s end Z]; lindex $c end").unwrap().as_str(),
+            interp
+                .eval("set c [linsert $s end Z]; lindex $c end")
+                .unwrap()
+                .as_str(),
             "Z"
         );
         assert_eq!(
-            interp.eval("set d [lreplace $s 0 0]; list [llength $d] [lindex $d 0]").unwrap().as_str(),
+            interp
+                .eval("set d [lreplace $s 0 0]; list [llength $d] [lindex $d 0]")
+                .unwrap()
+                .as_str(),
             "99999 1"
         );
     }

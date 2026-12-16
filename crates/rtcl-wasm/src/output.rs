@@ -1,8 +1,8 @@
 //! JS 实现的宿主控制台：把 `puts` 输出转发给 JavaScript 回调。
 
-use wasm_bindgen::prelude::*;
-use rtcl_core::host::HostConsole;
 use crate::js_command::js_error_message;
+use rtcl_core::host::HostConsole;
+use wasm_bindgen::prelude::*;
 
 /// 以 JS 回调为落点的 [`HostConsole`] 实现。
 ///

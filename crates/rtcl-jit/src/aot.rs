@@ -34,8 +34,15 @@ pub fn extract_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>,
             continue;
         };
         if head == "proc" && cmd.words.len() >= 4 {
-            let (Some(Word::Literal(raw_name)), Some(Word::Literal(param_src)), Some(Word::Literal(body_src))) =
-                (cmd.words.get(1), cmd.words.get(2), cmd.words.get(cmd.words.len() - 1))
+            let (
+                Some(Word::Literal(raw_name)),
+                Some(Word::Literal(param_src)),
+                Some(Word::Literal(body_src)),
+            ) = (
+                cmd.words.get(1),
+                cmd.words.get(2),
+                cmd.words.get(cmd.words.len() - 1),
+            )
             else {
                 continue;
             };
@@ -198,11 +205,15 @@ pub fn compile_script(script: &str) -> Result<Artifact, String> {
     // 解释器原生融合超指令展开回规范窗口（JIT 接受集契约，与
     // run_top_with 同款——docs/JIT-OPCODE-DELTA.md）。
     let bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
-    let module = emit::compile(&bc, &EmitConfig::default())
-        .map_err(|e| format!("emit: {e:?}"))?;
+    let module = emit::compile(&bc, &EmitConfig::default()).map_err(|e| format!("emit: {e:?}"))?;
     let bytes = module.bytes.clone();
     let manifest = build_manifest(&bytes);
-    Ok(Artifact { bc, module, bytes, manifest })
+    Ok(Artifact {
+        bc,
+        module,
+        bytes,
+        manifest,
+    })
 }
 
 /// 从产物字节解析 imports/exports/内存/表 → 契约清单（wasmparser
@@ -265,10 +276,16 @@ fn build_manifest(bytes: &[u8]) -> String {
     out.push_str(&exports.join("\n"));
     out.push('\n');
     if let Some((min, max)) = memory {
-        out.push_str(&format!("memory: min={min} max={}\n", max.map(|m| m.to_string()).unwrap_or("-".into())));
+        out.push_str(&format!(
+            "memory: min={min} max={}\n",
+            max.map(|m| m.to_string()).unwrap_or("-".into())
+        ));
     }
     if let Some((min, max)) = table {
-        out.push_str(&format!("table: funcref min={min} max={}\n", max.map(|m| m.to_string()).unwrap_or("-".into())));
+        out.push_str(&format!(
+            "table: funcref min={min} max={}\n",
+            max.map(|m| m.to_string()).unwrap_or("-".into())
+        ));
     }
     if has_funcref_table {
         out.push_str("proposals: reference-types (funcref table import)\n");

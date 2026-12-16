@@ -19,7 +19,7 @@
 use crate::abi::{self, code, import, ty};
 use crate::cost::{CostEstimate, CostOracle, ExecTier, FnFeatures, JitMode, RuntimeProfile};
 use crate::emit::{FastMeta, Unsupported};
-use crate::ir::{FailInfo, L2, L3, RemapOff};
+use crate::ir::{FailInfo, RemapOff, L2, L3};
 use crate::pass::{self, assemble, EmitConfig};
 use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
 use std::borrow::Cow;
@@ -266,8 +266,8 @@ pub fn compile_bundle(
     //     EvalScript、无上下文改写站点（namespace/eval/uplevel/interp
     //     首词）；同 ns（裸名/短名解析语境一致性）。foreach 闸已删
     //     （C2c2：bind 循环变量帧路由——直连帧局部名直写帧槽）。
-    let cross_allowed = !lowered_members.is_empty()
-        && !crate::env_enabled("RTCL_JIT_NO_CROSS_DIRECT");
+    let cross_allowed =
+        !lowered_members.is_empty() && !crate::env_enabled("RTCL_JIT_NO_CROSS_DIRECT");
     let name_keys: Vec<(String, String)> = lowered_members
         .iter()
         .map(|(n, _, _, _, _)| {
@@ -276,15 +276,13 @@ pub fn compile_bundle(
             (bare, short)
         })
         .collect();
-    let same_ns = name_keys
-        .iter()
-        .all(|(b, _)| {
-            let ns = |x: &str| match x.rfind("::") {
-                Some(p) => x[..p].to_string(),
-                None => String::new(),
-            };
-            ns(b) == ns(&name_keys[0].0)
-        });
+    let same_ns = name_keys.iter().all(|(b, _)| {
+        let ns = |x: &str| match x.rfind("::") {
+            Some(p) => x[..p].to_string(),
+            None => String::new(),
+        };
+        ns(b) == ns(&name_keys[0].0)
+    });
     let l3_has = |l3: &L3, pred: &dyn Fn(&L3) -> bool| -> bool {
         let mut hit = false;
         assemble::walk(l3, &mut |n| {
@@ -295,7 +293,9 @@ pub fn compile_bundle(
         hit
     };
     let has_evalscript = |l3: &L3| -> bool {
-        l3_has(l3, &|n| matches!(n, L3::Instr(crate::ir::Instr::EvalScript { .. })))
+        l3_has(l3, &|n| {
+            matches!(n, L3::Instr(crate::ir::Instr::EvalScript { .. }))
+        })
     };
     let has_risky_sites = |u: &ByteCode| -> bool {
         u.sites.iter().any(|s| {
@@ -310,7 +310,13 @@ pub fn compile_bundle(
     };
     let np_of: Vec<Option<usize>> = lowered_members
         .iter()
-        .map(|(_, u, l2, l3, fk)| if *fk { assemble::fast_nparams(l2, l3, u) } else { None })
+        .map(|(_, u, l2, l3, fk)| {
+            if *fk {
+                assemble::fast_nparams(l2, l3, u)
+            } else {
+                None
+            }
+        })
         .collect();
 
     // 边收集：edges[i] = [(site, target_j, word, slot_arg=DIRECT_WORD_BASE)]。
@@ -395,7 +401,9 @@ pub fn compile_bundle(
     let ty_mod_entry: u32 = 26;
     let ty_mod_fast: u32 = 27;
     types.ty().function(vec![I32], vec![I32]);
-    types.ty().function(vec![I32, I32, I32, I32], vec![I64, I32]);
+    types
+        .ty()
+        .function(vec![I32, I32, I32, I32], vec![I64, I32]);
 
     let imports = assemble::build_imports(any_fast, cfg.import_memory, cfg.handler_table);
     let import_mem = any_fast || cfg.import_memory;
@@ -572,14 +580,13 @@ pub fn compile_bundle(
         };
 
         // Analyze cost with intra-module co-location targets (Module/App discount).
-        let intra: &[&str] = if kind == UnitKind::Fn { &[] } else { &member_names };
-        let features = FnFeatures::analyze(
-            &unfused,
-            Some(&m_name),
-            intra,
-            fast_meta.is_some(),
-            None,
-        );
+        let intra: &[&str] = if kind == UnitKind::Fn {
+            &[]
+        } else {
+            &member_names
+        };
+        let features =
+            FnFeatures::analyze(&unfused, Some(&m_name), intra, fast_meta.is_some(), None);
         let cost = oracle.evaluate(
             &features,
             &RuntimeProfile::default(),
@@ -824,19 +831,15 @@ fn build_manifest_text(
             ExecTier::CallWasm => "wasm",
             ExecTier::Interpret => "interp",
         };
-        let nparams = e.fast.map(|m| m.nparams).unwrap_or(e.features.nparams as usize);
+        let nparams = e
+            .fast
+            .map(|m| m.nparams)
+            .unwrap_or(e.features.nparams as usize);
         let fexp = e.export_fast.as_deref().unwrap_or("-");
         let _ = writeln!(
             out,
             "entry id={} name={} run={} fast={} nparams={} c_interp={} c_wasm={} tier={}",
-            e.id,
-            e.name,
-            e.export_run,
-            fexp,
-            nparams,
-            e.cost.interp_cost,
-            e.cost.wasm_cost,
-            tier,
+            e.id, e.name, e.export_run, fexp, nparams, e.cost.interp_cost, e.cost.wasm_cost, tier,
         );
     }
     for s in skipped {
@@ -850,7 +853,7 @@ mod tests {
     use super::*;
     use rtcl_parser::{Compiler, ScriptUnit};
     // perf-lint:expect(PERF006, reason = "JIT bundle ABI（暂停 crate）——Rc<str> 源文本共享，跨 Interp 指纹复用")
-use std::rc::Rc;
+    use std::rc::Rc;
 
     fn proc_bc(params: &[&str], body: &str) -> ByteCode {
         let unit = ScriptUnit::parse(body).expect("parse proc body");
@@ -881,7 +884,7 @@ use std::rc::Rc;
         std::fs::write("/tmp/lin-ht.wasm", &b.bytes).expect("dump module");
         // 指令级 dump：impl 体（code section 第 2 个 body = 函数 #28）
         // 0xa40..0xb20 区间的操作符 + 偏移。
-        use wasmparser::{Parser, Payload, Operator};
+        use wasmparser::{Operator, Parser, Payload};
         let mut body_idx = -1i64;
         for payload in Parser::new(0).parse_all(&b.bytes) {
             if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
@@ -946,8 +949,7 @@ use std::rc::Rc;
         }
         assert!(found >= 1, "tail emission expected (return_call)");
         let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b2.bytes)
-            .expect("wasmi validates tsum (return_call 尾调用)");
+        wasmi::Module::new(&engine, &b2.bytes).expect("wasmi validates tsum (return_call 尾调用)");
     }
 
     #[test]
@@ -1014,7 +1016,8 @@ use std::rc::Rc;
                 "set s 0; for {set i 1} {$i <= $n} {incr i} { set s [expr {$s + [::math::square $i]}] }; return $s",
             ),
         };
-        let b = compile_module("::math", &[m1, m2], &EmitConfig::default()).expect("compile module");
+        let b =
+            compile_module("::math", &[m1, m2], &EmitConfig::default()).expect("compile module");
         assert_eq!(b.kind, UnitKind::Module);
         assert_eq!(b.entries.len(), 2);
         assert!(b.manifest.contains("unit=module"));

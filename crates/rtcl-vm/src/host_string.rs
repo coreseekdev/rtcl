@@ -112,7 +112,9 @@ pub fn register_host_string_backing(backing: Rc<dyn HostStringBacking>) {
 
 /// 是否已注册背板（开关探测：rtcl-wasm 的收益断言用）。
 pub fn host_string_backing_registered() -> bool {
-    BACKING.try_with(|slot| slot.borrow().is_some()).unwrap_or(false)
+    BACKING
+        .try_with(|slot| slot.borrow().is_some())
+        .unwrap_or(false)
 }
 
 /// 以已注册背板运行 `f`；未注册（或线程 teardown 中）返回 `None`。
@@ -122,12 +124,13 @@ pub fn host_string_backing_registered() -> bool {
 /// `as_str`、非 HostStr 的 rep 分派）不经过这里。
 #[inline]
 pub fn with_backing<R>(f: impl FnOnce(&dyn HostStringBacking) -> R) -> Option<R> {
-    BACKING.try_with(|slot| {
-        let b = slot.borrow();
-        b.as_deref().map(f)
-    })
-    .ok()
-    .flatten()
+    BACKING
+        .try_with(|slot| {
+            let b = slot.borrow();
+            b.as_deref().map(f)
+        })
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -217,7 +220,10 @@ mod tests {
         fn to_bytes(&self, idx: u32) -> HostStrBytes {
             self.transcodes.set(self.transcodes.get() + 1);
             HostStrBytes::from_slice(
-                self.slots.borrow()[idx as usize].as_ref().unwrap().as_bytes(),
+                self.slots.borrow()[idx as usize]
+                    .as_ref()
+                    .unwrap()
+                    .as_bytes(),
             )
         }
         fn equal(&self, a: u32, b: u32) -> bool {
@@ -236,7 +242,10 @@ mod tests {
             self.insert_raw(String::from_utf8_lossy(bytes).into_owned())
         }
         fn is_empty(&self, idx: u32) -> bool {
-            self.slots.borrow()[idx as usize].as_ref().unwrap().is_empty()
+            self.slots.borrow()[idx as usize]
+                .as_ref()
+                .unwrap()
+                .is_empty()
         }
         fn acquire(&self, idx: u32) {
             self.rc.borrow_mut()[idx as usize] += 1;
@@ -282,7 +291,7 @@ mod tests {
         assert_eq!(pool.transcodes.get(), 1); // JsOnly → Dual，恰好一次
         assert_eq!(v.as_str(), "hello");
         assert_eq!(pool.transcodes.get(), 1); // Dual：字节缓存，零重复物化
-        // 白名单操作仍可用（Dual 态 equal 与字节缓存无关）。
+                                              // 白名单操作仍可用（Dual 态 equal 与字节缓存无关）。
         assert_eq!(v.as_str().len(), 5);
     }
 
@@ -317,8 +326,14 @@ mod tests {
         interp.set_var("h1", va.clone()).unwrap();
         interp.set_var("h2", vb.clone()).unwrap();
         interp.set_var("h3", vd.clone()).unwrap();
-        assert_eq!(interp.eval("string equal $h1 $h2").unwrap().as_int(), Some(1));
-        assert_eq!(interp.eval("string equal $h1 $h3").unwrap().as_int(), Some(0));
+        assert_eq!(
+            interp.eval("string equal $h1 $h2").unwrap().as_int(),
+            Some(1)
+        );
+        assert_eq!(
+            interp.eval("string equal $h1 $h3").unwrap().as_int(),
+            Some(0)
+        );
         assert_eq!(interp.eval("expr {$h1 eq $h3}").unwrap().as_int(), Some(0));
         assert_eq!(pool.transcodes.get(), 0);
     }
@@ -402,7 +417,7 @@ mod tests {
         assert_eq!(pool.inserts.get(), 1);
         assert_eq!(v.host_str_handle(), Some(idx));
         assert_eq!(v.as_str(), "native"); // Dual 字节缓存，无二次物化
-        // 二次穿越零成本：同句柄、零新 insert。
+                                          // 二次穿越零成本：同句柄、零新 insert。
         assert_eq!(v.to_host_str(), Some(idx));
         assert_eq!(pool.inserts.get(), 1);
         // imm 值穿越：as_str 渲染后入池。
@@ -424,7 +439,7 @@ mod tests {
         }
         assert_eq!(pool.rc_of(idx), 0);
         assert!(!pool.live(idx)); // 归零回收
-        // 空闲栈复用同槽。
+                                  // 空闲栈复用同槽。
         let idx2 = pool.insert_raw("next".to_string());
         assert_eq!(idx2, idx);
     }
@@ -469,7 +484,10 @@ mod tests {
         let mut interp = crate::interp::Interp::new();
         interp.set_var("a", Value::from_host_str(a)).unwrap();
         interp.set_var("b", Value::from_host_str(b)).unwrap();
-        assert_eq!(interp.eval("string compare $a $b").unwrap().as_int(), Some(-1));
+        assert_eq!(
+            interp.eval("string compare $a $b").unwrap().as_int(),
+            Some(-1)
+        );
         assert!(pool.transcodes.get() >= 1); // 物化发生了
     }
 

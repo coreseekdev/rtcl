@@ -120,7 +120,10 @@ pub(crate) mod sys {
         }
         static CBRT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let addr = *CBRT.get_or_init(|| unsafe {
-            let handle = dlopen(b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char, 1 /* RTLD_LAZY */);
+            let handle = dlopen(
+                b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char,
+                1, /* RTLD_LAZY */
+            );
             if handle.is_null() {
                 return 0;
             }
@@ -235,8 +238,7 @@ pub(crate) mod sys {
         let sign = if x < 0.0 { -1.0 } else { 1.0 };
         let x = x.abs();
         let t = 1.0 / (1.0 + p * x);
-        let y = 1.0
-            - ((((t * a5 + a4) * t + a3) * t + a2) * t + a1) * t * (-x * x).exp();
+        let y = 1.0 - ((((t * a5 + a4) * t + a3) * t + a2) * t + a1) * t * (-x * x).exp();
         sign * y
     }
     pub(crate) fn exp2(x: f64) -> f64 {

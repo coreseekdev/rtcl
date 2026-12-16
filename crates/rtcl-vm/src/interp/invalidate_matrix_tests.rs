@@ -65,7 +65,8 @@ fn run_rows(rows: &[Row]) {
             row.epoch_delta,
             gd,
             row.gen_delta,
-            err.map(|e| format!("  [scenario errored: {e}]")).unwrap_or_default(),
+            err.map(|e| format!("  [scenario errored: {e}]"))
+                .unwrap_or_default(),
         );
     }
     assert_eq!(failed, 0, "{failed} matrix row(s) drifted");
@@ -76,7 +77,10 @@ fn run_rows(rows: &[Row]) {
 #[test]
 fn boot_fingerprint_epoch_is_zero() {
     let interp = Interp::new();
-    assert_eq!(interp.tier1_epoch, 0, "boot 不得 bump tier1_epoch（形状指纹）");
+    assert_eq!(
+        interp.tier1_epoch, 0,
+        "boot 不得 bump tier1_epoch（形状指纹）"
+    );
     assert!(interp.cmd.generation > 0, "boot stdlib 注册必老化解码缓存");
 }
 
@@ -181,7 +185,10 @@ fn invalidation_matrix_eval_driven() {
             name: "ns_forget",
             // forget：doomed 别名逐条 cmd_mutate（别名条目不在统一表时
             // 早退零 bump）+ 尾部 sweep + generation——CURRENT = (1,1)
-            setup: &["namespace eval nf1 {proc fp1 {} {x}}", "namespace import nf1::fp1"],
+            setup: &[
+                "namespace eval nf1 {proc fp1 {} {x}}",
+                "namespace import nf1::fp1",
+            ],
             scenario: "namespace forget fp1",
             epoch_delta: 1,
             gen_delta: 1,
@@ -280,8 +287,10 @@ fn invalidation_matrix_eval_driven() {
         },
         Row {
             name: "trace_remove_execution",
-            setup: &["proc th2 {args} {string length x}",
-                     "trace add execution incr {enter} th2"],
+            setup: &[
+                "proc th2 {args} {string length x}",
+                "trace add execution incr {enter} th2",
+            ],
             scenario: "trace remove execution incr {enter} th2",
             epoch_delta: 1,
             gen_delta: 0,
@@ -297,16 +306,20 @@ fn invalidation_matrix_eval_driven() {
         // `::rtcl::local`——oracle 9.1 无裸 local 面）
         Row {
             name: "local_cleanup_plain",
-            setup: &["proc lp_maker1 {} {proc lpx1 {} {expr 1}; return lpx1}",
-                     "proc lh1 {} {::rtcl::local lp_maker1}"],
+            setup: &[
+                "proc lp_maker1 {} {proc lpx1 {} {expr 1}; return lpx1}",
+                "proc lh1 {} {::rtcl::local lp_maker1}",
+            ],
             scenario: "lh1",
             epoch_delta: 0,
             gen_delta: 2,
         },
         Row {
             name: "local_cleanup_tier1",
-            setup: &["proc mk_set1 {} {proc set {args} {return 3}; return set}",
-                     "proc lh2 {} {::rtcl::local mk_set1}"],
+            setup: &[
+                "proc mk_set1 {} {proc set {args} {return 3}; return set}",
+                "proc lh2 {} {::rtcl::local mk_set1}",
+            ],
             scenario: "lh2",
             epoch_delta: 2,
             gen_delta: 2,
@@ -330,25 +343,49 @@ fn invalidation_matrix_eval_driven() {
 #[test]
 fn invalidation_matrix_registry_api() {
     let cases: &[(&str, fn(&mut Interp), (u64, u64))] = &[
-        ("register_plain", |i| {
-            i.register_command("rcmd1", nop_cmd as CommandFunc);
-        }, (0, 1)),
-        ("register_tier1", |i| {
-            i.register_command("set", nop_cmd as CommandFunc);
-        }, (1, 1)),
-        ("register_meta_tier1", |i| {
-            i.register_command_with_meta(
-                "while",
-                nop_cmd as CommandFunc,
-                CommandMeta { usage: "x", help: "y", split: None },
-            );
-        }, (1, 1)),
-        ("delete_command_plain", |i| {
-            let _ = i.delete_command("string");
-        }, (0, 1)),
-        ("delete_command_tier1", |i| {
-            let _ = i.delete_command("set");
-        }, (1, 1)),
+        (
+            "register_plain",
+            |i| {
+                i.register_command("rcmd1", nop_cmd as CommandFunc);
+            },
+            (0, 1),
+        ),
+        (
+            "register_tier1",
+            |i| {
+                i.register_command("set", nop_cmd as CommandFunc);
+            },
+            (1, 1),
+        ),
+        (
+            "register_meta_tier1",
+            |i| {
+                i.register_command_with_meta(
+                    "while",
+                    nop_cmd as CommandFunc,
+                    CommandMeta {
+                        usage: "x",
+                        help: "y",
+                        split: None,
+                    },
+                );
+            },
+            (1, 1),
+        ),
+        (
+            "delete_command_plain",
+            |i| {
+                let _ = i.delete_command("string");
+            },
+            (0, 1),
+        ),
+        (
+            "delete_command_tier1",
+            |i| {
+                let _ = i.delete_command("set");
+            },
+            (1, 1),
+        ),
     ];
     let mut failed = 0;
     for (name, op, want) in cases {

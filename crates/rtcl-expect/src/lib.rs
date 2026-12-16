@@ -73,13 +73,16 @@ impl SpawnedProcess {
 
     /// Send a string to the process
     pub fn send(&mut self, data: &str) -> Result<(), ExpectError> {
-        let stdin = self.child.stdin.as_mut()
+        let stdin = self
+            .child
+            .stdin
+            .as_mut()
             .ok_or_else(|| ExpectError::Io("stdin not available".to_string()))?;
 
-        stdin.write_all(data.as_bytes())
+        stdin
+            .write_all(data.as_bytes())
             .map_err(|e| ExpectError::Io(e.to_string()))?;
-        stdin.flush()
-            .map_err(|e| ExpectError::Io(e.to_string()))?;
+        stdin.flush().map_err(|e| ExpectError::Io(e.to_string()))?;
 
         Ok(())
     }
@@ -91,7 +94,10 @@ impl SpawnedProcess {
 
     /// Read available output (non-blocking)
     pub fn read_available(&mut self) -> Result<String, ExpectError> {
-        let stdout = self.child.stdout.as_mut()
+        let stdout = self
+            .child
+            .stdout
+            .as_mut()
             .ok_or_else(|| ExpectError::Io("stdout not available".to_string()))?;
 
         // Set non-blocking (platform specific)
@@ -145,13 +151,15 @@ impl SpawnedProcess {
 
     /// Wait for the process to exit
     pub fn wait(&mut self) -> Result<std::process::ExitStatus, ExpectError> {
-        self.child.wait()
+        self.child
+            .wait()
             .map_err(|e| ExpectError::Io(e.to_string()))
     }
 
     /// Kill the process
     pub fn kill(&mut self) -> Result<(), ExpectError> {
-        self.child.kill()
+        self.child
+            .kill()
             .map_err(|e| ExpectError::Io(e.to_string()))
     }
 

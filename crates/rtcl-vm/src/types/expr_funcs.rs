@@ -1,7 +1,7 @@
 //! Math function evaluation for the Tcl expression parser.
 
-use num_traits::Signed;
 use core::cmp::Ordering;
+use num_traits::Signed;
 
 use crate::error::{Error, Result};
 use crate::value::Value;
@@ -69,7 +69,10 @@ pub fn strict_bool(v: &Value) -> Result<bool> {
     }
     // TclSetBooleanFromAny 报错尾注：多元素合法列表（或无串表示）→
     // `a list`；否则引原文（TclStrToD formaterr 同一 value_report 律）。
-    Err(Error::Msg(crate::value::expected_report("boolean value", v)))
+    Err(Error::Msg(crate::value::expected_report(
+        "boolean value",
+        v,
+    )))
 }
 
 /// Operand coercion for unary `!`: accepts the same values as
@@ -308,12 +311,7 @@ fn check_double(r: f64, errno_err: bool) -> Result<Value> {
     Ok(float_value(r))
 }
 
-fn c99_unary(
-    name: &str,
-    args: &[Value],
-    errno_err: bool,
-    f: impl Fn(f64) -> f64,
-) -> Result<Value> {
+fn c99_unary(name: &str, args: &[Value], errno_err: bool, f: impl Fn(f64) -> f64) -> Result<Value> {
     require_args(name, 1, args.len())?;
     let x = f64_arg(&args[0])?;
     check_double(f(x), errno_err)
@@ -384,9 +382,8 @@ fn int_arg_32(v: &Value) -> Result<i32> {
     use super::bignum::IntRep;
     let l: i64 = match super::bignum::int_rep(v) {
         Some(IntRep::I64(i)) => i,
-        Some(IntRep::Big(b)) => i64::try_from(b.clone()).map_err(|_| {
-            Error::Msg("integer value too large to represent".to_string())
-        })?,
+        Some(IntRep::Big(b)) => i64::try_from(b.clone())
+            .map_err(|_| Error::Msg("integer value too large to represent".to_string()))?,
         None => return Err(value_arg_err("integer", v)),
     };
     if l < i32::MIN as i64 || l > u32::MAX as i64 {
@@ -451,7 +448,9 @@ pub(crate) fn call_c99_math_func(name: &str, args: Vec<Value>) -> Result<Value> 
         }
         "isnan" => {
             require_args(name, 1, args.len())?;
-            Ok(Value::from_int((fp_class(&args[0])? == FpClass::Nan) as i64))
+            Ok(Value::from_int(
+                (fp_class(&args[0])? == FpClass::Nan) as i64,
+            ))
         }
         "isnormal" => {
             require_args(name, 1, args.len())?;
@@ -469,7 +468,9 @@ pub(crate) fn call_c99_math_func(name: &str, args: Vec<Value>) -> Result<Value> 
             require_args(name, 2, args.len())?;
             let a = fp_class(&args[0])?;
             let b = fp_class(&args[1])?;
-            Ok(Value::from_int(((a == FpClass::Nan) || (b == FpClass::Nan)) as i64))
+            Ok(Value::from_int(
+                ((a == FpClass::Nan) || (b == FpClass::Nan)) as i64,
+            ))
         }
         // signbit：整数负值（含 bignum）按值号；浮点按 IEEE 符号位
         // （-0.0 是 1；int 的 -0 是 0 — oracle 钉形）。
@@ -628,8 +629,8 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                 (_, None) => Err(value_arg_err("floating-point number", &args[1])),
             }
         }
-        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "log" | "log10" | "exp"
-        | "sinh" | "cosh" | "tanh" => {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "log" | "log10" | "exp" | "sinh"
+        | "cosh" | "tanh" => {
             require_args(name, 1, args.len())?;
             match args[0].as_float() {
                 Some(n) => {
@@ -637,9 +638,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                     // (zero → -Inf is fine), asin/acos reject |x| > 1.
                     match name {
                         "log" | "log10" if n < 0.0 => return Err(domain_error()),
-                        "asin" | "acos" if !(-1.0..=1.0).contains(&n) => {
-                            return Err(domain_error())
-                        }
+                        "asin" | "acos" if !(-1.0..=1.0).contains(&n) => return Err(domain_error()),
                         _ => {}
                     }
                     let result = match name {
@@ -678,8 +677,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                 let ord = numeric_cmp(v, &best).ok_or_else(|| {
                     // min/max 实参非数字按 9.1 数值口径报首个失败者
                     // （`min("a", 1)` → expected number but got "a"）。
-                    let v_numeric = super::bignum::int_rep(v).is_some()
-                        || v.as_float().is_some();
+                    let v_numeric = super::bignum::int_rep(v).is_some() || v.as_float().is_some();
                     value_arg_err("number", if v_numeric { &best } else { v })
                 })?;
                 let take = if name == "min" {
@@ -701,8 +699,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
         "rand" => {
             require_args(name, 0, args.len())?;
             let seed_state = unsafe {
-                (*(rand_seed as *const crate::interp::Interp
-                    as *mut crate::interp::Interp))
+                (*(rand_seed as *const crate::interp::Interp as *mut crate::interp::Interp))
                     .rand_seed
                     .get()
             };
@@ -736,8 +733,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                 next += 2147483647;
             }
             unsafe {
-                (*(rand_seed as *const crate::interp::Interp
-                    as *mut crate::interp::Interp))
+                (*(rand_seed as *const crate::interp::Interp as *mut crate::interp::Interp))
                     .rand_seed
                     .set(Some(next));
             }
@@ -747,9 +743,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
             require_args(name, 1, args.len())?;
             let w = match super::bignum::int_rep(&args[0]) {
                 Some(super::bignum::IntRep::I64(i)) => i,
-                Some(super::bignum::IntRep::Big(b)) => {
-                    super::bignum::to_i64_wrap(&b)
-                }
+                Some(super::bignum::IntRep::Big(b)) => super::bignum::to_i64_wrap(&b),
                 None => {
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", args[0].as_str()),
@@ -762,8 +756,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                 seed ^= 1_2345_9876;
             }
             unsafe {
-                (*(rand_seed as *const crate::interp::Interp
-                    as *mut crate::interp::Interp))
+                (*(rand_seed as *const crate::interp::Interp as *mut crate::interp::Interp))
                     .rand_seed
                     .set(Some(seed));
             }
@@ -800,7 +793,11 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                         while g > 0 && g.checked_mul(g).is_none_or(|g2| g2 > i) {
                             g -= 1;
                         }
-                        while g.checked_add(1).and_then(|g1| g1.checked_mul(g1)).is_some_and(|g2| g2 <= i) {
+                        while g
+                            .checked_add(1)
+                            .and_then(|g1| g1.checked_mul(g1))
+                            .is_some_and(|g2| g2 <= i)
+                        {
                             g += 1;
                         }
                         g
@@ -811,9 +808,7 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                         let r = super::bignum::isqrt(&b);
                         return match i64::try_from(r.clone()) {
                             Ok(i) => Ok(Value::from_int(i)),
-                            Err(_) => Ok(super::bignum::to_value(
-                                super::bignum::IntRep::Big(r),
-                            )),
+                            Err(_) => Ok(super::bignum::to_value(super::bignum::IntRep::Big(r))),
                         };
                     }
                 };
@@ -844,11 +839,10 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
         // erf/erfc/exp2/expm1/fma/gamma/ldexp/lgamma/log1p/log2/logb/
         // nextafter/remainder/signbit/trunc + isinf/isnan/isfinite/
         // isnormal/issubnormal/isunordered — 统一入口见 call_c99_math_func。
-        "acosh" | "asinh" | "atanh" | "cbrt" | "copysign" | "dim" | "erf" | "erfc"
-        | "exp2" | "expm1" | "fma" | "gamma" | "isfinite" | "isinf" | "isnan"
-        | "isnormal" | "issubnormal" | "isunordered" | "ldexp" | "lgamma"
-        | "log1p" | "log2" | "logb" | "nextafter" | "remainder" | "signbit"
-        | "trunc" => call_c99_math_func(name, args),
+        "acosh" | "asinh" | "atanh" | "cbrt" | "copysign" | "dim" | "erf" | "erfc" | "exp2"
+        | "expm1" | "fma" | "gamma" | "isfinite" | "isinf" | "isnan" | "isnormal"
+        | "issubnormal" | "isunordered" | "ldexp" | "lgamma" | "log1p" | "log2" | "logb"
+        | "nextafter" | "remainder" | "signbit" | "trunc" => call_c99_math_func(name, args),
         // tclsh dispatches unknown functions to ::tcl::mathfunc::<name>
         // — rtcl has no mathfunc namespace, so the dispatch misses with
         // tclsh's exact message (expr-38.12).

@@ -171,7 +171,11 @@ pub fn skip_raw_string<S: ScanSrc>(
 /// `\{`/`\}` never count. `missing` is the EOF failure message
 /// ("missing close-brace" for words, "missing close-brace for variable
 /// name" after `$` — oracle y4 钉形).
-pub fn skip_braced<S: ScanSrc>(b: S, open: usize, missing: &'static str) -> Result<usize, ScanFail> {
+pub fn skip_braced<S: ScanSrc>(
+    b: S,
+    open: usize,
+    missing: &'static str,
+) -> Result<usize, ScanFail> {
     let mut i = open + 1;
     let mut depth: u32 = 1;
     while i < b.len() {
@@ -249,7 +253,8 @@ pub fn skip_comment<S: ScanSrc>(b: S, hash: usize) -> usize {
     while i < b.len() {
         if b.at(i) == b'\\'
             && i + 1 < b.len()
-            && (b.at(i + 1) == b'\n' || (b.at(i + 1) == b'\r' && i + 2 < b.len() && b.at(i + 2) == b'\n'))
+            && (b.at(i + 1) == b'\n'
+                || (b.at(i + 1) == b'\r' && i + 2 < b.len() && b.at(i + 2) == b'\n'))
         {
             i += if b.at(i + 1) == b'\r' { 3 } else { 2 };
             continue;
@@ -348,7 +353,14 @@ fn skip_var_ref_raw<S: ScanSrc>(
     }
     // Bare name: ASCII alphanumerics, `_`, and `::` runs (parse_dollar's
     // is_var_start/is_varname_char; non-ASCII names require braces).
-    if !is_name_start(b.at(i), if i + 1 < b.len() { Some(b.at(i + 1)) } else { None }) {
+    if !is_name_start(
+        b.at(i),
+        if i + 1 < b.len() {
+            Some(b.at(i + 1))
+        } else {
+            None
+        },
+    ) {
         return Ok(dollar + 1); // orphan `$` is literal
     }
     while i < b.len() {
@@ -468,7 +480,11 @@ fn skip_command_raw<S: ScanSrc>(
             }
             b'"' if at_word_start => {
                 at_cmd_start = false;
-                let raw_open = if raw_strings { raw_opener_at(b, i) } else { None };
+                let raw_open = if raw_strings {
+                    raw_opener_at(b, i)
+                } else {
+                    None
+                };
                 if let Some((hashes, open_len)) = raw_open {
                     i = skip_raw_string(b, i, hashes, open_len)?;
                     if !is_word_trailer(b, i) {
@@ -560,11 +576,7 @@ fn skip_command_raw<S: ScanSrc>(
 /// script region (skip_command per command).  On EOF the blame is the
 /// **innermost still-unclosed `[`** — nested failures propagate their
 /// own blame unchanged (globprobe 钉形).
-pub fn skip_bracket_script<S: ScanSrc>(
-    b: S,
-    open: usize,
-    depth: usize,
-) -> Result<usize, ScanFail> {
+pub fn skip_bracket_script<S: ScanSrc>(b: S, open: usize, depth: usize) -> Result<usize, ScanFail> {
     skip_bracket_script_raw(b, open, depth, false)
 }
 
@@ -784,7 +796,6 @@ pub fn scan_concat_cmd_subs(word_src: &str, word_abs_start: u32) -> Vec<(u32, u3
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn braced_pairs_with_escapes() {

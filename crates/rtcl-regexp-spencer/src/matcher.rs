@@ -124,7 +124,10 @@ impl Matcher {
         if let Some(lit) = &prog.pure_literal {
             if !prog.icase {
                 if lit.is_empty() {
-                    return Some(Match { start: from, end: from });
+                    return Some(Match {
+                        start: from,
+                        end: from,
+                    });
                 }
                 let first = lit[0];
                 let mut k = from;
@@ -201,12 +204,7 @@ pub fn find(prog: &Prog, text: &[char], from: usize) -> Option<Match> {
 }
 
 /// `from` = 搜索起点；`search_start` = 锚点（`\A`）绑定的偏移。
-pub fn find_from(
-    prog: &Prog,
-    text: &[char],
-    from: usize,
-    search_start: usize,
-) -> Option<Match> {
+pub fn find_from(prog: &Prog, text: &[char], from: usize, search_start: usize) -> Option<Match> {
     let mut s = Searcher::new(prog);
     s.find(text, from, search_start)
 }
@@ -311,11 +309,10 @@ fn dfa_scan(
         std::mem::swap(&mut scratch.cur, &mut scratch.next);
         std::mem::swap(&mut scratch.start_of, &mut scratch.start_next);
         if let Some(b) = best {
-            let useful = scratch
-                .cur
-                .iter()
-                .any(|&id| scratch.start_of[id as usize] < b.start
-                    || (!shortest && scratch.start_of[id as usize] == b.start));
+            let useful = scratch.cur.iter().any(|&id| {
+                scratch.start_of[id as usize] < b.start
+                    || (!shortest && scratch.start_of[id as usize] == b.start)
+            });
             if !useful {
                 break;
             }
@@ -543,12 +540,8 @@ impl<'a> Scanner<'a> {
                         }
                     }
                     Trans::Lacon { negative, prog, to } => {
-                        let ok = matches_at(
-                            &self.prog.lacons[*prog],
-                            self.text,
-                            pos,
-                            self.search_start,
-                        );
+                        let ok =
+                            matches_at(&self.prog.lacons[*prog], self.text, pos, self.search_start);
                         if ok != *negative {
                             self.stack.push((*to, start));
                         }
@@ -584,13 +577,11 @@ pub(crate) fn assert_ok(k: AssertKind, pos: usize, text: &[char], search_start: 
         }
         AssertKind::Bot => {
             // -start 越过串尾时按“虚拟空串”处理：\A 在串尾命中。
-            pos == search_start
-                || (search_start > text.len() && pos == text.len())
+            pos == search_start || (search_start > text.len() && pos == text.len())
         }
         AssertKind::Eos => pos == text.len(),
         AssertKind::Bol => {
-            search_start <= text.len()
-                && (pos == 0 || text.get(pos - 1) == Some(&'\n'))
+            search_start <= text.len() && (pos == 0 || text.get(pos - 1) == Some(&'\n'))
         }
         AssertKind::Eol => pos == text.len() || text.get(pos) == Some(&'\n'),
         AssertKind::WordStart => word_at(text, pos) && !prev_word,

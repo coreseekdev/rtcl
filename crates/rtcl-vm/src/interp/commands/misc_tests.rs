@@ -10,8 +10,11 @@ fn test_bare_mathops_absent() {
     for op in ["+", "-", "*", "/"] {
         let err = interp.eval(&format!("{} 1 2", op)).unwrap_err();
         assert!(
-            err.to_string().contains(&format!("invalid command name \"{}\"", op)),
-            "{}: {}", op, err
+            err.to_string()
+                .contains(&format!("invalid command name \"{}\"", op)),
+            "{}: {}",
+            op,
+            err
         );
     }
 }
@@ -23,10 +26,16 @@ fn test_ns_path_mathop_bignum() {
     // （bare + 时代此面走 as_float 回退 → 1e+21 精度丢失）。
     interp.eval("namespace path ::tcl::mathop").unwrap();
     assert_eq!(
-        interp.eval("+ 1000000000000000000000 2 3").unwrap().as_str(),
+        interp
+            .eval("+ 1000000000000000000000 2 3")
+            .unwrap()
+            .as_str(),
         "1000000000000000000005"
     );
-    assert_eq!(interp.eval("namespace path").unwrap().as_str(), "::tcl::mathop");
+    assert_eq!(
+        interp.eval("namespace path").unwrap().as_str(),
+        "::tcl::mathop"
+    );
     interp.eval("namespace path {}").unwrap();
     assert_eq!(interp.eval("namespace path").unwrap().as_str(), "");
 }
@@ -65,7 +74,7 @@ fn test_env_missing_error() {
     assert!(interp.eval("env RTCL_NONEXISTENT_VAR").is_err());
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 // ── rand ─────────────────────────────────────────────────────
 #[test]
 fn test_rand_no_args() {
@@ -75,7 +84,7 @@ fn test_rand_no_args() {
     assert!(r.as_int().is_some());
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 #[test]
 fn test_rand_max() {
     let mut interp = Interp::new();
@@ -85,7 +94,7 @@ fn test_rand_max() {
     assert!((0..10).contains(&v));
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 #[test]
 fn test_rand_min_max() {
     let mut interp = Interp::new();
@@ -105,7 +114,10 @@ fn test_rand_invalid_range() {
 #[test]
 fn test_debug_refcount() {
     let mut interp = Interp::new();
-    assert_eq!(interp.eval("::rtcl::debug refcount x").unwrap().as_str(), "1");
+    assert_eq!(
+        interp.eval("::rtcl::debug refcount x").unwrap().as_str(),
+        "1"
+    );
 }
 
 #[test]
@@ -133,7 +145,7 @@ fn test_debug_no_args() {
     assert!(interp.eval("debug").is_err());
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 // ── xtrace ───────────────────────────────────────────────────
 #[test]
 fn test_xtrace_set_clear() {
@@ -179,7 +191,9 @@ fn test_info_usage_proc_simple() {
 #[test]
 fn test_info_usage_proc_defaults() {
     let mut interp = Interp::new();
-    interp.eval("proc greet {name {greeting hello}} { return ok }").unwrap();
+    interp
+        .eval("proc greet {name {greeting hello}} { return ok }")
+        .unwrap();
     let r = interp.eval("info usage greet").unwrap();
     assert_eq!(r.as_str(), "greet name ?greeting?");
 }
@@ -305,7 +319,7 @@ fn test_info_tainted_empty() {
     assert_eq!(r.as_str(), "");
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 #[test]
 fn test_info_tainted_with_var() {
     let mut interp = Interp::new();
@@ -316,7 +330,7 @@ fn test_info_tainted_with_var() {
     assert_eq!(r.as_str(), "x");
 }
 
-    #[cfg(feature = "ext")]
+#[cfg(feature = "ext")]
 #[test]
 fn test_info_tainted_pattern() {
     let mut interp = Interp::new();
@@ -370,7 +384,11 @@ fn test_register_command_with_meta() {
     interp.register_command_with_meta(
         "mycmd",
         cmd_custom,
-        CommandMeta { usage: "arg1 ?arg2?", help: "A custom command", split: None },
+        CommandMeta {
+            usage: "arg1 ?arg2?",
+            help: "A custom command",
+            split: None,
+        },
     );
 
     let r = interp.eval("info usage mycmd").unwrap();
@@ -396,7 +414,11 @@ fn test_delete_command_clears_meta() {
     interp.register_command_with_meta(
         "tmpcmd",
         cmd_tmp,
-        CommandMeta { usage: "x", help: "Temporary", split: None },
+        CommandMeta {
+            usage: "x",
+            help: "Temporary",
+            split: None,
+        },
     );
 
     // Metadata accessible before delete
@@ -410,14 +432,20 @@ fn test_delete_command_clears_meta() {
 #[test]
 fn test_command_usage_api() {
     let interp = Interp::new();
-    assert_eq!(interp.command_usage("set"), Some("varName ?newValue?".to_string()));
+    assert_eq!(
+        interp.command_usage("set"),
+        Some("varName ?newValue?".to_string())
+    );
     assert_eq!(interp.command_usage("nosuch"), None);
 }
 
 #[test]
 fn test_command_help_api() {
     let interp = Interp::new();
-    assert_eq!(interp.command_help("set"), Some("Read or write a variable".to_string()));
+    assert_eq!(
+        interp.command_help("set"),
+        Some("Read or write a variable".to_string())
+    );
     assert_eq!(interp.command_help("nosuch"), None);
 }
 
@@ -500,10 +528,22 @@ fn test_variable_without_value_creates_nothing() {
 #[test]
 fn test_wrong_args_uses_registry_usage() {
     let cases: Vec<(&str, String)> = vec![
-        ("catch {set} m; set m", r#"wrong # args: should be "set varName ?newValue?""#.to_string()),
-        ("catch {append} m; set m", r#"wrong # args: should be "append varName ?value ...?""#.to_string()),
-        ("catch {dict} m; set m", r#"wrong # args: should be "dict subcommand ?arg ...?""#.to_string()),
-        ("catch {catch} m; set m", r#"wrong # args: should be "catch script ?resultVarName? ?optionVarName?""#.to_string()),
+        (
+            "catch {set} m; set m",
+            r#"wrong # args: should be "set varName ?newValue?""#.to_string(),
+        ),
+        (
+            "catch {append} m; set m",
+            r#"wrong # args: should be "append varName ?value ...?""#.to_string(),
+        ),
+        (
+            "catch {dict} m; set m",
+            r#"wrong # args: should be "dict subcommand ?arg ...?""#.to_string(),
+        ),
+        (
+            "catch {catch} m; set m",
+            r#"wrong # args: should be "catch script ?resultVarName? ?optionVarName?""#.to_string(),
+        ),
     ];
     for (script, expected) in cases {
         let mut interp = Interp::new();
@@ -602,7 +642,9 @@ fn test_info_commands_ns_pattern() {
 #[test]
 fn test_expr_bare_nan_is_domain_error() {
     let mut interp = Interp::new();
-    let e = interp.eval("catch {expr nan} m; list $m [set ::errorCode]").unwrap();
+    let e = interp
+        .eval("catch {expr nan} m; list $m [set ::errorCode]")
+        .unwrap();
     assert_eq!(
         e.as_str(),
         "{domain error: argument not in valid range} {ARITH DOMAIN {domain error: argument not in valid range}}"
@@ -634,9 +676,7 @@ fn test_scan_x_star_skips_to_end() {
 fn test_scan_validator_errors_and_codes() {
     let mut interp = Interp::new();
     // trailing '%' → bad conversion character NUL
-    let r = interp
-        .eval(r#"catch {scan abc {%}} m; list $m"#)
-        .unwrap();
+    let r = interp.eval(r#"catch {scan abc {%}} m; list $m"#).unwrap();
     assert_eq!(r.as_str(), "{bad scan conversion character \"\u{0}\"}");
     // %c with width
     let r = interp
@@ -649,8 +689,7 @@ fn test_scan_validator_errors_and_codes() {
     // size modifier forbidden on %c/%n/%s/%[
     let r = interp
         .eval("catch {scan 5 %zn v} m; list $m [set ::errorCode]")
-        .unwrap()
-    ;
+        .unwrap();
     // 9.1: z/t 是合法修饰符（8.6 为 BADTYPE），对 %n 报 BADSIZE
     //（oracle 2026-12-04 实测钉形）
     assert_eq!(
@@ -675,9 +714,7 @@ fn test_scan_validator_errors_and_codes() {
         "{variable is not assigned by any conversion specifiers} {TCL FORMAT UNASSIGNED}"
     );
     // %*1$d: suppressed specs skip the XPG parse, '$' becomes a bad type
-    let r = interp
-        .eval(r#"catch {scan 5 {%*1$d} a} m; set m"#)
-        .unwrap();
+    let r = interp.eval(r#"catch {scan 5 {%*1$d} a} m; set m"#).unwrap();
     assert_eq!(r.as_str(), "bad scan conversion character \"$\"");
     // valid pure-XPG form succeeds
     let r = interp
@@ -709,10 +746,7 @@ fn test_scan_integer_semantics() {
         "-2147483648"
     );
     assert_eq!(
-        interp
-            .eval("scan fffffffffffffffff %x")
-            .unwrap()
-            .as_str(),
+        interp.eval("scan fffffffffffffffff %x").unwrap().as_str(),
         "2147483647"
     );
     // decimal overflow → bignum → 字符串符号钳 INT32_MAX
@@ -732,16 +766,19 @@ fn test_scan_integer_semantics() {
         "-2"
     );
     assert_eq!(
-        interp
-            .eval("scan 9999999999999999999 %d")
-            .unwrap()
-            .as_str(),
+        interp.eval("scan 9999999999999999999 %d").unwrap().as_str(),
         "2147483647"
     );
     // %d stops at underscore, no 32-bit clamp
     assert_eq!(interp.eval("scan 1_000 %d").unwrap().as_str(), "1");
-    assert_eq!(interp.eval("scan 2147483648 %d").unwrap().as_str(), "-2147483648");
-    assert_eq!(interp.eval("scan -1 %u").unwrap().as_str(), "18446744073709551615");
+    assert_eq!(
+        interp.eval("scan 2147483648 %d").unwrap().as_str(),
+        "-2147483648"
+    );
+    assert_eq!(
+        interp.eval("scan -1 %u").unwrap().as_str(),
+        "18446744073709551615"
+    );
     // %i: 0x hex, leading-0 octal, no 0b/0o; junk prefix accepts the "0"
     assert_eq!(interp.eval("scan 0x1f %i").unwrap().as_str(), "31");
     assert_eq!(interp.eval("scan 010 %i").unwrap().as_str(), "8");
@@ -784,7 +821,10 @@ fn test_scan_float_semantics() {
     // refused by scan (no conversion counted, nothing consumed)
     assert_eq!(interp.eval("scan inf %f").unwrap().as_str(), "Inf");
     assert_eq!(interp.eval("scan -Infinity %f").unwrap().as_str(), "-Inf");
-    assert_eq!(interp.eval("scan infX %f%n v n; set n").unwrap().as_str(), "3");
+    assert_eq!(
+        interp.eval("scan infX %f%n v n; set n").unwrap().as_str(),
+        "3"
+    );
     interp.eval("unset -nocomplain nv nn").unwrap();
     assert_eq!(
         interp
@@ -795,13 +835,7 @@ fn test_scan_float_semantics() {
     );
     // underflow only when the failed parse reached end of input
     assert_eq!(interp.eval("scan na %f").unwrap().as_str(), "");
-    assert_eq!(
-        interp
-            .eval("catch {scan n %f v} r")
-            .unwrap()
-            .as_str(),
-        "0"
-    );
+    assert_eq!(interp.eval("catch {scan n %f v} r").unwrap().as_str(), "0");
     // partial inf/nan fails quietly
     assert_eq!(interp.eval("scan iNx %f").unwrap().as_str(), "{}");
 }
@@ -813,10 +847,7 @@ fn test_scan_result_shapes() {
     assert_eq!(interp.eval("scan {} %c v").unwrap().as_str(), "-1");
     assert_eq!(interp.eval("scan abc %d").unwrap().as_str(), "{}");
     // list mode pads with {}
-    assert_eq!(
-        interp.eval("scan 12 %d%d").unwrap().as_str(),
-        "12 {}"
-    );
+    assert_eq!(interp.eval("scan 12 %d%d").unwrap().as_str(), "12 {}");
     // set-no-match stops quietly
     assert_eq!(
         interp
@@ -827,10 +858,7 @@ fn test_scan_result_shapes() {
     );
     // %n counts even after a suppressed conversion
     assert_eq!(
-        interp
-            .eval("scan abc {%*s%n} b; list $b")
-            .unwrap()
-            .as_str(),
+        interp.eval("scan abc {%*s%n} b; list $b").unwrap().as_str(),
         "3"
     );
 }
@@ -883,9 +911,7 @@ fn test_format_strict_errors() {
         .unwrap();
     assert_eq!(r.as_str(), "bad field specifier \"-\"");
     // flags after width are a bad field specifier
-    let r = interp
-        .eval("catch {format {%5-d} 42} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format {%5-d} 42} m; set m").unwrap();
     assert_eq!(r.as_str(), "bad field specifier \"-\"");
     // trailing % with no args left -> not enough arguments
     let r = interp
@@ -904,14 +930,13 @@ fn test_format_strict_errors() {
         "{format string ended in middle of field specifier} {TCL FORMAT INCOMPLETE}"
     );
     // %l with an arg -> ended in middle
-    let r = interp
-        .eval("catch {format %l 5} m; set m")
-        .unwrap();
-    assert_eq!(r.as_str(), "format string ended in middle of field specifier");
+    let r = interp.eval("catch {format %l 5} m; set m").unwrap();
+    assert_eq!(
+        r.as_str(),
+        "format string ended in middle of field specifier"
+    );
     // %5% mid-string -> bad field specifier "%"
-    let r = interp
-        .eval("catch {format {%5%} x} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format {%5%} x} m; set m").unwrap();
     assert_eq!(r.as_str(), "bad field specifier \"%\"");
     // mixing sequential and XPG
     let r = interp
@@ -931,9 +956,7 @@ fn test_format_strict_errors() {
     );
     // 9.1 重钉（digits91 批，oracle 实测 `format %d 08`）：0NNN 按十进制，
     // 08 是合法整数 8——invalid-octal 拒绝随 legacy octal 一并废除。
-    let r = interp
-        .eval("catch {format %d 08} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format %d 08} m; set m").unwrap();
     assert_eq!(r.as_str(), "8");
 }
 
@@ -961,19 +984,10 @@ fn test_format_h_modifier_and_xpg() {
         "20 a"
     );
     // same arg twice is fine
-    assert_eq!(
-        interp.eval("format {%1$d %1$d} 5").unwrap().as_str(),
-        "5 5"
-    );
+    assert_eq!(interp.eval("format {%1$d %1$d} 5").unwrap().as_str(), "5 5");
     // flags and width combine with XPG
-    assert_eq!(
-        interp.eval("format {%1$+d} 5").unwrap().as_str(),
-        "+5"
-    );
-    assert_eq!(
-        interp.eval("format {%2$5d} 1 2").unwrap().as_str(),
-        "    2"
-    );
+    assert_eq!(interp.eval("format {%1$+d} 5").unwrap().as_str(), "+5");
+    assert_eq!(interp.eval("format {%2$5d} 1 2").unwrap().as_str(), "    2");
     // star after XPG -> bad field specifier "$"
     let r = interp
         .eval("catch {format {%1$*2$d} 42 6} m; set m")
@@ -1015,10 +1029,7 @@ fn test_format_wrap_and_padding() {
     assert_eq!(interp.eval("format %d 0o17").unwrap().as_str(), "15");
     assert_eq!(interp.eval("format %d { 12}").unwrap().as_str(), "12");
     // negative star width = left justify
-    assert_eq!(
-        interp.eval("format {%*d} -5 42").unwrap().as_str(),
-        "42   "
-    );
+    assert_eq!(interp.eval("format {%*d} -5 42").unwrap().as_str(), "42   ");
     // negative star precision = 0
     assert_eq!(
         interp.eval("format {%.*f} -2 3.14159").unwrap().as_str(),
@@ -1032,17 +1043,14 @@ fn test_format_wrap_and_padding() {
     assert_eq!(interp.eval("format {%#b} 5").unwrap().as_str(), "0b101");
     // hash keeps the point at precision 0
     assert_eq!(interp.eval("format {%#.0f} 9.5").unwrap().as_str(), "10.");
-    assert_eq!(interp.eval("format {%#.0e} 9.5").unwrap().as_str(), "1.e+01");
+    assert_eq!(
+        interp.eval("format {%#.0e} 9.5").unwrap().as_str(),
+        "1.e+01"
+    );
     // width pads by characters, not bytes
-    assert_eq!(
-        interp.eval("format {%4s} éé").unwrap().as_str(),
-        "  éé"
-    );
+    assert_eq!(interp.eval("format {%4s} éé").unwrap().as_str(), "  éé");
     // precision truncates strings by characters
-    assert_eq!(
-        interp.eval("format {%.2s} ééé").unwrap().as_str(),
-        "éé"
-    );
+    assert_eq!(interp.eval("format {%.2s} ééé").unwrap().as_str(), "éé");
 }
 
 #[test]
@@ -1071,9 +1079,7 @@ fn test_format_xpg_cursor_and_star() {
         "cannot mix \"%\" and \"%n$\" conversion specifiers"
     );
     // xpg index out of range is checked against cursor+n
-    let r = interp
-        .eval("catch {format {%5$*d} 6 42} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format {%5$*d} 6 42} m; set m").unwrap();
     assert_eq!(r.as_str(), "\"%n$\" argument index out of range");
     // %5$ with 5 args is valid and lands on the last one
     let r = interp
@@ -1098,9 +1104,7 @@ fn test_format_xpg_cursor_and_star() {
     assert_eq!(interp.eval("format {%.d} 5").unwrap().as_str(), "5");
     assert_eq!(interp.eval("format {%.f} 3.14159").unwrap().as_str(), "3");
     // invalid conversion char: not-enough wins when no args remain
-    let r = interp
-        .eval("catch {format %q} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format %q} m; set m").unwrap();
     assert_eq!(r.as_str(), "not enough arguments for all format specifiers");
     // ...with args available the bad specifier fires
     let r = interp
@@ -1113,9 +1117,7 @@ fn test_format_xpg_cursor_and_star() {
 fn test_format_xpg_zero_index_and_caps() {
     let mut interp = Interp::new();
     // %0$ parses as an XPG index (not the zero flag) and is out of range
-    let r = interp
-        .eval("catch {format {%0$d} 4} m; set m")
-        .unwrap();
+    let r = interp.eval("catch {format {%0$d} 4} m; set m").unwrap();
     assert_eq!(r.as_str(), "\"%n$\" argument index out of range");
     // ...including after a valid XPG spec (no spurious mixing error)
     let r = interp
@@ -1126,17 +1128,11 @@ fn test_format_xpg_zero_index_and_caps() {
     assert_eq!(interp.eval("format {%2$03d} 4 5").unwrap().as_str(), "005");
     // float + 0 + no minus zero-fills right; with minus left-justifies
     assert_eq!(
-        interp
-            .eval("format %020f -9.99996")
-            .unwrap()
-            .as_str(),
+        interp.eval("format %020f -9.99996").unwrap().as_str(),
         "-000000000009.999960"
     );
     assert_eq!(
-        interp
-            .eval(r#"format "%-020f" -9.99996"#)
-            .unwrap()
-            .as_str(),
+        interp.eval(r#"format "%-020f" -9.99996"#).unwrap().as_str(),
         "-9.999960           "
     );
     // ints + 0 ignore '-': right zero-fill, sign first
@@ -1235,17 +1231,18 @@ fn test_collect_keeps_nested_handle() {
     let mut interp = Interp::new();
     let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("set h [ref deep tag]; list").unwrap();
-    interp.eval("set nested [list outer [list inner $h]]").unwrap();
-    interp.eval("set d [dict create key [dict create inner $h]]").unwrap();
+    interp
+        .eval("set nested [list outer [list inner $h]]")
+        .unwrap();
+    interp
+        .eval("set d [dict create key [dict create inner $h]]")
+        .unwrap();
     interp.eval("unset h").unwrap();
 
     // Both roots hold the handle in typed, nested containers.
     assert_eq!(interp.eval("collect").unwrap().as_int(), Some(0));
     assert_eq!(
-        interp
-            .eval("getref [lindex $nested 1 1]")
-            .unwrap()
-            .as_str(),
+        interp.eval("getref [lindex $nested 1 1]").unwrap().as_str(),
         "deep"
     );
     assert_eq!(
@@ -1276,12 +1273,17 @@ fn test_collect_ignores_handle_substrings() {
 fn test_collect_follows_handles_inside_reachable_refs() {
     let mut interp = Interp::new();
     let _ = interp.eval("namespace import ::rtcl::*");
-    interp.eval("set h2 [ref inner t]; set h1 [ref $h2 t]; list").unwrap();
+    interp
+        .eval("set h2 [ref inner t]; set h1 [ref $h2 t]; list")
+        .unwrap();
     interp.eval("unset h2").unwrap();
 
     // h1 is a root; its stored value holds h2's handle.
     assert_eq!(interp.eval("collect").unwrap().as_int(), Some(0));
-    assert_eq!(interp.eval("getref [getref $h1]").unwrap().as_str(), "inner");
+    assert_eq!(
+        interp.eval("getref [getref $h1]").unwrap().as_str(),
+        "inner"
+    );
 
     interp.eval("unset h1").unwrap();
     assert_eq!(interp.eval("collect").unwrap().as_int(), Some(2));

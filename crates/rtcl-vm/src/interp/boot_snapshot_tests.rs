@@ -42,7 +42,10 @@ fn snapshot_interp_surface_is_byte_identical() {
     }
     // 标准库 proc 在席（boot 求值重放发生的定义）。
     assert_eq!(ev(&mut b, "namespace which -command unknown"), "::unknown");
-    assert_eq!(ev(&mut b, "namespace which -command auto_load"), "::auto_load");
+    assert_eq!(
+        ev(&mut b, "namespace which -command auto_load"),
+        "::auto_load"
+    );
     assert_eq!(ev(&mut b, "namespace which -command history"), "::history");
 }
 
@@ -66,8 +69,14 @@ fn snapshot_interps_globals_isolated() {
     // B 侧不受影响。
     assert_eq!(ev(&mut b, "info exists isol_probe"), "0");
     assert!(ev(&mut b, "set auto_path") == b_auto, "auto_path drifted");
-    assert!(ev(&mut b, "set tcl_library") == b_lib, "tcl_library drifted");
-    assert!(ev(&mut b, "set tcl_platform(machine)") == b_machine, "tcl_platform drifted");
+    assert!(
+        ev(&mut b, "set tcl_library") == b_lib,
+        "tcl_library drifted"
+    );
+    assert!(
+        ev(&mut b, "set tcl_platform(machine)") == b_machine,
+        "tcl_platform drifted"
+    );
     assert_eq!(ev(&mut b, "namespace which -command isol_proc"), "");
     assert_eq!(ev(&mut b, "namespace which -command unknown"), "::unknown");
     // 反向：B 扰动不影响 A。
@@ -137,10 +146,18 @@ fn child_interps_isolated_via_snapshot() {
     assert_eq!(ev(&mut m, "c2 eval {info body unknown}"), p_unknown);
     ev(&mut m, "c1 eval {set who c1; lappend auto_path /c1/dir}");
     assert_eq!(ev(&mut m, "c2 eval {info exists who}"), "0");
-    assert_eq!(ev(&mut m, "c2 eval {llength $auto_path}"), ev(&mut m, "llength $auto_path"));
+    assert_eq!(
+        ev(&mut m, "c2 eval {llength $auto_path}"),
+        ev(&mut m, "llength $auto_path")
+    );
     assert_eq!(ev(&mut m, "info exists who"), "0");
     // 子的 tcl_library 报告值同形 zipfs 面。
-    assert_eq!(ev(&mut m, "c1 eval {set tcl_library}"), "//zipfs:/app/tcl_library");
-    assert_eq!(ev(&mut m, "c2 eval {set tcl_library}"), "//zipfs:/app/tcl_library");
+    assert_eq!(
+        ev(&mut m, "c1 eval {set tcl_library}"),
+        "//zipfs:/app/tcl_library"
+    );
+    assert_eq!(
+        ev(&mut m, "c2 eval {set tcl_library}"),
+        "//zipfs:/app/tcl_library"
+    );
 }
-

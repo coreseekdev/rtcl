@@ -40,7 +40,7 @@ impl fmt::Display for ValidationError {
 ///   手组码的诊断面（更严，不是更松）。
 /// - 旧版 upvar src 的专项文案并入通用 `constant pool index` 文案。
 pub fn validate(code: &ByteCode) -> Vec<ValidationError> {
-    use rtcl_ir::opspec::{Opnd, OPS, decompose};
+    use rtcl_ir::opspec::{decompose, Opnd, OPS};
 
     let ops = code.ops();
     let len = ops.len();
@@ -87,13 +87,12 @@ pub fn validate(code: &ByteCode) -> Vec<ValidationError> {
                     });
                 }
             }
-            OpCode::Break | OpCode::Continue
-                if loop_depth <= 0 => {
-                    // This is OK in some cases (break/continue used as
-                    // a general command), so we make it a warning-level
-                    // note rather than a hard error.  The VM will handle
-                    // it by returning an Error.
-                }
+            OpCode::Break | OpCode::Continue if loop_depth <= 0 => {
+                // This is OK in some cases (break/continue used as
+                // a general command), so we make it a warning-level
+                // note rather than a hard error.  The VM will handle
+                // it by returning an Error.
+            }
             _ => {}
         }
     }
@@ -165,10 +164,7 @@ mod tests {
 
     #[test]
     fn valid_simple_sequence() {
-        let code = make_code(vec![
-            OpCode::PushEmpty,
-            OpCode::Pop,
-        ]);
+        let code = make_code(vec![OpCode::PushEmpty, OpCode::Pop]);
         assert!(validate(&code).is_empty());
     }
 
@@ -184,9 +180,7 @@ mod tests {
 
     #[test]
     fn unbalanced_loop_exit() {
-        let code = make_code(vec![
-            OpCode::LoopExit,
-        ]);
+        let code = make_code(vec![OpCode::LoopExit]);
         let errs = validate(&code);
         assert!(!errs.is_empty());
         assert!(errs[0].message.contains("without matching LoopEnter"));
@@ -194,9 +188,7 @@ mod tests {
 
     #[test]
     fn unclosed_loop_enter() {
-        let code = make_code(vec![
-            OpCode::LoopEnter { cont: 0, brk: 1 },
-        ]);
+        let code = make_code(vec![OpCode::LoopEnter { cont: 0, brk: 1 }]);
         let errs = validate(&code);
         assert!(!errs.is_empty());
         assert!(errs[0].message.contains("unclosed"));
@@ -204,9 +196,7 @@ mod tests {
 
     #[test]
     fn jump_out_of_bounds() {
-        let code = make_code(vec![
-            OpCode::Jump(999),
-        ]);
+        let code = make_code(vec![OpCode::Jump(999)]);
         let errs = validate(&code);
         assert!(!errs.is_empty());
         assert!(errs[0].message.contains("out of bounds"));
@@ -214,9 +204,7 @@ mod tests {
 
     #[test]
     fn const_pool_out_of_range() {
-        let code = make_code(vec![
-            OpCode::PushConst(42),
-        ]);
+        let code = make_code(vec![OpCode::PushConst(42)]);
         let errs = validate(&code);
         assert!(!errs.is_empty());
         assert!(errs[0].message.contains("constant pool index"));

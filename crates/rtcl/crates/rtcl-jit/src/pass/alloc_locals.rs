@@ -6,7 +6,7 @@
 
 use crate::abi;
 use crate::emit::Unsupported;
-use crate::ir::{BodyKind, FailInfo, L1, L2, VarSlot};
+use crate::ir::{BodyKind, FailInfo, VarSlot, L1, L2};
 use crate::pass::{classify, stack_effect, Flow};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
@@ -67,10 +67,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             OpCode::Dup => (vec![depth - 1], Some(depth)),
             OpCode::StoreVar(_) => (vec![depth - 1], None),
             OpCode::Neg | OpCode::Not | OpCode::BitNot => (vec![depth - 1], Some(depth - 1)),
-            OpCode::Call { argc, .. } => (
-                (base..depth).collect(),
-                Some(base),
-            ),
+            OpCode::Call { argc, .. } => ((base..depth).collect(), Some(base)),
             OpCode::JumpTrue(_) | OpCode::JumpFalse(_) | OpCode::Return => (vec![depth - 1], None),
             _ if pops == 0 && pushes == 1 => (vec![], Some(depth)),
             _ if pops == 2 && pushes == 1 => (vec![depth - 2, depth - 1], Some(depth - 2)),
@@ -91,15 +88,24 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                 .get_const_wide(idx)
                 .ok_or_else(|| Unsupported(format!("const {idx} missing")))?;
             if vars.len() >= abi::cache::MAX_VARS {
-                return Err(Unsupported(format!("> {} distinct vars", abi::cache::MAX_VARS)));
+                return Err(Unsupported(format!(
+                    "> {} distinct vars",
+                    abi::cache::MAX_VARS
+                )));
             }
             let cache = vars.len() as u32;
-            vars.push(VarSlot { const_idx: idx, name: name.to_string(), cache });
+            vars.push(VarSlot {
+                const_idx: idx,
+                name: name.to_string(),
+                cache,
+            });
             var_of_const.insert(idx, cache);
             Ok(cache)
         };
         match op {
-            OpCode::LoadVar(i) | OpCode::StoreVar(i) | OpCode::StoreVarPop(i)
+            OpCode::LoadVar(i)
+            | OpCode::StoreVar(i)
+            | OpCode::StoreVarPop(i)
             | OpCode::IncrVar(i, _) => {
                 var_slot(*i as u32, code, &mut vars, &mut var_of_const)?;
             }

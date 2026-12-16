@@ -25,8 +25,8 @@
 //! 占位）。
 
 use super::varmap::VarHasher;
-use std::hash::Hasher as _;
 use crate::interp::varmap::FxHashedSet as HistSet;
+use std::hash::Hasher as _;
 use std::string::String;
 use std::vec::Vec;
 
@@ -89,7 +89,10 @@ pub(crate) fn key_from(s: &str) -> SlotKey {
     if s.len() <= INLINE_KEY_MAX {
         let mut buf = [0u8; INLINE_KEY_MAX];
         buf[..s.len()].copy_from_slice(s.as_bytes());
-        SlotKey::Small { len: s.len() as u8, buf }
+        SlotKey::Small {
+            len: s.len() as u8,
+            buf,
+        }
     } else {
         SlotKey::Boxed(Value::from_str(s))
     }
@@ -101,7 +104,10 @@ pub(crate) fn key_from_string(s: String) -> SlotKey {
     if s.len() <= INLINE_KEY_MAX {
         let mut buf = [0u8; INLINE_KEY_MAX];
         buf[..s.len()].copy_from_slice(s.as_bytes());
-        SlotKey::Small { len: s.len() as u8, buf }
+        SlotKey::Small {
+            len: s.len() as u8,
+            buf,
+        }
     } else {
         SlotKey::Boxed(Value::from_string(s))
     }
@@ -253,7 +259,11 @@ impl TraceSet {
     /// 整变量族摘除第一条精确匹配（ops+script——remove 逐条删语义）。
     /// 返回是否摘到。
     pub(crate) fn remove_first_var(&mut self, ops: &[String], script: &str) -> bool {
-        if let Some(i) = self.var.iter().position(|t| t.ops == ops && t.script == script) {
+        if let Some(i) = self
+            .var
+            .iter()
+            .position(|t| t.ops == ops && t.script == script)
+        {
             self.var.remove(i);
             true
         } else {
@@ -711,13 +721,23 @@ impl VarTable {
     #[inline]
     pub(crate) fn array_var(&self, key: &str) -> Option<&Var> {
         let &sidx = self.arr_index.get(key)?;
-        Some(self.slots[sidx as usize].var.as_ref().expect("indexed slot"))
+        Some(
+            self.slots[sidx as usize]
+                .var
+                .as_ref()
+                .expect("indexed slot"),
+        )
     }
 
     #[inline]
     pub(crate) fn array_var_mut(&mut self, key: &str) -> Option<&mut Var> {
         let sidx = *self.arr_index.get(key)?;
-        Some(self.slots[sidx as usize].var.as_mut().expect("indexed slot"))
+        Some(
+            self.slots[sidx as usize]
+                .var
+                .as_mut()
+                .expect("indexed slot"),
+        )
     }
 
     /// 数组基标记（位 + 计数；快索引对账；子表随 ARRAY 位建立——
@@ -802,7 +822,11 @@ impl VarTable {
             .expect("live slot")
             .is_array();
         if !is_array {
-            self.slots[sidx as usize].var.as_mut().expect("live slot").elements = None;
+            self.slots[sidx as usize]
+                .var
+                .as_mut()
+                .expect("live slot")
+                .elements = None;
             return;
         }
         let has_sub = self.slots[sidx as usize]
@@ -902,9 +926,7 @@ impl VarTable {
             // Stored full-hash guard first: on a bucket-chain collision the
             // 8-byte compare rejects without touching the key `Value` box
             // (a likely cache miss) or running the byte compare.
-            if slot.hash == h
-                && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key))
-            {
+            if slot.hash == h && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key)) {
                 return Some(idx);
             }
             idx = slot.next;
@@ -1517,10 +1539,7 @@ impl VarTable {
         }
         if let TableId::Array(host) = &r.table {
             if self.owns(host) {
-                return self
-                    .get_ref(host)?
-                    .elements()
-                    .and_then(|t| t.get_ref(r));
+                return self.get_ref(host)?.elements().and_then(|t| t.get_ref(r));
             }
         }
         None
@@ -1792,7 +1811,9 @@ impl Default for VarArena {
 impl VarArena {
     /// 单根表 arena（:: 表在 0 号位）。
     pub(crate) fn new() -> Self {
-        Self { tables: vec![VarTable::new()] }
+        Self {
+            tables: vec![VarTable::new()],
+        }
     }
 
     /// :: 表（步骤 1 的唯一装配表）。
@@ -1839,9 +1860,10 @@ impl VarArena {
     #[allow(dead_code)] // 句柄 API——步骤 3 接线
     pub(crate) fn get_mut(&mut self, r: &VarRef) -> Option<&mut Var> {
         match &r.table {
-            TableId::Global(i) => {
-                self.tables.get_mut(*i as usize).and_then(|t| t.get_ref_mut(r))
-            }
+            TableId::Global(i) => self
+                .tables
+                .get_mut(*i as usize)
+                .and_then(|t| t.get_ref_mut(r)),
             TableId::Array(host) => {
                 let host = host.clone();
                 match host.table {
@@ -1985,7 +2007,11 @@ mod tests {
         a.get_mut(&r).unwrap().value = Value::from_int(10);
         assert_eq!(a.root().get("g").map(|v| v.value.as_str()), Some("10"));
         // Frame 臂：帧表驻帧（步骤 2），经帧侧 VarTable 访问——arena 恒 None。
-        let fr = VarRef { table: TableId::Frame(0), slot: 0, gen: 0 };
+        let fr = VarRef {
+            table: TableId::Frame(0),
+            slot: 0,
+            gen: 0,
+        };
         assert!(a.get(&fr).is_none());
         assert!(a.get_mut(&fr).is_none());
     }
@@ -2002,7 +2028,11 @@ mod tests {
         t.set_owner(TableId::Frame(5));
         assert!(t.get_ref(&r).is_none());
         // Global 句柄对帧表同样 miss。
-        let g = VarRef { table: TableId::Global(0), slot: r.slot, gen: r.gen };
+        let g = VarRef {
+            table: TableId::Global(0),
+            slot: r.slot,
+            gen: r.gen,
+        };
         assert!(t.get_ref(&g).is_none());
     }
 
@@ -2150,7 +2180,10 @@ mod tests {
         assert!(is_new); // 无值占位上值 = 新建序位
         let var = a.root().get("a").unwrap();
         assert_eq!(var.elem_count, 0);
-        assert_eq!(var.elements().unwrap().get("k").unwrap().value.as_str(), "9");
+        assert_eq!(
+            var.elements().unwrap().get("k").unwrap().value.as_str(),
+            "9"
+        );
         // 撤位：子表回收、计数清零。
         a.root_mut().unmark_array("a");
         let var = a.root().get("a").unwrap();

@@ -54,5 +54,10 @@ pub fn compile_module(code: &ByteCode) -> Result<Vec<u8>, Unsupported> {
 /// 全产物编译（含 L2/L3）。
 pub fn compile(code: &ByteCode, cfg: &EmitConfig) -> Result<Module, Unsupported> {
     let (bytes, l2, l3, fast) = pass::run(code, cfg)?;
-    Ok(Module { bytes, l2, l3, fast })
+    Ok(Module {
+        bytes,
+        l2,
+        l3,
+        fast,
+    })
 }

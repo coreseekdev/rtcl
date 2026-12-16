@@ -1038,10 +1038,13 @@ fn menubar_keyboard_traversal() {
     app.press_key("alt+f").expect("Alt+F");
     app.wait_for("Save").expect("the File cascade drops down");
     app.press_key("down").expect("Down to New");
-    app.press_key("down").expect("Down past Open and the separator");
+    app.press_key("down")
+        .expect("Down past Open and the separator");
     app.press_key("Return").expect("Return runs the entry");
-    app.wait_for("did-save").expect("Save ran, not the disabled Open");
-    app.wait_for_gone("Save", GONE).expect("running an entry closes the menu");
+    app.wait_for("did-save")
+        .expect("Save ran, not the disabled Open");
+    app.wait_for_gone("Save", GONE)
+        .expect("running an entry closes the menu");
 
     // With the menu closed the arrows are the widgets' again.
     let selected = |app: &Headless, item: &str| {
@@ -1065,7 +1068,8 @@ fn menubar_keyboard_traversal() {
     app.press_key("alt+f").expect("Alt+F again");
     app.wait_for("Save").expect("dropped down again");
     app.press_key("escape").expect("Escape");
-    app.wait_for_gone("Save", GONE).expect("Escape closes the menu");
+    app.wait_for_gone("Save", GONE)
+        .expect("Escape closes the menu");
     assert!(app.shows("did-save"), "Escape ran nothing");
 
     // Right steps to the next cascade of the bar.
@@ -1073,7 +1077,8 @@ fn menubar_keyboard_traversal() {
     app.wait_for("Save").expect("File is down");
     app.press_key("right").expect("Right");
     app.wait_for("Copy").expect("Right opens Edit");
-    app.wait_for_gone("Save", GONE).expect("File closed for Edit");
+    app.wait_for_gone("Save", GONE)
+        .expect("File closed for Edit");
     app.press_key("down").expect("Down to Copy");
     app.press_key("Return").expect("Return");
     app.wait_for("did-copy").expect("Copy ran");

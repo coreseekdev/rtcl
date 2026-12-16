@@ -16,8 +16,8 @@
 //! its own event loop.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::rich_editor::{
@@ -146,12 +146,16 @@ pub fn install_backend() {
 /// here; an unknown family falls back to the default sans).
 #[cfg(target_os = "linux")]
 fn resolve_family_pango(family: &str, bold: bool, italic: bool) -> String {
-    use pangocairo::prelude::*;
     use gtk4::pango::SCALE;
+    use pangocairo::prelude::*;
     let font_map = pangocairo::FontMap::default();
     let context = font_map.create_context();
     let mut font = gtk4::pango::FontDescription::new();
-    font.set_family(if family.is_empty() { "sans-serif" } else { family });
+    font.set_family(if family.is_empty() {
+        "sans-serif"
+    } else {
+        family
+    });
     font.set_size(10 * SCALE);
     if bold {
         font.set_weight(gtk4::pango::Weight::Bold);
@@ -182,9 +186,14 @@ fn families_pango() -> Vec<String> {
 /// Real font metrics through pango, for `font measure`/`metrics`, canvas
 /// text geometry and the character-width of `-width`-counting widgets.
 #[cfg(target_os = "linux")]
-fn measure_pango(family: &str, size_pt: f64, bold: bool, text: &str) -> rtcl_tk_runtime::TextMetrics {
-    use pangocairo::prelude::*;
+fn measure_pango(
+    family: &str,
+    size_pt: f64,
+    bold: bool,
+    text: &str,
+) -> rtcl_tk_runtime::TextMetrics {
     use gtk4::pango::SCALE;
+    use pangocairo::prelude::*;
     let scale = f64::from(SCALE);
     let font_map = pangocairo::FontMap::default();
     let mut font = gtk4::pango::FontDescription::new();
@@ -752,7 +761,9 @@ fn char_width_px(tree: &TkTree, path: &str) -> Option<f32> {
         .parse::<f32>()
         .ok()
         .filter(|chars| *chars > 0.0)
-        .map(|chars| chars * rtcl_tk_runtime::char_width(&effective(tree, path, "-font")) as f32 + 10.0)
+        .map(|chars| {
+            chars * rtcl_tk_runtime::char_width(&effective(tree, path, "-font")) as f32 + 10.0
+        })
 }
 
 /// Tk event state bits from the platform's modifier keys.
@@ -1718,7 +1729,11 @@ fn sized_image(file: String, name: &str) -> AnyElement {
 /// the model measured (`font measure`), which wraps the line.
 fn canvas_item_font(spec: &str) -> Option<String> {
     let (family, size, bold) = rtcl_tk_runtime::resolve_font(spec)?;
-    let mut css = if bold { "bold ".to_string() } else { String::new() };
+    let mut css = if bold {
+        "bold ".to_string()
+    } else {
+        String::new()
+    };
     css.push_str(&format!("{}", size * 1.3333));
     css.push_str("px");
     if !family.is_empty() {

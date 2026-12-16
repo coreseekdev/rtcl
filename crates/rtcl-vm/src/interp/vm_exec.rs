@@ -25,9 +25,9 @@ use crate::error::{Error, Result};
 use crate::value::Value;
 use rtcl_parser::{ByteCode, Compiler, OpCode};
 
-use std::sync::OnceLock;
-use core::fmt::Write as _;
 use crate::interp::error_code as ec;
+use core::fmt::Write as _;
+use std::sync::OnceLock;
 
 /// Compile a proc body once, at definition time.  `None` when the body
 /// does not parse — the tree-walk reproduces the per-call parse error
@@ -105,7 +105,11 @@ pub(crate) fn compile_proc_body_cl(
         );
     }
     if std::env::var_os("RTCL_DUMP_BODY").is_some() {
-        eprintln!("[dump] consts={:?}\n[dump] ops={:?}", code.constants(), code.ops().iter().take(24).collect::<Vec<_>>());
+        eprintln!(
+            "[dump] consts={:?}\n[dump] ops={:?}",
+            code.constants(),
+            code.ops().iter().take(24).collect::<Vec<_>>()
+        );
     }
     code.epoch = epoch;
     Some(Rc::new(code))
@@ -131,7 +135,8 @@ pub(crate) fn recompile_stale_body(
 ) -> Option<Rc<ByteCode>> {
     const STALE_RECOMPILE_MAX: usize = 32;
     if let Some((_, fresh)) = interp
-        .cc.stale_recompiles
+        .cc
+        .stale_recompiles
         .iter()
         .find(|(s, _)| Rc::ptr_eq(s, stale))
     {
@@ -158,7 +163,8 @@ pub(crate) fn recompile_stale_body(
     )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
-        .cc.stale_recompiles
+        .cc
+        .stale_recompiles
         .iter_mut()
         .find(|(s, _)| Rc::ptr_eq(s, stale))
     {
@@ -167,7 +173,10 @@ pub(crate) fn recompile_stale_body(
             if interp.cc.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
                 interp.cc.stale_recompiles.pop_front();
             }
-            interp.cc.stale_recompiles.push_back((Rc::clone(stale), Rc::clone(&fresh)));
+            interp
+                .cc
+                .stale_recompiles
+                .push_back((Rc::clone(stale), Rc::clone(&fresh)));
         }
     }
     Some(fresh)
@@ -304,7 +313,11 @@ impl ForeachList {
             ForeachList::Owned(v) => v.get(i).cloned(),
             ForeachList::Series(s) => {
                 let i = i as i64;
-                if i < s.len { Some(s.element(i)) } else { None }
+                if i < s.len {
+                    Some(s.element(i))
+                } else {
+                    None
+                }
             }
             ForeachList::Concat(v) => v.concat_rep().and_then(|c| c.get(i)),
         }
@@ -347,8 +360,12 @@ pub(crate) enum Region {
 impl Region {
     pub(crate) fn site(self) -> usize {
         match self {
-            Region::Body(s) | Region::BodyFramed(s, _) | Region::Next(s) | Region::Cond(s)
-            | Region::Sub(s) | Region::Expr(s) => s,
+            Region::Body(s)
+            | Region::BodyFramed(s, _)
+            | Region::Next(s)
+            | Region::Cond(s)
+            | Region::Sub(s)
+            | Region::Expr(s) => s,
         }
     }
 }
@@ -362,9 +379,7 @@ impl Region {
 /// one `num_levels` while it runs.
 #[inline]
 fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
-    matches!(region, Region::Sub(_))
-        && interp.in_file_script
-        && interp.file_body_depth == 0
+    matches!(region, Region::Sub(_)) && interp.in_file_script && interp.file_body_depth == 0
 }
 
 #[inline]
@@ -434,9 +449,17 @@ fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
     }
     let is_brk = e.is_break();
     let Some((bodies_len, stack_len, cond_start, cond_end, brk, cont, owner)) =
-        st.loops
-            .last()
-            .map(|l| (l.bodies_len, l.stack_len, l.cond_start, l.cond_end, l.brk, l.cont, l.owner))
+        st.loops.last().map(|l| {
+            (
+                l.bodies_len,
+                l.stack_len,
+                l.cond_start,
+                l.cond_end,
+                l.brk,
+                l.cont,
+                l.owner,
+            )
+        })
     else {
         return Err(e);
     };
@@ -457,9 +480,20 @@ fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
                 Region::Expr(_) => "E".into(),
             })
             .collect();
-        eprintln!("X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}", st.pc, cond_start, cond_end, e.is_break(), regions, bodies_len);
+        eprintln!(
+            "X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}",
+            st.pc,
+            cond_start,
+            cond_end,
+            e.is_break(),
+            regions,
+            bodies_len
+        );
     }
-    if cond_start != 0 && st.pc.wrapping_sub(1) >= cond_start as usize && st.pc.wrapping_sub(1) < cond_end as usize {
+    if cond_start != 0
+        && st.pc.wrapping_sub(1) >= cond_start as usize
+        && st.pc.wrapping_sub(1) < cond_end as usize
+    {
         truncate_regions(interp, st, bodies_len);
         st.stack.truncate(stack_len);
         st.loops.pop();
@@ -486,10 +520,10 @@ fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
         // continue target either: escape it too, and so on until
         // a body region or the unit boundary.
         loop {
-            let Some((enc_bodies, enc_stack, enc_cont, enc_owner)) =
-                st.loops
-                    .last()
-                    .map(|l| (l.bodies_len, l.stack_len, l.cont, l.owner))
+            let Some((enc_bodies, enc_stack, enc_cont, enc_owner)) = st
+                .loops
+                .last()
+                .map(|l| (l.bodies_len, l.stack_len, l.cont, l.owner))
             else {
                 return Err(e);
             };
@@ -567,12 +601,7 @@ fn store_name(code: &ByteCode, is_array: bool, slot: Option<usize>) -> &'static 
     }
 }
 
-fn incr_name(
-    code: &ByteCode,
-    is_array: bool,
-    slot: Option<usize>,
-    imm: bool,
-) -> &'static str {
+fn incr_name(code: &ByteCode, is_array: bool, slot: Option<usize>, imm: bool) -> &'static str {
     if code.locals_mode {
         match (is_array, local4(slot), imm) {
             (false, false, true) => "incrScalar1Imm",
@@ -670,9 +699,7 @@ fn write_op_inner_hint(code: &ByteCode, op: &OpCode) -> Option<&'static str> {
         OpCode::IncrLocal(s, _) | OpCode::IncrLocalStack(s) => {
             Some(incr_name(code, false, Some(*s as usize), true))
         }
-        OpCode::IncrLocalLocal(s, _) => {
-            Some(incr_name(code, false, Some(*s as usize), true))
-        }
+        OpCode::IncrLocalLocal(s, _) => Some(incr_name(code, false, Some(*s as usize), true)),
         OpCode::IncrLocalPop(s, _)
         | OpCode::SubEndIncrLocalStack(s)
         | OpCode::BeginCmdIncrLocalPop(_, s, _)
@@ -763,8 +790,18 @@ fn call_inner_hint(
             let sub = words.get(1).map(|v| v.as_str()).unwrap_or("");
             if matches!(
                 sub,
-                "separator" | "system" | "type" | "atime" | "mtime" | "size"
-                    | "stat" | "lstat" | "readlink" | "mkdir" | "link" | "delete"
+                "separator"
+                    | "system"
+                    | "type"
+                    | "atime"
+                    | "mtime"
+                    | "size"
+                    | "stat"
+                    | "lstat"
+                    | "readlink"
+                    | "mkdir"
+                    | "link"
+                    | "delete"
             ) {
                 return Some(super::eval::INNER_FILE_SUB);
             }
@@ -862,15 +899,21 @@ fn word_op_inner_hint(code: &ByteCode, op: &OpCode, msg: &str) -> Option<&'stati
     }
     let quoted = msg.strip_prefix("can't read \"")?.split('"').next()?;
     match op {
-        OpCode::LoadLocal(slot) => {
-            Some(if *slot < 256 { "loadScalar1" } else { "loadScalar4" })
-        }
-        OpCode::LoadArrayElem(slot) => {
-            Some(if *slot < 256 { "loadArray1" } else { "loadArray4" })
-        }
-        OpCode::LappendLocal(slot) => {
-            Some(if *slot < 256 { "loadScalar1" } else { "loadScalar4" })
-        }
+        OpCode::LoadLocal(slot) => Some(if *slot < 256 {
+            "loadScalar1"
+        } else {
+            "loadScalar4"
+        }),
+        OpCode::LoadArrayElem(slot) => Some(if *slot < 256 {
+            "loadArray1"
+        } else {
+            "loadArray4"
+        }),
+        OpCode::LappendLocal(slot) => Some(if *slot < 256 {
+            "loadScalar1"
+        } else {
+            "loadScalar4"
+        }),
         OpCode::LappendVar(idx) => {
             let name = code.get_const(*idx).unwrap_or("");
             Some(scalar_load_name(code, name))
@@ -956,10 +999,14 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // yet).  An error that already logged a frame came from a
                 // command substitution (or a nested expr), and tclsh
                 // suppresses every enclosing expr frame in that case.
-                let substitution_origin = interp.error_state.info_is_some()
-                    || interp.error_state.take_err_from_subst();
+                let substitution_origin =
+                    interp.error_state.info_is_some() || interp.error_state.take_err_from_subst();
                 if flow || substitution_origin {
-                    interp.error_state.set_pending_top(Some((text.to_string(), line, Some(site.line as usize))));
+                    interp.error_state.set_pending_top(Some((
+                        text.to_string(),
+                        line,
+                        Some(site.line as usize),
+                    )));
                     // expr 抑制帧：tclsh 对替换源错误不落 `expr {...}`
                     // 帧——本 unwind 内后续 Sub 区的越界提交全部跳过
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
@@ -983,10 +1030,12 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                         Some(site.line as usize),
                     )));
                 } else if interp.in_file_script
-                    && !st
-                        .bodies
-                        .iter()
-                        .any(|r| matches!(r, Region::Body(_) | Region::Next(_) | Region::BodyFramed(_, _)))
+                    && !st.bodies.iter().any(|r| {
+                        matches!(
+                            r,
+                            Region::Body(_) | Region::Next(_) | Region::BodyFramed(_, _)
+                        )
+                    })
                 {
                     // 文件执行语境（tclsh TclEvalEx 逐命令）：文件级
                     // if/while/for 字面体经 TEOV 分派，体错误在命令边界
@@ -1014,8 +1063,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 还原体相对行；无 defer（体内直接失败，err_line 已
                     // 是绝对行）回落 err_line。跨行括号的最内层内联命令
                     // 行残差（l1 钉形）双引擎同形（jit fi.site 同取属主）。
-                    let pending_line =
-                        interp.error_state.pending_top_line();
+                    let pending_line = interp.error_state.pending_top_line();
                     match first.as_deref() {
                         Some("while") if !is_next => {
                             // 体相对行 = 行基 - 体首行 + 1（体首字 =
@@ -1025,13 +1073,17 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                 .last()
                                 .map(|sp| {
                                     let start = (sp.start as usize).min(code.source.len());
-                                    let open_line = 1
-                                        + code.source[..start].bytes().filter(|b| *b == b'\n').count();
+                                    let open_line = 1 + code.source[..start]
+                                        .bytes()
+                                        .filter(|b| *b == b'\n')
+                                        .count();
                                     pending_line
                                         .unwrap_or(interp.error_state.err_line())
                                         .saturating_sub(open_line - 1)
                                 })
-                                .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
+                                .unwrap_or_else(|| {
+                                    pending_line.unwrap_or(interp.error_state.err_line())
+                                });
                             if let Some(info) = interp.error_state.info_mut() {
                                 let _ = write!(info, "\n    (\"while\" body line {})", n);
                             }
@@ -1055,16 +1107,17 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                     .last()
                                     .map(|sp| {
                                         let start = (sp.start as usize).min(code.source.len());
-                                        let open_line = 1
-                                            + code.source[..start]
-                                                .bytes()
-                                                .filter(|b| *b == b'\n')
-                                                .count();
+                                        let open_line = 1 + code.source[..start]
+                                            .bytes()
+                                            .filter(|b| *b == b'\n')
+                                            .count();
                                         pending_line
                                             .unwrap_or(interp.error_state.err_line())
                                             .saturating_sub(open_line - 1)
                                     })
-                                    .unwrap_or_else(|| pending_line.unwrap_or(interp.error_state.err_line()));
+                                    .unwrap_or_else(|| {
+                                        pending_line.unwrap_or(interp.error_state.err_line())
+                                    });
                                 if let Some(info) = interp.error_state.info_mut() {
                                     let _ = write!(info, "\n    (\"for\" body line {})", n);
                                 }
@@ -1099,7 +1152,11 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let text = site.text.slice(&code.source);
                 let line = st.entry_offset + site.line as usize;
                 if flow {
-                    interp.error_state.set_pending_top(Some((text.to_string(), line, Some(site.line as usize))));
+                    interp.error_state.set_pending_top(Some((
+                        text.to_string(),
+                        line,
+                        Some(site.line as usize),
+                    )));
                 } else {
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
                     // foreach 体内词括号失败的 err_line 是内层括号单元的
@@ -1112,18 +1169,29 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                             let start = (sp.start as usize).min(code.source.len());
                             let open_line =
                                 1 + code.source[..start].bytes().filter(|b| *b == b'\n').count();
-                            base.unwrap_or(interp.error_state.err_line()).saturating_sub(open_line - 1)
+                            base.unwrap_or(interp.error_state.err_line())
+                                .saturating_sub(open_line - 1)
                         });
                         if let Some(n) = n {
                             interp.error_state.set_err_line(n);
                         }
                     }
-                    let tag = if lmap { "\"lmap\" body" } else { "\"foreach\" body" };
+                    let tag = if lmap {
+                        "\"lmap\" body"
+                    } else {
+                        "\"foreach\" body"
+                    };
                     interp.err_exit_frame(tag);
                     // The foreach command's own harness frame follows
                     // immediately (`invoked from within`) — tclsh logs it
                     // before the error escapes the foreach command.
-                    interp.err_harness_frame_words(e.message_text().as_str(), text, line, None, None);
+                    interp.err_harness_frame_words(
+                        e.message_text().as_str(),
+                        text,
+                        line,
+                        None,
+                        None,
+                    );
                 }
             }
         }
@@ -1166,8 +1234,7 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
 /// frames and break→error conversion all stay in call_proc); `None`
 /// keeps the bytecode executor.  A fn pointer — no closure state, the
 /// engine registers once at process start (`set_proc_body_executor`).
-pub type ProcBodyExecutor =
-    fn(&mut Interp, &Rc<ByteCode>) -> Option<crate::error::Result<Value>>;
+pub type ProcBodyExecutor = fn(&mut Interp, &Rc<ByteCode>) -> Option<crate::error::Result<Value>>;
 
 #[cfg(target_family = "wasm")]
 static PROC_BODY_EXECUTOR: std::sync::OnceLock<Option<ProcBodyExecutor>> =
@@ -1386,7 +1453,6 @@ impl SuspendedState {
     pub(crate) fn set_resume_feed(&mut self, v: crate::value::Value) {
         if let Some(rr) = self.inner.rust_resume.as_mut() {
             rr.feed = v;
-
         }
     }
 }
@@ -1464,8 +1530,10 @@ fn exec_bytecode_with(
         rtcl_parser::SrcSpan { start: 0, end: 0 },
     );
     let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 0);
-    let saved_srcs =
-        std::mem::replace(&mut interp.cur_cmd_word_srcs, super::util::WordSrcs::empty());
+    let saved_srcs = std::mem::replace(
+        &mut interp.cur_cmd_word_srcs,
+        super::util::WordSrcs::empty(),
+    );
     // The unit "acts at" this offset: nested evals (EvalScript →
     // `Interp::eval`) must see the same base the tree-walk would have
     // left installed (e.g. a `while` body rebased by cmd_while).
@@ -1553,7 +1621,7 @@ fn exec_bytecode_with(
             // 不再把装配活集压进执行器热帧。
             refresh_unit_consts(interp, code, &mut st);
         }
-    let r = exec_inner(interp, code, &mut st);
+        let r = exec_inner(interp, code, &mut st);
         if r.as_ref().err().map(|e| e.is_suspend()).unwrap_or(false) {
             // Freeze this level; the tail restores below still run, and
             // the state joins the suspend chain AFTER them (the coroutine
@@ -1578,7 +1646,9 @@ fn exec_bytecode_with(
         r
     };
     if let Some(state) = frozen {
-        interp.coro.coro_chain
+        interp
+            .coro
+            .coro_chain
             .push((Rc::clone(code), SuspendedState { inner: state }));
     }
     if top_active {
@@ -1704,9 +1774,13 @@ fn redispatch_target(
     let unit = match interp.cc.parse_cache.get(&*code.source) {
         Some(u) => Rc::clone(u),
         None => {
-            let u = Rc::new(rtcl_parser::ScriptUnit::parse_with_options(&code.source, interp.parse_options()).ok()?);
+            let u = Rc::new(
+                rtcl_parser::ScriptUnit::parse_with_options(&code.source, interp.parse_options())
+                    .ok()?,
+            );
             interp
-                .cc.parse_cache
+                .cc
+                .parse_cache
                 .insert(Rc::clone(&code.source), Rc::clone(&u));
             u
         }
@@ -1865,9 +1939,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx),
             OpCode::StoreVar(idx) => op_store_var(interp, code, st, *idx, true),
             OpCode::StoreVarStk => op_store_var_stk(interp, st),
-            OpCode::StoreVarPop(idx) => {
-                op_store_var(interp, code, st, u32::from(*idx), false)
-            }
+            OpCode::StoreVarPop(idx) => op_store_var(interp, code, st, u32::from(*idx), false),
             OpCode::IncrVar(idx, amount) => op_incr_var(interp, code, st, *idx, *amount),
             // 语句窗口四 op 不进热径 match——`_` 兜底已把它们路由到
             // exec_op 的表分派臂。本 match 的形状与基线逐字节同（代码
@@ -1942,9 +2014,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::ForNextIncrVar(site, idx, amount, t) => {
                 op_for_next_incr_var(interp, code, st, *site, *idx, *amount, *t)
             }
-            OpCode::NextMarkBeginCmd(site) => {
-                op_next_mark_begin_cmd(interp, code, st, *site)
-            }
+            OpCode::NextMarkBeginCmd(site) => op_next_mark_begin_cmd(interp, code, st, *site),
             OpCode::BeginCmdIncrLocalPop(site, slot, amount) => {
                 op_begin_cmd_incr_local_pop(interp, code, st, *site, *slot, *amount)
             }
@@ -1954,12 +2024,20 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             OpCode::ForeachNextClose(info, body) => {
                 op_foreach_next_close(interp, code, st, *info, *body)
             }
-            OpCode::SlotSetAddSS { set_site, expr_site, a, b, dst } => op_slot_set_add_ss(
-                interp, code, st, *set_site, *expr_site, *a, *b, *dst,
-            ),
-            OpCode::VarSetAddVV { set_site, expr_site, a, b, dst } => op_var_set_add_vv(
-                interp, code, st, *set_site, *expr_site, *a, *b, *dst,
-            ),
+            OpCode::SlotSetAddSS {
+                set_site,
+                expr_site,
+                a,
+                b,
+                dst,
+            } => op_slot_set_add_ss(interp, code, st, *set_site, *expr_site, *a, *b, *dst),
+            OpCode::VarSetAddVV {
+                set_site,
+                expr_site,
+                a,
+                b,
+                dst,
+            } => op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst),
             // fib's per-call windows (×2/call) stay in the hot lane; the
             // rest of the fib family rides `exec_op` (keeping the hot-lane
             // match small measured faster for the fe/build loops).
@@ -2129,7 +2207,12 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             if !interp.err_is_error(&e) && (e.is_break() || e.is_continue()) {
                 if std::env::var_os("RTCL_X13_DBG").is_some() {
                     let fo = st.pc.checked_sub(1).map(|p| format!("pc{}", p));
-                    eprintln!("X13CALL pc={} is_brk={} failop={:?}", st.pc, e.is_break(), fo);
+                    eprintln!(
+                        "X13CALL pc={} is_brk={} failop={:?}",
+                        st.pc,
+                        e.is_break(),
+                        fo
+                    );
                 }
                 match loop_signal(interp, st, e) {
                     Ok(()) => continue,
@@ -2177,7 +2260,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 ])
                 .as_str()
                 .to_string();
-// perf-lint:expect(PERF012, reason = "cold error decoration")
+                // perf-lint:expect(PERF012, reason = "cold error decoration")
                 interp.error_state.stack.set_pending_inner(Some(format!(
                     "syntax {} {}",
                     crate::value::tcl_quote(msg),
@@ -2197,11 +2280,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // construct propagates frameless (tree-walk: the
             // construct's err_fresh suppression).  A `for` next script
             // is one of those bodies too.
-            if st
-                .bodies
-                .last()
-                .is_some_and(|r| r.site() == st.cur_site)
-            {
+            if st.bodies.last().is_some_and(|r| r.site() == st.cur_site) {
                 unwind_subs(interp, code, st, &e, false);
                 return Err(e);
             }
@@ -2220,7 +2299,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     | OpCode::LappendVar(_)
                     | OpCode::LappendVarVar(_, _)
                     | OpCode::EvalScript
-                    | OpCode::EvalExpr | OpCode::EvalExprCond
+                    | OpCode::EvalExpr
+                    | OpCode::EvalExprCond
             );
             if is_word_op && interp.error_state.take_err_from_subst() {
                 // 顶替纪律（e8/e9 链式载体）：在位单元边界帧先入链——
@@ -2408,7 +2488,7 @@ pub(crate) struct VmPool {
     // Deliberate Box (see struct doc): pool pop/push must move an
     // 8-byte pointer, not the ~168-byte state.
     #[allow(clippy::vec_box)]
-// perf-lint:expect(PERF004, reason = "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)")
+    // perf-lint:expect(PERF004, reason = "VmState pool pop/push moves an 8B pointer, not the ~168B state — deliberate Box (clippy vec_box whitelisted)")
     spare: Vec<Box<VmState>>,
 }
 
@@ -2470,7 +2550,13 @@ fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) {
         .as_deref()
         .and_then(|vs| vs.get(idx as usize))
         .cloned()
-        .unwrap_or_else(|| const_value(code, u32::from(idx), code.get_const(u32::from(idx)).unwrap_or("")));
+        .unwrap_or_else(|| {
+            const_value(
+                code,
+                u32::from(idx),
+                code.get_const(u32::from(idx)).unwrap_or(""),
+            )
+        });
     st.stack.push(v);
 }
 
@@ -2680,11 +2766,7 @@ fn op_sub_end_store_var_pop(
 /// `[SubEnd, Return]` — `return [...]`: close the bracket region, then
 /// return the value (the `Return` arm's exact completion).
 #[inline]
-fn op_sub_end_return(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-) -> Result<()> {
+fn op_sub_end_return(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<()> {
     op_sub_end(interp, code, st);
     let v = st.pop_val();
     Err(Error::ret(Some(v)))
@@ -3033,11 +3115,7 @@ fn op_sub_end_call(
 
 /// `[SubEnd, Add]` — close the bracket region, then add.
 #[inline]
-fn op_sub_end_add(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-) -> Result<()> {
+fn op_sub_end_add(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<()> {
     op_sub_end(interp, code, st);
     arith(st, '+')
 }
@@ -3096,12 +3174,7 @@ fn op_foreach_next_close(
 /// `IncrLocal`'s value, without the stack push — the fused
 /// `IncrLocal + Pop` arm consumes it directly.
 #[inline]
-fn incr_local_value(
-    interp: &mut Interp,
-    code: &ByteCode,
-    slot: u32,
-    amount: i64,
-) -> Result<Value> {
+fn incr_local_value(interp: &mut Interp, code: &ByteCode, slot: u32, amount: i64) -> Result<Value> {
     let slot = slot as usize;
     // Same fallback ladder as IncrVar: slot fast path, then the name fast
     // path (degraded frames), then the real `incr`, which owns creation
@@ -3165,9 +3238,16 @@ fn incr_local_local_value(
             return Ok(v);
         }
     }
-    let name = code.locals().get(slot as usize).map(String::as_str).unwrap_or("");
+    let name = code
+        .locals()
+        .get(slot as usize)
+        .map(String::as_str)
+        .unwrap_or("");
     interp.error_state.set_err_code_raised(false);
-    super::commands::misc::cmd_incr(interp, &[Value::from_str("incr"), Value::from_str(name), amount])
+    super::commands::misc::cmd_incr(
+        interp,
+        &[Value::from_str("incr"), Value::from_str(name), amount],
+    )
 }
 
 #[inline]
@@ -3412,11 +3492,7 @@ fn lappend_var_impl(
     }) {
         return Ok(v);
     }
-    let args = [
-        Value::from_str("lappend"),
-        Value::from_str(name),
-        value,
-    ];
+    let args = [Value::from_str("lappend"), Value::from_str(name), value];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
     interp.error_state.set_err_code_raised(false);
@@ -3558,11 +3634,7 @@ fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16
         interp.top_flush();
         interp.top_invalidate();
     }
-    let args = [
-        Value::from_str("lappend"),
-        Value::from_str(name),
-        value,
-    ];
+    let args = [Value::from_str("lappend"), Value::from_str(name), value];
     // dispatch's builtin arm resets first (fresh error state); the
     // fallback owns its errors the same way.
     interp.error_state.set_err_code_raised(false);
@@ -3805,7 +3877,9 @@ fn op_foreach_end(st: &mut VmState) {
 fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if std::env::var_os("RTCL_X13_DBG").is_some() {
         let l = st.loops.last();
-        let (_cs, _ce, _bl) = l.map(|x| (x.cond_start, x.cond_end, x.bodies_len)).unwrap_or((0,0,0));
+        let (_cs, _ce, _bl) = l
+            .map(|x| (x.cond_start, x.cond_end, x.bodies_len))
+            .unwrap_or((0, 0, 0));
     }
     // X13/for-6.17（条件域外传律——oracle `for {} {[break]} {} {}` =
     // catch 3）：折叠 break 在**条件域** raise = 信号外传（体/next 位
@@ -3819,7 +3893,11 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if interp.cmd.loopctl_redefined {
         interp.dispatch_values(&[Value::from_str("break")])?;
     }
-    match st.loops.last().map(|l| (l.bodies_len, l.stack_len, l.owner, l.brk)) {
+    match st
+        .loops
+        .last()
+        .map(|l| (l.bodies_len, l.stack_len, l.owner, l.brk))
+    {
         Some((bodies_len, stack_len, owner, brk)) => {
             truncate_regions(interp, st, bodies_len);
             st.stack.truncate(stack_len);
@@ -3872,7 +3950,11 @@ fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if interp.cmd.loopctl_redefined {
         interp.dispatch_values(&[Value::from_str("continue")])?;
     }
-    match st.loops.last().map(|l| (l.bodies_len, l.stack_len, l.owner, l.cont)) {
+    match st
+        .loops
+        .last()
+        .map(|l| (l.bodies_len, l.stack_len, l.owner, l.cont))
+    {
         Some((bodies_len, stack_len, owner, cont)) => {
             truncate_regions(interp, st, bodies_len);
             st.stack.truncate(stack_len);
@@ -3942,7 +4024,12 @@ fn op_begin_cmd(
     // 移至命令实际分派完成后的 dispatch 后置点（oracle NRCommand
     // post-command 律）与 64-instruction 节拍（exec_inner），不在
     // 命令执行前预检——否则回调触发早一命令（interp-34.4/34.7）。
-    if code.sites.get(site_idx as usize).map(|s| s.count_cmd).unwrap_or(true) {
+    if code
+        .sites
+        .get(site_idx as usize)
+        .map(|s| s.count_cmd)
+        .unwrap_or(true)
+    {
         interp.cmd_count += 1;
     }
     // 删除后武装查（oracle TEBC checkInterp 非局部返回再武装 +
@@ -4030,7 +4117,10 @@ fn op_concat(st: &mut VmState, n: u16) {
     let n = n as usize;
     let from = st.stack.len() - n;
     if concat_dbg_enabled() {
-        let pieces: Vec<String> = st.stack[from..].iter().map(|v| format!("{:?}", v.as_str())).collect();
+        let pieces: Vec<String> = st.stack[from..]
+            .iter()
+            .map(|v| format!("{:?}", v.as_str()))
+            .collect();
         eprintln!("[dbg-concat] n={} from={} pieces={:?}", n, from, pieces);
     }
     let out = Value::concat_values(&st.stack[from..]);
@@ -4077,8 +4167,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         // float_value renders Tcl-exact (expr-52.x precision rules), not
         // Rust's default float formatting.
         OpCode::PushFloat(f) => {
-            st.stack
-                .push(crate::types::expr_funcs::float_value(*f));
+            st.stack.push(crate::types::expr_funcs::float_value(*f));
         }
         OpCode::PushTrue => st.stack.push(Value::from_bool(true)),
         OpCode::PushFalse => st.stack.push(Value::from_bool(false)),
@@ -4140,11 +4229,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 // The name is only needed on the fallback path — keep the
                 // hot path free of the per-iteration String materialization.
                 let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-                let args = [
-                    Value::from_str("lappend"),
-                    Value::from_str(name),
-                    value,
-                ];
+                let args = [Value::from_str("lappend"), Value::from_str(name), value];
                 let v = super::commands::list::cmd_lappend(interp, &args)?;
                 st.stack.push(v);
             }
@@ -4307,7 +4392,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 }
             }
         }
-                OpCode::EvalExprCond => {
+        OpCode::EvalExprCond => {
             // 条件语境（if/elseif/while/for 的 jumpFalse 操作数）：不做
             // 结果规范化——tclsh 的转换先行（C16 9.1 钉形）。
             // 注（coro-suspend 批）：括号词中段挂起（coroutine-12.1 的
@@ -4320,9 +4405,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let v = interp.eval_expr_cond(expr.as_str())?;
             st.stack.push(v);
         }
-        OpCode::ExprFoldError(op, a, b) => {
-            op_expr_fold_error(interp, code, st, *op, *a, *b)?
-        }
+        OpCode::ExprFoldError(op, a, b) => op_expr_fold_error(interp, code, st, *op, *a, *b)?,
         OpCode::EvalExpr => {
             let expr = st.pop_val();
             let v = interp.eval_expr(expr.as_str())?;
@@ -4364,9 +4447,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::BeginCmdPushConst(site, idx) => {
             op_begin_cmd_push_const(interp, code, st, *site, *idx)?
         }
-        OpCode::SubEndStoreLocalPop(slot) => {
-            op_sub_end_store_local_pop(interp, code, st, *slot)?
-        }
+        OpCode::SubEndStoreLocalPop(slot) => op_sub_end_store_local_pop(interp, code, st, *slot)?,
         OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx)?,
         OpCode::SubEndReturn => op_sub_end_return(interp, code, st)?,
         OpCode::SwapToNextMark => op_swap_to_next_mark(interp, code, st),
@@ -4386,12 +4467,20 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::ForeachNextClose(info, body) => {
             op_foreach_next_close(interp, code, st, *info, *body)?
         }
-        OpCode::SlotSetAddSS { set_site, expr_site, a, b, dst } => {
-            op_slot_set_add_ss(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?
-        }
-        OpCode::VarSetAddVV { set_site, expr_site, a, b, dst } => {
-            op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?
-        }
+        OpCode::SlotSetAddSS {
+            set_site,
+            expr_site,
+            a,
+            b,
+            dst,
+        } => op_slot_set_add_ss(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?,
+        OpCode::VarSetAddVV {
+            set_site,
+            expr_site,
+            a,
+            b,
+            dst,
+        } => op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?,
         OpCode::PushConstSubMark(idx) => op_push_const_sub_mark(interp, st, code, *idx),
         OpCode::SubMarkBeginCmd(site) => op_sub_mark_begin_cmd(interp, code, st, *site)?,
         OpCode::ExprMarkBeginPushConst(site, idx) => {
@@ -4448,13 +4537,11 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         }
         OpCode::Eq => {
             let (a, b) = pop_pair(st);
-            st.stack
-                .push(crate::types::expr_ops::op_eq(&a, &b));
+            st.stack.push(crate::types::expr_ops::op_eq(&a, &b));
         }
         OpCode::Ne => {
             let (a, b) = pop_pair(st);
-            st.stack
-                .push(crate::types::expr_ops::op_ne(&a, &b));
+            st.stack.push(crate::types::expr_ops::op_ne(&a, &b));
         }
         OpCode::Lt => rel(st, "<")?,
         OpCode::Gt => rel(st, ">")?,
@@ -4462,13 +4549,11 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::Ge => rel(st, ">=")?,
         OpCode::StrEq => {
             let (a, b) = pop_pair(st);
-            st.stack
-                .push(crate::types::expr_ops::op_str_eq(&a, &b));
+            st.stack.push(crate::types::expr_ops::op_str_eq(&a, &b));
         }
         OpCode::StrNe => {
             let (a, b) = pop_pair(st);
-            st.stack
-                .push(crate::types::expr_ops::op_str_ne(&a, &b));
+            st.stack.push(crate::types::expr_ops::op_str_ne(&a, &b));
         }
         OpCode::BitAnd => bits(st, '&')?,
         OpCode::BitOr => bits(st, '|')?,
@@ -4541,22 +4626,16 @@ fn foreach_bind(
                     let name = code.get_const(t.name_idx).unwrap_or("");
                     if let Err(e) = interp.set_var(name, v.clone()) {
                         if interp.err_is_error(&e) {
-                            super::commands::list::set_error_code(
-                                interp,
-                                ec::TCL_WRITE_VARNAME,
-                            );
+                            super::commands::list::set_error_code(interp, ec::TCL_WRITE_VARNAME);
                             if info.framed {
                                 // FRAMED unit: the dispatched foreach's
                                 // decoration rides between the message
                                 // and the command frame (tclsh top-level
                                 // shape).
                                 let what = if info.lmap { "lmap" } else { "foreach" };
-// perf-lint:expect(PERF012, reason = "cold error decoration")
-                                let deco = format!(
-                                    "\n    (setting {} loop variable \"{}\")",
-                                    what,
-                                    name
-                                );
+                                // perf-lint:expect(PERF012, reason = "cold error decoration")
+                                let deco =
+                                    format!("\n    (setting {} loop variable \"{}\")", what, name);
                                 if interp.error_state.info_is_none() {
                                     interp.error_state.set_err_info(Some(e.message_text()));
                                 }
@@ -4736,12 +4815,20 @@ fn dispatch_site(
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
             let (def, ens_def) = match &target {
-                super::ResolvedCmd::Proc(key_id) => {
-                    (interp.cmd.proc_get(interp.syms.borrow().get(*key_id)).cloned(), None)
-                }
-                super::ResolvedCmd::Ensemble(key_id) => {
-                    (None, interp.cmd.ensemble_get(interp.syms.borrow().get(*key_id)).cloned())
-                }
+                super::ResolvedCmd::Proc(key_id) => (
+                    interp
+                        .cmd
+                        .proc_get(interp.syms.borrow().get(*key_id))
+                        .cloned(),
+                    None,
+                ),
+                super::ResolvedCmd::Ensemble(key_id) => (
+                    None,
+                    interp
+                        .cmd
+                        .ensemble_get(interp.syms.borrow().get(*key_id))
+                        .cloned(),
+                ),
                 _ => (None, None),
             };
             if let Some(slots) = &st.cmd_sites {
@@ -5024,12 +5111,11 @@ mod sub_inline_tests {
             )
             .unwrap();
         interp.eval("catch {t} m").unwrap();
-        let info = interp
-            .eval("set ::errorInfo")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert!(info.contains("error \"boom\""), "inner frame missing: {info}");
+        let info = interp.eval("set ::errorInfo").unwrap().as_str().to_string();
+        assert!(
+            info.contains("error \"boom\""),
+            "inner frame missing: {info}"
+        );
         assert!(
             info.contains("(procedure \"t\" line 4)"),
             "procedure frame missing: {info}"
@@ -5058,7 +5144,10 @@ mod sub_inline_tests {
         assert!(r.is_err());
         let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [nosuch a]"));
+        assert_eq!(
+            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
+            Some("set x [nosuch a]")
+        );
 
         // Nested: the outermost bracket's deferral wins.
         let mut interp = Interp::new();
@@ -5075,8 +5164,14 @@ mod sub_inline_tests {
         // Brackets as expression operands compile inline — values agree
         // with the tree-walk, including nesting and the fib recursion.
         assert_eq!(ev("set a [expr {[expr {6 * 7}] + 1}]; set a"), "43");
-        assert_eq!(ev("proc f x { expr {$x + 10} }; set d [expr {[f 5] + [f 6]}]; set d"), "31");
-        assert_eq!(ev("proc f x { expr {$x + 10} }; set e [expr {-[f 6]}]; set e"), "-16");
+        assert_eq!(
+            ev("proc f x { expr {$x + 10} }; set d [expr {[f 5] + [f 6]}]; set d"),
+            "31"
+        );
+        assert_eq!(
+            ev("proc f x { expr {$x + 10} }; set e [expr {-[f 6]}]; set e"),
+            "-16"
+        );
         assert_eq!(
             ev("proc h {} { list 1 2 }; set i [expr {[llength [h]] == 2}]; set i"),
             "1"
@@ -5106,11 +5201,20 @@ mod sub_inline_tests {
         let mut interp = Interp::new();
         let r = interp.eval("expr {[nosuch a]}");
         assert!(r.is_err());
-        assert_eq!(r.unwrap_err().message_text(), "invalid command name \"nosuch\"");
+        assert_eq!(
+            r.unwrap_err().message_text(),
+            "invalid command name \"nosuch\""
+        );
         let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("expr {[nosuch a]}"));
+        assert!(
+            !info.contains("expr {[nosuch a]}"),
+            "no expr frame in {info}"
+        );
+        assert_eq!(
+            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
+            Some("expr {[nosuch a]}")
+        );
 
         // Mixed: word bracket defers, and the expr inside it does too.
         let mut interp = Interp::new();
@@ -5118,8 +5222,14 @@ mod sub_inline_tests {
         assert!(r.is_err());
         let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert!(!info.contains("expr {[nosuch a]}"), "no expr frame in {info}");
-        assert_eq!(interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()), Some("set x [expr {[nosuch a]}]"));
+        assert!(
+            !info.contains("expr {[nosuch a]}"),
+            "no expr frame in {info}"
+        );
+        assert_eq!(
+            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
+            Some("set x [expr {[nosuch a]}]")
+        );
 
         // Transparent-body suppression: `if`'s body error adds no if frame
         // and no enclosing expr frame.
@@ -5130,7 +5240,10 @@ mod sub_inline_tests {
         let info = interp.error_state.take_info().unwrap_or_default();
         assert!(info.contains("\"error mid\""), "inner frame in {info}");
         assert!(!info.contains("expr {1 +"), "no expr frame: {info}");
-        assert!(!info.contains("\"if {1} {error mid}\""), "no if frame: {info}");
+        assert!(
+            !info.contains("\"if {1} {error mid}\""),
+            "no if frame: {info}"
+        );
     }
 
     #[test]
@@ -5144,7 +5257,10 @@ mod sub_inline_tests {
             "proc b1 {} {\n    if {0} { puts a } else { nosuch }\n}\ncatch {b1} m\nset ::errorInfo",
         );
         let info = r.unwrap().as_str().to_string();
-        assert!(info.contains("(procedure \"b1\" line 2)"), "line 2 in {info}");
+        assert!(
+            info.contains("(procedure \"b1\" line 2)"),
+            "line 2 in {info}"
+        );
         assert!(info.contains("\"nosuch\""), "inner frame in {info}");
     }
 
@@ -5166,8 +5282,14 @@ mod sub_inline_tests {
         ));
         let info = r.unwrap().as_str().to_string();
         assert!(info.contains("\"nosuch $n\""), "inner frame: {info}");
-        assert!(!info.contains("\"expr {[nosuch $n]}\""), "no inner expr frame: {info}");
-        assert!(!info.contains("\"expr {[expr"), "no outer expr frame: {info}");
+        assert!(
+            !info.contains("\"expr {[nosuch $n]}\""),
+            "no inner expr frame: {info}"
+        );
+        assert!(
+            !info.contains("\"expr {[expr"),
+            "no outer expr frame: {info}"
+        );
     }
 
     #[test]
@@ -5208,7 +5330,9 @@ mod foreach_inline_tests {
         // (message, errorCode, errorInfo) of the caught error.
         let mut interp = Interp::new();
         let r = interp
-            .eval(&format!("catch {{{script}}} m; list $m $::errorCode $::errorInfo"))
+            .eval(&format!(
+                "catch {{{script}}} m; list $m $::errorCode $::errorInfo"
+            ))
             .unwrap();
         let list = r.as_list().unwrap();
         (
@@ -5277,10 +5401,7 @@ mod foreach_inline_tests {
             ",,",
         );
         // return unwinds the proc with its value.
-        assert_eq!(
-            ev("proc p {} { foreach i {1 2} { return $i } }; p"),
-            "1",
-        );
+        assert_eq!(ev("proc p {} { foreach i {1 2} { return $i } }; p"), "1",);
     }
 
     #[test]
@@ -5314,25 +5435,35 @@ mod foreach_inline_tests {
     fn test_foreach_inline_error_framing() {
         // Compiled shape (probed tclsh): the body error names no foreach
         // frame — innermost command frame + absolute procedure line.
-        let (m, _c, info) = caught(
-            "proc p {} {\n    foreach x {1 2 3} {\n        nosuchcmd\n    }\n}\np",
-        );
+        let (m, _c, info) =
+            caught("proc p {} {\n    foreach x {1 2 3} {\n        nosuchcmd\n    }\n}\np");
         assert_eq!(m, "invalid command name \"nosuchcmd\"");
         assert!(info.contains("\"nosuchcmd\""), "inner frame in {info}");
-        assert!(info.contains("(procedure \"p\" line 3)"), "absolute line in {info}");
+        assert!(
+            info.contains("(procedure \"p\" line 3)"),
+            "absolute line in {info}"
+        );
         assert!(!info.contains("\"foreach\" body"), "no body frame: {info}");
         assert!(!info.contains("\"foreach x"), "no foreach frame: {info}");
 
         // Var-write failure in compiled context: PLAIN (no decoration) but
         // with the foreach command's harness frame + TCL WRITE VARNAME.
-        let (m, c, info) = caught(
-            "proc p {} {\n    set a(0) 44\n    foreach a {1 2 3} { set x 1 }\n}\np",
-        );
+        let (m, c, info) =
+            caught("proc p {} {\n    set a(0) 44\n    foreach a {1 2 3} { set x 1 }\n}\np");
         assert_eq!(m, "can't set \"a\": variable is array");
         assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(info.contains("\"foreach a {1 2 3} { set x 1 }\""), "cmd frame in {info}");
-        assert!(info.contains("(procedure \"p\" line 3)"), "line 3 in {info}");
-        assert!(!info.contains("(setting foreach loop variable"), "no decoration: {info}");
+        assert!(
+            info.contains("\"foreach a {1 2 3} { set x 1 }\""),
+            "cmd frame in {info}"
+        );
+        assert!(
+            info.contains("(procedure \"p\" line 3)"),
+            "line 3 in {info}"
+        );
+        assert!(
+            !info.contains("(setting foreach loop variable"),
+            "no decoration: {info}"
+        );
     }
 
     #[test]
@@ -5342,12 +5473,21 @@ mod foreach_inline_tests {
         let (m, c, info) = caught("unset -nocomplain a; set a(0) 44; foreach a {1 2 3} {}");
         assert_eq!(m, "can't set \"a\": variable is array");
         assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(info.contains("(setting foreach loop variable \"a\")"), "decoration in {info}");
+        assert!(
+            info.contains("(setting foreach loop variable \"a\")"),
+            "decoration in {info}"
+        );
 
         let (m, _c, info) = caught("foreach i {1 2 3} { nosuchcmd }");
         assert_eq!(m, "invalid command name \"nosuchcmd\"");
-        assert!(info.contains("(\"foreach\" body line 1)"), "exit frame in {info}");
-        assert!(info.contains("\"foreach i {1 2 3} { nosuchcmd }\""), "harness in {info}");
+        assert!(
+            info.contains("(\"foreach\" body line 1)"),
+            "exit frame in {info}"
+        );
+        assert!(
+            info.contains("\"foreach i {1 2 3} { nosuchcmd }\""),
+            "harness in {info}"
+        );
     }
 
     #[test]
@@ -5357,17 +5497,29 @@ mod foreach_inline_tests {
         let (m, c, info) = caught("unset -nocomplain a; set a(0) 44; lmap a {1 2 3} {set x 1}");
         assert_eq!(m, "can't set \"a\": variable is array");
         assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(info.contains("(setting lmap loop variable \"a\")"), "decoration in {info}");
+        assert!(
+            info.contains("(setting lmap loop variable \"a\")"),
+            "decoration in {info}"
+        );
 
         let (m, _c, info) = caught("lmap i {1 2 3} { nosuchcmd }");
         assert_eq!(m, "invalid command name \"nosuchcmd\"");
-        assert!(info.contains("(\"lmap\" body line 1)"), "exit frame in {info}");
-        assert!(info.contains("\"lmap i {1 2 3} { nosuchcmd }\""), "harness in {info}");
+        assert!(
+            info.contains("(\"lmap\" body line 1)"),
+            "exit frame in {info}"
+        );
+        assert!(
+            info.contains("\"lmap i {1 2 3} { nosuchcmd }\""),
+            "harness in {info}"
+        );
 
         // A level-2 break escapes the dispatched lmap (catch sees 2), and
         // the multi-line body frame counts body-relative lines.
         let (_m, _c, info) = caught("lmap i {1 2} {\n    set t $i\n    nosuchcmd2\n}");
-        assert!(info.contains("(\"lmap\" body line 3)"), "body-relative line in {info}");
+        assert!(
+            info.contains("(\"lmap\" body line 3)"),
+            "body-relative line in {info}"
+        );
     }
 
     #[test]
@@ -5405,14 +5557,20 @@ mod foreach_inline_tests {
             .eval("proc p {} { foreach i {1} \"nosuchcmd\" }\ncatch {p} m\nset ::errorInfo")
             .unwrap();
         let info = r.as_str();
-        assert!(info.contains("(\"foreach\" body line 1)"), "dispatched shape: {info}");
+        assert!(
+            info.contains("(\"foreach\" body line 1)"),
+            "dispatched shape: {info}"
+        );
         // A body from a variable: dispatched as well.
         let mut interp = Interp::new();
         let r = interp
             .eval("proc p {b} { foreach i {1} $b }\ncatch {p nosuchcmd} m\nset ::errorInfo")
             .unwrap();
         let info = r.as_str();
-        assert!(info.contains("(\"foreach\" body line 1)"), "var body dispatched: {info}");
+        assert!(
+            info.contains("(\"foreach\" body line 1)"),
+            "var body dispatched: {info}"
+        );
     }
 
     #[test]
@@ -5465,7 +5623,10 @@ mod foreach_inline_tests {
             ev("apply {{x} { set r {}; foreach i $x { lappend r [expr {$i * 2}] }; return $r }} {1 2 3}"),
             "2 4 6",
         );
-        assert_eq!(ev("apply {{} { lmap i {1 2 3} { expr {$i * $i} } }}"), "1 4 9");
+        assert_eq!(
+            ev("apply {{} { lmap i {1 2 3} { expr {$i * $i} } }}"),
+            "1 4 9"
+        );
         assert_eq!(ev("apply {{a {b 10}} { expr {$a + $b} }} 5"), "15");
         assert_eq!(ev("apply {{args} { llength $args }} a b c"), "3");
         // The lambda boundary frame survives compilation.
@@ -5498,7 +5659,11 @@ mod foreach_inline_tests {
                 "catch {a} m\nset ::errorInfo\n",
             ))
             .unwrap();
-        assert!(r.as_str().contains("(\"foreach\" body line 1)"), "nested-unit dispatched: {}", r.as_str());
+        assert!(
+            r.as_str().contains("(\"foreach\" body line 1)"),
+            "nested-unit dispatched: {}",
+            r.as_str()
+        );
 
         let mut interp = Interp::new();
         let r = interp
@@ -5509,10 +5674,15 @@ mod foreach_inline_tests {
             .unwrap();
         let info = r.as_str();
         assert!(info.contains("\"nosuchcmd\""), "inner frame in {info}");
-        assert!(!info.contains("\"foreach\" body"), "same-unit compiled: {info}");
-        assert!(info.contains("(procedure \"b\" line 1)"), "abs line in {info}");
+        assert!(
+            !info.contains("\"foreach\" body"),
+            "same-unit compiled: {info}"
+        );
+        assert!(
+            info.contains("(procedure \"b\" line 1)"),
+            "abs line in {info}"
+        );
     }
-
 }
 
 #[cfg(test)]
@@ -5536,10 +5706,16 @@ mod slot_locals_tests {
 
     #[test]
     fn test_slot_basics() {
-        assert_both("proc p {a b} { set c [expr {$a + $b}] ; incr c ; return $c }; p 1 2", "4");
+        assert_both(
+            "proc p {a b} { set c [expr {$a + $b}] ; incr c ; return $c }; p 1 2",
+            "4",
+        );
         assert_both("proc q {} { set x 5; set x }; q", "5");
         assert_both("proc r {a} { set a 9; return $a }; r 1", "9");
-        assert_both("proc s {x args} { return $x|[llength $args] }; s 1 2 3", "1|2");
+        assert_both(
+            "proc s {x args} { return $x|[llength $args] }; s 1 2 3",
+            "1|2",
+        );
         assert_both("proc d {a {b 7}} { return $a+$b }; d 1", "1+7");
     }
 
@@ -5573,10 +5749,7 @@ mod slot_locals_tests {
         assert_both("proc a {} { set v 1; unset v; set v 2; return $v }; a", "2");
         // info exists sees slot state.
         assert_both("proc e {x} { return [info exists x] }; e 1", "1");
-        assert_both(
-            "proc e2 {x} { unset x; return [info exists x] }; e2 1",
-            "0",
-        );
+        assert_both("proc e2 {x} { unset x; return [info exists x] }; e2 1", "0");
         // expr reads the slot (loop-condition shape).
         assert_both(
             "proc w {} { set i 0; while {$i < 4} { incr i }; return $i }; w",
@@ -5612,20 +5785,17 @@ mod slot_locals_tests {
             "proc p {} { set g2 3; global g2 }; catch {p} m; set m",
             "variable \"g2\" already exists",
         );
-        assert_both(
-            "proc p {} { global g3; set g3 3; return $g3 }; p",
-            "3",
-        );
+        assert_both("proc p {} { global g3; set g3 3; return $g3 }; p", "3");
     }
 
     #[test]
     fn test_slot_degrade_array() {
-        assert_both(
-            "proc p {} { set a(0) x; return [array exists a] }; p",
-            "1",
-        );
+        assert_both("proc p {} { set a(0) x; return [array exists a] }; p", "1");
         // Element read/write through the map after array-ification.
-        assert_both("proc p {} { set a(0) 1; set a(1) 2; return $a(0)$a(1) }; p", "12");
+        assert_both(
+            "proc p {} { set a(0) 1; set a(1) 2; return $a(0)$a(1) }; p",
+            "12",
+        );
     }
 
     #[test]
@@ -5642,10 +5812,7 @@ mod slot_locals_tests {
             "proc p {a b} { set loc1 1; set loc2 2; lsort [info locals] }; p 1 2",
             "a b loc1 loc2",
         );
-        assert_both(
-            "proc p {z} { set w 9; lsort [info vars] }; p 5",
-            "w z",
-        );
+        assert_both("proc p {z} { set w 9; lsort [info vars] }; p 5", "w z");
         assert_both(
             "proc p {q} { set inner 3; info frame 0 }; p 9",
             // X15（oracle 键序钉形 2026-12-07）：dict 序 = type proc
@@ -5759,7 +5926,8 @@ p 1";
         assert_eq!(m.as_str(), "invalid command name \"incr\"");
         // 缓存条目已被重编译产物换入（epoch 对齐当前代）。
         let recompiled = interp
-            .cc.bytecode_cache
+            .cc
+            .bytecode_cache
             .get("incr x 3")
             .expect("unit stays cached");
         assert_eq!(recompiled.epoch, interp.tier1_epoch);
@@ -5781,9 +5949,13 @@ p 1";
             .unwrap();
         let epoch = interp.tier1_epoch;
         assert!(epoch > 0);
-        assert_eq!(interp.eval("set y 0; incr y 5; set y").unwrap().as_str(), "5");
+        assert_eq!(
+            interp.eval("set y 0; incr y 5; set y").unwrap().as_str(),
+            "5"
+        );
         let unit = interp
-            .cc.bytecode_cache
+            .cc
+            .bytecode_cache
             .get("set y 0; incr y 5; set y")
             .expect("eval unit cached");
         assert_eq!(unit.epoch, epoch, "fresh unit stamped with current epoch");
@@ -5861,10 +6033,7 @@ set acc
 
     #[test]
     fn test_slot_statics_stay_name_keyed() {
-        assert_both(
-            "proc p {} { set c 5; return $c }; p",
-            "5",
-        );
+        assert_both("proc p {} { set c 5; return $c }; p", "5");
     }
 
     #[test]
@@ -6069,7 +6238,10 @@ impl Interp {
                                 || self.cmd.alias_contains(&key)
                                 || self.cmd.ensemble_contains(&key)
                                 || self.sub.hidden_cmds.contains_key(&key)
-                                || !match (self.cmd.builtin_get(&key), self.canonical_builtin_fn(&key)) {
+                                || !match (
+                                    self.cmd.builtin_get(&key),
+                                    self.canonical_builtin_fn(&key),
+                                ) {
                                     (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
                                     (None, None) => true,
                                     _ => false,
@@ -6158,14 +6330,22 @@ mod classification_golden {
             O::VarExists(29),
             O::PushFrame(30),
             O::PopFrame,
-            O::UpVar { level: 31, src: 32, dst: 33 },
+            O::UpVar {
+                level: 31,
+                src: 32,
+                dst: 33,
+            },
             O::Global(34),
             O::Jump(35),
             O::JumpTrue(36),
             O::JumpFalse(37),
             O::LoopEnter { cont: 38, brk: 39 },
             O::LoopExit,
-            O::ForeachStart { info: 40, next: 41, end: 42 },
+            O::ForeachStart {
+                info: 40,
+                next: 41,
+                end: 42,
+            },
             O::ForeachNext { info: 43, body: 44 },
             O::ForeachCollect,
             O::ForeachEnd,
@@ -6228,12 +6408,24 @@ mod classification_golden {
             O::StrIndex,
             O::ExpandList,
             O::ExpandMark,
-            O::Call { cmd_id: 94, argc: 95 },
-            O::CallExpand { cmd_id: 96, argc: 97 },
+            O::Call {
+                cmd_id: 94,
+                argc: 95,
+            },
+            O::CallExpand {
+                cmd_id: 96,
+                argc: 97,
+            },
             O::DynCall { argc: 98 },
             O::DynCallExpand { argc: 99 },
-            O::CallProc { proc_id: 100, argc: 101 },
-            O::TailCallProc { proc_id: 102, argc: 103 },
+            O::CallProc {
+                proc_id: 100,
+                argc: 101,
+            },
+            O::TailCallProc {
+                proc_id: 102,
+                argc: 103,
+            },
             O::EvalScript,
             O::EvalExpr,
             O::CatchStart(104),
@@ -6253,15 +6445,30 @@ mod classification_golden {
             O::ForNextIncrLocal(120, 121, -122, 123),
             O::ForNextIncrVar(124, 125, -126, 127),
             O::ForeachNextClose(128, 129),
-            O::SlotSetAddSS { set_site: 130, expr_site: 131, a: 132, b: 133, dst: 134 },
-            O::VarSetAddVV { set_site: 135, expr_site: 136, a: 137, b: 138, dst: 139 },
+            O::SlotSetAddSS {
+                set_site: 130,
+                expr_site: 131,
+                a: 132,
+                b: 133,
+                dst: 134,
+            },
+            O::VarSetAddVV {
+                set_site: 135,
+                expr_site: 136,
+                a: 137,
+                b: 138,
+                dst: 139,
+            },
             O::PushConstSubMark(140),
             O::SubMarkBeginCmd(141),
             O::ExprMarkBeginPushConst(142, 143),
             O::SubSlotImm(144, -145),
             O::SubSlotSlot(146, 147),
             O::SubEndDynCall(148),
-            O::SubEndCall { cmd_id: 149, argc: 150 },
+            O::SubEndCall {
+                cmd_id: 149,
+                argc: 150,
+            },
             O::SubEndAdd,
             O::IncrVarStack(151),
             O::SubEndIncrVarStack(152),
@@ -6273,7 +6480,6 @@ mod classification_golden {
             O::SubEnd,
             O::ExprMark,
             O::Nop,
-        
         ]
     }
 

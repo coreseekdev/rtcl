@@ -38,7 +38,10 @@ fn test_tab_formfeed_separators() {
     let cmds = parse("set\tx\t1").unwrap();
     assert_eq!(cmds.len(), 1);
     assert_eq!(cmds[0].words.len(), 3);
-    match &cmds[0].words[0] { Word::Literal(s) => assert_eq!(s, "set"), w => panic!("{:?}", w) }
+    match &cmds[0].words[0] {
+        Word::Literal(s) => assert_eq!(s, "set"),
+        w => panic!("{:?}", w),
+    }
 }
 
 /// Nested command substitution: `[a [b c]]`.
@@ -48,7 +51,11 @@ fn test_nested_cmd_sub() {
     assert_eq!(cmds.len(), 1);
     match &cmds[0].words[2] {
         Word::CommandSub(s) => {
-            assert!(s.contains("[expr 1]"), "should contain nested cmd sub: {:?}", s);
+            assert!(
+                s.contains("[expr 1]"),
+                "should contain nested cmd sub: {:?}",
+                s
+            );
         }
         w => panic!("expected CommandSub, got {:?}", w),
     }
@@ -72,7 +79,10 @@ fn test_multiple_vars_in_quoted() {
     let cmds = parse("set x \"$a $b $c\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            let var_count = parts.iter().filter(|w| matches!(w, Word::VarRef(_))).count();
+            let var_count = parts
+                .iter()
+                .filter(|w| matches!(w, Word::VarRef(_)))
+                .count();
             assert_eq!(var_count, 3, "should have 3 VarRefs: {:?}", parts);
         }
         w => panic!("expected Concat with vars, got {:?}", w),
@@ -85,14 +95,25 @@ fn test_var_in_bare_context() {
     let cmds = parse("set x foo${bar}baz").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(n) if n == "bar")),
-                "should contain VarRef(bar): {:?}", parts);
-            let lits: String = parts.iter().filter_map(|w| match w {
-                Word::Literal(s) => Some(s.as_str()),
-                _ => None,
-            }).collect();
-            assert!(lits.contains("foo") && lits.contains("baz"),
-                "should contain foo and baz: {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::VarRef(n) if n == "bar")),
+                "should contain VarRef(bar): {:?}",
+                parts
+            );
+            let lits: String = parts
+                .iter()
+                .filter_map(|w| match w {
+                    Word::Literal(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                lits.contains("foo") && lits.contains("baz"),
+                "should contain foo and baz: {:?}",
+                parts
+            );
         }
         w => panic!("expected Concat, got {:?}", w),
     }
@@ -104,8 +125,13 @@ fn test_cmd_sub_in_bare_context() {
     let cmds = parse("set v x[cmd]y").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(s) if s == "cmd")),
-                "should contain CommandSub(cmd): {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::CommandSub(s) if s == "cmd")),
+                "should contain CommandSub(cmd): {:?}",
+                parts
+            );
         }
         w => panic!("expected Concat, got {:?}", w),
     }
@@ -117,8 +143,11 @@ fn test_expand_variable() {
     let cmds = parse("cmd {*}$var").unwrap();
     match &cmds[0].words[1] {
         Word::Expand(inner) => {
-            assert!(matches!(inner.as_ref(), Word::VarRef(n) if n == "var"),
-                "expand should contain VarRef: {:?}", inner);
+            assert!(
+                matches!(inner.as_ref(), Word::VarRef(n) if n == "var"),
+                "expand should contain VarRef: {:?}",
+                inner
+            );
         }
         w => panic!("expected Expand(VarRef), got {:?}", w),
     }
@@ -130,8 +159,11 @@ fn test_expand_cmd_sub() {
     let cmds = parse("cmd {*}[list a b]").unwrap();
     match &cmds[0].words[1] {
         Word::Expand(inner) => {
-            assert!(matches!(inner.as_ref(), Word::CommandSub(_)),
-                "expand should contain CommandSub: {:?}", inner);
+            assert!(
+                matches!(inner.as_ref(), Word::CommandSub(_)),
+                "expand should contain CommandSub: {:?}",
+                inner
+            );
         }
         w => panic!("expected Expand(CommandSub), got {:?}", w),
     }
@@ -207,7 +239,11 @@ fn test_triple_dollar() {
 #[test]
 fn test_dollar_open_brace_no_close() {
     let result = parse("set x ${");
-    assert!(result.is_err(), "should error on unclosed ${{ : {:?}", result);
+    assert!(
+        result.is_err(),
+        "should error on unclosed ${{ : {:?}",
+        result
+    );
 }
 
 /// Missing close bracket in command substitution.
@@ -221,7 +257,11 @@ fn test_missing_close_bracket() {
 #[test]
 fn test_missing_close_brace() {
     let result = parse("set x {hello");
-    assert!(result.is_err(), "should error on unclosed brace: {:?}", result);
+    assert!(
+        result.is_err(),
+        "should error on unclosed brace: {:?}",
+        result
+    );
 }
 
 /// Missing close quote.
@@ -291,7 +331,12 @@ fn test_backslash_newline_line_continuation() {
 fn test_backslash_newline_as_separator() {
     let cmds = parse("list abc\\\n\t123").unwrap();
     assert_eq!(cmds.len(), 1);
-    assert_eq!(cmds[0].words.len(), 3, "should have 3 words: {:?}", cmds[0].words);
+    assert_eq!(
+        cmds[0].words.len(),
+        3,
+        "should have 3 words: {:?}",
+        cmds[0].words
+    );
     match &cmds[0].words[1] {
         Word::Literal(s) => assert_eq!(s, "abc"),
         w => panic!("expected Literal(abc), got {:?}", w),
@@ -441,8 +486,11 @@ fn test_array_index_with_spaces() {
     match &cmds[0].words[2] {
         Word::VarRef(name) => {
             assert!(name.starts_with("arr("), "should be array: {:?}", name);
-            assert!(name.contains("key with spaces"),
-                "index should contain spaces: {:?}", name);
+            assert!(
+                name.contains("key with spaces"),
+                "index should contain spaces: {:?}",
+                name
+            );
         }
         w => panic!("expected VarRef, got {:?}", w),
     }
@@ -453,7 +501,12 @@ fn test_array_index_with_spaces() {
 fn test_comment_continuation_multiline() {
     let cmds = parse("# line1 \\\nline2\nset x 1").unwrap();
     // "# line1 \" continues onto "line2", so only "set x 1" is a command
-    assert_eq!(cmds.len(), 1, "comment continuation should eat line2: {:?}", cmds);
+    assert_eq!(
+        cmds.len(),
+        1,
+        "comment continuation should eat line2: {:?}",
+        cmds
+    );
     match &cmds[0].words[0] {
         Word::Literal(s) => assert_eq!(s, "set"),
         w => panic!("expected set, got {:?}", w),
@@ -496,10 +549,16 @@ fn test_quoted_cmd_sub_var_text() {
     let cmds = parse("set x \"[cmd]$var text\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(_))),
-                "should have CommandSub: {:?}", parts);
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(_))),
-                "should have VarRef: {:?}", parts);
+            assert!(
+                parts.iter().any(|w| matches!(w, Word::CommandSub(_))),
+                "should have CommandSub: {:?}",
+                parts
+            );
+            assert!(
+                parts.iter().any(|w| matches!(w, Word::VarRef(_))),
+                "should have VarRef: {:?}",
+                parts
+            );
         }
         w => panic!("expected Concat, got {:?}", w),
     }

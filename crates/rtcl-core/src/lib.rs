@@ -21,24 +21,24 @@
 pub mod error;
 pub mod value;
 
-pub use rtcl_vm::host;
-pub use rtcl_vm::host_string;
-pub use rtcl_vm::parser;
-pub use rtcl_vm::interp;
-pub use rtcl_vm::command;
-pub use rtcl_vm::types;
 #[cfg(feature = "std")]
 pub use rtcl_vm::channel;
+pub use rtcl_vm::command;
+pub use rtcl_vm::host;
+pub use rtcl_vm::host_string;
+pub use rtcl_vm::interp;
+pub use rtcl_vm::parser;
 /// 内存有界管道（POSIX pipe/read/write 语义子集）：解释器层的进程组合原语。
 #[cfg(feature = "std")]
 pub use rtcl_vm::pipe;
+pub use rtcl_vm::types;
 
 // Re-exports for convenience
 pub use error::{Error, Result};
-pub use value::Value;
+pub use rtcl_vm::command::{CommandFunc, CommandMeta};
 pub use rtcl_vm::interp::Interp;
 pub use rtcl_vm::parser::parse;
-pub use rtcl_vm::command::{CommandFunc, CommandMeta};
+pub use value::Value;
 
 // Re-export sub-crates so downstream can access them via rtcl_core
 pub use rtcl_parser;
@@ -48,10 +48,10 @@ pub use rtcl_vm;
 pub mod prelude {
     pub use crate::error::{Error, Result};
     pub use crate::value::Value;
+    pub use rtcl_parser::{ByteCode, Compiler, OpCode};
     pub use rtcl_vm::interp::Interp;
     pub use rtcl_vm::parser::parse;
     pub use rtcl_vm::types::*;
-    pub use rtcl_parser::{ByteCode, Compiler, OpCode};
     pub use rtcl_vm::VmContext;
 }
 

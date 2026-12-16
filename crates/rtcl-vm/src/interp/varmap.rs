@@ -51,7 +51,10 @@ mod fx {
 
     impl Default for VarHasher {
         fn default() -> Self {
-            Self { hash: 0, seed: process_seed() }
+            Self {
+                hash: 0,
+                seed: process_seed(),
+            }
         }
     }
 
@@ -126,25 +129,19 @@ mod fx {
 pub(crate) use fx::VarHasher;
 
 pub(crate) type VarMap<V> =
-// perf-lint:expect(PERF006, reason = "central FxHashedMap<String,V> alias — varmap 的既有键形态（键内容为任意用户变量名，非有界标识符集）")
-    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Generic Fx-hashed map: same unkeyed fast hash, any key/value.  For
 /// interpreter-side hot tables whose keys are interpreter-shaped
 /// (script text, names) — std's SipHash cost ~20ns/probe vs ~2ns.
 pub(crate) type FxHashedMap<K, V> =
-    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<VarHasher>>;
 
 /// Generic Fx-hashed set: same unkeyed fast hash, any key.
 pub(crate) type FxHashedSet<K> =
-    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashSet<K, std::hash::BuildHasherDefault<VarHasher>>;
 
 pub(crate) type VarSet =
-// perf-lint:expect(PERF006, reason = "central FxHashedSet<String> alias — 同上，任意用户名集合")
-    // perf-lint:expect(PERF007, reason = "central FxHash BuildHasherDefault alias (non-SipHash)")
     std::collections::HashSet<String, std::hash::BuildHasherDefault<VarHasher>>;
 
 #[inline]
@@ -164,10 +161,32 @@ mod tests {
     #[test]
     fn map_round_trips_short_names() {
         let mut m = super::VarMap::default();
-        for n in ["i", "n", "sum", "x", "accumulator", "a", "ab", "abc", "abcd", "abcdefghij"] {
+        for n in [
+            "i",
+            "n",
+            "sum",
+            "x",
+            "accumulator",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "abcdefghij",
+        ] {
             m.insert(n.to_string(), n.len() as i64);
         }
-        for n in ["i", "n", "sum", "x", "accumulator", "a", "ab", "abc", "abcd", "abcdefghij"] {
+        for n in [
+            "i",
+            "n",
+            "sum",
+            "x",
+            "accumulator",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "abcdefghij",
+        ] {
             assert_eq!(m.get(n), Some(&(n.len() as i64)), "{n}");
         }
         assert_eq!(m.get("missing"), None);

@@ -6,11 +6,11 @@ use crate::abi;
 use crate::classic::compile_cached;
 use crate::exec;
 use rtcl_core::{Interp, Value};
+use rtcl_ir::ByteCode;
 use rtcl_vm::interp::{
     set_bytecode_retire_hook, set_interp_teardown_hook, set_proc_body_executor,
     set_proc_precompile_hook,
 };
-use rtcl_ir::ByteCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(not(target_family = "wasm"))]
@@ -307,7 +307,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         }
         let key = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
         let module = compile_cached(code, key)?;
-        return Some(crate::classic::wt::execute_proc_wasmtime(interp, code, &module));
+        return Some(crate::classic::wt::execute_proc_wasmtime(
+            interp, code, &module,
+        ));
     }
     // wasmi 池优先（同上——命中路径零模块查找）。
     if let Some(r) = crate::classic::wasmi::execute_proc_pooled(interp, code) {

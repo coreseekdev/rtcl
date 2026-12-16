@@ -7,7 +7,7 @@
 mod cursor;
 pub(crate) mod escape;
 pub mod scan; // 边界扫描单一规则源（G1 1.4）——外部消费者经 lib.rs 再导出
-pub mod token;  // Public for re-export in lib.rs
+pub mod token; // Public for re-export in lib.rs
 mod tokens;
 mod word;
 
@@ -83,7 +83,8 @@ impl<'a> IncrementalScript<'a> {
         if self.offset >= self.source.len() {
             return Ok(None);
         }
-        let mut cur = Cursor::new_at_with_options(self.source, self.offset, self.line, self.raw_strings);
+        let mut cur =
+            Cursor::new_at_with_options(self.source, self.offset, self.line, self.raw_strings);
         skip_command_separators(&mut cur);
         if cur.at_end() {
             self.offset = self.source.len();
@@ -138,9 +139,9 @@ fn skip_command_separators(cur: &mut Cursor) {
 fn skip_comment(cur: &mut Cursor) {
     debug_assert!(cur.is(Token::Hash));
     cur.advance(); // skip '#'
-    // tclParse.c ParseComment 的 incomplete 跟踪：注释内 `\`+换行 续行
-    // 置真；任何随后的普通字符（含续行后的正文）置假；行尾普通换行
-    // 结束注释**不改**该值；EOF 前的 lone `\` 直接 break 保留旧值。
+                   // tclParse.c ParseComment 的 incomplete 跟踪：注释内 `\`+换行 续行
+                   // 置真；任何随后的普通字符（含续行后的正文）置假；行尾普通换行
+                   // 结束注释**不改**该值；EOF 前的 lone `\` 直接 break 保留旧值。
     let mut incomplete = false;
     loop {
         match cur.peek() {
@@ -193,7 +194,10 @@ fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {
             pe.cmd_line = Some(line);
             pe
         })?);
-        word_srcs.push(SrcSpan { start: wstart as u32, end: cur.pos() as u32 });
+        word_srcs.push(SrcSpan {
+            start: wstart as u32,
+            end: cur.pos() as u32,
+        });
         cur.skip_line_whitespace();
     }
 
@@ -221,7 +225,10 @@ fn parse_command(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Command> {
     Ok(Command {
         words,
         line,
-        text: SrcSpan { start: start as u32, end: end as u32 },
+        text: SrcSpan {
+            start: start as u32,
+            end: end as u32,
+        },
         word_srcs: std::rc::Rc::from(word_srcs),
     })
 }

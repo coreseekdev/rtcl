@@ -1,8 +1,8 @@
 //! cpcheck —— 逐层 IR 校验器（Chez `cpcheck.ss` 模式，设计文档 §7.5）。
 //! 每个 pass 跑完后应先过对应校验器再进下一层（pipeline 里默认开启）。
 
-use crate::ir::{BReg, Instr, L1, L2, L3, Reg};
 use crate::abi::cache;
+use crate::ir::{BReg, Instr, Reg, L1, L2, L3};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckError(pub String);
@@ -65,7 +65,9 @@ pub fn check_l2(l2: &L2) -> Result<(), CheckError> {
     for be in &l2.backedges {
         let (s, t) = (be.src, be.target);
         if t >= s || s as usize >= n || t as usize >= n {
-            return err(format!("backedge {s}->{t} malformed (must target earlier pc)"));
+            return err(format!(
+                "backedge {s}->{t} malformed (must target earlier pc)"
+            ));
         }
         if be.fail as usize >= l2.fails.len() {
             return err(format!("backedge {s}->{t} fail index out of bounds"));
@@ -78,10 +80,9 @@ pub fn check_l2(l2: &L2) -> Result<(), CheckError> {
 pub fn check_l3(l3: &L3, max_regs: u32, max_bregs: u32) -> Result<(), CheckError> {
     walk_l3(l3, 0, &mut |node, depth| {
         match node {
-            L3::Br { depth: d, .. } | L3::BrIf { depth: d, .. }
-                if *d > depth => {
-                    return err(format!("br depth {d} exceeds nesting {depth}"));
-                }
+            L3::Br { depth: d, .. } | L3::BrIf { depth: d, .. } if *d > depth => {
+                return err(format!("br depth {d} exceeds nesting {depth}"));
+            }
             _ => {}
         }
         Ok(())

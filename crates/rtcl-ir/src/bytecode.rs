@@ -314,7 +314,7 @@ pub struct ByteCode {
     /// `constants` by text → index. The pool used to be searched
     /// linearly on every insert, which made a unit with many distinct
     /// literals quadratic to compile (70,000 of them: seconds).
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     const_index: FxMap<Box<str>, u32>,
     /// An operand passed what the instruction set can carry — a constant
     /// index handed to a `u16` opcode, a local slot past `u16::MAX`, an
@@ -334,7 +334,7 @@ pub struct ByteCode {
     /// lines: ~90% of the whole run in the scan + memcmp). Insert order
     /// of `locals` (the slot numbering contract) is unchanged; the map
     /// only mirrors it.
-// perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     local_index: FxMap<Box<str>, u32>,
     /// Source line corresponding to each instruction (parallel to `ops`).
     line_map: Vec<u32>,
@@ -344,7 +344,7 @@ pub struct ByteCode {
     pub sites: Vec<CmdSite>,
     /// The compilation unit's source text — `sites` spans point into it;
     /// the executor installs it as the "current command" source.
-// perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
+    // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: Rc<str>,
     /// Set when the compiler met a construct it cannot compile without
     /// changing semantics (unusual `if` shapes, `return` options, …).
@@ -708,11 +708,16 @@ impl ByteCode {
     /// end — the same roles `LoopEnter`'s targets play for its loop frame).
     pub fn patch_foreach_start(&mut self, idx: usize, next: u32, end: u32) {
         match &mut self.ops[idx] {
-            OpCode::ForeachStart { next: n, end: e, .. } => {
+            OpCode::ForeachStart {
+                next: n, end: e, ..
+            } => {
                 *n = next;
                 *e = end;
             }
-            _ => panic!("patch_foreach_start on non-ForeachStart instruction at {}", idx),
+            _ => panic!(
+                "patch_foreach_start on non-ForeachStart instruction at {}",
+                idx
+            ),
         }
     }
 
@@ -934,18 +939,13 @@ impl ByteCode {
                     Some((OpCode::CmpVarImmJumpFalse(*a, *k, *cc, *t), 2))
                 }
                 // ── name-keyed superinstructions ────────────────────────
-                (OpCode::LoadVar(a), OpCode::PushInt(k))
-                    if tail_free(3) && fits16(*a) =>
-                {
+                (OpCode::LoadVar(a), OpCode::PushInt(k)) if tail_free(3) && fits16(*a) => {
                     match self.ops[i + 2].clone() {
                         OpCode::Add => Some((OpCode::AddVarImm(*a as u16, *k), 3)),
-                        op => cmp_cc_of(&op)
-                            .map(|cc| (OpCode::CmpVarImm(*a as u16, *k, cc), 3)),
+                        op => cmp_cc_of(&op).map(|cc| (OpCode::CmpVarImm(*a as u16, *k, cc), 3)),
                     }
                 }
-                (OpCode::PushInt(k), OpCode::LoadVar(b))
-                    if tail_free(3) && fits16(*b) =>
-                {
+                (OpCode::PushInt(k), OpCode::LoadVar(b)) if tail_free(3) && fits16(*b) => {
                     cmp_cc_of(&self.ops[i + 2])
                         .map(|cc| (OpCode::CmpVarImm(*b as u16, *k, cmp_cc_mirror(cc)), 3))
                 }
@@ -972,9 +972,7 @@ impl ByteCode {
                     if tail_free(3) && fits16(*s) && fits16(*d) =>
                 {
                     match self.ops[i + 2] {
-                        OpCode::Pop => {
-                            Some((OpCode::LappendSlotSlot(*s as u16, *d as u16), 3))
-                        }
+                        OpCode::Pop => Some((OpCode::LappendSlotSlot(*s as u16, *d as u16), 3)),
                         _ => None,
                     }
                 }
@@ -1021,14 +1019,10 @@ impl ByteCode {
                 (OpCode::SubMark, OpCode::BeginCmd(site)) if !targets[i + 1] => {
                     Some((OpCode::SubMarkBeginCmd(*site), 2))
                 }
-                (OpCode::ExprMarkBeginCmd(site), OpCode::PushConst(idx))
-                    if !targets[i + 1] =>
-                {
+                (OpCode::ExprMarkBeginCmd(site), OpCode::PushConst(idx)) if !targets[i + 1] => {
                     Some((OpCode::ExprMarkBeginPushConst(*site, *idx), 2))
                 }
-                (OpCode::LoadLocal(a), OpCode::PushInt(k))
-                    if tail_free(3) && fits16(*a) =>
-                {
+                (OpCode::LoadLocal(a), OpCode::PushInt(k)) if tail_free(3) && fits16(*a) => {
                     match self.ops[i + 2] {
                         OpCode::Sub => Some((OpCode::SubSlotImm(*a as u16, *k), 3)),
                         _ => None,
@@ -1042,23 +1036,23 @@ impl ByteCode {
                         _ => None,
                     }
                 }
-                (OpCode::SubEnd, OpCode::DynCall { argc })
-                    if !targets[i + 1] && fits16(*argc) =>
-                {
+                (OpCode::SubEnd, OpCode::DynCall { argc }) if !targets[i + 1] && fits16(*argc) => {
                     Some((OpCode::SubEndDynCall(*argc as u16), 2))
                 }
                 (OpCode::SubEnd, OpCode::Call { cmd_id, argc })
                     if !targets[i + 1] && fits16(*argc) =>
                 {
-                    Some((OpCode::SubEndCall { cmd_id: *cmd_id, argc: *argc as u16 }, 2))
+                    Some((
+                        OpCode::SubEndCall {
+                            cmd_id: *cmd_id,
+                            argc: *argc as u16,
+                        },
+                        2,
+                    ))
                 }
-                (OpCode::SubEnd, OpCode::Add) if !targets[i + 1] => {
-                    Some((OpCode::SubEndAdd, 2))
-                }
+                (OpCode::SubEnd, OpCode::Add) if !targets[i + 1] => Some((OpCode::SubEndAdd, 2)),
                 // ── incr statement window (`incr var [script]`) ─────────
-                (OpCode::SubEnd, OpCode::IncrVarStack(idx))
-                    if !targets[i + 1] && fits16(*idx) =>
-                {
+                (OpCode::SubEnd, OpCode::IncrVarStack(idx)) if !targets[i + 1] && fits16(*idx) => {
                     Some((OpCode::SubEndIncrVarStack(*idx as u16), 2))
                 }
                 (OpCode::SubEnd, OpCode::IncrLocalStack(slot))
@@ -1067,35 +1061,31 @@ impl ByteCode {
                     Some((OpCode::SubEndIncrLocalStack(*slot as u16), 2))
                 }
                 // ── statement windows (4-op) ────────────────────────────
-                (
-                    OpCode::BeginCmdSubMark(s1),
-                    OpCode::BeginCmd(s2),
-                ) if tail_free(4) => match (&self.ops[i + 2], &self.ops[i + 3]) {
-                    (
-                        OpCode::AddSlotSlot(a, b),
-                        OpCode::SubEndStoreLocalPop(d),
-                    ) => Some((
-                        OpCode::SlotSetAddSS {
-                            set_site: *s1,
-                            expr_site: *s2,
-                            a: *a,
-                            b: *b,
-                            dst: *d,
-                        },
-                        4,
-                    )),
-                    (OpCode::AddVarVar(a, b), OpCode::SubEndStoreVarPop(d)) => Some((
-                        OpCode::VarSetAddVV {
-                            set_site: *s1,
-                            expr_site: *s2,
-                            a: *a,
-                            b: *b,
-                            dst: *d,
-                        },
-                        4,
-                    )),
-                    _ => None,
-                },
+                (OpCode::BeginCmdSubMark(s1), OpCode::BeginCmd(s2)) if tail_free(4) => {
+                    match (&self.ops[i + 2], &self.ops[i + 3]) {
+                        (OpCode::AddSlotSlot(a, b), OpCode::SubEndStoreLocalPop(d)) => Some((
+                            OpCode::SlotSetAddSS {
+                                set_site: *s1,
+                                expr_site: *s2,
+                                a: *a,
+                                b: *b,
+                                dst: *d,
+                            },
+                            4,
+                        )),
+                        (OpCode::AddVarVar(a, b), OpCode::SubEndStoreVarPop(d)) => Some((
+                            OpCode::VarSetAddVV {
+                                set_site: *s1,
+                                expr_site: *s2,
+                                a: *a,
+                                b: *b,
+                                dst: *d,
+                            },
+                            4,
+                        )),
+                        _ => None,
+                    }
+                }
                 // ── loop-control meta pairs ─────────────────────────────
                 // Trampoline tabs: the jump's target is the mark itself.
                 // The fused op normalizes the region stack to the loop
@@ -1155,19 +1145,13 @@ impl ByteCode {
                     Some((OpCode::BeginCmdIncrVarPop(*site, *x, *k), 2))
                 }
                 // ── statement-result discards ───────────────────────────
-                (OpCode::IncrVar(x, k), OpCode::Pop)
-                    if !targets[i + 1] && fits16(*x) =>
-                {
+                (OpCode::IncrVar(x, k), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
                     Some((OpCode::IncrVarPop(*x as u16, *k), 2))
                 }
-                (OpCode::IncrLocal(x, k), OpCode::Pop)
-                    if !targets[i + 1] && fits16(*x) =>
-                {
+                (OpCode::IncrLocal(x, k), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
                     Some((OpCode::IncrLocalPop(*x as u16, *k), 2))
                 }
-                (OpCode::StoreLocal(x), OpCode::Pop)
-                    if !targets[i + 1] && fits16(*x) =>
-                {
+                (OpCode::StoreLocal(x), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
                     Some((OpCode::StoreLocalPop(*x as u16), 2))
                 }
                 _ => None,
@@ -1369,51 +1353,51 @@ impl ByteCode {
         // operands produce the identical values and errors.
         let mut slot_fused = false;
         {
-        let cc_of = cmp_cc_of;
-        let mirror = cmp_cc_mirror;
-        let len = self.ops.len();
-        let _changed = false;
-        if len >= 3 {
-            let mut i = 0;
-            while i + 2 < len {
-                let fused: Option<OpCode> =
-                    match (&self.ops[i], &self.ops[i + 1], &self.ops[i + 2]) {
-                        (OpCode::LoadLocal(a), OpCode::LoadLocal(b), op)
-                            if fits16(*a) && fits16(*b) =>
-                        {
-                            if matches!(op, OpCode::Add) {
-                                Some(OpCode::AddSlotSlot(*a as u16, *b as u16))
-                            } else {
-                                cc_of(op).map(|cc| OpCode::CmpSlotSlot(*a as u16, *b as u16, cc))
+            let cc_of = cmp_cc_of;
+            let mirror = cmp_cc_mirror;
+            let len = self.ops.len();
+            let _changed = false;
+            if len >= 3 {
+                let mut i = 0;
+                while i + 2 < len {
+                    let fused: Option<OpCode> =
+                        match (&self.ops[i], &self.ops[i + 1], &self.ops[i + 2]) {
+                            (OpCode::LoadLocal(a), OpCode::LoadLocal(b), op)
+                                if fits16(*a) && fits16(*b) =>
+                            {
+                                if matches!(op, OpCode::Add) {
+                                    Some(OpCode::AddSlotSlot(*a as u16, *b as u16))
+                                } else {
+                                    cc_of(op)
+                                        .map(|cc| OpCode::CmpSlotSlot(*a as u16, *b as u16, cc))
+                                }
                             }
-                        }
-                        (OpCode::LoadLocal(a), OpCode::PushInt(k), op) if fits16(*a) => {
-                            if matches!(op, OpCode::Add) {
-                                Some(OpCode::AddSlotImm(*a as u16, *k))
-                            } else {
-                                cc_of(op).map(|cc| OpCode::CmpSlotImm(*a as u16, *k, cc))
+                            (OpCode::LoadLocal(a), OpCode::PushInt(k), op) if fits16(*a) => {
+                                if matches!(op, OpCode::Add) {
+                                    Some(OpCode::AddSlotImm(*a as u16, *k))
+                                } else {
+                                    cc_of(op).map(|cc| OpCode::CmpSlotImm(*a as u16, *k, cc))
+                                }
                             }
-                        }
-                        (OpCode::PushInt(k), OpCode::LoadLocal(b), op) if fits16(*b) => {
-                            cc_of(op)
-                                .map(|cc| OpCode::CmpSlotImm(*b as u16, *k, mirror(cc)))
-                        }
-                        _ => None,
-                    };
-                if let Some(f) = fused {
-                    self.ops[i] = f;
-                    self.ops[i + 1] = OpCode::Nop;
-                    self.ops[i + 2] = OpCode::Nop;
-                    slot_fused = true;
-                    i += 3;
-                } else {
-                    i += 1;
+                            (OpCode::PushInt(k), OpCode::LoadLocal(b), op) if fits16(*b) => {
+                                cc_of(op).map(|cc| OpCode::CmpSlotImm(*b as u16, *k, mirror(cc)))
+                            }
+                            _ => None,
+                        };
+                    if let Some(f) = fused {
+                        self.ops[i] = f;
+                        self.ops[i + 1] = OpCode::Nop;
+                        self.ops[i + 2] = OpCode::Nop;
+                        slot_fused = true;
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
                 }
             }
-        }
-        if slot_fused {
-            self.strip_nops();
-        }
+            if slot_fused {
+                self.strip_nops();
+            }
         }
         let _len = self.ops.len();
         let len = self.ops.len();
@@ -1510,7 +1494,6 @@ impl ByteCode {
             }
         }
 
-
         // --- 3-op constant folding ---
         //
         // Fold ONLY when the folded result is exactly what runtime
@@ -1537,14 +1520,14 @@ impl ByteCode {
                         OpCode::Pow if (0..(1 << 28)).contains(&b) => {
                             a.checked_pow(b as u32).map(FoldResult::Int)
                         }
-                        OpCode::Eq  => Some(FoldResult::Bool(a == b)),
-                        OpCode::Ne  => Some(FoldResult::Bool(a != b)),
-                        OpCode::Lt  => Some(FoldResult::Bool(a < b)),
-                        OpCode::Gt  => Some(FoldResult::Bool(a > b)),
-                        OpCode::Le  => Some(FoldResult::Bool(a <= b)),
-                        OpCode::Ge  => Some(FoldResult::Bool(a >= b)),
+                        OpCode::Eq => Some(FoldResult::Bool(a == b)),
+                        OpCode::Ne => Some(FoldResult::Bool(a != b)),
+                        OpCode::Lt => Some(FoldResult::Bool(a < b)),
+                        OpCode::Gt => Some(FoldResult::Bool(a > b)),
+                        OpCode::Le => Some(FoldResult::Bool(a <= b)),
+                        OpCode::Ge => Some(FoldResult::Bool(a >= b)),
                         OpCode::BitAnd => Some(FoldResult::Int(a & b)),
-                        OpCode::BitOr  => Some(FoldResult::Int(a | b)),
+                        OpCode::BitOr => Some(FoldResult::Int(a | b)),
                         OpCode::BitXor => Some(FoldResult::Int(a ^ b)),
                         // checked_shl only validates the COUNT (Rust:
                         // shifts are defined wrapping); a positive shift
@@ -1557,12 +1540,14 @@ impl ByteCode {
                             } else {
                                 b == 0 || a >= (i64::MIN >> b)
                             };
-                            if fits { Some(FoldResult::Int(a << b)) } else { None }
+                            if fits {
+                                Some(FoldResult::Int(a << b))
+                            } else {
+                                None
+                            }
                         }
                         // Arithmetic >> saturates past the width, matching Tcl
-                        OpCode::Shr if b >= 64 => {
-                            Some(FoldResult::Int(if a < 0 { -1 } else { 0 }))
-                        }
+                        OpCode::Shr if b >= 64 => Some(FoldResult::Int(if a < 0 { -1 } else { 0 })),
                         OpCode::Shr if b >= 0 => Some(FoldResult::Int(a >> b)),
                         _ => None,
                     };
@@ -1831,10 +1816,7 @@ mod tests {
         code.peephole();
         assert_eq!(
             code.ops(),
-            &[
-                OpCode::CmpVarImmJumpFalse(1, 200000, 0, 1),
-                OpCode::Return,
-            ]
+            &[OpCode::CmpVarImmJumpFalse(1, 200000, 0, 1), OpCode::Return,]
         );
     }
 
@@ -1939,8 +1921,20 @@ mod tests {
                 OpCode::BeginCmdIncrLocalPop(1, 2, 1),
                 OpCode::BeginCmdIncrVarPop(1, 2, 1),
                 OpCode::ForeachNextClose(1, 2),
-                OpCode::SlotSetAddSS { set_site: 1, expr_site: 2, a: 3, b: 4, dst: 5 },
-                OpCode::VarSetAddVV { set_site: 1, expr_site: 2, a: 3, b: 4, dst: 5 },
+                OpCode::SlotSetAddSS {
+                    set_site: 1,
+                    expr_site: 2,
+                    a: 3,
+                    b: 4,
+                    dst: 5,
+                },
+                OpCode::VarSetAddVV {
+                    set_site: 1,
+                    expr_site: 2,
+                    a: 3,
+                    b: 4,
+                    dst: 5,
+                },
                 OpCode::PushConstSubMark(1),
                 OpCode::SubMarkBeginCmd(1),
                 OpCode::ExprMarkBeginPushConst(1, 2),
@@ -1989,533 +1983,567 @@ mod tests {
     }
 }
 
-    /// D2 第一步：`unfused()`（表驱动展开）逐 op 金样——pre-table 实现
-    /// 的 fused 判定与展开序列（含展开后目标重定位），census 全 141 变
-    /// 体捕获于 D2 基线。任何漂移都是展开语义回归。
-    #[test]
-    fn unfused_expansion_golden() {
-        let census: Vec<OpCode> = vec![
-            OpCode::PushConst(7),
-            OpCode::PushConstWide(70001),
-            OpCode::PushEmpty,
-            OpCode::PushInt(-5),
-            OpCode::PushFloat(1.5),
-            OpCode::PushTrue,
-            OpCode::PushFalse,
-            OpCode::Pop,
-            OpCode::Dup,
-            OpCode::LoadVar(11),
-            OpCode::StoreVar(12),
-            OpCode::StoreVarPop(13),
-            OpCode::LoadLocal(14),
-            OpCode::StoreLocal(15),
-            OpCode::StoreLocalPop(16),
-            OpCode::LoadArrayElem(17),
-            OpCode::StoreArrayElem(18),
-            OpCode::IncrVar(19, -20),
-            OpCode::IncrVarPop(21, 22),
-            OpCode::IncrLocal(23, -24),
-            OpCode::IncrLocalPop(25, 26),
-            OpCode::AppendVar(27),
-            OpCode::UnsetVar(28),
-            OpCode::VarExists(29),
-            OpCode::PushFrame(30),
-            OpCode::PopFrame,
-            OpCode::UpVar { level: 31, src: 32, dst: 33 },
-            OpCode::Global(34),
-            OpCode::Jump(35),
-            OpCode::JumpTrue(36),
-            OpCode::JumpFalse(37),
-            OpCode::LoopEnter { cont: 38, brk: 39 },
-            OpCode::LoopExit,
-            OpCode::ForeachStart { info: 40, next: 41, end: 42 },
-            OpCode::ForeachNext { info: 43, body: 44 },
-            OpCode::ForeachCollect,
-            OpCode::ForeachEnd,
-            OpCode::Break,
-            OpCode::Continue,
-            OpCode::Return,
-            OpCode::ReturnCode(45),
-            OpCode::Exit(3),
-            OpCode::Add,
-            OpCode::Sub,
-            OpCode::LappendLocal(46),
-            OpCode::LappendVar(47),
-            OpCode::LappendVarVar(48, 49),
-            OpCode::LappendSlotSlot(50, 51),
-            OpCode::BodyMarkFramed,
-            OpCode::AddSlotSlot(52, 53),
-            OpCode::AddSlotImm(54, -55),
-            OpCode::CmpSlotSlot(56, 57, 2),
-            OpCode::CmpSlotImm(58, -59, 4),
-            OpCode::AddVarVar(60, 61),
-            OpCode::AddVarImm(62, -63),
-            OpCode::CmpVarVar(64, 65, 1),
-            OpCode::CmpVarImm(66, -67, 5),
-            OpCode::CmpSlotSlotJumpTrue(68, 69, 3, 70),
-            OpCode::CmpSlotSlotJumpFalse(71, 72, 0, 73),
-            OpCode::CmpSlotImmJumpTrue(74, -75, 2, 76),
-            OpCode::CmpSlotImmJumpFalse(77, -78, 4, 79),
-            OpCode::CmpVarVarJumpTrue(80, 81, 1, 82),
-            OpCode::CmpVarVarJumpFalse(83, 84, 5, 85),
-            OpCode::CmpVarImmJumpTrue(86, -87, 0, 88),
-            OpCode::CmpVarImmJumpFalse(89, -90, 3, 91),
-            OpCode::Mul,
-            OpCode::Div,
-            OpCode::Mod,
-            OpCode::Pow,
-            OpCode::Neg,
-            OpCode::Eq,
-            OpCode::Ne,
-            OpCode::Lt,
-            OpCode::Gt,
-            OpCode::Le,
-            OpCode::Ge,
-            OpCode::StrEq,
-            OpCode::StrNe,
-            OpCode::And,
-            OpCode::Or,
-            OpCode::Not,
-            OpCode::BitAnd,
-            OpCode::BitOr,
-            OpCode::BitXor,
-            OpCode::BitNot,
-            OpCode::Shl,
-            OpCode::Shr,
-            OpCode::Concat(92),
-            OpCode::MakeList(93),
-            OpCode::ListAppend,
-            OpCode::ListIndex,
-            OpCode::ListLength,
-            OpCode::StrLen,
-            OpCode::StrIndex,
-            OpCode::ExpandList,
-            OpCode::ExpandMark,
-            OpCode::Call { cmd_id: 94, argc: 95 },
-            OpCode::CallExpand { cmd_id: 96, argc: 97 },
-            OpCode::DynCall { argc: 98 },
-            OpCode::DynCallExpand { argc: 99 },
-            OpCode::CallProc { proc_id: 100, argc: 101 },
-            OpCode::TailCallProc { proc_id: 102, argc: 103 },
-            OpCode::EvalScript,
-            OpCode::EvalExpr,
-            OpCode::CatchStart(104),
-            OpCode::CatchEnd,
-            OpCode::Line(105),
-            OpCode::BeginCmd(106),
-            OpCode::BeginCmdSubMark(107),
-            OpCode::ExprMarkBeginCmd(108),
-            OpCode::BeginCmdPushConst(109, 110),
-            OpCode::SubEndStoreLocalPop(111),
-            OpCode::SubEndStoreVarPop(112),
-            OpCode::SubEndReturn,
-            OpCode::SwapToNextMark,
-            OpCode::NextMarkBeginCmd(113),
-            OpCode::BeginCmdIncrLocalPop(114, 115, -116),
-            OpCode::BeginCmdIncrVarPop(117, 118, -119),
-            OpCode::ForNextIncrLocal(120, 121, -122, 123),
-            OpCode::ForNextIncrVar(124, 125, -126, 127),
-            OpCode::ForeachNextClose(128, 129),
-            OpCode::SlotSetAddSS { set_site: 130, expr_site: 131, a: 132, b: 133, dst: 134 },
-            OpCode::VarSetAddVV { set_site: 135, expr_site: 136, a: 137, b: 138, dst: 139 },
-            OpCode::PushConstSubMark(140),
-            OpCode::SubMarkBeginCmd(141),
-            OpCode::ExprMarkBeginPushConst(142, 143),
-            OpCode::SubSlotImm(144, -145),
-            OpCode::SubSlotSlot(146, 147),
-            OpCode::SubEndDynCall(148),
-            OpCode::SubEndCall { cmd_id: 149, argc: 150 },
-            OpCode::SubEndAdd,
-            OpCode::IncrVarStack(151),
-            OpCode::SubEndIncrVarStack(152),
-            OpCode::IncrLocalStack(153),
-            OpCode::SubEndIncrLocalStack(154),
-            OpCode::BodyMark,
-            OpCode::NextMark,
-            OpCode::SubMark,
-            OpCode::SubEnd,
-            OpCode::ExprMark,
-            OpCode::Nop,
-        
-        ];
-        let golden: &[&str] = &[
-            "FUSED|false|PUSH_CONST 7",
-            "  EXP|0|PUSH_CONST 7",
-            "FUSED|false|PUSH_CONST_WIDE [70001]",
-            "  EXP|0|PUSH_CONST_WIDE [70001]",
-            "FUSED|false|PUSH_EMPTY",
-            "  EXP|0|PUSH_EMPTY",
-            "FUSED|false|PUSH_INT -5",
-            "  EXP|0|PUSH_INT -5",
-            "FUSED|false|PUSH_FLOAT 1.5",
-            "  EXP|0|PUSH_FLOAT 1.5",
-            "FUSED|false|PUSH_TRUE",
-            "  EXP|0|PUSH_TRUE",
-            "FUSED|false|PUSH_FALSE",
-            "  EXP|0|PUSH_FALSE",
-            "FUSED|false|POP",
-            "  EXP|0|POP",
-            "FUSED|false|DUP",
-            "  EXP|0|DUP",
-            "FUSED|false|LOAD_VAR 11",
-            "  EXP|0|LOAD_VAR 11",
-            "FUSED|false|STORE_VAR 12",
-            "  EXP|0|STORE_VAR 12",
-            "FUSED|false|STORE_VAR_POP 13",
-            "  EXP|0|STORE_VAR_POP 13",
-            "FUSED|false|LOAD_LOCAL 14",
-            "  EXP|0|LOAD_LOCAL 14",
-            "FUSED|false|STORE_LOCAL 15",
-            "  EXP|0|STORE_LOCAL 15",
-            "FUSED|true|STORE_LOCAL_POP 16",
-            "  EXP|0|STORE_LOCAL 16",
-            "  EXP|1|POP",
-            "FUSED|false|LOAD_ARRAY_ELEM 17",
-            "  EXP|0|LOAD_ARRAY_ELEM 17",
-            "FUSED|false|STORE_ARRAY_ELEM 18",
-            "  EXP|0|STORE_ARRAY_ELEM 18",
-            "FUSED|false|INCR_VAR 19 -20",
-            "  EXP|0|INCR_VAR 19 -20",
-            "FUSED|true|INCR_VAR_POP 21 22",
-            "  EXP|0|INCR_VAR 21 22",
-            "  EXP|1|POP",
-            "FUSED|false|INCR_LOCAL 23 -24",
-            "  EXP|0|INCR_LOCAL 23 -24",
-            "FUSED|true|INCR_LOCAL_POP 25 26",
-            "  EXP|0|INCR_LOCAL 25 26",
-            "  EXP|1|POP",
-            "FUSED|false|APPEND_VAR 27",
-            "  EXP|0|APPEND_VAR 27",
-            "FUSED|false|UNSET_VAR 28",
-            "  EXP|0|UNSET_VAR 28",
-            "FUSED|false|VAR_EXISTS 29",
-            "  EXP|0|VAR_EXISTS 29",
-            "FUSED|false|PUSH_FRAME 30",
-            "  EXP|0|PUSH_FRAME 30",
-            "FUSED|false|POP_FRAME",
-            "  EXP|0|POP_FRAME",
-            "FUSED|false|UPVAR level=31 src=32 dst=33",
-            "  EXP|0|UPVAR level=31 src=32 dst=33",
-            "FUSED|false|GLOBAL 34",
-            "  EXP|0|GLOBAL 34",
-            "FUSED|false|JUMP 35",
-            "  EXP|0|JUMP 35",
-            "FUSED|false|JUMP_TRUE 36",
-            "  EXP|0|JUMP_TRUE 36",
-            "FUSED|false|JUMP_FALSE 37",
-            "  EXP|0|JUMP_FALSE 37",
-            "FUSED|false|LOOP_ENTER cont=38 brk=39",
-            "  EXP|0|LOOP_ENTER cont=38 brk=39",
-            "FUSED|false|LOOP_EXIT",
-            "  EXP|0|LOOP_EXIT",
-            "FUSED|false|FOREACH_START info=40 next=41 end=42",
-            "  EXP|0|FOREACH_START info=40 next=41 end=42",
-            "FUSED|false|FOREACH_NEXT info=43 body=44",
-            "  EXP|0|FOREACH_NEXT info=43 body=44",
-            "FUSED|false|FOREACH_COLLECT",
-            "  EXP|0|FOREACH_COLLECT",
-            "FUSED|false|FOREACH_END",
-            "  EXP|0|FOREACH_END",
-            "FUSED|false|BREAK",
-            "  EXP|0|BREAK",
-            "FUSED|false|CONTINUE",
-            "  EXP|0|CONTINUE",
-            "FUSED|false|RETURN",
-            "  EXP|0|RETURN",
-            "FUSED|false|RETURN_CODE 45",
-            "  EXP|0|RETURN_CODE 45",
-            "FUSED|false|EXIT 3",
-            "  EXP|0|EXIT 3",
-            "FUSED|false|ADD",
-            "  EXP|0|ADD",
-            "FUSED|false|SUB",
-            "  EXP|0|SUB",
-            "FUSED|false|LAPPEND_L 46",
-            "  EXP|0|LAPPEND_L 46",
-            "FUSED|false|LAPPEND_V 47",
-            "  EXP|0|LAPPEND_V 47",
-            "FUSED|true|LAPPEND_VV 48 49",
-            "  EXP|0|LOAD_VAR 48",
-            "  EXP|1|LAPPEND_V 49",
-            "  EXP|2|POP",
-            "FUSED|true|LAPPEND_SS 50 51",
-            "  EXP|0|LOAD_LOCAL 50",
-            "  EXP|1|LAPPEND_L 51",
-            "  EXP|2|POP",
-            "FUSED|false|BODY_MARK_FRAMED",
-            "  EXP|0|BODY_MARK_FRAMED",
-            "FUSED|false|ADD_SS 52 53",
-            "  EXP|0|ADD_SS 52 53",
-            "FUSED|false|ADD_SI 54 -55",
-            "  EXP|0|ADD_SI 54 -55",
-            "FUSED|false|CMP_SS 56 57 cc=2",
-            "  EXP|0|CMP_SS 56 57 cc=2",
-            "FUSED|false|CMP_SI 58 -59 cc=4",
-            "  EXP|0|CMP_SI 58 -59 cc=4",
-            "FUSED|true|ADD_VV 60 61",
-            "  EXP|0|LOAD_VAR 60",
-            "  EXP|1|LOAD_VAR 61",
-            "  EXP|2|ADD",
-            "FUSED|true|ADD_VI 62 -63",
-            "  EXP|0|LOAD_VAR 62",
-            "  EXP|1|PUSH_INT -63",
-            "  EXP|2|ADD",
-            "FUSED|true|CMP_VV 64 65 cc=1",
-            "  EXP|0|LOAD_VAR 64",
-            "  EXP|1|LOAD_VAR 65",
-            "  EXP|2|GT",
-            "FUSED|true|CMP_VI 66 -67 cc=5",
-            "  EXP|0|LOAD_VAR 66",
-            "  EXP|1|PUSH_INT -67",
-            "  EXP|2|NE",
-            "FUSED|true|CMP_SS_JT 68 69 cc=3 -> 70",
-            "  EXP|0|CMP_SS 68 69 cc=3",
-            "  EXP|1|JUMP_TRUE 2",
-            "FUSED|true|CMP_SS_JF 71 72 cc=0 -> 73",
-            "  EXP|0|CMP_SS 71 72 cc=0",
-            "  EXP|1|JUMP_FALSE 2",
-            "FUSED|true|CMP_SI_JT 74 -75 cc=2 -> 76",
-            "  EXP|0|CMP_SI 74 -75 cc=2",
-            "  EXP|1|JUMP_TRUE 2",
-            "FUSED|true|CMP_SI_JF 77 -78 cc=4 -> 79",
-            "  EXP|0|CMP_SI 77 -78 cc=4",
-            "  EXP|1|JUMP_FALSE 2",
-            "FUSED|true|CMP_VV_JT 80 81 cc=1 -> 82",
-            "  EXP|0|LOAD_VAR 80",
-            "  EXP|1|LOAD_VAR 81",
-            "  EXP|2|GT",
-            "  EXP|3|JUMP_TRUE 4",
-            "FUSED|true|CMP_VV_JF 83 84 cc=5 -> 85",
-            "  EXP|0|LOAD_VAR 83",
-            "  EXP|1|LOAD_VAR 84",
-            "  EXP|2|NE",
-            "  EXP|3|JUMP_FALSE 4",
-            "FUSED|true|CMP_VI_JT 86 -87 cc=0 -> 88",
-            "  EXP|0|LOAD_VAR 86",
-            "  EXP|1|PUSH_INT -87",
-            "  EXP|2|LT",
-            "  EXP|3|JUMP_TRUE 4",
-            "FUSED|true|CMP_VI_JF 89 -90 cc=3 -> 91",
-            "  EXP|0|LOAD_VAR 89",
-            "  EXP|1|PUSH_INT -90",
-            "  EXP|2|GE",
-            "  EXP|3|JUMP_FALSE 4",
-            "FUSED|false|MUL",
-            "  EXP|0|MUL",
-            "FUSED|false|DIV",
-            "  EXP|0|DIV",
-            "FUSED|false|MOD",
-            "  EXP|0|MOD",
-            "FUSED|false|POW",
-            "  EXP|0|POW",
-            "FUSED|false|NEG",
-            "  EXP|0|NEG",
-            "FUSED|false|EQ",
-            "  EXP|0|EQ",
-            "FUSED|false|NE",
-            "  EXP|0|NE",
-            "FUSED|false|LT",
-            "  EXP|0|LT",
-            "FUSED|false|GT",
-            "  EXP|0|GT",
-            "FUSED|false|LE",
-            "  EXP|0|LE",
-            "FUSED|false|GE",
-            "  EXP|0|GE",
-            "FUSED|false|STR_EQ",
-            "  EXP|0|STR_EQ",
-            "FUSED|false|STR_NE",
-            "  EXP|0|STR_NE",
-            "FUSED|false|AND",
-            "  EXP|0|AND",
-            "FUSED|false|OR",
-            "  EXP|0|OR",
-            "FUSED|false|NOT",
-            "  EXP|0|NOT",
-            "FUSED|false|BIT_AND",
-            "  EXP|0|BIT_AND",
-            "FUSED|false|BIT_OR",
-            "  EXP|0|BIT_OR",
-            "FUSED|false|BIT_XOR",
-            "  EXP|0|BIT_XOR",
-            "FUSED|false|BIT_NOT",
-            "  EXP|0|BIT_NOT",
-            "FUSED|false|SHL",
-            "  EXP|0|SHL",
-            "FUSED|false|SHR",
-            "  EXP|0|SHR",
-            "FUSED|false|CONCAT 92",
-            "  EXP|0|CONCAT 92",
-            "FUSED|false|MAKE_LIST 93",
-            "  EXP|0|MAKE_LIST 93",
-            "FUSED|false|LIST_APPEND",
-            "  EXP|0|LIST_APPEND",
-            "FUSED|false|LIST_INDEX",
-            "  EXP|0|LIST_INDEX",
-            "FUSED|false|LIST_LENGTH",
-            "  EXP|0|LIST_LENGTH",
-            "FUSED|false|STR_LEN",
-            "  EXP|0|STR_LEN",
-            "FUSED|false|STR_INDEX",
-            "  EXP|0|STR_INDEX",
-            "FUSED|false|EXPAND_LIST",
-            "  EXP|0|EXPAND_LIST",
-            "FUSED|false|EXPAND_MARK",
-            "  EXP|0|EXPAND_MARK",
-            "FUSED|false|CALL cmd=94 argc=95",
-            "  EXP|0|CALL cmd=94 argc=95",
-            "FUSED|false|CALL_EXPAND cmd=96 argc=97",
-            "  EXP|0|CALL_EXPAND cmd=96 argc=97",
-            "FUSED|false|DYNCALL argc=98",
-            "  EXP|0|DYNCALL argc=98",
-            "FUSED|false|DYNCALL_EXPAND argc=99",
-            "  EXP|0|DYNCALL_EXPAND argc=99",
-            "FUSED|false|CALL_PROC proc=100 argc=101",
-            "  EXP|0|CALL_PROC proc=100 argc=101",
-            "FUSED|false|TAIL_CALL_PROC proc=102 argc=103",
-            "  EXP|0|TAIL_CALL_PROC proc=102 argc=103",
-            "FUSED|false|EVAL_SCRIPT",
-            "  EXP|0|EVAL_SCRIPT",
-            "FUSED|false|EVAL_EXPR",
-            "  EXP|0|EVAL_EXPR",
-            "FUSED|false|CATCH_START 104",
-            "  EXP|0|CATCH_START 104",
-            "FUSED|false|CATCH_END",
-            "  EXP|0|CATCH_END",
-            "FUSED|false|LINE 105",
-            "  EXP|0|LINE 105",
-            "FUSED|false|BEGIN_CMD 106",
-            "  EXP|0|BEGIN_CMD 106",
-            "FUSED|true|BEGIN_CMD_SUB 107",
-            "  EXP|0|BEGIN_CMD 107",
-            "  EXP|1|SUB_MARK",
-            "FUSED|true|EXPR_MARK_BEGIN 108",
-            "  EXP|0|EXPR_MARK",
-            "  EXP|1|BEGIN_CMD 108",
-            "FUSED|true|BEGIN_CMD_PUSH_CONST 109 110",
-            "  EXP|0|BEGIN_CMD 109",
-            "  EXP|1|PUSH_CONST 110",
-            "FUSED|true|SUB_END_STORE_L_POP 111",
-            "  EXP|0|SUB_END",
-            "  EXP|1|STORE_LOCAL 111",
-            "  EXP|2|POP",
-            "FUSED|true|SUB_END_STORE_V_POP 112",
-            "  EXP|0|SUB_END",
-            "  EXP|1|STORE_VAR_POP 112",
-            "FUSED|true|SUB_END_RETURN",
-            "  EXP|0|SUB_END",
-            "  EXP|1|RETURN",
-            "FUSED|true|SWAP_TO_NEXT_MARK",
-            "  EXP|0|NOP",
-            "  EXP|1|NEXT_MARK",
-            "FUSED|true|NEXT_MARK_BEGIN_CMD 113",
-            "  EXP|0|NEXT_MARK",
-            "  EXP|1|BEGIN_CMD 113",
-            "FUSED|true|BEGIN_CMD_INCR_L_POP 114 115 -116",
-            "  EXP|0|BEGIN_CMD 114",
-            "  EXP|1|INCR_LOCAL 115 -116",
-            "  EXP|2|POP",
-            "FUSED|true|BEGIN_CMD_INCR_V_POP 117 118 -119",
-            "  EXP|0|BEGIN_CMD 117",
-            "  EXP|1|INCR_VAR 118 -119",
-            "  EXP|2|POP",
-            "FUSED|true|FOR_NEXT_INCR_L 120 121 -122 -> 123",
-            "  EXP|0|NOP",
-            "  EXP|1|NEXT_MARK",
-            "  EXP|2|BEGIN_CMD 120",
-            "  EXP|3|INCR_LOCAL 121 -122",
-            "  EXP|4|POP",
-            "  EXP|5|JUMP 6",
-            "FUSED|true|FOR_NEXT_INCR_V 124 125 -126 -> 127",
-            "  EXP|0|NOP",
-            "  EXP|1|NEXT_MARK",
-            "  EXP|2|BEGIN_CMD 124",
-            "  EXP|3|INCR_VAR 125 -126",
-            "  EXP|4|POP",
-            "  EXP|5|JUMP 6",
-            "FUSED|true|FOREACH_NEXT_CLOSE 128 -> 129",
-            "  EXP|0|NOP",
-            "  EXP|1|FOREACH_NEXT info=128 body=2",
-            "FUSED|true|SET_SS_ADD 130 131 132 133 -> 134",
-            "  EXP|0|BEGIN_CMD 130",
-            "  EXP|1|SUB_MARK",
-            "  EXP|2|BEGIN_CMD 131",
-            "  EXP|3|ADD_SS 132 133",
-            "  EXP|4|SUB_END",
-            "  EXP|5|STORE_LOCAL 134",
-            "  EXP|6|POP",
-            "FUSED|true|SET_VV_ADD 135 136 137 138 -> 139",
-            "  EXP|0|BEGIN_CMD 135",
-            "  EXP|1|SUB_MARK",
-            "  EXP|2|BEGIN_CMD 136",
-            "  EXP|3|LOAD_VAR 137",
-            "  EXP|4|LOAD_VAR 138",
-            "  EXP|5|ADD",
-            "  EXP|6|SUB_END",
-            "  EXP|7|STORE_VAR_POP 139",
-            "FUSED|true|PUSH_CONST_SUB 140",
-            "  EXP|0|PUSH_CONST 140",
-            "  EXP|1|SUB_MARK",
-            "FUSED|true|SUB_MARK_BEGIN 141",
-            "  EXP|0|SUB_MARK",
-            "  EXP|1|BEGIN_CMD 141",
-            "FUSED|true|EXPR_MARK_BEGIN_PUSH 142 143",
-            "  EXP|0|EXPR_MARK",
-            "  EXP|1|BEGIN_CMD 142",
-            "  EXP|2|PUSH_CONST 143",
-            "FUSED|true|SUB_SI 144 -145",
-            "  EXP|0|LOAD_LOCAL 144",
-            "  EXP|1|PUSH_INT -145",
-            "  EXP|2|SUB",
-            "FUSED|true|SUB_SS 146 147",
-            "  EXP|0|LOAD_LOCAL 146",
-            "  EXP|1|LOAD_LOCAL 147",
-            "  EXP|2|SUB",
-            "FUSED|true|SUB_END_DYNCALL 148",
-            "  EXP|0|SUB_END",
-            "  EXP|1|DYNCALL argc=148",
-            "FUSED|true|SUB_END_CALL 149 150",
-            "  EXP|0|SUB_END",
-            "  EXP|1|CALL cmd=149 argc=150",
-            "FUSED|true|SUB_END_ADD",
-            "  EXP|0|SUB_END",
-            "  EXP|1|ADD",
-            "FUSED|false|INCR_V_STACK 151",
-            "  EXP|0|INCR_V_STACK 151",
-            "FUSED|true|SUB_END_INCR_V_STACK 152",
-            "  EXP|0|SUB_END",
-            "  EXP|1|INCR_V_STACK 152",
-            "FUSED|false|INCR_L_STACK 153",
-            "  EXP|0|INCR_L_STACK 153",
-            "FUSED|true|SUB_END_INCR_L_STACK 154",
-            "  EXP|0|SUB_END",
-            "  EXP|1|INCR_L_STACK 154",
-            "FUSED|false|BODY_MARK",
-            "  EXP|0|BODY_MARK",
-            "FUSED|false|NEXT_MARK",
-            "  EXP|0|NEXT_MARK",
-            "FUSED|false|SUB_MARK",
-            "  EXP|0|SUB_MARK",
-            "FUSED|false|SUB_END",
-            "  EXP|0|SUB_END",
-            "FUSED|false|EXPR_MARK",
-            "  EXP|0|EXPR_MARK",
-            "FUSED|false|NOP",
-            "  EXP|0|NOP",
-        ];
-        let mut lines: Vec<String> = Vec::new();
-        for op in census {
-            let mut c = ByteCode::new();
-            c.emit(op.clone(), 0);
-            lines.push(format!("FUSED|{}|{}", c.has_fused_ops(), op));
-            let u = c.unfused();
-            for (i, uo) in u.ops().iter().enumerate() {
-                lines.push(format!("  EXP|{}|{}", i, uo));
-            }
-        }
-        let want: Vec<&str> = golden.to_vec();
-        assert_eq!(lines.len(), want.len(), "golden line count drifted");
-        for (got, want) in lines.iter().zip(want) {
-            assert_eq!(got, want, "unfused expansion drifted");
+/// D2 第一步：`unfused()`（表驱动展开）逐 op 金样——pre-table 实现
+/// 的 fused 判定与展开序列（含展开后目标重定位），census 全 141 变
+/// 体捕获于 D2 基线。任何漂移都是展开语义回归。
+#[test]
+fn unfused_expansion_golden() {
+    let census: Vec<OpCode> = vec![
+        OpCode::PushConst(7),
+        OpCode::PushConstWide(70001),
+        OpCode::PushEmpty,
+        OpCode::PushInt(-5),
+        OpCode::PushFloat(1.5),
+        OpCode::PushTrue,
+        OpCode::PushFalse,
+        OpCode::Pop,
+        OpCode::Dup,
+        OpCode::LoadVar(11),
+        OpCode::StoreVar(12),
+        OpCode::StoreVarPop(13),
+        OpCode::LoadLocal(14),
+        OpCode::StoreLocal(15),
+        OpCode::StoreLocalPop(16),
+        OpCode::LoadArrayElem(17),
+        OpCode::StoreArrayElem(18),
+        OpCode::IncrVar(19, -20),
+        OpCode::IncrVarPop(21, 22),
+        OpCode::IncrLocal(23, -24),
+        OpCode::IncrLocalPop(25, 26),
+        OpCode::AppendVar(27),
+        OpCode::UnsetVar(28),
+        OpCode::VarExists(29),
+        OpCode::PushFrame(30),
+        OpCode::PopFrame,
+        OpCode::UpVar {
+            level: 31,
+            src: 32,
+            dst: 33,
+        },
+        OpCode::Global(34),
+        OpCode::Jump(35),
+        OpCode::JumpTrue(36),
+        OpCode::JumpFalse(37),
+        OpCode::LoopEnter { cont: 38, brk: 39 },
+        OpCode::LoopExit,
+        OpCode::ForeachStart {
+            info: 40,
+            next: 41,
+            end: 42,
+        },
+        OpCode::ForeachNext { info: 43, body: 44 },
+        OpCode::ForeachCollect,
+        OpCode::ForeachEnd,
+        OpCode::Break,
+        OpCode::Continue,
+        OpCode::Return,
+        OpCode::ReturnCode(45),
+        OpCode::Exit(3),
+        OpCode::Add,
+        OpCode::Sub,
+        OpCode::LappendLocal(46),
+        OpCode::LappendVar(47),
+        OpCode::LappendVarVar(48, 49),
+        OpCode::LappendSlotSlot(50, 51),
+        OpCode::BodyMarkFramed,
+        OpCode::AddSlotSlot(52, 53),
+        OpCode::AddSlotImm(54, -55),
+        OpCode::CmpSlotSlot(56, 57, 2),
+        OpCode::CmpSlotImm(58, -59, 4),
+        OpCode::AddVarVar(60, 61),
+        OpCode::AddVarImm(62, -63),
+        OpCode::CmpVarVar(64, 65, 1),
+        OpCode::CmpVarImm(66, -67, 5),
+        OpCode::CmpSlotSlotJumpTrue(68, 69, 3, 70),
+        OpCode::CmpSlotSlotJumpFalse(71, 72, 0, 73),
+        OpCode::CmpSlotImmJumpTrue(74, -75, 2, 76),
+        OpCode::CmpSlotImmJumpFalse(77, -78, 4, 79),
+        OpCode::CmpVarVarJumpTrue(80, 81, 1, 82),
+        OpCode::CmpVarVarJumpFalse(83, 84, 5, 85),
+        OpCode::CmpVarImmJumpTrue(86, -87, 0, 88),
+        OpCode::CmpVarImmJumpFalse(89, -90, 3, 91),
+        OpCode::Mul,
+        OpCode::Div,
+        OpCode::Mod,
+        OpCode::Pow,
+        OpCode::Neg,
+        OpCode::Eq,
+        OpCode::Ne,
+        OpCode::Lt,
+        OpCode::Gt,
+        OpCode::Le,
+        OpCode::Ge,
+        OpCode::StrEq,
+        OpCode::StrNe,
+        OpCode::And,
+        OpCode::Or,
+        OpCode::Not,
+        OpCode::BitAnd,
+        OpCode::BitOr,
+        OpCode::BitXor,
+        OpCode::BitNot,
+        OpCode::Shl,
+        OpCode::Shr,
+        OpCode::Concat(92),
+        OpCode::MakeList(93),
+        OpCode::ListAppend,
+        OpCode::ListIndex,
+        OpCode::ListLength,
+        OpCode::StrLen,
+        OpCode::StrIndex,
+        OpCode::ExpandList,
+        OpCode::ExpandMark,
+        OpCode::Call {
+            cmd_id: 94,
+            argc: 95,
+        },
+        OpCode::CallExpand {
+            cmd_id: 96,
+            argc: 97,
+        },
+        OpCode::DynCall { argc: 98 },
+        OpCode::DynCallExpand { argc: 99 },
+        OpCode::CallProc {
+            proc_id: 100,
+            argc: 101,
+        },
+        OpCode::TailCallProc {
+            proc_id: 102,
+            argc: 103,
+        },
+        OpCode::EvalScript,
+        OpCode::EvalExpr,
+        OpCode::CatchStart(104),
+        OpCode::CatchEnd,
+        OpCode::Line(105),
+        OpCode::BeginCmd(106),
+        OpCode::BeginCmdSubMark(107),
+        OpCode::ExprMarkBeginCmd(108),
+        OpCode::BeginCmdPushConst(109, 110),
+        OpCode::SubEndStoreLocalPop(111),
+        OpCode::SubEndStoreVarPop(112),
+        OpCode::SubEndReturn,
+        OpCode::SwapToNextMark,
+        OpCode::NextMarkBeginCmd(113),
+        OpCode::BeginCmdIncrLocalPop(114, 115, -116),
+        OpCode::BeginCmdIncrVarPop(117, 118, -119),
+        OpCode::ForNextIncrLocal(120, 121, -122, 123),
+        OpCode::ForNextIncrVar(124, 125, -126, 127),
+        OpCode::ForeachNextClose(128, 129),
+        OpCode::SlotSetAddSS {
+            set_site: 130,
+            expr_site: 131,
+            a: 132,
+            b: 133,
+            dst: 134,
+        },
+        OpCode::VarSetAddVV {
+            set_site: 135,
+            expr_site: 136,
+            a: 137,
+            b: 138,
+            dst: 139,
+        },
+        OpCode::PushConstSubMark(140),
+        OpCode::SubMarkBeginCmd(141),
+        OpCode::ExprMarkBeginPushConst(142, 143),
+        OpCode::SubSlotImm(144, -145),
+        OpCode::SubSlotSlot(146, 147),
+        OpCode::SubEndDynCall(148),
+        OpCode::SubEndCall {
+            cmd_id: 149,
+            argc: 150,
+        },
+        OpCode::SubEndAdd,
+        OpCode::IncrVarStack(151),
+        OpCode::SubEndIncrVarStack(152),
+        OpCode::IncrLocalStack(153),
+        OpCode::SubEndIncrLocalStack(154),
+        OpCode::BodyMark,
+        OpCode::NextMark,
+        OpCode::SubMark,
+        OpCode::SubEnd,
+        OpCode::ExprMark,
+        OpCode::Nop,
+    ];
+    let golden: &[&str] = &[
+        "FUSED|false|PUSH_CONST 7",
+        "  EXP|0|PUSH_CONST 7",
+        "FUSED|false|PUSH_CONST_WIDE [70001]",
+        "  EXP|0|PUSH_CONST_WIDE [70001]",
+        "FUSED|false|PUSH_EMPTY",
+        "  EXP|0|PUSH_EMPTY",
+        "FUSED|false|PUSH_INT -5",
+        "  EXP|0|PUSH_INT -5",
+        "FUSED|false|PUSH_FLOAT 1.5",
+        "  EXP|0|PUSH_FLOAT 1.5",
+        "FUSED|false|PUSH_TRUE",
+        "  EXP|0|PUSH_TRUE",
+        "FUSED|false|PUSH_FALSE",
+        "  EXP|0|PUSH_FALSE",
+        "FUSED|false|POP",
+        "  EXP|0|POP",
+        "FUSED|false|DUP",
+        "  EXP|0|DUP",
+        "FUSED|false|LOAD_VAR 11",
+        "  EXP|0|LOAD_VAR 11",
+        "FUSED|false|STORE_VAR 12",
+        "  EXP|0|STORE_VAR 12",
+        "FUSED|false|STORE_VAR_POP 13",
+        "  EXP|0|STORE_VAR_POP 13",
+        "FUSED|false|LOAD_LOCAL 14",
+        "  EXP|0|LOAD_LOCAL 14",
+        "FUSED|false|STORE_LOCAL 15",
+        "  EXP|0|STORE_LOCAL 15",
+        "FUSED|true|STORE_LOCAL_POP 16",
+        "  EXP|0|STORE_LOCAL 16",
+        "  EXP|1|POP",
+        "FUSED|false|LOAD_ARRAY_ELEM 17",
+        "  EXP|0|LOAD_ARRAY_ELEM 17",
+        "FUSED|false|STORE_ARRAY_ELEM 18",
+        "  EXP|0|STORE_ARRAY_ELEM 18",
+        "FUSED|false|INCR_VAR 19 -20",
+        "  EXP|0|INCR_VAR 19 -20",
+        "FUSED|true|INCR_VAR_POP 21 22",
+        "  EXP|0|INCR_VAR 21 22",
+        "  EXP|1|POP",
+        "FUSED|false|INCR_LOCAL 23 -24",
+        "  EXP|0|INCR_LOCAL 23 -24",
+        "FUSED|true|INCR_LOCAL_POP 25 26",
+        "  EXP|0|INCR_LOCAL 25 26",
+        "  EXP|1|POP",
+        "FUSED|false|APPEND_VAR 27",
+        "  EXP|0|APPEND_VAR 27",
+        "FUSED|false|UNSET_VAR 28",
+        "  EXP|0|UNSET_VAR 28",
+        "FUSED|false|VAR_EXISTS 29",
+        "  EXP|0|VAR_EXISTS 29",
+        "FUSED|false|PUSH_FRAME 30",
+        "  EXP|0|PUSH_FRAME 30",
+        "FUSED|false|POP_FRAME",
+        "  EXP|0|POP_FRAME",
+        "FUSED|false|UPVAR level=31 src=32 dst=33",
+        "  EXP|0|UPVAR level=31 src=32 dst=33",
+        "FUSED|false|GLOBAL 34",
+        "  EXP|0|GLOBAL 34",
+        "FUSED|false|JUMP 35",
+        "  EXP|0|JUMP 35",
+        "FUSED|false|JUMP_TRUE 36",
+        "  EXP|0|JUMP_TRUE 36",
+        "FUSED|false|JUMP_FALSE 37",
+        "  EXP|0|JUMP_FALSE 37",
+        "FUSED|false|LOOP_ENTER cont=38 brk=39",
+        "  EXP|0|LOOP_ENTER cont=38 brk=39",
+        "FUSED|false|LOOP_EXIT",
+        "  EXP|0|LOOP_EXIT",
+        "FUSED|false|FOREACH_START info=40 next=41 end=42",
+        "  EXP|0|FOREACH_START info=40 next=41 end=42",
+        "FUSED|false|FOREACH_NEXT info=43 body=44",
+        "  EXP|0|FOREACH_NEXT info=43 body=44",
+        "FUSED|false|FOREACH_COLLECT",
+        "  EXP|0|FOREACH_COLLECT",
+        "FUSED|false|FOREACH_END",
+        "  EXP|0|FOREACH_END",
+        "FUSED|false|BREAK",
+        "  EXP|0|BREAK",
+        "FUSED|false|CONTINUE",
+        "  EXP|0|CONTINUE",
+        "FUSED|false|RETURN",
+        "  EXP|0|RETURN",
+        "FUSED|false|RETURN_CODE 45",
+        "  EXP|0|RETURN_CODE 45",
+        "FUSED|false|EXIT 3",
+        "  EXP|0|EXIT 3",
+        "FUSED|false|ADD",
+        "  EXP|0|ADD",
+        "FUSED|false|SUB",
+        "  EXP|0|SUB",
+        "FUSED|false|LAPPEND_L 46",
+        "  EXP|0|LAPPEND_L 46",
+        "FUSED|false|LAPPEND_V 47",
+        "  EXP|0|LAPPEND_V 47",
+        "FUSED|true|LAPPEND_VV 48 49",
+        "  EXP|0|LOAD_VAR 48",
+        "  EXP|1|LAPPEND_V 49",
+        "  EXP|2|POP",
+        "FUSED|true|LAPPEND_SS 50 51",
+        "  EXP|0|LOAD_LOCAL 50",
+        "  EXP|1|LAPPEND_L 51",
+        "  EXP|2|POP",
+        "FUSED|false|BODY_MARK_FRAMED",
+        "  EXP|0|BODY_MARK_FRAMED",
+        "FUSED|false|ADD_SS 52 53",
+        "  EXP|0|ADD_SS 52 53",
+        "FUSED|false|ADD_SI 54 -55",
+        "  EXP|0|ADD_SI 54 -55",
+        "FUSED|false|CMP_SS 56 57 cc=2",
+        "  EXP|0|CMP_SS 56 57 cc=2",
+        "FUSED|false|CMP_SI 58 -59 cc=4",
+        "  EXP|0|CMP_SI 58 -59 cc=4",
+        "FUSED|true|ADD_VV 60 61",
+        "  EXP|0|LOAD_VAR 60",
+        "  EXP|1|LOAD_VAR 61",
+        "  EXP|2|ADD",
+        "FUSED|true|ADD_VI 62 -63",
+        "  EXP|0|LOAD_VAR 62",
+        "  EXP|1|PUSH_INT -63",
+        "  EXP|2|ADD",
+        "FUSED|true|CMP_VV 64 65 cc=1",
+        "  EXP|0|LOAD_VAR 64",
+        "  EXP|1|LOAD_VAR 65",
+        "  EXP|2|GT",
+        "FUSED|true|CMP_VI 66 -67 cc=5",
+        "  EXP|0|LOAD_VAR 66",
+        "  EXP|1|PUSH_INT -67",
+        "  EXP|2|NE",
+        "FUSED|true|CMP_SS_JT 68 69 cc=3 -> 70",
+        "  EXP|0|CMP_SS 68 69 cc=3",
+        "  EXP|1|JUMP_TRUE 2",
+        "FUSED|true|CMP_SS_JF 71 72 cc=0 -> 73",
+        "  EXP|0|CMP_SS 71 72 cc=0",
+        "  EXP|1|JUMP_FALSE 2",
+        "FUSED|true|CMP_SI_JT 74 -75 cc=2 -> 76",
+        "  EXP|0|CMP_SI 74 -75 cc=2",
+        "  EXP|1|JUMP_TRUE 2",
+        "FUSED|true|CMP_SI_JF 77 -78 cc=4 -> 79",
+        "  EXP|0|CMP_SI 77 -78 cc=4",
+        "  EXP|1|JUMP_FALSE 2",
+        "FUSED|true|CMP_VV_JT 80 81 cc=1 -> 82",
+        "  EXP|0|LOAD_VAR 80",
+        "  EXP|1|LOAD_VAR 81",
+        "  EXP|2|GT",
+        "  EXP|3|JUMP_TRUE 4",
+        "FUSED|true|CMP_VV_JF 83 84 cc=5 -> 85",
+        "  EXP|0|LOAD_VAR 83",
+        "  EXP|1|LOAD_VAR 84",
+        "  EXP|2|NE",
+        "  EXP|3|JUMP_FALSE 4",
+        "FUSED|true|CMP_VI_JT 86 -87 cc=0 -> 88",
+        "  EXP|0|LOAD_VAR 86",
+        "  EXP|1|PUSH_INT -87",
+        "  EXP|2|LT",
+        "  EXP|3|JUMP_TRUE 4",
+        "FUSED|true|CMP_VI_JF 89 -90 cc=3 -> 91",
+        "  EXP|0|LOAD_VAR 89",
+        "  EXP|1|PUSH_INT -90",
+        "  EXP|2|GE",
+        "  EXP|3|JUMP_FALSE 4",
+        "FUSED|false|MUL",
+        "  EXP|0|MUL",
+        "FUSED|false|DIV",
+        "  EXP|0|DIV",
+        "FUSED|false|MOD",
+        "  EXP|0|MOD",
+        "FUSED|false|POW",
+        "  EXP|0|POW",
+        "FUSED|false|NEG",
+        "  EXP|0|NEG",
+        "FUSED|false|EQ",
+        "  EXP|0|EQ",
+        "FUSED|false|NE",
+        "  EXP|0|NE",
+        "FUSED|false|LT",
+        "  EXP|0|LT",
+        "FUSED|false|GT",
+        "  EXP|0|GT",
+        "FUSED|false|LE",
+        "  EXP|0|LE",
+        "FUSED|false|GE",
+        "  EXP|0|GE",
+        "FUSED|false|STR_EQ",
+        "  EXP|0|STR_EQ",
+        "FUSED|false|STR_NE",
+        "  EXP|0|STR_NE",
+        "FUSED|false|AND",
+        "  EXP|0|AND",
+        "FUSED|false|OR",
+        "  EXP|0|OR",
+        "FUSED|false|NOT",
+        "  EXP|0|NOT",
+        "FUSED|false|BIT_AND",
+        "  EXP|0|BIT_AND",
+        "FUSED|false|BIT_OR",
+        "  EXP|0|BIT_OR",
+        "FUSED|false|BIT_XOR",
+        "  EXP|0|BIT_XOR",
+        "FUSED|false|BIT_NOT",
+        "  EXP|0|BIT_NOT",
+        "FUSED|false|SHL",
+        "  EXP|0|SHL",
+        "FUSED|false|SHR",
+        "  EXP|0|SHR",
+        "FUSED|false|CONCAT 92",
+        "  EXP|0|CONCAT 92",
+        "FUSED|false|MAKE_LIST 93",
+        "  EXP|0|MAKE_LIST 93",
+        "FUSED|false|LIST_APPEND",
+        "  EXP|0|LIST_APPEND",
+        "FUSED|false|LIST_INDEX",
+        "  EXP|0|LIST_INDEX",
+        "FUSED|false|LIST_LENGTH",
+        "  EXP|0|LIST_LENGTH",
+        "FUSED|false|STR_LEN",
+        "  EXP|0|STR_LEN",
+        "FUSED|false|STR_INDEX",
+        "  EXP|0|STR_INDEX",
+        "FUSED|false|EXPAND_LIST",
+        "  EXP|0|EXPAND_LIST",
+        "FUSED|false|EXPAND_MARK",
+        "  EXP|0|EXPAND_MARK",
+        "FUSED|false|CALL cmd=94 argc=95",
+        "  EXP|0|CALL cmd=94 argc=95",
+        "FUSED|false|CALL_EXPAND cmd=96 argc=97",
+        "  EXP|0|CALL_EXPAND cmd=96 argc=97",
+        "FUSED|false|DYNCALL argc=98",
+        "  EXP|0|DYNCALL argc=98",
+        "FUSED|false|DYNCALL_EXPAND argc=99",
+        "  EXP|0|DYNCALL_EXPAND argc=99",
+        "FUSED|false|CALL_PROC proc=100 argc=101",
+        "  EXP|0|CALL_PROC proc=100 argc=101",
+        "FUSED|false|TAIL_CALL_PROC proc=102 argc=103",
+        "  EXP|0|TAIL_CALL_PROC proc=102 argc=103",
+        "FUSED|false|EVAL_SCRIPT",
+        "  EXP|0|EVAL_SCRIPT",
+        "FUSED|false|EVAL_EXPR",
+        "  EXP|0|EVAL_EXPR",
+        "FUSED|false|CATCH_START 104",
+        "  EXP|0|CATCH_START 104",
+        "FUSED|false|CATCH_END",
+        "  EXP|0|CATCH_END",
+        "FUSED|false|LINE 105",
+        "  EXP|0|LINE 105",
+        "FUSED|false|BEGIN_CMD 106",
+        "  EXP|0|BEGIN_CMD 106",
+        "FUSED|true|BEGIN_CMD_SUB 107",
+        "  EXP|0|BEGIN_CMD 107",
+        "  EXP|1|SUB_MARK",
+        "FUSED|true|EXPR_MARK_BEGIN 108",
+        "  EXP|0|EXPR_MARK",
+        "  EXP|1|BEGIN_CMD 108",
+        "FUSED|true|BEGIN_CMD_PUSH_CONST 109 110",
+        "  EXP|0|BEGIN_CMD 109",
+        "  EXP|1|PUSH_CONST 110",
+        "FUSED|true|SUB_END_STORE_L_POP 111",
+        "  EXP|0|SUB_END",
+        "  EXP|1|STORE_LOCAL 111",
+        "  EXP|2|POP",
+        "FUSED|true|SUB_END_STORE_V_POP 112",
+        "  EXP|0|SUB_END",
+        "  EXP|1|STORE_VAR_POP 112",
+        "FUSED|true|SUB_END_RETURN",
+        "  EXP|0|SUB_END",
+        "  EXP|1|RETURN",
+        "FUSED|true|SWAP_TO_NEXT_MARK",
+        "  EXP|0|NOP",
+        "  EXP|1|NEXT_MARK",
+        "FUSED|true|NEXT_MARK_BEGIN_CMD 113",
+        "  EXP|0|NEXT_MARK",
+        "  EXP|1|BEGIN_CMD 113",
+        "FUSED|true|BEGIN_CMD_INCR_L_POP 114 115 -116",
+        "  EXP|0|BEGIN_CMD 114",
+        "  EXP|1|INCR_LOCAL 115 -116",
+        "  EXP|2|POP",
+        "FUSED|true|BEGIN_CMD_INCR_V_POP 117 118 -119",
+        "  EXP|0|BEGIN_CMD 117",
+        "  EXP|1|INCR_VAR 118 -119",
+        "  EXP|2|POP",
+        "FUSED|true|FOR_NEXT_INCR_L 120 121 -122 -> 123",
+        "  EXP|0|NOP",
+        "  EXP|1|NEXT_MARK",
+        "  EXP|2|BEGIN_CMD 120",
+        "  EXP|3|INCR_LOCAL 121 -122",
+        "  EXP|4|POP",
+        "  EXP|5|JUMP 6",
+        "FUSED|true|FOR_NEXT_INCR_V 124 125 -126 -> 127",
+        "  EXP|0|NOP",
+        "  EXP|1|NEXT_MARK",
+        "  EXP|2|BEGIN_CMD 124",
+        "  EXP|3|INCR_VAR 125 -126",
+        "  EXP|4|POP",
+        "  EXP|5|JUMP 6",
+        "FUSED|true|FOREACH_NEXT_CLOSE 128 -> 129",
+        "  EXP|0|NOP",
+        "  EXP|1|FOREACH_NEXT info=128 body=2",
+        "FUSED|true|SET_SS_ADD 130 131 132 133 -> 134",
+        "  EXP|0|BEGIN_CMD 130",
+        "  EXP|1|SUB_MARK",
+        "  EXP|2|BEGIN_CMD 131",
+        "  EXP|3|ADD_SS 132 133",
+        "  EXP|4|SUB_END",
+        "  EXP|5|STORE_LOCAL 134",
+        "  EXP|6|POP",
+        "FUSED|true|SET_VV_ADD 135 136 137 138 -> 139",
+        "  EXP|0|BEGIN_CMD 135",
+        "  EXP|1|SUB_MARK",
+        "  EXP|2|BEGIN_CMD 136",
+        "  EXP|3|LOAD_VAR 137",
+        "  EXP|4|LOAD_VAR 138",
+        "  EXP|5|ADD",
+        "  EXP|6|SUB_END",
+        "  EXP|7|STORE_VAR_POP 139",
+        "FUSED|true|PUSH_CONST_SUB 140",
+        "  EXP|0|PUSH_CONST 140",
+        "  EXP|1|SUB_MARK",
+        "FUSED|true|SUB_MARK_BEGIN 141",
+        "  EXP|0|SUB_MARK",
+        "  EXP|1|BEGIN_CMD 141",
+        "FUSED|true|EXPR_MARK_BEGIN_PUSH 142 143",
+        "  EXP|0|EXPR_MARK",
+        "  EXP|1|BEGIN_CMD 142",
+        "  EXP|2|PUSH_CONST 143",
+        "FUSED|true|SUB_SI 144 -145",
+        "  EXP|0|LOAD_LOCAL 144",
+        "  EXP|1|PUSH_INT -145",
+        "  EXP|2|SUB",
+        "FUSED|true|SUB_SS 146 147",
+        "  EXP|0|LOAD_LOCAL 146",
+        "  EXP|1|LOAD_LOCAL 147",
+        "  EXP|2|SUB",
+        "FUSED|true|SUB_END_DYNCALL 148",
+        "  EXP|0|SUB_END",
+        "  EXP|1|DYNCALL argc=148",
+        "FUSED|true|SUB_END_CALL 149 150",
+        "  EXP|0|SUB_END",
+        "  EXP|1|CALL cmd=149 argc=150",
+        "FUSED|true|SUB_END_ADD",
+        "  EXP|0|SUB_END",
+        "  EXP|1|ADD",
+        "FUSED|false|INCR_V_STACK 151",
+        "  EXP|0|INCR_V_STACK 151",
+        "FUSED|true|SUB_END_INCR_V_STACK 152",
+        "  EXP|0|SUB_END",
+        "  EXP|1|INCR_V_STACK 152",
+        "FUSED|false|INCR_L_STACK 153",
+        "  EXP|0|INCR_L_STACK 153",
+        "FUSED|true|SUB_END_INCR_L_STACK 154",
+        "  EXP|0|SUB_END",
+        "  EXP|1|INCR_L_STACK 154",
+        "FUSED|false|BODY_MARK",
+        "  EXP|0|BODY_MARK",
+        "FUSED|false|NEXT_MARK",
+        "  EXP|0|NEXT_MARK",
+        "FUSED|false|SUB_MARK",
+        "  EXP|0|SUB_MARK",
+        "FUSED|false|SUB_END",
+        "  EXP|0|SUB_END",
+        "FUSED|false|EXPR_MARK",
+        "  EXP|0|EXPR_MARK",
+        "FUSED|false|NOP",
+        "  EXP|0|NOP",
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    for op in census {
+        let mut c = ByteCode::new();
+        c.emit(op.clone(), 0);
+        lines.push(format!("FUSED|{}|{}", c.has_fused_ops(), op));
+        let u = c.unfused();
+        for (i, uo) in u.ops().iter().enumerate() {
+            lines.push(format!("  EXP|{}|{}", i, uo));
         }
     }
+    let want: Vec<&str> = golden.to_vec();
+    assert_eq!(lines.len(), want.len(), "golden line count drifted");
+    for (got, want) in lines.iter().zip(want) {
+        assert_eq!(got, want, "unfused expansion drifted");
+    }
+}

@@ -19,7 +19,7 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
     }
     // 数组元素引用（名字含 '('）：eval_var_ref 需做下标替换/解析，
     // read_var 公共入口不等价——编译拒绝（M2 经 LoadArrayElem 接管）。
-        // v4：locals_mode FOREACH 收紧解除（ae44a98 曾拒）——ae44a98 同
+    // v4：locals_mode FOREACH 收紧解除（ae44a98 曾拒）——ae44a98 同
     // 提交已修 lmap ForeachEnd dst 错位（depth_after 表 + lower 查表
     // -1），其上的整单元拒绝是保险带；v4 foreach 进 fast 后 fast 臂
     // bind 后 resync（emit_resync_slots）兜住 bind 写帧变量的槽陈旧。
@@ -36,7 +36,7 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
         };
         if let Some(idx) = name_idx {
             if let Some(name) = code.get_const_wide(idx) {
-    // 数组元素引用：一律拒收。曾尝试放宽字面下标（退化为
+                // 数组元素引用：一律拒收。曾尝试放宽字面下标（退化为
                 // read_var(全名)），差分矩阵证伪：公共 read_var/set_var/
                 // incr_var 对「base 是数组/标量 × 字面下标」的四形状与
                 // vm_exec 的 eval_var_ref（split_array_ref 解析）语义
@@ -127,7 +127,11 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
                 let Some(&(cont, brk)) = loops.last() else {
                     continue; // 无循环 → 运行时错误路径（Leave 语义）
                 };
-                let target = if matches!(op, OpCode::Break) { brk } else { cont };
+                let target = if matches!(op, OpCode::Break) {
+                    brk
+                } else {
+                    cont
+                };
                 if target <= pc as u32 {
                     // 回边（while-continue / 向后 break 不存在于本编译器，
                     // 但保守接受目标合法即可）。
@@ -137,7 +141,9 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
         }
         let (pops, pushes) = match op {
             OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info).map(|f| f.groups.len() as u32).unwrap_or(0),
+                code.foreach_info(*info)
+                    .map(|f| f.groups.len() as u32)
+                    .unwrap_or(0),
                 0,
             ),
             OpCode::ForeachEnd => (0, 1),

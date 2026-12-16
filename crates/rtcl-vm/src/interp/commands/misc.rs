@@ -1,9 +1,9 @@
 //! Miscellaneous commands: set, expr, incr, unset, info, subst, append, disassemble.
 
 use crate::error::{Error, Result};
-use crate::ErrorCode;
 use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
+use crate::ErrorCode;
 use rtcl_parser::Compiler;
 
 use super::list::{set_error_code, tcl_err, tcl_get_int};
@@ -54,7 +54,8 @@ fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
         return Some(name.to_string());
     }
     if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
-        let qualified = super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
+        let qualified =
+            super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
         if has(interp, &qualified) {
             return Some(qualified);
         }
@@ -122,7 +123,10 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::NotFound,
                 ));
             }
-            match std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()).ok_or(()) {
+            match std::env::var_os(key)
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(())
+            {
                 Ok(val) => Ok(Value::from_str(&val)),
                 Err(_) => Err(Error::runtime(
                     format!("environment variable \"{}\" does not exist", key),
@@ -135,7 +139,10 @@ pub fn cmd_env(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if is_impl_knob(std::ffi::OsStr::new(key)) {
                 return Ok(args[2].clone()); // default
             }
-            match std::env::var_os(key).map(|v| v.to_string_lossy().into_owned()).ok_or(()) {
+            match std::env::var_os(key)
+                .map(|v| v.to_string_lossy().into_owned())
+                .ok_or(())
+            {
                 Ok(val) => Ok(Value::from_str(&val)),
                 Err(_) => Ok(args[2].clone()), // default
             }
@@ -316,7 +323,12 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_const(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
         set_error_code(interp, ec::TCL_WRONGARGS);
-        return Err(Error::wrong_args_with_usage("const", 3, args.len(), crate::interp::registry::usage("const")));
+        return Err(Error::wrong_args_with_usage(
+            "const",
+            3,
+            args.len(),
+            crate::interp::registry::usage("const"),
+        ));
     }
     let name = args[1].as_str();
     if name.contains('(') {
@@ -443,10 +455,7 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if let Some((idx, sur)) = first_surrogate {
         if profile == "strict" {
-            super::list::set_error_code(
-                interp,
-                ec::TCL_ENCODING_ILLEGALSEQUENCE,
-            );
+            super::list::set_error_code(interp, ec::TCL_ENCODING_ILLEGALSEQUENCE);
             return Err(Error::runtime(
                 format!("unexpected character at index {}: 'U+{:06X}'", idx, sur),
                 crate::error::ErrorCode::Generic,
@@ -463,8 +472,7 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
             .collect();
         return Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-            &input,
-            form,
+            &input, form,
         )));
     }
     Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
@@ -472,17 +480,40 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     )))
 }
 
-
 /// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble (tclZipfs.c 对位).
 pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const SUBS: &[&str] = &[
-        "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
-        "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root", "unmount",
+        "canonical",
+        "exists",
+        "find",
+        "info",
+        "list",
+        "lmkimg",
+        "lmkzip",
+        "mkimg",
+        "mkkey",
+        "mkzip",
+        "mount",
+        "mountdata",
+        "root",
+        "unmount",
     ];
     const SUBS_SPLIT: &[&str] = &[
-        "canonical", "exists", "find", "info", "list", "lmkimg", "lmkzip",
-        "mkimg", "mkkey", "mkzip", "mount", "mountdata", "root",
-        "tcl_library_init", "unmount",
+        "canonical",
+        "exists",
+        "find",
+        "info",
+        "list",
+        "lmkimg",
+        "lmkzip",
+        "mkimg",
+        "mkkey",
+        "mkzip",
+        "mount",
+        "mountdata",
+        "root",
+        "tcl_library_init",
+        "unmount",
     ];
     if args.len() < 2 {
         return Err(Error::wrong_args_msg(
@@ -492,7 +523,11 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let split_invocation = args[0].as_str().contains("::zipfs::");
     let subs: &[&str] = if split_invocation { SUBS_SPLIT } else { SUBS };
     let sub_word = args[1].as_str();
-    let normalized = if split_invocation && sub_word == "Find" { "find" } else { sub_word };
+    let normalized = if split_invocation && sub_word == "Find" {
+        "find"
+    } else {
+        sub_word
+    };
     let sub = if subs.contains(&normalized) {
         normalized
     } else {
@@ -536,7 +571,9 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(p) = crate::interp::stdlib_data::tcl_library_report() {
                 return Ok(Value::from_str(&p));
             }
-            Ok(Value::from_str(crate::interp::stdlib_data::TCL_LIBRARY_PATH))
+            Ok(Value::from_str(
+                crate::interp::stdlib_data::TCL_LIBRARY_PATH,
+            ))
         }
         "canonical" => {
             if args.len() < 3 || args.len() > 4 {
@@ -550,7 +587,9 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 ("//zipfs:/".to_string(), args[2].as_str())
             };
-            Ok(Value::from_str(&crate::zipfs::map_path_to_zipfs(&mp, filename)))
+            Ok(Value::from_str(&crate::zipfs::map_path_to_zipfs(
+                &mp, filename,
+            )))
         }
         "exists" => {
             if args.len() != 3 {
@@ -693,7 +732,11 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Ok(m) => m,
                 Err(e) => return Err(Error::runtime(e, ErrorCode::Generic)),
             };
-            let password = if args.len() == 5 { Some(args[4].as_str().to_string()) } else { None };
+            let password = if args.len() == 5 {
+                Some(args[4].as_str().to_string())
+            } else {
+                None
+            };
             let src_norm = super::io::normalize_file_path(interp, src);
             let data = if crate::zipfs::is_zipfs_path(&src_norm) {
                 interp.zipfs.read_file(&src_norm).map_err(|e| {
@@ -719,7 +762,10 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             if data.len() < 22 {
                 return Err(Error::runtime(
-                    format!("couldn't open \"{}\": truncated file: invalid argument", src_norm),
+                    format!(
+                        "couldn't open \"{}\": truncated file: invalid argument",
+                        src_norm
+                    ),
                     ErrorCode::Io,
                 ));
             }
@@ -812,8 +858,14 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ),
             };
             make_zip_or_img(
-                interp, is_img, &outfile, &input, mapping, strip.as_deref(),
-                password.as_deref(), infile.as_deref(),
+                interp,
+                is_img,
+                &outfile,
+                &input,
+                mapping,
+                strip.as_deref(),
+                password.as_deref(),
+                infile.as_deref(),
             )
         }
         _ => Err(Error::runtime(
@@ -851,14 +903,20 @@ fn make_zip_or_img(
             .as_list()
             .ok_or_else(|| Error::runtime("need even number of elements", ErrorCode::Generic))?;
         if elems.len() % 2 != 0 {
-            return Err(Error::runtime("need even number of elements", ErrorCode::Generic));
+            return Err(Error::runtime(
+                "need even number of elements",
+                ErrorCode::Generic,
+            ));
         }
         if elems.is_empty() {
             return Err(Error::runtime("empty archive", ErrorCode::Generic));
         }
         let mut i = 0;
         while i + 1 < elems.len() {
-            pairs.push((elems[i].as_str().to_string(), elems[i + 1].as_str().to_string()));
+            pairs.push((
+                elems[i].as_str().to_string(),
+                elems[i + 1].as_str().to_string(),
+            ));
             i += 2;
         }
     } else {
@@ -898,10 +956,7 @@ fn make_zip_or_img(
                 continue;
             }
             let bytes = interp.zipfs.read_file(&zp).map_err(|e| {
-                Error::runtime(
-                    format!("couldn't read \"{}\": {}", path, e),
-                    ErrorCode::Io,
-                )
+                Error::runtime(format!("couldn't read \"{}\": {}", path, e), ErrorCode::Io)
             })?;
             let mt = st.map(|s| s.mtime).unwrap_or_else(crate::zipfs::now_secs);
             (bytes, mt, false)
@@ -922,7 +977,10 @@ fn make_zip_or_img(
             }
             let bytes = std::fs::read(&p).map_err(|e| {
                 let text = super::io::io_error_text(&e, "i/o error");
-                Error::runtime(format!("couldn't read \"{}\": {}", path, text), ErrorCode::Io)
+                Error::runtime(
+                    format!("couldn't read \"{}\": {}", path, text),
+                    ErrorCode::Io,
+                )
             })?;
             let mt = meta
                 .modified()
@@ -933,7 +991,11 @@ fn make_zip_or_img(
             (bytes, mt, false)
         };
         let _ = is_dir;
-        sources.push(crate::zipfs::ZipAddSource { name, data: bytes, mtime });
+        sources.push(crate::zipfs::ZipAddSource {
+            name,
+            data: bytes,
+            mtime,
+        });
     }
     let mut prefix: Vec<u8> = Vec::new();
     if is_img {
@@ -945,10 +1007,7 @@ fn make_zip_or_img(
                     let pn = super::io::normalize_file_path(interp, p);
                     std::fs::read(&pn).map_err(|e| {
                         let text = super::io::io_error_text(&e, "no such file or directory");
-                        Error::runtime(
-                            format!("couldn't open \"{}\": {}", p, text),
-                            ErrorCode::Io,
-                        )
+                        Error::runtime(format!("couldn't open \"{}\": {}", p, text), ErrorCode::Io)
                     })?
                 }
             }
@@ -962,9 +1021,7 @@ fn make_zip_or_img(
         let (pre, _old_pass) = crate::zipfs::image_prefix_of(&img);
         prefix = pre;
     }
-    let pw_bytes: Option<&[u8]> = password
-        .map(|s| s.as_bytes())
-        .filter(|b| !b.is_empty());
+    let pw_bytes: Option<&[u8]> = password.map(|s| s.as_bytes()).filter(|b| !b.is_empty());
     let blob = crate::zipfs::build_archive(&sources, pw_bytes, &prefix)
         .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
     let out_path = if let Some(zp) = super::io::zipfs_path_of(interp, outfile) {
@@ -1016,7 +1073,10 @@ pub fn cmd_tcl_build_info(interp: &mut Interp, args: &[Value]) -> Result<Value> 
 /// 全局 `auto_path` 并返回它。
 pub fn cmd_tcl_init_auto_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {
-        let invoked = args.first().map(|v| v.as_str()).unwrap_or("tcl::InitAutoPath");
+        let invoked = args
+            .first()
+            .map(|v| v.as_str())
+            .unwrap_or("tcl::InitAutoPath");
         return Err(Error::WrongArgsMsg(format!(
             "wrong # args: should be \"{} \"",
             crate::value::tcl_quote(invoked)
@@ -1314,7 +1374,11 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
     let mut ns = if pat.starts_with("::") {
         "::".to_string()
     } else {
-        interp.syms.borrow().get(interp.current_namespace).to_string()
+        interp
+            .syms
+            .borrow()
+            .get(interp.current_namespace)
+            .to_string()
     };
     let mut rest = pat.trim_start_matches(':');
     loop {
@@ -1327,10 +1391,10 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
             Some(i) => {
                 let comp = &rest[..i];
                 let child = if ns == "::" {
-// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
+                    // perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("::{}", comp)
                 } else {
-// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
+                    // perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                     format!("{}::{}", ns, comp)
                 };
                 let child = super::namespace::normalise(&child);
@@ -1342,11 +1406,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
                 rest = rest[i + 2..].trim_start_matches(':');
             }
             None => {
-                return Some((
-                    ns,
-                    Some(rest.to_string()),
-                    pat.contains("::"),
-                ));
+                return Some((ns, Some(rest.to_string()), pat.contains("::")));
             }
         }
     }
@@ -1371,7 +1431,15 @@ fn list_commands_in(
     merge_globals: bool,
 ) -> Result<Value> {
     let (eff, simple, specific) = match pattern {
-        None => (interp.syms.borrow().get(interp.current_namespace).to_string(), None, false),
+        None => (
+            interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string(),
+            None,
+            false,
+        ),
         Some(p) => match resolve_info_pattern(interp, p) {
             None => return Ok(Value::from_list(&[])),
             Some(pi) => pi,
@@ -1424,7 +1492,8 @@ fn list_commands_in(
     // after the current namespace's own table (tclsh's path walk in
     // InfoCommandsCmd); tail dedupe keeps the local definition first.
     let path_ns: Vec<String> = interp
-        .ns.ns_command_path
+        .ns
+        .ns_command_path
         .get(&eff)
         .cloned()
         .unwrap_or_default();
@@ -1452,12 +1521,11 @@ fn list_commands_in(
         synthetic = true;
     }
     if synthetic {
-        let ordered: Vec<String> = crate::interp::tclhash::tcl_order(
-            eff_keys.iter().map(|(_, t)| t.as_str()),
-        )
-        .into_iter()
-        .map(String::from)
-        .collect();
+        let ordered: Vec<String> =
+            crate::interp::tclhash::tcl_order(eff_keys.iter().map(|(_, t)| t.as_str()))
+                .into_iter()
+                .map(String::from)
+                .collect();
         let mut by_tail: crate::interp::varmap::FxHashedMap<String, (String, String)> =
             crate::interp::varmap::FxHashedMap::default();
         for (full, tail) in std::mem::take(&mut eff_keys) {
@@ -1470,16 +1538,21 @@ fn list_commands_in(
             .collect();
     }
     let mut out: Vec<Value> = Vec::new();
-    let mut listed: crate::interp::varmap::FxHashedSet<String> = crate::interp::varmap::FxHashedSet::default();
-    let push_matched = |keys: &[(String, String)], out: &mut Vec<Value>,
-                            listed: &mut crate::interp::varmap::FxHashedSet<String>,
-                            simple: Option<&String>, specific: bool| {
+    let mut listed: crate::interp::varmap::FxHashedSet<String> =
+        crate::interp::varmap::FxHashedSet::default();
+    let push_matched = |keys: &[(String, String)],
+                        out: &mut Vec<Value>,
+                        listed: &mut crate::interp::varmap::FxHashedSet<String>,
+                        simple: Option<&String>,
+                        specific: bool| {
         // The fully-qualified key each tail came from — the first one, as
         // a search of `keys` found it, but found once.
         let mut first_of: crate::interp::varmap::FxHashedMap<&str, &str> =
             crate::interp::varmap::fx_map_with_cap(keys.len());
         for (full, tail) in keys {
-            first_of.entry(tail.as_str()).or_insert_with(|| full.as_str());
+            first_of
+                .entry(tail.as_str())
+                .or_insert_with(|| full.as_str());
         }
         // 表序直读（§5 step-2）：序表给出的尾名已是 Tcl 迭代序
         // （增量维护 = 同一力学），重放退役。
@@ -1495,7 +1568,7 @@ fn list_commands_in(
                 let rendered = if specific {
                     match first_of.get(tail).copied() {
                         Some(full) if full.starts_with("::") => full.to_string(),
-// perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
+                        // perf-lint:expect(PERF012, reason = "name qualification construction — once per lookup")
                         Some(full) => format!("::{}", full),
                         None => tail.to_string(),
                     }
@@ -1522,18 +1595,45 @@ fn list_commands_in(
 /// tclsh 9.1.0's `info` subcommand list (unknown-or-ambiguous error
 /// order; `cmdtype`/`constant`/`consts` are 9.x additions).
 
-
 /// Resolve an `info` subcommand word: exact matches win (including the
 /// jimtflavored extras rtcl supports), otherwise a unique prefix of
 /// tclsh's canonical set resolves; anything else is tclsh's
 /// unknown-or-ambiguous error.
 fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
     const EXACT_KNOWN: &[&str] = &[
-        "args", "body", "cmdcount", "commands", "complete", "exists", "globals", "hostname", "level",
-        "locals", "nameofexecutable", "patchlevel", "library", "procs", "script", "vars", "alias",
-        "aliases", "channels", "version", "help", "returncodes", "usage", "frame",
-        "stacktrace", "references", "tainted", "statics", "source",
-        "constant", "consts", "cmdtype", "coroutine",
+        "args",
+        "body",
+        "cmdcount",
+        "commands",
+        "complete",
+        "exists",
+        "globals",
+        "hostname",
+        "level",
+        "locals",
+        "nameofexecutable",
+        "patchlevel",
+        "library",
+        "procs",
+        "script",
+        "vars",
+        "alias",
+        "aliases",
+        "channels",
+        "version",
+        "help",
+        "returncodes",
+        "usage",
+        "frame",
+        "stacktrace",
+        "references",
+        "tainted",
+        "statics",
+        "source",
+        "constant",
+        "consts",
+        "cmdtype",
+        "coroutine",
     ];
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
@@ -1593,13 +1693,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             match args.get(2).map(|v| v.as_str()) {
                 None => Ok(Value::from_str(&interp.error_stack_render())),
-                Some(name) if name.is_empty() => {
-                    Ok(Value::from_str(&interp.error_stack_render()))
-                }
+                Some(name) if name.is_empty() => Ok(Value::from_str(&interp.error_stack_render())),
                 Some(name) => match interp.sub.child_interps.get(name) {
-                    Some(Some(child)) => {
-                        Ok(Value::from_str(&child.error_stack_render()))
-                    }
+                    Some(Some(child)) => Ok(Value::from_str(&child.error_stack_render())),
                     _ => {
                         crate::interp::commands::list::set_error_code(
                             interp,
@@ -1622,7 +1718,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
             list_commands(interp, pattern)
         }
         "procs" => {
@@ -1634,7 +1734,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
             // Import aliases count as procs (tclsh's TclGetOriginalCommand
             // check); unlike `info commands`, `info procs` never merges in
             // the global namespace's procs.
@@ -1661,7 +1765,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
             // A leading "::" in the pattern is scope qualification, not part
             // of the stored (canonical) key — but it does ask for qualified
             // results (tclsh: `info vars ::err*` → `::errorCode ...`).
@@ -1694,12 +1802,16 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     || interp.global_is_array(k)
                     || interp.var_arena.root().link_of(k).is_some()
                     || interp
-                        .ns.namespaces
+                        .ns
+                        .namespaces
                         .get(table_ns)
                         .is_some_and(|info| info.variables.contains(k))
             };
             let ns_prefix = if in_ns {
-                Some(format!("{}::", &interp.syms.borrow().get(interp.current_namespace)[2..]))
+                Some(format!(
+                    "{}::",
+                    &interp.syms.borrow().get(interp.current_namespace)[2..]
+                ))
             } else {
                 None
             };
@@ -1712,8 +1824,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // A relative pattern carrying `::` (n::* at global) names a
             // namespace's table just like a qualified one; results
             // render qualified (tclsh: `info vars n::*` → `::n::v`).
-            let qualified = qualified
-                || match_pat.map(|p| p.contains("::")).unwrap_or(false);
+            let qualified = qualified || match_pat.map(|p| p.contains("::")).unwrap_or(false);
             // The :: table's keys in hash order (live, each once at its
             // last occurrence — `global_var_order`).
             if qualified {
@@ -1802,7 +1913,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut stored_of: crate::interp::varmap::FxHashedMap<&str, &str> =
                 crate::interp::varmap::fx_map_with_cap(entries.len());
             for (stored, tail) in &entries {
-                stored_of.entry(tail.as_str()).or_insert_with(|| stored.as_str());
+                stored_of
+                    .entry(tail.as_str())
+                    .or_insert_with(|| stored.as_str());
             }
             let mut vars: Vec<Value> = Vec::new();
             let mut listed: crate::interp::varmap::FxHashedSet<String> =
@@ -1861,7 +1974,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
             let match_pat = pattern.map(|p| {
                 if p.starts_with("::") {
                     p.trim_start_matches(':')
@@ -1885,7 +2002,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     interp.global_get(name).is_some()
                         || interp.global_is_array(name)
                         || interp
-                            .ns.namespaces
+                            .ns
+                            .namespaces
                             .get("::")
                             .is_some_and(|info| info.variables.contains(*name))
                 })
@@ -1904,7 +2022,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "body" => {
             if args.len() != 3 {
                 return Err(Error::wrong_args_with_usage(
-                    "info body", 3, args.len(), "procname",
+                    "info body",
+                    3,
+                    args.len(),
+                    "procname",
                 ));
             }
             let name = args[2].as_str();
@@ -1916,10 +2037,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 名照旧报 isn't a procedure）。
             if !interp.cmd.is_live(name) {
                 let bare = name.rsplit("::").next().unwrap_or(name);
-                let _ = interp.dispatch_values(&[
-                    Value::from_str("auto_load"),
-                    Value::from_str(bare),
-                ]);
+                let _ =
+                    interp.dispatch_values(&[Value::from_str("auto_load"), Value::from_str(bare)]);
             }
             if let Some(key) = resolve_proc_key(interp, name) {
                 // X15/info-30（oracle 续行律 2026-12-08）：info body =
@@ -1982,7 +2101,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             };
             let pname = args[3].as_str().to_string();
-            let param = interp.cmd.proc_get(&key).expect("proc 键在席")
+            let param = interp
+                .cmd
+                .proc_get(&key)
+                .expect("proc 键在席")
                 .params
                 .iter()
                 .find(|(n, _)| n.as_str() == pname)
@@ -2050,7 +2172,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pat = if args.len() == 3 { args[2].as_str() } else { "*" };
+            let pat = if args.len() == 3 {
+                args[2].as_str()
+            } else {
+                "*"
+            };
             let mut seen: crate::interp::varmap::FxHashedSet<String> =
                 crate::interp::varmap::FxHashedSet::default();
             let mut names: Vec<Value> = Vec::new();
@@ -2124,9 +2250,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 if let Some(f) = interp.frames.iter().rev().find(|f| !f.is_ns_frame) {
-                    return Ok(Value::from_str(
-                        &crate::interp::frame_level0(f),
-                    ));
+                    return Ok(Value::from_str(&crate::interp::frame_level0(f)));
                 }
             }
             let depth = (interp
@@ -2187,7 +2311,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "command",
                 ));
             }
-            Ok(Value::from_bool(interp.is_complete_script(args[2].as_str())))
+            Ok(Value::from_bool(
+                interp.is_complete_script(args[2].as_str()),
+            ))
         }
         "coroutine" => {
             // oracle：当前协程名（coroutine 体内），否则空串（info
@@ -2242,7 +2368,11 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
             // tclsh's order (AppendLocals, includeLinks=false): the
             // compiled locals first — in the slot table's order,
             // parameters first — then the frame's dynamic table in Tcl
@@ -2253,7 +2383,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .list_frame_locals(false)
                 .into_iter()
                 .filter(|name| {
-                    pattern.map(|p| super::super::glob_match(p, name)).unwrap_or(true)
+                    pattern
+                        .map(|p| super::super::glob_match(p, name))
+                        .unwrap_or(true)
                 })
                 .map(|name| Value::from_str(&name))
                 .collect();
@@ -2261,11 +2393,19 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         #[cfg(feature = "std")]
         "channels" => {
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
-            let mut chans: Vec<Value> = interp.channels.channel_names()
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
+            let mut chans: Vec<Value> = interp
+                .channels
+                .channel_names()
                 .into_iter()
                 .filter(|name| {
-                    pattern.map(|p| super::super::glob_match(p, name.as_str())).unwrap_or(true)
+                    pattern
+                        .map(|p| super::super::glob_match(p, name.as_str()))
+                        .unwrap_or(true)
                 })
                 .map(|name| Value::from_str(name.as_str()))
                 .collect();
@@ -2419,7 +2559,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （should be "info hostname"，f2/X15 普查钉形）。
             if args.len() != 2 {
                 return Err(Error::wrong_args_with_usage(
-                    "info hostname", 2, args.len(), "",
+                    "info hostname",
+                    2,
+                    args.len(),
+                    "",
                 ));
             }
             #[cfg(feature = "std")]
@@ -2486,7 +2629,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "aliases" => {
-            let mut names: Vec<Value> = interp.aliases.keys()
+            let mut names: Vec<Value> = interp
+                .aliases
+                .keys()
                 .map(|name| Value::from_str(name))
                 .collect();
             names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -2519,9 +2664,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let name = args[2].as_str();
             match interp.command_help(name) {
                 Some(help) if !help.is_empty() => Ok(Value::from_str(&help)),
-                Some(_) => Ok(Value::from_str(
-                    &format!("No help available for command \"{}\"", name)
-                )),
+                Some(_) => Ok(Value::from_str(&format!(
+                    "No help available for command \"{}\"",
+                    name
+                ))),
                 None => Err(Error::runtime(
                     format!("invalid command name \"{}\"", name),
                     crate::error::ErrorCode::NotFound,
@@ -2533,7 +2679,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // ua2 钉形：`info frame xx yy zz` = wrong-args 先于整数
                 // 解析（上限 2 = cmd + level）。
                 return Err(Error::wrong_args_with_usage(
-                    "info frame", 3, args.len(), "?number?",
+                    "info frame",
+                    3,
+                    args.len(),
+                    "?number?",
                 ));
             }
             // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
@@ -2702,7 +2851,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let depth = interp.frames.len();
             let mut entries = Vec::new();
             for i in (0..depth).rev() {
-// perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
+                // perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
                 let frame_info = format!("frame{}", i);
                 entries.push(Value::from_str(&frame_info));
                 entries.push(Value::from_str(""));
@@ -2712,7 +2861,9 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "references" => {
             // info references — list active reference IDs
-            let mut refs: Vec<Value> = interp.references.keys()
+            let mut refs: Vec<Value> = interp
+                .references
+                .keys()
                 .map(|k| Value::from_str(k))
                 .collect();
             refs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -2720,10 +2871,18 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "tainted" => {
             // info tainted ?pattern? — list tainted variable names
-            let pattern = if args.len() > 2 { Some(args[2].as_str()) } else { None };
-            let mut vars: Vec<Value> = interp.tainted_vars.keys()
+            let pattern = if args.len() > 2 {
+                Some(args[2].as_str())
+            } else {
+                None
+            };
+            let mut vars: Vec<Value> = interp
+                .tainted_vars
+                .keys()
                 .filter(|name| {
-                    pattern.map(|p| super::super::glob_match(p, name)).unwrap_or(true)
+                    pattern
+                        .map(|p| super::super::glob_match(p, name))
+                        .unwrap_or(true)
                 })
                 .map(|name| Value::from_str(name))
                 .collect();
@@ -2819,10 +2978,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match hits.as_slice() {
                 [one] => Some(*one),
                 _ => {
-                    set_error_code(
-                        interp,
-                        &ec::lookup_index_option(&word),
-                    );
+                    set_error_code(interp, &ec::lookup_index_option(&word));
                     let kind = if hits.is_empty() { "bad" } else { "ambiguous" };
                     return Err(tcl_err(format!(
                         "{} option \"{}\": must be -backslashes, -commands, -variables, -nobackslashes, -nocommands, or -novariables",
@@ -2886,7 +3042,13 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 unreachable!("predicate matched")
             }
         }
-        None => (vec![SubstFrame::Top { ci: 0, result: String::new() }], None),
+        None => (
+            vec![SubstFrame::Top {
+                ci: 0,
+                result: String::new(),
+            }],
+            None,
+        ),
     };
     let mut runner = SubstRunner {
         chars: &chars,
@@ -2998,11 +3160,7 @@ impl<'a> SubstRunner<'a> {
         }
     }
 
-    fn finish_bracket(
-        &mut self,
-        outcome: SubstOutcome,
-        _interp: &mut Interp,
-    ) -> Result<Flow> {
+    fn finish_bracket(&mut self, outcome: SubstOutcome, _interp: &mut Interp) -> Result<Flow> {
         let bframe = self.frames.pop().expect("bracket frame below eval");
         let SubstFrame::Bracket { ci: bci, .. } = bframe else {
             panic!("eval frame is not a bracket");
@@ -3078,7 +3236,13 @@ impl<'a> SubstRunner<'a> {
 
     fn finish_index(&mut self, interp: &mut Interp, ci: usize) -> Result<()> {
         let idx_frame = self.frames.pop().expect("index frame");
-        let SubstFrame::Index { var_name, index, skip_read, .. } = idx_frame else {
+        let SubstFrame::Index {
+            var_name,
+            index,
+            skip_read,
+            ..
+        } = idx_frame
+        else {
             panic!("expected index frame");
         };
         let mut nci = ci;
@@ -3102,7 +3266,11 @@ impl<'a> SubstRunner<'a> {
         loop {
             match self.step(interp)? {
                 SubstStep::Done(v) => return Ok(v),
-                SubstStep::Eval { cmd, seg_start, seg_end } => {
+                SubstStep::Eval {
+                    cmd,
+                    seg_start,
+                    seg_end,
+                } => {
                     let b_start = self.loc_ctx.char_bytes[seg_start];
                     let b_end = self.loc_ctx.char_bytes[seg_end];
                     let delta = rtcl_ir::bytecode::count_lines_with_cl(
@@ -3111,11 +3279,8 @@ impl<'a> SubstRunner<'a> {
                         0,
                         b_start,
                     );
-                    let seg_cl_vec = rtcl_ir::bytecode::slice_cl(
-                        self.loc_ctx.cl,
-                        b_start as u32,
-                        b_end as u32,
-                    );
+                    let seg_cl_vec =
+                        rtcl_ir::bytecode::slice_cl(self.loc_ctx.cl, b_start as u32, b_end as u32);
                     let seg_cl = if seg_cl_vec.is_empty() {
                         None
                     } else {
@@ -3210,7 +3375,11 @@ impl<'a> SubstRunner<'a> {
         loop {
             if let Some(v) = self.pending_feed.take() {
                 let close = match self.frames.last_mut() {
-                    Some(SubstFrame::Bracket { result, close_pending, .. }) => {
+                    Some(SubstFrame::Bracket {
+                        result,
+                        close_pending,
+                        ..
+                    }) => {
                         result.clear();
                         result.push_str(v.as_str());
                         *close_pending
@@ -3278,14 +3447,11 @@ impl<'a> SubstRunner<'a> {
                         }
                         let var_name = scan_var_name(self.chars, &mut nci);
                         if nci < self.chars.len() && self.chars[nci] == '(' {
-                            let idx_close = match rtcl_parser::rd::scan::skip_var_index(
-                                self.chars,
-                                nci,
-                                0,
-                            ) {
-                                Ok(after) => after - 1,
-                                Err(f) => return Err(Error::Msg(f.message.to_string())),
-                            };
+                            let idx_close =
+                                match rtcl_parser::rd::scan::skip_var_index(self.chars, nci, 0) {
+                                    Ok(after) => after - 1,
+                                    Err(f) => return Err(Error::Msg(f.message.to_string())),
+                                };
                             if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
                                 *ci = nci;
                             }
@@ -3397,12 +3563,8 @@ impl<'a> SubstRunner<'a> {
             };
             let seg_start = ci;
             let mut close = false;
-            let (cmd, seg_end) = match rtcl_parser::rd::scan::skip_command(
-                self.chars,
-                ci,
-                open,
-                0,
-            ) {
+            let (cmd, seg_end) = match rtcl_parser::rd::scan::skip_command(self.chars, ci, open, 0)
+            {
                 Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => {
                     let cmd: String = self.chars[seg_start..j].iter().collect();
                     (cmd, j)
@@ -3414,12 +3576,19 @@ impl<'a> SubstRunner<'a> {
                 }
                 Err(f) => return Err(Error::Msg(f.message.to_string())),
             };
-            if let Some(SubstFrame::Bracket { ci, close_pending, .. }) = self.frames.last_mut() {
+            if let Some(SubstFrame::Bracket {
+                ci, close_pending, ..
+            }) = self.frames.last_mut()
+            {
                 *ci = seg_end + 1;
                 *close_pending = close;
             }
             if !cmd.trim().is_empty() {
-                return Ok(SubstStep::Eval { cmd, seg_start, seg_end });
+                return Ok(SubstStep::Eval {
+                    cmd,
+                    seg_start,
+                    seg_end,
+                });
             }
             if close {
                 let done = match self.frames.last_mut() {
@@ -3832,8 +4001,9 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Second pass: resolve labels to instruction indices.
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    let mut labels: crate::interp::varmap::FxHashedMap<String, usize> = crate::interp::varmap::FxHashedMap::default();
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    let mut labels: crate::interp::varmap::FxHashedMap<String, usize> =
+        crate::interp::varmap::FxHashedMap::default();
     for (i, ins) in raw.iter().enumerate() {
         if let RawAsmIns::Label(name) = ins {
             labels.insert(name.clone(), i);
@@ -3841,7 +4011,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // 重复 label 定义 → tclsh 同文错误（cmp_assemble a_dup_label）。
     {
-        let mut seen: crate::interp::varmap::FxHashedSet<&str> = crate::interp::varmap::FxHashedSet::default();
+        let mut seen: crate::interp::varmap::FxHashedSet<&str> =
+            crate::interp::varmap::FxHashedSet::default();
         for ins in raw.iter() {
             if let RawAsmIns::Label(name) = ins {
                 if !seen.insert(name.as_str()) {
@@ -3946,9 +4117,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 代码收尾仍在 catch 内 → "catch still active on exit"。
             let last = n - 1;
             let (_, state) = ctx[last];
-            if state >= INCATCH
-                && !matches!(code[last], AsmIns::EndCatch | AsmIns::Jump(_))
-            {
+            if state >= INCATCH && !matches!(code[last], AsmIns::EndCatch | AsmIns::Jump(_)) {
                 set_error_code(interp, ec::TCL_ASSEM_UNCLOSEDCATCH);
                 return Err(Error::runtime(
                     "catch still active on exit from assembly code".to_string(),
@@ -4122,7 +4291,11 @@ fn validate_scan_format(
         ($slot:expr) => {{
             let slot = $slot;
             if slot >= nassign.len() {
-                let newsize = if xpg_size > 0 { xpg_size } else { nassign.len() + 16 };
+                let newsize = if xpg_size > 0 {
+                    xpg_size
+                } else {
+                    nassign.len() + 16
+                };
                 nassign.resize(newsize.max(slot + 1), 0);
             }
             slot
@@ -4159,7 +4332,13 @@ fn validate_scan_format(
             // reaches the width parser and then errors on '$'.
             ch = next_ch!();
         }
-        let mut spec = ScanSpec { op: 0, suppress, width: None, xpg: None, size: ScanSize::Win32 };
+        let mut spec = ScanSpec {
+            op: 0,
+            suppress,
+            width: None,
+            xpg: None,
+            size: ScanSize::Win32,
+        };
         let mut xpg_slot: Option<usize> = None;
         let mut size_mod = false; // SCAN_LONGER|SCAN_BIG seen (not 'h')
 
@@ -4168,7 +4347,9 @@ fn validate_scan_format(
             let mut j = i - 1;
             let mut val: u64 = 0;
             while j < chars.len() && chars[j].is_ascii_digit() {
-                val = val.saturating_mul(10).saturating_add(chars[j] as u64 - '0' as u64);
+                val = val
+                    .saturating_mul(10)
+                    .saturating_add(chars[j] as u64 - '0' as u64);
                 j += 1;
             }
             if j < chars.len() && chars[j] == '$' {
@@ -4227,7 +4408,9 @@ fn validate_scan_format(
             let mut j = i - 1;
             let mut val: usize = 0;
             while j < chars.len() && chars[j].is_ascii_digit() {
-                val = val.saturating_mul(10).saturating_add(chars[j] as usize - '0' as usize);
+                val = val
+                    .saturating_mul(10)
+                    .saturating_add(chars[j] as usize - '0' as usize);
                 j += 1;
             }
             i = j;
@@ -4450,7 +4633,13 @@ fn is_tcl_space_ch(c: char) -> bool {
 enum NumScan {
     /// Raw parse state（未定宽）：u64 有效数字 + 溢出位 + 符号 + 消耗
     /// 长度。定宽在分派点按 size 类完成（Win32/Int64/Big 各自管线）。
-    Ok { mag: u64, ovf: bool, neg: bool, n: usize, ds: usize },
+    Ok {
+        mag: u64,
+        ovf: bool,
+        neg: bool,
+        n: usize,
+        ds: usize,
+    },
     Fail(usize),
 }
 
@@ -4526,7 +4715,10 @@ fn acc_radix(s: &[char], i: &mut usize, end: usize, base: u32) -> (u64, bool) {
     while *i < end {
         match s[*i].to_digit(base) {
             Some(d) => {
-                mag = match mag.checked_mul(base as u64).and_then(|m| m.checked_add(d as u64)) {
+                mag = match mag
+                    .checked_mul(base as u64)
+                    .and_then(|m| m.checked_add(d as u64))
+                {
                     Some(m) => m,
                     None => {
                         ovf = true;
@@ -4563,7 +4755,13 @@ fn scan_decimal(s: &[char], start: usize, limit: usize) -> NumScan {
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
+    NumScan::Ok {
+        mag,
+        ovf,
+        neg,
+        n: i - start,
+        ds,
+    }
 }
 
 /// %x/%X: hex digits with optional sign; a 0x/0X prefix is skipped when
@@ -4577,17 +4775,35 @@ fn scan_x(s: &[char], start: usize, limit: usize) -> NumScan {
         let ds = j;
         let (mag, ovf) = acc_radix(s, &mut j, end, 16);
         if j > ds {
-            return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
+            return NumScan::Ok {
+                mag,
+                ovf,
+                neg,
+                n: j - start,
+                ds,
+            };
         }
         // Bare or junk prefix: only the "0" was accepted.
-        return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
+        return NumScan::Ok {
+            mag: 0,
+            ovf: false,
+            neg: false,
+            n: i + 1 - start,
+            ds: i,
+        };
     }
     let ds = i;
     let (mag, ovf) = acc_radix(s, &mut i, end, 16);
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
+    NumScan::Ok {
+        mag,
+        ovf,
+        neg,
+        n: i - start,
+        ds,
+    }
 }
 
 /// %b: binary digits with optional sign; a 0b/0B prefix is skipped when
@@ -4601,16 +4817,34 @@ fn scan_b(s: &[char], start: usize, limit: usize) -> NumScan {
         let ds = j;
         let (mag, ovf) = acc_radix(s, &mut j, end, 2);
         if j > ds {
-            return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
+            return NumScan::Ok {
+                mag,
+                ovf,
+                neg,
+                n: j - start,
+                ds,
+            };
         }
-        return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
+        return NumScan::Ok {
+            mag: 0,
+            ovf: false,
+            neg: false,
+            n: i + 1 - start,
+            ds: i,
+        };
     }
     let ds = i;
     let (mag, ovf) = acc_radix(s, &mut i, end, 2);
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
+    NumScan::Ok {
+        mag,
+        ovf,
+        neg,
+        n: i - start,
+        ds,
+    }
 }
 
 /// %i: TclParseNumber SCAN_PREFIXES — decimal, 0x hex, leading-0 octal.
@@ -4630,15 +4864,33 @@ fn scan_i(s: &[char], start: usize, limit: usize) -> NumScan {
             let ds = j;
             let (mag, ovf) = acc_radix(s, &mut j, end, 16);
             if j > ds {
-                return NumScan::Ok { mag, ovf, neg, n: j - start, ds };
+                return NumScan::Ok {
+                    mag,
+                    ovf,
+                    neg,
+                    n: j - start,
+                    ds,
+                };
             }
-            return NumScan::Ok { mag: 0, ovf: false, neg: false, n: i + 1 - start, ds: i };
+            return NumScan::Ok {
+                mag: 0,
+                ovf: false,
+                neg: false,
+                n: i + 1 - start,
+                ds: i,
+            };
         }
         // ZERO → zeroo: leading-0 octal ('0' always accepted).
         let ds = i;
         let (mag, ovf) = acc_radix(s, &mut i, end, 8);
         let _ = ds;
-        return NumScan::Ok { mag, ovf, neg, n: i - start, ds };
+        return NumScan::Ok {
+            mag,
+            ovf,
+            neg,
+            n: i - start,
+            ds,
+        };
     }
     if s[i].is_ascii_digit() {
         let ds = i;
@@ -4646,7 +4898,13 @@ fn scan_i(s: &[char], start: usize, limit: usize) -> NumScan {
         if i == ds {
             return NumScan::Fail(i);
         }
-        return NumScan::Ok { mag, ovf, neg, n: i - start, ds };
+        return NumScan::Ok {
+            mag,
+            ovf,
+            neg,
+            n: i - start,
+            ds,
+        };
     }
     NumScan::Fail(i)
 }
@@ -4675,7 +4933,9 @@ fn scan_float(s: &[char], start: usize, limit: usize) -> FloatScan {
         i += 1;
     }
     if i < end && (s[i] == 'i' || s[i] == 'I') {
-        if i + 3 <= end && (s[i + 1].eq_ignore_ascii_case(&'n')) && (s[i + 2].eq_ignore_ascii_case(&'f'))
+        if i + 3 <= end
+            && (s[i + 1].eq_ignore_ascii_case(&'n'))
+            && (s[i + 2].eq_ignore_ascii_case(&'f'))
         {
             return FloatScan::Inf(i + 3 - start);
         }
@@ -4808,7 +5068,13 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // mirrors the main loop of Tcl_ScanObjCmd).
         let mut ch = fmt[fi];
         fi += 1;
-        let mut spec = ScanSpec { op: 0, suppress: false, width: None, xpg: None, size: ScanSize::Win32 };
+        let mut spec = ScanSpec {
+            op: 0,
+            suppress: false,
+            width: None,
+            xpg: None,
+            size: ScanSize::Win32,
+        };
         if ch == '%' {
             // "%%" literal
             if pos >= s.len() {
@@ -4832,7 +5098,9 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut j = fi - 1;
             let mut val = 0usize;
             while j < fmt.len() && fmt[j].is_ascii_digit() {
-                val = val.saturating_mul(10).saturating_add(fmt[j] as usize - '0' as usize);
+                val = val
+                    .saturating_mul(10)
+                    .saturating_add(fmt[j] as usize - '0' as usize);
                 j += 1;
             }
             if j < fmt.len() && fmt[j] == '$' {
@@ -4852,7 +5120,9 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut j = fi - 1;
             let mut val = 0usize;
             while j < fmt.len() && fmt[j].is_ascii_digit() {
-                val = val.saturating_mul(10).saturating_add(fmt[j] as usize - '0' as usize);
+                val = val
+                    .saturating_mul(10)
+                    .saturating_add(fmt[j] as usize - '0' as usize);
                 j += 1;
             }
             spec.width = Some(val);
@@ -4966,7 +5236,13 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     _ => unreachable!(),
                 };
                 match r {
-                    NumScan::Ok { mag, ovf, neg, n, ds } => {
+                    NumScan::Ok {
+                        mag,
+                        ovf,
+                        neg,
+                        n,
+                        ds,
+                    } => {
                         pos += n;
                         if !spec.suppress {
                             // 定宽管线（9.1 oracle 实测 2026-12-04）：
@@ -5021,7 +5297,11 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         let neg = s[pos] == '-';
                         pos += n;
                         if !spec.suppress {
-                            let d = if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+                            let d = if neg {
+                                f64::NEG_INFINITY
+                            } else {
+                                f64::INFINITY
+                            };
                             store!(spec, crate::types::expr_funcs::float_value(d));
                         }
                     }
@@ -5080,10 +5360,7 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if underflow && nconversions == 0 {
             return Ok(Value::from_list(&[]));
         }
-        let list: Vec<Value> = objs
-            .into_iter()
-            .map(|o| o.unwrap_or_default())
-            .collect();
+        let list: Vec<Value> = objs.into_iter().map(|o| o.unwrap_or_default()).collect();
         Ok(Value::from_list(&list))
     }
 }
@@ -5128,7 +5405,13 @@ fn acc_signed(s: &[char], start: usize, limit: usize, base: u32) -> NumScan {
     if i == ds {
         return NumScan::Fail(i);
     }
-    NumScan::Ok { mag, ovf, neg, n: i - start, ds }
+    NumScan::Ok {
+        mag,
+        ovf,
+        neg,
+        n: i - start,
+        ds,
+    }
 }
 
 // ── ::tcl::pkgconfig ────────────────────────────────────────────────────
@@ -5209,10 +5492,7 @@ pub fn cmd_pkgconfig(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match pkgconfig_resolve_sub(sub) {
         Ok("list") => match args.len() {
             2 => {
-                let keys: Vec<Value> = PKG_CONFIG
-                    .iter()
-                    .map(|(k, _)| Value::from_str(k))
-                    .collect();
+                let keys: Vec<Value> = PKG_CONFIG.iter().map(|(k, _)| Value::from_str(k)).collect();
                 Ok(Value::from_list(&keys))
             }
             3 => Err(pkgconfig_wrong(
@@ -5384,7 +5664,8 @@ fn prefix_longest(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<
         });
     }
     Ok(Value::from_str(
-        &best.map(|b: Vec<char>| b.into_iter().collect::<String>())
+        &best
+            .map(|b: Vec<char>| b.into_iter().collect::<String>())
             .unwrap_or_default(),
     ))
 }
@@ -5433,14 +5714,21 @@ pub(crate) fn index_in_table(
             kind, message, word, must
         ))
     };
-    Err((e, ec::lookup_index(&message, &crate::value::tcl_quote(word))))
+    Err((
+        e,
+        ec::lookup_index(&message, &crate::value::tcl_quote(word)),
+    ))
 }
 
 fn prefix_match(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Value> {
     // tclsh PrefixMatchObjCmd: everything but the last two words is an
     // option, the last two are the table and the word.
     if args.len() < 2 {
-        return Err(prefix_usage_error(interp, invoked, "?options? table string"));
+        return Err(prefix_usage_error(
+            interp,
+            invoked,
+            "?options? table string",
+        ));
     }
     const OPTIONS: [&str; 3] = ["-error", "-exact", "-message"];
     let option_table: Vec<String> = OPTIONS.iter().map(|o| o.to_string()).collect();
@@ -5451,11 +5739,12 @@ fn prefix_match(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Va
     while i + 2 < args.len() {
         // The option words go through the same lookup: `-ex` is -exact,
         // `-e` is ambiguous.
-        let which = index_in_table(args[i].as_str(), &option_table, "option", false)
-            .map_err(|(e, code)| {
+        let which = index_in_table(args[i].as_str(), &option_table, "option", false).map_err(
+            |(e, code)| {
                 set_error_code(interp, &code);
                 e
-            })?;
+            },
+        )?;
         match OPTIONS[which] {
             "-exact" => exact = true,
             "-message" => {
@@ -5644,7 +5933,8 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if safe_hidden_retried {
                 // The hidden-call's result is ignored by the C default
                 // handler; leave the state quiet (code forced TCL_OK).
-            } else if matches!(e, crate::error::Error::InvalidCommand { ref name } if name == "bgerror") {
+            } else if matches!(e, crate::error::Error::InvalidCommand { ref name } if name == "bgerror")
+            {
                 let info = saved_info
                     .as_ref()
                     .map(|v| v.as_str().to_string())
@@ -5700,8 +5990,11 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub = if SUBS.contains(&sub_word) {
         sub_word
     } else {
-        let matches: Vec<&str> =
-            SUBS.iter().copied().filter(|s| s.starts_with(sub_word)).collect();
+        let matches: Vec<&str> = SUBS
+            .iter()
+            .copied()
+            .filter(|s| s.starts_with(sub_word))
+            .collect();
         match matches.as_slice() {
             [one] => *one,
             _ => {
@@ -5761,12 +6054,13 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let gi = gr_index as usize;
             let start = starts[gi];
-            let end = start
-                + rtcl_unicode::grapheme::cluster_len_at(&chars, start);
+            let end = start + rtcl_unicode::grapheme::cluster_len_at(&chars, start);
             if sub == "offset" {
                 return Ok(Value::from_int(start as i64));
             }
-            Ok(Value::from_str(&chars[start..end].iter().collect::<String>()))
+            Ok(Value::from_str(
+                &chars[start..end].iter().collect::<String>(),
+            ))
         }
         "next" | "prev" => {
             need(2)?;
@@ -5778,12 +6072,8 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let mut str_index = match interp.get_var(&var) {
                     // next 的 end 锚 = uniLen（TclGetIntForIndexM max）——
                     // parse_tcl_index 的 end = len-1，传 len+1 抵消。
-                    Ok(v) => {
-                        super::list::parse_tcl_index(v.as_str(), chars.len() + 1)
-                            .ok_or_else(|| {
-                                Error::Msg(format!("bad index \"{}\"", v.as_str()))
-                            })?
-                    }
+                    Ok(v) => super::list::parse_tcl_index(v.as_str(), chars.len() + 1)
+                        .ok_or_else(|| Error::Msg(format!("bad index \"{}\"", v.as_str())))?,
                     Err(_) => 0,
                 };
                 if str_index < 0 {
@@ -5794,9 +6084,8 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if (str_index as usize) < chars.len() {
                     let si = str_index as usize;
                     width = rtcl_unicode::grapheme::cluster_len_at(&chars, si) as i64;
-                    out = Value::from_str(
-                        &chars[si..si + width as usize].iter().collect::<String>(),
-                    );
+                    out =
+                        Value::from_str(&chars[si..si + width as usize].iter().collect::<String>());
                 }
                 // C 面：结果 = 簇（越位空）、var = strIndex + grWidth
                 //（越位也推进——GraphemeNextCmd 的迭代协议）。
@@ -5806,8 +6095,9 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // prev
             let mut str_index = match interp.get_var(&var) {
                 // prev 的 end 锚 = uniLen（同 next）。
-                Ok(v) => super::list::parse_tcl_index(v.as_str(), chars.len() + 1)
-                    .unwrap_or(uni_len),
+                Ok(v) => {
+                    super::list::parse_tcl_index(v.as_str(), chars.len() + 1).unwrap_or(uni_len)
+                }
                 Err(_) => uni_len,
             };
             str_index = str_index.clamp(0, uni_len);
@@ -5885,18 +6175,43 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// N2/icu，2026-12-14：ARCH-TODO E2 的诚实桩退役——normalize/detect/
 /// convertto/from/converters/aliases 全部走真 ICU（dlopen），Tcl 侧
 /// tclToIcu/icuToTcl 归 icu.tcl（stdlib，约束②）。
-static ICU_DYNAMIC_COMMANDS: &[(
-    &str,
-    fn(&mut Interp, &[Value]) -> Result<Value>,
-    &str,
-    &str,
-)] = &[
-    ("::tcl::unsupported::icu::normalize", super::icu_ffi::cmd_normalize, "", "ICU normalization"),
-    ("::tcl::unsupported::icu::detect", super::icu_ffi::cmd_detect, "", "Detect string encoding"),
-    ("::tcl::unsupported::icu::convertto", super::icu_ffi::cmd_convertto, "", "Convert to encoding"),
-    ("::tcl::unsupported::icu::convertfrom", super::icu_ffi::cmd_convertfrom, "", "Convert from encoding"),
-    ("::tcl::unsupported::icu::converters", super::icu_ffi::cmd_converters, "", "List available converters"),
-    ("::tcl::unsupported::icu::aliases", super::icu_ffi::cmd_aliases, "", "List converter aliases"),
+static ICU_DYNAMIC_COMMANDS: &[(&str, fn(&mut Interp, &[Value]) -> Result<Value>, &str, &str)] = &[
+    (
+        "::tcl::unsupported::icu::normalize",
+        super::icu_ffi::cmd_normalize,
+        "",
+        "ICU normalization",
+    ),
+    (
+        "::tcl::unsupported::icu::detect",
+        super::icu_ffi::cmd_detect,
+        "",
+        "Detect string encoding",
+    ),
+    (
+        "::tcl::unsupported::icu::convertto",
+        super::icu_ffi::cmd_convertto,
+        "",
+        "Convert to encoding",
+    ),
+    (
+        "::tcl::unsupported::icu::convertfrom",
+        super::icu_ffi::cmd_convertfrom,
+        "",
+        "Convert from encoding",
+    ),
+    (
+        "::tcl::unsupported::icu::converters",
+        super::icu_ffi::cmd_converters,
+        "",
+        "List available converters",
+    ),
+    (
+        "::tcl::unsupported::icu::aliases",
+        super::icu_ffi::cmd_aliases,
+        "",
+        "List converter aliases",
+    ),
 ];
 
 /// `::tcl::unsupported::loadIcu` — tclIcu.c:1538 TclLoadIcuObjCmd：
@@ -5907,10 +6222,7 @@ static ICU_DYNAMIC_COMMANDS: &[(
 pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {
         return Err(Error::runtime(
-            format!(
-                "wrong # args: should be \"{} \"",
-                args[0].as_str()
-            ),
+            format!("wrong # args: should be \"{} \"", args[0].as_str()),
             ErrorCode::InvalidOp,
         ));
     }

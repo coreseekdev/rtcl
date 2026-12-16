@@ -69,18 +69,12 @@ pub enum Token {
 impl Token {
     /// Returns true if this token is line whitespace (space, tab, standalone \r, form feed)
     pub fn is_line_whitespace(self) -> bool {
-        matches!(
-            self,
-            Token::Whitespace | Token::CarriageReturn
-        )
+        matches!(self, Token::Whitespace | Token::CarriageReturn)
     }
 
     /// Returns true if this token can end a command
     pub fn is_command_end(self) -> bool {
-        matches!(
-            self,
-            Token::Newline | Token::Semicolon | Token::Eof
-        )
+        matches!(self, Token::Newline | Token::Semicolon | Token::Eof)
     }
 
     /// Returns true if this token is whitespace (any kind)
@@ -393,7 +387,7 @@ mod tests {
         assert_eq!(tz.next_token(), Token::Other('a'));
         assert_eq!(tz.next_token(), Token::Newline);
         assert_eq!(tz.next_token(), Token::Other('b'));
-        assert_eq!(tz.next_token(), Token::Newline);  // \r\n -> Newline
+        assert_eq!(tz.next_token(), Token::Newline); // \r\n -> Newline
         assert_eq!(tz.next_token(), Token::Other('c'));
         assert_eq!(tz.next_token(), Token::Eof);
     }
@@ -402,7 +396,7 @@ mod tests {
     fn test_standalone_cr() {
         let mut tz = Tokenizer::new("a\rb");
         assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::CarriageReturn);  // standalone \r
+        assert_eq!(tz.next_token(), Token::CarriageReturn); // standalone \r
         assert_eq!(tz.next_token(), Token::Other('b'));
     }
 
@@ -410,7 +404,7 @@ mod tests {
     fn test_cr_followed_by_non_lf() {
         let mut tz = Tokenizer::new("a\r b");
         assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::CarriageReturn);  // \r followed by space
+        assert_eq!(tz.next_token(), Token::CarriageReturn); // \r followed by space
         assert_eq!(tz.next_token(), Token::Whitespace);
         assert_eq!(tz.next_token(), Token::Other('b'));
     }
@@ -447,13 +441,13 @@ mod tests {
         let mut tz = Tokenizer::new("a\nb\r\nc\nd");
         assert_eq!(tz.line(), 1);
         tz.next_token();
-        tz.next_token();  // consume \n
+        tz.next_token(); // consume \n
         assert_eq!(tz.line(), 2);
-        tz.next_token();  // consume 'b'
-        tz.next_token();  // consume \r\n
+        tz.next_token(); // consume 'b'
+        tz.next_token(); // consume \r\n
         assert_eq!(tz.line(), 3);
         tz.next_token();
-        tz.next_token();  // consume \n
+        tz.next_token(); // consume \n
         assert_eq!(tz.line(), 4);
     }
 

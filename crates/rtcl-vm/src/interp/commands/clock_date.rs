@@ -211,156 +211,692 @@ struct TableEnt {
 }
 
 const MONTH_DAY_TABLE: &[TableEnt] = &[
-    TableEnt { name: "january", typ: 8, val: 1 },     // tMONTH
-    TableEnt { name: "february", typ: 8, val: 2 },
-    TableEnt { name: "march", typ: 8, val: 3 },
-    TableEnt { name: "april", typ: 8, val: 4 },
-    TableEnt { name: "may", typ: 8, val: 5 },
-    TableEnt { name: "june", typ: 8, val: 6 },
-    TableEnt { name: "july", typ: 8, val: 7 },
-    TableEnt { name: "august", typ: 8, val: 8 },
-    TableEnt { name: "september", typ: 8, val: 9 },
-    TableEnt { name: "sept", typ: 8, val: 9 },
-    TableEnt { name: "october", typ: 8, val: 10 },
-    TableEnt { name: "november", typ: 8, val: 11 },
-    TableEnt { name: "december", typ: 8, val: 12 },
-    TableEnt { name: "sunday", typ: 4, val: 7 },      // tDAY
-    TableEnt { name: "monday", typ: 4, val: 1 },
-    TableEnt { name: "tuesday", typ: 4, val: 2 },
-    TableEnt { name: "tues", typ: 4, val: 2 },
-    TableEnt { name: "wednesday", typ: 4, val: 3 },
-    TableEnt { name: "wednes", typ: 4, val: 3 },
-    TableEnt { name: "thursday", typ: 4, val: 4 },
-    TableEnt { name: "thur", typ: 4, val: 4 },
-    TableEnt { name: "thurs", typ: 4, val: 4 },
-    TableEnt { name: "friday", typ: 4, val: 5 },
-    TableEnt { name: "saturday", typ: 4, val: 6 },
+    TableEnt {
+        name: "january",
+        typ: 8,
+        val: 1,
+    }, // tMONTH
+    TableEnt {
+        name: "february",
+        typ: 8,
+        val: 2,
+    },
+    TableEnt {
+        name: "march",
+        typ: 8,
+        val: 3,
+    },
+    TableEnt {
+        name: "april",
+        typ: 8,
+        val: 4,
+    },
+    TableEnt {
+        name: "may",
+        typ: 8,
+        val: 5,
+    },
+    TableEnt {
+        name: "june",
+        typ: 8,
+        val: 6,
+    },
+    TableEnt {
+        name: "july",
+        typ: 8,
+        val: 7,
+    },
+    TableEnt {
+        name: "august",
+        typ: 8,
+        val: 8,
+    },
+    TableEnt {
+        name: "september",
+        typ: 8,
+        val: 9,
+    },
+    TableEnt {
+        name: "sept",
+        typ: 8,
+        val: 9,
+    },
+    TableEnt {
+        name: "october",
+        typ: 8,
+        val: 10,
+    },
+    TableEnt {
+        name: "november",
+        typ: 8,
+        val: 11,
+    },
+    TableEnt {
+        name: "december",
+        typ: 8,
+        val: 12,
+    },
+    TableEnt {
+        name: "sunday",
+        typ: 4,
+        val: 7,
+    }, // tDAY
+    TableEnt {
+        name: "monday",
+        typ: 4,
+        val: 1,
+    },
+    TableEnt {
+        name: "tuesday",
+        typ: 4,
+        val: 2,
+    },
+    TableEnt {
+        name: "tues",
+        typ: 4,
+        val: 2,
+    },
+    TableEnt {
+        name: "wednesday",
+        typ: 4,
+        val: 3,
+    },
+    TableEnt {
+        name: "wednes",
+        typ: 4,
+        val: 3,
+    },
+    TableEnt {
+        name: "thursday",
+        typ: 4,
+        val: 4,
+    },
+    TableEnt {
+        name: "thur",
+        typ: 4,
+        val: 4,
+    },
+    TableEnt {
+        name: "thurs",
+        typ: 4,
+        val: 4,
+    },
+    TableEnt {
+        name: "friday",
+        typ: 4,
+        val: 5,
+    },
+    TableEnt {
+        name: "saturday",
+        typ: 4,
+        val: 6,
+    },
 ];
 
 const UNITS_TABLE: &[TableEnt] = &[
-    TableEnt { name: "year", typ: 9, val: 12 },       // tRMONTH_UNIT
-    TableEnt { name: "month", typ: 9, val: 1 },
-    TableEnt { name: "fortnight", typ: 23, val: 14 }, // tRDAY_UNIT
-    TableEnt { name: "week", typ: 23, val: 7 },
-    TableEnt { name: "day", typ: 23, val: 1 },
-    TableEnt { name: "hour", typ: 12, val: 3600 },    // tRSEC_UNIT
-    TableEnt { name: "minute", typ: 12, val: 60 },
-    TableEnt { name: "min", typ: 12, val: 60 },
-    TableEnt { name: "second", typ: 12, val: 1 },
-    TableEnt { name: "sec", typ: 12, val: 1 },
+    TableEnt {
+        name: "year",
+        typ: 9,
+        val: 12,
+    }, // tRMONTH_UNIT
+    TableEnt {
+        name: "month",
+        typ: 9,
+        val: 1,
+    },
+    TableEnt {
+        name: "fortnight",
+        typ: 23,
+        val: 14,
+    }, // tRDAY_UNIT
+    TableEnt {
+        name: "week",
+        typ: 23,
+        val: 7,
+    },
+    TableEnt {
+        name: "day",
+        typ: 23,
+        val: 1,
+    },
+    TableEnt {
+        name: "hour",
+        typ: 12,
+        val: 3600,
+    }, // tRSEC_UNIT
+    TableEnt {
+        name: "minute",
+        typ: 12,
+        val: 60,
+    },
+    TableEnt {
+        name: "min",
+        typ: 12,
+        val: 60,
+    },
+    TableEnt {
+        name: "second",
+        typ: 12,
+        val: 1,
+    },
+    TableEnt {
+        name: "sec",
+        typ: 12,
+        val: 1,
+    },
 ];
 
 const OTHER_TABLE: &[TableEnt] = &[
-    TableEnt { name: "tomorrow", typ: 22, val: 1 },   // tDAY_UNIT
-    TableEnt { name: "yesterday", typ: 22, val: -1 },
-    TableEnt { name: "today", typ: 22, val: 0 },
-    TableEnt { name: "now", typ: 11, val: 0 },        // tSEC_UNIT
-    TableEnt { name: "last", typ: 13, val: -1 },      // tUNUMBER
-    TableEnt { name: "this", typ: 11, val: 0 },
-    TableEnt { name: "next", typ: 24, val: 1 },       // tNEXT
-    TableEnt { name: "ago", typ: 3, val: 1 },         // tAGO
-    TableEnt { name: "epoch", typ: 17, val: 0 },      // tEPOCH
-    TableEnt { name: "stardate", typ: 10, val: 0 },   // tSTARDATE
+    TableEnt {
+        name: "tomorrow",
+        typ: 22,
+        val: 1,
+    }, // tDAY_UNIT
+    TableEnt {
+        name: "yesterday",
+        typ: 22,
+        val: -1,
+    },
+    TableEnt {
+        name: "today",
+        typ: 22,
+        val: 0,
+    },
+    TableEnt {
+        name: "now",
+        typ: 11,
+        val: 0,
+    }, // tSEC_UNIT
+    TableEnt {
+        name: "last",
+        typ: 13,
+        val: -1,
+    }, // tUNUMBER
+    TableEnt {
+        name: "this",
+        typ: 11,
+        val: 0,
+    },
+    TableEnt {
+        name: "next",
+        typ: 24,
+        val: 1,
+    }, // tNEXT
+    TableEnt {
+        name: "ago",
+        typ: 3,
+        val: 1,
+    }, // tAGO
+    TableEnt {
+        name: "epoch",
+        typ: 17,
+        val: 0,
+    }, // tEPOCH
+    TableEnt {
+        name: "stardate",
+        typ: 10,
+        val: 0,
+    }, // tSTARDATE
 ];
 
 /// TimezoneTable（tclGetDate.y:589-670——值 = 分钟（HOUR(x) = 60*x，
 /// C int 除法 7/2 = 3 等）；正 = 西偏——minEast = -yyTimezone 链；
 /// 含 #if 0 段剔除）。
 const TIMEZONE_TABLE: &[TableEnt] = &[
-    TableEnt { name: "gmt", typ: 14, val: 0 },
-    TableEnt { name: "ut", typ: 14, val: 0 },
-    TableEnt { name: "utc", typ: 14, val: 0 },
-    TableEnt { name: "uct", typ: 14, val: 0 },
-    TableEnt { name: "wet", typ: 14, val: 0 },
-    TableEnt { name: "bst", typ: 5, val: 0 },
-    TableEnt { name: "wat", typ: 14, val: 60 },
-    TableEnt { name: "at", typ: 14, val: 120 },
-    TableEnt { name: "nft", typ: 14, val: 60 * (7 / 2) },
-    TableEnt { name: "nst", typ: 14, val: 60 * (7 / 2) },
-    TableEnt { name: "ndt", typ: 5, val: 60 * (7 / 2) },
-    TableEnt { name: "ast", typ: 14, val: 240 },
-    TableEnt { name: "adt", typ: 5, val: 240 },
-    TableEnt { name: "est", typ: 14, val: 300 },
-    TableEnt { name: "edt", typ: 5, val: 300 },
-    TableEnt { name: "cst", typ: 14, val: 360 },
-    TableEnt { name: "cdt", typ: 5, val: 360 },
-    TableEnt { name: "mst", typ: 14, val: 420 },
-    TableEnt { name: "mdt", typ: 5, val: 420 },
-    TableEnt { name: "pst", typ: 14, val: 480 },
-    TableEnt { name: "pdt", typ: 5, val: 480 },
-    TableEnt { name: "yst", typ: 14, val: 540 },
-    TableEnt { name: "ydt", typ: 5, val: 540 },
-    TableEnt { name: "akst", typ: 14, val: 540 },
-    TableEnt { name: "akdt", typ: 5, val: 540 },
-    TableEnt { name: "hst", typ: 14, val: 600 },
-    TableEnt { name: "hdt", typ: 5, val: 600 },
-    TableEnt { name: "cat", typ: 14, val: 600 },
-    TableEnt { name: "ahst", typ: 14, val: 600 },
-    TableEnt { name: "nt", typ: 14, val: 660 },
-    TableEnt { name: "idlw", typ: 14, val: 720 },
-    TableEnt { name: "cet", typ: 14, val: -60 },
-    TableEnt { name: "cest", typ: 5, val: -60 },
-    TableEnt { name: "met", typ: 14, val: -60 },
-    TableEnt { name: "mewt", typ: 14, val: -60 },
-    TableEnt { name: "mest", typ: 5, val: -60 },
-    TableEnt { name: "swt", typ: 14, val: -60 },
-    TableEnt { name: "sst", typ: 5, val: -60 },
-    TableEnt { name: "fwt", typ: 14, val: -60 },
-    TableEnt { name: "fst", typ: 5, val: -60 },
-    TableEnt { name: "eet", typ: 14, val: -120 },
-    TableEnt { name: "bt", typ: 14, val: -180 },
-    TableEnt { name: "it", typ: 14, val: -(60 * (11 / 2)) },
-    TableEnt { name: "zp4", typ: 14, val: -240 },
-    TableEnt { name: "zp5", typ: 14, val: -300 },
-    TableEnt { name: "ist", typ: 14, val: -(60 * (11 / 2)) },
-    TableEnt { name: "zp6", typ: 14, val: -360 },
-    TableEnt { name: "wast", typ: 14, val: -420 },
-    TableEnt { name: "wadt", typ: 5, val: -420 },
-    TableEnt { name: "jt", typ: 14, val: -(60 * (15 / 2)) },
-    TableEnt { name: "cct", typ: 14, val: -480 },
-    TableEnt { name: "jst", typ: 14, val: -540 },
-    TableEnt { name: "jdt", typ: 5, val: -540 },
-    TableEnt { name: "kst", typ: 14, val: -540 },
-    TableEnt { name: "kdt", typ: 5, val: -540 },
-    TableEnt { name: "cast", typ: 14, val: -(60 * (19 / 2)) },
-    TableEnt { name: "cadt", typ: 5, val: -(60 * (19 / 2)) },
-    TableEnt { name: "east", typ: 14, val: -600 },
-    TableEnt { name: "eadt", typ: 5, val: -600 },
-    TableEnt { name: "gst", typ: 14, val: -600 },
-    TableEnt { name: "nzt", typ: 14, val: -720 },
-    TableEnt { name: "nzst", typ: 14, val: -720 },
-    TableEnt { name: "nzdt", typ: 5, val: -720 },
-    TableEnt { name: "idle", typ: 14, val: -720 },
-    TableEnt { name: "dst", typ: 18, val: 0 }, // tDST
+    TableEnt {
+        name: "gmt",
+        typ: 14,
+        val: 0,
+    },
+    TableEnt {
+        name: "ut",
+        typ: 14,
+        val: 0,
+    },
+    TableEnt {
+        name: "utc",
+        typ: 14,
+        val: 0,
+    },
+    TableEnt {
+        name: "uct",
+        typ: 14,
+        val: 0,
+    },
+    TableEnt {
+        name: "wet",
+        typ: 14,
+        val: 0,
+    },
+    TableEnt {
+        name: "bst",
+        typ: 5,
+        val: 0,
+    },
+    TableEnt {
+        name: "wat",
+        typ: 14,
+        val: 60,
+    },
+    TableEnt {
+        name: "at",
+        typ: 14,
+        val: 120,
+    },
+    TableEnt {
+        name: "nft",
+        typ: 14,
+        val: 60 * (7 / 2),
+    },
+    TableEnt {
+        name: "nst",
+        typ: 14,
+        val: 60 * (7 / 2),
+    },
+    TableEnt {
+        name: "ndt",
+        typ: 5,
+        val: 60 * (7 / 2),
+    },
+    TableEnt {
+        name: "ast",
+        typ: 14,
+        val: 240,
+    },
+    TableEnt {
+        name: "adt",
+        typ: 5,
+        val: 240,
+    },
+    TableEnt {
+        name: "est",
+        typ: 14,
+        val: 300,
+    },
+    TableEnt {
+        name: "edt",
+        typ: 5,
+        val: 300,
+    },
+    TableEnt {
+        name: "cst",
+        typ: 14,
+        val: 360,
+    },
+    TableEnt {
+        name: "cdt",
+        typ: 5,
+        val: 360,
+    },
+    TableEnt {
+        name: "mst",
+        typ: 14,
+        val: 420,
+    },
+    TableEnt {
+        name: "mdt",
+        typ: 5,
+        val: 420,
+    },
+    TableEnt {
+        name: "pst",
+        typ: 14,
+        val: 480,
+    },
+    TableEnt {
+        name: "pdt",
+        typ: 5,
+        val: 480,
+    },
+    TableEnt {
+        name: "yst",
+        typ: 14,
+        val: 540,
+    },
+    TableEnt {
+        name: "ydt",
+        typ: 5,
+        val: 540,
+    },
+    TableEnt {
+        name: "akst",
+        typ: 14,
+        val: 540,
+    },
+    TableEnt {
+        name: "akdt",
+        typ: 5,
+        val: 540,
+    },
+    TableEnt {
+        name: "hst",
+        typ: 14,
+        val: 600,
+    },
+    TableEnt {
+        name: "hdt",
+        typ: 5,
+        val: 600,
+    },
+    TableEnt {
+        name: "cat",
+        typ: 14,
+        val: 600,
+    },
+    TableEnt {
+        name: "ahst",
+        typ: 14,
+        val: 600,
+    },
+    TableEnt {
+        name: "nt",
+        typ: 14,
+        val: 660,
+    },
+    TableEnt {
+        name: "idlw",
+        typ: 14,
+        val: 720,
+    },
+    TableEnt {
+        name: "cet",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "cest",
+        typ: 5,
+        val: -60,
+    },
+    TableEnt {
+        name: "met",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "mewt",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "mest",
+        typ: 5,
+        val: -60,
+    },
+    TableEnt {
+        name: "swt",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "sst",
+        typ: 5,
+        val: -60,
+    },
+    TableEnt {
+        name: "fwt",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "fst",
+        typ: 5,
+        val: -60,
+    },
+    TableEnt {
+        name: "eet",
+        typ: 14,
+        val: -120,
+    },
+    TableEnt {
+        name: "bt",
+        typ: 14,
+        val: -180,
+    },
+    TableEnt {
+        name: "it",
+        typ: 14,
+        val: -(60 * (11 / 2)),
+    },
+    TableEnt {
+        name: "zp4",
+        typ: 14,
+        val: -240,
+    },
+    TableEnt {
+        name: "zp5",
+        typ: 14,
+        val: -300,
+    },
+    TableEnt {
+        name: "ist",
+        typ: 14,
+        val: -(60 * (11 / 2)),
+    },
+    TableEnt {
+        name: "zp6",
+        typ: 14,
+        val: -360,
+    },
+    TableEnt {
+        name: "wast",
+        typ: 14,
+        val: -420,
+    },
+    TableEnt {
+        name: "wadt",
+        typ: 5,
+        val: -420,
+    },
+    TableEnt {
+        name: "jt",
+        typ: 14,
+        val: -(60 * (15 / 2)),
+    },
+    TableEnt {
+        name: "cct",
+        typ: 14,
+        val: -480,
+    },
+    TableEnt {
+        name: "jst",
+        typ: 14,
+        val: -540,
+    },
+    TableEnt {
+        name: "jdt",
+        typ: 5,
+        val: -540,
+    },
+    TableEnt {
+        name: "kst",
+        typ: 14,
+        val: -540,
+    },
+    TableEnt {
+        name: "kdt",
+        typ: 5,
+        val: -540,
+    },
+    TableEnt {
+        name: "cast",
+        typ: 14,
+        val: -(60 * (19 / 2)),
+    },
+    TableEnt {
+        name: "cadt",
+        typ: 5,
+        val: -(60 * (19 / 2)),
+    },
+    TableEnt {
+        name: "east",
+        typ: 14,
+        val: -600,
+    },
+    TableEnt {
+        name: "eadt",
+        typ: 5,
+        val: -600,
+    },
+    TableEnt {
+        name: "gst",
+        typ: 14,
+        val: -600,
+    },
+    TableEnt {
+        name: "nzt",
+        typ: 14,
+        val: -720,
+    },
+    TableEnt {
+        name: "nzst",
+        typ: 14,
+        val: -720,
+    },
+    TableEnt {
+        name: "nzdt",
+        typ: 5,
+        val: -720,
+    },
+    TableEnt {
+        name: "idle",
+        typ: 14,
+        val: -720,
+    },
+    TableEnt {
+        name: "dst",
+        typ: 18,
+        val: 0,
+    }, // tDST
 ];
 
 /// MilitaryTable（tclGetDate.y:676-703——值 = 分钟）。
 const MILITARY_TABLE: &[TableEnt] = &[
-    TableEnt { name: "a", typ: 14, val: -60 },
-    TableEnt { name: "b", typ: 14, val: -120 },
-    TableEnt { name: "c", typ: 14, val: -180 },
-    TableEnt { name: "d", typ: 14, val: -240 },
-    TableEnt { name: "e", typ: 14, val: -300 },
-    TableEnt { name: "f", typ: 14, val: -360 },
-    TableEnt { name: "g", typ: 14, val: -420 },
-    TableEnt { name: "h", typ: 14, val: -480 },
-    TableEnt { name: "i", typ: 14, val: -540 },
-    TableEnt { name: "k", typ: 14, val: -600 },
-    TableEnt { name: "l", typ: 14, val: -660 },
-    TableEnt { name: "m", typ: 14, val: -720 },
-    TableEnt { name: "n", typ: 14, val: 60 },
-    TableEnt { name: "o", typ: 14, val: 120 },
-    TableEnt { name: "p", typ: 14, val: 180 },
-    TableEnt { name: "q", typ: 14, val: 240 },
-    TableEnt { name: "r", typ: 14, val: 300 },
-    TableEnt { name: "s", typ: 14, val: 360 },
-    TableEnt { name: "t", typ: 14, val: 420 },
-    TableEnt { name: "u", typ: 14, val: 480 },
-    TableEnt { name: "v", typ: 14, val: 540 },
-    TableEnt { name: "w", typ: 14, val: 600 },
-    TableEnt { name: "x", typ: 14, val: 660 },
-    TableEnt { name: "y", typ: 14, val: 720 },
-    TableEnt { name: "z", typ: 14, val: 0 },
+    TableEnt {
+        name: "a",
+        typ: 14,
+        val: -60,
+    },
+    TableEnt {
+        name: "b",
+        typ: 14,
+        val: -120,
+    },
+    TableEnt {
+        name: "c",
+        typ: 14,
+        val: -180,
+    },
+    TableEnt {
+        name: "d",
+        typ: 14,
+        val: -240,
+    },
+    TableEnt {
+        name: "e",
+        typ: 14,
+        val: -300,
+    },
+    TableEnt {
+        name: "f",
+        typ: 14,
+        val: -360,
+    },
+    TableEnt {
+        name: "g",
+        typ: 14,
+        val: -420,
+    },
+    TableEnt {
+        name: "h",
+        typ: 14,
+        val: -480,
+    },
+    TableEnt {
+        name: "i",
+        typ: 14,
+        val: -540,
+    },
+    TableEnt {
+        name: "k",
+        typ: 14,
+        val: -600,
+    },
+    TableEnt {
+        name: "l",
+        typ: 14,
+        val: -660,
+    },
+    TableEnt {
+        name: "m",
+        typ: 14,
+        val: -720,
+    },
+    TableEnt {
+        name: "n",
+        typ: 14,
+        val: 60,
+    },
+    TableEnt {
+        name: "o",
+        typ: 14,
+        val: 120,
+    },
+    TableEnt {
+        name: "p",
+        typ: 14,
+        val: 180,
+    },
+    TableEnt {
+        name: "q",
+        typ: 14,
+        val: 240,
+    },
+    TableEnt {
+        name: "r",
+        typ: 14,
+        val: 300,
+    },
+    TableEnt {
+        name: "s",
+        typ: 14,
+        val: 360,
+    },
+    TableEnt {
+        name: "t",
+        typ: 14,
+        val: 420,
+    },
+    TableEnt {
+        name: "u",
+        typ: 14,
+        val: 480,
+    },
+    TableEnt {
+        name: "v",
+        typ: 14,
+        val: 540,
+    },
+    TableEnt {
+        name: "w",
+        typ: 14,
+        val: 600,
+    },
+    TableEnt {
+        name: "x",
+        typ: 14,
+        val: 660,
+    },
+    TableEnt {
+        name: "y",
+        typ: 14,
+        val: 720,
+    },
+    TableEnt {
+        name: "z",
+        typ: 14,
+        val: 0,
+    },
 ];
 
 // ── token 编号（yytname 0..32；字符 token 26..32）────────────
@@ -453,9 +989,7 @@ fn str_to_wide(p: &[u8], sign: i32) -> Option<i64> {
         Some(val * 10 + last)
     } else {
         let nval = -val;
-        if nval < WIDE_MIN / 10
-            || (nval == WIDE_MIN / 10 && last > -(WIDE_MIN % 10))
-        {
+        if nval < WIDE_MIN / 10 || (nval == WIDE_MIN / 10 && last > -(WIDE_MIN % 10)) {
             return None;
         }
         Some(nval * 10 - last)
@@ -704,8 +1238,7 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
                     out_tok = translate_char(ch);
                     break 'outer;
                 }
-                let sign_here =
-                    (c0 == b'+' || c0 == b'-') && is_digit(at(cur + 1));
+                let sign_here = (c0 == b'+' || c0 == b'-') && is_digit(at(cur + 1));
                 if sign_here {
                     let d2 = is_digit(at(cur + 2));
                     let d3 = is_digit(at(cur + 3));
@@ -764,83 +1297,69 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
     }
     let last = YY_LAST_COL.load(std::sync::atomic::Ordering::Relaxed);
     info.date_input = cur;
-    LexOut { tok: out_tok, num: out_num, first_col, last_col: last }
+    LexOut {
+        tok: out_tok,
+        num: out_num,
+        first_col,
+        last_col: last,
+    }
 }
 // bison 生成表（tclDate.c 逐值照抄——bison 3.x, YYLAST = 105,
 // YYNSTATES = 107, YYNTOKENS = 33, YYNRULES = 76）。
 static YYPACT: [i16; 107] = [
-    -35, 53, -35, -24, -35, 2, 36, -35, -3, 6, -14, -14, -35, -2,
-    10, 28, -35, 31, -35, -35, -35, 25, -35, -35, -35, -35, -35, -35,
-    -35, -13, -35, -35, -35, 49, 17, -35, 22, -35, 35, -35, -24, -35,
-    -35, -35, 57, -35, -35, 67, 77, 71, 78, -35, 36, 36, -35, -35,
-    -35, -35, -35, -35, 54, -35, -35, 22, -35, -35, -35, -35, 58, -35,
-    4, 63, 22, -35, -35, 79, 80, -35, 68, 61, 69, 66, -35, -35,
-    -35, -35, 70, -35, -35, -35, -35, -35, 94, 22, -35, -35, -35, 86,
-    87, 88, 89, -35, -35, -35, -35, -35, -35,
+    -35, 53, -35, -24, -35, 2, 36, -35, -3, 6, -14, -14, -35, -2, 10, 28, -35, 31, -35, -35, -35,
+    25, -35, -35, -35, -35, -35, -35, -35, -13, -35, -35, -35, 49, 17, -35, 22, -35, 35, -35, -24,
+    -35, -35, -35, 57, -35, -35, 67, 77, 71, 78, -35, 36, 36, -35, -35, -35, -35, -35, -35, 54,
+    -35, -35, 22, -35, -35, -35, -35, 58, -35, 4, 63, 22, -35, -35, 79, 80, -35, 68, 61, 69, 66,
+    -35, -35, -35, -35, 70, -35, -35, -35, -35, -35, 94, 22, -35, -35, -35, 86, 87, 88, 89, -35,
+    -35, -35, -35, -35, -35,
 ];
 static YYDEFACT: [i16; 107] = [
-    2, 0, 1, 27, 20, 0, 0, 69, 74, 19, 0, 0, 41, 47,
-    48, 0, 70, 0, 64, 65, 3, 75, 4, 5, 10, 8, 49, 6,
-    7, 36, 11, 12, 9, 57, 0, 63, 0, 13, 25, 28, 38, 71,
-    73, 72, 0, 29, 16, 40, 0, 0, 0, 18, 0, 0, 54, 53,
-    32, 43, 68, 66, 71, 67, 61, 0, 76, 17, 46, 45, 0, 56,
-    23, 0, 0, 60, 26, 0, 0, 42, 15, 0, 0, 34, 21, 22,
-    44, 62, 0, 50, 51, 52, 31, 24, 71, 0, 59, 39, 55, 0,
-    0, 0, 0, 30, 58, 14, 37, 33, 35,
+    2, 0, 1, 27, 20, 0, 0, 69, 74, 19, 0, 0, 41, 47, 48, 0, 70, 0, 64, 65, 3, 75, 4, 5, 10, 8, 49,
+    6, 7, 36, 11, 12, 9, 57, 0, 63, 0, 13, 25, 28, 38, 71, 73, 72, 0, 29, 16, 40, 0, 0, 0, 18, 0,
+    0, 54, 53, 32, 43, 68, 66, 71, 67, 61, 0, 76, 17, 46, 45, 0, 56, 23, 0, 0, 60, 26, 0, 0, 42,
+    15, 0, 0, 34, 21, 22, 44, 62, 0, 50, 51, 52, 31, 24, 71, 0, 59, 39, 55, 0, 0, 0, 0, 30, 58, 14,
+    37, 33, 35,
 ];
 static yypgoto: [i16; 26] = [
-    -35, -35, -35, 37, -35, -35, -35, -35, 64, -35, -35, -35, -35, -35,
-    -35, -35, -35, -35, -35, -35, 76, -34, -35, -6, -35, -35,
+    -35, -35, -35, 37, -35, -35, -35, -35, 64, -35, -35, -35, -35, -35, -35, -35, -35, -35, -35,
+    -35, 76, -34, -35, -6, -35, -35,
 ];
 static yydefgoto: [i16; 26] = [
-    0, 1, 20, 21, 22, 23, 24, 91, 39, 25, 26, 27, 28, 68,
-    29, 89, 30, 31, 32, 33, 34, 62, 35, 36, 37, 65,
+    0, 1, 20, 21, 22, 23, 24, 91, 39, 25, 26, 27, 28, 68, 29, 89, 30, 31, 32, 33, 34, 62, 35, 36,
+    37, 65,
 ];
 static yytable: [i16; 106] = [
-    44, 45, 73, 38, 46, 47, -71, -73, 90, -71, -73, 63, 66, -71,
-    18, 40, -71, 67, 19, -72, -71, -73, -72, 48, 51, 49, 50, -71,
-    72, 85, 70, 58, 64, -72, 59, 56, 42, 43, 94, 57, 58, 54,
-    71, 59, 60, 61, 82, 83, 55, 41, 42, 43, 69, 2, 61, 42,
-    43, 3, 4, 102, 74, 5, 84, 6, 7, 93, 8, 9, 10, 11,
-    12, 86, 13, 14, 15, 16, 92, 17, 87, 79, 77, 18, 42, 43,
-    80, 19, 52, 53, 76, 98, 78, 81, 95, 96, 97, 100, 48, 99,
-    101, 103, 104, 105, 106, 0, 75, 88,
+    44, 45, 73, 38, 46, 47, -71, -73, 90, -71, -73, 63, 66, -71, 18, 40, -71, 67, 19, -72, -71,
+    -73, -72, 48, 51, 49, 50, -71, 72, 85, 70, 58, 64, -72, 59, 56, 42, 43, 94, 57, 58, 54, 71, 59,
+    60, 61, 82, 83, 55, 41, 42, 43, 69, 2, 61, 42, 43, 3, 4, 102, 74, 5, 84, 6, 7, 93, 8, 9, 10,
+    11, 12, 86, 13, 14, 15, 16, 92, 17, 87, 79, 77, 18, 42, 43, 80, 19, 52, 53, 76, 98, 78, 81, 95,
+    96, 97, 100, 48, 99, 101, 103, 104, 105, 106, 0, 75, 88,
 ];
 static yycheck: [i16; 106] = [
-    6, 4, 36, 27, 7, 8, 9, 9, 4, 12, 12, 17, 25, 9,
-    28, 13, 12, 30, 32, 9, 23, 23, 12, 26, 18, 28, 29, 23,
-    34, 63, 13, 9, 7, 23, 12, 4, 19, 20, 72, 8, 9, 13,
-    25, 12, 13, 23, 52, 53, 20, 13, 19, 20, 3, 0, 23, 19,
-    20, 4, 5, 93, 25, 8, 8, 10, 11, 71, 13, 14, 15, 16,
-    17, 13, 19, 20, 21, 22, 13, 24, 20, 8, 13, 28, 19, 20,
-    13, 32, 10, 11, 31, 28, 13, 13, 13, 13, 26, 29, 26, 28,
-    4, 13, 13, 13, 13, -1, 40, 68,
+    6, 4, 36, 27, 7, 8, 9, 9, 4, 12, 12, 17, 25, 9, 28, 13, 12, 30, 32, 9, 23, 23, 12, 26, 18, 28,
+    29, 23, 34, 63, 13, 9, 7, 23, 12, 4, 19, 20, 72, 8, 9, 13, 25, 12, 13, 23, 52, 53, 20, 13, 19,
+    20, 3, 0, 23, 19, 20, 4, 5, 93, 25, 8, 8, 10, 11, 71, 13, 14, 15, 16, 17, 13, 19, 20, 21, 22,
+    13, 24, 20, 8, 13, 28, 19, 20, 13, 32, 10, 11, 31, 28, 13, 13, 13, 13, 26, 29, 26, 28, 4, 13,
+    13, 13, 13, -1, 40, 68,
 ];
 static YYSTOS: [i16; 107] = [
-    0, 34, 0, 4, 5, 8, 10, 11, 13, 14, 15, 16, 17, 19,
-    20, 21, 22, 24, 28, 32, 35, 36, 37, 38, 39, 42, 43, 44,
-    45, 47, 49, 50, 51, 52, 53, 55, 56, 57, 27, 41, 13, 13,
-    19, 20, 56, 4, 7, 8, 26, 28, 29, 18, 53, 53, 13, 20,
-    4, 8, 9, 12, 13, 23, 54, 56, 7, 58, 25, 30, 46, 3,
-    13, 25, 56, 54, 25, 41, 31, 13, 13, 8, 13, 13, 56, 56,
-    8, 54, 13, 20, 36, 48, 4, 40, 13, 56, 54, 13, 13, 26,
+    0, 34, 0, 4, 5, 8, 10, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 28, 32, 35, 36, 37, 38, 39,
+    42, 43, 44, 45, 47, 49, 50, 51, 52, 53, 55, 56, 57, 27, 41, 13, 13, 19, 20, 56, 4, 7, 8, 26,
+    28, 29, 18, 53, 53, 13, 20, 4, 8, 9, 12, 13, 23, 54, 56, 7, 58, 25, 30, 46, 3, 13, 25, 56, 54,
+    25, 41, 31, 13, 13, 8, 13, 13, 56, 56, 8, 54, 13, 20, 36, 48, 4, 40, 13, 56, 54, 13, 13, 26,
     28, 28, 29, 4, 54, 13, 13, 13, 13,
 ];
 static yyr1: [i16; 77] = [
-    0, 33, 34, 34, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35,
-    36, 36, 37, 37, 38, 38, 38, 38, 38, 40, 39, 41, 41, 42,
-    42, 42, 42, 42, 42, 43, 44, 44, 44, 44, 44, 44, 44, 44,
-    44, 45, 45, 46, 46, 47, 47, 47, 48, 48, 49, 49, 49, 50,
-    51, 51, 52, 52, 52, 52, 52, 52, 53, 53, 54, 54, 54, 55,
-    55, 56, 56, 56, 57, 58, 58,
+    0, 33, 34, 34, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 36, 36, 37, 37, 38, 38, 38, 38, 38, 40,
+    39, 41, 41, 42, 42, 42, 42, 42, 42, 43, 44, 44, 44, 44, 44, 44, 44, 44, 44, 45, 45, 46, 46, 47,
+    47, 47, 48, 48, 49, 49, 49, 50, 51, 51, 52, 52, 52, 52, 52, 52, 53, 53, 54, 54, 54, 55, 55, 56,
+    56, 56, 57, 58, 58,
 ];
 static YYR2: [i16; 77] = [
-    0, 2, 0, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    5, 3, 2, 2, 2, 1, 1, 3, 3, 0, 3, 1, 2, 1,
-    2, 2, 4, 3, 2, 5, 3, 5, 1, 5, 2, 4, 2, 1,
-    3, 2, 3, 1, 1, 1, 1, 1, 1, 1, 3, 2, 2, 4,
-    2, 1, 4, 3, 2, 2, 3, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 0, 1,
+    0, 2, 0, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 3, 2, 2, 2, 1, 1, 3, 3, 0, 3, 1, 2, 1, 2, 2, 4, 3,
+    2, 5, 3, 5, 1, 5, 2, 4, 2, 1, 3, 2, 3, 1, 1, 1, 1, 1, 1, 1, 3, 2, 2, 4, 2, 1, 4, 3, 2, 2, 3, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1,
 ];
 
 // ── LALR 解析器（yyparse 直译——无 error 产生式：语法错 = 一次性
@@ -872,10 +1391,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
                     let lhs = (yyr1[$rule as usize] as i32) - YYNTOKENS;
                     let top = *stack.last().unwrap();
                     let i = yypgoto[lhs as usize] as i32 + top;
-                    let goto = if i >= 0
-                        && i <= YY_LAST
-                        && yycheck[i as usize] as i32 == top
-                    {
+                    let goto = if i >= 0 && i <= YY_LAST && yycheck[i as usize] as i32 == top {
                         yytable[i as usize] as i32
                     } else {
                         yydefgoto[lhs as usize] as i32
@@ -1245,17 +1761,15 @@ fn rel_add(info: &mut DateInfo, v: i64) {
 
 fn tcl_to_seconds(hours: i32, minutes: i32, seconds: i64, meridian: Meridian) -> i32 {
     match meridian {
-        Meridian::Mer24 => {
-            (hours as i64 * 60 + minutes as i64) as i32 * 60 + seconds as i32
+        Meridian::Mer24 => (hours as i64 * 60 + minutes as i64) as i32 * 60 + seconds as i32,
+        Meridian::Am => {
+            ((((hours as i64 / 24) * 24 + (hours as i64 % 12)) * 60 + minutes as i64) * 60
+                + seconds) as i32
         }
-        Meridian::Am => ((((hours as i64 / 24) * 24 + (hours as i64 % 12)) * 60
-            + minutes as i64)
-            * 60
-            + seconds) as i32,
-        Meridian::Pm => ((((hours as i64 / 24) * 24 + (hours as i64 % 12) + 12) * 60
-            + minutes as i64)
-            * 60
-            + seconds) as i32,
+        Meridian::Pm => {
+            ((((hours as i64 / 24) * 24 + (hours as i64 % 12) + 12) * 60 + minutes as i64) * 60
+                + seconds) as i32
+        }
     }
 }
 
@@ -1542,32 +2056,41 @@ fn clock_valid_date(
         *opts_flags &= !VALIDATE_S1;
         if (info.flags & (CLF_YEAR | CLF_ISO8601YEAR)) != 0 {
             if (info.flags & CLF_ISO8601YEAR) != 0 {
-                if info.date.iso8601_year < cfg.min_year
-                    || info.date.iso8601_year > cfg.max_year
-                {
-                    err = Some(ValidErr { msg: "invalid iso year", code: "iso year" });
+                if info.date.iso8601_year < cfg.min_year || info.date.iso8601_year > cfg.max_year {
+                    err = Some(ValidErr {
+                        msg: "invalid iso year",
+                        code: "iso year",
+                    });
                 }
             }
             if err.is_none() {
                 if (info.flags & CLF_YEAR) != 0 {
                     if info.date.year < cfg.min_year || info.date.year > cfg.max_year {
-                        err = Some(ValidErr { msg: "invalid year", code: "year" });
+                        err = Some(ValidErr {
+                            msg: "invalid year",
+                            code: "year",
+                        });
                     }
                 } else if (info.flags & CLF_ISO8601YEAR) != 0 {
                     info.date.year = info.date.iso8601_year;
                 }
             }
             if err.is_none()
-                && (info.flags & (CLF_ISO8601YEAR | CLF_YEAR))
-                    == (CLF_ISO8601YEAR | CLF_YEAR)
+                && (info.flags & (CLF_ISO8601YEAR | CLF_YEAR)) == (CLF_ISO8601YEAR | CLF_YEAR)
                 && info.date.year != info.date.iso8601_year
             {
-                err = Some(ValidErr { msg: "ambiguous year", code: "year" });
+                err = Some(ValidErr {
+                    msg: "ambiguous year",
+                    code: "year",
+                });
             }
         }
         if err.is_none() && (info.flags & CLF_MONTH) != 0 {
             if info.date.month < 1 || info.date.month > 12 {
-                err = Some(ValidErr { msg: "invalid month", code: "month" });
+                err = Some(ValidErr {
+                    msg: "invalid month",
+                    code: "month",
+                });
             }
         }
         if err.is_none() && (info.flags & CLF_ASSEMBLE_JULIANDAY) != 0 {
@@ -1576,11 +2099,17 @@ fn clock_valid_date(
         }
         if err.is_none() && (info.flags & (CLF_DAYOFMONTH | CLF_DAYOFWEEK)) != 0 {
             if info.date.day_of_month < 1 || info.date.day_of_month > 31 {
-                err = Some(ValidErr { msg: "invalid day", code: "day" });
+                err = Some(ValidErr {
+                    msg: "invalid day",
+                    code: "day",
+                });
             } else if (info.flags & CLF_MONTH) != 0 {
                 let h = &HATH[clock_is_greg_leap(&info.date) as usize];
                 if info.date.day_of_month > h[(info.date.month - 1) as usize] {
-                    err = Some(ValidErr { msg: "invalid day", code: "day" });
+                    err = Some(ValidErr {
+                        msg: "invalid day",
+                        code: "day",
+                    });
                 }
             }
         }
@@ -1601,15 +2130,25 @@ fn clock_valid_date(
             temp_cpy = Some(temp.clone());
             tcl_jd_from_era_year_day(&mut temp, GREGORIAN_CHANGE_JDN);
             if temp.julian_day != info.date.julian_day {
-                err = Some(ValidErr { msg: "ambiguous day", code: "day" });
+                err = Some(ValidErr {
+                    msg: "ambiguous day",
+                    code: "day",
+                });
             }
         }
         if err.is_none() && (info.flags & CLF_TIME) != 0 {
-            let max_h = if info.meridian == Meridian::Mer24 { 23 } else { 12 };
+            let max_h = if info.meridian == Meridian::Mer24 {
+                23
+            } else {
+                12
+            };
             if info.date.hour < 0 || info.date.hour > max_h {
                 if info.meridian == Meridian::Mer24 && info.date.hour == 24 {
                     if info.date.minutes != 0 || info.date.second_of_min != 0 {
-                        err = Some(ValidErr { msg: "invalid time", code: "time" });
+                        err = Some(ValidErr {
+                            msg: "invalid time",
+                            code: "time",
+                        });
                     } else if (info.flags & CLF_DAYOFWEEK) != 0 {
                         info.date.day_of_week += 1;
                         if info.date.day_of_week > 7 {
@@ -1617,7 +2156,10 @@ fn clock_valid_date(
                         }
                     }
                 } else {
-                    err = Some(ValidErr { msg: "invalid time (hour)", code: "hour" });
+                    err = Some(ValidErr {
+                        msg: "invalid time (hour)",
+                        code: "hour",
+                    });
                 }
             }
             if err.is_none() && (info.date.minutes < 0 || info.date.minutes > 59) {
@@ -1631,7 +2173,10 @@ fn clock_valid_date(
                     || info.date.second_of_min > 59
                     || info.date.second_of_day <= -1)
             {
-                err = Some(ValidErr { msg: "invalid time", code: "seconds" });
+                err = Some(ValidErr {
+                    msg: "invalid time",
+                    code: "seconds",
+                });
             }
         }
         if err.is_none() && ((stage & VALIDATE_S2) == 0 || (*opts_flags & VALIDATE_S2) == 0) {
@@ -1669,16 +2214,16 @@ fn clock_valid_date(
 
 /// TclGetJulianDayFromEraYearDay（tclClock.c:2902-2937）。
 fn tcl_jd_from_era_year_day(fields: &mut ClockDateFields, changeover: i64) {
-    let year = if fields.bce { 1 - fields.year } else { fields.year };
+    let year = if fields.bce {
+        1 - fields.year
+    } else {
+        fields.year
+    };
     let ym1 = year - 1;
     fields.bgreg = false;
-    fields.julian_day = JDAY_1_JAN_1_CE_GREGORIAN
-        - 1
-        + fields.day_of_year
-        + ONE_YEAR * ym1
-        + ym1 / 4
-        - ym1 / 100
-        + ym1 / 400;
+    fields.julian_day =
+        JDAY_1_JAN_1_CE_GREGORIAN - 1 + fields.day_of_year + ONE_YEAR * ym1 + ym1 / 4 - ym1 / 100
+            + ym1 / 400;
     if fields.julian_day < changeover {
         fields.bgreg = true;
         fields.julian_day =
@@ -1730,8 +2275,7 @@ fn clock_scan_commit(
     cfg: &ClockConfig,
     state: &mut super::clock::TzState,
 ) -> Result<(), ScanEngineFail> {
-    if (*opts_flags & VALIDATE_S1) != 0
-        && (info.flags & (CLF_ASSEMBLE_SECONDS | CLF_LOCALSEC)) != 0
+    if (*opts_flags & VALIDATE_S1) != 0 && (info.flags & (CLF_ASSEMBLE_SECONDS | CLF_LOCALSEC)) != 0
     {
         clock_valid_date(interp, info, opts_flags, cfg, VALIDATE_S1, gmt_literal)
             .map_err(ScanEngineFail::Propagate)?;
@@ -1857,8 +2401,8 @@ fn clock_calc_rel_time(
             }
             info.date.bce = false;
             let jd = info.date.julian_day;
-            info.date.julian_day = clock_weekday_on_or_before(info.date.day_of_week, jd + 6)
-                + 7 * info.day_ordinal;
+            info.date.julian_day =
+                clock_weekday_on_or_before(info.date.day_of_week, jd + 6) + 7 * info.day_ordinal;
             if info.day_ordinal > 0 {
                 info.date.julian_day -= 7;
             }
@@ -1867,7 +2411,17 @@ fn clock_calc_rel_time(
         if info.rel_seconds != 0 {
             if !gmt_literal {
                 // 非 GMT 面：中转 UTC（commit → 秒加 → GetDateFields 回）。
-                clock_scan_commit(interp, info, opts, opts_flags, tzr, tz_key, gmt_literal, cfg, state)?;
+                clock_scan_commit(
+                    interp,
+                    info,
+                    opts,
+                    opts_flags,
+                    tzr,
+                    tz_key,
+                    gmt_literal,
+                    cfg,
+                    state,
+                )?;
                 info.rel_seconds = 0;
                 let f = c_get_date_fields(
                     info.date.seconds,
@@ -2062,8 +2616,15 @@ pub(crate) fn engine_free_scan(
     // stage-1 校验（先于相对量混合——free scan 专属次序）。
     let mut opts_flags = opts.flags;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, VALIDATE_S1, gmt_literal)
-            .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(
+            interp,
+            &mut info,
+            &mut opts_flags,
+            cfg,
+            VALIDATE_S1,
+            gmt_literal,
+        )
+        .map_err(ScanEngineFail::Propagate)?;
     }
     if (info.flags & (CLF_TIME | CLF_HAVEDATE)) == CLF_HAVEDATE {
         info.date.second_of_day = 0;
@@ -2089,12 +2650,39 @@ pub(crate) fn engine_free_scan(
         }
     }
     if (info.flags & CLF_RELCONV) != 0 {
-        clock_calc_rel_time(interp, &mut info, opts, &mut opts_flags, &tzr, &tz_key, gmt_literal, cfg, state)?;
+        clock_calc_rel_time(
+            interp,
+            &mut info,
+            opts,
+            &mut opts_flags,
+            &tzr,
+            &tz_key,
+            gmt_literal,
+            cfg,
+            state,
+        )?;
     }
-    clock_scan_commit(interp, &mut info, opts, &mut opts_flags, &tzr, &tz_key, gmt_literal, cfg, state)?;
+    clock_scan_commit(
+        interp,
+        &mut info,
+        opts,
+        &mut opts_flags,
+        &tzr,
+        &tz_key,
+        gmt_literal,
+        cfg,
+        state,
+    )?;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, CLF_VALIDATE, gmt_literal)
-            .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(
+            interp,
+            &mut info,
+            &mut opts_flags,
+            cfg,
+            CLF_VALIDATE,
+            gmt_literal,
+        )
+        .map_err(ScanEngineFail::Propagate)?;
     }
     Ok(info.date.seconds)
 }
@@ -2195,28 +2783,204 @@ fn st_table(spec: u8) -> Option<ScnTok> {
         other => other,
     };
     let (typ, flags, min, max, offs, parser, ch) = match spec {
-        b'd' => (TokType::Int, CLF_DAYOFMONTH, 1usize, 2usize, FieldOff::DayOfMonth, ParserKind::Month, 0),
-        b'm' => (TokType::Int, CLF_MONTH, 1, 2, FieldOff::Month, ParserKind::Month, 0),
-        b'b' => (TokType::Parser, CLF_MONTH, 0, 0xffff, FieldOff::None, ParserKind::Month, 0),
-        b'y' => (TokType::Int, CLF_YEAR, 1, 2, FieldOff::Year, ParserKind::Month, 0),
-        b'Y' => (TokType::Int, CLF_YEAR | CLF_CENTURY, 4, 4, FieldOff::Year, ParserKind::Month, 0),
-        b'H' => (TokType::Int, CLF_TIME, 1, 2, FieldOff::Hour, ParserKind::Month, 0),
-        b'M' => (TokType::Int, CLF_TIME, 1, 2, FieldOff::Minutes, ParserKind::Month, 0),
-        b'S' => (TokType::Int, CLF_TIME, 1, 2, FieldOff::SecondOfMin, ParserKind::Month, 0),
-        b'p' => (TokType::Parser, 0, 0, 0xffff, FieldOff::None, ParserKind::AmPm, 0),
-        b'J' => (TokType::Wide, CLF_JULIANDAY | CLF_SIGNED, 1, 0xffff, FieldOff::JulianDay, ParserKind::Month, 0),
-        b'j' => (TokType::Int, CLF_DAYOFYEAR, 1, 3, FieldOff::DayOfYear, ParserKind::Month, 0),
-        b'C' => (TokType::Int, CLF_CENTURY | CLF_ISO8601CENTURY, 1, 2, FieldOff::DateCentury, ParserKind::Month, 0),
-        b'g' => (TokType::Int, CLF_ISO8601YEAR, 2, 2, FieldOff::Iso8601Year, ParserKind::Month, 0),
-        b'G' => (TokType::Int, CLF_ISO8601YEAR | CLF_ISO8601CENTURY, 4, 4, FieldOff::Iso8601Year, ParserKind::Month, 0),
-        b'V' => (TokType::Int, CLF_ISO8601WEEK, 1, 2, FieldOff::Iso8601Week, ParserKind::Month, 0),
-        b'a' => (TokType::Parser, CLF_DAYOFWEEK, 0, 0xffff, FieldOff::None, ParserKind::DayOfWeek, 0),
-        b'z' => (TokType::Parser, CLF_OPTIONAL, 0, 0xffff, FieldOff::None, ParserKind::TimeZone, 0),
-        b'U' => (TokType::Int, CLF_OPTIONAL, 1, 2, FieldOff::None, ParserKind::Month, 0),
-        b's' => (TokType::Wide, CLF_POSIXSEC | CLF_SIGNED, 1, 0xffff, FieldOff::Seconds, ParserKind::Month, 0),
-        b'n' => (TokType::Char, 0, 1, 1, FieldOff::None, ParserKind::Month, b'\n'),
-        b't' => (TokType::Char, 0, 1, 1, FieldOff::None, ParserKind::Month, b'\t'),
-        b'Q' => (TokType::Parser, CLF_LOCALSEC, 16, 30, FieldOff::None, ParserKind::StarDate, 0),
+        b'd' => (
+            TokType::Int,
+            CLF_DAYOFMONTH,
+            1usize,
+            2usize,
+            FieldOff::DayOfMonth,
+            ParserKind::Month,
+            0,
+        ),
+        b'm' => (
+            TokType::Int,
+            CLF_MONTH,
+            1,
+            2,
+            FieldOff::Month,
+            ParserKind::Month,
+            0,
+        ),
+        b'b' => (
+            TokType::Parser,
+            CLF_MONTH,
+            0,
+            0xffff,
+            FieldOff::None,
+            ParserKind::Month,
+            0,
+        ),
+        b'y' => (
+            TokType::Int,
+            CLF_YEAR,
+            1,
+            2,
+            FieldOff::Year,
+            ParserKind::Month,
+            0,
+        ),
+        b'Y' => (
+            TokType::Int,
+            CLF_YEAR | CLF_CENTURY,
+            4,
+            4,
+            FieldOff::Year,
+            ParserKind::Month,
+            0,
+        ),
+        b'H' => (
+            TokType::Int,
+            CLF_TIME,
+            1,
+            2,
+            FieldOff::Hour,
+            ParserKind::Month,
+            0,
+        ),
+        b'M' => (
+            TokType::Int,
+            CLF_TIME,
+            1,
+            2,
+            FieldOff::Minutes,
+            ParserKind::Month,
+            0,
+        ),
+        b'S' => (
+            TokType::Int,
+            CLF_TIME,
+            1,
+            2,
+            FieldOff::SecondOfMin,
+            ParserKind::Month,
+            0,
+        ),
+        b'p' => (
+            TokType::Parser,
+            0,
+            0,
+            0xffff,
+            FieldOff::None,
+            ParserKind::AmPm,
+            0,
+        ),
+        b'J' => (
+            TokType::Wide,
+            CLF_JULIANDAY | CLF_SIGNED,
+            1,
+            0xffff,
+            FieldOff::JulianDay,
+            ParserKind::Month,
+            0,
+        ),
+        b'j' => (
+            TokType::Int,
+            CLF_DAYOFYEAR,
+            1,
+            3,
+            FieldOff::DayOfYear,
+            ParserKind::Month,
+            0,
+        ),
+        b'C' => (
+            TokType::Int,
+            CLF_CENTURY | CLF_ISO8601CENTURY,
+            1,
+            2,
+            FieldOff::DateCentury,
+            ParserKind::Month,
+            0,
+        ),
+        b'g' => (
+            TokType::Int,
+            CLF_ISO8601YEAR,
+            2,
+            2,
+            FieldOff::Iso8601Year,
+            ParserKind::Month,
+            0,
+        ),
+        b'G' => (
+            TokType::Int,
+            CLF_ISO8601YEAR | CLF_ISO8601CENTURY,
+            4,
+            4,
+            FieldOff::Iso8601Year,
+            ParserKind::Month,
+            0,
+        ),
+        b'V' => (
+            TokType::Int,
+            CLF_ISO8601WEEK,
+            1,
+            2,
+            FieldOff::Iso8601Week,
+            ParserKind::Month,
+            0,
+        ),
+        b'a' => (
+            TokType::Parser,
+            CLF_DAYOFWEEK,
+            0,
+            0xffff,
+            FieldOff::None,
+            ParserKind::DayOfWeek,
+            0,
+        ),
+        b'z' => (
+            TokType::Parser,
+            CLF_OPTIONAL,
+            0,
+            0xffff,
+            FieldOff::None,
+            ParserKind::TimeZone,
+            0,
+        ),
+        b'U' => (
+            TokType::Int,
+            CLF_OPTIONAL,
+            1,
+            2,
+            FieldOff::None,
+            ParserKind::Month,
+            0,
+        ),
+        b's' => (
+            TokType::Wide,
+            CLF_POSIXSEC | CLF_SIGNED,
+            1,
+            0xffff,
+            FieldOff::Seconds,
+            ParserKind::Month,
+            0,
+        ),
+        b'n' => (
+            TokType::Char,
+            0,
+            1,
+            1,
+            FieldOff::None,
+            ParserKind::Month,
+            b'\n',
+        ),
+        b't' => (
+            TokType::Char,
+            0,
+            1,
+            1,
+            FieldOff::None,
+            ParserKind::Month,
+            b'\t',
+        ),
+        b'Q' => (
+            TokType::Parser,
+            CLF_LOCALSEC,
+            16,
+            30,
+            FieldOff::None,
+            ParserKind::StarDate,
+            0,
+        ),
         _ => return None,
     };
     Some(ScnTok {
@@ -2237,11 +3001,46 @@ fn st_table(spec: u8) -> Option<ScnTok> {
 
 fn et_table(spec: u8) -> Option<ScnTok> {
     let (typ, flags, min, max, offs, parser) = match spec {
-        b'E' => (TokType::Parser, 0, 0usize, 0xffffusize, FieldOff::Year, ParserKind::LocaleERA),
-        b'J' => (TokType::Parser, CLF_JULIANDAY | CLF_SIGNED, 1, 0xffff, FieldOff::None, ParserKind::Jdn),
-        b'j' => (TokType::Parser, CLF_JULIANDAY | CLF_SIGNED, 1, 0xffff, FieldOff::None, ParserKind::Jdn),
-        b'y' => (TokType::Parser, 0, 0, 0xffff, FieldOff::None, ParserKind::ListMatcher),
-        b's' => (TokType::Wide, CLF_LOCALSEC | CLF_SIGNED, 1, 0xffff, FieldOff::LocalSeconds, ParserKind::Month),
+        b'E' => (
+            TokType::Parser,
+            0,
+            0usize,
+            0xffffusize,
+            FieldOff::Year,
+            ParserKind::LocaleERA,
+        ),
+        b'J' => (
+            TokType::Parser,
+            CLF_JULIANDAY | CLF_SIGNED,
+            1,
+            0xffff,
+            FieldOff::None,
+            ParserKind::Jdn,
+        ),
+        b'j' => (
+            TokType::Parser,
+            CLF_JULIANDAY | CLF_SIGNED,
+            1,
+            0xffff,
+            FieldOff::None,
+            ParserKind::Jdn,
+        ),
+        b'y' => (
+            TokType::Parser,
+            0,
+            0,
+            0xffff,
+            FieldOff::None,
+            ParserKind::ListMatcher,
+        ),
+        b's' => (
+            TokType::Wide,
+            CLF_LOCALSEC | CLF_SIGNED,
+            1,
+            0xffff,
+            FieldOff::LocalSeconds,
+            ParserKind::Month,
+        ),
         _ => return None,
     };
     let offs = if spec == b'j' { FieldOff::None } else { offs };
@@ -2286,7 +3085,11 @@ fn ot_table(spec: u8) -> Option<ScnTok> {
         min_size: 0,
         max_size: 0xffff,
         offs,
-        parser: if spec == b'u' { ParserKind::DayOfWeek } else { ParserKind::ListMatcher },
+        parser: if spec == b'u' {
+            ParserKind::DayOfWeek
+        } else {
+            ParserKind::ListMatcher
+        },
         ch: spec,
         word: (0, 0),
         look_ah_min: 0,
@@ -2707,7 +3510,11 @@ fn tree_search(
     let mut m = 0usize;
     for (w, _) in words {
         let wb = w.as_bytes();
-        let c = wb.iter().zip(seg.iter()).take_while(|(a, b)| a == b).count();
+        let c = wb
+            .iter()
+            .zip(seg.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
         if c > m {
             m = c;
         }
@@ -3165,10 +3972,27 @@ pub(crate) fn engine_fmt_scan(
         }
     }
     info.flags |= flags;
-    clock_scan_commit(interp, &mut info, opts, &mut opts_flags, &tzr, &tz_key, gmt_literal, cfg, state)?;
+    clock_scan_commit(
+        interp,
+        &mut info,
+        opts,
+        &mut opts_flags,
+        &tzr,
+        &tz_key,
+        gmt_literal,
+        cfg,
+        state,
+    )?;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, CLF_VALIDATE, gmt_literal)
-            .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(
+            interp,
+            &mut info,
+            &mut opts_flags,
+            cfg,
+            CLF_VALIDATE,
+            gmt_literal,
+        )
+        .map_err(ScanEngineFail::Propagate)?;
     }
     Ok(info.date.seconds)
 }
@@ -3203,13 +4027,7 @@ fn str_to_wide_signed(p: &[u8], sign: i32) -> Option<i64> {
 }
 
 /// FindWordEnd（格式 word 与输入的不区分大小写匹配）。
-fn find_word_end(
-    tok: &ScnTok,
-    fmt: &[u8],
-    p: usize,
-    input: &[u8],
-    end: usize,
-) -> Option<usize> {
+fn find_word_end(tok: &ScnTok, fmt: &[u8], p: usize, input: &[u8], end: usize) -> Option<usize> {
     let (ws, we) = tok.word;
     let w = &fmt[ws..we];
     if w.len() == 1 {
@@ -3234,15 +4052,31 @@ enum ParseRet {
 }
 
 const MONTHS_FULL_DEF: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const MONTHS_ABBREV_DEF: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const DAYS_ABBREV_DEF: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAYS_FULL_DEF: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 
 /// 解析 proc 分发（ClockScnToken_*_Proc 对位）。
@@ -3268,7 +4102,14 @@ fn run_parser(
     match tok.parser {
         ParserKind::Month => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let mut words: Vec<(String, i64)> = Vec::new();
             if let Some(l) = ldata {
@@ -3305,7 +4146,14 @@ fn run_parser(
         }
         ParserKind::DayOfWeek => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let cur_tok = fmt.get(tok.word.0).copied().unwrap_or(0);
             let is_a = cur_tok == b'a' || cur_tok == b'A';
@@ -3377,7 +4225,14 @@ fn run_parser(
         }
         ParserKind::AmPm => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let am = ldata
                 .and_then(|l| l.am.clone())
@@ -3396,7 +4251,14 @@ fn run_parser(
         }
         ParserKind::LocaleERA => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let bce = ldata
                 .and_then(|l| l.bce.clone())
@@ -3431,7 +4293,14 @@ fn run_parser(
         }
         ParserKind::ListMatcher => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let words = numerals_words(ldata);
             match tree_search(&words, input, info.date_input, min_len, max_len) {
@@ -3448,7 +4317,14 @@ fn run_parser(
         }
         ParserKind::Jdn => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let _ = min_len;
             let astro = tok.ch == b'j';
@@ -3510,7 +4386,14 @@ fn run_parser(
         }
         ParserKind::TimeZone => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let mut q = info.date_input;
             let mut len = 0usize;
@@ -3591,7 +4474,14 @@ fn run_parser(
         }
         ParserKind::StarDate => {
             let (min_len, max_len) = determine_greedy_len(
-                toks, fmt, ti, input, info.date_input, end, space_count, strict,
+                toks,
+                fmt,
+                ti,
+                input,
+                info.date_input,
+                end,
+                space_count,
+                strict,
             );
             let _ = min_len;
             let mut q = info.date_input;

@@ -24,7 +24,11 @@ fn bad_option(what: &str, ops: &[&str]) -> Error {
     let joined = match ops.len() {
         1 => ops[0].to_string(),
         2 => format!("{} or {}", ops[0], ops[1]),
-        _ => format!("{}, or {}", ops[..ops.len() - 1].join(", "), ops[ops.len() - 1]),
+        _ => format!(
+            "{}, or {}",
+            ops[..ops.len() - 1].join(", "),
+            ops[ops.len() - 1]
+        ),
     };
     Error::runtime(
         format!("bad option \"{}\": must be {}", what, joined),
@@ -57,10 +61,7 @@ fn resolve_type(ty: &str) -> Result<&'static str> {
     let mut matches = types.iter().filter(|t| t.starts_with(ty));
     match (matches.next(), matches.next()) {
         (Some(t), None) => Ok(t),
-        _ => Err(bad_option(
-            ty,
-            &["execution", "command", "variable"],
-        )),
+        _ => Err(bad_option(ty, &["execution", "command", "variable"])),
     }
 }
 
@@ -82,7 +83,11 @@ fn parse_ops(interp: &mut Interp, raw: &Value, vocab: &[&str]) -> Result<Vec<Str
         let op = it.as_str();
         if !vocab.contains(&op) {
             return Err(Error::runtime(
-                format!("bad operation \"{}\": must be {}", op, format_ops_vocab(vocab)),
+                format!(
+                    "bad operation \"{}\": must be {}",
+                    op,
+                    format_ops_vocab(vocab)
+                ),
                 crate::error::ErrorCode::Generic,
             ));
         }
@@ -99,7 +104,11 @@ fn format_ops_vocab(vocab: &[&str]) -> String {
     match vocab.len() {
         1 => vocab[0].to_string(),
         2 => format!("{} or {}", vocab[0], vocab[1]),
-        _ => format!("{}, or {}", vocab[..vocab.len() - 1].join(", "), vocab[vocab.len() - 1]),
+        _ => format!(
+            "{}, or {}",
+            vocab[..vocab.len() - 1].join(", "),
+            vocab[vocab.len() - 1]
+        ),
     }
 }
 
@@ -266,7 +275,7 @@ fn stored_command_key(interp: &Interp, name: &str) -> Result<String> {
 
 fn store_trace(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
     ty: &str,
     vocab: &[&str],
@@ -286,14 +295,18 @@ fn store_trace(
     let key = stored_command_key(interp, &name)?;
     // 命令 trace 记录**声明命名空间**：delete/rename 回调在注册者
     // 的命名空间语境求值（namespace-7.9/51.13/56.6/57.0）。
-    let decl_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+    let decl_ns = interp
+        .syms
+        .borrow()
+        .get(interp.current_namespace)
+        .to_string();
     table.entry(key).or_default().push((ops, script, decl_ns));
     Ok(Value::empty())
 }
 
 fn store_exec_trace(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<ExecTrace>>,
     ty: &str,
     vocab: &[&str],
@@ -312,7 +325,10 @@ fn store_exec_trace(
     let script = rest[2].as_str().to_string();
     let key = stored_command_key(interp, &name)?;
     let id = interp.next_exec_trace_id();
-    table.entry(key).or_default().push(ExecTrace { id, ops, script });
+    table
+        .entry(key)
+        .or_default()
+        .push(ExecTrace { id, ops, script });
     Ok(Value::empty())
 }
 
@@ -330,12 +346,20 @@ impl Interp {
     pub(crate) fn rekey_cmd_traces(&mut self, old_key: &str, new_key: &str) {
         if let Some(v) = self.trace.cmd_traces.remove(old_key) {
             if !new_key.is_empty() {
-                self.trace.cmd_traces.entry(new_key.to_string()).or_default().extend(v);
+                self.trace
+                    .cmd_traces
+                    .entry(new_key.to_string())
+                    .or_default()
+                    .extend(v);
             }
         }
         if let Some(v) = self.trace.exec_traces.remove(old_key) {
             if !new_key.is_empty() {
-                self.trace.exec_traces.entry(new_key.to_string()).or_default().extend(v);
+                self.trace
+                    .exec_traces
+                    .entry(new_key.to_string())
+                    .or_default()
+                    .extend(v);
             }
         }
     }
@@ -426,17 +450,13 @@ impl Interp {
             } else {
                 break;
             }
-// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
+            // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let mut trace_args: Vec<&str> = Vec::with_capacity(1 + extra.len());
             trace_args.push(cmdtext);
             for e in &extra {
                 trace_args.push(e.as_str());
             }
-            let cmd = crate::interp::trace_invoke::compose_callback(
-                &script,
-                &trace_args,
-                op,
-            );
+            let cmd = crate::interp::trace_invoke::compose_callback(&script, &trace_args, op);
             self.trace.trace_guards.enter_step_run();
             // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
             // 旧形 eval_isolated 把 handler 自身链整体丢弃——错误直挂
@@ -481,11 +501,8 @@ impl Interp {
                         self.error_state.stack.strip_invoke_stk_prefix();
                     }
                     // 错误臂：不回填旧链（置换），补专帧 + fresh 抑制旗。
-// perf-lint:expect(PERF012, reason = "cold error-exit construction")
-                    self.err_exit_frame_raw(&format!(
-                        "{} trace on \"{}\"",
-                        frame_op, frame_text
-                    ));
+                    // perf-lint:expect(PERF012, reason = "cold error-exit construction")
+                    self.err_exit_frame_raw(&format!("{} trace on \"{}\"", frame_op, frame_text));
                     self.error_state.set_err_fresh(true);
                     return Err(e);
                 }
@@ -508,7 +525,11 @@ impl Interp {
                 }
             }
         }
-        Ok(if chaining { extra.into_iter().nth(1) } else { None })
+        Ok(if chaining {
+            extra.into_iter().nth(1)
+        } else {
+            None
+        })
     }
 
     /// Fire the `enter` execution traces for `key`; the callback's error
@@ -630,7 +651,12 @@ impl Interp {
     /// whole per-command sequence.  Each command's sequence starts fresh
     /// from that command's own result; the command's outcome itself is
     /// not replaced.
-    pub(crate) fn exec_step_end(&mut self, ctx: &ExecStepCtx, code: &str, result: &str) -> Result<()> {
+    pub(crate) fn exec_step_end(
+        &mut self,
+        ctx: &ExecStepCtx,
+        code: &str,
+        result: &str,
+    ) -> Result<()> {
         if self.trace.trace_guards.step_running() > 0 {
             return Ok(());
         }
@@ -667,7 +693,8 @@ impl Interp {
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {
         let scripts: Vec<(String, String)> = self
-            .trace.cmd_traces
+            .trace
+            .cmd_traces
             .get(key)
             .map(|v| {
                 v.iter()
@@ -704,11 +731,10 @@ impl Interp {
                 super::namespace::qualify("::", v)
             }
         };
-        let q =
-            |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
+        let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let (oldq, newq) = (qual(old), qual(new));
         for (s, ns_name) in scripts.into_iter().rev() {
-// perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
+            // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
             let cmd = format!("{} {} {} {}", s, q(&oldq), q(&newq), op);
             // 回调在 trace 的**声明命名空间**求值（tclsh 保存其
             // framePtr/ns；路径/相对命令名随之解析）。
@@ -728,7 +754,12 @@ impl Interp {
 
 pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage("trace", 2, args.len(), crate::interp::registry::usage("trace")));
+        return Err(Error::wrong_args_with_usage(
+            "trace",
+            2,
+            args.len(),
+            crate::interp::registry::usage("trace"),
+        ));
     }
     let sub = resolve_subcmd(args[1].as_str())?;
     match sub {
@@ -843,7 +874,7 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn remove_stored(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
     vocab: &[&str],
     rest: &[Value],
@@ -877,7 +908,7 @@ fn remove_stored(
 
 fn remove_exec_trace(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &mut HashMap<String, Vec<ExecTrace>>,
     vocab: &[&str],
     rest: &[Value],
@@ -911,7 +942,7 @@ fn remove_exec_trace(
 
 fn info_stored(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &HashMap<String, Vec<(Vec<String>, String, String)>>,
     rest: &[Value],
 ) -> Result<Value> {
@@ -941,7 +972,7 @@ fn info_stored(
 
 fn info_exec_trace(
     interp: &mut Interp,
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     table: &HashMap<String, Vec<ExecTrace>>,
     rest: &[Value],
 ) -> Result<Value> {
@@ -971,7 +1002,6 @@ fn info_exec_trace(
     Ok(Value::from_list(&out))
 }
 
-
 #[cfg(test)]
 mod tests {
     use crate::interp::Interp;
@@ -993,10 +1023,7 @@ mod tests {
         interp
             .eval("trace remove variable x {write read} cb")
             .unwrap();
-        assert_eq!(
-            interp.eval("trace info variable x").unwrap().as_str(),
-            ""
-        );
+        assert_eq!(interp.eval("trace info variable x").unwrap().as_str(), "");
     }
 
     #[test]
@@ -1033,9 +1060,18 @@ mod tests {
     fn test_trace_ops_errors() {
         let mut interp = Interp::new();
         for (script, want) in [
-            ("catch {trace add variable y rw cb} m; set m", "bad operation \"rw\": must be array, read, unset, or write"),
-            ("catch {trace add variable y {} cb} m; set m", "bad operation list \"\": must be one or more of array, read, unset, or write"),
-            ("catch {trace add variable z} m; set m", "wrong # args: should be \"trace add variable name opList command\""),
+            (
+                "catch {trace add variable y rw cb} m; set m",
+                "bad operation \"rw\": must be array, read, unset, or write",
+            ),
+            (
+                "catch {trace add variable y {} cb} m; set m",
+                "bad operation list \"\": must be one or more of array, read, unset, or write",
+            ),
+            (
+                "catch {trace add variable z} m; set m",
+                "wrong # args: should be \"trace add variable name opList command\"",
+            ),
         ] {
             assert_eq!(interp.eval(script).unwrap().as_str(), want, "{}", script);
         }
@@ -1054,7 +1090,10 @@ mod tests {
             .unwrap()
             .as_str()
             .to_string();
-        assert_eq!(r, "{x 3} 1 1 1 {can't read \"a(y)\": no such element in array}");
+        assert_eq!(
+            r,
+            "{x 3} 1 1 1 {can't read \"a(y)\": no such element in array}"
+        );
     }
 
     #[test]
@@ -1066,7 +1105,7 @@ mod tests {
             .eval(
                 "catch {unset a}; set a(a) 1; set x [array startsearch a]; \
                  trace add var a(b) read {}; \
-                 list [catch {array next a $x} m] $m"
+                 list [catch {array next a $x} m] $m",
             )
             .unwrap()
             .as_str()
@@ -1075,7 +1114,7 @@ mod tests {
         let r2 = interp
             .eval(
                 "catch {unset b2}; set b2(a) 1; set x [array startsearch b2]; \
-                 trace add var b2(a) read {}; array next b2 $x"
+                 trace add var b2(a) read {}; array next b2 $x",
             )
             .unwrap()
             .as_str()
@@ -1090,7 +1129,7 @@ mod tests {
         let r = interp
             .eval(
                 "set log {}; proc at {n1 n2 op} {lappend ::log $op}; \
-                 trace add variable g7 array at; array set g7 {k 1}; set log"
+                 trace add variable g7 array at; array set g7 {k 1}; set log",
             )
             .unwrap()
             .as_str()
@@ -1105,12 +1144,15 @@ mod tests {
             .eval(
                 "set log {}; proc u {n1 n2 op} {lappend ::log [list $n1 $n2 $op]}; \
                  set g8 5; trace add variable g8 unset u; unset g8; \
-                 list $log [info exists g8] [catch {unset g8} m] $m"
+                 list $log [info exists g8] [catch {unset g8} m] $m",
             )
             .unwrap()
             .as_str()
             .to_string();
-        assert_eq!(r, "{{g8 {} unset}} 0 1 {can't unset \"g8\": no such variable}");
+        assert_eq!(
+            r,
+            "{{g8 {} unset}} 0 1 {can't unset \"g8\": no such variable}"
+        );
     }
 
     #[test]
@@ -1125,7 +1167,7 @@ mod tests {
                  trace add command foo rename {append ::log R;#}; \
                  trace add command foo delete {error boom}; \
                  rename foo bar; rename bar {}; \
-                 list $log [info commands bar]"
+                 list $log [info commands bar]",
             )
             .unwrap()
             .as_str()
@@ -1147,7 +1189,7 @@ mod tests {
                  proc foo {} {}; \
                  trace add command foo rename {append ::log R;#}; \
                  rename foo bar; rename bar baz; \
-                 list $log [trace info command baz]"
+                 list $log [trace info command baz]",
             )
             .unwrap()
             .as_str()
@@ -1170,7 +1212,7 @@ mod tests {
                  trace add command foo rename {lappend ::got}; \
                  trace add command foo delete {lappend ::got}; \
                  rename foo bar; rename bar {}; \
-                 set got"
+                 set got",
             )
             .unwrap()
             .as_str()
@@ -1187,7 +1229,7 @@ mod tests {
                 "set log {}; catch {unset x}; \
                  trace add variable x write {append ::log T1;#}; \
                  trace add variable x write {append ::log T2;#}; \
-                 set x 1; set log"
+                 set x 1; set log",
             )
             .unwrap()
             .as_str()
@@ -1205,7 +1247,7 @@ mod tests {
                  trace add variable x write {traceTag 1}; \
                  trace add variable x write traceProc; \
                  trace add variable x write {traceTag 2}; \
-                 trace info variable x"
+                 trace info variable x",
             )
             .unwrap()
             .as_str()
@@ -1224,7 +1266,7 @@ mod tests {
             .eval(
                 "catch {unset x}; \
                  trace add variable x array {set x(foo) 1 ;#}; \
-                 set res \"names: [array names x]\"; set res"
+                 set res \"names: [array names x]\"; set res",
             )
             .unwrap()
             .as_str()
@@ -1252,7 +1294,7 @@ mod tests {
                 "set log {}; proc rf {a b c} {lappend ::log $a}; \
                  catch {unset g5}; trace add variable g5 read rf; \
                  catch {set g5}; set a1 $log; set log {}; \
-                 catch {set g5(3)}; list $a1 $log [catch {info exists g5} x]"
+                 catch {set g5(3)}; list $a1 $log [catch {info exists g5} x]",
             )
             .unwrap()
             .as_str()

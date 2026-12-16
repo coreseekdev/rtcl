@@ -18,17 +18,16 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::{
-    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-    BROWSEINFOW,
+    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, DialogBoxIndirectParamW, EndDialog, GetSystemMetrics, MessageBoxW,
-    PeekMessageW, PostQuitMessage, SendMessageW, TranslateMessage, DLGPROC, DLGTEMPLATE,
-    DS_CENTER, DS_MODALFRAME, DS_SETFONT,
-    MB_ABORTRETRYIGNORE, MB_DEFBUTTON1, MB_DEFBUTTON2, MB_DEFBUTTON3, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_RETRYCANCEL,
-    MB_YESNO, MB_YESNOCANCEL, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, WM_CLOSE, WM_COMMAND,
-    WM_QUIT, WINDOW_STYLE, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    DialogBoxIndirectParamW, DispatchMessageW, EndDialog, GetSystemMetrics, MessageBoxW,
+    PeekMessageW, PostQuitMessage, SendMessageW, TranslateMessage, DLGPROC, DLGTEMPLATE, DS_CENTER,
+    DS_MODALFRAME, DS_SETFONT, MB_ABORTRETRYIGNORE, MB_DEFBUTTON1, MB_DEFBUTTON2, MB_DEFBUTTON3,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
+    MB_RETRYCANCEL, MB_YESNO, MB_YESNOCANCEL, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_QUIT, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 /// `CF_UNICODETEXT`.
@@ -267,9 +266,12 @@ fn choose_directory(request: &FileDialogRequest) -> Option<String> {
     let chosen = unsafe {
         let list = SHBrowseForFolderW(&info);
         let mut path = [0u16; 260];
-        let chosen = (!list.is_null() && SHGetPathFromIDListW(list, &mut path).as_bool())
-            .then(|| {
-                let length = path.iter().position(|unit| *unit == 0).unwrap_or(path.len());
+        let chosen =
+            (!list.is_null() && SHGetPathFromIDListW(list, &mut path).as_bool()).then(|| {
+                let length = path
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(path.len());
                 tcl_path(&path[..length])
             });
         if !list.is_null() {
@@ -356,8 +358,7 @@ pub fn clipboard_text() -> String {
 /// The primary monitor's size in pixels (`winfo screenwidth/height`).
 pub fn screen_metrics() -> (i64, i64) {
     // SAFETY: plain queries.
-    let (width, height) =
-        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     if width > 0 && height > 0 {
         (i64::from(width), i64::from(height))
     } else {
@@ -499,7 +500,12 @@ pub fn tk_dialog(request: &rtcl_tk_runtime::DialogRequest) -> Option<usize> {
         message = " ".to_string();
     }
     let lines = message.split('\n').count().max(1) as i32;
-    let longest = message.split('\n').map(str::chars).map(Iterator::count).max().unwrap_or(1) as i32;
+    let longest = message
+        .split('\n')
+        .map(str::chars)
+        .map(Iterator::count)
+        .max()
+        .unwrap_or(1) as i32;
     // Dialog units: ~4 px wide, ~8 px tall at 96 dpi.
     let width = ((longest * 2) + 20).clamp(110, 220);
     let text_height = lines * 8 + 4;

@@ -1,22 +1,39 @@
 //! String commands: string subcommands.
 
 use crate::error::{Error, Result};
-use crate::interp::commands::list::{
-    bad_index, parse_tcl_index, parse_tcl_index_end,
-};
+use crate::interp::commands::list::{bad_index, parse_tcl_index, parse_tcl_index_end};
+use crate::interp::error_code as ec;
 use crate::interp::unicode;
 use crate::interp::{glob_match, Interp};
 use crate::value::{char_len_of, count_continuations, Value, INLINE_STR_MAX};
-use crate::interp::error_code as ec;
 
 /// tclsh's `string` ensemble in canonical order (used verbatim in the
 /// unknown-subcommand message). `byterange` is an rtcl extension and is
 /// matched exactly only, so it never shows up in that message.
 const STRING_SUBCMDS: &[&str] = &[
-    "cat", "compare", "equal", "first", "index", "insert", "is", "last",
-    "length", "map", "match", "range", "repeat", "replace", "reverse",
-    "tolower", "totitle", "toupper", "trim", "trimleft", "trimright",
-    "wordend", "wordstart",
+    "cat",
+    "compare",
+    "equal",
+    "first",
+    "index",
+    "insert",
+    "is",
+    "last",
+    "length",
+    "map",
+    "match",
+    "range",
+    "repeat",
+    "replace",
+    "reverse",
+    "tolower",
+    "totitle",
+    "toupper",
+    "trim",
+    "trimleft",
+    "trimright",
+    "wordend",
+    "wordstart",
 ];
 // 可分发但不入 oracle 的 "must be ..." 消息面（byterange 同）。9.1 已
 // 移除 bytelength（oracle 实测 byt/bytelength 一律 unknown subcommand）
@@ -68,9 +85,27 @@ fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
 /// tclsh's `string is` class names, in the exact order used by its
 /// "must be ..." message (which is not alphabetical).
 const STRING_IS_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "control", "boolean", "dict", "digit",
-    "double", "entier", "false", "graph", "integer", "list", "lower",
-    "print", "punct", "space", "true", "upper", "wideinteger", "wordchar",
+    "alnum",
+    "alpha",
+    "ascii",
+    "control",
+    "boolean",
+    "dict",
+    "digit",
+    "double",
+    "entier",
+    "false",
+    "graph",
+    "integer",
+    "list",
+    "lower",
+    "print",
+    "punct",
+    "space",
+    "true",
+    "upper",
+    "wideinteger",
+    "wordchar",
     "xdigit",
 ];
 /// char 级类别（逐字符判定的子集）——仅这些把主体转成 string 型
@@ -78,8 +113,8 @@ const STRING_IS_CLASSES: &[&str] = &[
 /// integer/double/boolean/entier/wideinteger/list/dict 走数值/结构
 /// 解析，主体保持原 rep）。
 const STRING_IS_CHAR_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "control", "digit", "graph", "lower",
-    "print", "punct", "space", "upper", "wordchar", "xdigit",
+    "alnum", "alpha", "ascii", "control", "digit", "graph", "lower", "print", "punct", "space",
+    "upper", "wordchar", "xdigit",
 ];
 
 fn string_is_class_list() -> String {
@@ -136,11 +171,9 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
         return (true, None);
     }
     let chars: Vec<char> = s.chars().collect();
-    let char_class = |f: fn(char) -> bool| {
-        match chars.iter().position(|c| !f(*c)) {
-            Some(i) => (false, Some(i)),
-            None => (true, None),
-        }
+    let char_class = |f: fn(char) -> bool| match chars.iter().position(|c| !f(*c)) {
+        Some(i) => (false, Some(i)),
+        None => (true, None),
     };
     match class {
         "alnum" => char_class(unicode::is_alnum),
@@ -204,8 +237,7 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
             Some(_) => (true, None),
             None => (
                 false,
-                Some(crate::value::list_first_element_fail_offset(s, false)
-                    .unwrap_or(usize::MAX)),
+                Some(crate::value::list_first_element_fail_offset(s, false).unwrap_or(usize::MAX)),
             ),
         },
         // STR_IS_DICT（tclCmdMZ.c:1700-1747 源钉）：Tcl_DictObjSize 试
@@ -217,8 +249,7 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
             Ok(_) => (true, None),
             Err(_) => (
                 false,
-                Some(crate::value::list_first_element_fail_offset(s, true)
-                    .unwrap_or(usize::MAX)),
+                Some(crate::value::list_first_element_fail_offset(s, true).unwrap_or(usize::MAX)),
             ),
         },
         _ => (false, Some(0)),
@@ -267,7 +298,10 @@ fn scan_tcl_integer(s: &str) -> std::result::Result<(bool, bool, u128), usize> {
             continue;
         }
         let d = crate::types::bignum::digit_value(c) as u128;
-        match mag.checked_mul(radix as u128).and_then(|m| m.checked_add(d)) {
+        match mag
+            .checked_mul(radix as u128)
+            .and_then(|m| m.checked_add(d))
+        {
             Some(v) => mag = v,
             None => overflow = true,
         }
@@ -442,7 +476,10 @@ fn string_subcmd_usage(sub: &str) -> Option<(usize, Option<usize>, &'static str)
 pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
-            "string", 2, args.len(), "subcommand ?arg ...?",
+            "string",
+            2,
+            args.len(),
+            "subcommand ?arg ...?",
         ));
     }
 
@@ -472,9 +509,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let member = format!("::tcl::string::{}", subcmd);
         let member_bare = member.trim_start_matches("::");
         let traced_member = interp.trace.exec_traces.contains_key(&member)
-            || interp
-                .trace.exec_traces
-                .contains_key(member_bare);
+            || interp.trace.exec_traces.contains_key(member_bare);
         if traced_member {
             let mut call: Vec<Value> = Vec::with_capacity(args.len() - 1);
             call.push(Value::from_str(&member));
@@ -518,9 +553,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （oracle 2026-12-15 钉形 cmp-same/eq-same = no string
             // representation）。混合形（任一侧非纯 bytearray）走串比较
             // ——两侧落地（cmp-mixed = string representation）。
-            let both_bytes = args.len() > 3
-                && args[2].has_bytes_rep()
-                && args[3].has_bytes_rep();
+            let both_bytes = args.len() > 3 && args[2].has_bytes_rep() && args[3].has_bytes_rep();
             if !both_bytes {
                 if let Some(v) = args.get(2) {
                     v.materialize_str_rep();
@@ -546,7 +579,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "toupper" => string_case_range(interp, str_val, args, CaseMode::Upper),
         "totitle" => string_case_range(interp, str_val, args, CaseMode::Title),
         "trim" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
+            let chars = if args.len() > 3 {
+                args[3].as_str()
+            } else {
+                DEFAULT_TRIM_SET
+            };
             Ok(substring_view_or_copy(
                 &args[2],
                 str_val,
@@ -554,7 +591,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ))
         }
         "trimleft" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
+            let chars = if args.len() > 3 {
+                args[3].as_str()
+            } else {
+                DEFAULT_TRIM_SET
+            };
             Ok(substring_view_or_copy(
                 &args[2],
                 str_val,
@@ -562,7 +603,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ))
         }
         "trimright" => {
-            let chars = if args.len() > 3 { args[3].as_str() } else { DEFAULT_TRIM_SET };
+            let chars = if args.len() > 3 {
+                args[3].as_str()
+            } else {
+                DEFAULT_TRIM_SET
+            };
             Ok(substring_view_or_copy(
                 &args[2],
                 str_val,
@@ -618,7 +663,14 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 全长基准；ASCII 仍一步到位。
             let index = args[3].as_str();
             let total = args[2].char_len();
-            match parse_tcl_index(index, if super::list::index_is_from_end(index) { total } else { 0 }) {
+            match parse_tcl_index(
+                index,
+                if super::list::index_is_from_end(index) {
+                    total
+                } else {
+                    0
+                },
+            ) {
                 Some(idx) if idx >= 0 => {
                     let found = if str_val.is_ascii() {
                         str_val.as_bytes().get(idx as usize).map(|b| *b as char)
@@ -650,9 +702,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // UTF-8↔UTF-16 对合法标量值双射 → 深层相等安全；池内容恒为
             // 合法标量值（入池孤立代理过滤，见 host_string.rs 契约）。
             if args.len() == 4 {
-                if let (Some(a), Some(b)) =
-                    (args[2].host_str_handle(), args[3].host_str_handle())
-                {
+                if let (Some(a), Some(b)) = (args[2].host_str_handle(), args[3].host_str_handle()) {
                     if let Some(eq) = crate::host_string::with_backing(|bk| bk.equal(a, b)) {
                         return Ok(Value::from_bool(eq));
                     }
@@ -746,10 +796,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     // tclsh：Tcl_GetIndexFromObj 系前缀匹配失败 →
                     // TCL LOOKUP INDEX option <word>。
-                    super::list::set_error_code(
-                        interp,
-                        &ec::lookup_index_option(&word),
-                    );
+                    super::list::set_error_code(interp, &ec::lookup_index_option(&word));
                     return Err(Error::Msg(format!(
                         "bad option \"{}\": must be -nocase",
                         word
@@ -765,7 +812,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let fold = |s: &str| -> String {
                 // 简单折叠：单字符（tclsh 的 İ→i；Rust 全折叠会出
                 // i̇ 两字符——串 match 的逐字语义不兼容）。
-                s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+                s.chars()
+                    .map(|c| c.to_lowercase().next().unwrap_or(c))
+                    .collect()
             };
             if nocase {
                 Ok(Value::from_bool(glob_match(&fold(pattern), &fold(text))))
@@ -855,7 +904,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 的头由 ns_split 转发器的 EnsRewrite 统一还原为调
                     // 用名（原 ends_with 判别式退役）。
                     "string map",
-                    4, args.len(),crate::interp::usage::U_NOCASE_MAPPING_STRING));
+                    4,
+                    args.len(),
+                    crate::interp::usage::U_NOCASE_MAPPING_STRING,
+                ));
             }
             let (nocase, idx) = if args.len() == 5 {
                 // Tcl_GetIndexFromObj prefix form (`-no`... spells -nocase).
@@ -888,8 +940,12 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 super::list::set_error_code(interp, ec::TCL_OPERATION_MAP_UNBALANCED);
                 return Err(Error::Msg("char map list unbalanced".to_string()));
             }
-            let sources: Vec<&str> = (0..mapping.len() / 2).map(|k| mapping[2 * k].as_str()).collect();
-            let targets: Vec<&str> = (0..mapping.len() / 2).map(|k| mapping[2 * k + 1].as_str()).collect();
+            let sources: Vec<&str> = (0..mapping.len() / 2)
+                .map(|k| mapping[2 * k].as_str())
+                .collect();
+            let targets: Vec<&str> = (0..mapping.len() / 2)
+                .map(|k| mapping[2 * k + 1].as_str())
+                .collect();
             // 空映射表 = 主体原值（oracle mapEmpty 钉形：共享主体，报告
             // 主体自身状态——纯字面量 → pure 1）。
             if sources.is_empty() {
@@ -952,10 +1008,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 Some(t) if t > (i64::MAX - 1) as u128 => {
                     super::list::set_error_code(interp, ec::TCL_MEMORY);
                     return Err(Error::runtime(
-                        format!(
-                            "max size for a Tcl value ({} bytes) exceeded",
-                            i64::MAX
-                        ),
+                        format!("max size for a Tcl value ({} bytes) exceeded", i64::MAX),
                         crate::error::ErrorCode::Generic,
                     ));
                 }
@@ -963,10 +1016,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 None => {
                     super::list::set_error_code(interp, ec::TCL_MEMORY);
                     return Err(Error::runtime(
-                        format!(
-                            "max size for a Tcl value ({} bytes) exceeded",
-                            i64::MAX
-                        ),
+                        format!("max size for a Tcl value ({} bytes) exceeded", i64::MAX),
                         crate::error::ErrorCode::Generic,
                     ));
                 }
@@ -991,12 +1041,17 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(string_op_result(&args[2], &out))
         }
-        "reverse" => {
-            Ok(string_op_result(&args[2], &str_val.chars().rev().collect::<String>()))
-        }
+        "reverse" => Ok(string_op_result(
+            &args[2],
+            &str_val.chars().rev().collect::<String>(),
+        )),
         "replace" => {
             if args.len() < 5 {
-                return Err(crate::interp::usage::wrong_args("string replace", 5, args.len()));
+                return Err(crate::interp::usage::wrong_args(
+                    "string replace",
+                    5,
+                    args.len(),
+                ));
             }
             // 主体转 string 型（pin7 replSubj 钉形）。结果的无字节态取
             // 决于源的 obj->bytes 位（lacks_str_rep 与本位独立，先后无涉）。
@@ -1070,10 +1125,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     } else {
                         super::list::set_error_code(
                             interp,
-                            &format!(
-                                "TCL LOOKUP INDEX option {}",
-                                crate::value::tcl_quote(word)
-                            ),
+                            &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(word)),
                         );
                         return Err(Error::Msg(format!(
                             "bad option \"{}\": must be -strict or -failindex",
@@ -1184,7 +1236,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "byterange" => {
             if args.len() != 5 {
                 return Err(Error::wrong_args_with_usage(
-                    "string byterange", 5, args.len(), "string first last",
+                    "string byterange",
+                    5,
+                    args.len(),
+                    "string first last",
                 ));
             }
             let bytes = str_val.as_bytes();
@@ -1210,7 +1265,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "wordstart" => {
             if args.len() != 4 {
                 return Err(Error::wrong_args_with_usage(
-                    "string wordstart", 4, args.len(), "string index",
+                    "string wordstart",
+                    4,
+                    args.len(),
+                    "string index",
                 ));
             }
             let chars: Vec<char> = str_val.chars().collect();
@@ -1277,8 +1335,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 中间形：range 语义触发的主体转型（STR_RANGE 的
             // SetStringFromAny 律，S 轮 string-4.16 机制族）。
             args[2].mark_string_type();
-            let mut out =
-                String::with_capacity(str_val.len() + ins_val.as_str().len());
+            let mut out = String::with_capacity(str_val.len() + ins_val.as_str().len());
             out.extend(&chars[..at]);
             out.push_str(ins_val.as_str());
             out.extend(&chars[at..]);
@@ -1296,7 +1353,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "wordend" => {
             if args.len() != 4 {
                 return Err(Error::wrong_args_with_usage(
-                    "string wordend", 4, args.len(), "string index",
+                    "string wordend",
+                    4,
+                    args.len(),
+                    "string index",
                 ));
             }
             let chars: Vec<char> = str_val.chars().collect();
@@ -1392,9 +1452,7 @@ fn parse_compare_args<'a>(
                     ));
                 }
                 None => {
-                    crate::interp::commands::list::set_error_code(
-                        interp, ec::TCL_VALUE_NUMBER,
-                    );
+                    crate::interp::commands::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
                     return Err(Error::runtime(
                         format!("expected integer but got \"{}\"", args[i].as_str()),
                         crate::error::ErrorCode::Generic,
@@ -1407,10 +1465,7 @@ fn parse_compare_args<'a>(
         } else {
             crate::interp::commands::list::set_error_code(
                 interp,
-                &format!(
-                    "TCL LOOKUP INDEX option {}",
-                    crate::value::tcl_quote(word)
-                ),
+                &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(word)),
             );
             return Err(Error::runtime(
                 format!("bad option \"{}\": must be -nocase or -length", word),
@@ -1423,7 +1478,6 @@ fn parse_compare_args<'a>(
     // 落地串表示）。
     Ok((nocase, length, &args[n - 2], &args[n - 1]))
 }
-
 
 /// Compare strings in external Tcl codepoint order.  The internal bridge
 /// for lone surrogates (F0000..F07FF) and the supplementary-PUA alias
@@ -1839,11 +1893,11 @@ mod tests {
         assert_eq!(interp.eval("string len abc").unwrap().as_str(), "3");
         // 9.1 移除 bytelength（oracle 钉形）——unknown subcommand
         let msg = interp.eval(r#"catch {string byt abc} m; set m"#).unwrap();
-        assert!(msg.as_str().starts_with("unknown or ambiguous subcommand \"byt\""));
+        assert!(msg
+            .as_str()
+            .starts_with("unknown or ambiguous subcommand \"byt\""));
         assert_eq!(interp.eval("string cat").unwrap().as_str(), "");
-        let msg = interp
-            .eval(r#"catch {string to abc} m; set m"#)
-            .unwrap();
+        let msg = interp.eval(r#"catch {string to abc} m; set m"#).unwrap();
         assert_eq!(
             msg.as_str(),
             // oracle string-1.1 钉形列表（insert 入列，bytelength 不入）
@@ -1869,7 +1923,10 @@ mod tests {
         // Empty strings pass unless -strict (list stays valid).
         assert_eq!(interp.eval("string is integer {}").unwrap().as_str(), "1");
         assert_eq!(
-            interp.eval("string is integer -strict {}").unwrap().as_str(),
+            interp
+                .eval("string is integer -strict {}")
+                .unwrap()
+                .as_str(),
             "0"
         );
         assert_eq!(
@@ -1894,21 +1951,27 @@ mod tests {
     #[test]
     fn test_string_equal_length() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string equal -length 3 "abcdef" "abcxyz""#).unwrap();
+        let r = interp
+            .eval(r#"string equal -length 3 "abcdef" "abcxyz""#)
+            .unwrap();
         assert_eq!(r.as_str(), "1");
     }
 
     #[test]
     fn test_string_equal_length_nocase() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string equal -nocase -length 3 "ABCdef" "abcxyz""#).unwrap();
+        let r = interp
+            .eval(r#"string equal -nocase -length 3 "ABCdef" "abcxyz""#)
+            .unwrap();
         assert_eq!(r.as_str(), "1");
     }
 
     #[test]
     fn test_string_equal_length_mismatch() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string equal -length 4 "abcdef" "abcxyz""#).unwrap();
+        let r = interp
+            .eval(r#"string equal -length 4 "abcdef" "abcxyz""#)
+            .unwrap();
         assert_eq!(r.as_str(), "0");
     }
 
@@ -1918,17 +1981,23 @@ mod tests {
     fn test_string_compare_length() {
         let mut interp = Interp::new();
         // First 2 chars of "abc" and "abd" are both "ab" → equal
-        let r = interp.eval(r#"string compare -length 2 "abc" "abd""#).unwrap();
+        let r = interp
+            .eval(r#"string compare -length 2 "abc" "abd""#)
+            .unwrap();
         assert_eq!(r.as_str(), "0");
         // First 3 chars differ: "abc" < "abd"
-        let r2 = interp.eval(r#"string compare -length 3 "abc" "abd""#).unwrap();
+        let r2 = interp
+            .eval(r#"string compare -length 3 "abc" "abd""#)
+            .unwrap();
         assert_eq!(r2.as_str(), "-1");
     }
 
     #[test]
     fn test_string_compare_nocase_length() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string compare -nocase -length 5 "Hello World" "HELLO THERE""#).unwrap();
+        let r = interp
+            .eval(r#"string compare -nocase -length 5 "Hello World" "HELLO THERE""#)
+            .unwrap();
         assert_eq!(r.as_str(), "0");
     }
 
@@ -1953,7 +2022,9 @@ mod tests {
     #[test]
     fn test_string_wordstart() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string wordstart "hello world foo" 6"#).unwrap();
+        let r = interp
+            .eval(r#"string wordstart "hello world foo" 6"#)
+            .unwrap();
         assert_eq!(r.as_str(), "6");
     }
 
@@ -1967,7 +2038,9 @@ mod tests {
     #[test]
     fn test_string_wordend() {
         let mut interp = Interp::new();
-        let r = interp.eval(r#"string wordend "hello world foo" 6"#).unwrap();
+        let r = interp
+            .eval(r#"string wordend "hello world foo" 6"#)
+            .unwrap();
         assert_eq!(r.as_str(), "11");
     }
 
@@ -1981,12 +2054,24 @@ mod tests {
     #[test]
     fn test_string_case_index_range() {
         let mut interp = Interp::new();
-        assert_eq!(interp.eval("string toupper abcdef 2").unwrap().as_str(), "abCdef");
         assert_eq!(
-            interp.eval("string toupper abcdef 2 end+5").unwrap().as_str(),
+            interp.eval("string toupper abcdef 2").unwrap().as_str(),
+            "abCdef"
+        );
+        assert_eq!(
+            interp
+                .eval("string toupper abcdef 2 end+5")
+                .unwrap()
+                .as_str(),
             "abCDEF"
         );
-        assert_eq!(interp.eval("string toupper abcdef -1").unwrap().as_str(), "Abcdef");
-        assert_eq!(interp.eval("string totitle abcdef 2 4").unwrap().as_str(), "abCdef");
+        assert_eq!(
+            interp.eval("string toupper abcdef -1").unwrap().as_str(),
+            "Abcdef"
+        );
+        assert_eq!(
+            interp.eval("string totitle abcdef 2 4").unwrap().as_str(),
+            "abCdef"
+        );
     }
 }

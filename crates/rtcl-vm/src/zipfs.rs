@@ -28,10 +28,7 @@ fn u16le(d: &[u8], o: usize) -> u16 {
     (d[o] as u16) | ((d[o + 1] as u16) << 8)
 }
 fn u32le(d: &[u8], o: usize) -> u32 {
-    (d[o] as u32)
-        | ((d[o + 1] as u32) << 8)
-        | ((d[o + 2] as u32) << 16)
-        | ((d[o + 3] as u32) << 24)
+    (d[o] as u32) | ((d[o + 1] as u32) << 8) | ((d[o + 2] as u32) << 16) | ((d[o + 3] as u32) << 24)
 }
 
 fn crc32(data: &[u8], seed: u32) -> u32 {
@@ -94,8 +91,9 @@ fn to_dos_time_date(when: i64) -> (u16, u16) {
 fn to_dos_time_date(when: i64) -> (u16, u16) {
     let (year, mon, day, hour, min, sec) = epoch_to_ymdhms(when);
     let dos_time = ((hour as u16) << 11) | ((min as u16) << 5) | ((sec as u16) >> 1);
-    let dos_date =
-        (((year.saturating_sub(1980) as u16) & 0x7f) << 9) | (((mon as u16) & 0xf) << 5) | (day as u16 & 0x1f);
+    let dos_date = (((year.saturating_sub(1980) as u16) & 0x7f) << 9)
+        | (((mon as u16) & 0xf) << 5)
+        | (day as u16 & 0x1f);
     (dos_time, dos_date)
 }
 
@@ -139,7 +137,11 @@ fn crc_table() -> &'static [u32; 256] {
         for (i, slot) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
             }
             *slot = c;
         }
@@ -153,8 +155,8 @@ fn crc32_update_byte(c: u32, b: u8) -> u32 {
 
 fn rotate_password_byte(byte: u8) -> u8 {
     const PWROT: [u8; 16] = [
-        0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0, 0x30, 0xB0,
-        0x70, 0xF0,
+        0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0, 0x30, 0xB0, 0x70,
+        0xF0,
     ];
     (byte & 0x0f) | PWROT[((byte >> 4) & 0x0f) as usize]
 }
@@ -481,11 +483,7 @@ impl ZipFs {
         self.mount_archive(data, mountpoint, "Memory Buffer", password, true)
     }
 
-    pub fn mount_tree(
-        &mut self,
-        root: &str,
-        files: std::rc::Rc<BTreeMap<String, &'static [u8]>>,
-    ) {
+    pub fn mount_tree(&mut self, root: &str, files: std::rc::Rc<BTreeMap<String, &'static [u8]>>) {
         let norm = normalize_mountpoint(root);
         let mut s = self.lock();
         if s.mounts.iter().any(|m| m.mount_point == norm) {
@@ -641,11 +639,7 @@ impl ZipFs {
             {
                 continue;
             }
-            let is_dir = s
-                .entries
-                .get(&p)
-                .map(|e| e.is_dir)
-                .unwrap_or(true);
+            let is_dir = s.entries.get(&p).map(|e| e.is_dir).unwrap_or(true);
             if (is_dir && allow_dir) || (!is_dir && allow_file) {
                 out.push((p, is_dir));
             }
@@ -761,7 +755,14 @@ impl ZipFs {
             ),
             None => (0, Vec::new(), 0),
         };
-        if e.size < 0 || e.comp_size < 0 || (e.data.is_none() && e.offset >= 0 && e.offset as usize >= archive_len && archive_len > 0 && !e.is_vol_prefix) {
+        if e.size < 0
+            || e.comp_size < 0
+            || (e.data.is_none()
+                && e.offset >= 0
+                && e.offset as usize >= archive_len
+                && archive_len > 0
+                && !e.is_vol_prefix)
+        {
             return Err("file size error (may be zip64)".to_string());
         }
         if e.data.is_none() && e.size < 0 || e.comp_size < 0 {
@@ -882,10 +883,8 @@ impl ZipFsState {
         for m in &self.mounts {
             let mb = m.mount_point.as_bytes();
             if mb.len() >= pb.len() && mb.starts_with(pb) {
-                let boundary = pb.len() == mb.len()
-                    || mb[pb.len()] == b'/'
-                    || pb.len() == 9
-                    || pb.len() == 0;
+                let boundary =
+                    pb.len() == mb.len() || mb[pb.len()] == b'/' || pb.len() == 9 || pb.len() == 0;
                 if boundary {
                     return true;
                 }
@@ -1034,15 +1033,14 @@ struct ParsedArchive {
 
 fn cp437_decode(bytes: &[u8]) -> String {
     const HIGH: [u16; 128] = [
-        199, 252, 233, 226, 228, 224, 229, 231, 234, 235, 232, 239, 238, 236, 196, 197, 201,
-        230, 198, 244, 246, 242, 251, 249, 255, 214, 220, 162, 163, 165, 8359, 402, 225, 237,
-        243, 250, 241, 209, 170, 186, 191, 8976, 172, 189, 188, 161, 171, 187, 9617, 9618,
-        9619, 9474, 9508, 9569, 9570, 9558, 9557, 9571, 9553, 9559, 9565, 9564, 9563, 9488,
-        9492, 9524, 9516, 9500, 9472, 9532, 9566, 9567, 9562, 9556, 9577, 9574, 9568, 9552,
-        9580, 9575, 9576, 9572, 9573, 9561, 9560, 9554, 9555, 9579, 9578, 9496, 9484, 9608,
-        9604, 9612, 9616, 9600, 945, 223, 915, 960, 931, 963, 181, 964, 934, 920, 937, 948,
-        8734, 966, 949, 8745, 8801, 177, 8805, 8804, 8992, 8993, 247, 8776, 176, 8729, 183,
-        8730, 8319, 178, 9632, 160,
+        199, 252, 233, 226, 228, 224, 229, 231, 234, 235, 232, 239, 238, 236, 196, 197, 201, 230,
+        198, 244, 246, 242, 251, 249, 255, 214, 220, 162, 163, 165, 8359, 402, 225, 237, 243, 250,
+        241, 209, 170, 186, 191, 8976, 172, 189, 188, 161, 171, 187, 9617, 9618, 9619, 9474, 9508,
+        9569, 9570, 9558, 9557, 9571, 9553, 9559, 9565, 9564, 9563, 9488, 9492, 9524, 9516, 9500,
+        9472, 9532, 9566, 9567, 9562, 9556, 9577, 9574, 9568, 9552, 9580, 9575, 9576, 9572, 9573,
+        9561, 9560, 9554, 9555, 9579, 9578, 9496, 9484, 9608, 9604, 9612, 9616, 9600, 945, 223,
+        915, 960, 931, 963, 181, 964, 934, 920, 937, 948, 8734, 966, 949, 8745, 8801, 177, 8805,
+        8804, 8992, 8993, 247, 8776, 176, 8729, 183, 8730, 8319, 178, 9632, 160,
     ];
     let mut out = String::new();
     for &b in bytes {
@@ -1159,25 +1157,24 @@ fn parsed_archive_find_toc(
             if pass_start + i < data.len() {
                 pass_buf.push(i as u8);
                 pass_buf.extend_from_slice(&data[pass_start..pass_start + i]);
-                pass_offset = if i != 0 { pass_offset - 5 - i } else { pass_offset };
+                pass_offset = if i != 0 {
+                    pass_offset - 5 - i
+                } else {
+                    pass_offset
+                };
             }
         }
     }
     let _ = pass_off0;
-    Ok((
-        base_offset,
-        pass_offset,
-        dir_offset,
-        num_files,
-        dir_size,
-        {
+    Ok(
+        (base_offset, pass_offset, dir_offset, num_files, dir_size, {
             let mut v = pass_buf;
             if v.is_empty() {
                 v.clear();
             }
             v
-        },
-    ))
+        }),
+    )
 }
 
 fn parse_archive(
@@ -1211,9 +1208,7 @@ fn parse_archive(
         }
     }
     if need_zip
-        && (base_offset >= data.len()
-            || pass_offset >= data.len()
-            || dir_offset >= data.len())
+        && (base_offset >= data.len() || pass_offset >= data.len() || dir_offset >= data.len())
     {
         return Err("bad zip data".to_string());
     }
@@ -1277,21 +1272,9 @@ fn parse_archive(
             let gq = !isdir && lcomp == 0 && luncomp == 0 && lcrc == 0;
             let (crc, dos_time, dos_date, size, method) = if gq {
                 nbcompr = comp_c as i32 as i64;
-                (
-                    crc_c,
-                    mtime_c,
-                    mdate_c,
-                    uncomp_c as i32 as i64,
-                    method_c,
-                )
+                (crc_c, mtime_c, mdate_c, uncomp_c as i32 as i64, method_c)
             } else {
-                (
-                    lcrc,
-                    lmtime,
-                    lmdate,
-                    luncomp as i32 as i64,
-                    lmethod,
-                )
+                (lcrc, lmtime, lmdate, luncomp as i32 as i64, lmethod)
             };
             let offs = lq
                 .saturating_add(30)
@@ -1375,11 +1358,7 @@ fn decode_zip_header(e: &ZipEntryData, pass_buf: &[u8], raw: &[u8]) -> Result<Zi
     Ok(keys)
 }
 
-fn validate_crypt_header(
-    e: &ZipEntryData,
-    s: &ZipFsState,
-    pass_buf: &[u8],
-) -> Result<(), String> {
+fn validate_crypt_header(e: &ZipEntryData, s: &ZipFsState, pass_buf: &[u8]) -> Result<(), String> {
     let Some(m) = s.mounts.iter().find(|m| m.id == e.mount_id) else {
         return Err("invalid password".to_string());
     };
@@ -1406,7 +1385,11 @@ fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
     if e.method != 0 && e.method != 8 {
         return Err("unsupported compression method".to_string());
     }
-    let offs = if e.offset < 0 { return Err("bad zip data".to_string()); } else { e.offset as usize };
+    let offs = if e.offset < 0 {
+        return Err("bad zip data".to_string());
+    } else {
+        e.offset as usize
+    };
     if offs >= m.data.len() {
         return Err("file size error (may be zip64)".to_string());
     }
@@ -1508,7 +1491,11 @@ impl ZipChannel {
         }
     }
     fn release(&mut self) {
-        if let Some(m) = lock(&self.state).mounts.iter_mut().find(|m| m.id == self.mount_id) {
+        if let Some(m) = lock(&self.state)
+            .mounts
+            .iter_mut()
+            .find(|m| m.id == self.mount_id)
+        {
             if m.num_open > 0 {
                 m.num_open -= 1;
             }
@@ -1611,7 +1598,11 @@ impl crate::channel::Channel for ZipChannel {
         if self.is_dir && !self.is_vol_prefix {
             return Err(io::Error::from_raw_os_error(22));
         }
-        let end = if self.is_vol_prefix { self.num_bytes } else { self.num_bytes };
+        let end = if self.is_vol_prefix {
+            self.num_bytes
+        } else {
+            self.num_bytes
+        };
         let pos = match whence {
             io::SeekFrom::Start(o) => o as i128,
             io::SeekFrom::End(o) => end as i128 + o as i128,
@@ -1672,7 +1663,10 @@ impl crate::channel::Channel for ZipChannel {
     }
     fn set_length(&mut self, len: u64) -> io::Result<()> {
         if !self.writable {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not writable"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not writable",
+            ));
         }
         if len as i64 > self.max_write {
             return Err(io::Error::new(io::ErrorKind::Other, "file too large"));
@@ -2085,7 +2079,10 @@ impl crate::channel::Channel for InMemChannel {
             io::SeekFrom::Current(o) => self.pos as i64 + o,
         };
         if pos < 0 || pos > len {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid seek offset"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid seek offset",
+            ));
         }
         self.pos = pos as usize;
         self.at_eof = self.pos as i64 >= len;

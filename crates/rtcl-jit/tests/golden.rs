@@ -30,26 +30,33 @@ fn to_l2(src: &str) -> (ByteCode, L2) {
 fn golden_l1_annotate_lane() {
     let bc = compile_unit("set s 0\nincr s 3");
     let l1 = annotate_lane::run(&bc);
-    insta_like(format!("{}", l1), &[
-        "L1 (5 ops):",
-        "0000 BEGIN_CMD 0",
-        "0001 PUSH_CONST 0",
-        "0002 STORE_VAR_POP 1",
-        "0003 BEGIN_CMD 1",
-        "0004 INCR_VAR 1 3",
-    ]);
+    insta_like(
+        format!("{}", l1),
+        &[
+            "L1 (5 ops):",
+            "0000 BEGIN_CMD 0",
+            "0001 PUSH_CONST 0",
+            "0002 STORE_VAR_POP 1",
+            "0003 BEGIN_CMD 1",
+            "0004 INCR_VAR 1 3",
+        ],
+    );
     // plan_guards 后守卫标记落地（数值 op 标 guarded）。
     let l1g = plan_guards::run(l1);
     let g = format!("{}", l1g);
     assert!(g.contains("PUSH_CONST 0"));
-    assert!(!g.lines().any(|l| l.contains("guard=true")), "incr 不在 guardable 集: {g}");
+    assert!(
+        !g.lines().any(|l| l.contains("guard=true")),
+        "incr 不在 guardable 集: {g}"
+    );
 }
 
 /// 行级包含断言（比全文快照宽松一档、比形状断言严一档）。
 fn insta_like(text: String, needles: &[&str]) {
     for n in needles {
         assert!(
-            text.lines().any(|l| l.trim_start().starts_with(n.trim_start()) && l.contains(n.trim())),
+            text.lines()
+                .any(|l| l.trim_start().starts_with(n.trim_start()) && l.contains(n.trim())),
             "golden 行缺失: {n:?}\n--- 实际:\n{text}"
         );
     }
@@ -86,10 +93,16 @@ fn golden_l3_lower_and_instrument() {
     // 结构骨架断言（完整 golden 过长；关键形态逐条钉死）。
     assert!(text.contains("loop hdr="), "loop node:\n{text}");
     assert!(text.contains("BackedgeFuel"), "fuel weave:\n{text}");
-    assert!(text.contains("EpochCheck { at_entry: false }"), "epoch at backedge:\n{text}");
+    assert!(
+        text.contains("EpochCheck { at_entry: false }"),
+        "epoch at backedge:\n{text}"
+    );
     assert!(text.contains("Cmp { cc: Lt"), "cond fast lane:\n{text}");
     assert!(text.contains("IncrVar"), "incr:\n{text}");
-    assert!(!text.contains("CallSite"), "本单元无 Call，不应出现 CallSite:\n{text}");
+    assert!(
+        !text.contains("CallSite"),
+        "本单元无 Call，不应出现 CallSite:\n{text}"
+    );
 }
 
 #[test]

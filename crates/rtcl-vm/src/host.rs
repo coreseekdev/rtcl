@@ -41,9 +41,11 @@ pub trait HostConsole: Send {
     ///
     /// `newline` = 是否补行尾换行（puts 无 -nonewline）；实现负责把换行
     /// 附加到宿主形态上（回调契约不变：每次 puts 恰好一次回调，含行尾）。
-    fn write_value_stdout(&self, v: &crate::value::Value, newline: bool)
-        -> Option<Result<(), String>>
-    {
+    fn write_value_stdout(
+        &self,
+        v: &crate::value::Value,
+        newline: bool,
+    ) -> Option<Result<(), String>> {
         let _ = (v, newline);
         None
     }
@@ -58,12 +60,16 @@ impl HostConsole for NativeConsole {
     fn write_stdout(&self, s: &str) -> Result<(), String> {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
-        out.write_all(s.as_bytes()).and_then(|_| out.flush()).map_err(|e| e.to_string())
+        out.write_all(s.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
     }
     fn write_stderr(&self, s: &str) -> Result<(), String> {
         use std::io::Write;
         let mut out = std::io::stderr().lock();
-        out.write_all(s.as_bytes()).and_then(|_| out.flush()).map_err(|e| e.to_string())
+        out.write_all(s.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -107,7 +113,11 @@ pub struct NativeClock;
 impl HostClock for NativeClock {
     fn now_ms(&self) -> f64 {
         static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+        EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64()
+            * 1000.0
     }
 
     fn sleep_ms(&self, ms: u64) -> Result<(), String> {
@@ -183,7 +193,10 @@ pub struct ExecCommand {
 
 impl ExecCommand {
     pub fn new(prog: impl Into<String>, argv: Vec<String>) -> Self {
-        Self { prog: prog.into(), argv }
+        Self {
+            prog: prog.into(),
+            argv,
+        }
     }
 }
 
@@ -406,13 +419,12 @@ pub fn exec_collect(
     env: &[(String, String)],
     timeout_ms: u64,
 ) -> Result<ExecOutput, String> {
-    let (stdin_r, mut stdin_w): (Box<dyn HostFd>, Option<Box<dyn HostFd>>) =
-        if stdin.is_empty() {
-            (Box::new(NullFd), None)
-        } else {
-            let (r, w) = host.pipe()?;
-            (r, Some(w))
-        };
+    let (stdin_r, mut stdin_w): (Box<dyn HostFd>, Option<Box<dyn HostFd>>) = if stdin.is_empty() {
+        (Box::new(NullFd), None)
+    } else {
+        let (r, w) = host.pipe()?;
+        (r, Some(w))
+    };
     let (mut out_r, out_w) = host.pipe()?;
     let (mut err_r, err_w) = host.pipe()?;
     let fds = vec![Some(stdin_r), Some(out_w), Some(err_w)];
@@ -452,7 +464,11 @@ pub fn exec_collect(
             // 退出后把管道剩余字节排空（忽略关闭/方向错误）。
             let _ = read_available(out_r.as_mut(), &mut out, &mut buf);
             let _ = read_available(err_r.as_mut(), &mut err, &mut buf);
-            return Ok(ExecOutput { stdout: out, stderr: err, code });
+            return Ok(ExecOutput {
+                stdout: out,
+                stderr: err,
+                code,
+            });
         }
         if timeout_ms > 0 && start.elapsed().as_millis() as u64 >= timeout_ms {
             let _ = p.kill();
@@ -485,7 +501,6 @@ fn read_available(f: &mut dyn HostFd, out: &mut Vec<u8>, buf: &mut [u8]) -> Resu
         }
     }
 }
-
 
 /// 文件系统数据面服务：`file`/`open`/`source`/`glob`/`cd`/`pwd` 的
 /// std::fs 直连点路由到本 trait（§10quinter 定调：通道协议面留原生，
@@ -527,8 +542,12 @@ pub trait HostFs: Send {
     /// 打开文件通道。`mode` 为 Tcl access 串（r/w/a/r+/w+/a+ 及
     /// PLATFORM 兼容的 RB/WB 组合变体）；`permissions` = O_CREAT 的
     /// mode 位（3 参 open 形）。返回 (通道, 是否二进制)。
-    fn open(&mut self, path: &str, mode: &str, permissions: u32)
-        -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>;
+    fn open(
+        &mut self,
+        path: &str,
+        mode: &str,
+        permissions: u32,
+    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>;
     fn exists(&self, path: &str) -> bool;
     fn is_file(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
@@ -576,9 +595,12 @@ pub struct NativeFs;
 
 #[cfg(feature = "std")]
 impl HostFs for NativeFs {
-    fn open(&mut self, path: &str, mode: &str, permissions: u32)
-        -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>
-    {
+    fn open(
+        &mut self,
+        path: &str,
+        mode: &str,
+        permissions: u32,
+    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)> {
         crate::channel::open_file_channel(path, mode, permissions)
     }
     fn exists(&self, path: &str) -> bool {
@@ -596,18 +618,23 @@ impl HostFs for NativeFs {
     fn mtime(&self, path: &str) -> std::io::Result<i64> {
         let t = std::fs::metadata(path)?.modified()?;
         Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or_default().as_secs() as i64)
+            .unwrap_or_default()
+            .as_secs() as i64)
     }
     fn atime(&self, path: &str) -> std::io::Result<i64> {
         let t = std::fs::metadata(path)?.accessed()?;
         Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or_default().as_secs() as i64)
+            .unwrap_or_default()
+            .as_secs() as i64)
     }
     fn readable(&self, path: &str) -> bool {
         crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Read)
     }
     fn writable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Write)
+        crate::interp::commands::io::fs_access(
+            path,
+            crate::interp::commands::io::AccessCheck::Write,
+        )
     }
     fn executable(&self, path: &str) -> bool {
         crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Exec)
@@ -692,9 +719,18 @@ impl HostFs for NativeFs {
             is_dir: ft.is_dir(),
             is_file: ft.is_file(),
             is_link: ft.is_symlink(),
-            readable: crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Read),
-            writable: crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Write),
-            executable: crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Exec),
+            readable: crate::interp::commands::io::fs_access(
+                path,
+                crate::interp::commands::io::AccessCheck::Read,
+            ),
+            writable: crate::interp::commands::io::fs_access(
+                path,
+                crate::interp::commands::io::AccessCheck::Write,
+            ),
+            executable: crate::interp::commands::io::fs_access(
+                path,
+                crate::interp::commands::io::AccessCheck::Exec,
+            ),
             ..Default::default()
         };
         // `file stat` 的 13 键全形：unix 扩展键取 MetadataExt 真值
@@ -724,8 +760,8 @@ impl HostFs for NativeFs {
     ) -> std::io::Result<()> {
         #[cfg(unix)]
         {
-            let c = std::ffi::CString::new(path)
-                .map_err(|_| std::io::Error::from_raw_os_error(22))?;
+            let c =
+                std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(22))?;
             let omit = libc::timespec {
                 tv_sec: 0,
                 tv_nsec: libc::UTIME_OMIT,
@@ -740,9 +776,7 @@ impl HostFs for NativeFs {
                     tv_nsec: 0,
                 }),
             ];
-            let rc = unsafe {
-                libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0)
-            };
+            let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) };
             if rc < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -753,12 +787,16 @@ impl HostFs for NativeFs {
             use std::fs::FileTimes;
             let mut ft = FileTimes::new();
             if let Some(a) = atime {
-                ft = ft.set_accessed(std::time::SystemTime::UNIX_EPOCH
-                    + std::time::Duration::from_secs(a.max(0) as u64));
+                ft = ft.set_accessed(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(a.max(0) as u64),
+                );
             }
             if let Some(m) = mtime {
-                ft = ft.set_modified(std::time::SystemTime::UNIX_EPOCH
-                    + std::time::Duration::from_secs(m.max(0) as u64));
+                ft = ft.set_modified(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(m.max(0) as u64),
+                );
             }
             std::fs::OpenOptions::new()
                 .write(true)
@@ -938,7 +976,10 @@ mod job_state_tests {
                 state: state.clone(),
                 writer: false,
             },
-            PipeEnd { state, writer: true },
+            PipeEnd {
+                state,
+                writer: true,
+            },
         )
     }
 

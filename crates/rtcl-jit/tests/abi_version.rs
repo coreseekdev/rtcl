@@ -63,7 +63,8 @@ fn emitted_module_exports_version() {
 /// panic 会击穿本测试；正常完成即检查通过。
 #[test]
 fn run_top_passes_version_check() {
-    let script = "set acc 0\nfor {set i 0} {$i < 10} {incr i} { set acc [expr {$acc + $i}] }\nset acc";
+    let script =
+        "set acc 0\nfor {set i 0} {$i < 10} {incr i} { set acc [expr {$acc + $i}] }\nset acc";
     let interp = Interp::new();
     let (mut interp, run) = exec::run_top(interp, script, "abi_version.tcl");
     match run.outcome {

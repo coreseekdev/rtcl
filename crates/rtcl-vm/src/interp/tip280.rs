@@ -298,7 +298,10 @@ impl Interp {
             }
             // Bare literal word (no substitution characters).
             if src == val_str && !src.contains(['$', '[', '\\']) {
-                return Some((self.unit_line_at(span.start as usize), Some((span.start, span.end))));
+                return Some((
+                    self.unit_line_at(span.start as usize),
+                    Some((span.start, span.end)),
+                ));
             }
             return None;
         }
@@ -350,13 +353,11 @@ impl Interp {
                     if elems.get(elem_idx).map(|v| v.as_str()) != Some(val_str) {
                         return None;
                     }
-                    let (rel_s, rel_e) = rtcl_parser::scan::list_element_byte_span(inner, elem_idx)?;
+                    let (rel_s, rel_e) =
+                        rtcl_parser::scan::list_element_byte_span(inner, elem_idx)?;
                     let abs_s = inner_off + rel_s;
                     let abs_e = inner_off + rel_e;
-                    return Some((
-                        self.unit_line_at(abs_s),
-                        Some((abs_s as u32, abs_e as u32)),
-                    ));
+                    return Some((self.unit_line_at(abs_s), Some((abs_s as u32, abs_e as u32))));
                 }
                 cur_arg += n;
             } else {

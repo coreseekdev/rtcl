@@ -248,11 +248,7 @@ impl fmt::Display for L2 {
             writeln!(
                 f,
                 "{:04} {:<28} r={:?} w={:?} fail={:?}",
-                i,
-                a.op,
-                self.reads[i],
-                self.writes[i],
-                self.fail_of[i]
+                i, a.op, self.reads[i], self.writes[i], self.fail_of[i]
             )?;
         }
         if !self.vars.is_empty() {
@@ -262,8 +258,7 @@ impl fmt::Display for L2 {
             }
         }
         for (i, fi) in self.fails.iter().enumerate() {
-            let bodies: Vec<String> =
-                fi.bodies.iter().map(|(k, s)| format!("{k}:{s}")).collect();
+            let bodies: Vec<String> = fi.bodies.iter().map(|(k, s)| format!("{k}:{s}")).collect();
             writeln!(
                 f,
                 "fail[{i}] pc={} site={} word={} kind={:?} bodies=[{}]",
@@ -298,14 +293,38 @@ pub struct BReg(pub u32);
 pub enum L3 {
     Seq(Vec<L3>),
     /// `cond != 0` → then，否则 else；`j` = 汇合点 pc（自身的 br 标签）。
-    If { cond: BReg, j: u32, then_: Box<L3>, else_: Box<L3> },
+    If {
+        cond: BReg,
+        j: u32,
+        then_: Box<L3>,
+        else_: Box<L3>,
+    },
     /// header = 回边目标 pc（loop 标签），exit = LoopEnter 的 brk（外层
     /// block 标签）。
-    Loop { header: u32, exit: u32, body: Box<L3> },
+    Loop {
+        header: u32,
+        exit: u32,
+        body: Box<L3>,
+    },
     /// 显式标签块（前向跳过区域的续体标签）。
-    Block { cont: u32, body: Box<L3> },
-    Br { target: u32, depth: u32, backedge: bool, fail: u32 },
-    BrIf { target: u32, depth: u32, cond: BReg, when_zero: bool, backedge: bool, fail: u32 },
+    Block {
+        cont: u32,
+        body: Box<L3>,
+    },
+    Br {
+        target: u32,
+        depth: u32,
+        backedge: bool,
+        fail: u32,
+    },
+    BrIf {
+        target: u32,
+        depth: u32,
+        cond: BReg,
+        when_zero: bool,
+        backedge: bool,
+        fail: u32,
+    },
     Instr(Instr),
 }
 
@@ -314,46 +333,132 @@ pub enum L3 {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Instr {
     /// tagged 常量（立即数或预驻留句柄，bits 直接烘焙）。
-    Const { dst: Reg, bits: i64, what: ConstWhat },
-    Copy { dst: Reg, src: Reg },
+    Const {
+        dst: Reg,
+        bits: i64,
+        what: ConstWhat,
+    },
+    Copy {
+        dst: Reg,
+        src: Reg,
+    },
     /// PushFloat：box_float 宿主装箱（float lane off，C-float 里程碑）。
-    BoxFloat { dst: Reg, v: f64 },
+    BoxFloat {
+        dst: Reg,
+        v: f64,
+    },
     /// `Concat(n)`：n 个输入寄存器字符串拼接（宿主 as_str 路由）。
-    Concat { dst: Reg, srcs: Vec<Reg>, fail: u32 },
+    Concat {
+        dst: Reg,
+        srcs: Vec<Reg>,
+        fail: u32,
+    },
     /// ForeachStart：弹 ngroups 数据值（写暂存区）→ 宿主 strict 解析 +
     /// bind(0)，返回 tagged iters（0 = 空转）或哨兵。
-    ForeachStart { info: u32, ngroups: u16, counter: u32, srcs: Vec<Reg>, fail: u32 },
+    ForeachStart {
+        info: u32,
+        ngroups: u16,
+        counter: u32,
+        srcs: Vec<Reg>,
+        fail: u32,
+    },
     /// ForeachStep：counter+1 → i；bb = (i < iters)。
-    ForeachStep { counter: u32, b: BReg },
+    ForeachStep {
+        counter: u32,
+        b: BReg,
+    },
     /// ForeachEntry：bb = (i < iters)（不自增——循环首检查）。
-    ForeachEntry { counter: u32, b: BReg },
+    ForeachEntry {
+        counter: u32,
+        b: BReg,
+    },
     /// ForeachBind：宿主 bind(i)（含 framed 错误装饰复刻）。
-    ForeachBind { info: u32, counter: u32, fail: u32 },
+    ForeachBind {
+        info: u32,
+        counter: u32,
+        fail: u32,
+    },
     /// ForeachCollect（lmap）：弹值入宿主 collected。
-    ForeachCollect { src: Reg },
+    ForeachCollect {
+        src: Reg,
+    },
     /// ForeachEnd：弹循环态，压 empty/collected。
-    ForeachEnd { dst: Reg },
+    ForeachEnd {
+        dst: Reg,
+    },
     /// EvalScript：弹值 → 宿主 `interp.eval`（词边界，word_op 失败语境）。
-    EvalScript { dst: Reg, src: Reg, fail: u32 },
+    EvalScript {
+        dst: Reg,
+        src: Reg,
+        fail: u32,
+    },
     /// EvalExpr：弹值 → 宿主 `interp.eval_expr`。
-    EvalExpr { dst: Reg, src: Reg, fail: u32 },
+    EvalExpr {
+        dst: Reg,
+        src: Reg,
+        fail: u32,
+    },
     /// `lappend <literal-var> <value>`（name-keyed 宿主全语义）。
-    LappendVar { dst: Reg, src: Reg, var: u32, fail: u32 },
+    LappendVar {
+        dst: Reg,
+        src: Reg,
+        var: u32,
+        fail: u32,
+    },
     /// 变量/常量/宿主交互模板（展开含守卫与哨兵检查）。
-    LoadVar { dst: Reg, var: u32, fail: u32 },
-    StoreVar { src: Reg, var: u32, keep: bool, fail: u32 },
-    IncrVar { dst: Reg, var: u32, amount: i64, fail: u32, site: u32 },
+    LoadVar {
+        dst: Reg,
+        var: u32,
+        fail: u32,
+    },
+    StoreVar {
+        src: Reg,
+        var: u32,
+        keep: bool,
+        fail: u32,
+    },
+    IncrVar {
+        dst: Reg,
+        var: u32,
+        amount: i64,
+        fail: u32,
+        site: u32,
+    },
     /// §4 快车道二元运算（guard: 双立即数；失败 → binary_op 兜底）。
-    Arith { kind: BinOp, dst: Reg, a: Reg, b: Reg, fail: u32 },
+    Arith {
+        kind: BinOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        fail: u32,
+    },
     /// §4 比较免 untag：tagged word 上 i64 比较。
-    Cmp { cc: CmpOp, dst: Reg, a: Reg, b: Reg, fail: u32 },
+    Cmp {
+        cc: CmpOp,
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+        fail: u32,
+    },
     /// 一元（Neg/Not/BitNot）。
-    Unary { kind: BinOp, dst: Reg, a: Reg, fail: u32 },
+    Unary {
+        kind: BinOp,
+        dst: Reg,
+        a: Reg,
+        fail: u32,
+    },
     /// strict_bool 兜底（JumpTrue/JumpFalse 的 TOS）→ 0/1 布尔寄存器。
-    BoolTest { dst: BReg, v: Reg, fail: u32 },
+    BoolTest {
+        dst: BReg,
+        v: Reg,
+        fail: u32,
+    },
     /// 产生者已知是 tagged 0/1（Cmp/Eq/Ne/And/Or/Not/StrEq/StrNe 的
     /// 输出恒为 tag(0)/tag(1)）——纯转换，无宿主路径。
-    BoolOfBool { dst: BReg, v: Reg },
+    BoolOfBool {
+        dst: BReg,
+        v: Reg,
+    },
     /// 命令分派（宿主 eval 路由；含缓存 flush 与 break/continue 出口）。
     /// `brk`/`cont` = 出口目标 pc（无循环 = None）；`cont_back` = continue
     /// 目标是回边（需 fuel 计步）；phase B 会把目标 pc 改写为分支深度。
@@ -379,22 +484,37 @@ pub enum Instr {
         esc_depth: Option<u32>,
     },
     /// `rtcl.fail(fail_id)` + 返回 TCL_ERROR。
-    Fail { fail: u32 },
+    Fail {
+        fail: u32,
+    },
     /// `rtcl.fail(fail_id)`（记录失败点）后按 `code` 返回——单元级
     /// break/continue 出口的帧归属快照（D-11 顶层解码的 cur_site 源）。
     /// 与 `Fail` 的差别：返回码是 BREAK/CONTINUE 而非 ERROR。
-    FlowExit { code: i32, fail: u32 },
-    SetResult { src: Reg },
-    ReturnCode { code: i32 },
+    FlowExit {
+        code: i32,
+        fail: u32,
+    },
+    SetResult {
+        src: Reg,
+    },
+    ReturnCode {
+        code: i32,
+    },
     /// Exit op → 宿主终局（driver 复刻 rtcl 文件模式行为）。
-    Exit { code: i32 },
+    Exit {
+        code: i32,
+    },
     /// BeginCmd：模块私有 `cur_site` global 更新（宿主 call 路由需要
     /// 当前命令站点文本/行号）。
     SetSite(u32),
     /// `instrument` 织入：fuel 自减 + refuel + 哨兵检查。
-    BackedgeFuel { fail: u32 },
+    BackedgeFuel {
+        fail: u32,
+    },
     /// `instrument` 织入：入口快照/回边比对 epoch，不等 → STALE。
-    EpochCheck { at_entry: bool },
+    EpochCheck {
+        at_entry: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,7 +552,12 @@ fn fmt_l3(n: &L3, f: &mut fmt::Formatter<'_>, ind: usize) -> fmt::Result {
             }
             Ok(())
         }
-        L3::If { cond, j, then_, else_ } => {
+        L3::If {
+            cond,
+            j,
+            then_,
+            else_,
+        } => {
             writeln!(f, "{}if b{} (j={})", pad(ind), cond.0, j)?;
             fmt_l3(then_, f, ind + 1)?;
             writeln!(f, "{}else", pad(ind))?;
@@ -449,10 +574,24 @@ fn fmt_l3(n: &L3, f: &mut fmt::Formatter<'_>, ind: usize) -> fmt::Result {
             fmt_l3(body, f, ind + 1)?;
             writeln!(f, "{}end", pad(ind))
         }
-        L3::Br { depth, backedge, .. } => {
-            writeln!(f, "{}br {}{}", pad(ind), depth, if *backedge { " (backedge)" } else { "" })
+        L3::Br {
+            depth, backedge, ..
+        } => {
+            writeln!(
+                f,
+                "{}br {}{}",
+                pad(ind),
+                depth,
+                if *backedge { " (backedge)" } else { "" }
+            )
         }
-        L3::BrIf { depth, cond, when_zero, backedge, .. } => {
+        L3::BrIf {
+            depth,
+            cond,
+            when_zero,
+            backedge,
+            ..
+        } => {
             writeln!(
                 f,
                 "{}br_if {} b{} when{}{}",

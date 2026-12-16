@@ -7,7 +7,7 @@
 //! the property table, so a legitimately-zero state never follows the first
 //! pair).
 
-use crate::grapheme_tables::{class_of, bc, icb};
+use crate::grapheme_tables::{bc, class_of, icb};
 
 /// (boundclass, icb, is_mark) per codepoint.
 #[inline]
@@ -26,19 +26,13 @@ fn grapheme_break_simple(lbc: u8, tbc: u8) -> bool {
         true // GB4
     } else if tbc >= bc::CR && tbc <= bc::CONTROL {
         true // GB5
-    } else if lbc == bc::L
-        && (tbc == bc::L || tbc == bc::V || tbc == bc::LV || tbc == bc::LVT)
-    {
+    } else if lbc == bc::L && (tbc == bc::L || tbc == bc::V || tbc == bc::LV || tbc == bc::LVT) {
         false // GB6
     } else if (lbc == bc::LV || lbc == bc::V) && (tbc == bc::V || tbc == bc::T) {
         false // GB7
     } else if (lbc == bc::LVT || lbc == bc::T) && tbc == bc::T {
         false // GB8
-    } else if tbc == bc::EXTEND
-        || tbc == bc::ZWJ
-        || tbc == bc::SPACINGMARK
-        || lbc == bc::PREPEND
-    {
+    } else if tbc == bc::EXTEND || tbc == bc::ZWJ || tbc == bc::SPACINGMARK || lbc == bc::PREPEND {
         false // GB9 / GB9a / GB9b
     } else if lbc == bc::E_ZWG && tbc == bc::EXTENDED_PICTOGRAPHIC {
         false // GB11 (with the E_ZWG state folded below)
@@ -50,15 +44,16 @@ fn grapheme_break_simple(lbc: u8, tbc: u8) -> bool {
 /// `grapheme_break_extended` (utf8proc.c:291-343), verbatim — GB9c InCB
 /// bookkeeping, GB12/13 RI pairing, GB11 emoji+ZWJ state fold. `state`
 /// carries `(boundclass | icb << 8)`; `0` seeds from the first pair.
-pub fn grapheme_break_state(
-    state: &mut u16,
-    lbc: u8,
-    licb: u8,
-    tbc: u8,
-    ticb: u8,
-) -> bool {
+pub fn grapheme_break_state(state: &mut u16, lbc: u8, licb: u8, tbc: u8, ticb: u8) -> bool {
     let (mut state_bc, mut state_icb) = if *state == 0 {
-        ((lbc) as u16, if licb == icb::LINKER { icb::LINKER as u16 } else { icb::NONE as u16 })
+        (
+            (lbc) as u16,
+            if licb == icb::LINKER {
+                icb::LINKER as u16
+            } else {
+                icb::NONE as u16
+            },
+        )
     } else {
         (*state & 0xff, *state >> 8)
     };

@@ -116,12 +116,7 @@ fn main() {
             eprintln!("towasm: cannot write {out}: {e}");
             std::process::exit(1);
         }
-        eprintln!(
-            "towasm: {} -> {} ({} bytes)",
-            input,
-            out,
-            art.bytes.len()
-        );
+        eprintln!("towasm: {} -> {} ({} bytes)", input, out, art.bytes.len());
     }
     if verify {
         if let Err(diff) = verify_roundtrip(&script, &art) {
@@ -159,10 +154,7 @@ fn verify_roundtrip(script: &str, art: &rtcl_jit::aot::Artifact) -> Result<(), S
         &art.module,
         "towasm-verify",
     );
-    if matches!(
-        rw.outcome,
-        rtcl_jit::exec::Outcome::Fallback
-    ) {
+    if matches!(rw.outcome, rtcl_jit::exec::Outcome::Fallback) {
         return Err("wasmi: artifact fell back (not executed as wasm)".into());
     }
     let pw = probe_of(&iw);
@@ -172,15 +164,13 @@ fn verify_roundtrip(script: &str, art: &rtcl_jit::aot::Artifact) -> Result<(), S
         rw.result.as_ref().map(|v| v.as_str().to_string()),
     );
     // wasmtime 产物执行
-    let (it, rt) = rtcl_jit::exec_wasmtime::execute(
-        Interp::new(),
-        &art.bc,
-        &art.module,
-        "towasm-verify",
-    );
+    let (it, rt) =
+        rtcl_jit::exec_wasmtime::execute(Interp::new(), &art.bc, &art.module, "towasm-verify");
     let pt = probe_of(&it);
     if base != pw || base != pt {
-        return Err(format!("probe mismatch: interp={base:?} wasmi={pw:?} wasmtime={pt:?}"));
+        return Err(format!(
+            "probe mismatch: interp={base:?} wasmi={pw:?} wasmtime={pt:?}"
+        ));
     }
     let _ = (rw.result.as_ref(), rt.result.as_ref());
     Ok(())

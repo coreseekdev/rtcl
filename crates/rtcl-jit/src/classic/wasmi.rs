@@ -10,8 +10,8 @@ use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp, Result};
 use rtcl_ir::ByteCode;
 use rtcl_vm::VmContext;
-use wasmi::Caller;
 use std::rc::Rc;
+use wasmi::Caller;
 
 thread_local! {
     /// wasmi **编译产物**缓存 + **Engine 单例**（Module/Linker 绑
@@ -51,7 +51,10 @@ pub(crate) fn code_epoch_key(bc: &ByteCode) -> u64 {
     bc.epoch
 }
 
-pub(crate) fn execute_proc_pooled(interp: &mut Interp, bc: &Rc<ByteCode>) -> Option<rtcl_core::Result<Value>> {
+pub(crate) fn execute_proc_pooled(
+    interp: &mut Interp,
+    bc: &Rc<ByteCode>,
+) -> Option<rtcl_core::Result<Value>> {
     let pool_key = (
         interp as *mut Interp as usize,
         Rc::as_ptr(bc) as usize,
@@ -60,7 +63,9 @@ pub(crate) fn execute_proc_pooled(interp: &mut Interp, bc: &Rc<ByteCode>) -> Opt
     );
     let pooled = PROC_POOL.with(|p| {
         let mut p = p.borrow_mut();
-        p.iter().position(|(k, ..)| *k == pool_key).map(|pos| p.remove(pos))
+        p.iter()
+            .position(|(k, ..)| *k == pool_key)
+            .map(|pos| p.remove(pos))
     })?;
     let (_, mut store, instance, run) = pooled;
     pool_reset(&mut store);
@@ -127,8 +132,7 @@ fn run_and_decode(
         //(proc 语境的帧/命名空间/行号已由 call_proc 就位——上下文
         // 保持由 eval_commands_from 保证）。非边界 bump 维持错误现状。
         code::STALE => {
-            let r = stale_site
-                .and_then(|site| interp.jit_redispatch_after(bc, site));
+            let r = stale_site.and_then(|site| interp.jit_redispatch_after(bc, site));
             match r {
                 Some((true, res)) => res,
                 Some((false, _)) => Ok(result.take().unwrap_or_else(Value::empty)),
@@ -144,7 +148,11 @@ fn run_and_decode(
 }
 
 /// 冷路径：建 Store/Host/Instance 入池后执行。
-pub(crate) fn execute_proc(interp: &mut Interp, bc: &Rc<ByteCode>, module: &emit::Module) -> rtcl_core::Result<Value> {
+pub(crate) fn execute_proc(
+    interp: &mut Interp,
+    bc: &Rc<ByteCode>,
+    module: &emit::Module,
+) -> rtcl_core::Result<Value> {
     use wasmi::{Engine, Module, Store};
 
     let epoch0 = interp.tier1_epoch() as i64;
@@ -184,17 +192,14 @@ pub(crate) fn execute_proc(interp: &mut Interp, bc: &Rc<ByteCode>, module: &emit
     // 恒 miss，remove 兜底防御重复）。
     let pooled = PROC_POOL.with(|p| {
         let mut p = p.borrow_mut();
-        p.iter().position(|(k, ..)| *k == pool_key).map(|pos| p.remove(pos))
+        p.iter()
+            .position(|(k, ..)| *k == pool_key)
+            .map(|pos| p.remove(pos))
     });
     let (_, mut store, instance, run) = match pooled {
         Some(entry) => entry,
         None => {
-            let mut host = Host::new(
-                interp as *mut Interp,
-                crate::exec::arena_of(bc),
-                bc,
-                module,
-            );
+            let mut host = Host::new(interp as *mut Interp, crate::exec::arena_of(bc), bc, module);
             host.proc_ctx = true;
             let mut store = Store::new(&engine, host);
             let inst = register_and_instantiate(&mut store, epoch0, &wmodule);
@@ -209,7 +214,11 @@ pub(crate) fn execute_proc(interp: &mut Interp, bc: &Rc<ByteCode>, module: &emit
 }
 
 /// imports 注册 + 实例化（proc 语境；与 exec.rs 同款宿主闭包）。
-fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule: &wasmi::Module) -> wasmi::Instance {
+fn register_and_instantiate(
+    store: &mut wasmi::Store<Host>,
+    epoch0: i64,
+    wmodule: &wasmi::Module,
+) -> wasmi::Instance {
     use wasmi::{Caller, Extern, Linker};
 
     let mut linker = <Linker<Host>>::new(store.engine());
@@ -217,42 +226,67 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
     let g_fuel = wasmi::Global::new(&mut *store, wasmi::Val::I64(0), wasmi::Mutability::Var);
     let g_epoch = wasmi::Global::new(&mut *store, wasmi::Val::I64(epoch0), wasmi::Mutability::Var);
     let g_caching = wasmi::Global::new(&mut *store, wasmi::Val::I32(1), wasmi::Mutability::Var);
-    linker.define("rtcl", "fuel", Extern::Global(g_fuel)).unwrap();
-    linker.define("rtcl", "epoch", Extern::Global(g_epoch)).unwrap();
-    linker.define("rtcl", "caching", Extern::Global(g_caching)).unwrap();
+    linker
+        .define("rtcl", "fuel", Extern::Global(g_fuel))
+        .unwrap();
+    linker
+        .define("rtcl", "epoch", Extern::Global(g_epoch))
+        .unwrap();
+    linker
+        .define("rtcl", "caching", Extern::Global(g_caching))
+        .unwrap();
     // fast 模块附加导入 stub（经常规池运行时 proc_main 不被调用）。
     {
         let mem = wasmi::Memory::new(&mut *store, wasmi::MemoryType::new(1, None)).unwrap();
-        linker.define("rtcl", "memory", Extern::Memory(mem)).unwrap();
+        linker
+            .define("rtcl", "memory", Extern::Memory(mem))
+            .unwrap();
         let tbl = wasmi::Table::new(
             &mut *store,
             wasmi::TableType::new(wasmi::RefType::Func, 256, None),
             wasmi::Ref::Func(wasmi::Nullable::Null),
-        ).unwrap();
+        )
+        .unwrap();
         linker.define("rtcl", "funs", Extern::Table(tbl)).unwrap();
         let g_cur = wasmi::Global::new(&mut *store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker.define("rtcl", "cur_proc", Extern::Global(g_cur)).unwrap();
+        linker
+            .define("rtcl", "cur_proc", Extern::Global(g_cur))
+            .unwrap();
         let g_scb = wasmi::Global::new(&mut *store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker.define("rtcl", "site_cache_base", Extern::Global(g_scb)).unwrap();
+        linker
+            .define("rtcl", "site_cache_base", Extern::Global(g_scb))
+            .unwrap();
         let g_fd = wasmi::Global::new(&mut *store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker.define("rtcl", "fast_depth", Extern::Global(g_fd)).unwrap();
+        linker
+            .define("rtcl", "fast_depth", Extern::Global(g_fd))
+            .unwrap();
         let g_dty = wasmi::Global::new(&mut *store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker.define("rtcl", "dirty", Extern::Global(g_dty)).unwrap();
+        linker
+            .define("rtcl", "dirty", Extern::Global(g_dty))
+            .unwrap();
     }
-    linker.func_wrap("rtcl", "resolve_proc", |_s: i32, _a: i32, _b: i32| -> i64 {
-        unreachable!("resolve_proc stub (regular store)")
-    }).unwrap();
-    linker.func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {}).unwrap();
-
     linker
-        .func_wrap("rtcl", "unbox_int", |c: Caller<'_, Host>, h: i32| -> (i32, i64) {
-            c.data().unbox_int_raw(h)
+        .func_wrap("rtcl", "resolve_proc", |_s: i32, _a: i32, _b: i32| -> i64 {
+            unreachable!("resolve_proc stub (regular store)")
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "unbox_float", |c: Caller<'_, Host>, h: i32| -> (i32, f64) {
-            c.data().unbox_float_raw(h)
-        })
+        .func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {})
+        .unwrap();
+
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_int",
+            |c: Caller<'_, Host>, h: i32| -> (i32, i64) { c.data().unbox_int_raw(h) },
+        )
+        .unwrap();
+    linker
+        .func_wrap(
+            "rtcl",
+            "unbox_float",
+            |c: Caller<'_, Host>, h: i32| -> (i32, f64) { c.data().unbox_float_raw(h) },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "box", |mut c: Caller<'_, Host>, v: i64| -> i32 {
@@ -260,31 +294,47 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "box_float", |mut c: Caller<'_, Host>, f: f64| -> i32 {
-            c.data_mut().box_float_raw(f)
-        })
+        .func_wrap(
+            "rtcl",
+            "box_float",
+            |mut c: Caller<'_, Host>, f: f64| -> i32 { c.data_mut().box_float_raw(f) },
+        )
         .unwrap();
     let caching_bin = g_caching;
     linker
-        .func_wrap("rtcl", "binary_op", move |mut c: Caller<'_, Host>, op: i32, a: i64, b: i64| -> i64 {
-            let _ = caching_bin.set(&mut c, wasmi::Val::I32(0));
-            c.data_mut().binary_op_raw(op, a, b)
-        })
+        .func_wrap(
+            "rtcl",
+            "binary_op",
+            move |mut c: Caller<'_, Host>, op: i32, a: i64, b: i64| -> i64 {
+                let _ = caching_bin.set(&mut c, wasmi::Val::I32(0));
+                c.data_mut().binary_op_raw(op, a, b)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "get_var", |mut c: Caller<'_, Host>, name_h: i32| -> i64 {
-            c.data_mut().get_var_raw(name_h)
-        })
+        .func_wrap(
+            "rtcl",
+            "get_var",
+            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().get_var_raw(name_h) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "set_var", |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i32 {
-            c.data_mut().set_var_raw(name_h, v)
-        })
+        .func_wrap(
+            "rtcl",
+            "set_var",
+            |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i32 {
+                c.data_mut().set_var_raw(name_h, v)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "incr_var", |mut c: Caller<'_, Host>, name_h: i32, n: i64| -> i64 {
-            c.data_mut().incr_var_raw(name_h, n)
-        })
+        .func_wrap(
+            "rtcl",
+            "incr_var",
+            |mut c: Caller<'_, Host>, name_h: i32, n: i64| -> i64 {
+                c.data_mut().incr_var_raw(name_h, n)
+            },
+        )
         .unwrap();
     let caching_call = g_caching;
     linker
@@ -315,9 +365,11 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "sync_var", |mut c: Caller<'_, Host>, name_h: i32| -> i64 {
-            c.data_mut().sync_var_raw(name_h)
-        })
+        .func_wrap(
+            "rtcl",
+            "sync_var",
+            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().sync_var_raw(name_h) },
+        )
         .unwrap();
     let fuel_g = g_fuel;
     linker
@@ -334,19 +386,25 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         })
         .unwrap();
     linker
-        .func_wrap("rtcl", "fail", |mut c: Caller<'_, Host>, fail_id: i32| -> i32 {
-            c.data_mut().fail_raw(fail_id)
-        })
+        .func_wrap(
+            "rtcl",
+            "fail",
+            |mut c: Caller<'_, Host>, fail_id: i32| -> i32 { c.data_mut().fail_raw(fail_id) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "bool_test", |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            c.data_mut().bool_test_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "bool_test",
+            |mut c: Caller<'_, Host>, v: i64| -> i64 { c.data_mut().bool_test_raw(v) },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "push_const", |_c: Caller<'_, Host>, idx: i32| -> i64 {
-            abi::const_handle(idx as u32)
-        })
+        .func_wrap(
+            "rtcl",
+            "push_const",
+            |_c: Caller<'_, Host>, idx: i32| -> i64 { abi::const_handle(idx as u32) },
+        )
         .unwrap();
     let caching_fs = g_caching;
     linker
@@ -372,9 +430,13 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         )
         .unwrap();
     linker
-        .func_wrap("rtcl", "foreach_collect", |mut c: Caller<'_, Host>, v: i64| {
-            c.data_mut().foreach_collect_raw(v);
-        })
+        .func_wrap(
+            "rtcl",
+            "foreach_collect",
+            |mut c: Caller<'_, Host>, v: i64| {
+                c.data_mut().foreach_collect_raw(v);
+            },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "foreach_end", |mut c: Caller<'_, Host>| -> i64 {
@@ -383,30 +445,46 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         .unwrap();
     let caching_es = g_caching;
     linker
-        .func_wrap("rtcl", "eval_script", move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            let _ = caching_es.set(&mut c, wasmi::Val::I32(0));
-            c.data_mut().eval_script_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "eval_script",
+            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
+                let _ = caching_es.set(&mut c, wasmi::Val::I32(0));
+                c.data_mut().eval_script_raw(v)
+            },
+        )
         .unwrap();
     let caching_ee = g_caching;
     linker
-        .func_wrap("rtcl", "eval_expr", move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-            let _ = caching_ee.set(&mut c, wasmi::Val::I32(0));
-            c.data_mut().eval_expr_raw(v)
-        })
+        .func_wrap(
+            "rtcl",
+            "eval_expr",
+            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
+                let _ = caching_ee.set(&mut c, wasmi::Val::I32(0));
+                c.data_mut().eval_expr_raw(v)
+            },
+        )
         .unwrap();
     let caching_lap = g_caching;
     linker
-        .func_wrap("rtcl", "lappend_var", move |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i64 {
-            let _ = caching_lap.set(&mut c, wasmi::Val::I32(0));
-            c.data_mut().lappend_var_raw(name_h, v)
-        })
+        .func_wrap(
+            "rtcl",
+            "lappend_var",
+            move |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i64 {
+                let _ = caching_lap.set(&mut c, wasmi::Val::I32(0));
+                c.data_mut().lappend_var_raw(name_h, v)
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("rtcl", "concat_n", |mut c: Caller<'_, Host>, base: i32, n: i32| -> i64 {
-            let words = read_words(&mut c, base, n);
-            c.data_mut().concat_raw(&words)
-        })
+        .func_wrap(
+            "rtcl",
+            "concat_n",
+            |mut c: Caller<'_, Host>, base: i32, n: i32| -> i64 {
+                let words = read_words(&mut c, base, n);
+                c.data_mut().concat_raw(&words)
+            },
+        )
         .unwrap();
     linker
         .func_wrap("rtcl", "exit", |mut c: Caller<'_, Host>, code: i32| {
@@ -418,7 +496,6 @@ fn register_and_instantiate(store: &mut wasmi::Store<Host>, epoch0: i64, wmodule
         .instantiate_and_start(store, wmodule)
         .unwrap_or_else(|e| panic!("jit proc: instantiate failed: {e}"))
 }
-
 
 /// 从实例 memory 读 n 个 u64（暂存区协议；与 exec.rs 同款）。
 fn read_words(c: &mut Caller<'_, Host>, base: i32, n: i32) -> Vec<u64> {

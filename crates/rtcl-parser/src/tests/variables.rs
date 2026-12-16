@@ -82,7 +82,10 @@ fn test_braced_var_with_array_index() {
             assert_eq!(parts[0], Word::VarRef("arr".to_string()));
             assert_eq!(parts[1], Word::Literal("(idx)".to_string()));
         }
-        w => panic!("expected Concat([VarRef(arr), Literal((idx))]), got {:?}", w),
+        w => panic!(
+            "expected Concat([VarRef(arr), Literal((idx))]), got {:?}",
+            w
+        ),
     }
 }
 
@@ -125,7 +128,11 @@ fn test_array_index_with_newline() {
     let cmds = parse("set x $a(x\ny)").unwrap();
     match &cmds[0].words[2] {
         Word::VarRef(name) => {
-            assert!(name.contains("x\ny"), "index should contain newline: {:?}", name);
+            assert!(
+                name.contains("x\ny"),
+                "index should contain newline: {:?}",
+                name
+            );
         }
         w => panic!("expected VarRef, got {:?}", w),
     }
@@ -167,10 +174,20 @@ fn test_expr_sugar_basic() {
     let cmds = parse("set x $[1+2]").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s == "$")),
-                "orphan dollar: {:?}", parts);
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
-                "command substitution: {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::Literal(s) if s == "$")),
+                "orphan dollar: {:?}",
+                parts
+            );
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
+                "command substitution: {:?}",
+                parts
+            );
         }
         Word::CommandSub(c) => assert_eq!(c, "1+2"),
         w => panic!("unexpected word: {:?}", w),
@@ -183,10 +200,20 @@ fn test_expr_sugar_in_quoted() {
     let cmds = parse("set x \"val=$[1+2]\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s.contains('$') || s.contains("val="))),
-                "literal part: {:?}", parts);
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
-                "command substitution: {:?}", parts);
+            assert!(
+                parts.iter().any(
+                    |w| matches!(w, Word::Literal(s) if s.contains('$') || s.contains("val="))
+                ),
+                "literal part: {:?}",
+                parts
+            );
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::CommandSub(c) if c == "1+2")),
+                "command substitution: {:?}",
+                parts
+            );
         }
         w => panic!("expected Concat, got {:?}", w),
     }
@@ -198,8 +225,13 @@ fn test_expr_sugar_empty() {
     let cmds = parse("set x $[]").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c.is_empty())),
-                "empty command substitution: {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::CommandSub(c) if c.is_empty())),
+                "empty command substitution: {:?}",
+                parts
+            );
         }
         Word::CommandSub(c) => assert!(c.is_empty()),
         w => panic!("unexpected word: {:?}", w),
@@ -212,8 +244,13 @@ fn test_expr_sugar_with_spaces() {
     let cmds = parse("set x $[$a + $b]").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(c) if c == "$a + $b")),
-                "command substitution: {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::CommandSub(c) if c == "$a + $b")),
+                "command substitution: {:?}",
+                parts
+            );
         }
         Word::CommandSub(c) => assert_eq!(c, "$a + $b"),
         w => panic!("unexpected word: {:?}", w),
@@ -269,8 +306,13 @@ fn test_paren_expr_sugar_in_quoted() {
     let cmds = parse("set x \"val=$(1+2)\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(name) if name == "(1+2)")),
-                "should contain VarRef((1+2)): {:?}", parts);
+            assert!(
+                parts
+                    .iter()
+                    .any(|w| matches!(w, Word::VarRef(name) if name == "(1+2)")),
+                "should contain VarRef((1+2)): {:?}",
+                parts
+            );
         }
         w => panic!("expected Concat, got {:?}", w),
     }
@@ -284,7 +326,9 @@ fn test_paren_expr_sugar_empty() {
     let cmds = parse("set x $()").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => assert!(
-            parts.iter().any(|w| matches!(w, Word::VarRef(n) if n == "()")),
+            parts
+                .iter()
+                .any(|w| matches!(w, Word::VarRef(n) if n == "()")),
             "expected VarRef(()), got {:?}",
             parts
         ),
@@ -331,12 +375,10 @@ fn test_bare_var_dot_boundary() {
     let cmds = parse("puts $foo.bar").unwrap();
     // Should be a Concat of VarRef("foo") + Literal(".bar")
     match &cmds[0].words[1] {
-        Word::Concat(parts) => {
-            match &parts[0] {
-                Word::VarRef(name) => assert_eq!(name, "foo"),
-                w => panic!("expected VarRef(foo), got {:?}", w),
-            }
-        }
+        Word::Concat(parts) => match &parts[0] {
+            Word::VarRef(name) => assert_eq!(name, "foo"),
+            w => panic!("expected VarRef(foo), got {:?}", w),
+        },
         Word::VarRef(name) => {
             // If the parser treats the whole word as varref, it should only be "foo"
             assert_eq!(name, "foo");

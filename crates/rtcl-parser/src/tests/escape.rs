@@ -67,8 +67,11 @@ fn test_escape_unicode_3_digits() {
     let cmds = parse("set x \"\\u03bz\"").unwrap();
     match &cmds[0].words[2] {
         Word::Literal(s) => {
-            assert!(s.starts_with('\u{003b}') || s.starts_with(';'),
-                "should start with U+003B: {:?}", s);
+            assert!(
+                s.starts_with('\u{003b}') || s.starts_with(';'),
+                "should start with U+003B: {:?}",
+                s
+            );
             assert!(s.ends_with('z'), "should end with 'z': {:?}", s);
         }
         w => panic!("expected literal, got {:?}", w),
@@ -141,7 +144,11 @@ fn test_escape_unknown_char() {
 #[test]
 fn test_escape_backslash_eof_in_quoted() {
     let result = parse("set x \"abc\\");
-    assert!(result.is_err(), "trailing \\ in quoted should be error: {:?}", result);
+    assert!(
+        result.is_err(),
+        "trailing \\ in quoted should be error: {:?}",
+        result
+    );
 }
 
 /// Backslash-newline inside quoted eats trailing spaces/tabs.

@@ -84,12 +84,10 @@ fn test_multiple_comment_lines() {
 fn test_expand_braced_inner() {
     let cmds = parse("cmd {*}{a b c}").unwrap();
     match &cmds[0].words[1] {
-        Word::Expand(inner) => {
-            match inner.as_ref() {
-                Word::Literal(s) => assert_eq!(s, "a b c"),
-                w => panic!("inner should be Literal: {:?}", w),
-            }
-        }
+        Word::Expand(inner) => match inner.as_ref() {
+            Word::Literal(s) => assert_eq!(s, "a b c"),
+            w => panic!("inner should be Literal: {:?}", w),
+        },
         w => panic!("expected Expand, got {:?}", w),
     }
 }
@@ -101,12 +99,10 @@ fn test_expand_then_braced_star() {
     // Since after consuming {*}, next char is { which starts braced word {*} → Literal("*")
     let cmds = parse("cmd {*}{*}").unwrap();
     match &cmds[0].words[1] {
-        Word::Expand(inner) => {
-            match inner.as_ref() {
-                Word::Literal(s) => assert_eq!(s, "*"),
-                w => panic!("inner: {:?}", w),
-            }
-        }
+        Word::Expand(inner) => match inner.as_ref() {
+            Word::Literal(s) => assert_eq!(s, "*"),
+            w => panic!("inner: {:?}", w),
+        },
         w => panic!("expected Expand(Literal(*)), got {:?}", w),
     }
 }
@@ -178,7 +174,12 @@ fn test_carriage_return_whitespace() {
 #[test]
 fn test_bsnl_between_words() {
     let cmds = parse("set \\\n  x \\\n  1").unwrap();
-    assert_eq!(cmds[0].words.len(), 3, "should be 3 words: {:?}", cmds[0].words);
+    assert_eq!(
+        cmds[0].words.len(),
+        3,
+        "should be 3 words: {:?}",
+        cmds[0].words
+    );
 }
 
 // --- Mixed/complex scenarios ---
@@ -212,9 +213,15 @@ fn test_bare_word_all_features() {
     let cmds = parse(r"set x abc$var[cmd]\ndef").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert!(parts.iter().any(|w| matches!(w, Word::Literal(s) if s.starts_with("abc"))));
-            assert!(parts.iter().any(|w| matches!(w, Word::VarRef(n) if n == "var")));
-            assert!(parts.iter().any(|w| matches!(w, Word::CommandSub(s) if s == "cmd")));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::Literal(s) if s.starts_with("abc"))));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::VarRef(n) if n == "var")));
+            assert!(parts
+                .iter()
+                .any(|w| matches!(w, Word::CommandSub(s) if s == "cmd")));
         }
         w => panic!("expected Concat, got {:?}", w),
     }
@@ -226,7 +233,12 @@ fn test_quoted_consecutive_subs() {
     let cmds = parse("set x \"$a[b]$c\"").unwrap();
     match &cmds[0].words[2] {
         Word::Concat(parts) => {
-            assert_eq!(parts.len(), 3, "should be VarRef+CmdSub+VarRef: {:?}", parts);
+            assert_eq!(
+                parts.len(),
+                3,
+                "should be VarRef+CmdSub+VarRef: {:?}",
+                parts
+            );
             assert!(matches!(&parts[0], Word::VarRef(n) if n == "a"));
             assert!(matches!(&parts[1], Word::CommandSub(s) if s == "b"));
             assert!(matches!(&parts[2], Word::VarRef(n) if n == "c"));
@@ -301,7 +313,12 @@ fn test_mixed_line_endings() {
 #[test]
 fn test_bsnl_crlf_between_words() {
     let cmds = parse("set \\\r\n  x \\\r\n  1").unwrap();
-    assert_eq!(cmds[0].words.len(), 3, "should be 3 words: {:?}", cmds[0].words);
+    assert_eq!(
+        cmds[0].words.len(),
+        3,
+        "should be 3 words: {:?}",
+        cmds[0].words
+    );
     match &cmds[0].words[2] {
         Word::Literal(s) => assert_eq!(s, "1"),
         w => panic!("expected literal '1', got {:?}", w),
@@ -398,7 +415,11 @@ fn test_crlf_in_cmd_sub() {
     assert_eq!(cmds.len(), 1);
     match &cmds[0].words[2] {
         Word::CommandSub(s) => {
-            assert!(s.contains("\r\n"), "cmd sub should preserve raw content: {:?}", s);
+            assert!(
+                s.contains("\r\n"),
+                "cmd sub should preserve raw content: {:?}",
+                s
+            );
         }
         w => panic!("expected CommandSub, got {:?}", w),
     }

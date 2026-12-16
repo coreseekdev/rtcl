@@ -30,14 +30,27 @@ const USAGE_OPTIONS: &str = "option ?arg ...?";
 
 /// oracle 钉形 option 表（tclPkg.c:1066 pkgOptions，按 must-be 文本序）。
 const PKG_SUBCMDS: &[&str] = &[
-    "files", "forget", "ifneeded", "names", "prefer", "present", "provide",
-    "require", "unknown", "vcompare", "versions", "vsatisfies",
+    "files",
+    "forget",
+    "ifneeded",
+    "names",
+    "prefer",
+    "present",
+    "provide",
+    "require",
+    "unknown",
+    "vcompare",
+    "versions",
+    "vsatisfies",
 ];
 
 pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
-            "package", 2, args.len(), USAGE_OPTIONS,
+            "package",
+            2,
+            args.len(),
+            USAGE_OPTIONS,
         ));
     }
 
@@ -68,7 +81,12 @@ pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
                 set_error_code(interp, &ec::lookup_index_option(subcmd_raw));
                 return Err(Error::runtime(
-                    format!("{} option \"{}\": must be {}", kind, subcmd_raw, option_list()),
+                    format!(
+                        "{} option \"{}\": must be {}",
+                        kind,
+                        subcmd_raw,
+                        option_list()
+                    ),
                     ErrorCode::InvalidOp,
                 ));
             }
@@ -226,7 +244,11 @@ fn compare_versions(v1: &[i64], v2: &[i64]) -> (i32, bool) {
 /// `version | version-version | version-`；含 `+` 一律按简单版本；
 /// 首段后再现 `-` → `expected versionMin-versionMax but got "…"`。
 fn check_requirement(req: &str) -> Option<()> {
-    let dash = if req.contains('+') { None } else { req.find('-') };
+    let dash = if req.contains('+') {
+        None
+    } else {
+        req.find('-')
+    };
     match dash {
         None => check_version(req).map(|_| ()),
         Some(d) => {
@@ -251,7 +273,11 @@ fn req_check(interp: &mut Interp, req: &str) -> Result<()> {
     if check_requirement(req).is_some() {
         return Ok(());
     }
-    let dash = if req.contains('+') { None } else { req.find('-') };
+    let dash = if req.contains('+') {
+        None
+    } else {
+        req.find('-')
+    };
     let e = match dash {
         Some(d) if req[d + 1..].contains('-') => Error::runtime(
             format!("expected versionMin-versionMax but got \"{req}\""),
@@ -283,7 +309,11 @@ fn req_check(interp: &mut Interp, req: &str) -> Result<()> {
 
 /// tclPkg.c RequirementSatisfied（前提：req 已过语法检查）。
 fn requirement_satisfied(have: &[i64], req: &str) -> bool {
-    let dash = if req.contains('+') { None } else { req.find('-') };
+    let dash = if req.contains('+') {
+        None
+    } else {
+        req.find('-')
+    };
     match dash {
         None => {
             // 简单版本：补 a0（-2 段）后比较——同值或（大于且非主段差）
@@ -306,8 +336,7 @@ fn requirement_satisfied(have: &[i64], req: &str) -> bool {
                 min.push(-2);
                 compare_versions(have, &min).0 >= 0
             } else {
-                let (Some((min, _)), Some((max, _))) =
-                    (check_version(min_s), check_version(max_s))
+                let (Some((min, _)), Some((max, _))) = (check_version(min_s), check_version(max_s))
                 else {
                     return false;
                 };
@@ -319,8 +348,7 @@ fn requirement_satisfied(have: &[i64], req: &str) -> bool {
                     minx.push(-2);
                     let mut maxx = max;
                     maxx.push(-2);
-                    compare_versions(&minx, have).0 <= 0
-                        && compare_versions(have, &maxx).0 < 0
+                    compare_versions(&minx, have).0 <= 0 && compare_versions(have, &maxx).0 < 0
                 }
             }
         }
@@ -339,9 +367,8 @@ fn requirements_to_result(reqs: &[String]) -> String {
     for v in reqs {
         let vb = v.as_bytes();
         let len = vb.len();
-        let exact_form = (len & 0x1) != 0
-            && vb[len / 2] == b'-'
-            && &vb[..len / 2] == &vb[len / 2 + 1..];
+        let exact_form =
+            (len & 0x1) != 0 && vb[len / 2] == b'-' && &vb[..len / 2] == &vb[len / 2 + 1..];
         if exact_form {
             s.push_str(" exactly ");
             s.push_str(&v[len / 2 + 1..]);
@@ -372,7 +399,10 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const USAGE: &str = "?-exact? package ?requirement ...?";
     if args.len() < 3 {
         return Err(Error::wrong_args_with_usage(
-            "package require", 3, args.len(), USAGE,
+            "package require",
+            3,
+            args.len(),
+            USAGE,
         ));
     }
     let argv2 = args[2].as_str();
@@ -383,7 +413,10 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // wrong # args（tclPkg.c:1335）。
         if args.len() != 5 {
             return Err(Error::wrong_args_with_usage(
-                "package require", 3, args.len(), USAGE,
+                "package require",
+                3,
+                args.len(),
+                USAGE,
             ));
         }
         let version = args[4].as_str();
@@ -486,8 +519,7 @@ fn pkg_require_core_final(
         };
         if !some_requirement_satisfied(&havei, reqs) {
             set_error_code(interp, ec::TCL_PACKAGE_VERSIONCONFLICT);
-            let mut msg =
-                format!("version conflict for package \"{name}\": have {have}, need");
+            let mut msg = format!("version conflict for package \"{name}\": have {have}, need");
             msg.push_str(&requirements_to_result(reqs));
             return Err(Error::runtime(msg, ErrorCode::Generic));
         }
@@ -508,9 +540,8 @@ fn select_package(
     // 循环依赖（clientData 在册 = 本包正在 provide 中，tclPkg.c:663）。
     if let Some(vip) = interp.pkg.package_inprogress.get(name).cloned() {
         set_error_code(interp, ec::TCL_PACKAGE_CIRCULARITY);
-        let mut msg = format!(
-            "circular package dependency: attempt to provide {name} {vip} requires {name}"
-        );
+        let mut msg =
+            format!("circular package dependency: attempt to provide {name} {vip} requires {name}");
         msg.push_str(&requirements_to_result(reqs));
         return Err(Error::runtime(msg, ErrorCode::Generic));
     }
@@ -527,7 +558,10 @@ fn select_package(
             if !reqs.is_empty() && !some_requirement_satisfied(&vi, reqs) {
                 continue;
             }
-            if best.as_ref().map_or(true, |(cur, _)| compare_versions(&vi, cur).0 > 0) {
+            if best
+                .as_ref()
+                .map_or(true, |(cur, _)| compare_versions(&vi, cur).0 > 0)
+            {
                 best = Some((vi.clone(), ver.clone()));
             }
             if stable
@@ -762,14 +796,18 @@ fn pkg_unknown_finish(
 fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || args.len() > 4 {
         return Err(Error::wrong_args_with_usage(
-            "package provide", 3, args.len(), "package ?version?",
+            "package provide",
+            3,
+            args.len(),
+            "package ?version?",
         ));
     }
     let name = args[2].as_str();
     if args.len() == 3 {
         // 查询：在册版本或空（C:1305-1313）。
         return Ok(interp
-            .pkg.packages
+            .pkg
+            .packages
             .get(name)
             .map(|v| Value::from_str(v))
             .unwrap_or_else(Value::empty));
@@ -791,7 +829,10 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Ok(Value::empty());
         }
     }
-    interp.pkg.packages.insert(name.to_string(), version.to_string());
+    interp
+        .pkg
+        .packages
+        .insert(name.to_string(), version.to_string());
     Ok(Value::empty())
 }
 
@@ -802,14 +843,20 @@ fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const USAGE: &str = "?-exact? package ?requirement ...?";
     if args.len() < 3 {
         return Err(Error::wrong_args_with_usage(
-            "package present", 3, args.len(), USAGE,
+            "package present",
+            3,
+            args.len(),
+            USAGE,
         ));
     }
     let argv2 = args[2].as_str();
     let exact = argv2 == "-exact";
     if exact && args.len() != 5 {
         return Err(Error::wrong_args_with_usage(
-            "package present", 3, args.len(), USAGE,
+            "package present",
+            3,
+            args.len(),
+            USAGE,
         ));
     }
     let name: &str = if exact { args[3].as_str() } else { argv2 };
@@ -835,9 +882,8 @@ fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         for r in &args[3..] {
             req_check(interp, r.as_str())?;
         }
-        args.get(3).and_then(|v| {
-            check_version(v.as_str()).map(|_| v.as_str().to_string())
-        })
+        args.get(3)
+            .and_then(|v| check_version(v.as_str()).map(|_| v.as_str().to_string()))
     };
     set_error_code(interp, &ec::lookup_package(name));
     Err(Error::runtime(
@@ -855,7 +901,10 @@ fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || args.len() > 5 {
         return Err(Error::wrong_args_with_usage(
-            "package ifneeded", 4, args.len(), "package version ?script?",
+            "package ifneeded",
+            4,
+            args.len(),
+            "package version ?script?",
         ));
     }
     let name = args[2].as_str().to_string();
@@ -886,7 +935,8 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 查询：无此包 → 空；版本等值扫描（C:1180 同形）。
         let vi = check_version(&version).map(|(v, _)| v);
         Ok(interp
-            .pkg.packages_ifneeded
+            .pkg
+            .packages_ifneeded
             .get(&name)
             .and_then(|entries| {
                 entries
@@ -910,7 +960,10 @@ fn version_matches(v: &str, vi: &Option<Vec<i64>>, version: &str) -> bool {
 fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 3 {
         return Err(Error::wrong_args_with_usage(
-            "package unknown", 2, args.len(), "?command?",
+            "package unknown",
+            2,
+            args.len(),
+            "?command?",
         ));
     }
     if args.len() == 3 {
@@ -923,7 +976,8 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(Value::empty())
     } else {
         Ok(interp
-            .pkg.package_unknown_handler
+            .pkg
+            .package_unknown_handler
             .as_deref()
             .map(Value::from_str)
             .unwrap_or_else(Value::empty))
@@ -935,7 +989,10 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_prefer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 3 {
         return Err(Error::wrong_args_with_usage(
-            "package prefer", 2, args.len(), "?latest|stable?",
+            "package prefer",
+            2,
+            args.len(),
+            "?latest|stable?",
         ));
     }
     if args.len() == 3 {
@@ -948,7 +1005,11 @@ fn pkg_prefer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
         // 数值序 latest=0 < stable=1：仅下移采纳。
-        let cur = if interp.pkg.package_prefer == "latest" { 0 } else { 1 };
+        let cur = if interp.pkg.package_prefer == "latest" {
+            0
+        } else {
+            1
+        };
         let new = if pref == "latest" { 0 } else { 1 };
         if new < cur {
             interp.pkg.package_prefer = pref.to_string();
@@ -974,11 +1035,15 @@ fn pkg_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args_with_usage(
-            "package names", 2, args.len(), "",
+            "package names",
+            2,
+            args.len(),
+            "",
         ));
     }
     let mut names: Vec<String> = interp
-        .pkg.packages
+        .pkg
+        .packages
         .keys()
         .cloned()
         .chain(interp.pkg.packages_ifneeded.keys().cloned())
@@ -995,12 +1060,16 @@ fn pkg_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
         return Err(Error::wrong_args_with_usage(
-            "package versions", 3, args.len(), "package",
+            "package versions",
+            3,
+            args.len(),
+            "package",
         ));
     }
     let name = args[2].as_str();
     let vers: Vec<Value> = interp
-        .pkg.packages_ifneeded
+        .pkg
+        .packages_ifneeded
         .get(name)
         .map(|entries| entries.iter().map(|(v, _, _)| Value::from_str(v)).collect())
         .unwrap_or_default();
@@ -1012,12 +1081,16 @@ fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
         return Err(Error::wrong_args_with_usage(
-            "package files", 3, args.len(), "package",
+            "package files",
+            3,
+            args.len(),
+            "package",
         ));
     }
     let name = args[2].as_str();
     let files: Vec<Value> = interp
-        .pkg.package_files
+        .pkg
+        .package_files
         .get(name)
         .map(|fs| fs.iter().map(|f| Value::from_str(f)).collect())
         .unwrap_or_default();
@@ -1028,7 +1101,10 @@ fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_vcompare(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 4 {
         return Err(Error::wrong_args_with_usage(
-            "package vcompare", 4, args.len(), "version1 version2",
+            "package vcompare",
+            4,
+            args.len(),
+            "version1 version2",
         ));
     }
     let ia = ver_check(interp, args[2].as_str())?.0;
@@ -1040,7 +1116,10 @@ fn pkg_vcompare(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn pkg_vsatisfies(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 {
         return Err(Error::wrong_args_with_usage(
-            "package vsatisfies", 4, args.len(), "version ?requirement ...?",
+            "package vsatisfies",
+            4,
+            args.len(),
+            "version ?requirement ...?",
         ));
     }
     let havei = ver_check(interp, args[2].as_str())?.0;
@@ -1129,7 +1208,11 @@ fn commit_package_files(interp: &mut Interp, name: &str, script: Option<&str>) {
     if let Some(script) = script {
         files.push(extract_script_file(script));
     }
-    let entry = interp.pkg.package_files.entry(name.to_string()).or_default();
+    let entry = interp
+        .pkg
+        .package_files
+        .entry(name.to_string())
+        .or_default();
     for f in files {
         if !entry.contains(&f) {
             entry.push(f);

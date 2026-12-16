@@ -117,7 +117,10 @@ fn main() {
         .iter()
         .find(|a| {
             !a.starts_with("--")
-                && script_arg.as_deref().map(|path| path != a.as_str()).unwrap_or(true)
+                && script_arg
+                    .as_deref()
+                    .map(|path| path != a.as_str())
+                    .unwrap_or(true)
         })
         .cloned()
         .unwrap_or_else(|| "tk-demo.png".to_string());

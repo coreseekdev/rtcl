@@ -40,77 +40,77 @@ pub enum CmdId {
     // === Standard library (0..127) ==========================================
 
     // -- Language commands (complex, still need interp callback) --------------
-    Foreach   =  0,
-    Switch    =  1,
-    Try       =  2,
-    Catch     =  3,
-    Proc      =  4,
-    Rename    =  5,
-    Eval      =  6,
-    Apply     =  7,
-    Uplevel   =  8,
-    Upvar     =  9,
-    Global    = 10,
-    Unset     = 11,
-    Subst     = 12,
-    Info      = 13,
-    Error     = 14,
-    Tailcall  = 15,
-    Append    = 16,
+    Foreach = 0,
+    Switch = 1,
+    Try = 2,
+    Catch = 3,
+    Proc = 4,
+    Rename = 5,
+    Eval = 6,
+    Apply = 7,
+    Uplevel = 8,
+    Upvar = 9,
+    Global = 10,
+    Unset = 11,
+    Subst = 12,
+    Info = 13,
+    Error = 14,
+    Tailcall = 15,
+    Append = 16,
     // -- Standard data-manipulation commands ----------------------------------
     StringCmd = 32,
-    List      = 33,
-    Llength   = 34,
-    Lindex    = 35,
-    Lappend   = 36,
-    Lrange    = 37,
-    Lsearch   = 38,
-    Lsort     = 39,
-    Linsert   = 40,
-    Lreplace  = 41,
-    Lassign   = 42,
-    Lrepeat   = 43,
-    Lreverse  = 44,
-    Concat    = 45,
-    Split     = 46,
-    Join      = 47,
-    Lmap      = 48,
-    Lset      = 49,
-    Dict      = 50,
-    Array     = 51,
-    Format    = 52,
-    Scan      = 53,
-    Range     = 54,
-    Time      = 55,
-    Timerate  = 56,
-    Clock     = 57,
-    Package   = 58,
+    List = 33,
+    Llength = 34,
+    Lindex = 35,
+    Lappend = 36,
+    Lrange = 37,
+    Lsearch = 38,
+    Lsort = 39,
+    Linsert = 40,
+    Lreplace = 41,
+    Lassign = 42,
+    Lrepeat = 43,
+    Lreverse = 44,
+    Concat = 45,
+    Split = 46,
+    Join = 47,
+    Lmap = 48,
+    Lset = 49,
+    Dict = 50,
+    Array = 51,
+    Format = 52,
+    Scan = 53,
+    Range = 54,
+    Time = 55,
+    Timerate = 56,
+    Clock = 57,
+    Package = 58,
 
     // === Extension / platform (128..) =======================================
-    Puts        = 128,
-    Source      = 129,
-    File        = 130,
-    Glob        = 131,
-    Regexp      = 132,
-    Regsub      = 133,
+    Puts = 128,
+    Source = 129,
+    File = 130,
+    Glob = 131,
+    Regexp = 132,
+    Regsub = 133,
     Disassemble = 134,
-    Open        = 135,
-    Close       = 136,
-    Read        = 137,
-    Gets        = 138,
-    Seek        = 139,
-    Tell        = 140,
-    Eof         = 141,
-    Flush       = 142,
-    Fconfigure  = 143,
-    Pid         = 144,
-    Exec        = 145,
-    Namespace   = 59,
-    Variable    = 60,
-    After       = 61,
-    Vwait       = 62,
-    Update      = 63,
-    InterpCmd   = 64,
+    Open = 135,
+    Close = 136,
+    Read = 137,
+    Gets = 138,
+    Seek = 139,
+    Tell = 140,
+    Eof = 141,
+    Flush = 142,
+    Fconfigure = 143,
+    Pid = 144,
+    Exec = 145,
+    Namespace = 59,
+    Variable = 60,
+    After = 61,
+    Vwait = 62,
+    Update = 63,
+    InterpCmd = 64,
 }
 
 impl CmdId {
@@ -123,75 +123,75 @@ impl CmdId {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             // -- Standard library ---
-            "foreach"     => Self::Foreach,
-            "switch"      => Self::Switch,
-            "try"         => Self::Try,
-            "catch"       => Self::Catch,
-            "proc"        => Self::Proc,
-            "rename"      => Self::Rename,
-            "eval"        => Self::Eval,
-            "apply"       => Self::Apply,
-            "uplevel"     => Self::Uplevel,
-            "upvar"       => Self::Upvar,
-            "global"      => Self::Global,
-            "unset"       => Self::Unset,
-            "subst"       => Self::Subst,
-            "info"        => Self::Info,
-            "error"       => Self::Error,
-            "tailcall"    => Self::Tailcall,
-            "append"      => Self::Append,
-            "string"      => Self::StringCmd,
-            "list"        => Self::List,
-            "llength"     => Self::Llength,
-            "lindex"      => Self::Lindex,
-            "lappend"     => Self::Lappend,
-            "lrange"      => Self::Lrange,
-            "lsearch"     => Self::Lsearch,
-            "lsort"       => Self::Lsort,
-            "linsert"     => Self::Linsert,
-            "lreplace"    => Self::Lreplace,
-            "lassign"     => Self::Lassign,
-            "lrepeat"     => Self::Lrepeat,
-            "lreverse"    => Self::Lreverse,
-            "concat"      => Self::Concat,
-            "split"       => Self::Split,
-            "join"        => Self::Join,
-            "lmap"        => Self::Lmap,
-            "lset"        => Self::Lset,
-            "dict"        => Self::Dict,
-            "array"       => Self::Array,
-            "format"      => Self::Format,
-            "scan"        => Self::Scan,
-            "range"       => Self::Range,
-            "time"        => Self::Time,
-            "timerate"    => Self::Timerate,
-            "clock"       => Self::Clock,
-            "package"     => Self::Package,
+            "foreach" => Self::Foreach,
+            "switch" => Self::Switch,
+            "try" => Self::Try,
+            "catch" => Self::Catch,
+            "proc" => Self::Proc,
+            "rename" => Self::Rename,
+            "eval" => Self::Eval,
+            "apply" => Self::Apply,
+            "uplevel" => Self::Uplevel,
+            "upvar" => Self::Upvar,
+            "global" => Self::Global,
+            "unset" => Self::Unset,
+            "subst" => Self::Subst,
+            "info" => Self::Info,
+            "error" => Self::Error,
+            "tailcall" => Self::Tailcall,
+            "append" => Self::Append,
+            "string" => Self::StringCmd,
+            "list" => Self::List,
+            "llength" => Self::Llength,
+            "lindex" => Self::Lindex,
+            "lappend" => Self::Lappend,
+            "lrange" => Self::Lrange,
+            "lsearch" => Self::Lsearch,
+            "lsort" => Self::Lsort,
+            "linsert" => Self::Linsert,
+            "lreplace" => Self::Lreplace,
+            "lassign" => Self::Lassign,
+            "lrepeat" => Self::Lrepeat,
+            "lreverse" => Self::Lreverse,
+            "concat" => Self::Concat,
+            "split" => Self::Split,
+            "join" => Self::Join,
+            "lmap" => Self::Lmap,
+            "lset" => Self::Lset,
+            "dict" => Self::Dict,
+            "array" => Self::Array,
+            "format" => Self::Format,
+            "scan" => Self::Scan,
+            "range" => Self::Range,
+            "time" => Self::Time,
+            "timerate" => Self::Timerate,
+            "clock" => Self::Clock,
+            "package" => Self::Package,
             // -- Extension / platform ---
-            "puts"        => Self::Puts,
-            "source"      => Self::Source,
-            "file"        => Self::File,
-            "glob"        => Self::Glob,
-            "regexp"      => Self::Regexp,
-            "regsub"      => Self::Regsub,
+            "puts" => Self::Puts,
+            "source" => Self::Source,
+            "file" => Self::File,
+            "glob" => Self::Glob,
+            "regexp" => Self::Regexp,
+            "regsub" => Self::Regsub,
             "disassemble" => Self::Disassemble,
-            "open"        => Self::Open,
-            "close"       => Self::Close,
-            "read"        => Self::Read,
-            "gets"        => Self::Gets,
-            "seek"        => Self::Seek,
-            "tell"        => Self::Tell,
-            "eof"         => Self::Eof,
-            "flush"       => Self::Flush,
-            "fconfigure"  => Self::Fconfigure,
-            "pid"         => Self::Pid,
-            "exec"        => Self::Exec,
-            "namespace"   => Self::Namespace,
-            "variable"    => Self::Variable,
-            "after"       => Self::After,
-            "vwait"       => Self::Vwait,
-            "update"      => Self::Update,
-            "interp"      => Self::InterpCmd,
+            "open" => Self::Open,
+            "close" => Self::Close,
+            "read" => Self::Read,
+            "gets" => Self::Gets,
+            "seek" => Self::Seek,
+            "tell" => Self::Tell,
+            "eof" => Self::Eof,
+            "flush" => Self::Flush,
+            "fconfigure" => Self::Fconfigure,
+            "pid" => Self::Pid,
+            "exec" => Self::Exec,
+            "namespace" => Self::Namespace,
+            "variable" => Self::Variable,
+            "after" => Self::After,
+            "vwait" => Self::Vwait,
+            "update" => Self::Update,
+            "interp" => Self::InterpCmd,
             _ => return None,
         })
     }
@@ -205,7 +205,6 @@ impl CmdId {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpCode {
     // ── Stack manipulation ──────────────────────────────────────────────────
-
     /// Push a constant from the constant pool.
     PushConst(u16),
 
@@ -237,7 +236,6 @@ pub enum OpCode {
     //
     // Name indices point into the constant pool.  At runtime the VM resolves
     // through the scope chain: local frame → upvar links → namespace → global.
-
     /// Load a variable by name (constant-pool index; u32 — the pool
     /// wide path, D2 第二步消 C55).
     /// Resolves through the current scope chain.
@@ -320,7 +318,6 @@ pub enum OpCode {
     VarExists(u16),
 
     // ── Scope / namespace ───────────────────────────────────────────────────
-
     /// Push a new call frame.  Operand = number of local slots to reserve.
     PushFrame(u16),
 
@@ -329,14 +326,17 @@ pub enum OpCode {
 
     /// `upvar`: link the call-frame slot `dst` (u16) to the variable named
     /// by constant-pool index `src` (u16) in the frame `level` levels up.
-    UpVar { level: u16, src: u16, dst: u16 },
+    UpVar {
+        level: u16,
+        src: u16,
+        dst: u16,
+    },
 
     /// Declare a local name as referring to the global variable of the same
     /// name (constant-pool index).
     Global(u16),
 
     // ── Control flow ────────────────────────────────────────────────────────
-
     /// Unconditional jump (absolute instruction offset).
     Jump(u32),
 
@@ -352,16 +352,21 @@ pub enum OpCode {
     // `LoopExit` pops it.  When the VM encounters a `Break` / `Continue`
     // opcode (or catches the corresponding error from `EvalScript`), it
     // reads the top of the loop stack to find the correct jump target.
-
     /// Enter a loop context.
     /// `cont` = continue target (PC), `brk` = break target (PC).
-    LoopEnter { cont: u32, brk: u32 },
+    LoopEnter {
+        cont: u32,
+        brk: u32,
+    },
     /// X13/for-6.17：条件域 **pc 范围**声明（紧随 LoopEnter，patch_loop_cond
     /// 补真值）——条件位 raise 的 break/continue 外传（体/next 位信号归
     /// 本循环消费）。范围法不经区域栈（Cond 区整迭代存活会把体位信号
     /// 误路由——leaktest3 钉形），运行期查 LoopFrame.cond_start/end 与
     /// st.pc。
-    LoopCond { start: u32, end: u32 },
+    LoopCond {
+        start: u32,
+        end: u32,
+    },
 
     /// Leave a loop context.
     LoopExit,
@@ -375,17 +380,23 @@ pub enum OpCode {
     // frame (`cont`/`brk` patched to the ForeachNext/ForeachEnd PCs), so
     // compiled `Break`/`Continue` and error-form signals route through
     // the ordinary loop machinery.
-
     /// Pop the group data lists, strict-parse them, push the foreach
     /// frame + loop frame, bind iteration 0 and fall into the body — or
     /// jump straight to `end` when every list is too short to iterate.
     /// Operand indexes [`ByteCode::foreach_infos`].
-    ForeachStart { info: u32, next: u32, end: u32 },
+    ForeachStart {
+        info: u32,
+        next: u32,
+        end: u32,
+    },
 
     /// Advance to the next iteration: done → fall through to the closing
     /// [`OpCode::ForeachEnd`]; otherwise bind the new index's values and
     /// jump to `body` (a [`OpCode::BodyMark`]).
-    ForeachNext { info: u32, body: u32 },
+    ForeachNext {
+        info: u32,
+        body: u32,
+    },
 
     /// lmap only: pop the body's result into the foreach frame's
     /// collected list (foreach compiles a plain `Pop` instead).
@@ -407,7 +418,6 @@ pub enum OpCode {
     Continue,
 
     // ── Return / exit ───────────────────────────────────────────────────────
-
     /// Return from the current proc with TOS as the value.
     Return,
 
@@ -418,7 +428,6 @@ pub enum OpCode {
     Exit(i32),
 
     // ── Arithmetic ──────────────────────────────────────────────────────────
-
     Add,
     Sub,
     /// `lappend <literal-var> <value>` folded: append the stack value to
@@ -504,7 +513,6 @@ pub enum OpCode {
     Neg,
 
     // ── Comparison ──────────────────────────────────────────────────────────
-
     Eq,
     Ne,
     Lt,
@@ -515,13 +523,11 @@ pub enum OpCode {
     StrNe,
 
     // ── Logical ─────────────────────────────────────────────────────────────
-
     And,
     Or,
     Not,
 
     // ── Bitwise ─────────────────────────────────────────────────────────────
-
     BitAnd,
     BitOr,
     BitXor,
@@ -530,7 +536,6 @@ pub enum OpCode {
     Shr,
 
     // ── String / List primitives ────────────────────────────────────────────
-
     /// Concatenate the top `n` stack values into a string.
     Concat(u16),
 
@@ -560,37 +565,51 @@ pub enum OpCode {
     ExpandMark,
 
     // ── Command calls ───────────────────────────────────────────────────────
-
     /// **Call** — invoke a built-in command by numeric [`CmdId`].
     ///
     /// `cmd_id` indexes the interpreter's unified command table.
     /// `argc` arguments (including the command name itself) are on the
     /// stack (u32 — wide argc, D2 第二步消 C55).
-    Call { cmd_id: u16, argc: u32 },
+    Call {
+        cmd_id: u16,
+        argc: u32,
+    },
 
     /// **CallExpand** — like `Call`, but the argument list may contain
     /// `{*}` expanded elements.  `argc` is the *compile-time* word count;
     /// the actual argument count is determined at runtime by tracking
     /// preceding `ExpandList` ops.
-    CallExpand { cmd_id: u16, argc: u32 },
+    CallExpand {
+        cmd_id: u16,
+        argc: u32,
+    },
 
     /// **DynCall** — dynamic command invocation.
     ///
     /// The command name is the *first* of `argc` values on the stack.
-    DynCall { argc: u32 },
+    DynCall {
+        argc: u32,
+    },
 
     /// **DynCallExpand** — dynamic call with `{*}` expansion.
-    DynCallExpand { argc: u32 },
+    DynCallExpand {
+        argc: u32,
+    },
 
     /// Call a user-defined proc by ID.
-    CallProc { proc_id: u16, argc: u16 },
+    CallProc {
+        proc_id: u16,
+        argc: u16,
+    },
 
     /// Tail-call a user-defined proc — reuses the current call frame
     /// instead of pushing a new one.
-    TailCallProc { proc_id: u16, argc: u16 },
+    TailCallProc {
+        proc_id: u16,
+        argc: u16,
+    },
 
     // ── Special ─────────────────────────────────────────────────────────────
-
     /// Evaluate TOS as a Tcl script.
     EvalScript,
 
@@ -606,7 +625,6 @@ pub enum OpCode {
     CatchEnd,
 
     // ── Debug / meta ────────────────────────────────────────────────────────
-
     /// Source-line annotation (for error messages).
     Line(u32),
 
@@ -731,7 +749,10 @@ pub enum OpCode {
 
     /// Fusion of `[SubEnd, Call { cmd_id, argc }]` — the cached-builtin
     /// twin of [`OpCode::SubEndDynCall`].
-    SubEndCall { cmd_id: u16, argc: u16 },
+    SubEndCall {
+        cmd_id: u16,
+        argc: u16,
+    },
 
     /// Fusion of `[SubEnd, Add]` — close the bracket region, then add the
     /// two stack operands.
@@ -793,7 +814,6 @@ pub enum OpCode {
     // 逐字节同形——中段插入会平移既有 op 的 tag，改写热径 match 决策
     // 树的形状（micro 矩阵 +2-5% 指令数漂移的定位与修复，BASELINE 深
     // 水区节有完整记录）。
-
     /// Statement-window `incr var [script]`: the bracket's result is the
     /// increment amount, left ON THE STACK by `SubEnd`.  Pop it, increment
     /// the name-keyed variable, push the new value (incr's result).

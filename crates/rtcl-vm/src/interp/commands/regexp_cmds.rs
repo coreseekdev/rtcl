@@ -4,16 +4,16 @@
     allow(dead_code, unused_imports)
 )]
 
+use super::list::strict_list;
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
-use super::list::strict_list;
 use crate::value::Value;
 
+use crate::interp::error_code as ec;
 #[cfg(feature = "regexp")]
 use regex::Regex;
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
 use regex_lite::Regex;
-use crate::interp::error_code as ec;
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 /// Escape regex metacharacters (for Tcl's `***=` literal prefix).
@@ -258,9 +258,7 @@ fn are_escape_end(b: &[u8], i: usize) -> std::result::Result<usize, (&'static st
             if esc.is_ascii_alphanumeric() && !esc.is_ascii_digit() {
                 // 8.6.17：`\z` 不是合法转义（\Z 才是串尾）；字符入口
                 // 转义含 \a（bell）、\b（backspace）、\B（反斜杠）。
-                if esc == b'z'
-                    || !b"adDsSwWbBAZzmMyYCNceNntrfve".contains(&esc)
-                {
+                if esc == b'z' || !b"adDsSwWbBAZzmMyYCNceNntrfve".contains(&esc) {
                     return Err(err());
                 }
             }
@@ -326,13 +324,10 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                                 ));
                             }
                         } else {
-                            let valid_backref =
-                                !overflow && val <= groups_closed;
+                            let valid_backref = !overflow && val <= groups_closed;
                             // 非反向引用的多位数：按最多 3 位八进制 +
                             // 余字面；以 8/9 开头则无八进制数字 → invalid。
-                            if !valid_backref
-                                && !(b'0'..=b'7').contains(&run[0])
-                            {
+                            if !valid_backref && !(b'0'..=b'7').contains(&run[0]) {
                                 return Some((
                                     "REG_EESCAPE",
                                     "invalid escape \\ sequence".to_string(),
@@ -367,10 +362,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                         if let Some(rel) = b[j + 2..].windows(2).position(|w| w == b":]") {
                             let name = String::from_utf8_lossy(&b[j + 2..j + 2 + rel]);
                             if !POSIX_CLASSES.contains(&name.as_ref()) {
-                                return Some((
-                                    "REG_ECTYPE",
-                                    "invalid character class".to_string(),
-                                ));
+                                return Some(("REG_ECTYPE", "invalid character class".to_string()));
                             }
                             j += 2 + rel + 2;
                             continue;
@@ -407,10 +399,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                     }
                 }
                 if !closed {
-                    return Some((
-                        "REG_EBRACK",
-                        "brackets [] not balanced".to_string(),
-                    ));
+                    return Some(("REG_EBRACK", "brackets [] not balanced".to_string()));
                 }
                 i = j;
                 prev = ArePrev::Operand;
@@ -424,10 +413,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                     && (b[i + 2] == b'<' || b[i + 2] == b'=' || b[i + 2] == b'!')
                 {
                     if b[i + 2] == b'<' {
-                        return Some((
-                            "REG_BADRPT",
-                            "quantifier operand invalid".to_string(),
-                        ));
+                        return Some(("REG_BADRPT", "quantifier operand invalid".to_string()));
                     }
                 }
                 paren_stack.push(b.get(i + 1) != Some(&b'?'));
@@ -437,10 +423,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
             }
             b')' => {
                 if depth == 0 {
-                    return Some((
-                        "REG_EPAREN",
-                        "parentheses () not balanced".to_string(),
-                    ));
+                    return Some(("REG_EPAREN", "parentheses () not balanced".to_string()));
                 }
                 depth -= 1;
                 if paren_stack.pop().unwrap_or(false) {
@@ -454,12 +437,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                     prev = ArePrev::Quant;
                     i += 1;
                 }
-                _ => {
-                    return Some((
-                        "REG_BADRPT",
-                        "quantifier operand invalid".to_string(),
-                    ))
-                }
+                _ => return Some(("REG_BADRPT", "quantifier operand invalid".to_string())),
             },
             b'?' => match prev {
                 ArePrev::Operand => {
@@ -472,15 +450,14 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                 }
                 // `(?:`, `(?i`, `(?=` — group syntax, not a quantifier.
                 ArePrev::None if i > 0 && b[i - 1] == b'(' => {
-                    i += if i + 1 < b.len() && b[i + 1] == b':' { 2 } else { 1 };
+                    i += if i + 1 < b.len() && b[i + 1] == b':' {
+                        2
+                    } else {
+                        1
+                    };
                     continue;
                 }
-                _ => {
-                    return Some((
-                        "REG_BADRPT",
-                        "quantifier operand invalid".to_string(),
-                    ))
-                }
+                _ => return Some(("REG_BADRPT", "quantifier operand invalid".to_string())),
             },
             b'{' if prev == ArePrev::Operand => {
                 // Bound `{m}` `{m,}` `{m,n}` `{,n}`: well-formed bounds
@@ -513,10 +490,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                 if well_formed && j < b.len() && b[j] == b'}' {
                     if let Some(nv) = n {
                         if m > nv {
-                            return Some((
-                                "REG_BADBR",
-                                "invalid repetition count(s)".to_string(),
-                            ));
+                            return Some(("REG_BADBR", "invalid repetition count(s)".to_string()));
                         }
                     }
                     i = j + 1;
@@ -539,10 +513,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
         }
     }
     if depth > 0 {
-        return Some((
-            "REG_EPAREN",
-            "parentheses () not balanced".to_string(),
-        ));
+        return Some(("REG_EPAREN", "parentheses () not balanced".to_string()));
     }
     None
 }
@@ -567,7 +538,9 @@ pub(crate) fn compile_engine_tc(
         return Ok(Engine::Literal(Box::new(LiteralPat {
             text,
             icase: nocase,
-            fallback: Box::new(compile_real(interp, pattern, nocase, expanded, lineanchor, linestop)?),
+            fallback: Box::new(compile_real(
+                interp, pattern, nocase, expanded, lineanchor, linestop,
+            )?),
         })));
     }
     compile_real(interp, pattern, nocase, expanded, lineanchor, linestop)
@@ -593,10 +566,7 @@ fn compile_real(
         ) {
             Ok(prog) => Ok(Engine::Spencer(Box::new(prog))),
             Err(e) => {
-                super::list::set_error_code(
-                    interp,
-                    &ec::regexp(&e.code, &e.message),
-                );
+                super::list::set_error_code(interp, &ec::regexp(&e.code, &e.message));
                 Err(format!(
                     "cannot compile regular expression pattern: {}",
                     e.message
@@ -626,9 +596,12 @@ fn literal_text(pattern: &str, nocase: bool, expanded: bool) -> Option<String> {
     if expanded || (nocase && !pattern.is_ascii()) {
         return None;
     }
-    let plain = !pattern
-        .chars()
-        .any(|c| matches!(c, '\\' | '.' | '[' | ']' | '{' | '}' | '(' | ')' | '*' | '+' | '?' | '^' | '$' | '|'));
+    let plain = !pattern.chars().any(|c| {
+        matches!(
+            c,
+            '\\' | '.' | '[' | ']' | '{' | '}' | '(' | ')' | '*' | '+' | '?' | '^' | '$' | '|'
+        )
+    });
     plain.then(|| pattern.to_string())
 }
 
@@ -721,7 +694,9 @@ pub(crate) fn compile_engine_cached(
     let flags = flag_bits(nocase, expanded, lineanchor, linestop);
     let hit = ENGINES.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let at = cache.iter().position(|(p, f, _)| *f == flags && p == pattern)?;
+        let at = cache
+            .iter()
+            .position(|(p, f, _)| *f == flags && p == pattern)?;
         let hit = cache[at].2.clone();
         // The most recently used first, and dropped last.
         cache.swap(0, at);
@@ -783,10 +758,18 @@ pub(crate) fn build_pattern(
         None => pattern.to_string(),
     };
     let mut prefix = String::new();
-    if nocase { prefix.push_str("(?i)"); }
-    if expanded { prefix.push_str("(?x)"); }
-    if lineanchor { prefix.push_str("(?m)"); }
-    if !linestop { prefix.push_str("(?s)"); }
+    if nocase {
+        prefix.push_str("(?i)");
+    }
+    if expanded {
+        prefix.push_str("(?x)");
+    }
+    if lineanchor {
+        prefix.push_str("(?m)");
+    }
+    if !linestop {
+        prefix.push_str("(?s)");
+    }
     format!("{}{}", prefix, pattern)
 }
 
@@ -840,7 +823,10 @@ fn literal_find(hay: &str, lit: &LiteralPat) -> Option<std::result::Result<usize
     }
     let first = n[0];
     let mut from = 0;
-    while let Some(at) = h[from..].iter().position(|b| b.eq_ignore_ascii_case(&first)) {
+    while let Some(at) = h[from..]
+        .iter()
+        .position(|b| b.eq_ignore_ascii_case(&first))
+    {
         let at = from + at;
         if h[at..].len() >= n.len() && h[at..at + n.len()].eq_ignore_ascii_case(n) {
             return Some(Ok(at));
@@ -904,9 +890,7 @@ pub(crate) fn compile_engine(
             spencer_options(nocase, expanded, lineanchor, linestop),
         )
         .map(|prog| Engine::Spencer(Box::new(prog)))
-        .map_err(|e| {
-            format!("cannot compile regular expression pattern: {}", e.message)
-        });
+        .map_err(|e| format!("cannot compile regular expression pattern: {}", e.message));
     }
     let (expanded_pattern, needs_bt) = expand_unicode_escapes(pattern);
     let pattern = expanded_pattern.as_str();
@@ -926,10 +910,7 @@ pub(crate) fn compile_engine(
             .map_err(|_| fe.to_string()),
         Ok(re) => {
             let anch = if has_string_anchor(pattern) {
-                Some(
-                    regex::Regex::new(&built.replace("\\A", "^"))
-                        .map_err(|e| e.to_string())?,
-                )
+                Some(regex::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
             } else {
                 None
             };
@@ -1070,9 +1051,7 @@ fn spencer_attempt(
                 full_string[byte_at[from]..].contains(lit.as_str())
             } else {
                 let lc: Vec<char> = lit.chars().collect();
-                chars[from..]
-                    .windows(lc.len())
-                    .any(|w| w == lc.as_slice())
+                chars[from..].windows(lc.len()).any(|w| w == lc.as_slice())
             };
             if !found {
                 return None;
@@ -1148,7 +1127,10 @@ pub(crate) fn engine_attempt(
                 return found;
             }
             // …and then only when the match ends well inside them.
-            let cut = cache.text.as_ref().map_or(0, |(_, byte_at)| byte_at[PREFIX_CHARS]);
+            let cut = cache
+                .text
+                .as_ref()
+                .map_or(0, |(_, byte_at)| byte_at[PREFIX_CHARS]);
             let inside = found
                 .as_ref()
                 .and_then(|g| g.first().and_then(|range| *range))
@@ -1248,10 +1230,7 @@ pub(crate) fn compile_engine(
     let built = build_pattern(pattern, nocase, expanded, lineanchor, linestop);
     let re = regex_lite::Regex::new(&built).map_err(|e| e.to_string())?;
     let anch = if has_string_anchor(pattern) {
-        Some(
-            regex_lite::Regex::new(&built.replace("\\A", "^"))
-                .map_err(|e| e.to_string())?,
-        )
+        Some(regex_lite::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -1266,7 +1245,10 @@ fn check_match_finished(_interp: &mut Interp) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "regexp-spencer", any(feature = "regexp", feature = "regexp-lite")))]
+#[cfg(all(
+    feature = "regexp-spencer",
+    any(feature = "regexp", feature = "regexp-lite")
+))]
 fn check_match_finished(interp: &mut Interp) -> Result<()> {
     if !super::regexp_spencer::take_over_budget() {
         return Ok(());
@@ -1322,7 +1304,10 @@ pub(crate) fn engine_group_count(_eng: &Engine, pattern: &str) -> usize {
 /// 返回 i64；最终由 `wrap_tcl_index` 做 32 位回绕（tclsh 行为）。
 /// （不 gate：regexp-lite-only 构建的 `-start` 路径也用；无 regexp 构建
 /// 由调用方的 cfg 覆盖。）
-#[cfg_attr(not(any(feature = "regexp", feature = "regexp-lite")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "regexp", feature = "regexp-lite")),
+    allow(dead_code)
+)]
 fn parse_index_int(t: &str) -> Option<i64> {
     if t.is_empty() {
         return None;
@@ -1335,17 +1320,18 @@ fn parse_index_int(t: &str) -> Option<i64> {
     if body.is_empty() {
         return None;
     }
-    let (radix, digits) = if let Some(r) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        (16, r)
-    } else if let Some(r) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
-        (8, r)
-    } else if let Some(r) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
-        (2, r)
-    } else if body.len() > 1 && body.starts_with('0') {
-        (8, &body[1..])
-    } else {
-        (10, body)
-    };
+    let (radix, digits) =
+        if let Some(r) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16, r)
+        } else if let Some(r) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+            (8, r)
+        } else if let Some(r) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+            (2, r)
+        } else if body.len() > 1 && body.starts_with('0') {
+            (8, &body[1..])
+        } else {
+            (10, body)
+        };
     if digits.is_empty() {
         return None;
     }
@@ -1441,10 +1427,7 @@ fn char_to_byte(s: &str, ci: usize) -> usize {
     if s.is_ascii() {
         return ci.min(s.len());
     }
-    s.char_indices()
-        .nth(ci)
-        .map(|(b, _)| b)
-        .unwrap_or(s.len())
+    s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len())
 }
 
 /// The length of `s` in characters.
@@ -1485,7 +1468,9 @@ impl CachedEngine {
         if let Engine::Spencer(prog) = &self.engine {
             let mut matcher = matcher_take(Some(self.serial))
                 .unwrap_or_else(|| super::regexp_spencer::matcher::Matcher::new(prog));
-            let found = matcher.find(prog, &s.chars().collect::<Vec<_>>(), 0, 0).is_some();
+            let found = matcher
+                .find(prog, &s.chars().collect::<Vec<_>>(), 0, 0)
+                .is_some();
             matcher_give_back(Some(self.serial), matcher);
             return found;
         }
@@ -1529,13 +1514,19 @@ type GroupRanges = Vec<Option<(usize, usize)>>;
 
 #[cfg(feature = "regexp")]
 fn regex_caps_at(re: &Regex, text: &str, start: usize) -> Option<GroupRanges> {
-    re.captures_at(text, start)
-        .map(|caps| (0..caps.len()).map(|j| caps.get(j).map(|m| (m.start(), m.end()))).collect())
+    re.captures_at(text, start).map(|caps| {
+        (0..caps.len())
+            .map(|j| caps.get(j).map(|m| (m.start(), m.end())))
+            .collect()
+    })
 }
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
 fn regex_caps_at(re: &Regex, text: &str, start: usize) -> Option<GroupRanges> {
-    re.captures_at(text, start)
-        .map(|caps| (0..caps.len()).map(|j| caps.get(j).map(|m| (m.start(), m.end()))).collect())
+    re.captures_at(text, start).map(|caps| {
+        (0..caps.len())
+            .map(|j| caps.get(j).map(|m| (m.start(), m.end())))
+            .collect()
+    })
 }
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
@@ -1554,8 +1545,14 @@ fn has_string_anchor(pat: &str) -> bool {
                 }
                 i += 2;
             }
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
@@ -1643,8 +1640,14 @@ fn count_groups(pat: &str) -> usize {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             b'(' if !in_class => {
                 if b.get(i + 1) != Some(&b'?') {
                     n += 1;
@@ -1690,8 +1693,14 @@ fn pattern_is_nonposix(pat: &str, nongreedy: bool) -> bool {
                 }
                 i += 2;
             }
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             b'(' if !in_class && b.get(i + 1) == Some(&b'?') => return true,
             _ => i += 1,
         }
@@ -1715,12 +1724,16 @@ fn pattern_has_lookahead(pat: &str) -> bool {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             b'(' if !in_class => {
-                if b.get(i + 1) == Some(&b'?')
-                    && matches!(b.get(i + 2), Some(b'=') | Some(b'!'))
-                {
+                if b.get(i + 1) == Some(&b'?') && matches!(b.get(i + 2), Some(b'=') | Some(b'!')) {
                     return true;
                 }
                 i += 1;
@@ -1789,9 +1802,18 @@ fn pattern_has_upbotch(pat: &str) -> bool {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
-            b'(' if !in_class => { depth += 1; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
+            b'(' if !in_class => {
+                depth += 1;
+                i += 1;
+            }
             b')' if !in_class => {
                 if depth == 0 {
                     return true;
@@ -2077,9 +2099,7 @@ fn about_lex(pat: &str) -> AboutLex {
                             continue;
                         }
                     }
-                    if e == b'(' && b.get(i + 2) == Some(&b'\\')
-                        && b.get(i + 3) == Some(&b')')
-                    {
+                    if e == b'(' && b.get(i + 2) == Some(&b'\\') && b.get(i + 3) == Some(&b')') {
                         out.unspec = true;
                     }
                     i += 2;
@@ -2124,11 +2144,7 @@ fn about_lex(pat: &str) -> AboutLex {
             }
             b'|' if !bre => {
                 let next = b.get(i + 1).copied();
-                if !prev_atom
-                    || next.is_none()
-                    || next == Some(b'|')
-                    || next == Some(b')')
-                {
+                if !prev_atom || next.is_none() || next == Some(b'|') || next == Some(b')') {
                     out.unspec = true;
                 }
                 i += 1;
@@ -2146,7 +2162,10 @@ fn about_lex(pat: &str) -> AboutLex {
 /// -about 的 REG_UEMPTYMATCH / REG_UIMPOSSIBLE / REG_USHORTEST：
 /// 用 Spencer parser 重新解析获得 subre 树（与命令实际引擎无关）。
 /// 返回 (可空, 不可命中, 根偏好 SHORTER, 类内范围, 生效 Options)。
-#[cfg(all(feature = "regexp-spencer", any(feature = "regexp", feature = "regexp-lite")))]
+#[cfg(all(
+    feature = "regexp-spencer",
+    any(feature = "regexp", feature = "regexp-lite")
+))]
 fn engine_about_bits(
     _eng: &Engine,
     pat: &str,
@@ -2175,7 +2194,10 @@ fn engine_about_bits(
     }
 }
 
-#[cfg(all(not(feature = "regexp-spencer"), any(feature = "regexp", feature = "regexp-lite")))]
+#[cfg(all(
+    not(feature = "regexp-spencer"),
+    any(feature = "regexp", feature = "regexp-lite")
+))]
 fn engine_about_bits(
     _eng: &Engine,
     _pat: &str,
@@ -2211,8 +2233,17 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // -n ...` / `-no ...` inside a proc), while the top-level command uses
     // exact option names.
     const REGEXP_OPTS: [&str; 11] = [
-        "-nocase", "-all", "-about", "-inline", "-indices", "-expanded",
-        "-line", "-lineanchor", "-linestop", "-start", "--",
+        "-nocase",
+        "-all",
+        "-about",
+        "-inline",
+        "-indices",
+        "-expanded",
+        "-line",
+        "-lineanchor",
+        "-linestop",
+        "-start",
+        "--",
     ];
     while i < args.len() && args[i].as_str().starts_with('-') {
         let raw_opt = args[i].as_str();
@@ -2232,30 +2263,63 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             raw_opt.to_string()
         };
         match resolved.as_str() {
-            "-nocase" => { nocase = true; i += 1; }
-            "-all" => { all = true; i += 1; }
-            "-about" => { about = true; i += 1; }
-            "-inline" => { inline = true; i += 1; }
-            "-indices" => { indices = true; i += 1; }
-            "-expanded" => { expanded = true; i += 1; }
-            "-line" => { lineanchor = true; linestop = true; i += 1; }
-            "-lineanchor" => { lineanchor = true; i += 1; }
-            "-linestop" => { linestop = true; i += 1; }
+            "-nocase" => {
+                nocase = true;
+                i += 1;
+            }
+            "-all" => {
+                all = true;
+                i += 1;
+            }
+            "-about" => {
+                about = true;
+                i += 1;
+            }
+            "-inline" => {
+                inline = true;
+                i += 1;
+            }
+            "-indices" => {
+                indices = true;
+                i += 1;
+            }
+            "-expanded" => {
+                expanded = true;
+                i += 1;
+            }
+            "-line" => {
+                lineanchor = true;
+                linestop = true;
+                i += 1;
+            }
+            "-lineanchor" => {
+                lineanchor = true;
+                i += 1;
+            }
+            "-linestop" => {
+                linestop = true;
+                i += 1;
+            }
             "-start" => {
                 if i + 1 >= args.len() {
                     return Err(Error::runtime(
-                        "missing argument to \"-start\"", ErrorCode::Generic,
+                        "missing argument to \"-start\"",
+                        ErrorCode::Generic,
                     ));
                 }
                 start_offset = Some(args[i + 1].as_str().to_string());
                 i += 2;
             }
-            "--" => { i += 1; break; }
+            "--" => {
+                i += 1;
+                break;
+            }
             _ => {
                 return Err(Error::runtime(
                     format!(
                         "bad option \"{}\": must be -all, -about, -indices, -inline, \
-                         -expanded, -line, -linestop, -lineanchor, -nocase, -start, or --", raw_opt
+                         -expanded, -line, -linestop, -lineanchor, -nocase, -start, or --",
+                        raw_opt
                     ),
                     ErrorCode::Generic,
                 ));
@@ -2489,7 +2553,7 @@ fn set_match_var_groups(
                 if indices {
                     interp.set_var(
                         var.as_str(),
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
+                        // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                         Value::from_str(&format!(
                             "{} {}",
                             byte_to_char(full, s) as i64 + index_delta,
@@ -2537,33 +2601,57 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     while i < args.len() && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
-            "-nocase" => { nocase = true; i += 1; }
-            "-all" => { all = true; i += 1; }
-            "-command" => { command = true; i += 1; }
-            "-expanded" => { expanded = true; i += 1; }
-            "-line" => { lineanchor = true; linestop = true; i += 1; }
-            "-lineanchor" => { lineanchor = true; i += 1; }
-            "-linestop" => { linestop = true; i += 1; }
+            "-nocase" => {
+                nocase = true;
+                i += 1;
+            }
+            "-all" => {
+                all = true;
+                i += 1;
+            }
+            "-command" => {
+                command = true;
+                i += 1;
+            }
+            "-expanded" => {
+                expanded = true;
+                i += 1;
+            }
+            "-line" => {
+                lineanchor = true;
+                linestop = true;
+                i += 1;
+            }
+            "-lineanchor" => {
+                lineanchor = true;
+                i += 1;
+            }
+            "-linestop" => {
+                linestop = true;
+                i += 1;
+            }
             "-start" => {
                 if i + 1 >= args.len() {
                     return Err(Error::runtime(
-                        "missing argument to \"-start\"", ErrorCode::Generic,
+                        "missing argument to \"-start\"",
+                        ErrorCode::Generic,
                     ));
                 }
                 start_offset = Some(args[i + 1].as_str().to_string());
                 i += 2;
             }
-            "--" => { i += 1; break; }
+            "--" => {
+                i += 1;
+                break;
+            }
             s => {
                 // D-21 对齐：-command 非 8.6 regsub 选项（tclsh 拒绝；
                 // 原 rtcl 扩展按 parity 原则移除——错误形状与 tclsh 一致）。
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_index_option(&s),
-                );
+                super::list::set_error_code(interp, &ec::lookup_index_option(&s));
                 return Err(Error::Msg(format!(
                     "bad option \"{}\": must be -all, -command, -expanded, -line, \
-                     -linestop, -lineanchor, -nocase, -start, or --", s
+                     -linestop, -lineanchor, -nocase, -start, or --",
+                    s
                 )));
             }
         }
@@ -2802,7 +2890,9 @@ mod tests {
     #[test]
     fn test_regexp_capture() {
         let mut interp = Interp::new();
-        interp.eval("regexp {(\\d+)} {abc123def} match num").unwrap();
+        interp
+            .eval("regexp {(\\d+)} {abc123def} match num")
+            .unwrap();
         let m = interp.get_var("match").unwrap();
         let n = interp.get_var("num").unwrap();
         assert_eq!(m.as_str(), "123");
@@ -2830,7 +2920,9 @@ mod tests {
     #[test]
     fn test_regexp_all_with_vars() {
         let mut interp = Interp::new();
-        interp.eval("regexp -all {(\\d)} {a1b2c3} match digit").unwrap();
+        interp
+            .eval("regexp -all {(\\d)} {a1b2c3} match digit")
+            .unwrap();
         // Vars should be set to last match
         let d = interp.eval("set digit").unwrap();
         assert_eq!(d.as_str(), "3");
@@ -2860,7 +2952,9 @@ mod tests {
     #[test]
     fn test_regexp_indices() {
         let mut interp = Interp::new();
-        interp.eval("regexp -indices {(\\d+)} {abc123def} match num").unwrap();
+        interp
+            .eval("regexp -indices {(\\d+)} {abc123def} match num")
+            .unwrap();
         let m = interp.eval("set match").unwrap();
         // Match "123" is at indices 3-5 (0-indexed, inclusive)
         assert_eq!(m.as_str(), "3 5");
@@ -2871,16 +2965,15 @@ mod tests {
         let mut interp = Interp::new();
         // tclsh leaves match variables untouched on a failed match.
         interp.eval("regexp -indices {(x)} {abc} m n").unwrap();
-        assert_eq!(
-            interp.eval("info exists n").unwrap().as_str(),
-            "0"
-        );
+        assert_eq!(interp.eval("info exists n").unwrap().as_str(), "0");
     }
 
     #[test]
     fn test_regexp_indices_inline() {
         let mut interp = Interp::new();
-        let result = interp.eval("regexp -indices -inline {(\\d+)} {abc123def}").unwrap();
+        let result = interp
+            .eval("regexp -indices -inline {(\\d+)} {abc123def}")
+            .unwrap();
         // Should return index pairs
         assert_eq!(result.as_str(), "{3 5} {3 5}");
     }
@@ -2899,7 +2992,9 @@ mod tests {
     fn test_regexp_start_skip_first() {
         let mut interp = Interp::new();
         // Find first 'a' starting from position 2
-        interp.eval("regexp -start 2 -indices {a} {a1a2} m").unwrap();
+        interp
+            .eval("regexp -start 2 -indices {a} {a1a2} m")
+            .unwrap();
         let idx = interp.eval("set m").unwrap();
         // First 'a' is at 0, second is at 2, so with start=2 we get index 2
         assert_eq!(idx.as_str(), "2 2");
@@ -2953,7 +3048,9 @@ mod tests {
     #[test]
     fn test_regsub_nocase() {
         let mut interp = Interp::new();
-        let result = interp.eval("regsub -nocase {HELLO} {hello world} {bye}").unwrap();
+        let result = interp
+            .eval("regsub -nocase {HELLO} {hello world} {bye}")
+            .unwrap();
         assert_eq!(result.as_str(), "bye world");
     }
 
@@ -3062,7 +3159,9 @@ mod tests {
     #[test]
     fn test_regexp_all_inline_indices() {
         let mut interp = Interp::new();
-        let result = interp.eval("regexp -all -inline -indices {\\d+} {a12b345c}").unwrap();
+        let result = interp
+            .eval("regexp -all -inline -indices {\\d+} {a12b345c}")
+            .unwrap();
         // Two matches: "12" at 1-2, "345" at 4-6
         assert!(result.as_str().contains("1 2"));
         assert!(result.as_str().contains("4 6"));
@@ -3076,10 +3175,7 @@ mod tests {
         // tclsh leaves match variables untouched on a failed match.
         let result = interp.eval("regexp {zzzz} {abc} m").unwrap();
         assert_eq!(result.as_str(), "0");
-        assert_eq!(
-            interp.eval("info exists m").unwrap().as_str(),
-            "0"
-        );
+        assert_eq!(interp.eval("info exists m").unwrap().as_str(), "0");
     }
 
     // ── regsub -all with var sets count ────────────────────────────────────────
@@ -3132,7 +3228,9 @@ mod tests {
     fn test_regsub_line() {
         let mut interp = Interp::new();
         // -line mode: ^ should match beginning of each line
-        let result = interp.eval("regsub -all -line {^x} {x1\nx2\nx3} {y}").unwrap();
+        let result = interp
+            .eval("regsub -all -line {^x} {x1\nx2\nx3} {y}")
+            .unwrap();
         assert_eq!(result.as_str(), "y1\ny2\ny3");
     }
 }

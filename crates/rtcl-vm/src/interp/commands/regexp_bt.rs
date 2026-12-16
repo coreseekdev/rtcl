@@ -78,11 +78,17 @@ fn is_word(c: char) -> bool {
 enum Node {
     Empty,
     Char(char),
-    Class { neg: bool, preds: Vec<Pred> },
+    Class {
+        neg: bool,
+        preds: Vec<Pred>,
+    },
     Dot,
     Cat(Vec<Node>),
     Alt(Vec<Node>),
-    Cap { idx: usize, sub: Box<Node> },
+    Cap {
+        idx: usize,
+        sub: Box<Node>,
+    },
     NCap(Box<Node>),
     Rep {
         sub: Box<Node>,
@@ -326,8 +332,16 @@ impl Parser {
         if self.at(j) != Some('}') {
             return None;
         }
-        let m: u32 = if min_s.is_empty() { 0 } else { min_s.parse().ok()? };
-        let n: Option<u32> = if mx.is_empty() { None } else { Some(mx.parse().ok()?) };
+        let m: u32 = if min_s.is_empty() {
+            0
+        } else {
+            min_s.parse().ok()?
+        };
+        let n: Option<u32> = if mx.is_empty() {
+            None
+        } else {
+            Some(mx.parse().ok()?)
+        };
         Some((m, n, j + 1))
     }
 
@@ -362,7 +376,11 @@ impl Parser {
         if self.at(j) != Some('\\') || self.at(j + 1) != Some('}') {
             return None;
         }
-        let m: u32 = if min_s.is_empty() { 0 } else { min_s.parse().ok()? };
+        let m: u32 = if min_s.is_empty() {
+            0
+        } else {
+            min_s.parse().ok()?
+        };
         let n: Option<u32> = if !comma {
             Some(m)
         } else if mx.is_empty() {
@@ -427,8 +445,7 @@ impl Parser {
     /// `(` — embedded flags `(?flags)` / `(?flags:...)`, non-capturing
     /// `(?:...)`, look-around, or a plain capturing group.
     fn parse_paren(&mut self) -> Result<Node, String> {
-        if self.at(self.i + 1) == Some('<')
-            && matches!(self.at(self.i + 2), Some('=') | Some('!'))
+        if self.at(self.i + 1) == Some('<') && matches!(self.at(self.i + 2), Some('=') | Some('!'))
         {
             let neg = self.at(self.i + 2) == Some('!');
             self.i += 3;
@@ -563,12 +580,30 @@ impl Parser {
             return Ok(Node::Digits(run));
         }
         match c {
-            'd' => Ok(Node::Class { neg: false, preds: vec![Pred::Digit] }),
-            'D' => Ok(Node::Class { neg: false, preds: vec![Pred::NotDigit] }),
-            'w' => Ok(Node::Class { neg: false, preds: vec![Pred::Word] }),
-            'W' => Ok(Node::Class { neg: false, preds: vec![Pred::NotWord] }),
-            's' => Ok(Node::Class { neg: false, preds: vec![Pred::Space] }),
-            'S' => Ok(Node::Class { neg: false, preds: vec![Pred::NotSpace] }),
+            'd' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::Digit],
+            }),
+            'D' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::NotDigit],
+            }),
+            'w' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::Word],
+            }),
+            'W' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::NotWord],
+            }),
+            's' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::Space],
+            }),
+            'S' => Ok(Node::Class {
+                neg: false,
+                preds: vec![Pred::NotSpace],
+            }),
             'm' => Ok(Node::WordStart),
             'M' => Ok(Node::WordEnd),
             'y' => Ok(Node::WordB),
@@ -792,7 +827,11 @@ fn resolve_digits(n: Node, ngroups: usize) -> Node {
                 None => {
                     // Octal: up to three leading digits.
                     let oct_take = chars.iter().take(3).take_while(|c| c.is_digit(8)).count();
-                    let oct: u32 = chars[..oct_take].iter().collect::<String>().parse().unwrap_or(0);
+                    let oct: u32 = chars[..oct_take]
+                        .iter()
+                        .collect::<String>()
+                        .parse()
+                        .unwrap_or(0);
                     if let Some(c) = char::from_u32(oct) {
                         items.push(Node::Char(c));
                     }
@@ -825,11 +864,7 @@ fn resolve_digits(n: Node, ngroups: usize) -> Node {
             max,
             lazy,
         },
-        Node::Look {
-            neg,
-            behind,
-            sub,
-        } => Node::Look {
+        Node::Look { neg, behind, sub } => Node::Look {
             neg,
             behind,
             sub: Box::new(resolve_digits(*sub, ngroups)),
@@ -864,7 +899,11 @@ fn mnd(
         Node::Empty => k(caps, pos),
         // Resolved away by resolve_digits before matching.
         Node::Digits(_) => false,
-        Node::Char(c) => pos < cx.s.len() && (*c == cx.s[pos] || (cx.nocase && lower_eq(*c, cx.s[pos]))) && k(caps, pos + 1),
+        Node::Char(c) => {
+            pos < cx.s.len()
+                && (*c == cx.s[pos] || (cx.nocase && lower_eq(*c, cx.s[pos])))
+                && k(caps, pos + 1)
+        }
         Node::Dot => pos < cx.s.len() && (!cx.linestop || cx.s[pos] != '\n') && k(caps, pos + 1),
         Node::Class { neg, preds } => {
             pos < cx.s.len()
@@ -873,7 +912,8 @@ fn mnd(
                     let hit = preds.iter().any(|p| p.has(c, cx.nocase))
                         || (cx.nocase
                             && preds.iter().any(|p| {
-                                p.has(lower_var(c), false) || p.has(c.to_uppercase().next().unwrap_or(c), false)
+                                p.has(lower_var(c), false)
+                                    || p.has(c.to_uppercase().next().unwrap_or(c), false)
                             }));
                     hit != *neg
                 }
@@ -897,9 +937,7 @@ fn mnd(
                 && (pos == cx.s.len() || !is_word(cx.s[pos]))
                 && k(caps, pos)
         }
-        Node::Cat(items) => {
-            mcat(cx, items, 0, pos, caps, k)
-        }
+        Node::Cat(items) => mcat(cx, items, 0, pos, caps, k),
         Node::Alt(bs) => {
             for b in bs {
                 if mnd(cx, b, pos, caps, k) {
@@ -929,7 +967,9 @@ fn mnd(
                     return false;
                 }
                 for j in 0..len {
-                    if cx.s[s + j] != cx.s[pos + j] && !(cx.nocase && lower_eq(cx.s[s + j], cx.s[pos + j])) {
+                    if cx.s[s + j] != cx.s[pos + j]
+                        && !(cx.nocase && lower_eq(cx.s[s + j], cx.s[pos + j]))
+                    {
                         return false;
                     }
                 }

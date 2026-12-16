@@ -127,9 +127,8 @@ impl RtclHandle {
     /// Compile a full Tcl application script (`app`: top-level + procs) into
     /// **one** independent `.wasm` binary and execute its top-level entry.
     pub fn jit_compile_app(&mut self, name: &str, script: &str) -> Result<JsValue, JsValue> {
-        let (_sum, val) =
-            rtcl_jit::wasm_host::compile_and_run_app(&mut self.interp, name, script)
-                .map_err(|e| JsValue::from_str(&e))?;
+        let (_sum, val) = rtcl_jit::wasm_host::compile_and_run_app(&mut self.interp, name, script)
+            .map_err(|e| JsValue::from_str(&e))?;
         Ok(crate::js_string::value_to_js(&val))
     }
 
@@ -168,7 +167,11 @@ impl RtclHandle {
             "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
              compiled_apps {} compile_failures {} active_slots {} evictions {} \
              wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
-            if (st.caps & rtcl_jit::wasm_host::CAP_AVAILABLE) != 0 { 1 } else { 0 },
+            if (st.caps & rtcl_jit::wasm_host::CAP_AVAILABLE) != 0 {
+                1
+            } else {
+                0
+            },
             st.caps,
             mode_s,
             st.compiled_fns,
@@ -185,4 +188,3 @@ impl RtclHandle {
         ))
     }
 }
-

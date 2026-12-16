@@ -16,7 +16,14 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or_else(|_| ".".to_string())
         }
         2 => args[1].as_str().to_string(),
-        _ => return Err(Error::wrong_args_with_usage("cd", 1, args.len(), crate::interp::registry::usage("cd"))),
+        _ => {
+            return Err(Error::wrong_args_with_usage(
+                "cd",
+                1,
+                args.len(),
+                crate::interp::registry::usage("cd"),
+            ))
+        }
     };
     // Virtual zipfs cwd: an explicit //zipfs: path, or any relative path
     // while cwd is already inside zipfs.
@@ -42,10 +49,7 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 ("no such file or directory", "ENOENT")
             };
-            super::list::set_error_code(
-                interp,
-                &crate::interp::error_code::posix(name, text),
-            );
+            super::list::set_error_code(interp, &crate::interp::error_code::posix(name, text));
             return Err(Error::runtime(
                 format!("couldn't change working directory to \"{}\": {}", dir, text),
                 ErrorCode::Io,
@@ -99,7 +103,10 @@ pub fn cmd_sleep(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         )
     })?;
     if secs < 0.0 {
-        return Err(Error::runtime("sleep time must be non-negative".to_string(), ErrorCode::Generic));
+        return Err(Error::runtime(
+            "sleep time must be non-negative".to_string(),
+            ErrorCode::Generic,
+        ));
     }
     // `Duration::from_secs_f64` panics on NaN / Inf / overflow (`sleep
     // inf`, `sleep 1e30`); no Duration expresses them, so like any other
@@ -253,7 +260,10 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
             if stdout.contains(pid_str) {
                 Ok(Value::empty())
             } else {
-                Err(Error::runtime("kill: no such process".to_string(), ErrorCode::Io))
+                Err(Error::runtime(
+                    "kill: no such process".to_string(),
+                    ErrorCode::Io,
+                ))
             }
         }
         other => Err(Error::runtime(
@@ -276,7 +286,10 @@ pub fn cmd_wait(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "-nohang" => { nohang = true; i += 1; }
+            "-nohang" => {
+                nohang = true;
+                i += 1;
+            }
             s => {
                 pid_val = Some(parse_pid(s)?);
                 i += 1;
@@ -305,16 +318,17 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
     if let Some(status) = interp.child_status.remove(&pid) {
         return Ok(Value::from_str(&format!("{} CHILDSTATUS {}", pid, status)));
     }
-    if let Some(idx) = interp.background_children.iter().position(|c| c.id() == pid) {
+    if let Some(idx) = interp
+        .background_children
+        .iter()
+        .position(|c| c.id() == pid)
+    {
         if nohang {
             return match interp.background_children[idx].try_wait() {
                 Ok(Some(status)) => {
                     interp.background_children.remove(idx);
                     // tcl::process 表同步（句柄在此消费 = 终态观察）。
-                    super::exec_cmd::process_record_exit(
-                        pid,
-                        super::exec_cmd::exit_kind(&status),
-                    );
+                    super::exec_cmd::process_record_exit(pid, super::exec_cmd::exit_kind(&status));
                     Ok(Value::from_str(&format!(
                         "{} CHILDSTATUS {}",
                         pid,
@@ -329,10 +343,7 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
         let mut child = interp.background_children.remove(idx);
         return match child.wait() {
             Ok(status) => {
-                super::exec_cmd::process_record_exit(
-                    pid,
-                    super::exec_cmd::exit_kind(&status),
-                );
+                super::exec_cmd::process_record_exit(pid, super::exec_cmd::exit_kind(&status));
                 Ok(Value::from_str(&format!(
                     "{} CHILDSTATUS {}",
                     pid,
@@ -360,7 +371,10 @@ fn wait_process(pid: u32, _nohang: bool) -> Result<Value> {
     // On Windows, waitpid is not directly available.
     // Return a stub result — proper implementation would need WaitForSingleObject.
     Err(Error::runtime(
-        format!("wait is not fully supported on this platform for pid {}", pid),
+        format!(
+            "wait is not fully supported on this platform for pid {}",
+            pid
+        ),
         ErrorCode::Generic,
     ))
 }
@@ -381,7 +395,7 @@ mod tests {
     #[cfg(feature = "signal")] // sleep 命令注册在 signal 特性下（embedded 内嵌子集不含）
     fn test_sleep_zero() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("sleep 0").unwrap();
         assert_eq!(result.as_str(), "");
     }
@@ -390,7 +404,7 @@ mod tests {
     #[cfg(feature = "signal")] // 同上
     fn test_sleep_fractional() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("sleep 0.01").unwrap();
         assert_eq!(result.as_str(), "");
     }
@@ -398,8 +412,8 @@ mod tests {
     #[test]
     fn test_readdir_current() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("readdir .").unwrap();
         // Should return a non-empty list
         assert!(!result.as_str().is_empty());
@@ -408,9 +422,11 @@ mod tests {
     #[test]
     fn test_readdir_nocomplain() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval("readdir -nocomplain /nonexistent_dir_xyz").unwrap();
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let result = interp
+            .eval("readdir -nocomplain /nonexistent_dir_xyz")
+            .unwrap();
         assert_eq!(result.as_str(), "");
     }
 
@@ -443,8 +459,8 @@ mod tests {
     #[test]
     fn test_wait_no_args() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         // wait without pid should return "0 NONE 0"
         let result = interp.eval("wait").unwrap();
         assert_eq!(result.as_str(), "0 NONE 0");
@@ -454,8 +470,8 @@ mod tests {
     #[test]
     fn test_wait_nohang_no_args() {
         let mut interp = Interp::new();
-    let _ = interp.eval("namespace import ::rtcl::*");
-    let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
+        let _ = interp.eval("namespace import ::rtcl::*");
         let result = interp.eval("wait -nohang").unwrap();
         assert_eq!(result.as_str(), "0 NONE 0");
     }

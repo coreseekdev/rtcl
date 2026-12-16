@@ -222,7 +222,13 @@ fn run(input: &[u8]) -> Vec<u8> {
         let mut p = char_start;
         let mut first = true;
         loop {
-            if !first && (if include_end { p > char_len } else { p >= char_len }) {
+            if !first
+                && (if include_end {
+                    p > char_len
+                } else {
+                    p >= char_len
+                })
+            {
                 break;
             }
             first = false;
@@ -666,9 +672,7 @@ fn about_lex(pat: &str) -> AboutLex {
                             continue;
                         }
                     }
-                    if e == b'(' && b.get(i + 2) == Some(&b'\\')
-                        && b.get(i + 3) == Some(&b')')
-                    {
+                    if e == b'(' && b.get(i + 2) == Some(&b'\\') && b.get(i + 3) == Some(&b')') {
                         out.unspec = true;
                     }
                     i += 2;
@@ -713,11 +717,7 @@ fn about_lex(pat: &str) -> AboutLex {
             }
             b'|' if !bre => {
                 let next = b.get(i + 1).copied();
-                if !prev_atom
-                    || next.is_none()
-                    || next == Some(b'|')
-                    || next == Some(b')')
-                {
+                if !prev_atom || next.is_none() || next == Some(b'|') || next == Some(b')') {
                     out.unspec = true;
                 }
                 i += 1;
@@ -763,8 +763,14 @@ fn pattern_is_nonposix(pat: &str, nongreedy: bool) -> bool {
                 }
                 i += 2;
             }
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             b'(' if !in_class && b.get(i + 1) == Some(&b'?') => return true,
             _ => i += 1,
         }
@@ -787,12 +793,16 @@ fn pattern_has_lookahead(pat: &str) -> bool {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
             b'(' if !in_class => {
-                if b.get(i + 1) == Some(&b'?')
-                    && matches!(b.get(i + 2), Some(b'=') | Some(b'!'))
-                {
+                if b.get(i + 1) == Some(&b'?') && matches!(b.get(i + 2), Some(b'=') | Some(b'!')) {
                     return true;
                 }
                 i += 1;
@@ -859,9 +869,18 @@ fn pattern_has_upbotch(pat: &str) -> bool {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'[' => { in_class = true; i += 1; }
-            b']' => { in_class = false; i += 1; }
-            b'(' if !in_class => { depth += 1; i += 1; }
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
+            b'(' if !in_class => {
+                depth += 1;
+                i += 1;
+            }
             b')' if !in_class => {
                 if depth == 0 {
                     return true;

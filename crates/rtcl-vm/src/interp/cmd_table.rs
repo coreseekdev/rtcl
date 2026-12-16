@@ -36,7 +36,7 @@
 
 use super::tclhash::TclTableOwned;
 use super::varmap::{FxHashedMap, FxHashedSet, VarMap};
-use super::{EnsembleDef, InvalidationReason, Interp, ProcDef, Rc};
+use super::{EnsembleDef, Interp, InvalidationReason, ProcDef, Rc};
 use crate::command::CommandFunc;
 use crate::error::{Error, ErrorCode};
 use crate::interp::error_code as ec;
@@ -182,9 +182,7 @@ impl CommandTable {
     /// 是账本时代的兼容面——序表时代键仍在表，活性判定不变）。
     pub(crate) fn is_live(&self, key: &str) -> bool {
         let hit = |k: &str| self.entries.contains_key(k);
-        hit(key)
-            || (key.starts_with("::") && hit(&key[2..]))
-            || hit(&format!("::{}", key))
+        hit(key) || (key.starts_with("::") && hit(&key[2..])) || hit(&format!("::{}", key))
     }
 
     /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
@@ -221,7 +219,11 @@ impl CommandTable {
     /// 覆写即换 facet，序面同「重建」律）。返回旧 **Proc** 载荷（仅
     /// 当旧条目是 proc——proc.rs 的 note_new/note_reinsert 分岔键）。
     #[inline]
-    pub(crate) fn proc_insert(&mut self, k: impl Into<String>, v: Rc<ProcDef>) -> Option<Rc<ProcDef>> {
+    pub(crate) fn proc_insert(
+        &mut self,
+        k: impl Into<String>,
+        v: Rc<ProcDef>,
+    ) -> Option<Rc<ProcDef>> {
         match self.entries.insert(k.into(), CmdEntry::Proc(v)) {
             Some(CmdEntry::Proc(old)) => Some(old),
             Some(_) => None,
@@ -296,7 +298,11 @@ impl CommandTable {
 
     /// 整条目替换；回旧 **Builtin** 载荷（registry 的 is_none 记序键）。
     #[inline]
-    pub(crate) fn builtin_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
+    pub(crate) fn builtin_insert(
+        &mut self,
+        k: impl Into<String>,
+        v: CommandFunc,
+    ) -> Option<CommandFunc> {
         match self.entries.insert(k.into(), CmdEntry::Builtin(v)) {
             Some(CmdEntry::Builtin(old)) => Some(old),
             _ => None,
@@ -350,7 +356,11 @@ impl CommandTable {
     }
 
     #[inline]
-    pub(crate) fn object_insert(&mut self, k: impl Into<String>, v: CommandFunc) -> Option<CommandFunc> {
+    pub(crate) fn object_insert(
+        &mut self,
+        k: impl Into<String>,
+        v: CommandFunc,
+    ) -> Option<CommandFunc> {
         match self.entries.insert(k.into(), CmdEntry::Object(v)) {
             Some(CmdEntry::Object(old)) => Some(old),
             _ => None,
@@ -406,7 +416,11 @@ impl CommandTable {
     }
 
     #[inline]
-    pub(crate) fn ensemble_insert(&mut self, k: impl Into<String>, v: Rc<EnsembleDef>) -> Option<Rc<EnsembleDef>> {
+    pub(crate) fn ensemble_insert(
+        &mut self,
+        k: impl Into<String>,
+        v: Rc<EnsembleDef>,
+    ) -> Option<Rc<EnsembleDef>> {
         match self.entries.insert(k.into(), CmdEntry::Ensemble(v)) {
             Some(CmdEntry::Ensemble(old)) => Some(old),
             _ => None,
@@ -516,7 +530,9 @@ impl CommandTable {
     /// `interp`/`zlibStream`/`coroutine`/`native`），供 `info cmdtype`
     /// 直接委托，不再在命令层手拼多表探查链。
     pub(crate) fn resolve_cmd_type(interp: &super::Interp, name: &str) -> Option<&'static str> {
-        use super::commands::namespace::{ens_family_subs, qualify, resolve_command_common, CmdFacet};
+        use super::commands::namespace::{
+            ens_family_subs, qualify, resolve_command_common, CmdFacet,
+        };
         if let Some((key, facet)) = resolve_command_common(interp, name) {
             let kind = match facet {
                 CmdFacet::Proc => "proc",
@@ -555,7 +571,11 @@ impl CommandTable {
             };
             return Some(kind);
         }
-        let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let cur_ns = interp
+            .syms
+            .borrow()
+            .get(interp.current_namespace)
+            .to_string();
         let fq = qualify(&cur_ns, name);
         if interp.oo.resolve_virtual_my_owner(&fq).is_some() {
             return Some("privateObject");
@@ -950,7 +970,6 @@ mod tests {
         assert!(interp.cmd.registration_sequence().is_empty());
         assert!(interp.cmd.is_live("::zz"));
     }
-
 
     /// X4 合并不变式 battery：覆盖注册/遮蔽/rename/hide/expose/import/
     /// forget/ensemble/oo/coroutine/unknown/namespace delete 的脚本

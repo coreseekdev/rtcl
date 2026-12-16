@@ -74,19 +74,67 @@ pub enum Flow {
 pub fn classify(op: &rtcl_ir::opcode::OpCode) -> Option<Flow> {
     use rtcl_ir::opcode::OpCode as O;
     Some(match op {
-        O::Nop | O::Line(_) | O::BeginCmd(_) | O::BodyMark | O::NextMark | O::CondMark
-        | O::SubMark | O::ExprMark | O::SubEnd | O::LoopEnter { .. } | O::LoopCond { .. }
+        O::Nop
+        | O::Line(_)
+        | O::BeginCmd(_)
+        | O::BodyMark
+        | O::NextMark
+        | O::CondMark
+        | O::SubMark
+        | O::ExprMark
+        | O::SubEnd
+        | O::LoopEnter { .. }
+        | O::LoopCond { .. }
         | O::LoopExit => Flow::Fall,
-        O::PushInt(_) | O::PushTrue | O::PushFalse | O::PushEmpty | O::PushFloat(_)
-        | O::PushConst(_) | O::PushConstWide(_) | O::Pop | O::Dup | O::LoadVar(_)
-        | O::StoreVar(_) | O::StoreVarPop(_) | O::IncrVar(_, _) | O::Add | O::Sub
-        | O::Mul | O::Div | O::Mod | O::Pow | O::Neg | O::Not | O::And | O::Or
-        | O::BitAnd | O::BitOr | O::BitXor | O::BitNot | O::Shl | O::Shr | O::Eq
-        | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe
-        | O::Call { .. } | O::DynCall { .. } | O::Concat(_) | O::EvalScript
-        | O::EvalExpr | O::EvalExprCond | O::LappendVar(_)
-        | O::ForeachStart { .. } | O::ForeachNext { .. } | O::ForeachCollect
-        | O::ForeachEnd | O::BodyMarkFramed => Flow::Fall,
+        O::PushInt(_)
+        | O::PushTrue
+        | O::PushFalse
+        | O::PushEmpty
+        | O::PushFloat(_)
+        | O::PushConst(_)
+        | O::PushConstWide(_)
+        | O::Pop
+        | O::Dup
+        | O::LoadVar(_)
+        | O::StoreVar(_)
+        | O::StoreVarPop(_)
+        | O::IncrVar(_, _)
+        | O::Add
+        | O::Sub
+        | O::Mul
+        | O::Div
+        | O::Mod
+        | O::Pow
+        | O::Neg
+        | O::Not
+        | O::And
+        | O::Or
+        | O::BitAnd
+        | O::BitOr
+        | O::BitXor
+        | O::BitNot
+        | O::Shl
+        | O::Shr
+        | O::Eq
+        | O::Ne
+        | O::Lt
+        | O::Gt
+        | O::Le
+        | O::Ge
+        | O::StrEq
+        | O::StrNe
+        | O::Call { .. }
+        | O::DynCall { .. }
+        | O::Concat(_)
+        | O::EvalScript
+        | O::EvalExpr
+        | O::EvalExprCond
+        | O::LappendVar(_)
+        | O::ForeachStart { .. }
+        | O::ForeachNext { .. }
+        | O::ForeachCollect
+        | O::ForeachEnd
+        | O::BodyMarkFramed => Flow::Fall,
         O::Jump(t) => Flow::Jump(*t),
         O::JumpTrue(t) => Flow::Cond(*t, true),
         O::JumpFalse(t) => Flow::Cond(*t, false),
@@ -140,8 +188,7 @@ pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3),
     mark!("lower");
     l3 = instrument::run(l3, cfg);
     mark!("instrument");
-    check::check_l3(&l3, l2.max_depth + 1, bregs)
-        .map_err(|e| Unsupported(e.to_string()))?;
+    check::check_l3(&l3, l2.max_depth + 1, bregs).map_err(|e| Unsupported(e.to_string()))?;
     mark!("check_l3");
     let _ = t0;
     Ok((l2, l3))
@@ -149,7 +196,10 @@ pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3),
 
 /// 全管线：L0 → L4 字节。层间校验默认开启。
 /// RTCL_JIT_PASS_TIMING=1 时打印每 pass 耗时（诊断大单元的规模病）。
-pub fn run(code: &ByteCode, cfg: &EmitConfig) -> Result<(Vec<u8>, L2, L3, Option<crate::emit::FastMeta>), Unsupported> {
+pub fn run(
+    code: &ByteCode,
+    cfg: &EmitConfig,
+) -> Result<(Vec<u8>, L2, L3, Option<crate::emit::FastMeta>), Unsupported> {
     let (l2, l3) = lower_to_l3(code, cfg)?;
     let (bytes, fast) = assemble::run(&l3, &l2, code, cfg);
     Ok((bytes, l2, l3, fast))

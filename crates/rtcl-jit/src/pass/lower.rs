@@ -8,7 +8,7 @@
 
 use crate::abi::{const_handle, tag_imm, BinOp, EMPTY_HANDLE};
 use crate::emit::Unsupported;
-use crate::ir::{BReg, ConstWhat, CmpOp, Instr, L2, L3, Reg};
+use crate::ir::{BReg, CmpOp, ConstWhat, Instr, Reg, L2, L3};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
 use std::collections::BTreeSet;
@@ -40,7 +40,9 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
                 what: ConstWhat::Handle,
             }),
             L3::Instr(Instr::SetResult { src: Reg(0) }),
-            L3::Instr(Instr::ReturnCode { code: crate::abi::code::OK }),
+            L3::Instr(Instr::ReturnCode {
+                code: crate::abi::code::OK,
+            }),
         ]);
         return Ok((root, 0));
     }
@@ -69,7 +71,9 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
     let final_depth = final_depth(l2, code);
     let exit_reg = l2.max_depth; // final_depth==0 时的出口专用槽
     let term = if final_depth > 0 {
-        L3::Instr(Instr::SetResult { src: Reg(final_depth - 1) })
+        L3::Instr(Instr::SetResult {
+            src: Reg(final_depth - 1),
+        })
     } else {
         L3::Instr(Instr::Const {
             dst: Reg(exit_reg),
@@ -87,7 +91,9 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
     } else {
         items.push(term);
     }
-    items.push(L3::Instr(Instr::ReturnCode { code: crate::abi::code::OK }));
+    items.push(L3::Instr(Instr::ReturnCode {
+        code: crate::abi::code::OK,
+    }));
     let mut root = L3::Seq(vec![
         L3::Instr(Instr::EpochCheck { at_entry: true }),
         L3::Seq(items),
@@ -108,7 +114,9 @@ fn final_depth(l2: &L2, code: &rtcl_ir::bytecode::ByteCode) -> u32 {
     for a in l2.ops.iter() {
         let (pops, pushes) = match &a.op {
             OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info).map(|f| f.groups.len() as u32).unwrap_or(0),
+                code.foreach_info(*info)
+                    .map(|f| f.groups.len() as u32)
+                    .unwrap_or(0),
                 0,
             ),
             OpCode::ForeachEnd => (0, 1),
@@ -148,10 +156,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
             OpCode::ForeachStart { info, next, end } => {
                 ctx.placed[pc as usize] = true;
                 ctx.loops.push((next, end));
-                let ng = ctx
-                    .l2
-                    .reads[pc as usize]
-                    .len() as u16;
+                let ng = ctx.l2.reads[pc as usize].len() as u16;
                 let counter = ctx.fcounters;
                 ctx.fcounters += 1;
                 FOREACH_COUNTERS.with(|m| m.borrow_mut().push((info, counter)));
@@ -159,7 +164,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                 ctx.loops.pop();
                 if (end as usize) < ctx.l2.ops.len() {
                     ctx.placed[end as usize] = true; // ForeachEnd 由模板发射
-                    // —— 标记已放置，pc 跳过。
+                                                     // —— 标记已放置，pc 跳过。
                 }
                 let ebreg = BReg(ctx.bregs);
                 ctx.bregs += 1;
@@ -218,7 +223,9 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     .ops
                     .iter()
                     .take(pc as usize)
-                    .position(|a| matches!(&a.op, OpCode::ForeachStart { info: i, .. } if *i == info))
+                    .position(
+                        |a| matches!(&a.op, OpCode::ForeachStart { info: i, .. } if *i == info),
+                    )
                     .map(|p| p as u32 + 1)
                     .unwrap_or(body_t);
                 items.push(L3::Seq(vec![
@@ -231,7 +238,11 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                         backedge: false,
                         fail: 0,
                     },
-                    L3::Instr(Instr::ForeachBind { info, counter, fail }),
+                    L3::Instr(Instr::ForeachBind {
+                        info,
+                        counter,
+                        fail,
+                    }),
                     L3::Br {
                         target: start_pc,
                         depth: 0,
@@ -247,7 +258,12 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     // 自然落下的跳转：无操作。
                 } else if t <= pc {
                     let fail = backedge_fail(ctx, pc, t);
-                    items.push(L3::Br { target: t, depth: 0, backedge: true, fail });
+                    items.push(L3::Br {
+                        target: t,
+                        depth: 0,
+                        backedge: true,
+                        fail,
+                    });
                 } else {
                     // 前向跳过 [pc+1, t)：该区域若可达，属于此前条件点的
                     // 臂（那次递归已结构化）；这里包 Block 提供目标标签。
@@ -255,7 +271,12 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     items.push(L3::Block {
                         cont: t,
                         body: Box::new(L3::Seq(vec![
-                            L3::Br { target: t, depth: 0, backedge: false, fail: 0 },
+                            L3::Br {
+                                target: t,
+                                depth: 0,
+                                backedge: false,
+                                fail: 0,
+                            },
                             inner,
                         ])),
                     });
@@ -301,9 +322,16 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     )
                 };
                 let test = if pure_bool {
-                    L3::Instr(Instr::BoolOfBool { dst: breg, v: Reg(v) })
+                    L3::Instr(Instr::BoolOfBool {
+                        dst: breg,
+                        v: Reg(v),
+                    })
                 } else {
-                    L3::Instr(Instr::BoolTest { dst: breg, v: Reg(v), fail })
+                    L3::Instr(Instr::BoolTest {
+                        dst: breg,
+                        v: Reg(v),
+                        fail,
+                    })
                 };
                 let taken_when_true = matches!(op, OpCode::JumpTrue(_));
                 // ipdom = 真实汇合点；臂区间不得越过当前 range（越界臂
@@ -312,13 +340,26 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                 let j_real = {
                     let ip = ctx.idom[pc as usize];
                     let j = if ip == u32::MAX { end } else { ip };
-                    if j > pc { j } else { end }
+                    if j > pc {
+                        j
+                    } else {
+                        end
+                    }
                 };
                 let (arm_target, arm_fall, cont_pc) = if t >= end {
                     // 转移目标在 range 外（典型：cond-false → 循环出口）。
-                    let fail = if t <= pc { backedge_fail(ctx, pc, t) } else { 0 };
+                    let fail = if t <= pc {
+                        backedge_fail(ctx, pc, t)
+                    } else {
+                        0
+                    };
                     (
-                        L3::Br { target: t, depth: 0, backedge: t <= pc, fail },
+                        L3::Br {
+                            target: t,
+                            depth: 0,
+                            backedge: t <= pc,
+                            fail,
+                        },
                         seq(ctx, pc + 1, end)?,
                         end,
                     )
@@ -364,7 +405,11 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     pc += 1;
                     continue;
                 };
-                let fail = if edge <= pc { backedge_fail(ctx, pc, edge) } else { 0 };
+                let fail = if edge <= pc {
+                    backedge_fail(ctx, pc, edge)
+                } else {
+                    0
+                };
                 items.push(L3::Br {
                     target: edge,
                     depth: 0,
@@ -377,7 +422,9 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                 ctx.placed[pc as usize] = true;
                 let v = ctx.l2.reads[pc as usize][0];
                 items.push(L3::Instr(Instr::SetResult { src: Reg(v) }));
-                items.push(L3::Instr(Instr::ReturnCode { code: crate::abi::code::RETURN }));
+                items.push(L3::Instr(Instr::ReturnCode {
+                    code: crate::abi::code::RETURN,
+                }));
                 pc += 1;
             }
             other => {
@@ -421,7 +468,13 @@ fn loop_body(ctx: &mut Ctx, header: u32, cont: u32, brk: u32) -> Result<(u32, L3
 fn foreach_counter_of(_ctx: &Ctx, info: u32) -> u32 {
     // ForeachStart 顺序处理，counter 按出现序分配；info 与 counter 的
     // 对应存于侧表（thread_local 会破坏纯函数性——改在 run() 里收集）。
-    FOREACH_COUNTERS.with(|m| m.borrow().iter().find(|(i, _)| *i == info).map(|(_, c)| *c).unwrap_or(0))
+    FOREACH_COUNTERS.with(|m| {
+        m.borrow()
+            .iter()
+            .find(|(i, _)| *i == info)
+            .map(|(_, c)| *c)
+            .unwrap_or(0)
+    })
 }
 
 thread_local! {
@@ -449,14 +502,35 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             OpCode::StoreVarPop(i) => u32::from(*i),
             _ => 0,
         };
-        ctx.l2.vars.iter().find(|v| v.const_idx == idx).map(|v| v.cache).unwrap_or(0)
+        ctx.l2
+            .vars
+            .iter()
+            .find(|v| v.const_idx == idx)
+            .map(|v| v.cache)
+            .unwrap_or(0)
     };
     let dst = || Reg(w.expect("value-producing op"));
     let instr = match op {
-        OpCode::PushInt(n) => Instr::Const { dst: dst(), bits: tag_imm(*n), what: ConstWhat::Imm },
-        OpCode::PushTrue => Instr::Const { dst: dst(), bits: tag_imm(1), what: ConstWhat::Imm },
-        OpCode::PushFalse => Instr::Const { dst: dst(), bits: tag_imm(0), what: ConstWhat::Imm },
-        OpCode::PushEmpty => Instr::Const { dst: dst(), bits: EMPTY_HANDLE, what: ConstWhat::Handle },
+        OpCode::PushInt(n) => Instr::Const {
+            dst: dst(),
+            bits: tag_imm(*n),
+            what: ConstWhat::Imm,
+        },
+        OpCode::PushTrue => Instr::Const {
+            dst: dst(),
+            bits: tag_imm(1),
+            what: ConstWhat::Imm,
+        },
+        OpCode::PushFalse => Instr::Const {
+            dst: dst(),
+            bits: tag_imm(0),
+            what: ConstWhat::Imm,
+        },
+        OpCode::PushEmpty => Instr::Const {
+            dst: dst(),
+            bits: EMPTY_HANDLE,
+            what: ConstWhat::Handle,
+        },
         OpCode::PushFloat(f) => Instr::BoxFloat { dst: dst(), v: *f },
         OpCode::PushConst(i) => Instr::Const {
             dst: dst(),
@@ -469,10 +543,27 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             what: ConstWhat::Handle,
         },
         OpCode::BeginCmd(k) => Instr::SetSite(*k),
-        OpCode::Dup => Instr::Copy { dst: dst(), src: Reg(r[0]) },
-        OpCode::LoadVar(_) => Instr::LoadVar { dst: dst(), var: var(ctx, pc), fail: fail() },
-        OpCode::StoreVar(_) => Instr::StoreVar { src: Reg(r[0]), var: var(ctx, pc), keep: true, fail: fail() },
-        OpCode::StoreVarPop(_) => Instr::StoreVar { src: Reg(r[0]), var: var(ctx, pc), keep: false, fail: fail() },
+        OpCode::Dup => Instr::Copy {
+            dst: dst(),
+            src: Reg(r[0]),
+        },
+        OpCode::LoadVar(_) => Instr::LoadVar {
+            dst: dst(),
+            var: var(ctx, pc),
+            fail: fail(),
+        },
+        OpCode::StoreVar(_) => Instr::StoreVar {
+            src: Reg(r[0]),
+            var: var(ctx, pc),
+            keep: true,
+            fail: fail(),
+        },
+        OpCode::StoreVarPop(_) => Instr::StoreVar {
+            src: Reg(r[0]),
+            var: var(ctx, pc),
+            keep: false,
+            fail: fail(),
+        },
         OpCode::IncrVar(_, n) => Instr::IncrVar {
             dst: dst(),
             var: var(ctx, pc),
@@ -552,7 +643,13 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
                 OpCode::Le => CmpOp::Le,
                 _ => CmpOp::Ge,
             };
-            Instr::Cmp { cc, dst: dst(), a: Reg(r[0]), b: Reg(r[1]), fail: fail() }
+            Instr::Cmp {
+                cc,
+                dst: dst(),
+                a: Reg(r[0]),
+                b: Reg(r[1]),
+                fail: fail(),
+            }
         }
         OpCode::Neg | OpCode::Not | OpCode::BitNot => {
             let kind = match op {
@@ -560,7 +657,12 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
                 OpCode::Not => BinOp::Not,
                 _ => BinOp::BitNot,
             };
-            Instr::Unary { kind, dst: dst(), a: Reg(r[0]), fail: fail() }
+            Instr::Unary {
+                kind,
+                dst: dst(),
+                a: Reg(r[0]),
+                fail: fail(),
+            }
         }
         OpCode::Exit(c) => Instr::Exit { code: *c },
         other => {
@@ -584,7 +686,13 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
                 OpCode::StrNe => BinOp::StrNe,
                 _ => return Ok(None), // Nop/Line/marks：无代码
             };
-            Instr::Arith { kind, dst: dst(), a: Reg(r[0]), b: Reg(r[1]), fail: fail() }
+            Instr::Arith {
+                kind,
+                dst: dst(),
+                a: Reg(r[0]),
+                b: Reg(r[1]),
+                fail: fail(),
+            }
         }
     };
     Ok(Some(instr))
@@ -691,7 +799,6 @@ fn post_dominate(l2: &L2, n: u32) -> Vec<u32> {
     idom
 }
 
-
 // ── phase B：分支深度解析 ─────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
@@ -706,7 +813,9 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
                 resolve(i, labels)?;
             }
         }
-        L3::If { j, then_, else_, .. } => {
+        L3::If {
+            j, then_, else_, ..
+        } => {
             labels.push(Label { pc: *j });
             resolve(then_, labels)?;
             resolve(else_, labels)?;
@@ -724,14 +833,26 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
             resolve(body, labels)?;
             labels.pop();
         }
-        L3::Br { target, depth, backedge: _, fail: _ } => {
+        L3::Br {
+            target,
+            depth,
+            backedge: _,
+            fail: _,
+        } => {
             let t = *target;
             let Some(idx) = labels.iter().rposition(|l| l.pc == t) else {
                 return Err(format!("br target {t} has no enclosing label"));
             };
             *depth = (labels.len() - 1 - idx) as u32;
         }
-        L3::BrIf { target, depth, cond: _, when_zero: _, backedge: _, fail: _ } => {
+        L3::BrIf {
+            target,
+            depth,
+            cond: _,
+            when_zero: _,
+            backedge: _,
+            fail: _,
+        } => {
             let t = *target;
             let Some(idx) = labels.iter().rposition(|l| l.pc == t) else {
                 return Err(format!("br_if target {t} has no enclosing label"));
@@ -739,7 +860,13 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
             *depth = (labels.len() - 1 - idx) as u32;
         }
         L3::Instr(Instr::CallSite {
-            brk, cont, brk_depth, cont_depth, esc, esc_depth, ..
+            brk,
+            cont,
+            brk_depth,
+            cont_depth,
+            esc,
+            esc_depth,
+            ..
         }) => {
             // 目标 pc → 分支深度（调用现场到目标循环标签）。解析失败
             // （目标不是祖先标签）= 出口深度 None → return 码路径。

@@ -3,7 +3,7 @@
 
 use super::eval;
 use super::{Interp, InvalidationReason};
-use crate::command::{CommandFunc, CommandCategory, CommandMeta};
+use crate::command::{CommandCategory, CommandFunc, CommandMeta};
 use crate::error::{Error, ErrorCode, Result};
 use crate::value::Value;
 use rtcl_parser::CmdId;
@@ -27,8 +27,7 @@ struct CmdEntry {
 /// 内建名 → 内建 fn 的合并底表（[`Interp::canonical_builtins` 的值类型]）：
 /// 全命令表一次性合并，键为表内 `&'static str`。embedded（no_std）轨
 /// 保序对数探针，语义同。
-pub(crate) type CanonMap =
-    crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
+pub(crate) type CanonMap = crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
 
 /// Master command table — single source of truth for built-in commands.
 /// Both `register_builtins()` and `resolve_cmd()` are derived from this table.
@@ -36,126 +35,742 @@ pub(crate) type CanonMap =
 /// return, exit, expr, incr) have `cmd_id: None`.
 static CMD_TABLE: &[CmdEntry] = &[
     // ── Language builtins ──────────────────────────────────────────────────
-    CmdEntry { name: "set",       func: misc::cmd_set,          cat: Language, cmd_id: None,                             usage: "varName ?newValue?",                  help: "Read or write a variable" },
-    CmdEntry { name: "if",        func: control::cmd_if,        cat: Language, cmd_id: None,                             usage: "expr1 ?then? body1 ?elseif expr2 body2 ...? ?else bodyN?", help: "Conditional branching" },
-    CmdEntry { name: "while",     func: loops::cmd_while,       cat: Language, cmd_id: None,                             usage: "test command",                        help: "Loop while condition is true" },
-    CmdEntry { name: "for",       func: loops::cmd_for,         cat: Language, cmd_id: None,                             usage: "start test next command",              help: "C-style for loop" },
-    CmdEntry { name: "break",     func: control::cmd_break,     cat: Language, cmd_id: None,                             usage: "?level?",                          help: "Break out of a loop" },
+    CmdEntry {
+        name: "set",
+        func: misc::cmd_set,
+        cat: Language,
+        cmd_id: None,
+        usage: "varName ?newValue?",
+        help: "Read or write a variable",
+    },
+    CmdEntry {
+        name: "if",
+        func: control::cmd_if,
+        cat: Language,
+        cmd_id: None,
+        usage: "expr1 ?then? body1 ?elseif expr2 body2 ...? ?else bodyN?",
+        help: "Conditional branching",
+    },
+    CmdEntry {
+        name: "while",
+        func: loops::cmd_while,
+        cat: Language,
+        cmd_id: None,
+        usage: "test command",
+        help: "Loop while condition is true",
+    },
+    CmdEntry {
+        name: "for",
+        func: loops::cmd_for,
+        cat: Language,
+        cmd_id: None,
+        usage: "start test next command",
+        help: "C-style for loop",
+    },
+    CmdEntry {
+        name: "break",
+        func: control::cmd_break,
+        cat: Language,
+        cmd_id: None,
+        usage: "?level?",
+        help: "Break out of a loop",
+    },
     // case — 8.6 遗面（9.1 已除名）：Core Profile（ext 关）不携带。
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "::rtcl::case",      func: control::cmd_case,      cat: Language, cmd_id: None,                             usage: "string ?in? ?pattern body ...?",     help: "Obsolete glob case dispatch (tclsh 8.6 keeps it)" },
-    CmdEntry { name: "coroutine", func: coro::cmd_coroutine,    cat: Standard, cmd_id: None,                             usage: "name cmd ?arg ...?",                 help: "Create a coroutine and run its first invocation" },
-CmdEntry { name: "coroinject", func: coro::cmd_coroinject,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Queue a command to run in a suspended coroutine on resume" },
-CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_id: None,                             usage: "coroName cmd ?arg1 arg2 ...?",                 help: "Run a command in a suspended coroutine without resuming" },
+    CmdEntry {
+        name: "::rtcl::case",
+        func: control::cmd_case,
+        cat: Language,
+        cmd_id: None,
+        usage: "string ?in? ?pattern body ...?",
+        help: "Obsolete glob case dispatch (tclsh 8.6 keeps it)",
+    },
+    CmdEntry {
+        name: "coroutine",
+        func: coro::cmd_coroutine,
+        cat: Standard,
+        cmd_id: None,
+        usage: "name cmd ?arg ...?",
+        help: "Create a coroutine and run its first invocation",
+    },
+    CmdEntry {
+        name: "coroinject",
+        func: coro::cmd_coroinject,
+        cat: Standard,
+        cmd_id: None,
+        usage: "coroName cmd ?arg1 arg2 ...?",
+        help: "Queue a command to run in a suspended coroutine on resume",
+    },
+    CmdEntry {
+        name: "coroprobe",
+        func: coro::cmd_coroprobe,
+        cat: Standard,
+        cmd_id: None,
+        usage: "coroName cmd ?arg1 arg2 ...?",
+        help: "Run a command in a suspended coroutine without resuming",
+    },
     #[cfg(feature = "io")]
-    CmdEntry { name: "fcopy",     func: chan_io::cmd_fcopy,     cat: Standard, cmd_id: None,                             usage: "input output ?-size size? ?-command callback?", help: "Copy between channels" },
+    CmdEntry {
+        name: "fcopy",
+        func: chan_io::cmd_fcopy,
+        cat: Standard,
+        cmd_id: None,
+        usage: "input output ?-size size? ?-command callback?",
+        help: "Copy between channels",
+    },
     #[cfg(feature = "dynmod")]
-    CmdEntry { name: "load",      func: dynmod::cmd_load,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Attach a host-declared extension module (or dlopen a binary one)" },
+    CmdEntry {
+        name: "load",
+        func: dynmod::cmd_load,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
+        help: "Attach a host-declared extension module (or dlopen a binary one)",
+    },
     #[cfg(not(feature = "dynmod"))]
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
-    CmdEntry { name: "load",      func: compat::cmd_load_dlopen,       cat: Extension, cmd_id: None,                            usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", help: "Load a binary extension (stub; no dynamic loader)" },
+    CmdEntry {
+        name: "load",
+        func: compat::cmd_load_dlopen,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
+        help: "Load a binary extension (stub; no dynamic loader)",
+    },
     #[cfg(feature = "net")]
-    CmdEntry { name: "socket",    func: chan_io::cmd_socket,    cat: Extension, cmd_id: None,                            usage: "?-myaddr addr? ?-myport myport? ?-async? host port", help: "Open a TCP client connection" },
+    CmdEntry {
+        name: "socket",
+        func: chan_io::cmd_socket,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-myaddr addr? ?-myport myport? ?-async? host port",
+        help: "Open a TCP client connection",
+    },
     #[cfg(feature = "dynmod")]
-    CmdEntry { name: "unload",    func: dynmod::cmd_unload,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Detach a loaded extension module (or unload a binary one)" },
+    CmdEntry {
+        name: "unload",
+        func: dynmod::cmd_unload,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-switch ...? fileName ?prefix? ?interp?",
+        help: "Detach a loaded extension module (or unload a binary one)",
+    },
     #[cfg(not(feature = "dynmod"))]
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
-    CmdEntry { name: "unload",    func: compat::cmd_unload_dlopen,     cat: Extension, cmd_id: None,                            usage: "?-switch ...? fileName ?prefix? ?interp?", help: "Unload a loaded extension (stub)" },
-    CmdEntry { name: "yield",     func: coro::cmd_yield,        cat: Standard, cmd_id: None,                             usage: "?returnValue?",                      help: "Suspend the coroutine, returning value" },
-    CmdEntry { name: "yieldto",   func: coro::cmd_yieldto,      cat: Standard, cmd_id: None,                             usage: "command ?arg ...?",                  help: "Suspend and tailcall command in the outer context" },
-    CmdEntry { name: "zlib::pkgconfig", func: zlib::cmd_zlib_pkgconfig, cat: Standard, cmd_id: None,  usage: "subcommand ?arg?",                     help: "zlib compile-time configuration (list/get)" },
-    CmdEntry { name: "zlib",      func: zlib::cmd_zlib,         cat: Standard, cmd_id: None,                             usage: "subcommand ?arg ...?",               help: "Checksums, compress/decompress, gzip, deflate, streams (miniz_oxide)" },
-    CmdEntry { name: "binary",    func: binary::cmd_binary,     cat: Standard, cmd_id: None,                             usage: "subcommand ?arg ...?",                help: "Convert between strings and binary data" },
-    CmdEntry { name: "continue",  func: control::cmd_continue,  cat: Language, cmd_id: None,                             usage: "?level?",                          help: "Skip to next loop iteration" },
-    CmdEntry { name: "return",    func: control::cmd_return,    cat: Language, cmd_id: None,                             usage: "?-code code? ?-level n? ?value?",  help: "Return from a procedure" },
-    CmdEntry { name: "exit",      func: control::cmd_exit,      cat: Language, cmd_id: None,                             usage: "?returnCode?",                           help: "Exit the interpreter" },
-    CmdEntry { name: "expr",      func: misc::cmd_expr,         cat: Language, cmd_id: None,                             usage: "arg ?arg ...?",                    help: "Evaluate an expression" },
-    CmdEntry { name: "incr",      func: misc::cmd_incr,         cat: Language, cmd_id: None,                             usage: "varName ?increment?",              help: "Increment a variable" },
-    CmdEntry { name: "foreach",   func: loops::cmd_foreach,     cat: Language, cmd_id: Some(CmdId::Foreach  as u16),     usage: "varList list ?varList list ...? command", help: "Iterate over list elements" },
-    CmdEntry { name: "switch",    func: control::cmd_switch,    cat: Language, cmd_id: Some(CmdId::Switch   as u16),     usage: "?-option ...? string ?pattern body ...? ?default body?", help: "Pattern matching" },
-    CmdEntry { name: "try",       func: control::cmd_try,       cat: Language, cmd_id: Some(CmdId::Try      as u16),     usage: "body ?handler ...? ?finally script?", help: "Exception handling" },
-    CmdEntry { name: "catch",     func: control::cmd_catch,     cat: Language, cmd_id: Some(CmdId::Catch    as u16),     usage: "script ?resultVarName? ?optionVarName?",  help: "Catch exceptions" },
-    CmdEntry { name: "proc",      func: proc::cmd_proc,         cat: Language, cmd_id: Some(CmdId::Proc     as u16),     usage: "name args body",                   help: "Define a procedure" },
-    CmdEntry { name: "rename",    func: proc::cmd_rename,       cat: Language, cmd_id: Some(CmdId::Rename   as u16),     usage: "oldName newName",                  help: "Rename or delete a command" },
-    CmdEntry { name: "eval",      func: proc::cmd_eval,         cat: Language, cmd_id: Some(CmdId::Eval     as u16),     usage: "arg ?arg ...?",                    help: "Evaluate a Tcl script" },
-    CmdEntry { name: "apply",     func: proc::cmd_apply,        cat: Language, cmd_id: Some(CmdId::Apply    as u16),     usage: "lambdaExpr ?arg ...?",             help: "Apply an anonymous function" },
-    CmdEntry { name: "uplevel",   func: proc::cmd_uplevel,      cat: Language, cmd_id: Some(CmdId::Uplevel  as u16),     usage: "?level? command ?arg ...?",            help: "Execute in caller's scope" },
-    CmdEntry { name: "upvar",     func: proc::cmd_upvar,        cat: Language, cmd_id: Some(CmdId::Upvar    as u16),     usage: "?level? otherVar localVar ?otherVar localVar ...?",     help: "Link to variable in caller's scope" },
-    CmdEntry { name: "global",    func: proc::cmd_global,       cat: Language, cmd_id: Some(CmdId::Global   as u16),     usage: "varName ?varName ...?",            help: "Access global variables" },
-    CmdEntry { name: "unset",     func: misc::cmd_unset,        cat: Language, cmd_id: Some(CmdId::Unset    as u16),     usage: "?-nocomplain? ?--? varName ?varName ...?", help: "Delete variables" },
-    CmdEntry { name: "subst",     func: misc::cmd_subst,        cat: Language, cmd_id: Some(CmdId::Subst    as u16),     usage: "?-nobackslashes? ?-nocommands? ?-novariables? string", help: "Perform substitutions" },
-    CmdEntry { name: "info",      func: oo::cmd_info_entry,         cat: Language, cmd_id: Some(CmdId::Info     as u16),     usage: "subcommand ?arg ...?",             help: "Interpreter introspection" },
-    CmdEntry { name: "error",     func: control::cmd_error,     cat: Language, cmd_id: Some(CmdId::Error    as u16),     usage: "message ?errorInfo? ?errorCode?",            help: "Raise an error" },
+    CmdEntry {
+        name: "unload",
+        func: compat::cmd_unload_dlopen,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-switch ...? fileName ?prefix? ?interp?",
+        help: "Unload a loaded extension (stub)",
+    },
+    CmdEntry {
+        name: "yield",
+        func: coro::cmd_yield,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?returnValue?",
+        help: "Suspend the coroutine, returning value",
+    },
+    CmdEntry {
+        name: "yieldto",
+        func: coro::cmd_yieldto,
+        cat: Standard,
+        cmd_id: None,
+        usage: "command ?arg ...?",
+        help: "Suspend and tailcall command in the outer context",
+    },
+    CmdEntry {
+        name: "zlib::pkgconfig",
+        func: zlib::cmd_zlib_pkgconfig,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg?",
+        help: "zlib compile-time configuration (list/get)",
+    },
+    CmdEntry {
+        name: "zlib",
+        func: zlib::cmd_zlib,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Checksums, compress/decompress, gzip, deflate, streams (miniz_oxide)",
+    },
+    CmdEntry {
+        name: "binary",
+        func: binary::cmd_binary,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Convert between strings and binary data",
+    },
+    CmdEntry {
+        name: "continue",
+        func: control::cmd_continue,
+        cat: Language,
+        cmd_id: None,
+        usage: "?level?",
+        help: "Skip to next loop iteration",
+    },
+    CmdEntry {
+        name: "return",
+        func: control::cmd_return,
+        cat: Language,
+        cmd_id: None,
+        usage: "?-code code? ?-level n? ?value?",
+        help: "Return from a procedure",
+    },
+    CmdEntry {
+        name: "exit",
+        func: control::cmd_exit,
+        cat: Language,
+        cmd_id: None,
+        usage: "?returnCode?",
+        help: "Exit the interpreter",
+    },
+    CmdEntry {
+        name: "expr",
+        func: misc::cmd_expr,
+        cat: Language,
+        cmd_id: None,
+        usage: "arg ?arg ...?",
+        help: "Evaluate an expression",
+    },
+    CmdEntry {
+        name: "incr",
+        func: misc::cmd_incr,
+        cat: Language,
+        cmd_id: None,
+        usage: "varName ?increment?",
+        help: "Increment a variable",
+    },
+    CmdEntry {
+        name: "foreach",
+        func: loops::cmd_foreach,
+        cat: Language,
+        cmd_id: Some(CmdId::Foreach as u16),
+        usage: "varList list ?varList list ...? command",
+        help: "Iterate over list elements",
+    },
+    CmdEntry {
+        name: "switch",
+        func: control::cmd_switch,
+        cat: Language,
+        cmd_id: Some(CmdId::Switch as u16),
+        usage: "?-option ...? string ?pattern body ...? ?default body?",
+        help: "Pattern matching",
+    },
+    CmdEntry {
+        name: "try",
+        func: control::cmd_try,
+        cat: Language,
+        cmd_id: Some(CmdId::Try as u16),
+        usage: "body ?handler ...? ?finally script?",
+        help: "Exception handling",
+    },
+    CmdEntry {
+        name: "catch",
+        func: control::cmd_catch,
+        cat: Language,
+        cmd_id: Some(CmdId::Catch as u16),
+        usage: "script ?resultVarName? ?optionVarName?",
+        help: "Catch exceptions",
+    },
+    CmdEntry {
+        name: "proc",
+        func: proc::cmd_proc,
+        cat: Language,
+        cmd_id: Some(CmdId::Proc as u16),
+        usage: "name args body",
+        help: "Define a procedure",
+    },
+    CmdEntry {
+        name: "rename",
+        func: proc::cmd_rename,
+        cat: Language,
+        cmd_id: Some(CmdId::Rename as u16),
+        usage: "oldName newName",
+        help: "Rename or delete a command",
+    },
+    CmdEntry {
+        name: "eval",
+        func: proc::cmd_eval,
+        cat: Language,
+        cmd_id: Some(CmdId::Eval as u16),
+        usage: "arg ?arg ...?",
+        help: "Evaluate a Tcl script",
+    },
+    CmdEntry {
+        name: "apply",
+        func: proc::cmd_apply,
+        cat: Language,
+        cmd_id: Some(CmdId::Apply as u16),
+        usage: "lambdaExpr ?arg ...?",
+        help: "Apply an anonymous function",
+    },
+    CmdEntry {
+        name: "uplevel",
+        func: proc::cmd_uplevel,
+        cat: Language,
+        cmd_id: Some(CmdId::Uplevel as u16),
+        usage: "?level? command ?arg ...?",
+        help: "Execute in caller's scope",
+    },
+    CmdEntry {
+        name: "upvar",
+        func: proc::cmd_upvar,
+        cat: Language,
+        cmd_id: Some(CmdId::Upvar as u16),
+        usage: "?level? otherVar localVar ?otherVar localVar ...?",
+        help: "Link to variable in caller's scope",
+    },
+    CmdEntry {
+        name: "global",
+        func: proc::cmd_global,
+        cat: Language,
+        cmd_id: Some(CmdId::Global as u16),
+        usage: "varName ?varName ...?",
+        help: "Access global variables",
+    },
+    CmdEntry {
+        name: "unset",
+        func: misc::cmd_unset,
+        cat: Language,
+        cmd_id: Some(CmdId::Unset as u16),
+        usage: "?-nocomplain? ?--? varName ?varName ...?",
+        help: "Delete variables",
+    },
+    CmdEntry {
+        name: "subst",
+        func: misc::cmd_subst,
+        cat: Language,
+        cmd_id: Some(CmdId::Subst as u16),
+        usage: "?-nobackslashes? ?-nocommands? ?-novariables? string",
+        help: "Perform substitutions",
+    },
+    CmdEntry {
+        name: "info",
+        func: oo::cmd_info_entry,
+        cat: Language,
+        cmd_id: Some(CmdId::Info as u16),
+        usage: "subcommand ?arg ...?",
+        help: "Interpreter introspection",
+    },
+    CmdEntry {
+        name: "error",
+        func: control::cmd_error,
+        cat: Language,
+        cmd_id: Some(CmdId::Error as u16),
+        usage: "message ?errorInfo? ?errorCode?",
+        help: "Raise an error",
+    },
     // throw — tclCmdMZ.c Tcl_ThrowObjCmd（9.1 C 内建；rtcl 的 stdlib
     // proc 形退役——info procs/body 面同构）。
-    CmdEntry { name: "throw",      func: control::cmd_throw,      cat: Language, cmd_id: None,                             usage: "type message",                               help: "Throw a typed error" },
-    CmdEntry { name: "tailcall",  func: control::cmd_tailcall,  cat: Language, cmd_id: Some(CmdId::Tailcall as u16),     usage: "command ?arg ...?",                help: "Tail call optimisation" },
-    CmdEntry { name: "append",    func: misc::cmd_append,       cat: Language, cmd_id: Some(CmdId::Append   as u16),     usage: "varName ?value ...?",              help: "Append to a variable" },
+    CmdEntry {
+        name: "throw",
+        func: control::cmd_throw,
+        cat: Language,
+        cmd_id: None,
+        usage: "type message",
+        help: "Throw a typed error",
+    },
+    CmdEntry {
+        name: "tailcall",
+        func: control::cmd_tailcall,
+        cat: Language,
+        cmd_id: Some(CmdId::Tailcall as u16),
+        usage: "command ?arg ...?",
+        help: "Tail call optimisation",
+    },
+    CmdEntry {
+        name: "append",
+        func: misc::cmd_append,
+        cat: Language,
+        cmd_id: Some(CmdId::Append as u16),
+        usage: "varName ?value ...?",
+        help: "Append to a variable",
+    },
     // ── Standard library ───────────────────────────────────────────────────
-    CmdEntry { name: "string",    func: string_cmds::cmd_string, cat: Standard, cmd_id: Some(CmdId::StringCmd as u16),   usage: "subcommand ?arg ...?",             help: "String operations" },
-    CmdEntry { name: "unicode",   func: misc::cmd_unicode,   cat: Standard, cmd_id: None,                            usage: "tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING", help: "Unicode normalization" },
-    CmdEntry { name: "::tcl::build-info", func: misc::cmd_tcl_build_info, cat: Standard, cmd_id: None, usage: "?option?", help: "Build fingerprint" },
-    CmdEntry { name: "zipfs",     func: misc::cmd_zipfs,     cat: Standard, cmd_id: None,                            usage: "subcommand ?arg ...?",               help: "ZipFS archive and mount operations" },
-    CmdEntry { name: "list",      func: list::cmd_list,          cat: Standard, cmd_id: Some(CmdId::List      as u16),   usage: "?arg ...?",                        help: "Create a list" },
-    CmdEntry { name: "llength",   func: list::cmd_llength,       cat: Standard, cmd_id: Some(CmdId::Llength   as u16),   usage: "list",                             help: "Length of a list" },
-    CmdEntry { name: "lindex",    func: list::cmd_lindex,        cat: Standard, cmd_id: Some(CmdId::Lindex    as u16),   usage: "list ?index ...?",                 help: "Get list element by index" },
-    CmdEntry { name: "lappend",   func: list::cmd_lappend,       cat: Standard, cmd_id: Some(CmdId::Lappend   as u16),   usage: "varName ?value ...?",              help: "Append elements to a list variable" },
-    CmdEntry { name: "lrange",    func: list::cmd_lrange,        cat: Standard, cmd_id: Some(CmdId::Lrange    as u16),   usage: "list first last",                  help: "Extract a range from a list" },
-    CmdEntry { name: "lsearch",   func: list_sort::cmd_lsearch,  cat: Standard, cmd_id: Some(CmdId::Lsearch   as u16),   usage: "?-option value ...? list pattern",           help: "Search a list" },
-    CmdEntry { name: "lsort",     func: list_sort::cmd_lsort,    cat: Standard, cmd_id: Some(CmdId::Lsort     as u16),   usage: "?-option value ...? list",                   help: "Sort a list" },
-    CmdEntry { name: "linsert",   func: list::cmd_linsert,       cat: Standard, cmd_id: Some(CmdId::Linsert   as u16),   usage: "list index ?element ...?",         help: "Insert elements into a list" },
-    CmdEntry { name: "lreplace",  func: list::cmd_lreplace,      cat: Standard, cmd_id: Some(CmdId::Lreplace  as u16),   usage: "list first last ?element ...?",    help: "Replace elements in a list" },
-    CmdEntry { name: "lassign",   func: list::cmd_lassign,       cat: Standard, cmd_id: Some(CmdId::Lassign   as u16),   usage: "list ?varName ...?",               help: "Assign list elements to variables" },
-    CmdEntry { name: "lrepeat",   func: list::cmd_lrepeat,       cat: Standard, cmd_id: Some(CmdId::Lrepeat   as u16),   usage: "count ?value ...?",              help: "Build a list by repetition" },
-    CmdEntry { name: "lreverse",  func: list::cmd_lreverse,      cat: Standard, cmd_id: Some(CmdId::Lreverse  as u16),   usage: "list",                             help: "Reverse a list" },
+    CmdEntry {
+        name: "string",
+        func: string_cmds::cmd_string,
+        cat: Standard,
+        cmd_id: Some(CmdId::StringCmd as u16),
+        usage: "subcommand ?arg ...?",
+        help: "String operations",
+    },
+    CmdEntry {
+        name: "unicode",
+        func: misc::cmd_unicode,
+        cat: Standard,
+        cmd_id: None,
+        usage: "tonfc|tonfd|tonfkc|tonfkd ?-profile PROFILE? STRING",
+        help: "Unicode normalization",
+    },
+    CmdEntry {
+        name: "::tcl::build-info",
+        func: misc::cmd_tcl_build_info,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?option?",
+        help: "Build fingerprint",
+    },
+    CmdEntry {
+        name: "zipfs",
+        func: misc::cmd_zipfs,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "ZipFS archive and mount operations",
+    },
+    CmdEntry {
+        name: "list",
+        func: list::cmd_list,
+        cat: Standard,
+        cmd_id: Some(CmdId::List as u16),
+        usage: "?arg ...?",
+        help: "Create a list",
+    },
+    CmdEntry {
+        name: "llength",
+        func: list::cmd_llength,
+        cat: Standard,
+        cmd_id: Some(CmdId::Llength as u16),
+        usage: "list",
+        help: "Length of a list",
+    },
+    CmdEntry {
+        name: "lindex",
+        func: list::cmd_lindex,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lindex as u16),
+        usage: "list ?index ...?",
+        help: "Get list element by index",
+    },
+    CmdEntry {
+        name: "lappend",
+        func: list::cmd_lappend,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lappend as u16),
+        usage: "varName ?value ...?",
+        help: "Append elements to a list variable",
+    },
+    CmdEntry {
+        name: "lrange",
+        func: list::cmd_lrange,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lrange as u16),
+        usage: "list first last",
+        help: "Extract a range from a list",
+    },
+    CmdEntry {
+        name: "lsearch",
+        func: list_sort::cmd_lsearch,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lsearch as u16),
+        usage: "?-option value ...? list pattern",
+        help: "Search a list",
+    },
+    CmdEntry {
+        name: "lsort",
+        func: list_sort::cmd_lsort,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lsort as u16),
+        usage: "?-option value ...? list",
+        help: "Sort a list",
+    },
+    CmdEntry {
+        name: "linsert",
+        func: list::cmd_linsert,
+        cat: Standard,
+        cmd_id: Some(CmdId::Linsert as u16),
+        usage: "list index ?element ...?",
+        help: "Insert elements into a list",
+    },
+    CmdEntry {
+        name: "lreplace",
+        func: list::cmd_lreplace,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lreplace as u16),
+        usage: "list first last ?element ...?",
+        help: "Replace elements in a list",
+    },
+    CmdEntry {
+        name: "lassign",
+        func: list::cmd_lassign,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lassign as u16),
+        usage: "list ?varName ...?",
+        help: "Assign list elements to variables",
+    },
+    CmdEntry {
+        name: "lrepeat",
+        func: list::cmd_lrepeat,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lrepeat as u16),
+        usage: "count ?value ...?",
+        help: "Build a list by repetition",
+    },
+    CmdEntry {
+        name: "lreverse",
+        func: list::cmd_lreverse,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lreverse as u16),
+        usage: "list",
+        help: "Reverse a list",
+    },
     // lseq — TIP 746 (tclsh 9.1): pure numeric series; args decode per
     // tclCmdIL.c Tcl_LseqObjCmd, math per tclArithSeries.c.
-    CmdEntry { name: "lseq",      func: list::cmd_lseq,          cat: Standard, cmd_id: None,                            usage: "start ?(..|to)? end ??by? step?",  help: "Build a numeric sequence" },
+    CmdEntry {
+        name: "lseq",
+        func: list::cmd_lseq,
+        cat: Standard,
+        cmd_id: None,
+        usage: "start ?(..|to)? end ??by? step?",
+        help: "Build a numeric sequence",
+    },
     // lpop/lremove/ledit — tclsh 9.0 commands (tclCmdIL.c Tcl_LpopObjCmd,
     // Tcl_LremoveObjCmd, Tcl_LeditObjCmd).
-    CmdEntry { name: "lpop",      func: list::cmd_lpop,          cat: Standard, cmd_id: None,                            usage: "listVar ?index ...?",              help: "Remove and return a list element" },
-    CmdEntry { name: "lremove",   func: list::cmd_lremove,       cat: Standard, cmd_id: None,                            usage: "list ?index ...?",                 help: "Remove elements from a list by index" },
-    CmdEntry { name: "ledit",     func: list::cmd_ledit,         cat: Standard, cmd_id: None,                            usage: "listVar first last ?element ...?", help: "Replace elements of a list stored in variable" },
-    CmdEntry { name: "concat",    func: list::cmd_concat,        cat: Standard, cmd_id: Some(CmdId::Concat    as u16),   usage: "?arg ...?",                        help: "Concatenate arguments" },
+    CmdEntry {
+        name: "lpop",
+        func: list::cmd_lpop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "listVar ?index ...?",
+        help: "Remove and return a list element",
+    },
+    CmdEntry {
+        name: "lremove",
+        func: list::cmd_lremove,
+        cat: Standard,
+        cmd_id: None,
+        usage: "list ?index ...?",
+        help: "Remove elements from a list by index",
+    },
+    CmdEntry {
+        name: "ledit",
+        func: list::cmd_ledit,
+        cat: Standard,
+        cmd_id: None,
+        usage: "listVar first last ?element ...?",
+        help: "Replace elements of a list stored in variable",
+    },
+    CmdEntry {
+        name: "concat",
+        func: list::cmd_concat,
+        cat: Standard,
+        cmd_id: Some(CmdId::Concat as u16),
+        usage: "?arg ...?",
+        help: "Concatenate arguments",
+    },
     // const varName value — tclsh 9.1 (tclVar.c Tcl_ConstObjCmd):
     // create + VAR_CONSTANT flag; writes/unsets error.
-    CmdEntry { name: "const",     func: misc::cmd_const,         cat: Language, cmd_id: None,                            usage: "varName value",                    help: "Create a constant variable" },
-    CmdEntry { name: "split",     func: list::cmd_split,         cat: Standard, cmd_id: Some(CmdId::Split     as u16),   usage: "string ?splitChars?",              help: "Split a string into a list" },
-    CmdEntry { name: "join",      func: list::cmd_join,          cat: Standard, cmd_id: Some(CmdId::Join      as u16),   usage: "list ?joinString?",                help: "Join list elements into a string" },
-    CmdEntry { name: "lmap",      func: list::cmd_lmap,          cat: Standard, cmd_id: Some(CmdId::Lmap      as u16),   usage: "varList list ?varList list ...? command", help: "Map over list elements" },
+    CmdEntry {
+        name: "const",
+        func: misc::cmd_const,
+        cat: Language,
+        cmd_id: None,
+        usage: "varName value",
+        help: "Create a constant variable",
+    },
+    CmdEntry {
+        name: "split",
+        func: list::cmd_split,
+        cat: Standard,
+        cmd_id: Some(CmdId::Split as u16),
+        usage: "string ?splitChars?",
+        help: "Split a string into a list",
+    },
+    CmdEntry {
+        name: "join",
+        func: list::cmd_join,
+        cat: Standard,
+        cmd_id: Some(CmdId::Join as u16),
+        usage: "list ?joinString?",
+        help: "Join list elements into a string",
+    },
+    CmdEntry {
+        name: "lmap",
+        func: list::cmd_lmap,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lmap as u16),
+        usage: "varList list ?varList list ...? command",
+        help: "Map over list elements",
+    },
     // lfilter — TIP 735 (tclsh 9.1): collect the first variable's value
     // while the body result is a true boolean (doc/lfilter.n,
     // tclCmdAH.c EachloopCmd TCL_EACH_FILTER).
-    CmdEntry { name: "lfilter",   func: list::cmd_lfilter,       cat: Standard, cmd_id: None,                            usage: "varList list ?varList list ...? command", help: "Select list elements by a boolean expression" },
-    CmdEntry { name: "lset",      func: list::cmd_lset,          cat: Standard, cmd_id: Some(CmdId::Lset      as u16),   usage: "listVar ?index? ?index ...? value",        help: "Set a list element" },
-    CmdEntry { name: "dict",      func: dict::cmd_dict,          cat: Standard, cmd_id: Some(CmdId::Dict      as u16),   usage: "subcommand ?arg ...?",             help: "Dictionary operations" },
-    CmdEntry { name: "array",     func: array::cmd_array,        cat: Standard, cmd_id: Some(CmdId::Array     as u16),   usage: "subcommand ?arg ...?",   help: "Array operations" },
-    CmdEntry { name: "format",    func: io::cmd_format,          cat: Standard, cmd_id: Some(CmdId::Format    as u16),   usage: "formatString ?arg ...?",           help: "Format a string (printf-style)" },
-    CmdEntry { name: "scan",      func: misc::cmd_scan,          cat: Standard, cmd_id: Some(CmdId::Scan      as u16),   usage: "string format ?varName ...?",      help: "Parse a string (scanf-style)" },
+    CmdEntry {
+        name: "lfilter",
+        func: list::cmd_lfilter,
+        cat: Standard,
+        cmd_id: None,
+        usage: "varList list ?varList list ...? command",
+        help: "Select list elements by a boolean expression",
+    },
+    CmdEntry {
+        name: "lset",
+        func: list::cmd_lset,
+        cat: Standard,
+        cmd_id: Some(CmdId::Lset as u16),
+        usage: "listVar ?index? ?index ...? value",
+        help: "Set a list element",
+    },
+    CmdEntry {
+        name: "dict",
+        func: dict::cmd_dict,
+        cat: Standard,
+        cmd_id: Some(CmdId::Dict as u16),
+        usage: "subcommand ?arg ...?",
+        help: "Dictionary operations",
+    },
+    CmdEntry {
+        name: "array",
+        func: array::cmd_array,
+        cat: Standard,
+        cmd_id: Some(CmdId::Array as u16),
+        usage: "subcommand ?arg ...?",
+        help: "Array operations",
+    },
+    CmdEntry {
+        name: "format",
+        func: io::cmd_format,
+        cat: Standard,
+        cmd_id: Some(CmdId::Format as u16),
+        usage: "formatString ?arg ...?",
+        help: "Format a string (printf-style)",
+    },
+    CmdEntry {
+        name: "scan",
+        func: misc::cmd_scan,
+        cat: Standard,
+        cmd_id: Some(CmdId::Scan as u16),
+        usage: "string format ?varName ...?",
+        help: "Parse a string (scanf-style)",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::range",     func: loops::cmd_range,        cat: Standard, cmd_id: Some(CmdId::Range     as u16),   usage: "?start? end ?step?",               help: "Generate an integer range list" },
+    CmdEntry {
+        name: "::rtcl::range",
+        func: loops::cmd_range,
+        cat: Standard,
+        cmd_id: Some(CmdId::Range as u16),
+        usage: "?start? end ?step?",
+        help: "Generate an integer range list",
+    },
     #[cfg(not(feature = "tcl-stdlib"))]
-    CmdEntry { name: "tcl_endOfWord",             func: words::cmd_end_of_word,             cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the end of a word" },
+    CmdEntry {
+        name: "tcl_endOfWord",
+        func: words::cmd_end_of_word,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string startIndex",
+        help: "Find the end of a word",
+    },
     #[cfg(not(feature = "tcl-stdlib"))]
-    CmdEntry { name: "tcl_startOfNextWord",       func: words::cmd_start_of_next_word,      cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the next word" },
+    CmdEntry {
+        name: "tcl_startOfNextWord",
+        func: words::cmd_start_of_next_word,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string startIndex",
+        help: "Find the start of the next word",
+    },
     #[cfg(not(feature = "tcl-stdlib"))]
-    CmdEntry { name: "tcl_startOfPreviousWord",   func: words::cmd_start_of_previous_word,  cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the start of the previous word" },
+    CmdEntry {
+        name: "tcl_startOfPreviousWord",
+        func: words::cmd_start_of_previous_word,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string startIndex",
+        help: "Find the start of the previous word",
+    },
     #[cfg(not(feature = "tcl-stdlib"))]
-    CmdEntry { name: "tcl_wordBreakAfter",        func: words::cmd_word_break_after,        cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the next word boundary" },
+    CmdEntry {
+        name: "tcl_wordBreakAfter",
+        func: words::cmd_word_break_after,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string startIndex",
+        help: "Find the next word boundary",
+    },
     #[cfg(not(feature = "tcl-stdlib"))]
-    CmdEntry { name: "tcl_wordBreakBefore",       func: words::cmd_word_break_before,       cat: Standard, cmd_id: None, usage: "string startIndex", help: "Find the previous word boundary" },
-    CmdEntry { name: "time",      func: loops::cmd_time,         cat: Standard, cmd_id: Some(CmdId::Time      as u16),   usage: "command ?count?",                   help: "Measure script execution time" },
-    CmdEntry { name: "trace",     func: trace::cmd_trace,        cat: Standard, cmd_id: None, usage: "option ?arg ...?", help: "Register variable/command/execution traces" },
-    CmdEntry { name: "timerate",  func: loops::cmd_timerate,     cat: Standard, cmd_id: Some(CmdId::Timerate  as u16),   usage: "?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??",            help: "Measure script throughput" },
+    CmdEntry {
+        name: "tcl_wordBreakBefore",
+        func: words::cmd_word_break_before,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string startIndex",
+        help: "Find the previous word boundary",
+    },
+    CmdEntry {
+        name: "time",
+        func: loops::cmd_time,
+        cat: Standard,
+        cmd_id: Some(CmdId::Time as u16),
+        usage: "command ?count?",
+        help: "Measure script execution time",
+    },
+    CmdEntry {
+        name: "trace",
+        func: trace::cmd_trace,
+        cat: Standard,
+        cmd_id: None,
+        usage: "option ?arg ...?",
+        help: "Register variable/command/execution traces",
+    },
+    CmdEntry {
+        name: "timerate",
+        func: loops::cmd_timerate,
+        cat: Standard,
+        cmd_id: Some(CmdId::Timerate as u16),
+        usage: "?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??",
+        help: "Measure script throughput",
+    },
     // timer — tclsh 9.1's monotonic microsecond timer ensemble
     // (doc/timer.n; error faces pinned in judge/probes/timer91.tcl).
-    CmdEntry { name: "timer",     func: event::cmd_timer,        cat: Standard, cmd_id: None,                            usage: "subcommand ?arg ...?",             help: "Monotonic timer events" },
-    CmdEntry { name: "namespace", func: oo::cmd_namespace_entry, cat: Language,  cmd_id: Some(CmdId::Namespace as u16),  usage: "subcommand ?arg ...?",             help: "Namespace operations" },
-    CmdEntry { name: "variable",  func: namespace::cmd_variable,  cat: Language,  cmd_id: Some(CmdId::Variable as u16),  usage: "?name value ...? name ?value?",    help: "Declare namespace variable" },
+    CmdEntry {
+        name: "timer",
+        func: event::cmd_timer,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Monotonic timer events",
+    },
+    CmdEntry {
+        name: "namespace",
+        func: oo::cmd_namespace_entry,
+        cat: Language,
+        cmd_id: Some(CmdId::Namespace as u16),
+        usage: "subcommand ?arg ...?",
+        help: "Namespace operations",
+    },
+    CmdEntry {
+        name: "variable",
+        func: namespace::cmd_variable,
+        cat: Language,
+        cmd_id: Some(CmdId::Variable as u16),
+        usage: "?name value ...? name ?value?",
+        help: "Declare namespace variable",
+    },
     // ── Extension commands (always available) ──────────────────────────────
-    CmdEntry { name: "puts",        func: io::cmd_puts,           cat: Extension, cmd_id: Some(CmdId::Puts        as u16), usage: "?-nonewline? ?channel? string", help: "Output a string" },
+    CmdEntry {
+        name: "puts",
+        func: io::cmd_puts,
+        cat: Extension,
+        cmd_id: Some(CmdId::Puts as u16),
+        usage: "?-nonewline? ?channel? string",
+        help: "Output a string",
+    },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "::rtcl::disassemble", func: misc::cmd_disassemble,  cat: Extension, cmd_id: Some(CmdId::Disassemble as u16), usage: "procName",                       help: "Show bytecode for a procedure" },
+    CmdEntry {
+        name: "::rtcl::disassemble",
+        func: misc::cmd_disassemble,
+        cat: Extension,
+        cmd_id: Some(CmdId::Disassemble as u16),
+        usage: "procName",
+        help: "Show bytecode for a procedure",
+    },
     // ── Introspection commands ─────────────────────────────────────────────
     // ── 36 项扩展的 Core Profile 裁定（D6，specs/ARCH-DESIGN-20261126.md）
     // ── core-in（恒注册）：alias/ref/getref/setref/collect/finalize +
@@ -166,152 +781,774 @@ CmdEntry { name: "coroprobe", func: coro::cmd_coroprobe,    cat: Standard, cmd_i
     //    popen/stackdump/errorInfo/{file copy}/{file delete force}
     //    （stdlib_ext.tcl 载）+ json（既有 feature 门）。
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::exists",     func: introspect::cmd_exists,     cat: Language,  cmd_id: None, usage: "varName",                     help: "Check if a variable exists" },
-    CmdEntry { name: "::rtcl::alias",      func: introspect::cmd_alias,      cat: Language,  cmd_id: None, usage: "name target ?arg ...?",       help: "Create a command alias" },
+    CmdEntry {
+        name: "::rtcl::exists",
+        func: introspect::cmd_exists,
+        cat: Language,
+        cmd_id: None,
+        usage: "varName",
+        help: "Check if a variable exists",
+    },
+    CmdEntry {
+        name: "::rtcl::alias",
+        func: introspect::cmd_alias,
+        cat: Language,
+        cmd_id: None,
+        usage: "name target ?arg ...?",
+        help: "Create a command alias",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::local",      func: introspect::cmd_local,      cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Mark command as scope-local" },
+    CmdEntry {
+        name: "::rtcl::local",
+        func: introspect::cmd_local,
+        cat: Language,
+        cmd_id: None,
+        usage: "command ?arg ...?",
+        help: "Mark command as scope-local",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::upcall",     func: introspect::cmd_upcall,     cat: Language,  cmd_id: None, usage: "command ?arg ...?",           help: "Call the original (overridden) command" },
-    CmdEntry { name: "unknown",    func: introspect::cmd_unknown,    cat: Language,  cmd_id: None, usage: "cmdName ?arg ...?",           help: "Handler for unknown commands" },
+    CmdEntry {
+        name: "::rtcl::upcall",
+        func: introspect::cmd_upcall,
+        cat: Language,
+        cmd_id: None,
+        usage: "command ?arg ...?",
+        help: "Call the original (overridden) command",
+    },
+    CmdEntry {
+        name: "unknown",
+        func: introspect::cmd_unknown,
+        cat: Language,
+        cmd_id: None,
+        usage: "cmdName ?arg ...?",
+        help: "Handler for unknown commands",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::defer",      func: introspect::cmd_defer,      cat: Language,  cmd_id: None, usage: "script",                     help: "Run script when scope exits" },
-    CmdEntry { name: "::rtcl::ref",        func: introspect::cmd_ref,        cat: Language,  cmd_id: None, usage: "value ?tag?",                help: "Create a reference" },
-    CmdEntry { name: "::rtcl::getref",     func: introspect::cmd_getref,     cat: Language,  cmd_id: None, usage: "reference",                  help: "Get value of a reference" },
-    CmdEntry { name: "::rtcl::setref",     func: introspect::cmd_setref,     cat: Language,  cmd_id: None, usage: "reference value",            help: "Set value of a reference" },
-    CmdEntry { name: "::rtcl::collect",    func: introspect::cmd_collect,    cat: Language,  cmd_id: None, usage: "",                           help: "Collect unreferenced references" },
-    CmdEntry { name: "::rtcl::finalize",   func: introspect::cmd_finalize,   cat: Language,  cmd_id: None, usage: "reference ?script?",         help: "Set or get reference finalizer" },
+    CmdEntry {
+        name: "::rtcl::defer",
+        func: introspect::cmd_defer,
+        cat: Language,
+        cmd_id: None,
+        usage: "script",
+        help: "Run script when scope exits",
+    },
+    CmdEntry {
+        name: "::rtcl::ref",
+        func: introspect::cmd_ref,
+        cat: Language,
+        cmd_id: None,
+        usage: "value ?tag?",
+        help: "Create a reference",
+    },
+    CmdEntry {
+        name: "::rtcl::getref",
+        func: introspect::cmd_getref,
+        cat: Language,
+        cmd_id: None,
+        usage: "reference",
+        help: "Get value of a reference",
+    },
+    CmdEntry {
+        name: "::rtcl::setref",
+        func: introspect::cmd_setref,
+        cat: Language,
+        cmd_id: None,
+        usage: "reference value",
+        help: "Set value of a reference",
+    },
+    CmdEntry {
+        name: "::rtcl::collect",
+        func: introspect::cmd_collect,
+        cat: Language,
+        cmd_id: None,
+        usage: "",
+        help: "Collect unreferenced references",
+    },
+    CmdEntry {
+        name: "::rtcl::finalize",
+        func: introspect::cmd_finalize,
+        cat: Language,
+        cmd_id: None,
+        usage: "reference ?script?",
+        help: "Set or get reference finalizer",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::stacktrace", func: introspect::cmd_stacktrace, cat: Language,  cmd_id: None, usage: "",                           help: "Return the current call stack" },
+    CmdEntry {
+        name: "::rtcl::stacktrace",
+        func: introspect::cmd_stacktrace,
+        cat: Language,
+        cmd_id: None,
+        usage: "",
+        help: "Return the current call stack",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::pack",       func: introspect::cmd_pack,       cat: Standard,  cmd_id: None, usage: "value -intle|-intbe|-floatle|-floatbe|-str width", help: "Pack a value into binary" },
+    CmdEntry {
+        name: "::rtcl::pack",
+        func: introspect::cmd_pack,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value -intle|-intbe|-floatle|-floatbe|-str width",
+        help: "Pack a value into binary",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::unpack",     func: introspect::cmd_unpack,     cat: Standard,  cmd_id: None, usage: "binValue -intle|-intbe|-floatle|-floatbe|-str offset width", help: "Unpack binary data" },
+    CmdEntry {
+        name: "::rtcl::unpack",
+        func: introspect::cmd_unpack,
+        cat: Standard,
+        cmd_id: None,
+        usage: "binValue -intle|-intbe|-floatle|-floatbe|-str offset width",
+        help: "Unpack binary data",
+    },
     // jimtcl bare `+ - * /` 别名已删除（tcl 9.1 无顶层算术命令——oracle
     // `+ 1 2` = invalid command name；且 bare 命中先于 namespace path
     // 走查，遮蔽 ::tcl::mathop::+ 的 bignum 路由 = mathop-1.9 族 293 失败根因）。
     // ── Additional jimtcl core commands ────────────────────────────────────
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::loop",      func: loops::cmd_loop,            cat: Language,  cmd_id: None, usage: "var first limit ?incr? body", help: "Numeric loop (jimtcl extension)" },
+    CmdEntry {
+        name: "::rtcl::loop",
+        func: loops::cmd_loop,
+        cat: Language,
+        cmd_id: None,
+        usage: "var first limit ?incr? body",
+        help: "Numeric loop (jimtcl extension)",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::lsubst",    func: list::cmd_lsubst,           cat: Standard,  cmd_id: None, usage: "list ?-nocase? ?-all? ?--? pattern replacement", help: "Replace elements in a list" },
+    CmdEntry {
+        name: "::rtcl::lsubst",
+        func: list::cmd_lsubst,
+        cat: Standard,
+        cmd_id: None,
+        usage: "list ?-nocase? ?-all? ?--? pattern replacement",
+        help: "Replace elements in a list",
+    },
     #[cfg(feature = "ext_jimtcl")]
-    CmdEntry { name: "::rtcl::rand",      func: misc::cmd_rand,             cat: Standard,  cmd_id: None, usage: "?min? ?max?",                help: "Generate a random integer" },
-
+    CmdEntry {
+        name: "::rtcl::rand",
+        func: misc::cmd_rand,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?min? ?max?",
+        help: "Generate a random integer",
+    },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "::rtcl::xtrace",    func: misc::cmd_xtrace,           cat: Extension, cmd_id: None, usage: "?callback?",                 help: "Set or clear execution trace" },
+    CmdEntry {
+        name: "::rtcl::xtrace",
+        func: misc::cmd_xtrace,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?callback?",
+        help: "Set or clear execution trace",
+    },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "::rtcl::taint",     func: introspect::cmd_taint,      cat: Extension, cmd_id: None, usage: "varName",                    help: "Mark a variable as tainted" },
+    CmdEntry {
+        name: "::rtcl::taint",
+        func: introspect::cmd_taint,
+        cat: Extension,
+        cmd_id: None,
+        usage: "varName",
+        help: "Mark a variable as tainted",
+    },
     #[cfg(feature = "ext_rtcl")]
-    CmdEntry { name: "::rtcl::untaint",   func: introspect::cmd_untaint,    cat: Extension, cmd_id: None, usage: "varName",                    help: "Remove taint from a variable" },
+    CmdEntry {
+        name: "::rtcl::untaint",
+        func: introspect::cmd_untaint,
+        cat: Extension,
+        cmd_id: None,
+        usage: "varName",
+        help: "Remove taint from a variable",
+    },
     // ── JSON extension ─────────────────────────────────────────────────────
     #[cfg(feature = "json")]
-    CmdEntry { name: "::rtcl::json",        func: json::cmd_json,            cat: Extension, cmd_id: None, usage: "subcommand ?arg ...?",       help: "JSON encode/decode" },
+    CmdEntry {
+        name: "::rtcl::json",
+        func: json::cmd_json,
+        cat: Extension,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "JSON encode/decode",
+    },
     #[cfg(feature = "json")]
-    CmdEntry { name: "::rtcl::json::decode", func: json::cmd_json_decode,    cat: Extension, cmd_id: None, usage: "?-index? ?-null string? ?-schema? json-string", help: "Decode JSON to Tcl value" },
+    CmdEntry {
+        name: "::rtcl::json::decode",
+        func: json::cmd_json_decode,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-index? ?-null string? ?-schema? json-string",
+        help: "Decode JSON to Tcl value",
+    },
     #[cfg(feature = "json")]
-    CmdEntry { name: "::rtcl::json::encode", func: json::cmd_json_encode,    cat: Extension, cmd_id: None, usage: "value ?schema?",             help: "Encode Tcl value to JSON" },
+    CmdEntry {
+        name: "::rtcl::json::encode",
+        func: json::cmd_json_encode,
+        cat: Extension,
+        cmd_id: None,
+        usage: "value ?schema?",
+        help: "Encode Tcl value to JSON",
+    },
     // ── 9.1 新增数学命令（TIP 521/745；tclBasic.c 的 builtin 注册面）──
-    CmdEntry { name: "divmod",     func: fpmath::cmd_divmod,     cat: Standard, cmd_id: None, usage: "dividend divisor", help: "Integer division: {quotient remainder} list" },
-    CmdEntry { name: "fpclassify", func: fpmath::cmd_fpclassify, cat: Standard, cmd_id: None, usage: "floatValue",       help: "Floating point classification word" },
-    CmdEntry { name: "frexp",      func: fpmath::cmd_frexp,      cat: Standard, cmd_id: None, usage: "floatValue",       help: "Split float into {fraction exponent}" },
-    CmdEntry { name: "modf",       func: fpmath::cmd_modf,       cat: Standard, cmd_id: None, usage: "floatValue",       help: "Split float into {integer fraction} parts" },
-    CmdEntry { name: "remquo",     func: fpmath::cmd_remquo,     cat: Standard, cmd_id: None, usage: "dividend divisor", help: "IEEE remainder and quadrant bits" },
+    CmdEntry {
+        name: "divmod",
+        func: fpmath::cmd_divmod,
+        cat: Standard,
+        cmd_id: None,
+        usage: "dividend divisor",
+        help: "Integer division: {quotient remainder} list",
+    },
+    CmdEntry {
+        name: "fpclassify",
+        func: fpmath::cmd_fpclassify,
+        cat: Standard,
+        cmd_id: None,
+        usage: "floatValue",
+        help: "Floating point classification word",
+    },
+    CmdEntry {
+        name: "frexp",
+        func: fpmath::cmd_frexp,
+        cat: Standard,
+        cmd_id: None,
+        usage: "floatValue",
+        help: "Split float into {fraction exponent}",
+    },
+    CmdEntry {
+        name: "modf",
+        func: fpmath::cmd_modf,
+        cat: Standard,
+        cmd_id: None,
+        usage: "floatValue",
+        help: "Split float into {integer fraction} parts",
+    },
+    CmdEntry {
+        name: "remquo",
+        func: fpmath::cmd_remquo,
+        cat: Standard,
+        cmd_id: None,
+        usage: "dividend divisor",
+        help: "IEEE remainder and quadrant bits",
+    },
 ];
 
 /// `tcl::dict::*` ensemble (tclsh exposes every dict subcommand under the
 /// tcl::dict namespace) plus the tcl::mathop operators the corpus uses.
 static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
-    CmdEntry { name: "::tcl::dict::append", func: dict::cmd_dict_ens_append, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::create", func: dict::cmd_dict_ens_create, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::exists", func: dict::cmd_dict_ens_exists, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::filter", func: dict::cmd_dict_ens_filter, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::for", func: dict::cmd_dict_ens_for, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::get", func: dict::cmd_dict_ens_get, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::getdef", func: dict::cmd_dict_ens_getdef, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::getwithdefault", func: dict::cmd_dict_ens_getwithdefault, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::incr", func: dict::cmd_dict_ens_incr, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::info", func: dict::cmd_dict_ens_info, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::keys", func: dict::cmd_dict_ens_keys, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::lappend", func: dict::cmd_dict_ens_lappend, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::map", func: dict::cmd_dict_ens_map, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::merge", func: dict::cmd_dict_ens_merge, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::remove", func: dict::cmd_dict_ens_remove, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::replace", func: dict::cmd_dict_ens_replace, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::set", func: dict::cmd_dict_ens_set, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::size", func: dict::cmd_dict_ens_size, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::unset", func: dict::cmd_dict_ens_unset, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::update", func: dict::cmd_dict_ens_update, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::values", func: dict::cmd_dict_ens_values, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
-    CmdEntry { name: "::tcl::dict::with", func: dict::cmd_dict_ens_with, cat: Standard, cmd_id: None, usage: "?arg ...?", help: "Dictionary operations (ensemble)" },
+    CmdEntry {
+        name: "::tcl::dict::append",
+        func: dict::cmd_dict_ens_append,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::create",
+        func: dict::cmd_dict_ens_create,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::exists",
+        func: dict::cmd_dict_ens_exists,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::filter",
+        func: dict::cmd_dict_ens_filter,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::for",
+        func: dict::cmd_dict_ens_for,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::get",
+        func: dict::cmd_dict_ens_get,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::getdef",
+        func: dict::cmd_dict_ens_getdef,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::getwithdefault",
+        func: dict::cmd_dict_ens_getwithdefault,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::incr",
+        func: dict::cmd_dict_ens_incr,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::info",
+        func: dict::cmd_dict_ens_info,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::keys",
+        func: dict::cmd_dict_ens_keys,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::lappend",
+        func: dict::cmd_dict_ens_lappend,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::map",
+        func: dict::cmd_dict_ens_map,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::merge",
+        func: dict::cmd_dict_ens_merge,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::remove",
+        func: dict::cmd_dict_ens_remove,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::replace",
+        func: dict::cmd_dict_ens_replace,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::set",
+        func: dict::cmd_dict_ens_set,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::size",
+        func: dict::cmd_dict_ens_size,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::unset",
+        func: dict::cmd_dict_ens_unset,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::update",
+        func: dict::cmd_dict_ens_update,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::values",
+        func: dict::cmd_dict_ens_values,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
+    CmdEntry {
+        name: "::tcl::dict::with",
+        func: dict::cmd_dict_ens_with,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?arg ...?",
+        help: "Dictionary operations (ensemble)",
+    },
     // ::tcl::mathop operators, registered in tclsh 8.6.17's mathOpCmds[]
     // order — the ::tcl::mathop namespace table iterates in this sequence.
-    CmdEntry { name: "::tcl::mathop::~", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "integer", help: "Bitwise not (expr ~)" },
-    CmdEntry { name: "::tcl::mathop::!", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "boolean", help: "Logical not (expr !)" },
-    CmdEntry { name: "::tcl::mathop::+", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?value ...?", help: "Sum values (expr +)" },
-    CmdEntry { name: "::tcl::mathop::*", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?value ...?", help: "Product (expr *)" },
-    CmdEntry { name: "::tcl::mathop::&", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?integer ...?", help: "Bitwise and (expr &)" },
-    CmdEntry { name: "::tcl::mathop::|", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?integer ...?", help: "Bitwise or (expr |)" },
-    CmdEntry { name: "::tcl::mathop::^", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?integer ...?", help: "Bitwise xor (expr ^)" },
-    CmdEntry { name: "::tcl::mathop::**", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "?value ...?", help: "Power fold (expr **)" },
-    CmdEntry { name: "::tcl::mathop::<<", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "integer integer", help: "Shift left (expr <<)" },
-    CmdEntry { name: "::tcl::mathop::>>", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "integer integer", help: "Shift right (expr >>)" },
-    CmdEntry { name: "::tcl::mathop::%", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "integer integer", help: "Modulo (expr %)" },
-    CmdEntry { name: "::tcl::mathop::!=", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric != chain (expr !=)" },
-    CmdEntry { name: "::tcl::mathop::ne", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String ne chain (expr ne)" },
-    CmdEntry { name: "::tcl::mathop::in", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value list", help: "List membership (expr in)" },
-    CmdEntry { name: "::tcl::mathop::ni", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value list", help: "Negated list membership (expr ni)" },
-    CmdEntry { name: "::tcl::mathop::-", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Negate / subtract fold (expr -)" },
-    CmdEntry { name: "::tcl::mathop::/", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Reciprocal / divide fold (expr /)" },
-    CmdEntry { name: "::tcl::mathop::<", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric < chain (expr <)" },
-    CmdEntry { name: "::tcl::mathop::<=", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric <= chain (expr <=)" },
-    CmdEntry { name: "::tcl::mathop::>", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric > chain (expr >)" },
-    CmdEntry { name: "::tcl::mathop::>=", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric >= chain (expr >=)" },
-    CmdEntry { name: "::tcl::mathop::==", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "Numeric == chain (expr ==)" },
-    CmdEntry { name: "::tcl::mathop::eq", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String eq chain (expr eq)" },
+    CmdEntry {
+        name: "::tcl::mathop::~",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "integer",
+        help: "Bitwise not (expr ~)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::!",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "boolean",
+        help: "Logical not (expr !)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::+",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?value ...?",
+        help: "Sum values (expr +)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::*",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?value ...?",
+        help: "Product (expr *)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::&",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?integer ...?",
+        help: "Bitwise and (expr &)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::|",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?integer ...?",
+        help: "Bitwise or (expr |)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::^",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?integer ...?",
+        help: "Bitwise xor (expr ^)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::**",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?value ...?",
+        help: "Power fold (expr **)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::<<",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "integer integer",
+        help: "Shift left (expr <<)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::>>",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "integer integer",
+        help: "Shift right (expr >>)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::%",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "integer integer",
+        help: "Modulo (expr %)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::!=",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric != chain (expr !=)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::ne",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String ne chain (expr ne)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::in",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value list",
+        help: "List membership (expr in)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::ni",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value list",
+        help: "Negated list membership (expr ni)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::-",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Negate / subtract fold (expr -)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::/",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Reciprocal / divide fold (expr /)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::<",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric < chain (expr <)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::<=",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric <= chain (expr <=)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::>",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric > chain (expr >)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::>=",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric >= chain (expr >=)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::==",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "Numeric == chain (expr ==)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::eq",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String eq chain (expr eq)",
+    },
     // lt/le/gt/ge（9.0 新增，TIP 461）：纯字符串比较链，mathOpCmds[] 的
     // 表尾四项。
-    CmdEntry { name: "::tcl::mathop::lt", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String < chain (expr lt)" },
-    CmdEntry { name: "::tcl::mathop::le", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String <= chain (expr le)" },
-    CmdEntry { name: "::tcl::mathop::gt", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String > chain (expr gt)" },
-    CmdEntry { name: "::tcl::mathop::ge", func: mathop::cmd_mathop, cat: Standard, cmd_id: None, usage: "value ?value ...?", help: "String >= chain (expr ge)" },
+    CmdEntry {
+        name: "::tcl::mathop::lt",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String < chain (expr lt)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::le",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String <= chain (expr le)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::gt",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String > chain (expr gt)",
+    },
+    CmdEntry {
+        name: "::tcl::mathop::ge",
+        func: mathop::cmd_mathop,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value ?value ...?",
+        help: "String >= chain (expr ge)",
+    },
     // ::tcl::pkgconfig — build-configuration query (tclPkgConfig.c parity);
     // keyed absolute so `::tcl::pkgconfig` resolves directly and the
     // relative `tcl::pkgconfig` falls through the `::`+name lookup.
-    CmdEntry { name: "::tcl::pkgconfig", func: misc::cmd_pkgconfig, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Query Tcl build configuration" },
+    CmdEntry {
+        name: "::tcl::pkgconfig",
+        func: misc::cmd_pkgconfig,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Query Tcl build configuration",
+    },
     // ::tcl::prefix / ::tcl::Bgerror — tclsh 8.6.17 的 ::tcl 命名空间
     // 命令面（probe1 `::tcl::*` 计数 + prefix 匹配/后台错误处理面；
     // 2026-11-16 哈希轮挂账收口）。注册序 = oracle ::tcl 子表插入序
     // （tclns 钉形：枚举 InitAutoPath 在 prefix 前 = 头插链里
     // InitAutoPath 是后插入者）。
-    CmdEntry { name: "::tcl::prefix", func: misc::cmd_tcl_prefix, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Prefix matching utilities" },
-    CmdEntry { name: "::tcl::InitAutoPath", func: misc::cmd_tcl_init_auto_path, cat: Standard, cmd_id: None, usage: "", help: "Bootstrap auto_path augmentation" },
-    CmdEntry { name: "::tcl::Bgerror", func: misc::cmd_tcl_bgerror, cat: Standard, cmd_id: None, usage: "msg options", help: "Default background error handler" },
+    CmdEntry {
+        name: "::tcl::prefix",
+        func: misc::cmd_tcl_prefix,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Prefix matching utilities",
+    },
+    CmdEntry {
+        name: "::tcl::InitAutoPath",
+        func: misc::cmd_tcl_init_auto_path,
+        cat: Standard,
+        cmd_id: None,
+        usage: "",
+        help: "Bootstrap auto_path augmentation",
+    },
+    CmdEntry {
+        name: "::tcl::Bgerror",
+        func: misc::cmd_tcl_bgerror,
+        cat: Standard,
+        cmd_id: None,
+        usage: "msg options",
+        help: "Default background error handler",
+    },
     // ::tcl::unsupported::assemble — tclsh 8.6's bytecode assembler
     // (assemble-52.1 exception-range pattern; stack-machine interpreter).
-    CmdEntry { name: "::tcl::unsupported::assemble", func: misc::cmd_assemble, cat: Extension, cmd_id: None, usage: "bytecodeList", help: "Assemble and execute bytecode instructions" },
+    CmdEntry {
+        name: "::tcl::unsupported::assemble",
+        func: misc::cmd_assemble,
+        cat: Extension,
+        cmd_id: None,
+        usage: "bytecodeList",
+        help: "Assemble and execute bytecode instructions",
+    },
     // ::tcl::unsupported::corotype — tclBasic.c:9662 CoroTypeObjCmd
     // （9.1 新增；挂起形态面，coroinject 的注入定位依赖）。
-    CmdEntry { name: "::tcl::unsupported::corotype", func: coro::cmd_coro_type, cat: Standard, cmd_id: None, usage: "coroName", help: "Coroutine suspension type" },
+    CmdEntry {
+        name: "::tcl::unsupported::corotype",
+        func: coro::cmd_coro_type,
+        cat: Standard,
+        cmd_id: None,
+        usage: "coroName",
+        help: "Coroutine suspension type",
+    },
     // ::tcl::unsupported::grapheme — tclGrapheme.c 八子命令（utf8proc
     // UAX#29 分割引擎，rtcl-unicode::grapheme 移植）。
-    CmdEntry { name: "::tcl::unsupported::grapheme", func: misc::cmd_grapheme, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Grapheme cluster operations" },
+    CmdEntry {
+        name: "::tcl::unsupported::grapheme",
+        func: misc::cmd_grapheme,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Grapheme cluster operations",
+    },
     // ::tcl::unsupported::loadIcu — tclIcu.c TclLoadIcuObjCmd。icu::*
     // 子命令**不在启动注册**（oracle 同形：loadIcu 之前
     // `::tcl::unsupported::icu::detect` = invalid command name——
     // ARCH-TODO E2，2026-12-05；loadIcu 成功后由 cmd_load_icu 动态
     // 注册诚实最小面，见 misc::ICU_DYNAMIC_COMMANDS）。
-    CmdEntry { name: "::tcl::unsupported::loadIcu", func: misc::cmd_load_icu, cat: Standard, cmd_id: None, usage: "", help: "Load ICU support" },
+    CmdEntry {
+        name: "::tcl::unsupported::loadIcu",
+        func: misc::cmd_load_icu,
+        cat: Standard,
+        cmd_id: None,
+        usage: "",
+        help: "Load ICU support",
+    },
     // ::rtcl::debug — rtcl-only 调试面（原顶层 debug 撤除——非 tcl
     // 9.1 命令不阻 tcltest ::tcltest::* namespace import）。
-    CmdEntry { name: "::rtcl::debug", func: misc::cmd_debug, cat: Extension, cmd_id: None, usage: "subcommand ?arg?", help: "Debugging commands (rtcl extension)" },
+    CmdEntry {
+        name: "::rtcl::debug",
+        func: misc::cmd_debug,
+        cat: Extension,
+        cmd_id: None,
+        usage: "subcommand ?arg?",
+        help: "Debugging commands (rtcl extension)",
+    },
     // ::tcl::unsupported::representation / disassemble / getbytecode —
     // 可见性重构（2026-12-04）：eval.rs unknown 漏斗的虚拟命令转注册
     // 实体——`info commands` 可列（oracle 同形；漏斗分支保留为遮蔽态
     // 回退）。注意 disassemble 与顶层 disassemble 不同：此处为 9.1
     // unsupported 语义（rtcl 自有指令集文本，probes-known 定调）。
-    CmdEntry { name: "::tcl::unsupported::representation", func: eval::cmd_unsupported_representation, cat: Standard, cmd_id: None, usage: "value", help: "Internal representation debug view" },
-    CmdEntry { name: "::tcl::unsupported::disassemble", func: eval::cmd_unsupported_bytecode, cat: Standard, cmd_id: None, usage: "procName", help: "Show bytecode listing (rtcl instruction set)" },
-    CmdEntry { name: "::tcl::unsupported::getbytecode", func: eval::cmd_unsupported_bytecode, cat: Standard, cmd_id: None, usage: "procName", help: "Show bytecode listing (rtcl instruction set)" },
+    CmdEntry {
+        name: "::tcl::unsupported::representation",
+        func: eval::cmd_unsupported_representation,
+        cat: Standard,
+        cmd_id: None,
+        usage: "value",
+        help: "Internal representation debug view",
+    },
+    CmdEntry {
+        name: "::tcl::unsupported::disassemble",
+        func: eval::cmd_unsupported_bytecode,
+        cat: Standard,
+        cmd_id: None,
+        usage: "procName",
+        help: "Show bytecode listing (rtcl instruction set)",
+    },
+    CmdEntry {
+        name: "::tcl::unsupported::getbytecode",
+        func: eval::cmd_unsupported_bytecode,
+        cat: Standard,
+        cmd_id: None,
+        usage: "procName",
+        help: "Show bytecode listing (rtcl instruction set)",
+    },
 ];
 
 /// `::tcl::mathfunc::*` — 9.1.0 BuiltinFuncTable 的全命令化（TIP 745/
@@ -332,103 +1569,397 @@ macro_rules! mf_entry {
     };
 }
 static CMD_TABLE_MATHFUNC: &[CmdEntry] = &[
-    mf_entry!("abs"), mf_entry!("acos"), mf_entry!("acosh"), mf_entry!("asin"), mf_entry!("asinh"),
-    mf_entry!("atan"), mf_entry!("atanh"), mf_entry!("atan2"), mf_entry!("bool"), mf_entry!("cbrt"),
-    mf_entry!("ceil"), mf_entry!("copysign"), mf_entry!("cos"), mf_entry!("cosh"), mf_entry!("dim"),
-    mf_entry!("double"), mf_entry!("entier"), mf_entry!("erf"), mf_entry!("erfc"), mf_entry!("exp"),
-    mf_entry!("exp2"), mf_entry!("expm1"), mf_entry!("floor"), mf_entry!("fma"), mf_entry!("fmod"),
-    mf_entry!("gamma"), mf_entry!("hypot"), mf_entry!("int"), mf_entry!("isfinite"), mf_entry!("isinf"),
-    mf_entry!("isnan"), mf_entry!("isnormal"), mf_entry!("isqrt"), mf_entry!("issubnormal"), mf_entry!("isunordered"),
-    mf_entry!("ldexp"), mf_entry!("lgamma"), mf_entry!("log"), mf_entry!("log10"), mf_entry!("log1p"),
-    mf_entry!("log2"), mf_entry!("logb"), mf_entry!("max"), mf_entry!("min"), mf_entry!("nextafter"),
-    mf_entry!("pow"), mf_entry!("rand"), mf_entry!("remainder"), mf_entry!("round"), mf_entry!("signbit"),
-    mf_entry!("sin"), mf_entry!("sinh"), mf_entry!("sqrt"), mf_entry!("srand"), mf_entry!("tan"),
-    mf_entry!("tanh"), mf_entry!("trunc"), mf_entry!("wide"),
+    mf_entry!("abs"),
+    mf_entry!("acos"),
+    mf_entry!("acosh"),
+    mf_entry!("asin"),
+    mf_entry!("asinh"),
+    mf_entry!("atan"),
+    mf_entry!("atanh"),
+    mf_entry!("atan2"),
+    mf_entry!("bool"),
+    mf_entry!("cbrt"),
+    mf_entry!("ceil"),
+    mf_entry!("copysign"),
+    mf_entry!("cos"),
+    mf_entry!("cosh"),
+    mf_entry!("dim"),
+    mf_entry!("double"),
+    mf_entry!("entier"),
+    mf_entry!("erf"),
+    mf_entry!("erfc"),
+    mf_entry!("exp"),
+    mf_entry!("exp2"),
+    mf_entry!("expm1"),
+    mf_entry!("floor"),
+    mf_entry!("fma"),
+    mf_entry!("fmod"),
+    mf_entry!("gamma"),
+    mf_entry!("hypot"),
+    mf_entry!("int"),
+    mf_entry!("isfinite"),
+    mf_entry!("isinf"),
+    mf_entry!("isnan"),
+    mf_entry!("isnormal"),
+    mf_entry!("isqrt"),
+    mf_entry!("issubnormal"),
+    mf_entry!("isunordered"),
+    mf_entry!("ldexp"),
+    mf_entry!("lgamma"),
+    mf_entry!("log"),
+    mf_entry!("log10"),
+    mf_entry!("log1p"),
+    mf_entry!("log2"),
+    mf_entry!("logb"),
+    mf_entry!("max"),
+    mf_entry!("min"),
+    mf_entry!("nextafter"),
+    mf_entry!("pow"),
+    mf_entry!("rand"),
+    mf_entry!("remainder"),
+    mf_entry!("round"),
+    mf_entry!("signbit"),
+    mf_entry!("sin"),
+    mf_entry!("sinh"),
+    mf_entry!("sqrt"),
+    mf_entry!("srand"),
+    mf_entry!("tan"),
+    mf_entry!("tanh"),
+    mf_entry!("trunc"),
+    mf_entry!("wide"),
 ];
 
 /// Commands gated behind `feature = "clock"`.
 #[cfg(feature = "clock")]
 static CMD_TABLE_CLOCK: &[CmdEntry] = &[
-    CmdEntry { name: "clock",     func: clock::cmd_clock,        cat: Standard, cmd_id: Some(CmdId::Clock    as u16), usage: "subcommand ?arg ...?", help: "Time and date operations" },
+    CmdEntry {
+        name: "clock",
+        func: clock::cmd_clock,
+        cat: Standard,
+        cmd_id: Some(CmdId::Clock as u16),
+        usage: "subcommand ?arg ...?",
+        help: "Time and date operations",
+    },
     // 9.1 tclClock.c ClockConfigureObjCmd 同构面（clock-ivm.test 的
     // -valid 反转模式 + clock.tcl 的 locale/tz 配置调用）。
-    CmdEntry { name: "::tcl::unsupported::clock::configure", func: clock::cmd_clock_configure, cat: Standard, cmd_id: None, usage: "?option ?value??", help: "Configure clock engine options" },
+    CmdEntry {
+        name: "::tcl::unsupported::clock::configure",
+        func: clock::cmd_clock_configure,
+        cat: Standard,
+        cmd_id: None,
+        usage: "?option ?value??",
+        help: "Configure clock engine options",
+    },
 ];
 
 /// Package system — gated behind `feature = "package"` (implies `file`).
 #[cfg(feature = "package")]
-static CMD_TABLE_PKG: &[CmdEntry] = &[
-    CmdEntry { name: "package",   func: package::cmd_package,    cat: Standard, cmd_id: Some(CmdId::Package  as u16), usage: "option ?arg ...?", help: "Package management" },
-];
+static CMD_TABLE_PKG: &[CmdEntry] = &[CmdEntry {
+    name: "package",
+    func: package::cmd_package,
+    cat: Standard,
+    cmd_id: Some(CmdId::Package as u16),
+    usage: "option ?arg ...?",
+    help: "Package management",
+}];
 
 /// File system commands gated behind `feature = "file"`.
 #[cfg(feature = "file")]
 static CMD_TABLE_FILE: &[CmdEntry] = &[
-    CmdEntry { name: "source",  func: io::cmd_source,   cat: Extension, cmd_id: Some(CmdId::Source as u16), usage: "?-encoding encoding? fileName",   help: "Evaluate a file as a Tcl script" },
-    CmdEntry { name: "file",    func: io::cmd_file,     cat: Extension, cmd_id: Some(CmdId::File   as u16), usage: "subcommand ?arg ...?", help: "File system operations" },
-    CmdEntry { name: "glob",    func: io::cmd_glob,     cat: Extension, cmd_id: Some(CmdId::Glob   as u16), usage: "?options? pattern ?pattern ...?", help: "Return filenames matching patterns" },
+    CmdEntry {
+        name: "source",
+        func: io::cmd_source,
+        cat: Extension,
+        cmd_id: Some(CmdId::Source as u16),
+        usage: "?-encoding encoding? fileName",
+        help: "Evaluate a file as a Tcl script",
+    },
+    CmdEntry {
+        name: "file",
+        func: io::cmd_file,
+        cat: Extension,
+        cmd_id: Some(CmdId::File as u16),
+        usage: "subcommand ?arg ...?",
+        help: "File system operations",
+    },
+    CmdEntry {
+        name: "glob",
+        func: io::cmd_glob,
+        cat: Extension,
+        cmd_id: Some(CmdId::Glob as u16),
+        usage: "?options? pattern ?pattern ...?",
+        help: "Return filenames matching patterns",
+    },
     #[cfg(feature = "encoding")]
-    CmdEntry { name: "encoding", func: io::cmd_encoding, cat: Extension, cmd_id: None,                      usage: "option ?arg ...?",              help: "Encoding conversion and queries" },
-    CmdEntry { name: "cd",      func: os::cmd_cd,       cat: Extension, cmd_id: None,                       usage: "?dirName?",      help: "Change working directory" },
-    CmdEntry { name: "pwd",     func: os::cmd_pwd,      cat: Extension, cmd_id: None,                       usage: "",               help: "Return current working directory" },
-    CmdEntry { name: "::rtcl::readdir", func: os::cmd_readdir,  cat: Extension, cmd_id: None,                       usage: "dirName",        help: "List directory contents" },
+    CmdEntry {
+        name: "encoding",
+        func: io::cmd_encoding,
+        cat: Extension,
+        cmd_id: None,
+        usage: "option ?arg ...?",
+        help: "Encoding conversion and queries",
+    },
+    CmdEntry {
+        name: "cd",
+        func: os::cmd_cd,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?dirName?",
+        help: "Change working directory",
+    },
+    CmdEntry {
+        name: "pwd",
+        func: os::cmd_pwd,
+        cat: Extension,
+        cmd_id: None,
+        usage: "",
+        help: "Return current working directory",
+    },
+    CmdEntry {
+        name: "::rtcl::readdir",
+        func: os::cmd_readdir,
+        cat: Extension,
+        cmd_id: None,
+        usage: "dirName",
+        help: "List directory contents",
+    },
 ];
 
 /// Channel I/O commands gated behind `feature = "io"`.
 #[cfg(feature = "io")]
 static CMD_TABLE_IO: &[CmdEntry] = &[
-    CmdEntry { name: "open",        func: chan_io::cmd_open,        cat: Extension, cmd_id: Some(CmdId::Open   as u16),        usage: "fileName ?access? ?permissions?", help: "Open a file or pipe" },
-    CmdEntry { name: "close",       func: chan_io::cmd_close,       cat: Extension, cmd_id: Some(CmdId::Close  as u16),        usage: "channel ?direction?",              help: "Close a channel" },
-    CmdEntry { name: "read",        func: chan_io::cmd_read,        cat: Extension, cmd_id: Some(CmdId::Read   as u16),        usage: "channel ?numChars?\" or \"read ?-nonewline? channel", help: "Read from a channel" },
-    CmdEntry { name: "gets",        func: chan_io::cmd_gets,        cat: Extension, cmd_id: Some(CmdId::Gets   as u16),        usage: "channel ?varName?",    help: "Read a line from a channel" },
-    CmdEntry { name: "seek",        func: chan_io::cmd_seek,        cat: Extension, cmd_id: Some(CmdId::Seek   as u16),        usage: "channel offset ?origin?", help: "Set channel position" },
-    CmdEntry { name: "tell",        func: chan_io::cmd_tell,        cat: Extension, cmd_id: Some(CmdId::Tell   as u16),        usage: "channel",              help: "Get channel position" },
-    CmdEntry { name: "eof",         func: chan_io::cmd_eof,         cat: Extension, cmd_id: Some(CmdId::Eof    as u16),        usage: "channel",              help: "Check for end of file" },
-    CmdEntry { name: "flush",       func: chan_io::cmd_flush,       cat: Extension, cmd_id: Some(CmdId::Flush  as u16),        usage: "channel",              help: "Flush channel output" },
-    CmdEntry { name: "fconfigure",  func: chan_io::cmd_fconfigure,  cat: Extension, cmd_id: Some(CmdId::Fconfigure as u16),    usage: "channel ?-option value ...?", help: "Configure channel options" },
-    CmdEntry { name: "fblocked",    func: chan_io::cmd_fblocked,    cat: Extension, cmd_id: None,                              usage: "channel",              help: "Check whether input data is buffered" },
-    CmdEntry { name: "chan",        func: chan_io::cmd_chan,        cat: Extension, cmd_id: None,                              usage: "subcommand ?arg ...?",   help: "Channel operations (ensemble)" },
-    CmdEntry { name: "pid",         func: chan_io::cmd_pid,         cat: Extension, cmd_id: Some(CmdId::Pid    as u16),        usage: "?channel?",            help: "Get process ID" },
+    CmdEntry {
+        name: "open",
+        func: chan_io::cmd_open,
+        cat: Extension,
+        cmd_id: Some(CmdId::Open as u16),
+        usage: "fileName ?access? ?permissions?",
+        help: "Open a file or pipe",
+    },
+    CmdEntry {
+        name: "close",
+        func: chan_io::cmd_close,
+        cat: Extension,
+        cmd_id: Some(CmdId::Close as u16),
+        usage: "channel ?direction?",
+        help: "Close a channel",
+    },
+    CmdEntry {
+        name: "read",
+        func: chan_io::cmd_read,
+        cat: Extension,
+        cmd_id: Some(CmdId::Read as u16),
+        usage: "channel ?numChars?\" or \"read ?-nonewline? channel",
+        help: "Read from a channel",
+    },
+    CmdEntry {
+        name: "gets",
+        func: chan_io::cmd_gets,
+        cat: Extension,
+        cmd_id: Some(CmdId::Gets as u16),
+        usage: "channel ?varName?",
+        help: "Read a line from a channel",
+    },
+    CmdEntry {
+        name: "seek",
+        func: chan_io::cmd_seek,
+        cat: Extension,
+        cmd_id: Some(CmdId::Seek as u16),
+        usage: "channel offset ?origin?",
+        help: "Set channel position",
+    },
+    CmdEntry {
+        name: "tell",
+        func: chan_io::cmd_tell,
+        cat: Extension,
+        cmd_id: Some(CmdId::Tell as u16),
+        usage: "channel",
+        help: "Get channel position",
+    },
+    CmdEntry {
+        name: "eof",
+        func: chan_io::cmd_eof,
+        cat: Extension,
+        cmd_id: Some(CmdId::Eof as u16),
+        usage: "channel",
+        help: "Check for end of file",
+    },
+    CmdEntry {
+        name: "flush",
+        func: chan_io::cmd_flush,
+        cat: Extension,
+        cmd_id: Some(CmdId::Flush as u16),
+        usage: "channel",
+        help: "Flush channel output",
+    },
+    CmdEntry {
+        name: "fconfigure",
+        func: chan_io::cmd_fconfigure,
+        cat: Extension,
+        cmd_id: Some(CmdId::Fconfigure as u16),
+        usage: "channel ?-option value ...?",
+        help: "Configure channel options",
+    },
+    CmdEntry {
+        name: "fblocked",
+        func: chan_io::cmd_fblocked,
+        cat: Extension,
+        cmd_id: None,
+        usage: "channel",
+        help: "Check whether input data is buffered",
+    },
+    CmdEntry {
+        name: "chan",
+        func: chan_io::cmd_chan,
+        cat: Extension,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Channel operations (ensemble)",
+    },
+    CmdEntry {
+        name: "pid",
+        func: chan_io::cmd_pid,
+        cat: Extension,
+        cmd_id: Some(CmdId::Pid as u16),
+        usage: "?channel?",
+        help: "Get process ID",
+    },
 ];
 
 /// Process execution commands gated behind `feature = "exec"`.
 #[cfg(feature = "exec")]
 static CMD_TABLE_EXEC: &[CmdEntry] = &[
-    CmdEntry { name: "exec",  func: exec_cmd::cmd_exec, cat: Extension, cmd_id: Some(CmdId::Exec as u16), usage: "?-option ...? arg ?arg ...?", help: "Execute a system command with I/O redirections" },
-    CmdEntry { name: "::rtcl::job",   func: exec_cmd::cmd_job,  cat: Extension, cmd_id: None,                     usage: "list|stop|resume|fg|bg|kill|wait ?job-id?", help: "Manage background jobs" },
+    CmdEntry {
+        name: "exec",
+        func: exec_cmd::cmd_exec,
+        cat: Extension,
+        cmd_id: Some(CmdId::Exec as u16),
+        usage: "?-option ...? arg ?arg ...?",
+        help: "Execute a system command with I/O redirections",
+    },
+    CmdEntry {
+        name: "::rtcl::job",
+        func: exec_cmd::cmd_job,
+        cat: Extension,
+        cmd_id: None,
+        usage: "list|stop|resume|fg|bg|kill|wait ?job-id?",
+        help: "Manage background jobs",
+    },
     // tcl::process（9.1 子进程管理 ensemble；子进程面属 exec 特性域）
-    CmdEntry { name: "::tcl::process", func: exec_cmd::cmd_tcl_process, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Manage child processes (autopurge/list/purge/status)" },
-    CmdEntry { name: "::rtcl::wait",  func: os::cmd_wait,       cat: Extension, cmd_id: None,                     usage: "?-nohang? ?pid?",  help: "Wait for a process" },
+    CmdEntry {
+        name: "::tcl::process",
+        func: exec_cmd::cmd_tcl_process,
+        cat: Standard,
+        cmd_id: None,
+        usage: "subcommand ?arg ...?",
+        help: "Manage child processes (autopurge/list/purge/status)",
+    },
+    CmdEntry {
+        name: "::rtcl::wait",
+        func: os::cmd_wait,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?-nohang? ?pid?",
+        help: "Wait for a process",
+    },
 ];
 
 /// Regular expression commands gated behind `feature = "regexp"` or `feature = "regexp-lite"`.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 static CMD_TABLE_REGEXP: &[CmdEntry] = &[
-    CmdEntry { name: "regexp", func: regexp_cmds::cmd_regexp, cat: Extension, cmd_id: Some(CmdId::Regexp as u16), usage: "?-option ...? exp string ?matchVar? ?subMatchVar ...?", help: "Regular expression matching" },
-    CmdEntry { name: "regsub", func: regexp_cmds::cmd_regsub, cat: Extension, cmd_id: Some(CmdId::Regsub as u16), usage: "?-option ...? exp string subSpec ?varName?", help: "Regular expression substitution" },
+    CmdEntry {
+        name: "regexp",
+        func: regexp_cmds::cmd_regexp,
+        cat: Extension,
+        cmd_id: Some(CmdId::Regexp as u16),
+        usage: "?-option ...? exp string ?matchVar? ?subMatchVar ...?",
+        help: "Regular expression matching",
+    },
+    CmdEntry {
+        name: "regsub",
+        func: regexp_cmds::cmd_regsub,
+        cat: Extension,
+        cmd_id: Some(CmdId::Regsub as u16),
+        usage: "?-option ...? exp string subSpec ?varName?",
+        help: "Regular expression substitution",
+    },
 ];
 
 /// Signal/process control commands gated behind `feature = "signal"`.
 #[cfg(feature = "signal")]
 static CMD_TABLE_SIGNAL: &[CmdEntry] = &[
-    CmdEntry { name: "::rtcl::sleep", func: os::cmd_sleep, cat: Extension, cmd_id: None, usage: "seconds",        help: "Sleep for N seconds" },
-    CmdEntry { name: "::rtcl::kill",  func: os::cmd_kill,  cat: Extension, cmd_id: None, usage: "?signal? pid",   help: "Send a signal to a process" },
+    CmdEntry {
+        name: "::rtcl::sleep",
+        func: os::cmd_sleep,
+        cat: Extension,
+        cmd_id: None,
+        usage: "seconds",
+        help: "Sleep for N seconds",
+    },
+    CmdEntry {
+        name: "::rtcl::kill",
+        func: os::cmd_kill,
+        cat: Extension,
+        cmd_id: None,
+        usage: "?signal? pid",
+        help: "Send a signal to a process",
+    },
 ];
 
 /// Environment variable command gated behind `feature = "env"`.
 #[cfg(feature = "env")]
-static CMD_TABLE_ENV: &[CmdEntry] = &[
-    CmdEntry { name: "::rtcl::env", func: misc::cmd_env, cat: Standard, cmd_id: None, usage: "varName ?value?", help: "Read or write environment variables" },
-];
+static CMD_TABLE_ENV: &[CmdEntry] = &[CmdEntry {
+    name: "::rtcl::env",
+    func: misc::cmd_env,
+    cat: Standard,
+    cmd_id: None,
+    usage: "varName ?value?",
+    help: "Read or write environment variables",
+}];
 
 /// Event loop commands gated behind `feature = "std"`.
 #[cfg(feature = "std")]
 static CMD_TABLE_EVENT: &[CmdEntry] = &[
-    CmdEntry { name: "after",   func: event::cmd_after,   cat: Extension, cmd_id: Some(CmdId::After  as u16), usage: "option ?arg ...?",    help: "Schedule or sleep" },
-    CmdEntry { name: "fileevent", func: event::cmd_fileevent, cat: Extension, cmd_id: None, usage: "channel event ?script?", help: "Channel event handler (fires from update/vwait on socket readiness)" },
-    CmdEntry { name: "vwait",   func: event::cmd_vwait,   cat: Extension, cmd_id: Some(CmdId::Vwait  as u16), usage: "name",             help: "Wait for variable change" },
-    CmdEntry { name: "update",  func: event::cmd_update,  cat: Extension, cmd_id: Some(CmdId::Update as u16), usage: "?idletasks?",         help: "Process pending events" },
-    CmdEntry { name: "interp",  func: interp_cmd::cmd_interp, cat: Extension, cmd_id: Some(CmdId::InterpCmd as u16), usage: "cmd ?arg ...?", help: "Create a child interpreter" },
+    CmdEntry {
+        name: "after",
+        func: event::cmd_after,
+        cat: Extension,
+        cmd_id: Some(CmdId::After as u16),
+        usage: "option ?arg ...?",
+        help: "Schedule or sleep",
+    },
+    CmdEntry {
+        name: "fileevent",
+        func: event::cmd_fileevent,
+        cat: Extension,
+        cmd_id: None,
+        usage: "channel event ?script?",
+        help: "Channel event handler (fires from update/vwait on socket readiness)",
+    },
+    CmdEntry {
+        name: "vwait",
+        func: event::cmd_vwait,
+        cat: Extension,
+        cmd_id: Some(CmdId::Vwait as u16),
+        usage: "name",
+        help: "Wait for variable change",
+    },
+    CmdEntry {
+        name: "update",
+        func: event::cmd_update,
+        cat: Extension,
+        cmd_id: Some(CmdId::Update as u16),
+        usage: "?idletasks?",
+        help: "Process pending events",
+    },
+    CmdEntry {
+        name: "interp",
+        func: interp_cmd::cmd_interp,
+        cat: Extension,
+        cmd_id: Some(CmdId::InterpCmd as u16),
+        usage: "cmd ?arg ...?",
+        help: "Create a child interpreter",
+    },
 ];
 
 // ── ::tcl::<family>::<sub> 平行拆分命令族（T10 清单面，2026-12-04）────
@@ -460,7 +1991,11 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else if super::util::has_double_colon(invoked) {
         format!("::{}", invoked)
     } else {
-        let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let cur = interp
+            .syms
+            .borrow()
+            .get(interp.current_namespace)
+            .to_string();
         if cur == "::" {
             format!("::{}", invoked)
         } else {
@@ -478,7 +2013,9 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .and_then(|m| m.split)
         .map(|(f, s)| (f, s))
     else {
-        return Err(Error::InvalidCommand { name: invoked.to_string() });
+        return Err(Error::InvalidCommand {
+            name: invoked.to_string(),
+        });
     };
     let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
     a.push(args[0].clone());
@@ -508,74 +2045,89 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let interp = &mut *head_ctx;
         interp.ns_split_head = Some(invoked.to_string());
         match fam {
-        "array" => array::cmd_array(interp, &a),
-        "binary" => binary::cmd_binary(interp, &a),
-        "info" => oo::cmd_info_entry(interp, &a),
-        "namespace" => oo::cmd_namespace_entry(interp, &a),
-        "string" => string_cmds::cmd_string(interp, &a),
-        "unicode" => misc::cmd_unicode(interp, &a),
-        "zipfs" => misc::cmd_zipfs(interp, &a),
-        "prefix" => misc::cmd_tcl_prefix(interp, &a),
-        "zlib" => zlib::cmd_zlib(interp, &a),
-        #[cfg(feature = "clock")]
-        "clock" => clock::cmd_clock(interp, &a),
-        #[cfg(feature = "file")]
-        "file" => io::cmd_file(interp, &a),
-        #[cfg(feature = "file")]
-        "encoding" => io::cmd_encoding(interp, &a),
-        #[cfg(feature = "io")]
-        "chan" => chan_io::cmd_chan(interp, &a),
-        #[cfg(feature = "exec")]
-        "process" => exec_cmd::cmd_tcl_process(interp, &a),
-        #[cfg(feature = "std")]
-        "timer" => event::cmd_timer(interp, &a),
-        _ => Err(Error::runtime(
-            format!("invalid namespace-split command name \"{invoked}\""),
-            ErrorCode::NotFound,
-        )),
-    }
-    .map_err(|e| {
-        // D1/X15 单源改写：
-        // 1. 某些子命令（array anymore/donesearch/nextelement/for/default、
-        //    info cmdtype/constant/consts/tclversion、chan postevent 等）以
-        //    WrongNumArgs { command: fam, usage: Some("sub ...") } 抛出——
-        //    先把前导 sub 词剥到 command 侧再进 render_ens_wrong_args，避免
-        //    渲染出 `::tcl::<fam>::<sub> <sub> ...` 双子命令词。
-        // 2. WrongArgsMsg 以 `"<fam> <sub> ..."`（如 `encoding user ` 带尾
-        //    空格）抛出时直接用调用名替换 `<fam> <sub>`（保留尾空格）。
-        let normalized = match e {
-            Error::WrongNumArgs { mut command, expected, actual, mut usage } => {
-                if command == fam {
-                    if let Some(u) = usage.as_deref() {
-                        if u == sub {
-                            command = format!("{fam} {sub}");
-                            usage = Some("".into());
-                        } else if let Some(rest) = u.strip_prefix(sub).and_then(|r| r.strip_prefix(' ')) {
-                            command = format!("{fam} {sub}");
-                            usage = Some(rest.into());
+            "array" => array::cmd_array(interp, &a),
+            "binary" => binary::cmd_binary(interp, &a),
+            "info" => oo::cmd_info_entry(interp, &a),
+            "namespace" => oo::cmd_namespace_entry(interp, &a),
+            "string" => string_cmds::cmd_string(interp, &a),
+            "unicode" => misc::cmd_unicode(interp, &a),
+            "zipfs" => misc::cmd_zipfs(interp, &a),
+            "prefix" => misc::cmd_tcl_prefix(interp, &a),
+            "zlib" => zlib::cmd_zlib(interp, &a),
+            #[cfg(feature = "clock")]
+            "clock" => clock::cmd_clock(interp, &a),
+            #[cfg(feature = "file")]
+            "file" => io::cmd_file(interp, &a),
+            #[cfg(feature = "file")]
+            "encoding" => io::cmd_encoding(interp, &a),
+            #[cfg(feature = "io")]
+            "chan" => chan_io::cmd_chan(interp, &a),
+            #[cfg(feature = "exec")]
+            "process" => exec_cmd::cmd_tcl_process(interp, &a),
+            #[cfg(feature = "std")]
+            "timer" => event::cmd_timer(interp, &a),
+            _ => Err(Error::runtime(
+                format!("invalid namespace-split command name \"{invoked}\""),
+                ErrorCode::NotFound,
+            )),
+        }
+        .map_err(|e| {
+            // D1/X15 单源改写：
+            // 1. 某些子命令（array anymore/donesearch/nextelement/for/default、
+            //    info cmdtype/constant/consts/tclversion、chan postevent 等）以
+            //    WrongNumArgs { command: fam, usage: Some("sub ...") } 抛出——
+            //    先把前导 sub 词剥到 command 侧再进 render_ens_wrong_args，避免
+            //    渲染出 `::tcl::<fam>::<sub> <sub> ...` 双子命令词。
+            // 2. WrongArgsMsg 以 `"<fam> <sub> ..."`（如 `encoding user ` 带尾
+            //    空格）抛出时直接用调用名替换 `<fam> <sub>`（保留尾空格）。
+            let normalized = match e {
+                Error::WrongNumArgs {
+                    mut command,
+                    expected,
+                    actual,
+                    mut usage,
+                } => {
+                    if command == fam {
+                        if let Some(u) = usage.as_deref() {
+                            if u == sub {
+                                command = format!("{fam} {sub}");
+                                usage = Some("".into());
+                            } else if let Some(rest) =
+                                u.strip_prefix(sub).and_then(|r| r.strip_prefix(' '))
+                            {
+                                command = format!("{fam} {sub}");
+                                usage = Some(rest.into());
+                            }
                         }
                     }
-                }
-                Error::WrongNumArgs { command, expected, actual, usage }
-            }
-            Error::WrongArgsMsg(m) => {
-                const PREFIX: &str = "wrong # args: should be \"";
-                let fam_sub = format!("{fam} {sub}");
-                if let Some(inner) = m.strip_prefix(PREFIX).and_then(|s| s.strip_suffix('"')) {
-                    let qinv = crate::value::tcl_quote(invoked);
-                    if inner == fam_sub {
-                        return Error::WrongArgsMsg(format!("{PREFIX}{qinv}\""));
-                    } else if let Some(after) = inner.strip_prefix(&fam_sub).and_then(|r| r.strip_prefix(' ')) {
-                        return Error::WrongArgsMsg(format!("{PREFIX}{qinv} {after}\""));
+                    Error::WrongNumArgs {
+                        command,
+                        expected,
+                        actual,
+                        usage,
                     }
                 }
-                Error::WrongArgsMsg(m)
-            }
-            other => other,
-        };
-        // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
-        // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
-        super::commands::namespace::render_ens_wrong_args(interp, normalized)
+                Error::WrongArgsMsg(m) => {
+                    const PREFIX: &str = "wrong # args: should be \"";
+                    let fam_sub = format!("{fam} {sub}");
+                    if let Some(inner) = m.strip_prefix(PREFIX).and_then(|s| s.strip_suffix('"')) {
+                        let qinv = crate::value::tcl_quote(invoked);
+                        if inner == fam_sub {
+                            return Error::WrongArgsMsg(format!("{PREFIX}{qinv}\""));
+                        } else if let Some(after) = inner
+                            .strip_prefix(&fam_sub)
+                            .and_then(|r| r.strip_prefix(' '))
+                        {
+                            return Error::WrongArgsMsg(format!("{PREFIX}{qinv} {after}\""));
+                        }
+                    }
+                    Error::WrongArgsMsg(m)
+                }
+                other => other,
+            };
+            // D1：wrong-args 于作用域内即席渲染（头 = 拆分调用名）——
+            // restore 后渲染则状态已清、头回平面形（首批实测回归案）。
+            super::commands::namespace::render_ens_wrong_args(interp, normalized)
         })
     };
     out
@@ -613,14 +2165,64 @@ macro_rules! ns_split_parts {
 /// ::tcl::mathfunc 的导出面（oracle `namespace export` 逐名钉形，
 /// 2026-12-05；序 = oracle 枚举序）。
 static MATHFUNC_EXPORTS: &[&str] = &[
-    "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2",
-    "bool", "cbrt", "ceil", "copysign", "cos", "cosh", "dim", "double",
-    "entier", "erf", "erfc", "exp", "exp2", "expm1", "floor", "fma",
-    "fmod", "gamma", "hypot", "int", "isfinite", "isinf", "isnan",
-    "isnormal", "isqrt", "issubnormal", "isunordered", "ldexp", "lgamma",
-    "log", "log10", "log1p", "log2", "logb", "max", "min", "nextafter",
-    "pow", "rand", "remainder", "round", "signbit", "sin", "sinh", "sqrt",
-    "srand", "tan", "tanh", "trunc", "wide",
+    "abs",
+    "acos",
+    "acosh",
+    "asin",
+    "asinh",
+    "atan",
+    "atanh",
+    "atan2",
+    "bool",
+    "cbrt",
+    "ceil",
+    "copysign",
+    "cos",
+    "cosh",
+    "dim",
+    "double",
+    "entier",
+    "erf",
+    "erfc",
+    "exp",
+    "exp2",
+    "expm1",
+    "floor",
+    "fma",
+    "fmod",
+    "gamma",
+    "hypot",
+    "int",
+    "isfinite",
+    "isinf",
+    "isnan",
+    "isnormal",
+    "isqrt",
+    "issubnormal",
+    "isunordered",
+    "ldexp",
+    "lgamma",
+    "log",
+    "log10",
+    "log1p",
+    "log2",
+    "logb",
+    "max",
+    "min",
+    "nextafter",
+    "pow",
+    "rand",
+    "remainder",
+    "round",
+    "signbit",
+    "sin",
+    "sinh",
+    "sqrt",
+    "srand",
+    "tan",
+    "tanh",
+    "trunc",
+    "wide",
 ];
 
 /// Test/metadata view of the namespace-split roster (single source check).
@@ -758,20 +2360,60 @@ static CMD_TABLE_NS_SPLIT_EVENT_SUBS: &[(&str, &[&str])] = CMD_TABLE_NS_SPLIT_EV
 
 #[cfg(feature = "test-support")]
 static CMD_TABLE_TEST_SUPPORT: &[CmdEntry] = &[
-    CmdEntry { name: "testbytestring", func: crate::interp::test_support::cmd_testbytestring, cat: Standard, cmd_id: None, usage: "hexEscapes", help: "Create byte string from escapes" },
-    CmdEntry { name: "testevalex", func: crate::interp::test_support::cmd_testevalex, cat: Standard, cmd_id: None, usage: "script ?global?", help: "Eval in compiled context" },
-    CmdEntry { name: "testsetplatform", func: crate::interp::test_support::cmd_testsetplatform, cat: Standard, cmd_id: None, usage: "platform", help: "Set platform type" },
-    CmdEntry { name: "testgetplatform", func: crate::interp::test_support::cmd_testgetplatform, cat: Standard, cmd_id: None, usage: "", help: "Get platform type" },
-    CmdEntry { name: "testbytelength", func: crate::interp::test_support::cmd_testbytelength, cat: Standard, cmd_id: None, usage: "string", help: "Byte length" },
+    CmdEntry {
+        name: "testbytestring",
+        func: crate::interp::test_support::cmd_testbytestring,
+        cat: Standard,
+        cmd_id: None,
+        usage: "hexEscapes",
+        help: "Create byte string from escapes",
+    },
+    CmdEntry {
+        name: "testevalex",
+        func: crate::interp::test_support::cmd_testevalex,
+        cat: Standard,
+        cmd_id: None,
+        usage: "script ?global?",
+        help: "Eval in compiled context",
+    },
+    CmdEntry {
+        name: "testsetplatform",
+        func: crate::interp::test_support::cmd_testsetplatform,
+        cat: Standard,
+        cmd_id: None,
+        usage: "platform",
+        help: "Set platform type",
+    },
+    CmdEntry {
+        name: "testgetplatform",
+        func: crate::interp::test_support::cmd_testgetplatform,
+        cat: Standard,
+        cmd_id: None,
+        usage: "",
+        help: "Get platform type",
+    },
+    CmdEntry {
+        name: "testbytelength",
+        func: crate::interp::test_support::cmd_testbytelength,
+        cat: Standard,
+        cmd_id: None,
+        usage: "string",
+        help: "Byte length",
+    },
 ];
 
 // testpreferstable 触碰 interp.pkg（package feature 门控字段）——双门
 // （test-support 实用构建恒与 package 同开；单独开 test-support 不破坏
 // 编译）。
 #[cfg(all(feature = "test-support", feature = "package"))]
-static CMD_TABLE_TEST_SUPPORT_PKG: &[CmdEntry] = &[
-    CmdEntry { name: "testpreferstable", func: crate::interp::test_support::cmd_testpreferstable, cat: Standard, cmd_id: None, usage: "", help: "Reset package prefer to stable" },
-];
+static CMD_TABLE_TEST_SUPPORT_PKG: &[CmdEntry] = &[CmdEntry {
+    name: "testpreferstable",
+    func: crate::interp::test_support::cmd_testpreferstable,
+    cat: Standard,
+    cmd_id: None,
+    usage: "",
+    help: "Reset package prefer to stable",
+}];
 
 impl Interp {
     /// test-support 命令表注册（tclTest.c TestCommonInit 对应物——
@@ -792,15 +2434,23 @@ impl Interp {
 
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
-        if self.cmd.builtin_insert(entry.name.to_string(), entry.func).is_none() {
+        if self
+            .cmd
+            .builtin_insert(entry.name.to_string(), entry.func)
+            .is_none()
+        {
             self.note_new_command(entry.name);
         }
-        self.command_categories.insert(entry.name.to_string(), entry.cat);
-        self.command_meta.insert(entry.name.to_string(), CommandMeta {
-            usage: entry.usage,
-            help: entry.help,
-            split: None,
-        });
+        self.command_categories
+            .insert(entry.name.to_string(), entry.cat);
+        self.command_meta.insert(
+            entry.name.to_string(),
+            CommandMeta {
+                usage: entry.usage,
+                help: entry.help,
+                split: None,
+            },
+        );
         self.invalidate(InvalidationReason::TableMutated);
     }
 
@@ -949,7 +2599,12 @@ impl Interp {
         if let Some(info) = self.ns.namespaces.get_mut("::tcl::mathfunc") {
             info.export_patterns = MATHFUNC_EXPORTS.iter().map(|s| s.to_string()).collect();
         }
-        for ns in ["::tcl::prefix", "::tcl::string", "::tcl::info", "::tcl::zlib"] {
+        for ns in [
+            "::tcl::prefix",
+            "::tcl::string",
+            "::tcl::info",
+            "::tcl::zlib",
+        ] {
             self.ensure_ns_path(ns);
         }
         #[cfg(feature = "std")]
@@ -1041,33 +2696,128 @@ impl Interp {
     /// timerate names were absent.
     const TCL_INIT_CMD_ORDER: &[&str] = &[
         // builtInCmds[] — generic core (9.1.0, tclBasic.c registration order)
-        "append", "apply", "break", "catch", "concat", "const",
-        "continue", "coroinject", "coroprobe", "coroutine", "divmod",
-        "error", "eval", "expr", "for", "foreach", "format", "fpclassify",
-        "frexp", "global", "if", "incr", "join", "lappend", "lassign",
-        "ledit", "lfilter", "lindex", "linsert", "list", "llength",
-        "lmap", "lpop", "lrange", "lremove", "lrepeat", "lreplace",
-        "lreverse", "lsearch", "lseq", "lset", "lsort", "modf",
-        "package", "proc", "regexp", "regsub", "remquo", "rename",
-        "return", "scan", "set", "split", "subst", "switch", "tailcall",
-        "throw", "trace", "try", "unset", "uplevel", "upvar", "variable",
-        "while", "yield", "yieldto",
+        "append",
+        "apply",
+        "break",
+        "catch",
+        "concat",
+        "const",
+        "continue",
+        "coroinject",
+        "coroprobe",
+        "coroutine",
+        "divmod",
+        "error",
+        "eval",
+        "expr",
+        "for",
+        "foreach",
+        "format",
+        "fpclassify",
+        "frexp",
+        "global",
+        "if",
+        "incr",
+        "join",
+        "lappend",
+        "lassign",
+        "ledit",
+        "lfilter",
+        "lindex",
+        "linsert",
+        "list",
+        "llength",
+        "lmap",
+        "lpop",
+        "lrange",
+        "lremove",
+        "lrepeat",
+        "lreplace",
+        "lreverse",
+        "lsearch",
+        "lseq",
+        "lset",
+        "lsort",
+        "modf",
+        "package",
+        "proc",
+        "regexp",
+        "regsub",
+        "remquo",
+        "rename",
+        "return",
+        "scan",
+        "set",
+        "split",
+        "subst",
+        "switch",
+        "tailcall",
+        "throw",
+        "trace",
+        "try",
+        "unset",
+        "uplevel",
+        "upvar",
+        "variable",
+        "while",
+        "yield",
+        "yieldto",
         // builtInCmds[] — OS interface
-        "after", "cd", "close", "eof", "exec", "exit", "fblocked",
-        "fconfigure", "fcopy", "fileevent", "flush", "gets", "glob",
-        "load", "open", "pid", "puts", "pwd", "read", "seek", "socket",
-        "source", "tell", "time", "timerate", "unload", "update", "vwait",
+        "after",
+        "cd",
+        "close",
+        "eof",
+        "exec",
+        "exit",
+        "fblocked",
+        "fconfigure",
+        "fcopy",
+        "fileevent",
+        "flush",
+        "gets",
+        "glob",
+        "load",
+        "open",
+        "pid",
+        "puts",
+        "pwd",
+        "read",
+        "seek",
+        "socket",
+        "source",
+        "tell",
+        "time",
+        "timerate",
+        "unload",
+        "update",
+        "vwait",
         // ensembleCommands[] — global-table ensembles (the ::tcl::* ones
         // — binary encode/decode, ::tcl::prefix, ::tcl::process,
         // ::tcl::unsupported::grapheme — register into namespace tables)
-        "array", "binary", "chan", "clock", "dict", "encoding", "file",
-        "info", "namespace", "string", "timer", "unicode", "zipfs",
+        "array",
+        "binary",
+        "chan",
+        "clock",
+        "dict",
+        "encoding",
+        "file",
+        "info",
+        "namespace",
+        "string",
+        "timer",
+        "unicode",
+        "zipfs",
         "zlib",
         // TclInterpInit
         "interp",
         // init.tcl proc definitions (tclsh startup)
-        "tclLog", "unknown", "auto_load", "auto_load_index",
-        "auto_qualify", "auto_import", "auto_execok",
+        "tclLog",
+        "unknown",
+        "auto_load",
+        "auto_load_index",
+        "auto_qualify",
+        "auto_import",
+        "auto_execok",
         // tclsh stdin: RecordAndEvalObj's `history add` auto-loads history
         // before the first user command
         "history",
@@ -1094,8 +2844,7 @@ impl Interp {
         // `proc ::history` keeps its leading colons).
         fn stored_key(interp: &Interp, k: &str) -> bool {
             let alt = format!("::{}", k);
-            interp.cmd.entries.contains_key(k)
-                || interp.cmd.entries.contains_key(&alt)
+            interp.cmd.entries.contains_key(k) || interp.cmd.entries.contains_key(&alt)
         }
 
         // Canonical pass: present canonical names in tclsh's sequence
@@ -1142,7 +2891,8 @@ impl Interp {
         if self.cmd.builtin_insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
-        self.command_categories.insert(name.to_string(), CommandCategory::Extension);
+        self.command_categories
+            .insert(name.to_string(), CommandCategory::Extension);
         // A host command shadowing a Tier-1 name (`set`/`if`/…) must
         // retire compiled bodies' inline folds, like the script-side
         // define paths do.
@@ -1151,16 +2901,12 @@ impl Interp {
     }
 
     /// Register an external command with metadata (usage + help).
-    pub fn register_command_with_meta(
-        &mut self,
-        name: &str,
-        func: CommandFunc,
-        meta: CommandMeta,
-    ) {
+    pub fn register_command_with_meta(&mut self, name: &str, func: CommandFunc, meta: CommandMeta) {
         if self.cmd.builtin_insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
-        self.command_categories.insert(name.to_string(), CommandCategory::Extension);
+        self.command_categories
+            .insert(name.to_string(), CommandCategory::Extension);
         self.command_meta.insert(name.to_string(), meta);
         self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
         self.invalidate(InvalidationReason::TableMutated);
@@ -1193,7 +2939,7 @@ impl Interp {
                 if param == "args" {
                     parts.push("?arg ...?".to_string());
                 } else if default.is_some() {
-// perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
+                    // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
                     parts.push(format!("?{}?", param));
                 } else {
                     parts.push(param.clone());

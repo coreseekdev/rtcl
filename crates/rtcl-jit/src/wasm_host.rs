@@ -87,38 +87,134 @@ macro_rules! gen_stubs {
 }
 
 gen_stubs!(
-    stub_0 = 0, stub_1 = 1, stub_2 = 2, stub_3 = 3,
-    stub_4 = 4, stub_5 = 5, stub_6 = 6, stub_7 = 7,
-    stub_8 = 8, stub_9 = 9, stub_10 = 10, stub_11 = 11,
-    stub_12 = 12, stub_13 = 13, stub_14 = 14, stub_15 = 15,
-    stub_16 = 16, stub_17 = 17, stub_18 = 18, stub_19 = 19,
-    stub_20 = 20, stub_21 = 21, stub_22 = 22, stub_23 = 23,
-    stub_24 = 24, stub_25 = 25, stub_26 = 26, stub_27 = 27,
-    stub_28 = 28, stub_29 = 29, stub_30 = 30, stub_31 = 31,
-    stub_32 = 32, stub_33 = 33, stub_34 = 34, stub_35 = 35,
-    stub_36 = 36, stub_37 = 37, stub_38 = 38, stub_39 = 39,
-    stub_40 = 40, stub_41 = 41, stub_42 = 42, stub_43 = 43,
-    stub_44 = 44, stub_45 = 45, stub_46 = 46, stub_47 = 47,
-    stub_48 = 48, stub_49 = 49, stub_50 = 50, stub_51 = 51,
-    stub_52 = 52, stub_53 = 53, stub_54 = 54, stub_55 = 55,
-    stub_56 = 56, stub_57 = 57, stub_58 = 58, stub_59 = 59,
-    stub_60 = 60, stub_61 = 61, stub_62 = 62, stub_63 = 63,
-    stub_64 = 64, stub_65 = 65, stub_66 = 66, stub_67 = 67,
-    stub_68 = 68, stub_69 = 69, stub_70 = 70, stub_71 = 71,
-    stub_72 = 72, stub_73 = 73, stub_74 = 74, stub_75 = 75,
-    stub_76 = 76, stub_77 = 77, stub_78 = 78, stub_79 = 79,
-    stub_80 = 80, stub_81 = 81, stub_82 = 82, stub_83 = 83,
-    stub_84 = 84, stub_85 = 85, stub_86 = 86, stub_87 = 87,
-    stub_88 = 88, stub_89 = 89, stub_90 = 90, stub_91 = 91,
-    stub_92 = 92, stub_93 = 93, stub_94 = 94, stub_95 = 95,
-    stub_96 = 96, stub_97 = 97, stub_98 = 98, stub_99 = 99,
-    stub_100 = 100, stub_101 = 101, stub_102 = 102, stub_103 = 103,
-    stub_104 = 104, stub_105 = 105, stub_106 = 106, stub_107 = 107,
-    stub_108 = 108, stub_109 = 109, stub_110 = 110, stub_111 = 111,
-    stub_112 = 112, stub_113 = 113, stub_114 = 114, stub_115 = 115,
-    stub_116 = 116, stub_117 = 117, stub_118 = 118, stub_119 = 119,
-    stub_120 = 120, stub_121 = 121, stub_122 = 122, stub_123 = 123,
-    stub_124 = 124, stub_125 = 125, stub_126 = 126, stub_127 = 127,
+    stub_0 = 0,
+    stub_1 = 1,
+    stub_2 = 2,
+    stub_3 = 3,
+    stub_4 = 4,
+    stub_5 = 5,
+    stub_6 = 6,
+    stub_7 = 7,
+    stub_8 = 8,
+    stub_9 = 9,
+    stub_10 = 10,
+    stub_11 = 11,
+    stub_12 = 12,
+    stub_13 = 13,
+    stub_14 = 14,
+    stub_15 = 15,
+    stub_16 = 16,
+    stub_17 = 17,
+    stub_18 = 18,
+    stub_19 = 19,
+    stub_20 = 20,
+    stub_21 = 21,
+    stub_22 = 22,
+    stub_23 = 23,
+    stub_24 = 24,
+    stub_25 = 25,
+    stub_26 = 26,
+    stub_27 = 27,
+    stub_28 = 28,
+    stub_29 = 29,
+    stub_30 = 30,
+    stub_31 = 31,
+    stub_32 = 32,
+    stub_33 = 33,
+    stub_34 = 34,
+    stub_35 = 35,
+    stub_36 = 36,
+    stub_37 = 37,
+    stub_38 = 38,
+    stub_39 = 39,
+    stub_40 = 40,
+    stub_41 = 41,
+    stub_42 = 42,
+    stub_43 = 43,
+    stub_44 = 44,
+    stub_45 = 45,
+    stub_46 = 46,
+    stub_47 = 47,
+    stub_48 = 48,
+    stub_49 = 49,
+    stub_50 = 50,
+    stub_51 = 51,
+    stub_52 = 52,
+    stub_53 = 53,
+    stub_54 = 54,
+    stub_55 = 55,
+    stub_56 = 56,
+    stub_57 = 57,
+    stub_58 = 58,
+    stub_59 = 59,
+    stub_60 = 60,
+    stub_61 = 61,
+    stub_62 = 62,
+    stub_63 = 63,
+    stub_64 = 64,
+    stub_65 = 65,
+    stub_66 = 66,
+    stub_67 = 67,
+    stub_68 = 68,
+    stub_69 = 69,
+    stub_70 = 70,
+    stub_71 = 71,
+    stub_72 = 72,
+    stub_73 = 73,
+    stub_74 = 74,
+    stub_75 = 75,
+    stub_76 = 76,
+    stub_77 = 77,
+    stub_78 = 78,
+    stub_79 = 79,
+    stub_80 = 80,
+    stub_81 = 81,
+    stub_82 = 82,
+    stub_83 = 83,
+    stub_84 = 84,
+    stub_85 = 85,
+    stub_86 = 86,
+    stub_87 = 87,
+    stub_88 = 88,
+    stub_89 = 89,
+    stub_90 = 90,
+    stub_91 = 91,
+    stub_92 = 92,
+    stub_93 = 93,
+    stub_94 = 94,
+    stub_95 = 95,
+    stub_96 = 96,
+    stub_97 = 97,
+    stub_98 = 98,
+    stub_99 = 99,
+    stub_100 = 100,
+    stub_101 = 101,
+    stub_102 = 102,
+    stub_103 = 103,
+    stub_104 = 104,
+    stub_105 = 105,
+    stub_106 = 106,
+    stub_107 = 107,
+    stub_108 = 108,
+    stub_109 = 109,
+    stub_110 = 110,
+    stub_111 = 111,
+    stub_112 = 112,
+    stub_113 = 113,
+    stub_114 = 114,
+    stub_115 = 115,
+    stub_116 = 116,
+    stub_117 = 117,
+    stub_118 = 118,
+    stub_119 = 119,
+    stub_120 = 120,
+    stub_121 = 121,
+    stub_122 = 122,
+    stub_123 = 123,
+    stub_124 = 124,
+    stub_125 = 125,
+    stub_126 = 126,
+    stub_127 = 127,
 );
 
 /// On Wasm targets, a function pointer's numeric value IS its index inside
@@ -527,9 +623,7 @@ pub fn mode() -> JitMode {
 
 /// Read aggregate runtime JIT statistics.
 pub fn stats() -> RuntimeStats {
-    let stdlib_procs = STD_LIB.with(|s| {
-        s.borrow().as_ref().map(|a| a.by_name.len()).unwrap_or(0)
-    });
+    let stdlib_procs = STD_LIB.with(|s| s.borrow().as_ref().map(|a| a.by_name.len()).unwrap_or(0));
     RUNTIME.with(|rt| {
         let mut rt = rt.borrow_mut();
         let _ = rt.caps();
@@ -599,19 +693,27 @@ pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<FrameCt
 }
 
 /// bundle 统一表 → 共享 SessionTemplate（跨成员直连；None = 未统一）。
-fn bundle_shared_tpl(
-    b: &bundle::WasmBundle,
-) -> Option<Rc<crate::wasm_abi::SessionTemplate>> {
-    b.unified
-        .as_ref()
-        .map(|u| Rc::new(crate::wasm_abi::SessionTemplate::from_unified(u, abi::REFUEL_CHUNK)))
+fn bundle_shared_tpl(b: &bundle::WasmBundle) -> Option<Rc<crate::wasm_abi::SessionTemplate>> {
+    b.unified.as_ref().map(|u| {
+        Rc::new(crate::wasm_abi::SessionTemplate::from_unified(
+            u,
+            abi::REFUEL_CHUNK,
+        ))
+    })
 }
 
 /// entry 的 exit-drain 键表：统一表开启时经 RemapOff 映到统一池（与
 /// 发射端 name_handle 同口径）；否则原池相对索引。
 fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<[u32]> {
     match entry.remap {
-        Some(o) => Rc::from(entry.l2.vars.iter().map(|v| o.map_const(v.const_idx)).collect::<Vec<_>>()),
+        Some(o) => Rc::from(
+            entry
+                .l2
+                .vars
+                .iter()
+                .map(|v| o.map_const(v.const_idx))
+                .collect::<Vec<_>>(),
+        ),
         None => entry.l2.vars.iter().map(|v| v.const_idx).collect(),
     }
 }
@@ -729,7 +831,11 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         // 深度闸之上的嵌套层路由 interp——JS 边界每层 2 次往返的交替会
         // 打穿宿主 nested-eval 守卫（rsum 150+ 实证）；一次降档后其余
         // 层纯 interp（interp 递归上限照常给规范错误）。
-        let fast_binding = rec.binding.as_ref().map(|b| b.fast_nparams > 0).unwrap_or(false);
+        let fast_binding = rec
+            .binding
+            .as_ref()
+            .map(|b| b.fast_nparams > 0)
+            .unwrap_or(false);
         if depth_route_interp && fast_binding {
             rec.profile.record_interp();
             rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
@@ -791,7 +897,13 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             tpl,
             nparams,
             param_names,
-        } => (slot, entry_idx, tpl, None, Some((entry_idx, nparams, param_names))),
+        } => (
+            slot,
+            entry_idx,
+            tpl,
+            None,
+            Some((entry_idx, nparams, param_names)),
+        ),
         Action::TryCompileThenMaybeRun { proc_name, ns } => {
             // Build the shared prelude (stdlib) snapshot on the first compile
             // trigger — no-op when already built, host unavailable, or
@@ -805,7 +917,9 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                     let hot_in_ns = rt
                         .fns
                         .values()
-                        .filter(|r| r.namespace.as_deref() == Some(ns_name.as_str()) && r.profile.calls >= 1)
+                        .filter(|r| {
+                            r.namespace.as_deref() == Some(ns_name.as_str()) && r.profile.calls >= 1
+                        })
                         .count();
                     let edges: usize = rt
                         .fns
@@ -847,11 +961,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                         abi::REFUEL_CHUNK,
                                     ))
                                 });
-                                let np = entry
-                                    .fast
-                                    .as_ref()
-                                    .map(|m| m.nparams as u32)
-                                    .unwrap_or(0);
+                                let np = entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0);
                                 let param_names: Rc<Vec<String>> = if np > 0 {
                                     Rc::new(
                                         unfused_rc
@@ -869,9 +979,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                 // 漏登记则直连帧 ctx MISS 永远回落）。
                                 let fc = Rc::new(FrameCtx {
                                     tpl: Rc::clone(&tpl),
-                                    fast_slot_names: Rc::new(
-                                        unfused_rc.locals().to_vec(),
-                                    ),
+                                    fast_slot_names: Rc::new(unfused_rc.locals().to_vec()),
                                     nparams: np,
                                 });
                                 rt.slot_ctx
@@ -903,8 +1011,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
                                         rec.rejected = true;
                                         rec.profile.record_interp();
                                     }
-                                    rt.stats.interp_calls =
-                                        rt.stats.interp_calls.saturating_add(1);
+                                    rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
                                 });
                                 return None;
                             }
@@ -1246,7 +1353,7 @@ pub fn compile_and_run_app(
         session.has_interp_frame = true;
         let mut guard = SessionGuard::push(session);
         let rc = call_compiled(slot, -1); // -1 = top-level App entry
-        // Classic-tier exit drain (cross-unit var visibility).
+                                          // Classic-tier exit drain (cross-unit var visibility).
         guard.drain_var_cache(&top_l2_consts);
         let outcome = guard.finish();
         if rc < 0 || rc == code::STALE {
@@ -1385,10 +1492,7 @@ fn bind_compiled_entry(
         nparams: fast_nparams,
     });
     // C2a：槽位级 ctx 索引（frame_enter 按 (slot, entry_id) O(1) 解析）。
-    rt.slot_ctx
-        .entry(slot)
-        .or_default()
-        .insert(entry_idx, fc);
+    rt.slot_ctx.entry(slot).or_default().insert(entry_idx, fc);
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
         rec.features = features;
@@ -1459,8 +1563,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                     for entry in b.entries {
                         // Eager key binding for the snapshotting interp.
                         if let Some(code) = interp.jit_proc_code(&entry.name) {
-                            let key: BcKey =
-                                (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+                            let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
                             let l2_consts = entry_l2_consts(&entry);
                             let fails_rc = entry.l2.fails.clone().into();
                             let unfused_rc = Rc::new(entry.unfused.clone());
@@ -1587,8 +1690,15 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
             continue;
         };
         if head == "proc" && cmd.words.len() >= 4 {
-            let (Some(Word::Literal(raw_name)), Some(Word::Literal(param_src)), Some(Word::Literal(body_src))) =
-                (cmd.words.get(1), cmd.words.get(2), cmd.words.get(cmd.words.len() - 1))
+            let (
+                Some(Word::Literal(raw_name)),
+                Some(Word::Literal(param_src)),
+                Some(Word::Literal(body_src)),
+            ) = (
+                cmd.words.get(1),
+                cmd.words.get(2),
+                cmd.words.get(cmd.words.len() - 1),
+            )
             else {
                 continue;
             };
@@ -1602,7 +1712,8 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
                 )
             };
             let params: Vec<&str> = param_src.split_whitespace().collect();
-            let body_unit = ScriptUnit::parse(body_src).map_err(|e| format!("parse {fq}: {e:?}"))?;
+            let body_unit =
+                ScriptUnit::parse(body_src).map_err(|e| format!("parse {fq}: {e:?}"))?;
             let bc = Compiler::compile_unit_locals(
                 Rc::clone(&body_unit.source),
                 &body_unit.commands,
@@ -1621,7 +1732,11 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
                     let child = if ns.starts_with("::") || ns_prefix.is_empty() {
                         ns.clone()
                     } else {
-                        format!("::{}::{}", ns_prefix.trim_matches(':'), ns.trim_matches(':'))
+                        format!(
+                            "::{}::{}",
+                            ns_prefix.trim_matches(':'),
+                            ns.trim_matches(':')
+                        )
                     };
                     out.extend(extract_static_procs(body_src, &child)?);
                 }

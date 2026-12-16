@@ -45,7 +45,10 @@ fn main() {
         "$",
     ];
     println!("text = {} bytes", bytes);
-    print!("{:<14} {:>10} {:>10} {:>8}", "pattern", "spencer", "regex", "ratio");
+    print!(
+        "{:<14} {:>10} {:>10} {:>8}",
+        "pattern", "spencer", "regex", "ratio"
+    );
     println!();
     for pat in patterns {
         let prog = match sp::compile(pat, sp::Options::default()) {

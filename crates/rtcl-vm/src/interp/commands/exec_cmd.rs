@@ -10,11 +10,11 @@ use crate::host::{
 use crate::interp::Interp;
 use crate::value::Value;
 
-use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 use crate::interp::error_code as ec;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 mod tty {
@@ -90,7 +90,12 @@ fn pipe_files() -> std::io::Result<(std::fs::File, std::fs::File)> {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: both descriptors are fresh and owned from here on.
-    unsafe { Ok((std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))) }
+    unsafe {
+        Ok((
+            std::fs::File::from_raw_fd(fds[0]),
+            std::fs::File::from_raw_fd(fds[1]),
+        ))
+    }
 }
 
 /// How a child finished, for `exec`'s report.
@@ -254,8 +259,16 @@ fn drain_both(
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut fds = [
-        libc::pollfd { fd: stdout.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-        libc::pollfd { fd: stderr.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stderr.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
     let mut buf = [0u8; 65536];
     let mut open = 2usize;
@@ -269,10 +282,15 @@ fn drain_both(
             return Err(e);
         }
         for (i, sink) in [(0usize, &mut out), (1usize, &mut err)] {
-            if fds[i].fd < 0 || fds[i].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
+            if fds[i].fd < 0 || fds[i].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0
+            {
                 continue;
             }
-            let n = if i == 0 { stdout.read(&mut buf) } else { stderr.read(&mut buf) };
+            let n = if i == 0 {
+                stdout.read(&mut buf)
+            } else {
+                stderr.read(&mut buf)
+            };
             match n {
                 Ok(0) => {
                     fds[i].fd = -1;
@@ -363,11 +381,7 @@ impl Interp {
 
     /// Remember a background child's exit status for a later `wait` —
     /// the handle is dropped on reap, the status need not be.
-    pub(crate) fn note_child_status(
-        &mut self,
-        pid: u32,
-        status: std::process::ExitStatus,
-    ) {
+    pub(crate) fn note_child_status(&mut self, pid: u32, status: std::process::ExitStatus) {
         if self.child_status.len() >= 4096 {
             self.child_status.clear();
         }
@@ -381,7 +395,10 @@ impl Interp {
 #[cfg(unix)]
 pub(crate) fn raw_status(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(0)
+    status
+        .code()
+        .or_else(|| status.signal().map(|s| 128 + s))
+        .unwrap_or(0)
 }
 
 #[cfg(not(unix))]
@@ -416,11 +433,12 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !word.starts_with('-') {
             break;
         }
-        let which = super::misc::index_in_table(word, &switch_table, "option", true)
-            .map_err(|(e, code)| {
+        let which = super::misc::index_in_table(word, &switch_table, "option", true).map_err(
+            |(e, code)| {
                 super::list::set_error_code(interp, &code);
                 e
-            })?;
+            },
+        )?;
         match SWITCHES[which] {
             "-ignorestderr" => ignore_stderr = true,
             "-keepnewline" => keep_newline = true,
@@ -430,7 +448,10 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Some(v) => v.as_str().to_string(),
                     None => {
                         return Err(Error::wrong_args_with_usage(
-                            "exec", 2, args.len(), "?-encoding name? command ?arg ...?",
+                            "exec",
+                            2,
+                            args.len(),
+                            "?-encoding name? command ?arg ...?",
                         ));
                     }
                 };
@@ -666,9 +687,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Target::File(path) => {
                 // `>& file`: stdout opened the file first; stderr dups that
                 // open file description (shared offset, no second create).
-                let shared = matches!(r.stream, Stream::Err)
-                    && r.share_stdout
-                    && output_file.is_some();
+                let shared =
+                    matches!(r.stream, Stream::Err) && r.share_stdout && output_file.is_some();
                 let file = if shared {
                     let dup = output_file.as_ref().unwrap().try_clone();
                     match dup {
@@ -685,7 +705,10 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let opened = if !writing {
                         std::fs::File::open(path)
                     } else if r.append {
-                        std::fs::OpenOptions::new().append(true).create(true).open(path)
+                        std::fs::OpenOptions::new()
+                            .append(true)
+                            .create(true)
+                            .open(path)
                     } else {
                         std::fs::File::create(path)
                     };
@@ -727,17 +750,20 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(fd) => fd,
                     Err(e) => {
                         return Err(match e.kind() {
-                            std::io::ErrorKind::NotFound => exec_usage_error(
+                            std::io::ErrorKind::NotFound => {
+                                exec_usage_error(interp, e.to_string(), &ec::lookup_channel(&name))
+                            }
+                            std::io::ErrorKind::PermissionDenied => exec_usage_error(
                                 interp,
                                 e.to_string(),
-                                &ec::lookup_channel(&name),
+                                "TCL OPERATION EXEC BADCHAN",
                             ),
-                            std::io::ErrorKind::PermissionDenied => {
-                                exec_usage_error(interp, e.to_string(), "TCL OPERATION EXEC BADCHAN")
-                            }
                             _ => super::io::posix_error(
                                 interp,
-                                format!("couldn't duplicate the descriptor of channel \"{}\"", name),
+                                format!(
+                                    "couldn't duplicate the descriptor of channel \"{}\"",
+                                    name
+                                ),
                                 &e,
                             ),
                         });
@@ -847,15 +873,13 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             )
                         })?);
                     } else if let Some(fdj) = stderr_fd.as_ref() {
-                        cmd.stderr(Stdio::from(
-                            fdj.try_clone().map_err(|e| {
-                                super::io::posix_error(
-                                    interp,
-                                    "couldn't duplicate the descriptor".to_string(),
-                                    &e,
-                                )
-                            })?,
-                        ));
+                        cmd.stderr(Stdio::from(fdj.try_clone().map_err(|e| {
+                            super::io::posix_error(
+                                interp,
+                                "couldn't duplicate the descriptor".to_string(),
+                                &e,
+                            )
+                        })?));
                     }
                 }
                 cmd.stderr(f);
@@ -930,7 +954,12 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     // Both streams at once, until the last child closes them.
-    let (data, err) = collect_output(interp, &mut children, merged_stdout, output_encoding.as_deref())?;
+    let (data, err) = collect_output(
+        interp,
+        &mut children,
+        merged_stdout,
+        output_encoding.as_deref(),
+    )?;
 
     // Wait for the children and classify each completion, in tclsh's
     // order (TclCleanupChildren): a failing child's errorCode replaces
@@ -943,11 +972,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for child in children.iter_mut() {
         let pid = child.id();
         let status = child.wait().map_err(|e| {
-            super::io::posix_error(
-                interp,
-                "error waiting for process to exit".to_string(),
-                &e,
-            )
+            super::io::posix_error(interp, "error waiting for process to exit".to_string(), &e)
         })?;
         // TclCleanupChildren 的 TclProcessWait 面：前台子进程的终态也过
         // tcl::process 表（autopurge 开 = 即摘——list 常态空；关 =
@@ -958,7 +983,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ExitKind::Code(code) => {
                 failed = true;
                 abnormal_exit = true;
-// perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
+                // perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
                 error_code = Some(format!("CHILDSTATUS {} {}", pid, code));
             }
             ExitKind::Signal(sig) => {
@@ -974,7 +999,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .as_str()
                     .to_string(),
                 );
-// perf-lint:expect(PERF012, reason = "cold error/termination message construction")
+                // perf-lint:expect(PERF012, reason = "cold error/termination message construction")
                 reason = format!("child killed: {}\n", msg);
             }
         }
@@ -1093,11 +1118,12 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !word.starts_with('-') {
             break;
         }
-        let which = super::misc::index_in_table(word, &switch_table, "option", true)
-            .map_err(|(e, code)| {
+        let which = super::misc::index_in_table(word, &switch_table, "option", true).map_err(
+            |(e, code)| {
                 super::list::set_error_code(interp, &code);
                 e
-            })?;
+            },
+        )?;
         match SWITCHES[which] {
             "-ignorestderr" => ignore_stderr = true,
             "-keepnewline" => keep_newline = true,
@@ -1267,14 +1293,10 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if idx == 0 {
             fds[0] = Some(match &input_redirect {
                 Some(InputRedirect::File(p)) => host_open(fs, p, FdMode::Read)?,
-                Some(InputRedirect::String(s)) => {
-                    Box::new(BytesFd::new(s.as_bytes().to_vec()))
-                }
+                Some(InputRedirect::String(s)) => Box::new(BytesFd::new(s.as_bytes().to_vec())),
                 // The host's descriptors are its own: an interpreter
                 // channel has no counterpart to hand over.
-                Some(InputRedirect::Channel) => {
-                    return Err(host_channel_redirect())
-                }
+                Some(InputRedirect::Channel) => return Err(host_channel_redirect()),
                 None => Box::new(NullFd),
             });
         } else {
@@ -1306,15 +1328,14 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `2>@1` 与 `>& file`（stderr 与 stdout 同一文件句柄）必须在
         // fd1 被移入表之前复制——同一 open file description 共享偏移。
         let share_file_stderr = match (&output_redirect, &stderr_redirect) {
-            (Some(OutputRedirect::Truncate(p)), Some(StderrRedirect::Truncate(q)))
-                if p == q => true,
-            (Some(OutputRedirect::Append(p)), Some(StderrRedirect::Append(q)))
-                if p == q => true,
+            (Some(OutputRedirect::Truncate(p)), Some(StderrRedirect::Truncate(q))) if p == q => {
+                true
+            }
+            (Some(OutputRedirect::Append(p)), Some(StderrRedirect::Append(q))) if p == q => true,
             _ => false,
         };
         let stdout_dup = if last
-            && (matches!(stderr_redirect, Some(StderrRedirect::ToStdout))
-                || share_file_stderr)
+            && (matches!(stderr_redirect, Some(StderrRedirect::ToStdout)) || share_file_stderr)
         {
             stdout_child
                 .as_ref()
@@ -1393,7 +1414,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             if tty::TSTP.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 if std::env::var_os("ROGO_JOB_DEBUG").is_some() {
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+                    // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                     eprintln!("exec-host: tstp requested");
                 }
                 for h in &mut handles {
@@ -1494,7 +1515,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Some(code) => {
                 failed = true;
                 abnormal_exit = true;
-// perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
+                // perf-lint:expect(PERF012, reason = "cold child-exit errorCode construction")
                 error_code = Some(format!("CHILDSTATUS {} {}", p.id(), code));
             }
         }
@@ -1586,9 +1607,9 @@ fn job_prompt(handles: &mut [Box<dyn HostProcess>], command: &str) -> PromptActi
             .filter_map(|h| h.state().ok())
             .next_back()
             .unwrap_or(JobState::Running);
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+        // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
         println!("[{id}]+ {} {command}", state.label());
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+        // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
         print!("job% ");
         let _ = std::io::stdout().flush();
 
@@ -1620,14 +1641,14 @@ fn job_prompt(handles: &mut [Box<dyn HostProcess>], command: &str) -> PromptActi
             "jobs" | "list" => {
                 for h in handles.iter_mut() {
                     let st = h.state().unwrap_or(JobState::Running);
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+                    // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
                     println!("{} {} {command}", h.id(), st.label());
                 }
             }
             "kill" => return PromptAction::Kill,
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+            // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
             "help" => println!("job prompt: fg | bg | jobs | kill | help"),
-// perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
+            // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
             other => println!("job prompt: unknown command \"{other}\" (fg|bg|jobs|kill|help)"),
         }
     }
@@ -1731,7 +1752,9 @@ mod tests {
         let mut interp = Interp::new();
         // Use 2>@1 to merge stderr into stdout
         // sh -c "echo out; echo err >&2" writes "out" to stdout and "err" to stderr
-        let result = interp.eval("exec sh -c {echo out; echo err >&2} 2>@1").unwrap();
+        let result = interp
+            .eval("exec sh -c {echo out; echo err >&2} 2>@1")
+            .unwrap();
         let output = result.as_str();
         assert!(output.contains("out"));
         assert!(output.contains("err"));
@@ -1744,7 +1767,9 @@ mod tests {
     fn test_exec_errorcode_on_success() {
         let mut interp = Interp::new();
         // A command that succeeds leaves ::errorCode as it found it.
-        interp.set_var("::errorCode", crate::value::Value::from_str("SENTINEL")).unwrap();
+        interp
+            .set_var("::errorCode", crate::value::Value::from_str("SENTINEL"))
+            .unwrap();
         interp.eval("exec true").unwrap();
         let ec = interp.get_var("::errorCode").unwrap();
         assert_eq!(ec.as_str(), "SENTINEL");
@@ -1847,7 +1872,9 @@ mod tests {
     fn test_exec_output_redirect_file() {
         let mut interp = Interp::new();
         let path = std::env::temp_dir().join(format!("rtcl_exec_redir_{}", std::process::id()));
-        interp.set_var("_f", crate::value::Value::from_str(&path.to_string_lossy())).unwrap();
+        interp
+            .set_var("_f", crate::value::Value::from_str(&path.to_string_lossy()))
+            .unwrap();
         interp.eval("exec echo {redirected output} > $_f").unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("redirected output"));
@@ -1861,7 +1888,9 @@ mod tests {
     fn test_exec_stderr_redirect_file() {
         let mut interp = Interp::new();
         let path = std::env::temp_dir().join(format!("rtcl_exec_stderr_{}", std::process::id()));
-        interp.set_var("_f", crate::value::Value::from_str(&path.to_string_lossy())).unwrap();
+        interp
+            .set_var("_f", crate::value::Value::from_str(&path.to_string_lossy()))
+            .unwrap();
         interp.eval("exec sh -c {echo err >&2} 2> $_f").unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("err"));
@@ -1920,7 +1949,7 @@ mod tests {
     }
 
     struct TestPipe {
-// perf-lint:expect(PERF003, reason = "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract")
+        // perf-lint:expect(PERF003, reason = "job table shared with the SIGCHLD reaper — Arc<Mutex> is the thread-safety contract")
         buf: Arc<Mutex<PipeBuf>>,
         writer: bool,
     }
@@ -1929,7 +1958,10 @@ mod tests {
         fn pair() -> (Box<dyn HostFd>, Box<dyn HostFd>) {
             let buf = Arc::new(Mutex::new(PipeBuf::default()));
             (
-                Box::new(TestPipe { buf: buf.clone(), writer: false }),
+                Box::new(TestPipe {
+                    buf: buf.clone(),
+                    writer: false,
+                }),
                 Box::new(TestPipe { buf, writer: true }),
             )
         }
@@ -1945,7 +1977,11 @@ mod tests {
             }
             let mut b = self.buf.lock().unwrap_or_else(|p| p.into_inner());
             if b.data.is_empty() {
-                return if b.closed { Ok(0) } else { Err(ExecIoError::WouldBlock) };
+                return if b.closed {
+                    Ok(0)
+                } else {
+                    Err(ExecIoError::WouldBlock)
+                };
             }
             let n = out.len().min(b.data.len());
             for slot in out[..n].iter_mut() {
@@ -1972,7 +2008,10 @@ mod tests {
             Ok(())
         }
         fn dup(&self) -> Result<Box<dyn HostFd>, String> {
-            Ok(Box::new(TestPipe { buf: self.buf.clone(), writer: self.writer }))
+            Ok(Box::new(TestPipe {
+                buf: self.buf.clone(),
+                writer: self.writer,
+            }))
         }
     }
 
@@ -2034,11 +2073,16 @@ mod tests {
             mut fds: Vec<Option<Box<dyn HostFd>>>,
             _env: &[(String, String)],
         ) -> Result<Box<dyn HostProcess>, String> {
-            self.argvs.lock().unwrap_or_else(|p| p.into_inner()).push(cmd.argv.clone());
+            self.argvs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(cmd.argv.clone());
             // Write both streams before closing either: with `2>@1` they
             // share one pipe, and an early close would EPIPE the second.
-            let mut ends: Vec<Option<Box<dyn HostFd>>> =
-                vec![fds.get_mut(1).and_then(Option::take), fds.get_mut(2).and_then(Option::take)];
+            let mut ends: Vec<Option<Box<dyn HostFd>>> = vec![
+                fds.get_mut(1).and_then(Option::take),
+                fds.get_mut(2).and_then(Option::take),
+            ];
             if let Some(w) = ends[0].as_mut() {
                 let _ = w.write(&self.stdout);
             }
@@ -2048,7 +2092,12 @@ mod tests {
             for w in ends.iter_mut().flatten() {
                 let _ = w.close();
             }
-            let code = self.codes.lock().unwrap_or_else(|p| p.into_inner()).pop_front().unwrap_or(0);
+            let code = self
+                .codes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .pop_front()
+                .unwrap_or(0);
             Ok(Box::new(TestProc { id: 7, code }))
         }
 
@@ -2083,7 +2132,9 @@ mod tests {
     /// `catch`'s triple, with the pid deterministic (mock id 7).
     fn host_catch(interp: &mut Interp, script: &str) -> String {
         interp
-            .eval(&format!("set c [catch {{{script}}} r]; list $c $r $::errorCode"))
+            .eval(&format!(
+                "set c [catch {{{script}}} r]; list $c $r $::errorCode"
+            ))
             .unwrap()
             .as_str()
             .to_string()
@@ -2105,13 +2156,19 @@ mod tests {
     #[test]
     fn test_host_stderr_ignorestderr() {
         let mut interp = host_interp("OUT\n", "ERR\n", &[0]);
-        assert_eq!(host_catch(&mut interp, "exec -ignorestderr mock"), "0 OUT NONE");
+        assert_eq!(
+            host_catch(&mut interp, "exec -ignorestderr mock"),
+            "0 OUT NONE"
+        );
     }
 
     #[test]
     fn test_host_stderr_keepnewline() {
         let mut interp = host_interp("OUT\n", "ERR\n", &[0]);
-        assert_eq!(host_catch(&mut interp, "exec -keepnewline mock"), "1 {OUT\nERR\n} NONE");
+        assert_eq!(
+            host_catch(&mut interp, "exec -keepnewline mock"),
+            "1 {OUT\nERR\n} NONE"
+        );
     }
 
     #[test]
@@ -2137,7 +2194,10 @@ mod tests {
     fn test_host_exit_with_stderr() {
         // d19: exit-with-stderr — the stderr replaces the abnormal-exit note.
         let mut interp = host_interp("A", "B\n", &[3]);
-        assert_eq!(host_catch(&mut interp, "exec mock"), "1 AB {CHILDSTATUS 7 3}");
+        assert_eq!(
+            host_catch(&mut interp, "exec mock"),
+            "1 AB {CHILDSTATUS 7 3}"
+        );
     }
 
     #[test]
@@ -2202,7 +2262,10 @@ mod tests {
     fn test_host_2at1_merged() {
         // d19: merged — both streams on one pipe, in the order written.
         let mut interp = host_interp("1\n2\n", "E1\nE2\n", &[0]);
-        assert_eq!(host_catch(&mut interp, "exec mock 2>@1"), "0 {1\n2\nE1\nE2} NONE");
+        assert_eq!(
+            host_catch(&mut interp, "exec mock 2>@1"),
+            "0 {1\n2\nE1\nE2} NONE"
+        );
     }
 
     #[test]
@@ -2228,7 +2291,10 @@ mod tests {
         let r = host_catch(&mut interp, "exec echo hi >somewhere");
         assert_eq!(r, "0 {} NONE");
         let argvs = host.argvs.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(argvs.as_slice(), [vec!["echo".to_string(), "hi".to_string()]]);
+        assert_eq!(
+            argvs.as_slice(),
+            [vec!["echo".to_string(), "hi".to_string()]]
+        );
     }
 
     struct RecordingHost(Arc<TestHost>);
@@ -2267,15 +2333,18 @@ enum ProcEntry {
     /// 仍在跑（无终态观察）。
     Running { chan: bool },
     /// 终态在案；purge 位（autopurge 关时挂起等显式 purge / detach 面）。
-    Done { kind: ExitKind, purge: bool, chan: bool },
+    Done {
+        kind: ExitKind,
+        purge: bool,
+        chan: bool,
+    },
 }
 
 static PROCESS_TABLE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<u32, ProcEntry>>,
 > = std::sync::OnceLock::new();
 
-fn process_table(
-) -> std::sync::MutexGuard<'static, std::collections::HashMap<u32, ProcEntry>> {
+fn process_table() -> std::sync::MutexGuard<'static, std::collections::HashMap<u32, ProcEntry>> {
     PROCESS_TABLE
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
         .lock()
@@ -2314,7 +2383,11 @@ pub(crate) fn process_record_exit(pid: u32, kind: ExitKind) {
                 ProcEntry::Running { chan } => *chan,
                 _ => false,
             };
-            *e = ProcEntry::Done { kind, purge: true, chan };
+            *e = ProcEntry::Done {
+                kind,
+                purge: true,
+                chan,
+            };
             if purge_now {
                 t.remove(&pid);
             }
@@ -2336,7 +2409,11 @@ fn process_record_observed(pid: u32, kind: ExitKind) {
                 ProcEntry::Running { chan } => *chan,
                 _ => false,
             };
-            *e = ProcEntry::Done { kind, purge: false, chan };
+            *e = ProcEntry::Done {
+                kind,
+                purge: false,
+                chan,
+            };
         }
     }
 }
@@ -2368,7 +2445,8 @@ fn process_purge(interp: &mut Interp, pids: Option<&Value>) -> Result<()> {
             for x in &items {
                 v.push(
                     x.as_int()
-                        .ok_or_else(|| process_int_err(interp, x.as_str()))? as u32,
+                        .ok_or_else(|| process_int_err(interp, x.as_str()))?
+                        as u32,
                 );
             }
             Some(v)
@@ -2384,7 +2462,14 @@ fn process_purge(interp: &mut Interp, pids: Option<&Value>) -> Result<()> {
         let own_done: Vec<u32> = t
             .iter()
             .filter(|(_pid, e)| {
-                matches!(e, ProcEntry::Done { purge: false, chan: false, .. })
+                matches!(
+                    e,
+                    ProcEntry::Done {
+                        purge: false,
+                        chan: false,
+                        ..
+                    }
+                )
             })
             .map(|(pid, _)| *pid)
             .collect();
@@ -2402,10 +2487,7 @@ fn process_purge(interp: &mut Interp, pids: Option<&Value>) -> Result<()> {
         None => t.retain(|_, e| !matches!(e, ProcEntry::Done { purge: true, .. })),
         Some(pids) => {
             for pid in pids {
-                if matches!(
-                    t.get(&pid),
-                    Some(ProcEntry::Done { purge: true, .. })
-                ) {
+                if matches!(t.get(&pid), Some(ProcEntry::Done { purge: true, .. })) {
                     t.remove(&pid);
                 }
             }
@@ -2440,11 +2522,7 @@ fn process_reap_background_with(
 
 /// 单 pid 刷新（ProcessStatusObjCmd 的 RefreshProcessInfo 对应物）。
 /// `blocking` = `-wait`：终态前阻塞。返回终态（None = 仍在跑）。
-fn process_refresh_one(
-    interp: &mut Interp,
-    pid: u32,
-    blocking: bool,
-) -> Option<ExitKind> {
+fn process_refresh_one(interp: &mut Interp, pid: u32, blocking: bool) -> Option<ExitKind> {
     {
         let t = process_table();
         if let Some(ProcEntry::Done { kind, .. }) = t.get(&pid) {
@@ -2452,7 +2530,11 @@ fn process_refresh_one(
         }
     }
     // Own 位移：exec & 的句柄在 background_children——收割并记录。
-    if let Some(idx) = interp.background_children.iter().position(|c| c.id() == pid) {
+    if let Some(idx) = interp
+        .background_children
+        .iter()
+        .position(|c| c.id() == pid)
+    {
         let outcome = if blocking {
             let mut child = interp.background_children.remove(idx);
             child.wait().ok().map(|st| {
@@ -2517,7 +2599,10 @@ fn chan_pipe_wait_all(interp: &mut Interp) -> Vec<(u32, ExitKind)> {
 
 fn process_int_err(interp: &mut Interp, s: &str) -> Error {
     super::list::set_error_code(interp, &ec::TCL_VALUE_NUMBER);
-    Error::runtime(format!("expected integer but got \"{}\"", s), ErrorCode::Generic)
+    Error::runtime(
+        format!("expected integer but got \"{}\"", s),
+        ErrorCode::Generic,
+    )
 }
 
 /// tcl::process 子命令（ProcessListObjCmd/ProcessStatusObjCmd/
@@ -2537,16 +2622,20 @@ pub fn cmd_tcl_process(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub = if KNOWN.contains(&raw) {
         raw.to_string()
     } else {
-        let hits: Vec<&str> = KNOWN.iter().copied().filter(|s| s.starts_with(raw)).collect();
+        let hits: Vec<&str> = KNOWN
+            .iter()
+            .copied()
+            .filter(|s| s.starts_with(raw))
+            .collect();
         match hits.as_slice() {
             [one] => (*one).to_string(),
             _ => {
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_subcommand(&raw),
-                );
+                super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
                 return Err(Error::runtime(
-                    format!("unknown or ambiguous subcommand \"{}\": must be {}", raw, SUBCMDS),
+                    format!(
+                        "unknown or ambiguous subcommand \"{}\": must be {}",
+                        raw, SUBCMDS
+                    ),
                     ErrorCode::Generic,
                 ));
             }
@@ -2562,12 +2651,10 @@ pub fn cmd_tcl_process(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() > 2 {
                 let v = args[2]
                     .as_int()
-                    .or_else(|| {
-                        match args[2].as_str() {
-                            "true" => Some(1),
-                            "false" => Some(0),
-                            _ => None,
-                        }
+                    .or_else(|| match args[2].as_str() {
+                        "true" => Some(1),
+                        "false" => Some(0),
+                        _ => None,
                     })
                     .ok_or_else(|| {
                         Error::runtime(
@@ -2636,7 +2723,8 @@ pub fn cmd_tcl_process(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     for x in listval.as_list().unwrap_or_default().iter() {
                         v.push(
                             x.as_int()
-                                .ok_or_else(|| process_int_err(interp, x.as_str()))? as u32,
+                                .ok_or_else(|| process_int_err(interp, x.as_str()))?
+                                as u32,
                         );
                     }
                     Some(v)
@@ -2666,7 +2754,10 @@ pub fn cmd_tcl_process(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if !alive {
                     continue;
                 }
-                out.push((Value::from_int(pid as i64), build_process_status_obj(kind, pid)));
+                out.push((
+                    Value::from_int(pid as i64),
+                    build_process_status_obj(kind, pid),
+                ));
             }
             Ok(Value::from_dict_pairs(&out))
         }

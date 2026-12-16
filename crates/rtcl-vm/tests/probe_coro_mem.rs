@@ -32,7 +32,10 @@ fn coro_rename_away_destroys_record_and_depth() {
         let r = interp.eval(&format!(
             "coroutine c{k} apply [list {{}} {{yield; return x}}]"
         ));
-        assert!(r.is_ok(), "iter {k}: coroutine create failed (depth leak?): {r:?}");
+        assert!(
+            r.is_ok(),
+            "iter {k}: coroutine create failed (depth leak?): {r:?}"
+        );
         interp.eval(&format!("rename c{k} {{}}")).unwrap();
         // rename away 后命令即消失（catch 可捕获 invalid command）
         let gone = interp.eval(&format!("catch c{k}")).unwrap();
@@ -68,9 +71,15 @@ fn coro_resume_complete_cycles_keep_depth_healthy() {
     let mut interp = Interp::new();
     let n = 3000;
     for i in 0..n {
-        ev(&mut interp, "coroutine c apply {{} {yield; yield; return ok}}");
+        ev(
+            &mut interp,
+            "coroutine c apply {{} {yield; yield; return ok}}",
+        );
         let a = interp.eval("c");
-        assert!(a.is_ok(), "iter {i}: first resume failed (depth leak?): {a:?}");
+        assert!(
+            a.is_ok(),
+            "iter {i}: first resume failed (depth leak?): {a:?}"
+        );
         assert_eq!(ev(&mut interp, "c"), "ok");
     }
     ev(&mut interp, "proc healthy {} { return 1 }");

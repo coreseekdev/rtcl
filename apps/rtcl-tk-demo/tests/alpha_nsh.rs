@@ -36,14 +36,19 @@ fn AlphaApp() -> impl IntoElement {
 
 #[test]
 fn window_alpha_reaches_the_opacity_channel() {
-    let mut app = Headless::start(EngineConfig::new(Root::of::<AlphaApp>()))
-        .expect("headless engine starts");
+    let mut app =
+        Headless::start(EngineConfig::new(Root::of::<AlphaApp>())).expect("headless engine starts");
     app.wait_for("half").expect("buttons render");
-    assert_eq!(app.screen().window_opacity(), 1.0, "the window starts opaque");
+    assert_eq!(
+        app.screen().window_opacity(),
+        1.0,
+        "the window starts opaque"
+    );
 
     // 0.5 flows to the renderer and the model read-back agrees.
     app.press("text:half").expect("apply 0.5");
-    app.wait_for("a=0.5").expect("the model read the alpha back");
+    app.wait_for("a=0.5")
+        .expect("the model read the alpha back");
     assert_eq!(app.screen().window_opacity(), 0.5);
 
     // 1.0 restores full opacity, 0.0 makes the window invisible.

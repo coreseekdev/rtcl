@@ -153,10 +153,15 @@ pub fn fixed_len(n: &Node) -> Option<usize> {
     match &n.kind {
         Empty | Assert(_) | Look { .. } => Some(0),
         Char(_) | Class(_) => Some(1),
-        Concat(parts) => parts.iter().try_fold(0usize, |a, p| a.checked_add(fixed_len(p)?)),
+        Concat(parts) => parts
+            .iter()
+            .try_fold(0usize, |a, p| a.checked_add(fixed_len(p)?)),
         Alt(branches) => {
             let first = fixed_len(&branches[0])?;
-            branches.iter().all(|b| fixed_len(b) == Some(first)).then_some(first)
+            branches
+                .iter()
+                .all(|b| fixed_len(b) == Some(first))
+                .then_some(first)
         }
         Repeat { node, min, max } => {
             if min == max && *max < DUPINF {
@@ -193,7 +198,9 @@ fn weight_of(kind: &NodeKind) -> u64 {
             let w = node.weight;
             if *max >= DUPINF {
                 // The loop plus `min` mandatory copies of the body.
-                w.saturating_mul(u64::from(*min)).saturating_add(w).saturating_add(2)
+                w.saturating_mul(u64::from(*min))
+                    .saturating_add(w)
+                    .saturating_add(2)
             } else {
                 // `max` copies in a row, `(max - min)` of them skippable.
                 w.saturating_mul(u64::from(*max))
@@ -244,7 +251,11 @@ pub enum NodeKind {
 
 impl Node {
     pub fn new(kind: NodeKind, flags: Flags) -> Node {
-        Node { flags, weight: weight_of(&kind), kind }
+        Node {
+            flags,
+            weight: weight_of(&kind),
+            kind,
+        }
     }
 
     pub fn empty() -> Node {
@@ -506,7 +517,10 @@ pub(crate) fn last_wordness_if_consumes(n: &Node) -> u8 {
             }
             acc
         }
-        NodeKind::Alt(v) => v.iter().map(last_wordness_if_consumes).fold(0, |a, b| a | b),
+        NodeKind::Alt(v) => v
+            .iter()
+            .map(last_wordness_if_consumes)
+            .fold(0, |a, b| a | b),
         NodeKind::Repeat { node, max, .. } => {
             if *max > 0 {
                 last_wordness_if_consumes(node)
@@ -539,7 +553,10 @@ pub(crate) fn first_wordness_if_consumes(n: &Node) -> u8 {
             }
             acc
         }
-        NodeKind::Alt(v) => v.iter().map(first_wordness_if_consumes).fold(0, |a, b| a | b),
+        NodeKind::Alt(v) => v
+            .iter()
+            .map(first_wordness_if_consumes)
+            .fold(0, |a, b| a | b),
         NodeKind::Repeat { node, max, .. } => {
             if *max > 0 {
                 first_wordness_if_consumes(node)
@@ -720,9 +737,9 @@ fn concat_forced_empty(parts: &[Node]) -> bool {
         if parts[..s].iter().any(necessarily_consumes) {
             continue;
         }
-        let Some(e) = (s + 1..parts.len()).find(|&i| {
-            matches!(&parts[i].kind, NodeKind::Assert(AssertKind::Eos))
-        }) else {
+        let Some(e) = (s + 1..parts.len())
+            .find(|&i| matches!(&parts[i].kind, NodeKind::Assert(AssertKind::Eos)))
+        else {
             continue;
         };
         if !parts[s + 1..e].iter().any(can_consume) {
@@ -848,9 +865,7 @@ pub fn nullable_matchable(tree: &Node) -> bool {
 /// 空路径上必然经过、且在空串处必然失败的词约束。
 fn mandatory_empty_word_fails(n: &Node) -> bool {
     match &n.kind {
-        NodeKind::Assert(
-            AssertKind::WordB | AssertKind::WordStart | AssertKind::WordEnd,
-        ) => true,
+        NodeKind::Assert(AssertKind::WordB | AssertKind::WordStart | AssertKind::WordEnd) => true,
         NodeKind::Concat(v) => v.iter().any(mandatory_empty_word_fails),
         NodeKind::Alt(v) => !v.is_empty() && v.iter().all(mandatory_empty_word_fails),
         NodeKind::Repeat { node, min, .. } => *min > 0 && mandatory_empty_word_fails(node),
@@ -1014,12 +1029,8 @@ impl WBuilder {
                 }
                 Some(st)
             }
-            NodeKind::Repeat { node, min, max } => {
-                self.compile_repeat(node, *min, *max, next)
-            }
-            NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => {
-                self.compile(node, next)
-            }
+            NodeKind::Repeat { node, min, max } => self.compile_repeat(node, *min, *max, next),
+            NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => self.compile(node, next),
             // 环视不消耗字符：忽略其内部约束（过近似）。
             NodeKind::Look { .. } => Some(next),
             // 回引：按任意长度的任意词性序列过近似（捕获文本可空）。
@@ -1032,13 +1043,7 @@ impl WBuilder {
         }
     }
 
-    fn compile_repeat(
-        &mut self,
-        node: &Node,
-        min: u32,
-        max: u32,
-        next: usize,
-    ) -> Option<usize> {
+    fn compile_repeat(&mut self, node: &Node, min: u32, max: u32, next: usize) -> Option<usize> {
         if max >= DUPINF {
             let loop_st = self.new_state()?;
             let body = self.compile(node, loop_st)?;
@@ -1074,13 +1079,11 @@ fn charset_word_mask(set: &CharSet) -> u8 {
     let mut mask = 0u8;
     for it in &set.items {
         let m = match it {
-            super::charset::Item::Range(lo, hi) if lo == hi => {
-                match char::from_u32(*lo) {
-                    Some(c) if char_word(c) => WB_W,
-                    Some(_) => WB_N,
-                    None => WB_ANY,
-                }
-            }
+            super::charset::Item::Range(lo, hi) if lo == hi => match char::from_u32(*lo) {
+                Some(c) if char_word(c) => WB_W,
+                Some(_) => WB_N,
+                None => WB_ANY,
+            },
             // 多字符范围可能跨越词/非词，保守取全集。
             super::charset::Item::Range(_, _) => WB_ANY,
             super::charset::Item::Pred(p) => pred_word_mask(*p),
@@ -1197,9 +1200,7 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
                 WTrans::Assert(k, to) => {
                     let mut ns = st;
                     let ok = match k {
-                        AssertKind::Bos | AssertKind::Bot => {
-                            !st.consumed && st.prev == WB_N
-                        }
+                        AssertKind::Bos | AssertKind::Bot => !st.consumed && st.prev == WB_N,
                         AssertKind::Bol => st.prev == WB_N,
                         AssertKind::Eos => {
                             ns.at_end = true;
@@ -1259,10 +1260,9 @@ pub fn distinct_char_literals(n: &Node) -> usize {
                     walk(p, set);
                 }
             }
-            Repeat { node, .. }
-            | Capture { node, .. }
-            | NoRecord(node)
-            | Look { node, .. } => walk(node, set),
+            Repeat { node, .. } | Capture { node, .. } | NoRecord(node) | Look { node, .. } => {
+                walk(node, set)
+            }
             Empty | Class(_) | Assert(_) | Backref { .. } => {}
         }
     }

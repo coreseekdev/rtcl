@@ -116,7 +116,10 @@ pub(crate) fn sh_binary_op(s: &mut FastShared, cur: usize, op: i32, a: i64, b: i
             .take()
             .map(|p| p.err)
             .unwrap_or_else(|| Error::Msg("fast binary_op failed".into()));
-        s.pending = Some(Pending { err: e, from_eval: false });
+        s.pending = Some(Pending {
+            err: e,
+            from_eval: false,
+        });
     }
     r
 }
@@ -135,7 +138,10 @@ pub(crate) fn sh_get_var(s: &mut FastShared, cur: usize, name_h: i32) -> i64 {
     match r {
         Ok(v) => s.hosts[cur].tag_value(&v),
         Err(e) => {
-            s.pending = Some(Pending { err: e, from_eval: false });
+            s.pending = Some(Pending {
+                err: e,
+                from_eval: false,
+            });
             abi::ERR_SENTINEL
         }
     }
@@ -149,7 +155,10 @@ pub(crate) fn sh_set_var(s: &mut FastShared, cur: usize, name_h: i32, v: i64) ->
     match s.irp().set_var(&name, val) {
         Ok(_) => 0,
         Err(e) => {
-            s.pending = Some(Pending { err: e, from_eval: false });
+            s.pending = Some(Pending {
+                err: e,
+                from_eval: false,
+            });
             1
         }
     }
@@ -173,7 +182,10 @@ pub(crate) fn sh_bool_test(s: &mut FastShared, cur: usize, v: i64) -> i64 {
             .take()
             .map(|p| p.err)
             .unwrap_or_else(|| Error::Msg("fast bool_test failed".into()));
-        s.pending = Some(Pending { err: e, from_eval: false });
+        s.pending = Some(Pending {
+            err: e,
+            from_eval: false,
+        });
     }
     r
 }
@@ -189,7 +201,10 @@ pub(crate) fn sh_incr_var(s: &mut FastShared, cur: usize, name_h: i32, n: i64) -
             .take()
             .map(|p| p.err)
             .unwrap_or_else(|| Error::Msg("fast incr failed".into()));
-        s.pending = Some(Pending { err: e, from_eval: false });
+        s.pending = Some(Pending {
+            err: e,
+            from_eval: false,
+        });
     }
     r
 }
@@ -247,7 +262,10 @@ pub(crate) fn sh_call_dispatch(
             (tagged, true)
         }
         Err(e) => {
-            s.pending = Some(Pending { err: e, from_eval: false });
+            s.pending = Some(Pending {
+                err: e,
+                from_eval: false,
+            });
             (abi::ERR_SENTINEL, true)
         }
     }
@@ -292,7 +310,10 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
         return kind;
     }
     let Some(fi) = s.hosts[cur].fails.get(fail_id as usize).cloned() else {
-        s.pending = Some(Pending { err: e, from_eval: false });
+        s.pending = Some(Pending {
+            err: e,
+            from_eval: false,
+        });
         return 0;
     };
     let irp = s.irp();
@@ -314,7 +335,11 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
                 irp.jit_err_harness_frame(&msg, &text, line);
             }
             BodyKind::BodyFramed(lmap) => {
-                let tag = if *lmap { "\"lmap\" body" } else { "\"foreach\" body" };
+                let tag = if *lmap {
+                    "\"lmap\" body"
+                } else {
+                    "\"foreach\" body"
+                };
                 irp.jit_err_exit_frame(tag);
                 let msg = e.message_text();
                 irp.jit_err_harness_frame(&msg, &text, line);
@@ -325,10 +350,7 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
                 // 此臂自然不触发）。
                 let is_next = matches!(bkind, BodyKind::Next);
                 let outermost = !fi.bodies[..i].iter().any(|(k, _)| {
-                    matches!(
-                        k,
-                        BodyKind::Body | BodyKind::Next | BodyKind::BodyFramed(_)
-                    )
+                    matches!(k, BodyKind::Body | BodyKind::Next | BodyKind::BodyFramed(_))
                 });
                 if !outermost || !irp.jit_err_in_file_script() {
                     continue;
@@ -339,9 +361,9 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
                 let msg = e.message_text();
                 match first_word.as_str() {
                     "while" if !is_next => {
-                        let n = irp
-                            .jit_err_line()
-                            .saturating_sub(s.hosts[cur].body_open_line_of(*site).saturating_sub(1));
+                        let n = irp.jit_err_line().saturating_sub(
+                            s.hosts[cur].body_open_line_of(*site).saturating_sub(1),
+                        );
                         irp.jit_err_append_info_raw(&format!("\n    (\"while\" body line {n})"));
                         irp.jit_err_harness_frame(&msg, &text, line);
                     }
@@ -349,9 +371,9 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
                         if is_next {
                             irp.jit_err_exit_frame_raw("\"for\" loop-end command");
                         } else {
-                            let n = irp
-                                .jit_err_line()
-                                .saturating_sub(s.hosts[cur].body_open_line_of(*site).saturating_sub(1));
+                            let n = irp.jit_err_line().saturating_sub(
+                                s.hosts[cur].body_open_line_of(*site).saturating_sub(1),
+                            );
                             irp.jit_err_append_info_raw(&format!("\n    (\"for\" body line {n})"));
                         }
                         irp.jit_err_harness_frame(&msg, &text, line);
@@ -364,7 +386,10 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
             }
         }
     }
-    s.pending = Some(Pending { err: e, from_eval: false });
+    s.pending = Some(Pending {
+        err: e,
+        from_eval: false,
+    });
     0
 }
 
@@ -375,7 +400,10 @@ pub(crate) fn sh_rc_to_i64(s: &mut FastShared, val: i64, rc: i32) -> i64 {
         0 | 2 => val,
         3 | 4 => {
             let e = if rc == 3 { Error::brk() } else { Error::cont() };
-            s.pending = Some(Pending { err: e, from_eval: false });
+            s.pending = Some(Pending {
+                err: e,
+                from_eval: false,
+            });
             abi::ERR_SENTINEL
         }
         5 => {

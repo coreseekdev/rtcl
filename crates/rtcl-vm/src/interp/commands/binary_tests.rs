@@ -18,7 +18,10 @@ fn eval_err(script: &str) -> String {
 #[test]
 fn test_format_a_pads_with_nulls() {
     // tclsh: bytes 61 62 00
-    assert_eq!(eval("binary scan [binary format a3 ab] H* h; set h"), "616200");
+    assert_eq!(
+        eval("binary scan [binary format a3 ab] H* h; set h"),
+        "616200"
+    );
 }
 
 #[test]
@@ -28,7 +31,10 @@ fn test_format_a_truncates() {
 
 #[test]
 fn test_format_upper_a_pads_with_spaces() {
-    assert_eq!(eval("binary scan [binary format A3 ab] H* h; set h"), "616220");
+    assert_eq!(
+        eval("binary scan [binary format A3 ab] H* h; set h"),
+        "616220"
+    );
 }
 
 #[test]
@@ -40,12 +46,18 @@ fn test_format_a_default_count_is_one() {
 #[test]
 fn test_format_b_bits_lsb_first() {
     // "1010" b4 → bits 0,2 set → 0x05
-    assert_eq!(eval("binary scan [binary format b4 1010] H* h; set h"), "05");
+    assert_eq!(
+        eval("binary scan [binary format b4 1010] H* h; set h"),
+        "05"
+    );
 }
 
 #[test]
 fn test_format_upper_b_bits_msb_first() {
-    assert_eq!(eval("binary scan [binary format B4 1010] H* h; set h"), "a0");
+    assert_eq!(
+        eval("binary scan [binary format B4 1010] H* h; set h"),
+        "a0"
+    );
 }
 
 #[test]
@@ -63,17 +75,26 @@ fn test_format_b_rejects_non_digits() {
 
 #[test]
 fn test_format_h_low_nibble_first() {
-    assert_eq!(eval("binary scan [binary format h4 abcd] H* h; set h"), "badc");
+    assert_eq!(
+        eval("binary scan [binary format h4 abcd] H* h; set h"),
+        "badc"
+    );
 }
 
 #[test]
 fn test_format_upper_h_high_nibble_first() {
-    assert_eq!(eval("binary scan [binary format H4 abcd] H* h; set h"), "abcd");
+    assert_eq!(
+        eval("binary scan [binary format H4 abcd] H* h; set h"),
+        "abcd"
+    );
 }
 
 #[test]
 fn test_format_h_odd_count_pads_low() {
-    assert_eq!(eval("binary scan [binary format h3 abc] H* h; set h"), "ba0c");
+    assert_eq!(
+        eval("binary scan [binary format h3 abc] H* h; set h"),
+        "ba0c"
+    );
 }
 
 #[test]
@@ -182,7 +203,10 @@ fn test_format_f_le_r_le() {
 
 #[test]
 fn test_format_upper_r_big_endian_float() {
-    assert_eq!(eval("binary scan [binary format R 1.0] H* h; set h"), "3f800000");
+    assert_eq!(
+        eval("binary scan [binary format R 1.0] H* h; set h"),
+        "3f800000"
+    );
 }
 
 #[test]
@@ -202,17 +226,26 @@ fn test_format_x_nuls() {
 
 #[test]
 fn test_format_upper_x_moves_back() {
-    assert_eq!(eval("binary scan [binary format a1X1 ab] H* h; set h"), "61");
+    assert_eq!(
+        eval("binary scan [binary format a1X1 ab] H* h; set h"),
+        "61"
+    );
 }
 
 #[test]
 fn test_format_upper_x_clamps_at_zero() {
-    assert_eq!(eval("binary scan [binary format a3X5 z] H* h; set h"), "7a0000");
+    assert_eq!(
+        eval("binary scan [binary format a3X5 z] H* h; set h"),
+        "7a0000"
+    );
 }
 
 #[test]
 fn test_format_at_seeks_and_pads() {
-    assert_eq!(eval("binary scan [binary format @3a1 z] H* h; set h"), "0000007a");
+    assert_eq!(
+        eval("binary scan [binary format @3a1 z] H* h; set h"),
+        "0000007a"
+    );
 }
 
 #[test]
@@ -281,7 +314,10 @@ fn test_scan_upper_s_big_endian() {
 
 #[test]
 fn test_scan_i_overflow_positive() {
-    assert_eq!(eval("binary scan \\xff\\xff\\xff\\x7f i v; set v"), "2147483647");
+    assert_eq!(
+        eval("binary scan \\xff\\xff\\xff\\x7f i v; set v"),
+        "2147483647"
+    );
 }
 
 #[test]
@@ -294,15 +330,15 @@ fn test_scan_w_max() {
 
 #[test]
 fn test_scan_c2_produces_list() {
-    assert_eq!(eval("binary scan \\x01\\x02 c2 v; list $v [llength $v]"), "{1 2} 2");
+    assert_eq!(
+        eval("binary scan \\x01\\x02 c2 v; list $v [llength $v]"),
+        "{1 2} 2"
+    );
 }
 
 #[test]
 fn test_scan_returns_var_count() {
-    assert_eq!(
-        eval("set n [binary scan \\x01\\x02 cc v w]; set n"),
-        "2"
-    );
+    assert_eq!(eval("set n [binary scan \\x01\\x02 cc v w]; set n"), "2");
 }
 
 #[test]
@@ -377,7 +413,9 @@ fn test_scan_at_seeks() {
 #[test]
 fn test_scan_floats() {
     assert_eq!(
-        eval(r#"binary scan \x00\x00\x00\x00\x00\x00\xf0\x3f d v; binary scan \x00\x00\x80\x3f f w; list $v $w"#),
+        eval(
+            r#"binary scan \x00\x00\x00\x00\x00\x00\xf0\x3f d v; binary scan \x00\x00\x80\x3f f w; list $v $w"#
+        ),
         "1.0 1.0"
     );
 }
@@ -408,8 +446,14 @@ fn test_scan_no_varnames_usage() {
 
 #[test]
 fn test_scan_u_standalone_is_bad_field() {
-    assert_eq!(eval_err("binary scan \\x01 u v"), "bad field specifier \"u\"");
-    assert_eq!(eval_err("binary scan \\x01\\x01 c2u v"), "bad field specifier \"u\"");
+    assert_eq!(
+        eval_err("binary scan \\x01 u v"),
+        "bad field specifier \"u\""
+    );
+    assert_eq!(
+        eval_err("binary scan \\x01\\x01 c2u v"),
+        "bad field specifier \"u\""
+    );
 }
 
 #[test]
@@ -425,7 +469,10 @@ fn test_scan_count_zero_sets_empty() {
 #[test]
 fn test_format_a_takes_low_byte_per_char() {
     // tclsh 8.6.17: binary format a* €₽ → bytes ac bd
-    assert_eq!(eval("binary scan [binary format a* €₽] H* h; set h"), "acbd");
+    assert_eq!(
+        eval("binary scan [binary format a* €₽] H* h; set h"),
+        "acbd"
+    );
 }
 
 #[test]
@@ -459,7 +506,10 @@ fn test_decode_hex() {
 #[test]
 fn test_decode_hex_odd_pads_low_nibble() {
     // tclsh: the odd trailing nibble is dropped
-    assert_eq!(eval("binary scan [binary decode hex abc] H* h; set h"), "ab");
+    assert_eq!(
+        eval("binary scan [binary decode hex abc] H* h; set h"),
+        "ab"
+    );
 }
 
 #[test]
@@ -500,10 +550,7 @@ fn test_encode_base64_maxlen_wrapchar() {
 
 #[test]
 fn test_encode_base64_maxlen_zero_no_wrap() {
-    assert_eq!(
-        eval("binary encode base64 -maxlen 0 abcdef"),
-        "YWJjZGVm"
-    );
+    assert_eq!(eval("binary encode base64 -maxlen 0 abcdef"), "YWJjZGVm");
 }
 
 #[test]
@@ -573,18 +620,33 @@ fn test_binary_encode_hex_missing_data() {
 #[test]
 fn test_scan_b_default_count_is_one_bit() {
     // tclsh: binary scan \x82\x53 b v → v="0"
-    assert_eq!(eval("unset -nocomplain v; list [binary scan \\x82\\x53 b v] $v"), "1 0");
-    assert_eq!(eval("unset -nocomplain v; list [binary scan \\x82\\x53 B v] $v"), "1 1");
+    assert_eq!(
+        eval("unset -nocomplain v; list [binary scan \\x82\\x53 b v] $v"),
+        "1 0"
+    );
+    assert_eq!(
+        eval("unset -nocomplain v; list [binary scan \\x82\\x53 B v] $v"),
+        "1 1"
+    );
 }
 
 #[test]
 fn test_scan_h_default_count_is_one_nibble() {
     // tclsh: \x82 → h="2", H="8"
-    assert_eq!(eval("unset -nocomplain v; list [binary scan \\x82\\x53 h v] $v"), "1 2");
-    assert_eq!(eval("unset -nocomplain v; list [binary scan \\x82\\x53 H v] $v"), "1 8");
+    assert_eq!(
+        eval("unset -nocomplain v; list [binary scan \\x82\\x53 h v] $v"),
+        "1 2"
+    );
+    assert_eq!(
+        eval("unset -nocomplain v; list [binary scan \\x82\\x53 H v] $v"),
+        "1 8"
+    );
 }
 
 #[test]
 fn test_scan_b_star_all_bits() {
-    assert_eq!(eval("unset -nocomplain v; list [binary scan \\x41 b* v] $v"), "1 10000010");
+    assert_eq!(
+        eval("unset -nocomplain v; list [binary scan \\x41 b* v] $v"),
+        "1 10000010"
+    );
 }

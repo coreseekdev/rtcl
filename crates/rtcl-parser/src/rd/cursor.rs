@@ -20,10 +20,16 @@ pub(crate) struct Cursor<'a> {
     token_start: usize,
     /// Line number at the start of the current token (1-based).
     token_line: usize,
+    /// Opt-in raw-string syntax at word start.
+    raw_strings: bool,
 }
 
 impl<'a> Cursor<'a> {
     pub fn new(input: &'a str) -> Self {
+        Self::new_with_options(input, false)
+    }
+
+    pub(crate) fn new_with_options(input: &'a str, raw_strings: bool) -> Self {
         let mut tokenizer = Tokenizer::new(input);
         let token_start = tokenizer.pos(); // 0
         let token_line = tokenizer.line(); // 1
@@ -34,6 +40,7 @@ impl<'a> Cursor<'a> {
             current,
             token_start,
             token_line,
+            raw_strings,
             parser_incomplete: false,
         }
     }
@@ -42,6 +49,15 @@ impl<'a> Cursor<'a> {
     /// Spans stay absolute in `input`, so the incremental parser can quote
     /// command text and report error positions against the whole script.
     pub fn new_at(input: &'a str, offset: usize, line: usize) -> Self {
+        Self::new_at_with_options(input, offset, line, false)
+    }
+
+    pub(crate) fn new_at_with_options(
+        input: &'a str,
+        offset: usize,
+        line: usize,
+        raw_strings: bool,
+    ) -> Self {
         let mut tokenizer = Tokenizer::new_at(input, offset, line);
         let token_start = tokenizer.pos();
         let token_line = tokenizer.line();
@@ -52,8 +68,14 @@ impl<'a> Cursor<'a> {
             current,
             token_start,
             token_line,
+            raw_strings,
             parser_incomplete: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn raw_strings(&self) -> bool {
+        self.raw_strings
     }
 
     #[inline]

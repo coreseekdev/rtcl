@@ -151,6 +151,9 @@ pub struct Compiler {
     /// 照发 enter/leave。世界切换面（trace add/remove execution bump
     /// `tier1_epoch`）由 F3 的失配重编译承接，无新增机制。
     trace_mode: bool,
+    /// Opt-in raw-string parser mode for secondary parses of literal
+    /// bodies / brackets inside this unit.
+    raw_strings: bool,
     /// 解析到 `::tcl::mathop` 的结合律算子字面头（解释器按当前
     /// namespace path/import 计算；被遮蔽/重定义的名字不在集内）。
     mathop_folds: Vec<String>,
@@ -280,7 +283,17 @@ impl Compiler {
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, false, &[], false, &[], &[], trace_mode, false, None, CompileDepth::UNLIMITED, false)
+    }
+
+    /// [`Self::compile_unit`] under the opt-in raw-string parser mode
+    /// (`trace_mode = false`).
+    pub fn compile_unit_raw(
+        source: Rc<str>,
+        commands: &[Command],
+        raw_strings: bool,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, false, &[], false, &[], &[], false, false, None, CompileDepth::UNLIMITED, raw_strings)
     }
 
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
@@ -289,7 +302,7 @@ impl Compiler {
     ///（ByteCode.toplevel_slots）。
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, &[], true, &[], &[], false, false, None, CompileDepth::UNLIMITED, false)
     }
 
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
@@ -304,7 +317,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
@@ -319,7 +332,7 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
     }
 
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
@@ -332,7 +345,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
@@ -347,7 +360,7 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
     }
 
     /// Depth-aware [`Self::compile_unit_skipping_cl`] (interp eval units):
@@ -364,7 +377,22 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+    }
+
+    /// Expects explicit parser options for secondary parses.
+    pub fn compile_unit_skipping_cl_depth_raw(
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+        raw_strings: bool,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, false, &[], false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
     }
 
     /// Depth-aware [`Self::compile_unit_toplevel_skipping_cl`] (interp
@@ -381,7 +409,22 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+    }
+
+    /// Expects explicit parser options for secondary parses.
+    pub fn compile_unit_toplevel_skipping_cl_depth_raw(
+        source: Rc<str>,
+        commands: &[Command],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+        raw_strings: bool,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, &[], true, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
     }
 
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
@@ -394,7 +437,7 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, param_names, false, &[], &[], false, false, None, CompileDepth::UNLIMITED, false)
     }
 
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
@@ -408,7 +451,7 @@ impl Compiler {
         trace_mode: bool,
         no_fuse: bool,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, &[], trace_mode, no_fuse, None, CompileDepth::UNLIMITED, false)
     }
 
     /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
@@ -424,7 +467,7 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, CompileDepth::UNLIMITED, false)
     }
 
     /// Depth-aware [`Self::compile_unit_locals_skipping_cl`] (proc bodies).
@@ -442,7 +485,24 @@ impl Compiler {
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
     ) -> ByteCode {
-        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth)
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, false)
+    }
+
+    /// Expects explicit parser options for secondary parses.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_unit_locals_skipping_cl_depth_raw(
+        source: Rc<str>,
+        commands: &[Command],
+        param_names: &[&str],
+        skip_folds: &[String],
+        mathop_folds: &[String],
+        trace_mode: bool,
+        no_fuse: bool,
+        cl_locs: Option<Rc<[u32]>>,
+        depth: CompileDepth,
+        raw_strings: bool,
+    ) -> ByteCode {
+        Self::compile_impl(source, commands, true, param_names, false, skip_folds, mathop_folds, trace_mode, no_fuse, cl_locs, depth, raw_strings)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -459,6 +519,7 @@ impl Compiler {
         no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>,
         depth: CompileDepth,
+        raw_strings: bool,
     ) -> ByteCode {
         let line_index = LineIndex::build(&source, cl_locs.as_deref());
         let mut c = Compiler {
@@ -476,6 +537,7 @@ impl Compiler {
             skip_folds: skip_folds.to_vec(),
             mathop_folds: mathop_folds.to_vec(),
             trace_mode,
+            raw_strings,
             line_index,
             cl_locs: cl_locs.clone(),
             depth,
@@ -545,13 +607,34 @@ impl Compiler {
     /// 入口（disassemble/debug 工具面）：恒 `trace_mode = false`——与
     /// 执行世界的折叠形状无关。
     pub fn compile_script(source: &str) -> Result<ByteCode, crate::ParseError> {
-        let commands = crate::parse(source)?;
-        Ok(Self::compile_unit(Rc::from(source), &commands, false))
+        Self::compile_script_with_options(source, false)
+    }
+
+    /// [`Self::compile_script`] under the opt-in raw-string parser mode
+    /// (both the top-level unit and secondary literal-body parses).
+    pub fn compile_script_with_options(
+        source: &str,
+        raw_strings: bool,
+    ) -> Result<ByteCode, crate::ParseError> {
+        let commands = crate::parse_with_options(
+            source,
+            crate::ParseOptions { raw_strings },
+        )?;
+        Ok(Self::compile_unit_raw(Rc::from(source), &commands, raw_strings))
     }
 
     // -----------------------------------------------------------------------
     // Internal — command-level
     // -----------------------------------------------------------------------
+
+    fn parse_text(&self, text: &str) -> Result<Vec<Command>, crate::ParseError> {
+        crate::parse_with_options(
+            text,
+            crate::ParseOptions {
+                raw_strings: self.raw_strings,
+            },
+        )
+    }
 
     fn compile_commands(&mut self, commands: &[Command]) {
         if self.compile_limit_hit {
@@ -605,7 +688,7 @@ impl Compiler {
         if self.compile_limit_hit || text.is_empty() {
             return;
         }
-        if let Ok(commands) = crate::parse(text) {
+        if let Ok(commands) = self.parse_text(text) {
             self.scan_commands(&commands, line);
         }
     }
@@ -1418,7 +1501,7 @@ impl Compiler {
         {
             return false;
         }
-        let Ok(commands) = crate::parse(script) else {
+        let Ok(commands) = self.parse_text(script) else {
             return false;
         };
         let content_start = abs.start + 1;
@@ -2197,7 +2280,7 @@ impl Compiler {
         match &cmd.words[idx] {
             Word::Literal(s) => {
                 s.is_empty()
-                    || (self.is_verbatim_braced(cmd, idx, s) && crate::parse(s).is_ok())
+                    || (self.is_verbatim_braced(cmd, idx, s) && self.parse_text(s).is_ok())
             }
             _ => false,
         }
@@ -2233,7 +2316,7 @@ impl Compiler {
                     let src = abs.slice(&self.source);
                     src[1..src.len() - 1].to_string()
                 };
-                if let Ok(commands) = crate::parse(&raw_content) {
+                if let Ok(commands) = self.parse_text(&raw_content) {
                     if commands.is_empty() {
                         self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));
                     } else {
@@ -2339,7 +2422,14 @@ impl Compiler {
                 let expr_base = self
                     .is_strict_verbatim_braced(cmd, word_idx, s)
                     .then(|| self.span_base + cmd.word_srcs[word_idx].start + 1);
-                if crate::expr_compile::try_compile_expr(self, s, line, expr_base) {
+                let raw_strings = self.raw_strings;
+                if crate::expr_compile::try_compile_expr_with_options(
+                    self,
+                    s,
+                    line,
+                    expr_base,
+                    raw_strings,
+                ) {
                     return;
                 }
                 self.bytecode.truncate_ops(ops_mark);
@@ -2380,7 +2470,7 @@ impl crate::expr_compile::ExprSink for Compiler {
     /// parse — the caller abandons the whole expression to the runtime
     /// evaluator, whose nested eval owns the parse-error framing.
     fn emit_sub(&mut self, script: &str, abs_start: u32, line: u32) -> bool {
-        let Ok(commands) = crate::parse(script) else {
+        let Ok(commands) = self.parse_text(script) else {
             return false;
         };
         let saved = (self.span_base, self.line_base, self.line_ctx);

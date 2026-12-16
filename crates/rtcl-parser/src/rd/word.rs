@@ -44,6 +44,13 @@ pub fn parse_next_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word
             Ok(w)
         }
         Token::DoubleQuote => {
+            if cur.raw_strings() {
+                if let Some((hashes, open_len)) =
+                    scan::raw_opener_at(cur.src_bytes(), cur.pos())
+                {
+                    return parse_raw_string_word(cur, hashes, open_len, bracket_term);
+                }
+            }
             let w = parse_quoted_word(cur, bracket_term)?;
             check_no_trailing_garbage(cur, bracket_term, "close-quote")?;
             Ok(w)
@@ -69,6 +76,42 @@ fn check_no_trailing_garbage(
     } else {
         Err(cur.error(format!("extra characters after {}", closer)))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Raw string word: """text""" / "#""text""#" ... (opt-in)
+// ---------------------------------------------------------------------------
+
+/// Parse a raw-string literal at the current word start.  Content is kept
+/// byte-for-byte (no substitutions, no backslash processing, no newline
+/// folding), including CRLF.  `hashes` and `open_len` come from
+/// [`scan::raw_opener_at`].
+fn parse_raw_string_word(
+    cur: &mut Cursor,
+    hashes: usize,
+    open_len: usize,
+    bracket_term: bool,
+) -> ParseResult<Word> {
+    let err_line = cur.line();
+    let opener = cur.pos();
+    let content_start = opener + open_len;
+    let after = scan::skip_raw_string(cur.src_bytes(), opener, hashes, open_len).map_err(
+        |_| ParseError {
+            message: "missing close-raw-string".into(),
+            line: err_line,
+            column: 0,
+            offset: opener,
+            cmd_start: None,
+            cmd_line: None,
+            incomplete: true,
+        },
+    )?;
+    let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
+    let content = cur.slice_range(content_start, after - closer_len).to_string();
+    let line = scan::line_at(cur.src_bytes(), after);
+    cur.reset_to(after, line);
+    check_no_trailing_garbage(cur, bracket_term, "close-raw-string")?;
+    Ok(Word::Literal(content))
 }
 
 // ---------------------------------------------------------------------------
@@ -467,7 +510,7 @@ pub fn parse_cmd_sub(cur: &mut Cursor, _bracket_term: bool) -> ParseResult<Strin
     let err_line = cur.line();
     let opener = cur.pos();
     let src = cur.src_bytes();
-    let after = scan::skip_bracket_script(src, opener, 0).map_err(|f| {
+    let after = scan::skip_bracket_script_with_options(src, opener, 0, cur.raw_strings()).map_err(|f| {
         // EOF 归因 = 最内层未闭合 `[`（f.offset），行号沿用调用点的
         // err_line（原栈实现语义）；其余失败（词区未闭/trailing-garbage/
         // 嵌套上限）blame 点即行号。

@@ -54,7 +54,9 @@ extern "C" {
 
 // glibc Linux 的 RTLD_NOW（Tcl_LoadFile 语义 = 立即解析）| RTLD_GLOBAL
 //（C 侧同——ICU 数据加载有进程级全局态）。
+#[allow(dead_code)]
 const RTLD_NOW: c_int = 2;
+#[allow(dead_code)]
 const RTLD_GLOBAL: c_int = 0x100;
 
 struct Syms {

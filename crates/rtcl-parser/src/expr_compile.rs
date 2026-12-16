@@ -36,7 +36,18 @@ pub fn try_compile_expr(
     line: u32,
     expr_base: Option<u32>,
 ) -> bool {
-    let tokens = match tokenize(expr) {
+    try_compile_expr_with_options(sink, expr, line, expr_base, false)
+}
+
+/// [`try_compile_expr`] under the opt-in raw-string parser mode.
+pub fn try_compile_expr_with_options(
+    sink: &mut dyn ExprSink,
+    expr: &str,
+    line: u32,
+    expr_base: Option<u32>,
+    raw_strings: bool,
+) -> bool {
+    let tokens = match tokenize(expr, raw_strings) {
         Some(t) => t,
         None => return false,
     };
@@ -143,7 +154,7 @@ impl ExprSink for ByteCode {
     }
 }
 
-fn tokenize(expr: &str) -> Option<Vec<Token>> {
+fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
     let chars: Vec<char> = expr.chars().collect();
     // Byte offset of each char — `[...]` operands rebase into the unit by
     // it, and multi-byte content elsewhere must not skew the spans.
@@ -171,7 +182,12 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
         // 未闭）→ None 回落树走查（其预检/求值已是 oracle 律）.
         if chars[i] == '[' {
             let content_char = i + 1;
-            let after = match crate::rd::scan::skip_bracket_script(chars.as_slice(), i, 0) {
+            let after = match crate::rd::scan::skip_bracket_script_with_options(
+                chars.as_slice(),
+                i,
+                0,
+                raw_strings,
+            ) {
                 Ok(after) => after,
                 Err(_) => return None, // 回落树走查
             };
@@ -225,7 +241,12 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
                 // 查按 oracle 报错）；未闭合同样回落.
                 if i < len && chars[i] == '(' {
                     let paren = i;
-                    match crate::rd::scan::skip_var_index(chars.as_slice(), paren, 0) {
+                    match crate::rd::scan::skip_var_index_with_options(
+                        chars.as_slice(),
+                        paren,
+                        0,
+                        raw_strings,
+                    ) {
                         Ok(after) => i = after,
                         Err(_) => return None, // 回落树走查
                     }
@@ -236,6 +257,30 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
                 return None; // unsupported $ usage
             }
             continue;
+        }
+
+        // Opt-in raw-string literal at a lexeme start.
+        if raw_strings && chars[i] == '"' {
+            if let Some((hashes, open_len)) =
+                crate::rd::scan::raw_opener_at(chars.as_slice(), i)
+            {
+                let after = match crate::rd::scan::skip_raw_string(
+                    chars.as_slice(),
+                    i,
+                    hashes,
+                    open_len,
+                ) {
+                    Ok(after) => after,
+                    Err(_) => return None,
+                };
+                let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
+                let content: String = chars[i + open_len..after - closer_len]
+                    .iter()
+                    .collect();
+                i = after;
+                tokens.push(Token::Str(content));
+                continue;
+            }
         }
 
         // Simple string literal (no substitutions/escapes — complex

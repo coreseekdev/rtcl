@@ -256,7 +256,10 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() != 3 {
                 return Err(crate::interp::usage::wrong_args("debug scriptlen", 3, args.len()));
             }
-            let compiled = rtcl_parser::Compiler::compile_script(args[2].as_str())
+            let compiled = rtcl_parser::Compiler::compile_script_with_options(
+                args[2].as_str(),
+                interp.raw_strings(),
+            )
                 .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Generic))?;
             Ok(Value::from_int(compiled.ops().len() as i64))
         }
@@ -265,7 +268,10 @@ pub fn cmd_debug(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(crate::interp::usage::wrong_args("debug exprlen", 3, args.len()));
             }
             let expr_script = format!("expr {{{}}}", args[2].as_str());
-            let compiled = rtcl_parser::Compiler::compile_script(&expr_script)
+            let compiled = rtcl_parser::Compiler::compile_script_with_options(
+                &expr_script,
+                interp.raw_strings(),
+            )
                 .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Generic))?;
             Ok(Value::from_int(compiled.ops().len() as i64))
         }
@@ -2181,7 +2187,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "command",
                 ));
             }
-            Ok(Value::from_bool(rtcl_parser::is_complete(args[2].as_str())))
+            Ok(Value::from_bool(interp.is_complete_script(args[2].as_str())))
         }
         "coroutine" => {
             // oracle：当前协程名（coroutine 体内），否则空串（info
@@ -3646,12 +3652,12 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// `disassemble script` — compile and display the bytecode for a script.
-pub fn cmd_disassemble(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn cmd_disassemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(Error::wrong_args("disassemble", 2, args.len()));
     }
     let script = args[1].as_str();
-    let code = Compiler::compile_script(script)
+    let code = Compiler::compile_script_with_options(script, interp.raw_strings())
         .map_err(|e| Error::syntax(e.to_string(), 0, 0))?;
     Ok(Value::from_str(&code.to_string()))
 }
@@ -3722,7 +3728,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let script = args[1].as_str().to_string();
-    let commands = crate::parser::parse(&script)?;
+    let commands = crate::parser::parse_with_options(&script, interp.parse_options())?;
 
     let mut raw: Vec<RawAsmIns> = Vec::new();
     for cmd in &commands {

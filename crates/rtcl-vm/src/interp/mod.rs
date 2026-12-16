@@ -862,6 +862,11 @@ pub struct Interp {
     /// 极少是用户负载的热点；保持它们的调用时编译（既有路径）。用户
     /// 脚本（含 source 的用户库）不受影响——定义即编译照常。
     pub(crate) in_rt_prelude: bool,
+    /// Opt-in raw-string syntax (TASK-RAW-STRING): per-interp switch,
+    /// default false.  All subsequent evals parse under this mode; caches
+    /// are cleared on toggle so text cached under one mode never leaks
+    /// into the other.
+    pub(crate) raw_strings: bool,
     /// 协程面（P2 批次 F 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；coroutines/coro_ctx/
     /// coro_chain/coro_suspend_park 四字段一体迁入
@@ -1446,6 +1451,7 @@ impl Interp {
             #[cfg(feature = "io")]
             transforms: HashMap::default(),
             in_rt_prelude: false,
+            raw_strings: false,
             stdlib_load_error: None,
         };
         commands::oo::init(&mut interp);
@@ -1827,6 +1833,7 @@ impl Interp {
         // a fresh child must carry the parent's calibrated budget, or the
         // unknown-thread 1MB default trips ~3x earlier inside child eval.
         self.limits.gauge_budget = parent.limits.gauge_budget;
+        self.raw_strings = parent.raw_strings;
     }
 
     /// A1 eval 步数预算：武装 `Some(n)` = 每次 eval 的命令步数上限，
@@ -1876,6 +1883,44 @@ impl Interp {
     /// 当前递归/嵌套上限。
     pub fn max_call_depth(&self) -> usize {
         self.limits.max_call_depth
+    }
+
+    /// Enable/disable the opt-in raw-string syntax (`"""..."""` /
+    /// `"#""...""#"`).  Default false.  Clears this interpreter's parse /
+    /// bytecode caches and propagates to existing child interpreters.
+    pub fn set_raw_strings(&mut self, enabled: bool) {
+        self.raw_strings = enabled;
+        self.clear_raw_mode_caches();
+        for child in self.sub.child_interps.values_mut().flatten() {
+            child.set_raw_strings(enabled);
+        }
+    }
+
+    /// Current raw-string parser mode.
+    pub fn raw_strings(&self) -> bool {
+        self.raw_strings
+    }
+
+    fn clear_raw_mode_caches(&mut self) {
+        self.clear_compile_caches();
+        self.cc.lambda_code_cache.clear();
+        self.cc.lambda_code_cache_bytes = 0;
+        self.cc.body_memo.clear();
+        self.cc.stale_recompiles.clear();
+        self.cc.expr_check_cache.clear();
+        self.cc.expr_check_cache_bytes = 0;
+    }
+
+    #[inline]
+    pub(crate) fn parse_options(&self) -> rtcl_parser::ParseOptions {
+        rtcl_parser::ParseOptions {
+            raw_strings: self.raw_strings,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_complete_script(&self, script: &str) -> bool {
+        rtcl_parser::is_complete_with_options(script, self.parse_options())
     }
 
     /// 进入一层脚本重入（见 [`Interp::nest_depth`]）。每个
@@ -1998,10 +2043,12 @@ impl Interp {
     /// （namespace-41.1）。仅供嵌入式宿主/JIT 失效检查读取；bump 只
     /// 发生在解释器内部的注册/改名路径上，无 setter。
     /// 原生栈量规门（ARCH-DEPTH-ACCOUNTING §4.1）：真实栈消耗超预算
-    /// 即拒。零记账漏洞——量规测物理栈，与计数器混合无关。wasm 降级
-    /// 不启用（wasm 线性内存栈语义待验证，层数门兜底）。
+    /// 即拒。零记账漏洞——量规测物理栈，与计数器混合无关。wasm32 同样
+    /// 启用：阴影栈（-zstack-size=576KiB）读得到栈指针，预算在
+    /// `LimitState::new` 按该尺寸收窄，避免 try/finally 等重形态在层数
+    /// 门前先撞线性内存边界（trap 会毒化 wasm 实例）。
     pub(crate) fn stack_guard(&self) -> std::result::Result<(), crate::error::Error> {
-        if cfg!(target_arch = "wasm32") || self.limits.no_limit_dbg {
+        if self.limits.no_limit_dbg {
             return Ok(());
         }
         let cur = stack_ptr();

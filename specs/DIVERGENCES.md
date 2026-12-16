@@ -8,6 +8,21 @@
 > （本节）。条目后括注的
 > spec [D-x] 是规格文件内的 spec-local 编号，以本台账为准。
 
+## 2026-12-16 Opt-in raw string 语法（rtcl 扩展；默认关闭，不改变 Tcl 9.1 行为）
+
+- **声明**：`ParseOptions { raw_strings: true }` / `Interp::set_raw_strings(true)` /
+  `RTCL_RAW_STRINGS=1` 下新增 `"""..."""` 与 `"`+`#`×k+`""` 定界 raw string 字面量
+  （内容完全字面，支持多行/CRLF/任意引号与花括号；`k=0` 为 `"""..."""`，
+  `k>=1` 为 `"#""...""#"` 形态）。默认 `false` 时解析器行为与 Tcl 9.1 完全一致；
+  属于 rtcl 有意扩展，oracle tclsh 9.1 不识别该语法。
+- **开关**：按 `Interp` 实例保存（不新增 Tcl 可见命令/全局变量）；CLI 经
+  `RTCL_RAW_STRINGS`；wasm 经 `RtclHandle::set_raw_strings/raw_strings`；
+  子 interp `inherit_from` 继承并随父切换传播；切换清空文本键解析/字节码缓存，
+  `raw_strings=true` 时绕过进程级 boot snapshot。
+- **复现**：`crates/rtcl-parser/src/tests/raw_strings.rs`、`rtcl-vm` raw_strings
+  单测、CLI `tests/raw_strings.rs`、wasm `native_tests::raw_strings_handle_api_and_completeness`。
+- **reopen 条件**：若 Tcl 标准后续正式采用冲突语法，则按新标准重定界（或退役本扩展）。
+
 ## 2026-12-12 IR/字节码格式豁免（用户裁定；assemble/getbytecode 格式耦合测试走 known-skips）
 
 - **声明**：引擎 IR（字节码 opcode 集与编号、汇编文本、`getbytecode`/

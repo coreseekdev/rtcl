@@ -11,5 +11,14 @@ use crate::error::{Error, Result};
 
 /// Parse Tcl source code into a list of [`Command`]s.
 pub fn parse(source: &str) -> Result<Vec<Command>> {
-    rtcl_parser::parse(source).map_err(|e| Error::syntax(e.message, e.line, e.column))
+    parse_with_options(source, rtcl_parser::ParseOptions::default())
+}
+
+/// Parse with explicit parser options.
+pub fn parse_with_options(
+    source: &str,
+    opts: rtcl_parser::ParseOptions,
+) -> Result<Vec<Command>> {
+    rtcl_parser::parse_with_options(source, opts)
+        .map_err(|e| Error::syntax(e.message, e.line, e.column))
 }

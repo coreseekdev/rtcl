@@ -937,6 +937,7 @@ fn dup_parent_stdout_fd() -> std::os::fd::OwnedFd {
     }
 }
 
+#[allow(dead_code)]
 fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
     if append {
         std::fs::OpenOptions::new().create(true).append(true).open(spec)
@@ -945,6 +946,7 @@ fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File
     }
 }
 
+#[allow(dead_code)]
 fn unique_temp_path(tag: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -2027,14 +2029,11 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // atime mtime ctime mode type（实值——iocmd-13.12 钉形：
                 // type/size 随打开路径活取；非文件通道 = 零值定形）。
                 let iv = |v: i64| Value::from_int(v);
+                #[cfg(unix)]
                 let stat_md: Option<std::fs::Metadata> = interp
                     .channels
                     .channel_path(chan_id)
                     .and_then(|p| std::fs::metadata(p).ok());
-                #[cfg(not(unix))]
-                {
-                    stat_md = None;
-                }
                 #[cfg(unix)]
                 if let Some(md) = stat_md.clone() {
                     use std::os::unix::fs::MetadataExt;

@@ -11,7 +11,7 @@ pub mod token;  // Public for re-export in lib.rs
 mod tokens;
 mod word;
 
-use crate::{Command, ParseResult, SrcSpan};
+use crate::{Command, ParseOptions, ParseResult, SrcSpan};
 use cursor::Cursor;
 use word::parse_next_word;
 
@@ -20,7 +20,12 @@ pub use token::Token;
 
 /// Parse Tcl source code into a list of [`Command`]s.
 pub fn parse(source: &str) -> ParseResult<Vec<Command>> {
-    let mut cur = Cursor::new(source);
+    parse_with_options(source, ParseOptions::default())
+}
+
+/// Parse with explicit parser options (see [`ParseOptions`]).
+pub fn parse_with_options(source: &str, opts: ParseOptions) -> ParseResult<Vec<Command>> {
+    let mut cur = Cursor::new_with_options(source, opts.raw_strings);
     parse_script(&mut cur, false)
 }
 
@@ -28,7 +33,15 @@ pub fn parse(source: &str) -> ParseResult<Vec<Command>> {
 /// `parse.incomplete`（`info complete` 的单源：成功路径的续行/注释
 /// 未完由解析器现场记录，区域未闭合经 `ParseError.incomplete`）。
 pub fn parse_partial(source: &str) -> (ParseResult<Vec<Command>>, bool) {
-    let mut cur = Cursor::new(source);
+    parse_partial_with_options(source, ParseOptions::default())
+}
+
+/// [`parse_partial`] with explicit parser options.
+pub fn parse_partial_with_options(
+    source: &str,
+    opts: ParseOptions,
+) -> (ParseResult<Vec<Command>>, bool) {
+    let mut cur = Cursor::new_with_options(source, opts.raw_strings);
     let r = parse_script(&mut cur, false);
     (r, cur.parser_incomplete)
 }
@@ -42,11 +55,22 @@ pub struct IncrementalScript<'a> {
     source: &'a str,
     offset: usize,
     line: usize,
+    raw_strings: bool,
 }
 
 impl<'a> IncrementalScript<'a> {
     pub fn new(source: &'a str) -> Self {
-        Self { source, offset: 0, line: 1 }
+        Self::new_with_options(source, ParseOptions::default())
+    }
+
+    /// Create an incremental reader with explicit parser options.
+    pub fn new_with_options(source: &'a str, opts: ParseOptions) -> Self {
+        Self {
+            source,
+            offset: 0,
+            line: 1,
+            raw_strings: opts.raw_strings,
+        }
     }
 
     /// Byte offset of the next unparsed command (after the last returned one).
@@ -59,7 +83,7 @@ impl<'a> IncrementalScript<'a> {
         if self.offset >= self.source.len() {
             return Ok(None);
         }
-        let mut cur = Cursor::new_at(self.source, self.offset, self.line);
+        let mut cur = Cursor::new_at_with_options(self.source, self.offset, self.line, self.raw_strings);
         skip_command_separators(&mut cur);
         if cur.at_end() {
             self.offset = self.source.len();

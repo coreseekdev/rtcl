@@ -11,6 +11,7 @@
 //!   result; `exit` stops the loop and maps to the process exit code.
 
 use rtcl_core::Error;
+use rtcl_parser::ParseOptions;
 
 #[allow(dead_code)]
 pub const PRIMARY_PROMPT: &str = "% ";
@@ -58,10 +59,20 @@ impl ReplInput {
     /// `\n` *before* the completion check ([Bug 1775878] — a trailing
     /// backslash is a line continuation once the newline is present), then
     /// strip the final newline from the completed command.
+    #[allow(dead_code)]
     pub fn feed_tcl_main(&mut self, line: &str) -> Option<String> {
+        self.feed_tcl_main_with_options(line, ParseOptions::default())
+    }
+
+    /// [`feed_tcl_main`] under explicit parser options.
+    pub fn feed_tcl_main_with_options(
+        &mut self,
+        line: &str,
+        opts: ParseOptions,
+    ) -> Option<String> {
         self.buffer.push_str(line);
         self.buffer.push('\n');
-        if rtcl_parser::is_complete(&self.buffer) {
+        if rtcl_parser::is_complete_with_options(&self.buffer, opts) {
             let mut s = std::mem::take(&mut self.buffer);
             if s.ends_with('\n') {
                 s.pop();
@@ -75,12 +86,18 @@ impl ReplInput {
     /// Push one line (no trailing newline).  Returns the completed script
     /// and resets, or `None` while the input is still open.  Continuation
     /// lines join with `\n`, matching tclsh.
+    #[allow(dead_code)]
     pub fn feed(&mut self, line: &str) -> Option<String> {
+        self.feed_with_options(line, ParseOptions::default())
+    }
+
+    /// [`feed`] under explicit parser options.
+    pub fn feed_with_options(&mut self, line: &str, opts: ParseOptions) -> Option<String> {
         if !self.buffer.is_empty() {
             self.buffer.push('\n');
         }
         self.buffer.push_str(line);
-        if rtcl_parser::is_complete(&self.buffer) {
+        if rtcl_parser::is_complete_with_options(&self.buffer, opts) {
             Some(std::mem::take(&mut self.buffer))
         } else {
             None

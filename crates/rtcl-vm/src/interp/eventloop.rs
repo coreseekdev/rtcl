@@ -42,6 +42,7 @@ pub(crate) struct OwnerHandle {
 
 /// 事件种类（`after`/`timer` 可见面 vs 通道就绪事件内部面）。
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub(crate) enum EventKind {
     /// after/timer/idle 排程事件：`after info` 可见、`after cancel`
     /// 可达、触发带 `("after" script)` 尾帧。
@@ -329,6 +330,7 @@ pub(crate) fn has_visible_events_any() -> bool {
 
 /// 线程队列里是否有任何 interp 的在队 idle 事件（vwait 无计时器有
 /// socket 面时的 idle 先泵判）。
+#[allow(dead_code)]
 pub(crate) fn has_idle_events_any() -> bool {
     EVENT_LOOP.with(|el| {
         el.borrow()
@@ -478,6 +480,7 @@ fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> b
 
 /// 通道就绪事件入队（泵送区收集面调用——就绪时**入队**而非当场跨
 /// interp 派发）。`dir`/`chan` 语义见 [`EventKind::Channel`]。
+#[allow(dead_code)]
 pub(crate) fn enqueue_channel_event(
     interp: &mut Interp,
     chan: String,

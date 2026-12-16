@@ -304,6 +304,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     trace_mode,
                     None,
                     depth,
+                    interp.raw_strings,
                 );
                 if let Some(code) = &code {
                     super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
@@ -324,6 +325,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 base_levels: interp.num_levels,
                 max_depth: interp.limits.max_call_depth,
             },
+            interp.raw_strings,
         )
     };
     if let Some(code) = &compiled {
@@ -683,6 +685,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     base_levels: interp.num_levels,
                     max_depth: interp.limits.max_call_depth,
                 },
+                interp.raw_strings,
             );
             if let Some(code) = &c {
                 // F4 诊断模式：编译即用，不驻 lambda_code_cache。

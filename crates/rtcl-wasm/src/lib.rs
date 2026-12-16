@@ -281,7 +281,22 @@ mod rtcl_handle {
         /// reading continuation lines — the same oracle `info complete` and the
         /// native CLI REPL use (`rtcl_parser::is_complete`).
         pub fn is_complete(&self, code: &str) -> bool {
-            rtcl_parser::is_complete(code)
+            rtcl_parser::is_complete_with_options(
+                code,
+                rtcl_parser::ParseOptions {
+                    raw_strings: self.interp.raw_strings(),
+                },
+            )
+        }
+
+        /// Enable/disable the opt-in raw-string syntax on this handle.
+        pub fn set_raw_strings(&mut self, enabled: bool) {
+            self.interp.set_raw_strings(enabled);
+        }
+
+        /// Current raw-string parser mode for this handle.
+        pub fn raw_strings(&self) -> bool {
+            self.interp.raw_strings()
         }
 
         /// Arm a step budget: `exec` fails with "eval step budget exceeded"
@@ -431,5 +446,24 @@ mod native_tests {
                 .to_string(),
             "::_js_dispatch"
         );
+    }
+
+    #[test]
+    fn raw_strings_handle_api_and_completeness() {
+        let mut handle = RtclHandle::new().expect("handle");
+        assert!(!handle.raw_strings());
+        let script = "set s \"\"\"raw $x [bad] {\"\"\"";
+        assert!(handle.interp().eval(script).is_err());
+        assert!(handle.is_complete("\"\"\"abc"));
+        handle.set_raw_strings(true);
+        assert!(handle.raw_strings());
+        assert!(!handle.is_complete("\"\"\"abc"));
+        assert!(handle.is_complete("\"\"\"a\"\"\""));
+        assert_eq!(
+            handle.interp().eval(script).expect("eval").to_string(),
+            "raw $x [bad] {"
+        );
+        handle.set_raw_strings(false);
+        assert!(handle.interp().eval(script).is_err());
     }
 }

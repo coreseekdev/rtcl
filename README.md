@@ -56,6 +56,26 @@ cargo build --release
 echo 'puts hello' | ./target/release/rtcl
 ```
 
+### 可选 raw string 语法（opt-in，默认关闭）
+
+默认解析器与 Tcl 9.1 逐字节一致；需要嵌入代码片段/模板时可按解释器启用
+raw string 字面量（不做 `$`/`[]`/反斜杠替换，不折叠换行，不要求花括号配对）：
+
+```tcl
+set s """原样文本
+$notvar [notcmd] \n { 不配对的花括号也可以
+"""
+# hash 定界（内容包含 """ 时）：k 个 # —— 开口 " + #^k + ""，闭口 "" + #^k + "
+set s2 "#""内容可含 """ 与 $x [cmd]""#"
+```
+
+- 启用：CLI 环境变量 `RTCL_RAW_STRINGS=1`；Rust 宿主 `Interp::set_raw_strings(true)`；
+  wasm `RtclHandle::set_raw_strings(true)`。关闭：默认 / `0` / `set_raw_strings(false)`。
+- 选项按 `ParseOptions { raw_strings }` 显式贯穿解析器、编译器与缓存；
+  切换时清空该解释器（并同步已有子解释器）的解析/字节码缓存，默认关闭时行为不变。
+- 已知限制：嵌套在普通花括号词（如 `proc p {} { ... }`）内部的 raw 文本仍受
+  外层花括号配对约束；需要不平衡花括号时请直接以脚本/字符串形式求值。
+
 ### 最小默认构建（default-members）
 
 根 workspace 的 `default-members` 只含 tcl core（ir/parser/unicode/

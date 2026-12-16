@@ -109,6 +109,63 @@ pub enum CmdEnd {
     Close(usize),
 }
 
+/// Recognize a raw-string opener at byte `i` when raw syntax is enabled:
+/// `"""` (k=0) or `"` + k `#` + `""` (k>=1).  Returns (hash_count, opener_len).
+pub fn raw_opener_at<S: ScanSrc>(b: S, i: usize) -> Option<(usize, usize)> {
+    if i >= b.len() || b.at(i) != b'"' {
+        return None;
+    }
+    let mut j = i + 1;
+    let mut k = 0usize;
+    while j < b.len() && b.at(j) == b'#' {
+        j += 1;
+        k += 1;
+    }
+    if j + 1 < b.len() && b.at(j) == b'"' && b.at(j + 1) == b'"' {
+        Some((k, j + 2 - i))
+    } else {
+        None
+    }
+}
+
+/// Scan a raw-string literal starting at `open` (opener length `open_len`,
+/// hash count `hashes`), returning the index just past its closing
+/// delimiter.  Content is literal in every respect.
+pub fn skip_raw_string<S: ScanSrc>(
+    b: S,
+    open: usize,
+    hashes: usize,
+    open_len: usize,
+) -> Result<usize, ScanFail> {
+    let mut j = open + open_len;
+    while j < b.len() {
+        if b.at(j) == b'"' && j + 1 < b.len() && b.at(j + 1) == b'"' {
+            if hashes == 0 {
+                if j + 2 < b.len() && b.at(j + 2) == b'"' {
+                    return Ok(j + 3);
+                }
+            } else {
+                let mut k = j + 2;
+                let mut n = 0usize;
+                while n < hashes && k < b.len() && b.at(k) == b'#' {
+                    k += 1;
+                    n += 1;
+                }
+                if n == hashes && k < b.len() && b.at(k) == b'"' {
+                    return Ok(k + 1);
+                }
+            }
+        }
+        j += 1;
+    }
+    Err(ScanFail {
+        message: "missing close-raw-string",
+        offset: open,
+        end: b.len(),
+        incomplete: true,
+    })
+}
+
 /// Skip a `{...}` region from its opening `{`, returning the index just
 /// past the matching `}`. Depth pairing; `\X` skips the escaped char so
 /// `\{`/`\}` never count. `missing` is the EOF failure message
@@ -144,13 +201,22 @@ pub fn skip_braced<S: ScanSrc>(b: S, open: usize, missing: &'static str) -> Resu
 /// opens a nested command substitution (tclParse ParseQuotedString →
 /// ParseTokens: `[` 属 TYPE_SUBS，词内恒生效——globprobe gp_2 钉形).
 pub fn skip_quoted<S: ScanSrc>(b: S, open: usize, depth: usize) -> Result<usize, ScanFail> {
+    skip_quoted_raw(b, open, depth, false)
+}
+
+fn skip_quoted_raw<S: ScanSrc>(
+    b: S,
+    open: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
     let mut i = open + 1;
     while i < b.len() {
         match b.at(i) {
             b'"' => return Ok(i + 1),
             b'\\' => i += 1,
             b'[' => {
-                i = skip_bracket_script(b, i, depth + 1)?;
+                i = skip_bracket_script_raw(b, i, depth + 1, raw_strings)?;
                 continue;
             }
             b'$' => {
@@ -159,7 +225,7 @@ pub fn skip_quoted<S: ScanSrc>(b: S, open: usize, depth: usize) -> Result<usize,
                 // 非法字符（`(`/`"`/`{`/`}`）= 硬解析错，先于「缺引号」
                 // 的 incomplete 判定（oracle `set x [ " $({}$x)\a\t` 的
                 // info complete = 1 钉形 2026-12-09）。
-                i = skip_var_ref(b, i, depth)?;
+                i = skip_var_ref_raw(b, i, depth, raw_strings)?;
                 continue;
             }
             _ => {}
@@ -248,6 +314,25 @@ fn is_name_start(b0: u8, b1: Option<u8>) -> bool {
 /// 未闭下标等待更多输入（n2 钉形）. Returns the index just past the
 /// reference.
 pub fn skip_var_ref<S: ScanSrc>(b: S, dollar: usize, depth: usize) -> Result<usize, ScanFail> {
+    skip_var_ref_raw(b, dollar, depth, false)
+}
+
+/// Option-aware [`skip_var_ref`].
+pub fn skip_var_ref_with_options<S: ScanSrc>(
+    b: S,
+    dollar: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
+    skip_var_ref_raw(b, dollar, depth, raw_strings)
+}
+
+fn skip_var_ref_raw<S: ScanSrc>(
+    b: S,
+    dollar: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
     let mut i = dollar + 1;
     if i >= b.len() {
         return Ok(dollar + 1); // orphan `$` is literal
@@ -259,7 +344,7 @@ pub fn skip_var_ref<S: ScanSrc>(b: S, dollar: usize, depth: usize) -> Result<usi
     // here"): `$` followed directly by `(` = empty name + index scan
     // (`$(x)` is `${}(x)`; the jimtcl `$(expr)` sugar was removed per X2).
     if b.at(i) == b'(' {
-        return skip_var_index(b, i, depth);
+        return skip_var_index_raw(b, i, depth, raw_strings);
     }
     // Bare name: ASCII alphanumerics, `_`, and `::` runs (parse_dollar's
     // is_var_start/is_varname_char; non-ASCII names require braces).
@@ -277,7 +362,7 @@ pub fn skip_var_ref<S: ScanSrc>(b: S, dollar: usize, depth: usize) -> Result<usi
         }
     }
     if i < b.len() && b.at(i) == b'(' {
-        return skip_var_index(b, i, depth);
+        return skip_var_index_raw(b, i, depth, raw_strings);
     }
     Ok(i)
 }
@@ -289,17 +374,37 @@ pub fn skip_var_ref<S: ScanSrc>(b: S, dollar: usize, depth: usize) -> Result<usi
 /// 是硬解析错（n8/g7x/g8x/g9x 钉形，NOT incomplete）；EOF 等待更多
 /// 输入（n2 钉形）。Returns the index just past the `)`.
 pub fn skip_var_index<S: ScanSrc>(b: S, paren: usize, depth: usize) -> Result<usize, ScanFail> {
+    skip_var_index_raw(b, paren, depth, false)
+}
+
+/// Option-aware [`skip_var_index`]: nested `[...]` scripts inside the
+/// index honor the raw-string syntax when `raw_strings` is enabled.
+pub fn skip_var_index_with_options<S: ScanSrc>(
+    b: S,
+    paren: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
+    skip_var_index_raw(b, paren, depth, raw_strings)
+}
+
+fn skip_var_index_raw<S: ScanSrc>(
+    b: S,
+    paren: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
     let mut i = paren + 1;
     while i < b.len() {
         match b.at(i) {
             b')' => return Ok(i + 1),
             b'\\' => i += 1,
             b'[' => {
-                i = skip_bracket_script(b, i, depth + 1)?;
+                i = skip_bracket_script_raw(b, i, depth + 1, raw_strings)?;
                 continue;
             }
             b'$' => {
-                i = skip_var_ref(b, i, depth)?;
+                i = skip_var_ref_raw(b, i, depth, raw_strings)?;
                 continue;
             }
             b'(' | b'"' | b'{' | b'}' => {
@@ -334,6 +439,16 @@ pub fn skip_command<S: ScanSrc>(
     bracket_open: usize,
     depth: usize,
 ) -> Result<CmdEnd, ScanFail> {
+    skip_command_raw(b, start, bracket_open, depth, false)
+}
+
+fn skip_command_raw<S: ScanSrc>(
+    b: S,
+    start: usize,
+    bracket_open: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<CmdEnd, ScanFail> {
     let mut i = start;
     // 命令起始位（注释可起）：进入 `[` 后 / 分隔符之后。
     let mut at_cmd_start = true;
@@ -353,16 +468,29 @@ pub fn skip_command<S: ScanSrc>(
             }
             b'"' if at_word_start => {
                 at_cmd_start = false;
-                i = skip_quoted(b, i, depth)?;
-                // tclParse.c:279 — 每条命令的解析在 braced/quoted 词闭合
-                // 而无终止符跟随时报 extra characters（audit-A a10 钉形）。
-                if !is_word_trailer(b, i) {
-                    return Err(ScanFail {
-                        message: "extra characters after close-quote",
-                        offset: i,
-                        end: i,
-                        incomplete: false,
-                    });
+                let raw_open = if raw_strings { raw_opener_at(b, i) } else { None };
+                if let Some((hashes, open_len)) = raw_open {
+                    i = skip_raw_string(b, i, hashes, open_len)?;
+                    if !is_word_trailer(b, i) {
+                        return Err(ScanFail {
+                            message: "extra characters after close-raw-string",
+                            offset: i,
+                            end: i,
+                            incomplete: false,
+                        });
+                    }
+                } else {
+                    i = skip_quoted_raw(b, i, depth, raw_strings)?;
+                    // tclParse.c:279 — 每条命令的解析在 braced/quoted 词闭合
+                    // 而无终止符跟随时报 extra characters（audit-A a10 钉形）。
+                    if !is_word_trailer(b, i) {
+                        return Err(ScanFail {
+                            message: "extra characters after close-quote",
+                            offset: i,
+                            end: i,
+                            incomplete: false,
+                        });
+                    }
                 }
                 at_word_start = false;
             }
@@ -388,12 +516,12 @@ pub fn skip_command<S: ScanSrc>(
                 // 嵌套命令替换：递归扫描到其 `]`（原 opener-stack 展平
                 // 循环的递归等价——内容首词起词、闭合后非词首）.
                 at_cmd_start = false;
-                i = skip_bracket_script(b, i, depth + 1)?;
+                i = skip_bracket_script_raw(b, i, depth + 1, raw_strings)?;
                 at_word_start = false;
             }
             b'$' => {
                 at_cmd_start = false;
-                i = skip_var_ref(b, i, depth)?;
+                i = skip_var_ref_raw(b, i, depth, raw_strings)?;
                 at_word_start = false;
             }
             b'\\' => {
@@ -437,6 +565,27 @@ pub fn skip_bracket_script<S: ScanSrc>(
     open: usize,
     depth: usize,
 ) -> Result<usize, ScanFail> {
+    skip_bracket_script_raw(b, open, depth, false)
+}
+
+/// Option-aware [`skip_bracket_script`]: with `raw_strings` enabled,
+/// raw-string words inside the bracket script are scanned literally and
+/// their contents cannot terminate the bracket.
+pub fn skip_bracket_script_with_options<S: ScanSrc>(
+    b: S,
+    open: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
+    skip_bracket_script_raw(b, open, depth, raw_strings)
+}
+
+fn skip_bracket_script_raw<S: ScanSrc>(
+    b: S,
+    open: usize,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
     if depth >= SUB_NEST_LIMIT {
         return Err(ScanFail {
             message: "too many nested evaluations (infinite loop?)",
@@ -447,7 +596,7 @@ pub fn skip_bracket_script<S: ScanSrc>(
     }
     let mut i = open + 1;
     loop {
-        match skip_command(b, i, open, depth)? {
+        match skip_command_raw(b, i, open, depth, raw_strings)? {
             // `\r\n` 不会作为 Separator 出现（skip_command 只报 `\n` 与
             // `;`；`\r` 是词间空白），单字节步进恒正确。
             CmdEnd::Separator(j) => i = j + 1,

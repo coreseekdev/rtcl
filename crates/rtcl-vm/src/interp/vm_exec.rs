@@ -57,6 +57,7 @@ pub(crate) fn compile_proc_body(
         trace_mode,
         None,
         rtcl_parser::CompileDepth::UNLIMITED,
+        false,
     )
 }
 
@@ -71,14 +72,19 @@ pub(crate) fn compile_proc_body_cl(
     trace_mode: bool,
     cl_locs: Option<Rc<[u32]>>,
     depth: rtcl_parser::CompileDepth,
+    raw_strings: bool,
 ) -> Option<Rc<ByteCode>> {
-    let unit = rtcl_parser::ScriptUnit::parse(body).ok()?;
+    let unit = rtcl_parser::ScriptUnit::parse_with_options(
+        body,
+        rtcl_parser::ParseOptions { raw_strings },
+    )
+    .ok()?;
     let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
     // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
     // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
     // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
     let no_fuse = vm_diag_mode();
-    let mut code = Compiler::compile_unit_locals_skipping_cl_depth(
+    let mut code = Compiler::compile_unit_locals_skipping_cl_depth_raw(
         Rc::clone(&unit.source),
         &unit.commands,
         &names,
@@ -88,6 +94,7 @@ pub(crate) fn compile_proc_body_cl(
         no_fuse,
         cl_locs,
         depth,
+        raw_strings,
     );
     if std::env::var_os("JIT_FT").is_some() {
         eprintln!(
@@ -147,6 +154,7 @@ pub(crate) fn recompile_stale_body(
         !interp.trace.exec_traces.is_empty(),
         stale.cl_locs.clone(),
         depth,
+        interp.raw_strings,
     )?;
     crate::interp::dbgtrace::event("recompile_body", "");
     match interp
@@ -1696,7 +1704,7 @@ fn redispatch_target(
     let unit = match interp.cc.parse_cache.get(&*code.source) {
         Some(u) => Rc::clone(u),
         None => {
-            let u = Rc::new(rtcl_parser::ScriptUnit::parse(&code.source).ok()?);
+            let u = Rc::new(rtcl_parser::ScriptUnit::parse_with_options(&code.source, interp.parse_options()).ok()?);
             interp
                 .cc.parse_cache
                 .insert(Rc::clone(&code.source), Rc::clone(&u));
@@ -5721,7 +5729,7 @@ p 1";
         interp.eval("rename incr gone_incr").unwrap();
         assert!(interp.tier1_epoch > before_epoch);
         // 失配重编译只换条目不新增：eval 前后缓存条目数不变（同键换值）。
-        let units_before_recomp = interp.cc.bytecode_cache.len();
+        let _units_before_recomp = interp.cc.bytecode_cache.len();
         let err = interp.eval("incr x 3").unwrap_err();
         // 9.1 oracle 钉形（2026-12-04 复核）：rename 后 dispatch miss
         // → unknown → auto_load 链（内层 incr i -1 再入 unknown →
@@ -5953,6 +5961,7 @@ impl Interp {
     /// Interp 的 epoch 或退出预置窗口 → 门关 → 走常规编译。
     pub(crate) fn boot_snapshot_eligible(&self) -> bool {
         self.in_rt_prelude
+            && !self.raw_strings
             && !vm_diag_mode()
             && self.tier1_epoch == 0
             && self.trace.exec_traces.is_empty()

@@ -10,11 +10,16 @@
 /// * 其后硬解析错（闭括号后多余字符、坏下标字符、词中孤立 `]`）**不**
 ///   等待更多输入 → complete（oracle p1a/n8 钉形）。
 pub fn is_complete(source: &str) -> bool {
+    is_complete_with_options(source, crate::ParseOptions::default())
+}
+
+/// Completeness check under explicit parser options.
+pub fn is_complete_with_options(source: &str, opts: crate::ParseOptions) -> bool {
     // R3 单源：canonical 解析器（rd）同一次解析给出 completeness——
     // 区域未闭合/续行未做完经 `ParseError.incomplete` / cursor 现场位；
     // 其后**硬解析错**（闭括号后多余字符、坏下标字符）不算 incomplete
-    // （tclParse.c CommandComplete = !parse.incomplete）。
-    match crate::rd::parse_partial(source) {
+    // （tclParse.C CommandComplete = !parse.incomplete）。
+    match crate::rd::parse_partial_with_options(source, opts) {
         (Ok(_), incomplete) => !incomplete,
         (Err(e), _) => !e.incomplete,
     }

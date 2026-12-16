@@ -117,7 +117,7 @@ impl Interp {
             max_depth: interp.limits.max_call_depth,
         };
         let mut code = if interp.eval_depth == 1 && interp.frames.is_empty() && !has_foreach {
-            Compiler::compile_unit_toplevel_skipping_cl_depth(
+            Compiler::compile_unit_toplevel_skipping_cl_depth_raw(
                 Rc::clone(source),
                 commands,
                 &shadows,
@@ -126,9 +126,10 @@ impl Interp {
                 no_fuse,
                 cl_locs,
                 depth,
+                interp.raw_strings,
             )
         } else {
-            Compiler::compile_unit_skipping_cl_depth(
+            Compiler::compile_unit_skipping_cl_depth_raw(
                 Rc::clone(source),
                 commands,
                 &shadows,
@@ -137,6 +138,7 @@ impl Interp {
                 no_fuse,
                 cl_locs,
                 depth,
+                interp.raw_strings,
             )
         };
         code.epoch = interp.tier1_epoch;
@@ -240,7 +242,7 @@ impl Interp {
     fn eval_prefix_stream(&mut self, script: &str) -> Option<Error> {
 // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
         let source: Rc<str> = Rc::from(script);
-        let mut reader = rtcl_parser::IncrementalScript::new(&source);
+        let mut reader = rtcl_parser::IncrementalScript::new_with_options(&source, self.parse_options());
         loop {
             match reader.next_command() {
                 Ok(Some(cmd)) => {
@@ -340,7 +342,7 @@ impl Interp {
     /// continuation-line offsets (`cl`).
     #[inline(never)]
     fn eval_impl_with_cl(&mut self, script: &str, cl: Rc<[u32]>) -> Result<Value> {
-        let unit = match rtcl_parser::ScriptUnit::parse(script) {
+        let unit = match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options()) {
             Ok(u) => u,
             Err(pe) => {
                 let r = self.eval_prefix_stream(script);
@@ -380,7 +382,7 @@ impl Interp {
         crate::interp::dbgtrace::event("recompile_eval", "");
         let unit = match self.cc.parse_cache.get(script).cloned() {
             Some(rc) => rc,
-            None => match rtcl_parser::ScriptUnit::parse(script) {
+            None => match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options()) {
                 Ok(unit) => Rc::new(unit),
                 Err(_) => {
                     // 理论不达（诊断模式根本不进快路径）：语境恢复由
@@ -430,7 +432,7 @@ impl Interp {
         let unit = match cached {
             Some(rc) => rc,
             None => {
-                let rc = match rtcl_parser::ScriptUnit::parse(script) {
+                let rc = match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options()) {
                     Ok(unit) => Rc::new(unit),
                     Err(pe) => {
                         // tclsh TclEvalEx 流式语义：parse 到哪执行到哪——
@@ -558,8 +560,9 @@ impl Interp {
         // 编译语境（tclsh 内联 catch 体）：文件级逐命令帧不适用。
         // P2 目标形态 3：in_file_script/eval_depth 对改 RAII 守卫
         // （原两出口恢复收敛为单点 Drop）。
+        let parse_opts = self.parse_options();
         let mut body_ctx = super::ctx_guard::CatchBodyGuard::arm(self);
-        let unit = match rtcl_parser::ScriptUnit::parse(script) {
+        let unit = match rtcl_parser::ScriptUnit::parse_with_options(script, parse_opts) {
             Ok(unit) => unit,
             Err(pe) => {
                 return Err(body_ctx.seed_parse_error(script, &pe));
@@ -987,7 +990,7 @@ impl Interp {
                     && src.starts_with('{')
                     && src.ends_with('}')
                     && &src[1..src.len() - 1] == value
-                    && rtcl_parser::parse(value).is_ok()
+                    && rtcl_parser::parse_with_options(value, self.parse_options()).is_ok()
             }
             None => false,
         }
@@ -2490,8 +2493,10 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
     // disassemble 返回人读清单串（成功面测试一律 glob `*`）。
     let cur_ns = interp.syms.borrow().get(interp.current_namespace).to_string();
     let cur_source = interp.script_name.clone();
+    let raw_strings = interp.raw_strings();
     let listing = |script: &str| -> Result<String> {
-        let code = Compiler::compile_script(script).map_err(|e| Error::Msg(e.to_string()))?;
+        let code = Compiler::compile_script_with_options(script, raw_strings)
+            .map_err(|e| Error::Msg(e.to_string()))?;
         Ok(code.to_string())
     };
     let dict_value = |script: &str, source_info: bool| -> Result<Value> {
@@ -2634,7 +2639,7 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
 /// instructions/auxiliary/commands/script/namespace/stackdepth/
 /// exceptdepth）。不匹配 → None（回落自有清单）。
 fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value> {
-    let commands = rtcl_parser::parse(script).ok()?;
+    let commands = rtcl_parser::parse_with_options(script, interp.parse_options()).ok()?;
     if commands.len() != 1 {
         return None;
     }
@@ -2654,7 +2659,7 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
         _ => return None,
     };
     // 逐条指令：仅 push <字面> / nop。
-    let dirs = rtcl_parser::parse(body).ok()?;
+    let dirs = rtcl_parser::parse_with_options(body, interp.parse_options()).ok()?;
     let mut literals: Vec<String> = Vec::new();
     let mut instructions: Vec<Value> = Vec::new();
     let mut pc = 0usize;
@@ -2868,5 +2873,97 @@ mod incremental_tests {
         assert!(info.starts_with("missing close-brace"), "info={info}");
         assert!(info.contains("set z {"), "info={info}");
         assert!(interp.error_stack_render().starts_with("INNER {syntax "));
+    }
+
+    #[test]
+    fn raw_strings_eval_and_toggle_clears_caches() {
+        let mut interp = Interp::new();
+        let script = "set s \"\"\"raw $x [bad] { unclosed\"\"\"";
+        assert!(interp.eval(script).is_err());
+        assert!(interp.eval_expr("\"\"\"raw\"\"\"").is_err());
+        interp.set_raw_strings(true);
+        assert!(interp.raw_strings());
+        assert_eq!(interp.eval(script).unwrap().as_str(), "raw $x [bad] { unclosed");
+        assert_eq!(interp.eval_expr("\"\"\"a + b\"\"\"").unwrap().as_str(), "a + b");
+        assert_eq!(
+            interp.eval("expr {\"\"\"a\"\"\" eq \"a\"}").unwrap().as_str(),
+            "1"
+        );
+        assert_eq!(
+            interp.eval("expr {1 ? \"\"\"a?b||c\"\"\" : \"x\"}").unwrap().as_str(),
+            "a?b||c"
+        );
+        interp.set_raw_strings(false);
+        assert!(interp.eval(script).is_err());
+        assert!(interp.eval_expr("\"\"\"raw\"\"\"").is_err());
+        interp.set_raw_strings(true);
+        assert_eq!(interp.eval(script).unwrap().as_str(), "raw $x [bad] { unclosed");
+    }
+
+    #[test]
+    fn raw_strings_completeness_info_complete_and_parsing_sites() {
+        let mut interp = Interp::new();
+        let q = "info complete {set s \"\"\"abc}";
+        let off = interp.eval(q).unwrap();
+        assert_eq!(off.as_str(), "1");
+        interp.set_raw_strings(true);
+        assert_eq!(interp.eval(q).unwrap().as_str(), "0");
+        assert_eq!(interp.eval("info complete {set s \"\"\"a\"\"\"}").unwrap().as_str(), "1");
+
+        assert_eq!(
+            interp.eval("proc p {} {return \"\"\"raw $x [bad]\"\"\"}; p").unwrap().as_str(),
+            "raw $x [bad]"
+        );
+        assert_eq!(
+            interp.eval("eval {set v \"\"\"ev\"\"\"}").unwrap().as_str(),
+            "ev"
+        );
+        assert_eq!(
+            interp.eval("set r [list \"\"\"a]b\"\"\" c]; lindex $r 0").unwrap().as_str(),
+            "a]b"
+        );
+        let path = std::env::temp_dir().join(format!("rtcl_raw_source_{}.tcl", std::process::id()));
+        std::fs::write(&path, "set src \"\"\"from-file\"\"\"\n").unwrap();
+        let src = format!("source {{{}}}", path.display());
+        assert_eq!(interp.eval(&src).unwrap().as_str(), "from-file");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn raw_strings_child_inherit_propagate_and_snapshot_isolation() {
+        // inherited by interp create
+        let mut parent = Interp::new();
+        parent.set_raw_strings(true);
+        let r = parent
+            .eval("interp create child; child eval {set s \"\"\"inh\"\"\"}")
+            .unwrap();
+        assert_eq!(r.as_str(), "inh");
+
+        // propagation to existing child
+        let mut p2 = Interp::new();
+        p2.eval("interp create c2").unwrap();
+        p2.set_raw_strings(true);
+        assert_eq!(
+            p2.eval("c2 eval {set s \"\"\"prop\"\"\"}").unwrap().as_str(),
+            "prop"
+        );
+
+        // alternating on/off interps on the same text
+        let mut on = Interp::new();
+        on.set_raw_strings(true);
+        let mut off = Interp::new();
+        let script = "set s \"\"\"raw\"\"\"";
+        assert_eq!(on.eval(script).unwrap().as_str(), "raw");
+        assert!(off.eval(script).is_err());
+        assert_eq!(on.eval(script).unwrap().as_str(), "raw");
+
+        // boot-snapshot window: raw-mode unit must not leak into an off interp
+        let mut pre = Interp::new();
+        pre.set_raw_strings(true);
+        pre.in_rt_prelude = true;
+        assert_eq!(pre.eval(script).unwrap().as_str(), "raw");
+        pre.in_rt_prelude = false;
+        let mut plain = Interp::new();
+        assert!(plain.eval(script).is_err());
     }
 }

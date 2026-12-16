@@ -320,7 +320,14 @@ impl LimitState {
             nest_depth: 0,
             gauge_base: Cell::new(super::stack_ptr()),
             gauge_tls_addr: Cell::new(super::tls_sentinel_addr()),
-            gauge_budget: 1024 * 1024,
+            gauge_budget: if cfg!(target_arch = "wasm32") {
+                // wasm32 shadow stack is 576KiB (-zstack-size in
+                // .cargo/config.toml); keep a departure margin for frames
+                // added after the last probe.
+                448 * 1024
+            } else {
+                1024 * 1024
+            },
             no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
             steps: Rc::new(Cell::new(0)),
             max_steps: None,

@@ -770,6 +770,7 @@ pub(super) fn memoised_proc_def(
                     base_levels: interp.num_levels,
                     max_depth: interp.limits.max_call_depth,
                 },
+                interp.raw_strings,
             );
             if let Some(code) = &compiled {
                 interp.const_pool_insert(code);

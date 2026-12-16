@@ -42,7 +42,7 @@ fn eval_expr_gen(interp: &mut Interp, expr: &str, canon: bool) -> Result<Value> 
     let verdict = match interp.cc.expr_check_cache.get(expr) {
         Some(v) => v.clone(),
         None => {
-            let v = super::expr_check::check_expr(expr);
+            let v = super::expr_check::check_expr_with_options(expr, interp.raw_strings());
             if expr.len() <= EXPR_CHECK_CACHE_MAX_EXPR {
                 let cost = expr.len().saturating_mul(2)
                     + 128
@@ -200,6 +200,9 @@ struct ExprParser<'a> {
     /// which tclsh surfaces with the `invoked from within` frame keyword
     /// instead of `while executing` (C16, 9.1 oracle).
     rt_events: u64,
+    /// Opt-in raw-string mode (captured from the interpreter at parse
+    /// start; the whole expression uses one parser mode).
+    raw_strings: bool,
     /// Classification of the error in flight (`Some(pure)` where `pure`
     /// is whether the failing node's operand subtrees were fold-constant).
     /// Set at the innermost failing node; read by `eval_expr`.
@@ -210,6 +213,7 @@ use rtcl_parser::expr_compile::EXPR_NEST_LIMIT;
 
 impl<'a> ExprParser<'a> {
     fn new(expr: &str, interp: &'a mut Interp) -> Self {
+        let raw_strings = interp.raw_strings();
         ExprParser {
             chars: expr.chars().collect(),
             pos: 0,
@@ -217,6 +221,7 @@ impl<'a> ExprParser<'a> {
             func_arg_depth: 0,
             nest_depth: 0,
             rt_events: 0,
+            raw_strings,
             err_fold: None,
         }
     }
@@ -808,7 +813,14 @@ impl<'a> ExprParser<'a> {
             return self.interp.jit_read_var_ref(&name);
         }
 
-        // String literal
+        // String literal (raw strings are opt-in and only at a lexeme start)
+        if self.peek() == '"' && self.raw_strings {
+            if let Some((hashes, open_len)) =
+                rtcl_parser::rd::scan::raw_opener_at(self.chars.as_slice(), self.pos)
+            {
+                return self.parse_raw_string(hashes, open_len);
+            }
+        }
         if self.peek() == '"' || self.peek() == '{' {
             return self.parse_string();
         }
@@ -1077,7 +1089,12 @@ impl<'a> ExprParser<'a> {
         // 扫描器分叉，expr 与 eval 同一边界）。
         let open = self.pos - 1; // '[' 已消费
         let chars = self.chars.as_slice();
-        let (cmd, after) = match rtcl_parser::rd::scan::skip_bracket_script(chars, open, 0) {
+        let (cmd, after) = match rtcl_parser::rd::scan::skip_bracket_script_with_options(
+            chars,
+            open,
+            0,
+            self.raw_strings,
+        ) {
             Ok(after) => (chars[open + 1..after - 1].iter().collect(), after),
             // 未闭：EOF 前的部分文本仍交求值（原行为——oracle 的
             // TclSubstParse 也按可解析前缀求值）.
@@ -1085,6 +1102,19 @@ impl<'a> ExprParser<'a> {
         };
         self.pos = after;
         cmd
+    }
+
+    /// Parse an opt-in raw-string literal (`"""..."""` / `"#""...""#"`)
+    /// at the current lexeme start; its content is kept byte-for-byte.
+    fn parse_raw_string(&mut self, hashes: usize, open_len: usize) -> Result<Value> {
+        let open = self.pos;
+        let chars = self.chars.as_slice();
+        let after = rtcl_parser::rd::scan::skip_raw_string(chars, open, hashes, open_len)
+            .map_err(|f| Error::Msg(f.message.to_string()))?;
+        let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
+        let content: String = chars[open + open_len..after - closer_len].iter().collect();
+        self.pos = after;
+        Ok(Value::from_str_fresh(&content))
     }
 
     fn parse_string(&mut self) -> Result<Value> {
@@ -1510,17 +1540,36 @@ impl<'a> ExprParser<'a> {
                     depth -= 1;
                 }
                 '[' => {
-                    // Command substitution — skip balanced brackets
-                    self.advance();
-                    let mut bdepth = 1;
-                    while !self.is_at_end() && bdepth > 0 {
-                        match self.advance() {
-                            '[' => bdepth += 1,
-                            ']' => bdepth -= 1,
-                            '\\' => { self.advance(); } // skip escaped char
-                            _ => {}
-                        }
-                    }
+                    // Command substitution — skip the nested script with the
+                    // shared scanner (raw strings aware).
+                    let after = rtcl_parser::rd::scan::skip_bracket_script_with_options(
+                        self.chars.as_slice(),
+                        self.pos,
+                        0,
+                        self.raw_strings,
+                    )
+                    .map_err(|f| Error::Msg(f.message.to_string()))?;
+                    self.pos = after;
+                }
+                '"' if self.raw_strings
+                    && rtcl_parser::rd::scan::raw_opener_at(
+                        self.chars.as_slice(),
+                        self.pos,
+                    )
+                    .is_some() =>
+                {
+                    let (hashes, open_len) = rtcl_parser::rd::scan::raw_opener_at(
+                        self.chars.as_slice(),
+                        self.pos,
+                    )
+                    .unwrap();
+                    self.pos = rtcl_parser::rd::scan::skip_raw_string(
+                        self.chars.as_slice(),
+                        self.pos,
+                        hashes,
+                        open_len,
+                    )
+                    .map_err(|f| Error::Msg(f.message.to_string()))?;
                 }
                 '"' => {
                     // String literal — skip to closing quote
@@ -1598,17 +1647,36 @@ impl<'a> ExprParser<'a> {
                     depth -= 1;
                 }
                 '[' => {
-                    // Command substitution — skip balanced brackets
-                    self.advance();
-                    let mut bdepth = 1;
-                    while !self.is_at_end() && bdepth > 0 {
-                        match self.advance() {
-                            '[' => bdepth += 1,
-                            ']' => bdepth -= 1,
-                            '\\' => { self.advance(); } // skip escaped char
-                            _ => {}
-                        }
-                    }
+                    // Command substitution — skip the nested script with the
+                    // shared scanner (raw strings aware).
+                    let after = rtcl_parser::rd::scan::skip_bracket_script_with_options(
+                        self.chars.as_slice(),
+                        self.pos,
+                        0,
+                        self.raw_strings,
+                    )
+                    .map_err(|f| Error::Msg(f.message.to_string()))?;
+                    self.pos = after;
+                }
+                '"' if self.raw_strings
+                    && rtcl_parser::rd::scan::raw_opener_at(
+                        self.chars.as_slice(),
+                        self.pos,
+                    )
+                    .is_some() =>
+                {
+                    let (hashes, open_len) = rtcl_parser::rd::scan::raw_opener_at(
+                        self.chars.as_slice(),
+                        self.pos,
+                    )
+                    .unwrap();
+                    self.pos = rtcl_parser::rd::scan::skip_raw_string(
+                        self.chars.as_slice(),
+                        self.pos,
+                        hashes,
+                        open_len,
+                    )
+                    .map_err(|f| Error::Msg(f.message.to_string()))?;
                 }
                 '"' => {
                     // String literal — skip to closing quote

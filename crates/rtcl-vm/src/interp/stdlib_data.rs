@@ -249,6 +249,7 @@ pub fn override_tree_shared(
 }
 
 #[cfg(not(feature = "tcl-stdlib"))]
+#[allow(dead_code)]
 pub fn vendored_tcl_tree_static() -> std::collections::BTreeMap<String, &'static [u8]> {
     std::collections::BTreeMap::new()
 }

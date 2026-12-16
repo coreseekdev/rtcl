@@ -53,6 +53,16 @@ pub use compiler::split_varlist_simple;
 /// Defined in `rtcl-ir` so [`ByteCode`] sites can share the type.
 pub use rtcl_ir::SrcSpan;
 
+/// Parser options (explicit per call; no thread-local/global state).
+///
+/// `raw_strings` defaults to `false`; existing Tcl 9.1 behaviour is
+/// unchanged unless a caller opts in through `parse_with_options` and
+/// friends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    pub raw_strings: bool,
+}
+
 /// A parsed script: the command list plus the source text the spans of
 /// each [`Command`] (`text`, `word_srcs`) point into.  Keeping the two
 /// together lets the AST carry `offset + size` instead of string copies —
@@ -68,9 +78,14 @@ pub struct ScriptUnit {
 impl ScriptUnit {
     /// Parse `script`, keeping the source alive for span resolution.
     pub fn parse(script: &str) -> Result<Self, ParseError> {
+        Self::parse_with_options(script, ParseOptions::default())
+    }
+
+    /// Parse `script` with explicit parser options.
+    pub fn parse_with_options(script: &str, opts: ParseOptions) -> Result<Self, ParseError> {
         Ok(ScriptUnit {
             source: std::rc::Rc::from(script),
-            commands: parse(script)?,
+            commands: parse_with_options(script, opts)?,
         })
     }
 }
@@ -183,7 +198,21 @@ pub type ParseResult<T> = Result<T, ParseError>;
 
 /// Parse Tcl source code into a list of [`Command`]s.
 pub fn parse(source: &str) -> ParseResult<Vec<Command>> {
-    rd::parse(source)
+    parse_with_options(source, ParseOptions::default())
+}
+
+/// Parse Tcl source code with explicit parser options.
+pub fn parse_with_options(source: &str, opts: ParseOptions) -> ParseResult<Vec<Command>> {
+    rd::parse_with_options(source, opts)
+}
+
+/// Parse Tcl source and also report `parse.incomplete` (canonical
+/// completeness bit), with explicit parser options.
+pub fn parse_partial_with_options(
+    source: &str,
+    opts: ParseOptions,
+) -> (ParseResult<Vec<Command>>, bool) {
+    rd::parse_partial_with_options(source, opts)
 }
 
 // Re-export token types from rd module
@@ -193,7 +222,7 @@ pub use rd::IncrementalScript;
 /// Check whether `source` is a complete Tcl script (balanced braces, quotes,
 /// and brackets).  Returns `true` if the script can be parsed without needing
 /// more input.  Used by `info complete` and multi-line REPL input.
-pub use completeness::is_complete;
+pub use completeness::{is_complete, is_complete_with_options};
 pub use rd::scan;
 
 /// Fold braced-word `\<newline><space|tab>*` into a single `' '` (matching

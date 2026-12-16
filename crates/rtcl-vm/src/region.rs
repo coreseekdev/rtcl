@@ -736,7 +736,7 @@ mod tests {
     fn promote_carries_behavior_flags() {
         let base = region_depth();
         region_frame_enter();
-        let mut v = Value::from_str_fresh("typed_region_string_over_sixteen!");
+        let v = Value::from_str_fresh("typed_region_string_over_sixteen!");
         v.mark_string_type();
         assert!(v.is_string_typed());
         let out = settle_ok(v);

@@ -53,6 +53,11 @@ fn new_interp() -> Session {
     // 留 2MB 余量）——复合重入链的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
     let mut interp = Interp::new();
     interp.set_stack_budget(stack_budget());
+    if std::env::var_os("RTCL_RAW_STRINGS")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        interp.set_raw_strings(true);
+    }
     #[cfg(feature = "net")]
     {
         rtcl_native::net::install(&mut interp);
@@ -380,7 +385,12 @@ fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
                 _ => {}
             }
         }
-        match input.feed(&line) {
+        match input.feed_with_options(
+            &line,
+            rtcl_parser::ParseOptions {
+                raw_strings: interp.raw_strings(),
+            },
+        ) {
             None => continue,
             Some(script) => {
                 if live {
@@ -467,7 +477,12 @@ fn run_tcl_main_loop(interp: &mut Session, _encoding: Option<&str>) -> Result<()
                     Some(p) => (&line[..p], true),
                     None => (line.as_str(), false),
                 };
-                match input.feed_tcl_main(content) {
+                match input.feed_tcl_main_with_options(
+                    content,
+                    rtcl_parser::ParseOptions {
+                        raw_strings: interp.raw_strings(),
+                    },
+                ) {
                     None => {
                         prompt = MainPrompt::Continue;
                         if eof_after {

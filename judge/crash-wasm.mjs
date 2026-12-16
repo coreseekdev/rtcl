@@ -212,7 +212,7 @@ await check('interp: aliases between any two', 'interp create a; interp create b
 await check('interp: alias into a grandchild', 'interp create s; interp eval s {interp create g}; interp alias {s g} ga {} set ::w 9; list [interp eval {s g} {ga}] [set ::w]', /ok:"9 9"/);
 await check('interp: target gone, alias gone', 'interp create a; interp create b; interp alias a t b set y 1; interp delete b; list [interp aliases a] [interp eval a {catch {t} m o; dict get $o -errorcode}]', /ok:"\{\} \{TCL LOOKUP COMMAND t\}"/);
 await check('interp: target error is the caller', 'interp create a; interp alias a e {} error deep; interp eval a {catch {e} m o; dict get $o -errorinfo}', /ok:"deep.n    invoked from within.n..e.."/);
-await check('interp: no delete while evaluated', 'interp create d; interp alias d w {} interp delete d; interp eval d w', /cannot delete interpreter/);
+await check('interp: delete while evaluated', 'interp create d; interp alias d w {} interp delete d; set r [catch {interp eval d w} m]; list $r $m [interp exists d]', /ok:"0 \{\} 0"/);
 await check('interp: renamed interpreter command', 'interp create s; rename s s2; list [s2 eval {expr 1 + 1}] [interp exists s] [interp delete s] [interp exists s]', /ok:"2 1 \{\} 0"/);
 await check('interp: eval of a missing one', 'catch {interp eval nope x} m o; dict get $o -errorcode', /TCL LOOKUP INTERP nope/);
 

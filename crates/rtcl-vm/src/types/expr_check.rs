@@ -171,6 +171,7 @@ enum Complete {
 struct Checker<'a> {
     e: &'a [u8],
     pos: usize,
+    raw_strings: bool,
     /// Incomplete trees (lexeme stack); START sits at the bottom.
     stack: Vec<Lx>,
     complete: Complete,
@@ -185,10 +186,17 @@ type ScanErr = (String, usize, usize);
 
 /// Validate an expression, returning the complete tclsh-style error
 /// message on syntax errors.
+#[allow(dead_code)]
 pub fn check_expr(expr: &str) -> Result<(), String> {
+    check_expr_with_options(expr, false)
+}
+
+/// [`check_expr`] with the opt-in raw-string parser mode.
+pub fn check_expr_with_options(expr: &str, raw_strings: bool) -> Result<(), String> {
     let mut c = Checker {
         e: expr.as_bytes(),
         pos: 0,
+        raw_strings,
         stack: vec![Lx::Start],
         complete: Complete::Leaf,
         last_operand: false,
@@ -548,8 +556,14 @@ impl<'a> Checker<'a> {
         }
         let rest = &e[start..];
         let b = rest[0];
+        if b == b'"' && self.raw_strings {
+            if let Some((hashes, open_len)) = scan::raw_opener_at(e, start) {
+                let end = scan::skip_raw_string(e, start, hashes, open_len).map_err(scan_fail_err)?;
+                return Ok((Lx::Quoted, end - start, start));
+            }
+        }
         match b {
-            b'"' => match scan_quoted(e, start) {
+            b'"' => match scan_quoted(e, start, self.raw_strings) {
                 Ok(end) => Ok((Lx::Quoted, end + 1 - start, start)),
                 Err(err) => Err(err),
             },
@@ -557,11 +571,11 @@ impl<'a> Checker<'a> {
                 Ok(end) => Ok((Lx::Braced, end + 1 - start, start)),
                 Err(err) => Err(err),
             },
-            b'[' => match scan_script(e, start) {
+            b'[' => match scan_script(e, start, self.raw_strings) {
                 Ok(end) => Ok((Lx::Script, end + 1 - start, start)),
                 Err(err) => Err(err),
             },
-            b'$' => match scan_variable(e, start) {
+            b'$' => match scan_variable(e, start, self.raw_strings) {
                 Ok(end) => Ok((Lx::Variable, end - start, start)),
                 Err(err) => Err(err),
             },
@@ -714,7 +728,8 @@ const SCAN_NEST_LIMIT: u32 = 1000;
 fn scan_nested(
     e: &[u8],
     open: usize,
-    f: fn(&[u8], usize) -> Result<usize, ScanErr>,
+    raw_strings: bool,
+    f: fn(&[u8], usize, bool) -> Result<usize, ScanErr>,
 ) -> Result<usize, ScanErr> {
     let depth = SCAN_DEPTH.with(|d| d.get());
     if depth >= SCAN_NEST_LIMIT {
@@ -725,7 +740,7 @@ fn scan_nested(
         ));
     }
     SCAN_DEPTH.with(|d| d.set(depth + 1));
-    let r = f(e, open);
+    let r = f(e, open, raw_strings);
     SCAN_DEPTH.with(|d| d.set(d.get() - 1));
     r
 }
@@ -740,7 +755,7 @@ fn scan_fail_err(f: scan::ScanFail) -> ScanErr {
     (f.message.to_string(), f.offset, len)
 }
 
-fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
+fn scan_quoted(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
     let mut i = open + 1;
     while i < e.len() {
         match e[i] {
@@ -749,7 +764,7 @@ fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
             b'[' => {
                 // 边界律走共享原语（G1 1.4 单一规则源）；scan_nested 的
                 // thread_local 深度与原语 depth 参数同口径（每层一个 `[`）.
-                let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
                     .map_err(scan_fail_err)?;
                 i = end; // 原语返回已越过 `]` 的索引（scan_script 旧约是 ] 自身）
             }
@@ -761,7 +776,7 @@ fn scan_quoted(e: &[u8], open: usize) -> Result<usize, ScanErr> {
                 c == b'{' || c.is_ascii_alphanumeric() || c == b'_' || c == b':' || c >= 0x80
             }) =>
             {
-                let end = scan_nested(e, i, scan_variable)?;
+                let end = scan_nested(e, i, raw, scan_variable)?;
                 i = end;
             }
             _ => i += 1,
@@ -814,7 +829,7 @@ fn word_trailer(e: &[u8], i: usize) -> bool {
 /// non-whitespace that isn't a command end is word expansion (tclParse.c
 /// Tcl_ParseCommand): the rest of the word re-parses fresh.  Returns the
 /// index of the matching `]`.
-fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
+fn scan_script(e: &[u8], open: usize, raw: bool) -> Result<usize, ScanErr> {
     let mut i = open + 1;
     let mut word_start = true;
     // 命令起始位（注释可起）：进入 `[` 后 / 换行 / `;` 之后（`\r` 是
@@ -858,16 +873,26 @@ fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
                 // 内部脚本律（注释/词首/$ 下标吞 ]）= 共享原语
                 //（G1 1.4）；SCAN_DEPTH 与原语 depth 同口径（每层一个
                 // `[`），上限同为 1000.
-                let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
                     .map_err(scan_fail_err)?;
                 i = end; // 原语返回已越过 `]` 的索引
                 word_start = false;
                 cmd_start = false;
             }
+            b'"' if word_start && raw && scan::raw_opener_at(e, i).is_some() => {
+                cmd_start = false;
+                let (hashes, open_len) = scan::raw_opener_at(e, i).unwrap();
+                let after = scan::skip_raw_string(e, i, hashes, open_len).map_err(scan_fail_err)?;
+                if !word_trailer(e, after) {
+                    return Err(("extra characters after close-raw-string".to_string(), after, 0));
+                }
+                word_start = false;
+                i = after;
+            }
             b'"' | b'{' if word_start => {
                 cmd_start = false;
                 let (closed, reason) = if e[i] == b'"' {
-                    (scan_nested(e, i, scan_quoted)?, "extra characters after close-quote")
+                    (scan_nested(e, i, raw, scan_quoted)?, "extra characters after close-quote")
                 } else {
                     (scan_braced(e, i)?, "extra characters after close-brace")
                 };
@@ -895,7 +920,7 @@ fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
                 // orphan 字面、下标文本吞 `]`、缺 `)` 等 EOF）——dd3
                 // 钉形 2026-12-06（`expr {[string range $$b 0 1]}` →
                 // can't read "b"，非 invalid character）。
-                let end = scan::skip_var_ref(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                let end = scan::skip_var_ref_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
                     .map_err(scan_fail_err)?;
                 i = end;
                 word_start = false;
@@ -917,7 +942,7 @@ fn scan_script(e: &[u8], open: usize) -> Result<usize, ScanErr> {
 /// blaming the `(`.  Index text follows tclsh 8.6 rules: only `)`
 /// terminates it, quotes and braces are plain text, while `$`
 /// references, `[` scripts, and backslash escapes substitute.
-fn scan_variable(e: &[u8], dollar: usize) -> Result<usize, ScanErr> {
+fn scan_variable(e: &[u8], dollar: usize, raw: bool) -> Result<usize, ScanErr> {
     let mut i = dollar + 1;
     if i >= e.len() {
         return Err(("invalid character \"$\"".to_string(), dollar, 1));
@@ -947,12 +972,12 @@ fn scan_variable(e: &[u8], dollar: usize) -> Result<usize, ScanErr> {
                 b'[' => {
                     // 下标内的命令替换：共享原语（`[` 恒为整层嵌套，
                     // 与 scan_script 的 `[` 臂同口径）.
-                    let end = scan::skip_bracket_script(e, i, SCAN_DEPTH.with(|d| d.get() as usize))
+                    let end = scan::skip_bracket_script_with_options(e, i, SCAN_DEPTH.with(|d| d.get() as usize), raw)
                         .map_err(scan_fail_err)?;
                     i = end; // 原语返回已越过 `]` 的索引
                 }
                 b'$' => {
-                    let end = scan_nested(e, i, scan_variable)?;
+                    let end = scan_nested(e, i, raw, scan_variable)?;
                     i = end;
                 }
                 // 9.1 index grammar（tclParse.c TYPE_BAD_ARRAY_INDEX =
@@ -1184,7 +1209,7 @@ puts "ev=$ev"
     /// 分权）.
     fn check_one(wrapped: &str, cases: &mut usize) {
         let e = wrapped.as_bytes();
-        let via_expr = scan_script(e, 0);
+        let via_expr = scan_script(e, 0, false);
         let via_prim = scan::skip_bracket_script(e, 0, 0);
         *cases += 1;
         match (via_expr, via_prim) {
@@ -1235,7 +1260,7 @@ puts "ev=$ev"
     fn scan_script_trailer_continuation_matches_primitive() {
         let wrapped = format!("[{}]", SCAN_DIVERGE_SEED.trim());
         let e = wrapped.as_bytes();
-        let via_expr = scan_script(e, 0);
+        let via_expr = scan_script(e, 0, false);
         let via_prim = scan::skip_bracket_script(e, 0, 0);
         let (Err((m1, o1, _)), Err(f2)) = (&via_expr, &via_prim) else {
             panic!("回归种子应双 Err: expr={via_expr:?} prim={via_prim:?}")

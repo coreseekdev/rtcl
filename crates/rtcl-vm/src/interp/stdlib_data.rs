@@ -55,6 +55,7 @@ pub fn tcl_library_report() -> Option<String> {
 #[cfg(feature = "tcl-stdlib")]
 pub fn tcl_library_container(
     table: &std::collections::BTreeMap<String, &'static [u8]>,
+    deterministic_key: bool,
 ) -> Option<(String, Vec<u8>)> {
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(String, Vec<u8>)>> =
@@ -104,10 +105,31 @@ apply {{dir} {
             data[..n].copy_from_slice(&hdr[..n]);
             data.extend_from_slice(&zip);
             let pid = std::process::id();
-            let path = std::env::temp_dir().join(format!("rtcl_zipfs_app_{}.zip", pid));
+            // Content-addressed path keyed by the stdlib build hash: every process shares
+            // one file and reuses it while the size matches.  Per-pid paths leaked 3.6MB
+            // per rtcl invocation and eventually filled /tmp, breaking auto_load tests.
+            let path = if deterministic_key {
+                std::env::temp_dir().join(format!(
+                    "rtcl_zipfs_app_{:016x}_{}.zip",
+                    vendored_stdlib::BLOB_HASH,
+                    data.len()
+                ))
+            } else {
+                std::env::temp_dir().join(format!("rtcl_zipfs_app_{pid}.zip"))
+            };
             let path_s = path.to_string_lossy().to_string();
-            if std::fs::write(&path, &data).is_ok() {
+            let up_to_date = std::fs::metadata(&path)
+                .map(|m| m.len() == data.len() as u64)
+                .unwrap_or(false);
+            if up_to_date {
                 *slot = Some((path_s, data));
+            } else {
+                let tmp = path.with_extension(format!("tmp{pid}"));
+                if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                    *slot = Some((path_s, data));
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
             }
         }
         slot.clone()

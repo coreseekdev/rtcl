@@ -41,6 +41,7 @@ pub(crate) struct OwnerHandle {
 }
 
 /// 事件种类（`after`/`timer` 可见面 vs 通道就绪事件内部面）。
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 pub(crate) enum EventKind {
@@ -421,7 +422,10 @@ pub(crate) fn stop_fired(current: &Interp) -> bool {
 /// oracle AfterCleanupProc 对应物：interp 删除时注销其在队事件
 /// （队列 + 泵批双侧；亡 interp 的在队事件不再分派）。
 pub(crate) fn purge_owner(owner_id: u64) {
-    EVENT_LOOP.with(|el| {
+    // An Interp may live in a thread-local and be dropped during thread exit,
+    // after EVENT_LOOP's own TLS slot is already destroyed; try_with keeps the
+    // destructor panic-free (there are no live events to purge then).
+    let _ = EVENT_LOOP.try_with(|el| {
         let mut el = el.borrow_mut();
         el.queue.retain(|ev| ev.owner.id != owner_id);
         if let Some(b) = el.batch.as_mut() {

@@ -1599,11 +1599,14 @@ impl Interp {
         //    内容物 = 'static 切片的 Rc 只读表——每 Interp 挂载 = 引用
         //    计数一跳，不再每 Interp 重建 844 键 BTreeMap（覆盖面也不再
         //    每 Interp 重读 844 文件）。卷间隔离不变（unmount = 丢引用）。
+        let mut deterministic_key = true;
         let table: std::rc::Rc<std::collections::BTreeMap<String, &'static [u8]>> =
             match tcl_library_override() {
                 Some(d) => {
+                    deterministic_key = false;
                     let t = override_tree_shared(&d)?;
                     if t.is_empty() {
+                        deterministic_key = true;
                         vendored_tcl_tree_shared()
                     } else {
                         t
@@ -1647,7 +1650,7 @@ impl Interp {
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
         if let Some((container_path, bytes)) =
-            crate::interp::stdlib_data::tcl_library_container(&table)
+            crate::interp::stdlib_data::tcl_library_container(&table, deterministic_key)
         {
             if let Err(e) = self.zipfs.mount_archive(
                 bytes,

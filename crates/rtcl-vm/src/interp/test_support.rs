@@ -35,7 +35,7 @@ pub fn cmd_testbytestring(interp: &mut Interp, args: &[Value]) -> Result<Value> 
         if cp > 0xFF {
             crate::interp::commands::list::set_error_code(
                 interp,
-                "TCL VALUE BYTES",
+                crate::interp::error_code::TCL_VALUE_BYTES,
             );
             return Err(Error::Msg(format!(
                 "expected code point values below 0xff but value at byte offset {out_idx} was 0x{cp:x}"

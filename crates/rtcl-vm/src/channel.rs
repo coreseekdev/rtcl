@@ -7012,6 +7012,8 @@ pub(crate) fn open_file_channel(
     let _ = permissions;
     // 访问串解析（tclIOUtil.c TclGetOpenMode 单源：字母简写形 + POSIX
     // 旗标列表形——错误面逐形，见 [`AccessError`]）。
+    #[cfg(not(unix))]
+    let _ = permissions;
     let acc = parse_open_access(mode).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

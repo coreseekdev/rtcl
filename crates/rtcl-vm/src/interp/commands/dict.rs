@@ -132,18 +132,24 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let raw = args[1].as_str();
     // Tcl_GetIndexFromObj: an EXACT match wins over prefix ambiguity
     // (`dict get` stays exact even with getdef/getwithdefault in the
-    // table — 9.1 pinned).
-    let matches: Vec<&str> = if DICT_SUBCMDS.contains(&raw) {
-        // Exact match wins over prefix ambiguity (Tcl_GetIndexFromObj;
-        // `dict get` stays exact with getdef/getwithdefault in the table
-        // — 9.1 pinned).
-        vec![raw]
+    // table — 9.1 pinned).  Borrow the table entry instead of building a
+    // per-call match vector/String — this runs on every `dict` command.
+    let (lookup, ambiguous) = if DICT_SUBCMDS.contains(&raw) {
+        (Some(raw), false)
     } else {
-        DICT_SUBCMDS
-            .iter()
-            .copied()
-            .filter(|s| s.starts_with(raw))
-            .collect()
+        let mut hit = None;
+        let mut ambiguous = false;
+        for &cand in DICT_SUBCMDS {
+            if cand.starts_with(raw) {
+                if hit.is_some() {
+                    hit = None;
+                    ambiguous = true;
+                    break;
+                }
+                hit = Some(cand);
+            }
+        }
+        (hit, ambiguous)
     };
     // D1 主体（2026-12-06）：形态感知 wrong-args——拆分形头 = 调用
     // 名（ns_split_head，dict_ensemble! 宏设）+ usage 体（无子命令
@@ -169,14 +175,17 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     const DICT_SUBCMD_LIST: &str = "append, create, exists, filter, for, get, getdef, getwithdefault, incr, info, keys, lappend, map, merge, remove, replace, set, size, unset, update, values, or with";
-    let subcmd = match matches.as_slice() {
-        [one] => (*one).to_string(),
-        [] => {
-            if crate::interp::util::with_joined_str("dict ", raw, |k| interp.cmd.proc_contains(k))
+    let subcmd = match lookup {
+        Some(one) => one,
+        None => {
+            if !ambiguous
+                && crate::interp::util::with_joined_str("dict ", raw, |k| {
+                    interp.cmd.proc_contains(k)
+                })
             {
-                raw.to_string()
+                raw
             } else {
-                super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
+                super::list::set_error_code(interp, &ec::lookup_subcommand(raw));
                 return Err(Error::runtime(
                     format!(
                         "unknown or ambiguous subcommand \"{}\": must be {}",
@@ -186,18 +195,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
         }
-        _ => {
-            super::list::set_error_code(interp, &ec::lookup_subcommand(&raw));
-            return Err(Error::runtime(
-                format!(
-                    "unknown or ambiguous subcommand \"{}\": must be {}",
-                    raw, DICT_SUBCMD_LIST
-                ),
-                crate::error::ErrorCode::Generic,
-            ));
-        }
     };
-    let subcmd = subcmd.as_str();
     // `::tcl::dict::<sub>` / namespace-split forwarding inserts the
     // subcommand word at args[1]; script-argument provenance indices must
     // be mapped back to the actual source command words (the top CmdFrame

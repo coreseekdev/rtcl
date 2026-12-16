@@ -6671,7 +6671,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 None => {
                                     super::list::set_error_code(
                                         interp,
-                                        "TCL ENCODING PROFILE",
+                                        ec::TCL_ENCODING_PROFILE,
                                     );
                                     return Err(Error::Msg(format!(
                                         "bad profile name \"{}\": must be replace, strict, or tcl8",

@@ -11,7 +11,7 @@ categories = ["parser-implementations"]
 # 全部由 C 库承担）。仅 unix 目标、且只在 clock feature 打开时引入；
 # wasm 走纯 UTC 路径。
 [target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", optional = true }
+libc = "0.2"
 
 [dependencies]
 rtcl-ir.workspace = true
@@ -80,13 +80,13 @@ ext_jimtcl = []
 # Individual Tcl extensions (each implies Rust std)
 file = ["std"]                    # file, cd, pwd, glob (自实现), readdir, source
 io = ["std"]                      # channel I/O: open, close, read, gets, seek, tell, eof, flush, fconfigure, pid
-exec = ["std", "dep:libc"]        # exec, wait, job——exec & 的 job prompt
+exec = ["std"]        # exec, wait, job——exec & 的 job prompt
                                   # （SIGTSTP/SIGINT）在 unix 非 wasm 目标要 libc
-clock = ["std", "dep:libc"]       # clock seconds/clicks/format/scan (+ unix 本地时区)
+clock = ["std"]       # clock seconds/clicks/format/scan (+ unix 本地时区)
 regexp = ["std", "dep:regex"]     # regexp, regsub
 regexp-lite = ["std", "dep:regex-lite"]  # regexp, regsub (smaller WASM binary)
 env = ["std"]                     # $env array from OS environment
-net = ["std", "io", "dep:libc"]             # socket (TCP client) — native only; wasm
+net = ["std", "io"]             # socket (TCP client) — native only; wasm
                                   # has no sockets (可选特性：wasm 构建不含)
 load-cmd = ["std"]                # load/unload — dynamic loading is
                                   # meaningless on wasm (可选特性)

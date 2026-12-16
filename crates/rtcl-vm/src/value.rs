@@ -2351,6 +2351,20 @@ impl Value {
         }
     }
 
+    /// Raw invalid-UTF-8 string payload (testbytestring result); pure
+    /// bytearray values use their Latin-1 string representation on writes.
+    pub(crate) fn raw_str_bytes(&self) -> Option<&[u8]> {
+        if self.is_imm() {
+            return None;
+        }
+        let inner = unsafe { self.heap_inner() };
+        if inner.rep_tag == RepTag::RawStr {
+            Some(unsafe { &*(inner.rep_payload as *const Vec<u8>) })
+        } else {
+            None
+        }
+    }
+
     /// bytearray 内部表示双词（`::tcl::unsupported::representation`
     /// 渲染用——oracle twoPtrValue 形 `internal representation
     /// 0xP1:0xP2`：词 1 = 字节载荷盒指针，词 2 = 值箱指针；指针值

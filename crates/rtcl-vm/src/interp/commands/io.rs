@@ -267,7 +267,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 再 EILSEQ（io-60.1：`ABC\xE2` 写出 "ABC" 后报错）。非 utf-8
         // 目标 / 反射·变换通道落常规字符串路径（Tcl 的逐字节 Latin-1
         // 出字语义）。
-        if let Some(bytes) = msg_val.bytes_rep() {
+        if let Some(bytes) = msg_val.raw_str_bytes() {
             let plain = !interp.reflected.contains_key(chan_id)
                 && !interp.transforms.contains_key(chan_id);
             let utf8_strict = interp

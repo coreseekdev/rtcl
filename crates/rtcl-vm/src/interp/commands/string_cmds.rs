@@ -699,9 +699,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let a = truncate_chars(s1, length);
             let b = truncate_chars(s2, length);
             let cmp = if nocase {
-                a.to_lowercase().cmp(&b.to_lowercase())
+                external_str_cmp(&a.to_lowercase(), &b.to_lowercase())
             } else {
-                a.cmp(&b)
+                external_str_cmp(&a, &b)
             };
             Ok(Value::from_int(match cmp {
                 std::cmp::Ordering::Less => -1,
@@ -1408,6 +1408,38 @@ fn parse_compare_args<'a>(
     // expr-52.1 律：oracle 的串比较对 canonical list × 空串操作数不
     // 落地串表示）。
     Ok((nocase, length, &args[n - 2], &args[n - 1]))
+}
+
+
+/// Compare strings in external Tcl codepoint order.  The internal bridge
+/// for lone surrogates (F0000..F07FF) and the supplementary-PUA alias
+/// block (E000..E7FF) must sort at their external code points (D800..DFFF
+/// and F0000..F07FF respectively); ordinary UTF-8 byte order already
+/// matches codepoint order, so only strings containing those chars need
+/// the mapped walk.
+fn external_str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn aliased(s: &str) -> bool {
+        s.chars().any(|c| {
+            let cp = c as u32;
+            (0xE000..0xE800).contains(&cp) || (0xF0000..0xF0800).contains(&cp)
+        })
+    }
+    if !aliased(a) && !aliased(b) {
+        return a.cmp(b);
+    }
+    let mut ai = a.chars().map(rtcl_unicode::internal_to_external_cp);
+    let mut bi = b.chars().map(rtcl_unicode::internal_to_external_cp);
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) => match x.cmp(&y) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            },
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
 }
 
 fn truncate_chars(s: &str, length: Option<usize>) -> String {

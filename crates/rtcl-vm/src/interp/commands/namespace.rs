@@ -452,6 +452,18 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), ns_name);
 
+    // An absolute `namespace eval ::x` against a namespace whose deferred
+    // self-delete is pending creates a NEW namespace incarnation: finish
+    // the old dying teardown now so the fresh namespace survives the old
+    // body's exit (ns_zombie_rebuild shape4). Relative re-creation remains
+    // under the dying namespace and is reaped with it.
+    if ns_name.starts_with("::")
+        && interp.ns.ns_dying.contains(&qualified)
+        && interp.ns.ns_deferred_delete.iter().any(|n| n == &qualified)
+    {
+        resurrect_deferred_namespace(interp, &qualified);
+    }
+
     // D-2 residual (oracle pins d2_rebuild*, 2026-11-29): a RELATIVE
     // ns eval whose parent namespace is a dead zombie (self-deleted
     // inside its own still-active `namespace eval` body) creates the

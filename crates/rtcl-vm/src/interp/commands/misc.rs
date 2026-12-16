@@ -1512,20 +1512,6 @@ fn list_commands_in(
 
 /// tclsh's `info` subcommand list, in the order it prints on an
 /// unknown-or-ambiguous error.
-/// The expr math functions, in tclsh 8.6.17's `Tcl_ListMathFuncs` table
-/// order (deterministic per build) — `info functions` lists them.
-/// C99 全集（TIP 745/521）入列，顺序对 tclsh 9.1.0 的表序实测钉形
-/// （info4 的 `info functions` 逐字节一致）。
-#[allow(dead_code)]
-const EXPR_MATH_FUNCTIONS: &[&str] = &[
-    "signbit", "wide", "isinf", "sin", "dim", "log10", "log1p", "bool", "atan", "hypot",
-    "isnormal", "tanh", "tan", "int", "atanh", "ldexp", "pow", "round", "copysign",
-    "rand", "atan2", "abs", "trunc", "min", "erf", "exp", "max", "nextafter", "cbrt",
-    "acos", "entier", "issubnormal", "srand", "erfc", "isnan", "floor", "logb", "cos",
-    "sqrt", "double", "expm1", "gamma", "isfinite", "exp2", "sinh", "log", "asinh",
-    "asin", "isqrt", "fma", "isunordered", "log2", "ceil", "cosh", "acosh", "fmod",
-    "lgamma", "remainder",
-];
 
 /// tclsh 9.1.0's `info` subcommand list (unknown-or-ambiguous error
 /// order; `cmdtype`/`constant`/`consts` are 9.x additions).

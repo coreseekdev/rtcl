@@ -332,21 +332,18 @@ macro_rules! mf_entry {
     };
 }
 static CMD_TABLE_MATHFUNC: &[CmdEntry] = &[
-    mf_entry!("signbit"), mf_entry!("wide"), mf_entry!("isinf"), mf_entry!("sin"),
-    mf_entry!("dim"), mf_entry!("log10"), mf_entry!("log1p"), mf_entry!("bool"),
-    mf_entry!("atan"), mf_entry!("hypot"), mf_entry!("isnormal"), mf_entry!("tanh"),
-    mf_entry!("tan"), mf_entry!("int"), mf_entry!("atanh"), mf_entry!("ldexp"),
-    mf_entry!("pow"), mf_entry!("round"), mf_entry!("copysign"), mf_entry!("rand"),
-    mf_entry!("atan2"), mf_entry!("abs"), mf_entry!("trunc"), mf_entry!("min"),
-    mf_entry!("erf"), mf_entry!("exp"), mf_entry!("max"), mf_entry!("nextafter"),
-    mf_entry!("cbrt"), mf_entry!("acos"), mf_entry!("entier"), mf_entry!("issubnormal"),
-    mf_entry!("srand"), mf_entry!("erfc"), mf_entry!("isnan"), mf_entry!("floor"),
-    mf_entry!("logb"), mf_entry!("cos"), mf_entry!("sqrt"), mf_entry!("double"),
-    mf_entry!("expm1"), mf_entry!("gamma"), mf_entry!("isfinite"), mf_entry!("exp2"),
-    mf_entry!("sinh"), mf_entry!("log"), mf_entry!("asinh"), mf_entry!("asin"),
-    mf_entry!("isqrt"), mf_entry!("fma"), mf_entry!("isunordered"), mf_entry!("log2"),
-    mf_entry!("ceil"), mf_entry!("cosh"), mf_entry!("acosh"), mf_entry!("fmod"),
-    mf_entry!("lgamma"), mf_entry!("remainder"),
+    mf_entry!("abs"), mf_entry!("acos"), mf_entry!("acosh"), mf_entry!("asin"), mf_entry!("asinh"),
+    mf_entry!("atan"), mf_entry!("atanh"), mf_entry!("atan2"), mf_entry!("bool"), mf_entry!("cbrt"),
+    mf_entry!("ceil"), mf_entry!("copysign"), mf_entry!("cos"), mf_entry!("cosh"), mf_entry!("dim"),
+    mf_entry!("double"), mf_entry!("entier"), mf_entry!("erf"), mf_entry!("erfc"), mf_entry!("exp"),
+    mf_entry!("exp2"), mf_entry!("expm1"), mf_entry!("floor"), mf_entry!("fma"), mf_entry!("fmod"),
+    mf_entry!("gamma"), mf_entry!("hypot"), mf_entry!("int"), mf_entry!("isfinite"), mf_entry!("isinf"),
+    mf_entry!("isnan"), mf_entry!("isnormal"), mf_entry!("isqrt"), mf_entry!("issubnormal"), mf_entry!("isunordered"),
+    mf_entry!("ldexp"), mf_entry!("lgamma"), mf_entry!("log"), mf_entry!("log10"), mf_entry!("log1p"),
+    mf_entry!("log2"), mf_entry!("logb"), mf_entry!("max"), mf_entry!("min"), mf_entry!("nextafter"),
+    mf_entry!("pow"), mf_entry!("rand"), mf_entry!("remainder"), mf_entry!("round"), mf_entry!("signbit"),
+    mf_entry!("sin"), mf_entry!("sinh"), mf_entry!("sqrt"), mf_entry!("srand"), mf_entry!("tan"),
+    mf_entry!("tanh"), mf_entry!("trunc"), mf_entry!("wide"),
 ];
 
 /// Commands gated behind `feature = "clock"`.

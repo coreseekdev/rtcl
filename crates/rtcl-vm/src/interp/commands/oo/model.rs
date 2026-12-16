@@ -835,6 +835,9 @@ pub(crate) struct OoState {
     /// 钉形 dd1 destroy 快照/oo4 x2 兜底）。
     pub oo_ns_table: crate::interp::tclhash::TclTableOwned,
     pub active: Vec<ActiveMethod>,
+    /// Alias commands created by TIP 478 `link`, keyed by owning object
+    /// canonical name; removed when the object's `my` command disappears.
+    pub linked_cmds: std::collections::HashMap<String, Vec<String>>,
     /// Pooled argument vectors for method invocation: taken at dispatch,
     /// returned after the call — steady-state method calls allocate
     /// nothing for the argument vector.
@@ -911,6 +914,7 @@ pub(crate) struct OoState {
 
 impl OoState {
     /// 新实例（`interner` 为单份 `perf_guard::StringArena`，预驻留 `"::"`）。
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self::new_with_counter(Rc::new(std::cell::Cell::new(0)))
     }

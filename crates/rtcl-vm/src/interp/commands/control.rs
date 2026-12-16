@@ -2226,14 +2226,20 @@ pub fn cmd_tailcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Signal a tail-call: collect arg strings for TCO re-dispatch in
     // call_proc.  `tailcall` with no command defers an empty invocation —
     // the frame yields the empty completion value.
-    let tc_args: Vec<String> = args[1..]
-        .iter()
-        .map(|a| a.as_str().to_string())
-        .collect();
-    // Arm the frame marker: a catch consuming the completion still lets
-    // the deferred command fire at frame exit, and a later tailcall in
-    // the same frame overwrites it (tailcall-12.3).
+    let tc_args: Vec<Value> = args[1..].to_vec();
+    // Arm the varFrame marker (`TclNRTailcallObjCmd` stores it on
+    // iPtr->varFramePtr): a catch consuming the completion still lets the
+    // deferred command fire at frame exit, and a later tailcall in the
+    // same frame overwrites it (tailcall-12.3).
+    let target_fid = interp.frames.last().map(|f| f.frame_id).unwrap_or(0);
     interp.frames.last_mut().unwrap().tailcall = Some(tc_args.clone());
+    // `uplevel` borrows an outer proc's varFrame while the executing proc
+    // frame is a different, suspended one (phys_call_frame): Tcl returns
+    // TCL_RETURN here, so the currently-executing proc returns early and
+    // the marker fires when the varFrame target later pops (tailcall-11c).
+    if target_fid != interp.phys_call_frame.0 {
+        return Err(Error::ret(None));
+    }
     Err(Error::tail_call(tc_args))
 }
 

@@ -17,3 +17,8 @@ zlib zlib-8.16   # gzip 58024 vs 57647（断言 <57648）
 # 对齐；self-oracle = rtcl-parser/rtcl-ir ISA 往返单测 + judge。
 assemble assemble-*  # Tcl ISA 名/形态断言（rtcl 自有 ISA）
 namespace namespace-55.2  # getbytecode 断言 dictFirst 指令名
+# compExpr TIP 582: tests inspect getbytecode instruction dict/list shape
+compExpr compExpr-8.1  # TIP 582 注释断言 getbytecode 指令表 IR 形态
+compExpr compExpr-8.2  # 同上
+compExpr compExpr-8.3  # 同上
+compExpr compExpr-8.4  # 同上

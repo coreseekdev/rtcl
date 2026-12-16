@@ -350,7 +350,7 @@ fn bytes_of(v: &Value) -> std::result::Result<Vec<u8>, Error> {
     let s = v.as_str();
     let mut out = Vec::with_capacity(s.len());
     for (i, c) in s.chars().enumerate() {
-        let cp = rtcl_unicode::surrogate_from_internal(c).unwrap_or_else(|| c as u32);
+        let cp = rtcl_unicode::internal_to_external_cp(c);
         if cp > 0xFF {
             return Err(Error::Msg(format!(
                 "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
@@ -632,7 +632,6 @@ pub fn cmd_aliases(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             status = 0;
             let alias = (s.ucnv_getAlias)(cname.as_ptr(), i, &mut status);
             if status > 0 {
-                status = 0;
                 continue;
             }
             if !alias.is_null() {

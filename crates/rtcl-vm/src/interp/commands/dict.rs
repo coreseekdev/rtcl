@@ -41,7 +41,12 @@ fn dict_with_writeback(
             }
         }
     } else {
-        let child = entries.get(path[0]).cloned().unwrap_or_default();
+        // If the body replaced the outer dictionary and removed the key
+        // path, tclsh leaves the variable's current value untouched
+        // instead of recreating the missing path.
+        let Some(child) = entries.get(path[0]).cloned() else {
+            return Ok(Value::from_dict_cached(entries));
+        };
         let new_child = dict_with_writeback(interp, &child, &path[1..], mapped)?;
         entries.insert(path[0].to_string(), new_child);
     }
@@ -193,6 +198,15 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
     let subcmd = subcmd.as_str();
+    // `::tcl::dict::<sub>` / namespace-split forwarding inserts the
+    // subcommand word at args[1]; script-argument provenance indices must
+    // be mapped back to the actual source command words (the top CmdFrame
+    // spans always describe the command as written).
+    let word_shift = usize::from(
+        interp.ns_split_head.as_deref() == args.first().map(|v| v.as_str()),
+    );
+    let adj_word = |idx: usize| idx.saturating_sub(word_shift);
+    let adj_total = |n: usize| n.saturating_sub(word_shift);
     match subcmd {
         // ── dict create ?key value ...? ──────────────────────────
         // No -ordered/-unordered options: those are Tcl 8.7/jimtcl
@@ -493,7 +507,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.charge_step()?;
                 interp.set_var(&key_var, Value::from_str(k))?;
                 interp.set_var(&val_var, v.clone())?;
-                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 4, body, args.len()) {
+                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, adj_word(4), body, adj_total(args.len())) {
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_break() {
@@ -501,6 +515,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                         if e.is_continue() {
                             continue;
+                        }
+                        if interp.err_is_error(&e) {
+                            interp.err_exit_frame("\"dict for\" body");
                         }
                         return Err(e);
                     }
@@ -720,7 +737,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.set_var(k, v.clone())?;
             }
 
-            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, args.len() - 1, body, args.len());
+            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, adj_word(args.len() - 1), body, adj_total(args.len()));
             if let Err(e) = &result {
                 if interp.err_is_error(e) {
                     interp.err_exit_frame_raw("body of \"dict with\"");
@@ -816,7 +833,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     for (k, v) in &entries {
                         interp.set_var(&key_var, Value::from_str(k))?;
                         interp.set_var(&val_var, v.clone())?;
-                        match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 5, script, args.len()) {
+                        match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, adj_word(5), script, adj_total(args.len())) {
                             Ok(r) => {
                                 // tclsh requires a boolean body result
                                 // ("expected boolean value but got ...").
@@ -875,7 +892,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for (k, v) in &entries {
                 interp.set_var(&key_var, Value::from_str(k))?;
                 interp.set_var(&val_var, v.clone())?;
-                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, 4, body, args.len()) {
+                match interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, adj_word(4), body, adj_total(args.len())) {
                     Ok(new_v) => {
                         result_entries.insert(k.clone(), new_v);
                     }
@@ -887,6 +904,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                         if e.is_continue() {
                             continue;
+                        }
+                        if interp.err_is_error(&e) {
+                            interp.err_exit_frame("\"dict map\" body");
                         }
                         return Err(e);
                     }
@@ -964,7 +984,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
 
-            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, args.len() - 1, body, args.len());
+            let result = interp.eval_site_arg(super::super::eval_site::EvalSite::DictArg, adj_word(args.len() - 1), body, adj_total(args.len()));
 
             if interp.get_var(&var_name).is_ok() {
                 let cur_val = interp.get_var(&var_name).ok().cloned().unwrap_or_default();
@@ -1015,7 +1035,9 @@ fn dict_set_inplace(v: &mut Value, keys: &[&str], value: &Value) -> bool {
     if keys.len() == 1 {
         return match v.as_dict_mut() {
             Some(map) => {
-                map.insert(keys[0].to_string(), value.clone());
+                let mut owned = value.clone();
+                owned.promote_if_region();
+                map.insert(keys[0].to_string(), owned);
                 true
             }
             None => false,

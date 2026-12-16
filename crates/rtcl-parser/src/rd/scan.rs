@@ -388,7 +388,6 @@ pub fn skip_command<S: ScanSrc>(
                 // 嵌套命令替换：递归扫描到其 `]`（原 opener-stack 展平
                 // 循环的递归等价——内容首词起词、闭合后非词首）.
                 at_cmd_start = false;
-                at_word_start = true;
                 i = skip_bracket_script(b, i, depth + 1)?;
                 at_word_start = false;
             }

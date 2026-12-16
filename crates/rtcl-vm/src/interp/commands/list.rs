@@ -415,7 +415,7 @@ pub fn cmd_lindex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Some(raw) if raw >= 0 && (raw as usize) < n => {
                         current.lazy_get(raw as usize).unwrap_or_else(Value::empty)
                     }
-                    Some(_) => return Ok(Value::empty()),
+                    Some(_) => Value::empty(),
                     None => return Err(bad_index(interp, idx_str)),
                 }
             } else {
@@ -424,7 +424,7 @@ pub fn cmd_lindex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let len = list.len();
                 match parse_tcl_index(idx_str, len) {
                     Some(raw) if raw >= 0 && (raw as usize) < len => list[raw as usize].clone(),
-                    Some(_) => return Ok(Value::empty()),
+                    Some(_) => Value::empty(),
                     None => return Err(bad_index(interp, idx_str)),
                 }
             }
@@ -454,7 +454,9 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Some(v) = interp.with_var_slot_any(var_name, |cell| {
             let items = cell.as_list_mut()?;
             for arg in &args[2..] {
-                items.push(arg.clone());
+                let mut v = arg.clone();
+                v.promote_if_region();
+                items.push(v);
             }
             Some(cell.clone())
         }) {
@@ -470,6 +472,22 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         let elem_opt = (!elem.is_empty()).then_some(elem.as_str());
         let _ = interp.fire_traces(&base, elem_opt, "read");
+    }
+    if args.len() == 2 {
+        // `lappend var` with no values validates the list but returns the
+        // variable's value unchanged (string representation preserved —
+        // no canonicalization; creates an empty variable when missing).
+        return match interp.get_var(var_name) {
+            Ok(v) => {
+                let v = v.clone();
+                let _ = strict_list(interp, &v)?;
+                Ok(v)
+            }
+            Err(_) => {
+                let r = Value::from_list(&[]);
+                interp.set_var(var_name, r)
+            }
+        };
     }
     let mut list = match interp.get_var(var_name) {
         Ok(v) => {
@@ -1576,7 +1594,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
 
     // ── Length ──────────────────────────────────────────────────────────
-    let mut len: i64;
+    let len: i64;
     if end_obj.is_some() {
         if step_obj.is_none() {
             if use_d {
@@ -1719,14 +1737,10 @@ pub fn cmd_lpop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Err(tcl_err("index \"end\" out of range"));
         }
         vec![Value::from_int(list.len() as i64 - 1)]
-    } else if args.len() == 3 {
-        // lindex-style: a single index argument that itself parses as a
-        // list is an index list; a malformed one is one index string.
-        match args[2].as_list() {
-            Some(l) => l.to_vec(),
-            None => vec![args[2].clone()],
-        }
     } else {
+        // `lpop varName ?index ...?` takes each index as a separate Tcl
+        // index word (unlike lindex, `{}` / `{1 0}` is not flattened into
+        // an index list; lpop-1.7/1.9/4.7/4.9).
         args[2..].to_vec()
     };
 

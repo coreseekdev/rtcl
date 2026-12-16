@@ -851,14 +851,15 @@ fn run_words(source: &mut Interp, target: *mut Interp, words: &[Value]) -> Resul
     // back when the words are done.
     let saved = target.error_start();
     // tclInterp.c：alias 目标词在目标解释器的**全局**上下文求值
-    // （TCL_EVAL_INVOKE 的 lookupNsPtr = globalNsPtr）。target 的
-    // current_namespace 可能正被其外层调用者占用（如 namespace eval），
-    // 不能泄漏进 alias 目标解析（namespace-52.11）。
-    let saved_ns = target.current_namespace;
-    target.current_namespace = target.ns_root;
+    // （TCL_EVAL_INVOKE 的 lookupNsPtr = globalNsPtr）。只覆盖命令解析
+    // 命名空间，不改变执行命名空间：成功调用看到调用方 current ns；
+    // 未命中时 unknown 在 lookup ns 中运行（TEOV_NotFound 临时改
+    // varFramePtr->nsPtr，parse-8.12/alias_ns）。
+    let saved_lookup = target.cmd_lookup_ns.take();
+    target.cmd_lookup_ns = Some(target.ns_root);
     let pierced_saved = crate::interp::call::proc_pierced_take();
     let r = target.dispatch_values(words);
-    target.current_namespace = saved_ns;
+    target.cmd_lookup_ns = saved_lookup;
     let pierced = crate::interp::call::proc_pierced_take();
     crate::interp::call::proc_pierced_restore(pierced_saved);
     // Tcl 9.1 `TclEvalObjv` at level #0 (`basic-50.1`): a plain `return ?val?`
@@ -1551,6 +1552,21 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
         interp.current_namespace = saved;
     }
     r
+}
+
+/// Invoke hidden command `name` (used by the safe-interpreter default
+/// background error handler fallback for a hidden `bgerror`).
+pub(crate) fn invoke_hidden_name(
+    interp: &mut Interp,
+    name: &str,
+    args: &[Value],
+) -> Result<Value> {
+    let mut full = Vec::with_capacity(args.len());
+    full.push(Value::from_str(name));
+    if args.len() > 1 {
+        full.extend_from_slice(&args[1..]);
+    }
+    invoke_hidden_inner(interp, &full)
 }
 
 /// invokehidden 的分派核（语境已就位）。
@@ -2889,6 +2905,29 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     unsafe {
         child.inherit_from(&*holder);
     }
+    // Tcl_CreateInterp + Tcl_Init for an unsafe child (tclInterp.c:2836):
+    // LocatePreInitScript checks `env(TCL_LIBRARY)` before the embedded
+    // library and sources `$TCL_LIBRARY/init.tcl` (init-0.2). Our
+    // Interp::new already ran the vendored init.tcl; when TCL_LIBRARY
+    // names a directory containing init.tcl, run that pre-init script too
+    // and record it as tcl_library (the C lookup sets tcl_library to the
+    // chosen directory).
+    #[cfg(all(feature = "env", feature = "file"))]
+    if !safe {
+        if let Ok(dir) = std::env::var("TCL_LIBRARY") {
+            if !dir.is_empty() {
+                let path = if dir.ends_with('/') {
+                    format!("{}init.tcl", dir)
+                } else {
+                    format!("{}/init.tcl", dir)
+                };
+                if let Ok(script) = std::fs::read_to_string(&path) {
+                    child.global_insert("tcl_library".to_string(), Value::from_str(&dir));
+                    child.eval(&script)?;
+                }
+            }
+        }
+    }
     if safe {
         make_safe(&mut child);
     }
@@ -2899,8 +2938,9 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // The command lives in the namespace its name names (tclsh makes
         // it on the way).
         if name.contains("::") {
-            let cut = name.rfind("::").expect("checked above");
-            let ns = if cut == 0 { "::" } else { &name[..cut] };
+            let canonical = super::namespace::normalise(&name);
+            let cut = canonical.rfind("::").expect("checked above");
+            let ns = if cut == 0 { "::" } else { &canonical[..cut] };
             holder.ensure_ns_path(ns);
         }
         // N1（safe-7.3 钉形 2026-12-14，tclInterp.c slavePtr->masterPtr）：
@@ -2908,18 +2948,27 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 发令 interp——孙 interp 的 owner 曾被设成顶层，别名 up 链
         // （alias_target 的 owner_of 走链）在孙层断链 → invalid command。
         child.sub.owner = holder as *mut Interp;
+        // Interpreter command registration: canonicalise runs of colons
+        // (`::::j` -> `::j`; Tcl treats the leading separator run as the
+        // global-qualified path), while the child-table key and reported
+        // result keep the name as written.
+        let cmd_name = if name.contains("::") {
+            super::namespace::normalise(&name)
+        } else {
+            name.clone()
+        };
         holder.sub.child_interps.insert(name.clone(), Some(child));
         // The command of its own name replaces whatever went by it.
-        if holder.sub.interp_path_names.get(&name).is_none() {
-            holder.replace_command(&name);
+        if holder.sub.interp_path_names.get(&cmd_name).is_none() {
+            holder.replace_command(&cmd_name);
         }
-        holder.sub.interp_path_names.insert(name.clone(), name.clone());
+        holder.sub.interp_path_names.insert(cmd_name.clone(), name.clone());
         if holder
             .cmd
-            .builtin_insert(name.clone(), interp_path_command)
+            .builtin_insert(cmd_name.clone(), interp_path_command)
             .is_none()
         {
-            holder.note_new_command(&name);
+            holder.note_new_command(&cmd_name);
         }
         holder.invalidate(InvalidationReason::TableMutated);
     }

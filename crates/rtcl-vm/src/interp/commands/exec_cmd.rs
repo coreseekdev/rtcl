@@ -95,7 +95,7 @@ fn pipe_files() -> std::io::Result<(std::fs::File, std::fs::File)> {
 
 /// How a child finished, for `exec`'s report.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ExitKind {
+pub enum ExitKind {
     Ok,
     Code(i32),
     #[allow(dead_code)]
@@ -174,7 +174,7 @@ fn tcl_output_text(bytes: Vec<u8>) -> String {
 /// the description (Tcl_SignalId / Tcl_SignalMsg, as 8.6.17 gives them on
 /// Linux; the signals it does not know are `unknown signal`).
 #[cfg(unix)]
-fn signal_text(sig: i32) -> (&'static str, &'static str) {
+pub(crate) fn signal_text(sig: i32) -> (&'static str, &'static str) {
     match sig {
         1 => ("SIGHUP", "hangup"),
         2 => ("SIGINT", "interrupt"),
@@ -2383,7 +2383,7 @@ fn process_purge(interp: &mut Interp, pids: Option<&Value>) -> Result<()> {
         let purge_now = process_autopurge();
         let own_done: Vec<u32> = t
             .iter()
-            .filter(|(pid, e)| {
+            .filter(|(_pid, e)| {
                 matches!(e, ProcEntry::Done { purge: false, chan: false, .. })
             })
             .map(|(pid, _)| *pid)

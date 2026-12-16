@@ -111,6 +111,9 @@ struct ThreadEventLoop {
     stop_hit: bool,
     /// vwait 调用序号（每 vwait 独占旗——嵌套互不误触）。
     vwait_seq: u64,
+    /// Pending background-error idle handlers (one entry per owner interp;
+    /// Tcl_DoWhenIdle(HandleBgErrors, assocPtr) analogue).
+    bg_idle: Vec<OwnerHandle>,
 }
 
 thread_local! {
@@ -124,6 +127,7 @@ thread_local! {
             stop: None,
             stop_hit: false,
             vwait_seq: 0,
+            bg_idle: Vec::new(),
         }) };
 }
 
@@ -375,6 +379,7 @@ pub(crate) fn stop_restore(saved: Option<StopEntry>, saved_hit: bool) {
 }
 
 /// 取停止旗名（vwait 循环读旗变量用）。
+#[allow(dead_code)]
 pub(crate) fn stop_name() -> Option<String> {
     EVENT_LOOP.with(|el| el.borrow().stop.as_ref().map(|s| s.name.clone()))
 }
@@ -420,7 +425,53 @@ pub(crate) fn purge_owner(owner_id: u64) {
         if let Some(b) = el.batch.as_mut() {
             b.retain(|ev| ev.owner.id != owner_id);
         }
+        el.bg_idle.retain(|o| o.id != owner_id);
     });
+}
+
+/// Register that `interp` has pending background errors to deliver at the
+/// next idle point (Tcl_BackgroundException's Tcl_DoWhenIdle(HandleBgErrors)).
+pub(crate) fn mark_bg_idle_for(interp: &Interp) {
+    let h = owner_handle(interp);
+    EVENT_LOOP.with(|el| {
+        let mut el = el.borrow_mut();
+        if !el.bg_idle.iter().any(|x| x.id == h.id) {
+            el.bg_idle.push(h);
+        }
+    });
+}
+
+/// Service pending background-error idle handlers whose owner still lives.
+/// Returns whether any handler ran (or any queued errors were consumed).
+fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> bool {
+    let handles = EVENT_LOOP.with(|el| std::mem::take(&mut el.borrow_mut().bg_idle));
+    if handles.is_empty() {
+        return false;
+    }
+    let mut did = false;
+    for h in handles {
+        if h.id == interp.id {
+            if super::commands::event::drain_pending_background_errors(interp, errors.as_deref_mut()) {
+                did = true;
+            }
+        } else {
+            if resolve_owner(interp, &h).is_none() {
+                continue;
+            }
+            let cur_ptr = interp as *const Interp as *mut Interp;
+            let root = super::commands::interp_cmd::chain_top_ptr(cur_ptr);
+            // SAFETY: same root/tree pointer discipline as the event loop above.
+            let root_mut = unsafe { &mut *root };
+            let mut local_did = false;
+            let _ = super::commands::interp_cmd::with_child_names(root_mut, &h.path, |owner| {
+                if super::commands::event::drain_pending_background_errors(owner, errors.as_deref_mut()) {
+                    local_did = true;
+                }
+            });
+            did |= local_did;
+        }
+    }
+    did
 }
 
 // ── 分派单点（Tcl_DoOneEvent 律）───────────────────────────────
@@ -572,7 +623,25 @@ pub(crate) fn process_events(
             // vwait/update (tclsh Tcl_DoOneEvent loop semantics —
             // socket-3.2's three sequential vwaits).
             if stop_on_hit && stop_fired(interp) {
-                break;
+                // Tcl TimerHandlerEventProc drains all timers/idle callbacks
+                // due at the service instant before vwait observes the stop;
+                // only a channel event stops the batch immediately.
+                let more_after = matches!(ev.kind, EventKind::After)
+                    && EVENT_LOOP.with(|el| {
+                        el.borrow().batch.as_ref().is_some_and(|b| {
+                            b.iter().any(|x| {
+                                matches!(x.kind, EventKind::After)
+                                    && if idle_only {
+                                        x.is_idle
+                                    } else {
+                                        x.is_idle || x.fire_at_ms <= now
+                                    }
+                            })
+                        })
+                    });
+                if !more_after {
+                    break;
+                }
             }
             continue;
         }
@@ -621,6 +690,22 @@ pub(crate) fn process_events(
         }
     }
     requeue_batch();
+    let has_due = EVENT_LOOP.with(|el| {
+        let el = el.borrow();
+        el.queue.iter().any(|ev| match ev.kind {
+            EventKind::After => {
+                if idle_only {
+                    ev.is_idle
+                } else {
+                    ev.is_idle || ev.fire_at_ms <= now
+                }
+            }
+            EventKind::Channel { .. } => !idle_only,
+        })
+    });
+    if !has_due && !(stop_on_hit && stop_fired(interp)) && drain_bg_idle(interp, errors.as_deref_mut()) {
+        fired += 1;
+    }
 
     Ok(fired)
 }

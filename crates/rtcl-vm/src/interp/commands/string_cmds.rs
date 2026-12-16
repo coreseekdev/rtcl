@@ -274,18 +274,24 @@ fn scan_tcl_integer(s: &str) -> std::result::Result<(bool, bool, u128), usize> {
 /// or decimal floating point with optional exponent; `_` separators
 /// legal between digits. Range overflow is accepted.
 fn scan_tcl_double(s: &str) -> std::result::Result<(), usize> {
-    let chars: Vec<char> = s.chars().collect();
+    let b = s.as_bytes();
     let mut i = 0;
-    while i < chars.len() && chars[i].is_ascii_whitespace() {
+    while i < b.len() && b[i].is_ascii_whitespace() {
         i += 1;
     }
     let mut j = i;
-    if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
+    if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
         j += 1;
     }
-    let rest: String = chars[j..].iter().collect::<String>().to_ascii_lowercase();
-    let rest = rest.trim_end_matches(|c: char| c.is_ascii_whitespace());
-    if matches!(rest, "inf" | "infinity" | "nan") {
+    let mut k = b.len();
+    while k > j && b[k - 1].is_ascii_whitespace() {
+        k -= 1;
+    }
+    let rest = &b[j..k];
+    if rest.eq_ignore_ascii_case(b"inf")
+        || rest.eq_ignore_ascii_case(b"infinity")
+        || rest.eq_ignore_ascii_case(b"nan")
+    {
         return Ok(());
     }
     let Some(scan) = crate::types::bignum::scan_number(s, false) else {
@@ -1128,7 +1134,17 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut non_empty: Option<&Value> = None;
             let mut count_non_empty = 0usize;
             for arg in &args[2..] {
-                if !arg.as_str().is_empty() {
+                // Avoid materializing a list/bytearray operand's string rep
+                // just to test emptiness (string-29.5..9 expect the returned
+                // sole non-empty object to keep "no string representation").
+                let empty = if let Some(list) = arg.as_list_ref() {
+                    list.is_empty()
+                } else if let Some(b) = arg.bytes_rep() {
+                    b.is_empty()
+                } else {
+                    arg.as_str().is_empty()
+                };
+                if !empty {
                     count_non_empty += 1;
                     non_empty = Some(arg);
                 }
@@ -1533,6 +1549,7 @@ fn char_byte_offset(s: &str, ci: usize, total: usize) -> usize {
 }
 
 /// `s` from character `start` up to (not including) character `end`.
+#[allow(dead_code)]
 fn char_slice(s: &str, start: usize, end: usize, total: usize) -> &str {
     &s[char_byte_offset(s, start, total)..char_byte_offset(s, end, total)]
 }

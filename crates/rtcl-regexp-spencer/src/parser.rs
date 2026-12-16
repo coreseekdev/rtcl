@@ -105,6 +105,12 @@ impl Parser {
             return Ok((Node::concat(parts), opts));
         }
         let node = self.parse_alt()?;
+        // Tcl's colormap caps at MAX_COLOR (SHRT_MAX): a pattern whose
+        // distinct character literals exhaust the color table reports
+        // REG_ECOLORS before the compile-space limit.
+        if super::ast::distinct_char_literals(&node) >= 32764 {
+            return Err(Self::err("REG_ECOLORS", "too many colors"));
+        }
         // The quantifier checks bound multiplication; this bounds plain
         // size (a megabyte pattern is a million states).
         if node.weight > super::ast::MAX_WEIGHT {

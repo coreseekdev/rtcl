@@ -289,6 +289,12 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // even with an empty pair list (set-old-8.38.3, probed: the
             // upvar creates the container but not the element, and the
             // element slot is not an array).
+            if array_name.contains('(') {
+                return Err(Error::runtime(
+                    format!("can't set \"{}\": variable isn't array", array_name),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
             if interp.resolves_to_element(array_name) {
                 return Err(Error::runtime(
                     format!("can't array set \"{}\": variable isn't array", array_name),
@@ -590,13 +596,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         return Ok(Value::from_bool(false));
                     }
                     if !interp.is_array_semantic(name) {
-                        set_error_code(interp, ec::TCL_WRONGARGS);
-                        return Err(Error::wrong_args_with_usage(
-                            "array",
-                            0,
-                            0,
-                            "::tcl::array::default exists arrayName",
-                        ));
+                        return Err(tcl_err(format!("\"{}\" isn't an array", name)));
                     }
                     Ok(Value::from_bool(
                         interp.array_default_of(name).is_some(),
@@ -616,7 +616,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if interp.var_exists_quiet(name) && !interp.is_array_semantic(name) {
                         set_error_code(interp, ec::TCL_WRITE_VARNAME);
                         return Err(tcl_err(format!(
-                            "can't set \"{}\": variable is array",
+                            "can't array default set \"{}\": variable isn't array",
                             name
                         )));
                     }
@@ -679,8 +679,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // errors).
                 let value = interp
 // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
-                    .get_var(&format!("{}({})", array_name2, key))
-                    .cloned();
+                    .read_var(&format!("{}({})", array_name2, key));
                 let value = match value {
                     Ok(v) => v,
                     Err(_) => continue,

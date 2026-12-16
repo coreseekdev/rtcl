@@ -114,7 +114,7 @@ pub enum Error {
     /// current proc frame to be replaced with a new command.
     /// `args[0]` is the command name, `args[1..]` are arguments.
     TailCall {
-        args: Vec<String>,
+        args: Vec<Value>,
     },
 
     /// Coroutine suspension (`yield`/`yieldto`): a frameless completion
@@ -453,7 +453,7 @@ impl Error {
 
     /// Create a tail-call signal.
     /// `args[0]` is the target command name; the rest are its arguments.
-    pub fn tail_call(args: Vec<String>) -> Self {
+    pub fn tail_call(args: Vec<Value>) -> Self {
         Error::TailCall { args }
     }
 
@@ -464,7 +464,7 @@ impl Error {
 
     /// Consume the error and return the tail-call arguments,
     /// or `None` if this is not a `TailCall`.
-    pub fn into_tail_call_args(self) -> Option<Vec<String>> {
+    pub fn into_tail_call_args(self) -> Option<Vec<Value>> {
         match self {
             Error::TailCall { args } => Some(args),
             _ => None,
@@ -805,7 +805,11 @@ impl fmt::Display for Error {
                 Ok(())
             }
             Error::TailCall { args } => {
-                write!(f, "tailcall {}", args.join(" "))
+                write!(f, "tailcall")?;
+                for a in args {
+                    write!(f, " {}", a.as_str())?;
+                }
+                Ok(())
             }
             Error::Msg(s) => write!(f, "{}", s),
         }

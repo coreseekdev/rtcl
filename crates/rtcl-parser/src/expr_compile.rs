@@ -60,6 +60,20 @@ pub fn try_compile_expr(
     if tokens.len() == 1 {
         return false;
     }
+    // All-constant expressions with string literals must stay on the
+    // runtime evaluator: a failing constant fold is a deferred fold error
+    // whose error frame uses 9.1's `invoked from within` keyword (C16);
+    // the runtime ExprParser classifies that, whereas stack ops only see
+    // an ordinary runtime arith error.  Expressions that also contain a
+    // variable/command substitution are runtime-evaluated anyway and may
+    // keep the inline path.
+    let has_str_lit = tokens.iter().any(|t| matches!(t, Token::Str(_)));
+    let has_runtime = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Var(_) | Token::Cmd(_, _)));
+    if has_str_lit && !has_runtime {
+        return false;
+    }
     let mut parser = ExprCodegen {
         sink,
         tokens: &tokens,
@@ -90,6 +104,9 @@ enum Token {
     And, Or, Not,
     BitAnd, BitOr, BitXor, BitNot, Shl, Shr,
     StrEq, StrNe,
+    /// Simple literal string (double-quoted or braced with no
+    /// substitution/escape characters).
+    Str(String),
     LParen, RParen,
     /// `[script]` command substitution — the script text and the byte
     /// offset of its content within the expression string (for span
@@ -218,6 +235,36 @@ fn tokenize(expr: &str) -> Option<Vec<Token>> {
             } else {
                 return None; // unsupported $ usage
             }
+            continue;
+        }
+
+        // Simple string literal (no substitutions/escapes — complex
+        // strings stay on the runtime evaluator).
+        if chars[i] == '"' || chars[i] == '{' {
+            let open = chars[i];
+            let close = if open == '"' { '"' } else { '}' };
+            let start = i + 1;
+            let mut j = start;
+            let mut ok = true;
+            while j < len && chars[j] != close {
+                let c = chars[j];
+                if open == '"' {
+                    if c == '$' || c == '[' || c == '\\' {
+                        ok = false;
+                        break;
+                    }
+                } else if c == '{' || c == '\\' {
+                    ok = false;
+                    break;
+                }
+                j += 1;
+            }
+            if !ok || j >= len {
+                return None;
+            }
+            let content: String = chars[start..j].iter().collect();
+            i = j + 1;
+            tokens.push(Token::Str(content));
             continue;
         }
 
@@ -609,6 +656,19 @@ impl<'a> ExprCodegen<'a> {
             Some(Token::Var(name)) => {
                 let name = name.clone();
                 self.sink.var_read(&name, self.line);
+                Ok(())
+            }
+            Some(Token::Str(s)) => {
+                let s = s.clone();
+                if s.is_empty() {
+                    self.sink.emit(OpCode::PushEmpty, self.line);
+                } else {
+                    let idx = self.sink.add_const(&s);
+                    if idx > u16::MAX as u32 {
+                        return Err(());
+                    }
+                    self.sink.emit(OpCode::PushConst(idx as u16), self.line);
+                }
                 Ok(())
             }
             Some(Token::LParen) => {

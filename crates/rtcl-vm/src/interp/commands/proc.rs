@@ -59,6 +59,7 @@ fn parse_param_specs(params: &[Value]) -> Result<Vec<(String, Option<String>)>> 
 /// X15/info-frame（oracle 锚定律 2026-12-07）：命令第 idx 个词的文件绝
 /// 对行——词 span 起点前换行数 + 命令基线（X15 词级行增量基线同源）。
 /// 词源缺席（None）= None（调用方落命令行近似）。
+#[allow(dead_code)]
 pub(super) fn word_abs_line(interp: &Interp, idx: usize) -> Option<usize> {
     let span = interp.cur_cmd_word_srcs.get(idx)?;
     let pos = (span.start as usize).min(interp.cur_source.len());
@@ -152,8 +153,34 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // namespace context — `proc e1::cmd` at global and `namespace eval e1
     // {proc cmd}` must land on the SAME registered key (`::e1::cmd`,
     // tclsh), otherwise redefinition splits into two commands.
+    // A trailing `::` run names the empty-tail command of that namespace
+    // (`proc ns:: ...` -> key `::ns::`; `proc {}` in ns -> `::ns::`;
+    // namespace-old-1.27/2.1/2.2): preserve that empty tail instead of
+    // collapsing it away in `normalise`.
     let name = if raw_name.contains("::") || interp.syms.borrow().get(interp.current_namespace) != "::" {
-        super::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), raw_name)
+        let ns_s = interp.syms.borrow().get(interp.current_namespace).to_string();
+        let joined = if raw_name.starts_with("::") {
+            raw_name.to_string()
+        } else if ns_s == "::" {
+            format!("::{}", raw_name)
+        } else {
+            format!("{}::{}", ns_s, raw_name)
+        };
+        let bytes = joined.as_bytes();
+        let mut colon_start = bytes.len();
+        while colon_start > 0 && bytes[colon_start - 1] == b':' {
+            colon_start -= 1;
+        }
+        let trailing_sep = bytes.len() - colon_start >= 2;
+        if trailing_sep {
+            let mut norm = super::namespace::normalise(&joined[..colon_start]);
+            if norm != "::" {
+                norm.push_str("::");
+            }
+            norm
+        } else {
+            super::namespace::normalise(&joined)
+        }
     } else {
         raw_name.to_string()
     };
@@ -345,6 +372,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .map(|(ns, _)| ns.clone());
     if let Some(dead_ns) = resurrect_ns {
         interp.ns.ns_resurrect_cmds.remove(&dead_ns);
+        super::namespace::resurrect_deferred_namespace(interp, &dead_ns);
         super::namespace::ensure_namespace(interp, &dead_ns);
     } else if raw_name.contains("::") {
         // Tcl 9.1 `Tcl_ProcObjCmd` (`proc-1.2`): parent namespace specified in
@@ -380,6 +408,15 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         if interp.oo.obj_contains(oo_canon.as_str()) {
             super::oo::oo_rename(interp, &oo_canon, "")?;
+        }
+    }
+    // A delete trace fired by replacing the old command may have deleted
+    // the parent namespace; the replacement proc's registration recreates
+    // it (basic-15.2 / Tcl_CreateObjCommand ordering).
+    if raw_name.contains("::") {
+        let parent = super::namespace::parent_ns(&name);
+        if parent != "::" && !interp.ns_exists(&parent) {
+            super::namespace::ensure_namespace(interp, &parent);
         }
     }
     // A proc named like an inline-folded Tier1 command (`proc set {...}`)
@@ -695,17 +732,19 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         qualified_name: None,
     };
 
-    // Create args for call_proc: [name, arg1, arg2, ...]
-    // The proc name renders in arity errors as "apply lambdaExpr" (Tcl-compatible).
-    let mut call_args = vec![Value::from_str("apply")];
+    // Create args for call_proc: [invokedWord, arg1, arg2, ...].
+    // The proc name renders in arity errors as "apply lambdaExpr"
+    // (Tcl-compatible); the actual apply invocation word feeds the
+    // lambda frame's Tcl_WrongNumArgs rewrite source and info level 0.
+    let mut call_args = vec![args[0].clone()];
     for arg in &args[2..] {
         call_args.push(arg.clone());
     }
 
-    // `info level 0` inside the lambda shows `apply {<term>} <args...>`:
+    // `info level 0` inside the lambda shows `<apply word> {<term>} <args...>`:
     // the term as ONE list element (brace-wrapped) plus the arguments.
     // CALL 条目也取这一渲染（err_log_call 用帧 level0）。
-    let mut level0 = vec![Value::from_str("apply"), args[1].clone()];
+    let mut level0 = vec![args[0].clone(), args[1].clone()];
     level0.extend(args[2..].iter().cloned());
     interp.frame_level0_args = Some(level0);
 
@@ -1843,7 +1882,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &ec::lookup_command(&old_name),
         );
         Error::runtime(
-            format!("can't rename \"{}\": command doesn't exist", old_name),
+            format!(
+                "can't {} \"{}\": command doesn't exist",
+                if new_name.is_empty() { "delete" } else { "rename" },
+                old_name
+            ),
             crate::error::ErrorCode::NotFound,
         )
     })?;
@@ -1872,10 +1915,9 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // "gg": command already exists`，N4.2/4.4 钉形 X4）；同名自迁
     // （rename x x）静默 no-op。
     if !new_key.is_empty() && new_key != old_key {
-        if let Some((_tk, tf)) =
-            super::namespace::resolve_command_common(interp, &new_name)
+        if interp.cmd.entries.contains_key(&new_key)
+            || interp.aliases.contains_key(&new_key)
         {
-            let _ = tf;
             super::list::set_error_code(interp, ec::TCL_COMMAND_EXISTS);
             return Err(Error::runtime(
                 format!(
@@ -2035,6 +2077,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .or_else(|| interp.oo.myclass_commands.remove(&oo_old));
         if my_owner.is_some() || myclass_owner.is_some() {
             interp.oo.has_renamed_my = true;
+        }
+        if new_key.is_empty() {
+            if let Some(owner) = &my_owner {
+                super::oo::cleanup_linked_cmds(interp, owner);
+            }
         }
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);

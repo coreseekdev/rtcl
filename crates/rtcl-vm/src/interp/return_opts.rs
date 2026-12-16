@@ -164,11 +164,13 @@ impl ReturnOptions {
         self
     }
 
+    #[allow(dead_code)]
     pub(crate) fn with_data(mut self, data: Option<String>) -> Self {
         self.data = data;
         self
     }
 
+    #[allow(dead_code)]
     pub(crate) fn with_during(mut self, during: Option<String>) -> Self {
         self.during = during;
         self

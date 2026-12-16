@@ -5,6 +5,9 @@
 //! ——实测 tclsh 的 -timezone 输出与 `TZ=<zone> date` 逐字一致）。
 //! 自由格式 `clock scan`（"next Friday"/相对短语）仍是残差。
 
+#![allow(dead_code)]
+// Retained legacy free-format scanner surface alongside the clock_date port.
+
 use crate::error::{Error, Result};
 use crate::interp::commands::list::set_error_code;
 use crate::interp::Interp;
@@ -2180,7 +2183,7 @@ fn scan_free(
         match parse_time_tok(&tok_chars) {
             Ok(Some((mut h, mi, se))) => {
                 let mut adv = 1usize;
-                let mut raw = h;
+                let raw = h;
                 if let Some(nt) = toks.get(ti + 1).copied() {
                     let nlow = joined(nt).to_ascii_lowercase();
                     if nlow == "am" || nlow == "pm" {
@@ -2660,7 +2663,7 @@ fn clock_match_unit(unit: &str) -> std::result::Result<&'static str, bool> {
         .collect();
     match hits.as_slice() {
         [one] => Ok(UNITS[*one]),
-        [_] | [_, _, ..] => Err(true),
+        [_, _, ..] => Err(true),
         [] => Err(false),
     }
 }
@@ -3995,7 +3998,7 @@ where
 /// 整数化；name 保留字符串）。行不足 4 格 = 解析失败面（oracle 钉形：
 /// ConvertLocalToUTC 对 3 格表仍报 localseconds-not-found——表协议不
 /// 完整即走错误路）。
-trait FirstCell {
+pub(crate) trait FirstCell {
     fn first_cell(&self) -> Option<i64>;
 }
 impl FirstCell for Vec<i64> {

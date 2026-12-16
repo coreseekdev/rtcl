@@ -67,6 +67,36 @@ pub fn tcl_library_container(
             for (name, bytes) in table.iter() {
                 entries.push((format!("tcl_library/{}", name), bytes.to_vec()));
             }
+            // Oracle's installed zipfs tree carries the generated root
+            // package manifest (unix/libtcl9.1.0.zip tcl_library/pkgIndex.tcl);
+            // the source library dir does not.  Supply it for the mounted
+            // view so package resolution matches the oracle installation.
+            if !table.contains_key("pkgIndex.tcl") {
+                entries.push((
+                    "tcl_library/pkgIndex.tcl".to_string(),
+                    br#"###
+# Package manifest for all Tcl packages included in the /library file system
+###
+apply {{dir} {
+  set isafe [interp issafe]
+  foreach {safe package version file} {
+    0 http            2.10.2 {http http.tcl}
+    1 msgcat          1.7.1  {msgcat msgcat.tcl}
+    1 opt             0.4.10 {opt optparse.tcl}
+    0 cookiejar       0.2.0  {cookiejar cookiejar.tcl}
+    0 tcl::idna       1.0.1  {cookiejar idna.tcl}
+    0 platform        1.2.0  {platform platform.tcl}
+    0 platform::shell 1.1.4  {platform shell.tcl}
+    1 tcltest         2.6.0 {tcltest tcltest.tcl}
+  } {
+    if {$isafe && !$safe} continue
+    package ifneeded $package $version  [list source [file join $dir {*}$file]]
+  }
+}} $dir
+"#
+                    .to_vec(),
+                ));
+            }
             let zip = crate::zipfs::build_stored_zip(&entries);
             let mut data = vec![0u8; 64];
             let hdr = b"rtcl zipfs embedded tcl library\n";
@@ -225,6 +255,7 @@ pub fn vendored_tcl_tree_static() -> std::collections::BTreeMap<String, &'static
 
 /// `//zipfs:/app/rtcl_ext/<name>` 命中内嵌树？（file exists 面——
 /// rtcl 扩展层专属挂载，标准库面走 vendored 卷）。
+#[allow(dead_code)]
 pub fn embedded_exists(path: &str) -> bool {
     let prefix = "app/rtcl_ext/";
     let Some(rel) = path.strip_prefix(prefix) else {
@@ -234,6 +265,7 @@ pub fn embedded_exists(path: &str) -> bool {
 }
 
 /// 内嵌脚本内容（`file read`/`source` 面的支撑；未命中 = None）。
+#[allow(dead_code)]
 pub fn embedded_read(path: &str) -> Option<&'static str> {
     let prefix = "app/rtcl_ext/";
     let rel = path.strip_prefix(prefix)?;

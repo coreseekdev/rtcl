@@ -466,7 +466,7 @@ fn test_decode_hex_odd_pads_low_nibble() {
 fn test_decode_hex_invalid_digit() {
     assert_eq!(
         eval_err("binary decode hex zz"),
-        "invalid hexadecimal digit \"z\" at position 0"
+        "invalid hexadecimal digit \"z\" (U+00007A) at position 0"
     );
 }
 

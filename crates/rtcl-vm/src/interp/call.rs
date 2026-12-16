@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::{CallFrame, InvalidationReason, Interp, ProcDef, UpvarMap};
-use super::util::rfind_ns_sep;
+use super::util::{has_double_colon, rfind_ns_sep};
 use crate::error::{Error, Result};
 use crate::value::Value;
 
@@ -147,6 +147,9 @@ impl Interp {
                 prelink_vars: Vec::new(),
                 upvars: UpvarMap::default(),
                 ns: None,
+                ns_epoch: 0,
+                phys_proc: None,
+                phys_lambda: None,
                 call_ns: None,
                 local_procs: Vec::new(),
                 deferred_scripts: Vec::new(),
@@ -162,7 +165,7 @@ impl Interp {
                 slot_table: None,
                 compiled: None,
                 tailcall: None,
-                level0: Vec::new(),
+                level0: super::Level0View::new(),
                 ns_depth: 0,
                 is_ns_frame: false,
                 frame_id: 0,
@@ -195,6 +198,8 @@ impl Interp {
             } else {
                 (proc_def.qualified_name.clone(), None)
             };
+        self.frames[frame_idx].phys_proc = phys_proc.clone();
+        self.frames[frame_idx].phys_lambda = phys_lambda.clone();
         let saved_phys =
             std::mem::replace(&mut self.phys_call_frame, (fid, phys_proc, phys_lambda));
         let (cf_kind, cf_file, cf_base) = match &proc_def.src_file {
@@ -334,8 +339,13 @@ impl Interp {
                 if self.current_namespace != def_ns {
                     self.current_namespace = def_ns;
                 }
+                let def_ns_epoch = {
+                    let def_ns_name = self.syms.borrow().get(def_ns).to_string();
+                    self.ns_epoch_of(&def_ns_name)
+                };
                 let frame = self.frames.last_mut().unwrap();
                 frame.ns = Some(def_ns);
+                frame.ns_epoch = def_ns_epoch;
                 // First pass: the frame's maps are empty (pool invariant);
                 // a tail-call rebind pass must empty the previous target's
                 // maps before binding its own.
@@ -356,7 +366,7 @@ impl Interp {
                     frame.level0.clear();
                 }
                 if let Some(l0) = &level0_override {
-                    frame.level0.clone_from(l0);
+                    frame.level0.set_borrowed(l0.as_slice());
                 }
             }
 
@@ -481,7 +491,7 @@ impl Interp {
                 // 克隆臂恒堆 + 位掩码清位（克隆即提升），区箱在此天然
                 // 零成本穿透为堆箱；直移面（无 clone 的落地路径）由变量
                 // 写守卫族覆盖。保持原形零新增分配（argswrap 热径）。
-                frame.level0.extend(cur.iter().cloned());
+                frame.level0.set_borrowed(cur);
             }
 
             // ── OO variable prelink ─────────────────────────────────
@@ -732,7 +742,7 @@ impl Interp {
                         // empty completion value.
                         break Ok(Value::empty());
                     }
-                    let cmd_name = tc_args[0].clone();
+                    let cmd_name = tc_args[0].as_str().to_string();
                     // Resolve the target like any invocation at this
                     // point — in the namespace the tailcall runs in
                     // (`tailcall p` inside `namespace eval a` reaches
@@ -766,7 +776,7 @@ impl Interp {
                         current_statics = Rc::clone(&new_proc.statics);
                         tc_def = Some(new_proc);
                         current_proc_name = Cow::Owned(key);
-                        owned_args = Some(tc_args.into_iter().map(|s| Value::from_str(&s)).collect());
+                        owned_args = Some(tc_args);
                         // 重绑后本帧的 level0 由绑定步骤改写为目标调用
                         // 词（CALL 条目跟随）。
                         tailcall_rebound = true;
@@ -812,9 +822,7 @@ impl Interp {
                         // dispatched after the epilogue below.  (`tailcall
                         // set g 1` used to run `set` while the frame still
                         // stood, writing a local that died with it.)
-                        let tc_values: Vec<Value> =
-                            tc_args.iter().map(|s| Value::from_str(s)).collect();
-                        tailcall_deferred = Some((self.current_namespace, tc_values));
+                        tailcall_deferred = Some((self.current_namespace, tc_args));
                         break Ok(Value::empty());
                     }
                 }
@@ -834,6 +842,9 @@ impl Interp {
         // scripts, statics write-back and the frame pop all belong to a
         // completion the coroutine hasn't reached yet).
         if matches!(&final_result, Err(e) if e.is_suspend()) {
+            if let Some(f) = self.frames.last_mut() {
+                f.level0.materialize();
+            }
             self.pop_cmd_frame();
             self.phys_call_frame = saved_phys;
             self.release_arg_locs(entered_la);
@@ -997,7 +1008,7 @@ impl Interp {
         // The frame's `global`/`upvar #0` links die with it: their
         // valueless phantom entries leave the table first (d27 p21).
         self.drop_frame_global_links(self.frames.len() - 1);
-        let popped_idx = self.frames.len();
+        let popped_idx = self.frames.len() - 1;
         let mut popped = self.frames.pop().unwrap();
         // Frame-scoped `array default` entries die with the frame (their
         // stamp keys embed the frame index; a recycled frame must not
@@ -1032,9 +1043,19 @@ impl Interp {
         }
         // Frame-local trace state died with the frame table reset above.
         if !self.array_searches.is_empty() || !self.array_stamps.is_empty() {
-            let dead = super::vararena::TableId::Frame(self.frames.len() as u32);
-            let frame_host = |k: &super::vararena::VarRef| {
-                matches!(&k.table, super::vararena::TableId::Array(h) if h.table == dead)
+            let dead_idx = self.frames.len() as u32;
+            // Both keys for a frame-hosted array die with the frame:
+            // the base variable's own handle (`Frame(idx)`) and any
+            // element-table handle derived from it (`Array(Frame(idx))`).
+            // Matching only the latter leaked one entry per frame-local
+            // array mutation, turning every later proc return's cleanup
+            // into an O(N) scan of the grown maps.
+            let frame_host = |k: &super::vararena::VarRef| match &k.table {
+                super::vararena::TableId::Frame(i) => *i == dead_idx,
+                super::vararena::TableId::Array(h) => {
+                    matches!(&h.table, super::vararena::TableId::Frame(i) if *i == dead_idx)
+                }
+                _ => false,
             };
             self.array_searches.retain(|k, _| !frame_host(k));
             self.array_stamps.retain(|k, _| !frame_host(k));
@@ -1044,6 +1065,8 @@ impl Interp {
         self.pop_cmd_frame();
         self.phys_call_frame = saved_phys;
         self.release_arg_locs(entered_la);
+        // Last active frame in a dying namespace exited -> tear it down.
+        self.finish_deferred_ns_deletes();
 
         // Fire snapshotted `unset` traces now that the dying frame is gone
         // (tclsh: callbacks see caller's `info level` and `uplevel 1` scope,
@@ -1110,6 +1133,20 @@ impl Interp {
         // the frame stood: the caller's scope, the frame already gone, the
         // command looked up where the tailcall ran (tclsh `lookupNsPtr`).
         if let Some((ns, tc_values)) = tailcall_deferred {
+            let ns_name = self.syms.borrow().get(ns).to_string();
+            // TclNRTailcallEval resolves the namespace object stored when
+            // tailcall ran: a deleted/dying namespace fails with
+            // `namespace "::x" not found`.
+            if self.ns.ns_dying.contains(&ns_name) || !self.ns_exists(&ns_name) {
+                super::commands::list::set_error_code(
+                    self,
+                    &super::error_code::lookup_namespace(&crate::value::tcl_quote(&ns_name)),
+                );
+                return Err(Error::runtime(
+                    format!("namespace \"{}\" not found", ns_name),
+                    crate::error::ErrorCode::NotFound,
+                ));
+            }
             self.cmd_lookup_ns = Some(ns);
             let r = self.dispatch_values(&tc_values);
             if let Err(e) = &r {
@@ -1237,7 +1274,7 @@ impl Interp {
 fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, String)> {
     if interp.syms.borrow().get(interp.current_namespace) != "::"
         && !name.starts_with("::")
-        && !name.contains("::")
+        && !has_double_colon(name)
     {
         let qualified =
             super::commands::namespace::qualify(interp.syms.borrow().get(interp.current_namespace), name);
@@ -1252,9 +1289,10 @@ fn tailcall_proc_target(interp: &Interp, name: &str) -> Option<(Rc<ProcDef>, Str
 }
 
 /// 帧重优化批：proc arity 错误的 usage 装配（原 call_proc arity 臂，
-/// 逐字保持）——Tcl list-quote 命令词（"{}"、"{a b  c}"）、参数描述符
-/// 原样拼（"?arg ...?"）；`next` 帧 params[0]（合成方法名词）不进
-/// usage。冷路径离驻留链：热帧只留判空与 errorCode 安装。
+/// 逐字保持）——按 Tcl `ProcWrongNumArgs` / `Tcl_WrongNumArgs` 语义装配，
+/// 并应用当前 ensemble/alias 重写状态（含 lambda 帧的 skip-2 额外重写
+/// 步，tclProc.c incorrectArgs 同构）。冷路径离驻留链：热帧只留判空与
+/// errorCode 安装。
 #[inline(never)]
 fn proc_arity_error(
     interp: &mut Interp,
@@ -1266,70 +1304,95 @@ fn proc_arity_error(
     objc: usize,
     invoked_word: Option<&str>,
 ) -> Error {
-    // ensemble rewrite 在席（namespace-50.x 钉族）：头 = 根 ensemble
-    // 调用词（source[0..removed]），且跳过 map 前缀注入绑定的前
-    // inserted-1 个参数描述符（50.1: {bb foo} 绑 c → "a b d ?e? ..."）。
-    // desiredObjs 长度（1 + 渲染参数数）< inserted → 放弃改写（oracle
-    // tclIndexObj.c 复杂度守卫——ProcWrongNumArgs 传的 objc = numArgs+1
-    // 而非调用 objc；ens3-C 钉形：-parameters 的 0 参 proc 回原名）。
-    // 状态复位由 dispatch restore（此处 take 后原样放回——D2：载体 =
-    // interp.ens_rewrite）。
-    let taken = interp.ens_rewrite.take();
-    let desired_len = 1 + params.len() - if has_args { 1 } else { 0 };
     let _ = objc;
-    let rewrite = match &taken {
-        Some(rw) if desired_len < rw.inserted => None,
-        other => other.clone(),
-    };
-    // 头词 = 调用词（N2/msgcat 10.1 族，2026-12-14：oracle
-    // Tcl_WrongNumArgs 用 objv[0]——import 短名/包装 uplevel 渲染调用
-    // 拼写，注册全名不进 usage）。方法帧（synthetic_method_param——
-    // tcloo dispatch 的 canonical "::oo::Obj23 m"）、apply 合成帧与
-    // `nextto <class>` 预引头保持 proc_name（oracle 同形）。
-    let name_word = if let Some(rw) = &rewrite {
-        crate::error::Error::ens_rewrite_head(rw)
-    } else if proc_name == "apply lambdaExpr" || (next_frame && proc_name.contains(' ')) {
-        // Synthetic apply frame or pre-quoted `nextto <class>` header: render literally.
+    let taken = interp.ens_rewrite.take();
+    let is_lambda = proc_name == "apply lambdaExpr";
+
+    // Tcl_NRApplyObjCmd 以 skip=2 调 TclNRInterpProcCore；arity 失败时
+    // incorrectArgs 先做 TclInitRewriteEnsemble(interp, skip-1=1, 0,
+    // framePtr->objv)：
+    //   - 无既有 rewrite（直接 apply）：以 apply 调用词为 source，
+    //     removed=1, inserted=0；
+    //   - 已有 rewrite（alias/ensemble 链）：numInserted -= 1（若不足
+    //     1 则补 removed 并置 0）。
+    let mut rewrite = taken.clone();
+    if is_lambda {
+        let frame_word = invoked_word.unwrap_or("apply");
+        match rewrite.as_mut() {
+            Some(rw) => {
+                if rw.inserted < 1 {
+                    rw.removed += 1 - rw.inserted;
+                    rw.inserted = 0;
+                } else {
+                    rw.inserted -= 1;
+                }
+            }
+            None => {
+                rewrite = Some(crate::error::EnsRewrite {
+                    source: vec![frame_word.to_string()],
+                    removed: 1,
+                    inserted: 0,
+                    arg_positions: Vec::new(),
+                });
+            }
+        }
+    }
+
+    // desiredObjs[0]（Tcl ProcWrongNumArgs）：lambda 帧固定 "lambdaExpr"，
+    // 其余取 framePtr->objv[skip-1]（调用词原拼写）。`nextto <class>` 的
+    // 预引头保持字面（已含引号，整体不再二次 quote）；方法帧 canonical
+    // 取 proc_name（与原实现逐字一致）。
+    let head = if is_lambda {
+        "lambdaExpr".to_string()
+    } else if next_frame && proc_name.contains(' ') {
         proc_name.to_string()
     } else if synthetic_method {
-        // 方法帧 canonical（tcloo dispatch 的 "::oo::Obj23 m"——oracle
-        // 同形；N2/msgcat 10.1 族与 N3/init 帧的同机制双落点取并）。
         crate::value::tcl_quote(proc_name)
     } else if let Some(inv) = invoked_word {
-        // 调用词逐字回显（tclsh：procObjv[0]——`n1::q`/`tcl:::HistAdd`
-        // 形非规范化，init-2.8/proc 名面钉形；apply/next 合成帧在上方
-        // 特判）。
         crate::value::tcl_quote(inv)
     } else {
         crate::value::tcl_quote(proc_name)
     };
-    let skip_params = rewrite
-        .as_ref()
-        .map(|r| r.inserted.saturating_sub(1))
-        .unwrap_or(0);
-    let mut usage = name_word;
-    let mut skipped = 0usize;
+    let mut desired: Vec<String> = Vec::with_capacity(params.len() + 1);
+    desired.push(head);
+    let mut final_msg: Option<&str> = None;
     for (i, (p, d)) in params.iter().enumerate() {
         // `next` 帧：params[0] 是合成的方法名参数（实参里的方法词），
         // tclsh 的 usage 不含它。
         if next_frame && i == 0 {
             continue;
         }
-        // rewrite：map 前缀注入绑定的前导参数不进 usage。
-        if skipped < skip_params {
-            skipped += 1;
-            continue;
+        if has_args && i == params.len() - 1 && d.is_none() {
+            final_msg = Some("?arg ...?");
+            break;
         }
-        usage.push(' ');
-        if has_args && i == params.len() - 1 {
-            usage.push_str("?arg ...?");
-        } else if d.is_some() {
-            usage.push('?');
-            usage.push_str(p);
-            usage.push('?');
+        let elem = if d.is_some() {
+            format!("?{}?", p)
         } else {
-            usage.push_str(p);
+            p.clone()
+        };
+        desired.push(crate::value::tcl_quote(&elem));
+    }
+
+    let mut segments: Vec<String> = Vec::with_capacity(desired.len() + 4);
+    match &rewrite {
+        // Tcl_WrongNumArgs：rewrite 仅在 desiredObjs 数 >= inserted 时生效，
+        // 否则落回常规参数表（"lambdaExpr x" / 目标命令词形）。
+        Some(rw) if desired.len() >= rw.inserted => {
+            let n = rw.removed.min(rw.source.len());
+            for w in &rw.source[..n] {
+                segments.push(crate::value::tcl_quote(w));
+            }
+            segments.extend(desired[rw.inserted..].iter().cloned());
         }
+        _ => segments.extend(desired.iter().cloned()),
+    }
+    let mut usage = segments.join(" ");
+    if let Some(fin) = final_msg {
+        if !usage.is_empty() {
+            usage.push(' ');
+        }
+        usage.push_str(fin);
     }
     // 状态配对（D2 载体 = Interp::ens_rewrite）：作用域出口的
     // render_ens_wrong_args 还要用本状态改写头词（export/map ensemble
@@ -1492,10 +1555,10 @@ impl Interp {
             let name: &str = k.as_ref();
             let matched = if prefix.is_empty() {
                 // 全局命名空间：不含 "::" 或仅含前导 "::" 且无子命名空间。
-                !name.contains("::")
-                    || (name.starts_with("::") && !name[2..].contains("::"))
+                !has_double_colon(name)
+                    || (name.starts_with("::") && !has_double_colon(&name[2..]))
             } else {
-                name.starts_with(&prefix) && !name[prefix.len()..].contains("::")
+                name.starts_with(&prefix) && !has_double_colon(&name[prefix.len()..])
             };
             if matched {
                 out.push((name.to_string(), Rc::clone(cc)));
@@ -1670,10 +1733,11 @@ impl Interp {
     /// 精简帧出口的弹帧+池归还+trace 键清理（epilogue 共用；命名空间
     /// 恢复由调用方持有 prev_namespace）。
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
+    #[allow(dead_code)]
     fn jit_frame_epilogue_pop(&mut self, prev_namespace: perf_guard::SymId) {
         // The frame's `global`/`upvar #0` links die with it (d27 p21).
         self.drop_frame_global_links(self.frames.len() - 1);
-        let popped_idx = self.frames.len();
+        let popped_idx = self.frames.len() - 1;
         let mut popped = self.frames.pop().unwrap();
         // Frame-scoped `array default` entries die with the frame (their
         // stamp keys embed the frame index; a recycled frame must not
@@ -1707,9 +1771,19 @@ impl Interp {
         // must not leak them into the next call reusing this frame index.
         // D1 步骤 3：搜索/戳键 = 宿主 VarRef——帧宿主随帧出清。
         if !self.array_searches.is_empty() || !self.array_stamps.is_empty() {
-            let dead = super::vararena::TableId::Frame(self.frames.len() as u32);
-            let frame_host = |k: &super::vararena::VarRef| {
-                matches!(&k.table, super::vararena::TableId::Array(h) if h.table == dead)
+            let dead_idx = self.frames.len() as u32;
+            // Both keys for a frame-hosted array die with the frame:
+            // the base variable's own handle (`Frame(idx)`) and any
+            // element-table handle derived from it (`Array(Frame(idx))`).
+            // Matching only the latter leaked one entry per frame-local
+            // array mutation, turning every later proc return's cleanup
+            // into an O(N) scan of the grown maps.
+            let frame_host = |k: &super::vararena::VarRef| match &k.table {
+                super::vararena::TableId::Frame(i) => *i == dead_idx,
+                super::vararena::TableId::Array(h) => {
+                    matches!(&h.table, super::vararena::TableId::Frame(i) if *i == dead_idx)
+                }
+                _ => false,
             };
             self.array_searches.retain(|k, _| !frame_host(k));
             self.array_stamps.retain(|k, _| !frame_host(k));
@@ -1720,6 +1794,7 @@ impl Interp {
 
 #[cfg(feature = "std")]
 impl Interp {
+    #[allow(dead_code)]
     fn decode_proc_return_dbg(&self, e: &crate::error::Error) -> String {
         match e {
             crate::error::Error::ControlFlow { level, ret_code, .. } => format!("(l={},c={})", level, ret_code),

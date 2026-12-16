@@ -14,13 +14,14 @@
 //!
 //! 单源原则：所有机制落在这里一处，clock.rs 只保留命令装配/钩子链。
 
+#![allow(dead_code, non_upper_case_globals)]
+
 use super::clock::{
     clock_gregorian_era_year_day, clock_is_greg_leap, clock_jd_from_monthday,
     clock_jd_from_weekday, clock_lookup_last_transition, clock_month_day,
-    clock_weekday_on_or_before, clock_year_week_day, LocaleData, TzRes, TzRows,
+    clock_weekday_on_or_before, clock_year_week_day, LocaleData, TzRes,
 };
 use super::clock::{GREGORIAN_CHANGE_JDN, JDN_POSIX_EPOCH, SECONDS_PER_DAY};
-use super::list::set_error_code;
 use crate::error::Error;
 use crate::interp::commands::clock::{ClockConfig, ClockDateFields};
 use crate::interp::Interp;
@@ -767,7 +768,7 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
 }
 // bison 生成表（tclDate.c 逐值照抄——bison 3.x, YYLAST = 105,
 // YYNSTATES = 107, YYNTOKENS = 33, YYNRULES = 76）。
-static yypact: [i16; 107] = [
+static YYPACT: [i16; 107] = [
     -35, 53, -35, -24, -35, 2, 36, -35, -3, 6, -14, -14, -35, -2,
     10, 28, -35, 31, -35, -35, -35, 25, -35, -35, -35, -35, -35, -35,
     -35, -13, -35, -35, -35, 49, 17, -35, 22, -35, 35, -35, -24, -35,
@@ -777,7 +778,7 @@ static yypact: [i16; 107] = [
     -35, -35, 70, -35, -35, -35, -35, -35, 94, 22, -35, -35, -35, 86,
     87, 88, 89, -35, -35, -35, -35, -35, -35,
 ];
-static yydefact: [i16; 107] = [
+static YYDEFACT: [i16; 107] = [
     2, 0, 1, 27, 20, 0, 0, 69, 74, 19, 0, 0, 41, 47,
     48, 0, 70, 0, 64, 65, 3, 75, 4, 5, 10, 8, 49, 6,
     7, 36, 11, 12, 9, 57, 0, 63, 0, 13, 25, 28, 38, 71,
@@ -815,7 +816,7 @@ static yycheck: [i16; 106] = [
     13, 32, 10, 11, 31, 28, 13, 13, 13, 13, 26, 29, 26, 28,
     4, 13, 13, 13, 13, -1, 40, 68,
 ];
-static yystos: [i16; 107] = [
+static YYSTOS: [i16; 107] = [
     0, 34, 0, 4, 5, 8, 10, 11, 13, 14, 15, 16, 17, 19,
     20, 21, 22, 24, 28, 32, 35, 36, 37, 38, 39, 42, 43, 44,
     45, 47, 49, 50, 51, 52, 53, 55, 56, 57, 27, 41, 13, 13,
@@ -833,7 +834,7 @@ static yyr1: [i16; 77] = [
     51, 51, 52, 52, 52, 52, 52, 52, 53, 53, 54, 54, 54, 55,
     55, 56, 56, 56, 57, 58, 58,
 ];
-static yyr2: [i16; 77] = [
+static YYR2: [i16; 77] = [
     0, 2, 0, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     5, 3, 2, 2, 2, 1, 1, 3, 3, 0, 3, 1, 2, 1,
     2, 2, 4, 3, 2, 5, 3, 5, 1, 5, 2, 4, 2, 1,
@@ -854,7 +855,6 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
     let mut stack: Vec<i32> = vec![0];
     let mut vstack: Vec<i64> = vec![0];
     let mut lookahead: Option<LexOut> = None;
-    let mut syntax_reported = false;
 
     macro_rules! enter_state {
         ($st:expr, $val:expr) => {{
@@ -889,7 +889,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
 
     loop {
         let state = *stack.last().unwrap() as usize;
-        let mut yyn = yypact[state] as i32;
+        let mut yyn = YYPACT[state] as i32;
         if yyn != -35 {
             if lookahead.is_none() {
                 lookahead = Some(date_lex(info, input));
@@ -897,9 +897,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
             let tok = lookahead.as_ref().unwrap().tok;
             let tok = if tok <= T_EOF { T_EOF } else { tok };
             yyn += tok;
-            if yyn < 0 || yyn > YY_LAST || yycheck[yyn as usize] as i32 != tok {
-                yyn = -1; // → default 路径
-            } else {
+            if yyn >= 0 && yyn <= YY_LAST && yycheck[yyn as usize] as i32 == tok {
                 let act = yytable[yyn as usize] as i32;
                 if act > 0 {
                     let l = lookahead.take().unwrap();
@@ -910,13 +908,10 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
                 continue;
             }
         }
-        let r = yydefact[state] as usize;
+        let r = YYDEFACT[state] as usize;
         if r == 0 {
-            if !syntax_reported {
-                syntax_reported = true;
-                let l = lookahead.as_ref().unwrap();
-                date_error(info, l.first_col, l.last_col);
-            }
+            let l = lookahead.as_ref().unwrap();
+            date_error(info, l.first_col, l.last_col);
             return ParseOutcome::Abort;
         }
         reduce!(r);
@@ -930,7 +925,7 @@ fn do_reduce(
     vstack: &mut Vec<i64>,
     rule: usize,
 ) -> Result<i64, ()> {
-    let len = yyr2[rule] as usize;
+    let len = YYR2[rule] as usize;
     let n = vstack.len();
     let sv = |k: usize| -> i64 {
         debug_assert!(len == 0 || (k >= 1 && k <= len), "rule {} ${}", rule, k);
@@ -1727,7 +1722,7 @@ pub(crate) enum ScanEngineFail {
 fn clock_scan_commit(
     interp: &mut Interp,
     info: &mut DateInfo,
-    opts: &ScanOpts,
+    _opts: &ScanOpts,
     opts_flags: &mut i32,
     tzr: &TzRes,
     tz_key: &str,
@@ -2558,7 +2553,7 @@ fn determine_greedy_len(
                 }
             }
         } else {
-            let mut pp = from + max_len + tok.look_ah_min;
+            let pp = from + max_len + tok.look_ah_min;
             let ee = pp + tok.look_ah_max + space_count as usize + 1;
             if pp > ee {
                 max_len -= pp - ee;
@@ -2941,7 +2936,7 @@ pub(crate) fn engine_fmt_scan(
                         sign = -1;
                     }
                 }
-                let (min_len, size) = determine_greedy_len(
+                let (_min_len, size) = determine_greedy_len(
                     &toks,
                     fmt_b,
                     ti,

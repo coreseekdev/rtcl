@@ -39,6 +39,7 @@ use crate::interp::error_code as ec;
 /// 保证「编译后」的遮蔽经失效代退役；既有遮蔽必须在此点名，否则折叠
 /// op 绕过分派、遮蔽体不可见（h1 探针定谳的正确性缺口：interp 字节码
 /// 与 JIT proc 钩子双方输出 6，tclsh/树遍历报 can't read "x"）。
+#[allow(dead_code)]
 pub(crate) fn compile_proc_body(
     params: &[(String, Option<String>)],
     body: &str,
@@ -3392,6 +3393,8 @@ fn lappend_var_impl(
     value: Value,
 ) -> Result<Value> {
     let name = code.get_const(name_idx).unwrap_or("");
+    let mut value = value;
+    value.promote_if_region();
     // D1 步骤 1：with_var_slot（全局臂双写 arena + 镜像重放——闭包对
     // 被捕获的 value 取 clone，重放确定性成立）。
     if let Some(v) = interp.with_var_slot(name, |cell| {
@@ -3794,7 +3797,7 @@ fn op_foreach_end(st: &mut VmState) {
 fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     if std::env::var_os("RTCL_X13_DBG").is_some() {
         let l = st.loops.last();
-        let (cs, ce, bl) = l.map(|x| (x.cond_start, x.cond_end, x.bodies_len)).unwrap_or((0,0,0));
+        let (_cs, _ce, _bl) = l.map(|x| (x.cond_start, x.cond_end, x.bodies_len)).unwrap_or((0,0,0));
     }
     // X13/for-6.17（条件域外传律——oracle `for {} {[break]} {} {}` =
     // catch 3）：折叠 break 在**条件域** raise = 信号外传（体/next 位
@@ -3826,7 +3829,6 @@ fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
 #[inline]
 /// X13/for-6.17：条件域外传判定——区域栈在**最内层循环** base 之上
 /// 出现 Cond 区 = 信号发自条件（或其内嵌套域），调用方截场外传。
-#[inline]
 fn cond_in_range(l: &LoopFrame, pc: usize) -> bool {
     l.cond_start != 0 && pc >= l.cond_start as usize && pc < l.cond_end as usize
 }
@@ -5958,6 +5960,17 @@ impl Interp {
     }
 
     fn shadowed_tier1_folds_in(&self, cur: Option<&str>) -> Vec<String> {
+        const SHADOW_FOLD_CACHE_MAX: usize = 64;
+        let epoch = self.tier1_epoch;
+        {
+            let cache = self.cc.shadow_fold_cache.borrow();
+            if let Some((_, _, vals)) = cache
+                .iter()
+                .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
+            {
+                return vals.clone();
+            }
+        }
         let mut out: Vec<String> = Vec::new();
         let mut shadowed = |key: &str, is_canonical_builtin: bool| {
             let leaf = key.rsplit("::").next().unwrap_or(key);
@@ -6068,6 +6081,13 @@ impl Interp {
             if missing {
                 out.push((*leaf).to_string());
             }
+        }
+        {
+            let mut cache = self.cc.shadow_fold_cache.borrow_mut();
+            if cache.len() >= SHADOW_FOLD_CACHE_MAX {
+                cache.remove(0);
+            }
+            cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
         }
         out
     }

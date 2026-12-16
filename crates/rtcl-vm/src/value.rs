@@ -1437,7 +1437,9 @@ impl ValueInner {
             RepTag::HostStr => {
                 crate::host_string::with_backing(|b| b.release(self.rep_payload as u32));
             }
-            RepTag::Bytes => drop(Box::from_raw(self.rep_payload as *mut Vec<u8>)),
+            RepTag::Bytes | RepTag::RawStr => {
+                drop(Box::from_raw(self.rep_payload as *mut Vec<u8>))
+            }
             RepTag::PathNorm => drop(Box::from_raw(self.rep_payload as *mut String)),
             RepTag::None | RepTag::Int | RepTag::Float | RepTag::Bool => {}
         }
@@ -1804,6 +1806,29 @@ impl Value {
     }
 
 
+    /// Address of the heap box for this value (Tcl_Obj* shape for
+    /// `::tcl::unsupported::representation`); immediate values fall back
+    /// to the wrapper's own address.
+    pub fn obj_pointer_addr(&self) -> usize {
+        if self.is_imm() || self.is_unset() {
+            self as *const _ as usize
+        } else {
+            self.heap_ptr() as usize
+        }
+    }
+
+    /// Current reference count of the value's shared box (Tcl's
+    /// Tcl_Obj refCount view).  Immediate values are singletons.
+    pub fn ref_count(&self) -> i64 {
+        if self.is_imm() || self.is_unset() {
+            return 1;
+        }
+        unsafe {
+            let n = (*self.heap_ptr()).rc.get();
+            if n == RC_IMMORTAL { 2 } else { n as i64 }
+        }
+    }
+
     #[inline]
     pub fn is_imm(&self) -> bool {
         self.bits.get() & 1 == 1
@@ -2135,7 +2160,7 @@ thread_local! {
 /// 是实现快径，落 rep 类内部表示即永久污染进程内全部空值（未解析的
 /// "" 误报 list 型，oracle 报 pure string）。install_list_rep 借此跳过。
 fn cached_empty_bits() -> u64 {
-    CACHED_EMPTY.with(|c| unsafe { c.0.as_ptr() as u64 })
+    CACHED_EMPTY.with(|c| c.0.as_ptr() as u64)
 }
 
 impl Default for Value {
@@ -2360,9 +2385,40 @@ impl Value {
                 !v.is_imm()
                     && unsafe { v.heap_inner().rep_tag == RepTag::RawStr }
             });
+            // Tcl_AppendLimitedToObj: appending bytes that start with a
+            // continuation byte forces the accumulated string to its
+            // Unicode rep, so each part is decoded separately instead of
+            // coalescing across the boundary (`[testbytestring \xC0]` +
+            // `[testbytestring \x80]` is two chars, not one NUL).
             let mut out: Vec<u8> = Vec::new();
+            let mut unicode: Option<String> = None;
             for v in parts {
-                push_value_raw_bytes(&mut out, v);
+                let mut tmp: Vec<u8> = Vec::new();
+                let pbytes: &[u8] = if let Some(b) = v.bytes_rep() {
+                    b
+                } else if v.is_imm() {
+                    let mut buf = [MaybeUninit::<u8>::uninit(); 20];
+                    tmp.extend_from_slice(format_int_into(v.imm(), &mut buf));
+                    &tmp
+                } else {
+                    v.as_str().as_bytes()
+                };
+                if let Some(u) = unicode.as_mut() {
+                    u.push_str(&bytes_to_tcl_string(pbytes));
+                } else if !out.is_empty()
+                    && !pbytes.is_empty()
+                    && (pbytes[0] & 0xC0) == 0x80
+                {
+                    let mut u = bytes_to_tcl_string(&out);
+                    u.push_str(&bytes_to_tcl_string(pbytes));
+                    unicode = Some(u);
+                    out.clear();
+                } else {
+                    out.extend_from_slice(pbytes);
+                }
+            }
+            if let Some(u) = unicode {
+                return Value::from_str(&u);
             }
             return if any_raw_str {
                 Value::from_string_bytes(out)
@@ -2899,6 +2955,7 @@ impl Value {
     /// TIP #280 (`TclContinuationsCopy`): copy continuation-line offsets from
     /// `origin` to `self` when duplicating or rebuilding a value (e.g. `append`).
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn copy_cl_from(&self, origin: &Value) {
         if let Some(cl) = origin.cl_locs() {
             self.set_cl(cl);
@@ -2918,6 +2975,7 @@ impl Value {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn clear_la(&self) {
         if let Some(id) = self.obj_id() {
             let p = id as *const ValueInner;
@@ -3467,7 +3525,7 @@ impl Value {
     /// ——构造即持有，与堆串箱持自身缓冲、HostStr 箱持池槽同律）。
     #[inline]
     fn from_view_triple(parent: *const FrozenStrBuf, off: u32, len: u32) -> Value {
-        let mut inner = ValueInner::new_lazy(RepTag::None, 0);
+        let inner = ValueInner::new_lazy(RepTag::None, 0);
         unsafe {
             frozen_rc_inc(parent);
             inner.set_view_triple(parent, off, len);
@@ -4363,7 +4421,7 @@ pub fn bytes_to_tcl_string(bytes: &[u8]) -> String {
                     | (((bytes[i + 2] & 0x3F) as u32) << 6)
                     | ((bytes[i + 3] & 0x3F) as u32);
                 if (0x10000..=0x10FFFF).contains(&ch) {
-                    out.push(char::from_u32(ch).unwrap_or('\u{FFFD}'));
+                    out.push(rtcl_unicode::surrogate_to_internal(ch));
                     i += 4;
                     continue;
                 }
@@ -5050,6 +5108,20 @@ pub fn tcl_quote(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len() + 2);
     convert_element(&mut out, s.as_bytes(), true);
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Append the `Tcl_Quote` form of `s` to `out`, avoiding the intermediate
+/// Vec/String allocation when the element needs no quoting.
+pub(crate) fn append_tcl_quoted(out: &mut String, s: &str) {
+    if s.is_empty() {
+        out.push_str("{}");
+        return;
+    }
+    if s.as_bytes()[0] != b'#' && matches!(scan_element(s.as_bytes()), ConvMode::None) {
+        out.push_str(s);
+        return;
+    }
+    out.push_str(&tcl_quote(s));
 }
 
 #[cfg(test)]

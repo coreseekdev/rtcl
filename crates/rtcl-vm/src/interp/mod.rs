@@ -27,6 +27,7 @@ pub(crate) mod cmd_meta;
 pub(crate) use error_state::ErrorState;
 pub(crate) use return_opts::ReturnOptions;
 pub(crate) mod eval;
+#[cfg(feature = "test-support")]
 pub(crate) mod test_support;
 pub(crate) mod boot_snapshot;
 /// E 批：线程级事件环路（队列 + 所有者句柄 + 分派单点——tclTimer.c
@@ -54,7 +55,7 @@ pub(crate) mod tip280;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
 pub(crate) use util::{split_array_ref, glob_match};
-pub(crate) use varmap::{VarMap, VarSet};
+pub(crate) use varmap::VarMap;
 
 pub use vm_exec::{add_interp_teardown_hook, set_bytecode_disabled, set_bytecode_retire_hook, set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook, InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook};
 
@@ -63,7 +64,7 @@ use crate::value::Value;
 use rtcl_parser::ByteCode;
 
 use crate::interp::varmap::{FxHashedMap as HashMap, FxHashedSet};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// A procedure definition.
@@ -111,6 +112,7 @@ pub(crate) struct ProcDef {
     pub src_anchored: bool,
     /// TIP #280 invisible continuation-line offsets for `self.body` (`None`
     /// when body has no collapsed `\<newline>`s).
+    #[allow(dead_code)]
     pub body_cl: Option<Rc<[u32]>>,
     /// TIP #280 pre-qualified `::name` for `info frame` `proc` key (`None`
     /// for `apply` lambdas) — avoids per-call `format!` + `Rc::from` malloc.
@@ -300,6 +302,99 @@ pub(crate) struct CachedCmd {
     pub target: ResolvedCmd,
 }
 
+/// A borrowed-or-owned view of the invocation words of a call frame.
+///
+/// Tcl's CallFrame.objv points at the caller's objv array without taking
+/// references; cloning each `Value` into a frame-owned Vec added a
+/// refcount per argument on every call (observable via representation and
+/// extra memory traffic).  A frame stores a borrowed pointer to the live
+/// args slice while the call is synchronous and materializes owned
+/// `Value`s only when the frame has to outlive the Rust call (coroutine
+/// suspension).
+#[derive(Debug)]
+pub(crate) struct Level0View {
+    owned: Option<Vec<Value>>,
+    ptr: *const Value,
+    len: usize,
+}
+
+impl Default for Level0View {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clone for Level0View {
+    fn clone(&self) -> Self {
+        match &self.owned {
+            Some(v) => Self::from_owned(v.clone()),
+            None => Self { owned: None, ptr: self.ptr, len: self.len },
+        }
+    }
+}
+
+impl Level0View {
+    pub(crate) fn new() -> Self {
+        Self { owned: None, ptr: std::ptr::null(), len: 0 }
+    }
+    pub(crate) fn from_owned(v: Vec<Value>) -> Self {
+        let len = v.len();
+        Self { owned: Some(v), ptr: std::ptr::null(), len }
+    }
+    /// Borrow `words` (caller guarantees they outlive the frame or the
+    /// frame is materialized before the borrow ends).
+    pub(crate) fn set_borrowed(&mut self, words: &[Value]) {
+        self.owned = None;
+        self.ptr = words.as_ptr();
+        self.len = words.len();
+    }
+    pub(crate) fn clear(&mut self) {
+        if let Some(v) = &mut self.owned {
+            v.clear();
+        }
+        self.ptr = std::ptr::null();
+        self.len = 0;
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+    pub(crate) fn first(&self) -> Option<&Value> {
+        self.as_slice().first()
+    }
+    pub(crate) fn as_slice(&self) -> &[Value] {
+        if let Some(v) = &self.owned {
+            v.as_slice()
+        } else if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: borrowed words outlive the active frame; call_proc
+            // materializes before returning through suspension.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+    /// Convert a borrowed view to owned clones (safe to move into a
+    /// coroutine record or outlive the caller's argument slice).
+    pub(crate) fn materialize(&mut self) {
+        if self.owned.is_none() && self.len != 0 {
+            let words = unsafe { std::slice::from_raw_parts(self.ptr, self.len) }.to_vec();
+            self.len = words.len();
+            self.owned = Some(words);
+            self.ptr = std::ptr::null();
+        }
+    }
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [Value] {
+        self.materialize();
+        match &mut self.owned {
+            Some(v) => v.as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
 /// A procedure call frame.
 #[derive(Debug, Clone)]
 pub(crate) struct CallFrame {
@@ -346,6 +441,12 @@ pub(crate) struct CallFrame {
     /// this namespace — only locals, upvar/`variable` links, and `::`-qualified
     /// names are visible in a proc frame.  `Rc<str>` — written per call.
     pub ns: Option<perf_guard::SymId>,
+    /// Namespace incarnation epoch captured when `ns` is assigned.
+    pub ns_epoch: u64,
+    /// Physical proc-frame meta (TIP 280) carried with the frame so a
+    /// coroutine replay can restore `phys_call_frame` for its level.
+    pub phys_proc: Option<Rc<str>>,
+    pub phys_lambda: Option<Rc<str>>,
     /// X15/B 批（2026-12-08）：ns eval 真帧旗——uplevel/upvar 位置链
     /// **透明**（tclsh 的 varFrame ≠ call frame：uplevel 1 跳过、info
     /// level 计、info frame 计、变量解析走 ns_depth 交错门）。
@@ -415,7 +516,7 @@ pub(crate) struct CallFrame {
     /// fired at frame exit — kept on the frame (not just the completion
     /// error) so a `catch` consuming the completion still lets it fire,
     /// and a second `tailcall` overwrites it (tclsh tailcall-12.3).
-    pub tailcall: Option<Vec<String>>,
+    pub tailcall: Option<Vec<Value>>,
     /// `info level 0` for this frame: the invocation words as dispatched
     /// (as-typed command name + evaluated arguments).  Stored raw —
     /// rendering the list form cost an allocation + quoting walk per call
@@ -425,7 +526,7 @@ pub(crate) struct CallFrame {
     /// calls (cleared, not dropped — a proc call pays no Vec malloc for
     /// this), and emptiness doubles as "not a bound invocation" (a
     /// dispatched command always has at least its name word).
-    pub level0: Vec<Value>,
+    pub level0: Level0View,
     /// How many `namespace eval`s were open when this frame was created —
     /// reconstructs the tclsh varFrame chain (proc frames and ns-eval
     /// scopes interleave) for `uplevel` level arithmetic.
@@ -493,7 +594,7 @@ pub(crate) fn frame_level0(frame: &CallFrame) -> String {
     if frame.level0.is_empty() {
         return String::new();
     }
-    Value::from_list(&frame.level0).as_str().to_string()
+    Value::from_list(frame.level0.as_slice()).as_str().to_string()
 }
 
 /// One unit's per-call-site resolved-command token table (keyed by the
@@ -962,18 +1063,25 @@ pub struct Interp {
     /// 嵌套内）的起始行——level 0 的 line 键 = 命令起始行（oracle C
     /// 钉形：`return \<nl>[info frame 0]` 全命令记起始行 9 非内层行
     /// 10）。Sub 区内的 BeginCmd 不推进（owner 保持外层）。
+    #[allow(dead_code)]
     pub(crate) cur_owner_line_abs: usize,
     /// X15/info-frame 锚点律（2026-12-08）：当前 eval 串 line 1 的
     /// **eval 场绝对行**（cmd_eval 入场 = eval 命令的 cur_cmd_line_abs；
     /// 出场恢复，嵌套 eval 层叠）。eval 串内 def 的单元锚 = 本值 +
     /// 串内行 - 1（oracle UE 钉形 = eval 场行；errorInfo 的 eval 体行
     /// 保持脚本相对——站点行不动，锚点单独携带）。0 = 非_eval 语境。
+    #[allow(dead_code)]
     pub(crate) eval_base_abs: usize,
     /// X13/timer-8.2（oracle bgerror 律，2026-12-08）：本 interp 的后台
     /// 错误 handler 命令前缀原文（`interp bgerror {} prefix` 设置）。
     /// None = 缺省面（::tcl::Bgerror / stderr 转储）。事件回调错误时
     /// 在席即分发 prefix + (msg, options)——stderr 转储被顶替。
     pub(crate) bgerror_handler: Option<String>,
+    /// Set when a bgerror handler returned TCL_BREAK: the remaining
+    /// background errors of the current update/vwait batch are discarded
+    /// (Tcl HandleBgErrors break handling).  Cleared at the start of each
+    /// update/vwait.
+    pub(crate) bg_error_break: bool,
     /// Tcl_Main's `Tcl_LinkVar(..., "tcl_interactive", ..., TCL_LINK_BOOLEAN)`:
     /// `Some(live)` while the variable is linked to the main loop's tty
     /// state (CLI stdin loop).  `None` in embedded/library interpreters.
@@ -1168,6 +1276,7 @@ pub struct Interp {
     /// ::unknown 处理中的缺失命令名（镜像 Tcl 级 UnknownPending）：
     /// 同名再入不触发 unknown 回落（改报 plain invalid command——
     /// tclsh 的编译体 fold op 对同形缺失直报、不经 unknown）。
+    #[allow(dead_code)]
     pub(crate) unknown_pending: crate::interp::varmap::FxHashedSet<String>,
     /// Reflected channels created by `chan create`, keyed by handle
     /// (`rc0`, `rc1`, ...). Reads/writes route through the handler script.
@@ -1218,7 +1327,7 @@ impl Interp {
     pub(crate) fn new_with_oo_counter(oo_counter: Rc<Cell<usize>>) -> Self {
         let mut syms = perf_guard::StringArena::new();
         let root_ns_init = syms.intern("::");
-        let current_ns_init = root_ns_init;
+        let _current_ns_init = root_ns_init;
         let mut interp = Interp {
             var_arena: vararena::VarArena::new(),
             arrays_env_only: true,
@@ -1250,6 +1359,7 @@ impl Interp {
             cur_owner_line_abs: 0,
             eval_base_abs: 0,
             bgerror_handler: None,
+            bg_error_break: false,
             interactive_link: None,
             virtual_platform_windows: false,
             debug_frame: std::env::var_os("TCL_INTERP_DEBUG_FRAME").is_some(),
@@ -1516,7 +1626,17 @@ impl Interp {
         .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
         let zipfs_procs = table
             .get("zipfs_procs.tcl")
-            .and_then(|b| std::str::from_utf8(b).ok());
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .or_else(|| {
+                // The C-level ZipfsSetup always evaluates this embedded
+                // script; an override library directory (RTCL_TCL_LIBRARY)
+                // does not carry it on disk (it is a vendored materialisation
+                // of tclZipfs.c's findproc string).
+                let v = vendored_tcl_tree_shared();
+                v.get("zipfs_procs.tcl")
+                    .copied()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+            });
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
@@ -1535,7 +1655,11 @@ impl Interp {
         }
         // ② 真实 init.tcl：unknown/auto_*/tclLog(缺失才定义)/::tcl::Pkg/
         //    ::tcl::CopyDirectory + `package require -exact tcl 9.1.0`
-        //    （内建 provide 见 package 初始化）。
+        //    （内建 provide 见 package 初始化）。oracle Tcl_Init 在 source
+        //    init.tcl **前**已设 tcl_library，并把 tcl_pkgPath 置空；init.tcl
+        //    顶部的 tcl::InitAutoPath 据此构建 auto_path。
+        let _ = self.set_var("::tcl_library", Value::from_str(ZTCL_LIBRARY));
+        let _ = self.set_var("::tcl_pkgPath", Value::empty());
         self.eval_lib_script(init, "init.tcl")?;
         // ③ history.tcl：oracle stdin 语境同样 boot 载（`history add`
         //    自动装载）；-f 文件模式由 CLI 的 drop_stdin_history 摘除。
@@ -1561,17 +1685,19 @@ impl Interp {
             "::tcl::zipfs::fallbackEntryEncoding",
             Value::from_str("cp437"),
         );
-        // ④ ::tcl_library / auto_path：oracle 实测形——
-        //    tcl_library = //zipfs:/app/tcl_library
-        //    auto_path   = {tcl_library, //zipfs:/app}
-        //    tcl_pkgPath = ""（oracle 为其安装 libdir——rtcl 无安装
-        //    前缀概念；旧 8.6 时代种子清单一并退役）。
-        self.global_insert("tcl_library".to_string(), Value::from_str(ZTCL_LIBRARY));
-        let auto_path = format!(
-            "set auto_path [list {{{d}}} //zipfs:/app]; set tcl_pkgPath {{}}",
-            d = ZTCL_LIBRARY
-        );
-        self.eval_lib_script(&auto_path, "auto_path")?;
+        // ④ ::tcl_library / auto_path 由 init.tcl 顶部 `tcl::InitAutoPath`
+        //    构建（tcl_library + dirname + exe parent/lib + tcl_pkgPath）；
+        //    oracle 形：tcl_library = //zipfs:/app/tcl_library。若定制库的
+        //    init.tcl 未调用 InitAutoPath，至少保证 ::auto_path 存在。
+        if self.global_get("auto_path").is_none() {
+            let _ = self.set_var(
+                "::auto_path",
+                Value::from_list(&[
+                    Value::from_str(ZTCL_LIBRARY),
+                    Value::from_str("//zipfs:/app"),
+                ]),
+            );
+        }
         Ok(())
     }
 
@@ -2184,6 +2310,109 @@ impl Interp {
 
     /// True iff `qualified` is an existing namespace — either materialised
     /// in `self.ns.namespaces` or a live lazy OO object namespace (`::oo::ObjN`).
+    /// Current incarnation epoch of a namespace name (0 if never deleted).
+    pub(crate) fn ns_epoch_of(&self, qualified: &str) -> u64 {
+        self.ns.ns_epochs.get(qualified).copied().unwrap_or(0)
+    }
+
+    /// Mark a namespace incarnation deleted (`namespace delete`).
+    pub(crate) fn bump_ns_epoch(&mut self, qualified: &str) {
+        let e = self
+            .ns
+            .ns_epochs
+            .entry(qualified.to_string())
+            .or_insert(0);
+        *e = e.wrapping_add(1);
+    }
+
+    /// Record the epoch for a newly opened namespace-eval/define scope.
+    pub(crate) fn record_ns_frame_epoch(&mut self, qualified: &str, fid: u64) {
+        let e = self.ns_epoch_of(qualified);
+        self.ns.ns_frame_epochs.insert(fid, e);
+    }
+
+    /// Whether any live execution frame or namespace-eval scope still
+    /// refers to `qualified` (Tcl namespace activationCount > 0).
+    pub(crate) fn ns_has_active_scope(&self, qualified: &str) -> bool {
+        for f in &self.frames {
+            if let Some(id) = f.ns {
+                if self.syms.borrow().get(id) == qualified {
+                    return true;
+                }
+            }
+        }
+        self.ns.ns_stack.iter().any(|s| s == qualified)
+    }
+
+    /// Run deferred namespace teardowns whose last active scope exited.
+    pub(crate) fn finish_deferred_ns_deletes(&mut self) {
+        if self.ns.ns_deferred_delete.is_empty() || self.ns.ns_delete_busy {
+            return;
+        }
+        let pending = std::mem::take(&mut self.ns.ns_deferred_delete);
+        let mut leftover: Vec<String> = Vec::new();
+        for ns in pending {
+            if !self.ns.namespaces.contains_key(&ns) {
+                self.ns.ns_deferred_inside.remove(&ns);
+                continue;
+            }
+            if self.ns_has_active_scope(&ns) {
+                leftover.push(ns);
+                continue;
+            }
+            if !self.ns.ns_dying.contains(&ns) {
+                self.ns.ns_deferred_inside.remove(&ns);
+                continue; // recreated/resurrected
+            }
+            self.ns.ns_dying.remove(&ns);
+            self.ns.ns_resurrect_cmds.remove(&ns);
+            let was_inside = self.ns.ns_deferred_inside.remove(&ns);
+            let saved_inside_name = std::mem::replace(
+                &mut self.ns.ns_force_inside_name,
+                if was_inside {
+                    Some(ns.clone())
+                } else {
+                    None
+                },
+            );
+            self.ns.ns_delete_busy = true;
+            let cmd = [
+                Value::from_str("namespace"),
+                Value::from_str("delete"),
+                Value::from_str(&ns),
+            ];
+            let _ = commands::namespace::finish_deferred_ns_delete(self, &cmd);
+            self.ns.ns_delete_busy = false;
+            self.ns.ns_force_inside_name = saved_inside_name;
+        }
+        for ns in leftover {
+            if !self.ns.ns_deferred_delete.contains(&ns) {
+                self.ns.ns_deferred_delete.push(ns);
+            }
+        }
+    }
+
+    /// Whether the executing namespace context belongs to a deleted
+    /// namespace incarnation (Tcl's `NS_DYING` check in yieldto).
+    pub(crate) fn current_ns_dying(&self) -> bool {
+        let top_frame_ns_depth = self.frames.last().map(|f| f.ns_depth).unwrap_or(0);
+        if self.ns.ns_stack.len() > top_frame_ns_depth {
+            if let (Some(fid), Some(name)) =
+                (self.ns.ns_frame_ids.last(), self.ns.ns_stack.last())
+            {
+                let recorded = self.ns.ns_frame_epochs.get(fid).copied().unwrap_or(0);
+                return recorded != self.ns_epoch_of(name);
+            }
+        }
+        if let Some(frame) = self.frames.last() {
+            if let Some(ns_id) = frame.ns {
+                let name = self.syms.borrow().get(ns_id).to_string();
+                return frame.ns_epoch != self.ns_epoch_of(&name);
+            }
+        }
+        self.ns_epoch_of("::") != 0
+    }
+
     #[inline]
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
         self.ns.namespaces.contains_key(qualified)
@@ -3386,6 +3615,13 @@ impl Interp {
 
     /// Whether a standard channel is still registered (`close stdin` removes
     /// it; Tcl_Main re-fetches the std channels after every eval/prompt).
+    /// Tcl_Main stdin loop: bind standard-channel encodings before the
+    /// script starts (later `encoding system` changes do not re-encode
+    /// already-existing standard channels).
+    pub fn lock_std_channel_encodings(&mut self) {
+        self.channels.lock_std_encodings();
+    }
+
     pub fn stdin_channel_open(&self) -> bool {
         self.channels.contains("stdin")
     }

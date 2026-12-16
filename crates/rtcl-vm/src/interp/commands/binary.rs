@@ -42,8 +42,7 @@ fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
         // 桥区字符（孤立代理的内部平移）映回**原码点**再作 Latin-1 界
         // 检查——oracle 钉形（string_surrogate_lone91）：
         // `binary encode hex "\uD93D"` 报 `... was 0xd93d`（不是桥值）。
-        let cp = rtcl_unicode::surrogate_from_internal(c)
-            .unwrap_or_else(|| c as u32);
+        let cp = rtcl_unicode::internal_to_external_cp(c);
         if cp > 0xFF {
             set_error_code(interp, ec::TCL_VALUE_BYTES);
             return Err(tcl_err(format!(

@@ -109,16 +109,22 @@ pub(crate) mod sys {
     fn cbrt_via_dlopen(x: f64) -> Option<f64> {
         type CbrtFn = unsafe extern "C" fn(f64) -> f64;
         unsafe extern "C" {
-            fn dlopen(filename: *const u8, flags: i32) -> *mut core::ffi::c_void;
-            fn dlsym(handle: *mut core::ffi::c_void, symbol: *const u8) -> *mut core::ffi::c_void;
+            fn dlopen(
+                filename: *const std::os::raw::c_char,
+                flags: std::os::raw::c_int,
+            ) -> *mut core::ffi::c_void;
+            fn dlsym(
+                handle: *mut core::ffi::c_void,
+                symbol: *const std::os::raw::c_char,
+            ) -> *mut core::ffi::c_void;
         }
         static CBRT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let addr = *CBRT.get_or_init(|| unsafe {
-            let handle = dlopen(b"libm.so.6\0".as_ptr(), 1 /* RTLD_LAZY */);
+            let handle = dlopen(b"libm.so.6\0".as_ptr() as *const std::os::raw::c_char, 1 /* RTLD_LAZY */);
             if handle.is_null() {
                 return 0;
             }
-            dlsym(handle, b"cbrt\0".as_ptr()) as usize
+            dlsym(handle, b"cbrt\0".as_ptr() as *const std::os::raw::c_char) as usize
         });
         if addr != 0 {
             let f: CbrtFn = unsafe { std::mem::transmute(addr) };

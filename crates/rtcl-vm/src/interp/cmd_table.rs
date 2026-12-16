@@ -85,18 +85,23 @@ impl CmdEntry {
             _ => None,
         }
     }
+    #[allow(dead_code)]
     pub(crate) fn is_proc(&self) -> bool {
         matches!(self, CmdEntry::Proc(_))
     }
+    #[allow(dead_code)]
     pub(crate) fn is_builtin(&self) -> bool {
         matches!(self, CmdEntry::Builtin(_))
     }
+    #[allow(dead_code)]
     pub(crate) fn is_object(&self) -> bool {
         matches!(self, CmdEntry::Object(_))
     }
+    #[allow(dead_code)]
     pub(crate) fn is_ensemble(&self) -> bool {
         matches!(self, CmdEntry::Ensemble(_))
     }
+    #[allow(dead_code)]
     pub(crate) fn is_alias(&self) -> bool {
         matches!(self, CmdEntry::Alias(_))
     }
@@ -268,6 +273,7 @@ impl CommandTable {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn proc_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_proc());
     }
@@ -317,11 +323,13 @@ impl CommandTable {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn builtin_len(&self) -> usize {
         self.entries.values().filter(|e| e.is_builtin()).count()
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn builtin_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_builtin());
     }
@@ -369,6 +377,7 @@ impl CommandTable {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn object_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_object());
     }
@@ -432,6 +441,7 @@ impl CommandTable {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn ensemble_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_ensemble());
     }
@@ -496,6 +506,7 @@ impl CommandTable {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn alias_clear(&mut self) {
         self.entries.retain(|_, e| !e.is_alias());
     }
@@ -601,6 +612,7 @@ impl CommandTable {
     /// 头→尾）。ns 无表 = 空序。命名空间注销面（namespace delete）
     /// 经 note_delete 逐键摘链——序表只剩活键，无账本时代的墓碑。
     /// 注册序账的只读借用（种子序重排的输入面——见 reg_seq 字段注）。
+    #[allow(dead_code)]
     pub(crate) fn registration_sequence(&self) -> &[String] {
         &self.reg_seq
     }

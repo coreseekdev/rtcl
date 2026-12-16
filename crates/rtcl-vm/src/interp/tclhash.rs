@@ -298,6 +298,7 @@ pub(crate) fn tcl_order_payload<'a, K: Copy>(items: &[K], key_of: impl Fn(&K) ->
 /// 洗牌（dd1 destroy 快照钉形：oracle 保序去一，rtcl 全表重排）。事件史
 /// 重放逐条复刻：插入头插 + 里程碑检查（`count >= rebuildSize`），删除
 /// 摘链减计数——活键链序与真实表逐位一致。
+#[allow(dead_code)]
 pub(crate) fn tcl_order_events<'a>(events: &[(bool, &'a str)]) -> Vec<&'a str> {
     let mut table = TclTable::<'a, &'a str, &'a str>::new();
     for &(insert, key) in events {

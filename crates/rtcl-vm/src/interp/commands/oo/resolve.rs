@@ -394,8 +394,8 @@ pub(super) fn build_chain(
                     Owner::Class(cid) => Some(cid),
                 };
                 if let Some(ctx_id) = ctx_id {
-                    let ctx_name = interp.oo.name_of(ctx_id).to_string();
-                    let mut prepend = |interp: &Interp, owner: Owner, out: &mut Vec<ChainEntry>| {
+                    let _ctx_name = interp.oo.name_of(ctx_id).to_string();
+                    let prepend = |interp: &Interp, owner: Owner, out: &mut Vec<ChainEntry>| {
                         let tbl_ok = match owner {
                             Owner::Object => interp
                                 .oo
@@ -475,7 +475,7 @@ pub(super) fn build_chain(
                             Owner::Class(cid) => Some(cid),
                             Owner::Object => None,
                         };
-                        let mut walk_chain = |classes: &[String],
+                        let walk_chain = |classes: &[String],
                                               out: &mut Vec<ChainEntry>|
                          -> bool {
                             for c in classes {
@@ -749,7 +749,7 @@ pub(super) fn unknown_method_error(
     // （== key），且入列的是**语境自身表**的私有名（祖先私有不入，
     // 39.9/39.10 钉形：cls2 语境不列 cls 的私有 x）。语境可达时私有名
     // 对**公用调用**同样入列（39.6：$other y 的 must-be 含私有 x）。
-    let ctx_reachable = match ctx {
+    let _ctx_reachable = match ctx {
         None => false,
         Some(Owner::Object) => true,
         Some(Owner::Class(cid)) => {

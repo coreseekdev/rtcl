@@ -377,13 +377,16 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let sub_word = args[1].as_str();
     // 前缀解析（ensemble 风格，与 oracle resolveSub 同律）。
-    let matches: Vec<&str> = SUBS
-        .iter()
-        .copied()
-        .filter(|s| s.starts_with(sub_word))
-        .collect();
-    let sub = match matches.as_slice() {
-        [one] => *one,
+    let mut sub: Option<&'static str> = None;
+    let mut nsub = 0u8;
+    for &cand in SUBS {
+        if cand.starts_with(sub_word) {
+            sub = Some(cand);
+            nsub += 1;
+        }
+    }
+    let sub = match (nsub, sub) {
+        (1, Some(one)) => one,
         _ => {
             return Err(Error::Msg(format!(
                 "unknown or ambiguous subcommand \"{}\": must be tonfc, tonfd, tonfkc, or tonfkd",
@@ -424,13 +427,12 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "tonfkc" => rtcl_unicode::normalize::NormalizeForm::Nfkc,
         _ => rtcl_unicode::normalize::NormalizeForm::Nfkd,
     };
-    let mut input = args[i].as_str().to_string();
+    let text = args[i].as_str();
     let mut first_surrogate: Option<(usize, u32)> = None;
-    for (idx, c) in input.chars().enumerate() {
+    for (idx, c) in text.chars().enumerate() {
         if let Some(sur) = rtcl_unicode::surrogate_from_internal(c) {
-            if first_surrogate.is_none() {
-                first_surrogate = Some((idx, sur));
-            }
+            first_surrogate = Some((idx, sur));
+            break;
         }
     }
     if let Some((idx, sur)) = first_surrogate {
@@ -444,7 +446,7 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 crate::error::ErrorCode::Generic,
             ));
         }
-        input = input
+        let input: String = text
             .chars()
             .map(|c| {
                 if rtcl_unicode::surrogate_from_internal(c).is_some() {
@@ -454,10 +456,13 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             })
             .collect();
+        return Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
+            &input,
+            form,
+        )));
     }
     Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-        &input,
-        form,
+        text, form,
     )))
 }
 
@@ -615,7 +620,7 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
                                 set_error_code(
                                     interp,
-                                    &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(opt)),
+                                    &ec::lookup_index_option(&crate::value::tcl_quote(opt)),
                                 );
                                 return Err(Error::runtime(
                                     format!(
@@ -998,36 +1003,108 @@ pub fn cmd_tcl_build_info(interp: &mut Interp, args: &[Value]) -> Result<Value> 
     Ok(Value::from_str("9.1.0+unknown.rust.static"))
 }
 
-/// `::tcl::InitAutoPath ?dir?`——tclsh 引导 proc（9.1）：把目录前置
-/// 追加进 auto_path（oracle 实测调用后 auto_path 前插）。
+/// `::tcl::InitAutoPath`——Tcl 9.1 `InitAutoPathObjCmd`（tclInterp.c）：
+/// 无参；safe interp 只把缺失的 `::auto_path` 置空；unsafe 时按
+/// TCLLIBPATH(仅 auto_path 缺失时) / tcl_library 及其父目录 /
+/// `<exe-parent>/lib` / tcl_pkgPath 顺序补入（去重、保序），最后回写
+/// 全局 `auto_path` 并返回它。
 pub fn cmd_tcl_init_auto_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // args[0] = 命令词（rtcl 调用约定）——无实参（args.len() == 1）时
-    // 不改 auto_path（oracle：`tcl::InitAutoPath` 裸调用 = 现值回放；
-    // 原形把 args[0] 当目录——safe 子 interp 的 token auto_path 被前
-    // 插命令词字面，safe-14.2 dict-get miss 根因，N1 2026-12-14）。
-    let dirs = if args.len() < 2 {
-        Value::from_list(&[])
-    } else {
-        args[args.len() - 1].clone()
-    };
-    for d in dirs.as_list_strict().unwrap_or_default().iter().rev() {
-        let cur = interp.get_var("::auto_path").cloned().unwrap_or_default();
-        let mut items = cur
-            .as_list_strict()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| v.as_str().to_string())
-            .collect::<Vec<_>>();
-        let ds = d.as_str().to_string();
-        if !items.contains(&ds) {
-            items.insert(0, ds);
-        }
-        let _ = interp.set_var(
-            "::auto_path",
-            Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()),
-        );
+    if args.len() != 1 {
+        let invoked = args.first().map(|v| v.as_str()).unwrap_or("tcl::InitAutoPath");
+        return Err(Error::WrongArgsMsg(format!(
+            "wrong # args: should be \"{} \"",
+            crate::value::tcl_quote(invoked)
+        )));
     }
-    Ok(interp.get_var("::auto_path").cloned().unwrap_or_default())
+    let existing = interp.global_get("auto_path").cloned();
+    if interp.sub.is_safe {
+        if existing.is_none() {
+            interp.set_var("::auto_path", Value::empty())?;
+        }
+        return Ok(Value::empty());
+    }
+    let mut items: Vec<String> = Vec::new();
+    let push_absent = |items: &mut Vec<String>, s: &str| {
+        if !items.iter().any(|x| x == s) {
+            items.push(s.to_string());
+        }
+    };
+    if let Some(ap) = existing {
+        match ap.as_list_strict() {
+            Ok(elems) => {
+                for e in elems {
+                    items.push(e.as_str().to_string());
+                }
+            }
+            Err(e) => {
+                return Err(Error::runtime(e.message, ErrorCode::Generic));
+            }
+        }
+    } else {
+        // env(TCLLIBPATH)：列表元素 + tilde 展开（TclResolveTildePath）。
+        if let Ok(envp) = interp.get_var("::env(TCLLIBPATH)").cloned() {
+            if let Ok(elems) = envp.as_list_strict() {
+                for e in elems {
+                    let raw = e.as_str();
+                    let expanded = expand_tilde_path(raw);
+                    if let Some(p) = expanded {
+                        push_absent(&mut items, &p);
+                    }
+                }
+            }
+        }
+    }
+    // tcl_library 及其 dirname。
+    if let Some(libv) = interp.global_get("tcl_library").cloned() {
+        let lib = libv.as_str().to_string();
+        push_absent(&mut items, &lib);
+        let parent = super::io::tcl_file_dirname(&lib, cfg!(windows));
+        push_absent(&mut items, &parent);
+    }
+    // `<parent of exe dir>/lib`（TclGetObjExecutableAncestors(2) + JoinPath）。
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_s = exe.to_string_lossy();
+        let exe_dir = super::io::tcl_file_dirname(&exe_s, cfg!(windows));
+        let exe_parent = super::io::tcl_file_dirname(&exe_dir, cfg!(windows));
+        if !exe_parent.is_empty() {
+            let libdir = if exe_parent.ends_with('/') {
+                format!("{}lib", exe_parent)
+            } else {
+                format!("{}/lib", exe_parent)
+            };
+            push_absent(&mut items, &libdir);
+        }
+    }
+    // tcl_pkgPath（错误忽略，无 tilde 展开）。
+    if let Some(pkgv) = interp.global_get("tcl_pkgPath").cloned() {
+        if let Ok(elems) = pkgv.as_list_strict() {
+            for e in elems {
+                push_absent(&mut items, e.as_str());
+            }
+        }
+    }
+    let vals: Vec<Value> = items.iter().map(|s| Value::from_str(s)).collect();
+    let out = Value::from_list(&vals);
+    interp.set_var("::auto_path", out.clone())?;
+    Ok(out)
+}
+
+/// `~`/`~/...` 展开（TclResolveTildePath 的常用面）；失败返回 None。
+fn expand_tilde_path(raw: &str) -> Option<String> {
+    if raw == "~" {
+        return std::env::var("HOME").ok();
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return std::env::var("HOME").ok().map(|h| {
+            if h.ends_with('/') {
+                format!("{}{}", h, rest)
+            } else {
+                format!("{}/{}", h, rest)
+            }
+        });
+    }
+    Some(raw.to_string())
 }
 
 pub fn cmd_set(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1207,6 +1284,7 @@ pub fn cmd_unset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// A command key's namespace and simple name: keys split at their last
 /// `::` (`::e1::c1` → `::e1`, `c1`; `tcl::mathop::+` → `::tcl::mathop`,
 /// `+`), unqualified keys live in `::`.
+#[allow(dead_code)]
 fn split_key_ns(key: &str) -> (String, String) {
     match key.strip_prefix("::") {
         Some(rest) => match rest.rfind("::") {
@@ -1323,7 +1401,7 @@ fn list_commands_in(
     // 钉形）。
     let mut eff_keys: Vec<(String, String)> = Vec::new();
     let mut glob_keys: Vec<(String, String)> = Vec::new();
-    let mut push_table = |ns: &str, out: &mut Vec<(String, String)>| {
+    let push_table = |ns: &str, out: &mut Vec<(String, String)>| {
         for tail in interp.cmd.order_tails(ns) {
             let full = if ns == "::" {
                 format!("::{}", tail)
@@ -1438,6 +1516,7 @@ fn list_commands_in(
 /// order (deterministic per build) — `info functions` lists them.
 /// C99 全集（TIP 745/521）入列，顺序对 tclsh 9.1.0 的表序实测钉形
 /// （info4 的 `info functions` 逐字节一致）。
+#[allow(dead_code)]
 const EXPR_MATH_FUNCTIONS: &[&str] = &[
     "signbit", "wide", "isinf", "sin", "dim", "log10", "log1p", "bool", "atan", "hypot",
     "isnormal", "tanh", "tan", "int", "atanh", "ldexp", "pow", "round", "copysign",
@@ -1637,7 +1716,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 非全局 ns 语境的全局 fallback 分界（tclsh InfoVarsCmd：
             // 可见集 = 当前 ns 表 + :: 表，IVP/IVQ 钉形——前段当前表
             // hash 序、后段全局表 hash 序分段拼接）。
-            let mut global_split: Option<usize> = None;
+            let global_split: Option<usize> = None;
             // A relative pattern carrying `::` (n::* at global) names a
             // namespace's table just like a qualified one; results
             // render qualified (tclsh: `info vars n::*` → `::n::v`).
@@ -1979,13 +2058,21 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "?pattern?",
                 ));
             }
-            let names: Vec<Value> = EXPR_MATH_FUNCTIONS
-                .iter()
-                .filter(|f| {
-                    args.len() < 3 || super::super::glob_match(args[2].as_str(), f)
-                })
-                .map(|f| Value::from_str(f))
-                .collect();
+            let pat = if args.len() == 3 { args[2].as_str() } else { "*" };
+            let mut seen: crate::interp::varmap::FxHashedSet<String> =
+                crate::interp::varmap::FxHashedSet::default();
+            let mut names: Vec<Value> = Vec::new();
+            for prefix in ["::tcl::mathfunc::", "tcl::mathfunc::"] {
+                let query = format!("{prefix}{pat}");
+                let listed = list_commands_in(interp, Some(&query), true, true)?;
+                for v in listed.as_list_strict().unwrap_or_default() {
+                    let s = v.as_str();
+                    let tail = s.rsplit("::").next().unwrap_or(s).to_string();
+                    if seen.insert(tail.clone()) {
+                        names.push(Value::from_str(&tail));
+                    }
+                }
+            }
             Ok(Value::from_list(&names))
         }
         "tclversion" => {
@@ -2460,7 +2547,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
             // 层计数（顶层 1、proc 内 2——frames.len() + 1）；带层数 = 该
             // 层 dict；越界 `bad level "N"`（含层数）。
-            let depth = interp.frames.len();
+            let _depth = interp.frames.len();
             // X15/info-frame 全谱律（oracle 9.1，2026-12-07 重写——栈位
             // 模型）：位 1 = 顶层伪帧（无 CallFrame——provenance =
             // script_name），位 p ≥ 2 = frames[p-2]；当前位 c =
@@ -2617,27 +2704,6 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 out.push_str(&format!(" level {}", top_vis - c));
             }
             Ok(Value::from_str(&out))
-        }
-        "coroutine" => {
-            // info coroutine——当前运行中协程名（CoroCtx.name 单源；
-            // 非协程序 = 空串）。oo-22.3-6（Bug 87271f7cd6 面）的前置。
-            // resume 命令已删（rename）→ 名随命令消失 → ""
-            // （coroutine-3.5，与上方 info coroutine 主站同律）。
-            if args.len() != 2 {
-                return Err(Error::wrong_args("info coroutine", 2, args.len()));
-            }
-            Ok(Value::from_str(
-                interp
-                    .coro
-                    .coro_ctx
-                    .as_ref()
-                    .map(|c| c.name.as_str())
-                    .filter(|n| {
-                        interp.command_exists(n)
-                            || interp.command_exists(n.trim_start_matches("::"))
-                    })
-                    .unwrap_or(""),
-            ))
         }
         "stacktrace" => {
             // info stacktrace — reuse the stacktrace command logic
@@ -2798,7 +2864,7 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let (subst_kind, subst_file, subst_base) =
         interp.resolve_script_provenance(template_idx, template_val, args.len());
     let subst_cl = template_val.cl_locs();
-    let mut result = String::new();
+    let _result = String::new();
     let chars: Vec<char> = template.chars().collect();
     let mut char_bytes: Vec<usize> = Vec::with_capacity(chars.len() + 1);
     let mut boff = 0usize;
@@ -2815,140 +2881,31 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         file: subst_file,
         base_line: subst_base,
     };
-    let mut ci = 0;
-
-    while ci < chars.len() {
-        let ch = chars[ci];
-        match ch {
-            '\\' if !nobackslashes && ci + 1 < chars.len() => {
-                ci += 1;
-                result.push_str(&subst_escape(&chars, &mut ci));
-            }
-            '$' if !novariables && ci + 1 < chars.len() => {
-                ci += 1;
-                let is_braced = chars[ci] == '{';
-                if is_braced {
-                    // Braced `${name}`: never takes array-element syntax (`${a}(x)`
-                    // reads scalar `a` + literal `(x)`), and unclosed `${` is a
-                    // parse error (`missing close-brace for variable name`).
-                    let open = ci;
-                    let after = rtcl_parser::rd::scan::skip_braced(
-                        chars.as_slice(),
-                        open,
-                        "missing close-brace for variable name",
-                    )
-                    .map_err(|f| Error::Msg(f.message.to_string()))?;
-                    let var_name: String = chars[open + 1..after - 1].iter().collect();
-                    ci = after;
-                    let val = interp.get_var(&var_name)?;
-                    result.push_str(val.as_str());
-                    continue;
-                }
-                // tclsh: a `$` not followed by a name (or Tcl 9 empty-name
-                // array `$(idx)`, ARCH-TODO N2) stays literal; an unset
-                // variable is an ERROR (subst-6.1), never a literal passthrough.
-                let var_name = scan_var_name(&chars, &mut ci);
-                if ci < chars.len() && chars[ci] == '(' {
-                    // Array reference (`$a(idx)` or Tcl 9 empty-name `$(idx)`):
-                    // the index takes word-level substitutions, and a
-                    // `return`/`break`/`continue` inside it aborts the read.
-                    let paren = ci;
-                    let idx_close = match rtcl_parser::rd::scan::skip_var_index(chars.as_slice(), paren, 0) {
-                        Ok(after) => after - 1, // ')' 自身位置
-                        Err(f) => return Err(Error::Msg(f.message.to_string())),
-                    };
-                    ci += 1;
-                    let mut index = String::new();
-                    let mut skip_read = false;
-                    while ci < idx_close {
-                        match chars[ci] {
-                            '[' => {
-                                ci += 1;
-                                match run_bracket_script(
-                                    interp,
-                                    &chars,
-                                    &mut ci,
-                                    nobackslashes,
-                                    &loc_ctx,
-                                )? {
-                                    SubstOutcome::Done(s) => index.push_str(&s),
-                                    SubstOutcome::Returned(s) => {
-                                        result.push_str(&s);
-                                        skip_read = true;
-                                        break;
-                                    }
-                                    SubstOutcome::Break => {
-                                        // mem_epoch 归区面（E2）。
-                                        return Ok(Value::from_string_fresh(result))
-                                    }
-                                    SubstOutcome::Continue => {
-                                        skip_read = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            '$' if !novariables && ci + 1 < idx_close => {
-                                // Tcl `subst {x.$a($i)}` (`subst-4.3`):
-                                // variable substitution is active inside array
-                                // indices unless `-novariables` was given.
-                                ci += 1;
-                                let inner_name = scan_var_name(&chars, &mut ci);
-                                if inner_name.is_empty() {
-                                    index.push('$');
-                                } else {
-                                    let iv = interp.get_var(&inner_name)?;
-                                    index.push_str(iv.as_str());
-                                }
-                            }
-                            '\\' if !nobackslashes && ci + 1 < chars.len() => {
-                                ci += 1;
-                                index.push_str(&subst_escape(&chars, &mut ci));
-                            }
-                            c => {
-                                index.push(c);
-                                ci += 1;
-                            }
-                        }
-                    }
-                    if ci < chars.len() {
-                        ci += 1; // past ')'
-                    }
-                    if !skip_read {
-// perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
-                        let full = format!("{}({})", var_name, index);
-                        let val = interp.get_var(&full)?;
-                        result.push_str(val.as_str());
-                    }
-                } else if var_name.is_empty() {
-                    result.push('$');
-                } else {
-                    let val = interp.get_var(&var_name)?;
-                    result.push_str(val.as_str());
-                }
-            }
-            '[' if !nocommands => {
-                ci += 1;
-                match run_bracket_script(interp, &chars, &mut ci, nobackslashes, &loc_ctx)? {
-                    SubstOutcome::Done(s) | SubstOutcome::Returned(s) => {
-                        result.push_str(&s)
-                    }
-                    // `break` stops subst with what it has so far
-                    // (subst-10.1: "foo ").
-                    SubstOutcome::Break => return Ok(Value::from_string_fresh(result)),
-                    // `continue` skips the rest of the bracketed script
-                    // (subst-11.1: "foo  bar").
-                    SubstOutcome::Continue => {}
-                }
-            }
-            _ => {
-                result.push(ch);
-                ci += 1;
+    let resumed = crate::interp::commands::coro::take_rust_loop_resume(
+        interp,
+        |k| matches!(k, crate::interp::commands::coro::RustLoopKind::Subst(_)),
+        args,
+    );
+    let (mut frames, pending_feed) = match resumed {
+        Some(rr) => {
+            if let crate::interp::commands::coro::RustLoopKind::Subst(state) = rr.kind {
+                (state.frames, Some(rr.feed))
+            } else {
+                unreachable!("predicate matched")
             }
         }
-    }
-
-    // mem_epoch 归区面（census §1.2 E2）：subst 结果 = 分派体内新鲜串。
-    Ok(Value::from_string_fresh(result))
+        None => (vec![SubstFrame::Top { ci: 0, result: String::new() }], None),
+    };
+    let mut runner = SubstRunner {
+        chars: &chars,
+        loc_ctx: &loc_ctx,
+        nobackslashes,
+        novariables,
+        nocommands,
+        frames: std::mem::take(&mut frames),
+        pending_feed,
+    };
+    runner.run(interp, args)
 }
 
 /// Decode one backslash escape in a subst template（解码单源 =
@@ -2980,115 +2937,509 @@ struct SubstLocCtx<'a> {
     base_line: usize,
 }
 
-/// Run one `[`-bracketed command script for subst: commands are parsed
-/// one at a time and evaluated as each terminator is seen, so
-/// `subst "\[incr x;"` still increments x before the missing
-/// close-bracket error (subst-12.3) while `subst {[set a 1}` runs
-/// nothing (subst-5.5).  `return` aborts the remaining script, its
-/// value is the substitution result (subst-8.1) — and the remainder
-/// must still PARSE (`subst {foo [return {x} ; set a {}"" ; stuff]
-/// bar}` is a parse error, subst-8.7).
-fn run_bracket_script(
-    interp: &mut Interp,
-    chars: &[char],
-    ci: &mut usize,
-    _nobackslashes: bool,
-    loc_ctx: &SubstLocCtx<'_>,
-) -> Result<SubstOutcome> {
-    // 命令分割与词律 = rd::scan::skip_command（G1 1.4 单一规则源，oracle
-    // tclParse ParseCommand 律——编译引擎的 `[...]` 内容本就走标准脚本
-    // 解析，树走引擎此前自带的 quote/brace 盲态与它分叉：n6 钉形
-    // `-nobackslashes` 不传入内部边界语义、g3 钉形内部注释、x1/z4 钉形
-    // `$` 下标吞 `]`）。subst 的 -nobackslashes 只抑制顶层替换，内部
-    // 段文本交 eval 按标准语义执行。
-    let bracket_open = ci.wrapping_sub(1).min(chars.len()); // 调用方已越过 '['
-    let mut result = String::new();
-    loop {
-        let seg_start = *ci;
-        let mut close = false;
-        let (cmd, seg_end) = match rtcl_parser::rd::scan::skip_command(chars, *ci, bracket_open, 0) {
-            Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => {
-                let cmd: String = chars[seg_start..j].iter().collect();
-                *ci = j + 1;
-                (cmd, j)
-            }
-            Ok(rtcl_parser::rd::scan::CmdEnd::Close(j)) => {
-                close = true;
-                let cmd: String = chars[seg_start..j].iter().collect();
-                *ci = j + 1;
-                (cmd, j)
-            }
-            Err(f) => {
-                // EOF：未闭的词区是它自己的错误（missing "）/ 括号未闭
-                // 归因 opener 的 missing close-bracket（tclsh
-                // `subst {[foo "bar baz]}` → missing " 同形）.
-                return Err(Error::Msg(f.message.to_string()));
-            }
+/// Resumable state for a `subst` invocation suspended inside a bracketed
+/// command substitution.  Tcl implements subst with NRE callbacks; here
+/// the template/index/bracket scan loops are explicit frames so a
+/// suspended bracket eval can be replayed and fed its completion value.
+#[derive(Debug)]
+pub(crate) struct SubstResume {
+    frames: Vec<SubstFrame>,
+}
+
+#[derive(Debug)]
+enum SubstFrame {
+    Top {
+        ci: usize,
+        result: String,
+    },
+    Index {
+        var_name: String,
+        idx_close: usize,
+        ci: usize,
+        index: String,
+        skip_read: bool,
+    },
+    Bracket {
+        open: usize,
+        ci: usize,
+        result: String,
+        close_pending: bool,
+    },
+}
+
+enum SubstStep {
+    Eval {
+        cmd: String,
+        seg_start: usize,
+        seg_end: usize,
+    },
+    Done(Value),
+}
+
+enum Flow {
+    Continue,
+    Done(Value),
+}
+
+struct SubstRunner<'a> {
+    chars: &'a [char],
+    loc_ctx: &'a SubstLocCtx<'a>,
+    nobackslashes: bool,
+    novariables: bool,
+    nocommands: bool,
+    frames: Vec<SubstFrame>,
+    pending_feed: Option<Value>,
+}
+
+impl<'a> SubstRunner<'a> {
+    fn current_bracket_close(&self) -> bool {
+        match self.frames.last() {
+            Some(SubstFrame::Bracket { close_pending, .. }) => *close_pending,
+            _ => false,
+        }
+    }
+
+    fn current_bracket_ci(&self) -> usize {
+        match self.frames.last() {
+            Some(SubstFrame::Bracket { ci, .. }) => *ci,
+            _ => 0,
+        }
+    }
+
+    fn finish_bracket(
+        &mut self,
+        outcome: SubstOutcome,
+        _interp: &mut Interp,
+    ) -> Result<Flow> {
+        let bframe = self.frames.pop().expect("bracket frame below eval");
+        let SubstFrame::Bracket { ci: bci, .. } = bframe else {
+            panic!("eval frame is not a bracket");
         };
-        if !cmd.trim().is_empty() {
-            let b_start = loc_ctx.char_bytes[seg_start];
-            let b_end = loc_ctx.char_bytes[seg_end];
-            let delta = rtcl_ir::bytecode::count_lines_with_cl(
-                loc_ctx.template,
-                loc_ctx.cl,
-                0,
-                b_start,
-            );
-            let seg_cl_vec = rtcl_ir::bytecode::slice_cl(
-                loc_ctx.cl,
-                b_start as u32,
-                b_end as u32,
-            );
-            let seg_cl = if seg_cl_vec.is_empty() {
-                None
-            } else {
-                Some(std::rc::Rc::from(seg_cl_vec))
-            };
-            let eval_res = interp.eval_site_script_prov(
-                super::super::eval_site::EvalSite::SubstSegment,
-                &cmd,
-                seg_cl,
-                loc_ctx.kind,
-                loc_ctx.file.clone(),
-                loc_ctx.base_line + delta,
-            );
-            match eval_res {
-                Ok(v) => result.push_str(v.as_str()),
-                Err(Error::ControlFlow {
-                    kind: crate::error::ControlFlow::Return,
-                    ref value,
-                    ..
-                }) => {
-                    let vtext = value
-                        .as_ref()
-                        .map(|v| v.as_str().to_string())
-                        .unwrap_or_default();
-                    if !close {
-                        check_bracket_tail(chars, ci, _nobackslashes)?;
+        let parent_is_index = matches!(self.frames.last(), Some(SubstFrame::Index { .. }));
+        if parent_is_index {
+            match outcome {
+                SubstOutcome::Done(s) => {
+                    if let Some(SubstFrame::Index { ci, index, .. }) = self.frames.last_mut() {
+                        *ci = bci;
+                        index.push_str(&s);
                     }
-                    return Ok(SubstOutcome::Returned(vtext));
+                    return Ok(Flow::Continue);
                 }
-                Err(Error::ControlFlow {
-                    kind: crate::error::ControlFlow::Break,
-                    ..
-                }) => return Ok(SubstOutcome::Break),
-                Err(Error::ControlFlow {
-                    kind: crate::error::ControlFlow::Continue,
-                    ..
-                }) => {
-                    if !close {
-                        check_bracket_tail(chars, ci, _nobackslashes)?;
+                SubstOutcome::Returned(s) => {
+                    if let Some(SubstFrame::Top { result, .. }) = self.frames.first_mut() {
+                        result.push_str(&s);
                     }
-                    return Ok(SubstOutcome::Continue);
+                    let mut nci = bci;
+                    if nci < self.chars.len() {
+                        nci += 1;
+                    }
+                    if let Some(SubstFrame::Index { ci, skip_read, .. }) = self.frames.last_mut() {
+                        *ci = bci;
+                        *skip_read = true;
+                    }
+                    self.frames.pop();
+                    if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
+                        *ci = nci;
+                    }
+                    return Ok(Flow::Continue);
                 }
-                Err(e) => return Err(e),
+                SubstOutcome::Break => {
+                    let out = match self.frames.first() {
+                        Some(SubstFrame::Top { result, .. }) => result.clone(),
+                        _ => String::new(),
+                    };
+                    return Ok(Flow::Done(Value::from_string_fresh(out)));
+                }
+                SubstOutcome::Continue => {
+                    let mut nci = bci;
+                    if nci < self.chars.len() {
+                        nci += 1;
+                    }
+                    if let Some(SubstFrame::Index { ci, skip_read, .. }) = self.frames.last_mut() {
+                        *ci = bci;
+                        *skip_read = true;
+                    }
+                    self.frames.pop();
+                    if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
+                        *ci = nci;
+                    }
+                    return Ok(Flow::Continue);
+                }
             }
         }
-        if close {
-            return Ok(SubstOutcome::Done(result));
+        let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() else {
+            unreachable!("template top frame below bracket");
+        };
+        *ci = bci;
+        match outcome {
+            SubstOutcome::Done(s) | SubstOutcome::Returned(s) => {
+                result.push_str(&s);
+                Ok(Flow::Continue)
+            }
+            SubstOutcome::Break => {
+                let out = result.clone();
+                Ok(Flow::Done(Value::from_string_fresh(out)))
+            }
+            SubstOutcome::Continue => Ok(Flow::Continue),
         }
-        // Terminated by `;`/newline — the next command of the same
-        // bracket follows.
+    }
+
+    fn finish_index(&mut self, interp: &mut Interp, ci: usize) -> Result<()> {
+        let idx_frame = self.frames.pop().expect("index frame");
+        let SubstFrame::Index { var_name, index, skip_read, .. } = idx_frame else {
+            panic!("expected index frame");
+        };
+        let mut nci = ci;
+        if nci < self.chars.len() {
+            nci += 1;
+        }
+        if !skip_read {
+            let full = format!("{}({})", var_name, index);
+            let val = interp.get_var(&full)?;
+            if let Some(SubstFrame::Top { result, .. }) = self.frames.first_mut() {
+                result.push_str(val.as_str());
+            }
+        }
+        if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
+            *ci = nci;
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, interp: &mut Interp, args: &[Value]) -> Result<Value> {
+        loop {
+            match self.step(interp)? {
+                SubstStep::Done(v) => return Ok(v),
+                SubstStep::Eval { cmd, seg_start, seg_end } => {
+                    let b_start = self.loc_ctx.char_bytes[seg_start];
+                    let b_end = self.loc_ctx.char_bytes[seg_end];
+                    let delta = rtcl_ir::bytecode::count_lines_with_cl(
+                        self.loc_ctx.template,
+                        self.loc_ctx.cl,
+                        0,
+                        b_start,
+                    );
+                    let seg_cl_vec = rtcl_ir::bytecode::slice_cl(
+                        self.loc_ctx.cl,
+                        b_start as u32,
+                        b_end as u32,
+                    );
+                    let seg_cl = if seg_cl_vec.is_empty() {
+                        None
+                    } else {
+                        Some(std::rc::Rc::from(seg_cl_vec))
+                    };
+                    let eval_res = interp.eval_site_script_prov(
+                        super::super::eval_site::EvalSite::SubstSegment,
+                        &cmd,
+                        seg_cl,
+                        self.loc_ctx.kind,
+                        self.loc_ctx.file.clone(),
+                        self.loc_ctx.base_line + delta,
+                    );
+                    match eval_res {
+                        Ok(v) => {
+                            self.pending_feed = Some(v);
+                        }
+                        Err(Error::ControlFlow {
+                            kind: crate::error::ControlFlow::Return,
+                            ref value,
+                            ..
+                        }) => {
+                            let vtext = value
+                                .as_ref()
+                                .map(|v| v.as_str().to_string())
+                                .unwrap_or_default();
+                            let close = self.current_bracket_close();
+                            if !close {
+                                let mut ci = self.current_bracket_ci();
+                                check_bracket_tail(self.chars, &mut ci, self.nobackslashes)?;
+                                if let Some(SubstFrame::Bracket { ci: bci, .. }) =
+                                    self.frames.last_mut()
+                                {
+                                    *bci = ci;
+                                }
+                            }
+                            if let Flow::Done(v) =
+                                self.finish_bracket(SubstOutcome::Returned(vtext), interp)?
+                            {
+                                return Ok(v);
+                            }
+                        }
+                        Err(Error::ControlFlow {
+                            kind: crate::error::ControlFlow::Break,
+                            ..
+                        }) => {
+                            if let Flow::Done(v) =
+                                self.finish_bracket(SubstOutcome::Break, interp)?
+                            {
+                                return Ok(v);
+                            }
+                        }
+                        Err(Error::ControlFlow {
+                            kind: crate::error::ControlFlow::Continue,
+                            ..
+                        }) => {
+                            let close = self.current_bracket_close();
+                            if !close {
+                                let mut ci = self.current_bracket_ci();
+                                check_bracket_tail(self.chars, &mut ci, self.nobackslashes)?;
+                                if let Some(SubstFrame::Bracket { ci: bci, .. }) =
+                                    self.frames.last_mut()
+                                {
+                                    *bci = ci;
+                                }
+                            }
+                            if let Flow::Done(v) =
+                                self.finish_bracket(SubstOutcome::Continue, interp)?
+                            {
+                                return Ok(v);
+                            }
+                        }
+                        Err(e) if e.is_suspend() => {
+                            let frames = std::mem::take(&mut self.frames);
+                            crate::interp::commands::coro::arm_rust_loop_resume(
+                                interp,
+                                crate::interp::commands::coro::RustLoopKind::Subst(Box::new(
+                                    SubstResume { frames },
+                                )),
+                                args,
+                            );
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, interp: &mut Interp) -> Result<SubstStep> {
+        loop {
+            if let Some(v) = self.pending_feed.take() {
+                let close = match self.frames.last_mut() {
+                    Some(SubstFrame::Bracket { result, close_pending, .. }) => {
+                        result.clear();
+                        result.push_str(v.as_str());
+                        *close_pending
+                    }
+                    _ => unreachable!("pending eval result without bracket frame"),
+                };
+                if close {
+                    let done = match self.frames.last_mut() {
+                        Some(SubstFrame::Bracket { result, .. }) => std::mem::take(result),
+                        _ => unreachable!(),
+                    };
+                    match self.finish_bracket(SubstOutcome::Done(done), interp)? {
+                        Flow::Continue => {}
+                        Flow::Done(v) => return Ok(SubstStep::Done(v)),
+                    }
+                }
+            }
+
+            let top_is = match self.frames.last() {
+                Some(SubstFrame::Top { .. }) => 0,
+                Some(SubstFrame::Index { .. }) => 1,
+                Some(SubstFrame::Bracket { .. }) => 2,
+                None => unreachable!("subst frame stack empty"),
+            };
+
+            if top_is == 0 {
+                let ci = match self.frames.last() {
+                    Some(SubstFrame::Top { ci, .. }) => *ci,
+                    _ => unreachable!(),
+                };
+                if ci >= self.chars.len() {
+                    let result = match self.frames.pop() {
+                        Some(SubstFrame::Top { result, .. }) => result,
+                        _ => unreachable!(),
+                    };
+                    return Ok(SubstStep::Done(Value::from_string_fresh(result)));
+                }
+                let ch = self.chars[ci];
+                match ch {
+                    '\\' if !self.nobackslashes && ci + 1 < self.chars.len() => {
+                        let mut nci = ci + 1;
+                        let esc = subst_escape(self.chars, &mut nci);
+                        if let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() {
+                            *ci = nci;
+                            result.push_str(&esc);
+                        }
+                    }
+                    '$' if !self.novariables && ci + 1 < self.chars.len() => {
+                        let mut nci = ci + 1;
+                        if self.chars[nci] == '{' {
+                            let open = nci;
+                            let after = rtcl_parser::rd::scan::skip_braced(
+                                self.chars,
+                                open,
+                                "missing close-brace for variable name",
+                            )
+                            .map_err(|f| Error::Msg(f.message.to_string()))?;
+                            let var_name: String = self.chars[open + 1..after - 1].iter().collect();
+                            let val = interp.get_var(&var_name)?;
+                            if let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() {
+                                *ci = after;
+                                result.push_str(val.as_str());
+                            }
+                            continue;
+                        }
+                        let var_name = scan_var_name(self.chars, &mut nci);
+                        if nci < self.chars.len() && self.chars[nci] == '(' {
+                            let idx_close = match rtcl_parser::rd::scan::skip_var_index(
+                                self.chars,
+                                nci,
+                                0,
+                            ) {
+                                Ok(after) => after - 1,
+                                Err(f) => return Err(Error::Msg(f.message.to_string())),
+                            };
+                            if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
+                                *ci = nci;
+                            }
+                            self.frames.push(SubstFrame::Index {
+                                var_name,
+                                idx_close,
+                                ci: nci + 1,
+                                index: String::new(),
+                                skip_read: false,
+                            });
+                        } else if var_name.is_empty() {
+                            if let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() {
+                                *ci = nci;
+                                result.push('$');
+                            }
+                        } else {
+                            let val = interp.get_var(&var_name)?;
+                            if let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() {
+                                *ci = nci;
+                                result.push_str(val.as_str());
+                            }
+                        }
+                    }
+                    '[' if !self.nocommands => {
+                        if let Some(SubstFrame::Top { ci, .. }) = self.frames.last_mut() {
+                            *ci = *ci + 1;
+                        }
+                        self.frames.push(SubstFrame::Bracket {
+                            open: ci,
+                            ci: ci + 1,
+                            result: String::new(),
+                            close_pending: false,
+                        });
+                    }
+                    _ => {
+                        if let Some(SubstFrame::Top { ci, result }) = self.frames.last_mut() {
+                            *ci = *ci + 1;
+                            result.push(ch);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if top_is == 1 {
+                let (ci, idx_close) = match self.frames.last() {
+                    Some(SubstFrame::Index { ci, idx_close, .. }) => (*ci, *idx_close),
+                    _ => unreachable!(),
+                };
+                if ci >= idx_close {
+                    self.finish_index(interp, ci)?;
+                    continue;
+                }
+                let ch = self.chars[ci];
+                match ch {
+                    '[' => {
+                        if let Some(SubstFrame::Index { ci, .. }) = self.frames.last_mut() {
+                            *ci = *ci + 1;
+                        }
+                        self.frames.push(SubstFrame::Bracket {
+                            open: ci,
+                            ci: ci + 1,
+                            result: String::new(),
+                            close_pending: false,
+                        });
+                    }
+                    '$' if !self.novariables && ci + 1 < idx_close => {
+                        let mut nci = ci + 1;
+                        let inner_name = scan_var_name(self.chars, &mut nci);
+                        if inner_name.is_empty() {
+                            if let Some(SubstFrame::Index { ci, index, .. }) =
+                                self.frames.last_mut()
+                            {
+                                *ci = nci;
+                                index.push('$');
+                            }
+                        } else {
+                            let iv = interp.get_var(&inner_name)?;
+                            if let Some(SubstFrame::Index { ci, index, .. }) =
+                                self.frames.last_mut()
+                            {
+                                *ci = nci;
+                                index.push_str(iv.as_str());
+                            }
+                        }
+                    }
+                    '\\' if !self.nobackslashes && ci + 1 < self.chars.len() => {
+                        let mut nci = ci + 1;
+                        let esc = subst_escape(self.chars, &mut nci);
+                        if let Some(SubstFrame::Index { ci, index, .. }) = self.frames.last_mut() {
+                            *ci = nci;
+                            index.push_str(&esc);
+                        }
+                    }
+                    c => {
+                        if let Some(SubstFrame::Index { ci, index, .. }) = self.frames.last_mut() {
+                            *ci = *ci + 1;
+                            index.push(c);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Bracket frame: scan the next command segment.
+            let (open, ci) = match self.frames.last() {
+                Some(SubstFrame::Bracket { open, ci, .. }) => (*open, *ci),
+                _ => unreachable!(),
+            };
+            let seg_start = ci;
+            let mut close = false;
+            let (cmd, seg_end) = match rtcl_parser::rd::scan::skip_command(
+                self.chars,
+                ci,
+                open,
+                0,
+            ) {
+                Ok(rtcl_parser::rd::scan::CmdEnd::Separator(j)) => {
+                    let cmd: String = self.chars[seg_start..j].iter().collect();
+                    (cmd, j)
+                }
+                Ok(rtcl_parser::rd::scan::CmdEnd::Close(j)) => {
+                    close = true;
+                    let cmd: String = self.chars[seg_start..j].iter().collect();
+                    (cmd, j)
+                }
+                Err(f) => return Err(Error::Msg(f.message.to_string())),
+            };
+            if let Some(SubstFrame::Bracket { ci, close_pending, .. }) = self.frames.last_mut() {
+                *ci = seg_end + 1;
+                *close_pending = close;
+            }
+            if !cmd.trim().is_empty() {
+                return Ok(SubstStep::Eval { cmd, seg_start, seg_end });
+            }
+            if close {
+                let done = match self.frames.last_mut() {
+                    Some(SubstFrame::Bracket { result, .. }) => std::mem::take(result),
+                    _ => unreachable!(),
+                };
+                match self.finish_bracket(SubstOutcome::Done(done), interp)? {
+                    Flow::Continue => {}
+                    Flow::Done(v) => return Ok(SubstStep::Done(v)),
+                }
+            }
+        }
     }
 }
 
@@ -4365,21 +4716,18 @@ fn scan_float(s: &[char], start: usize, limit: usize) -> FloatScan {
     }
     let mut frac_digits = 0;
     if i < end && s[i] == '.' {
-        let mut j = i + 1;
-        while j < end && s[j].is_ascii_digit() {
-            j += 1;
-            frac_digits += 1;
+        if int_digits == 0 && !(i + 1 < end && s[i + 1].is_ascii_digit()) {
+            return FloatScan::Fail(i + 1);
         }
-        // "3." accepts just "3"; the bare '.' is only consumed when a
-        // fraction follows.
-        if frac_digits > 0 {
-            i = j;
+        // A trailing decimal point is consumed ("1.", "2.e2"): strtod
+        // accepts it and scan width counts it (scan-6.2/6.4).
+        i += 1;
+        while i < end && s[i].is_ascii_digit() {
+            i += 1;
+            frac_digits += 1;
         }
     }
     if int_digits == 0 && frac_digits == 0 {
-        if i < end && s[i] == '.' {
-            return FloatScan::Fail(i + 1);
-        }
         return FloatScan::Fail(i);
     }
     // Optional exponent; requires at least one digit.
@@ -4610,8 +4958,7 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // scan %c 码点回读：桥区字符映回孤立代理码点
                     //（oracle scan "\uD93D" %c = 55613 —— 桥 +0x800 的
                     // 逆映射，string_surrogate_lone91 钉形）。
-                    let cp = rtcl_unicode::surrogate_from_internal(s[pos])
-                        .unwrap_or_else(|| s[pos] as u32);
+                    let cp = rtcl_unicode::internal_to_external_cp(s[pos]);
                     store!(spec, Value::from_int(cp as i64));
                 }
                 pos += 1;
@@ -4635,6 +4982,12 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             // Big（ll/L）= 无界 bignum（数字段经共享
                             // bignum 解析器）。
                             if spec.size == ScanSize::Big {
+                                if op == b'u' && neg {
+                                    return Err(Error::runtime(
+                                        "unsigned bignum scans are invalid".to_string(),
+                                        crate::error::ErrorCode::Generic,
+                                    ));
+                                }
                                 if let Some(bv) = big_from_span(&s, ds, pos, op, neg) {
                                     store!(spec, bv);
                                 }
@@ -4712,11 +5065,19 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if num_vars > 0 {
         let mut result = 0i64;
+        let mut assign_err: Option<Error> = None;
         for (slot, var) in args[3..].iter().enumerate() {
             if let Some(v) = objs[slot].take() {
                 result += 1;
-                interp.set_var(var.as_str(), v)?;
+                if let Err(e) = interp.set_var(var.as_str(), v) {
+                    if assign_err.is_none() {
+                        assign_err = Some(e);
+                    }
+                }
             }
+        }
+        if let Some(e) = assign_err {
+            return Err(e);
         }
         if underflow && nconversions == 0 {
             Ok(Value::from_int(-1))
@@ -5235,14 +5596,10 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .and_then(|d| d.get("-errorinfo").cloned())
     {
         if !ei.as_str().is_empty() {
-            let cur = interp
-                .get_var("::errorInfo")
-                .map(|v| v.as_str().to_string())
-                .unwrap_or_default();
-            let _ = interp.set_var(
-                "::errorInfo",
-                Value::from_str(&format!("{}\n{}", cur, ei.as_str())),
-            );
+            // The interp error state is fresh here: set the global variable
+            // to the background error's info (a stale caught errorInfo from
+            // an earlier command must not be prefixed).
+            let _ = interp.set_var("::errorInfo", ei);
         }
     }
     // The handler runs at the global level and may complete with any
@@ -5259,33 +5616,48 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let saved_info = interp.global_get("errorInfo").cloned();
     // oracle tclEvent.c（io-53.8 钉形 2026-12-09）：bgerror proc 收
     // **单参** msg——`{bgerror/OK !STOP}`（无 options 字典）。
+    let restore_saved = |interp: &mut Interp| {
+        for (name, key, saved) in [
+            ("::errorCode", "errorCode", saved_code.clone()),
+            ("::errorInfo", "errorInfo", saved_info.clone()),
+        ] {
+            match saved {
+                Some(v) => {
+                    let _ = interp.set_var(name, v);
+                }
+                None => {
+                    if interp.global_has(key) {
+                        let _ = interp.unset_var(name);
+                    }
+                }
+            }
+        }
+    };
     let handler_args = [Value::from_str("bgerror"), msg.clone()];
-    let r = interp.dispatch_values(&handler_args);
+    let mut r = interp.dispatch_values(&handler_args);
+    let mut safe_hidden_retried = false;
+    // TclDefaultBgErrorHandlerObjCmd (tclEvent.c:451-465): any error from
+    // the visible bgerror invocation in a safe interp restores the saved
+    // interp state (errorCode/errorInfo from the background error) and
+    // retries hidden `bgerror` via TclNRInvoke.
+    if r.is_err() && interp.sub.is_safe && interp.sub.hidden_cmds.contains_key("bgerror") {
+        restore_saved(interp);
+        r = super::interp_cmd::invoke_hidden_name(interp, "bgerror", &handler_args);
+        safe_hidden_retried = true;
+    }
     if let Err(e) = &r {
-        if interp.err_is_error(e) {
-            if matches!(e, crate::error::Error::InvalidCommand { ref name } if name == "bgerror") {
+        if e.is_break() {
+            interp.bg_error_break = true;
+        } else if interp.err_is_error(e) {
+            if safe_hidden_retried {
+                // The hidden-call's result is ignored by the C default
+                // handler; leave the state quiet (code forced TCL_OK).
+            } else if matches!(e, crate::error::Error::InvalidCommand { ref name } if name == "bgerror") {
                 let info = saved_info
                     .as_ref()
                     .map(|v| v.as_str().to_string())
                     .unwrap_or_default();
-                for (name, key, saved) in [
-                    ("::errorCode", "errorCode", saved_code),
-                    ("::errorInfo", "errorInfo", saved_info),
-                ] {
-                    match saved {
-                        Some(v) => {
-                            let _ = interp.set_var(name, v);
-                        }
-                        // Only what the failed lookup left behind: unsetting
-                        // a variable that never existed is itself an error,
-                        // and raises that errorCode.
-                        None => {
-                            if interp.global_has(key) {
-                                let _ = interp.unset_var(name);
-                            }
-                        }
-                    }
-                }
+                restore_saved(interp);
                 let _ = interp.host.console.write_stderr(&format!("{}\n", info));
             } else {
                 let _ = interp.host.console.write_stderr(&format!(

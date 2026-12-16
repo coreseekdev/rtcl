@@ -535,8 +535,9 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     } else if subindices && stride > 1 {
                         all_results.push(list.get(ui));
                     } else if stride > 1 {
-                        let end = (ui + stride as usize).min(list.len());
-                        all_results.extend(list.range(ui, end));
+                        let g0 = p as usize;
+                        let end = (g0 + stride as usize).min(list.len());
+                        all_results.extend(list.range(g0, end));
                     } else {
                         all_results.push(list.get(ui));
                     }
@@ -983,6 +984,9 @@ fn sort_compare(
                     }
                 },
                 Err(e) => {
+                    if interp.err_is_error(&e) {
+                        interp.err_exit_frame_raw("-compare command");
+                    }
                     st.error = Some(e);
                     return 0;
                 }
@@ -1275,7 +1279,14 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Build one SortElement per logical element, merging as we go: after the
     // loop, sublists[j] holds a sorted run of 2**j elements.
-    let mut arena: Vec<SortElement> = Vec::with_capacity(effective_len);
+    let mut arena: Vec<SortElement> = Vec::new();
+    if arena.try_reserve_exact(effective_len).is_err() {
+        super::list::set_error_code(interp, ec::TCL_MEMORY);
+        return Err(super::list::tcl_err(format!(
+            "no enough memory to proccess sort of {} items",
+            effective_len
+        )));
+    }
     let mut sublists: [Option<usize>; NUM_LISTS] = [None; NUM_LISTS];
 
     for i in 0..effective_len {

@@ -6,7 +6,7 @@
 
 use super::util::{has_ns_sep, is_array_element_name, split_array_ref};
 use super::vararena::{TableId, Var, VarFlags, VarRef};
-use super::{glob_match, tclhash, CallFrame, Interp, Rc, UpvarLink};
+use super::{glob_match, tclhash, CallFrame, Interp, UpvarLink};
 use crate::error::{Error, ErrorCode, Result};
 use crate::value::Value;
 use crate::interp::error_code as ec;
@@ -605,7 +605,7 @@ fn stack_ns_key<'b>(ns: &str, name: &str, buf: &'b mut [u8]) -> Option<&'b str> 
     buf[..base.len()].copy_from_slice(base.as_bytes());
     buf[base.len()..base.len() + 2].copy_from_slice(b"::");
     buf[base.len() + 2..len].copy_from_slice(name.as_bytes());
-    Some(std::str::from_utf8(&buf[..len]).expect("utf8 by construction"))
+    Some(unsafe { std::str::from_utf8_unchecked(&buf[..len]) })
 }
 
 /// Log a frame-table entry whose creation did not go through
@@ -705,12 +705,40 @@ pub(crate) fn is_type_conflict(err: &Error) -> bool {
 
 /// Canonical identity key for a variable location (scope-aware).
 fn stamp_key(loc: &VarLoc, syms: &std::cell::RefCell<perf_guard::StringArena>) -> String {
+    fn push_usize(s: &mut String, mut v: usize) {
+        if v == 0 {
+            s.push('0');
+            return;
+        }
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        while v > 0 {
+            i -= 1;
+            buf[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+        s.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+    }
     match loc {
-        VarLoc::Global(n) => format!("G:{}", n),
+        VarLoc::Global(n) => {
+            let mut s = String::with_capacity(2 + n.len());
+            s.push_str("G:");
+            s.push_str(n);
+            s
+        }
         // String content, NOT SymId index — the trace registration stamp
         // (call.rs traced vec) uses the name string, so the check must
         // use the same format or traces never fire.
-        VarLoc::Frame(i, n) => format!("F{}:{}", i, syms.borrow().get(*n)),
+        VarLoc::Frame(i, n) => {
+            let arena = syms.borrow();
+            let name = arena.get(*n);
+            let mut s = String::with_capacity(16 + name.len());
+            s.push('F');
+            push_usize(&mut s, *i);
+            s.push(':');
+            s.push_str(name);
+            s
+        }
     }
 }
 
@@ -1178,7 +1206,9 @@ impl Interp {
                 return false; // invalidate 后：全局是最新 → 名路径
             }
             if let Some(items) = cell.as_list_mut() {
-                items.push(value.clone());
+                let mut v = value.clone();
+                v.promote_if_region();
+                items.push(v);
                 return true;
             }
             return false; // string rep：名路径（严格解析错误归属）
@@ -1198,7 +1228,9 @@ impl Interp {
         let Some(items) = cell.as_list_mut() else {
             return false; // non-list rep: the strict parse owns the errors
         };
-        items.push(value.clone());
+        let mut v = value.clone();
+        v.promote_if_region();
+        items.push(v);
         true
     }
 
@@ -3854,6 +3886,12 @@ impl Interp {
         {
             return None;
         }
+        // A guard rejection in with_var_slot_res (constant) must not be
+        // retried through this link/qualified fallback arm: the command's
+        // generic path owns the can't-set error.
+        if self.is_const_marked(name) {
+            return None;
+        }
 
         // (0) Leading-`::` names are frame-independent: even inside a
         //     proc they address the global table (resolve_loc's
@@ -4244,6 +4282,7 @@ impl Interp {
                         whole,
                         elems,
                         false,
+                        None,
                     );
                     let _ = elem_trace_full;
                     Ok(())
@@ -4278,6 +4317,7 @@ impl Interp {
                         whole,
                         elems,
                         false,
+                        None,
                     );
                     let _ = elem_trace_full;
                     crate::interp::commands::list::set_error_code(
@@ -4947,6 +4987,7 @@ impl Interp {
             whole,
             elems,
             true,
+            Some(host_loc),
         )
     }
 
@@ -5084,6 +5125,7 @@ impl Interp {
             whole,
             elems,
             true,
+            None,
         )
     }
 
@@ -5102,7 +5144,7 @@ impl Interp {
             Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
-        self.fire_scripts(&stamp, base, elem, op, true, Some(name1), whole, elems, true)
+        self.fire_scripts(&stamp, base, elem, op, true, Some(name1), whole, elems, true, None)
     }
 
     /// Element-only fire：不触发整变量组（tclsh 整数组 unset 的逐元素
@@ -5122,7 +5164,7 @@ impl Interp {
             Some(set) => set.firing_scripts(elem_id, op),
             None => (Vec::new(), Vec::new()),
         };
-        self.fire_scripts(&stamp, base, Some(elem), op, false, None, Vec::new(), elems, true)
+        self.fire_scripts(&stamp, base, Some(elem), op, false, None, Vec::new(), elems, true, None)
     }
 
     /// 快照火（移除后）：整变量组 + 指定元素组，从已摘除的快照触发。
@@ -5152,6 +5194,7 @@ impl Interp {
             whole,
             elems,
             false,
+            None,
         )
     }
 
@@ -5379,6 +5422,32 @@ impl Interp {
         }
     }
 
+    fn trace_script_registered_loc(
+        &self,
+        host_loc: &VarLoc,
+        elem: Option<&str>,
+        op: &str,
+        whole_group: bool,
+        script: &str,
+    ) -> bool {
+        let elem_id = elem.and_then(|e| self.syms.borrow().lookup(e));
+        let Some(set) = self.trace_set_of_loc(host_loc) else {
+            return false;
+        };
+        if whole_group {
+            set.var
+                .iter()
+                .any(|t| t.script == script && t.ops.iter().any(|o| o == op))
+        } else {
+            elem_id.is_some_and(|e| {
+                set.elem_vec(e).is_some_and(|trs| {
+                    trs.iter()
+                        .any(|t| t.script == script && t.ops.iter().any(|o| o == op))
+                })
+            })
+        }
+    }
+
     /// 火循环（收集已完成）：守卫 + 组序 + 求值。整变量组先于元素组
     /// （A1E1，D-37⑦），组内 latest-first（T2 T1）；name1 缺省 = 裸基
     /// 名（元素 unset 全名形由调用方显式传，9.1 钉形）。
@@ -5393,6 +5462,7 @@ impl Interp {
         whole: Vec<String>,
         elems: Vec<String>,
         live: bool,
+        host_loc: Option<&VarLoc>,
     ) -> Result<bool> {
         // 重入守卫按 (变量, 元素, op) 精确：tclsh 在同一 Var 的读/写
         // trace 活跃期间仍允许 unset trace（trace-16.x 钉形：read/write
@@ -5401,16 +5471,15 @@ impl Interp {
         // 回调里读同变量不再触发 read trace），unset 独立（read/write
         // 回调可 unset——trace-16.x）。
         let guard = match op {
-            "read" | "write" => match elem {
-                Some(e) => format!("V\x00{}\x00{}", stamp, e),
-                None => format!("V\x00{}", stamp),
-            },
+            "read" | "write" => {
+                super::trace_invoke::GuardKey::new(b'V', stamp, elem, None)
+            }
             _ => match elem {
-                Some(e) => format!("E\x00{}\x00{}\x00{}", stamp, e, op),
-                None => format!("W\x00{}\x00{}", stamp, op),
+                Some(e) => super::trace_invoke::GuardKey::new(b'E', stamp, Some(e), Some(op)),
+                None => super::trace_invoke::GuardKey::new(b'W', stamp, None, Some(op)),
             },
         };
-        if !self.trace.trace_guards.enter(&guard) {
+        if !self.trace.trace_guards.enter_key(&guard) {
             return Ok(false);
         }
         let whole: Vec<String> = if include_whole { whole } else { Vec::new() };
@@ -5420,7 +5489,6 @@ impl Interp {
         // override：元素 unset 的全名形（ta(k)/::ta(k)——unset 写下的名
         // 字，9.1 钉形）；缺省 = 裸基名。
         let n1 = name1.unwrap_or(base);
-        let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         // 守卫位恒撤（旧形：fire_traces_inner 的 Result 原样回传，守卫
         // 在外层摘）——回调出错也不得把 VAR_TRACE_ACTIVE 留在场（留场
         // 即永久哑火：trace-5.6→5.8 序列实证）。
@@ -5446,8 +5514,14 @@ impl Interp {
                 // 的后续记录不再调用（trace-13.1：5 与 1 仍火，2/3/4
                 // 被 delTraces 摘除即哑）。快照火（unset 等记录已整体
                 // 摘除）不查。
-                if live && !self.trace_script_registered(base, elem, op, group, &s) {
-                    continue;
+                if live {
+                    let registered = match host_loc {
+                        Some(hl) => self.trace_script_registered_loc(hl, elem, op, group, &s),
+                        None => self.trace_script_registered(base, elem, op, group, &s),
+                    };
+                    if !registered {
+                        continue;
+                    }
                 }
 // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
                 let cmd = crate::interp::trace_invoke::compose_callback(
@@ -5484,7 +5558,7 @@ impl Interp {
             Ok(fired)
         };
         let result = run();
-        self.trace.trace_guards.leave(&guard);
+        self.trace.trace_guards.leave_key(&guard);
         self.end_variable_trace_envelope(envelope);
         result
     }

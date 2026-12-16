@@ -284,7 +284,7 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     // （tclns 钉形：枚举 InitAutoPath 在 prefix 前 = 头插链里
     // InitAutoPath 是后插入者）。
     CmdEntry { name: "::tcl::prefix", func: misc::cmd_tcl_prefix, cat: Standard, cmd_id: None, usage: "subcommand ?arg ...?", help: "Prefix matching utilities" },
-    CmdEntry { name: "::tcl::InitAutoPath", func: misc::cmd_tcl_init_auto_path, cat: Standard, cmd_id: None, usage: "?dir?", help: "Bootstrap auto_path augmentation" },
+    CmdEntry { name: "::tcl::InitAutoPath", func: misc::cmd_tcl_init_auto_path, cat: Standard, cmd_id: None, usage: "", help: "Bootstrap auto_path augmentation" },
     CmdEntry { name: "::tcl::Bgerror", func: misc::cmd_tcl_bgerror, cat: Standard, cmd_id: None, usage: "msg options", help: "Default background error handler" },
     // ::tcl::unsupported::assemble — tclsh 8.6's bytecode assembler
     // (assemble-52.1 exception-range pattern; stack-machine interpreter).
@@ -460,7 +460,7 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let invoked = args[0].as_str();
     let lookup_key = if invoked.starts_with("::") {
         invoked.to_string()
-    } else if invoked.contains("::") {
+    } else if super::util::has_double_colon(invoked) {
         format!("::{}", invoked)
     } else {
         let cur = interp.syms.borrow().get(interp.current_namespace).to_string();
@@ -627,6 +627,7 @@ static MATHFUNC_EXPORTS: &[&str] = &[
 ];
 
 /// Test/metadata view of the namespace-split roster (single source check).
+#[allow(dead_code)]
 pub(crate) fn ns_split_families() -> &'static [(&'static str, &'static [&'static str])] {
     CMD_TABLE_NS_SPLIT_PARTS.1
 }

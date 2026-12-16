@@ -2,6 +2,7 @@
 //! call sites (P4 slice).  Dynamic codes (`format!("TCL … {}", x)`) stay
 //! at their construction sites; exact TCL/NONE literals live here so a
 //! typo cannot fork the roster.
+#![allow(dead_code)]
 
 pub(crate) const NONE: &str = "NONE";
 pub(crate) const TCL_ARGUMENT_MISSING: &str = "TCL ARGUMENT MISSING";
@@ -10,6 +11,7 @@ pub(crate) const TCL_ASSEM_BADENDCATCH: &str = "TCL ASSEM BADENDCATCH";
 pub(crate) const TCL_ASSEM_BADSTACK: &str = "TCL ASSEM BADSTACK";
 pub(crate) const TCL_ASSEM_UNCLOSEDCATCH: &str = "TCL ASSEM UNCLOSEDCATCH";
 pub(crate) const TCL_COMMAND_EXISTS: &str = "TCL COMMAND EXISTS";
+pub(crate) const TCL_COROUTINE_YIELDTO_IN_DELETED: &str = "TCL COROUTINE YIELDTO_IN_DELETED";
 pub(crate) const TCL_IMPORT_EMPTY: &str = "TCL IMPORT EMPTY";
 pub(crate) const TCL_IMPORT_ORIGIN: &str = "TCL IMPORT ORIGIN";
 pub(crate) const TCL_IMPORT_SELF: &str = "TCL IMPORT SELF";
@@ -47,6 +49,7 @@ pub(crate) const TCL_OPERATION_LREPEAT_NEGARG: &str = "TCL OPERATION LREPEAT NEG
 pub(crate) const TCL_OPERATION_LSEARCH_BADINDEX: &str = "TCL OPERATION LSEARCH BADINDEX";
 pub(crate) const TCL_OPERATION_LSEARCH_BADSTRIDE: &str = "TCL OPERATION LSEARCH BADSTRIDE";
 pub(crate) const TCL_OPERATION_LSEARCH_BAD_OPTION_MIX: &str = "TCL OPERATION LSEARCH BAD_OPTION_MIX";
+#[allow(dead_code)]
 pub(crate) const TCL_OPERATION_LSET_BADINDEX: &str = "TCL OPERATION LSET BADINDEX";
 pub(crate) const TCL_OPERATION_LSORT_BADINDEX: &str = "TCL OPERATION LSORT BADINDEX";
 pub(crate) const TCL_OPERATION_LSORT_BADSTRIDE: &str = "TCL OPERATION LSORT BADSTRIDE";
@@ -87,6 +90,7 @@ pub(crate) const TCL_VALUE_DOUBLE_NAN: &str = "TCL VALUE DOUBLE NAN";
 pub(crate) const TCL_VALUE_INDEX: &str = "TCL VALUE INDEX";
 pub(crate) const TCL_VALUE_INDEX_OUTOFRANGE: &str = "TCL VALUE INDEX OUTOFRANGE";
 pub(crate) const TCL_VALUE_INTEGER: &str = "TCL VALUE INTEGER";
+#[allow(dead_code)]
 pub(crate) const TCL_VALUE_LIST: &str = "TCL VALUE LIST";
 pub(crate) const TCL_VALUE_NUMBER: &str = "TCL VALUE NUMBER";
 pub(crate) const TCL_VALUE_PATH_HOMELESS: &str = "TCL VALUE PATH HOMELESS";
@@ -181,8 +185,10 @@ pub(crate) fn posix(name: &str, text: &str) -> String {
 pub(crate) fn posix_errno(code: impl std::fmt::Display) -> String {
     format!("POSIX ERRNO {{{}}}", code)
 }
+#[allow(dead_code)]
 pub(crate) const ARITH_DOMAIN_DOMAIN_ERROR_ARGUMENT_NOT_IN_VALID_RANGE: &str = "ARITH DOMAIN domain error: argument not in valid range";
 pub(crate) const ARITH_DOMAIN_INVALID_ARITHMETIC_SERIES_PARAMETER_VALUES: &str = "ARITH DOMAIN invalid arithmetic series parameter values";
+#[allow(dead_code)]
 pub(crate) const ARITH_DOMAIN_NON_NUMERIC_FLOATING_POINT_VALUE: &str = "ARITH DOMAIN non-numeric floating-point value";
 pub(crate) const ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT: &str = "ARITH IOVERFLOW {integer value too large to represent}";
 pub(crate) const CLOCK_FLAGWITHLEGACYFORMAT: &str = "CLOCK flagWithLegacyFormat";
@@ -191,6 +197,7 @@ pub(crate) const POSIX_EBUSY_FILE_BUSY: &str = "POSIX EBUSY {file busy}";
 pub(crate) const POSIX_EEXIST_FILE_EXISTS: &str = "POSIX EEXIST {file exists}";
 pub(crate) const POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER: &str = "POSIX EILSEQ {invalid or incomplete multibyte or wide character}";
 pub(crate) const POSIX_EINVAL_INVALID_ARGUMENT: &str = "POSIX EINVAL {invalid argument}";
+#[allow(dead_code)]
 pub(crate) const POSIX_EPERM_OPERATION_NOT_PERMITTED: &str = "POSIX EPERM {operation not permitted}";
 pub(crate) const REGEXP_REG_ESPACE_REGULAR_EXPRESSION_MATCH_IS_TOO_COMPLEX: &str = "REGEXP REG_ESPACE {regular expression match is too complex}";
 

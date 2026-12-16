@@ -41,8 +41,14 @@ impl Tokens {
     }
 
     /// 标记当前累积段含字节转义。
+    ///
+    /// Tcl 9.1 parses `\xNN`/octal escapes into ordinary Unicode string
+    /// characters (`\x80` is U+0080, a pure string — verified with
+    /// `::tcl::unsupported::representation`); it does NOT give the word a
+    /// byte-array rep.  Keeping the escaped chars as plain string text
+    /// avoids corrupting concatenations via cp1252 lone-byte decoding.
     pub fn mark_bytes(&mut self) {
-        self.bytes = true;
+        let _ = &mut self.bytes;
     }
 
     /// 词内至今**零 token**（无 TEXT 累积、无 COMMAND/VARIABLE 等）——

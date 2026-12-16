@@ -72,8 +72,6 @@ struct FastCtx {
     nslots: u32,
     /// slot → name handle（lazy-flush 逆查；param_slot 的反转）。
     slot_names: Vec<i32>,
-    /// 字节码 locals 槽 → fast 槽（foreach 循环变量定向 resync 用）。
-    slot_of_local: rustc_hash::FxHashMap<u32, u32>,
     /// foreach info → [(fast_slot, name_h)]（循环变量定向 resync 表；
     /// 无 fast 槽的循环变量不在表内——其读取走宿主路由）。
     foreach_var_handles: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>>,
@@ -587,7 +585,6 @@ pub(crate) fn emit_unit_bodies(
                 nparams: np as u32,
                 nslots: nvars as u32,
                 slot_names: slot_names.clone(),
-                slot_of_local,
                 foreach_var_handles,
                 var_names: vnh,
                 tmp64: nv + 3 + 2 * nf,
@@ -1365,11 +1362,6 @@ fn st8(f: &mut Function, off: u32, val: i32) {
     f.instruction(&Instruction::I32Const(val));
     f.instruction(&Instruction::I32Store8(MemArg { offset: off as u64, align: 0, memory_index: 0 }));
 }
-/// i32 常量入栈（地址计算用）。
-fn f_const(f: &mut Function, v: i32) {
-    f.instruction(&Instruction::I32Const(v));
-}
-
 fn ld64(f: &mut Function, off: u32) {
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::I64Load(MemArg { offset: off as u64, align: 3, memory_index: 0 }));
@@ -1407,14 +1399,6 @@ fn ret_fast_sentinel(f: &mut Function, rc: i32) {
     f.instruction(&Instruction::I64Const(abi::ERR_SENTINEL));
     f.instruction(&Instruction::I32Const(rc));
     f.instruction(&Instruction::Return);
-}
-
-/// fast 模式出口：depth--（fast_depth global）后按模式返回。
-fn fast_depth_dec(f: &mut Function) {
-    f.instruction(&Instruction::GlobalGet(5));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::GlobalSet(5));
 }
 
 /// `rtcl.fail(id)` → i32 kind；kind==0（纯错误）→ return TCL_ERROR。

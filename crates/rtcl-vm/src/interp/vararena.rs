@@ -426,6 +426,7 @@ impl Var {
 
     /// 链接 Var（C1）：条目携带链接记录（oracle `TclIsVarLink`）。
     #[inline]
+    #[allow(dead_code)]
     pub(crate) fn is_link(&self) -> bool {
         self.link.is_some()
     }

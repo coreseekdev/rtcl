@@ -173,13 +173,301 @@ pub fn parse_float_str(s: &str) -> Option<f64> {
     match &scan.payload {
         NumPayload::Float { .. } => {
             let text = float_text_from(s, scan.stop, &scan.payload, scan.neg)?;
-            text.parse().ok()
+            let f: f64 = text.parse().ok()?;
+            Some(tcl_underflow_parse(&text, f, scan.neg))
         }
         // Integer forms coerce to floats: `"0x10" + 0.5` is 16.5.
         NumPayload::Int { radix, run } => {
             int_span_to_f64(s, scan.neg, *radix, *run, scan.stop)
         }
     }
+}
+
+/// Replicate tclStrToD.c's MakeHighPrecisionDouble near underflow: for
+/// exact decimal values below the smallest subnormal, Tcl starts from the
+/// clamped `tiny` value and runs RefineApproximation twice with exact
+/// big-integer arithmetic.  Its double-precision correction quotient has a
+/// narrow rounding boundary around half the smallest subnormal, which
+/// intentionally matches Tcl's `expr` tests (2.4703282292062327e-324
+/// rounds up to 5e-324 while 2.47032822920623e-324 rounds to 0).  Normal
+/// values keep Rust's correctly-rounded parse.
+fn tcl_underflow_parse(text: &str, normal: f64, neg: bool) -> f64 {
+    if normal != 0.0 {
+        return normal;
+    }
+    let Some((sig, exp10)) = tcl_decimal_parts(text) else {
+        return normal;
+    };
+    if sig.is_zero() {
+        return normal;
+    }
+    // Decimal magnitude order: value in [10^(order-1), 10^order).
+    let digits = sig.to_str_radix(10).len() as i64;
+    let order = digits + exp10 as i64;
+    if order < -326 {
+        return if neg { -0.0 } else { 0.0 };
+    }
+    if exp10 >= 0 {
+        return normal;
+    }
+    let neg_exp = (-exp10) as u32;
+    if neg_exp > 5000 {
+        return normal;
+    }
+    // value < tiny == 2^-1074  <=>  sig * 2^1074 < 10^(-exp10)
+    let ten_pow = pow_big(10, neg_exp);
+    let lhs = sig.clone() << 1074usize;
+    if lhs >= ten_pow {
+        return normal;
+    }
+    let tiny = safe_ldexp_f64(1.0, -1021 - 53);
+    let mut a = refine_approx(tiny, &sig, exp10);
+    a = refine_approx(a, &sig, exp10);
+    if neg { -a } else { a }
+}
+
+fn tcl_decimal_parts(text: &str) -> Option<(BigInt, i32)> {
+    let mut s = text;
+    if let Some(r) = s.strip_prefix('-') {
+        s = r;
+    } else if let Some(r) = s.strip_prefix('+') {
+        s = r;
+    }
+    let (mant, exp_str) = match s.find(['e', 'E']) {
+        Some(i) => (&s[..i], &s[i + 1..]),
+        None => (s, "0"),
+    };
+    let mut exp10: i64 = exp_str.parse().ok()?;
+    let mut digits = String::new();
+    let mut frac: i64 = 0;
+    let mut seen_dot = false;
+    for c in mant.chars() {
+        match c {
+            '.' => seen_dot = true,
+            d if d.is_ascii_digit() => {
+                digits.push(d);
+                if seen_dot {
+                    frac += 1;
+                }
+            }
+            _ => return None,
+        }
+    }
+    exp10 = exp10.checked_sub(frac)?;
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some((BigInt::zero(), 0));
+    }
+    let exp_i32 = if exp10 > i32::MAX as i64 {
+        i32::MAX
+    } else if exp10 < i32::MIN as i64 {
+        i32::MIN
+    } else {
+        exp10 as i32
+    };
+    let sig = BigInt::parse_bytes(trimmed.as_bytes(), 10)?;
+    Some((sig, exp_i32))
+}
+
+fn pow_big(base: u32, mut exp: u32) -> BigInt {
+    let mut b = BigInt::from(base);
+    let mut r = BigInt::from(1u8);
+    while exp > 0 {
+        if exp & 1 == 1 {
+            r *= &b;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            b = &b * &b;
+        }
+    }
+    r
+}
+
+fn tcl_pow2(exp: i32) -> f64 {
+    if exp >= -1022 && exp <= 1023 {
+        f64::from_bits(((exp + 1023) as u64) << 52)
+    } else if exp > 1023 {
+        f64::INFINITY
+    } else if exp < -1074 {
+        0.0
+    } else {
+        f64::from_bits(1u64 << (exp + 1074))
+    }
+}
+
+fn ldexp_f64(x: f64, exp: i32) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    x * tcl_pow2(exp)
+}
+
+fn safe_ldexp_f64(fract: f64, expt: i32) -> f64 {
+    let minexpt = -1021;
+    if expt < minexpt {
+        let a = ldexp_f64(fract, expt - 53 - minexpt);
+        let b = ldexp_f64(1.0, 53 + minexpt);
+        a * b
+    } else {
+        ldexp_f64(fract, expt)
+    }
+}
+
+fn frexp_f64(x: f64) -> (f64, i32) {
+    if x == 0.0 {
+        return (0.0, 0);
+    }
+    let bits = x.to_bits();
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    let mant = bits & ((1u64 << 52) - 1);
+    if raw_exp != 0 {
+        (
+            f64::from_bits(mant | (1022u64 << 52)),
+            raw_exp - 1022,
+        )
+    } else {
+        // Subnormal: normalize mantissa manually.
+        let p = 63 - mant.leading_zeros() as i32; // highest set bit index (0..51)
+        let frac = ldexp_f64(mant as f64, -(p + 1));
+        (frac, p + 1 - 1074)
+    }
+}
+
+fn trunc_shr(x: &BigInt, sh: usize) -> BigInt {
+    if x.is_negative() {
+        -((-x) >> sh)
+    } else {
+        x >> sh
+    }
+}
+
+fn tcl_bignum_to_double(a: &BigInt) -> f64 {
+    if a.is_zero() {
+        return 0.0;
+    }
+    let neg = a.is_negative();
+    let mag = a.abs();
+    let bits = mag.bits() as i64;
+    if bits > 1024 {
+        return if neg { -f64::INFINITY } else { f64::INFINITY };
+    }
+    let shift = 53 - bits;
+    let b: BigInt;
+    if shift == 0 {
+        b = mag;
+    } else if shift > 0 {
+        b = mag << (shift as usize);
+    } else {
+        let k = (-shift) as usize;
+        let one = BigInt::from(1u8);
+        let low_mask = (&one << k) - &one;
+        let tie_val = &one << (k - 1);
+        if (&mag & &low_mask) == tie_val {
+            let mut q = mag >> k;
+            if (&q & &one) != BigInt::zero() {
+                q += &one;
+            }
+            b = q;
+        } else {
+            let mut q = mag >> (k - 1);
+            q += &one;
+            q >>= 1usize;
+            b = q;
+        }
+    }
+    let bf = b.to_f64().unwrap_or(f64::INFINITY);
+    let r = ldexp_f64(bf, (bits - 53) as i32);
+    if neg { -r } else { r }
+}
+
+fn refine_approx(approx: f64, sig: &BigInt, exponent: i32) -> f64 {
+    if approx == f64::INFINITY {
+        return approx;
+    }
+    let (frac, bin_exp) = if approx == 0.0 {
+        (0.0, 0)
+    } else {
+        frexp_f64(approx)
+    };
+    let i = 53 - bin_exp;
+    let mut m2 = if i < 0 { 0 } else { i };
+    let m5 = if exponent > 0 { 0 } else { -exponent };
+    if m5 - 1 > m2 {
+        m2 = m5 - 1;
+    }
+    let p5 = pow_big(5, m5 as u32);
+    let two_mv = if approx == 0.0 {
+        BigInt::zero()
+    } else {
+        let m = ldexp_f64(frac, 53) as u64;
+        let mut v = BigInt::from(m) * &p5;
+        let sh = bin_exp + m2 - 52;
+        if sh >= 0 {
+            v <<= sh as usize;
+        } else {
+            v >>= (-sh) as usize;
+        }
+        v
+    };
+    let p5e = m5 + exponent;
+    let mut two_md = if p5e > 0 {
+        sig * pow_big(5, p5e as u32)
+    } else if p5e == 0 {
+        sig.clone()
+    } else {
+        // Should not happen for valid exponent, but keep exact division.
+        sig / pow_big(5, (-p5e) as u32)
+    };
+    let sh2 = m2 + exponent + 1;
+    if sh2 >= 0 {
+        two_md <<= sh2 as usize;
+    } else {
+        two_md >>= (-sh2) as usize;
+    }
+    two_md -= &two_mv;
+    let scale = bin_exp - 53 - 1;
+    let mut two_mv2 = p5;
+    let mult = m2 + scale + 1;
+    if mult > 0 {
+        two_mv2 <<= mult as usize;
+    } else if mult < 0 {
+        two_mv2 >>= (-mult) as usize;
+    }
+    let abs_md = two_md.abs();
+    let ord = abs_md.cmp(&two_mv2);
+    if ord == std::cmp::Ordering::Less {
+        return approx;
+    }
+    if ord == std::cmp::Ordering::Equal {
+        let sw = if approx == 0.0 {
+            0
+        } else {
+            let (f2, _) = frexp_f64(approx);
+            ldexp_f64(f2, 53) as i64
+        };
+        if sw & 1 == 0 {
+            return approx;
+        }
+    }
+    let shift = two_mv2.bits() as i64 - 53 - 1;
+    if shift > 0 {
+        let sh = shift as usize;
+        two_mv2 >>= sh;
+        two_md = trunc_shr(&two_md, sh);
+    }
+    let num = tcl_bignum_to_double(&two_md);
+    let den = tcl_bignum_to_double(&two_mv2);
+    let quot = safe_ldexp_f64(num / den, scale);
+    let minincr = safe_ldexp_f64(1.0, bin_exp - 53);
+    let quot = if quot < 0.0 && quot > -minincr {
+        -minincr
+    } else if quot > 0.0 && quot < minincr {
+        minincr
+    } else {
+        quot
+    };
+    approx + quot
 }
 
 /// The 9.1 Tcl number grammar scanner — the acceptPoint mirror of

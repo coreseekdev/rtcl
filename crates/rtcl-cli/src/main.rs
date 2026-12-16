@@ -8,7 +8,7 @@ use rtcl_core::{Interp, Error, Value};
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Config, EditMode, Editor};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 mod repl;
 
@@ -273,6 +273,7 @@ fn run_main_loop(
     // auto_index（init.tcl 交互装载面——文件模式不建，见
     // seed_interactive_auto_index）。
     interp.seed_interactive_auto_index();
+    interp.lock_std_channel_encodings();
 
     let bin_s = bin_path.to_string();
     interp.set_argv0(&bin_s);

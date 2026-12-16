@@ -100,15 +100,23 @@ fn compose(s: Vec<char>) -> String {
     let mut last_class = ccc_of(s[0] as u32);
     for &c in &s[1..] {
         let cp = c as u32;
-        // Hangul 算法式组合（L+V、LV+T）
+        let cc = ccc_of(cp);
+        // Hangul 算法式组合（L+V、LV+T）——同样受 blocked 规则约束：
+        // 起始 L 与 V 之间夹有非零组合类字符（如 0334）时不得跨过它
+        // 组合（V/T 的 CCC=0，阻塞判据即 last_class == 0）。
         let l_range = L_BASE..L_BASE + L_COUNT;
         let v_range = V_BASE..V_BASE + V_COUNT;
         let s_range = S_BASE..S_BASE + S_COUNT;
         let last_cp = starter_char as u32;
-        let composed_hangul: Option<char> = if l_range.contains(&last_cp) && v_range.contains(&cp) {
+        let hangul_unblocked = last_class == 0 || last_class < cc;
+        let composed_hangul: Option<char> = if hangul_unblocked
+            && l_range.contains(&last_cp)
+            && v_range.contains(&cp)
+        {
             let s_index = (last_cp - L_BASE) * V_COUNT + (cp - V_BASE);
             char::from_u32(S_BASE + s_index * T_COUNT)
-        } else if s_range.contains(&last_cp)
+        } else if hangul_unblocked
+            && s_range.contains(&last_cp)
             && (last_cp - S_BASE) % T_COUNT == 0
             && (T_BASE + 1..T_BASE + T_COUNT).contains(&cp)
         {
@@ -121,7 +129,6 @@ fn compose(s: Vec<char>) -> String {
             starter_char = h;
             continue;
         }
-        let cc = ccc_of(cp);
         let pair = COMPOSE
             .binary_search_by(|&(a, b, _)| (a, b).cmp(&(starter_char as u32, cp)))
             .ok()
@@ -146,6 +153,32 @@ fn compose(s: Vec<char>) -> String {
 
 /// 归一化入口：`unicode tonf<N>` 四形态。
 pub fn normalize(s: &str, form: NormalizeForm) -> String {
+    if s.is_ascii() {
+        return s.to_string();
+    }
+    // Single code point with no decomposition for the requested form is
+    // already canonical/compatibility-normalized (Hangul excluded).
+    {
+        let mut it = s.chars();
+        if let (Some(c), None) = (it.next(), it.next()) {
+            let cp = c as u32;
+            let hangul = (S_BASE..S_BASE + S_COUNT).contains(&cp);
+            if !hangul {
+                let decomposed = match form {
+                    NormalizeForm::Nfc | NormalizeForm::Nfd => {
+                        binary_get(DECOMP_NFD, cp).is_some()
+                    }
+                    NormalizeForm::Nfkc | NormalizeForm::Nfkd => {
+                        binary_get(DECOMP_NFD, cp).is_some()
+                            || binary_get(DECOMP_NFKD, cp).is_some()
+                    }
+                };
+                if !decomposed {
+                    return s.to_string();
+                }
+            }
+        }
+    }
     match form {
         NormalizeForm::Nfc => compose(decompose(s, false)),
         NormalizeForm::Nfd => {
@@ -196,6 +229,11 @@ mod tests {
         assert_eq!(normalize("\u{1100}\u{1161}", NormalizeForm::Nfc), "\u{ac00}");
         // combining order（a + ogonek + acute → ą́）
         assert_eq!(normalize("a\u{328}\u{301}", NormalizeForm::Nfc), "\u{105}\u{301}");
+        // Hangul L+V across an intervening combining mark must not compose.
+        assert_eq!(
+            normalize("\u{1100}\u{334}\u{1161}", NormalizeForm::Nfc),
+            "\u{1100}\u{334}\u{1161}"
+        );
         assert_eq!(normalize("", NormalizeForm::Nfc), "");
     }
 }

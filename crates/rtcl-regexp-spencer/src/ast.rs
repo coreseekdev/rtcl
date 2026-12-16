@@ -1244,3 +1244,29 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
     }
     true
 }
+
+/// Count distinct literal characters in an AST (`MAX_COLOR` backing: Tcl's
+/// colormap allocates a color per distinct literal-class character).
+pub fn distinct_char_literals(n: &Node) -> usize {
+    fn walk(n: &Node, set: &mut std::collections::HashSet<u32>) {
+        use NodeKind::*;
+        match &n.kind {
+            Char(c) => {
+                set.insert(*c);
+            }
+            Concat(parts) | Alt(parts) => {
+                for p in parts {
+                    walk(p, set);
+                }
+            }
+            Repeat { node, .. }
+            | Capture { node, .. }
+            | NoRecord(node)
+            | Look { node, .. } => walk(node, set),
+            Empty | Class(_) | Assert(_) | Backref { .. } => {}
+        }
+    }
+    let mut set = std::collections::HashSet::new();
+    walk(n, &mut set);
+    set.len()
+}

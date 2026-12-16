@@ -923,7 +923,9 @@ fn scan_variable(e: &[u8], dollar: usize) -> Result<usize, ScanErr> {
         return Err(("invalid character \"$\"".to_string(), dollar, 1));
     }
     if e[i] == b'{' {
-        let closed = scan_braced(e, i)?;
+        let closed = scan::skip_braced(e, i, "missing close-brace for variable name")
+            .map_err(scan_fail_err)?
+            - 1;
         return Ok(closed + 1);
     }
     while i < e.len()
@@ -1015,9 +1017,16 @@ pub fn parsing_frame(expr: &str) -> String {
     if b.len() < LIMIT {
         format!("    (parsing expression \"{}\")", String::from_utf8_lossy(b))
     } else {
+        // Do not cut a UTF-8 sequence in half: Tcl backs up to the
+        // previous character boundary (one extra replacement char
+        // otherwise appears in the excerpt).
+        let mut cut = HEAD.min(b.len());
+        while cut > 0 && !expr.is_char_boundary(cut) {
+            cut -= 1;
+        }
         format!(
             "    (parsing expression \"{}...\")",
-            String::from_utf8_lossy(&b[..HEAD])
+            String::from_utf8_lossy(&b[..cut])
         )
     }
 }

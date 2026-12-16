@@ -85,6 +85,24 @@ pub(crate) fn has_ns_sep(name: &str) -> bool {
     base.as_bytes().windows(2).any(|w| w == b"::")
 }
 
+/// Full-name `::` probe for command names (`str::contains("::")` without
+/// the pattern-searcher setup; dispatch asks this of every command word).
+#[inline]
+pub(crate) fn has_double_colon(name: &str) -> bool {
+    let b = name.as_bytes();
+    if b.len() < 2 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == b':' && b[i + 1] == b':' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Byte offset of the LAST `::` in `name` — `str::rfind("::")` without
 /// the substring-searcher setup (`ns_of_qualified` probes every proc
 /// call, and bare names like "fib" paid StrSearcher::new + a reverse
@@ -100,6 +118,15 @@ pub(crate) fn rfind_ns_sep(name: &str) -> Option<usize> {
 /// where `]` at any member position fails, `-` always starts a range, ranges
 /// match symmetrically, and backslash is not special inside classes.
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    // Fast exits for the overwhelmingly common shapes: a metacharacter-free
+    // pattern is an exact comparison, and pure-ASCII inputs match byte-wise
+    // (no UTF-8 -> char-vector conversion per call).
+    if !pattern.bytes().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) {
+        return pattern == text;
+    }
+    if pattern.is_ascii() && text.is_ascii() {
+        return glob_match_bytes(pattern.as_bytes(), text.as_bytes());
+    }
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
 
@@ -194,6 +221,97 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     }
 
     match_helper(&pattern, 0, &text, 0)
+}
+
+/// Byte-wise glob matcher for pure-ASCII pattern/text (UTF-8 bytes equal
+/// code points and their order matches `char` order there).
+fn glob_match_bytes(p: &[u8], t: &[u8]) -> bool {
+    fn match_helper(p: &[u8], mut pi: usize, t: &[u8], mut ti: usize) -> bool {
+        loop {
+            if pi == p.len() {
+                return ti == t.len();
+            }
+            let c = p[pi];
+            if ti == t.len() && c != b'*' {
+                return false;
+            }
+            match c {
+                b'*' => {
+                    pi += 1;
+                    while pi < p.len() && p[pi] == b'*' {
+                        pi += 1;
+                    }
+                    if pi == p.len() {
+                        return true;
+                    }
+                    let mut k = ti;
+                    loop {
+                        if match_helper(p, pi, t, k) {
+                            return true;
+                        }
+                        if k == t.len() {
+                            return false;
+                        }
+                        k += 1;
+                    }
+                }
+                b'?' => {
+                    pi += 1;
+                    ti += 1;
+                }
+                b'[' => {
+                    let ch1 = t[ti];
+                    ti += 1;
+                    pi += 1;
+                    loop {
+                        if pi >= p.len() || p[pi] == b']' {
+                            return false;
+                        }
+                        let start = p[pi];
+                        pi += 1;
+                        if pi < p.len() && p[pi] == b'-' {
+                            pi += 1;
+                            if pi >= p.len() {
+                                return false;
+                            }
+                            let end = p[pi];
+                            pi += 1;
+                            if (start <= ch1 && ch1 <= end) || (end <= ch1 && ch1 <= start) {
+                                break;
+                            }
+                        } else if start == ch1 {
+                            break;
+                        }
+                    }
+                    while pi < p.len() && p[pi] != b']' {
+                        pi += 1;
+                    }
+                    if pi < p.len() {
+                        pi += 1;
+                    }
+                }
+                b'\\' => {
+                    pi += 1;
+                    if pi == p.len() {
+                        return false;
+                    }
+                    if p[pi] != t[ti] {
+                        return false;
+                    }
+                    pi += 1;
+                    ti += 1;
+                }
+                _ => {
+                    if p[pi] != t[ti] {
+                        return false;
+                    }
+                    pi += 1;
+                    ti += 1;
+                }
+            }
+        }
+    }
+    match_helper(p, 0, t, 0)
 }
 
 

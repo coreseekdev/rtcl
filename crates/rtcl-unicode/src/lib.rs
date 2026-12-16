@@ -807,6 +807,13 @@ const SURROGATE_BRIDGE_BASE: u32 = 0xF0000 - 0xD800;
 pub fn surrogate_to_internal(cp: u32) -> char {
     if (0xD800..0xE000).contains(&cp) {
         char::from_u32(cp + SURROGATE_BRIDGE_BASE).unwrap_or('\u{FFFD}')
+    } else if (0xF0000..0xF0800).contains(&cp) {
+        // Rust `char` cannot hold lone surrogates; the bridge occupies
+        // 0xF0000..0xF07FF.  Real supplementary-PUA code points in that
+        // range are aliased to the inert BMP-PUA block 0xE000..0xE7FF so
+        // a genuine U+F0000 is not mistaken for a lone surrogate by the
+        // normalization/scan/encoding boundaries.
+        char::from_u32(cp - 0xF0000 + 0xE000).unwrap_or('\u{FFFD}')
     } else {
         char::from_u32(cp).unwrap_or('\u{FFFD}')
     }
@@ -824,6 +831,23 @@ pub fn surrogate_from_internal(c: char) -> Option<u32> {
         Some(cp - SURROGATE_BRIDGE_BASE)
     } else {
         None
+    }
+}
+
+/// Internal char → external Tcl code point: lone-surrogate bridge maps
+/// back to U+D800..U+DFFF, the shifted real-PUA alias block
+/// 0x10F000..0x10F7FF maps back to U+F0000..U+F07FF, everything else is
+/// itself.  Use this at encoding/scan/output boundaries; use
+/// [`surrogate_from_internal`] when asking "is this a lone surrogate?".
+#[inline]
+pub fn internal_to_external_cp(c: char) -> u32 {
+    let cp = c as u32;
+    if (0xF0000..0xF0800).contains(&cp) {
+        cp - SURROGATE_BRIDGE_BASE
+    } else if (0xE000..0xE800).contains(&cp) {
+        cp - 0xE000 + 0xF0000
+    } else {
+        cp
     }
 }
 #[cfg(test)]
@@ -884,6 +908,12 @@ mod tests {
         assert_eq!(surrogate_to_internal(0x1F602) as u32, 0x1F602);
         assert_eq!(surrogate_from_internal('\u{FFFD}'), None);
         assert_eq!(surrogate_from_internal('\u{F0800}'), None);
+        // Real supplementary PUA in the bridge block is shifted clear of
+        // the bridge and must not decode as a surrogate.
+        let real = surrogate_to_internal(0xF0000);
+        assert_eq!(real as u32, 0xE000);
+        assert_eq!(internal_to_external_cp(real), 0xF0000);
+        assert_eq!(surrogate_from_internal(real), None);
         assert_eq!(surrogate_from_internal('\u{D7FF}'), None);
     }
 }

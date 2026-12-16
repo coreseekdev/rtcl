@@ -92,7 +92,9 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // semantics, matching the unit the compiler would have built.
     // inline_shape 不含 lexical_body：顶层脚本里字面体同样"内联"（无
     // 体帧），动态体则派发（`("while" body line N)` + invoker 帧）。
-    let inline_shape = interp.word_is_plain_literal(1, test)
+    let inline_shape = (interp.word_is_plain_literal(0, "while")
+            || interp.word_is_plain_literal(0, "::while"))
+        && interp.word_is_plain_literal(1, test)
         && interp.body_would_compile(2, body.as_str());
     // 步骤 6b：catch 词法体单元内分派的构造同取 frameless 形。
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
@@ -220,6 +222,8 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 语境不重定基（体行号体相对——体是独立单元）。
     let file_ctx = interp.in_file_script;
     let inline_shape = !file_ctx
+        && (interp.word_is_plain_literal(0, "for")
+            || interp.word_is_plain_literal(0, "::for"))
         && interp.word_is_plain_literal(2, test)
         && interp.body_would_compile(1, start)
         && interp.body_would_compile(3, next.as_str())
@@ -261,9 +265,28 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.line_offset = off;
             let sr = interp.eval_site_plain(super::super::eval_site::EvalSite::ForStart, start, args[1].cl_locs());
             interp.line_offset = saved_offset;
-            sr?;
+            if let Err(e) = sr {
+                if interp.err_is_error(&e) {
+                    if !(inline_shape && !file_ctx) {
+                        interp.err_exit_frame_raw("\"for\" initial command");
+                    }
+                }
+                return Err(e);
+            }
         } else {
-            interp.eval_site_arg(super::super::eval_site::EvalSite::LoopArg, 1, &args[1], args.len())?;
+            if let Err(e) = interp.eval_site_arg(
+                super::super::eval_site::EvalSite::LoopArg,
+                1,
+                &args[1],
+                args.len(),
+            ) {
+                if interp.err_is_error(&e) {
+                    if !(inline_shape && !file_ctx) {
+                        interp.err_exit_frame_raw("\"for\" initial command");
+                    }
+                }
+                return Err(e);
+            }
         }
     }
 
@@ -458,7 +481,7 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .unwrap_or(0);
 
     // 协程挂起续体（coro-suspend 批）：体/变量绑定挂起恢复 = 重入迭代。
-    let mut resume: Option<(c::RustLoopKind, Value)> =
+    let resume: Option<(c::RustLoopKind, Value)> =
         super::super::commands::coro::take_rust_loop_resume(
             interp,
             |k| matches!(k, c::RustLoopKind::ForeachVarBind { .. } | c::RustLoopKind::ForeachBodyDone { .. }),

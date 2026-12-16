@@ -16,7 +16,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
-use crate::value::{tcl_quote, Value};
+use crate::value::Value;
 use crate::interp::error_code as ec;
 
 /// Current monotonic time in milliseconds, from the host clock.
@@ -561,6 +561,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 唤醒所有等待者（tclsh 每 vwait 各挂各的 trace，done 各自独立）。
     // E 批：停止旗随队列走**线程级**（旗主 = 本 vwait 的 interp；
     // 嵌套保存/复原外层旗与 hit 位）。
+    interp.bg_error_break = false;
     let (flag, saved_flag, saved_hit) = crate::interp::eventloop::stop_push(interp);
     if !interp.cmd.is_live("__rtcl_vwait_mark") {
         let _ = interp.eval(
@@ -572,19 +573,27 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 任一写置共享旗。trace 脚本逐变量展开。
     let mut trace_script = format!("set {f} 0;", f = flagq);
     for vn in &varnames {
-        let gvn = if vn.starts_with("::") {
-            vn.clone()
-        } else {
-            format!("::{}", vn)
-        };
-        let vq = crate::value::tcl_quote(&gvn);
+        let vq = crate::value::tcl_quote(vn);
         trace_script.push_str(&format!(
-            "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}}; trace add variable {v} write [list ::__rtcl_vwait_mark {f}];",
+            "catch {{uplevel #0 [list trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]]}}; uplevel #0 [list trace add variable {v} write [list ::__rtcl_vwait_mark {f}]];",
             v = vq,
             f = flagq
         ));
     }
-    let _ = interp.eval(&trace_script);
+    if let Err(e) = interp.eval(&trace_script) {
+        let mut cleanup = String::new();
+        for vn in &varnames {
+            let vq = crate::value::tcl_quote(vn);
+            cleanup.push_str(&format!(
+                "catch {{uplevel #0 [list trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]]}};",
+                v = vq,
+                f = flagq
+            ));
+        }
+        let _ = interp.eval(&cleanup);
+        crate::interp::eventloop::stop_restore(saved_flag, saved_hit);
+        return Err(e);
+    }
 
     let outcome = (|| -> Result<Value> {
 
@@ -749,14 +758,9 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     })();
     let mut remove_script = String::new();
     for vn in &varnames {
-        let gvn = if vn.starts_with("::") {
-            vn.clone()
-        } else {
-            format!("::{}", vn)
-        };
-        let vq = crate::value::tcl_quote(&gvn);
+        let vq = crate::value::tcl_quote(vn);
         remove_script.push_str(&format!(
-            "catch {{trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]}};",
+            "catch {{uplevel #0 [list trace remove variable {v} write [list ::__rtcl_vwait_mark {f}]]}};",
             v = vq,
             f = flagq
         ));
@@ -774,6 +778,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     #[cfg(feature = "exec")]
     interp.reap_background_children();
+    interp.bg_error_break = false;
     if args.len() > 2 {
         return Err(Error::wrong_args_with_usage(
             "update",
@@ -897,21 +902,10 @@ fn process_events(
 ) -> Result<usize> {
     let mut fired = 0;
 
-    // `Tcl_BackgroundException` 空闲队列（DoWhenIdle 面）：update /
-    // update idletasks / vwait 进场时分发既往排队的后台错误。OO 隐式
-    // 销毁析构器错误由此抵达 bgerror handler（oo-3.7/3.8）。
-    if !interp.pending_bg_errors.is_empty() {
-        for err in std::mem::take(&mut interp.pending_bg_errors) {
-            dispatch_background_error(
-                interp,
-                &err.msg,
-                &err.dump,
-                err.options,
-                errors.as_deref_mut(),
-            );
-        }
-    }
-
+    // Pending background errors are serviced as idle handlers by the
+    // thread-level event loop (Tcl_BackgroundException's DoWhenIdle), not
+    // synchronously at entry: timers due in the same pass still fire first
+    // and an interp deleted by one of them drops its queued errors.
     // 推迟的后台错误转储（reflected `chan postevent` 派发脚本错误——
     // tclsh Tcl_BackgroundException 面：报错排队，下一次事件循环进场
     // 才落 stderr / 收集槽；脚本不经事件循环结束则静默）。队列空则零
@@ -964,7 +958,7 @@ pub(crate) fn fire_event_script(
     interp: &mut Interp,
     script: &str,
     suffix: Option<&str>,
-    mut errors: Option<&mut Vec<String>>,
+    errors: Option<&mut Vec<String>>,
 ) -> bool {
     // X13/timer-8.1（oracle 事件回调作用域律，2026-12-07）：事件回调
     // 一律**全局作用域**求值——tclsh 的 after/timer 回调不入调用方帧
@@ -1015,16 +1009,13 @@ pub(crate) fn fire_event_script(
             return true;
         }
         errored = true;
-        let mut dump = interp
-            .error_state.take_info()
-            .unwrap_or_else(|| e.to_string());
-        if let Some(sfx) = suffix {
-            dump.push_str(sfx);
-        }
-        let options = background_error_options(interp, &dump);
-        dispatch_background_error(interp, &e.to_string(), &dump, options, errors.as_deref_mut());
+        // Tcl after/channel callback error -> Tcl_BackgroundException:
+        // queue on the owner's idle list; HandleBgErrors runs at the next
+        // idle point (not synchronously inside the timer dispatch pass).
+        queue_background_error_with(interp, &e, suffix);
     }
     interp.error_state.restore_log_state(saved_log.clone());
+    let _ = errors;
     errored
 }
 
@@ -1060,6 +1051,9 @@ pub(crate) fn dispatch_background_error(
     options: Value,
     mut errors: Option<&mut Vec<String>>,
 ) {
+    if interp.bg_error_break {
+        return;
+    }
     let handler = interp.bgerror_handler.clone();
     if let Some(prefix) = handler {
         let mut call: Vec<Value> = Vec::new();
@@ -1075,7 +1069,9 @@ pub(crate) fn dispatch_background_error(
             let hdump = interp.error_state.take_info().unwrap_or_else(|| he.to_string());
             let _ = writeln!(std::io::stderr(), "{}", hdump);
         }
-    } else if interp.cmd.is_live("bgerror") {
+    } else if interp.cmd.is_live("bgerror")
+        || (interp.sub.is_safe && interp.sub.hidden_cmds.contains_key("bgerror"))
+    {
         let call = vec![
             Value::from_str("::tcl::Bgerror"),
             Value::from_str(msg),
@@ -1097,12 +1093,44 @@ pub(crate) fn dispatch_background_error(
 /// `Tcl_BackgroundException(interp, code)`: 捕获当前错误为后台错误并排入
 /// 空闲队列（下一次事件循环进场才分发；脚本不经事件循环结束则静默）。
 pub(crate) fn queue_background_error(interp: &mut Interp, e: &Error) {
+    queue_background_error_with(interp, e, None);
+}
+
+/// As [`queue_background_error`], appending the event-context suffix
+/// (`("after" script)`) to the -errorinfo text.
+pub(crate) fn queue_background_error_with(interp: &mut Interp, e: &Error, suffix: Option<&str>) {
     let msg = e.to_string();
-    let dump = interp.error_state.take_info().unwrap_or_else(|| msg.clone());
+    let mut dump = interp.error_state.take_info().unwrap_or_else(|| msg.clone());
+    if let Some(sfx) = suffix {
+        dump.push_str(sfx);
+    }
     let options = background_error_options(interp, &dump);
     interp
         .pending_bg_errors
         .push(crate::interp::BackgroundError { msg, dump, options });
+    crate::interp::eventloop::mark_bg_idle_for(interp);
+}
+
+/// Service the interpreter's pending background errors (the idle
+/// HandleBgErrors loop). Returns whether any error was processed.
+pub(crate) fn drain_pending_background_errors(
+    interp: &mut Interp,
+    mut errors: Option<&mut Vec<String>>,
+) -> bool {
+    let errs = std::mem::take(&mut interp.pending_bg_errors);
+    if errs.is_empty() {
+        return false;
+    }
+    for err in errs {
+        dispatch_background_error(
+            interp,
+            &err.msg,
+            &err.dump,
+            err.options,
+            errors.as_deref_mut(),
+        );
+    }
+    true
 }
 
 // ---------- Tests ----------

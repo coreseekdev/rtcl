@@ -38,10 +38,6 @@ fn crc32(data: &[u8], seed: u32) -> u32 {
     crate::interp::commands::zlib::crc32(data, seed)
 }
 
-fn unix_secs_from_tm(tm: &libc_tm) -> i64 {
-    tm_to_epoch(tm)
-}
-
 /// Tiny localtime bridge.  Uses libc on unix/clock builds (matching
 /// tclZipfs.c's mktime/localtime semantics); falls back to UTC when libc
 /// is unavailable.
@@ -104,11 +100,6 @@ fn to_dos_time_date(when: i64) -> (u16, u16) {
 }
 
 // Fallback civil-date helpers for non-unix / wasm builds.
-pub(crate) type libc_tm = ();
-fn tm_to_epoch(_tm: &libc_tm) -> i64 {
-    0
-}
-
 #[allow(dead_code)]
 fn ym_d_hms_to_epoch(year: i64, mon: i64, day: i64, hour: i64, min: i64, sec: i64) -> Option<i64> {
     // Days from civil algorithm (Howard Hinnant).
@@ -319,9 +310,7 @@ struct Mount {
     data: Arc<Vec<u8>>,
     /// [len, rotated-reversed password bytes...]
     pass_buf: Vec<u8>,
-    pass_offset: usize,
     base_offset: usize,
-    directory_offset: usize,
     num_open: usize,
 }
 
@@ -473,9 +462,7 @@ impl ZipFs {
             target: target.to_string(),
             data: Arc::new(data),
             pass_buf: parsed.pass_buf.clone(),
-            pass_offset: parsed.pass_offset,
             base_offset: parsed.base_offset,
-            directory_offset: parsed.directory_offset,
             num_open: 0,
         };
         s.catalog(parsed, mount);
@@ -514,9 +501,7 @@ impl ZipFs {
             target,
             data: Arc::new(Vec::new()),
             pass_buf: Vec::new(),
-            pass_offset: 0,
             base_offset: 0,
-            directory_offset: 0,
             num_open: 0,
         };
         s.mounts.push(mount);
@@ -737,32 +722,25 @@ impl ZipFs {
         wrmax: i64,
     ) -> Result<Box<dyn crate::channel::Channel>, String> {
         let norm = normalize_zipfs_path(path);
-        let mut readable = false;
-        let mut writable = false;
         let mut trunc = false;
         let mut append_initial = false;
         let mut append_every = false;
         let m = mode.to_ascii_lowercase();
         let m = m.trim_end_matches(|c| c == 'b' || c == 't');
         let plus = m.contains('+');
-        match m.chars().next().unwrap_or('r') {
-            'r' => {
-                readable = true;
-                writable = plus;
-            }
+        let (readable, writable) = match m.chars().next().unwrap_or('r') {
+            'r' => (true, plus),
             'w' => {
-                writable = true;
                 trunc = true;
-                readable = plus;
+                (plus, true)
             }
             'a' => {
-                writable = true;
                 append_initial = true;
                 append_every = !plus;
-                readable = plus;
+                (plus, true)
             }
             _ => return Err(format!("invalid access mode \"{}\"", mode)),
-        }
+        };
         if writable && wrmax <= 0 {
             return Err("writes not permitted: permission denied".to_string());
         }
@@ -1050,8 +1028,6 @@ struct ParsedEntry {
 
 struct ParsedArchive {
     base_offset: usize,
-    pass_offset: usize,
-    directory_offset: usize,
     pass_buf: Vec<u8>,
     entries: Vec<ParsedEntry>,
 }
@@ -1214,8 +1190,6 @@ fn parse_archive(
     if !need_zip && num_files == 0 {
         return Ok(ParsedArchive {
             base_offset,
-            pass_offset,
-            directory_offset: dir_offset,
             pass_buf,
             entries: Vec::new(),
         });
@@ -1345,10 +1319,9 @@ fn parse_archive(
         }
     }
     let _ = dir_offset;
+    let _ = (pass_offset, dir_offset);
     Ok(ParsedArchive {
         base_offset,
-        pass_offset,
-        directory_offset: dir_offset,
         pass_buf,
         entries,
     })
@@ -1379,7 +1352,7 @@ fn build_password_from_passbuf(pass_buf: &[u8]) -> Vec<u8> {
     pw
 }
 
-fn keys_for_entry(e: &ZipEntryData, pass_buf: &[u8]) -> Result<ZipCrypto, String> {
+fn keys_for_entry(_e: &ZipEntryData, pass_buf: &[u8]) -> Result<ZipCrypto, String> {
     if pass_buf.first().copied().unwrap_or(0) == 0 {
         return Err("decryption failed - no password provided".to_string());
     }
@@ -2005,9 +1978,7 @@ pub fn parse_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         target: String::new(),
         data: Arc::new(data.to_vec()),
         pass_buf: parsed.pass_buf.clone(),
-        pass_offset: parsed.pass_offset,
         base_offset: parsed.base_offset,
-        directory_offset: parsed.directory_offset,
         num_open: 0,
     });
     let mut out = Vec::new();

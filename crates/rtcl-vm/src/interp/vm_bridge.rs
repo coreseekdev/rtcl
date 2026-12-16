@@ -145,7 +145,7 @@ impl VmContext for Interp {
         // 条目；oracle：子 interp 别名经 `::` 限定词调用同达）。
         let bare_name: String;
         let cmd_probe: &str = if cmd_name.starts_with("::")
-            && !cmd_name[2..].contains("::")
+            && !crate::interp::util::has_double_colon(&cmd_name[2..])
             && cmd_name.len() > 2
         {
             bare_name = cmd_name[2..].to_string();
@@ -159,7 +159,7 @@ impl VmContext for Interp {
         // (tclsh lookup order — mirrors eval.rs dispatch).
         let proc_def = if self.syms.borrow().get(self.current_namespace) != "::"
             && !cmd_name.starts_with("::")
-            && !cmd_name.contains("::")
+            && !crate::interp::util::has_double_colon(cmd_name)
         {
             let qualified = super::commands::namespace::qualify(&self.syms.borrow().get(self.current_namespace), cmd_name);
             self.cmd.proc_get(&qualified).cloned()

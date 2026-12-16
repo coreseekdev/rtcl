@@ -2206,9 +2206,32 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut about = false;
     let mut start_offset: Option<String> = None;
 
-    // Parse switches
+    // Parse switches.  The bytecode compiler accepts unambiguous option
+    // prefixes for compiled scripts (9.1 regexpComp-21.6/-21.7: `regexp
+    // -n ...` / `-no ...` inside a proc), while the top-level command uses
+    // exact option names.
+    const REGEXP_OPTS: [&str; 11] = [
+        "-nocase", "-all", "-about", "-inline", "-indices", "-expanded",
+        "-line", "-lineanchor", "-linestop", "-start", "--",
+    ];
     while i < args.len() && args[i].as_str().starts_with('-') {
-        match args[i].as_str() {
+        let raw_opt = args[i].as_str();
+        let resolved: String = if REGEXP_OPTS.contains(&raw_opt) {
+            raw_opt.to_string()
+        } else if interp.num_levels > 0 {
+            let hits: Vec<&str> = REGEXP_OPTS
+                .iter()
+                .copied()
+                .filter(|o| o.starts_with(raw_opt))
+                .collect();
+            match hits.as_slice() {
+                [one] => (*one).to_string(),
+                _ => raw_opt.to_string(),
+            }
+        } else {
+            raw_opt.to_string()
+        };
+        match resolved.as_str() {
             "-nocase" => { nocase = true; i += 1; }
             "-all" => { all = true; i += 1; }
             "-about" => { about = true; i += 1; }
@@ -2228,11 +2251,11 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 i += 2;
             }
             "--" => { i += 1; break; }
-            s => {
+            _ => {
                 return Err(Error::runtime(
                     format!(
                         "bad option \"{}\": must be -all, -about, -indices, -inline, \
-                         -expanded, -line, -linestop, -lineanchor, -nocase, -start, or --", s
+                         -expanded, -line, -linestop, -lineanchor, -nocase, -start, or --", raw_opt
                     ),
                     ErrorCode::Generic,
                 ));

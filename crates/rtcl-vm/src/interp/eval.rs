@@ -1,6 +1,5 @@
 //! Evaluation methods on [`Interp`] — script parsing and word expansion.
 
-use std::borrow::Cow;
 
 use super::{Interp, Rc, BYTECODE_CACHE_BYTE_BUDGET, PARSE_CACHE_BYTE_BUDGET};
 use crate::error::{ControlFlow, Error, Result};
@@ -14,10 +13,16 @@ use crate::interp::error_code as ec;
 /// is capped at `min(max(len,100),150)` — so anything longer than 150
 /// characters renders as its first 150 chars + `...` (parseOld-10.14).
 pub(crate) fn tcl_log_excerpt(text: &str) -> String {
-    let len = text.chars().count();
-    let cap = len.clamp(100, 150);
-    if len > cap {
-        let mut s: String = text.chars().take(cap).collect();
+    // TclLogCommandInfo: `%.*s` with limit = 150 **bytes** (tclNamesp.c:
+    // 5013/5039), then "...". Character counting diverged when the command
+    // contains multi-byte UTF-8 (init-4.6.0 € argument).
+    let bytes = text.as_bytes();
+    if bytes.len() > 150 {
+        let mut end = 150usize;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut s = text[..end].to_string();
         s.push_str("...");
         s
     } else {
@@ -192,6 +197,7 @@ impl Interp {
     /// rtcl 旧面经 eval() 计入 → 3/层 → 333）。层数上限仍由
     /// eval_impl 的合一层数门（call+eval ≥ limit）承担——括号求值本
     /// 身伴随 eval 深度预算内的原生栈消耗，不会绕过限制。
+    #[allow(dead_code)]
     pub(crate) fn eval_bracket(&mut self, script: &str) -> Result<Value> {
         // tclsh compiles bracket substitution into the enclosing unit; it
         // does not add a `numLevels` level (C39: recursive `[R ...]` still
@@ -539,6 +545,7 @@ impl Interp {
     /// 文本稳定，编译每调用一次——lexical_ctx 是语境性状不可进文本键
     /// 缓存，同文本在 proc/顶层语境需要不同标记；热循环缓存面如需
     /// 随 body_memo 同族后续批）。
+    #[allow(dead_code)]
     pub(crate) fn eval_lexical_unit(&mut self, script: &str) -> Result<Value> {
         self.eval_lexical_unit_cl(script, None)
     }
@@ -765,12 +772,18 @@ impl Interp {
                 if self.error_state.take_err_force_inner() {
                     self.error_state.stack.clear_calls();
                     self.error_state.stack.set_call_body(false);
-                    let hint_text = inner_hint_text(hint, words, text);
-                    self.error_state.stack.record_inner(hint_text, || match words {
+                    let hint_entry = inner_hint_text(hint, words, text);
+                    self.error_state.stack.record_inner(hint_entry, || match words {
                         Some(w) if !w.is_empty() => {
-                            format!("invokeStk {}", Value::from_list(w).as_str())
+                            let mut v = Vec::with_capacity(w.len() + 1);
+                            v.push(Value::from_str("invokeStk"));
+                            v.extend(w.iter().cloned());
+                            super::error_state::InnerEntry::List(v)
                         }
-                        _ => format!("invokeStk {}", tcl_log_excerpt(text)),
+                        _ => super::error_state::InnerEntry::Text(format!(
+                            "invokeStk {}",
+                            tcl_log_excerpt(text)
+                        )),
                     });
                 }
                 self.err_log_call();
@@ -789,14 +802,20 @@ impl Interp {
                 // <命令文本>；CALL/UP 条目随本次日志事件追加。
                 self.error_state.stack.clear_calls();
                 self.error_state.stack.set_call_body(false);
-                let hint_text = inner_hint_text(hint, words, text);
-                self.error_state.stack.record_inner(hint_text, || match words {
+                let hint_entry = inner_hint_text(hint, words, text);
+                self.error_state.stack.record_inner(hint_entry, || match words {
                     Some(w) if !w.is_empty() => {
                         // Tcl 9.1：invokeStk1（1 字节操作数）已弃用，
                         // 新编译一律宽形 invokeStk。
-                        format!("invokeStk {}", Value::from_list(w).as_str())
+                        let mut v = Vec::with_capacity(w.len() + 1);
+                        v.push(Value::from_str("invokeStk"));
+                        v.extend(w.iter().cloned());
+                        super::error_state::InnerEntry::List(v)
                     }
-                    _ => format!("invokeStk {}", tcl_log_excerpt(text)),
+                    _ => super::error_state::InnerEntry::Text(format!(
+                        "invokeStk {}",
+                        tcl_log_excerpt(text)
+                    )),
                 });
                 self.err_log_call();
             }
@@ -1371,12 +1390,66 @@ impl Interp {
         }
     }
 
+    /// Tcl TEOV_NotFound (tclBasic.c:4982-4985): when command lookup was
+    /// under a lookupNsPtr override (TCL_EVAL_INVOKE alias/forward/etc.)
+    /// the unknown handler runs with the current var frame's ns temporarily
+    /// replaced by the lookup namespace, and restored afterwards.  Our
+    /// var-frame chain is modelled by `ns_stack` (namespace eval scopes)
+    /// and proc frames (`ns`); override whichever is topmost.
+    fn with_lookup_ns_frame_scope<R>(
+        &mut self,
+        active: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !active {
+            return f(self);
+        }
+        let lookup_id = self.current_namespace;
+        let lookup_s = self.syms.borrow().get(lookup_id).to_string();
+        enum Saved {
+            NsTop(usize, String),
+            FrameNs(usize, Option<perf_guard::SymId>),
+            None,
+        }
+        let ns_len = self.ns.ns_stack.len();
+        let frame_depth = self.frames.last().map(|fr| fr.ns_depth).unwrap_or(0);
+        let saved = if ns_len > frame_depth && ns_len > 0 {
+            let idx = ns_len - 1;
+            let old = std::mem::replace(&mut self.ns.ns_stack[idx], lookup_s);
+            Saved::NsTop(idx, old)
+        } else if !self.frames.is_empty() {
+            let idx = self.frames.len() - 1;
+            let frame = &mut self.frames[idx];
+            let old = frame.ns;
+            frame.ns = Some(lookup_id);
+            Saved::FrameNs(idx, old)
+        } else {
+            Saved::None
+        };
+        let r = f(self);
+        match saved {
+            Saved::NsTop(idx, old) => {
+                if let Some(slot) = self.ns.ns_stack.get_mut(idx) {
+                    *slot = old;
+                }
+            }
+            Saved::FrameNs(idx, old) => {
+                if let Some(frame) = self.frames.get_mut(idx) {
+                    frame.ns = old;
+                }
+            }
+            Saved::None => {}
+        }
+        r
+    }
+
     fn dispatch_values_body(
         &mut self,
         args: &[Value],
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         mut restore: Option<&mut Option<perf_guard::SymId>>,
     ) -> Result<Value> {
+        let _lookup_active = restore.as_ref().is_some();
         let cmd_name = args[0].as_str();
         // Resolution cache (tclsh's resolved command tokens): the probe
         // costs two Fx hashes and reproduces the winner the chain below
@@ -1398,6 +1471,9 @@ impl Interp {
                 // fall-through covers a stale entry anyway.
                 let key_str = self.syms.borrow().get(key_id).to_string();
                 if let Some(def) = self.cmd.proc_get(key_str.as_str()).cloned() {
+                    if let Some(r) = restore.as_deref_mut() {
+                        self.end_command_lookup(r);
+                    }
                     return self.with_sym_str(key_id, |this, key| {
                         this.call_proc(&def, args, key, None)
                     });
@@ -1433,6 +1509,7 @@ impl Interp {
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
         mut restore: Option<&mut Option<perf_guard::SymId>>,
     ) -> Result<Value> {
+        let lookup_active = restore.as_ref().is_some();
         let cmd_name = args[0].as_str();
 
         // Namespace-aware command lookup:
@@ -1445,7 +1522,7 @@ impl Interp {
         // the object namespace still take precedence, while global procs/
         // commands do not shadow them (matching tclsh's namespace path).
         if self.syms.borrow().get(self.current_namespace) != "::"
-            && !cmd_name.contains("::")
+            && !super::util::has_double_colon(cmd_name)
             && matches!(cmd_name, "my" | "myclass" | "self" | "next" | "nextto" | "classvariable")
             && self.oo.is_object_ns(self.syms.borrow().get(self.current_namespace))
         {
@@ -1578,6 +1655,9 @@ impl Interp {
             Some(Plan::Proc(proc_def, carried)) => {
                 let sym = self.sym_intern(carried.as_str());
                 self.cmd_cache_put(cmd_name, super::ResolvedCmd::Proc(sym));
+                if let Some(r) = restore.as_deref_mut() {
+                    self.end_command_lookup(r);
+                }
                 return self.call_proc(&proc_def, args, carried.as_str(), None);
             }
             Some(Plan::Ens(ens_def, ens_key)) => {
@@ -1657,7 +1737,7 @@ impl Interp {
         // 方法帧语境仍在——按 `::oo::Helpers::<name>` 词法回退
         // （oo-7.10：next 报 "no next method implementation" 而非
         // invalid command name）。
-        if !cmd_name.contains("::")
+        if !super::util::has_double_colon(cmd_name)
             && matches!(
                 cmd_name,
                 "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
@@ -1750,7 +1830,9 @@ impl Interp {
                     // The handler's first word may be unresolvable
                     // again: each hop is one nesting level.
                     self.enter_nested()?;
-                    let r = self.dispatch_values(&call);
+                    let r = self.with_lookup_ns_frame_scope(lookup_active, |this| {
+                        this.dispatch_values(&call)
+                    });
                     self.leave_nested();
                     return r;
                 }
@@ -1785,11 +1867,14 @@ impl Interp {
                     && (self.cmd.proc_contains("unknown")
                     || self.cmd.proc_contains("::unknown")
                     || self.cmd.ensemble_contains("unknown")
-                    || self.cmd.ensemble_contains("::unknown"));
+                    || self.cmd.ensemble_contains("::unknown")
+                    || self.cmd.is_live("unknown"));
                 if has_unknown {
                     let mut unknown_args = vec![Value::from_str("::unknown")];
                     unknown_args.extend(args.iter().cloned());
-                    return self.dispatch_values(&unknown_args);
+                    return self.with_lookup_ns_frame_scope(lookup_active, |this| {
+                        this.dispatch_values(&unknown_args)
+                    });
                 }
             }
             // An unknown command raises a fresh `TCL LOOKUP COMMAND`
@@ -2284,7 +2369,8 @@ pub(crate) fn cmd_unsupported_representation(
         ));
     }
     let v = &args[1];
-    let ptr = v as *const _ as usize;
+    let ptr = v.obj_pointer_addr();
+    let rc = v.ref_count();
     let tn = v.type_name();
     let text = if v.series().is_some() && !v.is_string_typed() {
         // arithseries rep（tclArithSeries 系列）：oracle 形 =
@@ -2300,11 +2386,11 @@ pub(crate) fn cmd_unsupported_representation(
             let head: String = sv.chars().take(13).collect();
             let dots = if sv.chars().count() > 16 { "..." } else { "" };
             format!(
-                "value is a arithseries with a refcount of 2, object pointer at 0x{ptr:x}, internal representation {inner}, string representation \"{head}{dots}\""
+                "value is a arithseries with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation {inner}, string representation \"{head}{dots}\""
             )
         } else {
             format!(
-                "value is a arithseries with a refcount of 2, object pointer at 0x{ptr:x}, internal representation {inner}, no string representation"
+                "value is a arithseries with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation {inner}, no string representation"
             )
         }
     } else if tn == "list" || tn == "dict" {
@@ -2324,7 +2410,7 @@ pub(crate) fn cmd_unsupported_representation(
             "no string representation".to_string()
         };
         format!(
-            "value is a {tn} with a refcount of 2, object pointer at 0x{ptr:x}, internal representation: {tn}, {tail}"
+            "value is a {tn} with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation: {tn}, {tail}"
         )
     } else if tn == "bytearray" {
         // 字节组表示（tclByteObj 形，oracle 逐字节钉形 2026-12-15）：
@@ -2347,7 +2433,7 @@ pub(crate) fn cmd_unsupported_representation(
             format!("string representation \"{head}{dots}\"")
         };
         format!(
-            "value is a bytearray with a refcount of 2, object pointer at 0x{ptr:x}, internal representation 0x{p1:x}:0x{p2:x}, {tail}"
+            "value is a bytearray with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation 0x{p1:x}:0x{p2:x}, {tail}"
         )
     } else if v.has_path_rep() {
         // path 内部表示（tclPathObj.c fsPathType）：internal
@@ -2358,7 +2444,7 @@ pub(crate) fn cmd_unsupported_representation(
         let dots = if sv.chars().count() > 16 { "..." } else { "" };
         let inner = if v.path_norm().is_some() { 16 } else { 0 };
         format!(
-            "value is a path with a refcount of 2, object pointer at 0x{ptr:x}, internal representation 0x{inner:x}:0x0, string representation \"{head}{dots}\""
+            "value is a path with a refcount of {rc}, object pointer at 0x{ptr:x}, internal representation 0x{inner:x}:0x0, string representation \"{head}{dots}\""
         )
     } else if v.lacks_str_rep() {
         // obj->bytes == NULL 位（string-4.16 机制族：regexp match 变量、
@@ -2366,7 +2452,7 @@ pub(crate) fn cmd_unsupported_representation(
         // 得**在此物化：representation 是纯读命令）。
         let name = if v.is_string_typed() { "string" } else { "pure string" };
         format!(
-            "value is a {name} with a refcount of 2, object pointer at 0x{ptr:x}, no string representation"
+            "value is a {name} with a refcount of {rc}, object pointer at 0x{ptr:x}, no string representation"
         )
     } else {
         // 类型词 = oracle typePtr->name：char 级操作转成的 string 型
@@ -2379,7 +2465,7 @@ pub(crate) fn cmd_unsupported_representation(
         let head: String = sv.chars().take(13).collect();
         let dots = if sv.chars().count() > 16 { "..." } else { "" };
         format!(
-            "value is a {name} with a refcount of 2, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
+            "value is a {name} with a refcount of {rc}, object pointer at 0x{ptr:x}, string representation \"{head}{dots}\""
         )
     };
     Ok(Value::from_str(&text))
@@ -2682,13 +2768,13 @@ fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
             return Some(qualified);
         }
     }
-    if !name.starts_with("::") && name.contains("::") {
+    if !name.starts_with("::") && super::util::has_double_colon(name) {
         let qualified = format!("::{}", name);
         if interp.cmd.proc_contains(&qualified) {
             return Some(qualified);
         }
     }
-    if name.starts_with("::") && !name[2..].contains("::") {
+    if name.starts_with("::") && !super::util::has_double_colon(&name[2..]) {
         let bare = &name[2..];
         if interp.cmd.proc_contains(bare) {
             return Some(bare.to_string());
@@ -2735,28 +2821,30 @@ fn inner_hint_text(
     hint: Option<&'static str>,
     words: Option<&[Value]>,
     text: &str,
-) -> Option<String> {
+) -> Option<super::error_state::InnerEntry> {
+    use super::error_state::InnerEntry;
     match hint {
         Some(h) if h == INNER_RAW_WORDS => Some(match words {
-            Some(w) if !w.is_empty() => Value::from_list(w).as_str().to_string(),
-            _ => tcl_log_excerpt(text),
+            Some(w) if !w.is_empty() => InnerEntry::List(w.to_vec()),
+            _ => InnerEntry::Text(tcl_log_excerpt(text)),
         }),
         Some(h) if h == INNER_FILE_SUB => Some(match words {
             // 词 0 换成 ::tcl::file::<词1>，词 1 摘除（oracle 的
             // `INNER {invokeStk ::tcl::file::size nosuch}` 形）；
             // hint_text 是**整 INNER 串**（record_inner 直用），带前缀。
             Some(w) if w.len() >= 2 => {
-                let mut nw: Vec<Value> = Vec::with_capacity(w.len() - 1);
+                let mut nw: Vec<Value> = Vec::with_capacity(w.len());
+                nw.push(Value::from_str("invokeStk"));
                 nw.push(Value::from_str(&format!(
                     "::tcl::file::{}",
                     w[1].as_str()
                 )));
                 nw.extend(w[2..].iter().cloned());
-                format!("invokeStk {}", Value::from_list(&nw).as_str())
+                InnerEntry::List(nw)
             }
-            _ => format!("invokeStk {}", tcl_log_excerpt(text)),
+            _ => InnerEntry::Text(format!("invokeStk {}", tcl_log_excerpt(text))),
         }),
-        Some(h) => Some(super::error_state::op_word_91(h)),
+        Some(h) => Some(InnerEntry::Text(super::error_state::op_word_91(h))),
         None => None,
     }
 }

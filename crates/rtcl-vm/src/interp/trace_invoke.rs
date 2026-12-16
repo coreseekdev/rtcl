@@ -7,8 +7,7 @@
 //! Interp and move here in the next slice; new trace code must call this
 //! module.
 
-use crate::interp::varmap::FxHashedSet;
-use crate::value::{tcl_quote, Value};
+use crate::value::{append_tcl_quoted, Value};
 
 use super::Interp;
 
@@ -18,18 +17,83 @@ use super::Interp;
 /// callbacks in flight so proc boundaries can swallow their errors.
 #[derive(Debug, Default)]
 pub(crate) struct TraceGuards {
-    active: FxHashedSet<String>,
+    active: Vec<GuardKey>,
     unset_depth: usize,
     exec_running: u32,
     exec_stack: Vec<(String, Vec<u64>)>,
 }
 
-impl TraceGuards {
-    pub(crate) fn enter(&mut self, key: &str) -> bool {
-        self.active.insert(key.to_string())
+/// Inline-safe guard key for an active variable-trace callback target.
+/// Most keys are tiny (`V\0F1:x`); keeping them inline avoids two heap
+/// allocations per fired trace.
+#[derive(Clone, Debug)]
+pub(crate) enum GuardKey {
+    Inline { buf: [u8; 96], len: u8 },
+    Heap(String),
+}
+
+impl GuardKey {
+    pub(crate) fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
+        let total = 2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
+        if total <= 96 {
+            let mut buf = [0u8; 96];
+            let mut n = 0usize;
+            buf[n] = prefix;
+            n += 1;
+            buf[n] = 0;
+            n += 1;
+            buf[n..n + stamp.len()].copy_from_slice(stamp.as_bytes());
+            n += stamp.len();
+            if let Some(e) = elem {
+                buf[n] = 0;
+                n += 1;
+                buf[n..n + e.len()].copy_from_slice(e.as_bytes());
+                n += e.len();
+            }
+            if let Some(o) = op {
+                buf[n] = 0;
+                n += 1;
+                buf[n..n + o.len()].copy_from_slice(o.as_bytes());
+                n += o.len();
+            }
+            GuardKey::Inline { buf, len: n as u8 }
+        } else {
+            let mut s = String::with_capacity(total);
+            s.push(prefix as char);
+            s.push('\0');
+            s.push_str(stamp);
+            if let Some(e) = elem {
+                s.push('\0');
+                s.push_str(e);
+            }
+            if let Some(o) = op {
+                s.push('\0');
+                s.push_str(o);
+            }
+            GuardKey::Heap(s)
+        }
     }
-    pub(crate) fn leave(&mut self, key: &str) {
-        self.active.remove(key);
+    fn bytes(&self) -> &[u8] {
+        match self {
+            GuardKey::Inline { buf, len } => &buf[..*len as usize],
+            GuardKey::Heap(s) => s.as_bytes(),
+        }
+    }
+}
+
+impl TraceGuards {
+    pub(crate) fn enter_key(&mut self, key: &GuardKey) -> bool {
+        if self.active.iter().any(|k| k.bytes() == key.bytes()) {
+            false
+        } else {
+            self.active.push(key.clone());
+            true
+        }
+    }
+    pub(crate) fn leave_key(&mut self, key: &GuardKey) {
+        if let Some(i) = self.active.iter().position(|k| k.bytes() == key.bytes()) {
+            self.active.remove(i);
+        }
     }
     pub(crate) fn unset_depth(&self) -> usize {
         self.unset_depth
@@ -76,10 +140,12 @@ impl TraceGuards {
 /// arguments to the *script text* (so a handler may end in `;#` to
 /// swallow them).  One place, so callbacks cannot drift in quoting.
 pub(crate) fn compose_callback(script: &str, args: &[&str], op: &str) -> String {
-    let mut cmd = script.to_string();
+    let extra: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + op.len() + 1;
+    let mut cmd = String::with_capacity(script.len() + extra);
+    cmd.push_str(script);
     for a in args {
         cmd.push(' ');
-        cmd.push_str(&tcl_quote(a));
+        append_tcl_quoted(&mut cmd, a);
     }
     cmd.push(' ');
     cmd.push_str(op);
@@ -127,6 +193,7 @@ pub(crate) fn variable_op(op: &str) -> VariableTraceOp {
 }
 
 /// Quote one word as a Tcl list element (trace argument form).
+#[allow(dead_code)]
 pub(crate) fn quote_word(v: &str) -> String {
     Value::from_list(&[Value::from_str(v)]).as_str().to_string()
 }

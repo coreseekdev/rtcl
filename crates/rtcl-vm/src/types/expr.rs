@@ -1435,6 +1435,7 @@ impl<'a> ExprParser<'a> {
         self.peek().is_ascii_digit()
     }
 
+    #[allow(dead_code)]
     fn is_hex_digit(&self) -> bool {
         let c = self.peek();
         c.is_ascii_digit() || ('a'..='f').contains(&c) || ('A'..='F').contains(&c)

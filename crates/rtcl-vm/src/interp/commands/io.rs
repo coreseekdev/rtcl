@@ -281,7 +281,7 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Err(e) => (&bytes[..e.valid_up_to()], true),
                 };
                 // SAFETY: valid_up_to 必为字符边界。
-                let mut text = unsafe {
+                let text = unsafe {
                     std::str::from_utf8_unchecked(valid_bytes)
                 }.to_string();
                 if invalid {
@@ -715,6 +715,7 @@ fn nul_efault(interp: &mut Interp, prefix: String) -> Error {
     posix_error(interp, prefix, &std::io::Error::from_raw_os_error(14))
 }
 
+#[allow(dead_code)]
 fn file_type_name(path: &str) -> &'static str {
     #[cfg(unix)]
     {
@@ -753,7 +754,6 @@ fn file_type_name(path: &str) -> &'static str {
 /// 不打开读——直接 open/read 会永久阻塞，是 unixFCmd.test 挂死根因）。
 #[cfg(all(feature = "file", unix))]
 fn copy_fifo(src_mode: u32, dst: &str) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
     extern "C" {
         fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
     }
@@ -1214,7 +1214,7 @@ fn tcl_extension_offset(path: &str, win: bool) -> Option<usize> {
 }
 
 /// File extension/metadata helpers using the virtual platform switch.
-fn tcl_file_dirname(path: &str, win: bool) -> String {
+pub(crate) fn tcl_file_dirname(path: &str, win: bool) -> String {
     let parts = tcl_split_path(path, win);
     let (ptype, _, _) = tcl_path_type_root(path, win);
     if parts.len() > 1 {
@@ -1257,6 +1257,7 @@ pub(crate) fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
 }
 
 /// Effective current directory (virtual zipfs cwd if set, else native).
+#[allow(dead_code)]
 pub(crate) fn effective_cwd(interp: &Interp) -> String {
     interp
         .zip_cwd
@@ -1830,6 +1831,9 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let path = args[2].as_str();
+    let sys_enc_path = interp.channels.system_encoding.clone();
+    let host_path_owned = path_to_host_enc(path, &sys_enc_path);
+    let hpath = host_path_owned.as_str();
 
     // fs 面命令把 path 实参转成 path 对象（tclPathObj.c
     // SetFsPathFromAny 对位——representation 报 "value is a path"，
@@ -1843,28 +1847,28 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(zp) = &zpath {
                 Ok(Value::from_bool(interp.zipfs.exists(zp)))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.exists(path)))
+                Ok(Value::from_bool(interp.host.host_fs.exists(hpath)))
             }
         }
         "isfile" => {
             if let Some(zp) = &zpath {
                 Ok(Value::from_bool(interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp)))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.is_file(path)))
+                Ok(Value::from_bool(interp.host.host_fs.is_file(hpath)))
             }
         }
         "isdirectory" => {
             if let Some(zp) = &zpath {
                 Ok(Value::from_bool(interp.zipfs.is_dir(zp)))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.is_dir(path)))
+                Ok(Value::from_bool(interp.host.host_fs.is_dir(hpath)))
             }
         }
         "readable" => {
             if let Some(zp) = &zpath {
                 Ok(Value::from_bool(interp.zipfs.exists(zp)))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.readable(path)))
+                Ok(Value::from_bool(interp.host.host_fs.readable(hpath)))
             }
         }
         "writable" => {
@@ -1872,14 +1876,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let ok = interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp);
                 Ok(Value::from_bool(ok))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.writable(path)))
+                Ok(Value::from_bool(interp.host.host_fs.writable(hpath)))
             }
         }
         "executable" => {
             if zpath.is_some() {
                 Ok(Value::from_bool(false))
             } else {
-                Ok(Value::from_bool(interp.host.host_fs.executable(path)))
+                Ok(Value::from_bool(interp.host.host_fs.executable(hpath)))
             }
         }
         "owned" => {
@@ -1905,7 +1909,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if path_has_nul(path) {
                 return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
             }
-            let st = interp.host.host_fs.stat_full(path, false).map_err(|e| {
+            let st = interp.host.host_fs.stat_full(hpath, false).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             Ok(Value::from_str(glob_type_name_of(&st)))
@@ -2017,7 +2021,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Preserve the normalize arm's error surface for malformed
             // paths while sharing the link-following core with zipfs.
             let cwd = interp.host.host_fs.pwd();
-            let mut norm = coarse;
+            let norm = coarse;
             if !path.starts_with('/') && !cwd.is_empty() {
                 // coarse already normalized; call file_normalize only for
                 // error propagation parity (same input)
@@ -2040,7 +2044,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let n = if st.is_dir { 0 } else { st.size.max(0) };
                 return Ok(Value::from_int(n));
             }
-            let n = interp.host.host_fs.size(path).map_err(|e| {
+            let n = interp.host.host_fs.size(hpath).map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             Ok(Value::from_int(n as i64))
@@ -2205,7 +2209,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.set_var(&format!("{}(blocks)", var_name), Value::from_int(0))?;
                 return Ok(Value::empty());
             }
-            let s = interp.host.host_fs.stat_full(path, subcmd != "lstat").map_err(|e| {
+            let s = interp.host.host_fs.stat_full(hpath, subcmd != "lstat").map_err(|e| {
                 posix_error(interp, format!("could not read \"{}\"", path), &e)
             })?;
             let ftype = if s.is_link { "link" }
@@ -2258,7 +2262,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             // tclsh 原文形状：could not read link "x": <strerror 小写>。
-            let target = interp.host.host_fs.read_link(path).map_err(|e| {
+            let target = interp.host.host_fs.read_link(hpath).map_err(|e| {
                 let text = super::io::io_error_text(&e, "invalid argument");
                 if let Some(code) = e.raw_os_error() {
                     super::list::set_error_code(
@@ -2302,6 +2306,8 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             for j in start..args.len() {
                 let p = args[j].as_str();
+                let hp_owned = path_to_host_enc(p, &sys_enc_path);
+                let p_host = hp_owned.as_str();
                 // NUL 名 = C 侧 unlink 工件 EFAULT（先于存在检查——oracle
                 // `file delete di\0r` = `error deleting ... bad address`）。
                 if path_has_nul(p) {
@@ -2323,17 +2329,17 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 // tclsh: a path that does not exist is no error.
-                if interp.host.host_fs.stat_full(p, false).is_err() {
+                if interp.host.host_fs.stat_full(p_host, false).is_err() {
                     continue;
                 }
                 // Without -force a directory keeps its contents: a
                 // non-empty one is an error, nothing in it is touched.
                 // (The whole tree used to be removed.)
-                let is_link = interp.host.host_fs.read_link(p).is_ok();
+                let is_link = interp.host.host_fs.read_link(p_host).is_ok();
                 if !force
                     && !is_link
-                    && interp.host.host_fs.is_dir(p)
-                    && !interp.host.host_fs.list_dir(p).unwrap_or_default().is_empty()
+                    && interp.host.host_fs.is_dir(p_host)
+                    && !interp.host.host_fs.list_dir(p_host).unwrap_or_default().is_empty()
                 {
                     super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
                     return Err(Error::runtime(
@@ -2341,10 +2347,10 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         crate::error::ErrorCode::Generic,
                     ));
                 }
-                if force && !is_link && interp.host.host_fs.is_dir(p) {
+                if force && !is_link && interp.host.host_fs.is_dir(p_host) {
                     force_make_tree_writable(p);
                 }
-                interp.host.host_fs.delete(p).map_err(|e| {
+                interp.host.host_fs.delete(p_host).map_err(|e| {
                     posix_error(interp, format!("error deleting \"{}\"", p), &e)
                 })?;
             }
@@ -4075,11 +4081,12 @@ fn parse_tcl_int_l(s: &str) -> Option<BigOrLit> {
 /// 1<<20 to keep a runaway "%99999999999d" from exhausting memory.
 const FMT_WIDTH_CAP: usize = 1 << 20;
 
-/// Parse a width/precision digit run, saturating at FMT_WIDTH_CAP.
-fn parse_capped_digits(s: &str) -> usize {
+/// Parse a width/precision digit run. Widths above INT_MAX exceed the
+/// Tcl value size limit (`max size for a Tcl value exceeded`).
+fn parse_capped_digits(s: &str) -> Option<usize> {
     match s.parse::<u64>() {
-        Ok(v) => v.min(FMT_WIDTH_CAP as u64) as usize,
-        Err(_) => FMT_WIDTH_CAP,
+        Ok(v) if v <= i32::MAX as u64 => Some(v as usize),
+        _ => None,
     }
 }
 
@@ -4248,9 +4255,12 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // Flags may follow the XPG index ("%1$+d").
                 parse_flags!();
             } else {
-                width = Some(parse_capped_digits(
+                width = Some(match parse_capped_digits(
                     core::str::from_utf8(&bytes[start..pos]).unwrap_or("0"),
-                ));
+                ) {
+                    Some(w) => w,
+                    None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                });
             }
         }
         if xpg.is_some() && width.is_none() {
@@ -4260,9 +4270,12 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 pos += 1;
             }
             if pos > wstart {
-                width = Some(parse_capped_digits(
+                width = Some(match parse_capped_digits(
                     core::str::from_utf8(&bytes[wstart..pos]).unwrap_or("0"),
-                ));
+                ) {
+                    Some(w) => w,
+                    None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                });
             }
         }
         if width.is_none() && pos < len && bytes[pos] == b'*' {
@@ -4303,7 +4316,10 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     pos += 1;
                 }
                 precision = Some(if pos > pstart {
-                    parse_capped_digits(core::str::from_utf8(&bytes[pstart..pos]).unwrap_or("0"))
+                    match parse_capped_digits(core::str::from_utf8(&bytes[pstart..pos]).unwrap_or("0")) {
+                        Some(v) => v,
+                        None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                    }
                 } else {
                     0
                 });
@@ -5249,7 +5265,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
     }
-    let want_hidden = types_list.iter().any(|t| t == "hidden");
+    let _want_hidden = types_list.iter().any(|t| t == "hidden");
 
     // ZipFS VFS glob (`//zipfs:` paths, or relative while virtual cwd
     // is inside zipfs).
@@ -5402,16 +5418,18 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         path: &str,
         name: &str,
         gt: &GlobTypes,
+        enc: &str,
     ) -> bool {
+        let hpath = path_to_host_enc(path, enc);
         if !gt.perm_any() && !gt.type_any() {
             if !gt.types_given {
-                return host.stat_full(path, false).is_ok();
+                return host.stat_full(&hpath, false).is_ok();
             }
             // -types 位全零（如 `-types {}`）：C 侧两 if 全跳 → 恒匹配。
             return true;
         }
         if gt.perm_any() {
-            let Ok(st) = host.stat_full(path, true) else {
+            let Ok(st) = host.stat_full(&hpath, true) else {
                 return false;
             };
             // readonly = **无任何写位**（C 侧 mode & S_IWUSR|S_IWGRP|
@@ -5434,7 +5452,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if gt.type_any() {
             let mode_bits = host
-                .stat_full(path, true)
+                .stat_full(&hpath, true)
                 .map(|st| st.mode & 0xF000)
                 .unwrap_or(0);
             let ok = (gt.ty_block && mode_bits == 0x6000)
@@ -5445,7 +5463,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 || (gt.ty_file && mode_bits == 0x8000);
             if !ok && gt.ty_link {
                 // lstat 特例（断链 -types l 面——tclUnixFile.c:555-560）。
-                if let Ok(st) = host.stat_full(path, false) {
+                if let Ok(st) = host.stat_full(&hpath, false) {
                     if st.is_link {
                         return true;
                     }
@@ -5474,10 +5492,12 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         dir: Option<&str>,
         section: &str,
         gt: &GlobTypes,
+        enc: &str,
     ) -> Vec<String> {
         let prefix = dir.unwrap_or("");
         let list_at = if prefix.is_empty() { "." } else { prefix };
-        let mut entries = match host.list_dir(list_at) {
+        let host_list_at = path_to_host_enc(list_at, enc);
+        let mut entries = match host.list_dir(&host_list_at) {
             Ok(rd) => rd,
             Err(_) => return Vec::new(),
         };
@@ -5494,6 +5514,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let mut out = Vec::new();
         for name in entries {
+            let name = host_to_tcl_enc(&name, enc);
             if name.starts_with('.') {
                 if !match_hidden {
                     continue;
@@ -5505,7 +5526,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 continue;
             }
             let full = glob_join(prefix, &name);
-            if !glob_native_match_type(host, &full, &name, gt) {
+            if !glob_native_match_type(host, &full, &name, gt, enc) {
                 continue;
             }
             out.push(full);
@@ -5576,6 +5597,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         pattern: &str,
         gt: &GlobTypes,
         out: &mut Vec<String>,
+        enc: &str,
     ) -> std::result::Result<(), &'static str> {
         // 1) 头部分隔符消耗（未转义 '/' 与转义 "\/" 同为段界——C 侧
         //    leading 律）。首分隔符旗标供空 pattern 的 "." / "/" 裁定。
@@ -5636,7 +5658,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let elems = glob_brace_alts(&chars[oi + 1..ci]);
             for elem in elems {
                 let newpat = format!("{}{}{}", prefix, elem, after);
-                glob_do(host, path, &newpat, gt, out)?;
+                glob_do(host, path, &newpat, gt, out, enc)?;
             }
             return Ok(());
         }
@@ -5653,19 +5675,19 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             if has_special {
                 // 中间段 = dirOnly 目录匹配后逐目录递归（DoGlob 中段律）。
-                let subs = glob_match_in_dir(host, path, &sec, &GlobTypes::dir_only());
+                let subs = glob_match_in_dir(host, path, &sec, &GlobTypes::dir_only(), enc);
                 for sub in subs {
-                    glob_do(host, Some(&sub), &tail, gt, out)?;
+                    glob_do(host, Some(&sub), &tail, gt, out, enc)?;
                 }
             } else {
                 let joined = glob_join_section(path, &sec);
-                glob_do(host, Some(&joined), &tail, gt, out)?;
+                glob_do(host, Some(&joined), &tail, gt, out, enc)?;
             }
             return Ok(());
         }
         // 4) 段尽。
         if has_special {
-            out.extend(glob_match_in_dir(host, path, &sec, gt));
+            out.extend(glob_match_in_dir(host, path, &sec, gt, enc));
             return Ok(());
         }
         // 无特殊字符段 = 存在性检查（-types 同裁）。path 与段皆空 →
@@ -5687,13 +5709,14 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             sec.clone()
         };
         let name = joined.rsplit('/').find(|s| !s.is_empty()).unwrap_or(&joined);
-        if glob_native_match_type(host, &joined, name, gt) {
+        if glob_native_match_type(host, &joined, name, gt, enc) {
             out.push(joined);
         }
         Ok(())
     }
 
     let gt = GlobTypes::from_list(types.as_ref().map(|_| types_list.as_slice()));
+    let glob_enc = interp.channels.system_encoding.clone();
     let host = interp.host.host_fs.as_ref();
     let mut results: Vec<Value> = Vec::new();
     for raw_pattern in &raw_pats {
@@ -5713,7 +5736,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 空 pattern + pathPrefix 在席 = 前缀整体存在性/类型检查
                 // （TclGlob 空形：types 缺 = FSAccess 存在性；有 = 全裁）。
                 let name = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p);
-                if glob_native_match_type(host, p, name, &gt) {
+                if glob_native_match_type(host, p, name, &gt, &glob_enc) {
                     matched.push(p.clone());
                 }
                 for pstr in matched {
@@ -5727,7 +5750,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 continue;
             }
         }
-        match glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched) {
+        match glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched, &glob_enc) {
             Ok(()) => {}
             Err(msg) => {
                 super::list::set_error_code(interp, ec::TCL_OPERATION_GLOB_BALANCE);
@@ -6253,9 +6276,8 @@ mod tests {
     fn test_file_extension_hidden_file() {
         let mut interp = Interp::new();
         let result = interp.eval("file extension /path/.hidden").unwrap();
-        // On most platforms, .hidden has no extension — the whole thing is the stem
-        // Rust treats ".hidden" as no extension
-        assert_eq!(result.as_str(), "");
+        // Tcl 9.1 oracle: file extension /path/.hidden -> .hidden
+        assert_eq!(result.as_str(), ".hidden");
     }
 
     // ── file rootname edge cases ──────────────────────────────────────────────
@@ -6364,11 +6386,48 @@ fn byte_str_to_bytes(data: &str) -> Vec<u8> {
 }
 
 /// Vec<u8> → 字节串（每字节一个 0..255 的字符）。
+#[allow(dead_code)]
 fn bytes_to_byte_str(bytes: &[u8]) -> String {
     // convertto 结果 = ByteArray，串表示 = 逐字节 Latin-1（oracle
     // 实跑钉形 2026-12-14：utf-8 编码结果 5AC3A0C280 的串面回读即
     // 5A E0 80——byte array 串面每字节一字）。
     bytes.iter().map(|&b| b as char).collect()
+}
+
+/// Tcl path string -> host filesystem UTF-8 path string under the current
+/// system encoding (`encoding system`). Tcl converts the string rep to
+/// native bytes via the system encoding; on UTF-8 systems that is identity.
+pub(crate) fn path_to_host_enc(path: &str, enc: &str) -> String {
+    let e = enc.trim();
+    if e.eq_ignore_ascii_case("utf-8")
+        || e.eq_ignore_ascii_case("identity")
+        || e.eq_ignore_ascii_case("binary")
+    {
+        return path.to_string();
+    }
+    match crate::encoding::encode_checked(path, e) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        },
+        Err(_) => path.to_string(),
+    }
+}
+
+/// Host filesystem path string -> Tcl path string decoded under the current
+/// system encoding (directory entry names / glob results).
+pub(crate) fn host_to_tcl_enc(host: &str, enc: &str) -> String {
+    let e = enc.trim();
+    if e.eq_ignore_ascii_case("utf-8")
+        || e.eq_ignore_ascii_case("identity")
+        || e.eq_ignore_ascii_case("binary")
+    {
+        return host.to_string();
+    }
+    match crate::encoding::decode_prof(host.as_bytes(), e, crate::encoding::EncProfile::Replace) {
+        Ok(s) => s,
+        Err((_, p)) => p,
+    }
 }
 
 /// -failindex 变量写入（EncodingConvertfromObjCmd/…toObjCmd 的
@@ -6488,7 +6547,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // 9.1 面：`encoding system {}` 重置回 tcl 固定兜底
                     // iso8859-1（oracle 钉形：C.utf8 启动 utf-8 下重置 →
                     // iso8859-1，与 locale 推导值无关）。
-                    interp.channels.system_encoding = "iso8859-1".to_string();
+                    interp.channels.set_system_encoding("iso8859-1");
                     return Ok(Value::empty());
                 }
                 if !crate::encoding::known(name) {
@@ -6501,7 +6560,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 改设作用域（oracle 钉形）：convertfrom/convertto 缺省
                 // 编码随之；**新建**通道捕获新值；既有通道（含 std 三通道）
                 // 不变。wasm 侧 initial_system_encoding 恒 utf-8。
-                interp.channels.system_encoding = name.to_string();
+                interp.channels.set_system_encoding(name);
                 return Ok(Value::empty());
             }
             Ok(Value::from_str(&interp.channels.system_encoding.clone()))
@@ -6639,8 +6698,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // TCL VALUE BYTES）；byte-array 实参（testbytestring 面）
                 // 原始字节直取**无判废**（GetBytes 的 ByteArray 分支）。
                 for (i, c) in data.chars().enumerate() {
-                    let cp = rtcl_unicode::surrogate_from_internal(c)
-                        .unwrap_or_else(|| c as u32);
+                    let cp = rtcl_unicode::internal_to_external_cp(c);
                     if cp > 0xFF {
                         super::list::set_error_code(interp, ec::TCL_VALUE_BYTES);
                         return Err(Error::Msg(format!(
@@ -6677,7 +6735,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match crate::encoding::encode_prof(data, &name, profile) {
                     Ok(bytes) => {
                         set_failindex(interp, fail_var.as_deref(), None)?;
-                        Ok(Value::from_str(&bytes_to_byte_str(&bytes)))
+                        Ok(Value::from_bytes(bytes))
                     }
                     Err((e, partial)) => {
                         if let Some(var) = fail_var.as_deref() {
@@ -6691,7 +6749,7 @@ pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 .map(|(bi, _)| bi)
                                 .unwrap_or(data.len());
                             set_failindex(interp, Some(var), Some(byte_off))?;
-                            Ok(Value::from_str(&bytes_to_byte_str(&partial)))
+                            Ok(Value::from_bytes(partial))
                         } else {
                             super::list::set_error_code(interp, &e.error_code());
                             Err(Error::Msg(e.message()))

@@ -398,7 +398,45 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         reqs = args[3..].iter().map(|v| v.as_str().to_string()).collect();
     }
-    pkg_require_core(interp, &name, &reqs, true)
+    // Coroutine suspension inside the ifneeded / unknown script: the
+    // frozen bytecode level replays this command after the script's
+    // continuation finishes; consume the armed Rust continuation and run
+    // the post-eval half of Tcl_PkgRequireEx.
+    if let Some(rr) = super::super::commands::coro::take_rust_loop_resume(
+        interp,
+        |k| {
+            matches!(
+                k,
+                super::super::commands::coro::RustLoopKind::PkgRequire { .. }
+                    | super::super::commands::coro::RustLoopKind::PkgUnknown { .. }
+            )
+        },
+        args,
+    ) {
+        use super::super::commands::coro::RustLoopKind;
+        match rr.kind {
+            RustLoopKind::PkgRequire {
+                name,
+                version_to_provide,
+                reqs,
+                script,
+            } => {
+                return select_package_final(
+                    interp,
+                    &name,
+                    &reqs,
+                    &version_to_provide,
+                    &script,
+                    Ok(rr.feed),
+                );
+            }
+            RustLoopKind::PkgUnknown { name, reqs } => {
+                return pkg_unknown_finish(interp, &name, &reqs, Ok(rr.feed));
+            }
+            _ => unreachable!("predicate matched"),
+        }
+    }
+    pkg_require_core(interp, &name, &reqs, true, args)
 }
 
 /// 合成错误（SelectPackageFinal 三态 / unknown 链 bad-code）：info 基线
@@ -419,11 +457,12 @@ fn pkg_require_core(
     name: &str,
     reqs: &[String],
     allow_unknown: bool,
+    call_args: &[Value],
 ) -> Result<Value> {
     if let Some(have) = interp.pkg.packages.get(name).cloned() {
         return pkg_require_core_final(interp, name, Some(&have), reqs);
     }
-    select_package(interp, name, reqs, allow_unknown)
+    select_package(interp, name, reqs, allow_unknown, call_args)
 }
 
 /// PkgRequireCoreFinal：can't find（附 requirement 尾，TCL PACKAGE
@@ -464,6 +503,7 @@ fn select_package(
     name: &str,
     reqs: &[String],
     allow_unknown: bool,
+    call_args: &[Value],
 ) -> Result<Value> {
     // 循环依赖（clientData 在册 = 本包正在 provide 中，tclPkg.c:663）。
     if let Some(vip) = interp.pkg.package_inprogress.get(name).cloned() {
@@ -507,7 +547,7 @@ fn select_package(
 
     let Some((_, version_to_provide)) = best else {
         if allow_unknown {
-            return pkg_unknown_step(interp, name, reqs);
+            return pkg_unknown_step(interp, name, reqs, call_args);
         }
         return pkg_require_core_final(interp, name, None, reqs);
     };
@@ -530,6 +570,18 @@ fn select_package(
         })
         .unwrap_or_default();
     let eval_res = eval_global_pkg(interp, &script);
+    if eval_res.as_ref().err().is_some_and(|e| e.is_suspend()) {
+        super::super::commands::coro::arm_rust_loop_resume(
+            interp,
+            super::super::commands::coro::RustLoopKind::PkgRequire {
+                name: name.to_string(),
+                version_to_provide: version_to_provide.clone(),
+                reqs: reqs.to_vec(),
+                script: script.clone(),
+            },
+            call_args,
+        );
+    }
     select_package_final(interp, name, reqs, &version_to_provide, &script, eval_res)
 }
 
@@ -632,7 +684,12 @@ fn select_package_final(
 }
 
 /// PkgRequireCoreStep1：`package unknown` 处理器链。
-fn pkg_unknown_step(interp: &mut Interp, name: &str, reqs: &[String]) -> Result<Value> {
+fn pkg_unknown_step(
+    interp: &mut Interp,
+    name: &str,
+    reqs: &[String],
+    call_args: &[Value],
+) -> Result<Value> {
     let Some(handler) = interp.pkg.package_unknown_handler.clone() else {
         return pkg_require_core_final(interp, name, None, reqs);
     };
@@ -650,6 +707,25 @@ fn pkg_unknown_step(interp: &mut Interp, name: &str, reqs: &[String]) -> Result<
     .to_string();
     let call_script = format!("{handler} {arg_tail}");
     let eval_res = eval_global_pkg(interp, &call_script);
+    if eval_res.as_ref().err().is_some_and(|e| e.is_suspend()) {
+        super::super::commands::coro::arm_rust_loop_resume(
+            interp,
+            super::super::commands::coro::RustLoopKind::PkgUnknown {
+                name: name.to_string(),
+                reqs: reqs.to_vec(),
+            },
+            call_args,
+        );
+    }
+    pkg_unknown_finish(interp, name, reqs, eval_res)
+}
+
+fn pkg_unknown_finish(
+    interp: &mut Interp,
+    name: &str,
+    reqs: &[String],
+    eval_res: Result<Value>,
+) -> Result<Value> {
     match eval_res {
         Err(e) if !is_bad_return_code(&e) => {
             // 错误（含 proc 内 break 的物化形）传播 + `("package unknown"
@@ -675,7 +751,7 @@ fn pkg_unknown_step(interp: &mut Interp, name: &str, reqs: &[String]) -> Result<
             if let Some(have) = interp.pkg.packages.get(name).cloned() {
                 return pkg_require_core_final(interp, name, Some(&have), reqs);
             }
-            select_package(interp, name, reqs, false)
+            select_package(interp, name, reqs, false, &[])
         }
     }
 }

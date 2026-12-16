@@ -31,7 +31,7 @@ pub fn cmd_testbytestring(interp: &mut Interp, args: &[Value]) -> Result<Value> 
     let s = args[1].as_str();
     let mut out_idx = 0usize;
     for c in s.chars() {
-        let cp = rtcl_unicode::surrogate_from_internal(c).unwrap_or_else(|| c as u32);
+        let cp = rtcl_unicode::internal_to_external_cp(c);
         if cp > 0xFF {
             crate::interp::commands::list::set_error_code(
                 interp,
@@ -69,7 +69,43 @@ pub fn cmd_testevalex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             args[2].as_str()
         )));
     }
-    interp.eval(args[1].as_str())
+    let cl = args[1].cl_locs();
+    // Tcl_EvalEx evaluates the top-level commands directly (no bytecode
+    // inline compilation of constructs like for/while); arm the direct
+    // evaluation context so body frames/line numbers match.
+    interp.arm_file_script();
+    if args.len() == 3 {
+        // TCL_EVAL_GLOBAL: evaluate at global scope with no call frames.
+        let saved_frames = std::mem::take(&mut interp.frames);
+        let saved_ns_stack = std::mem::take(&mut interp.ns.ns_stack);
+        let saved_ns_fids = std::mem::take(&mut interp.ns.ns_frame_ids);
+        let saved_ns_l0 = std::mem::take(&mut interp.ns.ns_level0);
+        let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
+        let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
+        let r = interp.eval_site_script_prov(
+            crate::interp::eval_site::EvalSite::EvalString,
+            args[1].as_str(),
+            cl,
+            crate::interp::tip280::CmdFrameKind::Eval,
+            None,
+            1,
+        );
+        interp.current_namespace = saved_ns;
+        interp.phys_call_frame = saved_phys;
+        interp.ns.ns_level0 = saved_ns_l0;
+        interp.ns.ns_frame_ids = saved_ns_fids;
+        interp.ns.ns_stack = saved_ns_stack;
+        interp.frames = saved_frames;
+        return r;
+    }
+    interp.eval_site_script_prov(
+        crate::interp::eval_site::EvalSite::EvalString,
+        args[1].as_str(),
+        cl,
+        crate::interp::tip280::CmdFrameKind::Eval,
+        None,
+        1,
+    )
 }
 
 /// `testsetplatform platform` — tclTest.c TestsetplatformCmd：平台
@@ -136,12 +172,6 @@ pub fn cmd_testbytelength(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 /// 用）：note_new_command 维护 command_order（info commands 可列性 =
 /// tcltest testConstraint 检测依赖）。
 
-
-/// registry CMD_TABLE 条目（register_entry 正规路径——command_order =
-/// info commands 可列性 = tcltest testConstraint 检测依赖）。
-pub fn cmd_test_bytelength_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    cmd_testbytelength(interp, args)
-}
 
 /// `testpreferstable` — tclTest.c TestpreferstableCmd：当前 interp 的
 /// `package prefer` 置回 stable（无条件覆盖，无视粘性下移——测试装置

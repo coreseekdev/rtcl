@@ -516,10 +516,39 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "?-switch ...? fileName ?prefix? ?interp?",
         ));
     }
+    let nocomplain = args[1..i].iter().any(|a| a.as_str() == "-nocomplain");
     let file = args[i].as_str();
+    let prefix = args.get(i + 1).map(|v| v.as_str()).unwrap_or("");
+    if args.len() - i >= 3 {
+        let iname = args[i + 2].as_str();
+        if !iname.is_empty() && !interp.sub.child_interps.contains_key(iname) {
+            return Err(Error::runtime(
+                format!("could not find interpreter \"{iname}\""),
+                ErrorCode::NotFound,
+            ));
+        }
+    }
+    if file.is_empty() && prefix.is_empty() {
+        return Err(Error::runtime(
+            "must specify either file name or prefix",
+            ErrorCode::Generic,
+        ));
+    }
+    if file.is_empty() && prefix == "Unknown" {
+        if nocomplain {
+            return Ok(Value::empty());
+        }
+        return Err(Error::runtime(
+            "library with prefix \"Unknown\" is loaded statically and cannot be unloaded",
+            ErrorCode::Generic,
+        ));
+    }
     if let Some(key) = interp.dyn_module_lookup(file) {
         let rec = interp.dyn_modules.get(&key).expect("record");
         if rec.installed.is_empty() {
+            if nocomplain {
+                return Ok(Value::empty());
+            }
             // tclsh: unload of something never loaded.
             return Err(Error::runtime(
                 format!("file \"{}\" has never been loaded", file),

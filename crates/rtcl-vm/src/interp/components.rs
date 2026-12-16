@@ -251,6 +251,12 @@ pub(crate) struct CompileCache {
     /// of the text; loop conditions re-check every iteration.
     // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
     pub(crate) expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,
+    /// M3 shadow-fold probe memo: `(tier1_epoch, current namespace)` →
+    /// leaf names currently shadowed.  Every shadowing-table mutation
+    /// bumps `tier1_epoch` (single-source invalidation contract), so an
+    /// epoch-keyed entry is pure; bounded small FIFO.  Compiling a proc
+    /// used to rescan the whole command table on every definition.
+    pub(crate) shadow_fold_cache: std::cell::RefCell<Vec<(u64, Option<String>, Vec<String>)>>,
 }
 
 impl Default for CompileCache {
@@ -269,6 +275,7 @@ impl Default for CompileCache {
             lambda_code_cache: HashMap::default(),
             const_pool: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
+            shadow_fold_cache: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -578,6 +585,30 @@ pub(crate) struct NsState {
     /// parent's child table without a flag check (TclGetNamespaceForQualName),
     /// so vars/commands of a dying tree stay reachable from trace callbacks.
     pub(crate) ns_dying: FxHashedSet<String>,
+    /// Namespaces whose `namespace delete` was issued while active call
+    /// frames/scopes still referenced them (NS_DYING deferral): torn down
+    /// once the last active scope exits.
+    pub(crate) ns_deferred_delete: Vec<String>,
+    /// Deferred deletes that were initiated from INSIDE the tree (Tcl
+    /// NS_DYING/inside semantics: procs disappear before delete traces).
+    pub(crate) ns_deferred_inside: FxHashedSet<String>,
+    /// While a deferred inside-delete is being replayed at scope exit, the
+    /// current namespace no longer points at it; force the inside branch
+    /// for this qualified name.
+    pub(crate) ns_force_inside_name: Option<String>,
+    /// Reentrancy guard for deferred teardown (delete traces execute Tcl).
+    pub(crate) ns_delete_busy: bool,
+    /// Force immediate teardown even with an active scope (self-delete
+    /// resurrection path: acts as the original inside-delete teardown).
+    pub(crate) ns_force_teardown: bool,
+    /// Namespace incarnation epochs: each `namespace delete` bumps every
+    /// deleted name so suspended/active frames from the old incarnation
+    /// can detect that their namespace is gone (Tcl's NS_DYING pointer
+    /// identity, keyed by qualified name here).
+    pub(crate) ns_epochs: HashMap<String, u64>,
+    /// Epoch recorded for each live `namespace eval`/define scope frame
+    /// id (`ns_frame_ids`), used by the current-namespace dying test.
+    pub(crate) ns_frame_epochs: HashMap<u64, u64>,
     /// 自删语境（`namespace delete [namespace current]` 后、eval 体尚
     /// 未退出）的**可复活命令名**（ns 全名 → 体帧窗口开始时在该 ns 的
     /// 命令全名集）：窗口内同名重建任一名单上的命令即复活整个 ns
@@ -625,6 +656,13 @@ impl Default for NsState {
             },
             ns_order: vec!["::".to_string()],
             ns_dying: FxHashedSet::default(),
+            ns_deferred_delete: Vec::new(),
+            ns_deferred_inside: FxHashedSet::default(),
+            ns_force_inside_name: None,
+            ns_delete_busy: false,
+            ns_force_teardown: false,
+            ns_epochs: HashMap::default(),
+            ns_frame_epochs: HashMap::default(),
             ns_resurrect_cmds: HashMap::default(),
             ns_zombie_children: Vec::new(),
             ns_unknown: HashMap::default(),

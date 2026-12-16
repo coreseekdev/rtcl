@@ -22,11 +22,22 @@ pub(crate) struct SavedLogState {
     pending_chain: Vec<(String, usize)>,
 }
 
+/// One INNER-entry payload.  Tcl keeps the inner context as a Tcl list of
+/// object references (`TclGetInnerContext` appends the operand-stack
+/// objects without stringifying them); stringification happens only when
+/// the errorstack is actually rendered.  Keeping the words as Values here
+/// avoids eagerly serializing huge argument lists on the error path.
+#[derive(Debug)]
+pub(crate) enum InnerEntry {
+    Text(String),
+    List(Vec<Value>),
+}
+
 /// `-errorstack` accumulator (INNER/CALL/UP) — owned by ErrorState.
 #[derive(Debug)]
 pub(crate) struct ErrorStack {
     /// INNER entry body.
-    inner: Option<String>,
+    inner: Option<InnerEntry>,
     /// One-shot INNER form parked by `error`/`return -level 0`.
     pending_inner: Option<String>,
     /// CALL/UP entries accumulated while unwinding.
@@ -84,15 +95,36 @@ impl ErrorStack {
         }
     }
 
-    pub(crate) fn inner_mut(&mut self) -> &mut Option<String> {
-        &mut self.inner
-    }
     pub(crate) fn set_inner(&mut self, v: Option<String>) {
-        self.inner = v;
+        self.inner = v.map(InnerEntry::Text);
+    }
+    /// Trace-callback direct-eval INNER shape adaptation: strip a leading
+    /// `invokeStk`/`invokeStk1` opcode word so the recorded inner context
+    /// is the plain command words (lazy for the List representation).
+    pub(crate) fn strip_invoke_stk_prefix(&mut self) {
+        match &mut self.inner {
+            Some(InnerEntry::Text(s)) => {
+                if let Some(rest) = s.strip_prefix("invokeStk ") {
+                    *s = rest.to_string();
+                } else if let Some(rest) = s.strip_prefix("invokeStk1 ") {
+                    *s = rest.to_string();
+                }
+            }
+            Some(InnerEntry::List(vs)) => {
+                if let Some(first) = vs.first() {
+                    let f = first.as_str();
+                    if f == "invokeStk" || f == "invokeStk1" {
+                        vs.remove(0);
+                    }
+                }
+            }
+            None => {}
+        }
     }
     pub(crate) fn pending_inner_deref(&self) -> Option<&str> {
         self.pending_inner.as_deref()
     }
+    #[allow(dead_code)]
     pub(crate) fn take_pending_inner(&mut self) -> Option<String> {
         self.pending_inner.take()
     }
@@ -124,13 +156,13 @@ impl ErrorStack {
     /// Single owner of the log event's INNER entry: an explicit
     /// raise-site form (`pending_inner`, returnImm/syntax) wins, else the
     /// caller-selected hint/default (`invokeStk <words|text>`).
-    pub(crate) fn record_inner<F: FnOnce() -> String>(
+    pub(crate) fn record_inner<F: FnOnce() -> InnerEntry>(
         &mut self,
-        hint: Option<String>,
+        hint: Option<InnerEntry>,
         default: F,
     ) {
         let form = match self.pending_inner.take() {
-            Some(p) => op_word_91(&p),
+            Some(p) => InnerEntry::Text(op_word_91(&p)),
             None => hint.unwrap_or_else(default),
         };
         self.inner = Some(form);
@@ -138,17 +170,18 @@ impl ErrorStack {
 
     /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
     pub(crate) fn render(&self) -> String {
-        let mut el: Vec<String> = Vec::new();
+        let mut el: Vec<Value> = Vec::new();
         if let Some(inner) = &self.inner {
-            el.push("INNER".to_string());
-            el.push(inner.clone());
+            el.push(Value::from_str("INNER"));
+            el.push(match inner {
+                InnerEntry::Text(s) => Value::from_str(s),
+                InnerEntry::List(vs) => Value::from_list(vs),
+            });
         }
-        el.extend(self.calls.iter().cloned());
-        crate::value::Value::from_list(
-            &el.iter().map(|v| crate::value::Value::from_str(v)).collect::<Vec<_>>(),
-        )
-        .as_str()
-        .to_string()
+        for c in &self.calls {
+            el.push(Value::from_str(c));
+        }
+        Value::from_list(&el).as_str().to_string()
     }
 }
 
@@ -244,6 +277,7 @@ impl ErrorState {
     pub(crate) fn info_is_none(&self) -> bool {
         self.err_info.is_none()
     }
+    #[allow(dead_code)]
     pub(crate) fn err_while_exec(&self) -> bool {
         self.err_while_exec
     }
@@ -262,6 +296,7 @@ impl ErrorState {
     pub(crate) fn take_err_skip_log(&mut self) -> bool {
         std::mem::take(&mut self.err_skip_log)
     }
+    #[allow(dead_code)]
     pub(crate) fn err_pending_unit_frame(&self) -> bool {
         self.err_pending_unit_frame
     }
@@ -271,6 +306,7 @@ impl ErrorState {
     pub(crate) fn take_err_pending_unit_frame(&mut self) -> bool {
         std::mem::take(&mut self.err_pending_unit_frame)
     }
+    #[allow(dead_code)]
     pub(crate) fn err_force_inner(&self) -> bool {
         self.err_force_inner
     }
@@ -280,6 +316,7 @@ impl ErrorState {
     pub(crate) fn take_err_force_inner(&mut self) -> bool {
         std::mem::take(&mut self.err_force_inner)
     }
+    #[allow(dead_code)]
     pub(crate) fn err_from_subst(&self) -> bool {
         self.err_from_subst
     }
@@ -289,6 +326,7 @@ impl ErrorState {
     pub(crate) fn take_err_from_subst(&mut self) -> bool {
         std::mem::take(&mut self.err_from_subst)
     }
+    #[allow(dead_code)]
     pub(crate) fn pending_top(&self) -> Option<&(String, usize, Option<usize>)> {
         self.err_pending_top.as_ref()
     }
@@ -310,6 +348,7 @@ impl ErrorState {
     pub(crate) fn clear_pending_top(&mut self) {
         self.err_pending_top = None;
     }
+    #[allow(dead_code)]
     pub(crate) fn pending_chain(&self) -> &[(String, usize)] {
         &self.err_pending_chain
     }
@@ -340,6 +379,7 @@ impl ErrorState {
     pub(crate) fn set_err_code_raised(&mut self, v: bool) {
         self.err_code_raised = v;
     }
+    #[allow(dead_code)]
     pub(crate) fn take_err_code_raised(&mut self) -> bool {
         std::mem::take(&mut self.err_code_raised)
     }
@@ -358,6 +398,7 @@ impl ErrorState {
     pub(crate) fn set_err_line(&mut self, v: usize) {
         self.err_line = v;
     }
+    #[allow(dead_code)]
     pub(crate) fn err_expr_origin(&self) -> bool {
         self.err_expr_origin
     }

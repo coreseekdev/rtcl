@@ -162,11 +162,16 @@ pub(crate) fn resolve_var_link(
             return (q, np);
         }
     }
+    // A leading `::` in a variable name is absolute: the declaration
+    // creates/links that global variable, ignoring the current namespace
+    // (var-7.6: `namespace eval ns {variable ::newvar cheers!}` defines
+    // ::newvar).
+    let eff_ns: &str = if raw_name.starts_with("::") { "::" } else { ns };
     let qualified = if raw_name.is_empty() {
-        if ns == "::" {
+        if eff_ns == "::" {
             String::new()
         } else {
-            var_key(&format!("{}::", ns))
+            var_key(&format!("{}::", eff_ns))
         }
     } else {
         // 链接键 = 结构拼接：raw_name 按 tclsh 分段（split_ns_tail——
@@ -178,9 +183,9 @@ pub(crate) fn resolve_var_link(
         // 旧实现 qualify+ends_with 修补把 `:` 吞成空名（trv_p11 ①）。
         let (quals, tail) = split_ns_tail(raw_name);
         let ns_path = if quals.is_empty() {
-            ns.to_string()
+            eff_ns.to_string()
         } else {
-            qualify(ns, quals)
+            qualify(eff_ns, quals)
         };
         let base = ns_path.strip_prefix("::").unwrap_or(&ns_path);
         if base.is_empty() {
@@ -190,16 +195,16 @@ pub(crate) fn resolve_var_link(
         }
     };
     let ns_part = if raw_name.is_empty() {
-        ns.to_string()
+        eff_ns.to_string()
     } else {
         // 名字的宿主 ns：分段 quals 的路径并入当前 ns（与键的拼接同一
         // 分段——旧 parent_of 走 normalise 的整名归一，尾串/单冒号形
         // 畸变）。
         let (quals, _) = split_ns_tail(raw_name);
         if quals.is_empty() {
-            ns.to_string()
+            eff_ns.to_string()
         } else {
-            qualify(ns, quals)
+            qualify(eff_ns, quals)
         }
     };
     if interp.cc.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
@@ -662,6 +667,7 @@ pub(crate) fn eval_namespace_body(
     let ns_fid = interp.alloc_frame_id();
     interp.ns.ns_stack.push(qualified.to_string());
     interp.ns.ns_frame_ids.push(ns_fid);
+    interp.record_ns_frame_epoch(qualified, ns_fid);
     interp.ns.ns_call_text.push(call_text);
     let prev = std::mem::replace(
         &mut interp.current_namespace,
@@ -694,6 +700,7 @@ pub(crate) fn eval_namespace_body(
     interp.ns.ns_frame_ids.pop();
     interp.ns.ns_level0.pop();
     interp.ns.ns_call_text.pop();
+    interp.finish_deferred_ns_deletes();
     result
 }
 
@@ -713,6 +720,7 @@ pub(crate) fn dispatch_in_namespace_body(
     let ns_fid = interp.alloc_frame_id();
     interp.ns.ns_stack.push(qualified.to_string());
     interp.ns.ns_frame_ids.push(ns_fid);
+    interp.record_ns_frame_epoch(qualified, ns_fid);
     interp.ns.ns_call_text.push(call_text);
     let prev = std::mem::replace(
         &mut interp.current_namespace,
@@ -734,6 +742,7 @@ pub(crate) fn dispatch_in_namespace_body(
     interp.ns.ns_frame_ids.pop();
     interp.ns.ns_level0.pop();
     interp.ns.ns_call_text.pop();
+    interp.finish_deferred_ns_deletes();
     result
 }
 
@@ -807,8 +816,61 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // the parent's child table immediately.
 // perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
         let prefix = format!("{}::", qualified);
+        // Old incarnation identity: every name in the torn-down tree
+        // gets a new epoch so suspended/active frames can detect NS_DYING.
+        let doomed_epochs: Vec<String> = interp
+            .ns
+            .namespaces
+            .keys()
+            .filter(|k| *k == &qualified || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in doomed_epochs {
+            interp.bump_ns_epoch(&k);
+        }
+        interp.bump_ns_epoch(&qualified);
         let inside = interp.syms.borrow().get(interp.current_namespace) == qualified
-            || interp.syms.borrow().get(interp.current_namespace).starts_with(&prefix);
+            || interp.syms.borrow().get(interp.current_namespace).starts_with(&prefix)
+            || interp.ns.ns_force_inside_name.as_deref() == Some(qualified.as_str());
+        // Tcl_DeleteNamespace: when active call frames or namespace-eval
+        // scopes still reference this namespace, mark it dying and defer
+        // teardown until the last such frame/scope exits; contents remain
+        // usable from those active frames meanwhile.
+        if !interp.ns.ns_force_teardown && interp.ns_has_active_scope(&qualified) {
+            interp.ns.ns_dying.insert(qualified.clone());
+            if !interp.ns.ns_deferred_delete.contains(&qualified) {
+                interp.ns.ns_deferred_delete.push(qualified.clone());
+            }
+            // Preserve whether deletion was initiated from inside the tree;
+            // the replay at scope exit runs after current_namespace has been
+            // restored, so the inside distinction (commands removed before
+            // delete traces — trace-34.5) must be carried across the defer.
+            if inside {
+                interp.ns.ns_deferred_inside.insert(qualified.clone());
+            } else {
+                interp.ns.ns_deferred_inside.remove(&qualified);
+            }
+            // Tcl bug 24d7f1a695 self-delete window: recreating one of the
+            // vanished command names resurrects the namespace name (new
+            // empty namespace) — record the eligible names as the
+            // immediate-teardown path does.
+            let mut dead_cmd_keys: Vec<String> = interp
+                .cmd
+                .entries
+                .keys()
+                .filter(|k| *k == &qualified || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            dead_cmd_keys.sort();
+            dead_cmd_keys.dedup();
+            if !dead_cmd_keys.is_empty() {
+                interp
+                    .ns
+                    .ns_resurrect_cmds
+                    .insert(qualified.clone(), dead_cmd_keys.into_iter().collect());
+            }
+            continue;
+        }
         // C1 存活窗口泛化（var_link_matrix U7-U10 钉形）：本树的任一
         // ns-eval 体帧仍开 → **全表**存活至声明体退出（oracle 的体帧持
         // ns——不只 `variable` 声明的变量；外删遇活体同面 U10）。体退
@@ -1014,7 +1076,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 自删语境（inside）：记下**可复活命令名**（basic-15.3 钉形：
         // 体帧窗口内同名重建任一条即复活 ns——见 Interp.ns.ns_resurrect_cmds；
         // oracle n8：不同名新建只在体帧内可解析、随体消亡）。
-        if inside {
+        if inside && !interp.ns.ns_delete_busy {
             let mut dead_cmd_keys: Vec<String> = interp
                 .cmd
                 .entries
@@ -1212,6 +1274,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // leaving the interp empty (subsequent `set` raises
     // `invalid command name "set"`).
     if root_teardown {
+        let all_ns: Vec<String> = interp.ns.namespaces.keys().cloned().collect();
+        for k in all_ns {
+            interp.bump_ns_epoch(&k);
+        }
         // `::errorInfo`/`::errorCode` 是 tclsh 的跨 teardown 共享状态：
         // 删除全局命名空间不抹掉在途错误码（namespace-8.7）。
         let err_code = interp.global_get("errorCode").cloned();
@@ -1236,6 +1302,44 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.invalidate(InvalidationReason::Sweep);
     }
     Ok(Value::empty())
+}
+
+/// Self-delete resurrection (Tcl bug 24d7f1a695): the active body
+/// re-created a vanished command name while the namespace was in its
+/// deferred-delete window; perform the queued teardown now (inside-delete
+/// semantics) so `ensure_namespace` can create the fresh empty namespace.
+pub(crate) fn resurrect_deferred_namespace(interp: &mut Interp, qualified: &str) {
+    interp.ns.ns_dying.remove(qualified);
+    interp.ns.ns_deferred_delete.retain(|n| n != qualified);
+    let was_inside = interp.ns.ns_deferred_inside.remove(qualified);
+    if interp.ns.namespaces.contains_key(qualified) {
+        let saved_inside_name = std::mem::replace(
+            &mut interp.ns.ns_force_inside_name,
+            if was_inside {
+                Some(qualified.to_string())
+            } else {
+                None
+            },
+        );
+        interp.ns.ns_delete_busy = true;
+        interp.ns.ns_force_teardown = true;
+        let cmd = [
+            Value::from_str("namespace"),
+            Value::from_str("delete"),
+            Value::from_str(qualified),
+        ];
+        let _ = finish_deferred_ns_delete(interp, &cmd);
+        interp.ns.ns_force_teardown = false;
+        interp.ns.ns_delete_busy = false;
+        interp.ns.ns_force_inside_name = saved_inside_name;
+    }
+    interp.ns.ns_resurrect_cmds.remove(qualified);
+}
+
+/// Re-run the normal delete path for a deferred namespace whose active
+/// frames have exited (callback from Interp::finish_deferred_ns_deletes).
+pub(crate) fn finish_deferred_ns_delete(interp: &mut Interp, cmd: &[Value]) -> Result<Value> {
+    ns_delete(interp, cmd)
 }
 
 /// `namespace exists name`
@@ -1697,6 +1801,12 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     for pat in &args[i..] {
         let p = pat.as_str();
+        // Tcl NamespaceImportCmd invokes ::auto_import first so autoload
+        // indexes can create the source namespace / commands.
+        if interp.cmd.is_live("::auto_import") {
+            let call = [Value::from_str("auto_import"), Value::from_str(p)];
+            interp.dispatch_values(&call)?;
+        }
         if p.is_empty() {
             crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_EMPTY);
             return Err(Error::runtime(
@@ -1758,7 +1868,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .get(&src)
             .map(|info| info.export_patterns.clone())
             .unwrap_or_default();
-        let prefix = ns_child_prefix(&src);
+        let _prefix = ns_child_prefix(&src);
         // Candidates: the source's own procs plus its imported aliases —
         // an imported command re-exported by the source (`namespace
         // export *`) is imported as a NEW alias on the ultimate origin
@@ -2431,6 +2541,7 @@ pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn find_ensemble(
     interp: &Interp,
     name: &str,
@@ -3040,7 +3151,11 @@ fn dispatch_ensemble_resolved(
             // "::tcl::unsupported::icu normalize ..."），且以解析的
             // Tcl_ObjCmd **直派**（组合名不再走名字解析）。proc 实现面
             // 不改（50.x 钉族依赖 resolved 名 + ens_rewrite 机制）。
-            if interp.cmd.proc_get(&impl_words[0]).is_none() {
+            let impl_is_alias = interp.aliases.contains_key(impl_words[0].as_str())
+                || interp.aliases.contains_key(
+                    impl_words[0].trim_start_matches("::"),
+                );
+            if interp.cmd.proc_get(&impl_words[0]).is_none() && !impl_is_alias {
                 if let Some(f) = interp.cmd.builtin_get(&impl_words[0]) {
                     let matched = impl_words[0]
                         .rsplit("::")

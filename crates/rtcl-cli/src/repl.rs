@@ -12,9 +12,12 @@
 
 use rtcl_core::Error;
 
+#[allow(dead_code)]
 pub const PRIMARY_PROMPT: &str = "% ";
+#[allow(dead_code)]
 pub const CONTINUATION_PROMPT: &str = "... ";
 
+#[allow(dead_code)]
 pub fn prompt_for(buffer: &str) -> &'static str {
     if buffer.is_empty() {
         PRIMARY_PROMPT
@@ -37,6 +40,7 @@ impl ReplInput {
     }
 
     /// Lines accumulated so far (empty when waiting for a fresh command).
+    #[allow(dead_code)]
     pub fn buffer(&self) -> &str {
         &self.buffer
     }

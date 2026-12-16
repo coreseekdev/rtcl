@@ -295,18 +295,19 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                 "missing close-brace for variable name",
             )
             .map_err(|f| {
-                if f.incomplete {
-                    cur.error_incomplete("missing close-brace for variable name")
+                let line = if f.message == "missing close-bracket" {
+                    cur.line()
                 } else {
-                    ParseError {
-                        message: f.message.into(),
-                        line: scan::line_at(cur.src_bytes(), f.offset),
-                        column: 0,
-                        offset: f.offset,
-                        cmd_start: None,
-                        cmd_line: None,
-                        incomplete: false,
-                    }
+                    scan::line_at(cur.src_bytes(), f.offset)
+                };
+                ParseError {
+                    message: f.message.into(),
+                    line,
+                    column: 0,
+                    offset: f.offset,
+                    cmd_start: None,
+                    cmd_line: None,
+                    incomplete: f.incomplete,
                 }
             })?;
             let name = cur.slice_range(start, after - 1).to_string();
@@ -327,18 +328,19 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
             // inside are hard errors).
             let paren = cur.pos();
             let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
-                if f.incomplete {
-                    cur.error_incomplete("missing )")
+                let line = if f.message == "missing close-bracket" {
+                    cur.line()
                 } else {
-                    ParseError {
-                        message: f.message.into(),
-                        line: scan::line_at(cur.src_bytes(), f.offset),
-                        column: 0,
-                        offset: f.offset,
-                        cmd_start: None,
-                        cmd_line: None,
-                        incomplete: false,
-                    }
+                    scan::line_at(cur.src_bytes(), f.offset)
+                };
+                ParseError {
+                    message: f.message.into(),
+                    line,
+                    column: 0,
+                    offset: f.offset,
+                    cmd_start: None,
+                    cmd_line: None,
+                    incomplete: f.incomplete,
                 }
             })?;
             let idx = cur.slice_range(paren, after).to_string();
@@ -377,18 +379,19 @@ fn parse_dollar(cur: &mut Cursor, tokens: &mut Tokens, _bracket_term: bool) -> P
                     // 闭合是语法错，不是前缀名读取。
                     let paren = cur.pos();
                     let after = scan::skip_var_index(cur.src_bytes(), paren, 0).map_err(|f| {
-                        if f.incomplete {
-                            cur.error_incomplete("missing )")
+                        let line = if f.message == "missing close-bracket" {
+                            cur.line()
                         } else {
-                            ParseError {
-                                message: f.message.into(),
-                                line: scan::line_at(cur.src_bytes(), f.offset),
-                                column: 0,
-                                offset: f.offset,
-                                cmd_start: None,
-                                cmd_line: None,
-                                incomplete: false,
-                            }
+                            scan::line_at(cur.src_bytes(), f.offset)
+                        };
+                        ParseError {
+                            message: f.message.into(),
+                            line,
+                            column: 0,
+                            offset: f.offset,
+                            cmd_start: None,
+                            cmd_line: None,
+                            incomplete: f.incomplete,
                         }
                     })?;
                     let idx = cur.slice_range(paren + 1, after - 1).to_string();

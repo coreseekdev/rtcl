@@ -331,34 +331,35 @@ pub(super) fn exec_chain_entry(
                             let cur = slot_my_call(interp, key, "Get", &[])?;
                             let old: Vec<Value> =
                                 cur.as_list().unwrap_or_else(|| Vec::new());
-                            let mut next_list: Vec<Value> = Vec::new();
-                            match op {
+                            let next_list: Vec<Value> = match op {
                                 "-append" => {
-                                    next_list = old;
-                                    next_list.extend(resolved);
+                                    let mut next = old;
+                                    next.extend(resolved);
+                                    next
                                 }
                                 "-prepend" => {
-                                    next_list = resolved;
-                                    next_list.extend(old);
+                                    let mut next = resolved;
+                                    next.extend(old);
+                                    next
                                 }
                                 "-appendifnew" => {
-                                    next_list = old;
+                                    let mut next = old;
                                     for r in resolved {
-                                        if !next_list.iter().any(|x| x.as_str() == r.as_str()) {
-                                            next_list.push(r);
+                                        if !next.iter().any(|x| x.as_str() == r.as_str()) {
+                                            next.push(r);
                                         }
                                     }
+                                    next
                                 }
                                 _ => {
                                     // "-remove"：remove-set 语义（序保留）。
-                                    next_list = old
-                                        .into_iter()
+                                    old.into_iter()
                                         .filter(|x| {
                                             !resolved.iter().any(|r| r.as_str() == x.as_str())
                                         })
-                                        .collect();
+                                        .collect()
                                 }
-                            }
+                            };
                             let list = Value::from_list(&next_list);
                             slot_my_call(interp, key, "Set", &[list])
                         }
@@ -1716,29 +1717,66 @@ fn configure_impl(interp: &mut Interp, obj_key: &str, args: &[Value], typed: &st
 }
 
 /// `::oo::Helpers::classvariable` (and its per-object hidden spelling):
-/// link names to the namespace of the class that defined the running
-/// method (all instances share it).  Object-defined methods link to the
-/// object namespace, matching the doc's namespace-upvar equivalence.
+/// link local names to variables in the namespace of the class that
+/// defined the running method (all instances share it). Mirrors
+/// TclOOClassVariableObjCmd (tclOOBasic.c:1855).
 pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let (owner, obj_id) = match interp.oo.active.last() {
-        Some(a) => (
-            a.chain.get(a.index).map(|e| e.owner),
-            Some(a.obj),
-        ),
-        None => (None, None),
-    };
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage("classvariable", 2, args.len(), "name ..."));
+    }
+    let act = interp.oo.active.last().cloned();
+    let owner = act
+        .as_ref()
+        .and_then(|a| a.chain.get(a.index).map(|e| e.owner));
     let ns = match owner {
         Some(Owner::Class(cid)) => interp
-            .oo.obj_get(interp.oo.name_of(cid))
-            .map(|x| Rc::from(interp.oo.name_of(x.ns))),
-        Some(Owner::Object) => obj_id
-            .and_then(|id| interp.oo.obj_get(interp.oo.name_of(id)).map(|x| Rc::from(interp.oo.name_of(x.ns)))),
-        None => None,
+            .oo
+            .obj_get(interp.oo.name_of(cid))
+            .map(|x| interp.oo.name_of(x.ns).to_string()),
+        _ => None,
     };
-    let ns = ns.ok_or_else(|| Error::Msg("classvariable: no active method".to_string()))?;
+    let ns = match ns {
+        Some(ns) => ns,
+        None => {
+            crate::interp::commands::list::set_error_code(
+                interp,
+                ec::TCL_OO_UNMATCHED_CONTEXT,
+            );
+            return Err(Error::Msg("method not defined by a class".to_string()));
+        }
+    };
+    // tclOOBasic.c:1889-1907: reject array-element-looking and
+    // namespace-qualified names before installing any links.
+    for a in &args[1..] {
+        let v = a.as_str();
+        let looks_element = v
+            .find('(')
+            .is_some_and(|i| v[i + 1..].contains(')'));
+        if looks_element {
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
+            return Err(Error::Msg(format!(
+                "bad variable name \"{}\": can't create a scalar variable that looks like an array element",
+                v
+            )));
+        }
+        if v.contains("::") {
+            crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
+            return Err(Error::Msg(format!(
+                "bad variable name \"{}\": can't create a local variable with a namespace separator in it",
+                v
+            )));
+        }
+    }
     let prev = interp.current_namespace;
     interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
-    let r = crate::interp::commands::namespace::cmd_variable(interp, args);
+    let mut r = Ok(Value::empty());
+    for a in &args[1..] {
+        let one = [Value::from_str("variable"), a.clone()];
+        if let Err(e) = crate::interp::commands::namespace::cmd_variable(interp, &one) {
+            r = Err(e);
+            break;
+        }
+    }
     interp.current_namespace = prev;
     r
 }
@@ -1782,36 +1820,79 @@ pub(crate) extern "Rust" fn cmd_oo_callback(interp: &mut Interp, args: &[Value])
     oo_callback_impl(interp, args)
 }
 
-/// 9.1 `::oo::Helpers::link ?name...?`（TclOOLinkObjCmd）：把对象命名
-/// 空间变量与局部名链接（classvariable 的对象 ns 版——cmd_variable
-/// 指向对象 ns）；每参 = 1-2 元素列表 [src ?dst?]（1 元 = 同名）。
-/// 返回最后一个 dst 的对象 ns 全名（oracle 钉形：link q →
-/// ::oo::Obj22::q、link q p2 → ::oo::Obj22::p2）。
+/// 9.1 `::oo::Helpers::link ?name...?` (TclOOLinkObjCmd,
+/// tclOOBasic.c:1279): creates alias commands forwarding to this object's
+/// `my` command with the method name appended. Each argument is a
+/// 1-or-2-element list {source ?destination?}; relative source names are
+/// resolved in the object namespace.
 pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let act = interp.oo.active.last().cloned().ok_or_else(|| {
+        Error::Msg("link may only be called from inside a method".to_string())
+    })?;
     let ns = active_obj_ns(interp).ok_or_else(|| {
         Error::Msg("link may only be called from inside a method".to_string())
     })?;
-    if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            "link", 2, args.len(), "?name...?",
+    let my_cmd = format!("{}::my", ns);
+    // The virtual my command lives for the object unless it was renamed
+    // or detached.
+    let my_exists = interp.oo.my_commands.contains_key(&my_cmd)
+        || interp.oo.resolve_virtual_my_owner(&my_cmd).is_some();
+    if !my_exists {
+        return Err(Error::Msg(
+            "cannot link to non-existent callback handle".to_string(),
         ));
     }
-    let prev = interp.current_namespace;
-    interp.current_namespace = interp.syms.borrow_mut().intern(&ns);
-    let mut last: Option<String> = None;
+    let owner = interp.oo.name_of(act.obj).to_string();
     for raw in &args[1..] {
-        let (src, dst) = match raw.as_list_strict() {
-            Ok(pair) if pair.len() == 2 => {
-                (pair[0].as_str().to_string(), pair[1].as_str().to_string())
-            }
-            _ => (raw.as_str().to_string(), raw.as_str().to_string()),
+        let l = match raw.as_list_strict() {
+            Ok(l) => l,
+            Err(e) => return Err(Error::runtime(e.message, crate::error::ErrorCode::Generic)),
         };
-        let one = [Value::from_str(&src)];
-        let _ = crate::interp::commands::namespace::cmd_variable(interp, &one);
-        last = Some(format!("{}::{}", ns, dst));
+        let (src, dst) = match l.len() {
+            1 => (l[0].as_str().to_string(), l[0].as_str().to_string()),
+            2 => (l[0].as_str().to_string(), l[1].as_str().to_string()),
+            _ => {
+                return Err(Error::Msg(
+                    "bad link description; must only have one or two elements".to_string(),
+                ));
+            }
+        };
+        let full_src = if src.starts_with("::") {
+            src
+        } else {
+            format!("{}::{}", ns, src)
+        };
+        let alias_args = [
+            Value::from_str("alias"),
+            Value::from_str(&full_src),
+            Value::from_str(&my_cmd),
+            Value::from_str(&dst),
+        ];
+        super::super::introspect::cmd_alias(interp, &alias_args)?;
+        let list = interp.oo.linked_cmds.entry(owner.clone()).or_default();
+        if !list.iter().any(|x| x == &full_src) {
+            list.push(full_src);
+        }
     }
-    interp.current_namespace = prev;
-    Ok(Value::from_str(&last.unwrap_or_default()))
+    Ok(Value::empty())
+}
+
+/// Delete alias commands created by `link` for object `owner` (called when
+/// the object's `my` command is deleted/renamed away, tclOO.c MyDeleted).
+pub(crate) fn cleanup_linked_cmds(interp: &mut Interp, owner: &str) {
+    let Some(cmds) = interp.oo.linked_cmds.remove(owner) else {
+        return;
+    };
+    for src in cmds {
+        interp.aliases.remove(&src);
+        if interp.cmd.builtin_remove(&src).is_some() {
+            interp.command_categories.remove(&src);
+            interp.command_meta.remove(&src);
+            interp.note_delete_command(&src);
+        }
+        interp.sub.alias_tokens.retain(|_, k| k.as_str() != src.as_str());
+    }
+    interp.invalidate(InvalidationReason::TableMutated);
 }
 
 pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -2223,6 +2304,18 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
     // level0 首词取对象名（next 帧的 level0 首词就是 "next"）。
     interp.frame_next_call = true;
     let typed = "next";
+    // TclOONextObjCmd runs the next implementation in the caller's frame
+    // context (`varFramePtr = framePtr->callerVarPtr`), so namespace-
+    // relative operations such as builtin create resolve names in the
+    // caller's namespace (ooUtil-1.3).
+    let saved_ns = interp.current_namespace;
+    if let Some(cn) = interp
+        .frames
+        .get(act.frame_depth)
+        .and_then(|f| f.call_ns)
+    {
+        interp.current_namespace = cn;
+    }
     let r = exec_chain_entry(
         interp,
         act.obj,
@@ -2238,6 +2331,7 @@ pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> 
         1,
         false,
     );
+    interp.current_namespace = saved_ns;
     // D-3：next 目标的**分派/绑定失败**（无下一实现、目标 arity 错）
     // 只留 INNER=tclooNext（CALL 条目由外层日志事件按帧追加）；
     // 目标方法体出错则 INNER 已由体内事件给出，不动。
@@ -2335,6 +2429,14 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         crate::value::tcl_quote(args[0].as_str()),
         crate::value::tcl_quote(typed)
     );
+    let saved_ns = interp.current_namespace;
+    if let Some(cn) = interp
+        .frames
+        .get(act.frame_depth)
+        .and_then(|f| f.call_ns)
+    {
+        interp.current_namespace = cn;
+    }
     let r = exec_chain_entry(
         interp,
         act.obj,
@@ -2350,6 +2452,7 @@ pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -
         2,
         false,
     );
+    interp.current_namespace = saved_ns;
     if let Err(e) = &r {
         if interp.err_is_error(e) && !interp.error_state.stack.call_body() {
             set_tcloo_next_inner(interp);

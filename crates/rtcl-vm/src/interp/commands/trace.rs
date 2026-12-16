@@ -377,7 +377,7 @@ impl Interp {
                 .collect(),
             None => return Ok(None),
         };
-        let q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
+        let _q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
         let chaining = op == "leave" || op == "leavestep";
         let mut extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
         // 专帧族文本（errframe 批 2026-12-01，oracle 9.1 钉形）：
@@ -478,13 +478,7 @@ impl Interp {
                     // whose INNER came from a proc body keeps invokeStk;
                     // a direct-eval callback error records command words.
                     if !self.error_state.stack.call_body() {
-                        if let Some(inner) = self.error_state.stack.inner_mut() {
-                            if let Some(rest) = inner.strip_prefix("invokeStk ") {
-                                *inner = rest.to_string();
-                            } else if let Some(rest) = inner.strip_prefix("invokeStk1 ") {
-                                *inner = rest.to_string();
-                            }
-                        }
+                        self.error_state.stack.strip_invoke_stk_prefix();
                     }
                     // 错误臂：不回填旧链（置换），补专帧 + fresh 抑制旗。
 // perf-lint:expect(PERF012, reason = "cold error-exit construction")
@@ -663,12 +657,12 @@ impl Interp {
     pub(crate) fn fire_cmd_traces(&mut self, key: &str, old: &str, new: &str, op: &str) {
         // tclsh 的 CommandTrace 活动位：rename 回调里再 rename 同一
         // 命令（trace-20.10）不得递归重入本 (key,op)。
-        let guard = format!("C\0{}\0{}", key, op);
-        if !self.trace.trace_guards.enter(&guard) {
+        let guard = crate::interp::trace_invoke::GuardKey::new(b'C', key, None, Some(op));
+        if !self.trace.trace_guards.enter_key(&guard) {
             return;
         }
         self.fire_cmd_traces_unguarded(key, old, new, op);
-        self.trace.trace_guards.leave(&guard);
+        self.trace.trace_guards.leave_key(&guard);
     }
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {

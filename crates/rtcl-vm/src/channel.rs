@@ -1356,11 +1356,10 @@ impl<'a> ChannelReader<'a> {
                     if pos == 0 {
                         return Err(io::Error::from_raw_os_error(84));
                     }
-                    let (consumed, pushed) = push_translated_text(
+                    let (consumed, _pushed) = push_translated_text(
                         &avail[..pos], mode, cap - chars, utf8, out,
                     );
                     self.ch.buf_consume(consumed);
-                    chars += pushed;
                     return Err(io::Error::from_raw_os_error(84));
                 }
             }
@@ -1388,7 +1387,7 @@ impl<'a> ChannelReader<'a> {
                 continue;
             }
             match bad {
-                Some(k) if self.cfg.profile == "strict" => {
+                Some(_k) if self.cfg.profile == "strict" => {
                     // oracle（io-13.13/13.14 + io-bug-73bb43fb 钉形
                     // 2026-12-10）：strict profile 的判废段 = EILSEQ 读
                     // 错误（`error reading "<chan>": invalid or
@@ -2746,6 +2745,11 @@ pub(crate) fn parse_open_access(mode: &str) -> Result<PosixAccess, AccessError> 
 #[cfg(feature = "net")]
 pub struct TcpChannel {
     stream: Option<std::net::TcpStream>,
+    /// Channel access mode (Tcl_Channel mode flags).  Standard channels
+    /// made from an inherited socket are read-only (stdin) or write-only
+    /// (stdout/stderr); ordinary `socket` channels are RDWR.
+    access_read: bool,
+    access_write: bool,
     /// `-async`：connect 已发起、未补齐（poll/SO_ERROR 待定）。
     connecting: bool,
     /// 连接终态失败：所有 I/O 报 ENOTCONN（见上文）。
@@ -2833,7 +2837,15 @@ pub(crate) fn sock_hostname(addr: &std::net::SocketAddr) -> String {
 #[cfg(feature = "net")]
 impl TcpChannel {
     pub fn new(stream: std::net::TcpStream) -> Self {
-        Self { stream: Some(stream), connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false, would_block: false, write_shut: false, read_shut: false }
+        Self::new_with_access(stream, true, true)
+    }
+
+    pub fn new_with_access(
+        stream: std::net::TcpStream,
+        access_read: bool,
+        access_write: bool,
+    ) -> Self {
+        Self { stream: Some(stream), access_read, access_write, connecting: false, failed: false, last_error: None, out_buf: Vec::new(), in_buf: Vec::new(), in_pos: 0, eof: false, would_block: false, write_shut: false, read_shut: false }
     }
 
     /// `-async`：先建 socket（非阻塞 connect 发起），句柄立即返回。
@@ -2852,6 +2864,8 @@ impl TcpChannel {
             let stream = Self::async_connect_unix(host, port, myaddr, myport)?;
             Ok(Self {
                 stream: Some(stream),
+                access_read: true,
+                access_write: true,
                 connecting: true,
                 failed: false,
                 last_error: None,
@@ -3445,10 +3459,10 @@ impl Channel for TcpChannel {
         }
     }
     fn is_readable(&self) -> bool {
-        !self.read_shut
+        self.access_read && !self.read_shut
     }
     fn is_writable(&self) -> bool {
-        !self.write_shut
+        self.access_write && !self.write_shut
     }
     fn channel_type(&self) -> &'static str {
         "tcp"
@@ -3921,6 +3935,62 @@ impl std::fmt::Display for SocketOpenError {
     }
 }
 
+/// Tcl_MakeFileChannel's fd-type deduction for standard channels: on
+/// Unix, an AF_INET/AF_INET6 socket becomes a tcp channel (so
+/// `chan configure stdin -peername` works when a socket is inherited as
+/// stdin, e.g. `open "|cmd <@$sock" r`); every other fd stays the
+/// regular OsStdin/OsStdout/OsStderr channel.  The socket fd is dup'd so
+/// the table owns its handle independently of the original std fd.
+#[cfg(all(unix, feature = "net"))]
+fn wrap_std_inet_socket(
+    fd: i32,
+    readable: bool,
+    writable: bool,
+    default: impl FnOnce() -> Box<dyn Channel>,
+) -> Box<dyn Channel> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return default();
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+        return default();
+    }
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    if unsafe {
+        libc::getsockname(
+            fd,
+            std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr,
+            &mut len,
+        )
+    } != 0
+    {
+        return default();
+    }
+    let family = ss.ss_family as i32;
+    if family != libc::AF_INET && family != libc::AF_INET6 {
+        return default();
+    }
+    let Ok(dup) = dup_raw(fd) else {
+        return default();
+    };
+    use std::os::fd::IntoRawFd;
+    use std::os::fd::FromRawFd;
+    let raw = dup.into_raw_fd();
+    let stream = unsafe { std::net::TcpStream::from_raw_fd(raw) };
+    Box::new(TcpChannel::new_with_access(stream, readable, writable))
+}
+
+#[cfg(not(all(unix, feature = "net")))]
+fn wrap_std_inet_socket(
+    _fd: i32,
+    _readable: bool,
+    _writable: bool,
+    default: impl FnOnce() -> Box<dyn Channel>,
+) -> Box<dyn Channel> {
+    default()
+}
+
 pub struct ChannelTable {
     /// 表项 = Rc<RefCell<ChanUnit>>（X13 共享通道模型：本体跨 interp
     /// 表共享——tcl 的 per-interp Tcl_ChannelTable + 引用计数共享
@@ -3936,6 +4006,8 @@ pub struct ChannelTable {
     paths: HashMap<ChannelId, String>,
     /// 系统编码（`encoding system`）：新开通道的默认 `-encoding`。
     pub system_encoding: String,
+    /// Whether standard-channel encodings were bound by channel-table use.
+    std_encoding_locked: bool,
     /// `encoding dirs` 的值。
     pub encoding_dirs: String,
     /// Registration order of live channels (`chan names` is not sorted —
@@ -3973,7 +4045,7 @@ impl Drop for ChannelTable {
             global_names_remove(id);
         }
         for id in ids {
-            let _ = self.close(&id);
+            let _ = self.close_with(&id, true);
         }
     }
 }
@@ -3991,6 +4063,7 @@ impl ChannelTable {
             handlers: HashMap::default(),
             paths: HashMap::default(),
             system_encoding: sys_enc.clone(),
+            std_encoding_locked: false,
             encoding_dirs: std::env::var("TCL_LIBRARY")
                 .map(|p| format!("{}/encoding", p))
                 .unwrap_or_else(|_| "/usr/share/tcltk/tcl8.6/encoding".to_string()),
@@ -4004,15 +4077,24 @@ impl ChannelTable {
         table.track("stderr".to_string());
         // stderr defaults to unbuffered (line); stdin to line; stdout to line
         table.channels.insert("stdin".to_string(), Rc::new(RefCell::new(ChanUnit {
-            ch: Box::new(OsStdin::new()),
+            ch: wrap_std_inet_socket(0, true, false, || {
+                std_fd_register(0);
+                Box::new(OsStdin::new())
+            }),
             cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
         })));
         table.channels.insert("stdout".to_string(), Rc::new(RefCell::new(ChanUnit {
-            ch: Box::new(OsStdout { out_buf: Vec::new() }),
+            ch: wrap_std_inet_socket(1, false, true, || {
+                std_fd_register(1);
+                Box::new(OsStdout { out_buf: Vec::new() })
+            }),
             cfg: ChannelConfig { buffering: Buffering::Line, encoding: sys_enc.clone(), ..Default::default() },
         })));
         table.channels.insert("stderr".to_string(), Rc::new(RefCell::new(ChanUnit {
-            ch: Box::new(OsStderr),
+            ch: wrap_std_inet_socket(2, false, true, || {
+                std_fd_register(2);
+                Box::new(OsStderr)
+            }),
             cfg: ChannelConfig { buffering: Buffering::None, encoding: sys_enc, ..Default::default() },
         })));
         table
@@ -4039,10 +4121,41 @@ impl ChannelTable {
         self.install_opened(file, binary)
     }
 
+    /// Change the system encoding.  Channels currently using the previous
+    /// system encoding follow the new one (Tcl 9.1: `encoding system` also
+    /// reconfigures default-encoded standard/file channels); explicitly
+    /// binary channels are left alone.
+    pub fn set_system_encoding(&mut self, name: &str) {
+        let old = std::mem::replace(&mut self.system_encoding, name.to_string());
+        if old == name {
+            return;
+        }
+        // Existing channels keep the encoding captured at creation
+        // (Tcl_SetSystemEncoding does not touch open channels). Our
+        // pre-created std channels model lazily-created channels until the
+        // channel table is first used.
+        if !self.std_encoding_locked {
+            for id in ["stdin", "stdout", "stderr"] {
+                if let Some(rc) = self.channels.get(id) {
+                    let mut unit = rc.borrow_mut();
+                    if unit.cfg.encoding == old {
+                        unit.cfg.encoding = name.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bind standard channel encodings (first channel-table interaction).
+    pub fn lock_std_encodings(&mut self) {
+        self.std_encoding_locked = true;
+    }
+
     /// Install an already-constructed channel (the HostFs data-plane seam:
     /// the host opens the file, the protocol face stays native).  Naming
     /// (fileN), registration and the default fconfigure view live here.
     pub fn install_opened(&mut self, file: Box<dyn Channel>, binary: bool) -> io::Result<ChannelId> {
+        self.std_encoding_locked = true;
         // std 空槽接管（Tcl_CreateChannel 律）：首个空槽按 stdin →
         // stdout → stderr 序；接管通道即新 std（open 的返回值 = 槽位名）。
         let id = if let Some(i) = self.std_freed.iter().position(|f| *f) {
@@ -4324,7 +4437,7 @@ impl ChannelTable {
         let (mut pollfds, ready_now) = self.socket_watch_pollfds();
         for id in extra_read {
             if let Some(rc) = self.channels.get(id) {
-                let mut unit = rc.borrow_mut();
+                let unit = rc.borrow_mut();
                 for fd in unit.ch.watch_fds() {
                     pollfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
                 }
@@ -4799,6 +4912,7 @@ impl ChannelTable {
     /// 可变借用通道本体（X13：共享单元走 RefMut——借用纪律同原
     /// &mut 形，重入借用会 panic，与原借用检查同一约束面）。
     pub fn get_mut(&mut self, id: &str) -> Option<RefMut<'_, dyn Channel>> {
+        self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
         Some(RefMut::map(rc.borrow_mut(), |unit| unit.ch.as_mut()))
     }
@@ -4838,13 +4952,17 @@ impl ChannelTable {
                 let last = Rc::strong_count(&rc) == 1;
                 let mut unit = rc.borrow_mut();
                 if last {
-                    // Box 拿出后终结（close 消费 self）。
+                    // Box 拿出后终结（close 消费 self）。隐式关闭（interp
+                    // 删除/Drop）同显式 close：先把编码 stage 与溢出队列
+                    // 排空，否则全缓冲数据随通道消失。
                     let mut ch = std::mem::replace(
                         &mut unit.ch,
                         Box::new(PlaceholderChannel::new(false, false)),
                     );
+                    let _ = drain_out_stage(&mut *ch, &mut unit.cfg);
+                    let _ = bg_flush_step(&mut *ch);
                     if at_exit {
-                        ch.close_at_exit();
+                        let _ = ch.close_at_exit();
                     } else {
                         ch.close()?;
                     }
@@ -4951,7 +5069,7 @@ impl ChannelTable {
 
     /// Remove a channel without invoking its close handler (used to swap in
     /// a transformed channel stack).
-    pub fn take(&mut self, id: &str) -> Option<Rc<ChanCell>> {
+    pub(crate) fn take(&mut self, id: &str) -> Option<Rc<ChanCell>> {
         // make_safe 的 std 摘除面等——原形不 close（本体原样交出）；
         // 共享律：只摘本表项（引用 -1），末引用交由 Rc 析构——原形
         // take 的 Box 也从不显式 close，语义一致。
@@ -4964,7 +5082,7 @@ impl ChannelTable {
     /// 变换栈缝（zlib push/pop）：取走通道对象，**config 与注册序原位
     /// 保留**——oracle：push/pop 不动通道配置（继承面钉形）、通道名在
     /// `chan names` 的位次不变。
-    pub fn take_keep_config(&mut self, id: &str) -> Option<Box<dyn Channel>> {
+    pub(crate) fn take_keep_config(&mut self, id: &str) -> Option<Box<dyn Channel>> {
         let rc = self.channels.get(id)?;
         let mut unit = rc.borrow_mut();
         Some(std::mem::replace(&mut unit.ch, Box::new(PlaceholderChannel::new(false, false))))
@@ -5016,6 +5134,7 @@ impl ChannelTable {
 
     /// Mutably borrow the configuration for a channel.
     pub fn config_mut(&mut self, id: &str) -> Option<RefMut<'_, ChannelConfig>> {
+        self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
         Some(RefMut::map(rc.borrow_mut(), |unit| &mut unit.cfg))
     }
@@ -5025,6 +5144,7 @@ impl ChannelTable {
         &mut self,
         id: &str,
     ) -> Option<(RefMut<'_, dyn Channel>, RefMut<'_, ChannelConfig>)> {
+        self.std_encoding_locked = true;
         let rc = self.channels.get(id)?;
         let borrow = rc.borrow_mut();
         Some(RefMut::map_split(borrow, |unit| {
@@ -5132,6 +5252,41 @@ fn set_fd_blocking(fd: i32, blocking: bool) -> io::Result<()> {
 fn set_fd_blocking(_fd: i32, _blocking: bool) -> io::Result<()> {
     Ok(())
 }
+
+/// Process-wide registration counts for the standard descriptors (mirrors
+/// Tcl's shared standard Tcl_Channel refcount: closing stdout in a child
+/// interp must not close the OS fd while the parent still holds it).
+#[cfg(unix)]
+static STD_FD_REFS: [std::sync::atomic::AtomicUsize; 3] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+#[cfg(unix)]
+fn std_fd_register(fd: i32) {
+    if (0..3).contains(&fd) {
+        STD_FD_REFS[fd as usize].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+fn std_fd_release(fd: i32, close_fd: bool) {
+    if !(0..3).contains(&fd) {
+        return;
+    }
+    let prev = STD_FD_REFS[fd as usize].fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    if close_fd && prev == 1 {
+        unsafe {
+            libc::close(fd);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn std_fd_register(_fd: i32) {}
+#[cfg(not(unix))]
+fn std_fd_release(_fd: i32, _close_fd: bool) {}
 
 struct OsStdin {
     reader: BufReader<io::Stdin>,
@@ -5245,7 +5400,6 @@ impl Channel for OsStdin {
             BufRead::consume(&mut self.reader, n);
         }
     }
-    fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
     fn input_blocked(&self) -> bool {
         self.fd_blocked
     }
@@ -5292,6 +5446,14 @@ impl Channel for OsStdin {
     fn is_readable(&self) -> bool { true }
     fn is_writable(&self) -> bool { false }
     fn channel_type(&self) -> &'static str { "tty" }
+    fn close(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(0, true);
+        Ok(())
+    }
+    fn close_at_exit(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(0, false);
+        Ok(())
+    }
 }
 
 struct OsStdout {
@@ -5373,7 +5535,14 @@ impl Channel for OsStdout {
         })
     }
     fn eof(&self) -> bool { false }
-    fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
+    fn close(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(1, true);
+        Ok(())
+    }
+    fn close_at_exit(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(1, false);
+        Ok(())
+    }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         #[cfg(unix)]
@@ -5414,6 +5583,14 @@ impl Channel for OsStderr {
         io::stderr().flush()?;
         std_fd_seek(2, io::SeekFrom::Current(0))
     }
+    fn close(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(2, true);
+        Ok(())
+    }
+    fn close_at_exit(self: Box<Self>) -> io::Result<()> {
+        std_fd_release(2, false);
+        Ok(())
+    }
     #[cfg(unix)]
     fn set_sock_blocking(&mut self, enable: bool) -> Option<io::Result<()>> {
         Some(set_fd_blocking(2, enable))
@@ -5423,7 +5600,6 @@ impl Channel for OsStderr {
         vec![2]
     }
     fn eof(&self) -> bool { false }
-    fn close(self: Box<Self>) -> io::Result<()> { Ok(()) }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         #[cfg(unix)]
@@ -5489,6 +5665,7 @@ impl FileChannel {
         }
     }
     /// append 面的文件长（tell/rw_pos 初始化——所有权移入前取）。
+    #[allow(dead_code)]
     fn append_file_len(&self) -> u64 {
         match &self.mode {
             FileMode::Write(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
@@ -5497,18 +5674,39 @@ impl FileChannel {
         }
     }
 
+    fn clear_cloexec(f: &std::fs::File) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Tcl user-opened channels are inheritable by child processes
+            // (e.g. when a channel takes over a std slot after close stdout
+            // and a later `exec cmd &` inherits fd 1).  Rust opens files
+            // with O_CLOEXEC, so clear it here.
+            unsafe {
+                libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = f;
+        }
+    }
     fn new_read(f: std::fs::File) -> Self {
+        Self::clear_cloexec(&f);
         FileChannel { mode: FileMode::Read(BufReader::new(f)), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_write(f: std::fs::File) -> Self {
+        Self::clear_cloexec(&f);
         FileChannel { mode: FileMode::Write(f), at_eof: false, rw_pos: None, out_buf: Vec::new(), append_opened: false }
     }
     fn new_readwrite(f: std::fs::File) -> Self {
+        Self::clear_cloexec(&f);
         FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(0), out_buf: Vec::new(), append_opened: false }
     }
     /// 'a+'/'ab+' 初定位形：逻辑位 = open 时的 seek-to-EOF 位
     ///（ioCmd-13.11——a+ 不落 O_APPEND，读/写共享逻辑位从 EOF 起）。
     fn new_readwrite_at(f: std::fs::File, pos: u64) -> Self {
+        Self::clear_cloexec(&f);
         FileChannel { mode: FileMode::ReadWrite(BufReader::new(f)), at_eof: false, rw_pos: Some(pos), out_buf: Vec::new(), append_opened: false }
     }
 }
@@ -5820,6 +6018,7 @@ pub(crate) struct PipeChannel {
 
 #[cfg(all(unix, feature = "exec"))]
 impl PipeChannel {
+    #[allow(dead_code)]
     pub fn new(mut child: std::process::Child) -> Self {
         let stdout = child.stdout.take();
         let stdin = child.stdin.take();
@@ -5868,14 +6067,23 @@ impl PipeChannel {
     /// （EC NONE）；无 stderr 且任一子退出码非 0 → "child process
     /// exited abnormally"（EC CHILDSTATUS pid code）。
     fn wait_and_collect(&mut self) -> io::Result<()> {
-        use crate::interp::commands::exec_cmd::{exit_kind, process_record_exit};
+        use crate::interp::commands::exec_cmd::{exit_kind, process_record_exit, signal_text, ExitKind};
         let mut status: Option<i32> = None;
+        let mut killed: Option<(u32, &'static str, &'static str)> = None;
         let pid0 = self.child.id();
         if let Ok(st) = self.child.wait() {
-            status = st.code();
+            let kind = exit_kind(&st);
+            match kind {
+                ExitKind::Code(c) => status = Some(c),
+                ExitKind::Signal(sig) => {
+                    let (name, msg) = signal_text(sig);
+                    killed = Some((pid0, name, msg));
+                }
+                ExitKind::Ok => {}
+            }
             // tcl::process 表同步（TclClosePipeChannel → DetachPids/
             // ReapDetachedProcs 面的终态观察）。
-            process_record_exit(pid0, exit_kind(&st));
+            process_record_exit(pid0, kind);
         }
         for c in self.extra_children.iter_mut() {
             if let Ok(st) = c.wait() {
@@ -5907,14 +6115,23 @@ impl PipeChannel {
                 return Err(io::Error::other(PipeCloseError {
                     text,
                     child_status: None,
+                    child_kill: None,
                 }));
             }
+        }
+        if let Some((pid, name, msg)) = killed {
+            return Err(io::Error::other(PipeCloseError {
+                text: format!("child killed: {}", msg),
+                child_status: None,
+                child_kill: Some((pid, name.to_string(), msg.to_string())),
+            }));
         }
         if let Some(code) = status {
             if code != 0 {
                 return Err(io::Error::other(PipeCloseError {
                     text: "child process exited abnormally".to_string(),
                     child_status: Some((pid0, code)),
+                    child_kill: None,
                 }));
             }
         }
@@ -5951,6 +6168,7 @@ impl std::error::Error for EilseqReadError {}
 pub(crate) struct PipeCloseError {
     pub text: String,
     pub child_status: Option<(u32, i32)>,
+    pub child_kill: Option<(u32, String, String)>,
 }
 
 impl std::fmt::Debug for PipeCloseError {
@@ -6403,7 +6621,7 @@ impl Channel for PipeReaderEnd {
     /// readable；poll/fd 机器不适用）。事件泵逐泵调用即触发 readable
     /// 处理器（17.4 钉形：写后 FIRED）。
     #[cfg(all(feature = "net", unix))]
-    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+    fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
         let mut readable = false;
         if want_read {
             let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
@@ -6477,7 +6695,7 @@ impl Channel for PipeReaderEnd {
 impl Channel for PipeWriterEnd {
     /// X13/chan-17.4：写端恒 writable（进程内缓冲无界）。
     #[cfg(all(feature = "net", unix))]
-    fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
+    fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
         Some(Readiness { readable: false, writable: want_write })
     }
     fn read_bytes(&mut self, _buf: &mut [u8]) -> io::Result<usize> {

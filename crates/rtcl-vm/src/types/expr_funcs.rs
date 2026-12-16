@@ -820,6 +820,9 @@ pub(crate) fn call_math_func(name: &str, args: Vec<Value>, rand_seed: usize) -> 
                 return Ok(Value::from_int(r));
             }
             match args[0].as_float() {
+                Some(n) if n.is_nan() => Err(Error::Msg(
+                    "floating point value is Not a Number".to_string(),
+                )),
                 Some(n) if n >= 0.0 => Ok(Value::from_int((n.sqrt()) as i64)),
                 Some(_) => Err(Error::runtime(
                     "square root of negative argument",

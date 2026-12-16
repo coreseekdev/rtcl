@@ -136,7 +136,7 @@ pub(super) fn methods_listing(
         // 重放会错 sl1 的 -append 段序）。过滤按 legacy 匹配：
         // default = 导出且非真私有；-private = 非真私有（含 scope-0，
         // bug 36e5517a6850）；空记录（hidden 名，type2Ptr 空）不列。
-        let (replay, vis): (Vec<(String, bool, bool)>, Vec<String>) = match interp.oo.obj_get(key) {
+        let (replay, _vis): (Vec<(String, bool, bool)>, Vec<String>) = match interp.oo.obj_get(key) {
             Some(o) => {
                 let mut replay: Vec<(String, bool, bool)> = o
                     .methods()
@@ -520,6 +520,7 @@ pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn call_unknown_item() -> Value {
     call_chain_item(
         "unknown",
@@ -576,6 +577,7 @@ pub(super) fn class_call_chain(interp: &Interp, key: &str, method: &str, include
 
 /// `filter` names that apply to method calls on `key`, in the order the
 /// chain walks the declaring classes (declaration order within a class).
+#[allow(dead_code)]
 pub(super) fn call_filter_names(interp: &Interp, key: &str, class_instance: bool) -> Vec<String> {
     fn add_chain(interp: &Interp, class: &str, order: &mut Vec<String>) {
         for c in linearize(interp, class) {
@@ -802,7 +804,7 @@ fn pub_view_chain_class(interp: &Interp, class_key: &str, method: &str) -> Vec<C
 /// doneFilters 的 isNew 律。类侧 = 立体对象（只走 selfCls 类链）。
 pub(super) fn filter_declarers(interp: &Interp, key: &str, class_instance: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let mut merge = |seen: Vec<(String, String)>, out: &mut Vec<(String, String)>| {
+    let merge = |seen: Vec<(String, String)>, out: &mut Vec<(String, String)>| {
         for pf in seen {
             if !out.iter().any(|(n, _)| n == &pf.0) {
                 out.push(pf);

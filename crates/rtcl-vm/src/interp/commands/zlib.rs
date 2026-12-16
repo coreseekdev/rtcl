@@ -950,7 +950,7 @@ fn gunzip_one_shot(input: &[u8], bufsize: usize) -> std::result::Result<(Vec<u8>
 
 /// `zlib::pkgconfig subcommand ?arg?`——oracle 的编译期 zlib 配置查询
 /// 面（rtcl 的对齐值钉 oracle 字节：引擎 = zlib 1.3.1 兼容域）。
-pub fn cmd_zlib_pkgconfig(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn cmd_zlib_pkgconfig(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const USAGE: &str = "zlib::pkgconfig subcommand ?arg?";
     if args.len() < 2 {
         return Err(Error::wrong_args_msg(format!(

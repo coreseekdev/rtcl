@@ -53,6 +53,7 @@ pub(super) fn run_define_script(
     let ns_fid = interp.alloc_frame_id();
     interp.ns.ns_stack.push(ns_name.clone());
     interp.ns.ns_frame_ids.push(ns_fid);
+    interp.record_ns_frame_epoch(&ns_name, ns_fid);
     let level0_text = call_override
         .unwrap_or_else(|| interp.cur_cmd_text.slice(&interp.cur_source).to_string());
     interp.ns.ns_level0.push(level0_text.clone());
@@ -77,6 +78,7 @@ pub(super) fn run_define_script(
     interp.ns.ns_level0.pop();
     interp.ns.ns_call_text.pop();
     interp.current_namespace = prev;
+    interp.finish_deferred_ns_deletes();
     interp.oo.define_frame_depths.pop();
     interp.oo.define_stack.pop();
     interp.oo.define_deleted.pop();
@@ -918,7 +920,7 @@ pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args:
     // 当前命名空间自有命令（qualified 单段尾键）——tclsh 的 nsPtr->
     // cmdTable；rtcl 的四 facet 表按键前缀过滤等价。rtcl 扩展的隐藏
     // 命令（::oo::define::property）不在 oracle 表内，一并摘除。
-    let mut consider = |key: &str, matches: &mut Vec<String>| {
+    let consider = |key: &str, matches: &mut Vec<String>| {
         if let Some(tail) = key.strip_prefix(prefix.as_str()) {
             if !tail.contains("::") && !interp.oo.oo_hidden_ns_cmds.contains(key) {
                 if tail.starts_with(sought) && !matches.contains(&tail.to_string()) {
@@ -1770,11 +1772,29 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
                 head_cache: RefCell::new(None),
                 src: None,
 };
-            let dest = match del_key {
-                Some(dk) => DefineTarget::Class(dk),
-                None => DefineTarget::Object(cname),
+            let dest = match &del_key {
+                Some(dk) => DefineTarget::Class(dk.clone()),
+                None => DefineTarget::Object(cname.clone()),
             };
-            set_method(interp, &dest, &name, def)
+            set_method(interp, &dest, &name, def)?;
+            // TclOODefineClassMethodObjCmd (tclOODefineCmds.c:2372): also
+            // install a forward method on the class itself so instances
+            // route `method ...` through `<objns>::myclass method ...`,
+            // reaching the delegate's real implementation with self = class.
+            let fwd = MethodDef {
+                params: Vec::new().into(),
+                body: interp.oo.intern_name(""),
+                exported,
+                private: interp.oo.define_private,
+                kind: MethodKind::Forward {
+                    cmd: "myclass".to_string(),
+                    prefix: vec![name.clone()],
+                },
+                proc_memo: fresh_memo(),
+                head_cache: RefCell::new(None),
+                src: None,
+            };
+            set_method(interp, &DefineTarget::Class(cname), &name, fwd)
         }
         "initialise" | "initialize" => {
             // TIP500（Tcl 9.1）：在类对象命名空间内以空参 lambda 求值初始化体。

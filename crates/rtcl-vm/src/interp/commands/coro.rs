@@ -207,7 +207,7 @@ pub(crate) struct Coroutine {
     /// 机制映射：tclOOMethod.c 的 procPtr->cmdPtr（ExtraFrameInfo）随
     /// 协程帧走——resume 回放时 `my`/`next` 私有语境与 info frame 的
     /// method/class 键照常可见。
-    pub oo_active: Vec<super::oo::ActiveMethod>,
+    pub oo_active: Vec<crate::interp::object_system::ObjectActiveMethod>,
     /// 协程帧链的 CmdFrame（tip280，底→顶序）。挂起展开经各边界弹出时
     /// 由 coro_suspend_park 改道收集——tclsh 的 CmdFrame 随 ExecEnv 冻结
     /// 同构：resume 回放压回 cmd_frames，info frame 的 type/file/line 面
@@ -316,7 +316,7 @@ pub(crate) struct CoroFloor {
     depth: usize,
     /// Resumer's active OO method contexts — hidden while the coroutine
     /// runs (they belong to the outer frame chain) and restored on exit.
-    oo_active: Vec<super::oo::ActiveMethod>,
+    oo_active: Vec<crate::interp::object_system::ObjectActiveMethod>,
     /// Resumer's physical proc-frame identity.
     phys: (u64, Option<Rc<str>>, Option<Rc<str>>),
 }
@@ -328,7 +328,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
         ns_frame_ids: std::mem::take(&mut interp.ns.ns_frame_ids),
         ns_level0: std::mem::take(&mut interp.ns.ns_level0),
         depth: std::mem::take(&mut interp.limits.call_depth),
-        oo_active: std::mem::take(&mut interp.oo.active),
+        oo_active: crate::interp::object_system::take_active_methods(interp),
         phys: std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
     }
 }
@@ -339,7 +339,7 @@ fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.ns.ns_frame_ids = floor.ns_frame_ids;
     interp.ns.ns_level0 = floor.ns_level0;
     interp.limits.call_depth = floor.depth;
-    interp.oo.active = floor.oo_active;
+    crate::interp::object_system::restore_active_methods(interp, floor.oo_active);
     interp.phys_call_frame = floor.phys;
 }
 
@@ -412,8 +412,8 @@ fn boundary_ctx(
     interp: &mut Interp,
     frames_base: usize,
     resumer_ns: perf_guard::SymId,
-) -> Vec<super::oo::ActiveMethod> {
-    let moved = super::oo::oo_ctx_suspend(interp, frames_base);
+) -> Vec<crate::interp::object_system::ObjectActiveMethod> {
+    let moved = crate::interp::object_system::ctx_suspend(interp, frames_base);
     interp.current_namespace = resumer_ns;
     moved
 }
@@ -841,7 +841,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             rec.body_ns,
         )
     };
-    super::oo::oo_ctx_resume(interp, frames_base, oo_moved);
+    crate::interp::object_system::ctx_resume(interp, frames_base, oo_moved);
     let cmd_base = interp.cmd_frames.len();
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
@@ -1192,6 +1192,8 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
     };
+    let oo_busy = crate::interp::object_system::prop_cfg_busy(interp);
+    let c_busy = interp.coro.c_stack_busy > 0;
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
             // TIP 558（ooProp-5.1-5.4 钉形）+ c_stack_busy 同律
@@ -1199,7 +1201,7 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 帧/无续体的 Rust 回调——lsort -command 比较器等）禁
             // yield——普通错误，可 catch。判序 = 协程语境在先（无
             // 协程时 oracle 报 can only be called in a coroutine）。
-            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
+            if oo_busy || c_busy {
                 return Err(Error::Msg("cannot yield: C stack busy".to_string()));
             }
             ctx.pending = Some(Pending::Yield(value));
@@ -1242,11 +1244,13 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let vals: Vec<Value> = args[1..].to_vec();
+    let oo_busy = crate::interp::object_system::prop_cfg_busy(interp);
+    let c_busy = interp.coro.c_stack_busy > 0;
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
             // TIP 558 同律（configure 非 yieldable C 帧——ooProp-5.x
             // 面）；c_stack_busy 同（coroutine-7.4）。判序同 cmd_yield。
-            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
+            if oo_busy || c_busy {
                 return Err(Error::Msg("cannot yield: C stack busy".to_string()));
             }
             ctx.pending = Some(Pending::YieldTo(vals));
@@ -1348,7 +1352,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
         f.bind_var_table(i);
     }
-    super::oo::oo_ctx_resume(interp, frames_base, oo_moved);
+    crate::interp::object_system::ctx_resume(interp, frames_base, oo_moved);
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
     }
@@ -1371,7 +1375,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 失帧，后续 probe/resume 全空）/深度/名字空间/OO 语境（frame_depth
     // 平移回记录坐标）/CmdFrame（本语境压回的帧弹出）/coro_ctx 摘除
     // /resumer 栈面（floor）归还。
-    let oo_back = super::oo::oo_ctx_suspend(interp, frames_base);
+    let oo_back = crate::interp::object_system::ctx_suspend(interp, frames_base);
     let cf_back = drain_cmd_above(interp, 0);
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
     interp.coro.coro_ctx = None;

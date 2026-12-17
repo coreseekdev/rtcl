@@ -57,6 +57,7 @@ pub mod introspect;
 #[cfg(feature = "json")]
 pub mod json;
 pub mod namespace;
+#[cfg(feature = "oo")]
 pub mod oo;
 #[cfg(any(feature = "file", feature = "signal", feature = "exec"))]
 pub mod os;

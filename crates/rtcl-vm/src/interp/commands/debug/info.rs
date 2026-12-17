@@ -162,21 +162,21 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // OO method-frame metadata is supplied by the OO layer; the view stays
     // responsible for text layout.
     let oo_keys = if pos == top_level {
-        crate::interp::commands::oo::oo_frame_keys(interp)
+        crate::interp::object_system::frame_keys(interp)
     } else if pos >= 2 {
         interp
             .frames
             .iter()
             .rposition(|f| f.frame_id == info.call_frame_id)
-            .and_then(|idx| crate::interp::commands::oo::oo_frame_keys_at(interp, idx))
+            .and_then(|idx| crate::interp::object_system::frame_keys_at(interp, idx))
     } else {
         None
     };
     if let Some(term) = &info.lambda_term {
         out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
     } else if let Some(pn) = &info.proc_name {
-        let in_define_body = !interp.oo.define_frame_depths.is_empty()
-            && interp.oo.define_frame_depths.last() == Some(&interp.frames.len());
+        let in_define_body =
+            crate::interp::object_system::in_define_body_at(interp, interp.frames.len());
         if oo_keys.is_none() && !in_define_body {
             out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
         }

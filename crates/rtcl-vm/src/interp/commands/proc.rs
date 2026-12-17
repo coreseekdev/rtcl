@@ -424,8 +424,8 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             format!("::{}", name)
         };
-        if interp.oo.obj_contains(oo_canon.as_str()) {
-            super::oo::oo_rename(interp, &oo_canon, "")?;
+        if crate::interp::object_system::obj_contains(interp, oo_canon.as_str()) {
+            crate::interp::object_system::oo_rename(interp, &oo_canon, "")?;
         }
     }
     // A delete trace fired by replacing the old command may have deleted
@@ -1928,8 +1928,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Materialise a virtual lazy `::oo::ObjN::my` before command lookup so
     // `rename [info object namespace o]::my newname` (oo-1.20) works
     // identically to eager registration.
-    super::oo::materialize_virtual_my(interp, &old_name);
-    super::oo::materialize_virtual_myclass(interp, &old_name);
+    crate::interp::object_system::materialize_virtual_my(interp, &old_name);
+    crate::interp::object_system::materialize_virtual_myclass(interp, &old_name);
 
     // Command names resolve through the same fallback chain dispatch uses:
     // exact, namespace-qualified, then `::`-prefixed (tclsh: `rename
@@ -2025,8 +2025,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("::{}", old_key)
     };
-    if interp.oo.obj_contains(oo_old.as_str()) {
-        super::oo::oo_rename(interp, &old_key, &new_key)?;
+    if crate::interp::object_system::obj_contains(interp, oo_old.as_str()) {
+        crate::interp::object_system::oo_rename(interp, &old_key, &new_key)?;
         finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
@@ -2129,22 +2129,11 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        let my_owner = interp
-            .oo
-            .my_commands
-            .remove(&old_key)
-            .or_else(|| interp.oo.my_commands.remove(&oo_old));
-        let myclass_owner = interp
-            .oo
-            .myclass_commands
-            .remove(&old_key)
-            .or_else(|| interp.oo.myclass_commands.remove(&oo_old));
-        if my_owner.is_some() || myclass_owner.is_some() {
-            interp.oo.has_renamed_my = true;
-        }
+        let (my_owner, myclass_owner) =
+            crate::interp::object_system::take_renamed_my_commands(interp, &old_key, &oo_old);
         if new_key.is_empty() {
             if let Some(owner) = &my_owner {
-                super::oo::cleanup_linked_cmds(interp, owner);
+                crate::interp::object_system::cleanup_linked_cmds(interp, owner);
             }
         }
         let cat = interp.command_categories.remove(&old_key);
@@ -2156,12 +2145,12 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 format!("::{}", new_key)
             };
-            if let Some(owner) = my_owner {
-                interp.oo.my_commands.insert(canon_new.clone(), owner);
-            }
-            if let Some(owner) = myclass_owner {
-                interp.oo.myclass_commands.insert(canon_new, owner);
-            }
+            crate::interp::object_system::restore_renamed_my_commands(
+                interp,
+                &canon_new,
+                my_owner,
+                myclass_owner,
+            );
             if let Some(c) = cat {
                 interp.command_categories.insert(new_key.clone(), c);
             }

@@ -1484,7 +1484,7 @@ fn list_commands_in(
                         // X5：对象/类命令面（oracle V2 钉形——`info
                         // commands` 列对象命令，`info procs` 不列）。
                         || interp.cmd.object_contains(k))))
-                && !interp.oo.oo_hidden_ns_cmds.contains(k)
+                && !crate::interp::object_system::is_hidden_ns_cmd(interp, k)
         };
         hit(full) || (full.starts_with("::") && hit(&full[2..]))
     };
@@ -1531,11 +1531,17 @@ fn list_commands_in(
     // 同一力学位（纯合成面 = tcl_order([my, myclass]) = `myclass my`
     // 逐位）。
     let mut synthetic = false;
-    if builtins && interp.oo.has_virtual_my(&eff) && !eff_keys.iter().any(|(_, t)| t == "my") {
+    if builtins
+        && crate::interp::object_system::has_virtual_my(interp, &eff)
+        && !eff_keys.iter().any(|(_, t)| t == "my")
+    {
         eff_keys.push((format!("{}::my", eff), "my".to_string()));
         synthetic = true;
     }
-    if builtins && interp.oo.is_object_ns(&eff) && !eff_keys.iter().any(|(_, t)| t == "myclass") {
+    if builtins
+        && crate::interp::object_system::is_object_ns(interp, &eff)
+        && !eff_keys.iter().any(|(_, t)| t == "myclass")
+    {
         eff_keys.push((format!("{}::myclass", eff), "myclass".to_string()));
         synthetic = true;
     }

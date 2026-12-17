@@ -950,7 +950,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
         // tmp 残留 children 列表，oracle 当场证伪 2026-12-05）。子 ns
         // 的删除不连锁（::oo::X::Y 不是 ::oo 的直接子表成员）。
-        interp.oo.record_ns_delete(&qualified);
+        crate::interp::object_system::record_ns_delete(interp, &qualified);
         // 本命名空间自己的 path 随其消亡；**其他**命名空间引用本树的
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。
@@ -1577,14 +1577,14 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         // 插删交错 + 原位摘链语义，由增量维护的 TclTableOwned 直接
         // 承载；dd1 destroy 快照/oo4 x2 钉形由 tclhash 机制共享兜底）。
         // 表迭代即真实表，无前缀拼排。
-        let ordered = interp.oo.oo_ns_table.iteration_order_keys();
+        let ordered = crate::interp::object_system::oo_namespace_children_keys(interp);
         let children: Vec<Value> = ordered
             .into_iter()
             .filter(|tail| matches(&format!("{}{}", prefix, tail), tail))
             .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
             .collect();
         return Ok(Value::from_list(&children));
-    } else if interp.oo.ns_has_delegate_child(&ns) {
+    } else if crate::interp::object_system::ns_has_delegate_child(interp, &ns) {
         let del_parent = format!("{}:: oo ", ns);
         if !seen.contains_key(del_parent.as_str()) {
             tails.push(" oo ");
@@ -1698,19 +1698,17 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
             // 与 :: 形臂。
             if let Some(key) = lookup_command_key(interp, name) {
                 Ok(Value::from_str(&key))
-            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
-                || interp
-                    .oo
-                    .resolve_virtual_myclass_owner(&qualified)
-                    .is_some()
+            } else if crate::interp::object_system::has_virtual_my_owner(interp, &qualified)
+                || crate::interp::object_system::has_virtual_myclass_owner(interp, &qualified)
             {
                 // Virtual lazy `::oo::ObjN::my` / `::oo::ObjN::myclass`.
                 Ok(Value::from_str(&qualified))
             } else if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")
-                && interp
-                    .oo
-                    .is_object_ns(interp.syms.borrow().get(interp.current_namespace))
+                && crate::interp::object_system::is_object_ns(
+                    interp,
+                    interp.syms.borrow().get(interp.current_namespace),
+                )
             {
                 // `::oo::Helpers` path for object namespaces (oo4 p12/p13):
                 // unqualified `self`/`next`/`nextto`/`classvariable` inside an

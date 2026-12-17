@@ -1548,9 +1548,10 @@ impl Interp {
                 cmd_name,
                 "my" | "myclass" | "self" | "next" | "nextto" | "classvariable"
             )
-            && self
-                .oo
-                .is_object_ns(self.syms.borrow().get(self.current_namespace))
+            && crate::interp::object_system::is_object_ns(
+                self,
+                self.syms.borrow().get(self.current_namespace),
+            )
         {
             let qualified = crate::interp::commands::namespace::qualify(
                 self.syms.borrow().get(self.current_namespace),
@@ -1558,16 +1559,16 @@ impl Interp {
             );
             if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
                 let oo_fn = if cmd_name == "my" {
-                    if self
-                        .oo
-                        .has_virtual_my(self.syms.borrow().get(self.current_namespace))
-                    {
-                        Some(crate::interp::commands::oo::cmd_oo_my_fn())
+                    if crate::interp::object_system::has_virtual_my(
+                        self,
+                        self.syms.borrow().get(self.current_namespace),
+                    ) {
+                        crate::interp::object_system::cmd_my_fn()
                     } else {
                         None
                     }
                 } else if cmd_name == "myclass" {
-                    Some(crate::interp::commands::oo::cmd_oo_myclass_fn())
+                    crate::interp::object_system::cmd_myclass_fn()
                 } else {
                     let helper_key = match cmd_name {
                         "self" => "::oo::Helpers::self",
@@ -1755,18 +1756,18 @@ impl Interp {
                     self.syms.borrow().get(self.current_namespace),
                     cmd_name,
                 );
-                if self.oo.resolve_virtual_my_owner(&q).is_some()
-                    || self.oo.resolve_virtual_myclass_owner(&q).is_some()
+                if crate::interp::object_system::has_virtual_my_owner(self, &q)
+                    || crate::interp::object_system::has_virtual_myclass_owner(self, &q)
                 {
                     q
                 } else {
                     crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
                 }
             };
-            let vf = if self.oo.resolve_virtual_my_owner(&norm).is_some() {
-                Some(crate::interp::commands::oo::cmd_oo_my_fn())
-            } else if self.oo.resolve_virtual_myclass_owner(&norm).is_some() {
-                Some(crate::interp::commands::oo::cmd_oo_myclass_fn())
+            let vf = if crate::interp::object_system::has_virtual_my_owner(self, &norm) {
+                crate::interp::object_system::cmd_my_fn()
+            } else if crate::interp::object_system::has_virtual_myclass_owner(self, &norm) {
+                crate::interp::object_system::cmd_myclass_fn()
             } else {
                 None
             };
@@ -1790,7 +1791,7 @@ impl Interp {
                 cmd_name,
                 "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
             )
-            && crate::interp::commands::oo::method_context_live(self)
+            && crate::interp::object_system::method_context_live(self)
         {
             let helper = format!("::oo::Helpers::{}", cmd_name);
             if let Some(f) = self.cmd.builtin_get(&helper) {
@@ -2652,14 +2653,14 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             let typed = args[2].as_str();
             let meth = args[3].as_str();
             let body = if is_method {
-                let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
-                crate::interp::commands::oo::bytecode_class_method_body(interp, &key, meth)
+                let key = crate::interp::object_system::bytecode_lookup_class(interp, typed)?;
+                crate::interp::object_system::bytecode_class_method_body(interp, &key, meth)
             } else {
-                let Some(key) = crate::interp::commands::oo::bytecode_lookup_object(interp, typed)
+                let Some(key) = crate::interp::object_system::bytecode_lookup_object(interp, typed)
                 else {
                     return Err(Error::Msg(format!("{} does not refer to an object", typed)));
                 };
-                crate::interp::commands::oo::bytecode_obj_method_body(interp, &key, meth)
+                crate::interp::object_system::bytecode_obj_method_body(interp, &key, meth)
             };
             match body {
                 Some(b) => finish(&b, true),
@@ -2676,8 +2677,8 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
                 }));
             }
             let typed = args[2].as_str();
-            let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
-            match crate::interp::commands::oo::bytecode_ctor_dtor_body(interp, &key, ctor) {
+            let key = crate::interp::object_system::bytecode_lookup_class(interp, typed)?;
+            match crate::interp::object_system::bytecode_ctor_dtor_body(interp, &key, ctor) {
                 Some(b) => finish(&b, true),
                 None => Err(Error::Msg(format!(
                     "\"{}\" has no defined {}",

@@ -50,6 +50,7 @@ pub(crate) mod components;
 pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
 pub(crate) mod debug;
+pub(crate) mod object_system;
 pub(crate) mod runtime;
 pub(crate) mod tclhash;
 pub(crate) mod tip280;
@@ -1300,7 +1301,7 @@ pub struct Interp {
     /// which the plain arg-list form can't express).
     pub(crate) frame_level0_args: Option<Vec<Value>>,
     /// TclOO object-system state (`oo::` commands, objects, classes).
-    pub(crate) oo: commands::oo::OoState,
+    pub(crate) oo: object_system::ObjectState,
     /// ZipFS 挂载注册表（`zipfs` 命令族 + //zipfs:/ 路径的 file 面）。
     pub zipfs: crate::zipfs::ZipFs,
     /// Virtual current directory when the interpreter's cwd is inside
@@ -1523,7 +1524,7 @@ impl Interp {
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
-            oo: commands::oo::OoState::new_with_counter(oo_counter),
+            oo: object_system::new_state(oo_counter),
             zipfs: crate::zipfs::ZipFs::default(),
             zip_cwd: None,
             unknown_pending: crate::interp::varmap::FxHashedSet::default(),
@@ -1546,7 +1547,7 @@ impl Interp {
         let _ = host_fs;
         #[cfg(all(feature = "std", feature = "net"))]
         interp.channels.set_host_net(Rc::clone(&interp.host.net));
-        commands::oo::init(&mut interp);
+        object_system::init_interp(&mut interp);
         // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——
         // specs/package.allium PackageRequireTcl* 族 + TODO T10-5）。
         // FxHashedMap 无 From<[_; N]>，构造后插入。
@@ -2637,8 +2638,8 @@ impl Interp {
     #[inline]
     pub(crate) fn ns_exists(&self, qualified: &str) -> bool {
         self.ns.namespaces.contains_key(qualified)
-            || self.oo.is_object_ns(qualified)
-            || self.oo.is_delegate_parent_ns(qualified)
+            || object_system::is_object_ns(self, qualified)
+            || object_system::is_delegate_parent_ns(self, qualified)
     }
 
     /// Materialise a lazy OO object namespace into `self.ns.namespaces` and
@@ -2646,15 +2647,15 @@ impl Interp {
     #[inline]
     pub(crate) fn ensure_ns_materialized(&mut self, qualified: &str) {
         if !self.ns.namespaces.contains_key(qualified) {
-            if self.oo.is_object_ns(qualified) {
+            if object_system::is_object_ns(self, qualified) {
                 self.ns
                     .namespaces
                     .insert(qualified.to_string(), Default::default());
                 self.ns.ns_order.push(qualified.to_string());
                 // ::oo 子表插入事件（audit oo4 x2）：懒物质化漏斗与
                 // ensure_ns_path 同一在席尾集去重。
-                self.oo.record_ns_insert(qualified);
-            } else if self.oo.is_delegate_parent_ns(qualified) {
+                object_system::record_ns_insert(self, qualified);
+            } else if object_system::is_delegate_parent_ns(self, qualified) {
                 if let Some(parent) = qualified.strip_suffix(":: oo ") {
                     self.ensure_ns_materialized(parent);
                 }
@@ -2688,7 +2689,7 @@ impl Interp {
                 // ::oo 子表插入事件（audit oo4 x2）：命名子命名空间的
                 // 真实表插入时点在这里——与对象 ns 事件同一日志、同一
                 // 交错史（在席尾集去重物质化二次 ensure）。
-                self.oo.record_ns_insert(&path);
+                object_system::record_ns_insert(self, &path);
             }
         }
     }

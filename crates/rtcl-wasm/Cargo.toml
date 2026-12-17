@@ -48,7 +48,10 @@ js-sys = "0.3"
 [features]
 # std 默认轨（wasm dispatcher 全量面；默认构建行为不变）。
 default = ["std-track"]
+# TclOO object system (default on; disable for a smaller engine)
+oo = ["rtcl-vm/oo"]
 std-track = [
+    "oo",
     "rtcl-vm/std",
     "rtcl-vm/file",
     "rtcl-vm/io",
@@ -58,11 +61,11 @@ std-track = [
 ]
 # Core Profile（build.sh --core → *_core.wasm）：wasm 网页应用最小化
 # command script 核心。体积红线：wasm-bindgen+wasm-opt 后 ≤1.5MB。
-core = ["rtcl-vm/std", "rtcl-vm/io", "rtcl-vm/dynmod"]
+core = ["oo", "rtcl-vm/std", "rtcl-vm/io", "rtcl-vm/dynmod"]
 # WASI 轨（build.sh --wasi → pkg/rtcl_wasi.wasm；原 rtcl-wasi crate）：
 # 最小能力面 std + regexp-lite + clock（无 file/io/exec/env/dynmod；
 # 宿主服务经 host.call 帧协议提供）。
-wasi = ["rtcl-vm/std", "rtcl-vm/regexp-lite", "rtcl-vm/clock"]
+wasi = ["oo", "rtcl-vm/std", "rtcl-vm/regexp-lite", "rtcl-vm/clock"]
 jit = ["dep:rtcl-jit"]
 
 [lib]

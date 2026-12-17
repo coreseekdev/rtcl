@@ -206,3 +206,38 @@ HostNet 传输，并接通注入的 `HostNet`。
   runtime 单测 1/1；wasm32/reduced feature check 通过；debug rtcl
   `interp create` 冒烟（子命令/命名空间/全局变量/package/tcl_library/
   OO class 创建调用）与 100 次 create/delete ≈0.93s 通过。
+
+## 10. Phase 4：ObjectSystem 钩子边界与 TclOO 可选 feature
+
+- 新增 `interp/object_system.rs`：
+  - 定义核心 `ObjectSystem` hook trait（全部方法带 no-op 默认实现）与
+    `NoObjectSystem`（ZST），`ObjectState` 按 feature 别名到
+    `commands::oo::OoState` 或 `NoObjectSystem`；`ObjectActiveMethod` 同样
+    按 feature 提供不透明协程快照类型。
+  - 核心只经 `object_system::*` 钩子访问对象系统：命名空间生命周期
+    （`is_object_ns`/`is_delegate_parent_ns`/`record_ns_insert/delete`/
+    `ns_has_delegate_child`/`oo_namespace_children_keys`）、命令/帧生命周期
+    （`has_virtual_my*`/`prelink_ns_name`/`frame_keys*`/`in_define_body_at`/
+    `define_cmd_prefix_active`/`take|restore_renamed_my_commands`/`obj_contains`/
+    `is_hidden_ns_cmd`）、协程语境（`take|restore_active_methods`/
+    `ctx_suspend|ctx_resume`/`prop_cfg_busy`/`next_frame_active_at`）、
+    bytecode/info 视图（`bytecode_*`/`cmd_info_entry`/`cmd_namespace_entry`）。
+    核心源码不再出现 `commands::oo::` 或直接访问 OoState 字段；关闭 feature
+    时核心仍以同一接口编译。
+- `commands::oo` 整模块由 `oo` feature 门控；`rtcl-vm` 新增 `oo` feature
+  并纳入 `rtcl_std`/`embedded`（默认开启，既有构建/命令面不变）；
+  `rtcl-core`/`rtcl-wasm` 增加 `oo` 透传并纳入 std-track/core/wasi 轨。
+- 验证：
+  - `cargo test -p rtcl-vm --lib` **958/958**（含默认 oo 下的
+    `object_system_hooks_expose_tcloo_surface`）；不启用 oo 构建下
+    `object_system_hooks_are_noop_without_oo_feature` 通过（`info commands
+    ::oo::*` 为空、`oo::class` 不存在），no-oo 配置 `cargo test` 1/1。
+  - `cargo check`：rtcl-cli / rtcl-native --features net / rtcl-wasm
+    wasm32 target / no-oo 组合通过。
+  - 体积（同 features 集合，wasm32 release）：带 oo raw **4,595,529 B** /
+    wasm-opt -Oz **3,941,506 B**；关闭 oo raw **4,106,240 B** / opt
+    **3,514,552 B**——去掉 **489,289 B raw（10.65%）/ 426,954 B opt
+    （10.83%）**。
+  - `build.sh --world` 全量管线：raw 4,595,593 / opt 3,619,566 / gzip
+    1,414,451 B；Node 测试 test.js 26/26、test-world 111/111、
+    test-worker 3/3、crash-wasm 52/52。

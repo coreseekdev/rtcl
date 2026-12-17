@@ -56,15 +56,16 @@ impl Interp {
                     && !super::commands::namespace::find_ensemble_key(self, &command)
                         .is_some()
                 {
-                    let rewritten_cmd = if self.oo.define_cmd_prefix.is_some() {
-                        command
-                    } else {
-                        let head = crate::value::tcl_quote(cmd_name);
-                        match command.split_once(' ') {
-                            Some((_, rest)) => format!("{head} {rest}"),
-                            None => head,
-                        }
-                    };
+                    let rewritten_cmd =
+                        if crate::interp::object_system::define_cmd_prefix_active(self) {
+                            command
+                        } else {
+                            let head = crate::value::tcl_quote(cmd_name);
+                            match command.split_once(' ') {
+                                Some((_, rest)) => format!("{head} {rest}"),
+                                None => head,
+                            }
+                        };
                     return Err(Error::wrong_args_plain(&rewritten_cmd, expected, &usage));
                 }
                 Err(Error::WrongNumArgs {

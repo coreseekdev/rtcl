@@ -579,7 +579,7 @@ impl CommandTable {
             .get(interp.current_namespace)
             .to_string();
         let fq = qualify(&cur_ns, name);
-        if interp.oo.resolve_virtual_my_owner(&fq).is_some() {
+        if crate::interp::object_system::has_virtual_my_owner(interp, &fq) {
             return Some("privateObject");
         }
         None

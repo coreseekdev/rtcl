@@ -87,12 +87,7 @@ impl Interp {
         // （Forward 等中转的 proc 调用不吃这个旗标）。
         let want_next = std::mem::take(&mut self.frame_next_call);
         let next_frame = want_next
-            && self
-                .oo
-                .active
-                .last()
-                .map(|a| a.frame_depth == self.frames.len())
-                .unwrap_or(false);
+            && crate::interp::object_system::next_frame_active_at(self, self.frames.len());
         // 本帧体是否已开始执行——`next` 用它区分"目标方法体出错"
         // （正常 INNER）与"next 自身分派失败"（INNER=tclooNext）。
         let mut body_entered = false;
@@ -561,7 +556,7 @@ impl Interp {
                         }
                     }
                     Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
-                        let ns_owned = self.oo.name_of(*ns_id).to_string();
+                        let ns_owned = crate::interp::object_system::prelink_ns_name(self, *ns_id);
                         let ns = ns_owned.as_str();
                         let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                         let ns_sym = self.syms.borrow_mut().intern(ns);
@@ -908,7 +903,7 @@ impl Interp {
                 // 调用报 show（namespace_uplevel 钉形）；rtcl 的注册键是
                 // 规范全名，帧上 level0[0] 才是调用词。lambda 帧的
                 // (lambda term …) 标签由 cmd_apply 出。
-                let tag = super::commands::oo::oo_method_exit_tag(self).unwrap_or_else(|| {
+                let tag = super::object_system::oo_method_exit_tag(self).unwrap_or_else(|| {
                     let invoked = self
                         .frames
                         .last()

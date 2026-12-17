@@ -48,6 +48,26 @@
 | 性能 backlog（ARCH） | stdlib AOT、wasm 共享线性内存、perf-lint 存量、JIT 原生 lower、call_proc 帧缓存、foreach 路由、dloop/OO/set 元素存储等 | 按 `TODO.md` 性能节与 `bench/BASELINE.md` 数据驱动；非验收阻塞 |
 | JIT / Tk / 审计基础设施 | JIT 暂停（路线 C + TASK-JIT-WASM.md）；Tk/nsh 渲染/a11y/IME/跨平台；审计余项、sysctl perf_event_paranoid、clippy 文件棘轮 | 独立路线图批次，bench/门禁数据驱动 |
 
+### 全面审查：性能 / 数据耦合 / wasm 体积（2026-12-18）
+
+基线：`judge/gates/bench-compare.sh`（tclsh9.1 比值）、native 启动、twiggy 符号化归因
+（命名构建 `STRIP=false DEBUG=1`：无 OO 29.25 MB vs 链入 OO 33.66 MB，只比代码段/数据段）。
+
+| 项 | 证据（定位） | 状态 / 下一步 |
+| --- | --- | --- |
+| crc32 逐位循环（每字节 8 轮） | `zlib::crc32` ← zipfs 标准库容器打包对 2.1 MB 84 文件 CRC；启动 `container=55–68 ms`（总 60–80 ms，tclsh 10 ms） | **[x] 已修（0d339592）**：4 路切片查表（const 表 4 KiB）→ container 11.5–14 ms，启动 20–30 ms（比值 6.6×→2.4×） |
+| 内嵌族表逐行扫描 | `ens_family_subs` 每次命令类型判定与 `note_builtin_ensemble_cmd_count`（每个 builtin 分派）都 `include_str!.lines().find_map` 扫 11 行 | **[x] 已修（0d339592）**：const fn 编译期建表（无 LazyLock，embedded 可用）；300k args 基准 422→265 ms（args_20k 4.66×→2.80×） |
+| 族根判定仍是每调用字符串比较 | `note_builtin_ensemble_cmd_count`/`resolve_cmd_type` 查 11 项 | 待办：family 标记落到命令登记（CmdEntry/内建分派描述）数据里，分派时零查表（数据耦合替代查表代码） |
+| expr 求值是逐字符解释器 | `types/expr.rs::eval_expr_gen`：每次调用重建 `Vec<char>` 解析；`[cmd]` 经 `collect_bracket_command` 拼新 `String` 再 `interp.eval`（每层 bracket 一次 parse+编译装配）；fib24 1.64× | **待办（收益最大）**：expr 文本→AST 缓存（或直接编成字节码），bracket 命令直接复用编译单元 |
+| proc 调用帧准备开销 | fib 剖析：`call_proc` 与 `exec_bytecode_with` 各 ~23% self（帧池取帧/`phys_*` Rc 克隆/`push_cmd_frame`/槽绑定/`decode_proc_return`） | 待办：按 `perf script` 栈逐项分解后做帧准备缓存（TODO 已挂 `call_proc` 帧准备缓存余项） |
+| TIP#280 逐调用登记 | `enter_arg_locs`：非纯整数实参每调用 `line_la` HashMap insert+remove + `literal_word_line_and_span`（args 基准 ~5%） | 待办：字面量实参的来源行可由编译期站点携带（站点的行缓存）或在帧内延迟登记 |
+| 启动余量 | 改后启动 24 ms：容器 12 ms（零件 `to_vec` + zip 组装 + 每 Interp 克隆 2.1 MB）、mount 2.4 ms、init.tcl 2.7 ms、history 1 ms | 待办：容器按进程一次共享（`Rc<[u8]>`）、首次写盘后走磁盘读、零拷贝 zip 组装 |
+| OO 体积归因 | 链入 OO：代码 +585 KB raw（rtcl_oo 414 KB/335 函数；连带拉入 rtcl-vm 63 KB——主要是 `cmd_package` 族 35 KB；std/胶水 17 KB）；wasm-opt 后 −536 KB（`RUNTIME-MODULE-ARCH` §8）。OO 自身 275 KB 源（高密度单行风格），top50 函数占 59%（uninstall 17.8 KB、info dispatch 7.8 KB、defwords 等） | 待办（见下三行）；wasm 轨道不靠逐函数手改，先解耦依赖与冷面 |
+| `package` feature 与 OO 强耦合 | `rtcl-oo` 只用 `interp.pkg.{packages,packages_ifneeded,package_aliases}` 三字段，却要求 `rtcl-vm` 的 `package` feature → wasm 默认去掉的 `cmd_package` 族被 OO 拉回 35 KB | 待办：`PackageState` 结构/字段无条件编译，`package` feature 只门控命令注册（约 15 处 cfg 面） |
+| 默认 wasm 已不含 OO | `rtcl-wasm` Cargo.toml 无 `rtcl-oo` 依赖；`test-core.js` 断言核心 wasm 无 OO（`RUNTIME-MODULE-ARCH` §8 记去 OO 省 536 KB），独立侧模块 `rtcl_oo` 尚未产出 | **待裁定**：默认 web 产物要不要恢复 TclOO（feature `oo` 默认开 / 或补侧模块构建+装载） |
+| 扩展钩子接口（36 字段 / 51 调用点） | `interp/extensions.rs` 全部走 `Option<fn>` + 薄分发 helper，空载每点一条判空；不在热点 | 记录：当前设计无需“寄存器/栈帧数值约定”改造；O 的耦合是 crate 源码级边界（见 `specs/LLM-VFS` 外放讨论），热替换按共享内存方案另案 |
+| 剖析方法提醒 | `perf report` 合并图会把内联帧归到错误调用者（曾把 fib 热路径误显示为 `dispatch_dynamic`）；按 `perf script` 原始栈确认 | 记录 |
+
 ### 收官轮一行账（2026-12-13/15；详证见对应提交注与 specs/）
 
 - [x] **region-arena**（77dc14a8→91012683）：区域分配器首期形——per-dispatch 子区栈（mem_epoch）+ REGION_PAYLOAD 位 + 箱恒堆窄区（仅 >16B 新鲜字节缓冲归区）+ 六提升咽喉族全落；acceptance failed=309、wasm32 0 err、unit 944/0；四负载分配净零如实入档（残留 = Tier1 融合 append + std String 排除面 → 二期：escape 标记/融合 append 归区/宽区案）

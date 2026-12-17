@@ -12,7 +12,7 @@
 //!
 //! envelope 记录表（与 spencermod 同形：LE u32 前缀长度 + 字节记录）：
 //!   u32 nrecords | per record: u32 len + bytes
-//! v2 dynmod 参数协议（DynAbi::V2List，宿主 wrapper 体 `{*}$args` 逐词
+//! host 模块参数协议（宿主 wrapper 体 `{*}$args` 逐词
 //! 直传）下每个调用实参 = 一条记录——argc/echo_words 是参数逐词到达与
 //! 数据保真（\u0001 字面 / 空白词 / 全 Unicode / 空串）的 wasm 面
 //! oracle，dynmod-test.html V 区据此展示。

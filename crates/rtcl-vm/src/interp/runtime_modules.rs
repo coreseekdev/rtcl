@@ -37,25 +37,13 @@ pub enum AutoloadTrigger {
     InfoSubcommand(String),
 }
 
-/// Dispatch ABI used by host-backed command modules (JS callbacks / wasm
-/// command proxies). `V2List` passes the Tcl argument list as words;
-/// `V1Join` joins them with `\u0001` (legacy dynmod shape).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum HostAbi {
-    #[default]
-    V1Join,
-    V2List,
-}
-
 /// Host-provided command module: commands are installed as Tcl wrapper procs
-/// that forward to the host bridge dispatch words. `commands` entries are
-/// canonical full command names (`::ns::cmd`) for the unified host-module API;
-/// the legacy `dynmod` registration wrapper prefixes bare tails before calling
-/// this layer.
+/// that forward their argument list by words (`{*}$args`) to the host bridge
+/// dispatch words. `commands` entries are canonical full command names
+/// (`::ns::cmd`).
 #[derive(Clone, Debug)]
 pub struct HostModuleDef {
     pub commands: Vec<(String, Vec<String>)>,
-    pub abi: HostAbi,
 }
 
 #[derive(Clone)]
@@ -433,13 +421,7 @@ fn host_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
             .iter()
             .map(|w| crate::value::tcl_quote(w))
             .collect();
-        parts.push(
-            match def.abi {
-                HostAbi::V2List => "{*}$args",
-                HostAbi::V1Join => "[join $args \"\\u0001\"]",
-            }
-            .to_string(),
-        );
+        parts.push("{*}$args".to_string());
         if let Err(e) = interp.eval(&format!(
             "proc {} {{args}} {{ {} }}",
             crate::value::tcl_quote(&full),
@@ -517,16 +499,6 @@ impl Interp {
             install: host_module_install,
             uninstall: Some(host_module_uninstall),
         });
-    }
-
-    pub fn register_host_module_v2(&mut self, name: &str, def: HostModuleDef) {
-        self.register_host_module(
-            name,
-            HostModuleDef {
-                abi: HostAbi::V2List,
-                ..def
-            },
-        );
     }
 
     /// Remove a module definition (unloading it first if loaded). Host-side

@@ -51,7 +51,7 @@ mod wasi_host;
 #[cfg(not(target_os = "wasi"))]
 use rtcl_core::Interp;
 #[cfg(not(target_os = "wasi"))]
-use rtcl_vm::interp::runtime_modules::{HostAbi, HostModuleDef};
+use rtcl_vm::interp::runtime_modules::HostModuleDef;
 #[cfg(not(target_os = "wasi"))]
 use wasm_bindgen::prelude::*;
 
@@ -118,13 +118,7 @@ mod rtcl_handle {
                 ],
             ));
         }
-        interp.register_host_module(
-            bare,
-            HostModuleDef {
-                commands,
-                abi: HostAbi::V2List,
-            },
-        );
+        interp.register_host_module(bare, HostModuleDef { commands });
         Ok(())
     }
     #[cfg(not(target_os = "wasi"))]

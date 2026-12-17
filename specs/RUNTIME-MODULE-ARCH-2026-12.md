@@ -229,9 +229,10 @@ ServiceEntry {
   依赖拒绝/ABI 不匹配/失败回滚/钩子归属清理/在飞服务注销。
 - **WASM 单一扩展机制（合并）**：删除独立的 `Interp.dyn_modules` 表与
   `DynModule` 状态；JS/宿主命令模块经 `runtime_modules::HostModuleDef`
-  （`HostAbi` + 完整命令名 + dispatch words）注册进同一 `RuntimeModuleState`，
+  （完整命令名 + dispatch words，统一列表词协议 `{*}$args`，无 V1 join
+  兼容分支）注册进同一 `RuntimeModuleState`，
   由同一 `load/unload`、`::rtcl::module`、依赖/状态/服务生命周期管理。
-  `RtclHandle.register_module` 保留为兼容包装；新增 `registerHostModule` /
+  `RtclHandle.register_module` 保留为 JS exports 便利前端；新增 `registerHostModule` /
   `loadRuntimeModule` / `unloadRuntimeModule` / `runtimeModules` 作为 JS 宿主
   统一入口；`RtclWorld` 的 wasm envelope 包命令改为 `registerHostModule` +
   `loadRuntimeModule`（不再走独立 `register_command` 旁路），world 模块因此

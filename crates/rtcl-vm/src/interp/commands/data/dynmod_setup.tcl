@@ -1,6 +1,7 @@
 proc fake_bridge {args} {
-    if {[llength $args] == 3 && [lindex $args 1] eq "add"} {
-        lassign [split [lindex $args 2] \u0001] a b
+    if {[llength $args] == 4 && [lindex $args 0] eq "myext" && [lindex $args 1] eq "add"} {
+        set a [lindex $args 2]
+        set b [lindex $args 3]
         if {[string is integer -strict $a] && [string is integer -strict $b]} {
             return [expr {$a + $b}]
         }

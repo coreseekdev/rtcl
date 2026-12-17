@@ -1,16 +1,15 @@
 #[test]
 fn probe_v2_body() {
-    use rtcl_vm::interp::commands::dynmod::{DynAbi, DynModuleDef};
+    use rtcl_vm::interp::runtime_modules::HostModuleDef;
     use rtcl_vm::interp::Interp;
     let mut interp = Interp::new();
-    interp.register_dyn_module_v2(
+    interp.register_host_module(
         "binmod",
-        DynModuleDef {
+        HostModuleDef {
             commands: vec![(
-                "echo".into(),
+                "::binmod::echo".into(),
                 vec!["v2_bridge".into(), "binmod".into(), "echo".into()],
             )],
-            abi: DynAbi::V2List,
         },
     );
     interp.eval("load binmod").unwrap();

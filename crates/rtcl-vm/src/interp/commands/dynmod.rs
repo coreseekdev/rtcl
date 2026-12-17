@@ -3,11 +3,9 @@
 //!
 //! 1. **Host command modules** (wasm JS callbacks / host-instantiated
 //!    command proxies; also native hosts): registered in the same
-//!    `runtime_modules` table via [`Interp::register_host_module`] /
-//!    [`Interp::register_host_module_v2`]. `load name` installs their Tcl
-//!    wrapper commands and `unload name` removes them; the legacy
-//!    `register_dyn_module*` names are compatibility wrappers around this
-//!    single registry.
+//!    `runtime_modules` table via [`Interp::register_host_module`]. `load
+//!    name` installs their Tcl wrapper commands and `unload name` removes
+//!    them.
 //! 2. **Native dlopen** (`load-cmd` unix): stub front preserving tclsh's
 //!    error shapes (rtcl has no real dynamic loader).
 //! 3. **Static registry** (`load {} prefix`, tclsh's Tcl_StaticLibrary):
@@ -128,59 +126,6 @@ pub fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Va
     let file = args[i].as_str();
     super::list::set_error_code(interp, ec::TCL_OPERATION_UNLOAD_NEVERLOADED);
     Err(err!("file \"{file}\" has never been loaded"))
-}
-
-/// Host-module command backends live in the unified runtime-module registry;
-/// these aliases keep the historical dynmod type paths source-compatible.
-pub use crate::interp::runtime_modules::{HostAbi as DynAbi, HostModuleDef as DynModuleDef};
-
-impl Interp {
-    /// Legacy dynmod registration front: command tails are prefixed with the
-    /// module namespace and registered as a host runtime module.
-    pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) {
-        let bare = name.trim_start_matches("::");
-        let commands = def
-            .commands
-            .into_iter()
-            .map(|(cmd, words)| {
-                let full = if cmd.starts_with("::") {
-                    cmd
-                } else {
-                    format!("::{bare}::{cmd}")
-                };
-                (full, words)
-            })
-            .collect();
-        self.register_host_module(
-            bare,
-            crate::interp::runtime_modules::HostModuleDef {
-                commands,
-                abi: def.abi,
-            },
-        );
-    }
-
-    pub fn register_dyn_module_v2(&mut self, name: &str, def: DynModuleDef) {
-        self.register_dyn_module(
-            name,
-            DynModuleDef {
-                abi: DynAbi::V2List,
-                ..def
-            },
-        );
-    }
-
-    pub fn unregister_dyn_module(&mut self, name: &str) -> bool {
-        self.unregister_runtime_module(name)
-    }
-
-    pub fn dyn_module_installed_commands(&self, name: &str) -> Vec<String> {
-        self.host_module_installed_commands(name)
-    }
-
-    pub fn dyn_module_internal_commands(&self, name: &str) -> Vec<String> {
-        self.host_module_internal_commands(name)
-    }
 }
 
 /// 静态库注册表条目（tclLoad.c Tcl_StaticLibrary 的 LoadedLibrary
@@ -412,7 +357,7 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // 特性缺席（如 embedded 内嵌子集）时命令面不存在，整套用例随之门控。
 #[cfg(all(test, feature = "load-cmd"))]
 mod tests {
-    use crate::interp::commands::dynmod::DynAbi;
+    use crate::interp::runtime_modules::HostModuleDef;
     use crate::interp::commands::fpmath::row_fns;
     use crate::interp::Interp;
     use crate::value::Value;
@@ -420,7 +365,7 @@ mod tests {
     const CASES: &str = include_str!("data/dynmod_cases.txt");
 
     row_fns! {
-        fn new_module_interp() -> Interp { let mut interp = Interp::new(); interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap(); let commands = ["add", "version"].into_iter().map(|c| (c.to_string(), vec!["fake_bridge".to_string(), "myext".to_string(), c.to_string()])).collect(); interp.register_dyn_module("myext", super::DynModuleDef { commands, abi: DynAbi::V1Join }); interp }
+        fn new_module_interp() -> Interp { let mut interp = Interp::new(); interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap(); let commands = ["add", "version"].into_iter().map(|c| (format!("::myext::{c}"), vec!["fake_bridge".to_string(), "myext".to_string(), c.to_string()])).collect(); interp.register_host_module("myext", HostModuleDef { commands }); interp }
         fn ev(script: &str) -> String { new_module_interp().eval(script).unwrap().as_str().to_string() }
     }
 
@@ -466,11 +411,10 @@ mod tests {
         let mut interp = Interp::new();
         interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap();
         let words = ["v2_bridge", "binmod", "echo"].map(str::to_string).to_vec();
-        interp.register_dyn_module_v2(
+        interp.register_host_module(
             "binmod",
-            super::DynModuleDef {
-                commands: vec![("echo".to_string(), words)],
-                abi: DynAbi::V2List,
+            HostModuleDef {
+                commands: vec![("::binmod::echo".to_string(), words)],
             },
         );
         interp
@@ -519,7 +463,7 @@ mod tests {
             interp.eval("info commands myext::*").unwrap().as_str(),
             ""
         );
-        assert!(interp.unregister_dyn_module("myext"));
+        assert!(interp.unregister_runtime_module("myext"));
         assert!(!interp
             .runtime_module_names()
             .iter()

@@ -517,28 +517,42 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let lambda = args[1].as_list().ok_or_else(bad_lambda)?;
     check!(lambda.len() < 2 || lambda.len() > 3, bad_lambda());
 
-    let param_list = lambda[0].as_list().unwrap_or_default();
-    let body = lambda[1].as_str().to_string();
-
-    // Optional third element: namespace in which the lambda body runs
-    // (tclsh: `apply {{args} {body} ::ns}` — must already exist).
-    let ns_override = if let Some(ns) = lambda.get(2) {
-        let qualified = super::namespace::qualify(
-            interp.syms.borrow().get(interp.current_namespace),
-            ns.as_str(),
-        );
-        if !interp.ns_exists(&qualified) {
-            super::list::set_error_code(
-                interp,
-                &ec::lookup_namespace(&crate::value::tcl_quote(&qualified)),
-            );
-            bail!(NotFound, "namespace \"{}\" not found", qualified);
-        }
-        Some(qualified)
-    } else {
-        None
-    };
-
+    let term = args[1].as_str();
+    let term_cl = args[1].cl_locs();
+    let (prov_file, prov_base, prov_anchored) =
+        body_provenance(interp, 1, &args[1], args.len());
+    // 运行期 lambda（词元非源字面量、无 cl 映射、无第三元 ns）的参数表解析、
+    // 体编译与 ProcDef 装配对同一 term 文本恒定 → 整份 `Rc<ProcDef>` 记忆
+    // （lambda_def_cache）；命中时每次调用只余 call_proc。源锚定 lambda
+    // （字面量，体基线依调用点）不进此缓存。
+    let memo_ok = prov_file.is_none()
+        && term_cl.is_none()
+        && lambda.len() == 2
+        && !super::super::vm_exec::vm_diag_mode();
+    let mut ns_override: Option<String> = None;
+    let proc_def: Rc<ProcDef> = match memo_ok.then(|| interp.cc.lambda_def_cache.get(term).cloned()).flatten() {
+        Some(def) => def,
+        None => {
+            let param_list = lambda[0].as_list().unwrap_or_default();
+            let body = lambda[1].as_str().to_string();
+            // Optional third element: namespace in which the lambda body runs
+            // (tclsh: `apply {{args} {body} ::ns}` — must already exist).
+            ns_override = if let Some(ns) = lambda.get(2) {
+                let qualified = super::namespace::qualify(
+                    interp.syms.borrow().get(interp.current_namespace),
+                    ns.as_str(),
+                );
+                if !interp.ns_exists(&qualified) {
+                    super::list::set_error_code(
+                        interp,
+                        &ec::lookup_namespace(&crate::value::tcl_quote(&qualified)),
+                    );
+                    bail!(NotFound, "namespace \"{}\" not found", qualified);
+                }
+                Some(qualified)
+            } else {
+                None
+            };
     // Build param defaults (same logic as cmd_proc).  Parse errors carry
     // a `(parsing lambda expression "<term>")` frame between the message
     // and the caller's harness frame: pre-seed errorInfo so the harness
@@ -608,26 +622,49 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
 
-    // X15/info-frame：apply 帧锚定 + lambda 键原文。词元字面量 → 文件
-    // + 绝对基线（body 元素行 = 词元行 + 词元内进位换行）；运行时词元
-    // （`apply $lam`）= 未锚 type proc（oracle C 钉形）。
-    let (src_file, mut body_base, src_anchored) = body_provenance(interp, 1, &args[1], args.len());
-    if src_file.is_some() {
-        body_base += rtcl_ir::bytecode::count_lines_with_cl(term, term_cl.as_deref(), 0, body_off);
-    }
-    let proc_def = ProcDef {
-        params: Rc::from(defaults),
-        body: Rc::from(body),
-        statics: Rc::new(HashMap::default()),
-        compiled,
-        src_file,
-        body_base,
-        lambda_term: Some(Rc::from(term)),
-        synthetic_method_param: false,
-        body_braced: false,
-        src_anchored,
-        body_cl,
-        qualified_name: None,
+            let (src_file, mut body_base, src_anchored) =
+                (prov_file, prov_base, prov_anchored);
+            if src_file.is_some() {
+                body_base += rtcl_ir::bytecode::count_lines_with_cl(
+                    term,
+                    term_cl.as_deref(),
+                    0,
+                    body_off,
+                );
+            }
+            let proc_def = ProcDef {
+                params: Rc::from(defaults),
+                body: Rc::from(body),
+                statics: Rc::new(HashMap::default()),
+                compiled,
+                src_file,
+                body_base,
+                lambda_term: Some(Rc::from(term)),
+                synthetic_method_param: false,
+                body_braced: false,
+                src_anchored,
+                body_cl,
+                qualified_name: None,
+            };
+            let proc_def = Rc::new(proc_def);
+            if memo_ok {
+                let cost = term.len() * 2 + proc_def.body.len() * 2 + 128;
+                if interp.cc.lambda_def_cache.len() >= 1024
+                    || interp.cc.lambda_code_cache_bytes + cost
+                        > crate::interp::LAMBDA_CACHE_BYTE_BUDGET
+                {
+                    interp.cc.lambda_code_cache.clear();
+                    interp.cc.lambda_code_cache_bytes = 0;
+                    interp.cc.lambda_def_cache.clear();
+                }
+                interp
+                    .cc
+                    .lambda_def_cache
+                    .insert(term.to_string(), Rc::clone(&proc_def));
+                interp.cc.lambda_code_cache_bytes += cost;
+            }
+            proc_def
+        }
     };
 
     // Create args for call_proc: [invokedWord, arg1, arg2, ...].

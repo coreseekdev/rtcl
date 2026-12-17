@@ -2079,6 +2079,7 @@ impl Interp {
     fn clear_raw_mode_caches(&mut self) {
         self.clear_compile_caches();
         self.cc.lambda_code_cache.clear();
+        self.cc.lambda_def_cache.clear();
         self.cc.lambda_code_cache_bytes = 0;
         self.cc.body_memo.clear();
         self.cc.stale_recompiles.clear();

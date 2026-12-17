@@ -258,6 +258,9 @@ pub struct CompileCache {
     // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning keys into a non-evicting arena is an anti-pattern")
     // perf-lint:expect(PERF004, reason = "pool pop/push moves an 8B pointer, not the ~168B frame/state — deliberate Box (clippy vec_box whitelisted)")
     pub lambda_code_cache: HashMap<String, Rc<rtcl_parser::ByteCode>>,
+    /// 运行期 lambda 的整份 `Rc<ProcDef>` 记忆（term 文本 → 定义）：参数表/
+    /// 体编译/ProcDef 装配一次化；与 lambda_code_cache 同预算、同清除点。
+    pub lambda_def_cache: HashMap<String, Rc<super::ProcDef>>,
     /// Literal value pool: compiled unit (by `Rc` allocation address) →
     /// its constants as ready `Value`s.  `PushConst` then pushes an
     /// Rc bump instead of re-materialising the literal string on every
@@ -294,6 +297,7 @@ impl Default for CompileCache {
             body_memo: std::collections::VecDeque::new(),
             stale_recompiles: std::collections::VecDeque::new(),
             lambda_code_cache: HashMap::default(),
+            lambda_def_cache: HashMap::default(),
             const_pool: HashMap::default(),
             expr_check_cache: varmap::FxHashedMap::default(),
             shadow_fold_cache: std::cell::RefCell::new(Vec::new()),

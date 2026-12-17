@@ -60,6 +60,7 @@
 | 族根判定仍是每调用字符串比较 | `note_builtin_ensemble_cmd_count`/`resolve_cmd_type` 查 11 项 | 待办：family 标记落到命令登记（CmdEntry/内建分派描述）数据里，分派时零查表（数据耦合替代查表代码） |
 | expr 求值是逐字符解释器 | `types/expr.rs::eval_expr_gen`：每次调用重建 `Vec<char>` 解析；`[cmd]` 经 `collect_bracket_command` 拼新 `String` 再 `interp.eval`（每层 bracket 一次 parse+编译装配）；fib24 1.64× | **待办（收益最大）**：expr 文本→AST 缓存（或直接编成字节码），bracket 命令直接复用编译单元 |
 | proc 调用帧准备开销 | fib 剖析：`call_proc` 与 `exec_bytecode_with` 各 ~23% self（帧池取帧/`phys_*` Rc 克隆/`push_cmd_frame`/槽绑定/`decode_proc_return`） | 待办：按 `perf script` 栈逐项分解后做帧准备缓存（TODO 已挂 `call_proc` 帧准备缓存余项） |
+| `apply` 每调用重建 lambda 定义（已修） | `cmd_apply`：每次调用 `parse_param_specs` + `body.to_string()` + `ProcDef` 装配（编译/代码已有 `lambda_code_cache`，定义没有）；apply_20k 3.8–4.1× | **[x] 已修（本轮）**：`lambda_def_cache`（term 文本 → `Rc<ProcDef>`，仅运行期非锚定 term；与 `lambda_code_cache` 同预算/清除点）→ apply_20k 3.77×→2.57×（22.1→14.6 ms） |
 | TIP#280 逐调用登记 | `enter_arg_locs`：非纯整数实参每调用 `line_la` HashMap insert+remove + `literal_word_line_and_span`（args 基准 ~5%） | 待办：字面量实参的来源行可由编译期站点携带（站点的行缓存）或在帧内延迟登记 |
 | 启动余量 | 改后启动 24 ms：容器 12 ms（零件 `to_vec` + zip 组装 + 每 Interp 克隆 2.1 MB）、mount 2.4 ms、init.tcl 2.7 ms、history 1 ms | 待办：容器按进程一次共享（`Rc<[u8]>`）、首次写盘后走磁盘读、零拷贝 zip 组装 |
 | OO 体积归因 | 链入 OO：代码 +585 KB raw（rtcl_oo 414 KB/335 函数；连带拉入 rtcl-vm 63 KB——主要是 `cmd_package` 族 35 KB〔解耦后不再链入〕；std/胶水 17 KB）；wasm-opt 后本轮实测 +411 KB。OO 自身 275 KB 源（高密度单行风格），top50 函数占 59%（uninstall 17.8 KB、info dispatch 7.8 KB、defwords 等） | 下一档：`uninstall`/冷管理面按 feature 门控（可省 ~20–30 KB）、`info dispatch`/`defwords` 多次 `format!` 归并；结构性额度要靠侧模块与共享内存（`specs/` 系列） |

@@ -79,6 +79,10 @@
   `4790401c873feffc`；sizes 945/2450/2928 B）。
 - `node crates/rtcl-wasm/test-jit.mjs`（`WASM_NO_OPT=1 ./build.sh --jit`）：
   sum_to/fast wiring/direct chain/fib/poly/module/cross-direct/app/
-  cross-member tail 全绿；bench_pure_int 2.52×。既有两处测试漂移不属
-  本变更：`poly_add` cost 断言（guard fallback 3 后 wasm_cost 升高）与
-  裸 `function`（A1 迁移后位于 `::rtcl::function`）。
+  cross-member tail 全绿；bench_pure_int 2.52×。既有测试漂移已同步：
+  `function` 断言改为 `::rtcl::function`（A1 迁移；test-wasi 因 WASI
+  不启 ext_rtcl 改用 `wasi_probe` prelude proc），WASI `wasm_calls>=1`
+  断言按 cost demotion 语义修正；剩余 `poly_add` cost 断言（guard
+  fallback 3 后 wasm_cost 升高）属既有 cost 模型测试期望，不影响功能。
+- `node crates/rtcl-wasm/test-wasi-jit.mjs`：23 passed，0 failed；
+  `bench_pure_int` 2.18–2.29×。

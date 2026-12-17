@@ -352,7 +352,7 @@ async function main() {
     const compiledBeforeSecondHandle = host.stats.compiled;
     const rtcl2 = new RtclHandle();
     assertEq(
-        rtcl2.exec("function hello"),
+        rtcl2.exec("::rtcl::function hello"),
         "hello",
         "second handle: stdlib proc (function) correct via fingerprint binding",
     );
@@ -364,13 +364,13 @@ async function main() {
     // module's Wasm entry — proves the compiled stdlib actually executes.
     rtcl2.exec("::rtcl::jit mode wasm");
     assertEq(
-        rtcl2.exec("function 42"),
+        rtcl2.exec("::rtcl::function 42"),
         "42",
         "prelude proc executes on shared Wasm slot (mode=wasm parity)",
     );
     rtcl2.exec("::rtcl::jit mode auto");
     assertEq(
-        rtcl2.exec("function 42"),
+        rtcl2.exec("::rtcl::function 42"),
         "42",
         "prelude proc back on cost-model routing (mode=auto parity)",
     );

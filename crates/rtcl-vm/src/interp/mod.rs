@@ -947,10 +947,6 @@ pub struct Interp {
     /// coro_chain/coro_suspend_park 四字段一体迁入
     /// [`components::CoroState`]，字段文档随迁——耦合族清单第 4 条）。
     pub coro: components::CoroState,
-    /// Host-declared extension modules (`dynmod`): pre-instantiated by
-    /// the host (wasm side modules via rtcl-wasm's `register_module`),
-    /// attached to the command table by `load` / detached by `unload`.
-    pub dyn_modules: varmap::FxHashedMap<String, commands::dynmod::DynModule>,
     /// 已载入本 interp 的静态库前缀（tclLoad.c InterpLibrary assoc data
     /// 对应物——`load {} Tcltest` 二次载入 = no-op 的 per-interp 在册
     /// 面；registry 见 dynmod::static_libraries）。
@@ -1559,7 +1555,6 @@ impl Interp {
             ens_rewrite: None,
             ns_split_head: None,
             coro: components::CoroState::default(),
-            dyn_modules: varmap::FxHashedMap::default(),
             static_loaded: Vec::new(),
             #[cfg(feature = "std")]
             script_name: String::new(),

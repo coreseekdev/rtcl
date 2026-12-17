@@ -822,7 +822,12 @@ export class RtclWorld {
             );
         }
         const handle = opts.newHandle();
-        if (!handle || typeof handle.exec !== "function" || typeof handle.register_command !== "function") {
+        if (
+            !handle ||
+            typeof handle.exec !== "function" ||
+            typeof handle.registerHostModule !== "function" ||
+            typeof handle.loadRuntimeModule !== "function"
+        ) {
             throw new Error("RtclWorld.create: newHandle did not return an RtclHandle");
         }
         const world = new RtclWorld(handle, {
@@ -920,6 +925,7 @@ export class RtclWorld {
             generation: 1,
             epoch: 0,
             commands: new Map(),
+            commandsLoaded: false,
             initLoaded: !!autoLoad,
         };
         this._slots.set(slot.id, slot);
@@ -975,46 +981,50 @@ export class RtclWorld {
         }
     }
 
-    _ensureNamespaceForCommand(name) {
-        if (!/^[A-Za-z_][A-Za-z0-9_:]*$/.test(name)) {
-            throw new Error(`module command name '${name}' is not a safe Tcl name`);
-        }
-        const bare = name.replace(/^::/, "");
-        const idx = bare.lastIndexOf("::");
-        if (idx < 0) return;
-        const ns = bare.slice(0, idx);
-        this.handle.exec(`namespace eval ::${ns} {}`);
-    }
-
     _syncCommands(slot, manifest) {
         const wanted = new Map();
         for (const c of manifest.commands || []) wanted.set(c.name, c.op);
-        // Remove commands no longer in the manifest.
-        for (const [name, rec] of [...slot.commands.entries()]) {
-            if (!wanted.has(name) || wanted.get(name) !== rec.op) {
-                try { this.handle.unregister_command(name); } catch { /* removed */ }
-                slot.commands.delete(name);
+        const same =
+            slot.commands.size === wanted.size &&
+            [...wanted].every(([name, op]) => slot.commands.get(name)?.op === op);
+        if (same && slot.commandsLoaded) return;
+
+        // Unified extension mechanism: world modules register as host
+        // runtime modules in the engine (same registry as Tcl-side modules);
+        // unregister tears down the loaded wrappers and JS callbacks.
+        if (slot.commandsLoaded || slot.commands.size > 0) {
+            try {
+                this.handle.unregister_module(slot.id);
+            } catch {
+                /* already removed */
             }
+            slot.commands.clear();
+            slot.commandsLoaded = false;
         }
-        // Install new/changed stable proxies. A proxy captures only
-        // (moduleId, op) and resolves slot.active at call time, so the Tcl
-        // command's identity never changes across hot replacement.
+
+        const exports = {};
         for (const [name, op] of wanted) {
-            if (slot.commands.has(name)) continue;
-            this._ensureNamespaceForCommand(name);
-            const rec = {
-                op,
-                fn: (...args) => {
-                    const fields = this._invokeRecords(slot.id, op, args.map((a) => String(a)));
-                    return recordsToTcl(fields);
-                },
+            // Stable proxy: captures only (moduleId, op) and resolves
+            // slot.active at call time, so hot replacement never renames
+            // the Tcl command for unchanged manifest entries.
+            exports[name] = (...args) => {
+                const fields = this._invokeRecords(slot.id, op, args.map((a) => String(a)));
+                return recordsToTcl(fields);
             };
-            if (!this.handle.register_command(name, rec.fn)) {
-                // wasm-bindgen Result<(),JsValue> returns undefined on success;
-                // a thrown value surfaces above. Keep a sanity check.
-            }
-            slot.commands.set(name, rec);
         }
+        this.handle.registerHostModule(slot.id, exports);
+        try {
+            this.handle.loadRuntimeModule(slot.id);
+        } catch (e) {
+            try {
+                this.handle.unregister_module(slot.id);
+            } catch {
+                /* rollback best-effort */
+            }
+            throw e;
+        }
+        for (const [name, op] of wanted) slot.commands.set(name, { op });
+        slot.commandsLoaded = true;
     }
 
     _invokeRecords(moduleId, op, args) {
@@ -1262,6 +1272,7 @@ export class RtclWorld {
             generation: 1,
             epoch: 0,
             commands: new Map(),
+            commandsLoaded: false,
             initLoaded: opts.autoLoad !== false,
         };
         this._slots.set(id, slot);

@@ -153,6 +153,11 @@ async function main() {
     assertEq(w.eval("expr {6 * 7}"), "42", "world: Tcl core expression");
     assertEq(w.eval("stdlib::version"), "9.1.0", "stdlib module command: version via envelope ABI");
     assertEq(w.eval("string trim [stdlib::read tcl_library/VERSION]"), "9.1.0", "stdlib module op: read");
+    assertEq(
+        w.eval("lsearch -exact [::rtcl::module loaded] stdlib"),
+        "0",
+        "world: package module uses unified runtime-module registry",
+    );
     ok(w.eval("stdlib::list").includes("tcl_library/init.tcl"), "stdlib module op: list");
     ok(w.eval("stdlib::info").includes("version=9.1.0"), "stdlib module op: manifest");
     ok(
@@ -313,6 +318,10 @@ async function main() {
         },
     });
     assertEq(commit3.version, "1", "hot swap: back to version 1");
+    ok(
+        wh.eval("lsearch -exact [::rtcl::module loaded] probe") >= 0,
+        "hot swap: probe remains in unified runtime-module registry",
+    );
     assertEq(migrated.moduleId, "probe", "migration: moduleId");
     assertEq(migrated.from.version, "2", "migration: from version 2");
     assertEq(migrated.to.version, "1", "migration: to version 1");

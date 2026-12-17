@@ -84,7 +84,6 @@ interp_fields! {
     /// Host-declared extension modules (`dynmod`): pre-instantiated by
     /// the host (wasm side modules via rtcl-wasm's `register_module`),
     /// attached to the command table by `load` / detached by `unload`.
-    pub dyn_modules: varmap::FxHashedMap<String, commands::dynmod::DynModule> = varmap::FxHashedMap::default(),
     /// 已载入本 interp 的静态库前缀（tclLoad.c InterpLibrary assoc data
     /// 对应物——`load {} Tcltest` 二次载入 = no-op 的 per-interp 在册
     /// 面；registry 见 dynmod::static_libraries）。

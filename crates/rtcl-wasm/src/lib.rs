@@ -1,7 +1,8 @@
 //! rtcl-wasm —— 单一 cdylib，两个 wasm 目标产物（merged from rtcl-wasi）：
 //!
 //! - `wasm32-unknown-unknown`（浏览器/Node）：wasm-bindgen JS 面
-//!   （`RtclHandle`、dynmod、externref lazy-string、OPFS fs 桥）。
+//!   （`RtclHandle`、统一运行时模块/主机命令模块桥、externref lazy-string、
+//!   OPFS fs 桥）。
 //! - `wasm32-wasip1`（rogo/wasmtime 宿主）：裸 C ABI（`rtcl_init` /
 //!   `rtcl_eval` / `rtcl_result_*`，`host.call` 帧协议）——原 rtcl-wasi。
 //!
@@ -50,7 +51,7 @@ mod wasi_host;
 #[cfg(not(target_os = "wasi"))]
 use rtcl_core::Interp;
 #[cfg(not(target_os = "wasi"))]
-use rtcl_vm::interp::commands::dynmod::DynAbi;
+use rtcl_vm::interp::runtime_modules::{HostAbi, HostModuleDef};
 #[cfg(not(target_os = "wasi"))]
 use wasm_bindgen::prelude::*;
 
@@ -78,6 +79,54 @@ pub fn rtcl_guest_mem_base() -> u32 {
 )]
 mod rtcl_handle {
     use super::*;
+
+    /// Collect function-valued properties of a JS object in key order.
+    fn js_object_functions(obj: &js_sys::Object) -> Vec<(String, js_sys::Function)> {
+        let keys = js_sys::Object::keys(obj);
+        let values = js_sys::Object::values(obj);
+        let mut out = Vec::new();
+        for i in 0..keys.length() {
+            let name = keys.get(i).as_string().unwrap_or_default();
+            let val = values.get(i);
+            if name.is_empty() || !val.is_function() {
+                continue;
+            }
+            out.push((name, js_sys::Function::from(val)));
+        }
+        out
+    }
+
+    /// Register host callbacks as one unified runtime host module.
+    fn register_host_command_module(
+        interp: &mut rtcl_core::Interp,
+        interp_id: u64,
+        module_id: &str,
+        entries: Vec<(String, js_sys::Function)>,
+    ) -> Result<(), JsValue> {
+        let bare = module_id.trim_start_matches("::");
+        let mut commands: Vec<(String, Vec<String>)> = Vec::new();
+        for (idx, (full_name, func)) in entries.into_iter().enumerate() {
+            let internal = format!("__hostmodv2:{bare}:{idx}");
+            let _ = js_command::register_js_command(interp, interp_id, &internal, func);
+            interp.hide_command(&internal);
+            commands.push((
+                full_name,
+                vec![
+                    "_js_dispatch".to_string(),
+                    interp_id.to_string(),
+                    internal,
+                ],
+            ));
+        }
+        interp.register_host_module(
+            bare,
+            HostModuleDef {
+                commands,
+                abi: HostAbi::V2List,
+            },
+        );
+        Ok(())
+    }
     #[cfg(not(target_os = "wasi"))]
     // strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
     // 互操作的标准模式，归因到本 item。
@@ -168,60 +217,108 @@ mod rtcl_handle {
                     "reentrant registration during JIT call is not supported",
                 ));
             }
-            let mut commands: Vec<(String, Vec<String>)> = Vec::new();
-            let keys = js_sys::Object::keys(&exports);
-            for i in 0..keys.length() {
-                let key = keys.get(i);
-                let fname = key.as_string().unwrap_or_default();
-                let val = js_sys::Object::values(&exports).get(i);
-                if !val.is_function() {
-                    continue;
-                }
-                let func = js_sys::Function::from(val);
-                // Internal registration name: unique per module+command.
-                // v2 前缀：dispatch 逐词透传（__dynmod: = v1 join 拆分，
-                // 兼容旧宿主）。
-                let internal = format!("__dynmodv2:{}:{}", name, fname);
-                // The wrapper is only ever invoked through the words below.
-                let _ = js_command::register_js_command(&mut self.interp, self.id, &internal, func);
-                // The internal wrapper is invokable but invisible: not part
-                // of the Tcl surface.  The dispatch words of the public face
-                // (`::name::cmd`, installed by `load`); the second is a slot
-                // the bridge ignores.
-                self.interp.hide_command(&internal);
-                commands.push((
-                    fname,
-                    vec!["_js_dispatch".to_string(), self.id.to_string(), internal],
-                ));
-            }
-            if commands.is_empty() {
+            let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
+            let entries: Vec<(String, js_sys::Function)> = js_object_functions(&exports)
+                .into_iter()
+                .map(|(fname, func)| (format!("::{bare}::{fname}"), func))
+                .collect();
+            if entries.is_empty() {
                 return Err(JsValue::from_str(
                     "register_module: exports object has no function-valued properties",
                 ));
             }
-            // v2 协议（列表值单词 + 前置词数）——二进制/Unicode 安全
-            self.interp.register_dyn_module_v2(
-                name,
-                rtcl_vm::interp::commands::dynmod::DynModuleDef {
-                    commands,
-                    abi: DynAbi::V2List,
-                },
-            );
-            Ok(())
+            register_host_command_module(&mut self.interp, self.id, bare, entries)
+        }
+
+        /// Register a host module with explicit full Tcl command names.
+        ///
+        /// This is the unified wasm extension entry: world/packaged wasm
+        /// modules and JS host modules both register here, and Tcl-side
+        /// `load`/`unload`, `::rtcl::module`, package/autoload/service
+        /// metadata all live in the one runtime-module registry.  Commands
+        /// are installed on `loadRuntimeModule(name)` (or Tcl `load name`).
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
+        )]
+        #[wasm_bindgen(js_name = registerHostModule)]
+        pub fn register_host_module(
+            &mut self,
+            name: &str,
+            commands: js_sys::Object,
+        ) -> Result<(), JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant registration during JIT call is not supported",
+                ));
+            }
+            let entries = js_object_functions(&commands);
+            register_host_command_module(&mut self.interp, self.id, name, entries)
+        }
+
+        #[wasm_bindgen(js_name = loadRuntimeModule)]
+        pub fn load_runtime_module(&mut self, name: &str) -> Result<(), JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant module load during JIT call is not supported",
+                ));
+            }
+            self.interp
+                .load_runtime_module(name)
+                .map(|_| ())
+                .map_err(|e| JsValue::from_str(&e))
+        }
+
+        #[wasm_bindgen(js_name = unloadRuntimeModule)]
+        pub fn unload_runtime_module(&mut self, name: &str) -> Result<bool, JsValue> {
+            if rtcl_vm::interp::jit_call_in_flight() {
+                return Err(JsValue::from_str(
+                    "reentrant module unload during JIT call is not supported",
+                ));
+            }
+            self.interp
+                .unload_runtime_module(name)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+
+        #[wasm_bindgen(js_name = runtimeModules)]
+        pub fn runtime_modules(&self) -> js_sys::Array {
+            let out = js_sys::Array::new();
+            let mut names = self.interp.runtime_module_names();
+            names.sort();
+            for name in names {
+                let obj = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(
+                    &obj,
+                    &JsValue::from_str("name"),
+                    &JsValue::from_str(&name),
+                );
+                let _ = js_sys::Reflect::set(
+                    &obj,
+                    &JsValue::from_str("loaded"),
+                    &JsValue::from_bool(self.interp.runtime_module_loaded(&name)),
+                );
+                out.push(&obj);
+            }
+            out
         }
 
         /// Drop a module declaration (and any commands a `load` installed).
         pub fn unregister_module(&mut self, name: &str) -> Result<bool, JsValue> {
-            let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
+            let bare = name
+                .trim_start_matches("::")
+                .trim_end_matches(".wasm");
             // Free ALL internal JS callbacks the declaration carries —
-            // `register_module` creates them eagerly, so a never-loaded (or
-            // already-unloaded) declaration holds its exports' closures in
-            // the JS_COMMANDS bucket; only cleaning `installed` entries left
-            // those pinned forever (内存审计 2026-11-20 B5 面).
-            for internal in self.interp.dyn_module_internal_commands(bare) {
+            // registration creates them eagerly, so a never-loaded (or
+            // already-unloaded) declaration holds its closures in the
+            // JS_COMMANDS bucket; only cleaning installed entries left those
+            // pinned forever (内存审计 2026-11-20 B5 面).
+            let internals = self.interp.host_module_internal_commands(bare);
+            let removed = self.interp.unregister_runtime_module(bare);
+            for internal in internals {
                 js_command::unregister_js_command(&mut self.interp, self.id, &internal);
             }
-            Ok(self.interp.unregister_dyn_module(bare))
+            Ok(removed)
         }
 
         /// Inject the JS filesystem data plane (git history（原 HANDOFF §10quinter）): the

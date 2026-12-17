@@ -1,27 +1,21 @@
-//! Dynamic module registry — the unified `load`/`unload` front over the
-//! two dynamic-loading mechanisms (双机制统一抽象，2026-12-15):
+//! Dynamic module front — the unified `load`/`unload` command over the
+//! single runtime-module registry (`interp::runtime_modules`):
 //!
-//! 1. **host-declared dynmod**（wasm 面，native 宿主亦可用）：wasm 侧
-//!    模块不能进解释器自注册命令（无共享地址空间），宿主预实例化并经
-//!    [`Interp::register_dyn_module`] 声明，逐命令带 dispatch words
-//!    （bridge 命令 + 固定前位实参——rtcl-wasm 经 `_js_dispatch` 表接
-//!    模块导出）。`load name` 同步安装 proc-wrapper 桥；`unload name`
-//!    摘除。dispatch words 例：`commands = [("add", ["_js_dispatch 3
-//!    __dynmod:myext:add"])]` → `load myext` 生成
-//!    `proc ::myext::add {args} { _js_dispatch 3 __dynmod:myext:add {*}$args }`
-//!    （与 JS 命令面同形）。
-//! 2. **native dlopen**（unix 面，`load-cmd` 特性）：`load /path.so`
-//!    落 [`native_dlopen_available`] 门内的 dlopen 后端
-//!    （`compat::cmd_load_dlopen` stub——rtcl 无真装载器，oracle 错误
-//!    形）；门外（wasm / embedded / load-cmd 关）走
-//!    [`path_load_unavailable`] **统一错误臂**——与 native 后端同一
-//!    函数，错误形逐字节同 oracle（探针 load_unify_shapes 钉形）。
-//! 3. **静态注册表**（`load {} prefix`，tclLoad.c Tcl_StaticLibrary
-//!    对应物）：目标无关，见 [`static_libraries`]。
+//! 1. **Host command modules** (wasm JS callbacks / host-instantiated
+//!    command proxies; also native hosts): registered in the same
+//!    `runtime_modules` table via [`Interp::register_host_module`] /
+//!    [`Interp::register_host_module_v2`]. `load name` installs their Tcl
+//!    wrapper commands and `unload name` removes them; the legacy
+//!    `register_dyn_module*` names are compatibility wrappers around this
+//!    single registry.
+//! 2. **Native dlopen** (`load-cmd` unix): stub front preserving tclsh's
+//!    error shapes (rtcl has no real dynamic loader).
+//! 3. **Static registry** (`load {} prefix`, tclsh's Tcl_StaticLibrary):
+//!    `load_static_into` / `static_libraries`.
 //!
-//! `load` 命令单 front = [`cmd_load`] 三臂派发：静态臂（空文件名）→
-//! dynmod 注册表（host-declared 名或文件名 stem）→ path 形后端（谓词
-//! 分派 dlopen / 统一错误臂）。 unload 同构。
+//! `load`/`unload` both dispatch exclusively through the unified runtime
+//! module registry first (including host modules and native runtime modules
+//! such as TclOO), then the path/static compatibility arms.
 //!
 //! FFI 门控形（同 icu_ffi 门，2026-12-15 统一）：unix 且非 wasm32 =
 //! native dlopen 可用；FFI 面（c99.rs 数学面、compat stub、icu_ffi）
@@ -136,94 +130,56 @@ pub fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Va
     Err(err!("file \"{file}\" has never been loaded"))
 }
 
-/// 调用参数传递协议（ABI 版本）。
-///
-/// - [`DynAbi::V1Join`]：wrapper 体 `[join $args "\u0001"]`——分隔符
-///   单词。数据含 \u0001 时会在宿主拆分处丢界（v1 限制）。
-/// - [`DynAbi::V2List`]（推荐）：wrapper 体 `<words> [llength $args]
-///   $args`——参数以**列表值单词**（rtcl 序列化，round-trip 安全）+
-///   前置词数传递，任意 Unicode / \u0001 数据保真。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum DynAbi {
-    #[default]
-    V1Join,
-    V2List,
-}
-
-#[derive(Clone, Debug)]
-pub struct DynModuleDef {
-    /// `(command tail, dispatch words)` — the wrapper body calls the
-    /// bridge as `<words...> <args-form>`（按 [`DynAbi`] 取形）。
-    pub commands: Vec<(String, Vec<String>)>,
-    /// 调用协议版本（v2 = [`DynAbi::V2List`]）。
-    pub abi: DynAbi,
-}
-
-/// Load state of a registered module.
-#[derive(Clone, Debug)]
-pub struct DynModule {
-    pub def: DynModuleDef,
-    /// Command full names installed by `load` (removed by `unload`).
-    pub installed: Vec<String>,
-}
-
-row_fns! {
-    fn rename_away(interp: &mut Interp, names: &[String]) { names.iter().for_each(|full| { let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(full))); }) }
-}
+/// Host-module command backends live in the unified runtime-module registry;
+/// these aliases keep the historical dynmod type paths source-compatible.
+pub use crate::interp::runtime_modules::{HostAbi as DynAbi, HostModuleDef as DynModuleDef};
 
 impl Interp {
-    // Declare a host-instantiated extension module.  Idempotent: a
-    // re-declaration replaces the previous definition (tclsh's `load`
-    // of an already-loaded file is equally forgiving).
-    row_fns! {
-        pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) { self.dyn_modules.insert(name.trim_start_matches("::").to_string(), DynModule { def, installed: Vec::new() }); }
+    /// Legacy dynmod registration front: command tails are prefixed with the
+    /// module namespace and registered as a host runtime module.
+    pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) {
+        let bare = name.trim_start_matches("::");
+        let commands = def
+            .commands
+            .into_iter()
+            .map(|(cmd, words)| {
+                let full = if cmd.starts_with("::") {
+                    cmd
+                } else {
+                    format!("::{bare}::{cmd}")
+                };
+                (full, words)
+            })
+            .collect();
+        self.register_host_module(
+            bare,
+            crate::interp::runtime_modules::HostModuleDef {
+                commands,
+                abi: def.abi,
+            },
+        );
     }
 
-    // v2 形态便捷注册：abi = [`DynAbi::V2List`]（列表值单词协议）。
-    row_fns! {
-        pub fn register_dyn_module_v2(&mut self, name: &str, def: DynModuleDef) { self.register_dyn_module(name, DynModuleDef { abi: DynAbi::V2List, ..def }) }
+    pub fn register_dyn_module_v2(&mut self, name: &str, def: DynModuleDef) {
+        self.register_dyn_module(
+            name,
+            DynModuleDef {
+                abi: DynAbi::V2List,
+                ..def
+            },
+        );
     }
 
-    // Commands a loaded module installed (for host-side cleanup).
-    row_fns! {
-        pub fn dyn_module_installed_commands(&self, name: &str) -> Vec<String> { self.dyn_modules.get(name.trim_start_matches("::")).map_or_else(Vec::new, |rec| rec.installed.clone()) }
-    }
-
-    // Internal dispatch command names the module declaration carries
-    // (`_js_dispatch` 桥的第三词)——宿主 unregister 时的 JS 回调清理
-    // 名单。**与 installed 无关**：注册面（`register_module`）急切
-    // 创建内部命令/回调，never-loaded（或已 unload）的声明同样持有
-    // （内存审计 2026-11-20 B5 面：宿主只清 installed 时留下孤儿
-    // 闭包与隐藏 proc）。
-    row_fns! {
-        pub fn dyn_module_internal_commands(&self, name: &str) -> Vec<String> { self.dyn_modules.get(name.trim_start_matches("::")).map(|rec| rec.def.commands.iter().filter_map(|(_, words)| words.first().is_some_and(|w| w == "_js_dispatch").then(|| words.get(2).cloned()).flatten()).collect()).unwrap_or_default() }
-    }
-
-    /// Drop a module declaration (host dropped the instance).
     pub fn unregister_dyn_module(&mut self, name: &str) -> bool {
-        let removed = self.dyn_modules.remove(name.trim_start_matches("::"));
-        if let Some(rec) = &removed {
-            // Also uninstall the commands (the instance is gone).
-            rename_away(self, &rec.installed);
-        }
-        removed.is_some()
+        self.unregister_runtime_module(name)
     }
 
-    /// Registry lookup: exact name, then the stem of a file-style
-    /// argument (`/path/to/myext.so` → `myext`).
-    fn dyn_module_lookup(&self, arg: &str) -> Option<String> {
-        let bare = arg.trim_start_matches("::");
-        if self.dyn_modules.contains_key(bare) {
-            return Some(bare.to_string());
-        }
-        let stem = arg.rsplit('/').next().unwrap_or(arg);
-        let stem = [".so", ".dll", ".wasm", ".dylib"]
-            .iter()
-            .find_map(|suf| stem.strip_suffix(suf))
-            .unwrap_or(stem);
-        self.dyn_modules
-            .contains_key(stem)
-            .then(|| stem.to_string())
+    pub fn dyn_module_installed_commands(&self, name: &str) -> Vec<String> {
+        self.host_module_installed_commands(name)
+    }
+
+    pub fn dyn_module_internal_commands(&self, name: &str) -> Vec<String> {
+        self.host_module_internal_commands(name)
     }
 }
 
@@ -393,48 +349,13 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             load_static_into(target, &prefix).map(|()| Value::empty())
         });
     }
-    let bare_mod = file.trim_end_matches(".wasm").trim_start_matches("::");
-    if interp.runtime_module_names().iter().any(|n| n == bare_mod) {
+    if let Some(key) = interp.resolve_runtime_module_name(file) {
         return with_child_or(interp, path, |target| {
             target
-                .load_runtime_module(bare_mod)
+                .load_runtime_module(&key)
                 .map(|_| Value::empty())
-                .map_err(|e| {
-                    Error::runtime(e, crate::error::ErrorCode::Io)
-                })
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))
         });
-    }
-    if let Some(key) = interp.dyn_module_lookup(file) {
-        if interp
-            .dyn_modules
-            .get(&key)
-            .is_some_and(|rec| !rec.installed.is_empty())
-        {
-            return Ok(Value::empty());
-        }
-        let rec = interp.dyn_modules.get(&key).expect("record");
-        let (snapshot, abi) = (rec.def.commands.clone(), rec.def.abi);
-        interp.ensure_ns_path(&format!("::{key}"));
-        let mut installed = Vec::new();
-        for (cmd, words) in &snapshot {
-            let full = format!("::{key}::{cmd}");
-            let mut parts: Vec<String> = words.iter().map(|w| crate::value::tcl_quote(w)).collect();
-            parts.push(
-                match abi {
-                    DynAbi::V2List => "{*}$args",
-                    DynAbi::V1Join => "[join $args \"\\u0001\"]",
-                }
-                .to_string(),
-            );
-            interp.eval(&format!(
-                "proc {} {{args}} {{ {} }}",
-                crate::value::tcl_quote(&full),
-                parts.join(" ")
-            ))?;
-            installed.push(full);
-        }
-        interp.dyn_modules.get_mut(&key).expect("record").installed = installed;
-        return Ok(Value::empty());
     }
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
@@ -466,9 +387,8 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         bail!(@s Generic, "library with prefix \"Unknown\" is loaded statically and cannot be unloaded");
     }
     let path = nonempty_arg(args, i + 2);
-    let bare_mod = file.trim_end_matches(".wasm").trim_start_matches("::");
-    if interp.runtime_module_names().iter().any(|n| n == bare_mod) {
-        if !interp.runtime_module_loaded(bare_mod) {
+    if let Some(key) = interp.resolve_runtime_module_name(file) {
+        if !interp.runtime_module_loaded(&key) {
             if nocomplain {
                 return Ok(Value::empty());
             }
@@ -476,27 +396,10 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         return with_child_or(interp, path, |target| {
             target
-                .unload_runtime_module(bare_mod)
+                .unload_runtime_module(&key)
                 .map(|_| Value::empty())
                 .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))
         });
-    }
-    if let Some(key) = interp.dyn_module_lookup(file) {
-        let installed = interp.dyn_module_installed_commands(&key);
-        if installed.is_empty() {
-            if nocomplain {
-                return Ok(Value::empty());
-            }
-            bail!("file \"{}\" has never been loaded", file);
-        }
-        rename_away(interp, &installed);
-        interp
-            .dyn_modules
-            .get_mut(&key)
-            .expect("record")
-            .installed
-            .clear();
-        return Ok(Value::empty());
     }
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
@@ -597,5 +500,29 @@ mod tests {
                 rx.as_str()
             );
         }
+    }
+
+    #[test]
+    fn host_module_lives_in_unified_runtime_registry() {
+        let mut interp = new_module_interp();
+        assert!(interp.runtime_module_names().iter().any(|n| n == "myext"));
+        interp.eval("load myext").unwrap();
+        assert!(interp.runtime_module_loaded("myext"));
+        assert_eq!(
+            interp.eval("::rtcl::module loaded").unwrap().as_str(),
+            "myext"
+        );
+        assert_eq!(interp.eval("myext::add 2 3").unwrap().as_str(), "5");
+        interp.eval("::rtcl::module unload myext").unwrap();
+        assert!(!interp.runtime_module_loaded("myext"));
+        assert_eq!(
+            interp.eval("info commands myext::*").unwrap().as_str(),
+            ""
+        );
+        assert!(interp.unregister_dyn_module("myext"));
+        assert!(!interp
+            .runtime_module_names()
+            .iter()
+            .any(|n| n == "myext"));
     }
 }

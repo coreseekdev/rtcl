@@ -169,8 +169,9 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             format!("{ns_s}::{raw_name}")
         };
-        let head = joined.trim_end_matches(':');
-        let trailing = joined.len() - head.len() >= 2;
+        let cut = joined.trim_end_matches(':').len();
+        let trailing = joined.len() - cut >= 2;
+        let head = if trailing { &joined[..cut] } else { &joined };
         let mut norm = super::namespace::normalise(head);
         when!(trailing && norm != "::", norm.push_str("::"));
         norm
@@ -803,7 +804,10 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Range resolution precedes the empty-command arity check
     // (`uplevel 9` at global → bad level, not wrong # args).
-    min_arity!(args, "uplevel", 2, "?level? command ?arg ...?");
+    check!(
+        script_start >= args.len(),
+        Error::wrong_args_with_usage("uplevel", 2, args.len(), "?level? command ?arg ...?")
+    );
 
     let single = args.len() - script_start == 1;
     let pure_elems = single

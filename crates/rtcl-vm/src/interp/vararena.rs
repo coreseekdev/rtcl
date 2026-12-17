@@ -924,7 +924,8 @@ impl TraceSet {
         /// 元素族的整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。返回摘掉的记录数。
         pub(crate) fn remove_elem_entry(&mut self, elem: perf_guard::SymId) -> usize { let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) else { return 0; }; let n = self.elem[pos].1.len(); self.elem.remove(pos); n }
         #[inline] pub(crate) fn is_empty(&self) -> bool { self.var.is_empty() && self.elem.is_empty() }
-        pub(crate) fn push_var(&mut self, t: super::VarTrace) { self.var.push(t) }
+        /// 整变量族追加（注册；键在册位随之置位——lingering）。
+        pub(crate) fn push_var(&mut self, t: super::VarTrace) { self.var.push(t); self.var_linger = true; }
         #[inline] pub(crate) fn elem_vec(&self, elem: perf_guard::SymId) -> Option<&[super::VarTrace]> { self.elem.iter().find(|(k, _)| *k == elem).map(|(_, v)| v.as_slice()) }
     }
 }

@@ -2585,8 +2585,8 @@ fn path_arity(sub: &str) -> (usize, usize, &'static str, usize) {
             Some("*") | None => usize::MAX,
             Some(v) => v.parse().unwrap_or(usize::MAX),
         };
-        let usage = p.next().unwrap_or("");
         let expected = p.next().and_then(|v| v.parse().ok()).unwrap_or(2);
+        let usage = p.next().unwrap_or("");
         return (min, max, usage, expected);
     }
     (0, usize::MAX, "", 2)

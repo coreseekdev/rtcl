@@ -295,12 +295,11 @@ impl Interp {
                 // argument must have a default (or be the trailing `args`).
                 {
                     let num_args = cur.len().saturating_sub(1);
-                    let arity_ok = has_args
-                        || (num_args <= regular_params.len()
-                            && regular_params
-                                .iter()
-                                .skip(num_args)
-                                .all(|(_, d)| d.is_some()));
+                    let arity_ok = (has_args || num_args <= regular_params.len())
+                        && regular_params
+                            .iter()
+                            .skip(num_args)
+                            .all(|(_, d)| d.is_some());
                     if !arity_ok {
                         // tclsh stamps errorCode `TCL WRONGARGS` on proc
                         // arity errors, like builtin wrong-#-args errors.

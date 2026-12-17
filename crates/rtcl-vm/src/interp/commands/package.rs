@@ -543,7 +543,7 @@ fn pkg_unknown_finish(
 
 /// `package provide package ?version?`
 fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
+    if !(3..=4).contains(&args.len()) {
         return Err(wa(args, "package provide", 3, "package ?version?"));
     }
     let name = args[2].as_str();

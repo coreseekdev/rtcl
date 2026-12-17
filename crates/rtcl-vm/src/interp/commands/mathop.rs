@@ -52,11 +52,11 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(acc)
         }
         "%" => {
-            check_arity(args, rest.len() == 2, "integer integer")?;
+            check_arity(args, rest.len() != 2, "integer integer")?;
             expr_ops::int_mod(&rest[0], &rest[1])
         }
         "<<" | ">>" => {
-            check_arity(args, rest.len() == 2, "integer shift")?;
+            check_arity(args, rest.len() != 2, "integer shift")?;
             expr_ops::int_shift(&rest[0], &rest[1], op == "<<")
         }
         "<" | "<=" | ">" | ">=" | "==" => {

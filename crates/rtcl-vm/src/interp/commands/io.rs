@@ -207,12 +207,7 @@ pub(crate) fn must_be_list(table: &[&str]) -> String {
     match table.len() {
         0 => String::new(),
         1 => table[0].to_string(),
-        2 => format!("{} or {}", table[0], table[1]),
-        _ => format!(
-            "{}, or {}",
-            table[..table.len() - 1].join(", "),
-            table[table.len() - 1]
-        ),
+        n => format!("{}, or {}", table[..n - 1].join(", "), table[n - 1]),
     }
 }
 
@@ -4137,7 +4132,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let option_table = must_be_list(glob_options);
     let option_err = |interp: &mut Interp, word: &str, ambiguous: bool| -> Error {
         set_ec(interp, &ec::lookup_index_option(word));
-        rts! { InvalidOp, if ambiguous { format!("ambiguous option \"{}\": {}", word, option_table) } else { format!("bad option \"{}\": {}", word, option_table) } }
+        rts! { InvalidOp, if ambiguous { format!("ambiguous option \"{}\": must be {}", word, option_table) } else { format!("bad option \"{}\": must be {}", word, option_table) } }
     };
     let mut i = 1;
     let mut join_pats = false;
@@ -4148,13 +4143,13 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     while i < args.len() {
         let word = args[i].as_str();
+        if word.is_empty() || !word.starts_with('-') {
+            break;
+        }
         let mut hits = glob_options.iter().copied().filter(|o| o.starts_with(word));
         let opt = match (hits.next(), hits.next()) {
             (Some(o), None) => o,
-            (None, _) => {
-                break_if! { !word.starts_with('-') }
-                return Err(option_err(interp, word, false));
-            }
+            (None, _) => return Err(option_err(interp, word, false)),
             _ => return Err(option_err(interp, word, true)),
         };
         i += 1;
@@ -4162,17 +4157,22 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-nocomplain" => {}
             "-join" => join_pats = true,
             "-directory" => {
-                let v = glob_opt_arg(interp, args, i, "-directory")?;
+                let v = glob_opt_arg(interp, args, i, "-directory")?.to_string();
+                i += 1;
                 check! { directory.is_some() || path_prefix.is_some(), Error::wrong_args_msg(if directory.is_some() { "\"-directory\" may only be used once" } else { "\"-directory\" cannot be used with \"-path\"" }) }
-                directory = Some(v.to_string());
+                directory = Some(v);
             }
             "-path" => {
-                let v = glob_opt_arg(interp, args, i, "-path")?;
+                let v = glob_opt_arg(interp, args, i, "-path")?.to_string();
+                i += 1;
                 check! { directory.is_some() || path_prefix.is_some(), Error::wrong_args_msg(if path_prefix.is_some() { "\"-path\" may only be used once" } else { "\"-path\" cannot be used with \"-dictionary\"" }) }
-                path_prefix = Some(v.to_string());
+                path_prefix = Some(v);
             }
             "-tails" => tails = true,
-            "-types" => types = Some(glob_opt_arg(interp, args, i, "-types")?.to_string()),
+            "-types" => {
+                types = Some(glob_opt_arg(interp, args, i, "-types")?.to_string());
+                i += 1;
+            }
             "--" => break,
             _ => unreachable!("option table hit"),
         }

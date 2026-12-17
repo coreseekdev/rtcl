@@ -1503,9 +1503,19 @@ impl Interp {
                     if (g == 1 || tick % g == 0) && $over {
                         self.resource_limits.exceeded |= $bit;
                         crate::interp::commands::interp_cmd::run_limit_handlers(self, $bit);
-                        if $fixed {
+                        // The callback can re-enter this interpreter through
+                        // its parent path (`interp limit ...`), so reload the
+                        // post-callback state instead of reusing pre-call
+                        // values across the reentrant `&mut` alias.
+                        let fixed = $fixed;
+                        let exceeded = unsafe {
+                            std::ptr::read_volatile(std::ptr::addr_of!(
+                                self.resource_limits.exceeded
+                            ))
+                        };
+                        if fixed {
                             self.resource_limits.exceeded &= !$bit;
-                        } else if self.resource_limits.exceeded & $bit != 0 {
+                        } else if exceeded & $bit != 0 {
                             crate::interp::commands::list::set_error_code(self, $code);
                             return Err(crate::error::Error::runtime(
                                 $msg,
@@ -1525,9 +1535,7 @@ impl Interp {
             self.resource_limits
                 .cmd_value
                 .is_some_and(|v| v < self.cmd_count),
-            self.resource_limits
-                .cmd_value
-                .is_some_and(|v| v >= self.cmd_count),
+            self.resource_limit_cmd_fixed(),
             crate::interp::error_code::TCL_LIMIT_COMMANDS,
             "command count limit exceeded"
         );
@@ -1537,12 +1545,29 @@ impl Interp {
                 2,
                 time_granularity,
                 self.resource_limits.time_moment_ms <= now,
-                self.resource_limits.time_moment_ms >= now,
+                self.resource_limit_time_fixed(now),
                 crate::interp::error_code::TCL_LIMIT_TIME,
                 "time limit exceeded"
             );
         }
         Ok(())
+    }
+
+    /// Post-callback command-limit state, read volatile because a limit
+    /// handler re-enters this interpreter through its parent path.
+    fn resource_limit_cmd_fixed(&self) -> bool {
+        let value =
+            unsafe { std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.cmd_value)) };
+        let count = unsafe { std::ptr::read_volatile(std::ptr::addr_of!(self.cmd_count)) };
+        value.is_some_and(|v| v >= count)
+    }
+
+    /// Post-callback time-limit state (see [`Self::resource_limit_cmd_fixed`]).
+    fn resource_limit_time_fixed(&self, now: u64) -> bool {
+        let moment = unsafe {
+            std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.time_moment_ms))
+        };
+        moment >= now
     }
 
     /// 直查（oracle tclTimer/tclEvent 的 `granularityTicker = 0` +

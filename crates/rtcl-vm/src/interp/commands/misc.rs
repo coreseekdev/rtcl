@@ -1718,7 +1718,13 @@ fn info_errorstack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn info_globals(interp: &Interp, pat: Option<&str>) -> Value {
-    let match_pat = pat.map(|p| p.trim_start_matches(':'));
+    let match_pat = pat.map(|p| {
+        if p.starts_with("::") {
+            p.trim_start_matches(':')
+        } else {
+            p
+        }
+    });
     let names: Vec<&str> = interp
         .global_var_order()
         .into_iter()
@@ -1773,7 +1779,7 @@ fn info_default(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn info_loaded(interp: &Interp, args: &[Value]) -> Result<Value> {
     if let Some(name) = opt_arg(args, 2).filter(|n| !n.is_empty()) {
-        check!(interp.sub.child_interps.contains_key(name) => nf(format!("could not find interpreter \"{name}\"")));
+        check!(!interp.sub.child_interps.contains_key(name) => nf(format!("could not find interpreter \"{name}\"")));
     }
     Ok(Value::from_list(&[]))
 }

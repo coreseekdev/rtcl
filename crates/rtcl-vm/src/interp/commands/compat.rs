@@ -230,15 +230,17 @@ pub(crate) fn prefix_hit<'a>(table: &[&'a str], s: &str) -> (Option<&'a str>, us
     }
 }
 
-/// Tcl's list-of-choices rendering (`a`, `a or b`, `a, b, or c`).
+/// Tcl's generic choice-list rendering (`a`, `a or b`, `a, b, or c`).
+/// Ensemble commands use [`super::namespace::render_ensemble_choices`]
+/// instead, which keeps the comma before `or` for two choices.
 pub(crate) fn render_choices(table: &[&str]) -> String {
     match table.len() {
         0 => String::new(),
         1 => table[0].to_string(),
         2 => format!("{} or {}", table[0], table[1]),
-        _ => {
-            let (last, head) = table.split_last().unwrap();
-            format!("{}, or {}", head.join(", "), last)
+        n => {
+            let (head, last) = table.split_at(n - 1);
+            format!("{}, or {}", head.join(", "), last[0])
         }
     }
 }

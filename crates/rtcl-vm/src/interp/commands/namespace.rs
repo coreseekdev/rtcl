@@ -61,6 +61,19 @@ pub(crate) struct NamespaceInfo {
 /// `unknown or ambiguous subcommand` message.
 const NS_SUBCOMMANDS: &str = include_str!("data/namespace_subcommands.txt");
 
+/// Ensemble/no-match error choice rendering: Tcl 9 ensembles keep the
+/// comma before `or` even when there are only two choices (`x1, or x2`).
+pub(crate) fn render_ensemble_choices(items: &[&str]) -> String {
+    match items.len() {
+        0 => String::new(),
+        1 => items[0].to_string(),
+        n => {
+            let (head, last) = items.split_at(n - 1);
+            format!("{}, or {}", head.join(", "), last[0])
+        }
+    }
+}
+
 /// Resolve a (possibly abbreviated) namespace subcommand.  Exact matches
 /// win; otherwise a unique prefix is accepted (tclsh `namespace ch` →
 /// `children`).
@@ -69,7 +82,7 @@ fn resolve_subcmd(sub: &str) -> Result<&'static str> {
     let bad = |choices: &[&str]| {
         iv(format!(
             "unknown or ambiguous subcommand \"{sub}\": must be {}",
-            super::compat::render_choices(choices)
+            render_ensemble_choices(choices)
         ))
     };
     match super::compat::prefix_hit(&subs, sub) {
@@ -2055,7 +2068,7 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
                 return Err(iv(format!(
                     "bad option \"{}\": must be {}",
                     opts[i].as_str(),
-                    super::compat::render_choices(&list)
+                    render_ensemble_choices(&list)
                 )));
             }
         };
@@ -2245,7 +2258,7 @@ fn ens_resolve(
             return Err(iv(format!(
                 "unknown or ambiguous subcommand \"{}\": must be {}",
                 sub,
-                super::compat::render_choices(&listed)
+                render_ensemble_choices(&listed)
             )));
         }
     }
@@ -2281,7 +2294,7 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
         "{} \"{}\": must be {}",
         word,
         sub,
-        super::compat::render_choices(&listed)
+        render_ensemble_choices(&listed)
     ))
 }
 
@@ -3008,7 +3021,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(iv(format!(
                     "bad option \"{}\": must be {}",
                     raw,
-                    super::compat::render_choices(ens_option_pool())
+                    render_ensemble_choices(ens_option_pool())
                 )));
             }
         };

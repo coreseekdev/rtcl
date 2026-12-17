@@ -31,6 +31,11 @@ use crate::value::Value;
 // ── 常量（tclDate.h/tclClock.c）──────────────────────────────
 
 /// TCL_MIN_SECONDS / TCL_MAX_SECONDS（tclDate.h）。
+const HATH: [[i64; 12]; 2] = [
+    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
+    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
+];
+
 pub(crate) const TCL_MIN_SECONDS: i64 = -0x00F0000000000000;
 pub(crate) const TCL_MAX_SECONDS: i64 = 0x00F0000000000000;
 /// TCL_INV_SECONDS——DST-hole 失效标记（localSeconds）。
@@ -1201,7 +1206,7 @@ fn clock_valid_date(
             let bad = !(1..=31).contains(&info.date.day_of_month)
                 || (flags & CLF_MONTH != 0
                     && info.date.day_of_month
-                        > DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize]
+                        > HATH[clock_is_greg_leap(&info.date) as usize]
                             [(info.date.month - 1) as usize]);
             bad_if!(bad, "invalid day", "day");
         }
@@ -1405,7 +1410,7 @@ fn clock_calc_rel_time(
             let m = ym.rem_euclid(12);
             info.date.month = m + 1;
             info.date.year = year;
-            let h = DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize][m as usize];
+            let h = HATH[clock_is_greg_leap(&info.date) as usize][m as usize];
             if info.date.day_of_month > h {
                 info.date.day_of_month = h;
             }

@@ -2247,6 +2247,31 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     )?;
     let byte_start = char_to_byte(full_string, char_start);
 
+    // tclsh: `regsub -all` from the start, with a substitution that has
+    // no `&` or `\` in it and a pattern that is plain text, goes by a
+    // string-map path — and for an empty pattern that path puts the
+    // substitution between the characters only, nothing after the last.
+    // The engine matches once more at the end (`XaXbX` for `ab`).
+    // -command 模式不走该快路径（回调逐匹配求值）。
+    if flags.all
+        && !command
+        && char_start == 0
+        && pattern_str.is_empty()
+        && !sub_spec.contains('&')
+        && !sub_spec.contains('\\')
+    {
+        let (mut result, mut count) = (
+            String::with_capacity(full_string.len() + sub_spec.len() * full_string.len()),
+            0i64,
+        );
+        for c in full_string.chars() {
+            result.push_str(sub_spec);
+            result.push(c);
+            count += 1;
+        }
+        return finish(interp, result, count);
+    }
+
     // TIP 463 command 模式：subSpec 必须是非空 list；每次匹配把
     // 「匹配串 + 各捕获组串」追加到前缀后按值求值（dispatch_values
     // 直接吃值列表，不做字符串回转），错误/异常原样上抛；& 与 \n

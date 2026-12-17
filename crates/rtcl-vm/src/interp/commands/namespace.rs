@@ -286,7 +286,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let q_owned = interp.syms.borrow().get(qualified).to_string();
             let q_key = interp.follow_flat_key(q_owned);
             interp.global_insert(q_key, val.clone());
-            if interp.trace.n_trace_hosts != 0 {
+            if interp.debug.n_trace_hosts != 0 {
                 fire_decl_write(interp, raw_name)?;
             }
             i += 2;
@@ -377,7 +377,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // vwait 停旗 → gaveup；tbg 钉形 = oracle 双 TRACE-FIRED）。
         // 火点在链接/槽位安置**之后**（proc 帧内 resolve_loc 经链落
         // 全局，::x 上的 trace 方可见——tbg 单命令钉形）。
-        if init_value.is_some() && interp.trace.n_trace_hosts != 0 {
+        if init_value.is_some() && interp.debug.n_trace_hosts != 0 {
             fire_decl_write(interp, raw_name)?;
         }
     }
@@ -805,7 +805,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
         // tmp 残留 children 列表，oracle 当场证伪 2026-12-05）。子 ns
         // 的删除不连锁（::oo::X::Y 不是 ::oo 的直接子表成员）。
-        interp.oo.record_ns_delete(&qualified);
+        crate::interp::object_system::record_ns_delete(interp, &qualified);
         // 本命名空间自己的 path 随其消亡；**其他**命名空间引用本树的
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。
@@ -1001,7 +1001,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 触发其 delete trace（56.6 的导入别名、55.2 的 ensemble）。
         {
             let mut traced: Vec<String> = interp
-                .trace
+                .debug
                 .cmd_traces
                 .keys()
                 .filter(|k| in_tree(k))
@@ -1029,8 +1029,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // After the delete traces fired, sweep their registrations for
         // commands that disappeared with the namespace (including
         // non-proc command keys that fire_cmd_traces never visits).
-        interp.trace.exec_traces.retain(|k, _| !in_tree(k));
-        interp.trace.cmd_traces.retain(|k, _| !in_tree(k));
+        interp.debug.exec_traces.retain(|k, _| !in_tree(k));
+        interp.debug.cmd_traces.retain(|k, _| !in_tree(k));
         for def in &dead_defs {
             interp.purge_proc_artifacts(def);
         }
@@ -1292,14 +1292,14 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         // 插删交错 + 原位摘链语义，由增量维护的 TclTableOwned 直接
         // 承载；dd1 destroy 快照/oo4 x2 钉形由 tclhash 机制共享兜底）。
         // 表迭代即真实表，无前缀拼排。
-        let ordered = interp.oo.oo_ns_table.iteration_order_keys();
+        let ordered = crate::interp::object_system::oo_namespace_children_keys(interp);
         let children: Vec<Value> = ordered
             .into_iter()
             .filter(|tail| matches(&child_name(tail), tail))
-            .map(|tail| Value::from_str(&child_name(tail)))
+            .map(|tail| Value::from_str(&child_name(&tail)))
             .collect();
         return Ok(Value::from_list(&children));
-    } else if interp.oo.ns_has_delegate_child(&ns) {
+    } else if crate::interp::object_system::ns_has_delegate_child(interp, &ns) {
         let del_parent = format!("{}:: oo ", ns);
         if !seen.contains(del_parent.as_str()) {
             tails.push(" oo ");
@@ -1376,17 +1376,14 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
             if let Some(key) = lookup_command_key(interp, name) {
                 return Ok(Value::from_str(&key));
             }
-            if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
-                || interp
-                    .oo
-                    .resolve_virtual_myclass_owner(&qualified)
-                    .is_some()
+            if crate::interp::object_system::has_virtual_my_owner(interp, &qualified)
+                || crate::interp::object_system::has_virtual_myclass_owner(interp, &qualified)
             {
                 return Ok(Value::from_str(&qualified));
             }
             if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")
-                && interp.oo.is_object_ns(&cur)
+                && crate::interp::object_system::is_object_ns(interp, &cur)
             {
                 let helper = format!("::oo::Helpers::{}", name);
                 if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
@@ -2446,12 +2443,12 @@ pub(crate) fn dispatch_ensemble(
 ) -> Result<Value> {
     // 无 trace 会话零成本早退（ensloop 红线）——exec_step_running 的
     // 装载也省掉。
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         return dispatch_ensemble_resolved(interp, ens_key, &def, args);
     }
-    let traced = interp.trace.trace_guards.step_running() == 0;
+    let traced = interp.debug.trace_guards.step_running() == 0;
     let (exec_key, cmdtext) = if traced {
-        if interp.trace.exec_traces.contains_key(ens_key) {
+        if interp.debug.exec_traces.contains_key(ens_key) {
             let t = Value::from_list(args).as_str().to_string();
             (Some(ens_key.to_string()), Some(t))
         } else {
@@ -2464,7 +2461,7 @@ pub(crate) fn dispatch_ensemble(
         interp.exec_fire_enter(k, t, None)?;
     }
     let step_key = if let Some(k) = exec_key.as_ref() {
-        if interp.trace.exec_traces.get(k).is_some_and(|v| {
+        if interp.debug.exec_traces.get(k).is_some_and(|v| {
             v.iter()
                 .any(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
         }) {
@@ -2477,7 +2474,7 @@ pub(crate) fn dispatch_ensemble(
     };
     if let Some(k) = &step_key {
         let ids: Vec<u64> = interp
-            .trace
+            .debug
             .exec_traces
             .get(k)
             .map(|v| {
@@ -2487,11 +2484,11 @@ pub(crate) fn dispatch_ensemble(
                     .collect()
             })
             .unwrap_or_default();
-        interp.trace.trace_guards.push_step((k.clone(), ids));
+        interp.debug.trace_guards.push_step((k.clone(), ids));
     }
     let result = dispatch_ensemble_resolved(interp, ens_key, &def, args);
     if step_key.is_some() {
-        interp.trace.trace_guards.pop_step();
+        interp.debug.trace_guards.pop_step();
     }
     if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
         let (code, res) = match &result {
@@ -2516,7 +2513,7 @@ pub(crate) fn dispatch_ensemble(
 /// 括号，cmdtext = 改写形词向量）。
 #[inline]
 fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         interp.dispatch_values(call)
     } else {
         // 改写形分派窗（errframe 批）：被派发词向量是改写形，step fire
@@ -2687,7 +2684,7 @@ fn dispatch_ensemble_resolved(
             false,
         );
         return ens_with_rewrite(interp, saved, rw, |interp| {
-            if interp.trace.exec_traces.is_empty() {
+            if interp.debug.exec_traces.is_empty() {
                 match def.map[mi].1.first() {
                     Some(target) if target.starts_with("::") => {
                         match interp
@@ -3158,7 +3155,7 @@ fn record_resurrect_cmds(interp: &mut Interp, qualified: &str, prefix: &str) {
 /// Consume the `delete` traces of command `key` before firing them.
 fn take_cmd_delete_scripts(interp: &mut Interp, key: &str) -> Vec<(String, String)> {
     let scripts: Vec<(String, String)> = interp
-        .trace
+        .debug
         .cmd_traces
         .get(key)
         .map(|v| {
@@ -3168,7 +3165,7 @@ fn take_cmd_delete_scripts(interp: &mut Interp, key: &str) -> Vec<(String, Strin
                 .collect()
         })
         .unwrap_or_default();
-    interp.trace.cmd_traces.remove(key);
+    interp.debug.cmd_traces.remove(key);
     scripts
 }
 

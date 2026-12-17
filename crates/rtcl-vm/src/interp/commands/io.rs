@@ -1,17 +1,14 @@
 //! I/O and file commands: puts, source, file, format, glob.
 #![cfg_attr(not(any(feature = "io", feature = "file")), allow(dead_code))]
-#![allow(unused_macros)]
 
 #[cfg(feature = "io")]
 use super::chan_io;
 use super::list::set_error_code as set_ec;
-use crate::encoding;
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
 
-/// Construct an error with a formatted message and the given error kind.
 macro_rules! rterr {
     ($code:ident, $($t:tt)*) => { Error::runtime(format!($($t)*), ErrorCode::$code) };
 }
@@ -230,25 +227,67 @@ pub(crate) fn resolve_prefix(
     found.ok_or(())
 }
 
+/// Open a redirection target file (`>` truncates, `>>` appends).
+#[cfg(feature = "std")]
+pub(crate) fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
+    if append {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(spec)
+    } else {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(spec)
+    }
+}
+
 // ---------- POSIX 错误形 ----------
 
 /// errno → (Tcl 小写 strerror 文本, 错误码名)。
 #[cfg(feature = "std")]
 pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
-    static TABLE: std::sync::OnceLock<Vec<(i32, &'static str, &'static str)>> =
-        std::sync::OnceLock::new();
-    let rows = TABLE.get_or_init(|| {
-        include_str!("data/errno_rows.txt")
-            .lines()
-            .filter_map(|l| {
-                let mut p = l.splitn(3, '\t');
-                Some((p.next()?.parse().ok()?, p.next()?, p.next()?))
-            })
-            .collect()
-    });
-    rows.iter()
-        .find(|(c, _, _)| *c == code)
-        .map(|(_, text, name)| (*text, *name))
+    Some(match code {
+        1 => ("operation not permitted", "EPERM"),
+        2 => ("no such file or directory", "ENOENT"),
+        9 => ("bad file descriptor", "EBADF"),
+        11 => ("resource temporarily unavailable", "EAGAIN"),
+        13 => ("permission denied", "EACCES"),
+        17 => ("file exists", "EEXIST"),
+        20 => ("not a directory", "ENOTDIR"),
+        21 => ("is a directory", "EISDIR"),
+        22 => ("invalid argument", "EINVAL"),
+        24 => ("too many open files", "EMFILE"),
+        28 => ("no space left on device", "ENOSPC"),
+        29 => ("illegal seek", "ESPIPE"),
+        30 => ("read-only file system", "EROFS"),
+        32 => ("broken pipe", "EPIPE"),
+        36 => ("file name too long", "ENAMETOOLONG"),
+        104 => ("connection reset by peer", "ECONNRESET"),
+        // ENOTCONN 的 strerror 原文（tclsh 9.1 oracle：async 死路
+        // -peername 钉形 DIVERGENCES 2026-11-15 节）。
+        107 => ("transport endpoint is not connected", "ENOTCONN"),
+        110 => ("connection timed out", "ETIMEDOUT"),
+        111 => ("connection refused", "ECONNREFUSED"),
+        98 => ("address already in use", "EADDRINUSE"),
+        40 => ("too many levels of symbolic links", "ELOOP"),
+        // EILSEQ（oracle 钉形 2026-12-10，两面同码）：strict profile
+        // 编码判废（io-13.13/13.14 + io-bug-73bb43fb，error reading 前
+        // 缀 + POSIX EC）与字节透明编码写不可表示字符（iocmd-12.10.1
+        // 通道写转换失败面）；文案 = glibc strerror(EILSEQ) 原样。
+        84 => (
+            "invalid or incomplete multibyte or wide character",
+            "EILSEQ",
+        ),
+        // EFAULT/ENOTTY（oracle 钉形 2026-12-14）：内嵌 NUL 路径的 C
+        // syscall 工件（stat/unlink/rename/copy 家族 EFAULT、mkdir
+        // ENOTTY——fileSystem.test 6.34 家族探针）。
+        14 => ("bad address", "EFAULT"),
+        25 => ("inappropriate ioctl for device", "ENOTTY"),
+        _ => return None,
+    })
 }
 
 /// io::Error → Tcl/POSIX 文本（去 Rust 的 "(os error N)" 后缀并小写首字母）。
@@ -282,9 +321,9 @@ pub(crate) fn io_error_text(e: &std::io::Error, fallback: &str) -> String {
 pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Error) -> Error {
     let text = io_error_text(e, "i/o error");
     if let Some((_, name)) = e.raw_os_error().and_then(errno_text) {
-        set_ec(interp, &ec::posix(name, &text));
+        super::list::set_error_code(interp, &ec::posix(name, &text));
     }
-    rterr! { Io, "{}: {}", prefix, text }
+    Error::runtime(format!("{}: {}", prefix, text), crate::error::ErrorCode::Io)
 }
 
 /// seek 失败形：非 seekable（ESPIPE/Unsupported）→ `invalid seek`；
@@ -296,10 +335,13 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
     // 有 SeekProc 的 stdio/file 走真实 lseek —— ESPIPE 原样上报
     // “illegal seek” + POSIX ESPIPE（管道上 `seek stdin` 的 9.1 实测）。
     if e.kind() == std::io::ErrorKind::Unsupported {
-        set_ec(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
-        return rterr! { Io, "error during seek on \"{}\": invalid argument", chan };
+        super::list::set_error_code(interp, ec::POSIX_EINVAL_INVALID_ARGUMENT);
+        return Error::runtime(
+            format!("error during seek on \"{}\": invalid argument", chan),
+            crate::error::ErrorCode::Io,
+        );
     }
-    posix! { interp, e, "error during seek on \"{}\"", chan }
+    posix_error(interp, format!("error during seek on \"{}\"", chan), e)
 }
 
 // ---------- puts ----------
@@ -308,18 +350,23 @@ pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) ->
 /// puts 的写通道段（普通通道）：可写/拷贝占用检查 → 通道写阶段机 →
 /// 尾随 flush 裁决。`text` 已完成变换/换行拼接（或字节校验的合法前缀）。
 fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()> {
-    if interp
+    if !interp
         .channels
         .get(chan_id)
-        .is_none_or(|ch| !ch.is_writable())
+        .map(|ch| ch.is_writable())
+        .unwrap_or(false)
     {
         return Err(chan_io::not_opened(interp, chan_id, false));
     }
-    check! { chan_io::is_copy_target(interp, chan_id), chan_io::copy_busy_error(interp, chan_id, false) }
-    let (mut ch, mut cfg) = interp
-        .channels
-        .channel_ctx_mut(chan_id)
-        .ok_or_else(|| rterr! { Io, "can not find channel named \"{}\"", chan_id })?;
+    if chan_io::is_copy_target(interp, chan_id) {
+        return Err(chan_io::copy_busy_error(interp, chan_id, false));
+    }
+    let (mut ch, mut cfg) = interp.channels.channel_ctx_mut(chan_id).ok_or_else(|| {
+        Error::runtime(
+            format!("can not find channel named \"{}\"", chan_id),
+            crate::error::ErrorCode::Io,
+        )
+    })?;
     let defer = ch.flush_deferred();
     let full_buffered = cfg.buffering == crate::channel::Buffering::Full;
     // 半关写死位（close chan write 的文件族 EINVAL 面）：写末隐式
@@ -337,7 +384,7 @@ fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()>
         None
     };
     let _ = (ch, cfg);
-    wr.map_err(|e| posix! { interp, &e, "error writing \"{}\"", chan_id })?;
+    wr.map_err(|e| posix_error(interp, format!("error writing \"{}\"", chan_id), &e))?;
     if let Some(e) = fl {
         // 半关写死位 = Tcl_WriteObj 面（`error writing`，oracle hc_probe7
         // 钉形）；常规 flush 失败保留既有 `error flushing` 钉形。
@@ -346,7 +393,11 @@ fn puts_write_text(interp: &mut Interp, chan_id: &str, text: &str) -> Result<()>
         } else {
             "error flushing"
         };
-        return Err(posix! { interp, &e, "{} \"{}\"", prefix, chan_id });
+        return Err(posix_error(
+            interp,
+            format!("{} \"{}\"", prefix, chan_id),
+            &e,
+        ));
     }
     Ok(())
 }
@@ -377,49 +428,50 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         4 => {
             // 4 词形只允许 `puts -nonewline ?channel? string`；
             // `puts stderr -nonewline hi` 在 tclsh 是 wrong # args。
-            check! { args[1].as_str() != "-nonewline", usage_err! { "puts", 2, args.len(), "?-nonewline? ?channel? string" } }
+            if args[1].as_str() != "-nonewline" {
+                return Err(Error::wrong_args_with_usage(
+                    "puts",
+                    2,
+                    args.len(),
+                    "?-nonewline? ?channel? string",
+                ));
+            }
             nonewline = true;
             chan_id = args[2].as_str();
             msg_val = &args[3];
         }
         _ => {
-            return Err(
-                usage_err! { "puts", 2, args.len(), crate::interp::registry::usage("puts") },
-            )
+            return Err(Error::wrong_args_with_usage(
+                "puts",
+                2,
+                args.len(),
+                crate::interp::registry::usage("puts"),
+            ))
         }
     }
-
-    let nl = if nonewline { "" } else { "\n" };
-    let _ = nl;
 
     // ── 非 io 构建：宿主控制台路径 ─────────────────────────────────
     // stdout/stderr 走 HostConsole 服务（原生 stdio，或 wasm 宿主经
     // set_console 注入的 JS 实现）；stdin 不可写；其余通道视为不存在。
     #[cfg(all(feature = "std", not(feature = "io")))]
     {
-        let out = format!("{}{}", msg_val.as_str(), nl);
+        let newline = if nonewline { "" } else { "\n" };
+        let out = format!("{}{}", msg_val.as_str(), newline);
         match chan_id {
-            "stdout" => interp
-                .host
-                .console
-                .write_stdout(&out)
-                .map_err(|e| rterr! { Io, "error writing \"stdout\": {}", e })?,
-            "stderr" => interp
-                .host
-                .console
-                .write_stderr(&out)
-                .map_err(|e| rterr! { Io, "error writing \"stderr\": {}", e })?,
-            "stdin" => {
-                set_ec(interp, ec::NONE);
-                return Err(rterr! { Io, "channel \"{}\" wasn't opened for writing", chan_id });
-            }
-            _ => {
-                set_ec(
-                    interp,
-                    &ec::lookup_channel(&crate::value::tcl_quote(chan_id)),
-                );
-                return Err(rterr! { Io, "can not find channel named \"{}\"", chan_id });
-            }
+            "stdout" => interp.host.console.write_stdout(&out).map_err(|e| {
+                Error::runtime(
+                    format!("error writing \"stdout\": {}", e),
+                    crate::error::ErrorCode::Io,
+                )
+            })?,
+            "stderr" => interp.host.console.write_stderr(&out).map_err(|e| {
+                Error::runtime(
+                    format!("error writing \"stderr\": {}", e),
+                    crate::error::ErrorCode::Io,
+                )
+            })?,
+            "stdin" => return Err(puts_not_opened(interp, chan_id, false)),
+            _ => return Err(puts_chan_not_found(interp, chan_id)),
         }
         return Ok(Value::empty());
     }
@@ -429,38 +481,46 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         // wasm 宿主：内置 stdout/stderr 落到宿主控制台（OsStdout 在
         // wasm32-unknown-unknown 上是对 std::io::stdout 的空转发）。
-        // 宿主经 set_console 注入的 JsConsole 才看得到 puts 输出；
-        // 其余通道仍走完整通道栈。
-        #[cfg(target_family = "wasm")]
+        // 原生嵌入宿主/World 经 set_console 注入自有控制台时同口径
+        // 路由（console_override）——默认 NativeConsole 仍走完整通道栈，
+        // judge 逐字节行为不变。其余通道仍走完整通道栈。
         {
-            if chan_id == "stdout" || chan_id == "stderr" {
+            let host_console = cfg!(target_family = "wasm") || interp.host.console_override;
+            if host_console && (chan_id == "stdout" || chan_id == "stderr") {
+                let newline = if nonewline { "" } else { "\n" };
                 let r = if chan_id == "stdout" {
                     // lazy-string 白名单（§6「puts 到 console」）：宿主形
                     // 态值直达 console（零转码，JsConsole 实现消费
                     // HostStr 句柄）；None 回退到物化字符串路径。
                     match interp.host.console.write_value_stdout(msg_val, !nonewline) {
                         Some(r) => r,
-                        None => {
-                            interp
-                                .host
-                                .console
-                                .write_stdout(&format!("{}{}", msg_val.as_str(), nl))
-                        }
+                        None => interp.host.console.write_stdout(&format!(
+                            "{}{}",
+                            msg_val.as_str(),
+                            newline
+                        )),
                     }
                 } else {
                     interp
                         .host
                         .console
-                        .write_stderr(&format!("{}{}", msg_val.as_str(), nl))
+                        .write_stderr(&format!("{}{}", msg_val.as_str(), newline))
                 };
-                r.map_err(|e| rterr! { Io, "error writing \"{}\": {}", chan_id, e })?;
+                r.map_err(|e| {
+                    Error::runtime(
+                        format!("error writing \"{}\": {}", chan_id, e),
+                        crate::error::ErrorCode::Io,
+                    )
+                })?;
                 return Ok(Value::empty());
             }
         }
 
         let msg = msg_val.as_str();
 
-        check! { !interp.channels.contains(chan_id), chan_io::chan_not_found(interp, chan_id) }
+        if !interp.channels.contains(chan_id) {
+            return Err(chan_io::chan_not_found(interp, chan_id));
+        }
 
         // 字节数组值写真实 utf-8 通道（Tcl UtfToUtf）：按**原始字节**校
         // 验——合法即原样写出（解码→重编码恒等），非法则先写合法前缀
@@ -473,29 +533,40 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let utf8_strict = interp
                 .channels
                 .config(chan_id)
-                .is_some_and(|c| c.encoding == "utf-8" && c.profile == "strict");
+                .map(|c| c.encoding == "utf-8" && c.profile == "strict")
+                .unwrap_or(false);
             if plain && utf8_strict {
                 let (valid_bytes, invalid) = match std::str::from_utf8(bytes) {
                     Ok(_) => (bytes, false),
                     Err(e) => (&bytes[..e.valid_up_to()], true),
                 };
-                let text = std::str::from_utf8(valid_bytes)
-                    .unwrap_or_default()
-                    .to_string();
+                // SAFETY: valid_up_to 必为字符边界。
+                let text = unsafe { std::str::from_utf8_unchecked(valid_bytes) }.to_string();
                 if invalid {
                     // 判废：只落合法前缀，**不补换行**（Tcl puts 先写
                     // 对象再写换行，对象写失败即中止）。
                     if !text.is_empty() {
                         puts_write_text(interp, chan_id, &text)?;
                     }
-                    bail! { interp, ec::POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER, Io, "error writing \"{}\": invalid or incomplete multibyte or wide character", chan_id }
+                    super::list::set_error_code(
+                        interp,
+                        ec::POSIX_EILSEQ_INVALID_OR_INCOMPLETE_MULTIBYTE_OR_WIDE_CHARACTER,
+                    );
+                    return Err(Error::runtime(
+                        format!(
+                            "error writing \"{}\": invalid or incomplete multibyte or wide character",
+                            chan_id
+                        ),
+                        crate::error::ErrorCode::Io,
+                    ));
                 }
                 // 合法字节 = 解码→重编码恒等——原样写出 + 换行（与常规
                 // 尾路径同形）。此臂在 decode 面改造前是死码（ByteLiteral
                 // 恒 ≥0x80 → 原始字节必非法 UTF-8），rep-shimmer 批
                 // binary decode 产 bytearray 后激活——漏写即静默吞输出
                 // （rep_shimmer_tails91 decHexVal 首钉暴露）。
-                puts_write_text(interp, chan_id, &format!("{text}{nl}"))?;
+                let newline = if nonewline { "" } else { "\n" };
+                puts_write_text(interp, chan_id, &format!("{text}{newline}"))?;
                 return Ok(Value::empty());
             }
         }
@@ -512,8 +583,11 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Channel transforms (chan push) buffer output in the top channel
         // and invoke the handler's write method when the channel flushes
         // (full-buffer/flush/close/seek), matching Tcl_StackChannel.
-        let text = format!("{msg}{nl}");
-        ok_if! { chan_io::transform_buffer_write(interp, chan_id, &text)?, Value::empty() }
+        let newline = if nonewline { "" } else { "\n" };
+        let text = format!("{}{}", msg, newline);
+        if chan_io::transform_buffer_write(interp, chan_id, &text)? {
+            return Ok(Value::empty());
+        }
 
         // X13/chan-16.13（oracle 缓冲律）：full-buffering 的 puts = 不尾随
         // flush（内容入 out_buf 待显式 flush/seek/read/close）；line/none
@@ -522,6 +596,31 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         Ok(Value::empty())
     }
+}
+
+/// 非 io 构建的通道缺失错误（与 chan_io::chan_not_found 同一 tclsh
+/// 消息与 ::errorCode 形状；那个助手在 io 特性下）。
+#[cfg(all(feature = "std", not(feature = "io")))]
+fn puts_chan_not_found(interp: &mut Interp, id: &str) -> Error {
+    super::list::set_error_code(interp, &ec::lookup_channel(&crate::value::tcl_quote(id)));
+    Error::runtime(
+        format!("can not find channel named \"{}\"", id),
+        crate::error::ErrorCode::Io,
+    )
+}
+
+/// 非 io 构建的通道方向错误（与 chan_io::not_opened 同形）。
+#[cfg(all(feature = "std", not(feature = "io")))]
+fn puts_not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
+    super::list::set_error_code(interp, ec::NONE);
+    Error::runtime(
+        format!(
+            "channel \"{}\" wasn't opened for {}",
+            id,
+            if reading { "reading" } else { "writing" }
+        ),
+        crate::error::ErrorCode::Io,
+    )
 }
 
 #[cfg(not(feature = "std"))]
@@ -534,25 +633,56 @@ pub fn cmd_puts(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 
 #[cfg(feature = "file")]
 pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if std::env::var_os("RTCL_X12_DBG").is_some()
+        && args.iter().any(|v| v.as_str().contains("parray"))
+    {
+        eprintln!(
+            "X12DBG source ns={} frame_ns={:?} file={}",
+            interp.syms.borrow().get(interp.current_namespace),
+            interp.frames.last().and_then(|f| f.ns.map(|id| interp
+                .syms
+                .borrow()
+                .get(id)
+                .to_string())),
+            args.last().map(|v| v.as_str()).unwrap_or("")
+        );
+    }
     // 9.1 旗标面（真实库生态依赖）：`source -nopkg file`（init.tcl 的
     // ::tcl::Pkg::source 绕过形）、`source -encoding name file`
     // （auto_mkindex 写进 tclIndex 的形）。-encoding 真解码：字节读 +
-    // 命名编码表转储（encoding::decode_checked；UTF-8 走严格
+    // 命名编码表转储（crate::encoding::decode_checked；UTF-8 走严格
     // 校验——oracle 对无效字节报错而非替换）。
     // tclCmdMZ.c TclNRSourceObjCmd（1181-1216）：objc<2||objc>4 →
     // WrongNumArgs "?-encoding encoding? fileName"；fileName 恒取
     // objv[objc-1]；objc==4 → objv[1] 必须 -encoding（TCL_EXACT），
     // objc==3 → objv[1] 必须 -nopkg；GetIndexFromObj 的坏词文案 =
     // bad option "X": must be -encoding|-nopkg（f2/X15 普查钉形）。
-    check! { args.len() < 2 || args.len() > 4, usage_err! { "source", 2, args.len(), "?-encoding encoding? fileName" } }
+    if args.len() < 2 || args.len() > 4 {
+        return Err(Error::wrong_args_with_usage(
+            "source",
+            2,
+            args.len(),
+            "?-encoding encoding? fileName",
+        ));
+    }
     let mut encoding: Option<String> = None;
     match args.len() {
         4 => {
-            check! { args[1].as_str() != "-encoding", rterr! { InvalidOp, "bad option \"{}\": must be -encoding", args[1].as_str() }, }
+            if args[1].as_str() != "-encoding" {
+                return Err(Error::runtime(
+                    format!("bad option \"{}\": must be -encoding", args[1].as_str()),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
             encoding = Some(args[2].as_str().to_string());
         }
         3 => {
-            check! { args[1].as_str() != "-nopkg", rterr! { InvalidOp, "bad option \"{}\": must be -nopkg", args[1].as_str() }, }
+            if args[1].as_str() != "-nopkg" {
+                return Err(Error::runtime(
+                    format!("bad option \"{}\": must be -nopkg", args[1].as_str()),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
         }
         _ => {}
     }
@@ -560,38 +690,75 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let zip_source = zipfs_path_of(interp, path);
     // zipfs 卷 = 已解码文本（挂载内容 UTF-8），-encoding 对其无意义——走文本面；
     // native 文件按编码字节读。
-    let contents = if let Some(zp) = &zip_source {
+    let contents = if let Some(enc) = &encoding {
+        if let Some(zp) = &zip_source {
+            match interp.zipfs.read_file(zp) {
+                Ok(b) => String::from_utf8_lossy(&b).to_string(),
+                Err(e) => {
+                    return Err(Error::runtime(
+                        format!("couldn't read file \"{}\": {}", path, e),
+                        crate::error::ErrorCode::Io,
+                    ))
+                }
+            }
+        } else {
+            if !crate::encoding::known(enc) {
+                super::list::set_error_code(interp, &ec::lookup_encoding(&enc));
+                return Err(Error::Msg(format!("unknown encoding \"{enc}\"")));
+            }
+            let bytes = match interp.host.host_fs.read_file_bytes(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Err(posix_error(
+                        interp,
+                        format!("couldn't read file \"{}\"", path),
+                        &e,
+                    ));
+                }
+            };
+            crate::encoding::decode_checked(&bytes, enc).map_err(|e| {
+                super::list::set_error_code(interp, &e.error_code());
+                Error::Msg(e.message())
+            })?
+        }
+    } else if let Some(zp) = &zip_source {
         match interp.zipfs.read_file(zp) {
             Ok(b) => String::from_utf8_lossy(&b).to_string(),
-            Err(e) => return Err(rterr! { Io, "couldn't read file \"{}\": {}", path, e }),
+            Err(e) => {
+                return Err(Error::runtime(
+                    format!("couldn't read file \"{}\": {}", path, e),
+                    crate::error::ErrorCode::Io,
+                ))
+            }
         }
-    } else if let Some(enc) = &encoding {
-        bail_msg_if! { !encoding::known(enc), interp, &ec::lookup_encoding(&enc), "unknown encoding \"{enc}\"" }
-        let bytes = match interp.host.host_fs.read_file_bytes(path) {
-            Ok(b) => b,
-            Err(e) => return Err(posix! { interp, &e, "couldn't read file \"{}\"", path }),
-        };
-        encoding::decode_checked(&bytes, enc).map_err(|e| {
-            set_ec(interp, &e.error_code());
-            Error::Msg(e.message())
-        })?
     } else {
-        let mut bytes = match interp.host.host_fs.read_file_bytes(path) {
-            Ok(b) => b,
-            Err(e) => return Err(posix! { interp, &e, "couldn't read file \"{}\"", path }),
-        };
-        // Tcl's source channel uses eofchar ^Z: truncate raw bytes
-        // before decoding so binary suffixes (zipfs images) do not
-        // poison the UTF-8 decoder.
-        if let Some(pos) = bytes.iter().position(|&b| b == 0x1a) {
-            bytes.truncate(pos);
-        }
-        match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(_) => {
-                return Err(
-                    rterr! { Io, "couldn't read file \"{}\": stream did not contain valid UTF-8", path },
-                );
+        match interp.host.host_fs.read_file_bytes(path) {
+            Ok(mut bytes) => {
+                // Tcl's source channel uses eofchar ^Z: truncate raw bytes
+                // before decoding so binary suffixes (zipfs images) do not
+                // poison the UTF-8 decoder.
+                if let Some(pos) = bytes.iter().position(|&b| b == 0x1a) {
+                    bytes.truncate(pos);
+                }
+                match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return Err(Error::runtime(
+                            format!(
+                                "couldn't read file \"{}\": stream did not contain valid UTF-8",
+                                path
+                            ),
+                            crate::error::ErrorCode::Io,
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(posix_error(
+                    interp,
+                    format!("couldn't read file \"{}\"", path),
+                    &e,
+                ));
             }
         }
     };
@@ -605,8 +772,10 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             l == "utf-8" || l == "utf8"
         }
     };
-    if let Some(rest) = contents.strip_prefix('\u{FEFF}').filter(|_| is_utf8) {
-        contents = rest.to_string();
+    if is_utf8 {
+        if let Some(rest) = contents.strip_prefix('\u{FEFF}') {
+            contents = rest.to_string();
+        }
     }
     // Tcl_FSEvalFileEx：通道 `-eofchar \x1A`（Bug 2040，所有平台）——
     // 脚本读到首个 ^Z 即止（source-6.2）。
@@ -662,7 +831,10 @@ pub fn cmd_source(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(not(feature = "file"))]
 pub fn cmd_source(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(rts! { InvalidOp, "source: not available without 'file' feature" })
+    Err(Error::runtime(
+        "source: not available without 'file' feature",
+        crate::error::ErrorCode::InvalidOp,
+    ))
 }
 
 // ---------- file ----------
@@ -672,25 +844,23 @@ pub fn cmd_source(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 /// 原权限失败（fCmd-20.1：mode 0 的子目录使 delete 报 EACCES）。
 /// 尽力而为：宿主非本地文件系统时 metadata 失败即跳过。
 #[cfg(feature = "file")]
-fn force_make_tree_writable(path: &str) {
+fn force_make_tree_writable(host: &dyn crate::host::HostFs, path: &str) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(md) = std::fs::symlink_metadata(path) else {
+        let Ok(st) = host.stat_full(path, false) else {
             return;
         };
-        let ft = md.file_type();
-        if ft.is_symlink() || !ft.is_dir() {
+        if st.is_link || !st.is_dir {
             return;
         }
-        let mode = md.permissions().mode();
+        let mode = st.mode as u32;
         if mode & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700));
+            let _ = host.chmod(path, mode | 0o700);
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (host, path);
     }
 }
 
@@ -705,33 +875,6 @@ fn force_make_tree_writable(path: &str) {
 ///   （EC 无）；exists/readable 等谓词 → 恒 false（谓词面自然成立）。
 fn path_has_nul(p: &str) -> bool {
     p.contains('\0')
-}
-
-/// Host filesystem service for `interp` (the data plane behind file/open).
-#[cfg(feature = "std")]
-pub(crate) fn hfs(interp: &Interp) -> &dyn crate::host::HostFs {
-    interp.host.host_fs.as_ref()
-}
-#[cfg(feature = "std")]
-pub(crate) fn hfs_mut(interp: &mut Interp) -> &mut dyn crate::host::HostFs {
-    interp.host.host_fs.as_mut()
-}
-
-/// Open a redirection target file (`>` truncates, `>>` appends).
-#[cfg(feature = "std")]
-pub(crate) fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
-    if append {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(spec)
-    } else {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(spec)
-    }
 }
 
 /// 归一串的单轮链接解析（tclPathObj.c TclGetNormalizedPath 对位，
@@ -763,16 +906,17 @@ fn resolve_links_once(host: &dyn crate::host::HostFs, norm: &str) -> Option<Stri
             i += 1;
             continue;
         }
-        let mut cand = if absolute {
-            "/".to_string()
+        let cand = if absolute {
+            format!("/{}", {
+                let mut v = cur.clone();
+                v.push(comp.to_string());
+                v.join("/")
+            })
         } else {
-            String::new()
+            let mut v = cur.clone();
+            v.push(comp.to_string());
+            v.join("/")
         };
-        cand.push_str(&cur.join("/"));
-        if !cur.is_empty() {
-            cand.push('/');
-        }
-        cand.push_str(comp);
         // 末分量不解析；仅中间分量命中符号链接 splice。
         let is_link = i + 1 < comps.len()
             && host
@@ -786,26 +930,26 @@ fn resolve_links_once(host: &dyn crate::host::HostFs, norm: &str) -> Option<Stri
         }
         let target = host.read_link(&cand).ok()?;
         changed = true;
-        let parts: Vec<String> = target
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
         if target.starts_with('/') {
-            cur = parts;
+            cur = target
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
         } else {
-            cur.extend(parts);
+            for t in target.split('/').filter(|s| !s.is_empty()) {
+                cur.push(t.to_string());
+            }
         }
         i += 1;
     }
     if !changed {
         return None;
     }
-    let joined = cur.join("/");
     Some(if absolute {
-        format!("/{joined}")
+        format!("/{}", cur.join("/"))
     } else {
-        joined
+        cur.join("/")
     })
 }
 
@@ -834,39 +978,18 @@ fn nul_efault(interp: &mut Interp, prefix: String) -> Error {
 /// FIFO 复制（tclUnixFCmd.c TclpCopyFile S_IFIFO：mkfifo 重建特殊文件，
 /// 不打开读——直接 open/read 会永久阻塞，是 unixFCmd.test 挂死根因）。
 #[cfg(all(feature = "file", unix))]
-fn copy_fifo(src_mode: u32, dst: &str) -> std::io::Result<()> {
-    extern "C" {
-        fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
-    }
-    let c = std::ffi::CString::new(dst.as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
-    let _ = std::fs::remove_file(dst);
-    let rc = unsafe { mkfifo(c.as_ptr(), src_mode & 0o7777) };
-    check! { rc != 0, std::io::Error::last_os_error() }
-    Ok(())
+fn copy_fifo(host: &dyn crate::host::HostFs, src_mode: u32, dst: &str) -> std::io::Result<()> {
+    host.make_fifo(dst, src_mode & 0o7777)
 }
 
 /// 复制一个符号链接（保留链接文本；目标可悬空）。
 #[cfg(feature = "file")]
-fn copy_one_symlink(target: &str, dst: &str) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, dst)?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(target, dst)?;
-        Ok(())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (target, dst);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "symbolic links are not supported",
-        ))
-    }
+fn copy_one_symlink(
+    host: &dyn crate::host::HostFs,
+    target: &str,
+    dst: &str,
+) -> std::io::Result<()> {
+    host.symlink(target, dst)
 }
 
 #[cfg(feature = "file")]
@@ -878,29 +1001,37 @@ fn copy_dir_recursive(
     src: &str,
     dst: &str,
 ) -> std::result::Result<(), (String, std::io::Error)> {
-    hfs_mut(interp)
+    interp
+        .host
+        .host_fs
         .mkdir(dst, false)
         .map_err(|e| (dst.to_string(), e))?;
-    let entries = hfs(interp)
+    let entries = interp
+        .host
+        .host_fs
         .list_dir(src)
         .map_err(|e| (src.to_string(), e))?;
     for name in entries {
         let s = format!("{}/{}", src.trim_end_matches('/'), name);
         let d = format!("{}/{}", dst.trim_end_matches('/'), name);
         if let Ok(link_target) = interp.host.host_fs.read_link(&s) {
-            copy_one_symlink(&link_target, &d).map_err(|e| (d, e))?;
-        } else if hfs(interp)
+            copy_one_symlink(interp.host.host_fs.as_ref(), &link_target, &d).map_err(|e| (d, e))?;
+        } else if interp
+            .host
+            .host_fs
             .stat_full(&s, false)
             .map(|st| st.mode & 0o170000 == 0o010000)
             .unwrap_or(false)
         {
             #[cfg(unix)]
             {
-                let mode = hfs(interp)
+                let mode = interp
+                    .host
+                    .host_fs
                     .stat_full(&s, false)
                     .map(|st| st.mode as u32)
                     .unwrap_or(0o644);
-                copy_fifo(mode, &d).map_err(|e| (d, e))?;
+                copy_fifo(interp.host.host_fs.as_ref(), mode, &d).map_err(|e| (d, e))?;
             }
         } else if interp.host.host_fs.is_dir(&s) {
             copy_dir_recursive(interp, &s, &d)?;
@@ -964,14 +1095,6 @@ fn tcl_win_root(path: &str) -> (TclPathType, String, usize) {
     let n = b.len();
     let mut p = 0usize;
     let mut extended = 0u8;
-    let ext_prefix = |ext: u8| match ext {
-        2 => "//?/UNC/",
-        1 => "//?/",
-        _ => "",
-    };
-    let is_ext = |p: usize, pat: &[u8]| {
-        p + pat.len() < n && &b[p..p + pat.len()] == pat && tcl_is_win_sep(b[p + pat.len()])
-    };
     if n >= 4
         && tcl_is_win_sep(b[0])
         && tcl_is_win_sep(b[1])
@@ -980,47 +1103,70 @@ fn tcl_win_root(path: &str) -> (TclPathType, String, usize) {
     {
         extended = 1;
         p = 4;
-        if is_ext(p, b"UNC") {
+        if n >= p + 4
+            && b[p] == b'U'
+            && b[p + 1] == b'N'
+            && b[p + 2] == b'C'
+            && tcl_is_win_sep(b[p + 3])
+        {
             extended = 2;
             p += 4;
         }
     }
-    let scan = |mut i: usize, sep: bool| {
-        while i < n && tcl_is_win_sep(b[i]) == sep {
-            i += 1;
+    let ext_prefix = |ext: u8| -> String {
+        match ext {
+            2 => "//?/UNC/".to_string(),
+            1 => "//?/".to_string(),
+            _ => String::new(),
         }
-        i
-    };
-    let volrel = |end: usize| {
-        (
-            TclPathType::VolumeRelative,
-            format!("{}/", ext_prefix(extended)),
-            end,
-        )
     };
     if p < n && tcl_is_win_sep(b[p]) {
         if !(p + 1 < n && tcl_is_win_sep(b[p + 1])) {
-            return volrel(p + 1);
+            return (
+                TclPathType::VolumeRelative,
+                format!("{}/", ext_prefix(extended)),
+                p + 1,
+            );
         }
-        let host_start = scan(p + 2, true);
-        let host_end = scan(host_start, false);
-        if host_end >= n || host_end + 1 >= n {
-            return volrel((p + 2).min(n));
+        let mut host = p + 2;
+        while host < n && tcl_is_win_sep(b[host]) {
+            host += 1;
         }
-        let share_start = scan(host_end, true);
-        let share_end = scan(share_start, false);
-        if share_end == share_start {
-            return volrel((p + 2).min(n));
+        let host_start = host;
+        while host < n && !tcl_is_win_sep(b[host]) {
+            host += 1;
         }
-        let tail = scan(share_end, true);
+        if host >= n || host + 1 >= n {
+            return (
+                TclPathType::VolumeRelative,
+                format!("{}/", ext_prefix(extended)),
+                (p + 2).min(n),
+            );
+        }
+        let host_str = &path[host_start..host];
+        let mut share = host;
+        while share < n && tcl_is_win_sep(b[share]) {
+            share += 1;
+        }
+        let share_start = share;
+        while share < n && !tcl_is_win_sep(b[share]) {
+            share += 1;
+        }
+        if share == share_start {
+            return (
+                TclPathType::VolumeRelative,
+                format!("{}/", ext_prefix(extended)),
+                (p + 2).min(n),
+            );
+        }
+        let share_str = &path[share_start..share];
+        let mut tail = share;
+        while tail < n && tcl_is_win_sep(b[tail]) {
+            tail += 1;
+        }
         return (
             TclPathType::Absolute,
-            format!(
-                "{}//{}/{}",
-                ext_prefix(extended),
-                &path[host_start..host_end],
-                &path[share_start..share_end]
-            ),
+            format!("{}//{}/{}", ext_prefix(extended), host_str, share_str),
             tail,
         );
     }
@@ -1029,33 +1175,33 @@ fn tcl_win_root(path: &str) -> (TclPathType, String, usize) {
         if p + 2 >= n || !tcl_is_win_sep(b[p + 2]) {
             return (TclPathType::VolumeRelative, drive.to_string(), p + 2);
         }
-        return (
-            TclPathType::Absolute,
-            format!("{}/", drive),
-            scan(p + 3, true),
-        );
+        let mut tail = p + 3;
+        while tail < n && tcl_is_win_sep(b[tail]) {
+            tail += 1;
+        }
+        return (TclPathType::Absolute, format!("{}/", drive), tail);
     }
     // Windows device names (com1..9, lpt1..9, con, prn, nul, aux).
-    let rb = &b[p..];
-    let dev4 = rb.len() >= 4
-        && ((rb[..3].eq_ignore_ascii_case(b"com") || rb[..3].eq_ignore_ascii_case(b"lpt"))
-            && (b'1'..=b'9').contains(&rb[3]));
-    let device_len = if dev4 && rb.len() == 4 {
-        Some(4)
-    } else if dev4 && rb.len() == 5 && rb[4] == b':' {
-        Some(5)
-    } else if rb.len() == 3
-        && (rb.eq_ignore_ascii_case(b"con")
-            || rb.eq_ignore_ascii_case(b"prn")
-            || rb.eq_ignore_ascii_case(b"nul")
-            || rb.eq_ignore_ascii_case(b"aux"))
+    let rest = &path[p..];
+    let rb = rest.as_bytes();
+    let lower: Vec<u8> = rb.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let device_len = if lower.len() >= 4
+        && ((&lower[..3] == b"com" || &lower[..3] == b"lpt") && (b'1'..=b'9').contains(&lower[3]))
     {
+        if lower.len() == 4 {
+            Some(4)
+        } else if lower.get(4) == Some(&b':') && lower.len() == 5 {
+            Some(5)
+        } else {
+            None
+        }
+    } else if lower == b"con" || lower == b"prn" || lower == b"nul" || lower == b"aux" {
         Some(3)
     } else {
         None
     };
     if let Some(dl) = device_len {
-        return (TclPathType::Absolute, path[p..p + dl].to_string(), p + dl);
+        return (TclPathType::Absolute, rest[..dl].to_string(), p + dl);
     }
     (TclPathType::Relative, String::new(), p)
 }
@@ -1075,21 +1221,6 @@ fn tcl_zipfs_volume_root(path: &str) -> Option<(TclPathType, String, usize)> {
     }
 }
 
-/// Byte offset after a POSIX root (`/`, `//name`, or `//`); 0 if relative.
-fn tcl_posix_root_len(b: &[u8]) -> usize {
-    if b.first() != Some(&b'/') {
-        return 0;
-    }
-    let mut p = 1usize;
-    if p < b.len() && b[p] == b'/' && p + 1 < b.len() && b[p + 1] != b'/' {
-        p += 2;
-        while p < b.len() && b[p] != b'/' {
-            p += 1;
-        }
-    }
-    p
-}
-
 /// TclpGetNativePathType + root string/tail offset for joining and splitting.
 fn tcl_path_type_root(path: &str, win: bool) -> (TclPathType, String, usize) {
     if let Some(z) = tcl_zipfs_volume_root(path) {
@@ -1098,8 +1229,15 @@ fn tcl_path_type_root(path: &str, win: bool) -> (TclPathType, String, usize) {
     if win {
         return tcl_win_root(path);
     }
-    let p = tcl_posix_root_len(path.as_bytes());
-    if p > 0 {
+    let b = path.as_bytes();
+    if b.first() == Some(&b'/') {
+        let mut p = 1usize;
+        if p < b.len() && b[p] == b'/' && p + 1 < b.len() && b[p + 1] != b'/' {
+            p += 2;
+            while p < b.len() && b[p] != b'/' {
+                p += 1;
+            }
+        }
         (TclPathType::Absolute, path[..p].to_string(), p)
     } else {
         (TclPathType::Relative, String::new(), 0)
@@ -1132,20 +1270,30 @@ fn tcl_split_path(path: &str, win: bool) -> Vec<String> {
     }
     if !win {
         let b = path.as_bytes();
-        let mut p = tcl_posix_root_len(b);
-        if p > 0 {
+        let mut p = 0usize;
+        if b.first() == Some(&b'/') {
+            p = 1;
+            if p < b.len() && b[p] == b'/' && p + 1 < b.len() && b[p + 1] != b'/' {
+                p += 2;
+                while p < b.len() && b[p] != b'/' {
+                    p += 1;
+                }
+            }
             out.push(path[..p].to_string());
             while p < b.len() && b[p] == b'/' {
                 p += 1;
             }
         }
-        while p < b.len() {
+        loop {
             let start = p;
             while p < b.len() && b[p] != b'/' {
                 p += 1;
             }
             if p > start {
                 out.push(path[start..p].to_string());
+            }
+            if p >= b.len() {
+                break;
             }
             p += 1;
         }
@@ -1198,26 +1346,48 @@ fn tcl_native_join_path(prefix: &mut String, joining: &str, win: bool) {
     if p.is_empty() {
         return;
     }
-    let is_sep = |c: char| c == '/' || (win && c == '\\');
-    let prefix_has_sep = prefix.ends_with('/')
-        || (win && (prefix.ends_with('\\') || prefix.ends_with(':')))
-        || (prefix == "//zipfs:" && !win);
-    if !prefix.is_empty() && !prefix_has_sep {
-        prefix.push('/');
-    }
-    let mut needs_sep = false;
-    let mut it = p.chars().peekable();
-    while let Some(ch) = it.next() {
-        if is_sep(ch) {
-            while it.peek().copied().is_some_and(is_sep) {
-                it.next();
+    if !win {
+        if !prefix.is_empty() && !prefix.ends_with('/') && prefix != "//zipfs:" {
+            prefix.push('/');
+        }
+        let mut needs_sep = false;
+        let mut it = p.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '/' {
+                while it.peek() == Some(&'/') {
+                    it.next();
+                }
+                if it.peek().is_some() && needs_sep {
+                    prefix.push('/');
+                }
+            } else {
+                prefix.push(ch);
+                needs_sep = true;
             }
-            if it.peek().is_some() && needs_sep {
-                prefix.push('/');
+        }
+    } else {
+        if !prefix.is_empty()
+            && !prefix.ends_with('/')
+            && !prefix.ends_with('\\')
+            && !prefix.ends_with(':')
+            && prefix != "//zipfs:"
+        {
+            prefix.push('/');
+        }
+        let mut needs_sep = false;
+        let mut it = p.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '/' || ch == '\\' {
+                while matches!(it.peek(), Some('/') | Some('\\')) {
+                    it.next();
+                }
+                if it.peek().is_some() && needs_sep {
+                    prefix.push('/');
+                }
+            } else {
+                prefix.push(ch);
+                needs_sep = true;
             }
-        } else {
-            prefix.push(ch);
-            needs_sep = true;
         }
     }
 }
@@ -1233,7 +1403,9 @@ fn tcl_join_path(parts: &[String], win: bool) -> String {
             res = Some(root);
         }
         let tail = &elt[tail_start.min(elt.len())..];
-        continue_if! { tail.is_empty() }
+        if tail.is_empty() {
+            continue;
+        }
         if res.is_none() {
             res = Some(String::new());
         }
@@ -1307,11 +1479,13 @@ pub(crate) fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
     None
 }
 
-fn zipfs_stat(interp: &mut Interp, zp: &str, path: &str) -> Result<crate::zipfs::ZipStat> {
+/// Effective current directory (virtual zipfs cwd if set, else native).
+#[allow(dead_code)]
+pub(crate) fn effective_cwd(interp: &Interp) -> String {
     interp
-        .zipfs
-        .stat(zp)
-        .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))
+        .zip_cwd
+        .clone()
+        .unwrap_or_else(|| interp.host.host_fs.pwd())
 }
 
 fn zipfs_enoent(interp: &mut Interp, prefix: impl Into<String>) -> Error {
@@ -1322,8 +1496,12 @@ fn zipfs_enoent(interp: &mut Interp, prefix: impl Into<String>) -> Error {
     )
 }
 
-fn zipfs_unsupported_op(_interp: &mut Interp, prefix: impl Into<String>) -> Error {
-    rterr! { Io, "{}: operation not supported", prefix.into() }
+fn zipfs_unsupported_op(interp: &mut Interp, prefix: impl Into<String>) -> Error {
+    let _ = interp;
+    Error::runtime(
+        format!("{}: operation not supported", prefix.into()),
+        crate::error::ErrorCode::Io,
+    )
 }
 
 fn zipfs_attr_value(st: &crate::zipfs::ZipStat, which: usize) -> Value {
@@ -1354,10 +1532,18 @@ fn zipfs_file_attributes(
         "-permissions",
         "-crc",
     ];
-    check! { rest.len() >= 2, rts! { Generic, "unsupported operation" } }
+    if rest.len() >= 2 {
+        return Err(Error::runtime(
+            "unsupported operation",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
     let st = interp.zipfs.stat(zpath).ok_or_else(|| {
         let _ = raw_path;
-        rts! { Io, "file not found: no such file or directory" }
+        Error::runtime(
+            "file not found: no such file or directory",
+            crate::error::ErrorCode::Io,
+        )
     })?;
     if rest.is_empty() {
         let mut out: Vec<Value> = Vec::new();
@@ -1368,17 +1554,42 @@ fn zipfs_file_attributes(
         return Ok(Value::from_list(&out));
     }
     let word = rest[0].as_str();
-    let pos = match resolve_prefix(&ATTRS, word) {
-        Ok(a) => ATTRS.iter().position(|x| *x == a).unwrap(),
-        Err(()) => {
-            let ambiguous = ATTRS.iter().filter(|a| a.starts_with(word)).count() > 1;
-            let kind = if ambiguous { "ambiguous" } else { "bad" };
-            return Err(
-                rterr! { InvalidOp, "{} option \"{}\": must be -group, -owner, -permissions, -uncompsize, -compsize, -offset, -mount, -archive, or -crc", kind, word },
-            );
+    let exact = ATTRS.iter().position(|a| *a == word);
+    let pos = match exact {
+        Some(i) => i,
+        None => {
+            let hits: Vec<usize> = ATTRS
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.starts_with(word))
+                .map(|(i, _)| i)
+                .collect();
+            match hits.as_slice() {
+                [i] => *i,
+                _ => {
+                    let kind = if hits.len() > 1 { "ambiguous" } else { "bad" };
+                    return Err(Error::runtime(
+                        format!(
+                            "{} option \"{}\": must be -group, -owner, -permissions, -uncompsize, -compsize, -offset, -mount, -archive, or -crc",
+                            kind, word
+                        ),
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+            }
         }
     };
     Ok(zipfs_attr_value(&st, pos))
+}
+
+fn zipfs_mkdir(interp: &mut Interp, p: &str, zp: &str) -> Result<()> {
+    if interp.zipfs.is_dir(zp) {
+        return Ok(());
+    }
+    Err(zipfs_unsupported_op(
+        interp,
+        format!("can't create directory \"{}\"", p),
+    ))
 }
 
 fn zipfs_copy_into(
@@ -1393,29 +1604,67 @@ fn zipfs_copy_into(
         (None, Some(dzp)) => {
             let src_is_dir = interp.host.host_fs.is_dir(src);
             if src_is_dir {
-                bail_if! { interp.zipfs.exists(dzp) && !force, interp, ec::POSIX_EEXIST_FILE_EXISTS, Generic, "error copying \"{}\" to \"{}\": file exists", src, dst }
-                return Err(zipfs_unsup! { interp, "can't create directory \"{}\"", dst });
+                if interp.zipfs.exists(dzp) && !force {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!("can't create directory \"{}\"", dst),
+                ));
             }
             if interp.zipfs.exists(dzp) {
-                bail_if! { !force, interp, ec::POSIX_EEXIST_FILE_EXISTS, Generic, "error copying \"{}\" to \"{}\": file exists", src, dst }
-                check! { interp.zipfs.is_dir(dzp), zipfs_unsup! { interp, "can't overwrite directory \"{}\" with file \"{}\"", dst, src } }
-                let bytes = interp.host.host_fs.read_file_bytes(src).map_err(|e| {
-                    posix! { interp, &e, "error copying \"{}\"", src }
-                })?;
+                if !force {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                if interp.zipfs.is_dir(dzp) {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!(
+                            "can't overwrite directory \"{}\" with file \"{}\"",
+                            dst, src
+                        ),
+                    ));
+                }
+                let bytes =
+                    interp.host.host_fs.read_file_bytes(src).map_err(|e| {
+                        posix_error(interp, format!("error copying \"{}\"", src), &e)
+                    })?;
                 interp
                     .zipfs
                     .overwrite_entry(dzp, bytes)
-                    .map_err(|e| rts! { Io, e })?;
+                    .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))?;
                 return Ok(());
             }
-            Err(zipfs_unsup! { interp, "error copying \"{}\" to \"{}\"", src, dst })
+            Err(zipfs_unsupported_op(
+                interp,
+                format!("error copying \"{}\" to \"{}\"", src, dst),
+            ))
         }
         (Some(szp), None) => {
-            let_some_or!(st = interp.zipfs.stat(szp), Err(zipfs_enoent(interp, format!("error copying \"{}\"", src))););
-            bail_if! { !force && interp.host.host_fs.exists(dst), interp, ec::POSIX_EEXIST_FILE_EXISTS, Generic, "error copying \"{}\" to \"{}\": file exists", src, dst }
+            let Some(st) = interp.zipfs.stat(szp) else {
+                return Err(zipfs_enoent(interp, format!("error copying \"{}\"", src)));
+            };
+            if !force && interp.host.host_fs.exists(dst) {
+                super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                return Err(Error::runtime(
+                    format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
             if st.is_dir {
-                std::fs::create_dir_all(dst)
-                    .map_err(|e| posix! { interp, &e, "error copying \"{}\"", src })?;
+                interp
+                    .host
+                    .host_fs
+                    .mkdir(dst, true)
+                    .map_err(|e| posix_error(interp, format!("error copying \"{}\"", src), &e))?;
                 let prefix = if szp == "//zipfs:/" {
                     szp.to_string()
                 } else {
@@ -1425,31 +1674,53 @@ fn zipfs_copy_into(
                     let rel = name.strip_prefix(&prefix).unwrap_or(&name);
                     let target = format!("{}/{}", dst.trim_end_matches('/'), rel);
                     if is_dir {
-                        let _ = std::fs::create_dir_all(&target);
+                        let _ = interp.host.host_fs.mkdir(&target, true);
                     } else {
                         if let Some(parent) = std::path::Path::new(&target).parent() {
-                            let _ = std::fs::create_dir_all(parent);
+                            let _ = interp.host.host_fs.mkdir(&parent.to_string_lossy(), true);
                         }
-                        let bytes = interp
-                            .zipfs
-                            .read_file(&name)
-                            .map_err(|e| rterr! { Io, "error copying \"{}\": {}", name, e })?;
-                        std::fs::write(&target, bytes).map_err(|e| {
-                            posix! { interp, &e, "error copying \"{}\" to \"{}\"", src, dst }
+                        let bytes = interp.zipfs.read_file(&name).map_err(|e| {
+                            Error::runtime(
+                                format!("error copying \"{}\": {}", name, e),
+                                crate::error::ErrorCode::Io,
+                            )
                         })?;
+                        interp
+                            .host
+                            .host_fs
+                            .write_file_bytes(&target, &bytes)
+                            .map_err(|e| {
+                                posix_error(
+                                    interp,
+                                    format!("error copying \"{}\" to \"{}\"", src, dst),
+                                    &e,
+                                )
+                            })?;
                     }
                 }
                 return Ok(());
             }
-            let bytes = interp.zipfs.read_file(szp).map_err(|e| rts! { Io, e })?;
-            std::fs::write(dst, bytes).map_err(|e| {
-                posix! { interp, &e, "error copying \"{}\" to \"{}\"", src, dst }
-            })?;
+            let bytes = interp
+                .zipfs
+                .read_file(szp)
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))?;
+            interp
+                .host
+                .host_fs
+                .write_file_bytes(dst, &bytes)
+                .map_err(|e| {
+                    posix_error(
+                        interp,
+                        format!("error copying \"{}\" to \"{}\"", src, dst),
+                        &e,
+                    )
+                })?;
             Ok(())
         }
-        (Some(_), Some(_)) => {
-            Err(zipfs_unsup! { interp, "error copying \"{}\" to \"{}\"", src, dst })
-        }
+        (Some(_), Some(_)) => Err(zipfs_unsupported_op(
+            interp,
+            format!("error copying \"{}\" to \"{}\"", src, dst),
+        )),
         (None, None) => Ok(()),
     }
 }
@@ -1502,7 +1773,9 @@ pub(crate) fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
     let mut norm = raw.clone();
     if !norm.starts_with("//") {
         for _ in 0..16 {
-            let_some_break!(resolved = resolve_links_once(interp.host.host_fs.as_ref(), &norm));
+            let Some(resolved) = resolve_links_once(interp.host.host_fs.as_ref(), &norm) else {
+                break;
+            };
             norm = resolved;
         }
     }
@@ -1512,208 +1785,88 @@ pub(crate) fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
 }
 
 #[cfg(feature = "file")]
-fn file_multi_setup(
-    interp: &mut Interp,
-    args: &[Value],
-    copying: bool,
-) -> Result<(bool, usize, usize, bool)> {
-    let (force, start) = file_force_options(interp, args, true)?;
-    let nsources = args.len().saturating_sub(start + 1);
-    let (name, usage) = if copying {
-        (
-            "file copy",
-            "?-option value ...? source ?source ...? target",
-        )
-    } else {
-        (
-            "file rename",
-            "?-option value ...? source ?source ...? target",
-        )
-    };
-    check! { nsources < 1, usage_err! { name, 3, args.len(), usage } }
-    let given = args[args.len() - 1].as_str();
-    let target_is_dir = if copying {
-        match zipfs_path_of(interp, given) {
-            Some(gz) => interp.zipfs.is_dir(&gz),
-            None => interp.host.host_fs.is_dir(given),
-        }
-    } else {
-        interp.host.host_fs.is_dir(given)
-    };
-    check! { nsources > 1 && !target_is_dir, msgerr! { "error {}: target \"{}\" is not a directory", if copying {"copying"} else {"renaming"}, given } }
-    Ok((force, start, nsources, target_is_dir))
-}
-
-#[cfg(feature = "file")]
-fn rename_host_one(interp: &mut Interp, src: &str, dst: &str, force: bool) -> Result<()> {
-    check! { path_has_nul(src), nul_err! { interp, "error renaming \"{}\"", src } }
-    if let Err(e) = interp.host.host_fs.stat_full(src, false) {
-        return Err(posix! { interp, &e, "error renaming \"{}\"", src });
-    }
-    check! { path_has_nul(dst), nul_err! { interp, "error renaming \"{}\" to \"{}\"", src, dst } }
-    check_overwrite(interp, "renaming", src, dst, force)?;
-    if let Err(e) = interp.host.host_fs.rename(src, dst) {
-        let code = e.raw_os_error();
-        if code == Some(libc_exdev()) {
-            if interp.host.host_fs.is_dir(src) {
-                copy_dir_recursive(interp, src, dst)
-                    .map_err(|(f, e2)| copy_rename_error(interp, "renaming", src, dst, &f, &e2))?;
-            } else {
-                hfs_mut(interp)
-                    .copy(src, dst)
-                    .map_err(|e2| copy_rename_error(interp, "renaming", src, dst, dst, &e2))?;
-            }
-            hfs_mut(interp)
-                .delete(src)
-                .map_err(|e2| posix! { interp, &e2, "error deleting \"{}\"", src })?;
-        } else if code == Some(22) {
-            bail! { interp, ec::NONE, Generic, "error renaming \"{}\" to \"{}\": trying to rename a volume or move a directory into itself", src, dst }
-        } else {
-            return Err(posix! { interp, &e, "error renaming \"{}\" to \"{}\"", src, dst });
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "file")]
-fn copy_host_one(interp: &mut Interp, src: &str, dst: &str, force: bool) -> Result<()> {
-    check! { path_has_nul(src), nul_err! { interp, "error copying \"{}\"", src } }
-    check! { path_has_nul(dst), nul_err! { interp, "error copying \"{}\" to \"{}\"", src, dst } }
-    let src_stat = hfs(interp)
-        .stat_full(src, false)
-        .map_err(|e| posix! { interp, &e, "error copying \"{}\"", src })?;
-    #[cfg(not(unix))]
-    let _ = &src_stat;
-    if let Ok(link_target) = interp.host.host_fs.read_link(src) {
-        if force && interp.host.host_fs.exists(dst) {
-            let _ = interp.host.host_fs.delete(dst);
-        }
-        copy_one_symlink(&link_target, dst)
-            .map_err(|e| copy_rename_error(interp, "copying", src, dst, dst, &e))?;
-        return Ok(());
-    }
-    #[cfg(unix)]
-    if src_stat.mode & 0o170000 == 0o010000 {
-        copy_fifo(src_stat.mode as u32, dst)
-            .map_err(|e| copy_rename_error(interp, "copying", src, dst, dst, &e))?;
-        return Ok(());
-    }
-    check_overwrite(interp, "copying", src, dst, force)?;
-    if interp.host.host_fs.is_dir(src) {
-        copy_dir_recursive(interp, src, dst)
-            .map_err(|(f, e)| copy_rename_error(interp, "copying", src, dst, &f, &e))?;
-    } else {
-        hfs_mut(interp)
-            .copy(src, dst)
-            .map_err(|e| posix! { interp, &e, "error copying \"{}\" to \"{}\"", src, dst })?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "file")]
-struct FileSubMeta {
-    name: &'static str,
-    usage: &'static str,
-    min: usize,
-    max: usize,
-    safe: bool,
-}
-
-#[cfg(feature = "file")]
-struct FileSubTable {
-    names: Vec<&'static str>,
-    metas: Vec<FileSubMeta>,
-}
-
-/// Parse the declarative file subcommand metadata (one TSV row per command).
-#[cfg(feature = "file")]
-fn file_subs() -> &'static FileSubTable {
-    static TABLE: std::sync::OnceLock<FileSubTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut names = Vec::new();
-        let mut metas = Vec::new();
-        for line in include_str!("data/file_subcmds.txt").lines() {
-            let mut f = line.split('\t');
-            let (Some(name), Some(usage), Some(min), Some(max), Some(safe)) =
-                (f.next(), f.next(), f.next(), f.next(), f.next())
-            else {
-                continue;
-            };
-            let (Ok(min), Ok(max)) = (min.parse(), max.parse()) else {
-                continue;
-            };
-            names.push(name);
-            metas.push(FileSubMeta {
-                name,
-                usage,
-                min,
-                max,
-                safe: safe == "1",
-            });
-        }
-        FileSubTable { names, metas }
-    })
-}
-
-#[cfg(feature = "file")]
-fn file_transfer_one(
-    interp: &mut Interp,
-    copying: bool,
-    force: bool,
-    src: &str,
-    dst: &str,
-) -> Result<()> {
-    if copying {
-        let (src_zip, dst_zip) = (zipfs_path_of(interp, src), zipfs_path_of(interp, dst));
-        if src_zip.is_some() || dst_zip.is_some() {
-            zipfs_copy_into(
-                interp,
-                force,
-                src,
-                src_zip.as_deref(),
-                dst,
-                dst_zip.as_deref(),
-            )
-        } else {
-            copy_host_one(interp, src, dst, force)
-        }
-    } else {
-        check! { zipfs_path_of(interp, src).is_some() || zipfs_path_of(interp, dst).is_some(), zipfs_unsup! { interp, "error renaming \"{}\" to \"{}\"", src, dst } }
-        rename_host_one(interp, src, dst, force)
-    }
-}
-
-#[cfg(feature = "file")]
-fn file_head(args: &[Value], sub: &str) -> String {
-    let invoked = args[0].as_str();
-    if invoked.ends_with(&format!("::{sub}")) {
-        invoked.to_string()
-    } else {
-        format!("file {sub}")
-    }
-}
-
-#[cfg(feature = "file")]
 pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() < 2, usage_err! { "file", 2, args.len(), "subcommand ?arg ...?" } }
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            "file",
+            2,
+            args.len(),
+            "subcommand ?arg ...?",
+        ));
+    }
 
     let subcmd = args[1].as_str();
 
     // 9.1 ensemble 语义：exact 命中优先，否则**唯一前缀缩写**（`file
     // isdir` → isdirectory——tcltest.tcl 等真实库脚本依赖缩写形；oracle
     // 坏词消息同形 `unknown or ambiguous subcommand ...`）。
-    let subs = file_subs();
-    let file_subcmds = subs.names.as_slice();
-
-    let subcmd = match resolve_prefix(file_subcmds, subcmd) {
-        Ok(s) => s,
-        Err(()) => {
-            return Err(
-                rterr! { InvalidOp, "unknown or ambiguous subcommand \"{subcmd}\": must be {}", must_be_list(file_subcmds) },
-            );
+    const FILE_SUBCMDS: &[&str] = &[
+        "atime",
+        "attributes",
+        "channels",
+        "copy",
+        "delete",
+        "dirname",
+        "executable",
+        "exists",
+        "extension",
+        "home",
+        "isdirectory",
+        "isfile",
+        "join",
+        "link",
+        "lstat",
+        "mkdir",
+        "mtime",
+        "nativename",
+        "normalize",
+        "owned",
+        "pathtype",
+        "readable",
+        "readlink",
+        "rename",
+        "rootname",
+        "separator",
+        "size",
+        "split",
+        "stat",
+        "system",
+        "tail",
+        "tempdir",
+        "tempfile",
+        "tildeexpand",
+        "type",
+        "volumes",
+        "writable",
+    ];
+    let subcmd_expanded: String;
+    let subcmd: &str = if FILE_SUBCMDS.contains(&subcmd) {
+        subcmd
+    } else {
+        let hits: Vec<&str> = FILE_SUBCMDS
+            .iter()
+            .filter(|s| s.starts_with(subcmd))
+            .copied()
+            .collect();
+        match hits.as_slice() {
+            [one] => {
+                subcmd_expanded = (*one).to_string();
+                &subcmd_expanded
+            }
+            _ => {
+                let mut names = FILE_SUBCMDS.to_vec();
+                names.sort_unstable();
+                let last = names.pop().unwrap_or_default();
+                return Err(Error::runtime(
+                    format!(
+                        "unknown or ambiguous subcommand \"{subcmd}\": must be {}",
+                        format!("{}, or {}", names.join(", "), last)
+                    ),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
         }
     };
-    let meta = subs.metas.iter().find(|m| m.name == subcmd).unwrap();
 
     let path_win = interp.virtual_platform_windows;
 
@@ -1724,14 +1877,55 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // rootname/extension → AliasFileSubcommand；oracle 的 ensemble 表经
     // 可见键路由，覆写键放行）。make_safe 的 tcl::file::<sub> backstop
     // 键 + 本检查 = 同一机制面。
-    if interp.sub.is_safe && !meta.safe {
+    if interp.sub.is_safe
+        && matches!(
+            subcmd,
+            "atime"
+                | "attributes"
+                | "copy"
+                | "delete"
+                | "dirname"
+                | "executable"
+                | "exists"
+                | "extension"
+                | "home"
+                | "isdirectory"
+                | "isfile"
+                | "link"
+                | "lstat"
+                | "mtime"
+                | "mkdir"
+                | "nativename"
+                | "normalize"
+                | "owned"
+                | "readable"
+                | "readlink"
+                | "rename"
+                | "rootname"
+                | "size"
+                | "stat"
+                | "tail"
+                | "tempdir"
+                | "tempfile"
+                | "tildeexpand"
+                | "type"
+                | "volumes"
+                | "writable"
+        )
+    {
         let key = format!("tcl::file::{subcmd}");
         // safe.tcl InterpInit 的覆写键带前导 `::`（::tcl::file::dirname）。
         let overridden = interp.sub.cross_aliases.contains_key(&key)
             || interp.aliases.contains_key(&key)
             || interp.sub.cross_aliases.contains_key(&format!("::{key}"))
             || interp.aliases.contains_key(&format!("::{key}"));
-        bail_if! { !overridden, interp, ec::TCL_SAFE_SUBCOMMAND, Generic, "not allowed to invoke subcommand {subcmd} of file" }
+        if !overridden {
+            super::list::set_error_code(interp, ec::TCL_SAFE_SUBCOMMAND);
+            return Err(Error::runtime(
+                format!("not allowed to invoke subcommand {subcmd} of file"),
+                crate::error::ErrorCode::Generic,
+            ));
+        }
     }
 
     // Subcommands that need no path argument
@@ -1744,38 +1938,134 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 用法文本独立于通用路径检查。
         "attributes" => return file_attributes(interp, args),
         "tildeexpand" => {
-            check! { args.len() != 3, usage_err! { "file tildeexpand", 3, args.len(), "path" } }
+            if args.len() != 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "file tildeexpand",
+                    3,
+                    args.len(),
+                    "path",
+                ));
+            }
             return file_tildeexpand(interp, args[2].as_str());
         }
         "home" => {
-            let user = match args.get(2) {
-                None => None,
-                Some(v) if args.len() == 3 => Some(v.as_str()),
-                Some(_) => return Err(usage_err! { "file home", 2, args.len(), "?user?" }),
+            let user = match args.len() {
+                2 => None,
+                3 => Some(args[2].as_str()),
+                _ => {
+                    return Err(Error::wrong_args_with_usage(
+                        "file home",
+                        2,
+                        args.len(),
+                        "?user?",
+                    ))
+                }
             };
             return user_home_dir(interp, user).map(|h| Value::from_str(&h));
         }
         // Nothing named is nothing to delete (tclsh: no error).
         "delete" if args.len() == 2 => return Ok(Value::empty()),
         "rename" | "copy" if args.len() == 2 => {
-            return Err(
-                usage_err! { if args[0] .as_str() .ends_with(&format!("::{}", args[1].as_str())) {args[0].as_str().to_string()} else {format!("file {}", args[1].as_str())}, 3, args.len(), "?-option value ...? source ?source ...? target" },
-            );
+            return Err(Error::wrong_args_with_usage(
+                // usage 头：拆分调用名逐字（::tcl::file::<sub> 形）；
+                // 顶层 = "file <sub>"。
+                if args[0]
+                    .as_str()
+                    .ends_with(&format!("::{}", args[1].as_str()))
+                {
+                    args[0].as_str().to_string()
+                } else {
+                    format!("file {}", args[1].as_str())
+                },
+                3,
+                args.len(),
+                "?-option value ...? source ?source ...? target",
+            ));
         }
         "volumes" => {
-            check! { args.len() != 2, usage_err! { "file volumes", 2, args.len(), "" } }
-            let mut vols = vec![Value::from_str("//zipfs:/")];
+            if args.len() != 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "file volumes",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
             #[cfg(unix)]
-            vols.push(Value::from_str("/"));
+            let vols = {
+                let mut vols = vec![Value::from_str("//zipfs:/")];
+                vols.push(Value::from_str("/"));
+                vols
+            };
+            #[cfg(not(unix))]
+            let vols = vec![Value::from_str("//zipfs:/")];
             return Ok(Value::from_list(&vols));
         }
         _ => {}
     }
 
-    // Per-sub usage and arity come from the data table; a max of 0 means
-    // unlimited.  `file mkdir` allows zero paths (silent success).
-    if args.len() < meta.min || (meta.max != 0 && args.len() > meta.max) {
-        return Err(usage_err! { file_head(args, subcmd), 3, args.len(), meta.usage });
+    // All other subcommands need at least one path argument
+    //
+    // per-sub usage（C 各 impl fn 的 WrongNumArgs 逐字——atime/mtime
+    // = "name ?time?"（tclCmdAH.c:1170/1252）、tail = "name"
+    // （tclFCmd.c:1367）；FileAttr*/Path* 全 "name"（tclCmdAH.c
+    // 1410-1786）；stat/lstat = "name ?varName?"（1366/1327）；
+    // join = "name ?name ...?"（1938）；未列者走通用近似）+ usage 头
+    // = objv 重写形（顶层 "file <sub>"/拆分调用名逐字——oracle
+    // objv[0] 嵌调用名）。
+    let sub_usage: String = match subcmd {
+        "tail" => "name".to_string(),
+        "atime" | "mtime" => "name ?time?".to_string(),
+        // iocmd-21.18 钉形：channels 的零参形与 usage 文案。
+        "channels" => "?pattern?".to_string(),
+        // fCmd-28.1/28.2 钉形：link 的 usage 三段形。
+        "link" => "?-linktype? linkname ?target?".to_string(),
+        // f2/X15 普查（tclCmdAH.c FileAttr*/Path* 单源）：单参面
+        // 严格 "name"；stat/lstat "name ?varName?"；join "name ?name ...?"。
+        "stat" | "lstat" => "name ?varName?".to_string(),
+        "join" => "name ?name ...?".to_string(),
+        "dirname" | "executable" | "exists" | "extension" | "isdirectory" | "isfile"
+        | "nativename" | "normalize" | "owned" | "pathtype" | "readable" | "readlink"
+        | "rootname" | "size" | "split" | "system" | "type" | "writable" => "name".to_string(),
+        // separator：usage 带问号（oracle `file separator a b` =
+        // should be "file separator ?name?"——2026-12-14 钉形）。
+        "separator" => "?name?".to_string(),
+        _ => "name ?arg ...?".to_string(),
+    };
+    // per-sub 严格 arity（oracle ==2/==3 形——f2/X15 普查钉形）：
+    // - 单参强制（argc==1）：FileAttr* 判定族 + Path* 词面族
+    // - atime/mtime/stat/lstat：1..=2 个路径参（objc 2..3）
+    // - join：min 1（无上限）
+    let sub_arity: Option<(usize, usize)> = match subcmd {
+        "dirname" | "executable" | "exists" | "extension" | "isdirectory" | "isfile"
+        | "nativename" | "normalize" | "owned" | "pathtype" | "readable" | "readlink"
+        | "rootname" | "size" | "split" | "system" | "tail" | "type" | "writable" => Some((3, 3)),
+        "atime" | "mtime" | "stat" | "lstat" => Some((3, 4)),
+        // separator：0/1 参合法（oracle `file separator` 与
+        // `::tcl::file::separator` 零参均 = "/"）；2+ = wrong # args。
+        "separator" => Some((2, 3)),
+        _ => None,
+    };
+    // file mkdir 零路径 = 静默成功（oracle 钉形 2026-12-06：
+    // catch {file mkdir} = 0；mkdir 臂的零迭代循环即全语义）。
+    let mkdir_zero_ok = subcmd == "mkdir" && args.len() == 2;
+    let channels_zero_ok = subcmd == "channels" && args.len() == 2;
+    let arity_violated = match sub_arity {
+        Some((lo, hi)) => args.len() < lo || args.len() > hi,
+        None => args.len() < 3,
+    };
+    if !mkdir_zero_ok && !channels_zero_ok && arity_violated {
+        let head = if args[0].as_str().ends_with(&format!("::{}", subcmd)) {
+            args[0].as_str().to_string()
+        } else {
+            format!("file {}", subcmd)
+        };
+        return Err(Error::wrong_args_with_usage(
+            head,
+            3,
+            args.len(),
+            &sub_usage,
+        ));
     }
 
     // file mkdir 零路径 = 静默成功（oracle 钉形）——mkdir 臂循环
@@ -1785,16 +2075,28 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let p = args[j].as_str();
             // NUL 名 = C 侧 mkdir 工件 ENOTTY（oracle：can't create
             // directory "di\0r": inappropriate ioctl for device）。
-            check! { path_has_nul(p), posix! { interp, &std::io::Error::from_raw_os_error(25), "can't create directory \"{}\"", p }, }
+            if path_has_nul(p) {
+                return Err(posix_error(
+                    interp,
+                    format!("can't create directory \"{}\"", p),
+                    &std::io::Error::from_raw_os_error(25),
+                ));
+            }
             // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir ""`
             // → can't create directory "": no such file or directory）。
-            check! { p.is_empty(), posix! { interp, &std::io::Error::from_raw_os_error(libc_enoent()), "can't create directory \"\"" }, }
+            if p.is_empty() {
+                return Err(posix_error(
+                    interp,
+                    "can't create directory \"\"".to_string(),
+                    &std::io::Error::from_raw_os_error(libc_enoent()),
+                ));
+            }
             if let Some(zp) = zipfs_path_of(interp, p) {
-                check! { !interp.zipfs.is_dir(&zp), zipfs_unsup! { interp, "can't create directory \"{}\"", p } }
+                zipfs_mkdir(interp, p, &zp)?;
                 continue;
             }
             interp.host.host_fs.mkdir(p, true).map_err(|e| {
-                posix! { interp, &e, "can't create directory \"{}\"", p }
+                posix_error(interp, format!("can't create directory \"{}\"", p), &e)
             })?;
         }
         return Ok(Value::empty());
@@ -1803,13 +2105,35 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // channels 零参形已在上方放行——此处其后仍无路径参的形 = channels
     // 本臂直接回（args[2] 的路径取用只在其余子命令）。
     if subcmd == "channels" {
+        if args.len() > 3 {
+            return Err(Error::wrong_args_with_usage(
+                if args[0].as_str().ends_with("::channels") {
+                    args[0].as_str().to_string()
+                } else {
+                    "file channels".to_string()
+                },
+                3,
+                args.len(),
+                "?pattern?",
+            ));
+        }
         return super::chan_io::chan_names(interp, &args[2..]);
     }
 
     // separator 的 0 参形（oracle `file separator` / `::tcl::file::separator`
     // 均 = "/"）——args[2] 不在席，先于 path 绑定直回。
     if subcmd == "separator" {
-        bail_if! { args.get(2).is_some_and(|v| v.as_str().is_empty()), interp, ec::TCL_LOOKUP_FILESYSTEM, InvalidOp, "{}", "unrecognised path" }
+        if args.len() >= 3 {
+            let p = args[2].as_str();
+            if p.is_empty() {
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            return Ok(Value::from_str("/"));
+        }
         return Ok(Value::from_str("/"));
     }
 
@@ -1826,49 +2150,92 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     match subcmd {
         // ── existence / type checks ─────────────────────────────────
-        "exists" => file_pred! { zpath, |zp| interp.zipfs.exists(zp), hfs(interp).exists(hpath) },
+        "exists" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.exists(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.exists(hpath)))
+            }
+        }
         "isfile" => {
-            file_pred! { zpath, |zp| interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp), hfs(interp).is_file(hpath) }
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(
+                    interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp),
+                ))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.is_file(hpath)))
+            }
         }
         "isdirectory" => {
-            file_pred! { zpath, |zp| interp.zipfs.is_dir(zp), hfs(interp).is_dir(hpath) }
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.is_dir(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.is_dir(hpath)))
+            }
         }
         "readable" => {
-            file_pred! { zpath, |zp| interp.zipfs.exists(zp), hfs(interp).readable(hpath) }
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.exists(zp)))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.readable(hpath)))
+            }
         }
         "writable" => {
-            file_pred! { zpath, |zp| interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp), hfs(interp).writable(hpath) }
+            if let Some(zp) = &zpath {
+                let ok = interp.zipfs.exists(zp) && !interp.zipfs.is_dir(zp);
+                Ok(Value::from_bool(ok))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.writable(hpath)))
+            }
         }
-        "executable" => Ok(Value::from_bool(
-            zpath.is_none() && interp.host.host_fs.executable(hpath),
-        )),
-        "owned" => file_pred!(
-            zpath,
-            |zp| interp.zipfs.stat(zp).is_some(),
-            hfs(interp)
-                .stat_full(path, true)
-                .map(|st| st.owned)
-                .unwrap_or(false)
-        ),
+        "executable" => {
+            if zpath.is_some() {
+                Ok(Value::from_bool(false))
+            } else {
+                Ok(Value::from_bool(interp.host.host_fs.executable(hpath)))
+            }
+        }
+        "owned" => {
+            if let Some(zp) = &zpath {
+                Ok(Value::from_bool(interp.zipfs.stat(zp).is_some()))
+            } else {
+                let owned = interp
+                    .host
+                    .host_fs
+                    .stat_full(path, true)
+                    .map(|st| st.owned)
+                    .unwrap_or(false);
+                Ok(Value::from_bool(owned))
+            }
+        }
         "type" => {
             if let Some(zp) = &zpath {
-                let st = zipfs_stat(interp, zp, path)?;
+                let st = interp
+                    .zipfs
+                    .stat(zp)
+                    .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))?;
                 return Ok(Value::from_str(if st.is_dir {
                     "directory"
                 } else {
                     "file"
                 }));
             }
-            nul_read!(interp, path);
-            let st = hfs(interp)
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            let st = interp
+                .host
+                .host_fs
                 .stat_full(hpath, false)
-                .map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })?;
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
             Ok(Value::from_str(glob_type_name_of(&st)))
         }
 
         // ── path manipulation ───────────────────────────────────────
-        "extension" | "ext" => Ok(tcl_extension_offset(path, path_win)
-            .map_or_else(Value::empty, |i| Value::from_str(&path[i..]))),
+        "extension" | "ext" => match tcl_extension_offset(path, path_win) {
+            Some(i) => Ok(Value::from_str(&path[i..])),
+            None => Ok(Value::empty()),
+        },
         "tail" => Ok(Value::from_str(&tcl_file_tail(path, path_win))),
         "dirname" | "dir" => Ok(Value::from_str(&tcl_file_dirname(path, path_win))),
         "rootname" => {
@@ -1899,12 +2266,11 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&tcl_join_path(&parts, path_win)))
         }
         "nativename" => {
-            let name = if path_win {
-                path.replace('/', "\\")
+            if path_win {
+                Ok(Value::from_str(&path.replace('/', "\\")))
             } else {
-                path.to_string()
-            };
-            Ok(Value::from_str(&name))
+                Ok(Value::from_str(path))
+            }
         }
         "pathtype" => {
             let (pt, _, _) = tcl_path_type_root(path, path_win);
@@ -1914,13 +2280,47 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 TclPathType::Relative => "relative",
             }))
         }
-        "system" => {
-            bail_if! { path.is_empty(), interp, ec::TCL_LOOKUP_FILESYSTEM, InvalidOp, "{}", "unrecognised path" }
-            Ok(Value::from_str(if zpath.is_some() {
-                "zipfs zip"
+        "separator" => {
+            // oracle 双形不对称（同上方 sep 臂注）：family 零参 = "/"，
+            // split 形零参 = wrong # args（头逐字跟随调用名——f2_x15
+            // 钉形）；空名 = `unrecognised path` + TCL LOOKUP
+            // FILESYSTEM {}（filesystem-6.27 oracle 钉形）；其余恒 "/"。
+            let split_form = args[0].as_str().contains("::");
+            if args.len() > 3 || (split_form && args.len() < 3) {
+                return Err(Error::wrong_args_with_usage(
+                    args[0].as_str(),
+                    3,
+                    args.len(),
+                    "?name?",
+                ));
+            }
+            let p = if args.len() > 2 {
+                args[2].as_str()
             } else {
-                "native"
-            }))
+                "x"
+            };
+            if p.is_empty() {
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            Ok(Value::from_str("/"))
+        }
+        "system" => {
+            if path.is_empty() {
+                super::list::set_error_code(interp, ec::TCL_LOOKUP_FILESYSTEM);
+                return Err(Error::runtime(
+                    "unrecognised path",
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            if zpath.is_some() {
+                Ok(Value::from_str("zipfs zip"))
+            } else {
+                Ok(Value::from_str("native"))
+            }
         }
         "normalize" => {
             // 链接解析归一（tclPathObj.c TclGetNormalizedPath 对位，
@@ -1931,85 +2331,304 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 空路径 = 空结果（oracle `file normalize ""` = "";早于
             // cwd 拼接——filesystem-6.20/8.3 钉形：字面 "" 值被 norm
             // 污染会随 interned 空串渗入 `file join` 头词）。
-            ok_if! { path.is_empty(), Value::empty() }
+            if path.is_empty() {
+                return Ok(Value::empty());
+            }
             if let Some(zp) = zipfs_path_of(interp, path) {
                 args[2].mark_path_with_norm(&zp);
                 return Ok(Value::from_str(&zp));
             }
-            let norm = normalize_file_path(interp, path);
+            let coarse = normalize_file_path(interp, path);
             // Preserve the normalize arm's error surface for malformed
             // paths while sharing the link-following core with zipfs.
             let cwd = interp.host.host_fs.pwd();
+            let norm = coarse;
             if !path.starts_with('/') && !cwd.is_empty() {
+                // coarse already normalized; call file_normalize only for
+                // error propagation parity (same input)
                 let _ = file_normalize(&cwd, &norm)?;
             }
+            let _ = cwd;
             args[2].mark_path_with_norm(&norm);
             Ok(Value::from_str(&norm))
         }
 
         // ── metadata ────────────────────────────────────────────────
         "size" => {
-            nul_read!(interp, path);
-            if let Some(zp) = &zpath {
-                let st = zipfs_stat(interp, zp, path)?;
-                return Ok(Value::from_int(if st.is_dir { 0 } else { st.size.max(0) }));
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
             }
-            let n = hfs(interp)
+            if let Some(zp) = &zpath {
+                let st = interp
+                    .zipfs
+                    .stat(zp)
+                    .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))?;
+                let n = if st.is_dir { 0 } else { st.size.max(0) };
+                return Ok(Value::from_int(n));
+            }
+            let n = interp
+                .host
+                .host_fs
                 .size(hpath)
-                .map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })?;
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
             Ok(Value::from_int(n as i64))
         }
-        "atime" => file_time(interp, args, path, zpath.as_deref(), false),
-        "mtime" => file_time(interp, args, path, zpath.as_deref(), true),
+        "atime" => {
+            if args.len() > 4 {
+                return Err(Error::wrong_args_with_usage(
+                    "file atime",
+                    4,
+                    args.len(),
+                    "name ?time?",
+                ));
+            }
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            if let Some(zp) = &zpath {
+                let st = interp
+                    .zipfs
+                    .stat(zp)
+                    .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))?;
+                if args.len() == 4 {
+                    let secs = match args[3].as_int() {
+                        Some(v) => v,
+                        None => {
+                            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                            return Err(Error::runtime(
+                                format!("expected integer but got \"{}\"", args[3].as_str()),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                    };
+                    let _ = secs;
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("could not set \"{}\"", path),
+                    ));
+                }
+                return Ok(Value::from_int(st.mtime));
+            }
+            if args.len() == 4 {
+                if let Err(e) = interp.host.host_fs.stat_full(path, true) {
+                    return Err(posix_error(
+                        interp,
+                        format!("could not read \"{}\"", path),
+                        &e,
+                    ));
+                }
+                let secs = match args[3].as_int() {
+                    Some(v) => v,
+                    None => {
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                        return Err(Error::runtime(
+                            format!("expected integer but got \"{}\"", args[3].as_str()),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                };
+                interp
+                    .host
+                    .host_fs
+                    .set_times(path, Some(secs), None)
+                    .map_err(|e| posix_error(interp, format!("could not set \"{}\"", path), &e))?;
+                return Ok(Value::from_int(secs));
+            }
+            let secs = interp
+                .host
+                .host_fs
+                .atime(path)
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
+            Ok(Value::from_int(secs as i64))
+        }
+        "mtime" => {
+            if args.len() > 4 {
+                return Err(Error::wrong_args_with_usage(
+                    "file mtime",
+                    4,
+                    args.len(),
+                    "name ?time?",
+                ));
+            }
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
+            if let Some(zp) = &zpath {
+                let st = interp
+                    .zipfs
+                    .stat(zp)
+                    .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))?;
+                if args.len() == 4 {
+                    let secs = match args[3].as_int() {
+                        Some(v) => v,
+                        None => {
+                            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                            return Err(Error::runtime(
+                                format!("expected integer but got \"{}\"", args[3].as_str()),
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
+                    };
+                    let _ = secs;
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("could not set \"{}\"", path),
+                    ));
+                }
+                return Ok(Value::from_int(st.mtime));
+            }
+            if args.len() == 4 {
+                if let Err(e) = interp.host.host_fs.stat_full(path, true) {
+                    return Err(posix_error(
+                        interp,
+                        format!("could not read \"{}\"", path),
+                        &e,
+                    ));
+                }
+                let secs = match args[3].as_int() {
+                    Some(v) => v,
+                    None => {
+                        super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+                        return Err(Error::runtime(
+                            format!("expected integer but got \"{}\"", args[3].as_str()),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                };
+                interp
+                    .host
+                    .host_fs
+                    .set_times(path, None, Some(secs))
+                    .map_err(|e| posix_error(interp, format!("could not set \"{}\"", path), &e))?;
+                return Ok(Value::from_int(secs));
+            }
+            let secs = interp
+                .host
+                .host_fs
+                .mtime(path)
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
+            Ok(Value::from_int(secs as i64))
+        }
         "stat" | "lstat" => {
-            nul_read!(interp, path);
+            if path_has_nul(path) {
+                return Err(nul_efault(interp, format!("could not read \"{}\"", path)));
+            }
             if let Some(zp) = &zpath {
                 let zs = interp
                     .zipfs
                     .stat(zp)
                     .ok_or_else(|| zipfs_enoent(interp, format!("could not read \"{}\"", path)))?;
-                let mode = if zs.is_dir { 0o040555 } else { 0o100555 };
+                let mode: i64 = if zs.is_dir { 0o040555 } else { 0o100555 };
                 let ftype = if zs.is_dir { "directory" } else { "file" };
                 let size = if zs.is_dir { 0 } else { zs.size.max(0) };
-                store_stat(
-                    interp,
-                    args,
-                    [
-                        0, 0, 0, 0, 0, size, 0, 0, zs.mtime, zs.mtime, zs.mtime, mode,
-                    ],
-                    ftype,
-                )
-            } else {
-                let s = hfs(interp)
-                    .stat_full(hpath, subcmd != "lstat")
-                    .map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })?;
-                let ftype = if s.is_link {
-                    "link"
-                } else if s.is_dir {
-                    "directory"
-                } else {
-                    "file"
-                };
-                store_stat(
-                    interp,
-                    args,
-                    [
-                        s.dev, s.ino, s.nlink, s.uid, s.gid, s.size, s.blocks, s.blksize, s.atime,
-                        s.mtime, s.ctime, s.mode,
-                    ],
-                    ftype,
-                )
+                let kv: Vec<Value> = vec![
+                    ("dev", Value::from_int(0)),
+                    ("ino", Value::from_int(0)),
+                    ("nlink", Value::from_int(0)),
+                    ("uid", Value::from_int(0)),
+                    ("gid", Value::from_int(0)),
+                    ("size", Value::from_int(size)),
+                    ("blocks", Value::from_int(0)),
+                    ("blksize", Value::from_int(0)),
+                    ("atime", Value::from_int(zs.mtime)),
+                    ("mtime", Value::from_int(zs.mtime)),
+                    ("ctime", Value::from_int(zs.mtime)),
+                    ("mode", Value::from_int(mode)),
+                    ("type", Value::from_str(ftype)),
+                ]
+                .into_iter()
+                .flat_map(|(k, v)| [Value::from_str(k), v])
+                .collect();
+                if args.len() == 3 {
+                    return Ok(Value::from_list(&kv));
+                }
+                let var_name = args[3].as_str();
+                interp.set_var(&format!("{}(dev)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(ino)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(nlink)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(uid)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(gid)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(size)", var_name), Value::from_int(size))?;
+                interp.set_var(&format!("{}(atime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(mtime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(ctime)", var_name), Value::from_int(zs.mtime))?;
+                interp.set_var(&format!("{}(mode)", var_name), Value::from_int(mode))?;
+                interp.set_var(&format!("{}(type)", var_name), Value::from_str(ftype))?;
+                interp.set_var(&format!("{}(blksize)", var_name), Value::from_int(0))?;
+                interp.set_var(&format!("{}(blocks)", var_name), Value::from_int(0))?;
+                return Ok(Value::empty());
             }
+            let s = interp
+                .host
+                .host_fs
+                .stat_full(hpath, subcmd != "lstat")
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
+            let ftype = if s.is_link {
+                "link"
+            } else if s.is_dir {
+                "directory"
+            } else {
+                "file"
+            };
+            let kv: Vec<Value> = vec![
+                ("dev", Value::from_int(s.dev)),
+                ("ino", Value::from_int(s.ino)),
+                ("nlink", Value::from_int(s.nlink)),
+                ("uid", Value::from_int(s.uid)),
+                ("gid", Value::from_int(s.gid)),
+                ("size", Value::from_int(s.size)),
+                ("blocks", Value::from_int(s.blocks)),
+                ("blksize", Value::from_int(s.blksize)),
+                ("atime", Value::from_int(s.atime)),
+                ("mtime", Value::from_int(s.mtime)),
+                ("ctime", Value::from_int(s.ctime)),
+                ("mode", Value::from_int(s.mode)),
+                ("type", Value::from_str(ftype)),
+            ]
+            .into_iter()
+            .flat_map(|(k, v)| [Value::from_str(k), v])
+            .collect();
+            if args.len() == 3 {
+                // oracle StoreStatData(interp, NULL, ...)：结果 = 列表。
+                return Ok(Value::from_list(&kv));
+            }
+            let var_name = args[3].as_str();
+            // Tcl StoreStatData creation order starts at dev.
+            interp.set_var(&format!("{}(dev)", var_name), Value::from_int(s.dev))?;
+            interp.set_var(&format!("{}(ino)", var_name), Value::from_int(s.ino))?;
+            interp.set_var(&format!("{}(nlink)", var_name), Value::from_int(s.nlink))?;
+            interp.set_var(&format!("{}(uid)", var_name), Value::from_int(s.uid))?;
+            interp.set_var(&format!("{}(gid)", var_name), Value::from_int(s.gid))?;
+            interp.set_var(&format!("{}(size)", var_name), Value::from_int(s.size))?;
+            interp.set_var(&format!("{}(atime)", var_name), Value::from_int(s.atime))?;
+            interp.set_var(&format!("{}(mtime)", var_name), Value::from_int(s.mtime))?;
+            interp.set_var(&format!("{}(ctime)", var_name), Value::from_int(s.ctime))?;
+            interp.set_var(&format!("{}(mode)", var_name), Value::from_int(s.mode))?;
+            interp.set_var(&format!("{}(type)", var_name), Value::from_str(ftype))?;
+            interp.set_var(
+                &format!("{}(blksize)", var_name),
+                Value::from_int(s.blksize),
+            )?;
+            interp.set_var(&format!("{}(blocks)", var_name), Value::from_int(s.blocks))?;
+            Ok(Value::empty())
         }
         "readlink" => {
-            check! { zpath.is_some(), zipfs_unsup! { interp, "could not read link \"{}\"", path } }
+            if zpath.is_some() {
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!("could not read link \"{}\"", path),
+                ));
+            }
             // tclsh 原文形状：could not read link "x": <strerror 小写>。
             let target = interp.host.host_fs.read_link(hpath).map_err(|e| {
                 let text = super::io::io_error_text(&e, "invalid argument");
                 if let Some(code) = e.raw_os_error() {
-                    set_ec(interp, &ec::posix_errno(code));
+                    super::list::set_error_code(interp, &ec::posix_errno(code));
                 }
-                rterr! { Io, "could not read link \"{}\": {}", path, text }
+                Error::runtime(
+                    format!("could not read link \"{}\": {}", path, text),
+                    crate::error::ErrorCode::Io,
+                )
             })?;
             Ok(Value::from_str(&target))
         }
@@ -2017,21 +2636,57 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // ── file operations ─────────────────────────────────────────
         "delete" => {
             // file delete ?-force? ?--? path ...
-            let (force, start) = file_force_options(interp, args, false)?;
+            let mut force = false;
+            let mut start = 2;
+            let options: Vec<String> = ["-force", "--"].iter().map(|o| o.to_string()).collect();
+            while start < args.len() {
+                let word = args[start].as_str();
+                if !word.starts_with('-') {
+                    break;
+                }
+                match super::misc::index_in_table(word, &options, "option", false) {
+                    Ok(0) => {
+                        force = true;
+                        start += 1;
+                    }
+                    Ok(_) => {
+                        start += 1;
+                        break;
+                    }
+                    Err((e, code)) => {
+                        super::list::set_error_code(interp, &code);
+                        return Err(e);
+                    }
+                }
+            }
             for j in start..args.len() {
                 let p = args[j].as_str();
                 let hp_owned = path_to_host_enc(p, &sys_enc_path);
                 let p_host = hp_owned.as_str();
                 // NUL 名 = C 侧 unlink 工件 EFAULT（先于存在检查——oracle
                 // `file delete di\0r` = `error deleting ... bad address`）。
-                check! { path_has_nul(p), nul_err! { interp, "error deleting \"{}\"", p } }
+                if path_has_nul(p) {
+                    return Err(nul_efault(interp, format!("error deleting \"{}\"", p)));
+                }
                 if let Some(zp) = zipfs_path_of(interp, p) {
-                    continue_if! { !interp.zipfs.exists(&zp) }
-                    check! { interp.zipfs.is_dir(&zp), zipfs_unsupported_op( interp, "error deleting unknown file".to_string(), ) }
-                    return Err(zipfs_unsup! { interp, "error deleting \"{}\"", zp });
+                    if !interp.zipfs.exists(&zp) {
+                        continue;
+                    }
+                    if interp.zipfs.is_dir(&zp) {
+                        return Err(zipfs_unsupported_op(
+                            interp,
+                            "error deleting unknown file".to_string(),
+                        ));
+                    }
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("error deleting \"{}\"", zp),
+                    ));
                 }
                 // tclsh: a path that does not exist is no error.
-                continue_if! { interp.host.host_fs.stat_full(p_host, false).is_err() }
+                if interp.host.host_fs.stat_full(p_host, false).is_err() {
+                    continue;
+                }
                 // Without -force a directory keeps its contents: a
                 // non-empty one is an error, nothing in it is touched.
                 // (The whole tree used to be removed.)
@@ -2039,23 +2694,87 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if !force
                     && !is_link
                     && interp.host.host_fs.is_dir(p_host)
-                    && !hfs(interp).list_dir(p_host).unwrap_or_default().is_empty()
+                    && !interp
+                        .host
+                        .host_fs
+                        .list_dir(p_host)
+                        .unwrap_or_default()
+                        .is_empty()
                 {
-                    bail! { interp, ec::POSIX_EEXIST_FILE_EXISTS, Generic, "error deleting \"{}\": directory not empty", p }
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error deleting \"{}\": directory not empty", p),
+                        crate::error::ErrorCode::Generic,
+                    ));
                 }
                 if force && !is_link && interp.host.host_fs.is_dir(p_host) {
-                    force_make_tree_writable(p);
+                    force_make_tree_writable(interp.host.host_fs.as_ref(), p);
                 }
-                hfs_mut(interp)
+                interp
+                    .host
+                    .host_fs
                     .delete(p_host)
-                    .map_err(|e| posix! { interp, &e, "error deleting \"{}\"", p })?;
+                    .map_err(|e| posix_error(interp, format!("error deleting \"{}\"", p), &e))?;
             }
             Ok(Value::empty())
         }
-        "rename" | "copy" => {
-            let copying = subcmd == "copy";
-            let (force, start, nsources, target_is_dir) = file_multi_setup(interp, args, copying)?;
+        "mkdir" => {
+            for j in 2..args.len() {
+                let p = args[j].as_str();
+                // NUL 名 = C 侧 mkdir 工件 ENOTTY（oracle：can't create
+                // directory "di\0r": inappropriate ioctl for device）。
+                if path_has_nul(p) {
+                    return Err(posix_error(
+                        interp,
+                        format!("can't create directory \"{}\"", p),
+                        &std::io::Error::from_raw_os_error(25),
+                    ));
+                }
+                // 空路径 = SplitPath 归零（fCmd-4.5 钉形：`file mkdir
+                // ""` → can't create directory "": no such file or
+                // directory——host mkdir("") 的 POSIX ENOENT）。
+                if p.is_empty() {
+                    return Err(posix_error(
+                        interp,
+                        "can't create directory \"\"".to_string(),
+                        &std::io::Error::from_raw_os_error(libc_enoent()),
+                    ));
+                }
+                interp.host.host_fs.mkdir(p, true).map_err(|e| {
+                    posix_error(interp, format!("can't create directory \"{}\"", p), &e)
+                })?;
+            }
+            Ok(Value::empty())
+        }
+        "rename" => {
+            // file rename ?-force? ?--? source ?source ...? target
+            //（tclFCmd.c TclFileRenameCmd：多源时目标必须为已存在的
+            // 目录——`error renaming: target "X" is not a directory`；
+            // 单源时目标为已存在目录 = 源以自身尾名移入——oracle 实测
+            // 钉形 2026-12-10）。
+            let (force, start) = file_force_options(interp, args)?;
+            // 选项吞尽后无源（`file rename -force`）：usize 下溢防线
+            //（oracle = wrong # args；delete 同形 = 空操作成功，无此算式）。
+            let nsources = args.len().saturating_sub(start + 1);
+            if nsources < 1 {
+                return Err(Error::wrong_args_with_usage(
+                    "file rename",
+                    3,
+                    args.len(),
+                    "?-option value ...? source ?source ...? target",
+                ));
+            }
             let given = args[args.len() - 1].as_str();
+            let multi = nsources > 1;
+            let target_is_dir = interp.host.host_fs.is_dir(given);
+            if multi && !target_is_dir {
+                return Err(super::list::tcl_err(format!(
+                    "error renaming: target \"{}\" is not a directory",
+                    given
+                )));
+            }
+            // 逐源（单源 = 同一循环体；目录目标解析 dst = dir/tail——
+            // tclFCmd.c CopyRenameOneFile）。
             for src_i in start..start + nsources {
                 let src = args[src_i].as_str();
                 let dst = if target_is_dir {
@@ -2063,7 +2782,244 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     given.to_string()
                 };
-                file_transfer_one(interp, copying, force, src, &dst)?;
+                if zipfs_path_of(interp, src).is_some() || zipfs_path_of(interp, &dst).is_some() {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("error renaming \"{}\" to \"{}\"", src, dst),
+                    ));
+                }
+                // NUL 名 = C 侧 rename 工件 EFAULT：源 NUL 报源单独形
+                //（`error renaming "a\0": bad address`）；目标 NUL 报
+                // src→dst 对形（`error renaming "exist1" to "d\0st"`）
+                // ——**源存在性先裁**（oracle `rename a a\0`（a 缺席）=
+                // ENOENT 非 EFAULT）。
+                if path_has_nul(src) {
+                    return Err(nul_efault(interp, format!("error renaming \"{}\"", src)));
+                }
+                // tclsh names the source alone when the file is not there.
+                if let Err(e) = interp.host.host_fs.stat_full(src, false) {
+                    return Err(posix_error(
+                        interp,
+                        format!("error renaming \"{}\"", src),
+                        &e,
+                    ));
+                }
+                if path_has_nul(&dst) {
+                    return Err(nul_efault(
+                        interp,
+                        format!("error renaming \"{}\" to \"{}\"", src, dst),
+                    ));
+                }
+                if !force && interp.host.host_fs.exists(&dst) {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        format!("error renaming \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                // -force 的类型不兼容守卫（tclFCmd.c CopyRenameOneFile）：
+                // 目录不得覆盖文件、文件不得覆盖目录——在 rename 前报
+                // 结构化文案（fCmd-6.13/6.14/9.15/9.16）。
+                if force && interp.host.host_fs.exists(&dst) {
+                    let src_is_dir = interp.host.host_fs.is_dir(src);
+                    let dst_is_dir = interp.host.host_fs.is_dir(&dst);
+                    if src_is_dir && !dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite file \"{}\" with directory \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                    if !src_is_dir && dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite directory \"{}\" with file \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
+                let rn = interp.host.host_fs.rename(src, &dst);
+                if let Err(e) = rn {
+                    // 跨设备（fCmd-12.9/12.10 钉形——tclFCmd.c
+                    // TclFileRenameCmd 的 EXDEV → copy+delete 回退；
+                    // 文件=逐字节拷、目录=递归深拷后删源）。
+                    if e.raw_os_error() == Some(libc_exdev()) {
+                        if interp.host.host_fs.is_dir(src) {
+                            copy_dir_recursive(interp, src, &dst).map_err(|(errfile, e2)| {
+                                copy_rename_error(interp, "renaming", src, &dst, &errfile, &e2)
+                            })?;
+                        } else {
+                            interp.host.host_fs.copy(src, &dst).map_err(|e2| {
+                                copy_rename_error(interp, "renaming", src, &dst, &dst, &e2)
+                            })?;
+                        }
+                        interp.host.host_fs.delete(src).map_err(|e2| {
+                            posix_error(interp, format!("error deleting \"{}\"", src), &e2)
+                        })?;
+                    } else if e.raw_os_error() == Some(22) {
+                        // tclFCmd.c CopyRenameOneFile：rename EINVAL =
+                        // 目录移入自身/卷边界（fCmd-9.14.3 钉形；EC NONE）。
+                        return Err(Error::runtime(
+                            format!(
+                                "error renaming \"{}\" to \"{}\": trying to rename a volume or move a directory into itself",
+                                src, dst
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    } else {
+                        return Err(posix_error(
+                            interp,
+                            format!("error renaming \"{}\" to \"{}\"", src, dst),
+                            &e,
+                        ));
+                    }
+                }
+            }
+            Ok(Value::empty())
+        }
+        "copy" => {
+            // file copy ?-force? ?--? source ?source ...? target
+            //（tclFCmd.c TclFileCopyCmd：与 rename 同律——多源目标必须
+            // 为已存在目录；单源目录目标 = 源以尾名拷入——oracle 实测
+            // 钉形 2026-12-10）。
+            let (force, start) = file_force_options(interp, args)?;
+            // 选项吞尽后无源（`file rename -force`）：usize 下溢防线
+            //（oracle = wrong # args；delete 同形 = 空操作成功，无此算式）。
+            let nsources = args.len().saturating_sub(start + 1);
+            if nsources < 1 {
+                return Err(Error::wrong_args_with_usage(
+                    "file copy",
+                    3,
+                    args.len(),
+                    "?-option value ...? source ?source ...? target",
+                ));
+            }
+            let given = args[args.len() - 1].as_str();
+            let multi = nsources > 1;
+            let given_zip = zipfs_path_of(interp, given);
+            let target_is_dir = if let Some(gz) = &given_zip {
+                interp.zipfs.is_dir(gz)
+            } else {
+                interp.host.host_fs.is_dir(given)
+            };
+            if multi && !target_is_dir {
+                return Err(super::list::tcl_err(format!(
+                    "error copying: target \"{}\" is not a directory",
+                    given
+                )));
+            }
+            for src_i in start..start + nsources {
+                let src = args[src_i].as_str();
+                let dst = if target_is_dir {
+                    join_into_dir(given, src)
+                } else {
+                    given.to_string()
+                };
+                let src_zip = zipfs_path_of(interp, src);
+                let dst_zip = zipfs_path_of(interp, &dst);
+                if src_zip.is_some() || dst_zip.is_some() {
+                    zipfs_copy_into(
+                        interp,
+                        force,
+                        src,
+                        src_zip.as_deref(),
+                        &dst,
+                        dst_zip.as_deref(),
+                    )?;
+                    continue;
+                }
+                // NUL 名 = C 侧 copy 工件 EFAULT（源/目标两形，rename 同律
+                // ——oracle `error copying "a\0": bad address` /
+                // `error copying "exist1" to "d\0st"`）。
+                if path_has_nul(src) {
+                    return Err(nul_efault(interp, format!("error copying \"{}\"", src)));
+                }
+                if path_has_nul(&dst) {
+                    return Err(nul_efault(
+                        interp,
+                        format!("error copying \"{}\" to \"{}\"", src, dst),
+                    ));
+                }
+                let src_stat = match interp.host.host_fs.stat_full(src, false) {
+                    Ok(st) => st,
+                    Err(e) => {
+                        return Err(posix_error(
+                            interp,
+                            format!("error copying \"{}\"", src),
+                            &e,
+                        ));
+                    }
+                };
+                #[cfg(not(unix))]
+                let _ = &src_stat;
+                // 符号链接按链接本体复制（tclFCmd.c：不跟随——fCmd-21.7.2/
+                // 21.8.2 的 dangling/type 钉形）。
+                if let Ok(link_target) = interp.host.host_fs.read_link(src) {
+                    if force && interp.host.host_fs.exists(&dst) {
+                        let _ = interp.host.host_fs.delete(&dst);
+                    }
+                    copy_one_symlink(interp.host.host_fs.as_ref(), &link_target, &dst)
+                        .map_err(|e| copy_rename_error(interp, "copying", src, &dst, &dst, &e))?;
+                    continue;
+                }
+                // FIFO 等特殊文件按类型重建（TclpCopyFile），绝不 open 读。
+                #[cfg(unix)]
+                if src_stat.mode & 0o170000 == 0o010000 {
+                    copy_fifo(interp.host.host_fs.as_ref(), src_stat.mode as u32, &dst)
+                        .map_err(|e| copy_rename_error(interp, "copying", src, &dst, &dst, &e))?;
+                    continue;
+                }
+                if !force && interp.host.host_fs.exists(&dst) {
+                    super::list::set_error_code(interp, ec::POSIX_EEXIST_FILE_EXISTS);
+                    return Err(Error::runtime(
+                        // tclsh 消息形状（D-33）：error copying "src" to
+                        // "dst": file exists。
+                        format!("error copying \"{}\" to \"{}\": file exists", src, dst),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                // -force 类型不兼容守卫（同 rename；fCmd-10.9/10.10）。
+                if force && interp.host.host_fs.exists(&dst) {
+                    let src_is_dir = interp.host.host_fs.is_dir(src);
+                    let dst_is_dir = interp.host.host_fs.is_dir(&dst);
+                    if src_is_dir && !dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite file \"{}\" with directory \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                    if !src_is_dir && dst_is_dir {
+                        return Err(Error::runtime(
+                            format!(
+                                "can't overwrite directory \"{}\" with file \"{}\"",
+                                dst, src
+                            ),
+                            crate::error::ErrorCode::Generic,
+                        ));
+                    }
+                }
+                // 目录源 = 递归深拷贝（tclFCmd.c CopyDirectory；目录
+                // 尾名解出的 dst 已含 dir/tail 形）。
+                if interp.host.host_fs.is_dir(src) {
+                    copy_dir_recursive(interp, src, &dst).map_err(|(errfile, e)| {
+                        copy_rename_error(interp, "copying", src, &dst, &errfile, &e)
+                    })?;
+                    continue;
+                }
+                interp.host.host_fs.copy(src, &dst).map_err(|e| {
+                    posix_error(
+                        interp,
+                        format!("error copying \"{}\" to \"{}\"", src, &dst),
+                        &e,
+                    )
+                })?;
             }
             Ok(Value::empty())
         }
@@ -2077,33 +3033,59 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 原词；错误三面：already exists / target doesn't exist /
             // 内层 posix 原文（fCmd-28.5/10/10.1 钉形）。
             let objc = args.len() - 2;
-            check! { !(1..=3).contains(&objc), usage_err! { "file link", 2, args.len(), "?-linktype? linkname ?target?" }, }
+            if !(1..=3).contains(&objc) {
+                return Err(Error::wrong_args_with_usage(
+                    "file link",
+                    2,
+                    args.len(),
+                    "?-linktype? linkname ?target?",
+                ));
+            }
             // 选项解析（objc=3：首词为选项；前缀唯一匹配）。
-            let (kind_sym, both) = match objc {
-                3 => {
-                    let table = vec!["-symbolic".to_string(), "-hard".to_string()];
-                    let idx =
-                        super::misc::index_in_table(args[2].as_str(), &table, "option", false)
-                            .map_err(|(e, code)| {
-                                set_ec(interp, &code);
-                                e
-                            })?;
-                    (idx == 0, false)
+            let mut kind_sym = false;
+            let mut both = false;
+            if objc == 3 {
+                let optname = args[2].as_str();
+                let table = vec!["-symbolic".to_string(), "-hard".to_string()];
+                match super::misc::index_in_table(optname, &table, "option", false) {
+                    Ok(0) => kind_sym = true,
+                    Ok(1) => kind_sym = false,
+                    Ok(_) => unreachable!(),
+                    Err((e, code)) => {
+                        super::list::set_error_code(interp, &code);
+                        return Err(e);
+                    }
                 }
-                2 => (false, true),
-                _ => (false, false),
-            };
+            } else if objc == 2 {
+                both = true;
+            }
             let linkname = args[args.len() - 2].as_str();
             let target_word = args[args.len() - 1].as_str();
             if objc == 1 {
+                if zipfs_path_of(interp, args[2].as_str()).is_some() {
+                    return Err(zipfs_unsupported_op(
+                        interp,
+                        format!("could not read link \"{}\"", args[2].as_str()),
+                    ));
+                }
+            } else if zipfs_path_of(interp, linkname).is_some() {
+                return Err(zipfs_unsupported_op(
+                    interp,
+                    format!(
+                        "could not create new link \"{}\" pointing to \"{}\"",
+                        linkname, target_word
+                    ),
+                ));
+            }
+            if objc == 1 {
+                // 查询形：链接内容（readlink）——linkname = args[2]。
                 let qname = args[2].as_str();
-                check! { zipfs_path_of(interp, qname).is_some(), zipfs_unsup! { interp, "could not read link \"{}\"", qname } }
                 #[cfg(unix)]
                 {
-                    let got = std::fs::read_link(qname).map_err(|e| {
-                        posix! { interp, &e, "could not read link \"{}\"", qname }
+                    let got = interp.host.host_fs.read_link(qname).map_err(|e| {
+                        posix_error(interp, format!("could not read link \"{}\"", qname), &e)
                     })?;
-                    return Ok(Value::from_str(&got.to_string_lossy()));
+                    return Ok(Value::from_str(&got));
                 }
                 #[cfg(windows)]
                 {
@@ -2111,10 +3093,6 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 #[cfg(not(any(unix, windows)))]
                 let _ = qname;
-            } else if zipfs_path_of(interp, linkname).is_some() {
-                return Err(
-                    zipfs_unsup! { interp, "could not create new link \"{}\" pointing to \"{}\"", linkname, target_word },
-                );
             }
             // 创建形（tclUnixFile.c TclpObjLink:944-985 + tclFCmd.c
             // TclFileLinkCmd:1266-1299）：先校验目标存在（相对 symbolic
@@ -2123,24 +3101,70 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 缺失 → POSIX ENOENT，否则 → target doesn't exist），之后才
             // 落 EEXIST（that path already exists）。
             let new_name = linkname;
-            let link_parent = std::path::Path::new(new_name)
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_default();
             let hard_only = !kind_sym && !both;
-            let resolved = if hard_only
-                || std::path::Path::new(target_word).is_absolute()
-                || link_parent.as_os_str().is_empty()
-            {
+            let resolved = if hard_only || std::path::Path::new(target_word).is_absolute() {
                 target_word.to_string()
             } else {
-                format!("{}/{}", link_parent.to_string_lossy(), target_word)
+                let dir = std::path::Path::new(new_name)
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                if dir.as_os_str().is_empty() {
+                    target_word.to_string()
+                } else {
+                    format!("{}/{}", dir.to_string_lossy(), target_word)
+                }
             };
+            let link_parent = std::path::Path::new(new_name)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default();
             let parent_missing = !link_parent.as_os_str().is_empty()
                 && !interp.host.host_fs.exists(&link_parent.to_string_lossy());
-            check! { parent_missing, posix! { interp, &std::io::Error::from_raw_os_error(libc_enoent()), "could not create new link \"{}\"", new_name }, }
-            bail_if! { !interp.host.host_fs.exists(&resolved), interp, &ec::posix_errno(libc_enoent()), Generic, "could not create new link \"{}\": target \"{}\" doesn't exist", new_name, target_word }
-            check! { interp.host.host_fs.exists(new_name) || std::path::Path::new(new_name).is_symlink(), rterr! { Generic, "could not create new link \"{}\": that path already exists", new_name }, }
+            if parent_missing {
+                return Err(posix_error(
+                    interp,
+                    format!("could not create new link \"{}\"", new_name),
+                    &std::io::Error::from_raw_os_error(libc_enoent()),
+                ));
+            }
+            if !interp.host.host_fs.exists(&resolved) {
+                super::list::set_error_code(interp, &ec::posix_errno(libc_enoent()));
+                return Err(Error::runtime(
+                    format!(
+                        "could not create new link \"{}\": target \"{}\" doesn't exist",
+                        new_name, target_word
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            if interp.host.host_fs.exists(new_name)
+                || interp
+                    .host
+                    .host_fs
+                    .stat_full(new_name, false)
+                    .map(|st| st.is_link)
+                    .unwrap_or(false)
+            {
+                return Err(Error::runtime(
+                    format!(
+                        "could not create new link \"{}\": that path already exists",
+                        new_name
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let try_sym = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
+                i.host.host_fs.symlink(t, nn).map_err(|e| {
+                    posix_error(i, format!("could not create new link \"{}\"", nn), &e)
+                })?;
+                Ok(())
+            };
+            let try_hard = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
+                i.host.host_fs.hard_link(t, nn).map_err(|e| {
+                    posix_error(i, format!("could not create new link \"{}\"", nn), &e)
+                })
+            };
             if kind_sym || both {
                 // symlink 存 **target 原词**（oracle readlink 面回原词
                 // ——fCmd-28.21/28.9 的 link-rel-val 钉形：`file link
@@ -2152,32 +3176,24 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // link(2)）。oracle 实测 2026-12-14：`file link
                 // linkinside.file inside.file`（文件目标）落 symlink
                 // 非 hard（fileSystem-1.7 normalize 链解析前提）。
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(target_word, new_name).map_err(|e| {
-                    posix! { interp, &e, "could not create new link \"{}\"", new_name }
-                })?;
-                #[cfg(windows)]
-                {
-                    let res = if std::path::Path::new(target_word).is_dir() {
-                        std::os::windows::fs::symlink_dir(target_word, new_name)
-                    } else {
-                        std::os::windows::fs::symlink_file(target_word, new_name)
-                    };
-                    res.map_err(|e| {
-                        posix! { interp, &e, "could not create new link \"{}\"", new_name }
-                    })?;
-                }
-                #[cfg(not(any(unix, windows)))]
-                let _ = (target_word, new_name);
+                try_sym(interp, new_name, target_word)?;
             } else {
-                std::fs::hard_link(&resolved, new_name).map_err(|e| {
-                    posix! { interp, &e, "could not create new link \"{}\"", new_name }
-                })?;
+                try_hard(interp, new_name, &resolved)?;
             }
             Ok(Value::from_str(target_word))
         }
 
-        _ => unreachable!("every file subcommand is handled above"),
+        _ => Err(Error::runtime(
+            format!(
+                "bad option \"{}\": must be atime, attributes, channels, copy, delete, \
+                 dirname, executable, exists, extension, home, isdirectory, \
+                 isfile, join, link, lstat, mkdir, mtime, normalize, owned, \
+                 readable, readlink, rename, rootname, separator, size, \
+                 split, stat, tail, tempfile, tildeexpand, type, or writable",
+                subcmd
+            ),
+            crate::error::ErrorCode::InvalidOp,
+        )),
     }
 }
 
@@ -2207,32 +3223,45 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 失败 = `can't create temporary directory: {posix}` + POSIX EC。
 #[cfg(feature = "std")]
 fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() > 3, usage_err! { "file tempdir", 2, args.len(), "?template?" } }
+    if args.len() > 3 {
+        return Err(Error::wrong_args_with_usage(
+            "file tempdir",
+            2,
+            args.len(),
+            "?template?",
+        ));
+    }
     // 通用层模板拆分（tclFCmd.c:1589-1664）
     let mut base_dir: Option<String> = None;
     let mut name_base: Option<String> = None;
-    if let Some(t) = args.get(2).map(Value::as_str).filter(|t| !t.is_empty()) {
-        if !t.contains('/') {
-            // 无目录分隔符：仅名部（tclFCmd.c:1609-1620——Windows 的
-            // 磁盘名前缀边缘让位 OS，posix 面只有 '/' 判定）
-            name_base = Some(t.to_string());
-        } else if !t.ends_with('/') {
-            // 非末位分隔符：dirname + tail（tclFCmd.c:1621-1629）
-            let (d, tail) = t.rsplit_once('/').unwrap_or(("", t));
-            base_dir = Some(d.to_string());
-            name_base = Some(tail.to_string());
-        } else {
-            // 末位分隔符：仅目录部（tclFCmd.c:1630-1638）
-            base_dir = Some(t.to_string());
+    if let Some(t) = args.get(2).map(|v| v.as_str()) {
+        if !t.is_empty() {
+            if !t.contains('/') {
+                // 无目录分隔符：仅名部（tclFCmd.c:1609-1620——Windows 的
+                // 磁盘名前缀边缘让位 OS，posix 面只有 '/' 判定）
+                name_base = Some(t.to_string());
+            } else if !t.ends_with('/') {
+                // 非末位分隔符：dirname + tail（tclFCmd.c:1621-1629）
+                let (d, tail) = t.rsplit_once('/').unwrap_or(("", t));
+                base_dir = Some(d.to_string());
+                name_base = Some(tail.to_string());
+            } else {
+                // 末位分隔符：仅目录部（tclFCmd.c:1630-1638）
+                base_dir = Some(t.to_string());
+            }
+            // 空部归未指定（tclFCmd.c:1653-1664）
+            if name_base.as_deref() == Some("") {
+                name_base = None;
+            }
+            if base_dir.as_deref() == Some("") {
+                base_dir = None;
+            }
         }
-        // 空部归未指定（tclFCmd.c:1653-1664）
-        name_base = name_base.filter(|s| !s.is_empty());
-        base_dir = base_dir.filter(|s| !s.is_empty());
     }
     // 引擎层模板构建（tclUnixFCmd.c:2506-2538）
     let mut templ = match base_dir {
         Some(d) => d,
-        None => default_temp_dir(),
+        None => interp.host.host_fs.temp_dir(),
     };
     if !templ.ends_with('/') {
         templ.push('/');
@@ -2241,102 +3270,91 @@ fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     templ.push_str("_XXXXXX");
     // mkdtemp（tclUnixFCmd.c:2544）：mode 0700、[A-Za-z0-9]^6 随机、
     // EEXIST 重试 / 其余 errno 立即放弃。
-    fn mkdir_private(path: &str) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut b = std::fs::DirBuilder::new();
-            b.mode(0o700);
-            b.create(path)
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::create_dir(path)
-        }
-    }
     let mut last_err: Option<std::io::Error> = None;
     for _ in 0..1000 {
         let candidate = format!("{}{}", &templ[..templ.len() - 6], random_suffix());
-        match mkdir_private(&candidate) {
+        match interp.host.host_fs.mkdir_mode(&candidate, 0o700) {
             Ok(()) => return Ok(Value::from_str(&candidate)),
-            Err(e) => {
-                let retry = e.kind() == std::io::ErrorKind::AlreadyExists;
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 last_err = Some(e);
-                if !retry {
-                    break;
-                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
             }
         }
     }
     let e = last_err.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::AlreadyExists));
-    Err(posix! { interp, &e, "can't create temporary directory" })
-}
-
-/// tclUnixFCmd.c DefaultTempDir（:2445-2471）：TMPDIR（非空、存在、
-/// 目录、可写）→ P_tmpdir（glibc = /tmp）→ TCL_TEMPORARY_FILE_DIRECTORY
-/// （/tmp）。access(W_OK) 以 mode 写位近似（ACL/属主语义的边缘偏离
-/// 见注释——mkdtemp 的真实失败路径最终兜底报 posix 文本）。
-#[cfg(feature = "std")]
-fn default_temp_dir() -> String {
-    #[cfg(unix)]
-    fn stat_dir_writable(path: &str) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|md| md.is_dir() && md.permissions().mode() & 0o222 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    fn stat_dir_writable(path: &str) -> bool {
-        std::fs::metadata(path)
-            .map(|md| md.is_dir())
-            .unwrap_or(false)
-    }
-    if let Some(d) = std::env::var_os("TMPDIR") {
-        let d = d.to_string_lossy().into_owned();
-        if !d.is_empty() && stat_dir_writable(&d) {
-            return d;
-        }
-    }
-    "/tmp".to_string()
+    Err(posix_error(
+        interp,
+        "can't create temporary directory".to_string(),
+        &e,
+    ))
 }
 
 #[cfg(feature = "file")]
 fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() > 4, usage_err! { "file tempfile", 2, args.len() - 1, "?nameVar? ?template?" } }
+    if args.len() > 4 {
+        return Err(Error::wrong_args_with_usage(
+            "file tempfile",
+            2,
+            args.len() - 1,
+            "?nameVar? ?template?",
+        ));
+    }
     let mut path = std::path::PathBuf::new();
+    let mut opened: Option<Box<dyn crate::host::VfsFile>> = None;
     let template = args.get(3).map(|v| v.as_str());
+    let temp_base = interp.host.host_fs.temp_dir();
     let make_name = || match template {
-        None => std::env::temp_dir().join(format!("tcl_{}", random_suffix())),
-        Some(t) => tempfile_name(t),
+        None => std::path::PathBuf::from(&temp_base).join(format!("tcl_{}", random_suffix())),
+        Some(t) => tempfile_name(&temp_base, t),
+    };
+    let spec = crate::host::VfsOpenSpec {
+        read: true,
+        write: true,
+        create: true,
+        exclusive: true,
+        ..Default::default()
     };
     // The name only has to vary: whether the file is this one is the
     // file system's answer to an exclusive create.
     for _ in 0..1000 {
         let candidate = make_name();
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true).write(true).create_new(true);
-        #[cfg(unix)]
+        match interp
+            .host
+            .host_fs
+            .open(&candidate.to_string_lossy(), "r+", &spec, 0o600)
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            open.mode(0o600);
-        }
-        match open.open(&candidate) {
-            Ok(_) => {
+            Ok(f) => {
+                opened = Some(f);
                 path = candidate;
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => {
-                return Err(posix! { interp, &e, "can't create temporary file" });
+                return Err(posix_error(
+                    interp,
+                    "can't create temporary file".to_string(),
+                    &e,
+                ));
             }
         }
     }
+    let file = opened.ok_or_else(|| {
+        posix_error(
+            interp,
+            "can't create temporary file".to_string(),
+            &std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        )
+    })?;
     // Opened through the channel table, like any `open`: one place for
     // the naming and the default configuration.
+    let chan = crate::channel::file_channel_from_vfs(file, true, true, false);
     let id = interp
         .channels
-        .open_file(&path.to_string_lossy(), "r+")
-        .map_err(|e| posix! { interp, &e, "can't create temporary file" })?;
+        .install_opened(chan, false)
+        .map_err(|e| posix_error(interp, "can't create temporary file".to_string(), &e))?;
     if let Some(var) = args.get(2) {
         let var = var.as_str();
         if !var.is_empty() {
@@ -2353,11 +3371,11 @@ fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// are not substituted (`pre` → `/tmp/pre_jojzKs`, `a.bXc.d` →
 /// `a.bXc_qdxLoE.d`).
 #[cfg(feature = "file")]
-fn tempfile_name(template: &str) -> std::path::PathBuf {
+fn tempfile_name(temp_base: &str, template: &str) -> std::path::PathBuf {
     use std::path::Path;
     let full = Path::new(template);
     let full = if full.components().count() == 1 {
-        std::env::temp_dir().join(full)
+        Path::new(temp_base).join(full)
     } else {
         full.to_path_buf()
     };
@@ -2411,7 +3429,9 @@ fn random_suffix() -> String {
 /// `file tildeexpand`'s job).
 #[cfg(feature = "file")]
 fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
-    ok_if! { path.is_empty(), Value::empty() }
+    if path.is_empty() {
+        return Ok(Value::empty());
+    }
     let path = path.to_string();
     // POSIX 双斜杠面（Tcl zipfs 挂载根 `//zipfs:/...`——实现定义，
     // oracle 保留原样）：恰两个前导斜杠时归一结果保持 `//`。
@@ -2430,6 +3450,12 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
         format!("{}/{}", cwd.trim_end_matches('/'), path)
     };
     let absolute = full.starts_with('/');
+    let parts_prefix = if absolute && !lead.is_empty() {
+        // 前导 // 的两个空分量不再进 parts——以 lead 补回。
+        lead
+    } else {
+        ""
+    };
     let mut parts: Vec<&str> = Vec::new();
     for component in full.split('/') {
         match component {
@@ -2446,7 +3472,11 @@ fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
     }
     let joined = parts.join("/");
     Ok(Value::from_str(&if absolute {
-        format!("{}{}", if lead.is_empty() { "/" } else { "//" }, joined)
+        if parts_prefix.is_empty() {
+            format!("/{}", joined)
+        } else {
+            format!("//{}", joined)
+        }
     } else {
         joined
     }))
@@ -2486,7 +3516,6 @@ mod pw {
         pub fn getpwuid(uid: u32) -> *mut Passwd;
         pub fn getgrnam(name: *const c_char) -> *mut Group;
         pub fn getgrgid(gid: u32) -> *mut Group;
-        pub fn chown(path: *const c_char, owner: u32, group: u32) -> i32;
     }
 
     /// NUL 结尾的 Rust 串 → C 串的临时视图（查询函数不保存指针）。
@@ -2581,107 +3610,6 @@ fn fmt_perms(mode: i64) -> String {
     }
 }
 
-/// `file atime` / `file mtime` share this implementation.
-#[cfg(feature = "file")]
-fn file_time(
-    interp: &mut Interp,
-    args: &[Value],
-    path: &str,
-    zpath: Option<&str>,
-    mtime: bool,
-) -> Result<Value> {
-    nul_read!(interp, path);
-    let setting = args.len() == 4;
-    if let Some(zp) = zpath {
-        let st = zipfs_stat(interp, zp, path)?;
-        if setting {
-            bail_if! { args[3].as_int().is_none(), interp, ec::TCL_VALUE_NUMBER, Generic, "expected integer but got \"{}\"", args[3].as_str() }
-            return Err(zipfs_unsup! { interp, "could not set \"{}\"", path });
-        }
-        return Ok(Value::from_int(st.mtime));
-    }
-    if setting {
-        if let Err(e) = interp.host.host_fs.stat_full(path, true) {
-            return Err(posix! { interp, &e, "could not read \"{}\"", path });
-        }
-        let secs = match args[3].as_int() {
-            Some(v) => v,
-            None => {
-                bail! { interp, ec::TCL_VALUE_NUMBER, Generic, "expected integer but got \"{}\"", args[3].as_str() }
-            }
-        };
-        let (at, mt) = if mtime {
-            (None, Some(secs))
-        } else {
-            (Some(secs), None)
-        };
-        hfs_mut(interp)
-            .set_times(path, at, mt)
-            .map_err(|e| posix! { interp, &e, "could not set \"{}\"", path })?;
-        return Ok(Value::from_int(secs));
-    }
-    let r = if mtime {
-        interp.host.host_fs.mtime(path)
-    } else {
-        interp.host.host_fs.atime(path)
-    };
-    let secs = r.map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })?;
-    Ok(Value::from_int(secs as i64))
-}
-
-#[cfg(feature = "file")]
-const STAT_KEYS: [&str; 13] = [
-    "dev", "ino", "nlink", "uid", "gid", "size", "blocks", "blksize", "atime", "mtime", "ctime",
-    "mode", "type",
-];
-#[cfg(feature = "file")]
-const STAT_VAR_ORDER: [usize; 13] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 7, 6];
-
-/// Build the stat list or store the `name(key)` variables.
-#[cfg(feature = "file")]
-fn store_stat(interp: &mut Interp, args: &[Value], nums: [i64; 12], ftype: &str) -> Result<Value> {
-    let val_at = |i: usize| {
-        if i == 12 {
-            Value::from_str(ftype)
-        } else {
-            Value::from_int(nums[i])
-        }
-    };
-    if args.len() == 3 {
-        let mut kv: Vec<Value> = Vec::with_capacity(26);
-        for (i, k) in STAT_KEYS.iter().enumerate() {
-            kv.push(Value::from_str(k));
-            kv.push(val_at(i));
-        }
-        return Ok(Value::from_list(&kv));
-    }
-    let var = args[3].as_str();
-    for &idx in &STAT_VAR_ORDER {
-        interp.set_var(&format!("{}({})", var, STAT_KEYS[idx]), val_at(idx))?;
-    }
-    Ok(Value::empty())
-}
-
-/// Shared `-force` overwrite check for `file copy` / `file rename`.
-fn check_overwrite(
-    interp: &mut Interp,
-    verb: &str,
-    src: &str,
-    dst: &str,
-    force: bool,
-) -> Result<()> {
-    ok_if! { !interp.host.host_fs.exists(dst), () }
-    if !force {
-        let code = ec::POSIX_EEXIST_FILE_EXISTS;
-        bail! { interp, code, Generic, "error {} \"{}\" to \"{}\": file exists", verb, src, dst }
-    }
-    let src_is_dir = interp.host.host_fs.is_dir(src);
-    let dst_is_dir = interp.host.host_fs.is_dir(dst);
-    check! { src_is_dir && !dst_is_dir, rterr! { Generic, "can't overwrite file \"{}\" with directory \"{}\"", dst, src }, }
-    check! { !src_is_dir && dst_is_dir, rterr! { Generic, "can't overwrite directory \"{}\" with file \"{}\"", dst, src }, }
-    Ok(())
-}
-
 /// `file attributes name ?-option value ...?`（9.1 unix 属性集：
 /// -group / -owner / -permissions，tclUnixFCmd.c 的
 /// tclpFileAttrStrings）。取得/设置的消息与 errorCode 按实测钉形：
@@ -2693,25 +3621,15 @@ fn check_overwrite(
 /// exist` + TCL OPERATION SETOWN NO_USER / SETGRP NO_GROUP；坏权限串
 /// `unknown permission string format "X"` + TCL VALUE PERMISSION。
 #[cfg(feature = "file")]
-fn file_attr_stat(interp: &mut Interp, path: &str) -> Result<crate::host::FsStat> {
-    interp
-        .host
-        .host_fs
-        .stat_full(path, true)
-        .map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })
-}
-
-#[cfg(feature = "file")]
-fn file_attr_index(interp: &mut Interp, word: &str, table: &[String]) -> Result<usize> {
-    super::misc::index_in_table(word, table, "option", false).map_err(|(e, code)| {
-        set_ec(interp, &code);
-        e
-    })
-}
-
-#[cfg(feature = "file")]
 fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() < 3, usage_err! { "file attributes", 3, args.len(), "name ?-option value ...?" } }
+    if args.len() < 3 {
+        return Err(Error::wrong_args_with_usage(
+            "file attributes",
+            3,
+            args.len(),
+            "name ?-option value ...?",
+        ));
+    }
     if let Some(zp) = zipfs_path_of(interp, args[2].as_str()) {
         return zipfs_file_attributes(interp, &zp, args[2].as_str(), &args[3..]);
     }
@@ -2724,7 +3642,16 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // -group/-owner 先校验名字再 chown；-permissions 数字串直接 chmod，
     // 因此“文件不存在”的文案是 could not set ... 而非 could not read）。
     if rest.is_empty() {
-        let s = file_attr_stat(interp, path)?;
+        let s = match interp.host.host_fs.stat_full(path, true) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(posix_error(
+                    interp,
+                    format!("could not read \"{}\"", path),
+                    &e,
+                ))
+            }
+        };
         // 全部属性：-group <g> -owner <u> -permissions <mode>（9.1 顺序）。
         let group = name_of_gid(s.gid as u32).unwrap_or_else(|| s.gid.to_string());
         let owner = name_of_uid(s.uid as u32).unwrap_or_else(|| s.uid.to_string());
@@ -2741,8 +3668,21 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     if rest.len() == 1 {
         // 取一个属性；选项允许唯一前缀缩写（tclsh 的 GetIndexFromObj）。
-        let which = file_attr_index(interp, rest[0].as_str(), &attr_table)?;
-        let s = file_attr_stat(interp, path)?;
+        let which = super::misc::index_in_table(rest[0].as_str(), &attr_table, "option", false)
+            .map_err(|(e, code)| {
+                super::list::set_error_code(interp, &code);
+                e
+            })?;
+        let s = match interp.host.host_fs.stat_full(path, true) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(posix_error(
+                    interp,
+                    format!("could not read \"{}\"", path),
+                    &e,
+                ))
+            }
+        };
         return Ok(match which {
             0 => Value::from_str(&name_of_gid(s.gid as u32).unwrap_or_else(|| s.gid.to_string())),
             1 => Value::from_str(&name_of_uid(s.uid as u32).unwrap_or_else(|| s.uid.to_string())),
@@ -2753,12 +3693,21 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 设置 option/value 对。
     let mut i = 0;
     while i < rest.len() {
-        let which = file_attr_index(interp, rest[i].as_str(), &attr_table)?;
+        let which = super::misc::index_in_table(rest[i].as_str(), &attr_table, "option", false)
+            .map_err(|(e, code)| {
+                super::list::set_error_code(interp, &code);
+                e
+            })?;
         let Some(value) = rest.get(i + 1) else {
-            bail! { interp, ec::TCL_OPERATION_FATTR_NOVALUE, Generic, "value for \"{}\" missing", rest[i].as_str() }
+            super::list::set_error_code(interp, ec::TCL_OPERATION_FATTR_NOVALUE);
+            return Err(Error::runtime(
+                format!("value for \"{}\" missing", rest[i].as_str()),
+                crate::error::ErrorCode::Generic,
+            ));
         };
         match which {
-            0 | 1 => set_owner_group_attr(interp, path, value.as_str(), which == 1)?,
+            0 => set_group_attr(interp, path, value.as_str())?,
+            1 => set_owner_attr(interp, path, value.as_str())?,
             _ => set_permissions_attr(interp, path, value.as_str())?,
         }
         i += 2;
@@ -2766,30 +3715,49 @@ fn file_attributes(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::empty())
 }
 
-/// `-owner` / `-group` sets: numeric value is the id, otherwise look it
-/// up (tclUnixFCmd.c SetOwnerAttribute / SetGroupAttribute).
+/// `-owner` 的设置：数字即 uid，否则查 passwd（tclUnixFCmd.c 的
+/// SetOwnerAttribute）。
 #[cfg(feature = "file")]
-fn set_owner_group_attr(interp: &mut Interp, path: &str, value: &str, owner: bool) -> Result<()> {
-    let id = match crate::types::bignum::parse_int(value) {
+fn set_owner_attr(interp: &mut Interp, path: &str, value: &str) -> Result<()> {
+    let uid = match crate::types::bignum::parse_int(value) {
         Some(crate::types::bignum::IntRep::I64(v)) if v >= 0 && v <= u32::MAX as i64 => v as u32,
-        _ => {
-            let found = if owner { uid_of(value) } else { gid_of(value) };
-            match found {
-                Some(id) => id,
-                None if owner => {
-                    bail! { interp, ec::TCL_OPERATION_SETOWN_NO_USER, Generic, "could not set owner for file \"{}\": user \"{}\" does not exist", path, value }
-                }
-                None => {
-                    bail! { interp, ec::TCL_OPERATION_SETGRP_NO_GROUP, Generic, "could not set group for file \"{}\": group \"{}\" does not exist", path, value }
-                }
+        _ => match uid_of(value) {
+            Some(u) => u,
+            None => {
+                super::list::set_error_code(interp, ec::TCL_OPERATION_SETOWN_NO_USER);
+                return Err(Error::runtime(
+                    format!(
+                        "could not set owner for file \"{}\": user \"{}\" does not exist",
+                        path, value
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
             }
-        }
+        },
     };
-    if owner {
-        chown_one(interp, path, Some(id), None, "owner")
-    } else {
-        chown_one(interp, path, None, Some(id), "group")
-    }
+    chown_one(interp, path, Some(uid), None, "owner")
+}
+
+/// `-group` 的设置：数字即 gid，否则查 group。
+#[cfg(feature = "file")]
+fn set_group_attr(interp: &mut Interp, path: &str, value: &str) -> Result<()> {
+    let gid = match crate::types::bignum::parse_int(value) {
+        Some(crate::types::bignum::IntRep::I64(v)) if v >= 0 && v <= u32::MAX as i64 => v as u32,
+        _ => match gid_of(value) {
+            Some(g) => g,
+            None => {
+                super::list::set_error_code(interp, ec::TCL_OPERATION_SETGRP_NO_GROUP);
+                return Err(Error::runtime(
+                    format!(
+                        "could not set group for file \"{}\": group \"{}\" does not exist",
+                        path, value
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        },
+    };
+    chown_one(interp, path, None, Some(gid), "group")
 }
 
 /// chown 包装（非 unix 无操作系统能力：一切设置如实报 permission
@@ -2804,22 +3772,26 @@ fn chown_one(
 ) -> Result<()> {
     #[cfg(unix)]
     {
-        let c = pw::cstr(path);
-        // (uid_t)-1 = 不变。
-        let u = uid.unwrap_or(u32::MAX);
-        let g = gid.unwrap_or(u32::MAX);
-        let rc = unsafe { pw::chown(c.as_ptr(), u, g) };
-        if rc != 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(posix! { interp, &e, "could not set {} for file \"{}\"", what, path });
+        if let Err(e) = interp.host.host_fs.chown(path, uid, gid) {
+            return Err(posix_error(
+                interp,
+                format!("could not set {} for file \"{}\"", what, path),
+                &e,
+            ));
         }
         Ok(())
     }
     #[cfg(not(unix))]
     {
         let _ = (path, uid, gid, what);
-        set_ec(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
-        Err(rterr! { Io, "could not set {} for file \"{}\": operation not permitted", what, path })
+        super::list::set_error_code(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
+        Err(Error::runtime(
+            format!(
+                "could not set {} for file \"{}\": operation not permitted",
+                what, path
+            ),
+            crate::error::ErrorCode::Io,
+        ))
     }
 }
 
@@ -2875,30 +3847,44 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<
         None => {
             // 符号串需要当前模式（tclUnixFCmd.c：先 TclpObjStat，
             // 失败报 could not read "path": posix）。
-            let st = hfs(interp)
+            let st = interp
+                .host
+                .host_fs
                 .stat_full(path, true)
-                .map_err(|e| posix! { interp, &e, "could not read \"{}\"", path })?;
+                .map_err(|e| posix_error(interp, format!("could not read \"{}\"", path), &e))?;
             let mut m = (st.mode as u32) & 0x7FFF;
-            bail_if! { !get_mode_from_perm_string(value, &mut m), interp, ec::TCL_VALUE_PERMISSION, Generic, "unknown permission string format \"{}\"", value }
+            if !get_mode_from_perm_string(value, &mut m) {
+                super::list::set_error_code(interp, ec::TCL_VALUE_PERMISSION);
+                return Err(Error::runtime(
+                    format!("unknown permission string format \"{}\"", value),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
             m
         }
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let set = std::fs::set_permissions(path, std::fs::Permissions::from_mode(new_mode));
-        if let Err(e) = set {
-            return Err(posix! { interp, &e, "could not set permissions for file \"{}\"", path });
+        if let Err(e) = interp.host.host_fs.chmod(path, new_mode) {
+            return Err(posix_error(
+                interp,
+                format!("could not set permissions for file \"{}\"", path),
+                &e,
+            ));
         }
         Ok(())
     }
     #[cfg(not(unix))]
     {
         let _ = (path, new_mode);
-        set_ec(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
-        Err(
-            rterr! { Io, "could not set permissions for file \"{}\": operation not permitted", path },
-        )
+        super::list::set_error_code(interp, ec::POSIX_EPERM_OPERATION_NOT_PERMITTED);
+        Err(Error::runtime(
+            format!(
+                "could not set permissions for file \"{}\": operation not permitted",
+                path
+            ),
+            crate::error::ErrorCode::Io,
+        ))
     }
 }
 
@@ -2910,25 +3896,30 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<
 fn get_mode_from_perm_string(mode_string: &str, mode: &mut u32) -> bool {
     let cs = mode_string.as_bytes();
     if cs.len() == 9 {
-        let bit = |p: usize| 1u32 << (8 - p);
         let mut new_mode = 0u32;
         let mut ok = true;
-        for (i, &ch) in cs.iter().enumerate() {
-            let add = match ch {
-                b'r' if i % 3 == 0 => bit(i),
-                b'w' if i % 3 == 1 => bit(i),
-                b'x' if i % 3 == 2 => bit(i),
-                b's' if i % 3 == 2 && i <= 5 => bit(i) | (1 << (11 - i / 3)),
-                b'S' if i % 3 == 2 && i <= 5 => 1 << (11 - i / 3),
-                b't' if i == 8 => bit(i) | (1 << 9),
-                b'T' if i == 8 => 1 << 9,
-                b'-' => 0,
+        for (i, ch) in cs.iter().enumerate() {
+            let bit = |p: usize| 1u32 << (8 - p);
+            match ch {
+                b'r' if i % 3 == 0 => new_mode |= bit(i),
+                b'w' if i % 3 == 1 => new_mode |= bit(i),
+                b'x' if i % 3 == 2 => new_mode |= bit(i),
+                b's' if i % 3 == 2 && i <= 5 => {
+                    new_mode |= bit(i);
+                    new_mode |= 1 << (11 - i / 3);
+                }
+                b'S' if i % 3 == 2 && i <= 5 => new_mode |= 1 << (11 - i / 3),
+                b't' if i == 8 => {
+                    new_mode |= bit(i);
+                    new_mode |= 1 << 9;
+                }
+                b'T' if i == 8 => new_mode |= 1 << 9,
+                b'-' => {}
                 _ => {
                     ok = false;
                     break;
                 }
-            };
-            new_mode |= add;
+            }
         }
         if ok {
             *mode = new_mode;
@@ -2936,53 +3927,88 @@ fn get_mode_from_perm_string(mode_string: &str, mode: &mut u32) -> bool {
         }
     }
     // chmod 风格：ugoa+-=rwxst，逗号分隔。
-    const WHO: [(u8, u32); 4] = [(b'u', 0x9C0), (b'g', 0x438), (b'o', 0x207), (b'a', 0xFFF)];
-    const WHAT: [(u8, u32); 5] = [
-        (b'r', 0x124),
-        (b'w', 0x92),
-        (b'x', 0x49),
-        (b's', 0xC00),
-        (b't', 0x200),
-    ];
     let mut n = 0usize;
     while n < cs.len() {
         let old_mode = *mode;
+        let (mut who, mut what) = (0u32, 0u32);
+        let mut op = 0u8;
+        let mut op_found = false;
+        let mut who_found = false;
         let mut i = 0usize;
-        let mut who = 0u32;
-        while let Some(&bits) = cs
-            .get(n + i)
-            .and_then(|ch| WHO.iter().find(|(c, _)| c == ch).map(|(_, b)| b))
-        {
-            who |= bits;
-            i += 1;
-        }
-        if who == 0 {
-            who = 0xFFF;
-        }
-        let op = match cs.get(n + i) {
-            Some(b'+') => 1,
-            Some(b'-') => 2,
-            Some(b'=') => 3,
-            _ => return false,
-        };
-        i += 1;
-        let mut what = 0u32;
         while n + i < cs.len() {
             let ch = cs[n + i];
+            if !who_found {
+                match ch {
+                    b'u' => {
+                        who |= 0x9C0;
+                        i += 1;
+                        continue;
+                    }
+                    b'g' => {
+                        who |= 0x438;
+                        i += 1;
+                        continue;
+                    }
+                    b'o' => {
+                        who |= 0x207;
+                        i += 1;
+                        continue;
+                    }
+                    b'a' => {
+                        who |= 0xFFF;
+                        i += 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            who_found = true;
+            if who == 0 {
+                who = 0xFFF;
+            }
+            if !op_found {
+                match ch {
+                    b'+' => {
+                        op = 1;
+                        op_found = true;
+                        i += 1;
+                        continue;
+                    }
+                    b'-' => {
+                        op = 2;
+                        op_found = true;
+                        i += 1;
+                        continue;
+                    }
+                    b'=' => {
+                        op = 3;
+                        op_found = true;
+                        i += 1;
+                        continue;
+                    }
+                    _ => return false,
+                }
+            }
+            match ch {
+                b'r' => what |= 0x124,
+                b'w' => what |= 0x92,
+                b'x' => what |= 0x49,
+                b's' => what |= 0xC00,
+                b't' => what |= 0x200,
+                b',' => {}
+                _ => return false,
+            }
             if ch == b',' {
                 i += 1;
                 break;
             }
-            let Some(&bits) = WHAT.iter().find(|(c, _)| c == &ch).map(|(_, b)| b) else {
-                return false;
-            };
-            what |= bits;
             i += 1;
         }
         *mode = match op {
             1 => old_mode | (who & what),
             2 => old_mode & !(who & what),
-            _ => (old_mode & !who) | (who & what),
+            3 => (old_mode & !who) | (who & what),
+            _ => return false,
         };
         n += i;
     }
@@ -3000,8 +4026,11 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
         None | Some("") => match std::env::var("HOME") {
             Ok(h) => Ok(h),
             Err(_) => {
-                set_ec(interp, ec::TCL_VALUE_PATH_HOMELESS);
-                Err(rts! { Generic, "couldn't find HOME environment variable to expand path" })
+                super::list::set_error_code(interp, ec::TCL_VALUE_PATH_HOMELESS);
+                Err(Error::runtime(
+                    "couldn't find HOME environment variable to expand path",
+                    crate::error::ErrorCode::Generic,
+                ))
             }
         },
         Some(u) => {
@@ -3017,16 +4046,22 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
                 match dir {
                     Some(d) => Ok(d),
                     None => {
-                        set_ec(interp, ec::TCL_VALUE_PATH_NOUSER);
-                        Err(rterr! { Generic, "user \"{}\" doesn't exist", u })
+                        super::list::set_error_code(interp, ec::TCL_VALUE_PATH_NOUSER);
+                        Err(Error::runtime(
+                            format!("user \"{}\" doesn't exist", u),
+                            crate::error::ErrorCode::Generic,
+                        ))
                     }
                 }
             }
             #[cfg(not(unix))]
             {
                 let _ = u;
-                set_ec(interp, ec::TCL_VALUE_PATH_NOUSER);
-                Err(rterr! { Generic, "user \"{}\" doesn't exist", u })
+                super::list::set_error_code(interp, ec::TCL_VALUE_PATH_NOUSER);
+                Err(Error::runtime(
+                    format!("user \"{}\" doesn't exist", u),
+                    crate::error::ErrorCode::Generic,
+                ))
             }
         }
     }
@@ -3038,7 +4073,9 @@ fn user_home_dir(interp: &mut Interp, user: Option<&str>) -> Result<String> {
 /// `~` 无意义。
 #[cfg(feature = "file")]
 fn file_tildeexpand(interp: &mut Interp, path: &str) -> Result<Value> {
-    ok_if! { !path.starts_with('~'), Value::from_str(path) }
+    if !path.starts_with('~') {
+        return Ok(Value::from_str(path));
+    }
     // FindSplitPos：第一个分隔符（'~' 自身算 1）。
     let split = path.find('/').unwrap_or(path.len());
     let (home, sub) = if split == 1 {
@@ -3067,17 +4104,15 @@ fn file_tildeexpand(interp: &mut Interp, path: &str) -> Result<Value> {
 /// The `-force` / `--` options of `file copy` and `file rename`, and
 /// where the paths start after them.
 #[cfg(feature = "file")]
-fn file_force_options(
-    interp: &mut Interp,
-    args: &[Value],
-    dash_breaks: bool,
-) -> Result<(bool, usize)> {
+fn file_force_options(interp: &mut Interp, args: &[Value]) -> Result<(bool, usize)> {
     let mut force = false;
     let mut start = 2;
     let options: Vec<String> = ["-force", "--"].iter().map(|o| o.to_string()).collect();
     while start < args.len() {
         let word = args[start].as_str();
-        break_if! { !word.starts_with('-') || (dash_breaks && word == "-") }
+        if !word.starts_with('-') || word == "-" {
+            break;
+        }
         match super::misc::index_in_table(word, &options, "option", false) {
             Ok(0) => {
                 force = true;
@@ -3088,7 +4123,7 @@ fn file_force_options(
                 break;
             }
             Err((e, code)) => {
-                set_ec(interp, &code);
+                super::list::set_error_code(interp, &code);
                 return Err(e);
             }
         }
@@ -3096,13 +4131,27 @@ fn file_force_options(
     Ok((force, start))
 }
 
+/// `ENOENT` as an `io::Error`, without naming a libc.
 #[cfg(feature = "file")]
 fn libc_exdev() -> i32 {
-    18
+    #[cfg(target_os = "linux")]
+    return 18; // EXDEV
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = std::io::Error::from_raw_os_error(0);
+        18
+    }
 }
 
 fn libc_enoent() -> i32 {
-    2
+    #[cfg(unix)]
+    {
+        2
+    }
+    #[cfg(not(unix))]
+    {
+        2
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3179,7 +4228,10 @@ pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
 
 #[cfg(not(feature = "file"))]
 pub fn cmd_file(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(rts! { InvalidOp, "file: not available without 'file' feature" })
+    Err(Error::runtime(
+        "file: not available without 'file' feature",
+        crate::error::ErrorCode::InvalidOp,
+    ))
 }
 
 // ---------- format ----------
@@ -3188,80 +4240,126 @@ pub fn cmd_file(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 /// pass through, a NaN double is a hard error ("floating point value is
 /// Not a Number", TCL VALUE DOUBLE NAN), anything else is
 /// "expected floating-point number but got ...".
-fn fmt_fail(interp: &mut Interp, msg: impl Into<String>, code: &str) -> Error {
-    set_ec(interp, code);
-    let msg = msg.into();
-    Error::ControlFlow {
-        kind: crate::error::ControlFlow::Error,
-        value: Some(Value::from_str(&msg)),
-        level: 1,
-        ret_code: 0,
-        error_info: None,
-        error_code: Some(code.to_string().into()),
-    }
-}
-
 fn fmt_double_value(interp: &mut Interp, v: &Value) -> Result<f64> {
     if let Some(i) = v.as_int() {
         return Ok(i as f64);
     }
     match v.as_float() {
-        Some(f) if f.is_nan() => Err(fmt_fail(
-            interp,
-            "floating point value is Not a Number",
-            "TCL VALUE DOUBLE NAN",
-        )),
+        Some(f) if f.is_nan() => {
+            super::list::set_error_code(interp, ec::TCL_VALUE_DOUBLE_NAN);
+            Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Error,
+                value: Some(Value::from_str("floating point value is Not a Number")),
+                level: 1,
+                ret_code: 0,
+                error_info: None,
+                error_code: Some("TCL VALUE DOUBLE NAN".to_string().into()),
+            })
+        }
         Some(f) => Ok(f),
         None => {
+            super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
             let msg = crate::value::value_report("floating-point number", v.as_str());
-            Err(fmt_fail(interp, msg, "TCL VALUE NUMBER"))
+            Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Error,
+                value: Some(Value::from_str(&msg)),
+                level: 1,
+                ret_code: 0,
+                error_info: None,
+                error_code: Some("TCL VALUE NUMBER".to_string().into()),
+            })
         }
     }
 }
 
-fn scan_tcl_int_parts(s: &str) -> Option<(bool, u32, &str)> {
-    let trimmed = s.trim();
-    let scan = crate::types::bignum::scan_number(trimmed, true)?;
+/// Render ±inf the way tclsh's format does: case follows the conversion
+/// character, sign kept, precision ignored.
+fn inf_text(_neg: bool, upper: bool) -> String {
+    // Unsigned word; apply_sign adds '-' for negative values.
+    if upper {
+        "INF".to_string()
+    } else {
+        "inf".to_string()
+    }
+}
+
+/// Strict Tcl integer parse for format conversions: after trimming
+/// whitespace the whole string must be a valid Tcl integer -- optional
+/// sign, then 0x/0b/0o radix forms, legacy leading-0 octal, or decimal.
+/// No underscores, no floats. Out-of-range magnitudes keep the low 64
+/// bits (tclsh wraps); the sign is applied in u64 space before the
+/// i64 reinterpret, so -0xffffffffffffffff formats as +1.
+fn parse_tcl_int_strict(s: &str) -> Option<i64> {
+    // 9.1 grammar via the shared scanner (digits91 批): bare leading
+    // zeros are DECIMAL (`format %d 017` is 17), `0d` compels decimal,
+    // `_` separators are legal between digits. The magnitude still
+    // accumulates with wrapping — the format-side truncation rules are a
+    // separate batch.
+    let scan = crate::types::bignum::scan_number(s.trim(), true)?;
     if !scan.full {
         return None;
     }
     let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
         return None;
     };
-    let digits = scan.int_digits(trimmed);
+    let digits = scan.int_digits(s.trim());
     if digits.is_empty() || digits.bytes().all(|b| b == b'_') {
         return None;
     }
-    Some((scan.neg, radix, digits))
-}
-
-fn parse_tcl_int_strict(s: &str) -> Option<i64> {
-    let (neg, radix, digits) = scan_tcl_int_parts(s)?;
-    let mag = digits.bytes().filter(|&c| c != b'_').fold(0u64, |m, c| {
-        m.wrapping_mul(radix as u64)
-            .wrapping_add(crate::types::bignum::digit_value(c) as u64)
-    });
-    Some(if neg {
-        mag.wrapping_neg() as i64
+    let mut mag: u64 = 0;
+    for &c in digits.as_bytes() {
+        if c == b'_' {
+            continue;
+        }
+        mag = mag
+            .wrapping_mul(radix as u64)
+            .wrapping_add(crate::types::bignum::digit_value(c) as u64);
+    }
+    Some(if scan.neg {
+        (mag.wrapping_neg()) as i64
     } else {
         mag as i64
     })
 }
 
+/// Extended Tcl integer parse for the `l`-size conversions: same grammar as
+/// `parse_tcl_int_strict`, but the magnitude accumulates in u128 so values
+/// beyond 64 bits (which tclsh holds as bignums) survive.  Returns the sign
+/// and magnitude; values wider than 128 bits wrap.
 fn parse_tcl_int_ext(s: &str) -> Option<(bool, u128)> {
-    let (neg, radix, digits) = scan_tcl_int_parts(s)?;
-    let mag = digits.bytes().filter(|&c| c != b'_').fold(0u128, |m, c| {
-        m.wrapping_mul(radix as u128)
-            .wrapping_add(crate::types::bignum::digit_value(c) as u128)
-    });
-    Some((neg, mag))
+    // Same 9.1 grammar as parse_tcl_int_strict (shared scanner).
+    let scan = crate::types::bignum::scan_number(s.trim(), true)?;
+    if !scan.full {
+        return None;
+    }
+    let crate::types::bignum::NumPayload::Int { radix, .. } = scan.payload else {
+        return None;
+    };
+    let digits = scan.int_digits(s.trim());
+    if digits.is_empty() || digits.bytes().all(|b| b == b'_') {
+        return None;
+    }
+    let mut mag: u128 = 0;
+    for &c in digits.as_bytes() {
+        if c == b'_' {
+            continue;
+        }
+        mag = mag
+            .wrapping_mul(radix as u128)
+            .wrapping_add(crate::types::bignum::digit_value(c) as u128);
+    }
+    Some((scan.neg, mag))
 }
 
+/// Result of the wide (`l`-size) integer parse: an in-range value renders
+/// exactly like the 64-bit path; a bignum renders from its magnitude.
 enum BigOrLit {
     Lit(i64),
     Big(bool, u128),
 }
 
+/// format 转换的 size 修饰符宽度档（9.1：无修饰符截 32 位，`ll`/`L`
+/// 全精度 bignum）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FmtSize {
     None,
@@ -3270,6 +4368,10 @@ enum FmtSize {
     Wide,
 }
 
+/// 组装一个整数转换域：符号 + 可选进制前缀（`#` 旗标；值为零时 tclsh
+/// 不加前缀——`%#x` 0 → `0`，`%p` 除外（恒带 0x））+ 按精度补零的数字
+/// 串。返回（域, 符号+前缀的字节数），供零填充把 0 插在前缀之后
+/// （`%#020d` 6 → `0d000000000000000006` 钉形）。
 fn int_field(
     sign: &str,
     prefix: &'static str,
@@ -3281,13 +4383,21 @@ fn int_field(
     let mut m = mag.to_string();
     if let Some(p) = precision {
         if m.len() < p {
-            m = format!("{:0>w$}", m, w = p);
+            let mut s = String::with_capacity(p);
+            for _ in 0..p - m.len() {
+                s.push('0');
+            }
+            s.push_str(&m);
+            m = s;
         }
     }
     let pfx = if hash && !zero_val { prefix } else { "" };
-    (format!("{}{}{}", sign, pfx, m), sign.len() + pfx.len())
+    let field = format!("{}{}{}", sign, pfx, m);
+    (field, sign.len() + pfx.len())
 }
 
+/// 无符号整数的进制串（x/X/o/b；u128 覆盖 i64/u64/u16/u32 与 bignum
+/// 幅度四档，Rust 原生支持 u128 的 {:x}/{:X}/{:o}/{:b}）。
 fn fmt_base(v: u128, ch: char) -> String {
     match ch {
         'x' => format!("{:x}", v),
@@ -3297,280 +4407,137 @@ fn fmt_base(v: u128, ch: char) -> String {
     }
 }
 
+/// Parse for `l`-size conversions: values that fit i64 render identically
+/// to `%d`; larger magnitudes (tclsh bignums) keep full precision.
 fn parse_tcl_int_l(s: &str) -> Option<BigOrLit> {
     let (neg, mag) = parse_tcl_int_ext(s)?;
-    let fits = mag
-        <= if neg {
-            i64::MAX as u128 + 1
-        } else {
-            i64::MAX as u128
-        };
-    Some(if fits {
-        BigOrLit::Lit(if neg {
-            (mag as u64).wrapping_neg() as i64
+    let fits = if neg {
+        mag <= (i64::MAX as u128) + 1
+    } else {
+        mag <= i64::MAX as u128
+    };
+    if fits {
+        let v = if neg {
+            ((mag as u64).wrapping_neg()) as i64
         } else {
             mag as i64
-        })
+        };
+        Some(BigOrLit::Lit(v))
     } else {
-        BigOrLit::Big(neg, mag)
-    })
+        Some(BigOrLit::Big(neg, mag))
+    }
 }
 
+/// Upper bound for widths/precisions from the format string or '*' args.
+/// C saturates at INT_MAX and then really allocates that many bytes; the
+/// corpus never exercises widths beyond double digits, so rtcl caps at
+/// 1<<20 to keep a runaway "%99999999999d" from exhausting memory.
 const FMT_WIDTH_CAP: usize = 1 << 20;
 
-fn fmt_int_arg(interp: &mut Interp, arg: &Value) -> Result<i64> {
-    parse_tcl_int_strict(arg.as_str()).ok_or_else(|| {
-        let msg = crate::value::value_report("integer", arg.as_str());
-        fmt_fail(interp, msg, "TCL VALUE NUMBER")
-    })
-}
-
-fn fmt_int_l_arg(interp: &mut Interp, arg: &Value) -> Result<BigOrLit> {
-    parse_tcl_int_l(arg.as_str()).ok_or_else(|| {
-        let msg = crate::value::value_report("integer", arg.as_str());
-        fmt_fail(interp, msg, "TCL VALUE NUMBER")
-    })
-}
-
-fn fmt_int_sized(interp: &mut Interp, arg: &Value, size: FmtSize) -> Result<i64> {
-    let v = fmt_int_arg(interp, arg)?;
-    Ok(match size {
-        FmtSize::H => (v as i16) as i64,
-        FmtSize::None => (v as i32) as i64,
-        _ => v,
-    })
-}
-
-fn fmt_uint_sized(interp: &mut Interp, arg: &Value, size: FmtSize) -> Result<u64> {
-    let v = fmt_int_arg(interp, arg)?;
-    Ok(match size {
-        FmtSize::H => (v as u16) as u64,
-        FmtSize::L64 => v as u64,
-        _ => (v as u32) as u64,
-    })
-}
-
-fn fmt_ioverflow(interp: &mut Interp) -> Error {
-    fmt_fail(
-        interp,
-        "integer value too large to represent",
-        "ARITH IOVERFLOW {integer value too large to represent}",
-    )
-}
-
-fn fmt_conv_d(
-    interp: &mut Interp,
-    arg: &Value,
-    size: FmtSize,
-    plus: bool,
-    space: bool,
-    hash: bool,
-    precision: Option<usize>,
-) -> Result<(String, usize)> {
-    let (neg, mag) = match size {
-        FmtSize::Wide => match fmt_int_l_arg(interp, arg)? {
-            BigOrLit::Lit(v) => (v < 0, v.unsigned_abs().to_string()),
-            BigOrLit::Big(neg, mag) => (neg, mag.to_string()),
-        },
-        _ => {
-            let v = fmt_int_sized(interp, arg, size)?;
-            (v < 0, v.unsigned_abs().to_string())
-        }
-    };
-    let sign = if neg {
-        "-"
-    } else if plus {
-        "+"
-    } else if space {
-        " "
-    } else {
-        ""
-    };
-    Ok(int_field(
-        sign,
-        "0d",
-        hash,
-        !neg && mag == "0",
-        &mag,
-        precision,
-    ))
-}
-
-fn fmt_conv_u(
-    interp: &mut Interp,
-    arg: &Value,
-    size: FmtSize,
-    precision: Option<usize>,
-) -> Result<(String, usize)> {
-    let mag = match size {
-        FmtSize::Wide => match fmt_int_l_arg(interp, arg)? {
-            BigOrLit::Big(false, mag) => mag.to_string(),
-            BigOrLit::Lit(v) if v >= 0 => (v as u64).to_string(),
-            _ => {
-                return Err(fmt_fail(
-                    interp,
-                    "unsigned bignum format is invalid",
-                    "TCL FORMAT BADUNSIGNED",
-                ))
-            }
-        },
-        _ => fmt_uint_sized(interp, arg, size)?.to_string(),
-    };
-    Ok(int_field("", "", false, false, &mag, precision))
-}
-
-fn fmt_conv_base(
-    interp: &mut Interp,
-    arg: &Value,
-    size: FmtSize,
-    ch: char,
-    hash: bool,
-    precision: Option<usize>,
-) -> Result<(String, usize)> {
-    let (neg, mag, zero) = match size {
-        FmtSize::Wide => match fmt_int_l_arg(interp, arg)? {
-            BigOrLit::Lit(v) => (v < 0, fmt_base(v.unsigned_abs() as u128, ch), v == 0),
-            BigOrLit::Big(neg, m) => (neg, fmt_base(m, ch), !neg && m == 0),
-        },
-        _ => {
-            let uv = fmt_uint_sized(interp, arg, size)?;
-            (false, fmt_base(uv as u128, ch), uv == 0)
-        }
-    };
-    let prefix = match ch {
-        'x' | 'X' => "0x",
-        'o' => "0o",
-        _ => "0b",
-    };
-    Ok(int_field(
-        if neg { "-" } else { "" },
-        prefix,
-        hash,
-        zero,
-        &mag,
-        precision,
-    ))
-}
-
-fn fmt_conv_c(interp: &mut Interp, arg: &Value) -> Result<String> {
-    let v = match parse_tcl_int_strict(arg.as_str()) {
-        Some(v) => v,
-        None => {
-            if crate::types::bignum::parse_int(arg.as_str().trim()).is_some() {
-                return Err(fmt_ioverflow(interp));
-            }
-            let msg = format!("expected integer but got \"{}\"", arg.as_str());
-            return Err(fmt_fail(interp, msg, "TCL VALUE NUMBER"));
-        }
-    };
-    if !(i32::MIN as i64..=(u32::MAX as i64)).contains(&v) {
-        return Err(fmt_ioverflow(interp));
-    }
-    Ok(if (0..=0x10FFFF).contains(&v) {
-        rtcl_unicode::surrogate_to_internal(v as u32).to_string()
-    } else {
-        '\u{FFFD}'.to_string()
-    })
-}
-
-fn fmt_float_conv(
-    interp: &mut Interp,
-    arg: &Value,
-    ch: char,
-    precision: Option<usize>,
-    hash: bool,
-    plus: bool,
-    space: bool,
-) -> Result<String> {
-    let v = fmt_double_value(interp, arg)?;
-    let upper = ch == 'E' || ch == 'G';
-    let s = if v.is_infinite() {
-        if upper { "INF" } else { "inf" }.to_string()
-    } else if ch == 'f' {
-        let prec = precision.unwrap_or(6);
-        let mut s = fmt_fixed_pad(prec, v.abs());
-        if hash && prec == 0 {
-            s.push('.');
-        }
-        s
-    } else if ch == 'e' || ch == 'E' {
-        format_exp(v.abs(), precision.unwrap_or(6), upper, hash)
-    } else {
-        format_g(v.abs(), precision.unwrap_or(6).max(1), upper, hash)
-    };
-    let sign = if v.is_sign_negative() {
-        "-"
-    } else if plus {
-        "+"
-    } else if space {
-        " "
-    } else {
-        ""
-    };
-    Ok(format!("{sign}{s}"))
-}
-
-fn fmt_not_enough(interp: &mut Interp) -> Error {
-    fmt_fail(
-        interp,
-        "not enough arguments for all format specifiers",
-        "TCL FORMAT FIELDVARMISMATCH",
-    )
-}
-
-fn fmt_mixing(interp: &mut Interp) -> Error {
-    fmt_fail(
-        interp,
-        "cannot mix \"%\" and \"%n$\" conversion specifiers",
-        "TCL FORMAT MIXEDSPECTYPES",
-    )
-}
-
-fn fmt_index_range(interp: &mut Interp) -> Error {
-    fmt_fail(
-        interp,
-        "\"%n$\" argument index out of range",
-        "TCL FORMAT INDEXRANGE",
-    )
-}
-
-fn fmt_incomplete(interp: &mut Interp) -> Error {
-    fmt_fail(
-        interp,
-        "format string ended in middle of field specifier",
-        "TCL FORMAT INCOMPLETE",
-    )
-}
-
-fn fmt_scan_digits(b: &[u8], pos: &mut usize) -> (usize, usize) {
-    let start = *pos;
-    while *pos < b.len() && b[*pos].is_ascii_digit() {
-        *pos += 1;
-    }
-    (start, *pos)
-}
-
-fn fmt_capped(interp: &mut Interp, slice: &[u8]) -> Result<usize> {
-    let s = core::str::from_utf8(slice).unwrap_or("0");
+/// Parse a width/precision digit run. Widths above INT_MAX exceed the
+/// Tcl value size limit (`max size for a Tcl value exceeded`).
+fn parse_capped_digits(s: &str) -> Option<usize> {
     match s.parse::<u64>() {
-        Ok(v) if v <= i32::MAX as u64 => Ok(v as usize),
-        _ => Err(fmt_fail(
-            interp,
-            "max size for a Tcl value exceeded",
-            "TCL FORMAT",
-        )),
+        Ok(v) if v <= i32::MAX as u64 => Some(v as usize),
+        _ => None,
     }
 }
 
 pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() < 2, Error::wrong_args("format", 2, args.len()) }
+    if args.len() < 2 {
+        return Err(Error::wrong_args("format", 2, args.len()));
+    }
     let fmt = args[1].as_str();
+    let mut result = String::new();
+    let mut arg_idx = 2usize;
+    let mut seen_xpg = false;
+    let mut seen_seq = false;
     let bytes = fmt.as_bytes();
     let len = bytes.len();
-    let (mut result, mut arg_idx, mut pos) = (String::new(), 2usize, 0usize);
-    let (mut seen_xpg, mut seen_seq) = (false, false);
+    let mut pos = 0usize;
+
+    macro_rules! fmt_err {
+        ($msg:expr, $code:expr) => {{
+            super::list::set_error_code(interp, $code);
+            Err(Error::ControlFlow {
+                kind: crate::error::ControlFlow::Error,
+                value: Some(Value::from_str(&$msg)),
+                level: 1,
+                ret_code: 0,
+                error_info: None,
+                error_code: Some($code.to_string().into()),
+            })
+        }};
+    }
+    macro_rules! int_arg {
+        ($arg:expr) => {
+            match parse_tcl_int_strict($arg.as_str()) {
+                Some(v) => v,
+                None => {
+                    let msg = crate::value::value_report("integer", $arg.as_str());
+                    return fmt_err!(msg, "TCL VALUE NUMBER");
+                }
+            }
+        };
+    }
+    macro_rules! int_l_arg {
+        ($arg:expr) => {
+            match parse_tcl_int_l($arg.as_str()) {
+                Some(v) => v,
+                None => {
+                    let msg = crate::value::value_report("integer", $arg.as_str());
+                    return fmt_err!(msg, "TCL VALUE NUMBER");
+                }
+            }
+        };
+    }
+    macro_rules! int_star_arg {
+        ($arg:expr) => {
+            match parse_tcl_int_strict($arg.as_str()) {
+                Some(v) => v,
+                None => {
+                    // 9.1：* 宽度/精度的实参错误码同 VALUE NUMBER
+                    // （`catch {format %*d x 3}` → TCL VALUE NUMBER，
+                    // oracle 实测；format_grammarG 钉形）。
+                    let msg = crate::value::value_report("integer", $arg.as_str());
+                    return fmt_err!(msg, "TCL VALUE NUMBER");
+                }
+            }
+        };
+    }
+    // An XPG star width/precision consumes argv[idx+2] before the value
+    // does (`%3$*.*d 5 6 7` runs past the arguments) — tclsh reports the
+    // index, never a bounds fault.
+    macro_rules! star_available {
+        ($idx:expr) => {
+            if $idx + 2 >= args.len() {
+                return fmt_err!(
+                    "\"%n$\" argument index out of range",
+                    "TCL FORMAT INDEXRANGE"
+                );
+            }
+        };
+    }
+    macro_rules! not_enough {
+        () => {
+            return fmt_err!(
+                "not enough arguments for all format specifiers",
+                "TCL FORMAT FIELDVARMISMATCH"
+            );
+        };
+    }
+    macro_rules! mixing {
+        () => {
+            return fmt_err!(
+                "cannot mix \"%\" and \"%n$\" conversion specifiers",
+                "TCL FORMAT MIXEDSPECTYPES"
+            );
+        };
+    }
+
     while pos < len {
         if bytes[pos] != b'%' {
+            // Copy literal text up to the next '%' (UTF-8 safe).
             let next = fmt[pos..].find('%').map_or(len, |off| pos + off);
             result.push_str(&fmt[pos..next]);
             pos = next;
@@ -3578,24 +4545,36 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         pos += 1;
         if pos >= len {
+            // A trailing bare '%' still reserves an argument for the
+            // pending conversion before tclsh complains.
             if arg_idx >= args.len() {
-                return Err(fmt_not_enough(interp));
+                not_enough!();
             }
-            return Err(fmt_incomplete(interp));
+            return fmt_err!(
+                "format string ended in middle of field specifier",
+                "TCL FORMAT INCOMPLETE"
+            );
         }
         if bytes[pos] == b'%' {
             result.push('%');
             pos += 1;
             continue;
         }
-        let (mut flag_minus, mut flag_plus, mut flag_zero, mut flag_space, mut flag_hash) =
-            (false, false, false, false, false);
+
+        // Flags (only before the width).
+        let mut flag_minus = false;
+        let mut flag_plus = false;
+        let mut flag_zero = false;
+        let mut flag_space = false;
+        let mut flag_hash = false;
         macro_rules! parse_flags {
             () => {
                 loop {
                     match bytes.get(pos) {
                         Some(b'-') => { flag_minus = true; pos += 1; }
                         Some(b'+') => { flag_plus = true; pos += 1; }
+                        // A '0' directly followed by '$' starts the XPG
+                        // index ("%0$d"), not the zero flag.
                         Some(b'0') if bytes.get(pos + 1) == Some(&b'$') => break,
                         Some(b'0') => { flag_zero = true; pos += 1; }
                         Some(b' ') => { flag_space = true; pos += 1; }
@@ -3606,225 +4585,541 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
         }
         parse_flags!();
-        let (mut xpg, mut width, mut star_width, mut star_prec) =
-            (None::<usize>, None::<usize>, false, false);
-        let (start, end) = fmt_scan_digits(bytes, &mut pos);
-        if end > start {
+
+        // Width: digits (possibly the XPG "%n$" index) or '*'.
+        let mut xpg: Option<usize> = None;
+        let mut width: Option<usize> = None;
+        let mut star_width = false;
+        let mut star_prec = false;
+        let start = pos;
+        while pos < len && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos > start {
             if pos < len && bytes[pos] == b'$' {
                 pos += 1;
                 xpg = Some(
-                    core::str::from_utf8(&bytes[start..end])
+                    core::str::from_utf8(&bytes[start..pos - 1])
                         .unwrap_or("0")
                         .parse()
                         .unwrap_or(0),
                 );
                 if seen_seq {
-                    return Err(fmt_mixing(interp));
+                    mixing!();
                 }
                 seen_xpg = true;
+                // Flags may follow the XPG index ("%1$+d").
                 parse_flags!();
             } else {
-                width = Some(fmt_capped(interp, &bytes[start..end])?);
+                width = Some(
+                    match parse_capped_digits(
+                        core::str::from_utf8(&bytes[start..pos]).unwrap_or("0"),
+                    ) {
+                        Some(w) => w,
+                        None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                    },
+                );
             }
         }
         if xpg.is_some() && width.is_none() {
-            let (ws, we) = fmt_scan_digits(bytes, &mut pos);
-            if we > ws {
-                width = Some(fmt_capped(interp, &bytes[ws..we])?);
+            // A width digit run may follow the XPG index ("%2$5d").
+            let wstart = pos;
+            while pos < len && bytes[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            if pos > wstart {
+                width = Some(
+                    match parse_capped_digits(
+                        core::str::from_utf8(&bytes[wstart..pos]).unwrap_or("0"),
+                    ) {
+                        Some(w) => w,
+                        None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                    },
+                );
             }
         }
-        if width.is_none() && bytes.get(pos) == Some(&b'*') {
+        if width.is_none() && pos < len && bytes[pos] == b'*' {
             pos += 1;
             star_width = true;
             if xpg.is_none() {
                 if seen_xpg {
-                    return Err(fmt_mixing(interp));
+                    mixing!();
                 }
                 seen_seq = true;
             }
-            fmt_scan_digits(bytes, &mut pos);
+            // A digit run after '*' is consumed and discarded; a '$'
+            // after it falls through to the conversion-char check.
+            while pos < len && bytes[pos].is_ascii_digit() {
+                pos += 1;
+            }
         }
+
+        // Precision: '.' then digits (empty run -> 0) or '*'.
         let mut precision: Option<usize> = None;
-        if bytes.get(pos) == Some(&b'.') {
+        if pos < len && bytes[pos] == b'.' {
             pos += 1;
-            if bytes.get(pos) == Some(&b'*') {
+            if pos < len && bytes[pos] == b'*' {
                 pos += 1;
                 star_prec = true;
                 if xpg.is_none() {
                     if seen_xpg {
-                        return Err(fmt_mixing(interp));
+                        mixing!();
                     }
                     seen_seq = true;
                 }
-                fmt_scan_digits(bytes, &mut pos);
+                while pos < len && bytes[pos].is_ascii_digit() {
+                    pos += 1;
+                }
             } else {
-                let (ps, pe) = fmt_scan_digits(bytes, &mut pos);
-                precision = Some(if pe > ps {
-                    fmt_capped(interp, &bytes[ps..pe])?
+                let pstart = pos;
+                while pos < len && bytes[pos].is_ascii_digit() {
+                    pos += 1;
+                }
+                precision = Some(if pos > pstart {
+                    match parse_capped_digits(
+                        core::str::from_utf8(&bytes[pstart..pos]).unwrap_or("0"),
+                    ) {
+                        Some(v) => v,
+                        None => return fmt_err!("max size for a Tcl value exceeded", "TCL FORMAT"),
+                    }
                 } else {
                     0
                 });
             }
         }
-        let size = match bytes.get(pos).copied() {
-            Some(b'l') => {
-                let s0 = pos;
-                while bytes.get(pos) == Some(&b'l') {
-                    pos += 1;
+
+        // Size modifiers, Tcl 9 口径：无修饰符 → 一律截 32 位；'h' →
+        // 16 位；单个 'l'（或 q/j/z/t = 64 位类型别名）→ 64 位；
+        // 'll'/'L' → 全精度 bignum（`%llb` 2**100 全位输出）。
+        // 后跟的第二个 'h' 落到转换字符位 → bad field specifier "h"。
+        let size = if pos < len {
+            match bytes[pos] {
+                b'l' => {
+                    let mut cnt = 0usize;
+                    while pos < len && bytes[pos] == b'l' {
+                        pos += 1;
+                        cnt += 1;
+                    }
+                    if cnt == 1 {
+                        FmtSize::L64
+                    } else {
+                        FmtSize::Wide
+                    }
                 }
-                if pos - s0 == 1 {
-                    FmtSize::L64
-                } else {
+                b'L' => {
+                    pos += 1;
                     FmtSize::Wide
                 }
+                b'q' | b'j' | b'z' | b't' => {
+                    pos += 1;
+                    FmtSize::L64
+                }
+                b'h' => {
+                    pos += 1;
+                    FmtSize::H
+                }
+                _ => FmtSize::None,
             }
-            Some(b'L') => {
-                pos += 1;
-                FmtSize::Wide
-            }
-            Some(b'q' | b'j' | b'z' | b't') => {
-                pos += 1;
-                FmtSize::L64
-            }
-            Some(b'h') => {
-                pos += 1;
-                FmtSize::H
-            }
-            _ => FmtSize::None,
+        } else {
+            FmtSize::None
         };
+
+        // Conversion character.
         if pos >= len {
             if arg_idx >= args.len() {
-                return Err(fmt_not_enough(interp));
+                not_enough!();
             }
-            return Err(fmt_incomplete(interp));
+            return fmt_err!(
+                "format string ended in middle of field specifier",
+                "TCL FORMAT INCOMPLETE"
+            );
         }
         let ch = fmt[pos..].chars().next().unwrap();
         pos += ch.len_utf8();
-        let xpg_mode = xpg.is_some();
-        let mut idx = match xpg {
+
+        // Argument selection, tclsh-style: sequential specs consume
+        // arg_idx as they go; an XPG spec re-indexes as argvIndex = n-1
+        // and any star width/precision consumes argv[argvIndex++] before
+        // the value is taken.
+        let arg: &Value;
+        match xpg {
             Some(n) => {
+                // Availability (index in range) is checked before the
+                // conversion character is validated ("%5%" with no args
+                // -> not enough; with args -> bad field specifier).
                 if n < 1 || n > args.len().saturating_sub(2) {
-                    return Err(fmt_index_range(interp));
+                    return fmt_err!(
+                        "\"%n$\" argument index out of range",
+                        "TCL FORMAT INDEXRANGE"
+                    );
                 }
-                if seen_seq {
-                    return Err(fmt_mixing(interp));
+                if !matches!(
+                    ch,
+                    'd' | 'i'
+                        | 'u'
+                        | 'b'
+                        | 'o'
+                        | 'x'
+                        | 'X'
+                        | 'p'
+                        | 'c'
+                        | 's'
+                        | 'e'
+                        | 'E'
+                        | 'f'
+                        | 'g'
+                        | 'G'
+                ) {
+                    // perf-lint:expect(PERF012, reason = "cold error/termination message construction")
+                    let msg = format!("bad field specifier \"{}\"", ch);
+                    return fmt_err!(msg, "TCL FORMAT BADTYPE");
                 }
-                seen_xpg = true;
-                n + 1
+                let mut idx = n - 1;
+                if star_width {
+                    star_available!(idx);
+                    let w = int_star_arg!(args[idx + 2]);
+                    if w < 0 {
+                        flag_minus = true;
+                        width = Some((w.unsigned_abs() as usize).min(FMT_WIDTH_CAP));
+                    } else {
+                        width = Some((w as usize).min(FMT_WIDTH_CAP));
+                    }
+                    idx += 1;
+                }
+                if star_prec {
+                    star_available!(idx);
+                    let pv = int_star_arg!(args[idx + 2]);
+                    precision = Some((pv.max(0) as usize).min(FMT_WIDTH_CAP));
+                    idx += 1;
+                }
+                if idx >= args.len() - 2 {
+                    return fmt_err!(
+                        "\"%n$\" argument index out of range",
+                        "TCL FORMAT INDEXRANGE"
+                    );
+                }
+                arg = &args[idx + 2];
             }
             None => {
                 if seen_xpg {
-                    return Err(fmt_mixing(interp));
+                    mixing!();
                 }
                 if arg_idx >= args.len() {
-                    return Err(fmt_not_enough(interp));
+                    not_enough!();
                 }
-                arg_idx
-            }
-        };
-        if !matches!(
-            ch,
-            'd' | 'i' | 'u' | 'b' | 'o' | 'x' | 'X' | 'p' | 'c' | 's' | 'e' | 'E' | 'f' | 'g' | 'G'
-        ) {
-            let msg = format!("bad field specifier \"{}\"", ch);
-            return Err(fmt_fail(interp, msg, "TCL FORMAT BADTYPE"));
-        }
-        macro_rules! need_idx {
-            () => {
-                if idx >= args.len() {
-                    return Err(if xpg_mode {
-                        fmt_index_range(interp)
+                if !matches!(
+                    ch,
+                    'd' | 'i'
+                        | 'u'
+                        | 'b'
+                        | 'o'
+                        | 'x'
+                        | 'X'
+                        | 'p'
+                        | 'c'
+                        | 's'
+                        | 'e'
+                        | 'E'
+                        | 'f'
+                        | 'g'
+                        | 'G'
+                ) {
+                    // perf-lint:expect(PERF012, reason = "cold error/termination message construction")
+                    let msg = format!("bad field specifier \"{}\"", ch);
+                    return fmt_err!(msg, "TCL FORMAT BADTYPE");
+                }
+                if star_width {
+                    if arg_idx >= args.len() {
+                        not_enough!();
+                    }
+                    let w = int_star_arg!(args[arg_idx]);
+                    arg_idx += 1;
+                    if w < 0 {
+                        flag_minus = true;
+                        width = Some((w.unsigned_abs() as usize).min(FMT_WIDTH_CAP));
                     } else {
-                        fmt_not_enough(interp)
-                    });
+                        width = Some((w as usize).min(FMT_WIDTH_CAP));
+                    }
                 }
-            };
-        }
-        if star_width {
-            need_idx!();
-            let w = fmt_int_arg(interp, &args[idx])?;
-            if w < 0 {
-                flag_minus = true;
+                if star_prec {
+                    if arg_idx >= args.len() {
+                        not_enough!();
+                    }
+                    let pv = int_star_arg!(args[arg_idx]);
+                    arg_idx += 1;
+                    precision = Some((pv.max(0) as usize).min(FMT_WIDTH_CAP));
+                }
+                if arg_idx >= args.len() {
+                    not_enough!();
+                }
+                arg = &args[arg_idx];
+                arg_idx += 1;
+                seen_seq = true;
             }
-            width = Some((w.unsigned_abs() as usize).min(FMT_WIDTH_CAP));
-            idx += 1;
         }
-        if star_prec {
-            need_idx!();
-            let pv = fmt_int_arg(interp, &args[idx])?;
-            precision = Some((pv.max(0) as usize).min(FMT_WIDTH_CAP));
-            idx += 1;
-        }
-        need_idx!();
-        let arg = &args[idx];
-        if !xpg_mode {
-            arg_idx = idx + 1;
-            seen_seq = true;
-        }
-        let (formatted, int_head) = match ch {
-            's' => (
-                match precision {
-                    Some(p) => arg.as_str().chars().take(p).collect::<String>(),
-                    None => arg.as_str().to_string(),
-                },
-                0,
-            ),
-            'd' | 'i' => fmt_conv_d(
-                interp, arg, size, flag_plus, flag_space, flag_hash, precision,
-            )?,
-            'u' => fmt_conv_u(interp, arg, size, precision)?,
-            'x' | 'X' | 'o' | 'b' => fmt_conv_base(interp, arg, size, ch, flag_hash, precision)?,
+
+        // 整数域的「符号+进制前缀」字节数：零填充必须插在前缀之后
+        // （tclsh `%#020d` 6 → `0d000000000000000006`）。非整数转换恒 0。
+        let mut int_head = 0usize;
+        let formatted = match ch {
+            's' => match precision {
+                Some(p) => arg.as_str().chars().take(p).collect::<String>(),
+                None => arg.as_str().to_string(),
+            },
+            'd' | 'i' => {
+                let (neg, mag) = match size {
+                    FmtSize::Wide => match int_l_arg!(arg) {
+                        BigOrLit::Lit(v) => (v < 0, v.unsigned_abs().to_string()),
+                        BigOrLit::Big(neg, mag) => (neg, mag.to_string()),
+                    },
+                    _ => {
+                        let mut v = int_arg!(arg);
+                        match size {
+                            FmtSize::H => v = (v as i16) as i64,
+                            FmtSize::None => v = (v as i32) as i64,
+                            _ => {}
+                        }
+                        (v < 0, v.unsigned_abs().to_string())
+                    }
+                };
+                let sign = if neg {
+                    "-"
+                } else if flag_plus {
+                    "+"
+                } else if flag_space {
+                    " "
+                } else {
+                    ""
+                };
+                let (f, head) =
+                    int_field(sign, "0d", flag_hash, !neg && mag == "0", &mag, precision);
+                int_head = head;
+                f
+            }
+            'u' => {
+                let mag = match size {
+                    FmtSize::Wide => match int_l_arg!(arg) {
+                        BigOrLit::Lit(v) if v < 0 => {
+                            return fmt_err!(
+                                "unsigned bignum format is invalid",
+                                "TCL FORMAT BADUNSIGNED"
+                            );
+                        }
+                        BigOrLit::Lit(v) => (v as u64).to_string(),
+                        BigOrLit::Big(true, _) => {
+                            return fmt_err!(
+                                "unsigned bignum format is invalid",
+                                "TCL FORMAT BADUNSIGNED"
+                            );
+                        }
+                        BigOrLit::Big(false, mag) => mag.to_string(),
+                    },
+                    _ => {
+                        let v = int_arg!(arg);
+                        let uv: u64 = match size {
+                            FmtSize::H => (v as u16) as u64,
+                            FmtSize::L64 => v as u64,
+                            _ => (v as u32) as u64,
+                        };
+                        uv.to_string()
+                    }
+                };
+                let (f, head) = int_field("", "", false, false, &mag, precision);
+                int_head = head;
+                f
+            }
+            'x' | 'X' | 'o' | 'b' => {
+                let (neg, mag, zero) = match size {
+                    FmtSize::Wide => match int_l_arg!(arg) {
+                        BigOrLit::Lit(v) => (v < 0, fmt_base(v.unsigned_abs() as u128, ch), v == 0),
+                        BigOrLit::Big(neg, m) => (neg, fmt_base(m, ch), !neg && m == 0),
+                    },
+                    _ => {
+                        let v = int_arg!(arg);
+                        let uv: u64 = match size {
+                            FmtSize::H => (v as u16) as u64,
+                            FmtSize::L64 => v as u64,
+                            _ => (v as u32) as u64,
+                        };
+                        (false, fmt_base(uv as u128, ch), uv == 0)
+                    }
+                };
+                let sign = if neg { "-" } else { "" };
+                let prefix = match ch {
+                    'x' | 'X' => "0x",
+                    'o' => "0o",
+                    _ => "0b",
+                };
+                let (f, head) = int_field(sign, prefix, flag_hash, zero, &mag, precision);
+                int_head = head;
+                f
+            }
             'p' => {
+                // %p = 64 位无指针宽度的 `%#x`：恒带 0x 前缀（零值也是
+                // `0x0`），+/空格/# 旗标与 h 修饰符之外的 size 无效；
+                // `h` 修饰的 %p 在 tclsh 9.1 恒渲染 `0x0`（实测钉形）。
                 let s = if size == FmtSize::H {
                     "0".to_string()
                 } else {
-                    fmt_base((fmt_int_arg(interp, arg)? as u64) as u128, 'x')
+                    let v = int_arg!(arg);
+                    fmt_base((v as u64) as u128, 'x')
                 };
-                int_field("", "0x", true, false, &s, precision)
+                let (f, head) = int_field("", "0x", true, false, &s, precision);
+                int_head = head;
+                f
             }
-            'c' => (fmt_conv_c(interp, arg)?, 0),
-            'f' | 'e' | 'E' | 'g' | 'G' => (
-                fmt_float_conv(interp, arg, ch, precision, flag_hash, flag_plus, flag_space)?,
-                0,
-            ),
+            'c' => {
+                // 9.1 钉形（oracle 实测，utf-20.1）：Tcl_UniChar 已 32 位，
+                // %c 接受完整 Unicode——0x10000 → U+10000 单字符；size 修饰
+                // 符不窄化（%hc/%lc 0x10000 均 65536）；负数与 >0x10FFFF
+                // → U+FFFD；超 i64 的 bignum 报 ARITH IOVERFLOW（非
+                // expected integer）。孤立代理码点经 rtcl-unicode 桥落
+                // 内部字符（+0x800，string_surrogate_lone91 钉形：
+                // `format %c 0xD93D` eq `"\uD93D"`）。
+                let v = match parse_tcl_int_strict(arg.as_str()) {
+                    Some(v) => v,
+                    None => {
+                        if crate::types::bignum::parse_int(arg.as_str().trim()).is_some() {
+                            return fmt_err!(
+                                "integer value too large to represent",
+                                "ARITH IOVERFLOW {integer value too large to represent}"
+                            );
+                        }
+                        // perf-lint:expect(PERF012, reason = "cold error/termination message construction")
+                        let msg = format!("expected integer but got \"{}\"", arg.as_str());
+                        return fmt_err!(msg, "TCL VALUE NUMBER");
+                    }
+                };
+                // Tcl_GetIntFromObj 的界：[INT_MIN, UINT_MAX]（注意上界是
+                // UINT_MAX——2147483648 通过并截断回绕，-2147483649 报错，
+                // oracle 实测非对称）；(unsigned)cp > 0x10FFFF → U+FFFD。
+                if !(i32::MIN as i64..=(u32::MAX as i64)).contains(&v) {
+                    return fmt_err!(
+                        "integer value too large to represent",
+                        "ARITH IOVERFLOW {integer value too large to represent}"
+                    );
+                }
+                if (0..=0x10FFFF).contains(&v) {
+                    rtcl_unicode::surrogate_to_internal(v as u32).to_string()
+                } else {
+                    '\u{FFFD}'.to_string()
+                }
+            }
+            'f' => {
+                let v = fmt_double_value(interp, arg)?;
+                let prec = precision.unwrap_or(6);
+                let s = if v.is_infinite() {
+                    inf_text(v.is_sign_negative(), false)
+                } else {
+                    let mut s = fmt_fixed_pad(prec, v.abs());
+                    if flag_hash && prec == 0 {
+                        s.push('.');
+                    }
+                    s
+                };
+                apply_sign(v, &s, flag_plus, flag_space)
+            }
+            'e' | 'E' => {
+                let v = fmt_double_value(interp, arg)?;
+                let upper = ch == 'E';
+                let s = if v.is_infinite() {
+                    inf_text(v.is_sign_negative(), upper)
+                } else {
+                    format_exp(v.abs(), precision.unwrap_or(6), upper, flag_hash)
+                };
+                apply_sign(v, &s, flag_plus, flag_space)
+            }
+            'g' | 'G' => {
+                let v = fmt_double_value(interp, arg)?;
+                let upper = ch == 'G';
+                let s = if v.is_infinite() {
+                    inf_text(v.is_sign_negative(), upper)
+                } else {
+                    format_g(v.abs(), precision.unwrap_or(6).max(1), upper, flag_hash)
+                };
+                apply_sign(v, &s, flag_plus, flag_space)
+            }
             _ => unreachable!(),
         };
+
+        // Width padding, by characters. Observed tclsh matrix: with '0'
+        // and no infinity, integers zero-fill right (sign first, '-'
+        // ignored), strings/chars zero-fill left when '-' is present
+        // (right otherwise), and floats zero-fill right unless '-' is
+        // given (then left-justify with spaces). Without '0' or for
+        // infinity results the fill is spaces.  整数转换带精度时 '0'
+        // 旗标失效（C99，tclsh `%08.3llx` 5 → `     005` 空格垫）。
         let is_int = matches!(ch, 'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'b' | 'p');
         let flag_zero = flag_zero && !(is_int && precision.is_some());
         let w = width.unwrap_or(0);
         let disp = formatted.chars().count();
-        if w <= disp {
-            result.push_str(&formatted);
-            continue;
-        }
-        let pad_n = w - disp;
-        let is_str = matches!(ch, 's' | 'c');
-        let is_float = matches!(ch, 'f' | 'e' | 'E' | 'g' | 'G');
-        let is_inf = formatted.contains("inf") || formatted.contains("INF");
-        let zero_ok = flag_zero && !is_inf && !(is_float && flag_minus);
-        if zero_ok && is_str && flag_minus {
-            result.push_str(&formatted);
-            result.extend(std::iter::repeat_n('0', pad_n));
-        } else if zero_ok {
-            let head = if int_head > 0 {
-                int_head
-            } else if formatted.starts_with(['-', '+', ' ']) {
-                1
+        if w > disp {
+            let pad = w - disp;
+            let is_str = matches!(ch, 's' | 'c');
+            let is_float = matches!(ch, 'f' | 'e' | 'E' | 'g' | 'G');
+            let is_inf = formatted.contains("inf") || formatted.contains("INF");
+            let zero_left = is_str && flag_minus;
+            if flag_zero && !is_inf && !(is_float && flag_minus) {
+                if zero_left {
+                    result.push_str(&formatted);
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                } else if int_head > 0 {
+                    // 符号+进制前缀在最前，零填其后再接数字
+                    // （`%#020d` 6 → `0d000000000000000006`）。
+                    let (head, rest) = formatted.split_at(int_head);
+                    result.push_str(head);
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                    result.push_str(rest);
+                } else if formatted.starts_with('-')
+                    || formatted.starts_with('+')
+                    || formatted.starts_with(' ')
+                {
+                    let (sign, rest) = formatted.split_at(1);
+                    result.push_str(sign);
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                    result.push_str(rest);
+                } else {
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                    result.push_str(&formatted);
+                }
+            } else if flag_minus {
+                result.push_str(&formatted);
+                for _ in 0..pad {
+                    result.push(' ');
+                }
             } else {
-                0
-            };
-            result.push_str(&formatted[..head]);
-            result.extend(std::iter::repeat_n('0', pad_n));
-            result.push_str(&formatted[head..]);
-        } else if flag_minus {
-            result.push_str(&formatted);
-            result.extend(std::iter::repeat_n(' ', pad_n));
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+                result.push_str(&formatted);
+            }
         } else {
-            result.extend(std::iter::repeat_n(' ', pad_n));
             result.push_str(&formatted);
         }
     }
+    // mem_epoch 归区面（census §1.2 E1）：format 结果 = 分派体内
+    // 新鲜串——>16B 缓冲落区 bump，漏斗 Ok 臂提升回堆。
     Ok(Value::from_string_fresh(result))
+}
+
+fn apply_sign(v: f64, abs_str: &str, plus: bool, space: bool) -> String {
+    if v.is_sign_negative() {
+        format!("-{}", abs_str)
+    } else if plus {
+        format!("+{}", abs_str)
+    } else if space {
+        format!(" {}", abs_str)
+    } else {
+        abs_str.to_string()
+    }
 }
 
 /// Digits beyond this are all zeros for any finite double: the widest
@@ -3840,7 +5135,9 @@ fn fmt_fixed_pad(prec: usize, v: f64) -> String {
     let mut s = format!("{:.*}", p, v);
     if prec > p {
         s.reserve(prec - p);
-        s.extend(std::iter::repeat_n('0', prec - p));
+        for _ in 0..prec - p {
+            s.push('0');
+        }
     }
     s
 }
@@ -3853,7 +5150,9 @@ fn fmt_exp_pad(prec: usize, v: f64) -> String {
         if let Some(pos) = s.find('e') {
             let mut out = String::with_capacity(s.len() + prec - p);
             out.push_str(&s[..pos]);
-            out.extend(std::iter::repeat_n('0', prec - p));
+            for _ in 0..prec - p {
+                out.push('0');
+            }
             out.push_str(&s[pos..]);
             return out;
         }
@@ -3875,8 +5174,16 @@ fn format_exp(v: f64, prec: usize, upper: bool, hash: bool) -> String {
         out.push('.');
     }
     out.push(e_char);
-    let sign = if expn < 0 { '-' } else { '+' };
-    out.push_str(&format!("{}{:02}", sign, expn.unsigned_abs()));
+    if expn < 0 {
+        out.push('-');
+    } else {
+        out.push('+');
+    }
+    let a = expn.unsigned_abs();
+    if a < 10 {
+        out.push('0');
+    }
+    out.push_str(&a.to_string());
     out
 }
 
@@ -3912,7 +5219,11 @@ fn format_g(v: f64, prec: usize, upper: bool, hash: bool) -> String {
         // Zero never gets the trailing-zero trim (nothing to trim) but the
         // '#' flag keeps a fraction of prec-1 zeros.
         if hash {
-            format!("0.{}", "0".repeat(prec.saturating_sub(1)))
+            let mut s = String::from("0.");
+            for _ in 0..prec.saturating_sub(1) {
+                s.push('0');
+            }
+            s
         } else {
             "0".to_string()
         }
@@ -4014,7 +5325,9 @@ fn zipfs_glob_run(
     };
     for pat in raw_pats {
         if let Some(dir_raw) = directory {
-            let_some_continue!(abs_dir = zipfs_path_of(interp, dir_raw));
+            let Some(abs_dir) = zipfs_path_of(interp, dir_raw) else {
+                continue;
+            };
             let raw_norm = dir_raw.trim_end_matches('/');
             let raw_prefix = if raw_norm.is_empty() && dir_raw.starts_with('/') {
                 "/"
@@ -4042,7 +5355,9 @@ fn zipfs_glob_run(
         } else {
             let is_zip_pat =
                 pat.starts_with("//zipfs:") || (!pat.starts_with('/') && interp.zip_cwd.is_some());
-            continue_if! { !is_zip_pat }
+            if !is_zip_pat {
+                continue;
+            }
             let first_wild = pat
                 .char_indices()
                 .find(|(_, c)| matches!(c, '*' | '?' | '[' | '{'))
@@ -4100,24 +5415,6 @@ fn zipfs_glob_run(
 }
 
 #[cfg(feature = "file")]
-str_table! { glob_options, "data/glob_options.txt" }
-#[cfg(feature = "file")]
-fn glob_opt_arg<'a>(
-    interp: &mut Interp,
-    args: &'a [Value],
-    i: usize,
-    name: &str,
-) -> Result<&'a str> {
-    if i >= args.len() {
-        set_ec(interp, ec::TCL_ARGUMENT_MISSING);
-        return Err(Error::wrong_args_msg(format!(
-            "missing argument to \"{}\"",
-            name
-        )));
-    }
-    Ok(args[i].as_str())
-}
-#[cfg(feature = "file")]
 pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclFileName.c Tcl_GlobObjCmd：**无 wrong-args 门**——零 pattern =
     // 选项循环后 i 直达 objc，pattern 循环零迭代 = 空结果（f2/X15
@@ -4128,13 +5425,31 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `-direct`→-directory）；多义 → `ambiguous option`；无命中 →
     // `bad option`；EC 恒 TCL LOOKUP INDEX option <词>（11.43/11.35
     // oracle 钉形 2026-12-14）。
-    let glob_options = glob_options();
-    let option_table = must_be_list(glob_options);
+    const GLOB_OPTIONS: [&str; 7] = [
+        "-directory",
+        "-join",
+        "-nocomplain",
+        "-path",
+        "-tails",
+        "-types",
+        "--",
+    ];
+    const GLOB_OPTION_TABLE: &str =
+        "must be -directory, -join, -nocomplain, -path, -tails, -types, or --";
     let option_err = |interp: &mut Interp, word: &str, ambiguous: bool| -> Error {
-        set_ec(interp, &ec::lookup_index_option(word));
-        rts! { InvalidOp, if ambiguous { format!("ambiguous option \"{}\": must be {}", word, option_table) } else { format!("bad option \"{}\": must be {}", word, option_table) } }
+        super::list::set_error_code(interp, &ec::lookup_index_option(word));
+        Error::runtime(
+            // 文案大小写照抄 Tcl_GetIndexFromObj（ambiguous 前缀变体）。
+            if ambiguous {
+                format!("ambiguous option \"{}\": {}", word, GLOB_OPTION_TABLE)
+            } else {
+                format!("bad option \"{}\": {}", word, GLOB_OPTION_TABLE)
+            },
+            crate::error::ErrorCode::InvalidOp,
+        )
     };
     let mut i = 1;
+    let mut nocomplain = false;
     let mut join_pats = false;
     let mut directory: Option<String> = None;
     let mut path_prefix: Option<String> = None;
@@ -4143,42 +5458,95 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     while i < args.len() {
         let word = args[i].as_str();
-        if word.is_empty() || !word.starts_with('-') {
-            break;
-        }
-        let mut hits = glob_options.iter().copied().filter(|o| o.starts_with(word));
-        let opt = match (hits.next(), hits.next()) {
-            (Some(o), None) => o,
-            (None, _) => return Err(option_err(interp, word, false)),
-            _ => return Err(option_err(interp, word, true)),
+        // GetIndexFromObj 序：精确命中 → 唯一前缀命中 → 两种失败。
+        let hit = GLOB_OPTIONS.iter().position(|o| *o == word);
+        let (hit, ambiguous) = match hit {
+            Some(p) => (Some(p), false),
+            None => {
+                let matches: Vec<usize> = GLOB_OPTIONS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.starts_with(word))
+                    .map(|(p, _)| p)
+                    .collect();
+                match matches.len() {
+                    1 => (Some(matches[0]), false),
+                    _ => (None, matches.len() > 1),
+                }
+            }
+        };
+        let Some(idx) = hit else {
+            // 非 `-` 词 = 首 pattern（GetIndexFromObj 失败后清结果跳出）。
+            if !word.starts_with('-') {
+                break;
+            }
+            return Err(option_err(interp, word, ambiguous));
         };
         i += 1;
-        match opt {
-            "-nocomplain" => {}
-            "-join" => join_pats = true,
+        match GLOB_OPTIONS[idx] {
+            "-nocomplain" => {
+                nocomplain = true;
+            }
+            "-join" => {
+                join_pats = true;
+            }
             "-directory" => {
-                let v = glob_opt_arg(interp, args, i, "-directory")?.to_string();
+                if i >= args.len() {
+                    // tclFileName.c:1210-1214（TCL ARGUMENT MISSING）。
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg("missing argument to \"-directory\""));
+                }
+                if directory.is_some() || path_prefix.is_some() {
+                    return Err(Error::wrong_args_msg(if directory.is_some() {
+                        "\"-directory\" may only be used once"
+                    } else {
+                        "\"-directory\" cannot be used with \"-path\""
+                    }));
+                }
+                directory = Some(args[i].as_str().to_string());
                 i += 1;
-                check! { directory.is_some() || path_prefix.is_some(), Error::wrong_args_msg(if directory.is_some() { "\"-directory\" may only be used once" } else { "\"-directory\" cannot be used with \"-path\"" }) }
-                directory = Some(v);
             }
             "-path" => {
-                let v = glob_opt_arg(interp, args, i, "-path")?.to_string();
+                if i >= args.len() {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg("missing argument to \"-path\""));
+                }
+                if directory.is_some() || path_prefix.is_some() {
+                    // tclFileName.c:1245-1248 原文（9.1 沿用 -dictionary
+                    // 措辞——源码即此形，逐字节照抄）。
+                    return Err(Error::wrong_args_msg(if path_prefix.is_some() {
+                        "\"-path\" may only be used once"
+                    } else {
+                        "\"-path\" cannot be used with \"-dictionary\""
+                    }));
+                }
+                path_prefix = Some(args[i].as_str().to_string());
                 i += 1;
-                check! { directory.is_some() || path_prefix.is_some(), Error::wrong_args_msg(if path_prefix.is_some() { "\"-path\" may only be used once" } else { "\"-path\" cannot be used with \"-dictionary\"" }) }
-                path_prefix = Some(v);
             }
-            "-tails" => tails = true,
+            "-tails" => {
+                tails = true;
+            }
             "-types" => {
-                types = Some(glob_opt_arg(interp, args, i, "-types")?.to_string());
+                if i >= args.len() {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_MISSING);
+                    return Err(Error::wrong_args_msg("missing argument to \"-types\""));
+                }
+                types = Some(args[i].as_str().to_string());
                 i += 1;
             }
-            "--" => break,
+            "--" => {
+                break;
+            }
             _ => unreachable!("option table hit"),
         }
     }
     // tclFileName.c:1280-1287：-tails 必须随 -directory/-path。
-    check! { tails && directory.is_none() && path_prefix.is_none(), rts! { InvalidOp, "\"-tails\" must be used with either \"-directory\" or \"-path\"" }, }
+    if tails && directory.is_none() && path_prefix.is_none() {
+        return Err(Error::runtime(
+            "\"-tails\" must be used with either \"-directory\" or \"-path\"",
+            crate::error::ErrorCode::InvalidOp,
+        ));
+    }
 
     // -path 折算（tclFileName.c endOfForLoop 后段 PATH_GENERAL 对位，
     // filename-11.19/11.21/11.26/11.37-39 oracle 钉形 2026-12-14）：
@@ -4192,6 +5560,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //     directory；余部自身无分隔符时补尾分隔符（C 侧 strpbrk 判空后
     //     append last[-1]——`/x` → dir="/" 形）。
     // f2/X15 普查钉形（`glob -path /tmp/ x*` → /tmp/x*）保持。
+    let mut tails = tails;
     let mut pat_prefix = String::new();
     if let Some(pfx) = path_prefix {
         match pfx.rfind('/') {
@@ -4217,12 +5586,13 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let mut raw_pats: Vec<String> = args[i..].iter().map(|a| a.as_str().to_string()).collect();
     if join_pats && raw_pats.len() > 1 {
-        raw_pats = vec![raw_pats.join("/")];
+        let combined = raw_pats.join("/");
+        raw_pats = vec![combined];
     }
     if !pat_prefix.is_empty() {
-        raw_pats
-            .iter_mut()
-            .for_each(|p| *p = format!("{pat_prefix}{p}"));
+        for p in raw_pats.iter_mut() {
+            *p = format!("{}{}", pat_prefix, p);
+        }
     }
 
     // -types 解码与校验（tclFileName.c:1400-1498）：arg 是 Tcl **列表**，
@@ -4238,44 +5608,71 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .and_then(|t| Value::from_str(t).as_list())
         .map(|v| v.iter().map(|x| x.as_str().to_string()).collect())
         .unwrap_or_default();
-    const MAC_DUP: &str = "only one MacOS type or creator argument to \"-types\" allowed";
-    let (mut mac_type, mut mac_creator) = (false, false);
-    for el in types_list.iter().rev() {
-        let n = el.chars().count();
-        if matches!(el.as_str(), "readonly" | "hidden") {
-            continue;
-        }
-        if n == 1
-            && matches!(
-                el.as_str(),
-                "r" | "w" | "x" | "b" | "c" | "d" | "p" | "f" | "l" | "s"
-            )
-        {
-            continue;
-        }
-        if n == 4 {
-            bail_if! { mac_type, interp, ec::TCL_ARGUMENT_BAD, InvalidOp, "{}", MAC_DUP }
-            mac_type = true;
-            continue;
-        }
-        let is_type = match Value::from_str(el).as_list().as_deref() {
-            Some([a, kind, _]) if a.as_str() == "macintosh" => match kind.as_str() {
-                "type" => Some(true),
-                "creator" => Some(false),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(is_type) = is_type else {
-            bail! { interp, ec::TCL_ARGUMENT_BAD, InvalidOp, "bad argument to \"-types\": {}", el }
-        };
-        bail_if! { (is_type && mac_type) || (!is_type && mac_creator), interp, ec::TCL_ARGUMENT_BAD, InvalidOp, "{}", MAC_DUP }
-        if is_type {
-            mac_type = true;
-        } else {
-            mac_creator = true;
+    if types.is_some() {
+        let mut mac_type: bool = false;
+        let mut mac_creator: bool = false;
+        for el in types_list.iter().rev() {
+            let n = el.chars().count();
+            if el == "readonly" || el == "hidden" {
+                continue;
+            }
+            if n == 1 {
+                if matches!(
+                    el.as_str(),
+                    "r" | "w" | "x" | "b" | "c" | "d" | "p" | "f" | "l" | "s"
+                ) {
+                    continue;
+                }
+                super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
+                return Err(Error::runtime(
+                    format!("bad argument to \"-types\": {}", el),
+                    crate::error::ErrorCode::InvalidOp,
+                ));
+            }
+            if n == 4 {
+                if mac_type {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
+                    return Err(Error::runtime(
+                        "only one MacOS type or creator argument to \"-types\" allowed",
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+                mac_type = true;
+                continue;
+            }
+            let sublist = Value::from_str(el).as_list();
+            let mac_form = sublist.as_ref().is_some_and(|v| {
+                v.len() == 3
+                    && v[0].as_str() == "macintosh"
+                    && (v[1].as_str() == "type" || v[1].as_str() == "creator")
+            });
+            if mac_form {
+                let is_type = sublist
+                    .as_ref()
+                    .map(|v| v[1].as_str() == "type")
+                    .unwrap_or(false);
+                if (is_type && mac_type) || (!is_type && mac_creator) {
+                    super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
+                    return Err(Error::runtime(
+                        "only one MacOS type or creator argument to \"-types\" allowed",
+                        crate::error::ErrorCode::InvalidOp,
+                    ));
+                }
+                if is_type {
+                    mac_type = true;
+                } else {
+                    mac_creator = true;
+                }
+                continue;
+            }
+            super::list::set_error_code(interp, ec::TCL_ARGUMENT_BAD);
+            return Err(Error::runtime(
+                format!("bad argument to \"-types\": {}", el),
+                crate::error::ErrorCode::InvalidOp,
+            ));
         }
     }
+    let _want_hidden = types_list.iter().any(|t| t == "hidden");
 
     // ZipFS VFS glob (`//zipfs:` paths, or relative while virtual cwd
     // is inside zipfs).
@@ -4286,10 +5683,24 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .iter()
         .any(|p| p.starts_with("//zipfs:") || (!p.starts_with('/') && interp.zip_cwd.is_some()));
     if dir_is_zipfs || any_pat_zipfs {
-        let allow_dir = types_list.is_empty() || types_list.iter().any(|t| t == "d");
-        let allow_file = types_list.is_empty() || types_list.iter().any(|t| t == "f");
-        let use_dir = dir_is_zipfs.then_some(directory.as_deref()).flatten();
+        let (allow_dir, allow_file) = if types.is_none() || types_list.is_empty() {
+            (true, true)
+        } else {
+            let ty_d = types_list.iter().any(|t| t == "d");
+            let ty_f = types_list.iter().any(|t| t == "f");
+            if !ty_d && !ty_f {
+                (false, false)
+            } else {
+                (ty_d, ty_f)
+            }
+        };
+        let use_dir = if dir_is_zipfs {
+            directory.as_deref()
+        } else {
+            None
+        };
         let matches = zipfs_glob_run(interp, use_dir, &raw_pats, tails, allow_dir, allow_file);
+        let _ = nocomplain;
         let vals: Vec<Value> = matches.into_iter().map(|s| Value::from_str(&s)).collect();
         return Ok(Value::from_list(&vals));
     }
@@ -4310,58 +5721,91 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //     "."（首分隔符形 = "/"）；
     //   * 尾分隔符 = 目录匹配 + 结果保尾分隔符（AppendPath 空尾 join 律
     //     ——filename-14.15/14.27-30 事故面）。
-    const P_READONLY: u16 = 1;
-    const P_R: u16 = 2;
-    const P_W: u16 = 4;
-    const P_X: u16 = 8;
-    const P_HIDDEN: u16 = 16;
-    const T_BLOCK: u16 = 32;
-    const T_CHAR: u16 = 64;
-    const T_DIR: u16 = 128;
-    const T_PIPE: u16 = 256;
-    const T_FILE: u16 = 512;
-    const T_LINK: u16 = 1024;
-    const T_SOCK: u16 = 2048;
-    const TYPES_GIVEN: u16 = 4096;
-    const PERM_MASK: u16 = P_READONLY | P_R | P_W | P_X | P_HIDDEN;
-    const TYPE_MASK: u16 = T_BLOCK | T_CHAR | T_DIR | T_PIPE | T_FILE | T_LINK | T_SOCK;
-
-    #[derive(Clone, Copy)]
-    struct GlobTypes(u16);
+    struct GlobTypes {
+        perm_readonly: bool,
+        perm_r: bool,
+        perm_w: bool,
+        perm_x: bool,
+        perm_hidden: bool,
+        ty_block: bool,
+        ty_char: bool,
+        ty_dir: bool,
+        ty_pipe: bool,
+        ty_file: bool,
+        ty_link: bool,
+        ty_sock: bool,
+        types_given: bool,
+    }
 
     impl GlobTypes {
-        fn from_list(list: &[String]) -> Self {
-            let mut bits = if list.is_empty() { 0 } else { TYPES_GIVEN };
-            for t in list {
-                bits |= match t.as_str() {
-                    "readonly" => P_READONLY,
-                    "hidden" => P_HIDDEN,
-                    "r" => P_R,
-                    "w" => P_W,
-                    "x" => P_X,
-                    "b" => T_BLOCK,
-                    "c" => T_CHAR,
-                    "d" => T_DIR,
-                    "p" => T_PIPE,
-                    "f" => T_FILE,
-                    "l" => T_LINK,
-                    "s" => T_SOCK,
-                    _ => 0,
-                };
+        fn from_list(list: Option<&[String]>) -> Self {
+            // 空列表 = types **NULL**（tclFileName.c：`if (length == 0)
+            // goto skipTypes`——globTypes 不分配，退化为纯存在性裁面；
+            // fileName-20.2/20.4 oracle 钉形 2026-12-14）。
+            let mut gt = GlobTypes {
+                perm_readonly: false,
+                perm_r: false,
+                perm_w: false,
+                perm_x: false,
+                perm_hidden: false,
+                ty_block: false,
+                ty_char: false,
+                ty_dir: false,
+                ty_pipe: false,
+                ty_file: false,
+                ty_link: false,
+                ty_sock: false,
+                types_given: list.is_some_and(|l| !l.is_empty()),
+            };
+            if let Some(list) = list {
+                for t in list {
+                    match t.as_str() {
+                        "readonly" => gt.perm_readonly = true,
+                        "hidden" => gt.perm_hidden = true,
+                        "r" => gt.perm_r = true,
+                        "w" => gt.perm_w = true,
+                        "x" => gt.perm_x = true,
+                        "b" => gt.ty_block = true,
+                        "c" => gt.ty_char = true,
+                        "d" => gt.ty_dir = true,
+                        "p" => gt.ty_pipe = true,
+                        "f" => gt.ty_file = true,
+                        "l" => gt.ty_link = true,
+                        "s" => gt.ty_sock = true,
+                        _ => {}
+                    }
+                }
             }
-            GlobTypes(bits)
+            gt
         }
-        fn has(self, bit: u16) -> bool {
-            self.0 & bit != 0
+        fn perm_any(&self) -> bool {
+            self.perm_readonly || self.perm_r || self.perm_w || self.perm_x || self.perm_hidden
         }
-        fn perm_any(self) -> bool {
-            self.0 & PERM_MASK != 0
-        }
-        fn type_any(self) -> bool {
-            self.0 & TYPE_MASK != 0
+        fn type_any(&self) -> bool {
+            self.ty_block
+                || self.ty_char
+                || self.ty_dir
+                || self.ty_pipe
+                || self.ty_file
+                || self.ty_link
+                || self.ty_sock
         }
         fn dir_only() -> Self {
-            GlobTypes(T_DIR | TYPES_GIVEN)
+            GlobTypes {
+                perm_readonly: false,
+                perm_r: false,
+                perm_w: false,
+                perm_x: false,
+                perm_hidden: false,
+                ty_block: false,
+                ty_char: false,
+                ty_dir: true,
+                ty_pipe: false,
+                ty_file: false,
+                ty_link: false,
+                ty_sock: false,
+                types_given: true,
+            }
         }
     }
 
@@ -4378,35 +5822,55 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ) -> bool {
         let hpath = path_to_host_enc(path, enc);
         if !gt.perm_any() && !gt.type_any() {
-            return gt.has(TYPES_GIVEN) || host.stat_full(&hpath, false).is_ok();
+            if !gt.types_given {
+                return host.stat_full(&hpath, false).is_ok();
+            }
+            // -types 位全零（如 `-types {}`）：C 侧两 if 全跳 → 恒匹配。
+            return true;
         }
         if gt.perm_any() {
-            let_ok_or!(st = host.stat_full(&hpath, true), false;);
-            if (gt.has(P_READONLY) && (st.mode & 0o222) != 0)
-                || (gt.has(P_R) && !st.readable)
-                || (gt.has(P_W) && !st.writable)
-                || (gt.has(P_X) && !st.executable)
-                || (gt.has(P_HIDDEN) && !name.starts_with('.'))
-            {
+            let Ok(st) = host.stat_full(&hpath, true) else {
+                return false;
+            };
+            // readonly = **无任何写位**（C 侧 mode & S_IWUSR|S_IWGRP|
+            // S_IWOTH 判，非 access 探针）。
+            if gt.perm_readonly && (st.mode & 0o222) != 0 {
+                return false;
+            }
+            if gt.perm_r && !st.readable {
+                return false;
+            }
+            if gt.perm_w && !st.writable {
+                return false;
+            }
+            if gt.perm_x && !st.executable {
+                return false;
+            }
+            if gt.perm_hidden && !name.starts_with('.') {
                 return false;
             }
         }
         if gt.type_any() {
-            let bits = host
+            let mode_bits = host
                 .stat_full(&hpath, true)
-                .map_or(0, |st| st.mode & 0xF000);
-            let ok = [
-                (T_BLOCK, 0x6000),
-                (T_CHAR, 0x2000),
-                (T_DIR, 0x4000),
-                (T_PIPE, 0x1000),
-                (T_SOCK, 0xC000),
-                (T_FILE, 0x8000),
-            ]
-            .iter()
-            .any(|&(b, m)| gt.has(b) && bits == m);
+                .map(|st| st.mode & 0xF000)
+                .unwrap_or(0);
+            let ok = (gt.ty_block && mode_bits == 0x6000)
+                || (gt.ty_char && mode_bits == 0x2000)
+                || (gt.ty_dir && mode_bits == 0x4000)
+                || (gt.ty_pipe && mode_bits == 0x1000)
+                || (gt.ty_sock && mode_bits == 0xC000)
+                || (gt.ty_file && mode_bits == 0x8000);
+            if !ok && gt.ty_link {
+                // lstat 特例（断链 -types l 面——tclUnixFile.c:555-560）。
+                if let Ok(st) = host.stat_full(&hpath, false) {
+                    if st.is_link {
+                        return true;
+                    }
+                }
+            }
             if !ok {
-                return gt.has(T_LINK) && host.stat_full(&hpath, false).is_ok_and(|st| st.is_link);
+                return false;
             }
         }
         true
@@ -4415,13 +5879,10 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     fn glob_join(prefix: &str, name: &str) -> String {
         if prefix.is_empty() {
             name.to_string()
+        } else if prefix.ends_with('/') {
+            format!("{}{}", prefix, name)
         } else {
-            format!(
-                "{}{}{}",
-                prefix,
-                if prefix.ends_with('/') { "" } else { "/" },
-                name
-            )
+            format!("{}/{}", prefix, name)
         }
     }
 
@@ -4436,23 +5897,38 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let prefix = dir.unwrap_or("");
         let list_at = if prefix.is_empty() { "." } else { prefix };
         let host_list_at = path_to_host_enc(list_at, enc);
-        let Ok(mut entries) = host.list_dir(&host_list_at) else {
-            return Vec::new();
+        let mut entries = match host.list_dir(&host_list_at) {
+            Ok(rd) => rd,
+            Err(_) => return Vec::new(),
         };
-        let match_hidden =
-            section.starts_with('.') || section.starts_with("\\.") || gt.has(P_HIDDEN);
+        // matchHiddenPat = 段首点或 `\.`（tclUnixFile.c:364-365）；
+        // matchHidden 即拒非点（:374-383 非 macOS 分支）。
+        let match_hidden_pat = section.starts_with('.') || section.starts_with("\\.");
+        let match_hidden = match_hidden_pat || gt.perm_hidden;
+        // rtcl 的 list_dir 不含 `.`/`..`，matchHidden 时补射（readdir
+        // 天然在列）。
         if match_hidden {
-            entries.splice(0..0, [".", ".."].map(String::from));
+            entries.insert(0, ".".to_string());
+            entries.insert(1, "..".to_string());
         }
         let mut out = Vec::new();
         for name in entries {
             let name = host_to_tcl_enc(&name, enc);
-            continue_if! { name.starts_with('.') != match_hidden }
-            continue_if! { !crate::interp::util::glob_match(section, &name) }
-            let full = glob_join(prefix, &name);
-            if glob_native_match_type(host, &full, &name, gt, enc) {
-                out.push(full);
+            if name.starts_with('.') {
+                if !match_hidden {
+                    continue;
+                }
+            } else if match_hidden {
+                continue;
             }
+            if !crate::interp::util::glob_match(section, &name) {
+                continue;
+            }
+            let full = glob_join(prefix, &name);
+            if !glob_native_match_type(host, &full, &name, gt, enc) {
+                continue;
+            }
+            out.push(full);
         }
         out
     }
@@ -4471,11 +5947,12 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if level == 0 && c == target {
                 return Some(off);
             }
-            match c {
-                '{' => level += 1,
-                '}' => level -= 1,
-                '\\' => quoted = true,
-                _ => {}
+            if c == '{' {
+                level += 1;
+            } else if c == '}' {
+                level -= 1;
+            } else if c == '\\' {
+                quoted = true;
             }
         }
         None
@@ -4486,19 +5963,29 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut elems = Vec::new();
         let mut start = 0usize;
         let mut i = 0usize;
-        while let Some(pos) = glob_skip_to_char(s, i, ',') {
-            elems.push(s[start..pos].iter().collect());
-            i = pos + 1;
-            start = i;
+        while i <= s.len() {
+            match glob_skip_to_char(s, i, ',') {
+                Some(pos) => {
+                    elems.push(s[start..pos].iter().collect());
+                    i = pos + 1;
+                    start = i;
+                }
+                None => {
+                    elems.push(s[start..].iter().collect());
+                    break;
+                }
+            }
         }
-        elems.push(s[start..].iter().collect());
         elems
     }
 
     /// 段与 pathPtr 的拼接（DoGlob 尾部 joinedPtr 律：pathPtr==NULL =
     /// 段原样（相对）；有 prefix = 补分隔符拼接）。
     fn glob_join_section(path: Option<&str>, sec: &str) -> String {
-        path.map_or_else(|| sec.to_string(), |p| glob_join(p, sec))
+        match path {
+            None => sec.to_string(),
+            Some(p) => glob_join(p, sec),
+        }
     }
 
     /// DoGlob 递归。大括号失配 → Err(消息)。
@@ -4515,20 +6002,29 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         //    leading 律）。首分隔符旗标供空 pattern 的 "." / "/" 裁定。
         let started_with_sep = pattern.starts_with('/') || pattern.starts_with("\\/");
         let mut rest = pattern;
-        while let Some(r) = rest.strip_prefix('/').or_else(|| rest.strip_prefix("\\/")) {
-            rest = r;
+        loop {
+            if let Some(r) = rest.strip_prefix('/') {
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("\\/") {
+                rest = r;
+            } else {
+                break;
+            }
         }
         let chars: Vec<char> = rest.chars().collect();
         // 2) 段扫描：首个未转义分隔符或最外层大括号对。
-        let (mut quoted, mut open, mut close, mut sec_end, mut i) =
-            (false, None, None, chars.len(), 0usize);
+        let mut quoted = false;
+        let mut open: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let mut sec_end = chars.len();
+        let mut i = 0usize;
         while i < chars.len() {
             let c = chars[i];
             if quoted {
                 quoted = false;
             } else if c == '\\' {
                 quoted = true;
-                if chars.get(i + 1) == Some(&'/') {
+                if i + 1 < chars.len() && chars[i + 1] == '/' {
                     sec_end = i;
                     break;
                 }
@@ -4537,24 +6033,30 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 break;
             } else if c == '{' {
                 open = Some(i);
-                let Some(pos) = glob_skip_to_char(&chars, i + 1, '}') else {
-                    return Err("unmatched open-brace in file name");
-                };
-                close = Some(pos);
-                sec_end = pos + 1;
-                break;
+                match glob_skip_to_char(&chars, i + 1, '}') {
+                    Some(pos) => {
+                        close = Some(pos);
+                        sec_end = pos + 1;
+                        break;
+                    }
+                    None => return Err("unmatched open-brace in file name"),
+                }
             } else if c == '}' {
                 return Err("unmatched close-brace in file name");
             }
             i += 1;
         }
+        if i >= chars.len() {
+            sec_end = chars.len();
+        }
         // 3) 大括号交替展开（前缀 + 元素 + 后缀 逐元素递归）。
-        if let Some(oi) = open {
-            let ci = close.unwrap();
+        if let (Some(oi), Some(ci)) = (open, close) {
             let prefix: String = chars[..oi].iter().collect();
             let after: String = chars[ci + 1..].iter().collect();
-            for elem in glob_brace_alts(&chars[oi + 1..ci]) {
-                glob_do(host, path, &format!("{prefix}{elem}{after}"), gt, out, enc)?;
+            let elems = glob_brace_alts(&chars[oi + 1..ci]);
+            for elem in elems {
+                let newpat = format!("{}{}{}", prefix, elem, after);
+                glob_do(host, path, &newpat, gt, out, enc)?;
             }
             return Ok(());
         }
@@ -4564,8 +6066,11 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .any(|c| matches!(c, '*' | '[' | ']' | '?' | '\\'));
         if sec_end < chars.len() {
             // 段后有分隔符（sec_end 指向 '/' 或成对转义的反斜杠）。
-            let skip = if chars[sec_end] == '\\' { 2 } else { 1 };
-            let tail: String = chars[sec_end + skip..].iter().collect();
+            let tail: String = if chars[sec_end] == '\\' {
+                chars[sec_end + 2..].iter().collect()
+            } else {
+                chars[sec_end + 1..].iter().collect()
+            };
             if has_special {
                 // 中间段 = dirOnly 目录匹配后逐目录递归（DoGlob 中段律）。
                 let subs = glob_match_in_dir(host, path, &sec, &GlobTypes::dir_only(), enc);
@@ -4611,7 +6116,7 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Ok(())
     }
 
-    let gt = GlobTypes::from_list(&types_list);
+    let gt = GlobTypes::from_list(types.as_ref().map(|_| types_list.as_slice()));
     let glob_enc = interp.channels.system_encoding.clone();
     let host = interp.host.host_fs.as_ref();
     let mut results: Vec<Value> = Vec::new();
@@ -4627,23 +6132,35 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             (directory.clone(), raw_pattern.as_str())
         };
-        let mut pat_sep = gpat.starts_with('/');
-        if gpat.is_empty() && gpath.is_some() {
-            // 空 pattern + pathPrefix 在席 = 前缀整体存在性/类型检查
-            // （TclGlob 空形：types 缺 = FSAccess 存在性；有 = 全裁）。
-            let p = gpath.as_ref().unwrap();
-            let name = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p);
-            if glob_native_match_type(host, p, name, &gt, &glob_enc) {
-                matched.push(p.clone());
+        if gpat.is_empty() {
+            if let Some(p) = &gpath {
+                // 空 pattern + pathPrefix 在席 = 前缀整体存在性/类型检查
+                // （TclGlob 空形：types 缺 = FSAccess 存在性；有 = 全裁）。
+                let name = p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p);
+                if glob_native_match_type(host, p, name, &gt, &glob_enc) {
+                    matched.push(p.clone());
+                }
+                for pstr in matched {
+                    let s = if tails {
+                        glob_tail_strip(&pstr, gpath.as_deref(), false)
+                    } else {
+                        pstr
+                    };
+                    results.push(Value::from_str(&s));
+                }
+                continue;
             }
-            pat_sep = false;
-        } else if let Err(msg) = glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched, &glob_enc)
-        {
-            bail! { interp, ec::TCL_OPERATION_GLOB_BALANCE, InvalidOp, "{}", msg }
+        }
+        match glob_do(host, gpath.as_deref(), gpat, &gt, &mut matched, &glob_enc) {
+            Ok(()) => {}
+            Err(msg) => {
+                super::list::set_error_code(interp, ec::TCL_OPERATION_GLOB_BALANCE);
+                return Err(Error::runtime(msg, crate::error::ErrorCode::InvalidOp));
+            }
         }
         for p in matched {
             let s = if tails {
-                glob_tail_strip(&p, gpath.as_deref(), pat_sep)
+                glob_tail_strip(&p, gpath.as_deref(), gpat.starts_with('/'))
             } else {
                 p
             };
@@ -4659,7 +6176,9 @@ pub fn cmd_glob(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 分隔符时 +1）；结果与前缀等长 = "."（pattern 首分隔符形 = "/"））。
 #[cfg(feature = "file")]
 fn glob_tail_strip(s: &str, prefix: Option<&str>, pat_starts_sep: bool) -> String {
-    let_some_or!(pre = prefix, s.to_string(););
+    let Some(pre) = prefix else {
+        return s.to_string();
+    };
     let mut prefix_len = pre.len();
     if prefix_len > 0 && !pre.ends_with('/') {
         prefix_len += 1;
@@ -4676,12 +6195,1071 @@ fn glob_tail_strip(s: &str, prefix: Option<&str>, pat_starts_sep: bool) -> Strin
 
 #[cfg(not(feature = "file"))]
 pub fn cmd_glob(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(rts! { InvalidOp, "glob: not available without 'file' feature" })
+    Err(Error::runtime(
+        "glob: not available without 'file' feature",
+        crate::error::ErrorCode::InvalidOp,
+    ))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Tests
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[cfg(all(test, feature = "file"))]
+mod tests {
+    use super::*;
+    use crate::interp::Interp;
+    use std::io::Write;
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn unique_name(prefix: &str) -> String {
+        let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!("{}_{}_{}", prefix, std::process::id(), c)
+    }
+
+    fn make_temp_file() -> std::path::PathBuf {
+        let dir = std::env::temp_dir();
+        let path = dir.join(unique_name("rtcl_test"));
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(b"hello").unwrap();
+        drop(f);
+        path
+    }
+
+    fn make_temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir();
+        let path = dir.join(unique_name("rtcl_test_dir"));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn cleanup(p: &std::path::Path) {
+        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_dir_all(p);
+    }
+
+    // ── file existence/type tests ─────────────────────────────────────────────
+
+    #[test]
+    fn test_file_exists() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file exists $_p").unwrap();
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_isfile() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file isfile $_p").unwrap();
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_isdirectory() {
+        let mut interp = Interp::new();
+        let path = make_temp_dir();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file isdirectory $_p").unwrap();
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_type_file() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file type $_p").unwrap();
+        assert_eq!(result.as_str(), "file");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_type_directory() {
+        let mut interp = Interp::new();
+        let path = make_temp_dir();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file type $_p").unwrap();
+        assert_eq!(result.as_str(), "directory");
+        cleanup(&path);
+    }
+
+    // ── file access tests ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_readable() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file readable $_p").unwrap();
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_writable() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file writable $_p").unwrap();
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_readable_nonexistent() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file readable /nonexistent/path/xyz").unwrap();
+        assert_eq!(result.as_str(), "0");
+    }
+
+    // ── file path manipulation tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_file_extension() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file extension /path/to/file.txt").unwrap();
+        assert_eq!(result.as_str(), ".txt");
+    }
+
+    #[test]
+    fn test_file_extension_no_ext() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file extension /path/to/file").unwrap();
+        assert_eq!(result.as_str(), "");
+    }
+
+    #[test]
+    fn test_file_tail() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file tail /path/to/file.txt").unwrap();
+        assert_eq!(result.as_str(), "file.txt");
+    }
+
+    #[test]
+    fn test_file_dirname() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file dirname /path/to/file.txt").unwrap();
+        assert_eq!(result.as_str(), "/path/to");
+    }
+
+    #[test]
+    fn test_file_rootname() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file rootname /path/to/file.txt").unwrap();
+        assert_eq!(result.as_str(), "/path/to/file");
+    }
+
+    #[test]
+    fn test_file_split() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file split /a/b/c").unwrap();
+        // Should return a list
+        assert!(result.as_str().contains("a"));
+    }
+
+    #[test]
+    fn test_file_join() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file join a b c").unwrap();
+        // Result depends on OS separator
+        assert!(!result.as_str().is_empty());
+    }
+
+    #[test]
+    fn test_file_separator() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file separator").unwrap();
+        // Should be "/" on Unix, "\\" on Windows
+        #[cfg(unix)]
+        assert_eq!(result.as_str(), "/");
+        #[cfg(windows)]
+        assert_eq!(result.as_str(), "\\");
+    }
+
+    // ── file metadata tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_size() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file size $_p").unwrap();
+        assert_eq!(result.as_str(), "5"); // "hello" is 5 bytes
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_atime() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file atime $_p").unwrap();
+        // Should be a unix timestamp (positive integer)
+        let ts: i64 = result.as_str().parse().unwrap();
+        assert!(ts > 0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_mtime() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file mtime $_p").unwrap();
+        // Should be a unix timestamp (positive integer)
+        let ts: i64 = result.as_str().parse().unwrap();
+        assert!(ts > 0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_stat() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file stat $_p mystat").unwrap();
+        // Check that array elements were set using set var syntax
+        let size = interp.eval("set mystat(size)").unwrap();
+        assert_eq!(size.as_str(), "5");
+        let ftype = interp.eval("set mystat(type)").unwrap();
+        assert_eq!(ftype.as_str(), "file");
+        cleanup(&path);
+    }
+
+    // ── file operations tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_mkdir() {
+        let mut interp = Interp::new();
+        let dir = std::env::temp_dir().join(unique_name("rtcl_mkdir_test"));
+        interp
+            .set_var("_d", Value::from_str(&dir.to_string_lossy()))
+            .unwrap();
+        interp.eval("file mkdir $_d").unwrap();
+        assert!(dir.is_dir());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_file_delete() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file delete $_p").unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn test_file_delete_force() {
+        let mut interp = Interp::new();
+        let dir = make_temp_dir();
+        // Create a file inside the directory
+        let file = dir.join("inner.txt");
+        let mut f = std::fs::File::create(&file).unwrap();
+        f.write_all(b"inner").unwrap();
+
+        interp
+            .set_var("_d", Value::from_str(&dir.to_string_lossy()))
+            .unwrap();
+        interp.eval("file delete -force $_d").unwrap();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn test_file_rename() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        let new_path = path.with_extension("renamed");
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_q", Value::from_str(&new_path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file rename $_p $_q").unwrap();
+        assert!(!path.exists());
+        assert!(new_path.exists());
+        cleanup(&new_path);
+    }
+
+    #[test]
+    fn test_file_copy() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        let new_path = path.with_extension("copied");
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_q", Value::from_str(&new_path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file copy $_p $_q").unwrap();
+        assert!(path.exists());
+        assert!(new_path.exists());
+        cleanup(&path);
+        cleanup(&new_path);
+    }
+
+    #[test]
+    fn test_file_tempfile() {
+        let mut interp = Interp::new();
+        // A channel on the new file (tclsh); the path comes back in the
+        // variable given.
+        let channel = interp.eval("file tempfile _tmpname").unwrap();
+        assert!(interp
+            .eval(&format!("fconfigure {}", channel.as_str()))
+            .is_ok());
+        let name = interp.get_var("_tmpname").unwrap().as_str().to_string();
+        let path = std::path::Path::new(&name);
+        assert!(path.exists());
+        interp.eval(&format!("close {}", channel.as_str())).unwrap();
+        cleanup(path);
+    }
+
+    #[test]
+    fn test_file_owned() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file owned $_p").unwrap();
+        // Should be 1 since we created the file
+        assert_eq!(result.as_str(), "1");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn test_file_normalize() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file normalize $_p").unwrap();
+        // Normalized path should be absolute - check it exists and is not empty
+        let normalized = result.as_str();
+        assert!(!normalized.is_empty());
+        // On Windows, it should contain a drive letter like "C:"
+        // On Unix, it should start with '/'
+        #[cfg(unix)]
+        assert!(normalized.starts_with('/'));
+        #[cfg(windows)]
+        assert!(normalized.contains(':'));
+        cleanup(&path);
+    }
+
+    // ── file lstat tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_lstat() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file lstat $_p st").unwrap();
+        let size = interp.eval("set st(size)").unwrap();
+        assert_eq!(size.as_str(), "5");
+        let ftype = interp.eval("set st(type)").unwrap();
+        assert_eq!(ftype.as_str(), "file");
+        let mtime = interp.eval("set st(mtime)").unwrap();
+        let ts: i64 = mtime.as_str().parse().unwrap();
+        assert!(ts > 0);
+        cleanup(&path);
+    }
+
+    // ── file copy -force / rename -force tests ────────────────────────────────
+
+    #[test]
+    fn test_file_copy_no_force_existing_target() {
+        let mut interp = Interp::new();
+        let src = make_temp_file();
+        let dst = src.with_extension("copy_target");
+        std::fs::write(&dst, b"existing").unwrap();
+        interp
+            .set_var("_s", Value::from_str(&src.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_d", Value::from_str(&dst.to_string_lossy()))
+            .unwrap();
+        // Without -force, should fail when target exists
+        let result = interp.eval("file copy $_s $_d");
+        assert!(result.is_err());
+        cleanup(&src);
+        cleanup(&dst);
+    }
+
+    #[test]
+    fn test_file_copy_force_overwrites() {
+        let mut interp = Interp::new();
+        let src = make_temp_file();
+        let dst = src.with_extension("copy_force_target");
+        std::fs::write(&dst, b"old content").unwrap();
+        interp
+            .set_var("_s", Value::from_str(&src.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_d", Value::from_str(&dst.to_string_lossy()))
+            .unwrap();
+        interp.eval("file copy -force $_s $_d").unwrap();
+        let content = std::fs::read_to_string(&dst).unwrap();
+        assert_eq!(content, "hello");
+        cleanup(&src);
+        cleanup(&dst);
+    }
+
+    #[test]
+    fn test_file_rename_no_force_existing_target() {
+        let mut interp = Interp::new();
+        let src = make_temp_file();
+        let dst = src.with_extension("rename_target");
+        std::fs::write(&dst, b"existing").unwrap();
+        interp
+            .set_var("_s", Value::from_str(&src.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_d", Value::from_str(&dst.to_string_lossy()))
+            .unwrap();
+        let result = interp.eval("file rename $_s $_d");
+        assert!(result.is_err());
+        cleanup(&src);
+        cleanup(&dst);
+    }
+
+    #[test]
+    fn test_file_rename_force_overwrites() {
+        let mut interp = Interp::new();
+        let src = make_temp_file();
+        let dst = src.with_extension("rename_force_target");
+        std::fs::write(&dst, b"old").unwrap();
+        interp
+            .set_var("_s", Value::from_str(&src.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_d", Value::from_str(&dst.to_string_lossy()))
+            .unwrap();
+        interp.eval("file rename -force $_s $_d").unwrap();
+        assert!(!src.exists());
+        let content = std::fs::read_to_string(&dst).unwrap();
+        assert_eq!(content, "hello");
+        cleanup(&dst);
+    }
+
+    // ── file link tests ───────────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_link_hard() {
+        let mut interp = Interp::new();
+        let src = make_temp_file();
+        let link_path = src.with_extension("hardlink");
+        interp
+            .set_var("_link", Value::from_str(&link_path.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_src", Value::from_str(&src.to_string_lossy()))
+            .unwrap();
+        interp.eval("file link -hard $_link $_src").unwrap();
+        assert!(link_path.exists());
+        let content = std::fs::read_to_string(&link_path).unwrap();
+        assert_eq!(content, "hello");
+        cleanup(&src);
+        cleanup(&link_path);
+    }
+
+    // ── file mkdir multiple directories ───────────────────────────────────────
+
+    #[test]
+    fn test_file_mkdir_multiple() {
+        let mut interp = Interp::new();
+        let base = std::env::temp_dir();
+        let d1 = base.join(unique_name("rtcl_mkd1"));
+        let d2 = base.join(unique_name("rtcl_mkd2"));
+        interp
+            .set_var("_d1", Value::from_str(&d1.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_d2", Value::from_str(&d2.to_string_lossy()))
+            .unwrap();
+        interp.eval("file mkdir $_d1 $_d2").unwrap();
+        assert!(d1.is_dir());
+        assert!(d2.is_dir());
+        let _ = std::fs::remove_dir(&d1);
+        let _ = std::fs::remove_dir(&d2);
+    }
+
+    // ── file delete multiple files ────────────────────────────────────────────
+
+    #[test]
+    fn test_file_delete_multiple() {
+        let mut interp = Interp::new();
+        let p1 = make_temp_file();
+        let p2 = p1.with_extension("del2");
+        std::fs::write(&p2, b"x").unwrap();
+        interp
+            .set_var("_a", Value::from_str(&p1.to_string_lossy()))
+            .unwrap();
+        interp
+            .set_var("_b", Value::from_str(&p2.to_string_lossy()))
+            .unwrap();
+        interp.eval("file delete $_a $_b").unwrap();
+        assert!(!p1.exists());
+        assert!(!p2.exists());
+    }
+
+    // ── file extension edge cases ─────────────────────────────────────────────
+
+    #[test]
+    fn test_file_extension_double_dot() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file extension /path/file.tar.gz").unwrap();
+        assert_eq!(result.as_str(), ".gz");
+    }
+
+    #[test]
+    fn test_file_extension_hidden_file() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file extension /path/.hidden").unwrap();
+        // Tcl 9.1 oracle: file extension /path/.hidden -> .hidden
+        assert_eq!(result.as_str(), ".hidden");
+    }
+
+    // ── file rootname edge cases ──────────────────────────────────────────────
+
+    #[test]
+    fn test_file_rootname_no_ext() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file rootname myfile").unwrap();
+        assert_eq!(result.as_str(), "myfile");
+    }
+
+    // ── file bad subcommand ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_bad_subcommand() {
+        let mut interp = Interp::new();
+        let result = interp.eval("file bogus /path");
+        assert!(result.is_err());
+        // 9.1 oracle 钉形：file 是 ensemble——坏子命令报
+        // unknown or ambiguous subcommand（8.6 为 "bad option"）。
+        let msg = format!("{}", result.unwrap_err());
+        assert!(msg.contains("unknown or ambiguous subcommand"));
+        assert!(msg.contains("must be atime"));
+    }
+
+    // ── file stat array fields ────────────────────────────────────────────────
+
+    #[test]
+    fn test_file_stat_atime_field() {
+        let mut interp = Interp::new();
+        let path = make_temp_file();
+        interp
+            .set_var("_p", Value::from_str(&path.to_string_lossy()))
+            .unwrap();
+        interp.eval("file stat $_p fs").unwrap();
+        let atime = interp.eval("set fs(atime)").unwrap();
+        let ts: i64 = atime.as_str().parse().unwrap();
+        assert!(ts > 0);
+        cleanup(&path);
+    }
+
+    // ── glob tests ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_glob_star() {
+        let dir = make_temp_dir();
+        std::fs::File::create(dir.join("alpha.txt")).unwrap();
+        std::fs::File::create(dir.join("beta.txt")).unwrap();
+        std::fs::File::create(dir.join("gamma.rs")).unwrap();
+        let mut interp = Interp::new();
+        let dstr = dir.to_string_lossy().replace('\\', "/");
+        let result = interp
+            .eval(&format!("glob -directory {{{}}} -- *.txt", dstr))
+            .unwrap();
+        let items = result.as_list().unwrap();
+        assert_eq!(items.len(), 2);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn test_glob_double_star_recursive() {
+        let dir = make_temp_dir();
+        let sub = dir.join("sub");
+        let sub2 = sub.join("deep");
+        std::fs::create_dir_all(&sub2).unwrap();
+        std::fs::File::create(dir.join("top.rs")).unwrap();
+        std::fs::File::create(sub.join("mid.rs")).unwrap();
+        std::fs::File::create(sub2.join("low.rs")).unwrap();
+        std::fs::File::create(sub2.join("low.txt")).unwrap();
+        let mut interp = Interp::new();
+        let dstr = dir.to_string_lossy().replace('\\', "/");
+        let result = interp
+            .eval(&format!(
+                "glob -nocomplain -directory {{{}}} -- **/*.rs",
+                dstr
+            ))
+            .unwrap();
+        let items = result.as_list().unwrap();
+        // D-26：tclsh 的 ** 只是两个 *（无递归）——**/*.rs 命中
+        // sub/mid.rs 一项（tclsh 8.6.17 实测同形）。
+        assert_eq!(
+            items.len(),
+            1,
+            "got: {:?}",
+            items.iter().map(|v| v.as_str()).collect::<Vec<_>>()
+        );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn test_glob_nocomplain_empty() {
+        let dir = make_temp_dir();
+        let mut interp = Interp::new();
+        let dstr = dir.to_string_lossy().replace('\\', "/");
+        let result = interp
+            .eval(&format!(
+                "glob -nocomplain -directory {{{}}} -- *.nonexistent",
+                dstr
+            ))
+            .unwrap();
+        assert_eq!(result.as_str(), "");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn test_glob_error_no_match() {
+        // 9.1 glob 契约（oracle 实测 2026-12-10）：无匹配 = 空结果
+        // 不报错（原形钉 error——9.1 起恒空表）。
+        let dir = make_temp_dir();
+        let mut interp = Interp::new();
+        let dstr = dir.to_string_lossy().replace('\\', "/");
+        let result = interp.eval(&format!("glob -directory {{{}}} -- *.nonexistent", dstr));
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().as_str(), "");
+        cleanup(&dir);
+    }
+}
+
+// ── encoding 命令（D-29 宽表）──────────────────────────────────────
+
+/// 字节串（每字符一字节）→ Vec<u8>。
+fn byte_str_to_bytes(data: &str) -> Vec<u8> {
+    data.chars().map(|c| (c as u32 & 0xFF) as u8).collect()
+}
+
+/// Vec<u8> → 字节串（每字节一个 0..255 的字符）。
+#[allow(dead_code)]
+fn bytes_to_byte_str(bytes: &[u8]) -> String {
+    // convertto 结果 = ByteArray，串表示 = 逐字节 Latin-1（oracle
+    // 实跑钉形 2026-12-14：utf-8 编码结果 5AC3A0C280 的串面回读即
+    // 5A E0 80——byte array 串面每字节一字）。
+    bytes.iter().map(|&b| b as char).collect()
+}
+
+/// Tcl path string -> host filesystem UTF-8 path string under the current
+/// system encoding (`encoding system`). Tcl converts the string rep to
+/// native bytes via the system encoding; on UTF-8 systems that is identity.
+pub(crate) fn path_to_host_enc(path: &str, enc: &str) -> String {
+    let e = enc.trim();
+    if e.eq_ignore_ascii_case("utf-8")
+        || e.eq_ignore_ascii_case("identity")
+        || e.eq_ignore_ascii_case("binary")
+    {
+        return path.to_string();
+    }
+    match crate::encoding::encode_checked(path, e) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        },
+        Err(_) => path.to_string(),
+    }
+}
+
+/// Host filesystem path string -> Tcl path string decoded under the current
+/// system encoding (directory entry names / glob results).
+pub(crate) fn host_to_tcl_enc(host: &str, enc: &str) -> String {
+    let e = enc.trim();
+    if e.eq_ignore_ascii_case("utf-8")
+        || e.eq_ignore_ascii_case("identity")
+        || e.eq_ignore_ascii_case("binary")
+    {
+        return host.to_string();
+    }
+    match crate::encoding::decode_prof(host.as_bytes(), e, crate::encoding::EncProfile::Replace) {
+        Ok(s) => s,
+        Err((_, p)) => p,
+    }
+}
+
+/// -failindex 变量写入（EncodingConvertfromObjCmd/…toObjCmd 的
+/// Tcl_ObjSetVar2 面）：成功写 -1（TclNewIndexObj(TCL_INDEX_NONE)），
+/// 转换失败写失败位（decode = 字节位、encode = 字符位）。写失败按
+/// TCL_LEAVE_ERR_MSG 律上报。
+fn set_failindex(interp: &mut Interp, var: Option<&str>, index: Option<usize>) -> Result<()> {
+    if let Some(name) = var {
+        let v = match index {
+            Some(i) => Value::from_int(i as i64),
+            None => Value::from_int(-1),
+        };
+        interp.set_var(name, v)?;
+    }
+    Ok(())
+}
+
+pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            "encoding",
+            2,
+            args.len(),
+            "subcommand ?arg ...?",
+        ));
+    }
+    let resolve = |w: &str| -> Result<&'static str> {
+        // 9.1 名册（tclCmdAH.c tclEncodingImplMap：convertfrom/
+        // convertto/dirs/names/profiles/system/user——f2/X15 普查）。
+        const SUBS: &[&str] = &[
+            "convertfrom",
+            "convertto",
+            "dirs",
+            "names",
+            "profiles",
+            "system",
+            "user",
+        ];
+        let hits: Vec<&str> = SUBS.iter().filter(|s| s.starts_with(w)).copied().collect();
+        match hits.len() {
+            1 => Ok(hits[0]),
+            _ => {
+                let joined = match SUBS.len() {
+                    1 => SUBS[0].to_string(),
+                    2 => format!("{} or {}", SUBS[0], SUBS[1]),
+                    _ => format!(
+                        "{}, or {}",
+                        SUBS[..SUBS.len() - 1].join(", "),
+                        SUBS[SUBS.len() - 1]
+                    ),
+                };
+                Err(Error::Msg(format!(
+                    "unknown or ambiguous subcommand \"{}\": must be {}",
+                    w, joined
+                )))
+            }
+        }
+    };
+    match resolve(args[1].as_str())? {
+        "names" => {
+            // EncodingNamesObjCmd（tclCmdAH.c）：objc>1 → WrongNumArgs
+            // NULL = should be "encoding names"（f2/X15 普查钉形）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding names",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            Ok(Value::from_list(
+                &crate::encoding::NAMES
+                    .iter()
+                    .map(|e| Value::from_str(e))
+                    .collect::<Vec<_>>(),
+            ))
+        }
+        "profiles" => {
+            // EncodingProfilesObjCmd：objc>1 → WrongNumArgs NULL；结果 =
+            // encodingProfiles 表（tclEncoding.c:201-205，字母序）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding profiles",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            Ok(Value::from_list(&[
+                Value::from_str("replace"),
+                Value::from_str("strict"),
+                Value::from_str("tcl8"),
+            ]))
+        }
+        "user" => {
+            // EncodingUserObjCmd（tclCmdAH.c:876-887；unix 面 =
+            // Tcl_GetEncodingNameFromEnvironment——locale 推导，与
+            // initial_system_encoding 同一 env 面）。WrongNumArgs 的
+            // message 为 ""（非 NULL）→ 尾空格保留：
+            // should be "encoding user "（字节照抄，f2/X15 普查）。
+            if args.len() > 2 {
+                return Err(Error::wrong_args_msg(
+                    "wrong # args: should be \"encoding user \"",
+                ));
+            }
+            Ok(Value::from_str(&crate::encoding::initial_system_encoding()))
+        }
+        "system" => {
+            // safe interp 限设（tclEncoding.c：Tcl_IsSafe && objc>2 →
+            // should be "encoding system"——safe-11.2 钉形：safe 子 interp
+            // 经 invokehidden 的 encoding system <名> 不可改设）。
+            if interp.sub.is_safe && args.len() > 2 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding system",
+                    2,
+                    args.len(),
+                    "",
+                ));
+            }
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding system",
+                    2,
+                    args.len(),
+                    "?encoding?",
+                ));
+            }
+            if args.len() == 3 {
+                let name = args[2].as_str();
+                if name.is_empty() {
+                    // 9.1 面：`encoding system {}` 重置回 tcl 固定兜底
+                    // iso8859-1（oracle 钉形：C.utf8 启动 utf-8 下重置 →
+                    // iso8859-1，与 locale 推导值无关）。
+                    interp.channels.set_system_encoding("iso8859-1");
+                    return Ok(Value::empty());
+                }
+                if !crate::encoding::known(name) {
+                    super::list::set_error_code(interp, &ec::lookup_encoding(&name));
+                    return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
+                }
+                // 改设作用域（oracle 钉形）：convertfrom/convertto 缺省
+                // 编码随之；**新建**通道捕获新值；既有通道（含 std 三通道）
+                // 不变。wasm 侧 initial_system_encoding 恒 utf-8。
+                interp.channels.set_system_encoding(name);
+                return Ok(Value::empty());
+            }
+            Ok(Value::from_str(&interp.channels.system_encoding.clone()))
+        }
+        "dirs" => {
+            if args.len() > 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "encoding dirs",
+                    2,
+                    args.len(),
+                    "?dirList?",
+                ));
+            }
+            if args.len() == 3 {
+                // Tcl_SetEncodingSearchPath 律（tclCmdAH.c:756-765，N2
+                // 2026-12-14）：非法 list → "expected directory list but
+                // got \"%s\"" + TCL OPERATION ENCODING BADPATH；合法 =
+                // **回显 dirList**（EncodingDirsObjCmd 的 SetObjResult
+                // dirListObj 支）。
+                let list = match Value::from_str(args[2].as_str()).as_list_strict() {
+                    Ok(l) => l,
+                    Err(_) => {
+                        super::list::set_error_code(interp, ec::TCL_OPERATION_ENCODING_BADPATH);
+                        return Err(Error::Msg(format!(
+                            "expected directory list but got \"{}\"",
+                            args[2].as_str()
+                        )));
+                    }
+                };
+                interp.channels.encoding_dirs = args[2].as_str().to_string();
+                // tclsh 的 encoding dirs 是进程级搜索路径：同步 .enc 表
+                // 后端并清空已加载缓存。
+                let dirs: Vec<String> = list.iter().map(|v| v.as_str().to_string()).collect();
+                crate::encoding::set_table_dirs(&dirs);
+                return Ok(args[2].clone());
+            }
+            // getter = Tcl_GetEncodingSearchPath（存的列表对象原样回）——
+            // rtcl 存的是列表形字符串，按**列表值**回（原 from_list 单元
+            // 包裹 = 87b69745be 的 {\{not\ a\ list /temp} 双包裹钉形）。
+            Ok(Value::from_str(&interp.channels.encoding_dirs.clone()))
+        }
+        "convertfrom" | "convertto" => {
+            let from = args[1].as_str().ends_with("from");
+            let sub = if from { "convertfrom" } else { "convertto" };
+            // 9.1 双形（oracle 钉形）：`?enc? data`（缺省 = 系统编码）与
+            // 单 data 形。无参错形 = 平面头（ensemble 面 wrong-args，与
+            // f2/X15 普查一致）；选项吃尽后无 encoding+data 对 =
+            // **成员头** `::tcl::encoding::<sub>`（成员内 numArgsError，
+            // EncodingConvertParseOptions objv[0] 面）。
+            let head = interp
+                .ns_split_head
+                .clone()
+                .unwrap_or_else(|| format!("encoding {sub}"));
+            let usage = format!(
+                "wrong # args: should be \"{head} ?-profile profile? \
+                 ?-failindex var? encoding data\" or \"{head} data\""
+            );
+            let member_usage = format!(
+                "wrong # args: should be \"::tcl::encoding::{sub} \
+                 ?-profile profile? ?-failindex var? encoding data\" or \
+                 \"::tcl::encoding::{sub} data\""
+            );
+            // 选项解析（tclCmdAH.c EncodingConvertParseOptions 律：
+            // -profile/-failindex 在 encoding 名之前、可重复（后者胜）；
+            // 选项词吃尽即报 bad option、值吃尽无 encoding+data 对报
+            // wrong # args）。
+            let rest = &args[2..];
+            if rest.is_empty() {
+                return Err(Error::Msg(usage));
+            }
+            let mut profile = crate::encoding::EncProfile::Strict;
+            let mut fail_var: Option<String> = None;
+            if rest.len() >= 2 {
+                let mut i = 0usize;
+                while i < rest.len() - 2 {
+                    let which = match rest[i].as_str() {
+                        "-profile" => 0u8,
+                        "-failindex" => 1u8,
+                        other => {
+                            super::list::set_error_code(interp, &ec::lookup_index_option(other));
+                            return Err(Error::Msg(format!(
+                                "bad option \"{}\": must be -profile or -failindex",
+                                other
+                            )));
+                        }
+                    };
+                    i += 1;
+                    if i == rest.len() - 2 {
+                        return Err(Error::Msg(member_usage));
+                    }
+                    let val = rest[i].as_str();
+                    match which {
+                        0 => {
+                            profile = match crate::encoding::profile_from_name(val) {
+                                Some(p) => p,
+                                None => {
+                                    super::list::set_error_code(interp, ec::TCL_ENCODING_PROFILE);
+                                    return Err(Error::Msg(format!(
+                                        "bad profile name \"{}\": must be replace, strict, or tcl8",
+                                        val
+                                    )));
+                                }
+                            };
+                        }
+                        _ => fail_var = Some(val.to_string()),
+                    }
+                    i += 1;
+                }
+            }
+            let name = match rest.len() {
+                1 => interp.channels.system_encoding.clone(),
+                _ => rest[rest.len() - 2].as_str().to_string(),
+            };
+            if !crate::encoding::known(&name) {
+                super::list::set_error_code(interp, &ec::lookup_encoding(&name));
+                return Err(Error::Msg(format!("unknown encoding \"{}\"", name)));
+            }
+            let data_val = &rest[rest.len() - 1];
+            let data = data_val.as_str();
+            if !from {
+                // 字节级读落地（rep 纯度面，pin5 then_enc oracle 钉形：
+                // no-rep match 变量经 encoding convertto → string 1）。
+                data_val.materialize_str_rep();
+            } else if data_val.bytes_rep().is_none() {
+                // convertfrom 数据参 = 字节串（Tcl_GetBytesFromObj 律）：
+                // **串**实参 >0xFF 码点报 `expected code point values below
+                // 0xff but value at byte offset <i> was 0x<cp>`（EC
+                // TCL VALUE BYTES）；byte-array 实参（testbytestring 面）
+                // 原始字节直取**无判废**（GetBytes 的 ByteArray 分支）。
+                for (i, c) in data.chars().enumerate() {
+                    let cp = rtcl_unicode::internal_to_external_cp(c);
+                    if cp > 0xFF {
+                        super::list::set_error_code(interp, ec::TCL_VALUE_BYTES);
+                        return Err(Error::Msg(format!(
+                            "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}"
+                        )));
+                    }
+                }
+            }
+            if from {
+                // byte-array 实参 = 原始字节直取（lenient 串表示不经
+                // 重映射——testbytestring 0x80-0x9F 面字节保真）。
+                let bytes = match data_val.bytes_rep() {
+                    Some(b) => b.to_vec(),
+                    None => byte_str_to_bytes(data),
+                };
+                match crate::encoding::decode_prof(&bytes, &name, profile) {
+                    Ok(s) => {
+                        set_failindex(interp, fail_var.as_deref(), None)?;
+                        Ok(Value::from_str(&s))
+                    }
+                    Err((e, partial)) => {
+                        if let Some(var) = fail_var.as_deref() {
+                            // -failindex 面：转换错误不报错——返回已解码
+                            // 前缀 + 失败字节位（oracle fiDecPart 钉形）。
+                            set_failindex(interp, Some(var), Some(e.index()))?;
+                            Ok(Value::from_str(&partial))
+                        } else {
+                            super::list::set_error_code(interp, &e.error_code());
+                            Err(Error::Msg(e.message()))
+                        }
+                    }
+                }
+            } else {
+                match crate::encoding::encode_prof(data, &name, profile) {
+                    Ok(bytes) => {
+                        set_failindex(interp, fail_var.as_deref(), None)?;
+                        Ok(Value::from_bytes(bytes))
+                    }
+                    Err((e, partial)) => {
+                        if let Some(var) = fail_var.as_deref() {
+                            // encode 失败位 = **源 UTF-8 字节偏**（C
+                            // errorLocation = nBytesProcessed——源已消费字
+                            // 节数 = 失败字符的首字节偏；消息面仍字符位
+                            // ——Tcl_NumUtfChars 律）。
+                            let byte_off = data
+                                .char_indices()
+                                .nth(e.index())
+                                .map(|(bi, _)| bi)
+                                .unwrap_or(data.len());
+                            set_failindex(interp, Some(var), Some(byte_off))?;
+                            Ok(Value::from_bytes(partial))
+                        } else {
+                            super::list::set_error_code(interp, &e.error_code());
+                            Err(Error::Msg(e.message()))
+                        }
+                    }
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
 
 #[cfg(test)]
 macro_rules! fixture_tests {
@@ -4761,349 +7339,3 @@ mod test_support {
 }
 #[cfg(test)]
 pub(crate) use test_support::run_fixture;
-
-#[cfg(all(test, feature = "file"))]
-mod tests {
-    const CASES: &str = include_str!("data/io_cases.txt");
-
-    fixture_tests!(
-        CASES,
-        test_file_exists => "file_exists",
-        test_file_isfile => "file_isfile",
-        test_file_isdirectory => "file_isdirectory",
-        test_file_type_file => "file_type_file",
-        test_file_type_directory => "file_type_directory",
-        test_file_readable => "file_readable",
-        test_file_writable => "file_writable",
-        test_file_readable_nonexistent => "file_readable_nonexistent",
-        test_file_extension => "file_extension",
-        test_file_extension_no_ext => "file_extension_no_ext",
-        test_file_tail => "file_tail",
-        test_file_dirname => "file_dirname",
-        test_file_rootname => "file_rootname",
-        test_file_split => "file_split",
-        test_file_join => "file_join",
-        #[cfg(unix)]
-        test_file_separator => "file_separator_unix",
-        #[cfg(windows)]
-        test_file_separator => "file_separator_win",
-        test_file_size => "file_size",
-        test_file_atime => "file_atime",
-        test_file_mtime => "file_mtime",
-        test_file_stat => "file_stat",
-        test_file_mkdir => "file_mkdir",
-        test_file_delete => "file_delete",
-        test_file_delete_force => "file_delete_force",
-        test_file_rename => "file_rename",
-        test_file_copy => "file_copy",
-        test_file_tempfile => "file_tempfile",
-        test_file_owned => "file_owned",
-        #[cfg(unix)]
-        test_file_normalize => "file_normalize_unix",
-        #[cfg(windows)]
-        test_file_normalize => "file_normalize_win",
-        test_file_lstat => "file_lstat",
-        test_file_copy_no_force_existing_target => "file_copy_no_force_existing_target",
-        test_file_copy_force_overwrites => "file_copy_force_overwrites",
-        test_file_rename_no_force_existing_target => "file_rename_no_force_existing_target",
-        test_file_rename_force_overwrites => "file_rename_force_overwrites",
-        test_file_link_hard => "file_link_hard",
-        test_file_mkdir_multiple => "file_mkdir_multiple",
-        test_file_delete_multiple => "file_delete_multiple",
-        test_file_extension_double_dot => "file_extension_double_dot",
-        test_file_extension_hidden_file => "file_extension_hidden_file",
-        test_file_rootname_no_ext => "file_rootname_no_ext",
-        test_file_bad_subcommand => "file_bad_subcommand",
-        test_file_stat_atime_field => "file_stat_atime_field",
-        test_glob_star => "glob_star",
-        test_glob_double_star_recursive => "glob_double_star_recursive",
-        test_glob_nocomplain_empty => "glob_nocomplain_empty",
-        test_glob_error_no_match => "glob_error_no_match",
-    );
-}
-
-// ── encoding 命令（D-29 宽表）──────────────────────────────────────
-
-/// 字节串（每字符一字节）→ Vec<u8>。
-fn byte_str_to_bytes(data: &str) -> Vec<u8> {
-    data.chars().map(|c| (c as u32 & 0xFF) as u8).collect()
-}
-
-/// Tcl path string -> host filesystem UTF-8 path string under the current
-/// system encoding (`encoding system`). Tcl converts the string rep to
-/// native bytes via the system encoding; on UTF-8 systems that is identity.
-fn enc_is_identity(enc: &str) -> bool {
-    ["utf-8", "identity", "binary"]
-        .iter()
-        .any(|e| enc.trim().eq_ignore_ascii_case(e))
-}
-
-pub(crate) fn path_to_host_enc(path: &str, enc: &str) -> String {
-    if enc_is_identity(enc) {
-        return path.to_string();
-    }
-    let e = enc.trim();
-    match encoding::encode_checked(path, e) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        },
-        Err(_) => path.to_string(),
-    }
-}
-
-/// Host filesystem path string -> Tcl path string decoded under the current
-/// system encoding (directory entry names / glob results).
-pub(crate) fn host_to_tcl_enc(host: &str, enc: &str) -> String {
-    if enc_is_identity(enc) {
-        return host.to_string();
-    }
-    match encoding::decode_prof(host.as_bytes(), enc.trim(), encoding::EncProfile::Replace) {
-        Ok(s) => s,
-        Err((_, p)) => p,
-    }
-}
-
-/// -failindex 变量写入（EncodingConvertfromObjCmd/…toObjCmd 的
-/// Tcl_ObjSetVar2 面）：成功写 -1（TclNewIndexObj(TCL_INDEX_NONE)），
-/// 转换失败写失败位（decode = 字节位、encode = 字符位）。写失败按
-/// TCL_LEAVE_ERR_MSG 律上报。
-fn set_failindex(interp: &mut Interp, var: Option<&str>, index: Option<usize>) -> Result<()> {
-    if let Some(name) = var {
-        let v = match index {
-            Some(i) => Value::from_int(i as i64),
-            None => Value::from_int(-1),
-        };
-        interp.set_var(name, v)?;
-    }
-    Ok(())
-}
-
-str_table! { encoding_subcmds, "data/encoding_subcmds.txt" }
-pub fn cmd_encoding(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    check! { args.len() < 2, usage_err! { "encoding", 2, args.len(), "subcommand ?arg ...?" } }
-    // 9.1 名册（tclCmdAH.c tclEncodingImplMap：convertfrom/
-    // convertto/dirs/names/profiles/system/user——f2/X15 普查）。
-
-    let subcmd = match resolve_prefix(encoding_subcmds(), args[1].as_str()) {
-        Ok(s) => s,
-        Err(()) => {
-            let w = args[1].as_str();
-            return Err(
-                msgerr! { "unknown or ambiguous subcommand \"{}\": must be {}", w, must_be_list(encoding_subcmds()) },
-            );
-        }
-    };
-    match subcmd {
-        "names" => {
-            // EncodingNamesObjCmd（tclCmdAH.c）：objc>1 → WrongNumArgs
-            // NULL = should be "encoding names"（f2/X15 普查钉形）。
-            check! { args.len() > 2, usage_err! { "encoding names", 2, args.len(), "" } }
-            Ok(Value::from_list(
-                &encoding::NAMES
-                    .iter()
-                    .map(|e| Value::from_str(e))
-                    .collect::<Vec<_>>(),
-            ))
-        }
-        "profiles" => {
-            // EncodingProfilesObjCmd：objc>1 → WrongNumArgs NULL；结果 =
-            // encodingProfiles 表（tclEncoding.c:201-205，字母序）。
-            check! { args.len() > 2, usage_err! { "encoding profiles", 2, args.len(), "" } }
-            Ok(Value::from_list(&[
-                Value::from_str("replace"),
-                Value::from_str("strict"),
-                Value::from_str("tcl8"),
-            ]))
-        }
-        "user" => {
-            // EncodingUserObjCmd（tclCmdAH.c:876-887；unix 面 =
-            // Tcl_GetEncodingNameFromEnvironment——locale 推导，与
-            // initial_system_encoding 同一 env 面）。WrongNumArgs 的
-            // message 为 ""（非 NULL）→ 尾空格保留：
-            // should be "encoding user "（字节照抄，f2/X15 普查）。
-            check! { args.len() > 2, Error::wrong_args_msg( "wrong # args: should be \"encoding user \"", ) }
-            Ok(Value::from_str(&encoding::initial_system_encoding()))
-        }
-        "system" => {
-            // safe interp 限设（tclEncoding.c：Tcl_IsSafe && objc>2 →
-            // should be "encoding system"——safe-11.2 钉形：safe 子 interp
-            // 经 invokehidden 的 encoding system <名> 不可改设）。
-            check! { interp.sub.is_safe && args.len() > 2, usage_err! { "encoding system", 2, args.len(), "" } }
-            check! { args.len() > 3, usage_err! { "encoding system", 2, args.len(), "?encoding?" } }
-            if args.len() == 3 {
-                let name = args[2].as_str();
-                if name.is_empty() {
-                    // 9.1 面：`encoding system {}` 重置回 tcl 固定兜底
-                    // iso8859-1（oracle 钉形：C.utf8 启动 utf-8 下重置 →
-                    // iso8859-1，与 locale 推导值无关）。
-                    interp.channels.set_system_encoding("iso8859-1");
-                    return Ok(Value::empty());
-                }
-                bail_msg_if! { !encoding::known(name), interp, &ec::lookup_encoding(&name), "unknown encoding \"{}\"", name }
-                // 改设作用域（oracle 钉形）：convertfrom/convertto 缺省
-                // 编码随之；**新建**通道捕获新值；既有通道（含 std 三通道）
-                // 不变。wasm 侧 initial_system_encoding 恒 utf-8。
-                interp.channels.set_system_encoding(name);
-                return Ok(Value::empty());
-            }
-            Ok(Value::from_str(&interp.channels.system_encoding.clone()))
-        }
-        "dirs" => {
-            check! { args.len() > 3, usage_err! { "encoding dirs", 2, args.len(), "?dirList?" } }
-            if args.len() == 3 {
-                // Tcl_SetEncodingSearchPath 律（tclCmdAH.c:756-765，N2
-                // 2026-12-14）：非法 list → "expected directory list but
-                // got \"%s\"" + TCL OPERATION ENCODING BADPATH；合法 =
-                // **回显 dirList**（EncodingDirsObjCmd 的 SetObjResult
-                // dirListObj 支）。
-                let list = match Value::from_str(args[2].as_str()).as_list_strict() {
-                    Ok(l) => l,
-                    Err(_) => {
-                        bail_msg! { interp, ec::TCL_OPERATION_ENCODING_BADPATH, "expected directory list but got \"{}\"", args[2].as_str() }
-                    }
-                };
-                interp.channels.encoding_dirs = args[2].as_str().to_string();
-                // tclsh 的 encoding dirs 是进程级搜索路径：同步 .enc 表
-                // 后端并清空已加载缓存。
-                let dirs: Vec<String> = list.iter().map(|v| v.as_str().to_string()).collect();
-                encoding::set_table_dirs(&dirs);
-                return Ok(args[2].clone());
-            }
-            // getter = Tcl_GetEncodingSearchPath（存的列表对象原样回）——
-            // rtcl 存的是列表形字符串，按**列表值**回（原 from_list 单元
-            // 包裹 = 87b69745be 的 {\{not\ a\ list /temp} 双包裹钉形）。
-            Ok(Value::from_str(&interp.channels.encoding_dirs.clone()))
-        }
-        "convertfrom" | "convertto" => {
-            let from = args[1].as_str().ends_with("from");
-            let sub = if from { "convertfrom" } else { "convertto" };
-            // 9.1 双形（oracle 钉形）：`?enc? data`（缺省 = 系统编码）与
-            // 单 data 形。无参错形 = 平面头（ensemble 面 wrong-args，与
-            // f2/X15 普查一致）；选项吃尽后无 encoding+data 对 =
-            // **成员头** `::tcl::encoding::<sub>`（成员内 numArgsError，
-            // EncodingConvertParseOptions objv[0] 面）。
-            let head = interp
-                .ns_split_head
-                .clone()
-                .unwrap_or_else(|| format!("encoding {sub}"));
-            let usage = format!(
-                "wrong # args: should be \"{head} ?-profile profile? \
-                 ?-failindex var? encoding data\" or \"{head} data\""
-            );
-            let member_usage = format!(
-                "wrong # args: should be \"::tcl::encoding::{sub} \
-                 ?-profile profile? ?-failindex var? encoding data\" or \
-                 \"::tcl::encoding::{sub} data\""
-            );
-            // 选项解析（tclCmdAH.c EncodingConvertParseOptions 律：
-            // -profile/-failindex 在 encoding 名之前、可重复（后者胜）；
-            // 选项词吃尽即报 bad option、值吃尽无 encoding+data 对报
-            // wrong # args）。
-            let rest = &args[2..];
-            check! { rest.is_empty(), Error::Msg(usage) }
-            let mut profile = encoding::EncProfile::Strict;
-            let mut fail_var: Option<String> = None;
-            if rest.len() >= 2 {
-                let mut i = 0usize;
-                while i < rest.len() - 2 {
-                    let which = match rest[i].as_str() {
-                        "-profile" => 0u8,
-                        "-failindex" => 1u8,
-                        other => {
-                            bail_msg! { interp, &ec::lookup_index_option(other), "bad option \"{}\": must be -profile or -failindex", other }
-                        }
-                    };
-                    i += 1;
-                    check! { i == rest.len() - 2, Error::Msg(member_usage) }
-                    let val = rest[i].as_str();
-                    match which {
-                        0 => {
-                            profile = match encoding::profile_from_name(val) {
-                                Some(p) => p,
-                                None => {
-                                    bail_msg! { interp, ec::TCL_ENCODING_PROFILE, "bad profile name \"{}\": must be replace, strict, or tcl8", val }
-                                }
-                            };
-                        }
-                        _ => fail_var = Some(val.to_string()),
-                    }
-                    i += 1;
-                }
-            }
-            let name = match rest.len() {
-                1 => interp.channels.system_encoding.clone(),
-                _ => rest[rest.len() - 2].as_str().to_string(),
-            };
-            bail_msg_if! { !encoding::known(&name), interp, &ec::lookup_encoding(&name), "unknown encoding \"{}\"", name }
-            let data_val = &rest[rest.len() - 1];
-            let data = data_val.as_str();
-            if !from {
-                // 字节级读落地（rep 纯度面，pin5 then_enc oracle 钉形：
-                // no-rep match 变量经 encoding convertto → string 1）。
-                data_val.materialize_str_rep();
-            } else if data_val.bytes_rep().is_none() {
-                // convertfrom 数据参 = 字节串（Tcl_GetBytesFromObj 律）：
-                // **串**实参 >0xFF 码点报 `expected code point values below
-                // 0xff but value at byte offset <i> was 0x<cp>`（EC
-                // TCL VALUE BYTES）；byte-array 实参（testbytestring 面）
-                // 原始字节直取**无判废**（GetBytes 的 ByteArray 分支）。
-                for (i, c) in data.chars().enumerate() {
-                    let cp = rtcl_unicode::internal_to_external_cp(c);
-                    bail_msg_if! { cp > 0xFF, interp, ec::TCL_VALUE_BYTES, "expected code point values below 0xff but value at byte offset {i} was 0x{cp:x}" }
-                }
-            }
-            if from {
-                // byte-array 实参 = 原始字节直取（lenient 串表示不经
-                // 重映射——testbytestring 0x80-0x9F 面字节保真）。
-                let bytes = match data_val.bytes_rep() {
-                    Some(b) => b.to_vec(),
-                    None => byte_str_to_bytes(data),
-                };
-                match encoding::decode_prof(&bytes, &name, profile) {
-                    Ok(s) => {
-                        set_failindex(interp, fail_var.as_deref(), None)?;
-                        Ok(Value::from_str(&s))
-                    }
-                    Err((e, partial)) => {
-                        if let Some(var) = fail_var.as_deref() {
-                            // -failindex 面：转换错误不报错——返回已解码
-                            // 前缀 + 失败字节位（oracle fiDecPart 钉形）。
-                            set_failindex(interp, Some(var), Some(e.index()))?;
-                            Ok(Value::from_str(&partial))
-                        } else {
-                            set_ec(interp, &e.error_code());
-                            Err(Error::Msg(e.message()))
-                        }
-                    }
-                }
-            } else {
-                match encoding::encode_prof(data, &name, profile) {
-                    Ok(bytes) => {
-                        set_failindex(interp, fail_var.as_deref(), None)?;
-                        Ok(Value::from_bytes(bytes))
-                    }
-                    Err((e, partial)) => {
-                        if let Some(var) = fail_var.as_deref() {
-                            // encode 失败位 = **源 UTF-8 字节偏**（C
-                            // errorLocation = nBytesProcessed——源已消费字
-                            // 节数 = 失败字符的首字节偏；消息面仍字符位
-                            // ——Tcl_NumUtfChars 律）。
-                            let byte_off = data
-                                .char_indices()
-                                .nth(e.index())
-                                .map(|(bi, _)| bi)
-                                .unwrap_or(data.len());
-                            set_failindex(interp, Some(var), Some(byte_off))?;
-                            Ok(Value::from_bytes(partial))
-                        } else {
-                            set_ec(interp, &e.error_code());
-                            Err(Error::Msg(e.message()))
-                        }
-                    }
-                }
-            }
-        }
-        _ => unreachable!(),
-    }
-}

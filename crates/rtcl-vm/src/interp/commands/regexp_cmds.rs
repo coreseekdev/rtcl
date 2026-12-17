@@ -685,6 +685,7 @@ pub(crate) fn compile_engine_cached(
     )
 }
 
+#[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 pub(crate) fn compile_cached(
     interp: &mut Interp,
     pattern: &str,

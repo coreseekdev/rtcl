@@ -880,6 +880,7 @@ fn key_eq(a: &str, b: &str) -> bool {
 /// [`super::CallFrame`] 生命周期（池化 reset / 协程整体进出 record），
 /// Frame 句柄的读/写经帧自身的 [`VarTable`]（此处的 Frame 臂保持
 /// None 占位）；`Array` 臂步骤 3 接线。
+#[derive(Clone)]
 pub(crate) struct VarArena {
     tables: Vec<VarTable>,
 }

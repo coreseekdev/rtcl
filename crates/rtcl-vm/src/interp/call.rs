@@ -77,7 +77,7 @@ impl Interp {
             // （tclsh：`wrong # args: should be "next x"`）。只认 OO 方法帧
             // （Forward 等中转的 proc 调用不吃这个旗标）。
             let want_next = std::mem::take(&mut self.frame_next_call);
-            let next_frame = want_next && self.oo.active.last().is_some_and(|a| a.frame_depth == self.frames.len());
+            let next_frame = want_next && crate::interp::object_system::next_frame_active_at(self, self.frames.len());
             // 本帧体是否已开始执行——`next` 用它区分"目标方法体出错"
             // （正常 INNER）与"next 自身分派失败"（INNER=tclooNext）。
             let mut body_entered = false;
@@ -105,7 +105,7 @@ impl Interp {
             // 帧重优化批：trace 在席的 enterstep 装配（resolve+from_list+
             // push）拆出驻留链（[`Self::proc_trace_enter`]）——无 trace 的
             // 常规调用每层只留一个判空位。
-            let traced_entry = !self.trace.exec_traces.is_empty();
+            let traced_entry = !self.debug.exec_traces.is_empty();
             let leave_ctx = traced_entry
                 .then(|| self.proc_trace_enter(proc_name, args))
                 .transpose()?;
@@ -415,7 +415,7 @@ impl Interp {
                             }
                         }
                         Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
-                            let ns_owned = self.oo.name_of(*ns_id).to_string();
+                            let ns_owned = crate::interp::object_system::prelink_ns_name(self, *ns_id);
                             let ns = ns_owned.as_str();
                             let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                             let ns_sym = self.syms.borrow_mut().intern(ns);
@@ -603,7 +603,7 @@ impl Interp {
                             if traced_entry {
                                 let key = current_proc_name.as_ref();
                                 let ids = self.trace_step_ids(key);
-                                if let Some(top) = self.trace.trace_guards.last_step_mut() {
+                                if let Some(top) = self.debug.trace_guards.last_step_mut() {
                                     top.0 = key.to_string();
                                     top.1 = ids;
                                 }
@@ -685,7 +685,7 @@ impl Interp {
                     // 调用报 show（namespace_uplevel 钉形）；rtcl 的注册键是
                     // 规范全名，帧上 level0[0] 才是调用词。lambda 帧的
                     // (lambda term …) 标签由 cmd_apply 出。
-                    let tag = super::commands::oo::oo_method_exit_tag(self).unwrap_or_else(|| {
+                    let tag = super::object_system::oo_method_exit_tag(self).unwrap_or_else(|| {
                         let invoked = self
                             .frames
                             .last()
@@ -702,7 +702,7 @@ impl Interp {
                     // 干扰展开中的错误（D-43 同律）。
                     // unset trace 回调的错误被整吞（背景错误），不写全局
                     // errorInfo（h_teardown 3：错误后 info exists -> 0）。
-                    let prepop = self.trace.trace_guards.unset_depth() == 0;
+                    let prepop = self.debug.trace_guards.unset_depth() == 0;
                     let info = self.error_state.info_slot().clone().unwrap_or_else(|| e.message_text());
                     let saved_log = self.error_state.save_log_state(false, true);
                     if prepop {
@@ -749,7 +749,7 @@ impl Interp {
             // and fire the `unset` traces AFTER the dying frame has left the stack
             // (so callbacks see the caller's `info level` and `uplevel 1` scope).
             let mut traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> = Vec::new();
-            if self.trace.n_trace_hosts != 0 {
+            if self.debug.n_trace_hosts != 0 {
                 let fi = self.frames.len() - 1;
                 let keys: Vec<Rc<str>> = self.frames.last().expect("teardown frame").vt
                     .order_entries().filter(|(_, v)| v.traces.is_some())
@@ -763,7 +763,7 @@ impl Interp {
                         }
                     }
                 }
-                self.trace.n_trace_hosts -= traced_teardown.len();
+                self.debug.n_trace_hosts -= traced_teardown.len();
             }
 
             // Pop the frame and leave the definition namespace; the emptied
@@ -852,7 +852,7 @@ impl Interp {
             // registered mid-body does not fire for the already-running
             // invocation (tclsh-probed above).
             if traced_entry {
-                self.trace.trace_guards.pop_step();
+                self.debug.trace_guards.pop_step();
                 if let Some((exec_key, exec_cmdtext, _)) =
                     leave_ctx.as_ref().filter(|c| !c.2.is_empty())
                 {
@@ -947,7 +947,7 @@ impl Interp {
             let exec_cmdtext = Value::from_list(args).as_str().to_string();
             // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
             // 时参与（leave 用现表；step 用本快照）。
-            let entry_ids: Vec<u64> = self.trace.exec_traces.get(&exec_key)
+            let entry_ids: Vec<u64> = self.debug.exec_traces.get(&exec_key)
                 .map(|v| v.iter().map(|t| t.id).collect()).unwrap_or_default();
             self.exec_fire_enter(&exec_key, &exec_cmdtext, None)?;
             // tclsh 在 enter 回调返回后复核命令仍在（回调可 rename/delete
@@ -959,7 +959,7 @@ impl Interp {
                 });
             }
             let step_ids = self.trace_step_ids(&exec_key);
-            self.trace.trace_guards.push_step((exec_key.clone(), step_ids));
+            self.debug.trace_guards.push_step((exec_key.clone(), step_ids));
             Ok((exec_key, exec_cmdtext, entry_ids))
         }
     }
@@ -1282,7 +1282,7 @@ impl Interp {
     /// generation bump 可在不经分派的情况下清空当前命名空间缓存——定义后
     /// 未调用先编译的 proc 不能因此不可见）。
     pub fn jit_proc_code(&mut self, name: &str) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
-        if !self.trace.exec_traces.is_empty() {
+        if !self.debug.exec_traces.is_empty() {
             return None;
         }
         // 合并语义（master SymId 键 × wasm 缓存未命中回填）：命中 4B SymId

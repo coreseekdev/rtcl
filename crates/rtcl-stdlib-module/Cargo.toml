@@ -1,0 +1,23 @@
+[package]
+name = "rtcl-stdlib-module"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "Separately built wasm module serving the rtcl Tcl 9.1 stdlib scripts"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+# Keep symbols + DWARF in the raw artifact; rtcl-pkg pack-stdlib derives
+# the stripped release variant from this exact byte image (so code/data
+# sections are identical between flavors).
+debug = true
+strip = "none"
+
+# Independent build: cargo build --target wasm32-unknown-unknown --release
+[workspace]

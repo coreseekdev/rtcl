@@ -52,7 +52,7 @@ static CMD_TABLE: &[CmdEntry] = &[
     row! { "global" => proc::cmd_global, Language, Some(CmdId::Global as u16), "varName ?varName ...?", "Access global variables" },
     row! { "unset" => misc::cmd_unset, Language, Some(CmdId::Unset as u16), "?-nocomplain? ?--? varName ?varName ...?", "Delete variables" },
     row! { "subst" => misc::cmd_subst, Language, Some(CmdId::Subst as u16), "?-nobackslashes? ?-nocommands? ?-novariables? string", "Perform substitutions" },
-    row! { "info" => oo::cmd_info_entry, Language, Some(CmdId::Info as u16), "subcommand ?arg ...?", "Interpreter introspection" },
+    row! { "info" => crate::interp::object_system::cmd_info_entry, Language, Some(CmdId::Info as u16), "subcommand ?arg ...?", "Interpreter introspection" },
     row! { "error" => control::cmd_error, Language, Some(CmdId::Error as u16), "message ?errorInfo? ?errorCode?", "Raise an error" },
     // throw — tclCmdMZ.c Tcl_ThrowObjCmd（9.1 C 内建；rtcl 的 stdlib
     // proc 形退役——info procs/body 面同构）。
@@ -108,7 +108,7 @@ static CMD_TABLE: &[CmdEntry] = &[
     // timer — tclsh 9.1's monotonic microsecond timer ensemble
     // (doc/timer.n; error faces pinned in judge/probes/timer91.tcl).
     row! { "timer" => event::cmd_timer, Standard, None, "subcommand ?arg ...?", "Monotonic timer events" },
-    row! { "namespace" => oo::cmd_namespace_entry, Language, Some(CmdId::Namespace as u16), "subcommand ?arg ...?", "Namespace operations" },
+    row! { "namespace" => crate::interp::object_system::cmd_namespace_entry, Language, Some(CmdId::Namespace as u16), "subcommand ?arg ...?", "Namespace operations" },
     row! { "variable" => namespace::cmd_variable, Language, Some(CmdId::Variable as u16), "?name value ...? name ?value?", "Declare namespace variable" },
     // ── Extension commands (always available) ──────────────────────────────
     row! { "puts" => io::cmd_puts, Extension, Some(CmdId::Puts as u16), "?-nonewline? ?channel? string", "Output a string" },

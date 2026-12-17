@@ -48,8 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use rtcl_vm::channel::Channel;
-use rtcl_vm::host::HostFs;
+use rtcl_vm::host::{HostFs, VfsFile, VfsOpenSpec};
 
 thread_local! {
     // rustc-hash 本版 FxHashMap::default 非 const——lint 的 const 化建议
@@ -77,27 +76,35 @@ fn js_err(e: &JsValue) -> io::Error {
     io::Error::new(io::ErrorKind::Other, super::js_command::js_error_message(e))
 }
 
-fn invoke(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result<JsValue> {
+fn call_unit(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result<()> {
     let f = js_sys::Reflect::get(obj, &JsValue::from_str(method))
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| io::Error::other(format!("fs.{} is not a function", method)))?;
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("fs.{} is not a function", method),
+            )
+        })?;
     let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
     f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
-        .map_err(|e| js_err(&e))
-}
-
-fn call_unit(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result<()> {
-    invoke(obj, method, args).map(|_| ())
+        .map_err(|e| js_err(&e))?;
+    Ok(())
 }
 
 fn call_ret(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result<JsValue> {
-    invoke(obj, method, args)
-}
-
-fn string_result(r: io::Result<JsValue>, what: &str) -> io::Result<String> {
-    r?.as_string()
-        .ok_or_else(|| io::Error::other(format!("{what} did not return a string")))
+    let f = js_sys::Reflect::get(obj, &JsValue::from_str(method))
+        .map_err(|e| js_err(&e))?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::Other,
+                format!("fs.{} is not a function", method),
+            )
+        })?;
+    let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
+    f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
+        .map_err(|e| js_err(&e))
 }
 
 /// Registered JS filesystem — Send-safe handle (object lives in TLS).
@@ -112,61 +119,6 @@ impl JsFs {
         let id = next_id();
         FS_OBJECTS.with(|m| m.borrow_mut().insert(id, obj));
         JsFs { id }
-    }
-
-    fn call(&self, method: &str, args: &[&JsValue]) -> io::Result<JsValue> {
-        call_ret(&fs_obj(self.id)?, method, args)
-    }
-
-    fn unit(&self, method: &str, args: &[&JsValue]) -> io::Result<()> {
-        call_unit(&fs_obj(self.id)?, method, args)
-    }
-
-    fn unit_str(&self, method: &str, a: &str) -> io::Result<()> {
-        self.unit(method, &[&JsValue::from_str(a)])
-    }
-
-    /// stat(path) 返回对象，否则 None。
-    fn stat_obj(&self, path: &str) -> Option<JsValue> {
-        let obj = fs_obj(self.id).ok()?;
-        call_ret(&obj, "stat", &[&JsValue::from_str(path)])
-            .ok()
-            .filter(|v| v.is_object())
-    }
-
-    /// stat 对象上的布尔字段（无对象/错误/假值 = false）。
-    fn stat_bool(&self, path: &str, key: &str) -> bool {
-        self.stat_obj(path)
-            .and_then(|v| js_sys::Reflect::get(&v, &JsValue::from_str(key)).ok())
-            .is_some_and(|b| b.is_truthy())
-    }
-
-    /// access(path) 对象上的布尔字段。
-    fn access_bool(&self, path: &str, key: &str) -> bool {
-        let Ok(obj) = fs_obj(self.id) else {
-            return false;
-        };
-        let Ok(v) = call_ret(&obj, "access", &[&JsValue::from_str(path)]) else {
-            return false;
-        };
-        v.is_object()
-            && js_sys::Reflect::get(&v, &JsValue::from_str(key))
-                .map(|b| b.is_truthy())
-                .unwrap_or(false)
-    }
-
-    /// stat(path) 数值字段。
-    fn stat_number(&self, path: &str, key: &str) -> io::Result<f64> {
-        let obj = fs_obj(self.id)?;
-        let v = call_ret(&obj, "stat", &[&JsValue::from_str(path)])?;
-        if !v.is_object() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "no such file or directory",
-            ));
-        }
-        let n = js_sys::Reflect::get(&v, &JsValue::from_str(key)).map_err(|e| js_err(&e))?;
-        Ok(n.as_f64().unwrap_or(0.0))
     }
 }
 
@@ -185,34 +137,23 @@ fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
     })
 }
 
-macro_rules! fs_ro_methods {
-    ($s:ident; $(fn $name:ident($($arg:ident : $ty:ty),*) -> $ret:ty = $body:expr;)*) => {
-        $(fn $name(&$s, $($arg: $ty),*) -> $ret { $body })*
-    };
-}
-macro_rules! fs_mut_methods {
-    ($s:ident; $(fn $name:ident($($arg:ident : $ty:ty),*) -> $ret:ty = $body:expr;)*) => {
-        $(fn $name(&mut $s, $($arg: $ty),*) -> $ret { $body })*
-    };
-}
-
 impl HostFs for JsFs {
     fn open(
-        &mut self,
+        &self,
         path: &str,
         mode: &str,
+        _spec: &VfsOpenSpec,
         _permissions: u32,
-    ) -> io::Result<(Box<dyn Channel>, bool)> {
+    ) -> io::Result<Box<dyn VfsFile>> {
         let obj = fs_obj(self.id)?;
-        let lower = mode.to_ascii_lowercase();
-        let binary = lower.contains("binary") || lower.contains('b');
         let handle = call_ret(
             &obj,
             "open",
             &[&JsValue::from_str(path), &JsValue::from_str(mode)],
         )?;
         if !handle.is_object() {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
                 "fs.open did not return a file handle object",
             ));
         }
@@ -221,62 +162,181 @@ impl HostFs for JsFs {
             m.borrow_mut()
                 .insert(fid, handle.dyn_into::<js_sys::Object>().unwrap())
         });
-        Ok((Box::new(JsChannel { fid }), binary))
+        Ok(Box::new(JsVfsFile { fid }))
     }
 
-    fs_ro_methods!(self;
-        fn exists(path: &str) -> bool = self.stat_obj(path).is_some();
-        fn is_file(path: &str) -> bool = self.stat_bool(path, "file");
-        fn is_dir(path: &str) -> bool = self.stat_bool(path, "dir");
-        fn size(path: &str) -> io::Result<u64> = Ok(self.stat_number(path, "size")? as u64);
-        fn mtime(path: &str) -> io::Result<i64> = Ok(self.stat_number(path, "mtime")? as i64);
-        fn atime(path: &str) -> io::Result<i64> = self.mtime(path);
-        fn readable(path: &str) -> bool = self.access_bool(path, "read");
-        fn writable(path: &str) -> bool = self.access_bool(path, "write");
-        fn executable(_path: &str) -> bool = false;
-    );
+    fn exists(&self, path: &str) -> bool {
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
+        matches!(
+            call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
+            Ok(v) if v.is_object()
+        )
+    }
+    fn is_file(&self, path: &str) -> bool {
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
+        matches!(
+            call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
+            Ok(v) if v.is_object()
+                && js_sys::Reflect::get(&v, &JsValue::from_str("file"))
+                    .map(|b| b.is_truthy())
+                    .unwrap_or(false)
+        )
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
+        matches!(
+            call_ret(&obj, "stat", &[&JsValue::from_str(path)]),
+            Ok(v) if v.is_object()
+                && js_sys::Reflect::get(&v, &JsValue::from_str("dir"))
+                    .map(|b| b.is_truthy())
+                    .unwrap_or(false)
+        )
+    }
 
-    fn mkdir(&mut self, path: &str, all: bool) -> io::Result<()> {
-        self.unit(
+    fn size(&self, path: &str) -> io::Result<u64> {
+        let obj = fs_obj(self.id)?;
+        let v = call_ret(&obj, "stat", &[&JsValue::from_str(path)])?;
+        if !v.is_object() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such file or directory",
+            ));
+        }
+        let n = js_sys::Reflect::get(&v, &JsValue::from_str("size")).map_err(|e| js_err(&e))?;
+        Ok(n.as_f64().unwrap_or(0.0) as u64)
+    }
+
+    fn mtime(&self, path: &str) -> io::Result<i64> {
+        let obj = fs_obj(self.id)?;
+        let v = call_ret(&obj, "stat", &[&JsValue::from_str(path)])?;
+        if !v.is_object() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such file or directory",
+            ));
+        }
+        let n = js_sys::Reflect::get(&v, &JsValue::from_str("mtime")).map_err(|e| js_err(&e))?;
+        Ok(n.as_f64().unwrap_or(0.0) as i64)
+    }
+
+    fn atime(&self, path: &str) -> io::Result<i64> {
+        self.mtime(path)
+    }
+
+    fn readable(&self, path: &str) -> bool {
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
+        matches!(
+            call_ret(&obj, "access", &[&JsValue::from_str(path)]),
+            Ok(v) if v.is_object()
+                && js_sys::Reflect::get(&v, &JsValue::from_str("read"))
+                    .map(|b| b.is_truthy())
+                    .unwrap_or(false)
+        )
+    }
+    fn writable(&self, path: &str) -> bool {
+        let Ok(obj) = fs_obj(self.id) else {
+            return false;
+        };
+        matches!(
+            call_ret(&obj, "access", &[&JsValue::from_str(path)]),
+            Ok(v) if v.is_object()
+                && js_sys::Reflect::get(&v, &JsValue::from_str("write"))
+                    .map(|b| b.is_truthy())
+                    .unwrap_or(false)
+        )
+    }
+    fn executable(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn mkdir(&self, path: &str, all: bool) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        call_unit(
+            &obj,
             "mkdir",
             &[&JsValue::from_str(path), &JsValue::from_bool(all)],
         )
     }
-    fs_mut_methods!(self;
-        fn delete(path: &str) -> io::Result<()> = self.unit_str("delete", path);
-        fn rename(src: &str, dst: &str) -> io::Result<()> =
-            self.unit("rename", &[&JsValue::from_str(src), &JsValue::from_str(dst)]);
-        fn copy(src: &str, dst: &str) -> io::Result<()> =
-            self.unit("copy", &[&JsValue::from_str(src), &JsValue::from_str(dst)]);
-    );
+    fn delete(&self, path: &str) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        call_unit(&obj, "delete", &[&JsValue::from_str(path)])
+    }
+    fn rename(&self, src: &str, dst: &str) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        call_unit(
+            &obj,
+            "rename",
+            &[&JsValue::from_str(src), &JsValue::from_str(dst)],
+        )
+    }
+    fn copy(&self, src: &str, dst: &str) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        call_unit(
+            &obj,
+            "copy",
+            &[&JsValue::from_str(src), &JsValue::from_str(dst)],
+        )
+    }
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>> {
-        let v = self.call("readdir", &[&JsValue::from_str(path)])?;
+        let obj = fs_obj(self.id)?;
+        let v = call_ret(&obj, "readdir", &[&JsValue::from_str(path)])?;
         let arr = js_sys::Array::try_from(v).map_err(|_| {
             io::Error::new(io::ErrorKind::Other, "fs.readdir did not return an array")
         })?;
-        Ok((0..arr.length())
-            .filter_map(|i| arr.get(i).as_string())
-            .collect())
+        let mut out = Vec::new();
+        for i in 0..arr.length() {
+            if let Some(s) = arr.get(i).as_string() {
+                out.push(s);
+            }
+        }
+        Ok(out)
     }
     fn pwd(&self) -> String {
-        self.call("pwd", &[])
+        let Ok(obj) = fs_obj(self.id) else {
+            return "/".into();
+        };
+        call_ret(&obj, "pwd", &[])
             .ok()
             .and_then(|v| v.as_string())
-            .unwrap_or_else(|| "/".into())
+            .unwrap_or_else(|| "/".to_string())
     }
-    fs_mut_methods!(self;
-        fn cd(path: &str) -> io::Result<()> = self.unit_str("cd", path);
-        fn read_file(path: &str) -> io::Result<String> =
-            string_result(self.call("readfile", &[&JsValue::from_str(path)]), "fs.readfile");
-        fn tempfile(prefix: &str) -> io::Result<String> =
-            string_result(self.call("tempfile", &[&JsValue::from_str(prefix)]), "fs.tempfile");
-    );
+    fn cd(&self, path: &str) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        call_unit(&obj, "cd", &[&JsValue::from_str(path)])
+    }
+    fn read_file(&self, path: &str) -> io::Result<String> {
+        let obj = fs_obj(self.id)?;
+        call_ret(&obj, "readfile", &[&JsValue::from_str(path)])?
+            .as_string()
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Other, "fs.readfile did not return a string")
+            })
+    }
+    fn tempfile(&self, prefix: &str) -> io::Result<String> {
+        let obj = fs_obj(self.id)?;
+        call_ret(&obj, "tempfile", &[&JsValue::from_str(prefix)])?
+            .as_string()
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Other, "fs.tempfile did not return a string")
+            })
+    }
 
     fn stat_full(&self, path: &str, follow: bool) -> io::Result<rtcl_vm::host::FsStat> {
         let obj = fs_obj(self.id)?;
         let follow_v = JsValue::from_bool(follow);
-        let v = call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v])
-            .or_else(|_| call_ret(&obj, "stat", &[&JsValue::from_str(path)]))?;
+        let v =
+            call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v]).or_else(|_| {
+                // 契约的最小形：宿主只给 stat(path) 时由基础面合成。
+                call_ret(&obj, "stat", &[&JsValue::from_str(path)])
+            })?;
         if !v.is_object() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -294,10 +354,16 @@ impl HostFs for JsFs {
                 .map(|b| b.is_truthy())
                 .unwrap_or(false)
         };
+        let size = g("size");
+        let mtime = g("mtime");
+        let atime = g("atime");
+        let is_dir = truthy("dir");
+        let is_file = truthy("file");
+        let is_link = truthy("link");
         Ok(rtcl_vm::host::FsStat {
-            size: g("size"),
-            mtime: g("mtime"),
-            atime: g("atime"),
+            size,
+            mtime,
+            atime,
             ctime: g("ctime"),
             dev: g("dev"),
             ino: g("ino"),
@@ -307,9 +373,9 @@ impl HostFs for JsFs {
             mode: g("mode"),
             blksize: g("blksize"),
             blocks: g("blocks"),
-            is_dir: truthy("dir"),
-            is_file: truthy("file"),
-            is_link: truthy("link"),
+            is_dir,
+            is_file,
+            is_link,
             readable: true,
             writable: true,
             executable: false,
@@ -317,15 +383,17 @@ impl HostFs for JsFs {
         })
     }
 
-    fn set_times(&mut self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
-        let av = atime.map(JsValue::from).unwrap_or(JsValue::NULL);
-        let mv = mtime.map(JsValue::from).unwrap_or(JsValue::NULL);
-        self.unit("settimes", &[&JsValue::from_str(path), &av, &mv])
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+        let obj = fs_obj(self.id)?;
+        let av = atime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
+        let mv = mtime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
+        call_unit(&obj, "settimes", &[&JsValue::from_str(path), &av, &mv])
     }
 
     fn read_link(&self, path: &str) -> io::Result<String> {
-        let v = self.call("readlink", &[&JsValue::from_str(path)])?;
-        v.as_string()
+        let obj = fs_obj(self.id)?;
+        call_ret(&obj, "readlink", &[&JsValue::from_str(path)])?
+            .as_string()
             .ok_or_else(|| io::Error::from_raw_os_error(22))
     }
 }
@@ -339,24 +407,21 @@ fn file_obj(fid: u64) -> io::Result<js_sys::Object> {
     })
 }
 
-/// JS-backed channel: the handle object's methods ARE the data plane.
-pub struct JsChannel {
+/// JS-backed raw file handle (VfsFile).  Tcl buffering/encoding/EOL stay in
+/// the interpreter's FileChannel; this only forwards byte operations to the
+/// JS handle object's methods.
+pub struct JsVfsFile {
     fid: u64,
 }
 
-impl JsChannel {
-    fn call(&self, method: &str, args: &[&JsValue]) -> io::Result<JsValue> {
-        call_ret(&file_obj(self.fid)?, method, args)
-    }
-    fn unit(&self, method: &str, args: &[&JsValue]) -> io::Result<()> {
-        call_unit(&file_obj(self.fid)?, method, args)
-    }
-}
-
-impl Channel for JsChannel {
-    fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let v = self.call("read", &[&JsValue::from(buf.len() as u32)])?;
+impl VfsFile for JsVfsFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let obj = file_obj(self.fid)?;
+        let v = call_ret(&obj, "read", &[&JsValue::from(buf.len() as u32)])?;
         let Some(s) = v.as_string() else { return Ok(0) };
+        if s.is_empty() {
+            return Ok(0);
+        }
         let n = buf.len().min(s.chars().count());
         for (i, c) in s.chars().take(n).enumerate() {
             buf[i] = (c as u32) as u8;
@@ -364,61 +429,70 @@ impl Channel for JsChannel {
         Ok(n)
     }
 
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        let v = self.call("readline", &[])?;
-        Ok((!v.is_null() && !v.is_undefined())
-            .then(|| v.as_string())
-            .flatten())
-    }
-
-    fn read_all(&mut self) -> io::Result<String> {
-        self.call("readall", &[])?
-            .as_string()
-            .ok_or_else(|| io::Error::other("readall did not return a string"))
-    }
-
-    fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let obj = file_obj(self.fid)?;
         let s: String = data.iter().map(|&b| b as char).collect();
-        self.unit("write", &[&JsValue::from_str(&s)])?;
+        call_unit(&obj, "write", &[&JsValue::from_str(&s)])?;
         Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.unit("flush", &[])
+        let obj = file_obj(self.fid)?;
+        call_unit(&obj, "flush", &[])
     }
 
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
+        let obj = file_obj(self.fid)?;
         let (wh, pos) = match whence {
             io::SeekFrom::Start(p) => ("set", p as f64),
             io::SeekFrom::End(o) => ("end", o as f64),
             io::SeekFrom::Current(o) => ("cur", o as f64),
         };
-        let v = self.call("seek", &[&JsValue::from(pos), &JsValue::from_str(wh)])?;
+        let v = call_ret(&obj, "seek", &[&JsValue::from(pos), &JsValue::from_str(wh)])?;
         Ok(v.as_f64().unwrap_or(0.0) as u64)
     }
 
     fn tell(&mut self) -> io::Result<u64> {
-        let v = self.call("tell", &[])?;
+        let obj = file_obj(self.fid)?;
+        let v = call_ret(&obj, "tell", &[])?;
         Ok(v.as_f64().unwrap_or(0.0) as u64)
     }
 
-    fn eof(&self) -> bool {
-        matches!(self.call("eof", &[]), Ok(v) if v.is_truthy())
+    fn truncate(&mut self, _len: u64) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "truncate is not supported by this filesystem",
+        ))
     }
 
-    fn close(self: Box<Self>) -> io::Result<()> {
-        self.unit("close", &[])?;
+    fn size(&self) -> io::Result<u64> {
+        let obj = file_obj(self.fid)?;
+        let old = call_ret(&obj, "tell", &[])?.as_f64().unwrap_or(0.0);
+        let end = call_ret(
+            &obj,
+            "seek",
+            &[&JsValue::from(0.0), &JsValue::from_str("end")],
+        )?
+        .as_f64()
+        .unwrap_or(0.0);
+        let _ = call_ret(
+            &obj,
+            "seek",
+            &[&JsValue::from(old), &JsValue::from_str("set")],
+        );
+        Ok(end.max(0.0) as u64)
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        let obj = file_obj(self.fid)?;
+        call_unit(&obj, "close", &[])?;
         FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
         Ok(())
     }
+}
 
-    fn is_readable(&self) -> bool {
-        true
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-    fn channel_type(&self) -> &'static str {
-        "jsfs"
+impl Drop for JsVfsFile {
+    fn drop(&mut self) {
+        FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
     }
 }

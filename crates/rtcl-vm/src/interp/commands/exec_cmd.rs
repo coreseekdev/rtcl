@@ -673,9 +673,9 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // A redirection to a channel gives the child a duplicate of its
     // descriptor (`exec … >@ stdout`, `<@ $chan`).
     let (mut input_fd, mut output_fd, mut stderr_fd): (
-        Option<OwnedFd>,
-        Option<OwnedFd>,
-        Option<OwnedFd>,
+        Option<Box<dyn crate::host::HostHandle>>,
+        Option<Box<dyn crate::host::HostHandle>>,
+        Option<Box<dyn crate::host::HostHandle>>,
     ) = (None, None, None);
     for r in &redirects {
         let writing = r.stream != Stream::In;
@@ -759,8 +759,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         f.try_clone()
             .map_err(|e| posix! { interp, &e, "couldn't duplicate the file descriptor" })
     }
-    fn clone_fd(interp: &mut Interp, fd: &OwnedFd) -> Result<OwnedFd> {
-        fd.try_clone()
+    fn clone_fd(interp: &mut Interp, fd: &Box<dyn crate::host::HostHandle>) -> Result<OwnedFd> {
+        fd.duplicate_owned_fd()
             .map_err(|e| posix! { interp, &e, "couldn't duplicate the descriptor" })
     }
     fn pipe(interp: &mut Interp) -> Result<(std::fs::File, std::fs::File)> {
@@ -786,8 +786,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if stage_idx == 0 {
             if let Some(f) = input_file.take() {
                 cmd.stdin(f);
-            } else if let Some(fd) = input_fd.take() {
-                cmd.stdin(Stdio::from(fd));
+            } else if let Some(handle) = input_fd.take() {
+                cmd.stdin(Stdio::from(clone_fd(interp, &handle)?));
             } else if matches!(input_redirect, Some(InputRedirect::String(_))) {
                 // Fed by a helper thread once the child exists.
                 cmd.stdin(Stdio::piped());
@@ -820,8 +820,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(e) = for_stderr {
                 cmd.stderr(e);
             }
-        } else if let Some(fd) = output_fd.take() {
-            cmd.stdout(Stdio::from(fd));
+        } else if let Some(handle) = output_fd.take() {
+            cmd.stdout(Stdio::from(clone_fd(interp, &handle)?));
         } else if matches!(stderr_redirect, Some(StderrRedirect::ToStdout)) && !background {
             let (read_end, write_end) = pipe(interp)?;
             let for_stderr = clone_file(interp, &write_end)?;
@@ -845,8 +845,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 cmd.stderr(f);
-            } else if let Some(fd) = stderr_fd.take() {
-                cmd.stderr(Stdio::from(fd));
+            } else if let Some(handle) = stderr_fd.take() {
+                cmd.stderr(Stdio::from(clone_fd(interp, &handle)?));
             } else if !ignore_stderr && !background {
                 cmd.stderr(Stdio::piped());
             }

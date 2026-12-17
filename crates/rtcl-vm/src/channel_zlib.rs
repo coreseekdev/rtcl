@@ -510,18 +510,18 @@ impl Channel for ZlibTransformChannel {
         fn is_writable(&self) -> bool { self.inner.is_writable() }
         fn channel_type(&self) -> &'static str { self.inner.channel_type() }
         fn pids(&self) -> Vec<u32> { self.inner.pids() }
-        fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> { self.inner.sock_peer_addr() }
-        fn sock_local_addr(&self) -> Option<io::Result<std::net::SocketAddr>> { self.inner.sock_local_addr() }
+        fn sock_peer_addr(&mut self) -> Option<io::Result<crate::host::NetAddr>> { self.inner.sock_peer_addr() }
+        fn sock_local_addr(&self) -> Option<io::Result<crate::host::NetAddr>> { self.inner.sock_local_addr() }
         fn sock_connecting(&mut self) -> Option<bool> { self.inner.sock_connecting() }
         fn sock_error(&mut self) -> Option<Option<io::Error>> { self.inner.sock_error() }
         fn sock_keepalive(&self) -> Option<io::Result<bool>> { self.inner.sock_keepalive() }
         fn set_sock_keepalive(&mut self, enable: bool) -> Option<io::Result<()>> { self.inner.set_sock_keepalive(enable) }
         fn sock_nodelay(&self) -> Option<io::Result<bool>> { self.inner.sock_nodelay() }
         fn set_sock_nodelay(&mut self, enable: bool) -> Option<io::Result<()>> { self.inner.set_sock_nodelay(enable) }
-        fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> { self.inner.accept_pending() }
-        fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> { self.inner.sock_local_addrs() }
+        fn accept_pending(&mut self) -> Vec<io::Result<(Box<dyn crate::host::NetStream>, crate::host::NetAddr)>> { self.inner.accept_pending() }
+        fn sock_local_addrs(&self) -> Option<io::Result<Vec<crate::host::NetAddr>>> { self.inner.sock_local_addrs() }
         #[cfg(feature = "net")]
-        fn watch_fds(&self) -> Vec<std::os::fd::RawFd> { self.inner.watch_fds() }
+        fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> { self.inner.watch_handles() }
     }
 
     // full/line 缓冲下 puts 的自动 flush 不喂引擎（full 留到显式 flush；

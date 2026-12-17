@@ -1,0 +1,26 @@
+[package]
+name = "rtcl-compiler-module"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "Standalone optional wasm module: Tcl source -> independent wasm module compiler"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Independent build (optional wasm side module, not in the engine workspace):
+#   cargo build --target wasm32-unknown-unknown --release
+# Dependencies are the pure compiler stack only (Tcl parser/IR + wasm emitter);
+# no engine/interpreter/stdlib, no wasmparser, no wasm-bindgen.
+[dependencies]
+rtcl-jit = { path = "../rtcl-jit", default-features = false, features = ["aot-core"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build rtcl-wasm for the web: cargo -> wasm32 + wasm-bindgen JS bindings.
-# Usage: ./build.sh [--dev] [--size] [--core] [--jit] [--wasi]
+# Usage: ./build.sh [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world] [--compiler]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -10,16 +10,28 @@ SIZE_TRACK=0
 CORE_TRACK=0
 JIT_TRACK=0
 WASI_TRACK=0
+WORLD_TRACK=0
+COMPILER_TRACK=0
+FAST_TRACK=0
 for arg in "$@"; do
     case "$arg" in
         --dev) PROFILE=debug; FLAGS=() ;;
+        --fast) PROFILE=wasm-fast; FLAGS=(--profile wasm-fast); FAST_TRACK=1 ;;
         --size) SIZE_TRACK=1 ;;
         --core) CORE_TRACK=1 ;;
         --jit) JIT_TRACK=1 ;;
         --wasi) WASI_TRACK=1 ;;
-        *) echo "usage: $0 [--dev] [--size] [--core] [--jit] [--wasi]" >&2; exit 2 ;;
+        --world) WORLD_TRACK=1 ;;
+        --compiler) COMPILER_TRACK=1 ;;
+        *) echo "usage: $0 [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world] [--compiler]" >&2; exit 2 ;;
     esac
 done
+if [[ $FAST_TRACK == 1 && -z "${WASM_NO_OPT:-}" ]]; then
+    # 快编轨默认跳过 Binaryen（-Oz 在 perf 轨是尺寸/二次优化步骤，快编迭代
+    # 不需要）；显式 WASM_NO_OPT=0 可强制开启。
+    WASM_NO_OPT=1
+fi
+export WASM_NO_OPT="${WASM_NO_OPT:-}"
 if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
     echo "--size requires the release profile（debug 面无尺寸意义）" >&2
     exit 2
@@ -139,5 +151,47 @@ if [[ $CORE_TRACK == 1 ]]; then
     echo "raw: $(stat -c%s "../../target/wasm32-unknown-unknown/${CORE_PROFILE}/rtcl_wasm.wasm") bytes"
     echo "opt: $(stat -c%s pkg/rtcl_wasm_bg_core.wasm) bytes"
     echo "gzip: $(gzip -c9 pkg/rtcl_wasm_bg_core.wasm | wc -c) bytes"
+fi
+
+# ── world 轨（specs/WASM-WORLD-2026-12.md）────────────────────────────
+# 独立构造 stdlib wasm（zero-import/no_std，脚本树内嵌）+ 打包 zip
+# （release 剥符号 / debug 保留 name+DWARF+rtcl.debug 两变体 + Tcl 源脚本），
+# 并产出 probe v1/v2 小模块供热替换测试。引擎本体仍是上面的 pkg/。
+if [[ $WORLD_TRACK == 1 ]]; then
+    echo "── world 轨：独立 stdlib wasm + rtcl_stdlib.zip ──"
+    cargo build --manifest-path ../../crates/rtcl-stdlib-module/Cargo.toml \
+        --target wasm32-unknown-unknown --release -j 2
+    # 工具链二进制（rtcl-pkg）：独立 workspace，冷路径主机工具。
+    cargo build --manifest-path ../../crates/rtcl-world/Cargo.toml --bin rtcl-pkg -j 2
+    PKG_TOOL="../../target/debug/rtcl-pkg"
+    STDLIB_WASM="../../crates/rtcl-stdlib-module/target/wasm32-unknown-unknown/release/rtcl_stdlib_module.wasm"
+    "$PKG_TOOL" pack-stdlib \
+        --raw-wasm "$STDLIB_WASM" \
+        --scripts-dir ../../crates/rtcl-vm/tcl-stdlib \
+        --prelude-dir ../../crates/rtcl-vm/src \
+        --version 9.1.0 \
+        --out pkg/rtcl_stdlib.zip \
+        --extract-dir pkg/world
+    for tag in v1 v2; do
+        RTCL_PROBE_TAG="$tag" cargo build \
+            --manifest-path ../../crates/rtcl-world-probe/Cargo.toml \
+            --target wasm32-unknown-unknown --release -j 2
+        cp "../../crates/rtcl-world-probe/target/wasm32-unknown-unknown/release/rtcl_world_probe.wasm" \
+            "pkg/world/probe-$tag.wasm"
+    done
+    echo "world artifacts:"
+    "$PKG_TOOL" inspect pkg/rtcl_stdlib.zip | sed 's/^/  /'
+fi
+
+# ── compiler 轨（specs/WASM-COMPILER-MODULE-2026-12.md）──────────────────
+# 独立构建的 Tcl → wasm 编译器可选模块：独立 workspace/crate（不依赖
+# engine/stdlib/JS bindings），零导入数值 envelope ABI，Binaryen -Oz +
+# 严格体积预算。本轨只是把独立构建产物放入同一个 pkg/ 便于交付。
+if [[ $COMPILER_TRACK == 1 ]]; then
+    echo "── compiler 轨：独立 Tcl → wasm 编译器模块 ──"
+    mkdir -p pkg
+    bash ../rtcl-compiler-module/build.sh \
+        --out "$PWD/pkg/rtcl_compiler.wasm" \
+        --zip "$PWD/pkg/rtcl_compiler.zip" | sed 's/^/  /'
 fi
 echo "pkg/ generated: $(ls pkg | tr '\n' ' ')"

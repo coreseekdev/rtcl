@@ -9,7 +9,11 @@
 //!   towasm app.tcl --verify                             # 跨引擎回环验证
 
 use rtcl_core::Interp;
-use rtcl_jit::aot::{compile_app, compile_fn, compile_module, compile_script};
+use rtcl_jit::aot::{
+    compile_app_with_config, compile_fn_with_config, compile_module_with_config,
+    compile_script_with_config,
+};
+use rtcl_jit::pass::EmitConfig;
 
 fn write_out(path: &str, bytes: &[u8]) {
     if path == "-" {
@@ -29,12 +33,14 @@ fn main() {
     let mut unit_kind: String = "script".into();
     let mut unit_name: Option<String> = None;
     let mut verify = false;
+    let mut debug = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "-o" => out = args.next(),
             "--manifest" => manifest = Some(args.next().unwrap_or_else(|| "-".into())),
             "--unit" => unit_kind = args.next().unwrap_or_else(|| "script".into()),
             "--name" => unit_name = args.next(),
+            "--debug" => debug = true,
             "--verify" => verify = true,
             other if input.is_none() => input = Some(other.into()),
             other => {
@@ -46,7 +52,7 @@ fn main() {
     let Some(input) = input else {
         eprintln!(
             "usage: towasm <script.tcl> [--unit script|fn|module|app] [--name <name>] \
-             [-o out.wasm] [--manifest <file|->] [--verify]"
+             [--debug] [-o out.wasm] [--manifest <file|->] [--verify]"
         );
         std::process::exit(2);
     };
@@ -58,12 +64,16 @@ fn main() {
         }
     };
 
+    let cfg = EmitConfig {
+        debug_info: debug,
+        ..EmitConfig::default()
+    };
     if unit_kind != "script" {
         let default_name = unit_name.as_deref().unwrap_or(input.as_str());
         let art = match unit_kind.as_str() {
-            "fn" => compile_fn(&script, unit_name.as_deref()),
-            "module" => compile_module(default_name, &script),
-            "app" => compile_app(default_name, &script),
+            "fn" => compile_fn_with_config(&script, unit_name.as_deref(), &cfg),
+            "module" => compile_module_with_config(default_name, &script, &cfg),
+            "app" => compile_app_with_config(default_name, &script, &cfg),
             other => {
                 eprintln!("towasm: unknown --unit {other:?} (expected script|fn|module|app)");
                 std::process::exit(2);
@@ -98,7 +108,7 @@ fn main() {
         return;
     }
 
-    let art = match compile_script(&script) {
+    let art = match compile_script_with_config(&script, &cfg) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("towasm: {input}: {e}");

@@ -117,3 +117,49 @@ set __tw_probe [::math::sum_sq 5]
     assert!(app_art.manifest.contains("func run"));
     assert!(app_art.manifest.contains("func module_entry"));
 }
+
+fn fnv_hex(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+#[test]
+fn raw_compile_path_is_byte_identical_and_executable() {
+    let cfg = rtcl_jit::pass::EmitConfig::default();
+    let script = "set __tw_probe [expr {6 * 7}]\n";
+    let raw = rtcl_jit::aot::compile_raw("script", "", script, &cfg).expect("raw script");
+    let art = compile_script(script).expect("aot script");
+    assert_eq!(raw.bytes, art.bytes, "wasm-compiler raw bytes == aot bytes");
+    assert_eq!(fnv_hex(&raw.bytes), "a130fe53fb016db4");
+    assert!(raw.manifest.contains("unit=script"));
+    // The byte-identical artifact executes on wasmi + wasmtime.
+    let (iw, rw) =
+        rtcl_jit::exec::execute_artifact_wasmi(Interp::new(), &art.bc, &art.module, "raw-script");
+    assert!(!matches!(rw.outcome, rtcl_jit::exec::Outcome::Fallback));
+    let (it, _) =
+        rtcl_jit::exec_wasmtime::execute(Interp::new(), &art.bc, &art.module, "raw-script");
+    assert_eq!(probe(&iw), "42");
+    assert_eq!(probe(&it), "42");
+
+    let fn_src = "proc add {a b} { expr {$a + $b} }\n";
+    let raw_fn = rtcl_jit::aot::compile_raw("fn", "add", fn_src, &cfg).expect("raw fn");
+    let fn_art = rtcl_jit::aot::compile_fn(fn_src, Some("add")).expect("aot fn");
+    assert_eq!(
+        raw_fn.bytes, fn_art.bundle.bytes,
+        "raw fn bytes == aot fn bytes"
+    );
+    assert_eq!(fnv_hex(&raw_fn.bytes), "0d0c087965e4c9f5");
+
+    let app_src = "proc add {a b} { expr {$a + $b} }\nset __tw_probe [add 20 22]\n";
+    let raw_app = rtcl_jit::aot::compile_raw("app", "demo", app_src, &cfg).expect("raw app");
+    let app_art = rtcl_jit::aot::compile_app("demo", app_src).expect("aot app");
+    assert_eq!(
+        raw_app.bytes, app_art.bundle.bytes,
+        "raw app bytes == aot app bytes"
+    );
+    assert_eq!(fnv_hex(&raw_app.bytes), "8f9b7bb5e5b0aa8c");
+}

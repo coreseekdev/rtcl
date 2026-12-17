@@ -66,22 +66,21 @@ fn qualified_virtual_helper(
         crate::interp::commands::namespace::normalise(cmd_name)
     } else {
         let q = crate::interp::commands::namespace::qualify(&interp.current_ns_name(), cmd_name);
-        if interp.oo.resolve_virtual_my_owner(&q).is_some()
-            || interp.oo.resolve_virtual_myclass_owner(&q).is_some()
+        if crate::interp::object_system::has_virtual_my_owner(interp, &q)
+            || crate::interp::object_system::has_virtual_myclass_owner(interp, &q)
         {
             q
         } else {
             crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
         }
     };
-    if interp.oo.resolve_virtual_my_owner(&norm).is_some() {
-        return Some(crate::interp::commands::oo::cmd_oo_my_fn());
+    if crate::interp::object_system::has_virtual_my_owner(interp, &norm) {
+        crate::interp::object_system::cmd_my_fn()
+    } else if crate::interp::object_system::has_virtual_myclass_owner(interp, &norm) {
+        crate::interp::object_system::cmd_myclass_fn()
+    } else {
+        None
     }
-    interp
-        .oo
-        .resolve_virtual_myclass_owner(&norm)
-        .is_some()
-        .then(crate::interp::commands::oo::cmd_oo_myclass_fn)
 }
 
 fn object_or_builtin_fn(interp: &Interp, key: &str) -> Option<crate::command::CommandFunc> {
@@ -125,7 +124,7 @@ impl Interp {
             // F2：exec trace 在席 → trace_mode 编译（Tier1 折叠名一律分派，
             // D-39① 的漏触发缺口闭合）。trace add/remove 已 bump
             // tier1_epoch：既有单元失配重编译走到本入口，形状随世界切换。
-            let trace_mode = !interp.trace.exec_traces.is_empty();
+            let trace_mode = !interp.debug.exec_traces.is_empty();
             let has_foreach = commands.iter().any(|c| {
                 c.words.first().map(
                     |w| matches!(w, rtcl_parser::Word::Literal(n) if n == "foreach" || n == "lmap"),
@@ -982,7 +981,7 @@ impl Interp {
     expr_fns! {
     /// Record ids of the step-capable execution traces registered on `key`.
             pub(crate) fn trace_step_ids(&self, key: &str) -> Vec<u64> =
-                self.trace.exec_traces.get(key)
+                self.debug.exec_traces.get(key)
                     .map(|v| v.iter().filter(|t| t.has_step_op()).map(|t| t.id).collect())
                     .unwrap_or_default();
     }
@@ -1021,13 +1020,13 @@ impl Interp {
     fn invoke_builtin_traced(&mut self, cmd_name: &str, args: &[Value], f: crate::command::CommandFunc) -> Result<Value> {
             self.note_builtin_ensemble_cmd_count(cmd_name, args.len());
             let traced =
-                !self.trace.exec_traces.is_empty() && self.trace.trace_guards.step_running() == 0;
+                !self.debug.exec_traces.is_empty() && self.debug.trace_guards.step_running() == 0;
             let exec_key = traced
                 .then(|| {
                     super::commands::proc::resolve_command_key(self, cmd_name)
                         .unwrap_or_else(|| cmd_name.to_string())
                 })
-                .filter(|k| self.trace.exec_traces.contains_key(k));
+                .filter(|k| self.debug.exec_traces.contains_key(k));
             let cmdtext = exec_key.as_ref().map(|_| Value::from_list(args).as_str().to_string());
             if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
                 self.exec_fire_enter(k, t, None)?;
@@ -1044,13 +1043,13 @@ impl Interp {
             // 调用不发本键 step 事件，oracle 同形。命令结束先弹出再发
             // leave（proc 面「frame gone 后 leave」同形）。
             let step_key = exec_key.as_ref().and_then(|k| {
-                self.trace.exec_traces.get(k).is_some_and(|v| v.iter().any(|t| t.has_step_op())).then(|| k.clone())
+                self.debug.exec_traces.get(k).is_some_and(|v| v.iter().any(|t| t.has_step_op())).then(|| k.clone())
             });
             if let Some(k) = &step_key {
                 // 入口快照：本调用动态范围内后加的执行 trace 不参与本帧
                 // 的 step 事件（trace-36/37/38）。
                 let ids = self.trace_step_ids(k);
-                self.trace.trace_guards.push_step((k.clone(), ids));
+                self.debug.trace_guards.push_step((k.clone(), ids));
             }
             // D-39① ensstep 批（2026-11-30）：std 族 ensemble 命令的改写形
             // 步事件对。oracle 9.1 的 string/dict/namespace/info/file/chan/
@@ -1068,7 +1067,7 @@ impl Interp {
             // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
             // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
             // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-            let ens_rw = (step_key.is_some() || !self.trace.trace_guards.step_stack_empty())
+            let ens_rw = (step_key.is_some() || !self.debug.trace_guards.step_stack_empty())
                 .then(|| super::commands::namespace::ens_step_rewrites(cmd_name, args))
                 .flatten();
             let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
@@ -1080,7 +1079,7 @@ impl Interp {
                         Ok(None) => {}
                         Err(e) => {
                             if step_key.is_some() {
-                                self.trace.trace_guards.pop_step();
+                                self.debug.trace_guards.pop_step();
                             }
                             return Err(e);
                         }
@@ -1121,7 +1120,7 @@ impl Interp {
             // 弹出本帧推入的 step 键（f 同步执行、内层推入/弹出配平——栈顶
             // 恒为本帧键；错误路径照弹，与 call_proc 的无条件弹出同形）。
             if step_key.is_some() {
-                self.trace.trace_guards.pop_step();
+                self.debug.trace_guards.pop_step();
             }
             let result = self.fill_wrong_args(cmd_name, result);
             if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
@@ -1350,14 +1349,27 @@ impl Interp {
             let cur_ns = self.current_ns_name();
             const OO_HELPERS: &[&str] = &["my", "myclass", "self", "next", "nextto", "classvariable"];
             if cur_ns != "::" && !super::util::has_double_colon(cmd_name)
-                && OO_HELPERS.contains(&cmd_name) && self.oo.is_object_ns(&cur_ns)
+                && OO_HELPERS.contains(&cmd_name)
+                && crate::interp::object_system::is_object_ns(self, &cur_ns)
             {
                 let qualified = crate::interp::commands::namespace::qualify(&cur_ns, cmd_name);
                 if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
-                    let oo_fn = match cmd_name {
-                        "my" => self.oo.has_virtual_my(&cur_ns).then(crate::interp::commands::oo::cmd_oo_my_fn),
-                        "myclass" => Some(crate::interp::commands::oo::cmd_oo_myclass_fn()),
-                        other => self.cmd.builtin_get(&format!("::oo::Helpers::{other}")),
+                    let oo_fn = if cmd_name == "my" {
+                        if crate::interp::object_system::has_virtual_my(self, &cur_ns) {
+                            crate::interp::object_system::cmd_my_fn()
+                        } else {
+                            None
+                        }
+                    } else if cmd_name == "myclass" {
+                        crate::interp::object_system::cmd_myclass_fn()
+                    } else {
+                        let helper_key = match cmd_name {
+                            "self" => "::oo::Helpers::self",
+                            "next" => "::oo::Helpers::next",
+                            "nextto" => "::oo::Helpers::nextto",
+                            _ => "::oo::Helpers::classvariable",
+                        };
+                        self.cmd.builtin_get(helper_key)
                     };
                     if let Some(f) = oo_fn {
                         return self.invoke_builtin_resolved(cmd_name, args, f, &mut restore, true);
@@ -1432,7 +1444,7 @@ impl Interp {
                     cmd_name,
                     "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
                 )
-                && crate::interp::commands::oo::method_context_live(self)
+                && crate::interp::object_system::method_context_live(self)
             {
                 let helper = format!("::oo::Helpers::{}", cmd_name);
                 if let Some(f) = self.cmd.builtin_get(&helper) {
@@ -2102,12 +2114,12 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             expect(4, usage)?;
             let (typed, meth) = (args[2].as_str(), args[3].as_str());
             let body = if is_method {
-                let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
-                crate::interp::commands::oo::bytecode_class_method_body(interp, &key, meth)
+                let key = crate::interp::object_system::bytecode_lookup_class(interp, typed)?;
+                crate::interp::object_system::bytecode_class_method_body(interp, &key, meth)
             } else {
-                let key = crate::interp::commands::oo::bytecode_lookup_object(interp, typed)
+                let key = crate::interp::object_system::bytecode_lookup_object(interp, typed)
                     .ok_or_else(|| Error::Msg(format!("{typed} does not refer to an object")))?;
-                crate::interp::commands::oo::bytecode_obj_method_body(interp, &key, meth)
+                crate::interp::object_system::bytecode_obj_method_body(interp, &key, meth)
             };
             match body {
                 Some(b) => finish(&b, true),
@@ -2117,8 +2129,8 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
         "constructor" | "destructor" => {
             let ctor = kind == "constructor";
             expect(3, if ctor { "constructor className" } else { "destructor className" })?;
-            let key = crate::interp::commands::oo::bytecode_lookup_class(interp, args[2].as_str())?;
-            match crate::interp::commands::oo::bytecode_ctor_dtor_body(interp, &key, ctor) {
+            let key = crate::interp::object_system::bytecode_lookup_class(interp, args[2].as_str())?;
+            match crate::interp::object_system::bytecode_ctor_dtor_body(interp, &key, ctor) {
                 Some(b) => finish(&b, true),
                 None => Err(Error::Msg(format!(
                     "\"{}\" has no defined {}",

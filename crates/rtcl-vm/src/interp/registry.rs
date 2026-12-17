@@ -203,8 +203,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
-        "info" => oo::cmd_info_entry(interp, &a),
-        "namespace" => oo::cmd_namespace_entry(interp, &a),
+        "info" => crate::interp::object_system::cmd_info_entry(interp, &a),
+        "namespace" => crate::interp::object_system::cmd_namespace_entry(interp, &a),
         "string" => string_cmds::cmd_string(interp, &a),
         "unicode" => misc::cmd_unicode(interp, &a),
         "zipfs" => misc::cmd_zipfs(interp, &a),
@@ -755,7 +755,7 @@ impl Interp {
         }
         // OO object commands omit per-instance command_meta entries to
         // avoid O(instances) metadata memory overhead.
-        if crate::interp::commands::oo::is_object_command_key(self, name) {
+        if crate::interp::object_system::is_object_command_key(self, name) {
             return Some("methodName ?arg ...?".to_string());
         }
         // Command exists but has no metadata
@@ -772,7 +772,7 @@ impl Interp {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.help.to_string());
         }
-        if crate::interp::commands::oo::is_object_command_key(self, name) {
+        if crate::interp::object_system::is_object_command_key(self, name) {
             return Some("Object command".to_string());
         }
         (self.cmd.builtin_contains(name) || self.cmd.proc_contains(name)).then(|| String::new())
@@ -798,7 +798,7 @@ impl Interp {
         }
         // OO object commands omit per-instance command_categories entries
         // (task/oomem) — they are TclOO Extension commands.
-        if crate::interp::commands::oo::is_object_command_key(self, name) {
+        if crate::interp::object_system::is_object_command_key(self, name) {
             return Some(crate::command::CommandCategory::Extension);
         }
         None

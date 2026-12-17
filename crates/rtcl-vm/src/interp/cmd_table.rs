@@ -158,6 +158,7 @@ macro_rules! facet_retain {
 /// 恰一条目——facet 即条目身份（解析 facet 优先序 Proc > Alias >
 /// Ensemble > Object > Builtin 由「单条目」构造性保证，不再靠多表
 /// 探查序）。
+#[derive(Clone)]
 pub(crate) enum CmdEntry {
     Proc(Rc<ProcDef>),
     Builtin(CommandFunc),
@@ -200,7 +201,7 @@ pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
 }
 
 /// 统一命令表（见模块注）。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct CommandTable {
     /// X4 物理合并的单一值表：键 = 注册原形（proc 全局裸键 / 命名
     /// 空间限定键；builtin 裸键为主；object/alias 键恒全限定；
@@ -331,11 +332,7 @@ impl CommandTable {
             });
         }
         let fq = qualify(&interp.current_ns_name(), name);
-        interp
-            .oo
-            .resolve_virtual_my_owner(&fq)
-            .is_some()
-            .then_some("privateObject")
+        crate::interp::object_system::has_virtual_my_owner(interp, &fq).then_some("privateObject")
     }
     /// 注册漏斗：键新入任一子表后调（旧 note_new_command 的序面）。
     /// 尾名 **摘链 + 桶头重插**——在席保位（尾名不在表 = 纯新插）；

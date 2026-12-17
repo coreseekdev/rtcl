@@ -46,6 +46,7 @@ plain_fns! {
 /// 键保位不重挂——`record_ns_insert` 等增量漏斗用）与空闲槽复用
 /// `free`（删除摘链后槽位回收，churn 面内存有界——B1 的
 /// oo_ns_events 事件史泄漏根因）。
+#[derive(Clone)]
 pub(crate) struct TclTable<'a, K: Copy = &'a str, S: AsRef<str> + PartialEq = &'a str> {
     /// 桶头：条目下标 + 1（0 = 空桶）。
     buckets: Vec<u32>,
@@ -62,6 +63,7 @@ pub(crate) struct TclTable<'a, K: Copy = &'a str, S: AsRef<str> + PartialEq = &'
     free: Vec<u32>,
 }
 
+#[derive(Clone)]
 struct TclEntry<'a, K: Copy, S: AsRef<str> + PartialEq> {
     key: S,
     payload: K,

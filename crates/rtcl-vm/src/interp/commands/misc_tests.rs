@@ -152,9 +152,9 @@ fn test_xtrace_set_clear() {
     let mut interp = Interp::new();
     let _ = interp.eval("namespace import ::rtcl::*");
     interp.eval("xtrace mycallback").unwrap();
-    assert_eq!(interp.trace.xtrace_callback, "mycallback");
+    assert_eq!(interp.debug.xtrace_callback, "mycallback");
     interp.eval("xtrace {}").unwrap();
-    assert_eq!(interp.trace.xtrace_callback, "");
+    assert_eq!(interp.debug.xtrace_callback, "");
 }
 
 #[test]

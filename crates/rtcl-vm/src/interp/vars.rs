@@ -422,7 +422,7 @@ impl Interp {
                 let var = self.var_arena.root_mut().get_mut(n).expect("host ensured");
                 let (created, set) = var.traces_ensure();
                 if created {
-                    self.trace.n_trace_hosts += 1;
+                    self.debug.n_trace_hosts += 1;
                 }
                 set
             }
@@ -435,7 +435,7 @@ impl Interp {
                     .entry_ensure(self.syms.borrow().get(*n));
                 let (created, set) = var.traces_ensure();
                 if created {
-                    self.trace.n_trace_hosts += 1;
+                    self.debug.n_trace_hosts += 1;
                 }
                 set
             }
@@ -726,7 +726,7 @@ impl Interp {
             // X7（upvar-5.4-5.6/N6.1，2026-12-07）：trace 宿主在席 =
             // 降级名路径（read_var 的触发律——单探测快径绕过别名读的
             // fire 面）。无 trace 会话保持单探测（热径零新增）。
-            if self.trace.n_trace_hosts != 0 {
+            if self.debug.n_trace_hosts != 0 {
                 return None;
             }
             // Global link: ONE probe with the canonical key (the name
@@ -743,7 +743,7 @@ impl Interp {
 
     /// 帧槽全局链接直写结果（cloning/move 两形共用）。
     fn try_link_slot_write(&mut self, slot: usize, value: &Value) -> LinkSlotWrite {
-        if self.trace.n_trace_hosts != 0 {
+        if self.debug.n_trace_hosts != 0 {
             return LinkSlotWrite::Fallback;
         }
         let Some(key_id) = self
@@ -899,7 +899,7 @@ impl Interp {
     /// (creation, string-rep parse, link write-through — its exact
     /// semantics).
     pub(crate) fn lappend_slot_fast(&mut self, slot: usize, value: &Value) -> bool {
-        if self.trace.n_trace_hosts != 0 {
+        if self.debug.n_trace_hosts != 0 {
             return false;
         }
         // 顶层 slot 单元（C2'）：ts 读改写——**仅 list rep 直推**。
@@ -2124,7 +2124,7 @@ impl Interp {
             if ts.aliased[i] {
                 break 'outer None;
             }
-            if self.trace.n_trace_hosts == 0 {
+            if self.debug.n_trace_hosts == 0 {
                 ts.values[i] = value.clone();
                 return Ok(value);
             }
@@ -2192,7 +2192,7 @@ impl Interp {
                         self.bump_stamp(&loc);
                     }
                     self.env_proc_sync(array_name, index, Some(&value));
-                    if self.trace.n_trace_hosts != 0 {
+                    if self.debug.n_trace_hosts != 0 {
                         let h0 = self.array_host_ref(&self.resolve_loc(array_name));
                         match self.fire_elem_write(array_name, index, name, h0, true)? {
                             ElemWriteFire::Recreated => return Ok(Value::empty()),
@@ -2239,7 +2239,7 @@ impl Interp {
             // Write traces fire after the write lands; a trace error is
             // reported as the set's failure (trace-0.0) but the write
             // itself persists.  门控同快径（无宿主不付 resolve/stamp 分配）。
-            if self.trace.n_trace_hosts != 0 {
+            if self.debug.n_trace_hosts != 0 {
                 let host_before = self.array_host_ref(&self.resolve_loc(&base));
                 if matches!(
                     self.fire_elem_write(&base, &idx, name, host_before, false)?,
@@ -2286,7 +2286,7 @@ impl Interp {
                         })
                 };
                 if wrote {
-                    let fired = self.trace.n_trace_hosts != 0 && self.fire_write_trace(name)?;
+                    let fired = self.debug.n_trace_hosts != 0 && self.fire_write_trace(name)?;
                     return Ok(self.write_result(name, fired, value));
                 }
             }
@@ -2323,7 +2323,7 @@ impl Interp {
                     let q = format!("::{}", k);
                     // X7（upvar-5.5/N6.1）：元素别名写的 fire name1 =
                     // 调用词（x1）——重入即换道，目标面取用即清。
-                    self.trace.trace_name1 = Some(name.to_string());
+                    self.debug.trace_name1 = Some(name.to_string());
                     return self.set_var(&q, value);
                 }
             }
@@ -2464,7 +2464,7 @@ impl Interp {
     fn inplace_guard(&self, name: &str, reject_ns_sep: bool) -> bool {
         !(reject_ns_sep && has_ns_sep(name))
             && !name.contains('(')
-            && !(self.trace.n_trace_hosts != 0 && self.trace_set_of(name).is_some())
+            && !(self.debug.n_trace_hosts != 0 && self.trace_set_of(name).is_some())
             // 常量栅栏由命令名路径持 can't-set 错误形。
             && !self.is_const_marked(name)
     }
@@ -2806,7 +2806,7 @@ impl Interp {
         // from the same read (cmd_incr's missing-element creation, TCL
         // VALUE INTEGER, bignum widening all replay unchanged).
         if let Some((array_name, index)) = split_array_ref(name) {
-            if has_ns_sep(name) || self.trace.n_trace_hosts != 0 {
+            if has_ns_sep(name) || self.debug.n_trace_hosts != 0 {
                 return None;
             }
             let host = self.elem_host_fast_mut(array_name, super::NO_VAR_SITE)?.0;
@@ -3248,7 +3248,7 @@ impl Interp {
         // （`upvar foo(c) x1` 的 fire name1 = x1——oracle upvar-5.4/5.5
         // 钉形）。take-on-use：回调内层自有 fire 看到已清。
         let taken = if name1.is_none() {
-            self.trace.trace_name1.take()
+            self.debug.trace_name1.take()
         } else {
             None
         };
@@ -3371,7 +3371,7 @@ impl Interp {
                 None => super::trace_invoke::GuardKey::new(b'W', stamp, None, Some(op)),
             },
         };
-        if !self.trace.trace_guards.enter_key(&guard) {
+        if !self.debug.trace_guards.enter_key(&guard) {
             return Ok(false);
         }
         let whole: Vec<String> = if include_whole { whole } else { Vec::new() };
@@ -3457,7 +3457,7 @@ impl Interp {
             Ok(fired)
         };
         let result = run();
-        self.trace.trace_guards.leave_key(&guard);
+        self.debug.trace_guards.leave_key(&guard);
         self.end_variable_trace_envelope(envelope);
         result
     }
@@ -3715,7 +3715,7 @@ impl Interp {
         // T4 vars：两张 trace 表全空 → fire 一趟是可证空转（fire 也会
         // 为 stamp key 白付两次 resolve_loc 分配），base/index 拆分与
         // is-array 判定一并跳过——元素读走 get_var 的快径守卫。
-        if self.trace.n_trace_hosts == 0 {
+        if self.debug.n_trace_hosts == 0 {
             return self.get_var_at(name, site).cloned();
         }
         let (base, idx) = match split_array_ref(name) {
@@ -3769,7 +3769,7 @@ impl Interp {
 
     fn read_var_scalar_top_inner(&self, name: &str) -> Option<&Value> {
         if name.contains('(')
-            || self.trace.n_trace_hosts != 0
+            || self.debug.n_trace_hosts != 0
             || self.var_arena.root().link_count() != 0
             || !self.frames.is_empty()
         {
@@ -3821,7 +3821,7 @@ impl Interp {
     pub(crate) fn scalar_top_write_ok(&self, name: &str) -> bool {
         if name.contains('(')
             || has_ns_sep(name)
-            || self.trace.n_trace_hosts != 0
+            || self.debug.n_trace_hosts != 0
             || self.var_arena.root().link_count() != 0
             || !self.frames.is_empty()
         {
@@ -4237,19 +4237,19 @@ impl Interp {
         /// (the slot analogue of [`Interp::incr_var_fast`]; `None` falls back
         /// to the real `incr`, which owns creation and the exact errors).
         #[inline(always)]
-        pub(crate) fn frame_slot_incr(&mut self, slot: usize, amount: i64) -> Option<Value> { if self.trace.n_trace_hosts != 0 { return None; } if self.top_slots.is_none() { let f = self.frames.last_mut()?; if !f.has_aliased && f.consts.is_none() { let cell = f.slots.get_mut(slot)?; if cell.is_unset() { return None; } return incr_cell_value(cell, amount); } } self.frame_slot_incr_slow(slot, amount) }
+        pub(crate) fn frame_slot_incr(&mut self, slot: usize, amount: i64) -> Option<Value> { if self.debug.n_trace_hosts != 0 { return None; } if self.top_slots.is_none() { let f = self.frames.last_mut()?; if !f.has_aliased && f.consts.is_none() { let cell = f.slots.get_mut(slot)?; if cell.is_unset() { return None; } return incr_cell_value(cell, amount); } } self.frame_slot_incr_slow(slot, amount) }
         /// 丢弃结果形 `incr`（`ForNextIncrLocal` / `IncrLocalPop` /
         /// `BeginCmdIncrLocalPop`）：原地改写 i63 imm，免返回克隆；非立即数慢路径外提。
         #[inline(always)]
-        pub(crate) fn frame_slot_incr_discard(&mut self, slot: usize, amount: i64) -> bool { if self.trace.n_trace_hosts == 0 && self.top_slots.is_none() { if let Some(f) = self.frames.last_mut() { if !f.has_aliased && f.consts.is_none() { if let Some(cell) = f.slots.get_mut(slot) { if incr_imm(cell, amount).is_some() { return true; } } } } } self.frame_slot_incr_discard_slow(slot, amount) }
+        pub(crate) fn frame_slot_incr_discard(&mut self, slot: usize, amount: i64) -> bool { if self.debug.n_trace_hosts == 0 && self.top_slots.is_none() { if let Some(f) = self.frames.last_mut() { if !f.has_aliased && f.consts.is_none() { if let Some(cell) = f.slots.get_mut(slot) { if incr_imm(cell, amount).is_some() { return true; } } } } } self.frame_slot_incr_discard_slow(slot, amount) }
         #[cold]
         #[inline(never)]
-        fn frame_slot_incr_discard_slow(&mut self, slot: usize, amount: i64) -> bool { if self.trace.n_trace_hosts != 0 { return false; } if self.top_slots.is_none() { let Some(f) = self.frames.last_mut() else { return false; }; if !f.has_aliased { let Some(cell) = f.slots.get_mut(slot) else { return false; }; if cell.is_unset() { return false; } return incr_value(cell, amount).is_some(); } } self.frame_slot_incr_slow(slot, amount).is_some() }
+        fn frame_slot_incr_discard_slow(&mut self, slot: usize, amount: i64) -> bool { if self.debug.n_trace_hosts != 0 { return false; } if self.top_slots.is_none() { let Some(f) = self.frames.last_mut() else { return false; }; if !f.has_aliased { let Some(cell) = f.slots.get_mut(slot) else { return false; }; if cell.is_unset() { return false; } return incr_value(cell, amount).is_some(); } } self.frame_slot_incr_slow(slot, amount).is_some() }
         /// `incr <slot> $<amt_slot>` 合并单跳快径：单次 `frames.last_mut()` 同时
         /// 读立即数增量与原地改写目标槽——免 `load_local_value` 克隆、免
         /// `bignum::int_rep` 外调与 `IntRep` 大返回、免 `set_int_rep` 外调。
         #[inline(always)]
-        pub(crate) fn frame_slot_incr_local(&mut self, slot: usize, amt_slot: usize) -> Option<Value> { if self.trace.n_trace_hosts != 0 { return None; } if self.top_slots.is_none() { let f = self.frames.last_mut()?; if !f.has_aliased { let amt = f.slots.get(amt_slot)?.as_imm_i64()?; let cell = f.slots.get_mut(slot)?; if let Some(next) = incr_imm(cell, amt) { return Some(Value::from_imm(next)); } } } None }
+        pub(crate) fn frame_slot_incr_local(&mut self, slot: usize, amt_slot: usize) -> Option<Value> { if self.debug.n_trace_hosts != 0 { return None; } if self.top_slots.is_none() { let f = self.frames.last_mut()?; if !f.has_aliased { let amt = f.slots.get(amt_slot)?.as_imm_i64()?; let cell = f.slots.get_mut(slot)?; if let Some(next) = incr_imm(cell, amt) { return Some(Value::from_imm(next)); } } } None }
         /// Constants of one namespace table, matching `simple` (a leaf-name
         /// glob), rendered as fully-qualified `::ns::name` — an
         /// `info consts` pattern that carries namespace qualifiers addresses
@@ -4259,7 +4259,7 @@ impl Interp {
         /// 快照火：把 base 的 TraceSet 摘出（记录随摘离场；宿主计数随
         /// Some→None 结清）。返回（stamp 守卫键, 快照——None = 本就无
         /// 记录）。
-        pub(crate) fn take_trace_set( &mut self, base: &str, ) -> (String, Option<Box<super::vararena::TraceSet>>) { let loc = self.resolve_loc(base); let stamp = stamp_key(&loc, &self.syms); let taken = self.loc_var_mut(&loc).and_then(|v| v.traces.take()); if taken.is_some() { debug_assert!(self.trace.n_trace_hosts > 0, "trace 宿主计数下溢"); self.trace.n_trace_hosts -= 1; } (stamp, taken) }
+        pub(crate) fn take_trace_set( &mut self, base: &str, ) -> (String, Option<Box<super::vararena::TraceSet>>) { let loc = self.resolve_loc(base); let stamp = stamp_key(&loc, &self.syms); let taken = self.loc_var_mut(&loc).and_then(|v| v.traces.take()); if taken.is_some() { debug_assert!(self.debug.n_trace_hosts > 0, "trace 宿主计数下溢"); self.debug.n_trace_hosts -= 1; } (stamp, taken) }
     }
 }
 

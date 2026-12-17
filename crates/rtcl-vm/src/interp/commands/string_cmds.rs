@@ -421,9 +421,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // the split-form entry (args[0] = `::tcl::string::<sub>`) is already
     // the traced dispatch.
     let invoked_leaf = args[0].as_str().rsplit("::").next().unwrap_or("");
-    if invoked_leaf == "string" && !interp.trace.exec_traces.is_empty() {
+    if invoked_leaf == "string" && !interp.debug.exec_traces.is_empty() {
         let member = format!("::tcl::string::{subcmd}");
-        let traces = &interp.trace.exec_traces;
+        let traces = &interp.debug.exec_traces;
         if traces.contains_key(&member) || traces.contains_key(member.trim_start_matches("::")) {
             let mut call = vec![Value::from_str(&member)];
             call.extend(args[2..].iter().cloned());

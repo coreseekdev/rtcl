@@ -3523,3 +3523,56 @@ interner 驻留（::oo::ObjN 尾串随对象生灭、arena 只增不减）+
 `creation_order: Vec<u32>` 等其余簿记——B1 结构项（保序容器 /
 B1-a）目标归零。耗时 6.1 s vs 12-01 的 0.8 s 是另一条线（80dec0b4
 之前的回归，ARCH-TODO B1 实测节的 [推断] 分歧未定位），本轮不动。
+
+## WASM 世界编译/启动与运行速度（feat/wasm-world @ 2026-12-17，worktree rtcl-wasm-world）
+
+设计/复跑脚本见 `specs/WASM-PERF-2026-12.md` 与 `bench/scripts/wasm_perf.mjs`；
+Node v22.23.2，release 引擎 3,579,644 B，共享机 load ~20–33，启动/热替换用
+同进程交替中位数（运行态另记 CPU 时间，旧引擎对照 = `c0807cc2`）。
+
+- **包解析/校验**：旧 BigInt FNV `parsePackage` 375–405 ms CPU（2,111,064 B
+  stdlib zip）→ 双 32-bit lane FNV 冷解析 10.8–12.1 ms（~32–35×）；同 bytes
+  对象身份缓存 ~0.005 ms，不同副本指纹缓存 ~11 ms（免读 zip/校验/内容哈希）。
+- **world 启动/热替换**：`RtclWorld.create` 456–521 → 15.0–15.3 ms（~30×，
+  预热进程；模块 `WebAssembly.Module` 缓存 + `evalPreludeScript` boot 快照
+  窗口 + `worldMarkBaselineCached` baseline 模板）；同包 `replaceModule`
+  385–404 → 0.46–10.5 ms（≥37×）。冷首 world 仍付一次 baseline 捕获。
+- **构建**：`./build.sh --fast --world`（wasm-fast: opt1/no-LTO/16 CGU，跳
+  Binaryen）空 wasm release 目标冷构建 36.6 s vs release 110.6 s（~3.0×）；
+  快速产物 raw 5,622,112 B / 发布 4,882,532 B / gzip 1,574,820 B（release
+  4,547,958 / 3,579,644 / 1,397,692），稳态取样慢约 7–41%——仅迭代用。
+- **稳态运行 A/B**：proc 热点 `proc_fib.tcl` 稳定快 ~8–10%（两轮 wall 比
+  0.893/0.938，CPU 0.900/0.920）；arith/list/dict/string/var 在共享机噪声内
+  或中性（无全局“都加速”声明）。改动来自 dispatcher/call_proc 的临时
+  Symbol String 堆分配消除（栈缓冲复制、SymId ns_root 判等、ns epoch 免
+  String 查找）与命中臂合并。
+- **门禁**：rtcl-world lib 17/17、rtcl-wasm lib 4/4、rtcl-jit bundle 6/6、
+  rtcl-vm lib 952/952；test-world 111/111、test.js 26/26、
+  test-worker 3/3、crash-wasm 52/52；`rtcl-pkg verify` OK；
+  `./build.sh --world` 与 `--fast --world` 均成功；perf-lint report rc=0
+  （policy ack：沿用上一提交的 rtcl-world excluded 登记）。
+
+## 独立可选 Tcl → wasm 编译器 wasm 模块（feat/wasm-world @ 2026-12-17）
+
+设计/复跑见 `specs/WASM-COMPILER-MODULE-2026-12.md`；独立 crate
+`crates/rtcl-compiler-module`（零 imports、数值 envelope ABI、仅依赖
+`rtcl-jit/aot-core`）。
+
+- **体积**：raw 356,576 B → wasm-opt -Oz **300,720 B** / gzip 128,978 B；
+  预算 400,000 B（超限构建失败；内部 L1/L2/L3 verifier pass 保留执行）。
+  对照全量 `aot`（含 wasmparser 校验+清单解析）965,184 → 817,499 B：
+  **−63.2%**（2.72× 更小）；零 imports。
+- **编译延迟**（`bench/scripts/compiler_perf.mjs`，Node v22.23.2，warm
+  median）：script_loop 0.33 ms / 2,101 B、fn_fib 0.42 ms / 4,481 B、
+  module_math 0.60 ms / 6,682 B、app_demo 0.21 ms / 2,760 B（均
+  `WebAssembly.validate` 通过；first 首次惰性成本 0.4–11.4 ms）。
+- **走通证据**：wasm 编译器模块输出字节与 native `aot-core` 逐字节相同
+  （金哈希 script `a130fe53fb016db4`、fn `0d0c087965e4c9f5`、app
+  `8f9b7bb5e5b0aa8c`）；`towasm_roundtrip` 新增测试在 wasmi + wasmtime
+  执行同一份字节并断言 `__tw_probe=42`（8/8）；调试 `debug` 对四 unit
+  发射 `rtcl.debug`（script 路径本次补齐）。可选包
+  `pkg/rtcl_compiler.zip`（rtcl-package v1，module_id=compiler，4 命令）
+  `rtcl-pkg verify` OK。
+- **门禁**：`crates/rtcl-compiler-module/test.mjs` 44/44；
+  `cargo test -p rtcl-jit --features "aot,jit-exec,jit-native" --test
+  towasm_roundtrip` 8/8；`build.sh --compiler` 成功。

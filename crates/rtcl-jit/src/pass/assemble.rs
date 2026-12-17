@@ -1114,7 +1114,7 @@ pub fn run(
     ver_body.instruction(&Instruction::End);
     code_section.function(&ver_body);
 
-    let module = finish_module(
+    let mut module = finish_module(
         types,
         imports,
         funcs,
@@ -1123,6 +1123,26 @@ pub fn run(
         exports,
         code_section,
     );
+    if cfg.debug_info {
+        let debug_text = crate::bundle::build_script_debug_text("script", code);
+        module.section(&wasm_encoder::CustomSection {
+            name: std::borrow::Cow::Borrowed("rtcl.debug"),
+            data: std::borrow::Cow::Owned(debug_text.into_bytes()),
+        });
+        let mut names = vec![
+            (import::RUN, "run".to_string()),
+            (ver_idx, "rtcl_abi_version".to_string()),
+        ];
+        if has_fast {
+            names.push((import::FAST_IMPL, "top_fast_impl".to_string()));
+            names.push((import::FAST_IMPL + 1, "top_proc_main".to_string()));
+        }
+        let name_payload = crate::bundle::encode_name_function_subsection(&names);
+        module.section(&wasm_encoder::CustomSection {
+            name: std::borrow::Cow::Borrowed("name"),
+            data: std::borrow::Cow::Owned(name_payload),
+        });
+    }
     (module.finish(), fast_meta)
 }
 

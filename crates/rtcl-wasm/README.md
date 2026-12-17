@@ -7,10 +7,14 @@ node toolchain required — the build output is a plain ES module plus a
 ## Build
 
 ```bash
-./build.sh            # release build + wasm-bindgen -> pkg/
+./build.sh            # release build + wasm-bindgen -> pkg/ (opt3 + LTO + wasm-opt -Oz)
+./build.sh --fast     # fast iteration build (wasm-fast profile, skips Binaryen; ~3x shorter cold build)
 ./build.sh --dev      # debug build
 node test.js          # run node test suite against pkg/
 ```
+
+`--fast` is for local edit/build cycles only; runtime and release artifacts use
+the default `release` profile (see `specs/WASM-PERF-2026-12.md`).
 
 Requires: `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`
 matching the `wasm-bindgen` version in `Cargo.lock` (schema versions must
@@ -91,3 +95,53 @@ Notes:
   untrusted scripts in a Worker you can terminate, and set the limits
   above. `judge/crash-wasm.mjs` pins the defects of this kind that were
   found in the 2026-11-23 audit.
+
+## Wasm world runtime (`--world`)
+
+`./build.sh --world` additionally builds the separately compiled stdlib wasm
+(`crates/rtcl-stdlib-module`, zero-import/no_std) and packs
+`pkg/rtcl_stdlib.zip` (manifest + stripped/debug wasm variants + Tcl source
+scripts), plus probe modules for hot-swap tests.  `www/world.js` exposes
+`RtclWorld`: an isolated world with its own handle/output buffer, package
+verification, stable module command proxies with staged/committed epochs
+(`installModule` / `stageModule` / `replaceModule` / `rollbackModule`),
+portable Tcl state `snapshot`/`fromSnapshot`/`fork`, and debug-symbol lookup
+(`debugMap` / `resolveWasmFrame`).  Design and invariants:
+`specs/WASM-WORLD-2026-12.md`.
+
+```js
+import init, { rtcl_new_handle_bare } from "./pkg/rtcl_wasm.js";
+import { RtclWorld } from "./www/world.js";
+const pkg = await (await fetch("./pkg/rtcl_stdlib.zip")).arrayBuffer();
+const world = await RtclWorld.create({
+  newHandle: rtcl_new_handle_bare,
+  packageBytes: new Uint8Array(pkg),
+});
+world.eval("expr {6 * 7}"); // "42"
+```
+
+World startup/perf path: `parsePackage` caches parsed packages by bytes identity
+and raw fingerprint (two-lane 32-bit FNV instead of BigInt), compiled package
+wasm is cached as `WebAssembly.Module` (with exported
+`precompilePackage(bytes, { debug })` for preloading), init scripts run inside
+the engine's process-wide boot-snapshot window via
+`handle.evalPreludeScript`, and baseline capture uses
+`handle.worldMarkBaselineCached(key)` so fresh worlds of the same package clone
+a cached template.  Reproducible startup/runtime/world benchmark:
+`node ../../bench/scripts/wasm_perf.mjs --pkg pkg`, documented in
+`specs/WASM-PERF-2026-12.md`.
+
+Tests: `node test-world.mjs` (plus existing `node test.js`).
+
+## Optional Tcl -> wasm compiler module (`--compiler`)
+
+`crates/rtcl-compiler-module` is an independent zero-import wasm module that
+compiles Tcl source to `.wasm` artifacts (`script` / `fn` / `module` / `app`)
+without the engine, stdlib, or any JS bindings inside it.  It uses the same
+numeric module envelope ABI and emits a deterministic `rtcl-package v1`
+optional module package (`pkg/rtcl_compiler.wasm` + `pkg/rtcl_compiler.zip`).
+Its build is independent (`cd crates/rtcl-compiler-module && ./build.sh`,
+strict 350 KB size budget with Binaryen `-Oz`); `./build.sh --compiler` in
+this crate only copies the independent artifacts into `pkg/`.  JS loader:
+`crates/rtcl-compiler-module/js/compiler.js`.  Design/metrics:
+`specs/WASM-COMPILER-MODULE-2026-12.md`.

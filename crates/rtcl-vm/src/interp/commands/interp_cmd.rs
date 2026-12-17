@@ -155,6 +155,10 @@ thread_local! {
     /// releases.  An entry whose target is alive elsewhere (its table or
     /// an in-flight frame) only counts the invocations.
     static PRESERVED: RefCell<Vec<PreservedInterp>> = const { RefCell::new(Vec::new()) };
+    /// Deleted interpreter boxes that still have an in-flight evaluation in
+    /// their subtree: kept alive until the last such evaluation unwinds
+    /// (`interp-16.1`: deleting `xxx` while `{xxx yyy}` is being evaluated).
+    static DEFERRED: RefCell<Vec<Box<Interp>>> = const { RefCell::new(Vec::new()) };
 }
 
 struct PreservedInterp {
@@ -244,6 +248,40 @@ impl Drop for PreserveGuard {
                 v.remove(i);
             }
         });
+    }
+}
+
+/// Whether any active `with_child` frame references `box_ptr` or a box in
+/// its subtree (via the owner chain stored on holder pointers).
+fn deferred_holder_busy(box_ptr: *mut Interp) -> bool {
+    IN_FLIGHT.with(|v| {
+        v.borrow().iter().any(|f| {
+            for start in [Some(f.parent), Some(f.child)] {
+                let mut cur = start;
+                while let Some(p) = cur {
+                    if p == box_ptr {
+                        return true;
+                    }
+                    cur = owner_of(p);
+                }
+            }
+            false
+        })
+    })
+}
+
+/// Drop deferred boxes once no in-flight frame points into their subtree.
+fn release_deferred_boxes() {
+    loop {
+        let victim = DEFERRED.with(|v| {
+            let mut v = v.borrow_mut();
+            let idx = v
+                .iter()
+                .position(|b| !deferred_holder_busy(b.as_ref() as *const Interp as *mut Interp))?;
+            Some(v.remove(idx))
+        });
+        let Some(boxed) = victim else { break };
+        drop(boxed);
     }
 }
 
@@ -547,18 +585,22 @@ impl Drop for Restore {
         IN_FLIGHT.with(|v| {
             v.borrow_mut().pop();
         });
-        // SAFETY: `holder` outlives this evaluation frame (even if `holder`
-        // itself was also scheduled for deletion, its own outer `Restore` owns
-        // it until our `Restore::drop` returns).
-        let holder = unsafe { &mut *self.holder };
-        if let Some(slot) = holder.sub.child_interps.get_mut(&self.name) {
-            if slot.is_none() {
-                *slot = self.child.take();
+        {
+            // SAFETY: `holder` is kept alive while this frame is in flight
+            // (deferred boxes below stay in DEFERRED until no in-flight frame
+            // references their subtree).
+            let holder = unsafe { &mut *self.holder };
+            if let Some(slot) = holder.sub.child_interps.get_mut(&self.name) {
+                if slot.is_none() {
+                    *slot = self.child.take();
+                }
             }
         }
         // Otherwise `delete_child` already unlinked `self.name` from
         // `holder.sub.child_interps` while in-flight; dropping `self.child` here
         // completes the deferred destruction safely.
+        drop(self.child.take());
+        release_deferred_boxes();
     }
 }
 
@@ -1085,7 +1127,11 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
             // Preserved children still in this tree come out first — the
             // tree drops here, as it would have inside the parent's Box.
             lift_preserved_children(&mut boxed);
-            drop(boxed);
+            if deferred_holder_busy(p) {
+                DEFERRED.with(|v| v.borrow_mut().push(boxed));
+            } else {
+                drop(boxed);
+            }
         }
     }
     // …and its command, under whatever name it goes by then (the table
@@ -2488,17 +2534,13 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     )));
     let safe = safe || parent_safe;
 
-    let oo_counter = unsafe { Rc::clone(&(*holder).oo.ns_counter) };
-    let mut child = Box::new(Interp::new_with_oo_counter(oo_counter));
+    // SAFETY: `holder` follows the pointer discipline note.
+    let mut child = Box::new(unsafe { Interp::fork_child(&*holder) });
     // Tcl 9.1 `Tcl_CreateInterp` (ARCH-TODO N7.2): child interpreters do NOT
     // inherit CLI globals (`argc`, `argv`, `argv0`, `tcl_rcFileName`) — those
     // are seeded only by `Tcl_Main` on the primary CLI interpreter.
     for cli_var in ["argc", "argv", "argv0", "tcl_rcFileName"] {
         child.global_remove(cli_var);
-    }
-    // SAFETY: see the pointer discipline note.
-    unsafe {
-        child.inherit_from(&*holder);
     }
     // Tcl_CreateInterp + Tcl_Init for an unsafe child (tclInterp.c:2836):
     // LocatePreInitScript checks `env(TCL_LIBRARY)` before the embedded
@@ -2516,7 +2558,9 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     dir,
                     if dir.ends_with('/') { "" } else { "/" }
                 );
-                if let Ok(script) = std::fs::read_to_string(&path) {
+                // SAFETY: `holder` follows the pointer discipline note.
+                let script = unsafe { (*holder).host.host_fs.read_file(&path) };
+                if let Ok(script) = script {
                     child.global_insert("tcl_library".to_string(), Value::from_str(&dir));
                     child.eval(&script)?;
                 }

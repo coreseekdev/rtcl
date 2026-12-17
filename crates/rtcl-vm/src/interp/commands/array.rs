@@ -323,7 +323,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 批内前置复刻。返回 false（标量宿主/ns 内顶层/env/限定名/
             // const/死链别名）回下方逐对慢径，语义原样——false 只在批
             // 内消费前返回，list 原样可用。
-            if interp.trace.n_trace_hosts == 0 {
+            if interp.debug.n_trace_hosts == 0 {
                 match interp.array_set_batch(array_name, &mut list) {
                     Ok(true) => return Ok(Value::empty()),
                     Ok(false) => {}
@@ -357,7 +357,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // ——免重探测；键 Value 由 &str 内联构造）。无宿主 = fire
             // 可证空转（同 set_var 快径门）。trace 在席走下方慢径
             // （交错 abort/skip 语义原样）。
-            if interp.trace.n_trace_hosts == 0 {
+            if interp.debug.n_trace_hosts == 0 {
                 let result = interp.array_get_pairs(array_name, pattern);
                 return Ok(Value::from_list_cached(result));
             }

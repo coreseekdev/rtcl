@@ -15,18 +15,6 @@
 //! 它需要的那个 trait，解释器因此可以按 feature 组合出不同大小的
 //! "OS 表面"。
 
-/// 单表达式方法行（一行一方法；宏体内不重排）。
-macro_rules! method_rows {
-    ($( $(#[$attr:meta])* $vis:vis fn $name:ident $sig:tt $(-> $ret:ty)? { $body:expr } )*) => {
-        $(
-            $(#[$attr])*
-            $vis fn $name $sig $(-> $ret)? {
-                $body
-            }
-        )*
-    };
-}
-
 /// 控制台服务：`puts` 在无 `io` 特性构建下的 stdout/stderr 落点。
 ///
 /// 原生构建默认使用 [`NativeConsole`]；wasm 宿主用
@@ -67,18 +55,21 @@ pub trait HostConsole: Send {
 #[cfg(feature = "std")]
 pub struct NativeConsole;
 
-method_rows! {
-    #[cfg(feature = "std")]
-    fn write_flushed(mut out: impl std::io::Write, s: &str) -> Result<(), String> {
-        out.write_all(s.as_bytes()).and_then(|_| out.flush()).map_err(|e| e.to_string())
-    }
-}
-
 #[cfg(feature = "std")]
 impl HostConsole for NativeConsole {
-    method_rows! {
-        fn write_stdout(&self, s: &str) -> Result<(), String> { write_flushed(std::io::stdout().lock(), s) }
-        fn write_stderr(&self, s: &str) -> Result<(), String> { write_flushed(std::io::stderr().lock(), s) }
+    fn write_stdout(&self, s: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        out.write_all(s.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
+    }
+    fn write_stderr(&self, s: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut out = std::io::stderr().lock();
+        out.write_all(s.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -166,13 +157,9 @@ pub trait HostFd: Send + 'static {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError>;
     fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError>;
     /// 关闭父侧端点（子进程见 EOF / 写端 EPIPE）。
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
-    }
+    fn close(&mut self) -> Result<(), String>;
     /// 等待可读/可写/超时（避免忙等）。
-    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
-        Ok(())
-    }
+    fn poll(&mut self, read: bool, write: bool, timeout_ms: u64) -> Result<(), String>;
     /// 复制端点（`2>@1`、多 fd 指向同一管道）。默认不支持。
     fn dup(&self) -> Result<Box<dyn HostFd>, String> {
         Err("fd does not support dup".to_string())
@@ -205,8 +192,11 @@ pub struct ExecCommand {
 }
 
 impl ExecCommand {
-    method_rows! {
-        pub fn new(prog: impl Into<String>, argv: Vec<String>) -> Self { Self { prog: prog.into(), argv } }
+    pub fn new(prog: impl Into<String>, argv: Vec<String>) -> Self {
+        Self {
+            prog: prog.into(),
+            argv,
+        }
     }
 }
 
@@ -214,11 +204,23 @@ impl ExecCommand {
 pub struct NullFd;
 
 impl HostFd for NullFd {
-    method_rows! {
-        fn as_any(&self) -> &dyn std::any::Any { self }
-        fn read(&mut self, _buf: &mut [u8]) -> Result<usize, ExecIoError> { Ok(0) }
-        fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError> { Ok(buf.len()) }
-        fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(NullFd)) }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn read(&mut self, _buf: &mut [u8]) -> Result<usize, ExecIoError> {
+        Ok(0)
+    }
+    fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError> {
+        Ok(buf.len())
+    }
+    fn close(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn dup(&self) -> Result<Box<dyn HostFd>, String> {
+        Ok(Box::new(NullFd))
     }
 }
 
@@ -229,24 +231,43 @@ pub struct BytesFd {
 }
 
 impl BytesFd {
-    method_rows! {
-        pub fn new(data: Vec<u8>) -> Self { Self { data, off: 0 } }
-        /// 原始字节（native runner 用管道把内存流接到子进程 fd）。
-        pub fn data(&self) -> &[u8] { &self.data }
+    pub fn new(data: Vec<u8>) -> Self {
+        Self { data, off: 0 }
+    }
+
+    /// 原始字节（native runner 用管道把内存流接到子进程 fd）。
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 }
 
 impl HostFd for BytesFd {
-    method_rows! {
-        fn as_any(&self) -> &dyn std::any::Any { self }
-        fn write(&mut self, _buf: &[u8]) -> Result<usize, ExecIoError> { Err(ExecIoError::Other("read-only fd".into())) }
-        fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(BytesFd { data: self.data.clone(), off: self.off })) }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError> {
-        let n = buf.len().min(self.data.len().saturating_sub(self.off));
+        if self.off >= self.data.len() {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.data.len() - self.off);
         buf[..n].copy_from_slice(&self.data[self.off..self.off + n]);
         self.off += n;
         Ok(n)
+    }
+    fn write(&mut self, _buf: &[u8]) -> Result<usize, ExecIoError> {
+        Err(ExecIoError::Other("read-only fd".into()))
+    }
+    fn close(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn dup(&self) -> Result<Box<dyn HostFd>, String> {
+        Ok(Box::new(BytesFd {
+            data: self.data.clone(),
+            off: self.off,
+        }))
     }
 }
 
@@ -282,19 +303,29 @@ pub enum JobState {
 }
 
 impl JobState {
-    method_rows! {
-        /// 终态：不会再生变化。
-        pub fn is_terminal(self) -> bool { matches!(self, JobState::Exited(_) | JobState::Killed) }
-        /// Tcl/`job list` 使用的稳定标签。
-        pub fn label(self) -> &'static str { match self {
-            JobState::Running => "running", JobState::StopRequested => "stopping", JobState::Stopped => "stopped",
-            JobState::Exited(_) => "exited", JobState::Killed => "killed",
-        } }
-        /// 终态退出码；非终态为 `None`。`Killed` 固定 137。
-        pub fn exit_code(self) -> Option<i32> { match self {
-            JobState::Exited(code) => Some(code), JobState::Killed => Some(137),
+    /// 终态：不会再生变化。
+    pub fn is_terminal(self) -> bool {
+        matches!(self, JobState::Exited(_) | JobState::Killed)
+    }
+
+    /// Tcl/`job list` 使用的稳定标签。
+    pub fn label(self) -> &'static str {
+        match self {
+            JobState::Running => "running",
+            JobState::StopRequested => "stopping",
+            JobState::Stopped => "stopped",
+            JobState::Exited(_) => "exited",
+            JobState::Killed => "killed",
+        }
+    }
+
+    /// 终态退出码；非终态为 `None`。`Killed` 固定 137。
+    pub fn exit_code(self) -> Option<i32> {
+        match self {
+            JobState::Exited(code) => Some(code),
+            JobState::Killed => Some(137),
             JobState::Running | JobState::StopRequested | JobState::Stopped => None,
-        } }
+        }
     }
 }
 
@@ -507,16 +538,208 @@ pub struct FsStat {
     pub owned: bool,
 }
 
+/// SQLite-VFS 风格的文件打开描述（解析自 Tcl access 串）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VfsOpenSpec {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub seek_to_end: bool,
+    pub create: bool,
+    pub truncate: bool,
+    pub exclusive: bool,
+    pub binary: bool,
+}
+
+/// 裸字节文件句柄（SQLite `sqlite3_file` 的 Rust 对应物）。
+///
+/// VFS 只暴露字节流/定位/截断/关闭能力；Tcl 通道的缓冲、编码、EOL
+/// 翻译、zlib 变换全部在解释器内部 `channel` 子系统完成。
+pub trait VfsFile: Send {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>;
+    fn flush(&mut self) -> std::io::Result<()>;
+    fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64>;
+    fn tell(&mut self) -> std::io::Result<u64>;
+    fn truncate(&mut self, len: u64) -> std::io::Result<()>;
+    fn size(&self) -> std::io::Result<u64>;
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.flush()
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        self.flush()
+    }
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+}
+
+/// 抽象句柄就绪状态（宿主无关的 poll 结果；替代裸 fd 语义）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandleReadiness {
+    pub readable: bool,
+    pub writable: bool,
+}
+
+/// 可轮询/可复制的 I/O 句柄抽象（file/socket/pipe 的统一 handler）。
+///
+/// Channel 层只暴露 `Box<dyn HostHandle>`，不再把 unix `OwnedFd`/`RawFd`
+/// 作为接口契约；native 实现可继续用 fd 作为内部实现细节，wasm/JS 宿主
+/// 可实现为事件源句柄。`raw_fd` 是显式能力探测（仅 native 事件环/子进程
+/// 后端在必要时 downcast/探测），不是接口必需的实现形态。
+pub trait HostHandle: Send {
+    fn as_any(&self) -> &dyn std::any::Any;
+    /// Duplicate the handle as a new independently-owned handle.
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>>;
+    /// Poll readiness (host event loop abstraction; timeout_ms 0 = non-blocking).
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness>;
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+    /// Owned OS descriptor for native child-process handoff (optional capability).
+    #[cfg(unix)]
+    fn duplicate_owned_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "handle cannot be handed to a child process",
+        ))
+    }
+}
+
+/// Borrowed native fd handle for watch/poll lists (does not own the fd).
+#[cfg(unix)]
+pub struct BorrowedFdHandle {
+    fd: std::os::fd::RawFd,
+}
+
+#[cfg(unix)]
+impl BorrowedFdHandle {
+    pub fn new(fd: std::os::fd::RawFd) -> Self {
+        Self { fd }
+    }
+}
+
+#[cfg(unix)]
+impl HostHandle for BorrowedFdHandle {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>> {
+        use std::os::fd::BorrowedFd;
+        let owned = unsafe { BorrowedFd::borrow_raw(self.fd) }.try_clone_to_owned()?;
+        Ok(Box::new(OwnedFdHandle { fd: owned }))
+    }
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness> {
+        poll_fd_ready(self.fd, want_read, want_write, timeout_ms)
+    }
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        Some(self.fd)
+    }
+}
+
+/// Owned native fd handle (child-handoff / pollable handle).
+#[cfg(unix)]
+pub struct OwnedFdHandle {
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl OwnedFdHandle {
+    pub fn new(fd: std::os::fd::OwnedFd) -> Self {
+        Self { fd }
+    }
+}
+
+#[cfg(unix)]
+impl HostHandle for OwnedFdHandle {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>> {
+        use std::os::fd::AsFd;
+        let owned = self.fd.as_fd().try_clone_to_owned()?;
+        Ok(Box::new(OwnedFdHandle { fd: owned }))
+    }
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness> {
+        use std::os::fd::AsRawFd;
+        poll_fd_ready(self.fd.as_raw_fd(), want_read, want_write, timeout_ms)
+    }
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        Some(self.fd.as_raw_fd())
+    }
+    fn duplicate_owned_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        self.fd.as_fd().try_clone_to_owned()
+    }
+}
+#[cfg(unix)]
+fn poll_fd_ready(
+    fd: std::os::fd::RawFd,
+    want_read: bool,
+    want_write: bool,
+    timeout_ms: u64,
+) -> std::io::Result<HandleReadiness> {
+    let mut events = 0;
+    if want_read {
+        events |= libc::POLLIN;
+    }
+    if want_write {
+        events |= libc::POLLOUT;
+    }
+    if events == 0 {
+        return Ok(HandleReadiness::default());
+    }
+    let mut pfd = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    let timeout = timeout_ms.min(i32::MAX as u64) as i32;
+    let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, timeout) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(HandleReadiness {
+        readable: pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+        writable: pfd.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
+    })
+}
+
+/// 文件系统 VFS 服务：`file`/`open`/`source`/`glob`/`cd`/`pwd` 等全部
+/// 经本接口。VFS 实例在解释器启动时由宿主给出（`HostServices`），
+/// native 与 wasm 共用同一契约；子解释器共享同一实例。所有方法接收
+/// `&self`（cwd 等会话状态由实现内部可变性维护），便于按 `Rc` 共享。
+///
+/// `open` 返回 [`VfsFile`] 裸句柄，不再返回 Tcl `Channel`；卷/挂载
+/// 或虚拟文件系统（zipfs）可在实现侧按路径前缀派发。
 pub trait HostFs: Send {
-    /// 打开文件通道。`mode` 为 Tcl access 串（r/w/a/r+/w+/a+ 及
-    /// PLATFORM 兼容的 RB/WB 组合变体）；`permissions` = O_CREAT 的
-    /// mode 位（3 参 open 形）。返回 (通道, 是否二进制)。
+    /// 打开文件句柄；`mode` 为 Tcl access 串原形，`spec` 为其解析结果
+    /// （native VFS 按 spec 走 OpenOptions；JS VFS 可继续消费 mode 文本）。
     fn open(
-        &mut self,
+        &self,
         path: &str,
         mode: &str,
+        spec: &VfsOpenSpec,
         permissions: u32,
-    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>;
+    ) -> std::io::Result<Box<dyn VfsFile>>;
     fn exists(&self, path: &str) -> bool;
     fn is_file(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
@@ -526,123 +749,376 @@ pub trait HostFs: Send {
     fn readable(&self, path: &str) -> bool;
     fn writable(&self, path: &str) -> bool;
     fn executable(&self, path: &str) -> bool;
-    fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()>;
-    fn delete(&mut self, path: &str) -> std::io::Result<()>;
-    fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()>;
-    fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()>;
+    fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()>;
+    fn delete(&self, path: &str) -> std::io::Result<()>;
+    fn rename(&self, src: &str, dst: &str) -> std::io::Result<()>;
+    fn copy(&self, src: &str, dst: &str) -> std::io::Result<()>;
     /// 目录列举（不含 `.`/`..`；glob 与 readdir 共用）。
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>>;
     fn pwd(&self) -> String;
-    fn cd(&mut self, path: &str) -> std::io::Result<()>;
+    fn cd(&self, path: &str) -> std::io::Result<()>;
     /// `source`/`file tempfile` 的整文件读取与临时路径。
-    fn read_file(&mut self, path: &str) -> std::io::Result<String>;
+    fn read_file(&self, path: &str) -> std::io::Result<String>;
     /// `source -encoding` 的字节读取面（解码前置）。默认经文本面
     /// （lossy UTF-8——宿主未覆写时 `-encoding` 退化为字节直转）；
     /// 原生实现覆写为真字节读。
-    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        self.read_file(path).map(|s| s.into_bytes())
+    fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.read_file(path).map(String::into_bytes)
     }
-    fn tempfile(&mut self, prefix: &str) -> std::io::Result<String>;
+    fn tempfile(&self, prefix: &str) -> std::io::Result<String>;
     /// `file stat`/`lstat` 全形（follow=false 为 lstat 语义）。
     /// NotFound 错误 = 不存在。
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat>;
     /// `file mtime name time` / `file atime name time`（None = 不变）。
-    /// 宿主实现不支持时如实报错（OPFS 无 utimes API）。
-    fn set_times(
-        &mut self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> std::io::Result<()>;
-    /// `file readlink`（无 symlink 概念的实现报 invalid argument）。
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()>;
+    /// `file readlink`。
     fn read_link(&self, path: &str) -> std::io::Result<String>;
+    /// Create a symbolic link (`link` -> `target`).
+    fn symlink(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are not supported",
+        ))
+    }
+    /// Create a hard link.
+    fn hard_link(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "hard links are not supported",
+        ))
+    }
+    /// Create a FIFO special file (native only; default unsupported).
+    fn make_fifo(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = (path, mode);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "fifos are not supported",
+        ))
+    }
+    /// chmod (mode uses POSIX permission bits).
+    fn chmod(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = (path, mode);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "chmod is not supported",
+        ))
+    }
+    /// chown (uid/gid None = unchanged).
+    fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+        let _ = (path, uid, gid);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "chown is not supported",
+        ))
+    }
+    /// Create a directory with an explicit mode (mkdtemp mkdir 0700).
+    fn mkdir_mode(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = mode;
+        self.mkdir(path, false)
+    }
+    /// Host temporary directory base.
+    fn temp_dir(&self) -> String {
+        "/tmp".to_string()
+    }
+    /// Whole-file write helper through the raw VFS handle.
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        let spec = VfsOpenSpec {
+            write: true,
+            create: true,
+            truncate: true,
+            ..Default::default()
+        };
+        let mut f = self.open(path, "w", &spec, 0o666)?;
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let n = f.write(&data[pos..])?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            pos += n;
+        }
+        f.flush()?;
+        f.close()
+    }
+}
+
+/// 原生 std::fs 文件句柄（VfsFile 的默认后端）。
+#[cfg(feature = "std")]
+struct NativeVfsFile {
+    file: std::fs::File,
+    size_hint_path: Option<std::path::PathBuf>,
 }
 
 #[cfg(feature = "std")]
-fn unix_secs_opt(t: std::io::Result<std::time::SystemTime>) -> i64 {
-    t.ok()
-        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+impl VfsFile for NativeVfsFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.file, buf)
+    }
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.file, buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.file)
+    }
+    fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.file, whence)
+    }
+    fn tell(&mut self) -> std::io::Result<u64> {
+        std::io::Seek::stream_position(&mut self.file)
+    }
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.file.set_len(len)
+    }
+    fn size(&self) -> std::io::Result<u64> {
+        if let Some(p) = &self.size_hint_path {
+            return Ok(std::fs::metadata(p)?.len());
+        }
+        self.file.metadata().map(|m| m.len())
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.file.sync_all()
+    }
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        Some(self.file.as_raw_fd())
+    }
+}
+
+/// std 原生 VFS：std::fs 直接实现同一 SQLite-VFS 契约。
+///
+/// 会话 cwd 存在实例内（不再依赖进程全局 `std::env::set_current_dir`），
+/// 因此独立解释器/world 的 `cd` 互不干扰；创建时继承进程当前目录。
+#[cfg(feature = "std")]
+pub struct NativeFs {
+    cwd: std::cell::RefCell<std::path::PathBuf>,
 }
 
 #[cfg(feature = "std")]
-fn unix_secs(t: std::io::Result<std::time::SystemTime>) -> std::io::Result<i64> {
-    t.map(|t| unix_secs_opt(Ok(t)))
+impl NativeFs {
+    pub fn new() -> Self {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+        Self {
+            cwd: std::cell::RefCell::new(cwd),
+        }
+    }
+
+    fn resolve(&self, path: &str) -> std::path::PathBuf {
+        if path.is_empty() {
+            return std::path::PathBuf::new();
+        }
+        let p = std::path::Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.cwd.borrow().join(p)
+        }
+    }
 }
 
 #[cfg(feature = "std")]
-use crate::interp::commands::io::{fs_access, AccessCheck};
-
-/// std 原生实现：逐字保留路由前的 std::fs 行为。
-#[cfg(feature = "std")]
-pub struct NativeFs;
+impl Default for NativeFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "std")]
 impl HostFs for NativeFs {
-    method_rows! {
-        fn open(&mut self, path: &str, mode: &str, permissions: u32) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)> { crate::channel::open_file_channel(path, mode, permissions) }
-        fn exists(&self, path: &str) -> bool { std::path::Path::new(path).exists() }
-        fn is_file(&self, path: &str) -> bool { std::path::Path::new(path).is_file() }
-        fn is_dir(&self, path: &str) -> bool { std::path::Path::new(path).is_dir() }
-        fn size(&self, path: &str) -> std::io::Result<u64> { Ok(std::fs::metadata(path)?.len()) }
-        fn mtime(&self, path: &str) -> std::io::Result<i64> { unix_secs(std::fs::metadata(path)?.modified()) }
-        fn atime(&self, path: &str) -> std::io::Result<i64> { unix_secs(std::fs::metadata(path)?.accessed()) }
-        fn readable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Read) }
-        fn writable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Write) }
-        fn executable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Exec) }
-        fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()> { if all { std::fs::create_dir_all(path) } else { std::fs::create_dir(path) } }
-        fn delete(&mut self, path: &str) -> std::io::Result<()> { match std::fs::symlink_metadata(path) { Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(path), Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path), _ => std::fs::remove_file(path) } }
-        fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()> { std::fs::rename(src, dst) }
-        fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()> { std::fs::copy(src, dst).map(|_| ()) }
-        fn cd(&mut self, path: &str) -> std::io::Result<()> { std::env::set_current_dir(path) }
-        fn read_file(&mut self, path: &str) -> std::io::Result<String> { std::fs::read_to_string(path) }
-        fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> { std::fs::read(path) }
-        fn pwd(&self) -> String { std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default() }
-        fn read_link(&self, path: &str) -> std::io::Result<String> { std::fs::read_link(path).map(|t| t.to_string_lossy().to_string()) }
+    fn open(
+        &self,
+        path: &str,
+        _mode: &str,
+        spec: &VfsOpenSpec,
+        permissions: u32,
+    ) -> std::io::Result<Box<dyn VfsFile>> {
+        let p = self.resolve(path);
+        #[cfg(not(unix))]
+        let _ = permissions;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(spec.read).write(spec.write);
+        if spec.append {
+            opts.append(true);
+        }
+        if spec.create {
+            opts.create(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, permissions);
+        }
+        if spec.truncate {
+            opts.truncate(true);
+        }
+        if spec.exclusive && spec.create {
+            opts.create_new(true);
+        }
+        let mut f = opts.open(&p)?;
+        if spec.seek_to_end {
+            let _ = std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Tcl user-opened channels are inheritable by child processes.
+            unsafe {
+                libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0);
+            }
+        }
+        Ok(Box::new(NativeVfsFile {
+            file: f,
+            size_hint_path: Some(p),
+        }))
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.resolve(path).exists()
+    }
+    fn is_file(&self, path: &str) -> bool {
+        self.resolve(path).is_file()
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        self.resolve(path).is_dir()
+    }
+    fn size(&self, path: &str) -> std::io::Result<u64> {
+        Ok(std::fs::metadata(self.resolve(path))?.len())
+    }
+    fn mtime(&self, path: &str) -> std::io::Result<i64> {
+        let t = std::fs::metadata(self.resolve(path))?.modified()?;
+        Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64)
+    }
+    fn atime(&self, path: &str) -> std::io::Result<i64> {
+        let t = std::fs::metadata(self.resolve(path))?.accessed()?;
+        Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64)
+    }
+    fn readable(&self, path: &str) -> bool {
+        crate::interp::commands::io::fs_access(
+            &self.resolve(path).to_string_lossy(),
+            crate::interp::commands::io::AccessCheck::Read,
+        )
+    }
+    fn writable(&self, path: &str) -> bool {
+        crate::interp::commands::io::fs_access(
+            &self.resolve(path).to_string_lossy(),
+            crate::interp::commands::io::AccessCheck::Write,
+        )
+    }
+    fn executable(&self, path: &str) -> bool {
+        crate::interp::commands::io::fs_access(
+            &self.resolve(path).to_string_lossy(),
+            crate::interp::commands::io::AccessCheck::Exec,
+        )
+    }
+    fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        if all {
+            std::fs::create_dir_all(p)
+        } else {
+            std::fs::create_dir(p)
+        }
+    }
+    fn delete(&self, path: &str) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        match std::fs::symlink_metadata(&p) {
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&p),
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
+        }
+    }
+    fn rename(&self, src: &str, dst: &str) -> std::io::Result<()> {
+        std::fs::rename(self.resolve(src), self.resolve(dst))
+    }
+    fn copy(&self, src: &str, dst: &str) -> std::io::Result<()> {
+        std::fs::copy(self.resolve(src), self.resolve(dst)).map(|_| ())
     }
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
         let mut out = Vec::new();
-        for entry in std::fs::read_dir(path)? {
-            if let Some(s) = entry?.file_name().to_str() {
+        for entry in std::fs::read_dir(self.resolve(path))? {
+            let entry = entry?;
+            if let Some(s) = entry.file_name().to_str() {
                 out.push(s.to_string());
             }
         }
         Ok(out)
     }
-    fn tempfile(&mut self, prefix: &str) -> std::io::Result<String> {
-        // 与路由前 file_tempfile 同形：temp 目录 + <prefix><纳秒时间戳>。
+    fn pwd(&self) -> String {
+        self.cwd.borrow().to_string_lossy().to_string()
+    }
+    fn cd(&self, path: &str) -> std::io::Result<()> {
+        let target = self.resolve(path);
+        let meta = std::fs::metadata(&target)?;
+        if !meta.is_dir() {
+            #[cfg(unix)]
+            return Err(std::io::Error::from_raw_os_error(libc::ENOTDIR));
+            #[cfg(not(unix))]
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "not a directory",
+            ));
+        }
+        let canon = std::fs::canonicalize(&target)?;
+        *self.cwd.borrow_mut() = canon;
+        Ok(())
+    }
+    fn read_file(&self, path: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(self.resolve(path))
+    }
+    fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        std::fs::read(self.resolve(path))
+    }
+    fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
+        let dir = std::env::temp_dir();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("{}{}", prefix, stamp));
+        let path = dir.join(format!("{}{}", prefix, stamp));
         std::fs::File::create(&path)?;
         Ok(path.to_string_lossy().to_string())
     }
-
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat> {
+        let p = self.resolve(path);
         let meta = if follow {
-            std::fs::metadata(path)?
+            std::fs::metadata(&p)?
         } else {
-            std::fs::symlink_metadata(path)?
+            std::fs::symlink_metadata(&p)?
+        };
+        let secs = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
         };
         let ft = meta.file_type();
+        let p_str = p.to_string_lossy();
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut s = FsStat {
             size: meta.len() as i64,
-            mtime: unix_secs_opt(meta.modified()),
-            atime: unix_secs_opt(meta.accessed()),
+            mtime: secs(meta.modified()),
+            atime: secs(meta.accessed()),
             is_dir: ft.is_dir(),
             is_file: ft.is_file(),
             is_link: ft.is_symlink(),
-            readable: self.readable(path),
-            writable: self.writable(path),
-            executable: self.executable(path),
+            readable: crate::interp::commands::io::fs_access(
+                &p_str,
+                crate::interp::commands::io::AccessCheck::Read,
+            ),
+            writable: crate::interp::commands::io::fs_access(
+                &p_str,
+                crate::interp::commands::io::AccessCheck::Write,
+            ),
+            executable: crate::interp::commands::io::fs_access(
+                &p_str,
+                crate::interp::commands::io::AccessCheck::Exec,
+            ),
             ..Default::default()
         };
-        // `file stat` 的 13 键全形：unix 扩展键取 MetadataExt 真值
-        //（与路由前逐字一致）；非 unix 全 0（行为同路由前 cfg(not(unix))）。
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -659,28 +1135,29 @@ impl HostFs for NativeFs {
         }
         Ok(s)
     }
-
-    fn set_times(
-        &mut self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> std::io::Result<()> {
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        let path = p.to_string_lossy();
         #[cfg(unix)]
         {
-            let c =
-                std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(22))?;
+            let c = std::ffi::CString::new(path.as_ref())
+                .map_err(|_| std::io::Error::from_raw_os_error(22))?;
             let omit = libc::timespec {
                 tv_sec: 0,
                 tv_nsec: libc::UTIME_OMIT,
             };
-            let ts = [atime, mtime].map(|v| {
-                v.map_or(omit, |t| libc::timespec {
-                    tv_sec: t.max(0) as libc::time_t,
+            let ts = [
+                atime.map_or(omit, |a| libc::timespec {
+                    tv_sec: a.max(0) as libc::time_t,
                     tv_nsec: 0,
-                })
-            });
-            if unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) } < 0 {
+                }),
+                mtime.map_or(omit, |m| libc::timespec {
+                    tv_sec: m.max(0) as libc::time_t,
+                    tv_nsec: 0,
+                }),
+            ];
+            let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) };
+            if rc < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             return Ok(());
@@ -688,36 +1165,1539 @@ impl HostFs for NativeFs {
         #[cfg(not(unix))]
         {
             use std::fs::FileTimes;
-            let stamp = |v: Option<i64>| {
-                v.map(|t| {
-                    std::time::SystemTime::UNIX_EPOCH
-                        + std::time::Duration::from_secs(t.max(0) as u64)
-                })
-            };
             let mut ft = FileTimes::new();
-            if let Some(a) = stamp(atime) {
-                ft = ft.set_accessed(a);
+            if let Some(a) = atime {
+                ft = ft.set_accessed(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(a.max(0) as u64),
+                );
             }
-            if let Some(m) = stamp(mtime) {
-                ft = ft.set_modified(m);
+            if let Some(m) = mtime {
+                ft = ft.set_modified(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(m.max(0) as u64),
+                );
             }
             std::fs::OpenOptions::new()
                 .write(true)
-                .open(path)
+                .open(&*path)
                 .and_then(|f| f.set_times(ft))
         }
     }
+
+    fn read_link(&self, path: &str) -> std::io::Result<String> {
+        let t = std::fs::read_link(self.resolve(path))?;
+        Ok(t.to_string_lossy().to_string())
+    }
+    fn symlink(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let link_path = self.resolve(link);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link_path)
+        }
+        #[cfg(windows)]
+        {
+            let target_path = self.resolve(target);
+            if target_path.is_dir() {
+                std::os::windows::fs::symlink_dir(target, link_path)
+            } else {
+                std::os::windows::fs::symlink_file(target, link_path)
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link_path);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "symbolic links are not supported",
+            ))
+        }
+    }
+    fn hard_link(&self, target: &str, link: &str) -> std::io::Result<()> {
+        std::fs::hard_link(self.resolve(target), self.resolve(link))
+    }
+    fn make_fifo(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
+            }
+            let p = self.resolve(path);
+            let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path")
+            })?;
+            let _ = std::fs::remove_file(&p);
+            let rc = unsafe { mkfifo(c.as_ptr(), mode & 0o7777) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "fifos are not supported",
+            ))
+        }
+    }
+    fn chmod(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (p, mode);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "chmod is not supported",
+            ))
+        }
+    }
+    fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn chown(
+                    path: *const std::os::raw::c_char,
+                    uid: u32,
+                    gid: u32,
+                ) -> std::os::raw::c_int;
+            }
+            let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path")
+            })?;
+            let rc = unsafe { chown(c.as_ptr(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX)) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (p, uid, gid);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "chown is not supported",
+            ))
+        }
+    }
+    fn mkdir_mode(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(mode);
+            b.create(p)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+            std::fs::create_dir(p)
+        }
+    }
+    fn temp_dir(&self) -> String {
+        fn writable_dir(p: &str) -> bool {
+            std::fs::metadata(p)
+                .map(|md| {
+                    md.is_dir() && {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            md.permissions().mode() & 0o222 != 0
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            true
+                        }
+                    }
+                })
+                .unwrap_or(false)
+        }
+        if let Some(d) = std::env::var_os("TMPDIR") {
+            let d = d.to_string_lossy().into_owned();
+            if !d.is_empty() && writable_dir(&d) {
+                return d;
+            }
+        }
+        "/tmp".to_string()
+    }
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        std::fs::write(self.resolve(path), data)
+    }
 }
+
+/// 兼容别名：HostVfs = SQLite-VFS 风格接口 HostFs。
+pub use HostFs as HostVfs;
 
 /// getuid without pulling libc into non-unix builds.
 #[cfg(unix)]
 unsafe fn libc_getuid() -> i64 {
+    unsafe { libc_getuid_impl() }
+}
+#[cfg(unix)]
+unsafe fn libc_getuid_impl() -> i64 {
     // std exposes no uid accessor; use libc via the raw syscall shim the
     // crate already links on unix (clock feature pulls libc).
     extern "C" {
         fn getuid() -> u32;
     }
     getuid() as i64
+}
+
+// ---------------------------------------------------------------------------
+// 网络服务（SQLite-VFS 的网络对应物）：连接/监听句柄由启动时注入的实例提供
+// ---------------------------------------------------------------------------
+
+/// 实现无关的网络地址（等价于 Tcl `-sockname`/`-peername` 三元组）。
+/// `ip` 是数字地址串，`hostname` 由后端提供（native 用 getnameinfo 反解，
+/// 虚拟/JS 后端可直接给出名字或与 ip 相同）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetAddr {
+    pub ip: String,
+    pub hostname: String,
+    pub port: u16,
+}
+
+impl NetAddr {
+    pub fn new(ip: impl Into<String>, hostname: impl Into<String>, port: u16) -> Self {
+        Self {
+            ip: ip.into(),
+            hostname: hostname.into(),
+            port,
+        }
+    }
+
+    pub fn numeric(ip: impl Into<String>, port: u16) -> Self {
+        let ip = ip.into();
+        Self {
+            hostname: ip.clone(),
+            ip,
+            port,
+        }
+    }
+}
+
+/// getnameinfo 的主机名（127.0.0.1 → "localhost"——tclsh -peername/-sockname
+/// 第二元素）。flags=0：反解失败自动落数字地址（与 tclsh 对未反解地址
+/// 的行为一致）。串行化：getnameinfo 非线程安全（POSIX 明示）。
+#[cfg(feature = "std")]
+fn sock_hostname(addr: &std::net::SocketAddr) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::raw::c_char;
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+        let (sa_ptr, sa_len): (*const libc::sockaddr, libc::socklen_t) = match addr {
+            std::net::SocketAddr::V4(a) => {
+                sin.sin_family = libc::AF_INET as libc::sa_family_t;
+                sin.sin_port = a.port().to_be();
+                sin.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+                (
+                    std::ptr::addr_of!(sin) as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            }
+            std::net::SocketAddr::V6(a) => {
+                sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                sin6.sin6_port = a.port().to_be();
+                sin6.sin6_flowinfo = a.flowinfo();
+                sin6.sin6_addr.s6_addr = a.ip().octets();
+                sin6.sin6_scope_id = a.scope_id();
+                (
+                    std::ptr::addr_of!(sin6) as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                )
+            }
+        };
+        let mut host = [0u8; 1025];
+        let rc = unsafe {
+            libc::getnameinfo(
+                sa_ptr,
+                sa_len,
+                host.as_mut_ptr() as *mut c_char,
+                host.len() as libc::socklen_t,
+                std::ptr::null_mut() as *mut c_char,
+                0,
+                0,
+            )
+        };
+        if rc == 0 {
+            let s = unsafe { std::ffi::CStr::from_ptr(host.as_ptr() as *const c_char) };
+            if let Ok(s) = s.to_str() {
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        addr.ip().to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        addr.ip().to_string()
+    }
+}
+
+#[cfg(feature = "std")]
+fn net_addr_from_std(addr: std::net::SocketAddr) -> NetAddr {
+    NetAddr {
+        ip: addr.ip().to_string(),
+        hostname: sock_hostname(&addr),
+        port: addr.port(),
+    }
+}
+
+/// 网络连接选项（Tcl `socket` 的客户端面映射）。
+#[derive(Debug, Clone, Default)]
+pub struct NetConnectOptions {
+    pub myaddr: Option<String>,
+    pub myport: Option<i32>,
+    /// `socket -async`：发起非阻塞连接，`connect_state` 推进完成/失败态。
+    pub async_connect: bool,
+}
+
+/// 网络监听选项（`socket -server` 面映射）。
+#[derive(Debug, Clone, Default)]
+pub struct NetListenOptions {
+    pub myaddr: Option<String>,
+    pub backlog: i32,
+    pub reuseaddr: bool,
+    pub reuseport: bool,
+    pub nonblocking: bool,
+}
+
+/// HostNet 打开失败：`message` 用于解析/语义错误，`os` 用于 errno 映射。
+#[derive(Debug)]
+pub struct NetOpenError {
+    pub message: String,
+    pub os: Option<std::io::Error>,
+}
+
+impl NetOpenError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            os: None,
+        }
+    }
+
+    pub fn os(error: std::io::Error) -> Self {
+        Self {
+            message: String::new(),
+            os: Some(error),
+        }
+    }
+}
+
+impl std::fmt::Display for NetOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.message.is_empty() {
+            f.write_str(&self.message)
+        } else if let Some(e) = &self.os {
+            e.fmt(f)
+        } else {
+            f.write_str("network error")
+        }
+    }
+}
+
+/// 异步连接状态（`socket -async`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectState {
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// 一条字节流连接（TCP/虚拟网络由宿主实现）。所有 socket 通道语义
+/// （缓冲/编码/EOL/事件）留在解释器，本 trait 只暴露裸字节与少量
+/// 连接状态/选项能力；没有 OS fd 的后端也可完整实现。
+pub trait NetStream: Send {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>;
+    fn flush(&mut self) -> std::io::Result<()>;
+    fn shutdown(&mut self) -> std::io::Result<()>;
+    /// 半关（Tcl `close chan write|read`）：默认整条 shutdown。
+    fn shutdown_side(&mut self, _write: bool) -> std::io::Result<()> {
+        self.shutdown()
+    }
+    fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()>;
+    fn peer_addr(&self) -> std::io::Result<NetAddr>;
+    fn local_addr(&self) -> std::io::Result<NetAddr>;
+    fn close(&mut self) -> std::io::Result<()>;
+    /// 推进/查询连接状态：`timeout_ms < 0` 阻塞至完成，`0` 非阻塞探测，
+    /// `>0` 有界等待。已连接流默认恒 Connected。
+    fn connect_state(&mut self, _timeout_ms: i64) -> ConnectState {
+        ConnectState::Connected
+    }
+    /// 取走 async connect 失败保存的 errno（`fconfigure -error` 首次查询）。
+    fn take_connect_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    /// 查询并清空 socket 待决错误（SO_ERROR）。
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_keepalive(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_nodelay(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    /// 就绪探测（事件泵）。`timeout_ms`：0 非阻塞，-1 永等，>0 毫秒。
+    fn poll_ready(
+        &mut self,
+        want_read: bool,
+        want_write: bool,
+        _timeout_ms: i32,
+    ) -> std::io::Result<HandleReadiness> {
+        if want_read || want_write {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "stream does not support readiness polling",
+            ))
+        } else {
+            Ok(HandleReadiness::default())
+        }
+    }
+    /// 供 vwait/update 等待的可轮询句柄（无 fd 后端可返回自定义句柄）。
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        Vec::new()
+    }
+    /// 子进程重定向用的句柄复制（无 OS fd 后端返回 None）。
+    fn dup_handle(&self) -> std::io::Result<Option<Box<dyn HostHandle>>> {
+        Ok(None)
+    }
+}
+
+fn unsupported_sockopt() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "socket option is not supported by this network backend",
+    )
+}
+
+/// 监听套接字。一次 `listen` 可对应多个内部侦听端点（native wildcard
+/// v4+v6 双侦听），`local_addrs` 按序返回。
+pub trait NetListener: Send {
+    fn accept(&self) -> std::io::Result<(Box<dyn NetStream>, NetAddr)>;
+    fn set_nonblocking(&self, yes: bool) -> std::io::Result<()>;
+    fn local_addr(&self) -> std::io::Result<NetAddr>;
+    fn local_addrs(&self) -> std::io::Result<Vec<NetAddr>> {
+        self.local_addr().map(|a| vec![a])
+    }
+    fn close(&mut self) -> std::io::Result<()>;
+    /// accept 就绪探测（任一侦听端点可读）。
+    fn poll_ready(&self, _timeout_ms: i32) -> std::io::Result<bool> {
+        Ok(false)
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        Vec::new()
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_keepalive(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_nodelay(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+}
+
+/// 网络服务实例：与 HostFs 一样在解释器启动时给出并由子解释器共享；
+/// native/wasm 共用契约。未注入时 [`NullNet`] 明确报不可用。
+pub trait HostNet: Send {
+    fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, NetOpenError>;
+    fn listen(
+        &self,
+        host: Option<&str>,
+        port: u16,
+        opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, NetOpenError>;
+}
+
+pub struct NullNet;
+
+impl HostNet for NullNet {
+    fn connect(
+        &self,
+        _host: &str,
+        _port: u16,
+        _opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, NetOpenError> {
+        Err(NetOpenError::message(
+            "network service is not available in this host",
+        ))
+    }
+    fn listen(
+        &self,
+        _host: Option<&str>,
+        _port: u16,
+        _opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, NetOpenError> {
+        Err(NetOpenError::message(
+            "network service is not available in this host",
+        ))
+    }
+}
+
+/// 原生 std::net 网络后端。unix 上保留 tclsh 对齐的 async 连接、本地 bind、
+/// wildcard 双族侦听与 socket 选项；其它平台退化为阻塞 std TCP。
+#[cfg(feature = "std")]
+pub struct NativeNet;
+
+#[cfg(feature = "std")]
+impl HostNet for NativeNet {
+    fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, NetOpenError> {
+        #[cfg(unix)]
+        {
+            if opts.async_connect {
+                let stream = native_async_connect(host, port, opts).map_err(NetOpenError::os)?;
+                return Ok(Box::new(NativeNetStream {
+                    stream,
+                    state: ConnectState::Connecting,
+                    last_error: None,
+                }));
+            }
+            if opts.myaddr.is_some() || opts.myport.is_some() {
+                let stream = native_sync_connect(host, port, opts).map_err(NetOpenError::os)?;
+                return Ok(Box::new(NativeNetStream::connected(stream)));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = opts;
+        let stream = std::net::TcpStream::connect((host, port)).map_err(NetOpenError::os)?;
+        Ok(Box::new(NativeNetStream::connected(stream)))
+    }
+
+    fn listen(
+        &self,
+        host: Option<&str>,
+        port: u16,
+        opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, NetOpenError> {
+        #[cfg(unix)]
+        {
+            return native_listen(host, port, opts);
+        }
+        #[cfg(not(unix))]
+        {
+            let bind_host = host.unwrap_or("0.0.0.0");
+            let listener =
+                std::net::TcpListener::bind((bind_host, port)).map_err(NetOpenError::os)?;
+            let _ = (
+                opts.backlog,
+                opts.reuseaddr,
+                opts.reuseport,
+                opts.nonblocking,
+            );
+            Ok(Box::new(NativeNetListener {
+                listeners: vec![listener],
+            }))
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+struct NativeNetStream {
+    stream: std::net::TcpStream,
+    state: ConnectState,
+    last_error: Option<i32>,
+}
+
+#[cfg(feature = "std")]
+impl NativeNetStream {
+    fn connected(stream: std::net::TcpStream) -> Self {
+        Self {
+            stream,
+            state: ConnectState::Connected,
+            last_error: None,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl NetStream for NativeNetStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.stream, buf)
+    }
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.stream, buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.stream)
+    }
+    fn shutdown(&mut self) -> std::io::Result<()> {
+        self.stream.shutdown(std::net::Shutdown::Both)
+    }
+    fn shutdown_side(&mut self, write: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let how = if write { libc::SHUT_WR } else { libc::SHUT_RD };
+            if unsafe { libc::shutdown(self.stream.as_raw_fd(), how) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            self.stream.shutdown(if write {
+                std::net::Shutdown::Write
+            } else {
+                std::net::Shutdown::Read
+            })
+        }
+    }
+    fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()> {
+        self.stream.set_nonblocking(yes)
+    }
+    fn peer_addr(&self) -> std::io::Result<NetAddr> {
+        self.stream.peer_addr().map(net_addr_from_std)
+    }
+    fn local_addr(&self) -> std::io::Result<NetAddr> {
+        self.stream.local_addr().map(net_addr_from_std)
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        Ok(())
+    }
+    fn connect_state(&mut self, timeout_ms: i64) -> ConnectState {
+        if self.state != ConnectState::Connecting {
+            return self.state;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = self.stream.as_raw_fd();
+            let timeout = if timeout_ms < 0 {
+                -1
+            } else {
+                timeout_ms.min(i32::MAX as i64) as i32
+            };
+            let rc = poll_once(fd, libc::POLLOUT, timeout);
+            if rc == 0 {
+                return ConnectState::Connecting;
+            }
+            if rc < 0 {
+                self.state = ConnectState::Failed;
+                self.last_error = std::io::Error::last_os_error().raw_os_error();
+                return ConnectState::Failed;
+            }
+            let mut err: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_ERROR,
+                    &mut err as *mut _ as *mut libc::c_void,
+                    &mut len,
+                );
+            }
+            if err != 0 {
+                self.state = ConnectState::Failed;
+                self.last_error = Some(err);
+            } else {
+                // 连接成功：恢复阻塞语义（-blocking 1 的通道默认面）。
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+                if flags >= 0 {
+                    unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+                }
+                self.state = ConnectState::Connected;
+            }
+            self.state
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = timeout_ms;
+            self.state = ConnectState::Connected;
+            self.state
+        }
+    }
+    fn take_connect_error(&mut self) -> Option<std::io::Error> {
+        self.last_error
+            .take()
+            .map(std::io::Error::from_raw_os_error)
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_error(self.stream.as_raw_fd())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(false)
+        }
+    }
+    fn set_keepalive(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            setsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                enable,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+            Ok(())
+        }
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(false)
+        }
+    }
+    fn set_nodelay(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            setsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+                enable,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+            Ok(())
+        }
+    }
+    fn poll_ready(
+        &mut self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: i32,
+    ) -> std::io::Result<HandleReadiness> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let mut events = 0;
+            if want_read {
+                events |= libc::POLLIN;
+            }
+            if want_write {
+                events |= libc::POLLOUT;
+            }
+            if events == 0 {
+                return Ok(HandleReadiness::default());
+            }
+            let fd = self.stream.as_raw_fd();
+            let mut pfd = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let re = if rc > 0 { pfd.revents } else { 0 };
+            Ok(HandleReadiness {
+                readable: re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+                writable: re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (want_read, want_write, timeout_ms);
+            Ok(HandleReadiness::default())
+        }
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            vec![Box::new(BorrowedFdHandle::new(self.stream.as_raw_fd())) as Box<dyn HostHandle>]
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
+    }
+    fn dup_handle(&self) -> std::io::Result<Option<Box<dyn HostHandle>>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = self.stream.as_raw_fd();
+            let owned = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+            Ok(Some(Box::new(OwnedFdHandle::new(owned))))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+struct NativeNetListener {
+    listeners: Vec<std::net::TcpListener>,
+}
+
+#[cfg(feature = "std")]
+impl NetListener for NativeNetListener {
+    fn accept(&self) -> std::io::Result<(Box<dyn NetStream>, NetAddr)> {
+        for listener in &self.listeners {
+            match listener.accept() {
+                Ok((stream, addr)) => {
+                    let _ = stream.set_nonblocking(false);
+                    return Ok((
+                        Box::new(NativeNetStream::connected(stream)),
+                        net_addr_from_std(addr),
+                    ));
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "no pending connection",
+        ))
+    }
+    fn set_nonblocking(&self, yes: bool) -> std::io::Result<()> {
+        for listener in &self.listeners {
+            listener.set_nonblocking(yes)?;
+        }
+        Ok(())
+    }
+    fn local_addr(&self) -> std::io::Result<NetAddr> {
+        self.listeners
+            .first()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "no listener"))?
+            .local_addr()
+            .map(net_addr_from_std)
+    }
+    fn local_addrs(&self) -> std::io::Result<Vec<NetAddr>> {
+        let mut out = Vec::with_capacity(self.listeners.len());
+        for listener in &self.listeners {
+            out.push(net_addr_from_std(listener.local_addr()?));
+        }
+        Ok(out)
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        self.listeners.clear();
+        Ok(())
+    }
+    fn poll_ready(&self, timeout_ms: i32) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if self.listeners.is_empty() {
+                return Ok(false);
+            }
+            let mut fds: Vec<libc::pollfd> = self
+                .listeners
+                .iter()
+                .map(|l| libc::pollfd {
+                    fd: l.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(rc > 0)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = timeout_ms;
+            Ok(false)
+        }
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            self.listeners
+                .iter()
+                .map(|l| Box::new(BorrowedFdHandle::new(l.as_raw_fd())) as Box<dyn HostHandle>)
+                .collect()
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_error(l.as_raw_fd());
+            }
+        }
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE);
+            }
+        }
+        Ok(false)
+    }
+    fn set_keepalive(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            for l in &self.listeners {
+                setsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+        }
+        Ok(())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY);
+            }
+        }
+        Ok(false)
+    }
+    fn set_nodelay(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            for l in &self.listeners {
+                setsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: i32) -> i32 {
+    let mut pfd = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn getsockopt_error(fd: std::os::fd::RawFd) -> Option<std::io::Error> {
+    let mut err: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            &mut err as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 && err != 0 {
+        Some(std::io::Error::from_raw_os_error(err))
+    } else {
+        None
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn getsockopt_bool(
+    fd: std::os::fd::RawFd,
+    level: libc::c_int,
+    optname: libc::c_int,
+) -> std::io::Result<bool> {
+    let mut val: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            level,
+            optname,
+            &mut val as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(val != 0)
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn setsockopt_bool(
+    fd: std::os::fd::RawFd,
+    level: libc::c_int,
+    optname: libc::c_int,
+    enable: bool,
+) -> std::io::Result<()> {
+    let val: libc::c_int = if enable { 1 } else { 0 };
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            &val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn sockaddr_storage(addr: &std::net::SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match addr {
+        std::net::SocketAddr::V4(a) => {
+            let sin = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in) };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = a.port().to_be();
+            sin.sin_addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(a.ip().octets()),
+            };
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+        }
+        std::net::SocketAddr::V6(a) => {
+            let sin6 = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in6) };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = a.port().to_be();
+            sin6.sin6_flowinfo = a.flowinfo();
+            sin6.sin6_addr = libc::in6_addr {
+                s6_addr: a.ip().octets(),
+            };
+            sin6.sin6_scope_id = a.scope_id();
+            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+        }
+    };
+    (ss, len)
+}
+
+#[cfg(all(feature = "std", unix))]
+fn bind_fd(fd: i32, addr: &std::net::SocketAddr) -> std::io::Result<()> {
+    let (ss, len) = sockaddr_storage(addr);
+    let rc = unsafe { libc::bind(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Resolve local bind address for `-myaddr`/`-myport`: wildcard of target's
+/// family when only myport is given; resolved myaddr in matching family.
+#[cfg(all(feature = "std", unix))]
+fn client_bind_addr(
+    target: &std::net::SocketAddr,
+    myaddr: Option<&str>,
+    myport: Option<i32>,
+) -> std::io::Result<Option<std::net::SocketAddr>> {
+    if myaddr.is_none() && myport.is_none() {
+        return Ok(None);
+    }
+    let bind_port = myport.unwrap_or(0).clamp(0, 65535) as u16;
+    let want_v4 = matches!(target, std::net::SocketAddr::V4(_));
+    if let Some(host) = myaddr {
+        let mut last = None;
+        if let Ok(it) = std::net::ToSocketAddrs::to_socket_addrs(&(host, bind_port)) {
+            for a in it {
+                if matches!(a, std::net::SocketAddr::V4(_)) == want_v4 {
+                    return Ok(Some(a));
+                }
+                last = Some(a);
+            }
+        }
+        if let Some(a) = last {
+            return Ok(Some(a));
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no address for host",
+        ));
+    }
+    Ok(Some(if want_v4 {
+        std::net::SocketAddr::from(([0, 0, 0, 0], bind_port))
+    } else {
+        std::net::SocketAddr::from(([0u16; 8], bind_port))
+    }))
+}
+
+/// unix: socket() + nonblocking connect() (EINPROGRESS starts async connect).
+#[cfg(all(feature = "std", unix))]
+fn native_async_connect(
+    host: &str,
+    port: u16,
+    opts: &NetConnectOptions,
+) -> std::io::Result<std::net::TcpStream> {
+    use std::os::fd::FromRawFd;
+    let myaddr = opts.myaddr.as_deref();
+    let myport = opts.myport;
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no address for host",
+        ));
+    }
+    let mut last_err: Option<std::io::Error> = None;
+    for addr in addrs {
+        let bind_addr = client_bind_addr(&addr, myaddr, myport)?;
+        let fd = unsafe {
+            libc::socket(
+                match addr {
+                    std::net::SocketAddr::V4(_) => libc::AF_INET,
+                    std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                },
+                libc::SOCK_STREAM | libc::SOCK_NONBLOCK,
+                0,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if let Some(ba) = &bind_addr {
+            let one: libc::c_int = 1;
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    &one as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+            if let Err(e) = bind_fd(fd, ba) {
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+        }
+        let (ss, len) = sockaddr_storage(&addr);
+        let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+        if rc < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EINPROGRESS) {
+                unsafe { libc::close(fd) };
+                last_err = Some(e);
+                continue;
+            }
+        }
+        return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no address for host")
+    }))
+}
+
+/// unix blocking client connect with explicit local bind.
+#[cfg(all(feature = "std", unix))]
+fn native_sync_connect(
+    host: &str,
+    port: u16,
+    opts: &NetConnectOptions,
+) -> std::io::Result<std::net::TcpStream> {
+    use std::os::fd::FromRawFd;
+    let myaddr = opts.myaddr.as_deref();
+    let myport = opts.myport;
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no address for host",
+        ));
+    }
+    let mut last_err: Option<std::io::Error> = None;
+    for addr in addrs {
+        let bind_addr = client_bind_addr(&addr, myaddr, myport)?;
+        let fd = unsafe {
+            libc::socket(
+                match addr {
+                    std::net::SocketAddr::V4(_) => libc::AF_INET,
+                    std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                },
+                libc::SOCK_STREAM,
+                0,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if let Some(ba) = &bind_addr {
+            let one: libc::c_int = 1;
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    &one as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+            if let Err(e) = bind_fd(fd, ba) {
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+        }
+        let (ss, len) = sockaddr_storage(&addr);
+        let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+        if rc < 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            last_err = Some(e);
+            continue;
+        }
+        return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no address for host")
+    }))
+}
+
+#[cfg(all(feature = "std", unix))]
+fn resolve_server_addrs(
+    myaddr: Option<&str>,
+    port: u16,
+) -> std::result::Result<Vec<std::net::SocketAddr>, String> {
+    use std::ffi::CString;
+    let host_c = match myaddr {
+        Some(h) if h != "*" => match CString::new(h) {
+            Ok(c) => Some(c),
+            Err(_) => return Err("couldn't open socket: invalid address".to_string()),
+        },
+        _ => None,
+    };
+    let port_c = CString::new(port.to_string()).unwrap();
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = libc::AF_UNSPEC;
+    hints.ai_socktype = libc::SOCK_STREAM;
+    hints.ai_flags = libc::AI_PASSIVE;
+    let mut list: *mut libc::addrinfo = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getaddrinfo(
+            host_c
+                .as_ref()
+                .map(|c| c.as_ptr())
+                .unwrap_or(std::ptr::null()),
+            port_c.as_ptr(),
+            &hints,
+            &mut list,
+        )
+    };
+    if rc != 0 {
+        let msg = if rc == libc::EAI_SYSTEM {
+            std::io::Error::last_os_error().to_string()
+        } else {
+            let p = unsafe { libc::gai_strerror(rc) };
+            unsafe { std::ffi::CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        return Err(format!("couldn't open socket: {}", msg));
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        let ai = unsafe { &*cur };
+        let addr = match ai.ai_family {
+            libc::AF_INET => {
+                let sin = unsafe { *(ai.ai_addr as *const libc::sockaddr_in) };
+                Some(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+                    std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
+                    u16::from_be(sin.sin_port),
+                )))
+            }
+            libc::AF_INET6 => {
+                let sin6 = unsafe { *(ai.ai_addr as *const libc::sockaddr_in6) };
+                Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                    std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )))
+            }
+            _ => None,
+        };
+        if let Some(addr) = addr {
+            out.push(addr);
+        }
+        cur = unsafe { *cur }.ai_next;
+    }
+    unsafe { libc::freeaddrinfo(list) };
+    out.sort_by_key(|a| matches!(a, std::net::SocketAddr::V6(_)) as u8);
+    Ok(out)
+}
+
+/// unix `socket -server`: one listener per address family (wildcard binds
+/// v4+v6, partial failure degrades, port 0 synchronized across families).
+#[cfg(all(feature = "std", unix))]
+fn native_listen(
+    myaddr: Option<&str>,
+    port_n: u16,
+    opts: &NetListenOptions,
+) -> Result<Box<dyn NetListener>, NetOpenError> {
+    let addrs = resolve_server_addrs(myaddr, port_n).map_err(NetOpenError::message)?;
+    const MAXRETRY: usize = 10;
+    let mut listeners: Vec<std::net::TcpListener> = Vec::new();
+    #[allow(unused_assignments)]
+    let mut worst = 0u8; // 0=LOOKUP 1=SOCKET 2=BIND 3=LISTEN
+    let mut my_errno: libc::c_int = 0;
+    for retry in 0..=MAXRETRY {
+        listeners.clear();
+        worst = 0;
+        my_errno = 0;
+        let mut chosenport: u16 = 0;
+        let mut need_retry = false;
+        for sa in &addrs {
+            let family = match sa {
+                std::net::SocketAddr::V4(_) => libc::AF_INET,
+                std::net::SocketAddr::V6(_) => libc::AF_INET6,
+            };
+            let fd = unsafe {
+                libc::socket(
+                    family,
+                    libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    0,
+                )
+            };
+            if fd < 0 {
+                if worst < 1 {
+                    worst = 1;
+                    my_errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                }
+                continue;
+            }
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if opts.reuseaddr {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            if opts.reuseport {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEPORT,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            if family == libc::AF_INET6 {
+                let v6only: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::IPPROTO_IPV6,
+                        libc::IPV6_V6ONLY,
+                        &v6only as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            let mut sa = *sa;
+            if port_n == 0 && chosenport != 0 {
+                sa.set_port(chosenport);
+            }
+            let bind_rc = unsafe {
+                {
+                    let (ss, len) = sockaddr_storage(&sa);
+                    libc::bind(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len)
+                }
+            };
+            if bind_rc < 0 {
+                let e = std::io::Error::last_os_error();
+                let raw = e.raw_os_error().unwrap_or(0);
+                if port_n == 0 && chosenport != 0 && raw == libc::EADDRINUSE && retry < MAXRETRY {
+                    unsafe { libc::close(fd) };
+                    need_retry = true;
+                    break;
+                }
+                if worst < 2 {
+                    worst = 2;
+                    my_errno = raw;
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            if port_n == 0 && chosenport == 0 {
+                let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+                let mut slen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+                if unsafe {
+                    libc::getsockname(fd, &mut ss as *mut _ as *mut libc::sockaddr, &mut slen)
+                } == 0
+                {
+                    let port_be = (ss.ss_family as libc::c_int == libc::AF_INET)
+                        .then(|| unsafe {
+                            (*(&ss as *const _ as *const libc::sockaddr_in)).sin_port
+                        })
+                        .unwrap_or(unsafe {
+                            (*(&ss as *const _ as *const libc::sockaddr_in6)).sin6_port
+                        });
+                    chosenport = u16::from_be(port_be);
+                }
+            }
+            let backlog = if opts.backlog < 0 {
+                libc::SOMAXCONN
+            } else {
+                opts.backlog
+            };
+            if unsafe { libc::listen(fd, backlog) } < 0 {
+                let e = std::io::Error::last_os_error();
+                if worst < 3 {
+                    worst = 3;
+                    my_errno = e.raw_os_error().unwrap_or(0);
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            let listener = unsafe {
+                use std::os::fd::FromRawFd;
+                std::net::TcpListener::from_raw_fd(fd)
+            };
+            listeners.push(listener);
+        }
+        if !need_retry {
+            break;
+        }
+    }
+    if listeners.is_empty() {
+        return Err(NetOpenError::os(std::io::Error::from_raw_os_error(
+            my_errno,
+        )));
+    }
+    Ok(Box::new(NativeNetListener { listeners }))
+}
+
+/// 把继承的 std fd 包装为已连接流（Tcl_MakeFileChannel 的 AF_INET/AF_INET6
+/// 判定；非 inet socket 返回 None）。只在 unix + std 提供。
+#[cfg(all(unix, feature = "net"))]
+pub(crate) fn wrap_std_inet_stream(fd: std::os::fd::RawFd) -> Option<Box<dyn NetStream>> {
+    use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd};
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return None;
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+        return None;
+    }
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    if unsafe {
+        libc::getsockname(
+            fd,
+            std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr,
+            &mut len,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let family = ss.ss_family as i32;
+    if family != libc::AF_INET && family != libc::AF_INET6 {
+        return None;
+    }
+    let dup = (unsafe { BorrowedFd::borrow_raw(fd) })
+        .try_clone_to_owned()
+        .ok()?;
+    let raw = dup.into_raw_fd();
+    let stream = unsafe { std::net::TcpStream::from_raw_fd(raw) };
+    Some(Box::new(NativeNetStream::connected(stream)))
 }
 
 // ---------------------------------------------------------------------------
@@ -779,31 +2759,27 @@ impl HostHttp for NullHttp {
 mod job_state_tests {
     use super::*;
 
-    macro_rules! one {
-        ($name:ident, $($body:tt)*) => {
-            #[test]
-            fn $name() { $($body)* }
-        };
-    }
-
-    one!(terminal_and_exit_codes,
+    #[test]
+    fn terminal_and_exit_codes() {
         assert!(!JobState::Running.is_terminal());
         assert!(!JobState::StopRequested.is_terminal());
         assert!(!JobState::Stopped.is_terminal());
         assert!(JobState::Exited(0).is_terminal());
         assert!(JobState::Killed.is_terminal());
+
         assert_eq!(JobState::Exited(7).exit_code(), Some(7));
         assert_eq!(JobState::Killed.exit_code(), Some(137));
         assert_eq!(JobState::Stopped.exit_code(), None);
-    );
+    }
 
-    one!(stable_labels,
+    #[test]
+    fn stable_labels() {
         assert_eq!(JobState::Running.label(), "running");
         assert_eq!(JobState::StopRequested.label(), "stopping");
         assert_eq!(JobState::Stopped.label(), "stopped");
         assert_eq!(JobState::Exited(3).label(), "exited");
         assert_eq!(JobState::Killed.label(), "killed");
-    );
+    }
 
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -820,10 +2796,8 @@ mod job_state_tests {
     }
 
     impl HostFd for PipeEnd {
-        method_rows! {
-            fn as_any(&self) -> &dyn std::any::Any { self }
-            fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> { Ok(()) }
-            fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(PipeEnd { state: self.state.clone(), writer: self.writer })) }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError> {
             if self.writer {
@@ -858,6 +2832,15 @@ mod job_state_tests {
             self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
             Ok(())
         }
+        fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn dup(&self) -> Result<Box<dyn HostFd>, String> {
+            Ok(Box::new(PipeEnd {
+                state: self.state.clone(),
+                writer: self.writer,
+            }))
+        }
     }
 
     fn pipe_pair() -> (PipeEnd, PipeEnd) {
@@ -879,9 +2862,11 @@ mod job_state_tests {
     }
 
     impl HostProcess for MockProcess {
-        method_rows! {
-            fn id(&self) -> JobId { 7 }
-            fn state(&mut self) -> Result<JobState, String> { Ok(self.state) }
+        fn id(&self) -> JobId {
+            7
+        }
+        fn state(&mut self) -> Result<JobState, String> {
+            Ok(self.state)
         }
         fn stop(&mut self) -> Result<(), String> {
             if self.state == JobState::Running {
@@ -895,13 +2880,15 @@ mod job_state_tests {
             }
             Ok(())
         }
+        fn wait(&mut self) -> Result<Option<i32>, String> {
+            Ok(self.state.exit_code())
+        }
         fn kill(&mut self) -> Result<(), String> {
             self.state = JobState::Killed;
             Ok(())
         }
-        method_rows! {
-            fn wait(&mut self) -> Result<Option<i32>, String> { Ok(self.state.exit_code()) }
-            fn poll(&mut self, _timeout_ms: u64) -> Result<(), String> { Ok(()) }
+        fn poll(&mut self, _timeout_ms: u64) -> Result<(), String> {
+            Ok(())
         }
     }
 
@@ -918,15 +2905,14 @@ mod job_state_tests {
             mut fds: Vec<Option<Box<dyn HostFd>>>,
             _env: &[(String, String)],
         ) -> Result<Box<dyn HostProcess>, String> {
-            let take = |fds: &mut Vec<Option<Box<dyn HostFd>>>, i: usize, what: &str| {
-                fds.get_mut(i)
-                    .and_then(Option::take)
-                    .ok_or_else(|| format!("mock requires fd {what}"))
+            let Some(mut out) = fds.get_mut(1).and_then(Option::take) else {
+                return Err("mock requires fd 1".into());
             };
-            let mut out = take(&mut fds, 1, "1")?;
             out.write(&self.stdout).map_err(|e| format!("{e:?}"))?;
             out.close()?;
-            let mut err = take(&mut fds, 2, "2")?;
+            let Some(mut err) = fds.get_mut(2).and_then(Option::take) else {
+                return Err("mock requires fd 2".into());
+            };
             err.write(&self.stderr).map_err(|e| format!("{e:?}"))?;
             err.close()?;
             Ok(Box::new(MockProcess {
@@ -940,23 +2926,594 @@ mod job_state_tests {
         }
     }
 
-    one!(null_and_bytes_fd_are_unified,
+    #[test]
+    fn null_and_bytes_fd_are_unified() {
         let mut b = BytesFd::new(b"abc".to_vec());
         let mut buf = [0u8; 8];
         assert_eq!(b.read(&mut buf).unwrap(), 3);
         assert_eq!(&buf[..3], b"abc");
         assert_eq!(b.read(&mut buf).unwrap(), 0);
+
         let mut n = NullFd;
         assert_eq!(n.read(&mut buf).unwrap(), 0);
         assert_eq!(n.write(b"discard").unwrap(), 7);
         assert!(n.dup().is_ok());
-    );
+    }
 
-    one!(exec_collect_uses_fd_0_1_2_only,
-        let host = MockHost { stdout: b"out\n".to_vec(), stderr: b"err\n".to_vec(), code: 3 };
+    #[test]
+    fn exec_collect_uses_fd_0_1_2_only() {
+        let host = MockHost {
+            stdout: b"out\n".to_vec(),
+            stderr: b"err\n".to_vec(),
+            code: 3,
+        };
         let out = exec_collect(&host, ExecCommand::new("mock", vec![]), b"", &[], 1000).unwrap();
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
         assert_eq!(out.code, 3);
-    );
+    }
+}
+
+#[cfg(test)]
+mod vfs_tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MockState {
+        files: BTreeMap<String, Vec<u8>>,
+        dirs: BTreeSet<String>,
+        cwd: String,
+    }
+
+    #[derive(Clone)]
+    struct MockVfs {
+        state: Arc<Mutex<MockState>>,
+    }
+
+    struct MockFile {
+        state: Arc<Mutex<MockState>>,
+        path: String,
+        pos: usize,
+        readable: bool,
+        writable: bool,
+        append: bool,
+    }
+
+    impl MockVfs {
+        fn new() -> Self {
+            let mut st = MockState::default();
+            st.dirs.insert("/".to_string());
+            st.cwd = "/".to_string();
+            Self {
+                state: Arc::new(Mutex::new(st)),
+            }
+        }
+        fn norm(st: &MockState, path: &str) -> String {
+            let raw = if path.starts_with('/') {
+                path.to_string()
+            } else if st.cwd == "/" {
+                format!("/{}", path)
+            } else {
+                format!("{}/{}", st.cwd.trim_end_matches('/'), path)
+            };
+            let mut out: Vec<&str> = Vec::new();
+            for c in raw.split('/') {
+                match c {
+                    "" | "." => {}
+                    ".." => {
+                        out.pop();
+                    }
+                    x => out.push(x),
+                }
+            }
+            format!("/{}", out.join("/"))
+        }
+    }
+
+    impl HostFs for MockVfs {
+        fn open(
+            &self,
+            path: &str,
+            _mode: &str,
+            spec: &VfsOpenSpec,
+            _permissions: u32,
+        ) -> std::io::Result<Box<dyn VfsFile>> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "is a directory",
+                ));
+            }
+            if !st.files.contains_key(&p) {
+                if spec.exclusive && spec.create {
+                    // exclusive + absent: create below
+                } else if !spec.create {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such file",
+                    ));
+                }
+            } else if spec.exclusive && spec.create {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "file exists",
+                ));
+            }
+            if spec.create && !st.files.contains_key(&p) {
+                st.files.insert(p.clone(), Vec::new());
+            }
+            if spec.truncate {
+                if let Some(v) = st.files.get_mut(&p) {
+                    v.clear();
+                }
+            }
+            Ok(Box::new(MockFile {
+                state: Arc::clone(&self.state),
+                path: p,
+                pos: 0,
+                readable: spec.read,
+                writable: spec.write,
+                append: spec.append,
+            }))
+        }
+        fn exists(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files.contains_key(&p) || st.dirs.contains(&p)
+        }
+        fn is_file(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files.contains_key(&p)
+        }
+        fn is_dir(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.dirs.contains(&p)
+        }
+        fn size(&self, path: &str) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files
+                .get(&p)
+                .map(|v| v.len() as u64)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+        }
+        fn mtime(&self, _path: &str) -> std::io::Result<i64> {
+            Ok(0)
+        }
+        fn atime(&self, _path: &str) -> std::io::Result<i64> {
+            Ok(0)
+        }
+        fn readable(&self, path: &str) -> bool {
+            self.exists(path)
+        }
+        fn writable(&self, path: &str) -> bool {
+            self.exists(path)
+        }
+        fn executable(&self, _path: &str) -> bool {
+            false
+        }
+        fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "file exists",
+                ));
+            }
+            if !all {
+                let parent = std::path::Path::new(&p)
+                    .parent()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "/".to_string());
+                if parent != "/" && !st.dirs.contains(&parent) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such file",
+                    ));
+                }
+            } else {
+                let mut cur = String::new();
+                for seg in p.split('/').filter(|s| !s.is_empty()) {
+                    cur.push('/');
+                    cur.push_str(seg);
+                    st.dirs.insert(cur.clone());
+                }
+            }
+            st.dirs.insert(p);
+            Ok(())
+        }
+        fn delete(&self, path: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.files.remove(&p).is_some() {
+                return Ok(());
+            }
+            if st.dirs.remove(&p) {
+                return Ok(());
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such file",
+            ))
+        }
+        fn rename(&self, src: &str, dst: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let s = Self::norm(&st, src);
+            let d = Self::norm(&st, dst);
+            let v = st
+                .files
+                .remove(&s)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
+            st.files.insert(d, v);
+            Ok(())
+        }
+        fn copy(&self, src: &str, dst: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let s = Self::norm(&st, src);
+            let d = Self::norm(&st, dst);
+            let v =
+                st.files.get(&s).cloned().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")
+                })?;
+            st.files.insert(d, v);
+            Ok(())
+        }
+        fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if !st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ));
+            }
+            let prefix = if p == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", p)
+            };
+            let mut out = Vec::new();
+            for k in st.files.keys().chain(st.dirs.iter()) {
+                if let Some(rest) = k.strip_prefix(&prefix) {
+                    if !rest.is_empty() {
+                        let first = rest.split('/').next().unwrap_or(rest);
+                        if !out.iter().any(|x| x == first) {
+                            out.push(first.to_string());
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn pwd(&self) -> String {
+            self.state.lock().unwrap().cwd.clone()
+        }
+        fn cd(&self, path: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if !st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ));
+            }
+            st.cwd = p;
+            Ok(())
+        }
+        fn read_file(&self, path: &str) -> std::io::Result<String> {
+            let b = self.read_file_bytes(path)?;
+            String::from_utf8(b)
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not utf8"))
+        }
+        fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files
+                .get(&p)
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+        }
+        fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
+            Ok(format!("/tmp/{prefix}1"))
+        }
+        fn stat_full(&self, path: &str, _follow: bool) -> std::io::Result<FsStat> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if let Some(v) = st.files.get(&p) {
+                Ok(FsStat {
+                    size: v.len() as i64,
+                    is_file: true,
+                    readable: true,
+                    writable: true,
+                    ..Default::default()
+                })
+            } else if st.dirs.contains(&p) {
+                Ok(FsStat {
+                    is_dir: true,
+                    readable: true,
+                    writable: true,
+                    ..Default::default()
+                })
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ))
+            }
+        }
+        fn set_times(
+            &self,
+            _path: &str,
+            _atime: Option<i64>,
+            _mtime: Option<i64>,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn read_link(&self, _path: &str) -> std::io::Result<String> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no symlinks",
+            ))
+        }
+        fn temp_dir(&self) -> String {
+            "/tmp".to_string()
+        }
+        fn mkdir_mode(&self, path: &str, _mode: u32) -> std::io::Result<()> {
+            self.mkdir(path, false)
+        }
+    }
+
+    impl VfsFile for MockFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.readable {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "not readable",
+                ));
+            }
+            let st = self.state.lock().unwrap();
+            let data = match st.files.get(&self.path) {
+                Some(v) => v,
+                None => return Ok(0),
+            };
+            if self.pos >= data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(data.len() - self.pos);
+            buf[..n].copy_from_slice(&data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.writable {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "not writable",
+                ));
+            }
+            let mut st = self.state.lock().unwrap();
+            let data = st.files.entry(self.path.clone()).or_default();
+            if self.append {
+                self.pos = data.len();
+            }
+            if self.pos > data.len() {
+                data.resize(self.pos, 0);
+            }
+            if self.pos == data.len() {
+                data.extend_from_slice(buf);
+            } else {
+                let end = (self.pos + buf.len()).min(data.len());
+                data[self.pos..end].copy_from_slice(&buf[..end - self.pos]);
+                if self.pos + buf.len() > data.len() {
+                    data.extend_from_slice(&buf[end - self.pos..]);
+                }
+            }
+            self.pos += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            let len = st
+                .files
+                .get(&self.path)
+                .map(|v| v.len() as i64)
+                .unwrap_or(0);
+            let next = match whence {
+                std::io::SeekFrom::Start(p) => p as i64,
+                std::io::SeekFrom::Current(o) => self.pos as i64 + o,
+                std::io::SeekFrom::End(o) => len + o,
+            };
+            if next < 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "negative seek",
+                ));
+            }
+            self.pos = next as usize;
+            Ok(self.pos as u64)
+        }
+        fn tell(&mut self) -> std::io::Result<u64> {
+            Ok(self.pos as u64)
+        }
+        fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = st.files.get_mut(&self.path) {
+                v.resize(len as usize, 0);
+            }
+            Ok(())
+        }
+        fn size(&self) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            Ok(st
+                .files
+                .get(&self.path)
+                .map(|v| v.len() as u64)
+                .unwrap_or(0))
+        }
+    }
+
+    #[test]
+    fn commands_use_injected_vfs_and_child_shares_it() {
+        let vfs = MockVfs::new();
+        let mut interp = crate::Interp::new_with_host_fs(Box::new(vfs));
+        let r = interp
+            .eval(
+                r#"
+            file mkdir /data
+            set f [open /data/x w]
+            puts -nonewline $f hello
+            close $f
+            set g [open /data/x r]
+            set s [read $g]
+            close $g
+            list [file exists /data/x] [file size /data/x] $s [file isdirectory /data]
+            "#,
+            )
+            .expect("mock vfs eval");
+        assert_eq!(r.as_str(), "1 5 hello 1");
+        // Sub-interpreter shares the parent's HostFs handle.
+        interp.eval("interp create child").expect("create child");
+        interp
+            .eval("child eval {file mkdir /childdir}")
+            .expect("child mkdir");
+        assert_eq!(
+            interp.eval("file isdirectory /childdir").unwrap().as_str(),
+            "1"
+        );
+        assert_eq!(interp.eval("pwd").unwrap().as_str(), "/");
+        interp.eval("child eval {cd /data}").expect("child cd");
+        assert_eq!(interp.eval("pwd").unwrap().as_str(), "/data");
+    }
+
+    #[test]
+    fn native_vfs_cwd_is_per_instance() {
+        let a = NativeFs::new();
+        let b = NativeFs::new();
+        let tmp = std::env::temp_dir();
+        let orig_b = b.pwd();
+        a.cd(&tmp.to_string_lossy()).expect("cd temp");
+        assert_eq!(
+            a.pwd(),
+            std::fs::canonicalize(&tmp).unwrap().to_string_lossy()
+        );
+        assert_eq!(b.pwd(), orig_b);
+    }
+}
+
+#[cfg(all(test, feature = "net"))]
+mod net_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct MockNet {
+        connects: Arc<std::sync::Mutex<Vec<(String, u16)>>>,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    struct MockStream {
+        data: Vec<u8>,
+        pos: usize,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl NetStream for MockStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn shutdown(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn set_nonblocking(&mut self, _yes: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn peer_addr(&self) -> std::io::Result<NetAddr> {
+            Ok(NetAddr::numeric("127.0.0.9", 5555))
+        }
+        fn local_addr(&self) -> std::io::Result<NetAddr> {
+            Ok(NetAddr::numeric("127.0.0.1", 1234))
+        }
+        fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl HostNet for MockNet {
+        fn connect(
+            &self,
+            host: &str,
+            port: u16,
+            _opts: &NetConnectOptions,
+        ) -> Result<Box<dyn NetStream>, NetOpenError> {
+            self.connects.lock().unwrap().push((host.to_string(), port));
+            Ok(Box::new(MockStream {
+                data: b"hello\n".to_vec(),
+                pos: 0,
+                written: Arc::clone(&self.written),
+            }))
+        }
+        fn listen(
+            &self,
+            _host: Option<&str>,
+            _port: u16,
+            _opts: &NetListenOptions,
+        ) -> Result<Box<dyn NetListener>, NetOpenError> {
+            Err(NetOpenError::message("mock listen unsupported"))
+        }
+    }
+
+    #[test]
+    fn socket_commands_use_injected_net_and_child_shares_it() {
+        let connects = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let net = MockNet {
+            connects: Arc::clone(&connects),
+            written: Arc::clone(&written),
+        };
+        let mut interp =
+            crate::Interp::new_with_host_fs_and_net(Box::new(NativeFs::new()), Box::new(net));
+        let r = interp
+            .eval(
+                r#"
+            set s [socket mock 1234]
+            set line [gets $s]
+            puts -nonewline $s pong
+            flush $s
+            set peer [fconfigure $s -peername]
+            list $line $peer
+            "#,
+            )
+            .expect("mock net eval");
+        assert_eq!(r.as_str(), "hello {127.0.0.9 127.0.0.9 5555}");
+        assert_eq!(&written.lock().unwrap()[..], b"pong");
+        assert_eq!(&connects.lock().unwrap()[..], &[("mock".to_string(), 1234)]);
+        interp.eval("interp create child").expect("create child");
+        let r = interp
+            .eval("child eval {set s [socket mock 1234]; gets $s}")
+            .expect("child mock socket");
+        assert_eq!(r.as_str(), "hello");
+        assert_eq!(connects.lock().unwrap().len(), 2);
+    }
 }

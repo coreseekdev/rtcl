@@ -106,7 +106,7 @@ fn_block! {
             interp.tier1_epoch,
             &shadows,
             &mathop_folds,
-            !interp.trace.exec_traces.is_empty(),
+            !interp.debug.exec_traces.is_empty(),
             stale.cl_locs.clone(),
             depth,
             interp.raw_strings,
@@ -1138,10 +1138,10 @@ fn_block! {
             && interp.frames.is_empty()
             && interp.syms.borrow().get(interp.current_namespace) == "::"
             && interp.interactive_link.is_none()
-            && interp.trace.n_trace_hosts == 0
+            && interp.debug.n_trace_hosts == 0
             // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
             // 降级名路径，与变量 trace 宿主同一守卫面。
-            && interp.trace.exec_traces.is_empty()
+            && interp.debug.exec_traces.is_empty()
             // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
             && interp.var_arena.root().link_count() == 0;
         if top_active {
@@ -1527,8 +1527,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // 此处兜残局）→ flush + 永久降级（ts 写绕过 trace 触发不可
         // 接受）。
         if interp.top_slots.is_some() {
-            if interp.trace.n_trace_hosts != 0
-                || !interp.trace.exec_traces.is_empty()
+            if interp.debug.n_trace_hosts != 0
+                || !interp.debug.exec_traces.is_empty()
                 || interp.var_arena.root().link_count() != 0
             {
                 interp.top_flush();
@@ -2931,7 +2931,7 @@ fn_block! {
         }
         st.cur_site = site_idx as usize;
         st.pending_site = site_idx as usize;
-        if interp.trace.n_trace_hosts != 0 {
+        if interp.debug.n_trace_hosts != 0 {
             sync_interp_site(interp, code, st);
         }
         Ok(())
@@ -3350,7 +3350,7 @@ fn lookup_cmd_site(
 
 /// Backfill the call-site token from the resolution `full` just cached.
 fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
-    if !interp.trace.exec_traces.is_empty() {
+    if !interp.debug.exec_traces.is_empty() {
         return;
     }
     let Some(target) = interp.cmd_cache_get(name) else {
@@ -3390,7 +3390,7 @@ fn dispatch_site(
     crate::interp::dbgtrace::event("dispatch", "");
     interp.charge_step()?;
     let pc = (st.pc - 1) as u32;
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         let name = st.scratch.first().map(|v| v.as_str()).unwrap_or("");
         if let Some((hit, site_def, site_ens_def)) = lookup_cmd_site(interp, st, pc, name) {
             match hit {
@@ -3444,7 +3444,7 @@ fn dispatch_site(
 /// keyed by the invoked name, a strictly stronger identity check than
 /// the `CmdId` string match it replaced.
 fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         if let Some(super::ResolvedCmd::Builtin(f)) = interp.cmd_cache_get(args[0].as_str()) {
             return invoke_builtin_dispatch(interp, args[0].as_str(), args, f, false);
         }
@@ -3859,7 +3859,7 @@ impl Interp {
             && !self.raw_strings
             && !vm_diag_mode()
             && self.tier1_epoch == 0
-            && self.trace.exec_traces.is_empty()
+            && self.debug.exec_traces.is_empty()
             && !super::boot_snapshot::jit_precompile_hook_registered()
     }
 

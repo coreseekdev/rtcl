@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build rtcl-wasm for the web: cargo -> wasm32 + wasm-bindgen JS bindings.
-# Usage: ./build.sh [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world]
+# Usage: ./build.sh [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world] [--compiler]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -11,6 +11,7 @@ CORE_TRACK=0
 JIT_TRACK=0
 WASI_TRACK=0
 WORLD_TRACK=0
+COMPILER_TRACK=0
 FAST_TRACK=0
 for arg in "$@"; do
     case "$arg" in
@@ -21,7 +22,8 @@ for arg in "$@"; do
         --jit) JIT_TRACK=1 ;;
         --wasi) WASI_TRACK=1 ;;
         --world) WORLD_TRACK=1 ;;
-        *) echo "usage: $0 [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world]" >&2; exit 2 ;;
+        --compiler) COMPILER_TRACK=1 ;;
+        *) echo "usage: $0 [--dev] [--fast] [--size] [--core] [--jit] [--wasi] [--world] [--compiler]" >&2; exit 2 ;;
     esac
 done
 if [[ $FAST_TRACK == 1 && -z "${WASM_NO_OPT:-}" ]]; then
@@ -179,5 +181,17 @@ if [[ $WORLD_TRACK == 1 ]]; then
     done
     echo "world artifacts:"
     "$PKG_TOOL" inspect pkg/rtcl_stdlib.zip | sed 's/^/  /'
+fi
+
+# ── compiler 轨（specs/WASM-COMPILER-MODULE-2026-12.md）──────────────────
+# 独立构建的 Tcl → wasm 编译器可选模块：独立 workspace/crate（不依赖
+# engine/stdlib/JS bindings），零导入数值 envelope ABI，Binaryen -Oz +
+# 严格体积预算。本轨只是把独立构建产物放入同一个 pkg/ 便于交付。
+if [[ $COMPILER_TRACK == 1 ]]; then
+    echo "── compiler 轨：独立 Tcl → wasm 编译器模块 ──"
+    mkdir -p pkg
+    bash ../rtcl-compiler-module/build.sh \
+        --out "$PWD/pkg/rtcl_compiler.wasm" \
+        --zip "$PWD/pkg/rtcl_compiler.zip" | sed 's/^/  /'
 fi
 echo "pkg/ generated: $(ls pkg | tr '\n' ' ')"

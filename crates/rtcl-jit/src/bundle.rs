@@ -846,7 +846,7 @@ fn emit_fast_dispatch(fast_indices: &[Option<u32>]) -> Function {
 
 /// Encode a standard wasm `name` custom-section payload containing a
 /// function-names subsection (id 1): `func_index -> name`.
-fn encode_name_function_subsection(names: &[(u32, String)]) -> Vec<u8> {
+pub(crate) fn encode_name_function_subsection(names: &[(u32, String)]) -> Vec<u8> {
     let mut sorted: Vec<(u32, String)> = names.to_vec();
     sorted.sort_by_key(|(i, _)| *i);
     sorted.dedup_by_key(|(i, _)| *i);
@@ -878,7 +878,7 @@ fn put_uleb(out: &mut Vec<u8>, mut v: u32) {
     }
 }
 
-fn debug_escape(s: &str) -> String {
+pub(crate) fn debug_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -892,7 +892,7 @@ fn debug_escape(s: &str) -> String {
     out
 }
 
-fn line_range(bc: &ByteCode) -> (Option<u32>, Option<u32>) {
+pub(crate) fn line_range(bc: &ByteCode) -> (Option<u32>, Option<u32>) {
     let n = bc.ops().len();
     let mut min = u32::MAX;
     let mut max = 0u32;
@@ -910,7 +910,12 @@ fn line_range(bc: &ByteCode) -> (Option<u32>, Option<u32>) {
     }
 }
 
-fn push_debug_sites(out: &mut String, entry_name: &str, bc: &ByteCode, budget: &mut usize) {
+pub(crate) fn push_debug_sites(
+    out: &mut String,
+    entry_name: &str,
+    bc: &ByteCode,
+    budget: &mut usize,
+) {
     for site in &bc.sites {
         if *budget == 0 {
             break;
@@ -932,6 +937,29 @@ fn push_debug_sites(out: &mut String, entry_name: &str, bc: &ByteCode, budget: &
         ));
         *budget -= 1;
     }
+}
+
+/// `rtcl.debug v1` text for a standalone top-level script module (single
+/// `run()` unit; used by `assemble` when cfg.debug_info is set).
+pub(crate) fn build_script_debug_text(name: &str, bc: &ByteCode) -> String {
+    let mut out = String::new();
+    out.push_str("rtcl.debug v1\n");
+    out.push_str(&format!("module={}\n", debug_escape(name)));
+    out.push_str("kind=script\n");
+    out.push_str(&format!("abi=0x{:08x}\n", abi::ABI_VERSION));
+    out.push_str("profile=debug\n");
+    let (line, line_end) = line_range(bc);
+    out.push_str(&format!(
+        "entry kind=top name={} export=run export_fast=- source=- line={} line_end={}\n",
+        debug_escape(name),
+        line.map(|l| l.to_string()).unwrap_or_else(|| "-".into()),
+        line_end
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "-".into()),
+    ));
+    let mut site_budget = 2048usize;
+    push_debug_sites(&mut out, name, bc, &mut site_budget);
+    out
 }
 
 /// `rtcl.debug v1` text custom section consumed by `rtcl-pkg debug-info`

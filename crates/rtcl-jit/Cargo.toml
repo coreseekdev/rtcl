@@ -69,7 +69,12 @@ required-features = ["aot", "jit-exec", "jit-native"]
 default = []
 # AOT 产物线（towasm）：fn|module|app 独立 .wasm 编译 + wasmparser
 # 校验 + ABI 契约清单。纯编译，native 宿主即可产出。
-aot = ["dep:wasmparser", "dep:rtcl-parser"]
+# aot-core 只带 Tcl parser + emitter（不含 wasmparser 校验器/字节
+# 解析），供独立的 wasm 编译器模块（rtcl-compiler-module）使用：
+# 编译器自身作为 wasm 模块交付时体积受限，校验/清单解析留在 native
+# towasm 轨。
+aot-core = ["dep:rtcl-parser"]
+aot = ["aot-core", "dep:wasmparser"]
 jit-wasm = ["dep:js-sys", "dep:wasm-bindgen"]
 # Unkernel-style Wasm-in-Wasm runtime (direct __indirect_function_table stub
 # pool + CostOracle + fn/module/app bundler + bare extern "C" ABI v2 bridge).

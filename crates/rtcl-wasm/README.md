@@ -132,3 +132,16 @@ a cached template.  Reproducible startup/runtime/world benchmark:
 `specs/WASM-PERF-2026-12.md`.
 
 Tests: `node test-world.mjs` (plus existing `node test.js`).
+
+## Optional Tcl -> wasm compiler module (`--compiler`)
+
+`crates/rtcl-compiler-module` is an independent zero-import wasm module that
+compiles Tcl source to `.wasm` artifacts (`script` / `fn` / `module` / `app`)
+without the engine, stdlib, or any JS bindings inside it.  It uses the same
+numeric module envelope ABI and emits a deterministic `rtcl-package v1`
+optional module package (`pkg/rtcl_compiler.wasm` + `pkg/rtcl_compiler.zip`).
+Its build is independent (`cd crates/rtcl-compiler-module && ./build.sh`,
+strict 350 KB size budget with Binaryen `-Oz`); `./build.sh --compiler` in
+this crate only copies the independent artifacts into `pkg/`.  JS loader:
+`crates/rtcl-compiler-module/js/compiler.js`.  Design/metrics:
+`specs/WASM-COMPILER-MODULE-2026-12.md`.

@@ -3551,3 +3551,27 @@ Node v22.23.2，release 引擎 3,579,644 B，共享机 load ~20–33，启动/�
   test-worker 3/3、crash-wasm 52/52；`rtcl-pkg verify` OK；
   `./build.sh --world` 与 `--fast --world` 均成功；perf-lint report rc=0
   （policy ack：沿用上一提交的 rtcl-world excluded 登记）。
+
+## 独立可选 Tcl → wasm 编译器 wasm 模块（feat/wasm-world @ 2026-12-17）
+
+设计/复跑见 `specs/WASM-COMPILER-MODULE-2026-12.md`；独立 crate
+`crates/rtcl-compiler-module`（零 imports、数值 envelope ABI、仅依赖
+`rtcl-jit/aot-core`）。
+
+- **体积**：raw 352,789 B → wasm-opt -Oz **297,298 B** / gzip 127,848 B；
+  严格预算 300,000 B（超限构建失败）。对照全量 `aot`（含 wasmparser 校验+
+  清单解析）965,184 → 817,499 B：**−63.6%**（2.75× 更小）；零 imports。
+- **编译延迟**（`bench/scripts/compiler_perf.mjs`，Node v22.23.2，warm
+  median）：script_loop 0.33 ms / 2,101 B、fn_fib 0.42 ms / 4,481 B、
+  module_math 0.60 ms / 6,682 B、app_demo 0.21 ms / 2,760 B（均
+  `WebAssembly.validate` 通过；first 首次惰性成本 0.4–11.4 ms）。
+- **走通证据**：wasm 编译器模块输出字节与 native `aot-core` 逐字节相同
+  （金哈希 script `a130fe53fb016db4`、fn `0d0c087965e4c9f5`、app
+  `8f9b7bb5e5b0aa8c`）；`towasm_roundtrip` 新增测试在 wasmi + wasmtime
+  执行同一份字节并断言 `__tw_probe=42`（8/8）；调试 `debug` 对四 unit
+  发射 `rtcl.debug`（script 路径本次补齐）。可选包
+  `pkg/rtcl_compiler.zip`（rtcl-package v1，module_id=compiler，4 命令）
+  `rtcl-pkg verify` OK。
+- **门禁**：`crates/rtcl-compiler-module/test.mjs` 44/44；
+  `cargo test -p rtcl-jit --features "aot,jit-exec,jit-native" --test
+  towasm_roundtrip` 8/8；`build.sh --compiler` 成功。

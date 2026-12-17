@@ -52,7 +52,6 @@ pub(crate) mod dbgtrace;
 pub(crate) mod debug;
 pub(crate) mod object_system;
 pub(crate) mod runtime;
-pub(crate) mod runtime_modules;
 pub(crate) mod tclhash;
 pub(crate) mod tip280;
 pub(crate) mod vararena;
@@ -917,8 +916,6 @@ pub struct Interp {
     /// 解释器树共享运行时（OO 计数器 + 启动蓝图模板；子解释器由
     /// `Interp::fork_child` 复用，不重放标准库脚本）。
     pub(crate) shared: Rc<runtime::RuntimeShared>,
-    /// 通用运行时模块注册表与动态服务表（模块按需装载；核心不含模块语义）。
-    pub(crate) runtime_modules: runtime_modules::RuntimeModuleState,
     /// Command-name resolution cache (tclsh's resolved-command tokens):
     /// outer key = the namespace the resolution ran in, inner key = the
     /// invocation name as written.  Both levels probe with `&str`, so a
@@ -1492,7 +1489,6 @@ impl Interp {
             sub: components::ChildInterpState::default(),
             host: components::HostServices::default(),
             shared,
-            runtime_modules: runtime_modules::RuntimeModuleState::default(),
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
             ns: components::NsState::default(),

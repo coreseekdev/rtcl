@@ -22,7 +22,6 @@ use std::rc::Rc;
 /// `package` 命令族的注册面（勘定报告批次 A，2026-12-14 自 Interp 迁入）。
 /// 六字段一体（同一 `#[cfg(feature = "package")]` 门、同一命令文件
 /// 读写面——耦合族清单第 6 条）。
-#[cfg(feature = "package")]
 #[derive(Clone)]
 pub struct PackageState {
     /// Package registry: name → version string.
@@ -54,7 +53,6 @@ pub struct PackageState {
     pub package_aliases: HashMap<String, String>,
 }
 
-#[cfg(feature = "package")]
 impl Default for PackageState {
     fn default() -> Self {
         Self {

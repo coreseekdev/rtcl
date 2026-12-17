@@ -1005,7 +1005,6 @@ pub struct Interp {
     /// `package` 命令族注册面（P2 批次 A 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；六字段一体迁入
     /// [`components::PackageState`]，字段文档随迁）。
-    #[cfg(feature = "package")]
     pub pkg: components::PackageState,
     /// Current namespace ("::") at the global level.  `Rc<str>` — a proc
     /// call swaps this to the definition namespace and back, and the swap
@@ -1539,7 +1538,6 @@ impl Interp {
             in_locals_unit: false,
             limits: components::LimitState::new(default_max_call_depth()),
             result: Value::empty(),
-            #[cfg(feature = "package")]
             pkg: components::PackageState::default(),
             current_namespace: syms.intern("::"),
             cmd_lookup_ns: None,

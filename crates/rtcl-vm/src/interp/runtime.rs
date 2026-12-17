@@ -87,7 +87,6 @@ pub struct BootBlueprint {
     ns_new_order: Vec<String>,
     ns_unknown_delta: Vec<(String, String)>,
     ns_command_path_delta: Vec<(String, Vec<String>)>,
-    #[cfg(feature = "package")]
     pkg: crate::interp::components::PackageState,
     var_arena: VarArena,
     arrays_env_only: bool,
@@ -137,7 +136,6 @@ impl BootBlueprint {
             ns_new_order,
             ns_unknown_delta,
             ns_command_path_delta,
-            #[cfg(feature = "package")]
             pkg: interp.pkg.clone(),
             var_arena: interp.var_arena.clone(),
             arrays_env_only: interp.arrays_env_only,
@@ -175,7 +173,6 @@ impl BootBlueprint {
             interp.ns.ns_command_path.insert(k.clone(), v.clone());
         }
 
-        #[cfg(feature = "package")]
         {
             let prefer = interp.pkg.package_prefer.clone();
             interp.pkg = self.pkg.clone();

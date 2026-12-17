@@ -9,6 +9,12 @@ keywords = ["tcl", "tcloo", "runtime-module"]
 [dependencies]
 # Stay wasm-friendly: no OS/net/env/exec features; package provides the
 # package registry + file/std strata TclOO's `interp.pkg` and host seam use.
-rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "io", "file", "package", "dynmod"] }
+rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "io", "file", "dynmod"] }
 perf-guard.workspace = true
 rtcl-parser.workspace = true
+
+[dev-dependencies]
+# 测试面用到 Tcl `package require`（包装载语义验证）——`package` 命令本身
+# 是 feature 门控项，正常/独立模块构建不启用（避免把 cmd_package 拉进
+# 引擎/侧模块）；仅测试目标合并该特性。
+rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "io", "file", "package", "dynmod"] }

@@ -4729,6 +4729,7 @@ dependencies = [
  "js-sys",
  "rtcl-core",
  "rtcl-jit",
+ "rtcl-oo",
  "rtcl-parser",
  "rtcl-vm",
  "rtcl-world",

@@ -8,6 +8,8 @@ description = "WASM bindings for rtcl Tcl interpreter"
 [dependencies]
 rtcl-core = { path = "../rtcl-core", default-features = false, features = ["std"] }
 rtcl-parser = { path = "../rtcl-parser" }
+# Runtime module: TclOO（默认 std-track 静态装入；--core 不含 = 核心最小面）。
+rtcl-oo = { path = "../rtcl-oo", optional = true }
 # World-state snapshots for the wasm world runtime (specs/WASM-WORLD-2026-12.md):
 # portable Tcl delta scripts + debug/package primitives shared with rtcl-pkg.
 rtcl-world = { path = "../rtcl-world", default-features = false, features = ["interp"] }
@@ -49,7 +51,9 @@ js-sys = "0.3"
 [features]
 # std 默认轨（wasm dispatcher 全量面；默认构建行为不变）。
 default = ["std-track"]
+oo = ["dep:rtcl-oo"]
 std-track = [
+    "oo",
     "rtcl-vm/std",
     "rtcl-vm/file",
     "rtcl-vm/io",

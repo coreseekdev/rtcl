@@ -603,6 +603,10 @@ mod rtcl_handle {
             }
             None => Interp::new(),
         };
+        #[cfg(feature = "oo")]
+        let mut interp = interp;
+        #[cfg(feature = "oo")]
+        let _ = rtcl_oo::register_and_load(&mut interp);
         let mut handle = RtclHandle {
             interp,
             id: js_command::next_interp_id(),

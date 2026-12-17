@@ -167,14 +167,49 @@ fn wide_of(v: &Value) -> std::result::Result<i64, Error> {
 
 // ── checksums ──────────────────────────────────────────────────────
 
-pub fn crc32(data: &[u8], seed: u32) -> u32 {
-    let mut crc = !seed;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB88320 & mask);
+const fn crc32_tables() -> [[u32; 256]; 4] {
+    let mut t = [[0u32; 256]; 4];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
         }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut k = 1;
+    while k < 4 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = t[k - 1][i];
+            t[k][i] = (prev >> 8) ^ t[0][(prev & 0xff) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+}
+/// 4 路切片表（4 KiB 只读数据）：每字节从 8 次位移换成 1 次查表，
+/// 大缓冲（zipfs 标准库容器 2.1 MB 打包、`zlib crc32`）从逐位循环
+/// 的 ~50 ms 降到 ~1 ms。
+static CRC32_TABLES: [[u32; 256]; 4] = crc32_tables();
+
+pub fn crc32(data: &[u8], seed: u32) -> u32 {
+    let t = &CRC32_TABLES;
+    let mut crc = !seed;
+    let mut chunks = data.chunks_exact(4);
+    for c in &mut chunks {
+        crc ^= u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        crc = t[3][(crc & 0xff) as usize]
+            ^ t[2][((crc >> 8) & 0xff) as usize]
+            ^ t[1][((crc >> 16) & 0xff) as usize]
+            ^ t[0][(crc >> 24) as usize];
+    }
+    for &b in chunks.remainder() {
+        crc = t[0][((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }

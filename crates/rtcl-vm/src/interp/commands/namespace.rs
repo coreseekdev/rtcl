@@ -2326,13 +2326,63 @@ fn ens_family_target(interp: &Interp, fam: &str, sub: &str) -> String {
 /// whitespace-separated word list of one family's -map; `info` uses
 /// [`crate::interp::cmd_meta::INFO_ENSEMBLE`] and resolves it through its
 /// dedicated arm in the callers below.
+/// 编译期把内嵌族表解析成 `(族名, 子命令串)` 静态数组：运行时查表
+/// 不再逐行扫描字符串（旧形每次命令类型判定 / 每个 builtin 分派的
+/// `note_builtin_ensemble_cmd_count` 都 `lines()` 一遍 11 行文本）。
+const ENS_FAMILY_TABLE: ([(&str, &str); 16], usize) = {
+    let src: &str = include_str!("data/ens_family_subs.txt");
+    let b = src.as_bytes();
+    let mut out = [("", ""); 16];
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let start = i;
+        while i < b.len() && b[i] != b'\n' {
+            i += 1;
+        }
+        let mut end = i;
+        if end > start && b[end - 1] == b'\r' {
+            end -= 1;
+        }
+        if i < b.len() {
+            i += 1;
+        }
+        let mut bar = start;
+        while bar < end && b[bar] != b'|' {
+            bar += 1;
+        }
+        if bar < end && n < out.len() {
+            // SAFETY: 表数据是 UTF-8 内嵌文本，且两侧切点都在 ASCII 分隔符上。
+            out[n] = (
+                unsafe {
+                    core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                        b.as_ptr().add(start),
+                        bar - start,
+                    ))
+                },
+                unsafe {
+                    core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                        b.as_ptr().add(bar + 1),
+                        end - bar - 1,
+                    ))
+                },
+            );
+            n += 1;
+        }
+    }
+    (out, n)
+};
+
 pub fn ens_family_subs(fam: &str) -> Option<(&'static str, bool)> {
-    include_str!("data/ens_family_subs.txt")
-        .lines()
-        .find_map(|line| {
-            let (name, subs) = line.split_once('|')?;
-            (name == fam).then_some((subs, true))
-        })
+    let (table, n) = &ENS_FAMILY_TABLE;
+    let mut i = 0;
+    while i < *n {
+        if table[i].0 == fam {
+            return Some((table[i].1, true));
+        }
+        i += 1;
+    }
+    None
 }
 
 /// 子命令词解析（oracle 语义，Tcl_GetIndexFromObj）：精确名优先，其余在

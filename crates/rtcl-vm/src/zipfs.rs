@@ -1694,10 +1694,12 @@ pub fn build_archive(
     Ok(out)
 }
 
-/// Build a simple stored ZIP (used for the embedded stdlib container).
-pub fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut recs = Vec::new();
+/// Build a simple stored ZIP appended to `out` (first byte = zip start).
+/// Offsets are recorded relative to the zip start (`data_start`), so a
+/// prefix can sit in front without a second copy of the payload.
+pub fn build_stored_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8])]) {
+    let data_start = out.len();
+    let mut recs = Vec::with_capacity(entries.len());
     for (name, data) in entries {
         let rec = CenRec {
             name: name.clone(),
@@ -1715,7 +1717,14 @@ pub fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         out.extend_from_slice(data);
         recs.push(rec);
     }
-    finish_zip(&mut out, &recs, 0);
+    finish_zip(out, &recs, data_start);
+}
+
+/// Build a simple stored ZIP (borrowed payloads — no intermediate copies).
+pub fn build_stored_zip(entries: &[(String, &[u8])]) -> Vec<u8> {
+    let est: usize = entries.iter().map(|(n, d)| 76 + 2 * n.len() + d.len()).sum::<usize>() + 22;
+    let mut out = Vec::with_capacity(est);
+    build_stored_zip_into(&mut out, entries);
     out
 }
 

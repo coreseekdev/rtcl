@@ -1,4 +1,5 @@
-# ABI v2 rtcl import table.
+# ABI v2.1 rtcl import table（统一 AOT 风格：直接 import；fast 层按 AOT
+# fast 契约 import 共享 memory/table/globals）。
 # Row syntax:
 #   global <name> <valtype>
 #   func   <name> <type-index>
@@ -35,8 +36,10 @@ func call_argv 6
 func resolve_proc 6
 func proc_exit_frame 13
 func sync_var 4
-[handler_table]
-table
+func frame_enter 24
+func frame_retain_leave 14
+func frame_leave 25
+func frame_tail_replace 24
 [fast]
 memory
 table
@@ -44,5 +47,3 @@ global cur_proc i32
 global site_cache_base i32
 global fast_depth i32
 global dirty i32
-[memory]
-memory

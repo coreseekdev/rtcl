@@ -65,11 +65,11 @@ memory                            (wasm 线性内存)
 
 输入/输出 envelope（LE u32）：`nwords | (len + UTF-8 bytes)*` →
 `tag(0=ok,1=error) | n | records...`；错误 = `[code, message]`，不 trap
-（与 JIT ABI v2 / spencermod 同哲学）。
+（与 JIT ABI v2.1 / spencermod 同哲学）。
 
 Ops：
 
-- `version` → 文本记录（`rtcl-towasm 1 / artifact_abi=0x00020000 / units=...`）。
+- `version` → 文本记录（`rtcl-towasm 1 / artifact_abi=0x00020001 / units=...`）。
 - `compile <unit> <name> <flags> <source>` → `[wasm_bytes, manifest_text]`；
   `unit ∈ script|fn|module|app`；`flags` 支持 `debug`（发射 `name` +
   `rtcl.debug`）；`name` 空时 script→`script`、module→`module`、app→`app`、
@@ -162,9 +162,9 @@ Ops：
 
 1. **字节等价**：`test.mjs` 内嵌金哈希断言 wasm 编译器模块输出与 native
    `rtcl-jit::aot::compile_raw` 完全一致（FNV-1a 64）：
-   - script `set __tw_probe [expr {6 * 7}]` → `a130fe53fb016db4`（855 B）
-   - fn `proc add {a b} { expr {$a + $b} }` → `0d0c087965e4c9f5`（2,290 B）
-   - app（add + `[add 20 22]`）→ `8f9b7bb5e5b0aa8c`（2,760 B）
+   - script `set __tw_probe [expr {6 * 7}]` → `5374adf17365888c`（945 B）
+   - fn `proc add {a b} { expr {$a + $b} }` → `080bb5f6e7730500`（2,450 B）
+   - app（add + `[add 20 22]`）→ `4790401c873feffc`（2,928 B）
 2. **可执行**：`crates/rtcl-jit/tests/towasm_roundtrip.rs::
    raw_compile_path_is_byte_identical_and_executable` 用 native `aot-core`
    产出同一份字节（同样金哈希），在 **wasmi 与 wasmtime** 上执行并断言
@@ -179,7 +179,7 @@ Ops：
    （module_id=compiler，wasm size/crc/fnv 全匹配，命令表 4 项）；并在
    `RtclWorld.create` 后 `installModule(rtcl_compiler.zip)` 成功，
    `towasm::version` 返回身份串、`towasm::compile script ...` 返回的
-   base64 解码为 855 B 且 `WebAssembly.validate` 通过。
+   base64 解码为 945 B 且 `WebAssembly.validate` 通过。
 6. **构建轨**：`cd crates/rtcl-compiler-module && ./build.sh` 与
    `cd crates/rtcl-wasm && ./build.sh --world --compiler` 均成功；
    `test.mjs` 44/44、`towasm_roundtrip` 8/8、`rtcl-jit --features aot
@@ -209,7 +209,7 @@ cd ../.. && cargo test -p rtcl-jit --features "aot,jit-exec,jit-native" \
   错误（EPARSE/EEMIT）；生成的 wasm 字节由宿主 `WebAssembly.validate` /
   `new WebAssembly.Module` 校验（`compileToModule` 已做），native `towasm`
   仍保留完整 wasmparser 校验与 imports/exports 清单。
-- 生成产物遵循 ABI v2，执行需要 ABI v2 宿主（`rtcl-wasm --features jit`
+- 生成产物遵循 ABI v2.1，执行需要 ABI v2.1 宿主（`rtcl-wasm --features jit`
   的 wasm-host 桥 / wasmi / wasmtime 驱动）；本模块只负责编译产物，
   不携带执行引擎或解释器。
 - 单线程/单会话 envelope（同其它 side module 约定，JS 宿主串行调用）。

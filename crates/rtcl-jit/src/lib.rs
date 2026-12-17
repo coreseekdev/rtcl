@@ -1,4 +1,4 @@
-//! rtcl-jit — compile rtcl ByteCode to WebAssembly modules（ABI v2，
+//! rtcl-jit — compile rtcl ByteCode to WebAssembly modules（ABI v2.1，
 //! 设计文档 `docs/JIT-WASM-GC.md` §3）。
 //!
 //! JIT is ByteCode's second consumer (rtcl-core's `vm_exec` is the first):
@@ -8,7 +8,7 @@
 //!
 //! - **值表示 = tagged i64**（与宿主 `Value` 8 字节形状同构，§2 三原则）:
 //!   bit0=1 → i63 立即数；bit0=0 → 宿主 arena 句柄；bits==2 → 错误哨兵。
-//! - **ABI v2**（§3 全文见 [`abi`]）：宿主 import `rtcl`（函数 +
+//! - **ABI v2.1**（§3 全文见 [`abi`]）：宿主 import `rtcl`（函数 +
 //!   fuel/epoch/caching 可变 global）；`run() -> i32` 返回 Tcl result
 //!   code（STALE=5 = epoch 失效）。
 //! - **Int 快车道**（§4）：比较免 untag、add/sub 内联+范围检查、mul 高
@@ -143,7 +143,12 @@ pub mod pass;
 pub mod emit;
 pub mod engine;
 
-#[cfg(any(feature = "aot", feature = "jit-exec", feature = "wasm-host"))]
+#[cfg(any(
+    feature = "aot",
+    feature = "aot-core",
+    feature = "jit-exec",
+    feature = "wasm-host"
+))]
 mod proc_source;
 
 #[cfg(feature = "wasm-host")]

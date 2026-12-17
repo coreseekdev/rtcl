@@ -70,6 +70,7 @@ pub mod eval;
 /// E 批：线程级事件环路（队列 + 所有者句柄 + 分派单点——tclTimer.c
 /// ThreadSpecificData / tclEvent.c Tcl_DoOneEvent 的机制对应物）。
 pub mod eventloop;
+pub mod frame_model;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod util;
@@ -4033,6 +4034,7 @@ impl Interp {
         if !self.channels.contains(id) {
             return;
         }
+        #[cfg(feature = "io")]
         let _ = crate::interp::commands::chan_io::flush_out_stage_pre(self, id);
         if let Some(mut ch) = self.channels.get_mut(id) {
             let _ = ch.flush();

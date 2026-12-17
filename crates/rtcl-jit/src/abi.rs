@@ -1,4 +1,4 @@
-//! ABI v2 — the host/JIT module contract (设计文档 §3).
+//! ABI v2.1 — the host/JIT module contract (设计文档 §3).
 //!
 //! ```wat
 //! (global (import "rtcl" "fuel")    (mut i64))   ;; 步数预算: 回边自减, 宿主充值
@@ -39,15 +39,15 @@
 /// §3a）：模块 export `rtcl_abi_version() -> i32`，宿主实例化后立即
 /// 调用比对，不匹配 → 明确报错拒绝执行。
 ///
-/// 编码约定：**低 16 位 minor / 高 16 位 major**（`v2.0 = 0x0002_0000`）。
+/// 编码约定：**低 16 位 minor / 高 16 位 major**（`v2.1 = 0x0002_0001`）。
 /// 本家宿主与模块同构建发布（in-process 发射）从未需要版本字段；本
 /// 字段的消费面是两个「同构建」假设被打破的地方——towasm 产物（跨
 /// 引擎/跨构建消费）与 pkg/worker 配对（HTTP 缓存 skew）。当前 =
-/// v2.0（§3「ABI v2」；M0 三函数时代 = v1）。minor = 加法性扩展
+/// v2.1（统一 AOT 风格 ABI：帧协议直接 import 面为加法性扩展；M0 三函数时代 = v1）。minor = 加法性扩展
 /// （M1' 的 refuel/fail… 与 M2 的 concat/foreach… 均未 breaking §3
 /// 签名），major = breaking 边界（宿主与模块的 import/export 契约
 /// 形状）。
-pub const ABI_VERSION: i32 = (2 << 16) | 0;
+pub const ABI_VERSION: i32 = (2 << 16) | 1;
 
 /// 宿主侧比对规则：major 必须相等（breaking 边界）；模块 minor 超前
 /// → 拒绝（宿主不认识的新面）；模块 minor 更小 → 放行（minor =
@@ -232,13 +232,22 @@ pub mod import {
     /// `(i32) -> i64` — sync_var(name_h)：v2.1 调用后槽重同步（名字
     /// 读或 0；无哨兵协议）。
     pub const SYNC_VAR: u32 = 26;
+    /// 帧协议（统一 AOT 风格 ABI 的直接 import 面；C2a/C2d）：
+    /// `frame_enter(entry_id, argc, scratch, site) -> i32`
+    pub const FRAME_ENTER: u32 = 27;
+    /// `frame_retain_leave(val) -> i64`（合并式退帧）
+    pub const FRAME_RETAIN_LEAVE: u32 = 28;
+    /// `frame_leave() -> ()`
+    pub const FRAME_LEAVE: u32 = 29;
+    /// `frame_tail_replace(entry_id, argc, scratch, site) -> i32`
+    pub const FRAME_TAIL_REPLACE: u32 = 30;
     /// The one locally defined function (`run`) comes after the imports.
-    pub const RUN: u32 = 27;
+    pub const RUN: u32 = 31;
     /// fast-tier 的 fast_impl（run 之后、proc_main 之前）。
-    pub const FAST_IMPL: u32 = 28;
+    pub const FAST_IMPL: u32 = 32;
     /// Number of imported functions (globals come first in the import
     /// section but do not shift function indices).
-    pub const COUNT: u32 = 27;
+    pub const COUNT: u32 = 31;
 }
 
 /// Fuel policy: each loop back-edge decrements the imported `fuel`

@@ -1,17 +1,19 @@
-//! Shared ABI v2 bare `extern "C"` host exports for Wasm-in-Wasm JIT execution
+//! Shared ABI v2.1 bare `extern "C"` host exports for Wasm-in-Wasm JIT execution
 //! (consumed by both browser `rtcl-wasm` and WASI `rtcl-wasi`).
 //!
-//! Architecture (following `unkernel`'s shared-memory Wasm-in-Wasm model):
-//! - Guest allocates a stable, 8-byte-aligned linear-memory buffer (`JIT_MEM_BUF`,
-//!   lazily allocated on first JIT compile so zero startup overhead when unused).
-//! - Independent `.wasm` modules compiled at runtime set `EmitConfig::mem_base`
-//!   to `jit_mem_base()` and import `rtcl.memory` = the guest's OWN linear memory.
-//! - Therefore `rtcl_jit_call_argv`, `rtcl_jit_concat_n`, `rtcl_jit_foreach_start`
-//!   read argument slices directly from guest linear memory with zero copies and
-//!   zero JS trampolines.
+//! Architecture (统一 AOT 风格模块契约):
+//! - 每个编译产物是独立的 AOT 风格 wasm 模块（直接 `rtcl.*` import；
+//!   普通模块自有线性内存，fast 层按 AOT fast 契约 import host
+//!   memory/table/globals）。不再有 handler-table / 共享 guest 内存模式。
+//! - wasm-host 的 JS 桥（www/jit-host.mjs）在宿主侧完成模块内存 ↔ guest
+//!   暂存区（`JIT_MEM_BUF`）的指针参数搬运；值句柄/arena/会话仍在本模块
+//!   的 guest 运行时。
 //! - Sessions live on a stack (`SESSIONS: Vec<WasmSession>`), supporting nested
 //!   and recursive JIT proc calls cleanly with RAII teardown and `jit_call_in_flight`
 //!   reentrancy protection.
+//! - 帧符号表与 bytecode VM 共用 `rtcl_vm::interp::frame_model::FrameSymbolTable`；
+//!   wasm fast 帧的 BP/SP（`slot_base`）与 VM 的 `frame_bp`/`frame_sp` 同构，
+//!   供栈回溯/局部变量内省按符号表解析。
 //! - Every slow-path guard fallback (`binary_op`, `bool_test`) and host bounce
 //!   increments session telemetry, which feeds directly back into [`crate::cost::RuntimeProfile`]
 //!   so [`crate::cost::CostOracle`] can dynamically demote guard-heavy procs back
@@ -24,6 +26,7 @@ use crate::ir::FailInfo;
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
 use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
+use rtcl_vm::interp::frame_model::FrameSymbolTable;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -243,8 +246,9 @@ pub struct WasmSession {
     /// 本帧的 fast 槽区基址（PARAMS + mirror*STRIDE；frame_enter 时
     /// 镜像已 = 本帧深度——0 = 未知/宿主帧）。
     pub(crate) slot_base: u32,
-    /// 本单元 fast 槽名表（槽下标 → 局部名；handler 帧感知路由键）。
-    pub(crate) fast_slot_names: Rc<Vec<String>>,
+    /// 本单元 fast 槽名表（槽下标 ↔ 局部名；与 bytecode VM 共用
+    /// frame_model::FrameSymbolTable 抽象）。
+    pub(crate) fast_slot_names: FrameSymbolTable,
     /// 本单元形参数。
     pub(crate) nparams: u32,
     arena: Vec<Value>,
@@ -271,7 +275,7 @@ impl WasmSession {
             has_interp_frame: true,
             word: None,
             slot_base: 0,
-            fast_slot_names: Rc::new(Vec::new()),
+            fast_slot_names: FrameSymbolTable::default(),
             nparams: 0,
             arena,
             foreaches: Vec::new(),
@@ -297,7 +301,7 @@ impl WasmSession {
         if self.has_interp_frame || self.slot_base == 0 {
             return None;
         }
-        self.fast_slot_names.iter().position(|n| n == name)
+        self.fast_slot_names.slot_of(name)
     }
 
     fn site_word(&self, site: i32) -> Option<String> {
@@ -563,10 +567,11 @@ impl SessionGuard {
             let Some(mut s) = st.borrow_mut().pop() else {
                 return SessionOutcome::default();
             };
-            // Recycle the call arena (capacity retained for next call).
+            // 先解值（句柄可能指向会话 tail arena），再回收 arena。
+            let result = result(&mut s);
             release_arena_buf(&mut s.arena);
             SessionOutcome {
-                result: result(&mut s),
+                result,
                 pending: s.pending.take(),
                 pending_exit: s.pending_exit.take(),
                 guard_fallbacks: s.guard_fallbacks,
@@ -612,7 +617,7 @@ fn top_abi<R>(default: R, f: impl FnOnce(&mut WasmSession) -> R) -> R {
     with_top(f).unwrap_or(default)
 }
 
-// ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
+// ── ABI v2.1 implementation functions (re-exported via `export_wasm_abi!`) ─────
 
 macro_rules! abi_fn {
     ($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty, $default:expr, |$s:ident| $body:block) => {
@@ -638,7 +643,18 @@ abi_fn!(
     |s| {
         s.bump_guard();
         let r = s.binary_op(op, a, b);
-        s.tag_or_fail(r)
+        let tagged = s.tag_or_fail(r);
+        // 布尔值域 op（比较/逻辑 14..=23）归一为 imm 0/1——与 native
+        // `Host::binary_op_raw` 同律：VM 的 op_eq/op_rel 返回 cached Bool
+        // `Value`（非 imm 堆对象），tag_value 会把 false/true 编码成两个
+        // 非 1 的 handle，下游 BoolOfBool/BoolTest 的 tagged-0/1 假设会
+        // 把 false 当 true（fast 循环条件恒真）。
+        if (14..=23).contains(&op) && tagged != abi::ERR_SENTINEL {
+            if let Some(i) = s.value_of(tagged).as_int() {
+                return abi::tag_imm(i.clamp(0, 1));
+            }
+        }
+        tagged
     }
 );
 
@@ -983,21 +999,17 @@ pub fn abi_proc_exit_frame(_slot: i32) {
 /// 返回 0 = 入帧成功；非 0 = 失败（发射端回落宿主分派）。
 fn split_frame_ctx(
     fc: Rc<crate::wasm_host::FrameCtx>,
-) -> (Rc<SessionTemplate>, Rc<Vec<String>>, u32) {
+) -> (Rc<SessionTemplate>, FrameSymbolTable, u32) {
     match Rc::try_unwrap(fc) {
         Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
-        Err(rc) => (
-            Rc::clone(&rc.tpl),
-            Rc::clone(&rc.fast_slot_names),
-            rc.nparams,
-        ),
+        Err(rc) => (Rc::clone(&rc.tpl), rc.fast_slot_names.clone(), rc.nparams),
     }
 }
 
 fn resolve_frame_ctx(
     slot: usize,
     entry_id: i32,
-) -> Option<(Rc<SessionTemplate>, Rc<Vec<String>>, u32)> {
+) -> Option<(Rc<SessionTemplate>, FrameSymbolTable, u32)> {
     let fc = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id).ok()?;
     Some(split_frame_ctx(fc))
 }
@@ -1052,15 +1064,10 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     let Some((tpl, fast_slot_names, nparams)) = resolve_frame_ctx(slot, entry_id) else {
         return 1;
     };
-    #[allow(unsafe_code)]
-    let mirror = unsafe {
-        core::ptr::read_unaligned(
-            (crate::wasm_abi::jit_mem_base() + crate::abi::cache::FAST_DEPTH_MIRROR) as *const i32,
-        )
-    };
-    let slot_base = crate::wasm_abi::jit_mem_base()
-        + crate::abi::cache::PARAMS
-        + (mirror.max(0) as u32) * crate::abi::cache::PARAM_STRIDE;
+    // AOT-style modules own/import their own linear memory; host cannot
+    // read module slot storage directly. Host slot paths fall back to the
+    // interp frame for outer calls; direct frames keep template context.
+    let slot_base = 0;
     let mut session = WasmSession::new(addr as *mut Interp, tpl);
     session.slot = slot;
     session.has_interp_frame = false;

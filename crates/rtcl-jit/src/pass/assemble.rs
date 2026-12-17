@@ -47,12 +47,6 @@ struct Env<'a> {
     fast: Option<FastCtx>,
     /// 模块内 `cur_site` global 下标（classic 模块=3，含 fast 导入模块=7）。
     site_g: u32,
-    /// 共享线性内存偏移基址（独立模块=0；Wasm-in-Wasm 共享宿主线性内存时
-    /// 指向宿主静态 JIT 缓冲区，零指令代价经 MemArg.offset 偏置）。
-    mem_base: u32,
-    /// handler-table 模式（C1）：宿主交互 call_indirect rtcl.funs
-    /// 直调 guest 导出（零 JS 跳）；false = import 面。
-    handler_table: bool,
     /// C2d 尾位置站点集（见 FastCtx 同名字段）。
     tail_sites: &'a rustc_hash::FxHashSet<(u32, u32)>,
 }
@@ -136,36 +130,22 @@ impl<'a> Env<'a> {
     fn name_handle(&self, var: u32) -> i32 {
         crate::abi::const_handle(self.l2.vars[var as usize].const_idx) as i32
     }
-    /// 宿主交互调用（纯导入）：handler-table 模式 = funs 表 call_indirect
-    /// 直调 guest 导出（零 JS 跳）；否则既有 import。`ty_idx` 必须与该
-    /// handler 的 ABI 签名一致（`crate::abi::ty`）。
-    fn call(&self, f: &mut Function, imp: u32, ty_idx: u32, funs_slot: u32) {
-        self.call_import(f, imp, ty_idx, funs_slot, false);
+    /// 宿主交互调用（统一 AOT 风格 ABI：直接 `rtcl.*` import）。
+    fn call(&self, f: &mut Function, imp: u32, _ty_idx: u32, _funs_slot: u32) {
+        self.call_import(f, imp, false);
     }
-    /// impure 宿主交互（原 JS impure 包装器名单：call/foreach_start/
-    /// foreach_bind/eval_script/eval_expr/lappend_var/call_argv/
-    /// resolve_proc）——table 模式下进入前置 caching=0。
-    fn call_impure(&self, f: &mut Function, imp: u32, ty_idx: u32, funs_slot: u32) {
-        self.call_import(f, imp, ty_idx, funs_slot, true);
+    /// impure 宿主交互（call/foreach_start/foreach_bind/eval_script/
+    /// eval_expr/lappend_var/call_argv/resolve_proc）——调用前在 wasm 侧
+    /// 清零 `caching`（变量缓存失效门）。
+    fn call_impure(&self, f: &mut Function, imp: u32, _ty_idx: u32, _funs_slot: u32) {
+        self.call_import(f, imp, true);
     }
-    /// 双模式发射公共体。
-    fn call_import(&self, f: &mut Function, imp: u32, ty_idx: u32, funs_slot: u32, impure: bool) {
-        if self.handler_table {
-            if impure {
-                // 原 JS impure 包装器职责搬进 wasm：宿主交互前
-                // caching=0（命令可写任意帧变量/触发 trace——M2 缓存
-                // 失效门，与发射端 icache 位清除互补）。
-                f.instruction(&Instruction::I32Const(0));
-                f.instruction(&Instruction::GlobalSet(2));
-            }
-            f.instruction(&Instruction::I32Const(funs_slot as i32));
-            f.instruction(&Instruction::CallIndirect {
-                type_index: ty_idx,
-                table_index: 0,
-            });
-        } else {
-            f.instruction(&Instruction::Call(imp));
+    fn call_import(&self, f: &mut Function, imp: u32, impure: bool) {
+        if impure {
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::GlobalSet(2));
         }
+        f.instruction(&Instruction::Call(imp));
     }
 }
 
@@ -181,13 +161,9 @@ macro_rules! tpl0 {
     };
 }
 
-/// 深度镜像写回：mem[mem_base + FAST_DEPTH_MIRROR] = global[5]。
-fn emit_depth_mirror(f: &mut Function, cfg: &EmitConfig) {
-    tpl0!(
-        f,
-        "depth_mirror",
-        (cfg.mem_base + cache::FAST_DEPTH_MIRROR) as i64
-    );
+/// 深度镜像写回：mem[FAST_DEPTH_MIRROR] = global[5]。
+fn emit_depth_mirror(f: &mut Function, _cfg: &EmitConfig) {
+    tpl0!(f, "depth_mirror", (cache::FAST_DEPTH_MIRROR) as i64);
 }
 
 /// 恢复深度/cur_proc 后返回 (哨兵, rc)。
@@ -201,11 +177,11 @@ fn emit_wrapper_abort_addr(f: &mut Function, mirror_addr: u32, rc: i32) {
 }
 
 /// 恢复 cur_proc（local 3 保存值）并返回 (哨兵, rc)。
-fn emit_wrapper_abort(f: &mut Function, cfg: &EmitConfig, rc: i32) {
-    emit_wrapper_abort_addr(f, cfg.mem_base + cache::FAST_DEPTH_MIRROR, rc);
+fn emit_wrapper_abort(f: &mut Function, _cfg: &EmitConfig, rc: i32) {
+    emit_wrapper_abort_addr(f, cache::FAST_DEPTH_MIRROR, rc);
 }
 
-/// param_base = mem_base + PARAMS + fast_depth * PARAM_STRIDE。
+/// param_base = PARAMS + fast_depth * PARAM_STRIDE。
 fn emit_param_base(f: &mut Function, e: &Env, dst: u32) {
     tpl!(f, e, "param_base", dst);
 }
@@ -336,11 +312,11 @@ fn tpl_env_atom(s: &mut &[u8], args: &[i64], e: Option<&Env<'_>>) -> i64 {
         0
     };
     match name {
-        "mem" => e.mem_base as i64,
-        "vals" => (e.mem_base + cache::VALUES) as i64,
-        "state" => (e.mem_base + cache::STATE) as i64,
-        "scratch" => (e.mem_base + cache::SCRATCH) as i64,
-        "wordmirror" => (e.mem_base + cache::WORD_MIRROR) as i64,
+        "mem" => 0,
+        "vals" => cache::VALUES as i64,
+        "state" => cache::STATE as i64,
+        "scratch" => cache::SCRATCH as i64,
+        "wordmirror" => cache::WORD_MIRROR as i64,
         "icbase" => e.ic_base as i64,
         "ivbase" => e.iv_base as i64,
         "kind" => e.kind as i64,
@@ -358,9 +334,9 @@ fn tpl_env_atom(s: &mut &[u8], args: &[i64], e: Option<&Env<'_>>) -> i64 {
         "fepoch" => e.fast.as_ref().expect("fast env atom").epoch as i64,
         "foreach" => e.foreach_base as i64,
         "site_g" => e.site_g as i64,
-        "mirror" => (e.mem_base + cache::FAST_DEPTH_MIRROR) as i64,
-        "direct" => (e.mem_base + crate::abi::cache::DIRECT_FLAG) as i64,
-        "params" => (e.mem_base + cache::PARAMS) as i64,
+        "mirror" => cache::FAST_DEPTH_MIRROR as i64,
+        "direct" => crate::abi::cache::DIRECT_FLAG as i64,
+        "params" => cache::PARAMS as i64,
         "stride" => cache::PARAM_STRIDE as i64,
         other => panic!("unknown template env atom @{other}"),
     }
@@ -544,7 +520,7 @@ fn parse_val_type(tok: &str) -> ValType {
     }
 }
 
-/// Build the shared ABI v2 Wasm `TypeSection` (indices match `crate::abi::ty`).
+/// Build the shared ABI v2.1 Wasm `TypeSection` (indices match `crate::abi::ty`).
 pub(crate) fn build_types() -> TypeSection {
     let mut types = TypeSection::new();
     for line in ABI_TYPES.lines().map(str::trim) {
@@ -624,12 +600,13 @@ fn emit_import_rows(
     }
 }
 
-/// Build the shared ABI v2 `ImportSection` from the declarative ABI table.
-pub(crate) fn build_imports(
-    with_fast: bool,
-    import_memory: bool,
-    handler_table: bool,
-) -> ImportSection {
+/// Build the shared ABI `ImportSection` from the declarative ABI table.
+///
+/// The AOT-style contract is the only contract: direct `rtcl.*` imports;
+/// fast-tier modules additionally import the host memory/table/globals
+/// required by the AOT fast contract (no handler-table indirection, no
+/// shared guest-memory mode).
+pub(crate) fn build_imports(with_fast: bool) -> ImportSection {
     let mut imports = ImportSection::new();
     let mut_g = |t: ValType| GlobalType {
         val_type: t,
@@ -637,13 +614,8 @@ pub(crate) fn build_imports(
         shared: false,
     };
     emit_import_rows(&mut imports, "base", &mut_g);
-    if handler_table && !with_fast {
-        emit_import_rows(&mut imports, "handler_table", &mut_g);
-    }
     if with_fast {
         emit_import_rows(&mut imports, "fast", &mut_g);
-    } else if import_memory {
-        emit_import_rows(&mut imports, "memory", &mut_g);
     }
     imports
 }
@@ -767,8 +739,6 @@ pub(crate) fn emit_unit_bodies(
         fb: nv + 3 + 2 * nf + nvars + bregs + 1 + nvars + 1,
         fast: None,
         site_g: cur_site_global,
-        mem_base: cfg.mem_base,
-        handler_table: cfg.handler_table,
         tail_sites: &tail_sites,
     };
 
@@ -927,7 +897,7 @@ pub(crate) fn emit_unit_bodies(
             (bregs + 2 + 2 * nf + fb_ic, I32), // +slot_base（i32 组首位）+ ivalid
             (2, ValType::F64),                 // C-float 暂存（fa/fb）
         ]);
-        // 入口：slot_base = mem_base + PARAMS + fast_depth * PARAM_STRIDE
+        // 入口：slot_base = PARAMS + fast_depth * PARAM_STRIDE
         emit_param_base(&mut fb, &fenv, slot_base_local);
         emit_node(l3, &fenv, &mut fb);
         fb.instruction(&Instruction::End);
@@ -936,8 +906,8 @@ pub(crate) fn emit_unit_bodies(
         // + 出口暂存（val i64 / rc i32）——结果对不能垫在 flush 栈下：
         // else-less if 的 then 分支不可弹出帧基以下操作数（join 高度
         // 不变式），必须先落 local。
-        // 尾部 (1, I64) = refuel 结果暂存（local 7——handler_table 模式
-        // 下充值逻辑搬进 wasm，需先落结果再判两次）。
+        // 尾部 (1, I64) = refuel 结果暂存（local 7——充值逻辑在 wasm 内，
+        // 需先落结果再判两次）。
         let mut fw = Function::new(vec![(2, I32), (1, I64), (1, I32), (1, I64)]);
         // cur_proc 保存/设置 + fast_depth++（错误帧内外层判别 + 参数区切片下标）
         tpl!(&mut fw, &fenv, "wrap_init");
@@ -951,24 +921,19 @@ pub(crate) fn emit_unit_bodies(
         // interp——每层 2 次 JS 边界往返的交替会打穿宿主 nested-eval
         // 守卫（rsum 150+ 实证），镜像后钩子一次降档、其余层纯 interp。
         emit_depth_mirror(&mut fw, cfg);
-        // C2b：帧协议入帧（handler_table 轨）——depth++/镜像/闸之后、
-        // **参数拷贝之前**（frame_enter 负责 SCRATCH 实参就位：直连 =
-        // 调用方句柄转挂，宿主 = 按 ctx 形参名读 interp 帧填入——次序
-        // 颠倒会让参数拷贝读到陈旧/未转挂 SCRATCH，递归值错乱 STALE
-        // 乒乓实证）。此时镜像 = 本帧深度。宿主分派同样入帧（词=0，
-        // 帧 word=None；双帧锚定语义见 TODO C2b ④）。入帧失败 →
-        // (哨兵, STALE)：调用方回落宿主分派。
-        if cfg.handler_table {
-            tpl!(
-                &mut fw,
-                &fenv,
-                "wrap_frame_enter",
-                direct.self_entry_id,
-                np + 1,
-                code::STALE
-            );
-        }
-        // param_base = mem_base + PARAMS + depth * PARAM_STRIDE
+        // C2b：帧协议入帧（统一 ABI 直接 import）——depth++/镜像/闸之后、
+        // 参数拷贝之前：wasm-host 用 session/模板切换；native fast 驱动
+        // 以 no-op 实现。宿主分派同样入帧（word=None 语境）。
+        tpl!(
+            &mut fw,
+            &fenv,
+            "wrap_frame_enter",
+            direct.self_entry_id,
+            np + 1,
+            code::STALE,
+            import::FRAME_ENTER as i64
+        );
+        // param_base = PARAMS + depth * PARAM_STRIDE
         emit_param_base(&mut fw, &fenv, 4);
         // 拷贝实参（跳过 argv[0]——SCRATCH 暂存的是 dispatch_values 形状，
         // args[0] = 命令名）：mem[param_base + i*8] = mem[argv + (i+1)*8]
@@ -988,11 +953,7 @@ pub(crate) fn emit_unit_bodies(
         // ERROR)。此前无条件返回 ERROR——fib 在第 ~1024 次调用（首个
         // chunk 耗尽）全体报「failed without pending」的根因。
         tpl!(&mut fw, &fenv, "wrap_fuel_dec_open");
-        if cfg.handler_table {
-            tpl!(&mut fw, &fenv, "wrap_refuel_handler", 7);
-        } else {
-            fw.instruction(&Instruction::Call(import::REFUEL));
-        }
+        tpl!(&mut fw, &fenv, "wrap_refuel_handler", 7);
         tpl!(&mut fw, &fenv, "wrap_fuel_check", code::ERROR);
         // 尾调 fast_impl → [i64, i32] → 先落 local（val=5, rc=6）：
         // 后续 flush 的错误分支要发 (哨兵, ERROR)，若结果对垫在栈下，
@@ -1008,15 +969,16 @@ pub(crate) fn emit_unit_bodies(
         if has_slot_writes {
             tpl!(&mut fw, &fenv, "wrap_flush_open");
             let mut on_fail = |f: &mut Function| emit_wrapper_abort(f, cfg, code::ERROR);
-            emit_mask_flush_loop(&mut fw, 4, &slot_names, cfg.handler_table, &mut on_fail);
+            emit_mask_flush_loop(&mut fw, 4, &slot_names, &mut on_fail);
             tpl!(&mut fw, &fenv, "wrap_flush_close");
         }
-        // C2b：帧协议退帧（handler_table 轨）——flush 之后、depth-- 之
-        // 前：解值（本帧 arena）→ 弹本帧 → pending/exit/遥测向上传播 →
-        // 值转挂调用方帧 arena → 回收本帧。ret = 转挂后句柄。
-        if cfg.handler_table {
-            tpl!(&mut fw, &fenv, "wrap_frame_retain");
-        }
+        // C2b：帧协议退帧（合并式）——flush 之后、depth-- 之前。
+        tpl!(
+            &mut fw,
+            &fenv,
+            "wrap_frame_retain",
+            import::FRAME_RETAIN_LEAVE as i64
+        );
         // 恢复栈；透传返回。镜像回写（出口）：镜像反映退栈后的深度，
         // 防滞留高值把 exec 钩子后续 RunFast 永久降档。
         tpl!(&mut fw, &fenv, "wrap_final");
@@ -1053,9 +1015,9 @@ pub fn run(
         &DirectSpec::default(),
     );
     let has_fast = emitted.fast.is_some();
-    let import_mem = has_fast || cfg.import_memory;
+    let import_mem = has_fast;
     let types = build_types();
-    let imports = build_imports(has_fast, cfg.import_memory, cfg.handler_table);
+    let imports = build_imports(has_fast);
 
     let mut funcs = FunctionSection::new();
     funcs.function(ty::RUN);
@@ -1453,13 +1415,13 @@ pub fn site_eval_fallback() -> bool {
     FLAG.load(Ordering::Relaxed)
 }
 
-/// 把 srcs 依次写入 SCRATCH 暂存区（offset = mem_base + SCRATCH + i*8）。
-fn store_scratch_srcs(f: &mut Function, e: &Env, srcs: &[crate::ir::Reg]) {
+/// 把 srcs 依次写入 SCRATCH 暂存区（offset = SCRATCH + i*8，统一 AOT 模块内存）。
+fn store_scratch_srcs(f: &mut Function, _e: &Env, srcs: &[crate::ir::Reg]) {
     for (i, r) in srcs.iter().enumerate() {
         tpl0!(
             f,
             "st64_local_seq",
-            (e.mem_base + cache::SCRATCH + (i as u32) * 8) as i64,
+            (cache::SCRATCH + (i as u32) * 8) as i64,
             r.0
         );
     }
@@ -1511,12 +1473,9 @@ fn tag_bool(f: &mut Function, dst: u32) {
 /// 回边 fuel：自减、耗尽调 `rtcl.refuel`（宿主充值 fuel global；
 /// 返回 0=继续 / 2=预算耗尽哨兵）。
 fn emit_fuel(e: &Env, f: &mut Function, fail: u32) {
-    let name = if e.handler_table {
-        "fuel_handler"
-    } else {
-        "fuel_plain"
-    };
-    tpl!(f, e, name, fail);
+    // fuel_handler 在 wasm 侧自行重置 fuel global（结果 != ERR_SENTINEL
+    // 时设回 1024），统一 ABI 下宿主 refuel 只需返回 0/2。
+    tpl!(f, e, "fuel_handler", fail);
 }
 
 /// foreach 循环变量定向 resync：只把本 foreach 绑定的循环变量从
@@ -1569,16 +1528,10 @@ fn emit_mask_flush_loop(
     f: &mut Function,
     base_local: u32,
     slot_names: &[i32],
-    handler_table: bool,
     on_fail: &mut impl FnMut(&mut Function),
 ) {
     for (slot, &name_h) in slot_names.iter().enumerate() {
-        let name = if handler_table {
-            "mask_flush_slot_ht"
-        } else {
-            "mask_flush_slot"
-        };
-        tpl0!(f, name, base_local, slot, name_h);
+        tpl0!(f, "mask_flush_slot", base_local, slot, name_h);
         on_fail(f);
         tpl0!(f, "mask_flush_slot_close");
     }
@@ -1597,13 +1550,7 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
     // 掩码空早退：一次 load+test（纯读形状每次调用边界 ~4 指令）。
     tpl!(f, e, "slot_flush_open", fc.slot_base);
     let mut on_fail = |f: &mut Function| fail_path(e, f, fail);
-    emit_mask_flush_loop(
-        f,
-        fc.slot_base,
-        &fc.slot_names,
-        e.handler_table,
-        &mut on_fail,
-    );
+    emit_mask_flush_loop(f, fc.slot_base, &fc.slot_names, &mut on_fail);
     f.instruction(&Instruction::End); // $noflush
 }
 
@@ -1722,7 +1669,15 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     tpl!(f, e, "tail_epoch");
                     if !is_self {
                         store_scratch_srcs(f, e, srcs);
-                        tpl!(f, e, "tail_frame_replace", ed.entry_id, *argc, *site);
+                        tpl!(
+                            f,
+                            e,
+                            "tail_frame_replace",
+                            ed.entry_id,
+                            *argc,
+                            *site,
+                            import::FRAME_TAIL_REPLACE as i64
+                        );
                     }
                     tpl!(f, e, "tail_fuel");
                     if is_self {
@@ -1746,9 +1701,7 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 tpl!(f, e, "dispatch_epoch");
                 if let Some(ed) = edge {
                     tpl!(f, e, "depth_guard", DIRECT_DEPTH_LIMIT);
-                    if e.handler_table {
-                        tpl!(f, e, "word_mirror", *site);
-                    }
+                    tpl!(f, e, "word_mirror", *site);
                     tpl!(f, e, "direct_call", *argc, ed.wrap_idx, dst.0);
                 } else {
                     tpl!(f, e, "slot_call", *site, *argc, dst.0);

@@ -134,7 +134,7 @@ fn raw_compile_path_is_byte_identical_and_executable() {
     let raw = rtcl_jit::aot::compile_raw("script", "", script, &cfg).expect("raw script");
     let art = compile_script(script).expect("aot script");
     assert_eq!(raw.bytes, art.bytes, "wasm-compiler raw bytes == aot bytes");
-    assert_eq!(fnv_hex(&raw.bytes), "a130fe53fb016db4");
+    assert_eq!(fnv_hex(&raw.bytes), "5374adf17365888c");
     assert!(raw.manifest.contains("unit=script"));
     // The byte-identical artifact executes on wasmi + wasmtime.
     let (iw, rw) =
@@ -152,7 +152,7 @@ fn raw_compile_path_is_byte_identical_and_executable() {
         raw_fn.bytes, fn_art.bundle.bytes,
         "raw fn bytes == aot fn bytes"
     );
-    assert_eq!(fnv_hex(&raw_fn.bytes), "0d0c087965e4c9f5");
+    assert_eq!(fnv_hex(&raw_fn.bytes), "080bb5f6e7730500");
 
     let app_src = "proc add {a b} { expr {$a + $b} }\nset __tw_probe [add 20 22]\n";
     let raw_app = rtcl_jit::aot::compile_raw("app", "demo", app_src, &cfg).expect("raw app");
@@ -161,5 +161,5 @@ fn raw_compile_path_is_byte_identical_and_executable() {
         raw_app.bytes, app_art.bundle.bytes,
         "raw app bytes == aot app bytes"
     );
-    assert_eq!(fnv_hex(&raw_app.bytes), "8f9b7bb5e5b0aa8c");
+    assert_eq!(fnv_hex(&raw_app.bytes), "4790401c873feffc");
 }

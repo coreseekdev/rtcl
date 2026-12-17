@@ -20,7 +20,7 @@ use crate::emit::Unsupported;
 use crate::ir::{L2, L3};
 use rtcl_ir::bytecode::ByteCode;
 
-/// 发射配置（`jit-float-lane` 等 ABI v2 开关的载体，§8）。
+/// 发射配置（`jit-float-lane` 等 ABI v2.1 开关的载体，§8）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmitConfig {
     /// f64 快车道（`jit-float-lane`，默认 off，属 C-float 里程碑）。
@@ -29,17 +29,10 @@ pub struct EmitConfig {
     pub float_lane: bool,
     /// fuel 充值块大小（backedge 计步粒度，见 `abi::REFUEL_CHUNK`）。
     pub refuel_chunk: i64,
-    /// Shared linear-memory base offset inside the host guest's `memory`
-    /// (`0` for standalone/AOT modules; `&JIT_MEM_BUF[0]` for Wasm-in-Wasm
-    /// runtime modules sharing `rtcl.wasm` / `rtcl-wasi.wasm`'s linear memory).
-    pub mem_base: u32,
-    /// Always import `rtcl.memory` (even for classic non-fast units) so the
-    /// guest host and JIT module share one linear memory directly (unkernel model).
-    pub import_memory: bool,
-    /// handler-table 模式（方案 C1）：全部 ABI 宿主交互经 `rtcl.funs`
-    /// 表 call_indirect 直调 guest 导出（零 JS 跳）；false = 既有 import
-    /// 面（native wasmi/wasmtime 驱动与 AOT 产物默认）。
-    pub handler_table: bool,
+    /// 发射 ABI 只有一种（AOT 风格）：直接 `rtcl.*` import、模块私有内存
+    /// （fast-tier 需要共享表/内存时按 AOT fast 契约 import）。不再提供
+    /// handler-table / shared-guest-memory / 编译期内存基址变体。
+    ///
     /// Debug-symbol variant: emit a standard `name` custom section
     /// (function index -> export name) and an `rtcl.debug` source-map
     /// custom section mapping Tcl procs/command sites to wasm exports and
@@ -56,9 +49,6 @@ impl Default for EmitConfig {
         EmitConfig {
             float_lane: cfg!(feature = "jit-float-lane"),
             refuel_chunk: abi::REFUEL_CHUNK,
-            mem_base: 0,
-            import_memory: false,
-            handler_table: false,
             debug_info: false,
         }
     }

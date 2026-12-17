@@ -3,7 +3,7 @@
 //! 产品 = .wasm 字节 + rtcl.* 运行时契约：任意 WASM 引擎（浏览器
 //! V8/JSC、wasmtime、wasmi、Node）拿到同一份产物皆可实例化执行，
 //! 宿主以 `rtcl.*` 导入提供运行时（契约全文 = docs/JIT-WASM-GC.md
-//! ABI v2；机器真值 = crates/rtcl-jit/src/abi.rs）。
+//! ABI v2.1；机器真值 = crates/rtcl-jit/src/abi.rs）。
 //!
 //! 与进程内 JIT 共享同一 emit 管线与 `bundle` 组装器；本模块只做
 //! 产物封装（编译 + wasmparser 校验 + 清单），不承载执行机器。
@@ -122,7 +122,7 @@ fn build_raw_manifest_bundle(unit: &str, bundle: &WasmBundle) -> String {
     for s in &bundle.skipped {
         out.push_str(&format!("skipped name={} reason={}\n", s.name, s.reason));
     }
-    out.push_str("abi-doc: docs/JIT-WASM-GC.md ABI v2 / crates/rtcl-jit/src/abi.rs\n");
+    out.push_str("abi-doc: docs/JIT-WASM-GC.md ABI v2.1 / crates/rtcl-jit/src/abi.rs\n");
     out
 }
 
@@ -140,7 +140,7 @@ pub fn compile_raw(
             let (_bc, module) = compile_script_core(script, cfg)?;
             let bytes = module.bytes;
             let manifest = format!(
-                "# towasm artifact manifest\nunit=script\nname={}\nbytes={}\nabi=0x{:08x}\ncompiled=0 skipped=0\nabi-doc: docs/JIT-WASM-GC.md ABI v2 / crates/rtcl-jit/src/abi.rs\n",
+                "# towasm artifact manifest\nunit=script\nname={}\nbytes={}\nabi=0x{:08x}\ncompiled=0 skipped=0\nabi-doc: docs/JIT-WASM-GC.md ABI v2.1 / crates/rtcl-jit/src/abi.rs\n",
                 if name.is_empty() { "script" } else { name },
                 bytes.len(),
                 crate::abi::ABI_VERSION as u32
@@ -346,7 +346,7 @@ fn build_manifest(bytes: &[u8]) -> String {
     if table.is_some() {
         out.push_str("proposals: reference-types (funcref table import)\n");
     }
-    out.push_str("abi: docs/JIT-WASM-GC.md ABI v2 / crates/rtcl-jit/src/abi.rs\n");
+    out.push_str("abi: docs/JIT-WASM-GC.md ABI v2.1 / crates/rtcl-jit/src/abi.rs\n");
     out.push_str(
         "proc-bodies: runtime-compiled (jiterpreter 模式——本产物仅含顶层单元；\
 proc 体在宿主执行 `proc` 定义命令时编译并挂 fast-tier funcref 表；\

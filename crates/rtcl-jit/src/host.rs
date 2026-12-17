@@ -1,6 +1,6 @@
 //! fast/classic 共享宿主层（Lane A P2——自 exec.rs 迁出，纯移动）。
 //!
-//! `Host` = ABI v2 宿主实现（引擎无关方法全集：变量/算术/foreach/
+//! `Host` = ABI v2.1 宿主实现（引擎无关方法全集：变量/算术/foreach/
 //! 错误帧协议/arena），wasmi 与 wasmtime 的 classic 与 fast 驱动共用。
 //! 路径稳定：exec.rs `pub use crate::host::Host` 对外不变。
 
@@ -1307,5 +1307,17 @@ macro_rules! classic_host_imports {
             })
             .unwrap();
         $linker.func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {}).unwrap();
+        // 帧协议（统一 ABI 直接 import 面）：native fast/classic 驱动
+        // 以 no-op/恒等实现；wasm-host JS 桥负责会话模板切换。
+        $linker
+            .func_wrap("rtcl", "frame_enter", |_e: i32, _argc: i32, _scratch: i32, _site: i32| -> i32 { 0 })
+            .unwrap();
+        $linker
+            .func_wrap("rtcl", "frame_retain_leave", |v: i64| -> i64 { v })
+            .unwrap();
+        $linker.func_wrap("rtcl", "frame_leave", || {}).unwrap();
+        $linker
+            .func_wrap("rtcl", "frame_tail_replace", |_e: i32, _argc: i32, _scratch: i32, _site: i32| -> i32 { 0 })
+            .unwrap();
     };
 }

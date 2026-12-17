@@ -192,7 +192,7 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn stacktrace(interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    let depth = interp.debug_view().snapshot().call_frame_depth;
+    let depth = interp.frame_depth();
     let mut entries = Vec::new();
     for i in (0..depth).rev() {
         let frame_info = format!("frame{}", i);

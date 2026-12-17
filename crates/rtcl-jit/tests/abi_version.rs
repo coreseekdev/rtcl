@@ -14,10 +14,11 @@ use rtcl_parser::{Compiler, ScriptUnit};
 
 #[test]
 fn version_constant_encoding() {
-    // v2.0 = 高 16 位 major 2 / 低 16 位 minor 0（abi.rs 注释的约定）。
-    assert_eq!(ABI_VERSION, 0x0002_0000);
+    // v2.1 = 高 16 位 major 2 / 低 16 位 minor 1（统一 AOT 风格 ABI：
+    // 帧协议直接 import 面为加法性 minor 扩展）。
+    assert_eq!(ABI_VERSION, 0x0002_0001);
     assert_eq!(ABI_VERSION >> 16, 2);
-    assert_eq!(ABI_VERSION & 0xffff, 0);
+    assert_eq!(ABI_VERSION & 0xffff, 1);
 }
 
 #[test]
@@ -27,7 +28,7 @@ fn compatibility_matrix() {
     // 模块 minor 更小 → 放行（minor = 加法性扩展，宿主向后兼容）。
     assert!(abi_version_compatible((2 << 16) | 0).is_ok());
     // 模块 minor 超前 → 拒绝（宿主不认识的新面）。
-    let e = abi_version_compatible((2 << 16) | 1).unwrap_err();
+    let e = abi_version_compatible((2 << 16) | 2).unwrap_err();
     assert!(e.contains("minor ahead"), "{e}");
     // major 不等（旧 v1 模块 / 未知的 v3 模块）→ 拒绝。
     let e = abi_version_compatible((1 << 16) | 0).unwrap_err();

@@ -24,6 +24,10 @@ const FLAG_WARM = 1 << 0;
 const FAST_MAILBOX = 133632; // PARAMS + 500*PARAM_STRIDE（guest 基址相对）
 const FAST_FUNS_SLOT = 255;
 const SITE_CACHE_BASE = 4096; // abi::cache::SITE_CACHE_BASE
+const SITE_STRIDE = 1024; // abi::cache::SITE_STRIDE
+const SCRATCH_OFF = 1024; // abi::cache::SCRATCH (module-local / guest scratch base)
+const WORD_MIRROR_OFF = FAST_MAILBOX + 12;
+const FAST_MEM_PAGES = 16; // 1 MiB: fast PARAMS/site-cache working region
 const ABI_MAJOR_WANT = 2;
 const REFUEL_CHUNK = 1024n;
 const MAX_MODULE_BYTES = 4 << 20; // 4 MiB safety cap
@@ -75,7 +79,7 @@ export class RtclJitHost {
     #table = null;
     #table64 = false;
     #exports = null;
-    #rtclImports = null;
+    #moduleCtx = new Map();
     #globals = null;
     #saved = new Map();
     /** table slot -> the compiled module's `module_entry` JS function. */
@@ -148,7 +152,7 @@ export class RtclJitHost {
                 : null;
         this.#table64 = typeof this.#table?.length === "bigint";
         this.#saved.clear();
-        this.#buildRtclImports(exports);
+        this.#moduleCtx.clear();
         if (registerGlobal) {
             globalThis.__rtclJitHost = this;
         }
@@ -169,6 +173,7 @@ export class RtclJitHost {
         this.#saved.clear();
         this.#bindings.clear();
         this.#fastBySlot.clear();
+        this.#moduleCtx.clear();
         this.stats.live = 0;
         if (globalThis.__rtclJitHost === this) {
             globalThis.__rtclJitHost = null;
@@ -190,7 +195,7 @@ export class RtclJitHost {
     /** Report host JIT capability bitmask (`0` disables JIT cleanly). */
     caps() {
         this.stats.requested = true;
-        if (!this.#enabled || !this.#memory || !this.#exports || !this.#rtclImports) {
+        if (!this.#enabled || !this.#memory || !this.#exports) {
             return 0;
         }
         if (this.#simd === undefined) this.#simd = jitSupportsSimd();
@@ -223,7 +228,7 @@ export class RtclJitHost {
         }
         const t0 = performance.now();
         try {
-            if (!this.#enabled || !this.#memory || !this.#rtclImports) {
+            if (!this.#enabled || !this.#memory || !this.#exports) {
                 throw new Error("JIT host not attached or disabled");
             }
             const p = Number(ptr) >>> 0;
@@ -255,8 +260,16 @@ export class RtclJitHost {
                 }
                 this.#modCache.set(hkey, mod);
             }
-            const inst = new WebAssembly.Instance(mod, { rtcl: this.#rtclImports });
+            // AOT-style module contract: module-local memory (or AOT-fast
+            // imported host memory/table/globals), direct `rtcl.*` imports.
+            // Build a fresh per-module import object; pointer-taking host
+            // calls are JS-marshalled into the guest scratch buffer.
+            const ctx = this.#newModuleCtx(s);
+            const inst = new WebAssembly.Instance(mod, { rtcl: ctx.imports });
             const ex = inst.exports;
+            ctx.memory = ex.memory instanceof WebAssembly.Memory ? ex.memory : ctx.memory;
+            // Initialize the fast-tier site-cache segment to -1 (unresolved).
+            this.#initSiteCache(ctx, s);
 
             if (typeof ex.rtcl_abi_version === "function") {
                 const ver = ex.rtcl_abi_version() | 0;
@@ -280,21 +293,11 @@ export class RtclJitHost {
             // Bind the entry for this slot regardless of patch mode: the
             // trampoline path (`invoke`) always needs it, and `free` drops it.
             this.#bindings.set(s, entry);
-            // fast 接线：绑定 module_fast_entry（若导出），写 funs[255]
-            // 并把槽位号写 mailbox（guest 直连臂读 mailbox → 非零走 fast）。
             if (typeof ex.module_fast_entry === "function") {
                 this.#fastBySlot.set(s, ex.module_fast_entry);
-                try {
-                    this.#rtclImports.funs.set(FAST_FUNS_SLOT, ex.module_fast_entry);
-                    if (this.#guestBase) {
-                        new Uint32Array(this.#memory.buffer, this.#guestBase + FAST_MAILBOX, 1)[0] =
-                            FAST_FUNS_SLOT;
-                    }
-                } catch {
-                    // mailbox write is best-effort; fast entries fall back to
-                    // classic when the memory write races a grow.
-                }
+                ctx.fastEntry = ex.module_fast_entry;
             }
+            this.#moduleCtx.set(s, ctx);
 
             if (this.#table) {
                 const idx = this.#table64 ? BigInt(s) : s;
@@ -352,11 +355,28 @@ export class RtclJitHost {
      * i64 import 合法）。宿主（guest）从 mailbox+4 读 rc。
      */
     invokeFast(entryIdx, slot, argc, argv) {
-        const f = this.#fastBySlot.get(Number(slot));
-        if (typeof f !== "function") return 0n;
+        const s = Number(slot);
+        const ctx = this.#moduleCtx.get(s);
+        const f = this.#fastBySlot.get(s);
+        if (typeof f !== "function" || !ctx?.memory) return 0n;
         this.stats.fastCalls++;
         try {
-            const [val, rc] = f(Number(entryIdx) | 0, Number(slot) | 0, Number(argc) | 0, Number(argv) >>> 0);
+            const n = Number(argc) | 0;
+            const guestArgv = Number(argv) >>> 0;
+            // Guest `marshal_fast_argv` wrote the argv vector into the
+            // guest's own scratch buffer; copy it into the compiled
+            // module's scratch region (module memory, AOT contract).
+            const words = this.#readWords(this.#memory, guestArgv, n);
+            this.#writeWords(ctx.memory, SCRATCH_OFF, words);
+            if (ctx.memory.buffer.byteLength >= WORD_MIRROR_OFF + 4) {
+                new DataView(ctx.memory.buffer).setInt32(WORD_MIRROR_OFF, -1, true);
+            }
+            const [val, rc] = f(
+                Number(entryIdx) | 0,
+                s | 0,
+                n,
+                SCRATCH_OFF,
+            );
             if (this.#guestBase) {
                 new Int32Array(this.#memory.buffer, this.#guestBase + FAST_MAILBOX + 4, 1)[0] = rc | 0;
             }
@@ -385,7 +405,28 @@ export class RtclJitHost {
         }
     }
 
-    #buildRtclImports(ex) {
+    #readWords(mem, addr, n) {
+        const out = new Array(n);
+        const dv = new DataView(mem.buffer);
+        const base = addr >>> 0;
+        for (let i = 0; i < n; i++) {
+            out[i] = dv.getBigInt64((base + i * 8) >>> 0, true);
+        }
+        return out;
+    }
+
+    #writeWords(mem, addr, words) {
+        const dv = new DataView(mem.buffer);
+        const base = addr >>> 0;
+        for (let i = 0; i < words.length; i++) {
+            dv.setBigInt64((base + i * 8) >>> 0, BigInt.asIntN(64, words[i]), true);
+        }
+    }
+
+    #newModuleCtx(slot) {
+        const ex = this.#exports;
+        const memory = new WebAssembly.Memory({ initial: FAST_MEM_PAGES });
+        const funs = new WebAssembly.Table({ initial: 256, element: "anyfunc" });
         const fuel = new WebAssembly.Global({ value: "i64", mutable: true }, REFUEL_CHUNK);
         const epoch = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
         const caching = new WebAssembly.Global({ value: "i32", mutable: true }, 1);
@@ -393,55 +434,84 @@ export class RtclJitHost {
         const site_cache_base = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
         const fast_depth = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
         const dirty = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-        // fast 接线：site_cache_base 指向共享缓冲预填 -1 的槽区
-        // （fast 体 CallSite 槽缓存读 = 全局值 + site*4）。
-        if (this.#guestBase) {
-            site_cache_base.value = (this.#guestBase + SITE_CACHE_BASE) | 0;
-        }
-        this.#globals = { fuel, epoch, caching, cur_proc, site_cache_base, fast_depth, dirty };
+        const ctx = {
+            memory,
+            funs,
+            imports: null,
+            fastEntry: null,
+            globals: { fuel, epoch, caching, cur_proc, site_cache_base, fast_depth, dirty },
+        };
+        this.#globals = ctx.globals;
+        const scb = (SITE_CACHE_BASE + (slot & 0xfff) * SITE_STRIDE) >>> 0;
+        site_cache_base.value = scb | 0;
 
-        const funs = new WebAssembly.Table({ initial: 256, element: "anyfunc" });
-        // 方案 C1：handler 槽 funs[0..24] 直装 guest 导出——模块侧全部
-        // 宿主交互 call_indirect 直调（零 JS 跳）。
-        const HANDLERS = [
-            "box", "box_float", "binary_op", "get_var", "set_var", "call",
-            "set_result", "refuel", "fail", "bool_test", "incr_var", "push_const",
-            "exit", "concat_n", "foreach_start", "foreach_bind", "foreach_collect",
-            "foreach_end", "eval_script", "eval_expr", "lappend_var", "call_argv",
-            "resolve_proc", "proc_exit_frame", "sync_var",
-            // C2a 帧协议（25..28，abi::funs 顺序一致；26 = 合并式，
-            // 28 = C2d 跨成员尾调原地换帧）
-            "frame_enter", "frame_retain_leave", "frame_leave",
-            "frame_tail_replace",
-        ];
-        HANDLERS.forEach((name, i) => {
-            const fn = ex[`rtcl_jit_${name}`];
-            if (typeof fn === "function") funs.set(i, fn);
-        });
         const need = (name) => {
-            const fn = ex[name];
-            if (typeof fn !== "function") {
-                return () => 0n;
-            }
-            return fn;
+            const fn = ex?.[name];
+            return typeof fn === "function" ? fn : () => 0n;
         };
+        const guestScratch = () => (this.#guestBase + SCRATCH_OFF) >>> 0;
 
-        // Side-effecting Tcl commands can mutate arbitrary variables (upvar/trace/uplevel),
-        // so clear `caching = 0` before entering the host export.
-        const impure = (fn) => (...args) => {
-            caching.value = 0;
-            return fn(...args);
+        // Pointer-taking ABI calls: read tagged words from the module's
+        // memory, stage them in the guest's scratch buffer, invoke the
+        // guest ABI export (which reads guest memory), and translate back.
+        const iface = {
+            concat_n: (base, n) => {
+                const count = Number(n) | 0;
+                const words = this.#readWords(ctx.memory, Number(base) >>> 0, Math.max(0, count));
+                const gs = guestScratch();
+                this.#writeWords(this.#memory, gs, words);
+                return need("rtcl_jit_concat_n")(gs, count);
+            },
+            foreach_start: (info, base, ngroups) => {
+                const count = Number(ngroups) | 0;
+                const words = this.#readWords(ctx.memory, Number(base) >>> 0, Math.max(0, count));
+                const gs = guestScratch();
+                this.#writeWords(this.#memory, gs, words);
+                return need("rtcl_jit_foreach_start")(Number(info) | 0, gs, count);
+            },
+            call_argv: (base, argc, site) => {
+                const count = Number(argc) | 0;
+                const words = this.#readWords(ctx.memory, Number(base) >>> 0, Math.max(0, count));
+                const gs = guestScratch();
+                this.#writeWords(this.#memory, gs, words);
+                return need("rtcl_jit_call_argv")(gs, count, Number(site) | 0);
+            },
+            resolve_proc: (site, argc, base) => {
+                const count = Number(argc) | 0;
+                const words = this.#readWords(ctx.memory, Number(base) >>> 0, Math.max(0, count));
+                const gs = guestScratch();
+                this.#writeWords(this.#memory, gs, words);
+                return need("rtcl_jit_resolve_proc")(Number(site) | 0, count, gs);
+            },
         };
-
-        const rawRefuel = need("rtcl_jit_refuel");
-        const refuel = () => {
-            const r = rawRefuel();
-            if (r !== 2n) fuel.value = REFUEL_CHUNK;
+        // Frame protocol helpers are kept in the ABI surface for hosts that
+        // enable explicit frame transfer; the AOT-style emitter does not
+        // emit them. Marshal their scratch argument when present.
+        const scratchCallInOut = (fnName, makeArgs, count) => (a, b, scratch, d) => {
+            const n = typeof count === "number" ? count : count(a, b, scratch, d);
+            const words = this.#readWords(ctx.memory, Number(scratch) >>> 0, Math.max(0, n));
+            const gs = guestScratch();
+            this.#writeWords(this.#memory, gs, words);
+            const r = need(fnName)(...makeArgs(a, b, gs, d));
+            const out = this.#readWords(this.#memory, gs, Math.max(0, n));
+            this.#writeWords(ctx.memory, Number(scratch) >>> 0, out);
             return r;
         };
+        iface.frame_enter = scratchCallInOut(
+            "rtcl_jit_frame_enter",
+            (e, argc, gs, site) => [Number(e) | 0, Number(argc) | 0, gs, Number(site) | 0],
+            (e, argc) => Number(argc) | 0,
+        );
+        iface.frame_tail_replace = scratchCallInOut(
+            "rtcl_jit_frame_tail_replace",
+            (e, argc, gs, site) => [Number(e) | 0, Number(argc) | 0, gs, Number(site) | 0],
+            (e, argc) => Number(argc) | 0,
+        );
+        iface.frame_leave = need("rtcl_jit_frame_leave");
 
-        this.#rtclImports = {
-            // Shared globals + guest's own linear memory + funcref table.
+        const refuel = need("rtcl_jit_refuel");
+
+        const imports = {
             fuel,
             epoch,
             caching,
@@ -449,14 +519,12 @@ export class RtclJitHost {
             site_cache_base,
             fast_depth,
             dirty,
-            memory: this.#memory,
+            memory,
             funs,
 
-            // Multi-value unbox stubs (int fast-lane never calls unbox_int; float_lane off by default).
             unbox_int: () => [0, 0n],
             unbox_float: () => [0, 0.0],
 
-            // Direct Wasm-to-Wasm bare exports (zero JS trampoline on hot helpers!).
             box: need("rtcl_jit_box"),
             box_float: need("rtcl_jit_box_float"),
             binary_op: need("rtcl_jit_binary_op"),
@@ -469,22 +537,34 @@ export class RtclJitHost {
             incr_var: need("rtcl_jit_incr_var"),
             push_const: need("rtcl_jit_push_const"),
             exit: need("rtcl_jit_exit"),
-            concat_n: need("rtcl_jit_concat_n"),
+            concat_n: iface.concat_n,
+            foreach_start: iface.foreach_start,
+            foreach_bind: need("rtcl_jit_foreach_bind"),
             foreach_collect: need("rtcl_jit_foreach_collect"),
             foreach_end: need("rtcl_jit_foreach_end"),
+            eval_script: need("rtcl_jit_eval_script"),
+            eval_expr: need("rtcl_jit_eval_expr"),
+            lappend_var: need("rtcl_jit_lappend_var"),
+            call: need("rtcl_jit_call"),
+            call_argv: iface.call_argv,
+            resolve_proc: iface.resolve_proc,
             proc_exit_frame: need("rtcl_jit_proc_exit_frame"),
             sync_var: need("rtcl_jit_sync_var"),
-
-            // Side-effecting host dispatch helpers (invalidate caching gate).
-            call: impure(need("rtcl_jit_call")),
-            foreach_start: impure(need("rtcl_jit_foreach_start")),
-            foreach_bind: impure(need("rtcl_jit_foreach_bind")),
-            eval_script: impure(need("rtcl_jit_eval_script")),
-            eval_expr: impure(need("rtcl_jit_eval_expr")),
-            lappend_var: impure(need("rtcl_jit_lappend_var")),
-            call_argv: impure(need("rtcl_jit_call_argv")),
-            resolve_proc: impure(need("rtcl_jit_resolve_proc")),
+            frame_enter: iface.frame_enter,
+            frame_retain_leave: need("rtcl_jit_frame_retain_leave"),
+            frame_leave: iface.frame_leave,
+            frame_tail_replace: iface.frame_tail_replace,
         };
+        ctx.imports = imports;
+        return ctx;
+    }
+
+    #initSiteCache(ctx, slot) {
+        const mem = ctx.memory;
+        if (!mem || !(mem.buffer instanceof ArrayBuffer)) return;
+        const scb = ctx.globals.site_cache_base.value >>> 0;
+        if (scb + SITE_STRIDE > mem.buffer.byteLength) return;
+        new Uint8Array(mem.buffer, scb, SITE_STRIDE).fill(0xff);
     }
 
     /** 诊断视图：共享全局（fuel/epoch/caching/…）当前值。 */

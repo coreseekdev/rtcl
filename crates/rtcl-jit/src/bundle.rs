@@ -6,7 +6,7 @@
 //! **one self-contained independent `.wasm` module**.
 //!
 //! Every emitted module:
-//! - Conforms to ABI v2 (`crate::abi`, exporting `rtcl_abi_version() -> i32`).
+//! - Conforms to ABI v2.1 (`crate::abi`, exporting `rtcl_abi_version() -> i32`).
 //! - Exports `rtcl_jit_warm() -> i32` (instant `0` return for V8 Liftoff
 //!   warm-up inside the host compile window, matching `unkernel`'s `WARM`).
 //! - For `Module` / `App`, packs all accepted member procs behind a single
@@ -393,8 +393,8 @@ pub fn compile_bundle(
         .ty()
         .function(vec![I32, I32, I32, I32], vec![I64, I32]);
 
-    let imports = assemble::build_imports(any_fast, cfg.import_memory, cfg.handler_table);
-    let import_mem = any_fast || cfg.import_memory;
+    let imports = assemble::build_imports(any_fast);
+    let import_mem = any_fast;
 
     // 5. Assign function indices sequentially after the 27 imported functions.
     let mut next_func_idx: u32 = import::COUNT;
@@ -1061,12 +1061,7 @@ mod tests {
             "if {$n <= 0} { return 0 }; expr {1 + [lin [expr {$n - 1}]]}",
         );
         // handler_table 轨（wasm-host 同配置）——C2a 帧协议发射路径。
-        let cfg = EmitConfig {
-            mem_base: crate::wasm_abi::jit_mem_base(),
-            import_memory: true,
-            handler_table: true,
-            ..EmitConfig::default()
-        };
+        let cfg = EmitConfig::default();
         let b = compile_fn("lin", &bc, &cfg).expect("compile fn lin");
         validate(&b.bytes);
         std::fs::write("/tmp/lin-ht.wasm", &b.bytes).expect("dump module");

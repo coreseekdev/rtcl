@@ -79,9 +79,9 @@ async function main() {
     // ── script unit ────────────────────────────────────────────────────
     const scriptRes = cc.compileScript("set __tw_probe [expr {6 * 7}]\n");
     ok(scriptRes.bytes.length > 100 && WebAssembly.validate(scriptRes.bytes), "script: emitted wasm validates");
-    assertEq(fnvHex(scriptRes.bytes), "a130fe53fb016db4",
+    assertEq(fnvHex(scriptRes.bytes), "5374adf17365888c",
         "script: wasm-module output is byte-identical to native aot-core (golden fnv)");
-    ok(scriptRes.manifest.includes("unit=script") && scriptRes.manifest.includes("abi=0x00020000"),
+    ok(scriptRes.manifest.includes("unit=script") && scriptRes.manifest.includes("abi=0x00020001"),
         "script: manifest reports unit/ABI");
     const scriptMod = new WebAssembly.Module(scriptRes.bytes);
     const scriptImports = WebAssembly.Module.imports(scriptMod).map((i) => `${i.module}.${i.name}`);
@@ -100,7 +100,7 @@ async function main() {
     const fnSrc = "proc add {a b} { expr {$a + $b} }\n";
     const fnRes = cc.compileFn(fnSrc, { name: "add" });
     ok(WebAssembly.validate(fnRes.bytes), "fn: emitted wasm validates");
-    assertEq(fnvHex(fnRes.bytes), "0d0c087965e4c9f5",
+    assertEq(fnvHex(fnRes.bytes), "080bb5f6e7730500",
         "fn: wasm-module output is byte-identical to native aot-core (golden fnv)");
     ok(fnRes.manifest.includes("unit=fn") && fnRes.manifest.includes("compiled=1"),
         "fn: manifest reports one compiled member");
@@ -136,7 +136,7 @@ async function main() {
     const appSrc = "proc add {a b} { expr {$a + $b} }\nset __tw_probe [add 20 22]\n";
     const appRes = cc.compileApp(appSrc, { name: "demo" });
     ok(WebAssembly.validate(appRes.bytes), "app: emitted wasm validates");
-    assertEq(fnvHex(appRes.bytes), "8f9b7bb5e5b0aa8c",
+    assertEq(fnvHex(appRes.bytes), "4790401c873feffc",
         "app: wasm-module output is byte-identical to native aot-core (golden fnv)");
     ok(appRes.manifest.includes("unit=app") && appRes.manifest.includes("compiled=1"),
         "app: manifest reports unit + compiled member");

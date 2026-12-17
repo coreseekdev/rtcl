@@ -1,4 +1,4 @@
-//! JIT 执行器（feature `jit-exec`，wasmi 引擎）：ABI v2 宿主实现 + 顶层
+//! JIT 执行器（feature `jit-exec`，wasmi 引擎）：ABI v2.1 宿主实现 + 顶层
 //! 单元驱动。宿主全部经 rtcl-core/rtcl-vm 公共 API 路由——语义对齐的
 //! 三条锚：
 //!

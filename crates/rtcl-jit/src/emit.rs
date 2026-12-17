@@ -1,6 +1,6 @@
 //! ByteCode → wasm 模块发射门面（nanopass 管线的入口，§7.3）。
 //!
-//! M0 的单函数发射器已按 ABI v2 重构为 pass 链（`crate::pass`）；本模块
+//! M0 的单函数发射器已按 ABI v2.1 重构为 pass 链（`crate::pass`）；本模块
 //! 保留稳定入口：`compile_module` 返回 wasm 字节 + 中间层产物
 //! （L2/L3 供 golden 测试与驱动侧 fail 表消费）。
 

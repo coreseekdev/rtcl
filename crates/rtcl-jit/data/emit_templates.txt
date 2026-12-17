@@ -1986,6 +1986,17 @@ i64.or
 i64.store 120 3
 br 1
 end
+# 慢路径：先把当前槽值同步到宿主帧（incr_var 宿主读/写 interp 变量），
+# 再执行全语义 incr——避免非 imm 初值（如常量串 "1"）在 interp 帧缺失时
+# 被当作未设置而从 0 开始（fast locals 重复迭代 bug）。
+i32.const @nh%2
+local.get @tmp64
+host 6 5 4 0
+i32.const 0
+i32.ne
+if
+fail_path %3
+end
 i32.const @nh%2
 i64.const @tag%4
 host 12 12 10 0
@@ -2137,8 +2148,7 @@ i32.const %0
 i32.const %1
 i32.const @scratch
 i32.const @site%2
-i32.const 28
-call_indirect 24
+call %3
 i32.const 0
 i32.ne
 br_if 0
@@ -3056,8 +3066,7 @@ i32.const %1
 i32.const @scratch
 i32.const @wordmirror
 i32.load 0 2
-i32.const 25
-call_indirect 24
+call %3
 i32.const 0
 i32.ne
 if
@@ -3075,7 +3084,6 @@ i32.const %2
 return
 end
 
-# args: [dst_off, src_off]
 [wrap_copy_param]
 local.get 4
 i32.const %0
@@ -3106,8 +3114,7 @@ if
 
 # args: [tmp]
 [wrap_refuel_handler]
-i32.const 7
-call_indirect 8
+host 9 8 7 0
 local.set %0
 local.get %0
 i64.const 2
@@ -3160,8 +3167,7 @@ end
 
 [wrap_frame_retain]
 local.get 5
-i32.const 26
-call_indirect 20
+call %0
 local.set 5
 
 [wrap_final]

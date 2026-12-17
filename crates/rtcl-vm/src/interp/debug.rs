@@ -384,6 +384,24 @@ impl<'a> DebugView<'a> {
         entries
     }
 
+    /// 逻辑帧指针寄存器（BP/SP）——调试视图只读端口。
+    pub fn frame_pointers(&self) -> crate::interp::frame_model::FramePointers {
+        self.interp.frame_pointers()
+    }
+
+    /// 逻辑帧符号表（槽下标 ↔ 局部变量名）。
+    pub fn frame_symbols(
+        &self,
+        frame_idx: Option<usize>,
+    ) -> Option<crate::interp::frame_model::FrameSymbolTable> {
+        self.interp.frame_symbol_table(frame_idx)
+    }
+
+    /// 全部逻辑帧描述（BP/SP + 符号表 + proc/invocation）。
+    pub fn frame_descriptors(&self) -> Vec<crate::interp::frame_model::FrameDescriptor> {
+        self.interp.frame_descriptors()
+    }
+
     pub fn snapshot(&self) -> DebugSnapshot {
         DebugSnapshot {
             cmd_count: self.interp.cmd_count,

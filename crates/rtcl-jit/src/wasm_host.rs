@@ -34,6 +34,7 @@ use crate::wasm_abi::{self, SessionGuard, WasmSession};
 use rtcl_core::{Error, Interp, Value};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_parser::{Compiler, ScriptUnit};
+use rtcl_vm::interp::frame_model::FrameSymbolTable;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -241,6 +242,7 @@ struct StdlibEntry {
     fails: Rc<[crate::ir::FailInfo]>,
     l2_consts: Rc<[u32]>,
     features: FnFeatures,
+    fast_nparams: u32,
 }
 
 #[derive(Default)]
@@ -645,9 +647,9 @@ fn teardown_interp(interp: *mut Interp) {
 ///（槽 → 局部名；handler 帧感知局部路由的键）+ 形参数。
 pub(crate) struct FrameCtx {
     pub tpl: Rc<crate::wasm_abi::SessionTemplate>,
-    /// fast 槽下标 → 局部名（params 先、locals 后 = locals() 表序；
-    /// 非 fast 单元为空表）。
-    pub fast_slot_names: Rc<Vec<String>>,
+    /// fast 槽下标 ↔ 局部名（params 先、locals 后 = locals() 表序；
+    /// 非 fast 单元为空表；与 bytecode VM 共用 FrameSymbolTable）。
+    pub fast_slot_names: FrameSymbolTable,
     pub nparams: u32,
 }
 
@@ -668,14 +670,10 @@ fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<[u32]> {
     entry.l2.vars.iter().map(|v| v.const_idx).collect()
 }
 
+/// JIT 与 AOT 共用同一发射配置/ABI 契约（AOT 风格：直接 `rtcl.*` import、
+/// 模块私有内存；fast 层按 AOT fast 契约 import host memory/table/globals）。
 fn emit_config_for_wasm_host() -> EmitConfig {
-    EmitConfig {
-        mem_base: wasm_abi::jit_mem_base(),
-        import_memory: true,
-        // 方案 C1：wasm-in-wasm 轨宿主交互走 funs 表直调（零 JS 跳）。
-        handler_table: true,
-        ..EmitConfig::default()
-    }
+    EmitConfig::default()
 }
 
 fn with_rt<R>(f: impl FnOnce(&mut WasmJitRuntime) -> R) -> R {
@@ -1175,7 +1173,7 @@ fn stdlib_parts(e: &StdlibEntry) -> EntryParts {
         fails: Rc::clone(&e.fails),
         l2_consts: Rc::clone(&e.l2_consts),
         features: e.features.clone(),
-        fast_nparams: 0,
+        fast_nparams: e.fast_nparams,
     }
 }
 
@@ -1212,7 +1210,7 @@ fn bind_entry(
     ));
     let fc = Rc::new(FrameCtx {
         tpl: Rc::clone(&tpl),
-        fast_slot_names: Rc::new(unfused.locals().to_vec()),
+        fast_slot_names: FrameSymbolTable::from_slice(unfused.locals()),
         nparams: fast_nparams,
     });
     rt.slot_ctx.entry(slot).or_default().insert(entry_idx, fc);
@@ -1310,6 +1308,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                         fails: parts.fails,
                         l2_consts: parts.l2_consts,
                         features: parts.features,
+                        fast_nparams: parts.fast_nparams,
                     },
                 );
             }

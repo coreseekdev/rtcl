@@ -260,9 +260,7 @@ pub fn cmd_local(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let proc_name = result.as_str().to_string();
     if !proc_name.is_empty() {
-        if let Some(frame) = interp.frames.last_mut() {
-            frame.local_procs.push(proc_name);
-        }
+        interp.frame_mark_local_proc(proc_name);
     }
     Ok(result)
 }
@@ -302,7 +300,7 @@ row_fns! {
 // defer script
 // Register a script to be executed when the current proc exits.
 row_fns! {
-    pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 2 { Err(crate::interp::usage::wrong_args("defer", 2, args.len())) } else { if let Some(frame) = interp.frames.last_mut() { frame.deferred_scripts.push(args[1].as_str().to_string()); } Ok(Value::empty()) } }
+    pub fn cmd_defer(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 2 { Err(crate::interp::usage::wrong_args("defer", 2, args.len())) } else { interp.frame_push_deferred(args[1].as_str().to_string()); Ok(Value::empty()) } }
 }
 
 // ---------- ref / getref / setref / finalize ----------
@@ -478,7 +476,7 @@ pub fn cmd_finalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 // stacktrace — return the current call stack as a list.
 // Each entry is {proc file line}.
 row_fns! {
-    pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 1 { Err(Error::wrong_args("stacktrace", 1, args.len())) } else { Ok(Value::from_list(&(0..interp.frames.len()).rev().flat_map(|i| [Value::from_str(&format!("frame{i}")), Value::from_str(""), Value::from_int(0)]).collect::<Vec<_>>())) } }
+    pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 1 { Err(Error::wrong_args("stacktrace", 1, args.len())) } else { let frames = interp.frame_descriptors(); Ok(Value::from_list(&frames.iter().rev().flat_map(|d| [Value::from_str(&format!("frame{}", d.index)), Value::from_str(""), Value::from_int(0)]).collect::<Vec<_>>())) } }
 }
 
 // tclsh's invalid-reference error (`TCL LOOKUP`/NotFound).

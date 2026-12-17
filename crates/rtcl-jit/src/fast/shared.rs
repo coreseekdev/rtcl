@@ -724,6 +724,16 @@ macro_rules! fast_linker_imports {
             )
             .unwrap();
         $crate::fast_shared!($linker, $caller, "proc_exit_frame", (), sh_proc_exit_frame, (slot: i32));
+        $linker
+            .func_wrap("rtcl", "frame_enter", |_e: i32, _argc: i32, _scratch: i32, _site: i32| -> i32 { 0 })
+            .unwrap();
+        $linker
+            .func_wrap("rtcl", "frame_retain_leave", |v: i64| -> i64 { v })
+            .unwrap();
+        $linker.func_wrap("rtcl", "frame_leave", || {}).unwrap();
+        $linker
+            .func_wrap("rtcl", "frame_tail_replace", |_e: i32, _argc: i32, _scratch: i32, _site: i32| -> i32 { 0 })
+            .unwrap();
     };
 }
 

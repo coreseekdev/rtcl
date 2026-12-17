@@ -344,7 +344,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     /// 通道 fd（@fileId——dup_for_child）。
     enum Target {
         File(std::fs::File),
-        Chan(std::os::fd::OwnedFd),
+        Chan(Box<dyn crate::host::HostHandle>),
     }
     impl Target {
         fn stdio(&self) -> Result<std::process::Stdio> {
@@ -353,10 +353,12 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                     f.try_clone()
                         .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?,
                 ),
-                Target::Chan(fd) => std::process::Stdio::from(
-                    fd.try_clone()
-                        .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?,
-                ),
+                Target::Chan(handle) => {
+                    let fd = handle
+                        .duplicate_owned_fd()
+                        .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?;
+                    std::process::Stdio::from(fd)
+                }
             })
         }
     }
@@ -642,7 +644,10 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
         stage0_stdin = std::process::Stdio::from(f);
         in_write = None;
     } else if let Some(name) = &input_chan {
-        let fd = channel_fd_for_child(interp, name, false)?;
+        let handle = channel_fd_for_child(interp, name, false)?;
+        let fd = handle
+            .duplicate_owned_fd()
+            .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?;
         stage0_stdin = std::process::Stdio::from(fd);
         in_write = None;
     } else if let Some(spec) = &input_file {
@@ -720,11 +725,14 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                 Target::Chan(_) => unreachable!(),
             }))
         } else if let Some(w) = &out_write_for_err {
-            ErrTarget::Target(Target::Chan(w.try_clone().map_err(|e| {
-                Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
-            })?))
+            let fd = w
+                .try_clone()
+                .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?;
+            ErrTarget::Target(Target::Chan(Box::new(crate::host::OwnedFdHandle::new(fd))))
         } else {
-            ErrTarget::Target(Target::Chan(dup_parent_stdout_fd()))
+            ErrTarget::Target(Target::Chan(Box::new(crate::host::OwnedFdHandle::new(
+                dup_parent_stdout_fd(),
+            ))))
         }
     } else {
         let p = unique_temp_path("rtclstderr");
@@ -811,8 +819,8 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                             Error::runtime(e.to_string(), crate::error::ErrorCode::Io)
                         })?)
                     }
-                    Target::Chan(fd) => fd
-                        .try_clone()
+                    Target::Chan(handle) => handle
+                        .duplicate_owned_fd()
                         .map_err(|e| Error::runtime(e.to_string(), crate::error::ErrorCode::Io))?,
                 },
                 (None, None, Some(w)) => w
@@ -913,7 +921,7 @@ fn channel_fd_for_child(
     interp: &mut Interp,
     name: &str,
     writing: bool,
-) -> Result<std::os::fd::OwnedFd> {
+) -> Result<Box<dyn crate::host::HostHandle>> {
     if !interp.channels.contains(name) {
         return Err(super::chan_not_found(interp, name));
     }

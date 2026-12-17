@@ -89,3 +89,25 @@ NetStream/NetListener，再接通 wasm/JS 网络桥）。
 - `./build.sh --world --compiler` 成功（引擎 raw 4,571,788 / opt 3,598,564
   / gzip 1,404,374 B）；`test.js` 26/26、`test-world.mjs` 111/111、
   `test-worker.mjs` 3/3、`judge/crash-wasm.mjs` ALL PASS (52)。
+
+## 6. Phase 1b：HostHandle 句柄抽象（fd → handler）
+
+把通道/子进程接口中的裸 OS fd 收束为实现无关句柄：
+
+- `host.rs` 新增 `HostHandle` trait（`duplicate` / `poll_ready` 返回
+  `HandleReadiness` / unix 可选能力 `raw_fd` 与 `duplicate_owned_fd`）
+  及 `BorrowedFdHandle`/`OwnedFdHandle` 适配器；`poll_ready` 以
+  `libc::poll` 实现阻塞/超时探测。没有 fd 的宿主句柄（未来 wasm/Js）
+  只需实现 read/write 等待语义即可，不依赖 OS fd。
+- `Channel::dup_for_child` 返回 `Option<Box<dyn HostHandle>>`；文件、
+  TCP、pipe、std 通道的内部 `dup_raw`/`OwnedFd` 返回全部换成句柄；
+  `Channel::watch_handles` 取代旧 `watch_fds`，事件泵内部才经
+  `raw_fd()` 提取 native pollfd（zlib 变换通道透传内层句柄）。
+- `chan_io::Target::Chan` 与 `exec_cmd` 重定向表项改为持有
+  `Box<dyn HostHandle>`；`exec` 仅在 spawn 边界经 `duplicate_owned_fd`
+  取 OS fd（无此能力的宿主句柄报 Unsupported 而非假设 fd）。
+- 验证：`cargo test -p rtcl-vm --lib` 954/954；default 特性 `cargo check`
+  与 wasm32 `cargo check -p rtcl-wasm` 通过。
+
+下一增量：socket 元数据（`SocketAddr`/`TcpStream`）抽象为 `NetAddr` /
+HostNet 传输，并接通注入的 `HostNet`。

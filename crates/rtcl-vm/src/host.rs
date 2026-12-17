@@ -575,6 +575,154 @@ pub trait VfsFile: Send {
     }
 }
 
+/// 抽象句柄就绪状态（宿主无关的 poll 结果；替代裸 fd 语义）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandleReadiness {
+    pub readable: bool,
+    pub writable: bool,
+}
+
+/// 可轮询/可复制的 I/O 句柄抽象（file/socket/pipe 的统一 handler）。
+///
+/// Channel 层只暴露 `Box<dyn HostHandle>`，不再把 unix `OwnedFd`/`RawFd`
+/// 作为接口契约；native 实现可继续用 fd 作为内部实现细节，wasm/JS 宿主
+/// 可实现为事件源句柄。`raw_fd` 是显式能力探测（仅 native 事件环/子进程
+/// 后端在必要时 downcast/探测），不是接口必需的实现形态。
+pub trait HostHandle: Send {
+    fn as_any(&self) -> &dyn std::any::Any;
+    /// Duplicate the handle as a new independently-owned handle.
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>>;
+    /// Poll readiness (host event loop abstraction; timeout_ms 0 = non-blocking).
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness>;
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+    /// Owned OS descriptor for native child-process handoff (optional capability).
+    #[cfg(unix)]
+    fn duplicate_owned_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "handle cannot be handed to a child process",
+        ))
+    }
+}
+
+/// Borrowed native fd handle for watch/poll lists (does not own the fd).
+#[cfg(unix)]
+pub struct BorrowedFdHandle {
+    fd: std::os::fd::RawFd,
+}
+
+#[cfg(unix)]
+impl BorrowedFdHandle {
+    pub fn new(fd: std::os::fd::RawFd) -> Self {
+        Self { fd }
+    }
+}
+
+#[cfg(unix)]
+impl HostHandle for BorrowedFdHandle {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>> {
+        use std::os::fd::BorrowedFd;
+        let owned = unsafe { BorrowedFd::borrow_raw(self.fd) }.try_clone_to_owned()?;
+        Ok(Box::new(OwnedFdHandle { fd: owned }))
+    }
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness> {
+        poll_fd_ready(self.fd, want_read, want_write, timeout_ms)
+    }
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        Some(self.fd)
+    }
+}
+
+/// Owned native fd handle (child-handoff / pollable handle).
+#[cfg(unix)]
+pub struct OwnedFdHandle {
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl OwnedFdHandle {
+    pub fn new(fd: std::os::fd::OwnedFd) -> Self {
+        Self { fd }
+    }
+}
+
+#[cfg(unix)]
+impl HostHandle for OwnedFdHandle {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn duplicate(&self) -> std::io::Result<Box<dyn HostHandle>> {
+        use std::os::fd::AsFd;
+        let owned = self.fd.as_fd().try_clone_to_owned()?;
+        Ok(Box::new(OwnedFdHandle { fd: owned }))
+    }
+    fn poll_ready(
+        &self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: u64,
+    ) -> std::io::Result<HandleReadiness> {
+        use std::os::fd::AsRawFd;
+        poll_fd_ready(self.fd.as_raw_fd(), want_read, want_write, timeout_ms)
+    }
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        Some(self.fd.as_raw_fd())
+    }
+    fn duplicate_owned_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        self.fd.as_fd().try_clone_to_owned()
+    }
+}
+#[cfg(unix)]
+fn poll_fd_ready(
+    fd: std::os::fd::RawFd,
+    want_read: bool,
+    want_write: bool,
+    timeout_ms: u64,
+) -> std::io::Result<HandleReadiness> {
+    let mut events = 0;
+    if want_read {
+        events |= libc::POLLIN;
+    }
+    if want_write {
+        events |= libc::POLLOUT;
+    }
+    if events == 0 {
+        return Ok(HandleReadiness::default());
+    }
+    let mut pfd = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    let timeout = timeout_ms.min(i32::MAX as u64) as i32;
+    let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, timeout) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(HandleReadiness {
+        readable: pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+        writable: pfd.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
+    })
+}
+
 /// 文件系统 VFS 服务：`file`/`open`/`source`/`glob`/`cd`/`pwd` 等全部
 /// 经本接口。VFS 实例在解释器启动时由宿主给出（`HostServices`），
 /// native 与 wasm 共用同一契约；子解释器共享同一实例。所有方法接收

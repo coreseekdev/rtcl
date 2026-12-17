@@ -694,8 +694,8 @@ impl Channel for ZlibTransformChannel {
     }
 
     #[cfg(feature = "net")]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        self.inner.watch_fds()
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
+        self.inner.watch_handles()
     }
 
     #[cfg(feature = "net")]

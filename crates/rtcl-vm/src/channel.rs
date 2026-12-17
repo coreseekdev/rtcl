@@ -27,13 +27,14 @@ pub type ChannelId = String;
 //  Channel trait
 // ═══════════════════════════════════════════════════════════════════════
 
-/// A duplicate of a raw descriptor, as a handle of its own: what a child
+/// A duplicate of a raw descriptor as an abstract HostHandle: what a child
 /// process is given for a channel (`exec … >@ chan`).
 #[cfg(unix)]
-fn dup_raw(fd: std::os::unix::io::RawFd) -> io::Result<std::os::fd::OwnedFd> {
+fn dup_handle(fd: std::os::unix::io::RawFd) -> io::Result<Box<dyn crate::host::HostHandle>> {
     use std::os::fd::BorrowedFd;
     // SAFETY: every caller holds a descriptor it has open.
-    unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+    let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+    Ok(Box::new(crate::host::OwnedFdHandle::new(owned)))
 }
 
 /// Trait object for an open channel.
@@ -117,7 +118,10 @@ pub trait Channel: Send {
     /// `exec … >@ chan` hands it to the child.  `None` for a channel that
     /// has no descriptor to give (one over memory).
     #[cfg(unix)]
-    fn dup_for_child(&mut self, write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         let _ = write;
         Ok(None)
     }
@@ -213,9 +217,10 @@ pub trait Channel: Send {
         None
     }
 
-    /// vwait/update 睡眠面的 poll 描述符（raw fd）。空 = 无可等事件。
+    /// vwait/update 睡眠面的可轮询 handler 列表（实现无关句柄；native
+    /// 实现内部可用 fd，wasm 可由宿主事件源实现）。空 = 无可等事件。
     #[cfg(feature = "net")]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         Vec::new()
     }
 
@@ -3532,7 +3537,10 @@ impl Channel for TcpChannel {
         Ok(())
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        _write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         // A connecting socket is waited for here: the child writes to it.
         self.ensure_connected()?;
         let stream = self
@@ -3542,7 +3550,7 @@ impl Channel for TcpChannel {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            dup_raw(stream.as_raw_fd()).map(Some)
+            dup_handle(stream.as_raw_fd()).map(Some)
         }
         #[cfg(not(unix))]
         {
@@ -3727,11 +3735,14 @@ impl Channel for TcpChannel {
             .map(|s| s.local_addr().map(|a| vec![a]))
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         use std::os::unix::io::AsRawFd;
         self.stream
             .as_ref()
-            .map(|s| vec![s.as_raw_fd()])
+            .map(|s| {
+                vec![Box::new(crate::host::BorrowedFdHandle::new(s.as_raw_fd()))
+                    as Box<dyn crate::host::HostHandle>]
+            })
             .unwrap_or_default()
     }
     /// 就绪探测（事件泵）：connecting 先行核对（完成/failed 状态转换——
@@ -3998,9 +4009,15 @@ impl Channel for TcpServerChannel {
         Some(Ok(()))
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         use std::os::unix::io::AsRawFd;
-        self.listeners.iter().map(|l| l.as_raw_fd()).collect()
+        self.listeners
+            .iter()
+            .map(|l| {
+                Box::new(crate::host::BorrowedFdHandle::new(l.as_raw_fd()))
+                    as Box<dyn crate::host::HostHandle>
+            })
+            .collect()
     }
     /// accept 就绪探测：任一侦听 fd POLLIN 即 readable。
     #[cfg(all(feature = "net", unix))]
@@ -4110,7 +4127,8 @@ fn wrap_std_inet_socket(
     if family != libc::AF_INET && family != libc::AF_INET6 {
         return default();
     }
-    let Ok(dup) = dup_raw(fd) else {
+    use std::os::fd::BorrowedFd;
+    let Ok(dup) = (unsafe { BorrowedFd::borrow_raw(fd) }).try_clone_to_owned() else {
         return default();
     };
     use std::os::fd::FromRawFd;
@@ -4614,12 +4632,14 @@ impl ChannelTable {
         for id in extra_read {
             if let Some(rc) = self.channels.get(id) {
                 let unit = rc.borrow_mut();
-                for fd in unit.ch.watch_fds() {
-                    pollfds.push(libc::pollfd {
-                        fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    });
+                for h in unit.ch.watch_handles() {
+                    if let Some(fd) = h.raw_fd() {
+                        pollfds.push(libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        });
+                    }
                 }
             }
         }
@@ -4651,7 +4671,6 @@ impl ChannelTable {
     /// = poll(0) 已见就绪面（连接完成/accept 就绪/可读/可写）。
     #[cfg(all(feature = "net", unix))]
     fn socket_watch_pollfds(&mut self) -> (Vec<libc::pollfd>, bool) {
-        use std::os::unix::io::AsRawFd;
         let mut pollfds: Vec<libc::pollfd> = Vec::new();
         let mut ready = false;
         for (id, rc) in self.channels.iter_mut() {
@@ -4678,12 +4697,14 @@ impl ChannelTable {
             let ch = &mut unit.ch;
             if ch.channel_type() == "tcp-server" {
                 // 侦听：POLLIN 即 accept 事件（无需处理器）。
-                for fd in ch.watch_fds() {
-                    pollfds.push(libc::pollfd {
-                        fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    });
+                for h in ch.watch_handles() {
+                    if let Some(fd) = h.raw_fd() {
+                        pollfds.push(libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        });
+                    }
                 }
                 if ch.poll_readiness(false, false)
                     == Some(Readiness {
@@ -4709,9 +4730,10 @@ impl ChannelTable {
                     }
                 }
             }
-            let fds = ch.watch_fds();
+            let handles = ch.watch_handles();
+            let fds: Vec<std::os::fd::RawFd> = handles.iter().filter_map(|h| h.raw_fd()).collect();
             if fds.len() == 1 {
-                let fd = fds[0].as_raw_fd();
+                let fd = fds[0];
                 let mut events = 0;
                 if want_read {
                     events |= libc::POLLIN;
@@ -4730,14 +4752,14 @@ impl ChannelTable {
                 // 双 fd 管道（r+：[stdout_fd, stdin_fd]）：按关注方向分别挂 poll。
                 if want_read {
                     pollfds.push(libc::pollfd {
-                        fd: fds[0].as_raw_fd(),
+                        fd: fds[0],
                         events: libc::POLLIN,
                         revents: 0,
                     });
                 }
                 if want_write {
                     pollfds.push(libc::pollfd {
-                        fd: fds[1].as_raw_fd(),
+                        fd: fds[1],
                         events: libc::POLLOUT,
                         revents: 0,
                     });
@@ -5219,7 +5241,11 @@ impl ChannelTable {
     /// an unknown channel, `PermissionDenied` one not open in that
     /// direction.
     #[cfg(unix)]
-    pub fn fd_for_child(&mut self, id: &str, write: bool) -> io::Result<std::os::fd::OwnedFd> {
+    pub fn fd_for_child(
+        &mut self,
+        id: &str,
+        write: bool,
+    ) -> io::Result<Box<dyn crate::host::HostHandle>> {
         let rc = self.channels.get(id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -5578,9 +5604,11 @@ impl Channel for OsStdin {
     /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
     /// poll 集（notifier readable 兴趣）。
     #[cfg(feature = "net")]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         use std::os::unix::io::AsRawFd;
-        vec![self.reader.get_ref().as_raw_fd()]
+        vec![Box::new(crate::host::BorrowedFdHandle::new(
+            self.reader.get_ref().as_raw_fd(),
+        ))]
     }
     #[cfg(feature = "net")]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
@@ -5693,11 +5721,14 @@ impl Channel for OsStdin {
         }
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        _write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            dup_raw(io::stdin().as_raw_fd()).map(Some)
+            dup_handle(io::stdin().as_raw_fd()).map(Some)
         }
         #[cfg(not(unix))]
         {
@@ -5792,8 +5823,8 @@ impl Channel for OsStdout {
         Some(set_fd_blocking(1, enable))
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        vec![1]
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
+        vec![Box::new(crate::host::BorrowedFdHandle::new(1))]
     }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
@@ -5830,11 +5861,14 @@ impl Channel for OsStdout {
         Ok(())
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        _write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            dup_raw(io::stdout().as_raw_fd()).map(Some)
+            dup_handle(io::stdout().as_raw_fd()).map(Some)
         }
         #[cfg(not(unix))]
         {
@@ -5899,18 +5933,21 @@ impl Channel for OsStderr {
         Some(set_fd_blocking(2, enable))
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        vec![2]
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
+        vec![Box::new(crate::host::BorrowedFdHandle::new(2))]
     }
     fn eof(&self) -> bool {
         false
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        _write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            dup_raw(io::stderr().as_raw_fd()).map(Some)
+            dup_handle(io::stderr().as_raw_fd()).map(Some)
         }
         #[cfg(not(unix))]
         {
@@ -6287,7 +6324,10 @@ impl Channel for FileChannel {
         }
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        _write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         // A duplicate shares the file's position: what the child writes
         // lands where this channel would write it.
         let fd = match &self.mode {
@@ -6298,7 +6338,7 @@ impl Channel for FileChannel {
         #[cfg(unix)]
         {
             match fd {
-                Some(fd) => dup_raw(fd).map(Some),
+                Some(fd) => dup_handle(fd).map(Some),
                 None => Ok(None),
             }
         }
@@ -6328,13 +6368,17 @@ impl Channel for FileChannel {
         "file"
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         let fd = match &self.mode {
             FileMode::Read(r) => r.get_ref().raw_fd(),
             FileMode::Write(f) => f.raw_fd(),
             FileMode::ReadWrite(r) => r.get_ref().raw_fd(),
         };
-        fd.into_iter().collect()
+        fd.map(|fd| {
+            vec![Box::new(crate::host::BorrowedFdHandle::new(fd))
+                as Box<dyn crate::host::HostHandle>]
+        })
+        .unwrap_or_default()
     }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
@@ -6766,7 +6810,10 @@ impl Channel for PipeChannel {
         Ok(())
     }
     #[cfg(unix)]
-    fn dup_for_child(&mut self, write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn dup_for_child(
+        &mut self,
+        write: bool,
+    ) -> io::Result<Option<Box<dyn crate::host::HostHandle>>> {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
@@ -6783,7 +6830,7 @@ impl Channel for PipeChannel {
                     .get_ref()
                     .as_raw_fd()
             };
-            dup_raw(fd).map(Some)
+            dup_handle(fd).map(Some)
         }
         #[cfg(not(unix))]
         {
@@ -6873,16 +6920,18 @@ impl Channel for PipeChannel {
         self.out_buf.len()
     }
     #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+    fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         use std::os::unix::io::AsRawFd;
-        let mut fds = Vec::new();
+        let mut handles: Vec<Box<dyn crate::host::HostHandle>> = Vec::new();
         if let Some(ref r) = self.reader {
-            fds.push(r.get_ref().as_raw_fd());
+            handles.push(Box::new(crate::host::BorrowedFdHandle::new(
+                r.get_ref().as_raw_fd(),
+            )));
         }
         if let Some(ref w) = self.writer {
-            fds.push(w.as_raw_fd());
+            handles.push(Box::new(crate::host::BorrowedFdHandle::new(w.as_raw_fd())));
         }
-        fds
+        handles
     }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {

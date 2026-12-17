@@ -1,0 +1,12 @@
+run	text .c; .c insert 1.0 "one\\ntwo\\nthree"; .c tag add t 1.0 1.3; .c mark set insert 1.1; .c mark set m 2.1
+eq	.c count 1.0 end	14
+eq	.c count -lines 1.0 end	3
+eq	.c count -chars -lines 1.0 2.0	4 1
+eq	.c count -lines -chars 1.0 2.0	1 4
+eq	.c count -indices 1.0 1.3	3
+eq	.c dump -text 1.0 1.3	text o 1.0 text ne 1.1
+eq	.c dump -tag 1.0 1.3	tagon t 1.0 tagoff t 1.3
+eq	.c dump -tag 1.2 end	tagoff t 1.3
+eq	.c dump -text 1.3 3.0	text {\n} 1.3 text t 2.0 text {wo\n} 2.1
+eq	.c dump -mark 2.0 2.2	mark m 2.1
+err	.c count -bogus 1.0 end

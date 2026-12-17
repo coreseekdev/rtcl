@@ -1,0 +1,4 @@
+run	set ::vol 20; scale .s -from 0 -to 100 -variable ::vol; .s set 55
+eq	set ::vol	55
+call	scale_eq	.s	55
+eq	.s get	55

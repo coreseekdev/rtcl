@@ -1,0 +1,90 @@
+test_arithmetic	eval_int	1 + 2	3
+test_arithmetic	eval_int	10 - 3	7
+test_arithmetic	eval_int	4 * 5	20
+test_arithmetic	eval_int	15 / 3	5
+test_comparison	eval_bool	1 < 2	true
+test_comparison	eval_bool	2 > 1	true
+test_comparison	eval_bool	1 == 1	true
+test_comparison	eval_bool	1 != 2	true
+test_logical	eval_bool	1 && 1	true
+test_logical	eval_bool	1 && 0	false
+test_logical	eval_bool	0 || 1	true
+test_logical	eval_bool	!0	true
+test_functions	eval_int	abs(-5)	5
+test_functions	eval_float	sqrt(16)	4.0
+test_functions	eval_str	pow(2, 3)	8.0
+test_variables	set_var_int	x	10
+test_variables	eval_int	$x + 5	15
+test_lt_gt_le_ge	eval_bool	"abc" lt "abd"	true
+test_lt_gt_le_ge	eval_bool	"abd" gt "abc"	true
+test_lt_gt_le_ge	eval_bool	"abc" le "abc"	true
+test_lt_gt_le_ge	eval_bool	"abc" ge "abd"	false
+test_lt_gt_le_ge	eval_bool	"z" gt "a"	true
+test_lt_gt_le_ge	eval_bool	"abc" le "abd"	true
+test_glob_match_op	eval_bool	"hello" =* "hel*"	true
+test_glob_match_op	eval_bool	"hello" =* "world"	false
+test_glob_match_op	eval_bool	"foo.bar" =* "*.bar"	true
+test_regexp_match_op	eval_bool	"abc" =~ {^[a-z]+$}	true
+test_regexp_match_op	eval_bool	"123" =~ {^[a-z]+$}	false
+test_regexp_match_op	eval_bool	"hello123" =~ {\d+}	true
+test_triple_angle_is_lex_error	eval_err_contains2	1 <<< 2	missing operand at _@_	1 <<_@_< 2
+test_triple_angle_is_lex_error	eval_err_contains	1 >>> 2	1 >>_@_> 2
+test_shift_still_works	eval_int	1 << 4	16
+test_shift_still_works	eval_int	16 >> 2	4
+test_expr_braced_literal_escaped_brace	interp_str	set s "a b c d d300 d35 e \\{"; expr {$s eq {a b c d d300 d35 e \{}}	1
+test_expr_braced_literal_keeps_backslashes_literal	interp_str	string length [expr {{a \{}}]	4
+test_expr_braced_literal_escaped_brace_in_if	interp_str	set r [lsort {d e c b a \{ d35 d300}]; if {$r eq {a b c d d300 d35 e \{}} {set o YES} {set o NO}; set o	YES
+test_sqrt_negative_domain_error	eval_err_eq	sqrt(-1)	domain error: argument not in valid range
+test_log_negative_domain_error	eval_err_eq	log(-1)	domain error: argument not in valid range
+test_log_negative_domain_error	eval_err_eq	log10(-1)	domain error: argument not in valid range
+test_log_zero_is_neg_inf	eval_str_contains	log(0)	Inf
+test_asin_acos_domain_error	eval_err_eq	asin(2)	domain error: argument not in valid range
+test_asin_acos_domain_error	eval_err_eq	acos(-2)	domain error: argument not in valid range
+test_pow_negative_base_fractional_exponent	eval_err_eq	pow(-2, 0.5)	domain error: argument not in valid range
+test_pow_negative_base_fractional_exponent	eval_str	pow(-2, 3)	-8.0
+test_fmod_by_zero_domain_error	eval_err_eq	fmod(1, 0)	domain error: argument not in valid range
+test_fmod_by_zero_domain_error	eval_err_eq	fmod(1, -0.0)	domain error: argument not in valid range
+test_logical_returns_boolean_not_operand	eval_str	3 || 0	1
+test_logical_returns_boolean_not_operand	eval_str	1.3 || 0	1
+test_logical_returns_boolean_not_operand	eval_str	0 || 0	0
+test_logical_returns_boolean_not_operand	eval_str	2.5 && 3	1
+test_logical_returns_boolean_not_operand	eval_str	3 && 0	0
+test_glued_eq_ne_in_operators	eval_str	3eq2	0
+test_glued_eq_ne_in_operators	eval_str	3ne2	1
+test_glued_eq_ne_in_operators	eval_str	3in2	0
+test_glued_eq_ne_in_operators	eval_str	3eq2.0	0
+test_glued_eq_ne_in_operators	eval_str	3ni2	1
+test_glued_eq_ne_in_operators	eval_str	3lt2	0
+test_glued_eq_ne_in_operators	eval_str	3gt2	1
+test_glued_eq_ne_in_operators	eval_str	3le2	0
+test_glued_eq_ne_in_operators	eval_str	3ge2	1
+test_glued_eq_ne_in_operators	eval_str	1.5lt2	1
+test_glued_eq_ne_in_operators	eval_str	0x10lt2	1
+test_invalid_bareword_after_digits	eval_bareword_err	3x2
+test_invalid_bareword_after_digits	eval_bareword_err	3e
+test_invalid_bareword_after_digits	eval_bareword_err	5mod3
+test_invalid_bareword_after_digits	eval_bareword_err	3and2
+test_invalid_bareword_after_digits	eval_bareword_err	3EQ2
+test_invalid_bareword_after_digits	eval_bareword_err	5ltinf
+test_chained_unary_signs	eval_str	--5	5
+test_chained_unary_signs	eval_str	+--++36	36
+test_bool_literals_keep_string_form	eval_str	false	false
+test_bool_literals_keep_string_form	eval_str	true	true
+test_bool_literals_keep_string_form	eval_str	!false	1
+test_bool_literals_keep_string_form	eval_str	false && false	0
+test_bool_literals_keep_string_form	eval_str	true && 1	1
+test_isqrt_error_messages	eval_err_eq	isqrt(-1)	square root of negative argument
+test_isqrt_error_messages	eval_err_eq	isqrt(1,2)	too many arguments for math function "isqrt"
+test_min_int_literal	eval_str	-9223372036854775808	-9223372036854775808
+test_exponent_floats_keep_exponent	eval_str	3.0e98	3e+98
+test_exponent_floats_keep_exponent	eval_str	1e-3	0.001
+test_exponent_floats_keep_exponent	eval_str	2E+3	2000.0
+test_exponent_floats_keep_exponent	eval_str	3eq2	0
+test_mathfunc_namespace_commands	interp_str	::tcl::mathfunc::abs -0	0
+test_mathfunc_namespace_commands	interp_str	tcl::mathfunc::abs -3	3
+test_mathfunc_namespace_commands	interp_str	::tcl::mathfunc::int 3.7	3
+test_isqrt_non_numeric_arg_message	eval_err_eq	isqrt({rubbish})	expected number but got "rubbish"
+test_braced_numeric_string_normalized	interp_str	expr {{-0x1234}}	-4660
+test_braced_numeric_string_normalized	interp_str	expr {{0b101}}	5
+test_nan_compares_unequal	set_var_str	x	NaN
+test_nan_compares_unequal	eval_str	$x == $x	0

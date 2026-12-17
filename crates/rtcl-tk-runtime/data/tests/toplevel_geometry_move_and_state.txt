@@ -1,0 +1,15 @@
+run	toplevel .d; wm title .d T; label .d.l -text L; pack .d.l
+call	toplevel_eq	.d	320	240	-	-
+run	wm geometry .d 200x100+30+40
+call	toplevel_eq	.d	200	100	30	40
+call	move_window	.d	60	80
+eq	wm geometry .d	200x100+60+80
+run	wm withdraw .d
+call	toplevel_gone	.d
+run	wm deiconify .d
+call	toplevel_present	.d
+# The close button runs the WM protocol when set.
+run	set ::closed 0; wm protocol .d WM_DELETE_WINDOW {set ::closed 1; destroy .d}
+call	close_window	.d
+eq	set ::closed	1
+err	wm state .d

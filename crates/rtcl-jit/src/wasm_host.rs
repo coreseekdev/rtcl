@@ -33,7 +33,7 @@ use crate::pass::EmitConfig;
 use crate::wasm_abi::{self, SessionGuard, WasmSession};
 use rtcl_core::{Error, Interp, Value};
 use rtcl_ir::bytecode::ByteCode;
-use rtcl_parser::{Compiler, ScriptUnit, Word};
+use rtcl_parser::{Compiler, ScriptUnit};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -143,6 +143,7 @@ fn call_compiled(slot: usize, entry_idx: i32) -> i32 {
 
 /// Invoke compiled code installed in `slot` via direct Wasm `call_indirect`
 /// (unpatched stub = negative sentinel).
+#[cfg(test)]
 #[inline]
 fn call_slot(slot: usize, entry_idx: i32) -> i32 {
     (STUB_POOL[slot])(entry_idx)
@@ -323,20 +324,20 @@ pub fn stats_line(st: &RuntimeStats) -> String {
 /// Render fn/module compile summary reply.
 pub fn summary_line(sum: &CompileSummary) -> String {
     let slot = sum.slot.map(|s| s as i64).unwrap_or(-1);
-    match sum.kind {
-        UnitKind::Fn => format!(
-            "unit fn name {} bytes {} entries {} slot {}",
-            sum.name, sum.bytes, sum.compiled_entries, slot
-        ),
-        UnitKind::Module => format!(
-            "unit module name {} bytes {} entries {} skipped {} slot {}",
-            sum.name, sum.bytes, sum.compiled_entries, sum.skipped_entries, slot
-        ),
-        UnitKind::App => format!(
-            "unit app name {} bytes {} entries {} skipped {} slot {}",
-            sum.name, sum.bytes, sum.compiled_entries, sum.skipped_entries, slot
-        ),
-    }
+    let skipped = if sum.kind == UnitKind::Fn {
+        String::new()
+    } else {
+        format!(" skipped {}", sum.skipped_entries)
+    };
+    format!(
+        "unit {} name {} bytes {} entries {}{} slot {}",
+        sum.kind.as_str(),
+        sum.name,
+        sum.bytes,
+        sum.compiled_entries,
+        skipped,
+        slot
+    )
 }
 
 struct WasmJitRuntime {
@@ -383,28 +384,15 @@ impl WasmJitRuntime {
     }
 
     fn run_target(&mut self, key: BcKey) -> Option<RunTarget> {
-        let (slot, entry_idx, tpl, l2_consts, fast_nparams, param_names) = {
-            let b = self.fns.get(&key)?.binding.as_ref()?;
-            (
-                b.slot,
-                b.entry_idx,
-                Rc::clone(&b.tpl),
-                Rc::clone(&b.l2_consts),
-                b.fast_nparams,
-                Rc::clone(&b.param_names),
-            )
-        };
+        let b = self.fns.get(&key)?.binding.as_ref()?;
+        let (slot, entry_idx, fast_nparams) = (b.slot, b.entry_idx, b.fast_nparams);
+        let fast = (fast_nparams > 0).then(|| (entry_idx, fast_nparams, Rc::clone(&b.param_names)));
         self.slots[slot].ref_bit = true;
-        let fast = (fast_nparams > 0).then(|| (entry_idx, fast_nparams, param_names));
         Some(RunTarget {
             slot,
             entry_idx,
-            tpl,
-            l2_consts: if fast.is_some() {
-                None
-            } else {
-                Some(l2_consts)
-            },
+            tpl: Rc::clone(&b.tpl),
+            l2_consts: fast.is_none().then(|| Rc::clone(&b.l2_consts)),
             fast,
         })
     }
@@ -497,33 +485,34 @@ impl WasmJitRuntime {
         // A pinned (prelude) slot died: its snapshot is stale — re-precompile lazily.
         if was_pinned {
             STD_LIB.with(|s| {
-                if let Some(a) = s.borrow_mut().as_ref() {
-                    if a.slot == slot {
-                        *s.borrow_mut() = None;
-                    }
+                let stale = s.borrow().as_ref().is_some_and(|a| a.slot == slot);
+                if stale {
+                    *s.borrow_mut() = None;
                 }
             });
         }
     }
 
-    fn retire_bytecode(&mut self, ptr: usize) {
-        let mut drop_keys = Vec::new();
-        for (&k, rec) in &self.fns {
-            if k.0 == ptr {
-                drop_keys.push((k, rec.binding.as_ref().map(|b| b.slot)));
+    fn drop_binding(&mut self, key: BcKey, slot: usize) {
+        if self.slots[slot].in_use && !self.slots[slot].pinned {
+            self.slots[slot].owners.retain(|o| *o != key);
+            if self.slots[slot].owners.is_empty() {
+                self.evict_slot(slot);
             }
         }
+    }
+
+    fn retire_bytecode(&mut self, ptr: usize) {
+        let drop_keys: Vec<(BcKey, Option<usize>)> = self
+            .fns
+            .iter()
+            .filter(|(k, _)| k.0 == ptr)
+            .map(|(k, rec)| (*k, rec.binding.as_ref().map(|b| b.slot)))
+            .collect();
         for (k, slot_opt) in drop_keys {
             self.fns.remove(&k);
             if let Some(slot) = slot_opt {
-                if self.slots[slot].in_use && !self.slots[slot].pinned {
-                    self.slots[slot].owners.retain(|o| *o != k);
-                    if self.slots[slot].owners.is_empty() {
-                        self.evict_slot(slot);
-                    }
-                }
-                // Pinned (prelude) slots keep their module: other interps'
-                // fingerprint bindings still reference it.
+                self.drop_binding(k, slot);
             }
         }
     }
@@ -560,18 +549,13 @@ impl WasmJitRuntime {
             .stats
             .total_bytes
             .saturating_add(bundle.bytes.len() as u64);
-        match bundle.kind {
-            UnitKind::Fn => self.stats.compiled_fns += 1,
-            UnitKind::Module => self.stats.compiled_modules += 1,
-            UnitKind::App => self.stats.compiled_apps += 1,
-        }
-        // Capability probe: call the slot with the probe entry. A patched
-        // slot returns `code::ERROR` (the dispatcher's negative guard); an
-        // unpatched stub returns its distinct negative sentinel — the host
-        // could not patch this guest's function table (e.g. wasm-bindgen
-        // glue strips the export) and calls go through the JS trampoline.
-        let probe = (STUB_POOL[slot])(PROBE_ENTRY);
-        let tramp = probe < 0;
+        let counter = match bundle.kind {
+            UnitKind::Fn => &mut self.stats.compiled_fns,
+            UnitKind::Module => &mut self.stats.compiled_modules,
+            UnitKind::App => &mut self.stats.compiled_apps,
+        };
+        *counter += 1;
+        let tramp = (STUB_POOL[slot])(PROBE_ENTRY) < 0;
         TRAMPOLINE.with(|t| t.borrow_mut()[slot] = tramp);
         Ok((slot, table_idx))
     }
@@ -643,12 +627,7 @@ fn teardown_interp(interp: *mut Interp) {
         for k in drop_keys {
             if let Some(rec) = rt.fns.remove(&k) {
                 if let Some(b) = rec.binding {
-                    if rt.slots[b.slot].in_use && !rt.slots[b.slot].pinned {
-                        rt.slots[b.slot].owners.retain(|o| *o != k);
-                        if rt.slots[b.slot].owners.is_empty() {
-                            rt.evict_slot(b.slot);
-                        }
-                    }
+                    rt.drop_binding(k, b.slot);
                 }
             }
         }
@@ -686,17 +665,7 @@ pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<FrameCt
 /// entry 的 exit-drain 键表：统一表开启时经 RemapOff 映到统一池（与
 /// 发射端 name_handle 同口径）；否则原池相对索引。
 fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<[u32]> {
-    match entry.remap {
-        Some(o) => Rc::from(
-            entry
-                .l2
-                .vars
-                .iter()
-                .map(|v| o.map_const(v.const_idx))
-                .collect::<Vec<_>>(),
-        ),
-        None => entry.l2.vars.iter().map(|v| v.const_idx).collect(),
-    }
+    entry.l2.vars.iter().map(|v| v.const_idx).collect()
 }
 
 fn emit_config_for_wasm_host() -> EmitConfig {
@@ -721,6 +690,68 @@ fn namespace_of(proc_name: &str) -> Option<String> {
     let trimmed = proc_name.trim_start_matches("::");
     let pos = trimmed.rfind("::")?;
     Some(format!("::{}", &trimmed[..pos]))
+}
+
+fn summary_of(
+    kind: UnitKind,
+    name: &str,
+    b: &WasmBundle,
+    slot: Option<usize>,
+    table_idx: Option<u32>,
+    compiled_entries: usize,
+) -> CompileSummary {
+    CompileSummary {
+        kind,
+        name: name.to_string(),
+        slot,
+        table_idx,
+        compiled_entries,
+        skipped_entries: b.skipped.len(),
+        bytes: b.bytes.len(),
+        manifest: b.manifest.clone(),
+    }
+}
+
+fn bind_fn_bundle(
+    rt: &mut WasmJitRuntime,
+    interp: &mut Interp,
+    key: BcKey,
+    name: &str,
+    b: &WasmBundle,
+    entry: &bundle::CompiledEntry,
+    wasm_bytes: Option<u32>,
+) -> Result<(usize, u32), String> {
+    let (slot, table_idx) = rt.install_bundle(b, vec![key], false)?;
+    let parts = entry_parts(entry, wasm_bytes);
+    bind_entry(
+        rt,
+        key,
+        name,
+        slot,
+        entry.id as i32,
+        UnitKind::Fn,
+        parts,
+        interp as *mut Interp as usize,
+    );
+    Ok((slot, table_idx))
+}
+
+fn run_classic_session(
+    interp: &mut Interp,
+    tpl: &Rc<crate::wasm_abi::SessionTemplate>,
+    slot: usize,
+    entry_idx: i32,
+    l2_consts: Option<&[u32]>,
+) -> (i32, wasm_abi::SessionOutcome) {
+    let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(tpl));
+    session.slot = slot;
+    session.has_interp_frame = true;
+    let mut guard = SessionGuard::push(session);
+    let rc = call_compiled(slot, entry_idx);
+    if let Some(l2c) = l2_consts {
+        guard.drain_var_cache(l2c);
+    }
+    (rc, guard.finish())
 }
 
 // ── Proc-body execution hook (dual-version CostOracle routing) ──────────────
@@ -813,28 +844,26 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             if !promoted && !stdlib_try_bind(interp, code, key, proc_name.as_deref()) {
                 let pname = proc_name.as_deref().unwrap_or("anon");
                 let cfg = emit_config_for_wasm_host();
-                let Ok(mut b) = bundle::compile_fn(pname, code, &cfg) else {
-                    with_rt(|rt| rt.reject_proc(key));
-                    return None;
-                };
-                let entry = b.entries.remove(0);
-                let install_res = with_rt(|rt| {
-                    let (slot, _) = rt.install_bundle(&b, vec![key], false)?;
-                    let mut parts = entry_parts(&entry, Some(b.bytes.len() as u32));
-                    parts.features.fast_eligible = entry.fast.is_some();
-                    bind_entry(
-                        rt,
-                        key,
-                        proc_name.as_deref().unwrap_or(pname),
-                        slot,
-                        entry.id as i32,
-                        UnitKind::Fn,
-                        parts,
-                        interp as *mut Interp as usize,
-                    );
-                    Ok::<(), String>(())
-                });
-                if install_res.is_err() {
+                let compiled = bundle::compile_fn(pname, code, &cfg)
+                    .ok()
+                    .and_then(|mut b| {
+                        let entry = b.entries.remove(0);
+                        let bytes_len = b.bytes.len() as u32;
+                        with_rt(|rt| {
+                            bind_fn_bundle(
+                                rt,
+                                interp,
+                                key,
+                                proc_name.as_deref().unwrap_or(pname),
+                                &b,
+                                &entry,
+                                Some(bytes_len),
+                            )
+                            .map(|_| ())
+                        })
+                        .ok()
+                    });
+                if compiled.is_none() {
                     with_rt(|rt| rt.reject_proc(key));
                     return None;
                 }
@@ -851,40 +880,34 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
         }
     };
 
-    let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&target.tpl));
-    session.slot = target.slot;
-    session.has_interp_frame = true;
-    let mut guard = SessionGuard::push(session);
-    let (rc, outcome);
-    if let Some((fast_entry, nparams, param_names)) = target.fast {
+    let (rc, outcome) = if let Some((fast_entry, nparams, param_names)) = target.fast {
+        let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&target.tpl));
+        session.slot = target.slot;
+        session.has_interp_frame = true;
+        let mut guard = SessionGuard::push(session);
         if let Err(e) = guard.marshal_fast_argv(&param_names, nparams) {
             let _ = guard.finish();
-            RUNTIME.with(|rt_cell| {
-                if let Some(rec) = rt_cell.borrow_mut().fns.get_mut(&key) {
-                    rec.profile.record_interp();
-                }
-            });
+            with_rt(|rt| rt.note_interp(Some(key)));
             return Some(Err(e));
         }
         let scratch = (crate::wasm_abi::jit_mem_base() + abi::cache::SCRATCH) as i32;
         let slot_idx = slot_table_index(target.slot) as i32;
         match crate::wasm_abi::fast_invoke(fast_entry, slot_idx, nparams as i32 + 1, scratch) {
             Some(val) => {
-                rc = crate::wasm_abi::SessionGuard::fast_rc();
-                outcome = guard.finish_fast(val);
+                let rc = crate::wasm_abi::SessionGuard::fast_rc();
+                (rc, guard.finish_fast(val))
             }
-            None => {
-                rc = code::STALE;
-                outcome = guard.finish();
-            }
+            None => (code::STALE, guard.finish()),
         }
     } else {
-        rc = call_compiled(target.slot, target.entry_idx);
-        if let Some(l2c) = &target.l2_consts {
-            guard.drain_var_cache(l2c);
-        }
-        outcome = guard.finish();
-    }
+        run_classic_session(
+            interp,
+            &target.tpl,
+            target.slot,
+            target.entry_idx,
+            target.l2_consts.as_deref(),
+        )
+    };
 
     if rc < 0 || rc == code::STALE {
         with_rt(|rt| rt.note_interp(Some(key)));
@@ -918,8 +941,7 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
 
 fn decode_outcome(rc: i32, outcome: wasm_abi::SessionOutcome) -> rtcl_core::Result<Value> {
     match rc {
-        code::OK => Ok(outcome.result.unwrap_or_else(Value::empty)),
-        code::RETURN => Ok(outcome.result.unwrap_or_else(Value::empty)),
+        code::OK | code::RETURN => Ok(outcome.result.unwrap_or_else(Value::empty)),
         code::BREAK => Err(outcome.pending.unwrap_or_else(Error::brk)),
         code::CONTINUE => Err(outcome.pending.unwrap_or_else(Error::cont)),
         code::EXIT => Err(outcome
@@ -947,30 +969,10 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
         if !rt.available() {
             return Ok((None, None));
         }
-        let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
-        let parts = entry_parts(&entry, None);
-        bind_entry(
-            rt,
-            key,
-            name,
-            s,
-            entry.id as i32,
-            UnitKind::Fn,
-            parts,
-            interp as *mut Interp as usize,
-        );
+        let (s, tidx) = bind_fn_bundle(rt, interp, key, name, &b, &entry, None)?;
         Ok::<_, String>((Some(s), Some(tidx)))
     })?;
-    Ok(CompileSummary {
-        kind: UnitKind::Fn,
-        name: name.to_string(),
-        slot,
-        table_idx,
-        compiled_entries: 1,
-        skipped_entries: b.skipped.len(),
-        bytes: b.bytes.len(),
-        manifest: b.manifest,
-    })
+    Ok(summary_of(UnitKind::Fn, name, &b, slot, table_idx, 1))
 }
 
 /// Explicitly compile all eligible procs in a Tcl namespace into **one**
@@ -1000,8 +1002,7 @@ pub fn compile_module_in_interp(
         .iter()
         .filter_map(|e| code_by_name.get(e.name.as_str()).map(|bc| bc_key(bc)))
         .collect();
-    let (compiled_entries, skipped_entries) = (b.entries.len(), b.skipped.len());
-    let (bytes_len, manifest) = (b.bytes.len(), b.manifest.clone());
+    let compiled_entries = b.entries.len();
     let (slot, table_idx) = with_rt(|rt| {
         if !rt.available() {
             return Ok((None, None));
@@ -1024,16 +1025,14 @@ pub fn compile_module_in_interp(
         }
         Ok::<_, String>((Some(s), Some(tidx)))
     })?;
-    Ok(CompileSummary {
-        kind: UnitKind::Module,
-        name: namespace.to_string(),
+    Ok(summary_of(
+        UnitKind::Module,
+        namespace,
+        &b,
         slot,
         table_idx,
         compiled_entries,
-        skipped_entries,
-        bytes: bytes_len,
-        manifest,
-    })
+    ))
 }
 
 /// Explicitly compile a complete Tcl application script (top-level + static
@@ -1047,11 +1046,11 @@ pub fn compile_and_run_app(
 ) -> Result<(CompileSummary, Value), String> {
     let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
     let top_bc = Compiler::compile_unit(Rc::clone(&unit.source), &unit.commands, false).unfused();
-    let members = extract_static_procs(script, "")?;
+    let members =
+        crate::proc_source::extract_procs(script, "", crate::proc_source::ExtractMode::WasmHost)?;
     let cfg = emit_config_for_wasm_host();
     let b = bundle::compile_app(app_name, &top_bc, &members, &cfg).map_err(|e| e.to_string())?;
-    let (compiled_entries, skipped_entries) = (b.entries.len(), b.skipped.len());
-    let (bytes_len, manifest) = (b.bytes.len(), b.manifest.clone());
+    let compiled_entries = b.entries.len();
     let Some((ref u, ref l2, _)) = b.top else {
         return Err("app has no top-level unit".into());
     };
@@ -1069,13 +1068,7 @@ pub fn compile_and_run_app(
         }
     })?;
     let val = if let Some((slot, _tidx)) = installed {
-        let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&top_tpl));
-        session.slot = slot;
-        session.has_interp_frame = true;
-        let mut guard = SessionGuard::push(session);
-        let rc = call_compiled(slot, -1);
-        guard.drain_var_cache(&top_l2_consts);
-        let outcome = guard.finish();
+        let (rc, outcome) = run_classic_session(interp, &top_tpl, slot, -1, Some(&top_l2_consts));
         if rc < 0 || rc == code::STALE {
             interp.eval(script).map_err(|e| e.to_string())?
         } else {
@@ -1087,19 +1080,15 @@ pub fn compile_and_run_app(
     } else {
         interp.eval(script).map_err(|e| e.to_string())?
     };
-    Ok((
-        CompileSummary {
-            kind: UnitKind::App,
-            name: app_name.to_string(),
-            slot: installed.map(|(s, _)| s),
-            table_idx: installed.map(|(_, t)| t),
-            compiled_entries,
-            skipped_entries,
-            bytes: bytes_len,
-            manifest,
-        },
-        val,
-    ))
+    let summary = summary_of(
+        UnitKind::App,
+        app_name,
+        &b,
+        installed.map(|(s, _)| s),
+        installed.map(|(_, t)| t),
+        compiled_entries,
+    );
+    Ok((summary, val))
 }
 
 /// Inspect the cost model's current analysis & runtime profile for a named proc.
@@ -1112,23 +1101,21 @@ pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, S
     let (est, prof, compiled, unit_kind) = RUNTIME.with(|rt_cell| {
         let rt = rt_cell.borrow();
         let eager = (rt.stats.caps & CAP_EAGER) != 0;
-        if let Some(rec) = rt.fns.get(&key) {
-            let has_wasm = rec.binding.is_some();
-            let est = rt
-                .oracle
-                .evaluate(&rec.features, &rec.profile, has_wasm, rt.mode, eager);
-            let uk = rec
-                .binding
-                .as_ref()
-                .map(|b| b.unit_kind.as_str())
-                .unwrap_or("none");
-            (est, rec.profile.clone(), has_wasm, uk)
-        } else {
+        let Some(rec) = rt.fns.get(&key) else {
             let feat = FnFeatures::analyze(&code, Some(name), &[], true, None);
             let prof = RuntimeProfile::default();
             let est = rt.oracle.evaluate(&feat, &prof, false, rt.mode, eager);
-            (est, prof, false, "none")
-        }
+            return (est, prof, false, "none");
+        };
+        let has_wasm = rec.binding.is_some();
+        let est = rt
+            .oracle
+            .evaluate(&rec.features, &rec.profile, has_wasm, rt.mode, eager);
+        let uk = rec
+            .binding
+            .as_ref()
+            .map_or("none", |b| b.unit_kind.as_str());
+        (est, rec.profile.clone(), has_wasm, uk)
     });
 
     let tier = match est.recommended_tier {
@@ -1209,40 +1196,35 @@ fn bind_entry(
         features,
         fast_nparams,
     } = parts;
-    let param_names: Rc<Vec<String>> = if fast_nparams > 0 {
-        Rc::new(
-            unfused
-                .locals()
-                .iter()
-                .take(fast_nparams as usize)
-                .cloned()
-                .collect(),
-        )
-    } else {
-        Rc::new(Vec::new())
-    };
+    let take = fast_nparams as usize;
+    let param_names: Rc<Vec<String>> = Rc::new(
+        unfused
+            .locals()
+            .iter()
+            .take(take)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     let tpl = Rc::new(crate::wasm_abi::SessionTemplate::new(
         &unfused,
         Rc::clone(&fails),
         abi::REFUEL_CHUNK,
     ));
-    let fast_slot_names: Rc<Vec<String>> = Rc::new(unfused.locals().to_vec());
+    let fc = Rc::new(FrameCtx {
+        tpl: Rc::clone(&tpl),
+        fast_slot_names: Rc::new(unfused.locals().to_vec()),
+        nparams: fast_nparams,
+    });
+    rt.slot_ctx.entry(slot).or_default().insert(entry_idx, fc);
     let binding = CompiledBinding {
         slot,
         entry_idx,
         unit_kind,
         l2_consts,
-        tpl: Rc::clone(&tpl),
+        tpl,
         fast_nparams,
         param_names,
     };
-    let fc = Rc::new(FrameCtx {
-        tpl,
-        fast_slot_names,
-        nparams: fast_nparams,
-    });
-    rt.slot_ctx.entry(slot).or_default().insert(entry_idx, fc);
-    let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
         rec.features = features;
         rec.binding = Some(binding);
@@ -1253,7 +1235,7 @@ fn bind_entry(
             key,
             FnRecord {
                 name: Some(name.to_string()),
-                namespace: ns,
+                namespace: namespace_of(name),
                 features,
                 profile: RuntimeProfile::default(),
                 binding: Some(binding),
@@ -1273,9 +1255,9 @@ fn bind_entry(
 /// `Interp` re-binds lazily by content fingerprint. Safe to call repeatedly:
 /// negative-cached on failure, no-op after success.
 pub fn ensure_stdlib(interp: &mut Interp) -> bool {
-    let ready = STD_LIB.with(|s| s.borrow().is_some() || STD_LIB_FAILED.with(|f| f.get()));
-    if ready {
-        return STD_LIB.with(|s| s.borrow().is_some());
+    let live = STD_LIB.with(|s| s.borrow().is_some());
+    if live || STD_LIB_FAILED.with(|f| f.get()) {
+        return live;
     }
     if !with_rt(|rt| rt.available()) {
         return false;
@@ -1295,22 +1277,21 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
     let ok = bundle::compile_module("::rtcl::prelude", &members, &cfg)
         .ok()
         .and_then(|b| {
-            let install = with_rt(|rt| rt.install_bundle(&b, Vec::new(), true));
-            let (slot, _) = install.ok()?;
+            let (slot, _) = with_rt(|rt| rt.install_bundle(&b, Vec::new(), true)).ok()?;
             let mut aot = StdlibAot {
                 slot,
-                by_name: std::collections::HashMap::new(),
+                by_name: HashMap::new(),
             };
             let owner = interp as *mut Interp as usize;
             for entry in b.entries {
                 let Some(code) = interp.jit_proc_code(&entry.name) else {
                     continue;
                 };
-                let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+                let key = bc_key(&code);
                 let parts = entry_parts(&entry, Some(b.bytes.len() as u32));
-                RUNTIME.with(|rt_cell| {
+                with_rt(|rt| {
                     bind_entry(
-                        &mut rt_cell.borrow_mut(),
+                        rt,
                         key,
                         &entry.name,
                         slot,
@@ -1333,9 +1314,7 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
                 );
             }
             STD_LIB.with(|s| *s.borrow_mut() = Some(aot));
-            RUNTIME.with(|rt_cell| {
-                rt_cell.borrow_mut().stats.compiled_modules += 1;
-            });
+            with_rt(|rt| rt.stats.compiled_modules += 1);
             Some(())
         })
         .is_some();
@@ -1387,66 +1366,6 @@ fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Optio
     })
 }
 
-fn qualified_name(prefix: &str, name: &str) -> String {
-    if name.starts_with("::") || prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!(
-            "::{}::{}",
-            prefix.trim_matches(':'),
-            name.trim_start_matches(':')
-        )
-    }
-}
-
-fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>, String> {
-    let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
-    let mut out = Vec::new();
-    for cmd in &unit.commands {
-        let Some(Word::Literal(head)) = cmd.words.first() else {
-            continue;
-        };
-        if head == "proc" && cmd.words.len() >= 4 {
-            let (
-                Some(Word::Literal(raw_name)),
-                Some(Word::Literal(param_src)),
-                Some(Word::Literal(body_src)),
-            ) = (
-                cmd.words.get(1),
-                cmd.words.get(2),
-                cmd.words.get(cmd.words.len() - 1),
-            )
-            else {
-                continue;
-            };
-            let fq = qualified_name(ns_prefix, raw_name);
-            let params: Vec<&str> = param_src.split_whitespace().collect();
-            let body_unit =
-                ScriptUnit::parse(body_src).map_err(|e| format!("parse {fq}: {e:?}"))?;
-            let bc = Compiler::compile_unit_locals(
-                Rc::clone(&body_unit.source),
-                &body_unit.commands,
-                &params,
-            )
-            .unfused();
-            out.push(BundleMember { name: fq, code: bc });
-        } else if head == "namespace" && cmd.words.len() >= 4 {
-            if let (
-                Some(Word::Literal(sub)),
-                Some(Word::Literal(ns)),
-                Some(Word::Literal(body_src)),
-            ) = (cmd.words.get(1), cmd.words.get(2), cmd.words.get(3))
-            {
-                if sub == "eval" {
-                    let child = qualified_name(ns_prefix, ns);
-                    out.extend(extract_static_procs(body_src, &child)?);
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
 // ── Tcl `::rtcl::jit` introspection & explicit compile command ──────────────
 
 /// Register the `::rtcl::jit` Tcl command on `interp` (Wasm JIT builds).
@@ -1467,50 +1386,43 @@ pub fn register_jit_command(interp: &mut Interp) {
 }
 
 fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value> {
-    let sub = args.get(1).map(|v| v.as_str()).unwrap_or("");
-    match sub {
+    let arg = |i: usize| args.get(i).map(|v| v.as_str()).unwrap_or("");
+    match arg(1) {
         "compile" => {
-            let kind = args.get(2).map(|v| v.as_str()).unwrap_or("");
-            let target = args.get(3).map(|v| v.as_str()).unwrap_or("");
+            let (kind, target) = (arg(2), arg(3));
             if target.is_empty() {
                 return Err(Error::Msg(
                     "usage: ::rtcl::jit compile fn|module|app <target>".into(),
                 ));
             }
-            match kind {
-                "fn" => {
-                    let sum = compile_fn_in_interp(interp, target).map_err(Error::Msg)?;
-                    Ok(Value::from_str(&summary_line(&sum)))
-                }
-                "module" => {
-                    let sum = compile_module_in_interp(interp, target).map_err(Error::Msg)?;
-                    Ok(Value::from_str(&summary_line(&sum)))
-                }
+            let sum = match kind {
+                "fn" => compile_fn_in_interp(interp, target).map_err(Error::Msg)?,
+                "module" => compile_module_in_interp(interp, target).map_err(Error::Msg)?,
                 "app" => {
-                    let app_name = args.get(4).map(|v| v.as_str()).unwrap_or("app");
-                    let (_sum, val) =
-                        compile_and_run_app(interp, app_name, target).map_err(Error::Msg)?;
-                    Ok(val)
+                    let name = args.get(4).map(|v| v.as_str()).unwrap_or("app");
+                    return compile_and_run_app(interp, name, target)
+                        .map(|(_, val)| val)
+                        .map_err(Error::Msg);
                 }
-                _ => Err(Error::Msg(format!(
-                    "unknown compile unit '{kind}': expected fn, module, or app"
-                ))),
-            }
+                _ => {
+                    return Err(Error::Msg(format!(
+                        "unknown compile unit '{kind}': expected fn, module, or app"
+                    )))
+                }
+            };
+            Ok(Value::from_str(&summary_line(&sum)))
         }
         "cost" => {
-            let target = args.get(2).map(|v| v.as_str()).unwrap_or("");
+            let target = arg(2);
             if target.is_empty() {
                 return Err(Error::Msg("usage: ::rtcl::jit cost <procName>".into()));
             }
-            let report = cost_report_for_proc(interp, target).map_err(Error::Msg)?;
-            Ok(Value::from_str(&report))
+            cost_report_for_proc(interp, target)
+                .map(|r| Value::from_str(&r))
+                .map_err(Error::Msg)
         }
-        "stats" => {
-            let st = stats();
-            Ok(Value::from_str(&stats_line(&st)))
-        }
+        "stats" => Ok(Value::from_str(&stats_line(&stats()))),
         "tail" => {
-            // C2d 尾调用运行时开关（wasm 轨唯一开启途径）
             match args.get(2).map(|v| v.as_str()) {
                 Some("on") => crate::jit_tail_set(true),
                 Some("off") => crate::jit_tail_set(false),
@@ -1518,19 +1430,19 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
                     return Err(Error::Msg(format!(
                         "unknown jit tail '{:?}': expected on or off",
                         other
-                    )));
+                    )))
                 }
             }
             Ok(Value::empty())
         }
         "mode" => {
             if let Some(m) = args.get(2) {
-                let Some(parsed) = parse_mode_name(m.as_str()) else {
-                    return Err(Error::Msg(format!(
+                let parsed = parse_mode_name(m.as_str()).ok_or_else(|| {
+                    Error::Msg(format!(
                         "unknown jit mode '{}': expected auto, interp, or wasm",
                         m.as_str()
-                    )));
-                };
+                    ))
+                })?;
                 set_mode(parsed);
             }
             Ok(Value::from_str(mode_name(mode())))

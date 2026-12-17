@@ -17,10 +17,10 @@
 
 /// 单表达式方法行（一行一方法；宏体内不重排）。
 macro_rules! method_rows {
-    ($( $(#[$attr:meta])* fn $name:ident $sig:tt $(-> $ret:ty)? { $body:expr } )*) => {
+    ($( $(#[$attr:meta])* $vis:vis fn $name:ident $sig:tt $(-> $ret:ty)? { $body:expr } )*) => {
         $(
             $(#[$attr])*
-            fn $name $sig $(-> $ret)? {
+            $vis fn $name $sig $(-> $ret)? {
                 $body
             }
         )*
@@ -67,11 +67,11 @@ pub trait HostConsole: Send {
 #[cfg(feature = "std")]
 pub struct NativeConsole;
 
-#[cfg(feature = "std")]
-fn write_flushed(mut out: impl std::io::Write, s: &str) -> Result<(), String> {
-    out.write_all(s.as_bytes())
-        .and_then(|_| out.flush())
-        .map_err(|e| e.to_string())
+method_rows! {
+    #[cfg(feature = "std")]
+    fn write_flushed(mut out: impl std::io::Write, s: &str) -> Result<(), String> {
+        out.write_all(s.as_bytes()).and_then(|_| out.flush()).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(feature = "std")]
@@ -205,11 +205,8 @@ pub struct ExecCommand {
 }
 
 impl ExecCommand {
-    pub fn new(prog: impl Into<String>, argv: Vec<String>) -> Self {
-        Self {
-            prog: prog.into(),
-            argv,
-        }
+    method_rows! {
+        pub fn new(prog: impl Into<String>, argv: Vec<String>) -> Self { Self { prog: prog.into(), argv } }
     }
 }
 
@@ -232,13 +229,10 @@ pub struct BytesFd {
 }
 
 impl BytesFd {
-    pub fn new(data: Vec<u8>) -> Self {
-        Self { data, off: 0 }
-    }
-
-    /// 原始字节（native runner 用管道把内存流接到子进程 fd）。
-    pub fn data(&self) -> &[u8] {
-        &self.data
+    method_rows! {
+        pub fn new(data: Vec<u8>) -> Self { Self { data, off: 0 } }
+        /// 原始字节（native runner 用管道把内存流接到子进程 fd）。
+        pub fn data(&self) -> &[u8] { &self.data }
     }
 }
 
@@ -288,29 +282,19 @@ pub enum JobState {
 }
 
 impl JobState {
-    /// 终态：不会再生变化。
-    pub fn is_terminal(self) -> bool {
-        matches!(self, JobState::Exited(_) | JobState::Killed)
-    }
-
-    /// Tcl/`job list` 使用的稳定标签。
-    pub fn label(self) -> &'static str {
-        match self {
-            JobState::Running => "running",
-            JobState::StopRequested => "stopping",
-            JobState::Stopped => "stopped",
-            JobState::Exited(_) => "exited",
-            JobState::Killed => "killed",
-        }
-    }
-
-    /// 终态退出码；非终态为 `None`。`Killed` 固定 137。
-    pub fn exit_code(self) -> Option<i32> {
-        match self {
-            JobState::Exited(code) => Some(code),
-            JobState::Killed => Some(137),
+    method_rows! {
+        /// 终态：不会再生变化。
+        pub fn is_terminal(self) -> bool { matches!(self, JobState::Exited(_) | JobState::Killed) }
+        /// Tcl/`job list` 使用的稳定标签。
+        pub fn label(self) -> &'static str { match self {
+            JobState::Running => "running", JobState::StopRequested => "stopping", JobState::Stopped => "stopped",
+            JobState::Exited(_) => "exited", JobState::Killed => "killed",
+        } }
+        /// 终态退出码；非终态为 `None`。`Killed` 固定 137。
+        pub fn exit_code(self) -> Option<i32> { match self {
+            JobState::Exited(code) => Some(code), JobState::Killed => Some(137),
             JobState::Running | JobState::StopRequested | JobState::Stopped => None,
-        }
+        } }
     }
 }
 
@@ -795,8 +779,14 @@ impl HostHttp for NullHttp {
 mod job_state_tests {
     use super::*;
 
-    #[test]
-    fn terminal_and_exit_codes() {
+    macro_rules! one {
+        ($name:ident, $($body:tt)*) => {
+            #[test]
+            fn $name() { $($body)* }
+        };
+    }
+
+    one!(terminal_and_exit_codes,
         assert!(!JobState::Running.is_terminal());
         assert!(!JobState::StopRequested.is_terminal());
         assert!(!JobState::Stopped.is_terminal());
@@ -805,16 +795,15 @@ mod job_state_tests {
         assert_eq!(JobState::Exited(7).exit_code(), Some(7));
         assert_eq!(JobState::Killed.exit_code(), Some(137));
         assert_eq!(JobState::Stopped.exit_code(), None);
-    }
+    );
 
-    #[test]
-    fn stable_labels() {
+    one!(stable_labels,
         assert_eq!(JobState::Running.label(), "running");
         assert_eq!(JobState::StopRequested.label(), "stopping");
         assert_eq!(JobState::Stopped.label(), "stopped");
         assert_eq!(JobState::Exited(3).label(), "exited");
         assert_eq!(JobState::Killed.label(), "killed");
-    }
+    );
 
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -951,8 +940,7 @@ mod job_state_tests {
         }
     }
 
-    #[test]
-    fn null_and_bytes_fd_are_unified() {
+    one!(null_and_bytes_fd_are_unified,
         let mut b = BytesFd::new(b"abc".to_vec());
         let mut buf = [0u8; 8];
         assert_eq!(b.read(&mut buf).unwrap(), 3);
@@ -962,18 +950,13 @@ mod job_state_tests {
         assert_eq!(n.read(&mut buf).unwrap(), 0);
         assert_eq!(n.write(b"discard").unwrap(), 7);
         assert!(n.dup().is_ok());
-    }
+    );
 
-    #[test]
-    fn exec_collect_uses_fd_0_1_2_only() {
-        let host = MockHost {
-            stdout: b"out\n".to_vec(),
-            stderr: b"err\n".to_vec(),
-            code: 3,
-        };
+    one!(exec_collect_uses_fd_0_1_2_only,
+        let host = MockHost { stdout: b"out\n".to_vec(), stderr: b"err\n".to_vec(), code: 3 };
         let out = exec_collect(&host, ExecCommand::new("mock", vec![]), b"", &[], 1000).unwrap();
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
         assert_eq!(out.code, 3);
-    }
+    );
 }

@@ -160,19 +160,11 @@ pub fn normalize(s: &str, form: NormalizeForm) -> String {
             }
         }
     }
+    let compat = matches!(form, NormalizeForm::Nfkc | NormalizeForm::Nfkd);
+    let decomposed = decompose(s, compat);
     match form {
-        NormalizeForm::Nfc => compose(decompose(s, false)),
-        NormalizeForm::Nfd => {
-            let mut v = decompose(s, false);
-            canonical_order(&mut v);
-            v.into_iter().collect()
-        }
-        NormalizeForm::Nfkc => compose(decompose(s, true)),
-        NormalizeForm::Nfkd => {
-            let mut v = decompose(s, true);
-            canonical_order(&mut v);
-            v.into_iter().collect()
-        }
+        NormalizeForm::Nfc | NormalizeForm::Nfkc => compose(decomposed),
+        NormalizeForm::Nfd | NormalizeForm::Nfkd => decomposed.into_iter().collect(),
     }
 }
 

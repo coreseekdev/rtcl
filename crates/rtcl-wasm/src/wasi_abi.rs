@@ -239,7 +239,7 @@ pub extern "C" fn rtcl_is_exit(_handle: u32) -> u32 {
     STATE.with(|s| {
         s.borrow()
             .as_ref()
-            .map_or(0, |st| if st.exit.is_some() { 1 } else { 0 })
+            .map_or(0, |st| u32::from(st.exit.is_some()))
     })
 }
 

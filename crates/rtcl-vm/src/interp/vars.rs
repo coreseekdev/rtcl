@@ -442,6 +442,76 @@ impl Interp {
         }
     }
 
+    /// 元素读快径宿主解析（frame vt / 顶层全局 / ns 体裸名栈键）：
+    /// 命中返回数组宿主 Var。基名带链接或非数组宿主 → None（走全链）。
+    fn elem_host_fast(&self, array_name: &str, site: u32) -> Option<&Var> {
+        if self.var_arena.root().link_of(array_name).is_some() {
+            return None;
+        }
+        if let Some(frame) = self.var_frame() {
+            if !self.frame_upvar_blocked(frame, array_name) {
+                return frame.vt.get(array_name).filter(|v| v.is_array());
+            }
+            return None;
+        }
+        if self.at_global_ns() {
+            return self
+                .root_host_read(array_name, site)
+                .filter(|v| v.is_array());
+        }
+        if !has_ns_sep(array_name) && self.var_arena.root().link_count() == 0 {
+            let mut buf = [0u8; 64];
+            let key = self.stack_ns_key_current(array_name, &mut buf)?;
+            if self.var_arena.root().link_of(key).is_none() {
+                return self.var_arena.root().get(key).filter(|v| v.is_array());
+            }
+        }
+        None
+    }
+
+    /// 元素写快径宿主解析（frame vt / 顶层全局）——返回 (宿主, 是否全局)。
+    fn elem_host_fast_mut(&mut self, array_name: &str, site: u32) -> Option<(&mut Var, bool)> {
+        if self.var_arena.root().link_of(array_name).is_some() {
+            return None;
+        }
+        let array_sym = self.syms.borrow().lookup(array_name);
+        if let Some(i) = self.var_frame_idx() {
+            let frame = self.frames.get_mut(i)?;
+            if frame.upvars.is_empty() || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
+            {
+                return frame
+                    .vt
+                    .get_mut(array_name)
+                    .filter(|h| h.is_array())
+                    .map(|h| (h, false));
+            }
+            return None;
+        }
+        if self.at_global_ns() {
+            return self
+                .root_host_write(array_name, site)
+                .filter(|h| h.is_array())
+                .map(|h| (h, true));
+        }
+        None
+    }
+
+    /// 限定名的父命名空间是否存在（get_var_at/var_exists 共用的写前守卫镜像）。
+    fn ns_parent_absent(&self, name: &str) -> bool {
+        let guard = super::util::strip_paren(name);
+        if !guard.contains("::") {
+            return false;
+        }
+        let key = self.canonical_global(guard);
+        let key = key.strip_prefix("::").unwrap_or(&key);
+        let (quals, _) = super::commands::namespace::split_ns_tail(key);
+        if quals.is_empty() {
+            return false;
+        }
+        let containing = super::commands::namespace::normalise(quals);
+        containing != "::" && !self.ns_exists(&containing)
+    }
+
     /// 全局标量读 + 数组语义检查（get_var_at 快径共用）。
     fn global_scalar_checked<'a>(&'a self, key: &str, name: &str) -> Option<Result<&'a Value>> {
         let v = self.global_get(key)?;
@@ -1284,6 +1354,13 @@ impl Interp {
 
     // -- D1 步骤 3：元素直访（loc 域分派——免平键构建/再拆）--------
 
+    /// 建数组：标记 + 空基键（元素从零起）。
+    fn create_array_loc(&mut self, loc: &VarLoc) {
+        let base_key = self.loc_name(loc);
+        self.loc_mark_array(loc);
+        self.loc_insert(loc, base_key, Value::empty());
+    }
+
     /// Mark the variable at `loc` as an array.
     fn loc_mark_array(&mut self, loc: &VarLoc) {
         // Container generation bump (see loc_remove_array): recreation
@@ -1420,39 +1497,29 @@ impl Interp {
     /// 除见 global_unmark_array / frame_local_unmark_array /
     /// frame_local_remove）。
     fn loc_remove_array(&mut self, loc: &VarLoc) {
-        // (generation bump at the end of this function)
+        let base = self.loc_name(loc);
+        // A deleted array's default dies with it (probe: unset then recreate).
+        if !self.array_defaults.is_empty() {
+            self.array_defaults.remove(&stamp_key(loc, &self.syms));
+        }
         match loc {
             VarLoc::Global(_) => {
-                let base = self.loc_name(loc);
-                // env 数组整体删除 = 本 interp 的 env 管理 detach
-                // （tclEnv.c：C 级 trace 随 Var 删除——env-5.2 钉形：
-                // detach 后的 env 写不再入进程环境）。
+                // env 数组整体删除 = 本 interp 的 env 管理 detach（env-5.2）。
                 #[cfg(feature = "env")]
                 if base.trim_start_matches(':') == "env" {
                     self.env_detached = true;
-                }
-                // A deleted array's default dies with it (probe: unset
-                // then recreate -> no default).
-                if !self.array_defaults.is_empty() {
-                    self.array_defaults.remove(&stamp_key(loc, &self.syms));
                 }
                 self.global_unmark_array(&base);
                 self.global_remove(&base);
             }
             VarLoc::Frame(i, _) => {
-                let base = self.loc_name(loc);
                 if let Some(f) = self.frames.get_mut(*i) {
                     frame_local_unmark_array(f, &base);
                     frame_local_remove(f, &base);
                 }
-                if !self.array_defaults.is_empty() {
-                    self.array_defaults.remove(&stamp_key(loc, &self.syms));
-                }
             }
         }
-        // Container generation bump: a destroyed array's snapshot entries
-        // are invisible to an in-flight `array get` even when a callback
-        // recreates same-named elements (tclsh holds the old Var).
+        // Container generation bump: destroyed array snapshots stay invisible.
         self.array_generation = self.array_generation.wrapping_add(1);
     }
 
@@ -1536,81 +1603,45 @@ impl Interp {
     fn resolve_var(&self, name: &str) -> Option<&Value> {
         if let Some(gname) = Self::split_global(name) {
             // :: 限定的全局读同样过 flat alias——仅 variable 声明的
-            // ns 别名（判据同上；oracle 9.1 tcltest Option 机制钉形：
-            // `$::tt::temporaryDirectory` 读经链接落 Opt(-tmpdir)）。
+            // ns 别名（oracle 9.1 tcltest Option 机制钉形）。
             return self.global_get(self.follow_flat_key(gname).as_str());
         }
         if let Some(frame) = self.var_frame() {
-            if let Some(link) = frame.upvar_get(&self.syms, name) {
-                return match link {
-                    // A `variable`-linked name whose namespace variable was
-                    // deleted mid-proc still reads the local copy the
-                    // `variable` command seeded (tclsh: the linked Var is
-                    // refcounted; 46.8 `info exist x` → 1 after
-                    // `namespace delete [namespace current]`).
-                    UpvarLink::Global(gname) => self
-                        .global_get(
-                            self.follow_flat_key(self.syms.borrow().get(*gname).to_string())
-                                .as_str(),
-                        )
-                        .or_else(|| frame_local_get(frame, name)),
-                    UpvarLink::Frame {
-                        frame_index,
-                        var_name,
-                    } => {
-                        // Link installation degrades the target frame, so
-                        // the map probe is the live path; the slot consult
-                        // is defense in depth.  An ELEMENT link's miss is
-                        // answered by the host array's default — but only
-                        // on reads (get_var); var_exists must stay 0 (the
-                        // default never materializes), so the fallback
-                        // lives in get_var's tail, not here.
-                        self.frames.get(*frame_index).and_then(|f| {
-                            f.slot_value(self.syms.borrow().get(*var_name))
-                                .or_else(|| frame_local_get(f, self.syms.borrow().get(*var_name)))
-                        })
-                    }
-                    UpvarLink::Dead {
-                        target, was_global, ..
-                    } => {
-                        // 全局死链回退 globals（目标已 unset 的 `variable`
-                        // 链读穿全局）；帧局部死链**不得**回退——占位元素
-                        // 宿主已亡，同名全局元素不属于这条链（trv_p11
-                        // ③④：帧占位 arr(1) vs 全局 arr(1)=2）。
-                        if *was_global {
-                            self.global_get(target.as_str())
-                                .or_else(|| frame_local_get(frame, name))
-                        } else {
-                            frame_local_get(frame, name)
-                        }
-                    }
-                };
+            match frame.upvar_get(&self.syms, name) {
+                // A `variable`-linked name whose namespace variable was
+                // deleted mid-proc still reads the local copy the
+                // `variable` command seeded.
+                Some(UpvarLink::Global(gname)) => {
+                    let key = self.follow_flat_key(self.syms.borrow().get(*gname).to_string());
+                    return self
+                        .global_get(&key)
+                        .or_else(|| frame_local_get(frame, name));
+                }
+                // 全局死链回退 globals；帧局部死链**不得**回退（trv_p11）。
+                Some(UpvarLink::Dead {
+                    target,
+                    was_global: true,
+                    ..
+                }) => {
+                    return self
+                        .global_get(target.as_str())
+                        .or_else(|| frame_local_get(frame, name));
+                }
+                _ => {}
             }
-            // Slotted name: the slot is the canonical store (unset slots
-            // fall through — the map never holds a table name).
-            // 相对 ns 限定名(n::v,非 :: 开头)不属于 proc 局部——9.1
-            // 按帧命名空间解析（TclLookupSimpleVar 相对 current ns——
-            // oracle 实跑钉形 2026-12-14，N2/msgcat 15.2：deep::r2 内
-            // `$n::v` 读 ::deep::n::v，不落全局 ::n::v；旧 8.6 全局根
-            // 钉形退役）。X6/resolve_loc 同律，variable 链接已由
-            // upvars 臂处理。
-            if name.contains("::") {
-                let key = self.follow_flat_key(self.canonical_global(name));
-                return self.global_get(key.as_str());
+        }
+        // 相对 ns 限定名/全局语境由 resolve_loc 统一落到 Global；帧局部
+        // 走槽表权威再回退名键表（含 upvar Frame/Dead 落点）。
+        match self.resolve_loc(name) {
+            VarLoc::Global(key) => self.global_get(&key),
+            VarLoc::Frame(i, sym) => {
+                let frame = self.frames.get(i)?;
+                let syms = self.syms.borrow();
+                let key = syms.get(sym);
+                frame
+                    .slot_value(key)
+                    .or_else(|| frame_local_get(frame, key))
             }
-            frame
-                .slot_value(name)
-                .or_else(|| frame_local_get(frame, name))
-        } else {
-            // Outside procs an unqualified name resolves ONLY in the
-            // current namespace's own table (Tcl 9: TclLookupSimpleVar
-            // passes TCL_NAMESPACE_ONLY whenever the current namespace
-            // is not :: — the :: table is no longer on the chain).  A
-            // valueless `variable` declaration reads as absent, and a
-            // same-named global is invisible from here (S7: reading a
-            // global-only name inside a namespace body errors).
-            let key = self.follow_flat_key(self.canonical_global(name));
-            self.global_get(key.as_str())
         }
     }
 
@@ -1861,43 +1892,12 @@ impl Interp {
                 }
             }
         }
-        if ns_sep {
-            let key = self.canonical_global(name);
-            let base = split_array_ref(&key).map_or(key.as_str(), |(b, _)| b);
-            let (quals, _) = super::commands::namespace::split_ns_tail(base);
-            if !quals.is_empty() {
-                let containing = super::commands::namespace::normalise(quals);
-                if containing != "::" && !self.ns_exists(&containing) {
-                    return Err(cant_not_found("read", name, "no such variable"));
-                }
-            }
+        if ns_sep && self.ns_parent_absent(name) {
+            return Err(cant_not_found("read", name, "no such variable"));
         }
         if let Some((array_name, index)) = split {
-            if self.var_arena.root().link_of(array_name).is_none() {
-                if let Some(frame) = self.var_frame() {
-                    if !self.frame_upvar_blocked(frame, array_name) {
-                        if let Some(host) = frame.vt.get(array_name).filter(|v| v.is_array()) {
-                            return self.elem_read_hit(host, index, array_name, name);
-                        }
-                    }
-                } else if self.at_global_ns() {
-                    if let Some(host) = self
-                        .root_host_read(array_name, site)
-                        .filter(|v| v.is_array())
-                    {
-                        return self.elem_read_hit(host, index, array_name, name);
-                    }
-                } else if !has_ns_sep(array_name) && self.var_arena.root().link_count() == 0 {
-                    let mut buf = [0u8; 64];
-                    if let Some(key) = self.stack_ns_key_current(array_name, &mut buf) {
-                        if self.var_arena.root().link_of(key).is_none() {
-                            if let Some(h) = self.var_arena.root().get(key).filter(|v| v.is_array())
-                            {
-                                return self.elem_read_hit(h, index, key, name);
-                            }
-                        }
-                    }
-                }
+            if let Some(host) = self.elem_host_fast(array_name, site) {
+                return self.elem_read_hit(host, index, array_name, name);
             }
             let loc = self.resolve_loc(array_name);
             if let Some((_, msg)) = Self::elem_alias_array_err(&self.loc_name(&loc), name, "read") {
@@ -1958,17 +1958,16 @@ impl Interp {
             return Ok(v);
         }
         if let Some(frame) = self.var_frame() {
-            if let Some(link) = frame.upvar_get(&self.syms, name) {
-                let target = match link {
-                    UpvarLink::Frame { var_name, .. } => Some(*var_name),
-                    UpvarLink::Global(g) => Some(*g),
-                    _ => None,
-                };
-                if let Some(sym) = target {
-                    if let Some((base, _)) = split_array_ref(&self.sym_str(sym)) {
-                        if let Some(dv) = self.array_default_ref(base) {
-                            return Ok(dv);
-                        }
+            let target = match frame.upvar_get(&self.syms, name) {
+                Some(UpvarLink::Frame { var_name, .. }) => Some(*var_name),
+                Some(UpvarLink::Global(g)) => Some(*g),
+                _ => None,
+            };
+            if let Some(sym) = target {
+                let target_name = self.sym_str(sym);
+                if let Some((base, _)) = split_array_ref(&target_name) {
+                    if let Some(dv) = self.array_default_ref(base) {
+                        return Ok(dv);
                     }
                 }
             }
@@ -2178,23 +2177,8 @@ impl Interp {
             // this scope's array marker, so its slot left the frame when
             // the marker was set).
             // C1：基名带链接（含死链）即回全链。
-            if self.var_arena.root().link_of(array_name).is_none() && !ns_sep {
-                let array_sym = self.syms.borrow().lookup(array_name);
-                let frame_idx = self.var_frame_idx();
-                let host = if let Some(frame) = frame_idx.and_then(|i| self.frames.get_mut(i)) {
-                    if frame.upvars.is_empty()
-                        || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
-                    {
-                        frame.vt.get_mut(array_name).map(|h| (h, false))
-                    } else {
-                        None
-                    }
-                } else if self.at_global_ns() {
-                    self.root_host_write(array_name, site).map(|h| (h, true))
-                } else {
-                    None
-                };
-                if let Some((host, is_global)) = host.filter(|(h, _)| h.is_array()) {
+            if !ns_sep {
+                if let Some((host, is_global)) = self.elem_host_fast_mut(array_name, site) {
                     let new_elem = host.elem_insert(index, value.clone());
                     if new_elem
                         && (!self.array_searches.is_empty() || !self.array_stamps.is_empty())
@@ -2202,7 +2186,7 @@ impl Interp {
                         let loc = if is_global {
                             VarLoc::Global(array_name.to_string())
                         } else {
-                            let fi = frame_idx.unwrap_or(usize::MAX);
+                            let fi = self.var_frame_idx().unwrap_or(usize::MAX);
                             VarLoc::Frame(fi, self.syms.borrow_mut().intern(array_name))
                         };
                         self.bump_stamp(&loc);
@@ -2247,11 +2231,8 @@ impl Interp {
                 self.set_ec(&ec::lookup_varname(&base));
                 return Err(cant_generic("set", name, "variable isn't array"));
             } else {
-                // Create the array: marker + base key (for enumeration and
-                // `info exists`) + the first element.
-                let base_key = self.loc_name(&loc);
-                self.loc_mark_array(&loc);
-                self.loc_insert(&loc, base_key, Value::empty());
+                // Create the array: marker + base key + the first element.
+                self.create_array_loc(&loc);
                 self.loc_elem_insert(&loc, index, value.clone());
                 self.env_proc_sync(&base, &idx, Some(&value));
             }
@@ -2430,9 +2411,7 @@ impl Interp {
             Some(_) => return Ok(false),
             None => {
                 self.degrade_frame_local_here(array_name);
-                let base_key = self.loc_name(&loc);
-                self.loc_mark_array(&loc);
-                self.loc_insert(&loc, base_key, Value::empty());
+                self.create_array_loc(&loc);
             }
         }
         let host = self.loc_var_mut(&loc).expect("array host just verified");
@@ -2827,53 +2806,16 @@ impl Interp {
         // from the same read (cmd_incr's missing-element creation, TCL
         // VALUE INTEGER, bignum widening all replay unchanged).
         if let Some((array_name, index)) = split_array_ref(name) {
-            if has_ns_sep(name)
-                || self.trace.n_trace_hosts != 0
-                || self.var_arena.root().link_of(array_name).is_some()
-            {
+            if has_ns_sep(name) || self.trace.n_trace_hosts != 0 {
                 return None;
             }
-            let array_sym = self.syms.borrow().lookup(array_name);
-            let next;
-            if let Some(frame) = self.var_frame_mut() {
-                if !(frame.upvars.is_empty()
-                    || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s)))
-                {
-                    return None;
-                }
-                // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳）。
-                let cell = match frame
-                    .vt
-                    .get_mut(array_name)
-                    .filter(|v| v.is_array())
-                    .and_then(|v| v.elements.as_deref_mut())
-                    .and_then(|t| t.get_mut(index))
-                    .filter(|v| v.has_value())
-                {
-                    Some(c) => c,
-                    None => return None,
-                };
-                next = incr_value(&mut cell.value, amount)?;
-            } else {
-                if !self.at_global_ns() {
-                    return None;
-                }
-                // D1 步骤 3：arena 权威子表格（宿主单探测；P2′ 基槽提示）。
-                let host = match self.root_host_write(array_name, super::NO_VAR_SITE) {
-                    Some(h) if h.is_array() => h,
-                    _ => return None,
-                };
-                let cell = match host
-                    .elements
-                    .as_deref_mut()
-                    .and_then(|t| t.get_mut(index))
-                    .filter(|v| v.has_value())
-                {
-                    Some(c) => c,
-                    None => return None,
-                };
-                next = incr_value(&mut cell.value, amount)?;
-            }
+            let host = self.elem_host_fast_mut(array_name, super::NO_VAR_SITE)?.0;
+            let cell = host
+                .elements
+                .as_deref_mut()?
+                .get_mut(index)
+                .filter(|v| v.has_value())?;
+            let next = incr_value(&mut cell.value, amount)?;
             return Some(Value::from_int(next));
         }
         // D1 步骤 1：with_var_slot（全局臂 arena 权威格）。
@@ -2929,30 +2871,21 @@ impl Interp {
                 return Err(e);
             }
             if self.loc_is_array(&loc) {
-                if self.loc_elem_remove(&loc, index) {
+                let removed = self.loc_elem_remove(&loc, index);
+                if removed {
                     // Removed element: mutation invalidates searches
                     // （D1 步骤 3：计数 −1 在摘除咽喉内）。
                     self.bump_stamp(&loc);
                     self.env_proc_sync(&base, &idx, None);
-                    // Unset traces fire after deletion; errors are
-                    // discarded (tclsh: the unset still succeeds).
-                    // 9.1：元素 unset 的 name1 = unset 写下的全名
-                    // （ta(k) / ::ta(k)），n2 = 元素。先快照并摘除元素
-                    // 记录，再火——回调内 trace info 不再看到自身
-                    // （trace-10.3）。
-                    let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
-                    // 用删除前解析的 loc（局部数组=Frame → name1=base；
-                    // 全局数组=写下的全名）——删除后重解析会误导到同名
-                    // 全局（trace-4.4/4.5 vs c_trace 探针）。
-                    self.fire_element_unset(&loc, &base, &idx, name, whole, elems);
+                }
+                // 9.1：元素 unset 的 name1 = unset 写下的全名，n2 = 元素。
+                // 先快照并摘除元素记录，再火（trace-10.3/14.17）；用删除前
+                // 解析的 loc（trace-4.4/4.5）。
+                let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
+                self.fire_element_unset(&loc, &base, &idx, name, whole, elems);
+                if removed {
                     Ok(())
                 } else {
-                    // tclsh：对缺失元素的 unset 仍触发 unset trace（且抹
-                    // 该元素的记录——trace-14.17 族，D-37⑤）。name1 形
-                    // 同上（全名 / 裸名按调用方）。宿主在席（在席火），
-                    // 火后抹该元素的记录。
-                    let (whole, elems) = self.take_elem_firing(&base, &idx, "unset");
-                    self.fire_element_unset(&loc, &base, &idx, name, whole, elems);
                     self.set_ec(&ec::lookup_element(&idx));
                     Err(cant_not_found("unset", name, "no such element in array"))
                 }
@@ -3096,44 +3029,17 @@ impl Interp {
         // `auto_index(::tcl::tm::path)` 的下标 `::` 不是 ns 限定；
         // 整名守卫曾把守卫键切坏 → 存在性误 0 → 真实 auto_load 对
         // `::` 键条目全盲）。
-        let guard_name = crate::interp::util::strip_paren(name);
-        if guard_name.contains("::") {
-            let key = self.canonical_global(guard_name);
-            let key = key.strip_prefix("::").unwrap_or(&key);
-            let (quals, _) = super::commands::namespace::split_ns_tail(key);
-            if !quals.is_empty() {
-                let containing = super::commands::namespace::normalise(quals);
-                if containing != "::" && !self.ns_exists(&containing) {
-                    return false;
-                }
-            }
+        if self.ns_parent_absent(name) {
+            return false;
         }
         if let Some((array_name, index)) = split_array_ref(name) {
             // Fast path (T7 vars): same flat-key-is-the-name guard set as
             // get_var/set_var — one contains probe, zero allocation
             // (this sits on `incr`'s hot path via cmd_incr).
             // D1 步骤 3：宿主单探测（位 + 子表——is_array 预探测并入）。
-            if !has_ns_sep(name) && self.var_arena.root().link_of(array_name).is_none() {
-                if let Some(frame) = self.var_frame() {
-                    if !self.frame_upvar_blocked(frame, array_name) {
-                        if let Some(host) = frame.vt.get(array_name) {
-                            if host.is_array() {
-                                return host
-                                    .elements()
-                                    .and_then(|t| t.get(index))
-                                    .is_some_and(|v| v.has_value());
-                            }
-                        }
-                    }
-                } else if self.at_global_ns() {
-                    if let Some(host) = self.root_host_read(array_name, super::NO_VAR_SITE) {
-                        if host.is_array() {
-                            return host
-                                .elements()
-                                .and_then(|t| t.get(index))
-                                .is_some_and(|v| v.has_value());
-                        }
-                    }
+            if !has_ns_sep(name) {
+                if let Some(host) = self.elem_host_fast(array_name, super::NO_VAR_SITE) {
+                    return host.elem_contains(index);
                 }
             }
             // Tcl 9: a bare array base is the current namespace's own
@@ -3772,39 +3678,25 @@ impl Interp {
             self.materialize_frame_links(var_prefix);
         }
         for f in self.frames.iter_mut() {
-            let dead: Vec<String> = f
-                .upvars
-                .iter()
-                .filter_map(|(n, l)| match l {
-                    UpvarLink::Global(g) => self
-                        .syms
-                        .borrow()
-                        .get(*g)
-                        .starts_with(var_prefix)
-                        .then(|| self.syms.borrow().get(*n).to_string()),
-                    _ => None,
-                })
-                .collect();
-            for link in f.upvars.values_mut() {
+            let mut dead = Vec::new();
+            for (n, link) in f.upvars.iter_mut() {
                 if let UpvarLink::Global(g) = link {
-                    if self.syms.borrow().get(*g).starts_with(var_prefix) {
+                    let target = self.syms.borrow().get(*g).to_string();
+                    if target.starts_with(var_prefix) {
+                        if !inside_tree {
+                            dead.push(self.syms.borrow().get(*n).to_string());
+                        }
                         *link = UpvarLink::Dead {
                             array: false,
                             was_global: true,
-                            target: self.syms.borrow().get(*g).to_string(),
+                            target,
                         };
                     }
                 }
             }
-            // An outside delete tears the table down immediately: the
-            // install-time mirror (cmd_variable's `info vars` placeholder,
-            // a copy of the target) is now stale — tclsh's alias reads
-            // THROUGH the link and the target is gone.  Drop the mirrors
-            // so read/unset/exists report the dead target (trv_p11 ⑤:
-            // `can't read/unset "fv": no such variable`、exists 0).
+            // Outside delete: drop stale install-time mirrors (trv_p11 ⑤).
             if !inside_tree {
                 for n in dead {
-                    // D1 步骤 2：死链种子摘除走 vt（全量）+ 数组基位摘标。
                     frame_local_remove(f, &n);
                     frame_local_unmark_array(f, &n);
                 }
@@ -4020,9 +3912,7 @@ impl Interp {
         self.degrade_frame_local_here(name);
         let loc = self.resolve_loc(name);
         if !self.loc_is_array(&loc) {
-            let base_key = self.loc_name(&loc);
-            self.loc_mark_array(&loc);
-            self.loc_insert(&loc, base_key, Value::empty());
+            self.create_array_loc(&loc);
         }
         Ok(())
     }

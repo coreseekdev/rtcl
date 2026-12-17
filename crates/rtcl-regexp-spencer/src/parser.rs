@@ -4,7 +4,10 @@
 //! 消息与 `REG_*` 码按 tclsh 8.6.17 实测钉死（见 D-19 与
 //! `specs/regex-engine-eval.md`）。
 
-use super::ast::{AssertKind, Flags, Node, NodeKind, DUPINF, DUPMAX};
+use super::ast::{
+    any_node, distinct_char_literals, word_bounds, AssertKind, Flags, Node, NodeKind, DUPINF,
+    DUPMAX, MAX_WEIGHT,
+};
 use super::charset::{CharSet, Item, Pred};
 use super::Error;
 
@@ -34,40 +37,25 @@ impl Options {
     fn anchors_by_line(self) -> bool {
         self.newline || self.nlanch
     }
-    fn class_stops_newline(self) -> bool {
-        self.newline || self.nlstop
-    }
-    fn line_mode(self, on: bool) -> Self {
-        Self {
-            newline: on,
-            nlstop: on,
-            nlanch: on,
-            ..self
+}
+
+macro_rules! option_setters {
+    ($( fn $name:ident($($arg:ident: $ty:ty),*) -> [ $($field:ident: $val:expr),* $(,)? ]; )*) => {
+        impl Options {
+            $(
+                fn $name(self $(, $arg: $ty)*) -> Self {
+                    Self { $($field: $val),*, ..self }
+                }
+            )*
         }
-    }
-    fn stops(self, nlstop: bool, nlanch: bool) -> Self {
-        Self {
-            nlstop,
-            nlanch,
-            ..self
-        }
-    }
-    fn dialect(self, bre: bool, ere: bool) -> Self {
-        Self {
-            bre,
-            ere,
-            quote: false,
-            ..self
-        }
-    }
-    fn quote_literal(self) -> Self {
-        Self {
-            quote: true,
-            expanded: false,
-            newline: false,
-            ..self
-        }
-    }
+    };
+}
+
+option_setters! {
+    fn line_mode(on: bool) -> [newline: on, nlstop: on, nlanch: on];
+    fn stops(nlstop: bool, nlanch: bool) -> [nlstop: nlstop, nlanch: nlanch];
+    fn dialect(bre: bool, ere: bool) -> [bre: bre, ere: ere, quote: false];
+    fn quote_literal() -> [quote: true, expanded: false, newline: false];
 }
 
 #[derive(Debug)]
@@ -139,12 +127,12 @@ impl Parser {
         // Tcl's colormap caps at MAX_COLOR (SHRT_MAX): a pattern whose
         // distinct character literals exhaust the color table reports
         // REG_ECOLORS before the compile-space limit.
-        if super::ast::distinct_char_literals(&node) >= 32764 {
+        if distinct_char_literals(&node) >= 32764 {
             return Err(Self::err("REG_ECOLORS", "too many colors"));
         }
         // The quantifier checks bound multiplication; this bounds plain
         // size (a megabyte pattern is a million states).
-        if node.weight > super::ast::MAX_WEIGHT {
+        if node.weight > MAX_WEIGHT {
             return Err(Self::too_big());
         }
         if self.i < self.chars.len() {
@@ -182,7 +170,7 @@ impl Parser {
     }
 
     /// tclsh's compile-space error: the pattern would need more NFA
-    /// states than [`super::ast::MAX_WEIGHT`].
+    /// states than [`MAX_WEIGHT`].
     fn too_big() -> Error {
         Self::err("REG_ESPACE", "out of memory")
     }
@@ -226,8 +214,49 @@ impl Parser {
         if self.cap_words.len() <= subno {
             self.cap_words.resize(subno + 1, (3, 3));
         }
-        self.cap_words[subno] = super::ast::word_bounds(&inner);
+        self.cap_words[subno] = word_bounds(&inner);
         Node::capture(inner, subno)
+    }
+
+    fn close_paren(&mut self) -> Result<(), Error> {
+        if self.eat(')') {
+            Ok(())
+        } else {
+            Err(Self::err("REG_EPAREN", "parentheses () not balanced"))
+        }
+    }
+
+    fn backref_node(&self, subno: usize) -> Result<Node, Error> {
+        let closed = self.closed.get(subno).copied().unwrap_or(false);
+        if !closed {
+            return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
+        }
+        let (fw, lw) = self.cap_words.get(subno).copied().unwrap_or((3, 3));
+        Ok(Node::backref(subno, 1, 1, Flags::NONE, fw, lw))
+    }
+
+    fn hex_escape_char(&mut self, kind: char) -> Result<char, Error> {
+        let v = self.parse_hex_escape(kind)?;
+        Ok(if kind == 'x' {
+            char::from_u32(v).unwrap_or('\u{FFFD}')
+        } else {
+            rtcl_unicode::surrogate_to_internal(v)
+        })
+    }
+
+    /// Control/hex/simple escapes shared by atoms and class items.
+    fn simple_escape_char(&mut self, c: char) -> Result<char, Error> {
+        match c {
+            'c' => self.control_escape(),
+            'u' | 'U' | 'x' => self.hex_escape_char(c),
+            c => match simple_escape(c) {
+                Some(ch) => Ok(ch),
+                None if c.is_ascii_alphanumeric() => {
+                    Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"))
+                }
+                None => Ok(c),
+            },
+        }
     }
 
     // ── 前缀：***= / ***: / 内嵌选项 ─────────────────────────────
@@ -379,64 +408,52 @@ impl Parser {
         let mut atom = self.parse_atom()?;
         self.skip_ws();
         let mode = self.mode();
-        // 约束（^ $ \A \Z \y ... 与 lookahead）不得带量词。
         let begins_quantifier = self.at_quantifier(mode);
-        // 八进制转义可能展开成多个字面字符（`\1010` = 'A' + '0'）；
-        // 后续量词只作用于最后一个字符（tclsh：`\1010{0,2}` 是
-        // `A 0{0,2}`，不是 `(A0){0,2}`）。
         let mut leading: Option<Node> = None;
         if begins_quantifier {
-            if let super::ast::NodeKind::Concat(parts) = &atom.kind {
-                if parts.len() > 1
-                    && parts
-                        .iter()
-                        .all(|p| matches!(p.kind, super::ast::NodeKind::Char(_)))
-                {
+            if let NodeKind::Concat(parts) = &atom.kind {
+                if parts.len() > 1 && parts.iter().all(|p| matches!(p.kind, NodeKind::Char(_))) {
                     let mut ps = parts.clone();
-                    let last = ps.pop().unwrap();
+                    atom = ps.pop().unwrap();
                     leading = Some(Node::concat(ps));
-                    atom = last;
                 }
             }
+            if matches!(atom.kind, NodeKind::Assert(_) | NodeKind::Look { .. }) {
+                return Err(Self::err("REG_BADRPT", "invalid quantifier operand"));
+            }
         }
-        if begins_quantifier
-            && matches!(
-                atom.kind,
-                super::ast::NodeKind::Assert(_) | super::ast::NodeKind::Look { .. }
-            )
-        {
-            return Err(Self::err("REG_BADRPT", "invalid quantifier operand"));
-        }
+        let bound_pref = |comma: bool| {
+            if comma {
+                Flags::LONGER
+            } else {
+                Flags::NONE
+            }
+        };
         let (min, max, qprefer) = match mode {
-            Mode::Bre => {
-                if self.peek() == Some('*') {
-                    self.i += 1;
-                    (0, DUPINF, Flags::LONGER)
-                } else if self.peek() == Some('\\') && self.at(1) == Some('{') {
-                    let (m, n, comma) = self.scan_bre_bound()?;
-                    let pref = if comma { Flags::LONGER } else { Flags::NONE };
-                    (m, n, pref)
-                } else {
-                    return Ok(atom);
-                }
-            }
-            Mode::Ere | Mode::Are => match self.peek() {
+            Mode::Bre => match self.peek() {
                 Some('*') => {
                     self.i += 1;
                     (0, DUPINF, Flags::LONGER)
                 }
-                Some('+') => {
-                    self.i += 1;
-                    (1, DUPINF, Flags::LONGER)
+                Some('\\') if self.at(1) == Some('{') => {
+                    let (m, n, comma) = self.scan_bre_bound()?;
+                    (m, n, bound_pref(comma))
                 }
-                Some('?') => {
+                _ => return Ok(atom),
+            },
+            Mode::Ere | Mode::Are => match self.peek() {
+                Some(c @ ('*' | '+' | '?')) => {
                     self.i += 1;
-                    (0, 1, Flags::LONGER)
+                    let (min, max) = match c {
+                        '*' => (0, DUPINF),
+                        '+' => (1, DUPINF),
+                        _ => (0, 1),
+                    };
+                    (min, max, Flags::LONGER)
                 }
-                Some('{') if self.at(1).map(|c| c.is_ascii_digit()).unwrap_or(false) => {
+                Some('{') if self.at(1).is_some_and(|c| c.is_ascii_digit()) => {
                     let (m, n, comma) = self.scan_bound()?;
-                    let pref = if comma { Flags::LONGER } else { Flags::NONE };
-                    (m, n, pref)
+                    (m, n, bound_pref(comma))
                 }
                 _ => return Ok(atom),
             },
@@ -444,48 +461,40 @@ impl Parser {
         // 惰性后缀（ARE 专有；ERE 里 `a+?` 是 BADRPT，BRE 里 ? 是字面）。
         let qprefer = if mode == Mode::Are && self.peek() == Some('?') {
             self.i += 1;
-            match qprefer {
-                Flags::LONGER => Flags::SHORTER,
-                other => other,
+            if qprefer == Flags::LONGER {
+                Flags::SHORTER
+            } else {
+                qprefer
             }
         } else {
             qprefer
         };
-        // 连续量词（a** / a+? / a\{2\}\{3\}）→ BADRPT。
         self.skip_ws();
         if self.at_quantifier(mode) {
             return Err(Self::err("REG_BADRPT", "invalid quantifier operand"));
         }
-        if let super::ast::NodeKind::Backref {
+        if let NodeKind::Backref {
             subno,
             first_word,
             last_word,
             ..
         } = &atom.kind
         {
-            // 量化回引：把 min/max 放进回引节点本身（Spencer 特例）。
             return Ok(with_leading(
                 leading,
                 Node::backref(*subno, min, max, qprefer, *first_word, *last_word),
             ));
         }
         if min >= 1 {
-            // Spencer 编译器改写（regcomp.c）：x{m,n}（m>0，无回引）
-            // = x{m-1,n-1} x —— 最后一个 x 是独立的"最后迭代"，
-            // 捕获取它（`(a*)+` 的组是尾部空迭代）。
-            let pmax = if max >= super::ast::DUPINF {
-                super::ast::DUPINF
-            } else {
-                max - 1
-            };
+            let pmax = if max >= DUPINF { DUPINF } else { max - 1 };
             let prefix = Node::no_record(Node::repeat(atom.clone(), min - 1, pmax, qprefer));
-            if prefix.weight > super::ast::MAX_WEIGHT {
+            if prefix.weight > MAX_WEIGHT {
                 return Err(Self::too_big());
             }
             return Ok(with_leading(leading, Node::concat(vec![prefix, atom])));
         }
         let repeated = Node::repeat(atom, min, max, qprefer);
-        if repeated.weight > super::ast::MAX_WEIGHT {
+        if repeated.weight > MAX_WEIGHT {
             return Err(Self::too_big());
         }
         Ok(with_leading(leading, repeated))
@@ -605,53 +614,50 @@ impl Parser {
     // ── 原子 ─────────────────────────────────────────────────────
 
     fn parse_atom(&mut self) -> Result<Node, Error> {
-        let c = match self.peek() {
-            Some(c) => c,
-            None => return Ok(Node::empty()),
+        let Some(c) = self.peek() else {
+            return Ok(Node::empty());
         };
         let mode = self.mode();
-        if mode == Mode::Bre {
-            return self.parse_atom_bre(c);
-        }
+        let bre = mode == Mode::Bre;
         match c {
-            '(' => {
-                if mode == Mode::Ere {
-                    self.parse_ere_group()
-                } else {
-                    self.parse_group()
-                }
-            }
             '[' => self.parse_class(),
             '.' => {
                 self.i += 1;
                 Ok(Node::class(CharSet::dot(self.opts.dot_stops_newline())))
             }
-            '^' => {
-                self.i += 1;
-                Ok(Node::assert(self.anchor(true)))
-            }
-            '$' => {
-                self.i += 1;
-                Ok(Node::assert(self.anchor(false)))
-            }
             '\\' => {
                 self.i += 1;
-                if mode == Mode::Ere {
+                if bre {
+                    self.parse_bre_escape_atom()
+                } else if mode == Mode::Ere {
                     self.parse_quote_escape()
                 } else {
                     self.parse_escape_atom()
                 }
             }
-            '*' | '+' | '?' => Err(Self::err("REG_BADRPT", "invalid quantifier operand")),
-            '{' if self.at(1).map(|c| c.is_ascii_digit()).unwrap_or(false) => {
+            '(' if bre => {
+                self.i += 1;
+                Ok(Node::char('(' as u32))
+            }
+            '(' if mode == Mode::Ere => self.parse_ere_group(),
+            '(' => self.parse_group(),
+            '^' if !bre => {
+                self.i += 1;
+                Ok(Node::assert(self.anchor(true)))
+            }
+            '$' if !bre => {
+                self.i += 1;
+                Ok(Node::assert(self.anchor(false)))
+            }
+            '*' | '+' | '?' if !bre => Err(Self::err("REG_BADRPT", "invalid quantifier operand")),
+            '{' if !bre && self.at(1).is_some_and(|c| c.is_ascii_digit()) => {
                 Err(Self::err("REG_BADRPT", "invalid quantifier operand"))
             }
-            // POSIX ERE：没有对应 `(` 的 `)` 是普通字符。
             ')' if mode == Mode::Ere && self.depth == 0 => {
                 self.i += 1;
                 Ok(Node::char(')' as u32))
             }
-            ')' => Err(Self::err("REG_EPAREN", "parentheses () not balanced")),
+            ')' if !bre => Err(Self::err("REG_EPAREN", "parentheses () not balanced")),
             _ => {
                 self.i += 1;
                 Ok(Node::char(c as u32))
@@ -683,32 +689,8 @@ impl Parser {
         let inner = self.nested_alt();
         self.depth -= 1;
         let inner = inner?;
-        if !self.eat(')') {
-            return Err(Self::err("REG_EPAREN", "parentheses () not balanced"));
-        }
+        self.close_paren()?;
         Ok(self.close_capture(subno, inner))
-    }
-
-    /// POSIX BRE：`( ) | + ? { }` 普通；`\(`/`\)` 分组、
-    /// `\{`/`\}` 边界、`\1`-`\9` 回引、`\<`/`\>` 词边界。
-    fn parse_atom_bre(&mut self, c: char) -> Result<Node, Error> {
-        match c {
-            '\\' => {
-                self.i += 1;
-                self.parse_bre_escape_atom()
-            }
-            '[' => self.parse_class(),
-            '.' => {
-                self.i += 1;
-                Ok(Node::class(CharSet::dot(self.opts.dot_stops_newline())))
-            }
-            _ => {
-                // ^ 只在分支/子表达式开头（已由 parse_branch 处理）；
-                // 其余特殊字符在 BRE 里都是普通字符。
-                self.i += 1;
-                Ok(Node::char(c as u32))
-            }
-        }
     }
 
     fn parse_bre_escape_atom(&mut self) -> Result<Node, Error> {
@@ -732,13 +714,7 @@ impl Parser {
                 if self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) {
                     return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
-                let subno = e as usize - '0' as usize;
-                let closed = self.closed.get(subno).copied().unwrap_or(false);
-                if !closed {
-                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
-                }
-                let (fw, lw) = self.cap_words.get(subno).copied().unwrap_or((3, 3));
-                Ok(Node::backref(subno, 1, 1, Flags::NONE, fw, lw))
+                self.backref_node(e as usize - '0' as usize)
             }
             '<' => Ok(Node::assert(AssertKind::WordStart)),
             '>' => Ok(Node::assert(AssertKind::WordEnd)),
@@ -753,21 +729,16 @@ impl Parser {
         self.i += 1; // '('
         if self.peek() == Some('?') {
             self.i += 1;
-            match self.peek() {
+            return match self.peek() {
                 Some(':') => {
                     self.i += 1;
                     let inner = self.nested_alt()?;
-                    if !self.eat(')') {
-                        return Err(Self::err("REG_EPAREN", "parentheses () not balanced"));
-                    }
-                    // 非捕获组保留包裹层：`(?:\M)+` 可被量化（tclsh
-                    // 允许），但不能被误判成「量化约束」。内部无捕获
-                    // 时用 NoRecord 包裹（语义透明、记录行为不变）。
-                    if has_capture(&inner) {
-                        Ok(inner)
+                    self.close_paren()?;
+                    Ok(if has_capture(&inner) {
+                        inner
                     } else {
-                        Ok(Node::no_record(inner))
-                    }
+                        Node::no_record(inner)
+                    })
                 }
                 Some('=') | Some('!') => {
                     let negative = self.peek() == Some('!');
@@ -776,35 +747,21 @@ impl Parser {
                     let inner = self.nested_alt();
                     self.lacon -= 1;
                     let inner = inner?;
-                    if !self.eat(')') {
-                        return Err(Self::err("REG_EPAREN", "parentheses () not balanced"));
-                    }
+                    self.close_paren()?;
                     Ok(Node::look(negative, inner))
                 }
-                Some('<') => Err(Self::err("REG_BADRPT", "invalid quantifier operand")),
-                // `(?` 出现在 pattern 中间（或 `(?-i)` 这类不是内嵌
-                // 选项的写法）时，tclsh 把它当缺操作数的量词。
                 _ => Err(Self::err("REG_BADRPT", "invalid quantifier operand")),
-            }
-        } else {
-            if self.lacon > 0 {
-                // lookahead 内所有括号非捕获，且不占用组号（tclsh：
-                // `(?=(a))(a)` 的 (a) 仍是第 1 组）。
-                let inner = self.nested_alt()?;
-                if !self.eat(')') {
-                    return Err(Self::err("REG_EPAREN", "parentheses () not balanced"));
-                }
-                // 非捕获但保留分组层：`(?=(^){1,2})` 里的 (^) 可被
-                // 量化（tclsh 允许），但内部捕获按 Tcl 规则不记录。
-                return Ok(Node::no_record(inner));
-            }
-            let subno = self.open_capture();
-            let inner = self.nested_alt()?;
-            if !self.eat(')') {
-                return Err(Self::err("REG_EPAREN", "parentheses () not balanced"));
-            }
-            Ok(self.close_capture(subno, inner))
+            };
         }
+        if self.lacon > 0 {
+            let inner = self.nested_alt()?;
+            self.close_paren()?;
+            return Ok(Node::no_record(inner));
+        }
+        let subno = self.open_capture();
+        let inner = self.nested_alt()?;
+        self.close_paren()?;
+        Ok(self.close_capture(subno, inner))
     }
 
     fn parse_escape_atom(&mut self) -> Result<Node, Error> {
@@ -816,7 +773,7 @@ impl Parser {
         let err = || Self::err("REG_EESCAPE", "invalid escape \\ sequence");
         if let Some(pred) = shorthand_pred(c) {
             // REG_NLSTOP：否定简写与 `[^...]` 一样不匹配换行。
-            let stop_nl = c.is_ascii_uppercase() && self.opts.class_stops_newline();
+            let stop_nl = c.is_ascii_uppercase() && self.opts.dot_stops_newline();
             return Ok(Node::class(CharSet::new(
                 false,
                 stop_nl,
@@ -828,14 +785,8 @@ impl Parser {
         }
         match c {
             'z' => Err(err()),
-            'c' => Ok(Node::char(self.control_escape()? as u32)),
-            'u' | 'U' | 'x' => self.hex_escape_atom(c),
             '0'..='9' => self.digit_escape_atom(),
-            c => match simple_escape(c) {
-                Some(ch) => Ok(Node::char(ch as u32)),
-                None if c.is_ascii_alphanumeric() => Err(err()),
-                None => Ok(Node::char(c as u32)),
-            },
+            c => Ok(Node::char(self.simple_escape_char(c)? as u32)),
         }
     }
 
@@ -876,17 +827,6 @@ impl Parser {
         Ok(v)
     }
 
-    fn hex_escape_atom(&mut self, kind: char) -> Result<Node, Error> {
-        let v = self.parse_hex_escape(kind)?;
-        // \u/\U 孤立代理码点经桥落内部字符（与主体侧同一恒等面；\x
-        // 上限 0xFF 无代理）。越界值由 surrogate_to_internal 占位。
-        Ok(Node::char(if kind == 'x' {
-            v
-        } else {
-            rtcl_unicode::surrogate_to_internal(v) as u32
-        }))
-    }
-
     /// 八进制/反向引用启发式（Spencer）：整个数字串作为一个数。
     fn digit_escape_atom(&mut self) -> Result<Node, Error> {
         // 首个数字已消费。
@@ -909,12 +849,7 @@ impl Parser {
                 if self.lacon > 0 {
                     return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
                 }
-                let closed = self.closed.get(val).copied().unwrap_or(false);
-                if !closed {
-                    return Err(Self::err("REG_ESUBREG", "invalid backreference number"));
-                }
-                let (fw, lw) = self.cap_words.get(val).copied().unwrap_or((3, 3));
-                return Ok(Node::backref(val, 1, 1, Flags::NONE, fw, lw));
+                return self.backref_node(val);
             }
             if !(first as u8).is_ascii_octal() {
                 return Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"));
@@ -935,21 +870,13 @@ impl Parser {
         self.i += 1; // '['
         let neg = self.eat('^');
         let mut items: Vec<Item> = Vec::new();
-        // 首个 ']' 是字面，但仍可作为 range 起点（`[]-a]`）。
         let mut first_content = true;
-        // 紧跟在 range 后的 `-x` 会与前一 range 共享端点（`[a-b-c]`），
-        // tclsh 报 invalid character range。范围错误延迟到 `]` 之后
-        // 再报——未闭合的括号优先报 EBRACK（tclsh 实测 `[z-a`）。
         let mut just_range = false;
         let mut bad_range = false;
-        // 第一处 range 错误结束的位置：若错误正好结束于串尾，tclsh
-        // 报 EBRACK（`[z-a`），后面还有字符则报 ERANGE（`[z-ab`）。
         let mut bad_range_at = 0usize;
         loop {
             match self.peek() {
                 None => {
-                    // 串尾是 `[` 且紧跟在坏 range 之后时，tclsh 先报
-                    // 括号未闭合（`[z-a[`）；否则报范围错误。
                     if bad_range
                         && bad_range_at < self.i
                         && !(bad_range_at + 1 == self.i
@@ -964,8 +891,6 @@ impl Parser {
                     break;
                 }
                 Some('[') if matches!(self.at(1), Some(':') | Some('.') | Some('=')) => {
-                    // 已发现坏 range 时，后续 class 元素的错误不再
-                    // 抢先（tclsh：`[z-a[:x:]` → invalid character range）。
                     match self.parse_posix_or_collate() {
                         Ok(item) => {
                             if let Some(item) = item {
@@ -976,16 +901,12 @@ impl Parser {
                             if bad_range {
                                 return Err(Self::err("REG_ERANGE", "invalid character range"));
                             }
-                            // 外层 class 没有闭合 `]` 时，tclsh 先报
-                            // EBRACK（`[a-b[:foo:]`）。
                             if e.code == "REG_ECTYPE" && !self.chars[self.i..].contains(&']') {
                                 return Err(Self::err("REG_EBRACK", "brackets [] not balanced"));
                             }
                             return Err(e);
                         }
                     }
-                    // class 元素后面跟 `-x` 也是非法 range
-                    //（tclsh：`[[:digit:]-a]` → invalid character range）。
                     just_range = true;
                     first_content = false;
                     continue;
@@ -993,60 +914,43 @@ impl Parser {
                 _ => {}
             }
             if just_range && self.peek() == Some('-') && self.at(1) != Some(']') {
-                // 未闭合类里 range 后的尾部 `-`：tclsh 报
-                // ERANGE（`[a-b-`），闭合时则是字面。
                 self.mark_bad_range(&mut bad_range, &mut bad_range_at);
             }
             let class_start = self.i;
             let lo = match self.parse_class_char() {
                 Ok(v) => v,
                 Err(e) => {
-                    // 已发现坏范围时，只有“紧跟在坏范围之后”的类
-                    // 语法错误优先报 EESCAPE（`[z-a\q`）；若错误前
-                    // 还有字符且已到串尾，tclsh 报 ERANGE
-                    //（`[{-n+\`、`[z-a+\q`）。
                     if bad_range && class_start != bad_range_at {
                         return Err(Self::err("REG_ERANGE", "invalid character range"));
                     }
                     return Err(e);
                 }
             };
-            // 范围：Char '-' Char（'-' 在末尾/开头时是字面）。
-            let lo_char = match lo {
-                ClassAtom::Char(c) => Some(c),
-                ClassAtom::Pred(_) => None,
-            };
-            if let Some(lo_c) = lo_char {
-                if self.peek() == Some('-') && self.at(1).is_some() && self.at(1) != Some(']') {
+            let is_range =
+                self.peek() == Some('-') && self.at(1).is_some() && self.at(1) != Some(']');
+            match lo {
+                ClassAtom::Char(lo_c) if is_range => {
                     self.i += 1; // '-'
                     match self.parse_class_char()? {
-                        ClassAtom::Char(hi_c) => {
-                            if (lo_c as u32) > (hi_c as u32) {
-                                self.mark_bad_range(&mut bad_range, &mut bad_range_at);
-                            } else {
-                                items.push(Item::Range(lo_c as u32, hi_c as u32));
-                                just_range = true;
-                            }
+                        ClassAtom::Char(hi_c) if (lo_c as u32) <= (hi_c as u32) => {
+                            items.push(Item::Range(lo_c as u32, hi_c as u32));
+                            just_range = true;
                         }
-                        ClassAtom::Pred(_) => {
-                            // class 端点不能构成 range（tclsh：
-                            // `[a-\d]` → invalid character range）。
-                            self.mark_bad_range(&mut bad_range, &mut bad_range_at);
-                        }
+                        _ => self.mark_bad_range(&mut bad_range, &mut bad_range_at),
                     }
                     first_content = false;
                     continue;
                 }
-            } else if self.peek() == Some('-') && self.at(1).is_some() && self.at(1) != Some(']') {
-                // `[\d-a]`：谓词端点同样非法。
-                self.mark_bad_range(&mut bad_range, &mut bad_range_at);
+                ClassAtom::Char(c) => items.push(Item::Range(c as u32, c as u32)),
+                ClassAtom::Pred(p) => {
+                    if is_range {
+                        self.mark_bad_range(&mut bad_range, &mut bad_range_at);
+                    }
+                    items.push(Item::Pred(p));
+                }
             }
             just_range = false;
             first_content = false;
-            match lo {
-                ClassAtom::Char(c) => items.push(Item::Range(c as u32, c as u32)),
-                ClassAtom::Pred(p) => items.push(Item::Pred(p)),
-            }
         }
         if bad_range {
             return Err(Self::err("REG_ERANGE", "invalid character range"));
@@ -1054,7 +958,7 @@ impl Parser {
         Ok(Node::new(
             NodeKind::Class(CharSet::new(
                 neg,
-                neg && self.opts.class_stops_newline(),
+                neg && self.opts.dot_stops_newline(),
                 items,
             )),
             Flags::BRACKET,
@@ -1116,38 +1020,15 @@ impl Parser {
             'd' => Ok(ClassAtom::Pred(Pred::Digit)),
             's' => Ok(ClassAtom::Pred(Pred::Space)),
             'w' => Ok(ClassAtom::Pred(Pred::Word)),
-            'c' => Ok(ClassAtom::Char(self.control_escape()?)),
-            'u' | 'U' | 'x' => {
-                let v = self.parse_hex_escape(e)?;
-                // 类内 \u/\U 同桥（孤立代理 → 内部字符；\x/越界仍占位）。
-                Ok(ClassAtom::Char(if e == 'x' {
-                    char::from_u32(v).unwrap_or('\u{FFFD}')
-                } else {
-                    rtcl_unicode::surrogate_to_internal(v)
-                }))
-            }
             '0'..='9' => {
-                // 类内：单个非零数字非法（回引）；多位按八进制（首位
-                // 必须 0-7）；见 D-19。
-                let first = e;
-                let run = self.scan_digit_run(first);
-                if first != '0' && (run.len() == 1 || !(first as u8).is_ascii_octal()) {
+                let run = self.scan_digit_run(e);
+                if e != '0' && (run.len() == 1 || !(e as u8).is_ascii_octal()) {
                     return Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"));
                 }
                 let (oct, _) = parse_octal_digits(&run);
-                // 剩余数字作为字面：这里只能返回一个 atom；多字符的
-                // 八进制尾巴在类内极罕见，取第一个字符（M4 再细化）。
                 Ok(ClassAtom::Char(char::from_u32(oct).unwrap_or('\0')))
             }
-            c => match simple_escape(c) {
-                Some(ch) => Ok(ClassAtom::Char(ch)),
-                // ARE 字符类里只允许小写 \d\s\w；大写否定简写与其他
-                // 字母数字转义都是非法转义（tclsh：invalid escape \ sequence）。
-                None if c.is_ascii_alphanumeric() => {
-                    Err(Self::err("REG_EESCAPE", "invalid escape \\ sequence"))
-                }
-                None => Ok(ClassAtom::Char(c)),
-            },
+            c => Ok(ClassAtom::Char(self.simple_escape_char(c)?)),
         }
     }
 }
@@ -1225,7 +1106,7 @@ fn with_leading(leading: Option<Node>, tail: Node) -> Node {
 
 /// 子树是否含捕获组（决定 `(?:...)` 能否用 NoRecord 包裹）。
 fn has_capture(n: &Node) -> bool {
-    super::ast::any_node(n, &|node| matches!(node.kind, NodeKind::Capture { .. }))
+    any_node(n, &|node| matches!(node.kind, NodeKind::Capture { .. }))
 }
 
 /// 解析入口。

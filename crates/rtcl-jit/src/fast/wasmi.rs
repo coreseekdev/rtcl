@@ -4,7 +4,6 @@
 
 #![allow(unsafe_code)]
 
-use crate::classic::compile_cached;
 use crate::classic::PoolKey;
 use crate::emit;
 use crate::exec::Host;
@@ -32,22 +31,6 @@ thread_local! {
 }
 
 crate::fast_store_lifecycle!(FAST_STORE, FAST_MODULES, PENDING_RETIRE);
-
-/// 共享 memory 读 n 个 u64（SCRATCH/参数区协议）。
-fn fast_read_words(c: &mut wasmi::Caller<'_, FastHost>, base: i32, n: i32) -> Vec<u64> {
-    let n_words = n.max(0) as usize;
-    let mut bytes = vec![0u8; n_words * 8];
-    let mut words = vec![0u64; n_words];
-    if let Some(wasmi::Extern::Memory(m)) = c.get_export("memory") {
-        let _ = m.read(&mut *c, base as usize, &mut bytes);
-        for (i, w) in words.iter_mut().enumerate() {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&bytes[i * 8..i * 8 + 8]);
-            *w = u64::from_le_bytes(b);
-        }
-    }
-    words
-}
 
 /// fast 版 take_fail（Host::take_fail 的 proc_ctx 臂复刻；pending 共享）。
 
@@ -116,27 +99,6 @@ fn fast_linker<C: wasmi::AsContextMut<Data = FastHost>>(
 
 /// 多值 (val, rc) → 单 i64（resolve 代打的返回契约）：OK/RETURN=值；
 /// 其余置共享 pending（控制流错误显式构造；错误沿用内层已置的）。
-
-/// 在共享 Store 内确保 slot（解析目标 → emit 缓存 → fast gate → 实例化
-/// → 表槽/句柄/登记）。不可 fast 化或实例化失败 → None。
-fn fast_ensure_slot(
-    c: &mut wasmi::Caller<'_, FastHost>,
-    interp: &mut Interp,
-    code: &Rc<ByteCode>,
-) -> Option<usize> {
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(code) as usize,
-        code.epoch,
-        code.serial,
-    );
-    if let Some(s) = c.data().sh.slots.get(&pool_key) {
-        return Some(*s);
-    }
-    let module = compile_cached(code, (Rc::as_ptr(code) as usize, code.epoch, code.serial))?;
-    let meta = module.fast?;
-    setup_fast_slot_store(c, interp, code, &module, meta, pool_key)
-}
 
 /// 初始化共享 fast Store（二阶段：实体句柄须在 Store 存在后创建）。
 fn init_fast_store(interp: &mut Interp) -> wasmi::Store<FastHost> {

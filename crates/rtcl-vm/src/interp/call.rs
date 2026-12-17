@@ -11,6 +11,7 @@ use crate::interp::varmap::FxHashedMap as HashMap;
 
 use super::Rc;
 use crate::interp::error_code as ec;
+use crate::interp::eval::CompletionMode;
 
 thread_local! {
     /// pending-TCL_RETURN 在最近的 dispatch/eval 窗内被 proc 边界消费
@@ -76,8 +77,7 @@ impl Interp {
             // （tclsh：`wrong # args: should be "next x"`）。只认 OO 方法帧
             // （Forward 等中转的 proc 调用不吃这个旗标）。
             let want_next = std::mem::take(&mut self.frame_next_call);
-            let next_frame = want_next
-                && self.oo.active.last().is_some_and(|a| a.frame_depth == self.frames.len());
+            let next_frame = want_next && self.oo.active.last().is_some_and(|a| a.frame_depth == self.frames.len());
             // 本帧体是否已开始执行——`next` 用它区分"目标方法体出错"
             // （正常 INNER）与"next 自身分派失败"（INNER=tclooNext）。
             let mut body_entered = false;
@@ -153,12 +153,7 @@ impl Interp {
             // callee's CmdFrame (zero per-call String/format! malloc via pre-qualified
             // `proc_def.qualified_name`).
             let entered_la = self.enter_arg_locs(args);
-            let (phys_proc, phys_lambda): (Option<Rc<str>>, Option<Rc<str>>) =
-                if proc_def.lambda_term.is_some() {
-                    (None, proc_def.lambda_term.clone())
-                } else {
-                    (proc_def.qualified_name.clone(), None)
-                };
+            let (phys_proc, phys_lambda) = proc_phys_meta(proc_def, None);
             self.frames[frame_idx].phys_proc = phys_proc.clone();
             self.frames[frame_idx].phys_lambda = phys_lambda.clone();
             let saved_phys =
@@ -246,18 +241,10 @@ impl Interp {
                 // only; tail-call targets recompute from their own names.
                 {
                     let def_ns = match ns_override.take() {
-                        Some(ov) => {
-                            let cur = self.syms.borrow().get(self.current_namespace) == ov;
-                            if cur {
-                                self.current_namespace
-                            } else {
-                                let frame_ns = self.frames.last().and_then(|f| f.ns);
-                                match frame_ns.filter(|n| self.syms.borrow().get(*n) == ov) {
-                                    Some(n) => n,
-                                    None => self.syms.borrow_mut().intern(&ov),
-                                }
-                            }
-                        }
+                        Some(ov) if self.syms.borrow().get(self.current_namespace) == ov => self.current_namespace,
+                        Some(ov) => self.frames.last().and_then(|f| f.ns)
+                            .filter(|n| self.syms.borrow().get(*n) == ov)
+                            .unwrap_or_else(|| self.syms.borrow_mut().intern(&ov)),
                         None => ns_of_qualified(self, &current_proc_name),
                     };
                     // SymId 值等 + Copy：原「同分配即免 clone」的身份检查写
@@ -322,16 +309,8 @@ impl Interp {
                         // 驻留链（[`Self::proc_arity_error`]）——错误面冷路径
                         // 不占热帧。头词喂调用词（N2/msgcat 10.1 族——oracle
                         // Tcl_WrongNumArgs 用 objv[0]；方法帧自带 canonical）。
-                        break Err(proc_arity_error(
-                            self,
-                            &current_proc_name,
-                            &def.params,
-                            has_args,
-                            next_frame,
-                            def.synthetic_method_param,
-                            cur.len(),
-                            Some(cur[0].as_str()),
-                        ));
+                        break Err(proc_arity_error(self, &current_proc_name, &def.params, has_args,
+                            next_frame, def.synthetic_method_param, Some(cur[0].as_str())));
                     }
                 }
 
@@ -340,13 +319,9 @@ impl Interp {
                 // seeding is the positional contract), the name-keyed frame
                 // inserts into the map.
                 {
-                    let hide_sym = if def.synthetic_method_param {
-                        regular_params
-                            .first()
-                            .map(|(p, _)| self.syms.borrow_mut().intern(p))
-                    } else {
-                        None
-                    };
+                    let hide_sym = def.synthetic_method_param
+                        .then(|| regular_params.first().map(|(p, _)| self.syms.borrow_mut().intern(p)))
+                        .flatten();
                     let frame = self.frames.last_mut().unwrap();
                     frame.hide_local = hide_sym;
                     frame.level_transparent = next_frame;
@@ -356,13 +331,11 @@ impl Interp {
                         if i == 0 && hide_sym.is_some() {
                             continue;
                         }
-                        let value = if i + 1 < cur.len() {
-                            cur[i + 1].clone()
-                        } else if let Some(d) = default {
-                            Value::from_str(d)
-                        } else {
-                            Value::empty()
-                        };
+                        let value = cur
+                            .get(i + 1)
+                            .cloned()
+                            .or_else(|| default.as_deref().map(Value::from_str))
+                            .unwrap_or_else(Value::empty);
                         if slot_mode {
                             frame.slots[i] = value;
                         } else {
@@ -379,16 +352,14 @@ impl Interp {
                     // 之后任何 `lassign/lindex` 式重解析都会碎裂——tclsh 的
                     // `$args` 可无限往返。这里复用 Value::from_list 的序列化
                     // （与 `[list]` 输出同一实现），保证 round-trip 性质。
-                    let remaining: Vec<Value> = cur
-                        .get(remaining_start..)
-                        .map(<[Value]>::to_vec)
-                        .unwrap_or_default();
+                    let args_val = Value::from_list_cached(
+                        cur.get(remaining_start..).map(<[Value]>::to_vec).unwrap_or_default(),
+                    );
                     // TIP #280 + perf: store `$args` as a canonical list Value
                     // directly (no eager stringification/re-parse), preserving
                     // every argument's `ValueInner` identity, `line_la` entry,
                     // and `cl_locs` through wrapper procs (`tcltest::test` →
                     // `TestOnce` → `RunTest` → `uplevel 1 $script`).
-                    let args_val = Value::from_list_cached(remaining);
                     let frame = self.frames.last_mut().unwrap();
                     if slot_mode {
                         frame.slots[regular_params.len()] = args_val;
@@ -593,9 +564,11 @@ impl Interp {
                     Err(e) if e.is_tail_call() => {
                         // Write back statics before switching to tail-call target
                         // 帧重优化批：回写装配（keys collect + 逐名读帧）离驻
-                        // 留链（[`Self::statics_writeback`]）——tailcall 冷路
+                        // 留链——tailcall 冷路
                         // 径，热帧只留判空。
-                        statics_writeback(self, &mut current_statics, current_proc_name.as_ref());
+                        if write_statics(self, &current_statics, current_proc_name.as_ref()) {
+                            current_statics = Rc::new(HashMap::default());
+                        }
                         let tc_args = self.frames.last_mut().unwrap().tailcall.take()
                             .unwrap_or_else(|| e.into_tail_call_args().unwrap());
                         if tc_args.is_empty() {
@@ -613,13 +586,8 @@ impl Interp {
                         if let Some((new_proc, key)) = tailcall_proc {
                             // Tail-call to another proc — reuse the frame (no depth increase)
                             let (rk, rf, rb) = proc_frame_meta(&new_proc);
-                            let (rn, rl) = if new_proc.lambda_term.is_some() {
-                                (None, new_proc.lambda_term.clone())
-                            } else if key.starts_with("::") {
-                                (Some(Rc::from(key.as_str())), None)
-                            } else {
-                                (Some(Rc::from(format!("::{}", key).as_str())), None)
-                            };
+                            let fq = if key.starts_with("::") { key.clone() } else { format!("::{key}") };
+                            let (rn, rl) = proc_phys_meta(&new_proc, Some(&fq));
                             self.rebind_top_cmd_frame(rk, rf, rb, rn, rl);
                             current_statics = Rc::clone(&new_proc.statics);
                             tc_def = Some(new_proc);
@@ -736,11 +704,7 @@ impl Interp {
                     // unset trace 回调的错误被整吞（背景错误），不写全局
                     // errorInfo（h_teardown 3：错误后 info exists -> 0）。
                     let prepop = self.trace.trace_guards.unset_depth() == 0;
-                    let info = self
-                        .error_state
-                        .info_slot()
-                        .clone()
-                        .unwrap_or_else(|| e.message_text());
+                    let info = self.error_state.info_slot().clone().unwrap_or_else(|| e.message_text());
                     let saved_log = self.error_state.save_log_state(false, true);
                     if prepop {
                         let _ = self.set_var("::errorInfo", Value::from_str(&info));
@@ -750,33 +714,23 @@ impl Interp {
             }
             // OO 调用边界的 CALL 判据：错误来自体执行才记（分派/绑定期
             // 失败不记——tclsh 只留 INNER）。每次出口都写，防陈旧。
-            self.error_state
-                .stack
-                .set_call_body(body_entered && matches!(&final_result, Err(e) if self.err_is_error(e)));
+            self.error_state.stack.set_call_body(body_entered && matches!(&final_result, Err(e) if self.err_is_error(e)));
 
             // Write back static variables to the proc definition
             // 帧重优化批：回写装配离驻留链（帧出口同款 helpers——判空后的
             // keys collect + 逐名读帧不占热帧）。
             if !current_statics.is_empty() {
-                statics_writeback_epilogue(self, &current_statics, current_proc_name.as_ref());
+                write_statics(self, &current_statics, current_proc_name.as_ref());
             }
 
             // Execute deferred scripts (from `defer` command) in reverse order
-            let scripts = self
-                .frames
-                .last()
-                .map(|f| f.deferred_scripts.clone())
-                .unwrap_or_default();
+            let scripts = self.frames.last().map(|f| f.deferred_scripts.clone()).unwrap_or_default();
             for script in scripts.iter().rev() {
                 let _ = self.eval_isolated(script);
             }
 
             // Clean up local procs (created by `local` command)
-            let procs_to_delete = self
-                .frames
-                .last()
-                .map(|f| f.local_procs.clone())
-                .unwrap_or_default();
+            let procs_to_delete = self.frames.last().map(|f| f.local_procs.clone()).unwrap_or_default();
             for name in &procs_to_delete {
                 self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
                 if let Some(def) = self.cmd.proc_remove(name) {
@@ -795,36 +749,23 @@ impl Interp {
             // the frame, then pop the frame + restore namespace/depth/CmdFrame,
             // and fire the `unset` traces AFTER the dying frame has left the stack
             // (so callbacks see the caller's `info level` and `uplevel 1` scope).
-            let traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> =
-                if self.trace.n_trace_hosts != 0 {
-                    let fi = self.frames.len() - 1;
-                    let keys: Vec<Rc<str>> = {
-                        let frame = self.frames.last_mut().expect("teardown frame");
-                        frame
-                            .vt
-                            .order_entries()
-                            .filter(|(_, v)| v.traces.is_some())
-                            .map(|(k, _)| Rc::from(k))
-                            .collect()
-                    };
-                    let out: Vec<_> = keys
-                        .into_iter()
-                        .filter_map(|k| {
-                            let stamp = format!("F{}:{}", fi, k);
-                            let is_local = self.trace_stamp_of(k.as_ref()) == stamp;
-                            let taken = self
-                                .frames
-                                .last_mut()
-                                .and_then(|f| f.vt.get_mut(k.as_ref()))
-                                .and_then(|v| v.traces.take())?;
-                            Some((k.to_string(), stamp, taken, is_local))
-                        })
-                        .collect();
-                    self.trace.n_trace_hosts -= out.len();
-                    out
-                } else {
-                    Vec::new()
-                };
+            let mut traced_teardown: Vec<(String, String, Box<super::vararena::TraceSet>, bool)> = Vec::new();
+            if self.trace.n_trace_hosts != 0 {
+                let fi = self.frames.len() - 1;
+                let keys: Vec<Rc<str>> = self.frames.last().expect("teardown frame").vt
+                    .order_entries().filter(|(_, v)| v.traces.is_some())
+                    .map(|(k, _)| Rc::from(k)).collect();
+                for k in keys {
+                    let stamp = format!("F{fi}:{k}");
+                    let is_local = self.trace_stamp_of(k.as_ref()) == stamp;
+                    if let Some(v) = self.frames.last_mut().and_then(|f| f.vt.get_mut(k.as_ref())) {
+                        if let Some(set) = v.traces.take() {
+                            traced_teardown.push((k.to_string(), stamp, set, is_local));
+                        }
+                    }
+                }
+                self.trace.n_trace_hosts -= traced_teardown.len();
+            }
 
             // Pop the frame and leave the definition namespace; the emptied
             // frame goes to the pool for the next call (its maps keep their
@@ -856,9 +797,7 @@ impl Interp {
             // Kept (cleared, with capacity) — the pooled frame reuses the
             // buffer for its next invocation's `info level 0` words.
             popped.level0.clear();
-            if popped.tailcall.is_some() {
-                popped.tailcall = None;
-            }
+            popped.tailcall = None;
             // `popped.ns`/`popped.call_ns` are retained (see the prologue):
             // the next invocation's identity checks decide whether they are
             // replaced; the pooled frame keeps at most two namespace `Rc`s.
@@ -874,12 +813,10 @@ impl Interp {
                 // Matching only the latter leaked one entry per frame-local
                 // array mutation, turning every later proc return's cleanup
                 // into an O(N) scan of the grown maps.
-                let frame_host = |k: &super::vararena::VarRef| match &k.table {
-                    super::vararena::TableId::Frame(i) => *i == dead_idx,
-                    super::vararena::TableId::Array(h) => {
-                        matches!(&h.table, super::vararena::TableId::Frame(i) if *i == dead_idx)
-                    }
-                    _ => false,
+                let frame_host = |k: &super::vararena::VarRef| {
+                    matches!(&k.table, super::vararena::TableId::Frame(i) if *i == dead_idx)
+                        || matches!(&k.table, super::vararena::TableId::Array(h)
+                            if matches!(&h.table, super::vararena::TableId::Frame(i) if *i == dead_idx))
                 };
                 self.array_searches.retain(|k, _| !frame_host(k));
                 self.array_stamps.retain(|k, _| !frame_host(k));
@@ -917,15 +854,12 @@ impl Interp {
             // invocation (tclsh-probed above).
             if traced_entry {
                 self.trace.trace_guards.pop_step();
-                if leave_ctx.as_ref().is_some_and(|c| !c.2.is_empty()) {
-                    if let Some((exec_key, exec_cmdtext, _entry_ids)) = &leave_ctx {
-                        let pair = leave_completion(self, &final_result);
-                        if let Some((code, res)) = pair {
-                            if let Err(le) =
-                                self.exec_fire_leave(exec_key, exec_cmdtext, code, &res, None)
-                            {
-                                return Err(le);
-                            }
+                if let Some((exec_key, exec_cmdtext, _)) =
+                    leave_ctx.as_ref().filter(|c| !c.2.is_empty())
+                {
+                    if let Some((code, res)) = self.completion(&final_result, CompletionMode::Deferred) {
+                        if let Err(le) = self.exec_fire_leave(exec_key, exec_cmdtext, code, &res, None) {
+                            return Err(le);
                         }
                     }
                 }
@@ -1010,18 +944,12 @@ impl Interp {
             // `apply`/lambda 帧没有命令表条目（合成名）——存活复核只针对
             // 真实注册的命令（trace-25.x），否则 lambda 回调链全被误杀。
             let resolved_key = super::commands::proc::resolve_command_key(self, proc_name);
-            let exec_key = resolved_key
-                .clone()
-                .unwrap_or_else(|| proc_name.to_string());
+            let exec_key = resolved_key.clone().unwrap_or_else(|| proc_name.to_string());
             let exec_cmdtext = Value::from_list(args).as_str().to_string();
             // 入口记录快照：本调用期内后加/摘除的执行 trace 只在**现取**
             // 时参与（leave 用现表；step 用本快照）。
-            let entry_ids: Vec<u64> = self
-                .trace
-                .exec_traces
-                .get(&exec_key)
-                .map(|v| v.iter().map(|t| t.id).collect())
-                .unwrap_or_default();
+            let entry_ids: Vec<u64> = self.trace.exec_traces.get(&exec_key)
+                .map(|v| v.iter().map(|t| t.id).collect()).unwrap_or_default();
             self.exec_fire_enter(&exec_key, &exec_cmdtext, None)?;
             // tclsh 在 enter 回调返回后复核命令仍在（回调可 rename/delete
             // 本命令）：缺失即 `invalid command name`，不再调用 proc 体
@@ -1032,9 +960,7 @@ impl Interp {
                 });
             }
             let step_ids = self.trace_step_ids(&exec_key);
-            self.trace
-                .trace_guards
-                .push_step((exec_key.clone(), step_ids));
+            self.trace.trace_guards.push_step((exec_key.clone(), step_ids));
             Ok((exec_key, exec_cmdtext, entry_ids))
         }
     }
@@ -1092,31 +1018,25 @@ impl Interp {
     }
 }
 
-fn leave_completion(interp: &Interp, r: &Result<Value>) -> Option<(&'static str, String)> {
-    match r {
-        Ok(v) => Some(("0", v.as_str().to_string())),
-        Err(e) if interp.err_is_error(e) => Some(("1", e.message_text().to_string())),
-        Err(e) if e.is_return() => match e.deferred_code() {
-            code if code <= 0 => Some(("0", e.message_text())),
-            1 => Some(("1", e.message_text())),
-            3 => Some(("3", String::new())),
-            4 => Some(("4", String::new())),
-            _ => None,
-        },
-        Err(e) if e.is_break() => Some(("3", String::new())),
-        Err(e) if e.is_continue() => Some(("4", String::new())),
-        Err(_) => None,
-    }
-}
-
 fn proc_frame_meta(def: &ProcDef) -> (super::tip280::CmdFrameKind, Option<Rc<str>>, usize) {
-    match &def.src_file {
-        Some(f) if def.body_base > 0 => (
+    if let (Some(f), true) = (&def.src_file, def.body_base > 0) {
+        (
             super::tip280::CmdFrameKind::Source,
             Some(Rc::clone(f)),
             def.body_base,
-        ),
-        _ => (super::tip280::CmdFrameKind::Proc, None, 1),
+        )
+    } else {
+        (super::tip280::CmdFrameKind::Proc, None, 1)
+    }
+}
+
+fn proc_phys_meta(def: &ProcDef, fq: Option<&str>) -> (Option<Rc<str>>, Option<Rc<str>>) {
+    if def.lambda_term.is_some() {
+        (None, def.lambda_term.clone())
+    } else if let Some(name) = fq {
+        (Some(Rc::from(name)), None)
+    } else {
+        (def.qualified_name.clone(), None)
     }
 }
 
@@ -1153,8 +1073,7 @@ fn_block! {
     /// 步，tclProc.c incorrectArgs 同构）。冷路径离驻留链：热帧只留判空与
     /// errorCode 安装。
     #[inline(never)]
-    fn proc_arity_error(interp: &mut Interp, proc_name: &str, params: &[(String, Option<String>)], has_args: bool, next_frame: bool, synthetic_method: bool, objc: usize, invoked_word: Option<&str>) -> Error {
-        let _ = objc;
+    fn proc_arity_error(interp: &mut Interp, proc_name: &str, params: &[(String, Option<String>)], has_args: bool, next_frame: bool, synthetic_method: bool, invoked_word: Option<&str>) -> Error {
         let taken = interp.ens_rewrite.take();
         let is_lambda = proc_name == "apply lambdaExpr";
 
@@ -1169,17 +1088,10 @@ fn_block! {
         if is_lambda {
             let frame_word = invoked_word.unwrap_or("apply");
             if let Some(rw) = rewrite.as_mut() {
-                if rw.inserted < 1 {
-                    rw.removed += 1 - rw.inserted;
-                    rw.inserted = 0;
-                } else {
-                    rw.inserted -= 1;
-                }
+                if rw.inserted == 0 { rw.removed += 1; } else { rw.inserted -= 1; }
             } else {
                 rewrite = Some(crate::error::EnsRewrite {
-                    source: vec![frame_word.to_string()],
-                    removed: 1,
-                    inserted: 0,
+                    source: vec![frame_word.to_string()], removed: 1, inserted: 0,
                     arg_positions: Vec::new(),
                 });
             }
@@ -1189,13 +1101,9 @@ fn_block! {
         // 其余取 framePtr->objv[skip-1]（调用词原拼写）。`nextto <class>` 的
         // 预引头保持字面（已含引号，整体不再二次 quote）；方法帧 canonical
         // 取 proc_name（与原实现逐字一致）。
-        let head = if is_lambda {
-            "lambdaExpr".to_string()
-        } else if next_frame && proc_name.contains(' ') {
-            proc_name.to_string()
-        } else {
-            crate::value::tcl_quote(invoked_word.filter(|_| !synthetic_method).unwrap_or(proc_name))
-        };
+        let head = if is_lambda { "lambdaExpr".to_string() }
+            else if next_frame && proc_name.contains(' ') { proc_name.to_string() }
+            else { crate::value::tcl_quote(invoked_word.filter(|_| !synthetic_method).unwrap_or(proc_name)) };
         let mut desired: Vec<String> = Vec::with_capacity(params.len() + 1);
         desired.push(head);
         let mut final_msg: Option<&str> = None;
@@ -1211,20 +1119,15 @@ fn_block! {
             desired.push(crate::value::tcl_quote(&elem));
         }
 
-        let mut usage = match rewrite.as_ref().filter(|rw| desired.len() >= rw.inserted) {
-            Some(rw) => {
-                let n = rw.removed.min(rw.source.len());
-                let mut segs: Vec<String> =
-                    rw.source[..n].iter().map(|w| crate::value::tcl_quote(w)).collect();
-                segs.extend(desired[rw.inserted..].iter().cloned());
-                segs.join(" ")
-            }
-            None => desired.join(" "),
-        };
+        let mut usage = desired.join(" ");
+        if let Some(rw) = rewrite.as_ref().filter(|rw| desired.len() >= rw.inserted) {
+            let n = rw.removed.min(rw.source.len());
+            let mut segs: Vec<String> = rw.source[..n].iter().map(|w| crate::value::tcl_quote(w)).collect();
+            segs.extend(desired[rw.inserted..].iter().cloned());
+            usage = segs.join(" ");
+        }
         if let Some(fin) = final_msg {
-            if !usage.is_empty() {
-                usage.push(' ');
-            }
+            if !usage.is_empty() { usage.push(' '); }
             usage.push_str(fin);
         }
         // 状态配对（D2 载体 = Interp::ens_rewrite）：作用域出口的
@@ -1236,58 +1139,30 @@ fn_block! {
 }
 
 /// Snapshot the frame's current static variable values.
-fn statics_with_frame(
-    interp: &Interp,
-    statics: &Rc<HashMap<String, Value>>,
-) -> Rc<HashMap<String, Value>> {
-    let mut updated = Rc::clone(statics);
-    if let Some(frame) = interp.frames.last() {
-        for sname in statics.keys().cloned().collect::<Vec<_>>() {
-            if let Some(val) = super::vars::frame_local_get(frame, &sname) {
-                Rc::make_mut(&mut updated).insert(sname, val.clone());
-            }
-        }
-    }
-    updated
-}
-
-/// Write statics back on tail-call rebind (then start the target with none).
 #[inline(never)]
 // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
 // perf-lint:expect(PERF009, reason = "mutates Rc<HashMap> in place via Rc::make_mut and replaces pointer")
-fn statics_writeback(
-    interp: &mut Interp,
-    statics: &mut Rc<HashMap<String, Value>>,
-    proc_name: &str,
-) {
-    if statics.is_empty() {
-        return;
-    }
-    let updated = statics_with_frame(interp, statics);
-    if let Some(pdef) = interp.cmd.proc_get_mut(proc_name) {
-        Rc::make_mut(pdef).statics = updated;
-        interp.invalidate(InvalidationReason::TableMutated);
-    }
-    *statics = Rc::new(HashMap::default());
-}
-
-/// Write statics back at the frame epilogue.
-#[inline(never)]
-// perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-// perf-lint:expect(PERF009, reason = "conditionally clones Rc<HashMap> for epilogue writeback")
-fn statics_writeback_epilogue(
+fn write_statics(
     interp: &mut Interp,
     statics: &Rc<HashMap<String, Value>>,
     proc_name: &str,
-) {
-    if interp.frames.is_empty() {
-        return;
+) -> bool {
+    if statics.is_empty() || interp.frames.is_empty() {
+        return false;
     }
-    let updated = statics_with_frame(interp, statics);
+    let mut updated = Rc::clone(statics);
+    if let Some(frame) = interp.frames.last() {
+        for sname in statics.keys() {
+            if let Some(val) = super::vars::frame_local_get(frame, sname) {
+                Rc::make_mut(&mut updated).insert(sname.clone(), val.clone());
+            }
+        }
+    }
     if let Some(pdef) = interp.cmd.proc_get_mut(proc_name) {
         Rc::make_mut(pdef).statics = updated;
         interp.invalidate(InvalidationReason::TableMutated);
     }
+    true
 }
 
 /// The namespace part of a qualified proc name: `::foo::p` → `::foo`,
@@ -1346,14 +1221,12 @@ impl Interp {
     /// 编译体 → 注册名反查（fast 错误冷路径的 (procedure "name") 帧）。
     // perf-lint:expect(PERF009, reason = "uses Rc::ptr_eq identity against def.compiled")
     pub fn jit_proc_name_of(&self, code: &Rc<rtcl_ir::bytecode::ByteCode>) -> Option<String> {
-        for (k, def) in self.cmd.proc_iter() {
-            if let Some(cc) = &def.compiled {
-                if Rc::ptr_eq(cc, code) {
-                    return Some(k.to_string());
-                }
-            }
-        }
-        None
+        self.cmd.proc_iter().find_map(|(k, def)| {
+            def.compiled
+                .as_ref()
+                .filter(|cc| Rc::ptr_eq(cc, code))
+                .map(|_| k.to_string())
+        })
     }
 
     /// 枚举命名空间内所有可 JIT 编译的 proc（module 级打包用）。
@@ -1367,37 +1240,38 @@ impl Interp {
             let norm = trimmed.trim_start_matches("::").trim_end_matches("::");
             format!("::{norm}::")
         };
-        let mut out = Vec::new();
-        for (k, def) in self.cmd.proc_iter() {
-            if !def.statics.is_empty() {
-                continue;
-            }
-            let Some(cc) = &def.compiled else { continue };
-            let name: &str = k.as_ref();
-            let matched = if prefix.is_empty() {
-                // 全局命名空间：不含 "::" 或仅含前导 "::" 且无子命名空间。
-                !has_double_colon(name) || (name.starts_with("::") && !has_double_colon(&name[2..]))
-            } else {
-                name.starts_with(&prefix) && !has_double_colon(&name[prefix.len()..])
-            };
-            if matched {
-                out.push((name.to_string(), Rc::clone(cc)));
-            }
-        }
+        let mut out: Vec<(String, Rc<rtcl_ir::bytecode::ByteCode>)> = self
+            .cmd
+            .proc_iter()
+            .filter(|(_, def)| def.statics.is_empty())
+            .filter_map(|(k, def)| {
+                let name: &str = k.as_ref();
+                let matched = if prefix.is_empty() {
+                    !has_double_colon(name)
+                        || (name.starts_with("::") && !has_double_colon(&name[2..]))
+                } else {
+                    name.starts_with(&prefix) && !has_double_colon(&name[prefix.len()..])
+                };
+                if !matched {
+                    return None;
+                }
+                def.compiled
+                    .as_ref()
+                    .map(|cc| (name.to_string(), Rc::clone(cc)))
+            })
+            .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
     /// 读取 proc 的形参列表（fn/module 打包与 cost 模型自省用）。
     pub fn jit_proc_params(&self, name: &str) -> Option<Vec<String>> {
+        let bare = name.trim_start_matches("::");
         let def = self
             .cmd
             .proc_get(name)
-            .or_else(|| self.cmd.proc_get(name.trim_start_matches("::")))
-            .or_else(|| {
-                let fq = format!("::{}", name.trim_start_matches("::"));
-                self.cmd.proc_get(fq.as_str())
-            })?;
+            .or_else(|| self.cmd.proc_get(bare))
+            .or_else(|| self.cmd.proc_get(&format!("::{bare}")))?;
         Some(def.params.iter().map(|(p, _)| p.clone()).collect())
     }
 
@@ -1416,13 +1290,16 @@ impl Interp {
         // 槽键直取编译体；未命中按限定名落 procs 表（裸名 / 当前命名空间
         // 限定 / 全局限定三形——namespace eval / generation bump 可不经分
         // 派清空当前命名空间缓存，定义后未调用先编译的 proc 不能因此不可见）。
+        fn compiled_of(def: &Rc<ProcDef>) -> Option<Rc<rtcl_ir::bytecode::ByteCode>> {
+            if def.statics.is_empty() {
+                def.compiled.clone()
+            } else {
+                None
+            }
+        }
         if let Some(super::ResolvedCmd::Proc(key_id)) = self.cmd_cache_get(name) {
             let def = self.cmd.proc_get(self.syms.borrow().get(key_id))?;
-            return def
-                .statics
-                .is_empty()
-                .then(|| def.compiled.clone())
-                .flatten();
+            return compiled_of(def);
         }
         let qualified = crate::interp::commands::namespace::qualify(
             self.syms.borrow().get(self.current_namespace),
@@ -1431,11 +1308,7 @@ impl Interp {
         let global = format!("::{}", name.trim_start_matches("::"));
         for cand in [name.to_string(), qualified, global] {
             if let Some(def) = self.cmd.proc_get(cand.as_str()) {
-                return def
-                    .statics
-                    .is_empty()
-                    .then(|| def.compiled.clone())
-                    .flatten();
+                return compiled_of(def);
             }
         }
         None
@@ -1498,8 +1371,8 @@ impl Interp {
                 let base = error_info
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| val.as_str().to_string());
+                    .unwrap_or(val.as_str())
+                    .to_string();
                 self.error_state.set_err_info(Some(base));
                 self.error_state.set_err_fresh(false);
                 self.error_state.clear_pending_top();

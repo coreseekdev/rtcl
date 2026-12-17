@@ -1,0 +1,18 @@
+run	proc selText {offset maxChars} {string range "hello there" $offset [expr {$offset + $maxChars - 1}]}
+err_eq	selection get	PRIMARY selection doesn't exist or form "STRING" not defined
+run	selection handle . selText
+err_eq	selection get	PRIMARY selection doesn't exist or form "STRING" not defined
+run	selection own .
+eq	selection get	hello there
+eq	selection get -type UTF8_STRING	hello there
+eq	selection get -type TARGETS	STRING UTF8_STRING
+run	selection clear
+err_eq	selection get	PRIMARY selection doesn't exist or form "STRING" not defined
+# The CLIPBOARD selection falls back to the clipboard text.
+run	clipboard clear; clipboard append sys
+eq	selection get -selection CLIPBOARD	sys
+# `own -command` registers the handler in one step.
+run	proc ownedSel {offset maxChars} {string range owned $offset [expr {$offset + $maxChars - 1}]};             selection own -selection CLIPBOARD -command ownedSel .
+eq	selection get -selection CLIPBOARD	owned
+run	selection handle -selection CLIPBOARD -type STRING . {}
+eq	selection get -selection CLIPBOARD	sys

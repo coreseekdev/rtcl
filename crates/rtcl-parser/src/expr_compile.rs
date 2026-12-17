@@ -47,46 +47,22 @@ pub fn try_compile_expr_with_options(
     expr_base: Option<u32>,
     raw_strings: bool,
 ) -> bool {
-    let tokens = match tokenize(expr, raw_strings) {
-        Some(t) => t,
-        None => return false,
+    let Some(tokens) = tokenize(expr, raw_strings) else {
+        return false;
     };
-    if tokens.is_empty() {
-        return false;
+    let mut flags = [false; 4];
+    for t in &tokens {
+        match t {
+            Token::Int(_) | Token::Float(_) => flags[0] = true,
+            Token::StrEq | Token::StrNe => flags[1] = true,
+            Token::Str(_) => flags[2] = true,
+            Token::Var(_) | Token::Cmd(_, _) => flags[3] = true,
+            _ => {}
+        }
     }
-    // eq/ne compare operands as *strings as written*: a numeric literal
-    // token lost its raw text at tokenization (`01` became Int(1)), so
-    // any expression mixing the two would compare "1" where tclsh
-    // compares "01" (expr-8.17).  Such expressions stay on the runtime
-    // evaluator, which keeps literal text.
-    let has_numeric = tokens
-        .iter()
-        .any(|t| matches!(t, Token::Int(_) | Token::Float(_)));
-    let has_strcmp = tokens
-        .iter()
-        .any(|t| matches!(t, Token::StrEq | Token::StrNe));
-    if has_numeric && has_strcmp {
-        return false;
-    }
-    // A bare operand (`expr {$a}`) is not a passthrough: tclsh converts a
-    // numeric-looking string to its number ("0o00123" → 83,
-    // compExpr-1.4).  Single-token expressions stay on the runtime
-    // evaluator, which owns that conversion.
-    if tokens.len() == 1 {
-        return false;
-    }
-    // All-constant expressions with string literals must stay on the
-    // runtime evaluator: a failing constant fold is a deferred fold error
-    // whose error frame uses 9.1's `invoked from within` keyword (C16);
-    // the runtime ExprParser classifies that, whereas stack ops only see
-    // an ordinary runtime arith error.  Expressions that also contain a
-    // variable/command substitution are runtime-evaluated anyway and may
-    // keep the inline path.
-    let has_str_lit = tokens.iter().any(|t| matches!(t, Token::Str(_)));
-    let has_runtime = tokens
-        .iter()
-        .any(|t| matches!(t, Token::Var(_) | Token::Cmd(_, _)));
-    if has_str_lit && !has_runtime {
+    // `eq`/`ne` with numeric literals, single-token operands, and
+    // all-constant string expressions stay on the runtime evaluator.
+    if tokens.len() == 1 || (flags[0] && flags[1]) || (flags[2] && !flags[3]) {
         return false;
     }
     let mut parser = ExprCodegen {
@@ -150,31 +126,14 @@ enum Token {
 
 impl Token {
     fn is_operator(&self) -> bool {
-        matches!(
+        !matches!(
             self,
-            Token::LParen
-                | Token::Plus
-                | Token::Minus
-                | Token::Star
-                | Token::Slash
-                | Token::Percent
-                | Token::Eq
-                | Token::Ne
-                | Token::Lt
-                | Token::Gt
-                | Token::Le
-                | Token::Ge
-                | Token::And
-                | Token::Or
-                | Token::Not
-                | Token::BitAnd
-                | Token::BitOr
-                | Token::BitXor
-                | Token::BitNot
-                | Token::Shl
-                | Token::Shr
-                | Token::StrEq
-                | Token::StrNe
+            Token::Int(_)
+                | Token::Float(_)
+                | Token::Var(_)
+                | Token::Str(_)
+                | Token::Cmd(_, _)
+                | Token::RParen
         )
     }
 }
@@ -216,19 +175,10 @@ fn eat_while(chars: &[char], mut i: usize, pred: impl Fn(char) -> bool) -> usize
 }
 
 fn radix_digits(c: char) -> Option<(u32, fn(char) -> bool)> {
-    fn hex(c: char) -> bool {
-        c.is_ascii_hexdigit()
-    }
-    fn oct(c: char) -> bool {
-        c.is_ascii_digit()
-    }
-    fn bin(c: char) -> bool {
-        c == '0' || c == '1'
-    }
     match c {
-        'x' | 'X' => Some((16, hex)),
-        'o' | 'O' => Some((8, oct)),
-        'b' | 'B' => Some((2, bin)),
+        'x' | 'X' => Some((16, |c: char| c.is_ascii_hexdigit())),
+        'o' | 'O' => Some((8, |c: char| c.is_ascii_digit())),
+        'b' | 'B' => Some((2, |c: char| c == '0' || c == '1')),
         _ => None,
     }
 }
@@ -306,13 +256,9 @@ fn scan_var(chars: &[char], mut i: usize, raw_strings: bool) -> Option<(Token, u
 
 fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
     let chars: Vec<char> = expr.chars().collect();
-    // Byte offset of each char — `[...]` operands rebase into the unit by
-    // it, and multi-byte content elsewhere must not skew the spans.
     let mut boff: Vec<usize> = expr.char_indices().map(|(i, _)| i).collect();
     boff.push(expr.len());
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    let len = chars.len();
+    let (mut tokens, mut i, len) = (Vec::new(), 0, chars.len());
     let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
 
     while i < len {
@@ -320,10 +266,7 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             i += 1;
             continue;
         }
-        // Command substitution: [script] —— 边界律 = rd::scan::
-        // skip_bracket_script（G1 1.4 单一规则源）；失败回落树走查芒.
         if chars[i] == '[' {
-            let content_char = i + 1;
             let after = crate::rd::scan::skip_bracket_script_with_options(
                 chars.as_slice(),
                 i,
@@ -331,36 +274,28 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                 raw_strings,
             )
             .ok()?;
+            tokens.push(Token::Cmd(text(i + 1, after - 1), boff[i + 1]));
             i = after;
-            tokens.push(Token::Cmd(
-                text(content_char, after - 1),
-                boff[content_char],
-            ));
             continue;
         }
         if chars[i] == '$' {
             let (tok, after) = scan_var(&chars, i + 1, raw_strings)?;
-            i = after;
             tokens.push(tok);
+            i = after;
             continue;
         }
-        // Opt-in raw-string literal at a lexeme start.
         if raw_strings && chars[i] == '"' {
             if let Some((hashes, open_len)) = crate::rd::scan::raw_opener_at(chars.as_slice(), i) {
                 let after =
                     crate::rd::scan::skip_raw_string(chars.as_slice(), i, hashes, open_len).ok()?;
-                let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
-                let content = text(i + open_len, after - closer_len);
+                let closer = if hashes == 0 { 3 } else { hashes + 3 };
+                tokens.push(Token::Str(text(i + open_len, after - closer)));
                 i = after;
-                tokens.push(Token::Str(content));
                 continue;
             }
         }
-        // Simple string literal (no substitutions/escapes — complex
-        // strings stay on the runtime evaluator).
-        if chars[i] == '"' || chars[i] == '{' {
-            let open = chars[i];
-            let close = if open == '"' { '"' } else { '}' };
+        if matches!(chars[i], '"' | '{') {
+            let (open, close) = (chars[i], if chars[i] == '"' { '"' } else { '}' });
             let start = i + 1;
             let mut j = start;
             while j < len && chars[j] != close {
@@ -378,23 +313,20 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             if j >= len {
                 return None;
             }
-            let content = text(start, j);
+            tokens.push(Token::Str(text(start, j)));
             i = j + 1;
-            tokens.push(Token::Str(content));
             continue;
         }
-        let number_start = chars[i].is_ascii_digit()
-            || (chars[i] == '-'
-                && i + 1 < len
-                && chars[i + 1].is_ascii_digit()
-                && tokens.last().map_or(true, Token::is_operator));
-        if number_start {
+        let neg = chars[i] == '-'
+            && i + 1 < len
+            && chars[i + 1].is_ascii_digit()
+            && tokens.last().map_or(true, Token::is_operator);
+        if chars[i].is_ascii_digit() || neg {
             let (tok, after) = scan_number(&chars, i)?;
-            i = after;
             tokens.push(tok);
+            i = after;
             continue;
         }
-        // Multi-char operators (check longest first)
         if i + 1 < len {
             let two = match (chars[i], chars[i + 1]) {
                 ('*', '*') => Some(Token::StarStar),
@@ -414,36 +346,33 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                 continue;
             }
         }
-        // Word operators: eq, ne, in, ni — reject 'in'/'ni' as too complex
         if chars[i].is_ascii_alphabetic() {
             let start = i;
             i = eat_while(&chars, i, |c| c.is_ascii_alphabetic());
-            let word = text(start, i);
-            match word.as_str() {
+            match text(start, i).as_str() {
                 "eq" => tokens.push(Token::StrEq),
                 "ne" => tokens.push(Token::StrNe),
                 _ => return None,
             }
             continue;
         }
-        // Single-char operators
-        match chars[i] {
-            '+' => tokens.push(Token::Plus),
-            '-' => tokens.push(Token::Minus),
-            '*' => tokens.push(Token::Star),
-            '/' => tokens.push(Token::Slash),
-            '%' => tokens.push(Token::Percent),
-            '<' => tokens.push(Token::Lt),
-            '>' => tokens.push(Token::Gt),
-            '!' => tokens.push(Token::Not),
-            '&' => tokens.push(Token::BitAnd),
-            '|' => tokens.push(Token::BitOr),
-            '^' => tokens.push(Token::BitXor),
-            '~' => tokens.push(Token::BitNot),
-            '(' => tokens.push(Token::LParen),
-            ')' => tokens.push(Token::RParen),
+        tokens.push(match chars[i] {
+            '+' => Token::Plus,
+            '-' => Token::Minus,
+            '*' => Token::Star,
+            '/' => Token::Slash,
+            '%' => Token::Percent,
+            '<' => Token::Lt,
+            '>' => Token::Gt,
+            '!' => Token::Not,
+            '&' => Token::BitAnd,
+            '|' => Token::BitOr,
+            '^' => Token::BitXor,
+            '~' => Token::BitNot,
+            '(' => Token::LParen,
+            ')' => Token::RParen,
             _ => return None,
-        }
+        });
         i += 1;
     }
     Some(tokens)
@@ -585,27 +514,17 @@ impl<'a> ExprCodegen<'a> {
 
     /// Unary: `-`, `+`, `!`, `~`
     fn parse_unary(&mut self) -> CResult {
-        if self.match_tok(&Token::Minus) {
-            self.nested(|p| p.parse_unary())?;
-            self.sink.emit(OpCode::Neg, self.line);
-            Ok(())
-        } else if self.match_tok(&Token::Plus) {
-            // tclsh's unary plus FORCES numeric interpretation
-            // (execute-7.26: `+ $x` on a hex string yields decimal) — a
-            // passthrough would return the raw string.  No plus op exists
-            // in the ISA: fall back to the runtime evaluator.
-            Err(())
-        } else if self.match_tok(&Token::Not) {
-            self.nested(|p| p.parse_unary())?;
-            self.sink.emit(OpCode::Not, self.line);
-            Ok(())
-        } else if self.match_tok(&Token::BitNot) {
-            self.nested(|p| p.parse_unary())?;
-            self.sink.emit(OpCode::BitNot, self.line);
-            Ok(())
-        } else {
-            self.parse_primary()
-        }
+        let op = match self.peek() {
+            Some(Token::Minus) => OpCode::Neg,
+            Some(Token::Not) => OpCode::Not,
+            Some(Token::BitNot) => OpCode::BitNot,
+            Some(Token::Plus) => return Err(()),
+            _ => return self.parse_primary(),
+        };
+        self.pos += 1;
+        self.nested(|p| p.parse_unary())?;
+        self.sink.emit(op, self.line);
+        Ok(())
     }
 
     /// Primary: integer, float, variable, `(expr)`

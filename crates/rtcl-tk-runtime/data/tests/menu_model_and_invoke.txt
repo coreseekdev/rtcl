@@ -1,0 +1,18 @@
+run	menu .menubar -tearoff 0; menu .file -tearoff 0; set ::hits 0; set ::checked 0; .file add command -label Open -command {incr ::hits}; .file add checkbutton -label Show -variable ::checked -onvalue 1 -offvalue 0; .file add separator; .file add cascade -label More -menu .more; menu .more; .more add command -label Deep -command {incr ::hits}; .menubar add cascade -label File -menu .file; . configure -menu .menubar
+eq	winfo class .menubar	Menu
+eq	winfo exists .file	1
+eq	winfo manager .menubar	
+call	menu_bar_eq	.menubar
+eq	.file entrycget 0 -label	Open
+run	.file invoke 0
+eq	set ::hits	1
+run	.file invoke 1
+eq	set ::checked	1
+run	.menubar invoke 0
+call	open_menu_eq	.file
+run	.file invoke 3
+call	open_menu_eq	.more
+run	destroy .more
+eq	winfo exists .more	0
+run	.file delete 2
+eq	.file index end	3

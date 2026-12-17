@@ -425,32 +425,29 @@ impl VarTable {
             }
             return;
         }
-        match self.slot_of(key) {
-            Some(sidx) => {
-                let was = {
-                    let var = self.slot_var_mut(sidx);
-                    let was = var.is_array();
-                    var.flags.insert(VarFlags::ARRAY);
-                    if let Some(n) = count {
-                        var.elem_count = n;
-                    }
-                    was
-                };
-                if !was {
-                    self.arrays += 1;
-                    self.arr_index.insert(key.to_string(), sidx);
-                    self.sync_elements(sidx);
-                }
+        let Some(sidx) = self.slot_of(key) else {
+            let mut var = Var::with_value(Value::unset());
+            var.flags.insert(VarFlags::ARRAY);
+            if let Some(n) = count {
+                var.elem_count = n;
             }
-            None => {
-                let mut var = Var::with_value(Value::unset());
-                var.flags.insert(VarFlags::ARRAY);
-                if let Some(n) = count {
-                    var.elem_count = n;
-                }
-                // 走 insert（ARRAY 条目入表时快索引自动对账 + 子表建立）。
-                self.insert(key_from(key), var);
+            // 走 insert（ARRAY 条目入表时快索引自动对账 + 子表建立）。
+            self.insert(key_from(key), var);
+            return;
+        };
+        let was = {
+            let var = self.slot_var_mut(sidx);
+            let was = var.is_array();
+            var.flags.insert(VarFlags::ARRAY);
+            if let Some(n) = count {
+                var.elem_count = n;
             }
+            was
+        };
+        if !was {
+            self.arrays += 1;
+            self.arr_index.insert(key.to_string(), sidx);
+            self.sync_elements(sidx);
         }
     }
 
@@ -567,11 +564,7 @@ impl VarTable {
             self.sync_elements(idx);
             return self.ref_of(idx);
         }
-        let key_arr = if var.is_array() {
-            Some(ks.to_string())
-        } else {
-            None
-        };
+        let key_arr = var.is_array().then(|| ks.to_string());
         let sidx = self.alloc_slot(key, h);
         let is_array = {
             self.slots[sidx as usize].var = Some(var);
@@ -620,12 +613,10 @@ impl VarTable {
         was_valued: bool,
         clear_undef: bool,
     ) -> bool {
-        if was_valued {
-            let var = self.slot_var_mut(sidx);
-            if var.traces.is_none() && var.link.is_none() {
-                var.value = v;
-                return false;
-            }
+        let old_var = self.slot_var_mut(sidx);
+        if was_valued && old_var.traces.is_none() && old_var.link.is_none() {
+            old_var.value = v;
+            return false;
         }
         // 值落地清 UNDEFINED 位（有值 ⟺ 非未定义——位语义注：phantom
         // 上值后 has_value=true，info exists 同步翻正；namespace delete
@@ -904,21 +895,14 @@ impl VarArena {
     #[allow(dead_code)] // 句柄 API——步骤 3 接线
     pub(crate) fn get_mut(&mut self, r: &VarRef) -> Option<&mut Var> {
         match &r.table {
-            TableId::Global(i) => self
-                .tables
-                .get_mut(*i as usize)
-                .and_then(|t| t.get_ref_mut(r)),
+            TableId::Global(i) => self.tables.get_mut(*i as usize)?.get_ref_mut(r),
             TableId::Array(host) => {
                 let host = host.clone();
-                match host.table {
-                    TableId::Global(i) => self
-                        .tables
-                        .get_mut(i as usize)
-                        .and_then(|t| t.get_ref_mut(&host))
-                        .and_then(|v| v.elements.as_deref_mut())
-                        .and_then(|t| t.get_ref_mut(r)),
-                    _ => None,
-                }
+                let TableId::Global(i) = host.table else {
+                    return None;
+                };
+                let t = self.tables.get_mut(i as usize)?.get_ref_mut(&host)?;
+                t.elements.as_deref_mut()?.get_ref_mut(r)
             }
             _ => None,
         }

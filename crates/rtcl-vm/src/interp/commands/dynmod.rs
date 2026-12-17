@@ -28,17 +28,17 @@
 //! 全部按此单形门控，wasm 组合下 dlopen 符号不进链接面。
 
 use super::compat::{bail, err, fail, wa};
+use super::fpmath::row_fns;
 use crate::error::Result;
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
 
-/// dlopen 后端能力谓词单源（同 icu_ffi 门形：unix 且非 wasm32）。
-/// c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
-/// FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
-#[allow(dead_code)]
-pub(crate) fn native_dlopen_available() -> bool {
-    cfg!(all(unix, not(target_arch = "wasm32")))
+// dlopen 后端能力谓词单源（同 icu_ffi 门形：unix 且非 wasm32）。
+// c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
+// FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
+row_fns! {
+    pub(crate) fn native_dlopen_available() -> bool { cfg!(all(unix, not(target_arch = "wasm32"))) }
 }
 
 /// path 形装载的统一后端（`load /x.so` 错误臂单源）：native dlopen
@@ -47,117 +47,79 @@ pub(crate) fn native_dlopen_available() -> bool {
 /// 检查 → `couldn't load file`（不存在，oracle 钉形 2026-12-15）/
 /// not-supported（存在——oracle 会真 dlopen，rtcl 无装载器为立案
 /// 分歧面，DIVERGENCES 同前）。
-/// Parse the `load` option window; returns the index of the fileName.
-fn load_option_window(interp: &mut Interp, args: &[Value]) -> Result<usize> {
+fn parse_option_window(
+    interp: &mut Interp,
+    args: &[Value],
+    opts: [&str; 2],
+    usage: &str,
+    cmd: &str,
+    keep_last: bool,
+) -> Result<(usize, bool)> {
     let mut i = 1;
-    while args.len() - i > 1 && args[i].as_str().starts_with('-') {
-        match args[i].as_str() {
-            "-global" | "-lazy" => i += 1,
-            "--" => {
-                i += 1;
-                break;
-            }
-            opt => {
-                fail!(
-                    interp,
-                    &ec::lookup_index_option(opt),
-                    "bad option \"{opt}\": must be -global, -lazy, or --"
-                );
-            }
+    let mut nocomplain = false;
+    while i < args.len() && !(keep_last && args.len() - i <= 1) {
+        let a = args[i].as_str();
+        if a == "--" {
+            i += 1;
+            break;
         }
+        if !a.starts_with('-') {
+            break;
+        }
+        if opts.contains(&a) {
+            nocomplain |= a == "-nocomplain";
+            i += 1;
+            continue;
+        }
+        fail!(
+            interp,
+            &ec::lookup_index_option(a),
+            "bad option \"{a}\": must be {}, {}, or --",
+            opts[0],
+            opts[1]
+        );
     }
     if args.len() - i < 1 || args.len() - i > 3 {
-        return Err(wa(
-            args.len(),
-            "load",
-            1,
-            "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?",
-        ));
-    };
-    Ok(i)
-}
-
-/// Parse the `unload` option window; returns (fileName index, nocomplain).
-fn unload_option_window(interp: &mut Interp, args: &[Value]) -> Result<(usize, bool)> {
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-nocomplain" | "-keeplibrary" => i += 1,
-            "--" => {
-                i += 1;
-                break;
-            }
-            opt if opt.starts_with('-') => {
-                fail!(
-                    interp,
-                    &ec::lookup_index_option(opt),
-                    "bad option \"{opt}\": must be -nocomplain, -keeplibrary, or --"
-                );
-            }
-            _ => break,
-        }
+        return Err(wa(args.len(), cmd, 1, usage));
     }
-    if args.len() - i < 1 || args.len() - i > 3 {
-        return Err(wa(
-            args.len(),
-            "unload",
-            1,
-            "?-switch ...? fileName ?prefix? ?interp?",
-        ));
-    };
-    let nocomplain = args[1..i].iter().any(|a| a.as_str() == "-nocomplain");
     Ok((i, nocomplain))
 }
 
-/// Run `f` on the child interp named by the third argument when present,
-/// else on `interp` itself; failed child lookup raises in `interp`.
-fn with_child_or(
-    interp: &mut Interp,
-    path: Option<&str>,
-    f: impl FnOnce(&mut Interp) -> Result<Value>,
-) -> Result<Value> {
-    match path {
-        Some(path) => match super::interp_cmd::with_child(interp, path, f) {
-            Ok(inner) => inner,
-            Err(e) => Err(e.raise(interp)),
-        },
-        None => f(interp),
-    }
+row_fns! {
+    fn load_option_window(interp: &mut Interp, args: &[Value]) -> Result<usize> { parse_option_window(interp, args, ["-global", "-lazy"], "?-global? ?-lazy? ?--? fileName ?prefix? ?interp?", "load", true).map(|(i, _)| i) }
+    fn unload_option_window(interp: &mut Interp, args: &[Value]) -> Result<(usize, bool)> { parse_option_window(interp, args, ["-nocomplain", "-keeplibrary"], "?-switch ...? fileName ?prefix? ?interp?", "unload", false) }
+    fn nonempty_arg(args: &[Value], idx: usize) -> Option<&str> { args.get(idx).map(Value::as_str).filter(|s| !s.is_empty()) }
+}
+
+// Run `f` on the child interp named by the third argument when present,
+// else on `interp` itself; failed child lookup raises in `interp`.
+row_fns! {
+    fn with_child_or(interp: &mut Interp, path: Option<&str>, f: impl FnOnce(&mut Interp) -> Result<Value>) -> Result<Value> { match path { Some(path) => match super::interp_cmd::with_child(interp, path, f) { Ok(inner) => inner, Err(e) => Err(e.raise(interp)) }, None => f(interp) } }
 }
 
 pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?
-    // 选项窗同 tclLoad.c C:159-176（dynmod::cmd_load 同窗同语义——双
-    // front 单语义：仅后继有实参时消费、-- 断窗、未知选项错误形）。
     let i = load_option_window(interp, args)?;
     let file = args[i].as_str();
-    // tclLoad.c C:354-393：prefix 猜测先于平台装载——Tcl_FSSplitPath
-    // 末元素（尾分隔符不产生空末元素："/nonexistent/" 末元素 =
-    // "nonexistent"，oracle 探针钉形）剥 lib/tcl9 前缀后取词字符
-    // （word char 断于非字母/下划线，数字即断）；猜不出 = WHATLIBRARY
-    // 错误形（load-1.8 钉形：`load -global` 的 -global 落 fileName，
-    // '-' 非词字符即空猜）。
-    {
-        let stem = file.trim_end_matches('/');
-        let stem = stem.rsplit('/').next().unwrap_or(stem);
-        let stem = stem.strip_prefix("lib").unwrap_or(stem);
-        let stem = stem.strip_prefix("tcl9").unwrap_or(stem);
-        let guess: String = stem
-            .chars()
-            .take_while(|c| c.is_alphabetic() || *c == '_')
-            .collect();
-        if guess.is_empty() {
-            fail!(
-                interp,
-                ec::TCL_OPERATION_LOAD_WHATLIBRARY,
-                "cannot figure out prefix for {file}"
-            );
-        }
+    // tclLoad.c C:354-393：prefix 猜测先于平台装载——末元素剥 lib/tcl9
+    // 前缀后取词字符；猜不出 = WHATLIBRARY 错误形。
+    let mut stem = file.trim_end_matches('/');
+    stem = stem.rsplit('/').next().unwrap_or(stem);
+    stem = stem.strip_prefix("lib").unwrap_or(stem);
+    stem = stem.strip_prefix("tcl9").unwrap_or(stem);
+    let guess: String = stem
+        .chars()
+        .take_while(|c| c.is_alphabetic() || *c == '_')
+        .collect();
+    if guess.is_empty() {
+        fail!(
+            interp,
+            ec::TCL_OPERATION_LOAD_WHATLIBRARY,
+            "cannot figure out prefix for {file}"
+        );
     }
     if !std::path::Path::new(file).exists() {
         bail!(Io, "couldn't load file \"{}\": {}: cannot open shared object file: No such file or directory", file, file);
     }
-    let _ = interp;
     Err(err!(@s Io, "dynamic loading is not supported in this rtcl build"))
 }
 
@@ -205,55 +167,36 @@ pub struct DynModule {
     pub installed: Vec<String>,
 }
 
+row_fns! {
+    fn rename_away(interp: &mut Interp, names: &[String]) { names.iter().for_each(|full| { let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(full))); }) }
+}
+
 impl Interp {
-    /// Declare a host-instantiated extension module.  Idempotent: a
-    /// re-declaration replaces the previous definition (tclsh's `load`
-    /// of an already-loaded file is equally forgiving).
-    pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) {
-        let key = name.trim_start_matches("::").to_string();
-        self.dyn_modules.insert(
-            key,
-            DynModule {
-                def,
-                installed: Vec::new(),
-            },
-        );
+    // Declare a host-instantiated extension module.  Idempotent: a
+    // re-declaration replaces the previous definition (tclsh's `load`
+    // of an already-loaded file is equally forgiving).
+    row_fns! {
+        pub fn register_dyn_module(&mut self, name: &str, def: DynModuleDef) { self.dyn_modules.insert(name.trim_start_matches("::").to_string(), DynModule { def, installed: Vec::new() }); }
     }
 
-    /// v2 形态便捷注册：abi = [`DynAbi::V2List`]（列表值单词协议）。
-    pub fn register_dyn_module_v2(&mut self, name: &str, mut def: DynModuleDef) {
-        def.abi = DynAbi::V2List;
-        self.register_dyn_module(name, def);
+    // v2 形态便捷注册：abi = [`DynAbi::V2List`]（列表值单词协议）。
+    row_fns! {
+        pub fn register_dyn_module_v2(&mut self, name: &str, def: DynModuleDef) { self.register_dyn_module(name, DynModuleDef { abi: DynAbi::V2List, ..def }) }
     }
 
-    /// Commands a loaded module installed (for host-side cleanup).
-    pub fn dyn_module_installed_commands(&self, name: &str) -> Vec<String> {
-        self.dyn_modules
-            .get(name.trim_start_matches("::"))
-            .map_or_else(Vec::new, |rec| rec.installed.clone())
+    // Commands a loaded module installed (for host-side cleanup).
+    row_fns! {
+        pub fn dyn_module_installed_commands(&self, name: &str) -> Vec<String> { self.dyn_modules.get(name.trim_start_matches("::")).map_or_else(Vec::new, |rec| rec.installed.clone()) }
     }
 
-    /// Internal dispatch command names the module declaration carries
-    /// (`_js_dispatch` 桥的第三词)——宿主 unregister 时的 JS 回调清理
-    /// 名单。**与 installed 无关**：注册面（`register_module`）急切
-    /// 创建内部命令/回调，never-loaded（或已 unload）的声明同样持有
-    /// （内存审计 2026-11-20 B5 面：宿主只清 installed 时留下孤儿
-    /// 闭包与隐藏 proc）。
-    pub fn dyn_module_internal_commands(&self, name: &str) -> Vec<String> {
-        self.dyn_modules
-            .get(name.trim_start_matches("::"))
-            .map(|rec| {
-                rec.def
-                    .commands
-                    .iter()
-                    .filter_map(|(_, words)| {
-                        (words.first().is_some_and(|w| w == "_js_dispatch"))
-                            .then(|| words.get(2).cloned())
-                            .flatten()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+    // Internal dispatch command names the module declaration carries
+    // (`_js_dispatch` 桥的第三词)——宿主 unregister 时的 JS 回调清理
+    // 名单。**与 installed 无关**：注册面（`register_module`）急切
+    // 创建内部命令/回调，never-loaded（或已 unload）的声明同样持有
+    // （内存审计 2026-11-20 B5 面：宿主只清 installed 时留下孤儿
+    // 闭包与隐藏 proc）。
+    row_fns! {
+        pub fn dyn_module_internal_commands(&self, name: &str) -> Vec<String> { self.dyn_modules.get(name.trim_start_matches("::")).map(|rec| rec.def.commands.iter().filter_map(|(_, words)| words.first().is_some_and(|w| w == "_js_dispatch").then(|| words.get(2).cloned()).flatten()).collect()).unwrap_or_default() }
     }
 
     /// Drop a module declaration (host dropped the instance).
@@ -261,9 +204,7 @@ impl Interp {
         let removed = self.dyn_modules.remove(name.trim_start_matches("::"));
         if let Some(rec) = &removed {
             // Also uninstall the commands (the instance is gone).
-            for full in rec.installed.clone() {
-                let _ = self.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
-            }
+            rename_away(self, &rec.installed);
         }
         removed.is_some()
     }
@@ -354,104 +295,70 @@ fn load_static_into(target: &mut Interp, prefix: &str) -> Result<()> {
 /// `load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?` —
 /// registry form first, tclsh's dlopen form as the fallback.
 pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // Option window（tclLoad.c C:159-176）：选项仅在后继仍有实参时消费
-    // （while objc > 2——`load -global` 的 -global 是 fileName，C:186
-    // 逐字取用）；`--` 消费后断窗；未知选项 = bad option 错误形
-    // （C:166-171 GetIndexFromObj，探针字节钉形 2026-12-14）。
-    // C:181-183：实参窗 file+prefix+interp ≤ 3。
     let i = load_option_window(interp, args)?;
     let file = args[i].as_str();
-
-    // tclLoad.c C:197：空文件名 = 静态臂（不落 dynmod/dlopen 面）。
+    let path = args.get(i + 2).map(|v| v.as_str());
     if file.is_empty() {
-        // C:186-200：prefix = 第 2 实参；空串/缺席同视 → NOLIBRARY
-        // （"must specify either file name or prefix"）。
-        let prefix = match args.get(i + 1).map(|v| v.as_str()) {
-            Some(p) if !p.is_empty() => p.to_string(),
-            _ => {
-                fail!(
-                    interp,
-                    ec::TCL_OPERATION_LOAD_NOLIBRARY,
-                    "must specify either file name or prefix"
-                );
-            }
+        let Some(prefix) = nonempty_arg(args, i + 1).map(str::to_string) else {
+            fail!(
+                interp,
+                ec::TCL_OPERATION_LOAD_NOLIBRARY,
+                "must specify either file name or prefix"
+            );
         };
-        // C:209-217：target = 第 3 实参（GetChild 失败 =
-        // could not find interpreter ...——interp_cmd with_child 同面）。
-        let path = args.get(i + 2).map(|v| v.as_str());
         return with_child_or(interp, path, |target| {
             load_static_into(target, &prefix).map(|()| Value::empty())
         });
     }
-
     if let Some(key) = interp.dyn_module_lookup(file) {
-        let already_loaded = interp
+        if interp
             .dyn_modules
             .get(&key)
-            .map(|rec| !rec.installed.is_empty())
-            .unwrap_or(false);
-        if already_loaded {
-            // Already loaded: tclsh re-load of a loaded file is a no-op.
+            .is_some_and(|rec| !rec.installed.is_empty())
+        {
             return Ok(Value::empty());
         }
-        let (snapshot, abi) = {
-            let rec = interp.dyn_modules.get(&key).expect("record");
-            (rec.def.commands.clone(), rec.def.abi)
-        };
-        interp.ensure_ns_path(&format!("::{}", key));
+        let rec = interp.dyn_modules.get(&key).expect("record");
+        let (snapshot, abi) = (rec.def.commands.clone(), rec.def.abi);
+        interp.ensure_ns_path(&format!("::{key}"));
         let mut installed = Vec::new();
         for (cmd, words) in &snapshot {
-            let full = format!("::{}::{}", key, cmd);
-            let mut call: String = words
-                .iter()
-                .map(|w| format!("{} ", crate::value::tcl_quote(w)))
-                .collect();
-            call.push_str(match abi {
-                // v2：`{*}$args` 直传（expand 元素感知，无分隔符歧义）。
-                DynAbi::V2List => "{*}$args",
-                DynAbi::V1Join => "[join $args \"\\u0001\"]",
-            });
+            let full = format!("::{key}::{cmd}");
+            let mut parts: Vec<String> = words.iter().map(|w| crate::value::tcl_quote(w)).collect();
+            parts.push(
+                match abi {
+                    DynAbi::V2List => "{*}$args",
+                    DynAbi::V1Join => "[join $args \"\\u0001\"]",
+                }
+                .to_string(),
+            );
             interp.eval(&format!(
                 "proc {} {{args}} {{ {} }}",
                 crate::value::tcl_quote(&full),
-                call.trim_end()
+                parts.join(" ")
             ))?;
             installed.push(full);
         }
         interp.dyn_modules.get_mut(&key).expect("record").installed = installed;
         return Ok(Value::empty());
     }
-
-    // path 形后端：native dlopen（unix + load-cmd）/统一错误臂按
-    // 谓词分派（双机制统一抽象；两臂同错误形——统一臂函数单源）。
-    let path = args.get(i + 2).map(|v| v.as_str());
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
-        // C:209-217：target 解析先于文件访问——不存在即
-        // could not find interpreter（load-1.3 钉形）；存在则装载落子
-        // interp（stub 错误同面穿出）。
         return with_child_or(interp, path, |child| {
             super::compat::cmd_load_dlopen(child, args)
         });
     }
-    // 统一错误臂（wasm / embedded / load-cmd 关的组合）：oracle 同形
-    // 错误——与 native dlopen 后端同一错误臂函数。
     with_child_or(interp, path, |child| path_load_unavailable(child, args))
 }
 
 /// `unload ?-switch ...? fileName ?prefix? ?interp?` — registry
 /// form first, dlopen fallback.
 pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // 选项窗（tclUnloadObjCmd：GetIndexFromObj miss 且形似选项
-    // ('-' 头) → bad option 错误形 + `TCL LOOKUP INDEX option <词>`
-    // errorCode；miss 且非 '-' → 即 fileName 断窗——oracle 探针钉形
-    // 2026-12-15：`unload -bogus x.so` 报错不断窗）。
     let (i, nocomplain) = unload_option_window(interp, args)?;
     let file = args[i].as_str();
     let prefix = args.get(i + 1).map(|v| v.as_str()).unwrap_or("");
-    if args.len() - i >= 3 {
-        let iname = args[i + 2].as_str();
-        if !iname.is_empty() && !interp.sub.child_interps.contains_key(iname) {
+    if let Some(iname) = nonempty_arg(args, i + 2) {
+        if !interp.sub.child_interps.contains_key(iname) {
             bail!(NotFound, "could not find interpreter \"{iname}\"");
         }
     }
@@ -465,16 +372,14 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         bail!(@s Generic, "library with prefix \"Unknown\" is loaded statically and cannot be unloaded");
     }
     if let Some(key) = interp.dyn_module_lookup(file) {
-        let rec = interp.dyn_modules.get(&key).expect("record");
-        if rec.installed.is_empty() {
+        let installed = interp.dyn_module_installed_commands(&key);
+        if installed.is_empty() {
             if nocomplain {
                 return Ok(Value::empty());
             }
             bail!("file \"{}\" has never been loaded", file);
         }
-        for full in rec.installed.clone() {
-            let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&full)));
-        }
+        rename_away(interp, &installed);
         interp
             .dyn_modules
             .get_mut(&key)
@@ -483,13 +388,10 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .clear();
         return Ok(Value::empty());
     }
-
-    // path 形后端：native dlopen / 统一错误臂按谓词分派（同 load 臂）。
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
         return super::compat::cmd_unload_dlopen(interp, args);
     }
-    // 统一错误臂：oracle 同形 NEVERLOADED（单源 path_unload_unavailable）。
     path_unload_unavailable(interp, args)
 }
 
@@ -498,55 +400,45 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(all(test, feature = "load-cmd"))]
 mod tests {
     use crate::interp::commands::dynmod::DynAbi;
+    use crate::interp::commands::fpmath::row_fns;
     use crate::interp::Interp;
     use crate::value::Value;
-    fn ev(script: &str) -> String {
-        let mut interp = Interp::new();
-        // join 协议（wrapper 体 `[join $args "\u0001"]`）：dispatch
-        // words 是独立词，**最后一个词**是 \u0001 连接的调用参数串——
-        // native 宿主的 bridge 自行拆分（wasm 侧 js_dispatch 统一拆）。
-        interp.register_command("fake_bridge", |_interp, args| {
-            // words = [fake_bridge, myext, add, "20\u{1}22"]
-            let params: Vec<&str> = args
-                .last()
-                .map_or("", |w| w.as_str())
-                .split('\u{0001}')
-                .collect();
-            if args.len() == 4 && args[2].as_str() == "add" && params.len() == 2 {
-                let a: i64 = params[0].parse().unwrap_or(0);
-                let b: i64 = params[1].parse().unwrap_or(0);
-                return Ok(Value::from_int(a + b));
-            }
-            Ok(Value::from_str("bridged"))
-        });
-        let commands = ["add", "version"]
-            .into_iter()
-            .map(|c| {
-                (
-                    c.to_string(),
-                    vec![
-                        "fake_bridge".to_string(),
-                        "myext".to_string(),
-                        c.to_string(),
-                    ],
-                )
-            })
-            .collect();
-        interp.register_dyn_module(
-            "myext",
-            super::DynModuleDef {
-                commands,
-                abi: super::DynAbi::V1Join,
-            },
-        );
-        interp.eval(script).unwrap().as_str().to_string()
+
+    const CASES: &str = include_str!("data/dynmod_cases.txt");
+
+    row_fns! {
+        fn new_module_interp() -> Interp { let mut interp = Interp::new(); interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap(); let commands = ["add", "version"].into_iter().map(|c| (c.to_string(), vec!["fake_bridge".to_string(), "myext".to_string(), c.to_string()])).collect(); interp.register_dyn_module("myext", super::DynModuleDef { commands, abi: DynAbi::V1Join }); interp }
+        fn ev(script: &str) -> String { new_module_interp().eval(script).unwrap().as_str().to_string() }
     }
 
-    #[test]
-    fn load_installs_and_dispatches() {
-        let out = ev("load myext; myext::add 20 22");
-        assert_eq!(out, "42");
+    macro_rules! dyn_case_tests {
+        ($($name:ident => $tag:literal),* $(,)?) => {
+            $(
+                #[test]
+                fn $name() {
+                    for line in CASES.lines() {
+                        let mut p = line.splitn(4, '\t');
+                        if p.next() != Some($tag) {
+                            continue;
+                        }
+                        let (op, script, want) =
+                            (p.next().unwrap(), p.next().unwrap(), p.next().unwrap_or(""));
+                        let mut interp = new_module_interp();
+                        match op {
+                            "e" => assert_eq!(interp.eval(script).unwrap().as_str(), want, "case: {script}"),
+                            "r" => assert_eq!(interp.eval(script).unwrap_err().to_string(), want, "case: {script}"),
+                            other => panic!("bad case op {other}"),
+                        }
+                    }
+                }
+            )*
+        };
     }
+
+    dyn_case_tests!(load_installs_and_dispatches => "load_installs_and_dispatches",
+        unload_removes_and_reports => "unload_removes_and_reports",
+        unknown_path_falls_back_to_faithful_error => "unknown_path_falls_back_to_faithful_error",
+        stem_lookup_via_path_form => "stem_lookup_via_path_form");
 
     #[test]
     fn load_is_listed_and_idempotent() {
@@ -555,80 +447,45 @@ mod tests {
         assert!(out.contains("bridged"), "re-load no-op + call: {out}");
     }
 
-    #[test]
-    fn unload_removes_and_reports() {
-        let out = ev("load myext; unload myext; catch {myext::add 1 1} e; list [info commands myext::*] [string match {*invalid command name*} $e]");
-        assert_eq!(out, "{} 1");
-        let err = Interp::new_err("unload myext");
-        assert_eq!(err, "file \"myext\" has never been loaded");
-    }
-
-    #[test]
-    fn unknown_path_falls_back_to_faithful_error() {
-        let err = Interp::new_err("load /nonexistent.so");
-        assert_eq!(
-            err,
-            "couldn't load file \"/nonexistent.so\": /nonexistent.so: cannot open shared object file: No such file or directory"
-        );
-    }
-
-    #[test]
-    fn stem_lookup_via_path_form() {
-        let out = ev("load /somewhere/myext.wasm; myext::add 1 2");
-        assert_eq!(out, "3");
-    }
-
     /// v2（列表值单词协议）数据保真：\u0001 / 空白 / 全 Unicode 词
     /// 逐词到达宿主 bridge（v1 join 协议对 \u0001 数据丢界）。
-    #[test]
-    fn v2_abi_binary_and_unicode_safe() {
-        use std::cell::RefCell;
-        thread_local! {
-            static RX: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
-        }
+    fn v2_interp() -> Interp {
         let mut interp = Interp::new();
-        // v2 wrapper 逐词直传：bridge 收到的词（跳过前 3 个 dispatch
-        // 词）= 调用参数原词（\u0001 / 空白 / 全 Unicode 保真）。
-        interp.register_command("v2_bridge", |_interp, args| {
-            let words: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            RX.with(|log| log.borrow_mut().push(words[3..].to_vec()));
-            Ok(Value::from_str("v2ok"))
-        });
+        interp.eval(include_str!("data/dynmod_setup.tcl")).unwrap();
+        let words = ["v2_bridge", "binmod", "echo"].map(str::to_string).to_vec();
         interp.register_dyn_module_v2(
             "binmod",
             super::DynModuleDef {
-                commands: vec![(
-                    "echo".to_string(),
-                    vec![
-                        "v2_bridge".to_string(),
-                        "binmod".to_string(),
-                        "echo".to_string(),
-                    ],
-                )],
+                commands: vec![("echo".to_string(), words)],
                 abi: DynAbi::V2List,
             },
         );
+        interp
+    }
+
+    #[test]
+    fn v2_abi_binary_and_unicode_safe() {
+        let mut interp = v2_interp();
         interp.eval("load binmod").unwrap();
-        // load 装 ::模块::命令（用户面入口是带命名空间的全名）；
-        // 逐条调用（数据含 \u0001 字面 / 空白 / 全 Unicode——v2 列表值
-        // 单词协议保真；v1 join 协议对 \u0001 数据丢界）
         let cases: Vec<Vec<String>> = vec![
             vec!["a\u{1}b".to_string(), "普通文本".to_string()],
             vec!["日语🈁".to_string(), "x y z".to_string(), "".to_string()],
         ];
         for case in &cases {
             let quoted: Vec<String> = case.iter().map(|c| crate::value::tcl_quote(c)).collect();
-            let script = format!("::binmod::echo {}", quoted.join(" "));
-            let out = interp.eval(&script).unwrap();
+            let out = interp
+                .eval(&format!("::binmod::echo {}", quoted.join(" ")))
+                .unwrap();
             assert_eq!(out.as_str(), "v2ok");
-            let last = RX.with(|l| l.borrow().last().cloned().unwrap_or_default());
-            assert_eq!(&last, case, "v2 逐词保真: {last:?} vs {case:?}");
-        }
-    }
-
-    impl Interp {
-        fn new_err(script: &str) -> String {
-            Interp::new().eval(script).unwrap_err().to_string()
+            let expected =
+                Value::from_list(&case.iter().map(|c| Value::from_str(c)).collect::<Vec<_>>());
+            let rx = interp.eval("set ::rx").unwrap();
+            assert_eq!(
+                rx.as_str(),
+                expected.as_str(),
+                "v2 逐词保真: {} vs {case:?}",
+                rx.as_str()
+            );
         }
     }
 }

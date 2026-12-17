@@ -1,0 +1,5 @@
+load_installs_and_dispatches	e	load myext; myext::add 20 22	42
+unload_removes_and_reports	e	load myext; unload myext; catch {myext::add 1 1} e; list [info commands myext::*] [string match {*invalid command name*} $e]	{} 1
+unload_removes_and_reports	r	unload myext	file "myext" has never been loaded
+unknown_path_falls_back_to_faithful_error	r	load /nonexistent.so	couldn't load file "/nonexistent.so": /nonexistent.so: cannot open shared object file: No such file or directory
+stem_lookup_via_path_form	e	load /somewhere/myext.wasm; myext::add 1 2	3

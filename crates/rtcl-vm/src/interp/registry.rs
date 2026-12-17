@@ -17,15 +17,22 @@ fn data_lines(text: &'static str) -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
+/// Build a process-wide table once and return its slice.
+fn cached_table<T>(
+    cell: &'static std::sync::OnceLock<Vec<T>>,
+    build: impl FnOnce() -> Vec<T>,
+) -> &'static [T] {
+    cell.get_or_init(build).as_slice()
+}
+
 /// tclsh 9.1.0's command-table registration order, stored in
 /// `data/init_cmd_order.txt` and parsed once (order only; names absent
 /// from the current feature build are skipped by the seeder).
 fn tcl_init_cmd_order() -> &'static [&'static str] {
-    use std::sync::OnceLock;
-    static ORDER: OnceLock<Vec<&'static str>> = OnceLock::new();
-    ORDER
-        .get_or_init(|| data_lines(include_str!("../../data/init_cmd_order.txt")).collect())
-        .as_slice()
+    static ORDER: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    cached_table(&ORDER, || {
+        data_lines(include_str!("../../data/init_cmd_order.txt")).collect()
+    })
 }
 
 /// A row in the master command table.
@@ -72,45 +79,39 @@ include!("../../data/command_tables.inc");
 /// [`misc::cmd_mathfunc`] → 与 expr 共用的
 /// [`crate::types::expr_funcs::call_math_func`]。
 fn mathfunc_table() -> &'static [CmdEntry] {
-    use std::sync::OnceLock;
-    static TABLE: OnceLock<Vec<CmdEntry>> = OnceLock::new();
-    TABLE
-        .get_or_init(|| {
-            data_lines(include_str!("../../data/mathfunc_names.txt"))
-                .map(|name| CmdEntry {
-                    name,
-                    func: misc::cmd_mathfunc,
-                    cat: Standard,
-                    cmd_id: None,
-                    usage: "?arg ...?",
-                    help: "Expr math function (command form)",
-                })
-                .collect()
-        })
-        .as_slice()
+    static TABLE: std::sync::OnceLock<Vec<CmdEntry>> = std::sync::OnceLock::new();
+    cached_table(&TABLE, || {
+        data_lines(include_str!("../../data/mathfunc_names.txt"))
+            .map(|name| CmdEntry {
+                name,
+                func: misc::cmd_mathfunc,
+                cat: Standard,
+                cmd_id: None,
+                usage: "?arg ...?",
+                help: "Expr math function (command form)",
+            })
+            .collect()
+    })
 }
 
 /// `::tcl::mathop::*` operator command table (metadata in data file).
 fn mathop_table() -> &'static [CmdEntry] {
-    use std::sync::OnceLock;
-    static TABLE: OnceLock<Vec<CmdEntry>> = OnceLock::new();
-    TABLE
-        .get_or_init(|| {
-            data_lines(include_str!("../../data/mathop_commands.tsv"))
-                .map(|line| {
-                    let mut p = line.split('\t');
-                    CmdEntry {
-                        name: p.next().unwrap(),
-                        func: mathop::cmd_mathop,
-                        cat: Standard,
-                        cmd_id: None,
-                        usage: p.next().unwrap(),
-                        help: p.next().unwrap(),
-                    }
-                })
-                .collect()
-        })
-        .as_slice()
+    static TABLE: std::sync::OnceLock<Vec<CmdEntry>> = std::sync::OnceLock::new();
+    cached_table(&TABLE, || {
+        data_lines(include_str!("../../data/mathop_commands.tsv"))
+            .map(|line| {
+                let mut p = line.split('\t');
+                CmdEntry {
+                    name: p.next().unwrap(),
+                    func: mathop::cmd_mathop,
+                    cat: Standard,
+                    cmd_id: None,
+                    usage: p.next().unwrap(),
+                    help: p.next().unwrap(),
+                }
+            })
+            .collect()
+    })
 }
 
 /// Commands gated behind `feature = "clock"`.
@@ -177,10 +178,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             name: invoked.to_string(),
         });
     };
-    let mut a: Vec<Value> = Vec::with_capacity(args.len() + 1);
-    a.push(args[0].clone());
-    a.push(Value::from_str(sub));
-    a.extend_from_slice(&args[1..]);
+    let mut a = args.to_vec();
+    a.insert(1, Value::from_str(sub));
     // D1 argv 契约（ARCH-TODO，2026-12-06）：split 形的 wrong-args 头
     // 由**分发器统一重写一次**（EnsRewrite——头 = 拆分调用名），实现
     // 面不再看调用名形状（原逐位点 ends_with 判别式退役）。set/
@@ -234,26 +233,32 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     })
 }
 
+/// Strip a `prefix` (or `prefix` + space) from a usage tail.
+fn strip_usage_tail<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    if text == prefix {
+        return Some("");
+    }
+    text.strip_prefix(prefix)?.strip_prefix(' ')
+}
+
 /// Normalise wrong-args errors from a namespace-split command to its split name.
 fn normalize_split_error(e: Error, fam: &str, sub: &str, invoked: &str) -> Error {
+    let fam_sub = format!("{fam} {sub}");
     match e {
         Error::WrongNumArgs {
-            mut command,
+            command,
             expected,
             actual,
-            mut usage,
+            usage,
         } => {
             if command == fam {
-                let rest = usage.as_deref().and_then(|u| {
-                    if u == sub {
-                        Some("")
-                    } else {
-                        u.strip_prefix(sub).and_then(|r| r.strip_prefix(' '))
-                    }
-                });
-                if let Some(rest) = rest {
-                    command = format!("{fam} {sub}");
-                    usage = Some(rest.into());
+                if let Some(rest) = usage.as_deref().and_then(|u| strip_usage_tail(u, sub)) {
+                    return Error::WrongNumArgs {
+                        command: fam_sub,
+                        expected,
+                        actual,
+                        usage: Some(rest.into()),
+                    };
                 }
             }
             Error::WrongNumArgs {
@@ -265,30 +270,15 @@ fn normalize_split_error(e: Error, fam: &str, sub: &str, invoked: &str) -> Error
         }
         Error::WrongArgsMsg(m) => {
             const PREFIX: &str = "wrong # args: should be \"";
-            let fam_sub = format!("{fam} {sub}");
-            let after = m
+            let tail = m
                 .strip_prefix(PREFIX)
                 .and_then(|s| s.strip_suffix('"'))
-                .and_then(|inner| {
-                    if inner == fam_sub {
-                        Some("")
-                    } else {
-                        inner
-                            .strip_prefix(&fam_sub)
-                            .and_then(|r| r.strip_prefix(' '))
-                    }
-                });
-            match after {
-                Some(after) => {
-                    let tail = if after.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {after}")
-                    };
-                    Error::WrongArgsMsg(format!(
-                        "{PREFIX}{}{tail}\"",
-                        crate::value::tcl_quote(invoked)
-                    ))
+                .and_then(|inner| strip_usage_tail(inner, &fam_sub));
+            match tail {
+                Some(tail) => {
+                    let sep = if tail.is_empty() { "" } else { " " };
+                    let quoted = crate::value::tcl_quote(invoked);
+                    Error::WrongArgsMsg(format!("{PREFIX}{quoted}{sep}{tail}\""))
                 }
                 None => Error::WrongArgsMsg(m),
             }
@@ -322,18 +312,15 @@ type NsSplitSpec = (
 );
 
 fn ns_split_specs() -> &'static [NsSplitSpec] {
-    use std::sync::OnceLock;
-    static SPECS: OnceLock<Vec<NsSplitSpec>> = OnceLock::new();
-    SPECS
-        .get_or_init(|| {
-            data_lines(include_str!("../../data/ns_split_families.txt"))
-                .map(|line| {
-                    let p: Vec<&str> = line.split('\t').collect();
-                    (p[0], p[1], p[2], p[3], p[4])
-                })
-                .collect()
-        })
-        .as_slice()
+    static SPECS: std::sync::OnceLock<Vec<NsSplitSpec>> = std::sync::OnceLock::new();
+    cached_table(&SPECS, || {
+        data_lines(include_str!("../../data/ns_split_families.txt"))
+            .map(|line| {
+                let p: Vec<&str> = line.split('\t').collect();
+                (p[0], p[1], p[2], p[3], p[4])
+            })
+            .collect()
+    })
 }
 
 fn ns_split_gated(fam: &str) -> bool {
@@ -356,54 +343,49 @@ fn ns_split_family_enabled(fam: &str) -> bool {
 }
 
 fn ns_split_entries() -> &'static [CmdEntry] {
-    use std::sync::OnceLock;
-    static ENTRIES: OnceLock<Vec<CmdEntry>> = OnceLock::new();
-    ENTRIES
-        .get_or_init(|| {
-            let mut out = Vec::new();
-            for &(fam, usage, help, subs_csv, names_csv) in ns_split_specs() {
-                if !ns_split_family_enabled(fam) {
-                    continue;
-                }
-                debug_assert_eq!(
-                    subs_csv.split(',').count(),
-                    names_csv.split(',').count(),
-                    "ns split roster drift for {fam}"
-                );
-                out.extend(
-                    names_csv
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|t| !t.is_empty())
-                        .map(|name| CmdEntry {
-                            name,
-                            func: cmd_ns_split_forward,
-                            cat: Standard,
-                            cmd_id: None,
-                            usage,
-                            help,
-                        }),
-                );
+    static ENTRIES: std::sync::OnceLock<Vec<CmdEntry>> = std::sync::OnceLock::new();
+    cached_table(&ENTRIES, || {
+        let mut out = Vec::new();
+        for &(fam, usage, help, subs_csv, names_csv) in ns_split_specs() {
+            if !ns_split_family_enabled(fam) {
+                continue;
             }
-            out
-        })
-        .as_slice()
+            debug_assert_eq!(
+                subs_csv.split(',').count(),
+                names_csv.split(',').count(),
+                "ns split roster drift for {fam}"
+            );
+            out.extend(
+                names_csv
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(|name| CmdEntry {
+                        name,
+                        func: cmd_ns_split_forward,
+                        cat: Standard,
+                        cmd_id: None,
+                        usage,
+                        help,
+                    }),
+            );
+        }
+        out
+    })
 }
 
 /// Test/metadata view of the un-gated namespace-split roster (single
 /// source check).
 #[allow(dead_code)]
 pub(crate) fn ns_split_families() -> &'static [(&'static str, NsSplitSubs)] {
-    use std::sync::OnceLock;
-    static BASE: OnceLock<Vec<(&'static str, NsSplitSubs)>> = OnceLock::new();
-    BASE.get_or_init(|| {
+    static BASE: std::sync::OnceLock<Vec<(&'static str, NsSplitSubs)>> = std::sync::OnceLock::new();
+    cached_table(&BASE, || {
         ns_split_specs()
             .iter()
             .filter(|spec| !ns_split_gated(spec.0))
             .map(|&(fam, _, _, subs, _)| (fam, NsSplitSubs(subs)))
             .collect()
     })
-    .as_slice()
 }
 
 // testpreferstable 触碰 interp.pkg（package feature 门控字段）——双门
@@ -481,17 +463,13 @@ impl Interp {
 
     /// Insert a `CmdEntry` into the interpreter tables.
     fn register_entry(&mut self, entry: &CmdEntry) {
-        if self
-            .cmd
-            .builtin_insert(entry.name.to_string(), entry.func)
-            .is_none()
-        {
+        let name = entry.name.to_string();
+        if self.cmd.builtin_insert(name.clone(), entry.func).is_none() {
             self.note_new_command(entry.name);
         }
-        self.command_categories
-            .insert(entry.name.to_string(), entry.cat);
+        self.command_categories.insert(name.clone(), entry.cat);
         self.command_meta.insert(
-            entry.name.to_string(),
+            name,
             CommandMeta {
                 usage: entry.usage,
                 help: entry.help,
@@ -502,10 +480,13 @@ impl Interp {
     }
 
     fn ensure_ns_export(&mut self, ns: &str) {
-        if let Some(info) = self.ns.namespaces.get_mut(ns) {
-            if info.export_patterns.is_empty() {
-                info.export_patterns.push("*".to_string());
-            }
+        if let Some(info) = self
+            .ns
+            .namespaces
+            .get_mut(ns)
+            .filter(|i| i.export_patterns.is_empty())
+        {
+            info.export_patterns.push("*".to_string());
         }
     }
 
@@ -684,14 +665,11 @@ impl Interp {
         // Canonical pass: present canonical names in tclsh's sequence
         // (the seed text is the CANONICAL form; the listing walk maps
         // stored `::`-prefixed variants back onto it).
-        let mut seq: Vec<String> = Vec::new();
-        let mut canonical_logged: Vec<String> = Vec::new();
-        for name in tcl_init_cmd_order() {
-            if stored_key(self, name) {
-                seq.push(name.to_string());
-                canonical_logged.push(name.to_string());
-            }
-        }
+        let mut seq: Vec<String> = tcl_init_cmd_order()
+            .iter()
+            .filter(|name| stored_key(self, name))
+            .map(|name| (*name).to_string())
+            .collect();
         // Registration-order pass: every pre-seed live command joins the
         // sequence in its original registration order, canonical names
         // skipped (already placed); dead keys dropped (seed-time
@@ -699,7 +677,7 @@ impl Interp {
         let canonical_names: crate::interp::varmap::FxHashedSet<&str> =
             tcl_init_cmd_order().iter().copied().collect();
         let mut seen: crate::interp::varmap::FxHashedSet<String> =
-            canonical_logged.iter().cloned().collect();
+            crate::interp::varmap::FxHashedSet::default();
         for k in &old_log {
             if canonical_names.contains(k.as_str()) || seen.contains(k) {
                 continue;
@@ -759,19 +737,14 @@ impl Interp {
     /// For procs, the usage is auto-generated from the parameter list.
     /// Returns `None` if the command does not exist.
     pub fn command_usage(&self, name: &str) -> Option<String> {
-        // Check proc definitions first — auto-generate usage from arglist
         if let Some(proc_def) = self.cmd.proc_get(name) {
             let parts: Vec<String> = proc_def
                 .params
                 .iter()
-                .map(|(p, d)| {
-                    if p == "args" {
-                        "?arg ...?".to_string()
-                    } else if d.is_some() {
-                        format!("?{p}?")
-                    } else {
-                        p.clone()
-                    }
+                .map(|(p, d)| match (p.as_str(), d) {
+                    ("args", _) => "?arg ...?".to_string(),
+                    (_, Some(_)) => format!("?{p}?"),
+                    _ => p.clone(),
                 })
                 .collect();
             return Some(parts.join(" "));
@@ -802,10 +775,7 @@ impl Interp {
         if crate::interp::commands::oo::is_object_command_key(self, name) {
             return Some("Object command".to_string());
         }
-        if self.cmd.builtin_contains(name) || self.cmd.proc_contains(name) {
-            return Some(String::new());
-        }
-        None
+        (self.cmd.builtin_contains(name) || self.cmd.proc_contains(name)).then(|| String::new())
     }
 
     // -- Call dispatch (by numeric CmdId) ------------------------------------

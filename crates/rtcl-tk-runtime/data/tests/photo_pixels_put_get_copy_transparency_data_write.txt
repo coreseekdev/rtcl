@@ -1,0 +1,57 @@
+run	image create photo p
+eq	image width p	0
+# put grows the photo: rows of colors, hex and {r g b a} lists.
+run	p put {{#ff0000 #008000} {#0000ff {250 0 0 128}}}
+eq	image width p	2
+eq	image height p	2
+eq	p get 0 0	255 0 0
+eq	p get 1 0	0 128 0
+eq	p get 0 1	0 0 255
+eq	p get 1 1 -withalpha	250 0 0 128
+err	p get 5 5
+call	image_path_has	p	data:image/png;base64,
+# put -to tiles the data and grows to the region's end.
+run	p put {{#ffffff}} -to 1 3 4 5
+eq	image width p	4
+eq	image height p	5
+eq	p get 3 4	255 255 255
+# Grown area starts transparent, like Tk.
+eq	p get 3 0	0 0 0
+eq	p transparency get 3 0	1
+# transparency
+run	p transparency set 0 0
+eq	p transparency get 0 0	1
+eq	p get 0 0 -withalpha	255 0 0 0
+run	p transparency set 0 0 off
+eq	p transparency get 0 0	0
+# copy: zoom and subsample.
+run	image create photo q
+run	q copy p -from 0 0 2 2 -zoom 2
+eq	image width q	4
+eq	q get 1 1	255 0 0
+# zoom halves: (0,1) and (1,1) both sample p(0,0)… (1,0).
+eq	q get 0 2	0 0 255
+eq	q get 2 0	0 128 0
+run	image create photo r
+run	r copy q -from 0 0 4 4 -subsample 2
+eq	image width r	2
+eq	r get 0 1	0 0 255
+has	p data -from 0 0 2 2	{250 0 0 128}
+run	image create photo s
+run	s put [p data -from 0 0 2 2]
+same	s get 1 1 -withalpha	p get 1 1 -withalpha
+run	image create photo t -data [p data -format png -from 0 0 2 2]
+eq	image width t	2
+eq	t get 0 1	0 0 255
+call	temp_file	rtcl-photo-write.png
+run	t write $::tmp
+call	check_png_file	rtcl-photo-write.png
+run	image create photo u -file $::tmp
+eq	image width u	2
+eq	u get 0 1	0 0 255
+# blank clears to transparent; grayscale data grays.
+run	p blank
+eq	p get 0 0	0 0 0
+eq	p transparency get 0 0	1
+run	p put {{#ff0000 #ffffff}}
+has	p data -grayscale 1 -from 0 0 2 1	#5f

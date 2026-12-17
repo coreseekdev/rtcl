@@ -8,6 +8,15 @@ use crate::value::Value;
 use core::fmt::Write as _;
 use rtcl_parser::Compiler;
 
+/// Completion-code mapping mode for [`Interp::completion`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompletionMode {
+    Error,
+    BuiltinStep,
+    Step,
+    Deferred,
+}
+
 /// tclsh's TclMaxLogLength: the command/script excerpt logged in errorInfo
 /// is capped at `min(max(len,100),150)` — so anything longer than 150
 /// characters renders as its first 150 chars + `...` (parseOld-10.14).
@@ -65,18 +74,24 @@ fn qualified_virtual_helper(
             crate::interp::commands::namespace::normalise(&format!("::{}", cmd_name))
         }
     };
+    if interp.oo.resolve_virtual_my_owner(&norm).is_some() {
+        return Some(crate::interp::commands::oo::cmd_oo_my_fn());
+    }
     interp
         .oo
-        .resolve_virtual_my_owner(&norm)
+        .resolve_virtual_myclass_owner(&norm)
         .is_some()
-        .then(crate::interp::commands::oo::cmd_oo_my_fn)
-        .or_else(|| {
-            interp
-                .oo
-                .resolve_virtual_myclass_owner(&norm)
-                .is_some()
-                .then(crate::interp::commands::oo::cmd_oo_myclass_fn)
-        })
+        .then(crate::interp::commands::oo::cmd_oo_myclass_fn)
+}
+
+fn object_or_builtin_fn(interp: &Interp, key: &str) -> Option<crate::command::CommandFunc> {
+    let get = |k: &str| {
+        interp
+            .cmd
+            .object_get(k)
+            .or_else(|| interp.cmd.builtin_get(k))
+    };
+    get(key).or_else(|| key.strip_prefix("::").and_then(get))
 }
 
 impl Interp {
@@ -266,40 +281,18 @@ impl Interp {
         // F4 诊断模式：小单元同样旁路 bytecode_cache，落到
         // eval_impl_uncached 按请求编译即弃。
         if script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode() {
-            let code = match unit_ctx.cc.bytecode_cache.get(script).map(Rc::clone) {
-                Some(code)
-                    if !code.fallback && super::vm_exec::bytecode_applicable(&mut *unit_ctx) =>
-                {
-                    if code.epoch == unit_ctx.tier1_epoch {
-                        Some(code)
-                    } else {
-                        // D3 F3：epoch 失配的缓存单元重编译（同一 parse
-                        // 单元 + 同一形状决策 + 当前遮蔽面，epoch 戳对
-                        // 齐），换入 bytecode_cache 取代失效条目——不再
-                        // 落树。重编译是每单元每世代一次（换入后后续
-                        // eval 走缓存）；fallback / trace 照旧落树。
-                        return unit_ctx.eval_impl_recompile(script, code);
-                    }
-                }
-                _ => None,
-            };
-            // ARCH-TODO F1 boot 快照：per-Interp 缓存未中 + 复用门在席
-            // （boot_snapshot_eligible——预置窗口 + 形状指纹固定）→ 进程
-            // 级编译产物按文本指纹直取。跳过 parse+compile，执行照常
-            // 重放（副作用落本 Interp 的表——实例隔离不变）。命中门
-            // （!fallback + epoch 相等）与 per-Interp 缓存命中门同构。
-            let code = code.or_else(|| {
-                if unit_ctx.boot_snapshot_eligible() {
+            let cached = unit_ctx.cc.bytecode_cache.get(script).cloned();
+            let code = match cached
+                .filter(|c| !c.fallback && super::vm_exec::bytecode_applicable(&mut *unit_ctx))
+            {
+                Some(code) if code.epoch == unit_ctx.tier1_epoch => Some(code),
+                Some(code) => return unit_ctx.eval_impl_recompile(script, code),
+                None if unit_ctx.boot_snapshot_eligible() => {
                     super::boot_snapshot::unit_lookup(script, unit_ctx.tier1_epoch)
-                } else {
-                    None
                 }
-            });
+                None => None,
+            };
             if let Some(code) = code {
-                // exec_bytecode clears the lexical flag for the unit's
-                // DynCalls and restores this unit's context itself
-                // (and re-establishes the proc-context signal per its
-                // own locals_mode).
                 return unit_ctx.exec_unit_restore(&code);
             }
         }
@@ -312,10 +305,8 @@ impl Interp {
     /// continuation-line offsets (`cl`).
     #[inline(never)]
     fn eval_impl_with_cl(&mut self, script: &str, cl: Rc<[u32]>) -> Result<Value> {
-        let unit = match rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options()) {
-            Ok(u) => u,
-            Err(pe) => return Err(self.eval_parse_error(script, &pe)),
-        };
+        let unit = rtcl_parser::ScriptUnit::parse_with_options(script, self.parse_options())
+            .map_err(|pe| self.eval_parse_error(script, &pe))?;
         let code = Rc::new(Self::compile_eval_unit_cl(
             self,
             &unit.source,
@@ -356,15 +347,10 @@ impl Interp {
             };
             let fresh = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
             let byte_cost = fresh.estimated_heap_size();
-            self.cc.bytecode_cache_bytes = self
-                .cc
-                .bytecode_cache_bytes
-                .saturating_sub(stale.estimated_heap_size())
-                + byte_cost;
+            self.cc.bytecode_cache_bytes = self.cc.bytecode_cache_bytes
+                .saturating_sub(stale.estimated_heap_size()) + byte_cost;
             self.const_pool_insert(&fresh);
-            self.cc
-                .bytecode_cache
-                .insert(Rc::clone(&unit.source), Rc::clone(&fresh));
+            self.cc.bytecode_cache.insert(Rc::clone(&unit.source), Rc::clone(&fresh));
             self.exec_unit_restore(&fresh)
         }
     }
@@ -388,11 +374,9 @@ impl Interp {
         // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
         // 「是否进缓存」的语义。
         let cacheable = script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode();
-        let cached = if cacheable {
-            self.cc.parse_cache.get(script).cloned()
-        } else {
-            None
-        };
+        let cached = cacheable
+            .then(|| self.cc.parse_cache.get(script).cloned())
+            .flatten();
         let unit = match cached {
             Some(rc) => rc,
             None => {
@@ -462,12 +446,11 @@ impl Interp {
         // 执行面：新装配体即插即用（原快路径的探针+执行，随装配在席，
         // 与原流逐字一致）；fallback/诊断/大单元落 F5 尾。
         if cacheable {
-            let hit = match self.cc.bytecode_cache.get(script).map(Rc::clone) {
-                Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
-                    (code.epoch == self.tier1_epoch).then_some(code)
-                }
-                _ => None,
-            };
+            let hit = self.cc.bytecode_cache.get(script).cloned().filter(|code| {
+                !code.fallback
+                    && super::vm_exec::bytecode_applicable(self)
+                    && code.epoch == self.tier1_epoch
+            });
             if let Some(code) = hit {
                 return self.exec_unit_restore(&code);
             }
@@ -482,9 +465,9 @@ impl Interp {
         // fallback 对 eval 路径不可达。exec_inner 对全部 op 变体有实
         // 现，万一未来白名单外的形状出现按字节码执行（单引擎后无树面
         // 可落）。
-        let code = Self::compile_eval_unit(self, &unit.source, &unit.commands);
         // 语境恢复 = UnitCtxGuard 出口 Drop（单点，见 eval_impl_cl）。
-        super::vm_exec::exec_bytecode(self, &Rc::new(code))
+        let code = Rc::new(Self::compile_eval_unit(self, &unit.source, &unit.commands));
+        super::vm_exec::exec_bytecode(self, &code)
     }
 
     fn_block! {
@@ -494,12 +477,8 @@ impl Interp {
             // （原两出口恢复收敛为单点 Drop）。
             let parse_opts = self.parse_options();
             let mut body_ctx = super::ctx_guard::CatchBodyGuard::arm(self);
-            let unit = match rtcl_parser::ScriptUnit::parse_with_options(script, parse_opts) {
-                Ok(unit) => unit,
-                Err(pe) => {
-                    return Err(body_ctx.seed_parse_error(script, &pe));
-                }
-            };
+            let unit = rtcl_parser::ScriptUnit::parse_with_options(script, parse_opts)
+                .map_err(|pe| body_ctx.seed_parse_error(script, &pe))?;
             let mut code =
                 Self::compile_eval_unit_cl(&mut *body_ctx, &unit.source, &unit.commands, cl_locs);
             code.lexical_ctx = true;
@@ -583,12 +562,11 @@ impl Interp {
         r
     }
 
-    #[inline(never)]
-    fn eval_parse_error(&mut self, script: &str, pe: &rtcl_parser::ParseError) -> Error {
-        match self.eval_prefix_stream(script) {
-            Some(e) => e,
-            None => self.seed_parse_error(script, pe),
-        }
+    expr_fns! {
+        #[inline(never)]
+        fn eval_parse_error(&mut self, script: &str, pe: &rtcl_parser::ParseError) -> Error =
+            self.eval_prefix_stream(script)
+                .unwrap_or_else(|| self.seed_parse_error(script, pe));
     }
 
     /// Parse-failure → tclsh errorInfo seeding: the logged frame is the
@@ -1001,29 +979,41 @@ impl Interp {
         }
     }
 
+    expr_fns! {
     /// Record ids of the step-capable execution traces registered on `key`.
-    pub(crate) fn trace_step_ids(&self, key: &str) -> Vec<u64> {
-        self.trace
-            .exec_traces
-            .get(key)
-            .map(|v| v.iter().filter(|t| t.has_step_op()).map(|t| t.id).collect())
-            .unwrap_or_default()
+            pub(crate) fn trace_step_ids(&self, key: &str) -> Vec<u64> =
+                self.trace.exec_traces.get(key)
+                    .map(|v| v.iter().filter(|t| t.has_step_op()).map(|t| t.id).collect())
+                    .unwrap_or_default();
     }
 
-    fn completion(
-        interp: &Interp,
+    pub(crate) fn completion(
+        &self,
         r: &Result<Value>,
-        return_code: Option<&'static str>,
-    ) -> (&'static str, String) {
+        mode: CompletionMode,
+    ) -> Option<(&'static str, String)> {
         match r {
-            Ok(v) => ("0", v.as_str().to_string()),
-            Err(e) if interp.err_is_error(e) => ("1", e.message_text().to_string()),
-            Err(e) if e.is_return() && return_code.is_some() => {
-                (return_code.unwrap(), e.message_text().to_string())
+            Ok(v) => Some(("0", v.as_str().to_string())),
+            Err(e) if self.err_is_error(e) => Some(("1", e.message_text().to_string())),
+            Err(e) if e.is_return() => match mode {
+                CompletionMode::Error => Some(("1", e.message_text().to_string())),
+                CompletionMode::BuiltinStep | CompletionMode::Step => {
+                    Some(("2", e.message_text().to_string()))
+                }
+                CompletionMode::Deferred => match e.deferred_code() {
+                    code if code <= 0 => Some(("0", e.message_text())),
+                    1 => Some(("1", e.message_text())),
+                    3 => Some(("3", String::new())),
+                    4 => Some(("4", String::new())),
+                    _ => None,
+                },
+            },
+            Err(e) if e.is_break() => Some(("3", String::new())),
+            Err(e) if e.is_continue() => Some(("4", String::new())),
+            Err(e) if mode == CompletionMode::Error || mode == CompletionMode::BuiltinStep => {
+                Some(("1", e.message_text()))
             }
-            Err(e) if e.is_break() => ("3", String::new()),
-            Err(e) if e.is_continue() => ("4", String::new()),
-            Err(e) => ("1", e.message_text()),
+            Err(_) => None,
         }
     }
 
@@ -1078,11 +1068,9 @@ impl Interp {
             // 钉形）。enterstep begin 的 handler 错误照 dispatch_dynamic 同
             // 形传播（`?`）；leavestep end 的 handler 错误替换后**继续向外
             // 发外层改写对**（嵌套漏斗：外层以内层替换后的结果完成）。
-            let ens_rw = if step_key.is_some() || !self.trace.trace_guards.step_stack_empty() {
-                super::commands::namespace::ens_step_rewrites(cmd_name, args)
-            } else {
-                None
-            };
+            let ens_rw = (step_key.is_some() || !self.trace.trace_guards.step_stack_empty())
+                .then(|| super::commands::namespace::ens_step_rewrites(cmd_name, args))
+                .flatten();
             let mut ens_ctxs: Vec<super::ExecStepCtx> = Vec::new();
             if let Some(rws) = &ens_rw {
                 for rw in rws {
@@ -1118,16 +1106,13 @@ impl Interp {
             if !depth_free {
                 self.limits.call_depth += 1;
             }
-            let result = f(self, args);
+            let mut result = f(self, args);
             if !depth_free {
                 self.limits.call_depth -= 1;
             }
-            // 改写形 leavestep：内层先（嵌套反序）；完成码映射与
-            // dispatch_dynamic 的原词形臂同口径（return 命令层完成码 2）。
-            let mut result = result;
             if !ens_ctxs.is_empty() {
                 for ctx in ens_ctxs.iter().rev() {
-                    let (code, res) = Self::completion(self, &result, Some("2"));
+                    let (code, res) = self.completion(&result, CompletionMode::BuiltinStep).unwrap();
                     if let Err(le) = self.exec_step_end(ctx, code, &res) {
                         result = Err(le);
                     }
@@ -1140,7 +1125,7 @@ impl Interp {
             }
             let result = self.fill_wrong_args(cmd_name, result);
             if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
-                let (code, res) = Self::completion(self, &result, None);
+                let (code, res) = self.completion(&result, CompletionMode::Error).unwrap();
                 if let Err(le) = self.exec_fire_leave(k, t, code, &res, None) {
                     return Err(le);
                 }
@@ -1166,35 +1151,10 @@ impl Interp {
         // a compiler-inlined `catch` shape never dispatches in tclsh
         // and adds none.
         let skip_level = self.inline_catch_dispatch(args) || self.inline_try_dispatch(args);
-        if !skip_level {
-            self.enter_command_level()?;
-        }
-        // mem_epoch 区帧（census §4.1 族 1 结果漏斗——树走查与 full 分派
-        // 路径的推点）：命令体归区构造 >16B 新鲜串 → 结果在 settle 的 Ok
-        // 臂提升回堆后整区回卷。
-        crate::region::region_frame_enter();
-        let r = self.dispatch_values_inner(args);
-        let r = crate::region::funnel_settle(r);
-        if !skip_level {
-            self.leave_command_level();
-        }
-        // interp limit 公共分派 post-check（oracle Tcl_EvalObjv 的
-        // result==OK → TclLimitReady/LimitCheck 律——alias 目标词等
-        // 公共分派的超限即在此冒出，γ2 批）。
-        if r.is_ok() && self.resource_limits.active != 0 && self.resource_limits_ready() {
-            self.resource_limit_check()?;
-        }
-        // C1：错误传播链上**最后一条失败命令**在其单元内的行——由内向外
-        // 逐层覆写，catch 读到的是 catch 体单元内最外层失败命令的行
-        // （tclsh errorLine 在每个外围命令日志事件处即时更新）。
-        if r.is_err() {}
-        r
+        super::vm_exec::bracket_command(self, skip_level, |this| this.dispatch_values_inner(args))
     }
 
     fn dispatch_values_inner(&mut self, args: &[Value]) -> Result<Value> {
-        if args.is_empty() {
-            return Ok(Value::empty());
-        }
         // A fresh dispatch starts a fresh error: raise-site ::errorCode
         // installs (scan formats, exec, `error`) mark this flag, and a
         // `catch` later decides preserve-vs-derive from it.
@@ -1302,11 +1262,8 @@ impl Interp {
         let frame_depth = self.frames.last().map(|fr| fr.ns_depth).unwrap_or(0);
         let ns_idx = (ns_len > frame_depth && ns_len > 0).then(|| ns_len - 1);
         let saved_ns = ns_idx.map(|i| std::mem::replace(&mut self.ns.ns_stack[i], lookup_s));
-        let frame_idx = if ns_idx.is_none() && !self.frames.is_empty() {
-            Some(self.frames.len() - 1)
-        } else {
-            None
-        };
+        let frame_idx =
+            (ns_idx.is_none() && !self.frames.is_empty()).then(|| self.frames.len() - 1);
         let saved_frame_ns = frame_idx.map(|i| {
             let frame = &mut self.frames[i];
             let old = frame.ns;
@@ -1398,10 +1355,7 @@ impl Interp {
                 let qualified = crate::interp::commands::namespace::qualify(&cur_ns, cmd_name);
                 if !self.cmd.proc_contains(&qualified) && !self.cmd.builtin_contains(&qualified) {
                     let oo_fn = match cmd_name {
-                        "my" => self
-                            .oo
-                            .has_virtual_my(&cur_ns)
-                            .then(crate::interp::commands::oo::cmd_oo_my_fn),
+                        "my" => self.oo.has_virtual_my(&cur_ns).then(crate::interp::commands::oo::cmd_oo_my_fn),
                         "myclass" => Some(crate::interp::commands::oo::cmd_oo_myclass_fn()),
                         other => self.cmd.builtin_get(&format!("::oo::Helpers::{other}")),
                     };
@@ -1436,17 +1390,7 @@ impl Interp {
                         if let Some(d) = self.cmd.ensemble_get(origin.as_str()).cloned() {
                             return self.invoke_ens_resolved(cmd_name, args, d, origin, &mut restore);
                         }
-                        let f = self
-                            .cmd
-                            .object_get(origin.as_str())
-                            .or_else(|| self.cmd.builtin_get(origin.as_str()))
-                            .or_else(|| {
-                                let bare = origin.strip_prefix("::")?;
-                                self.cmd
-                                    .object_get(bare)
-                                    .or_else(|| self.cmd.builtin_get(bare))
-                            });
-                        if let Some(f) = f {
+                        if let Some(f) = object_or_builtin_fn(self, &origin) {
                             let mut call = args.to_vec();
                             call[0] = Value::from_str(&origin);
                             let looked_up_in = self.lookup_done(&mut restore);
@@ -1458,15 +1402,8 @@ impl Interp {
                             return self.invoke_ens_resolved(cmd_name, args, d, key, &mut restore);
                         }
                     }
-                    CmdFacet::Object => {
-                        if let Some(f) = self.cmd.object_get(key.as_str()) {
-                            return self.invoke_builtin_resolved(
-                                cmd_name, args, f, &mut restore, true,
-                            );
-                        }
-                    }
-                    CmdFacet::Builtin => {
-                        if let Some(f) = self.cmd.builtin_get(key.as_str()) {
+                    CmdFacet::Object | CmdFacet::Builtin => {
+                        if let Some(f) = object_or_builtin_fn(self, &key) {
                             return self.invoke_builtin_resolved(
                                 cmd_name, args, f, &mut restore, true,
                             );
@@ -1536,35 +1473,28 @@ impl Interp {
                 // first, then ancestors (tclsh 52.7 walks up to ::).  An
                 // explicitly-set value stops the walk even when it parses empty.
                 let mut anc = self.current_namespace;
-                let mut handler = None;
                 loop {
                     let anc_s = self.syms.borrow().get(anc).to_string();
                     if let Some(v) = self.ns.ns_unknown.get(&anc_s) {
-                        let words: Vec<Value> = Value::from_str(v.as_str())
-                            .as_list()
+                        let mut words: Vec<Value> = Value::from_str(v.as_str()).as_list()
                             .map(|l| l.iter().map(|w| Value::from_str(w.as_str())).collect())
                             .unwrap_or_default();
-                        handler = (!words.is_empty()).then_some(words);
+                        if !words.is_empty() {
+                            words.extend(args.iter().cloned());
+                            self.enter_nested()?;
+                            let r = self.with_lookup_ns_frame_scope(lookup_active, |this| {
+                                this.dispatch_values(&words)
+                            });
+                            self.leave_nested();
+                            return r;
+                        }
                         break;
                     }
                     if anc_s == "::" {
                         break;
                     }
-                    anc = self
-                        .syms
-                        .borrow_mut()
+                    anc = self.syms.borrow_mut()
                         .intern(&crate::interp::commands::namespace::parent_of(&anc_s));
-                }
-                if let Some(mut call) = handler {
-                    call.extend(args.iter().cloned());
-                    // The handler's first word may be unresolvable again: each
-                    // hop is one nesting level.
-                    self.enter_nested()?;
-                    let r = self.with_lookup_ns_frame_scope(lookup_active, |this| {
-                        this.dispatch_values(&call)
-                    });
-                    self.leave_nested();
-                    return r;
                 }
                 // ::auto_index lazy first-create (default .tclsh unknown runs
                 // auto_load; the array is created on entry even when lookup fails).
@@ -1575,13 +1505,10 @@ impl Interp {
                 // Hidden commands exist but are not callable — no unknown
                 // fallback (interp hide set recursion guard; real tclsh parity).
                 let hidden_hit = self.sub.hidden_cmds.contains_key(cmd_name);
-                let unknown_name = |n: &str| {
-                    self.cmd.proc_contains(n) || self.cmd.ensemble_contains(n)
-                };
                 let has_unknown = !hidden_hit
-                    && (unknown_name("unknown")
-                        || unknown_name("::unknown")
-                        || self.cmd.is_live("unknown"));
+                    && (["unknown", "::unknown"].iter().any(|n| {
+                        self.cmd.proc_contains(n) || self.cmd.ensemble_contains(n)
+                    }) || self.cmd.is_live("unknown"));
                 if has_unknown {
                     let mut unknown_args = vec![Value::from_str("::unknown")];
                     unknown_args.extend(args.iter().cloned());
@@ -1599,15 +1526,15 @@ impl Interp {
         }
     }
 
+    expr_fns! {
     /// D-3 `-errorstack` 值：INNER 条目（returnImm/invokeStk 形）+
     /// 传播序 CALL 条目。tclsh 形状实测：`error boom` →
     /// `INNER {returnImm boom {}}`；proc 内 error →
     /// `INNER {returnImm x {}} CALL p1`；nosuchcmd →
     /// `INNER {invokeStk1 nosuchcmd a}`；双层 proc →
     /// `INNER {invokeStk1 nosuch z} CALL p1 CALL outer`。
-    pub(crate) fn error_stack_render(&self) -> String {
-        // -errorstack 值由 ErrorStack 单一渲染（INNER/CALL/UP）。
-        self.error_state.stack.render()
+            pub(crate) fn error_stack_render(&self) -> String =
+                self.error_state.stack.render();
     }
 
     fn error_report_impl(&mut self, e: &Error, file: Option<&str>) -> String {
@@ -1802,24 +1729,26 @@ impl Interp {
         }
     }
 
-    /// Evaluate an expression.
-    pub fn eval_expr(&mut self, expr: &str) -> Result<Value> {
-        crate::interp::dbgtrace::event("eval_expr", "");
-        let r = crate::types::expr::eval_expr(self, expr);
+    fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
+        crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
+        let r = if cond {
+            crate::types::expr::eval_expr_cond(interp, expr)
+        } else {
+            crate::types::expr::eval_expr(interp, expr)
+        };
         if let Err(e) = &r {
-            self.arm_expr_syntax_inner(e);
+            interp.arm_expr_syntax_inner(e);
         }
         r
     }
 
-    /// Condition-context expr evaluation（`if`/`elseif`/`while`/`for`）.
-    pub fn eval_expr_cond(&mut self, expr: &str) -> Result<Value> {
-        crate::interp::dbgtrace::event("eval_expr_cond", "");
-        let r = crate::types::expr::eval_expr_cond(self, expr);
-        if let Err(e) = &r {
-            self.arm_expr_syntax_inner(e);
-        }
-        r
+    expr_fns! {
+        /// Evaluate an expression.
+        pub fn eval_expr(&mut self, expr: &str) -> Result<Value> =
+            Self::eval_expr_checked(self, expr, false);
+        /// Condition-context expr evaluation（`if`/`elseif`/`while`/`for`）.
+        pub fn eval_expr_cond(&mut self, expr: &str) -> Result<Value> =
+            Self::eval_expr_checked(self, expr, true);
     }
 
     /// 站点化变量引用求值（P2″）：`site` 透传到 [`Self::read_var_at`]，
@@ -1830,44 +1759,35 @@ impl Interp {
         // `[winfo name $zz]` even when the array itself is
         // missing (misc-1.1), and an index error masks the
         // array lookup entirely.
-        if let Some(open) = crate::interp::util::find_paren(name) {
-            if name.ends_with(')') {
-                let raw = &name[open + 1..name.len() - 1];
-                if raw.contains('$') || raw.contains('[') || raw.contains('\\') {
-                    // Pure LoadVar 的边界补偿（步 2，t7 数组批）：LoadVar
-                    // 已重分类 Pure——$-only 下标经 get_var 的 ts 臂读
-                    // pending 槽（权威最新），零边界；`[cmd]` 下标会分派
-                    // 命令（读写全局）——subst 前flush（分派见 pending）、
-                    // 后 invalidate（槽读回落全局拉新）。反斜杠替换不触
-                    // 变量态，无需边界。
-                    if raw.contains('$') && !raw.contains('[') && !raw.contains('\\') {
-                        // 步 3（t7 数组批）：$-only 下标内联替换——原
-                        // cmd_subst 每读付 arg Value 对 + builtin 表探测
-                        // + Vec<char> 引擎装配。语义与 subst 全开模式逐
-                        // 字同（scan_var_name 字节镜像；$ 空名/尾 $ 字面；
-                        // 未闭合 ${ 吞到尾；非 ASCII 名字回落引擎）。
-                        // 读走 read_var（trace 面原样——n_trace_hosts 门
-                        // 控在读侧内部）。
-                        if let Some(idx) = self.subst_index_vars_only(raw)? {
-                            let full = format!("{}({})", &name[..open], idx);
-                            return self.read_var_at(&full, site);
-                        }
-                    }
-                    let boundary = raw.contains('[');
-                    if boundary {
-                        self.top_flush();
-                    }
-                    let argv = [Value::from_str("subst"), Value::from_str(raw)];
-                    let idx = crate::interp::commands::misc::cmd_subst(self, &argv)?;
-                    if boundary {
-                        self.top_invalidate();
-                    }
-                    let full = format!("{}({})", &name[..open], idx.as_str());
-                    return self.read_var_at(&full, site);
-                }
+        let Some(open) = crate::interp::util::find_paren(name) else {
+            return self.read_var_at(name, site);
+        };
+        if !name.ends_with(')') {
+            return self.read_var_at(name, site);
+        }
+        let raw = &name[open + 1..name.len() - 1];
+        if !(raw.contains('$') || raw.contains('[') || raw.contains('\\')) {
+            return self.read_var_at(name, site);
+        }
+        // $-only subscripts take the inlined substitution without the generic
+        // subst engine; anything else runs the full word substitutions.
+        if raw.contains('$') && !raw.contains('[') && !raw.contains('\\') {
+            if let Some(idx) = self.subst_index_vars_only(raw)? {
+                let full = format!("{}({})", &name[..open], idx);
+                return self.read_var_at(&full, site);
             }
         }
-        self.read_var_at(name, site)
+        let boundary = raw.contains('[');
+        if boundary {
+            self.top_flush();
+        }
+        let argv = [Value::from_str("subst"), Value::from_str(raw)];
+        let idx = crate::interp::commands::misc::cmd_subst(self, &argv)?;
+        if boundary {
+            self.top_invalidate();
+        }
+        let full = format!("{}({})", &name[..open], idx.as_str());
+        self.read_var_at(&full, site)
     }
 
     /// `$`-only 下标的内联变量替换（`eval_var_ref` 专用）。返回
@@ -2034,12 +1954,9 @@ fn repr_string_tail(sv: &str) -> String {
     format!("string representation \"{head}{dots}\"")
 }
 
-fn repr_type_name(v: &Value) -> &'static str {
-    if v.is_string_typed() {
-        "string"
-    } else {
-        "pure string"
-    }
+expr_fns! {
+    fn repr_type_name(v: &Value) -> &'static str =
+        if v.is_string_typed() { "string" } else { "pure string" };
 }
 
 fn_block! {
@@ -2062,12 +1979,10 @@ fn_block! {
         }
         let v = &args[1];
         let (ptr, rc, tn) = (v.obj_pointer_addr(), v.ref_count(), v.type_name());
-        let tail = |v: &Value| {
-            if v.has_str_rep() {
-                repr_string_tail(v.as_str())
-            } else {
-                "no string representation".to_string()
-            }
+        let tail = |v: &Value| if v.has_str_rep() {
+            repr_string_tail(v.as_str())
+        } else {
+            "no string representation".to_string()
         };
         let with_inner = |kind: &str, inner: Option<String>, tail: String| {
             let mid = inner.map(|i| format!("internal representation {i}, ")).unwrap_or_default();
@@ -2108,11 +2023,10 @@ short_ret_methods! {
 }
 
 fn kv_list(pairs: Vec<(&str, Value)>) -> Value {
-    let mut out = Vec::with_capacity(pairs.len() * 2);
-    for (k, v) in pairs {
-        out.push(Value::from_str(k));
-        out.push(v);
-    }
+    let out: Vec<Value> = pairs
+        .into_iter()
+        .flat_map(|(k, v)| [Value::from_str(k), v])
+        .collect();
     Value::from_list(&out)
 }
 
@@ -2123,19 +2037,14 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
     if args.len() < 2 {
         return Err(wrong("type ..."));
     }
-    let expect = |n: usize, usage: &str| {
-        if args.len() == n {
-            Ok(())
-        } else {
-            Err(wrong(usage))
-        }
-    };
+    let expect =
+        |n: usize, usage: &str| (args.len() == n).then_some(()).ok_or_else(|| wrong(usage));
     let (cur_ns, cur_source, raw_strings) = (
         interp.current_ns_name(),
         interp.script_name.clone(),
         interp.raw_strings(),
     );
-    let listing = |script: &str| -> Result<String> {
+    let listing = |script: &str| {
         Compiler::compile_script_with_options(script, raw_strings)
             .map(|c| c.to_string())
             .map_err(|e| Error::Msg(e.to_string()))
@@ -2145,25 +2054,22 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
         if !is_get {
             return Ok(Value::from_str(&text));
         }
-        let mut fields: Vec<(&str, Value)> = vec![
-            ("literals", Value::empty()),
-            ("variables", Value::empty()),
-            ("exception", Value::empty()),
+        let mut fields: Vec<(&str, Value)> = pairs! {
+            ("literals", Value::empty()), ("variables", Value::empty()), ("exception", Value::empty()),
             ("instructions", Value::from_list(&[Value::from_str(&text)])),
-            ("auxiliary", Value::empty()),
-            ("commands", Value::empty()),
-            ("script", Value::from_str(script)),
-            ("namespace", Value::from_str(&cur_ns)),
-            ("stackdepth", Value::from_int(0)),
-            ("exceptdepth", Value::from_int(0)),
-        ];
+            ("auxiliary", Value::empty()), ("commands", Value::empty()),
+            ("script", Value::from_str(script)), ("namespace", Value::from_str(&cur_ns)),
+            ("stackdepth", Value::from_int(0)), ("exceptdepth", Value::from_int(0)),
+        };
         if source_info {
-            fields.push(("initiallinenumber", Value::from_int(1)));
-            fields.push(("sourcefile", Value::from_str(&cur_source)));
+            fields.extend(pairs! {
+                ("initiallinenumber", Value::from_int(1)), ("sourcefile", Value::from_str(&cur_source)),
+            });
         }
         Ok(kv_list(fields))
     };
-    match args[1].as_str() {
+    let kind = args[1].as_str();
+    match kind {
         "proc" => {
             expect(3, "proc procName")?;
             let name = args[2].as_str();
@@ -2191,8 +2097,9 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             finish(args[2].as_str(), false)
         }
         "method" | "objmethod" => {
-            let is_method = args[1].as_str() == "method";
-            expect(4, if is_method { "method className methodName" } else { "objmethod objectName methodName" })?;
+            let is_method = kind == "method";
+            let usage = if is_method { "method className methodName" } else { "objmethod objectName methodName" };
+            expect(4, usage)?;
             let (typed, meth) = (args[2].as_str(), args[3].as_str());
             let body = if is_method {
                 let key = crate::interp::commands::oo::bytecode_lookup_class(interp, typed)?;
@@ -2208,7 +2115,7 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
             }
         }
         "constructor" | "destructor" => {
-            let ctor = args[1].as_str() == "constructor";
+            let ctor = kind == "constructor";
             expect(3, if ctor { "constructor className" } else { "destructor className" })?;
             let key = crate::interp::commands::oo::bytecode_lookup_class(interp, args[2].as_str())?;
             match crate::interp::commands::oo::bytecode_ctor_dtor_body(interp, &key, ctor) {
@@ -2227,13 +2134,10 @@ pub(crate) fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> R
 }
 /// `getbytecode script` 的编译期装配子集：script = 单条
 /// `tcl::unsupported::assemble {…}` 字面命令且指令全为 push/nop →
-/// 返回 tclsh getbytecode 的 dict schema（literals/variables/exception/
-/// instructions/auxiliary/commands/script/namespace/stackdepth/
-/// exceptdepth）。不匹配 → None（回落自有清单）。
+/// 返回 tclsh getbytecode 的 dict schema。不匹配 → None（回落自有清单）。
 fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value> {
     let commands = rtcl_parser::parse_with_options(script, interp.parse_options()).ok()?;
     let cmd = commands.first().filter(|_| commands.len() == 1)?;
-    let (w0, w1) = (cmd.words.first()?, cmd.words.get(1)?);
     if cmd.words.len() != 2 {
         return None;
     }
@@ -2243,12 +2147,11 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
             _ => None,
         }
     }
-    let op = lit(w0)?;
+    let op = lit(&cmd.words[0])?;
     if op.strip_prefix("::").unwrap_or(op) != "tcl::unsupported::assemble" {
         return None;
     }
-    let body = lit(w1)?;
-    let dirs = rtcl_parser::parse_with_options(body, interp.parse_options()).ok()?;
+    let dirs = rtcl_parser::parse_with_options(lit(&cmd.words[1])?, interp.parse_options()).ok()?;
     let mut literals: Vec<String> = Vec::new();
     let mut instructions: Vec<Value> = Vec::new();
     let (mut pc, mut depth, mut max_depth) = (0usize, 0usize, 0usize);
@@ -2261,13 +2164,10 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
         };
         instructions.push(Value::from_str(&pc.to_string()));
         if let Some(v) = push_value {
-            let slot = match literals.iter().position(|l| l == v) {
-                Some(i) => i,
-                None => {
-                    literals.push(v.to_string());
-                    literals.len() - 1
-                }
-            };
+            let slot = literals.iter().position(|l| l == v).unwrap_or_else(|| {
+                literals.push(v.to_string());
+                literals.len() - 1
+            });
             instructions.push(Value::from_str(&format!("push @{}", slot)));
             pc += 5;
             depth += 1;
@@ -2280,30 +2180,22 @@ fn getbytecode_assemble_shape(interp: &mut Interp, script: &str) -> Option<Value
     if depth > 1 {
         return None;
     }
-    instructions.push(Value::from_str(&pc.to_string()));
-    instructions.push(Value::from_str("done"));
-    let commands_entry = kv_list(vec![
-        ("codefrom", Value::from_int(0)),
-        ("codeto", Value::from_int(pc as i64 - 1)),
+    instructions.extend([Value::from_str(&pc.to_string()), Value::from_str("done")]);
+    let commands_entry = kv_list(pairs! {
+        ("codefrom", Value::from_int(0)), ("codeto", Value::from_int(pc as i64 - 1)),
         ("scriptfrom", Value::from_int(0)),
-        (
-            "scriptto",
-            Value::from_int(script.chars().count() as i64 - 1),
-        ),
+        ("scriptto", Value::from_int(script.chars().count() as i64 - 1)),
         ("script", Value::from_str(script)),
-    ]);
-    Some(kv_list(vec![
+    });
+    Some(kv_list(pairs! {
         ("literals", Value::from_int(literals.len() as i64)),
-        ("variables", Value::empty()),
-        ("exception", Value::empty()),
+        ("variables", Value::empty()), ("exception", Value::empty()),
         ("instructions", Value::from_list(&instructions)),
-        ("auxiliary", Value::empty()),
-        ("commands", Value::from_list(&[commands_entry])),
+        ("auxiliary", Value::empty()), ("commands", Value::from_list(&[commands_entry])),
         ("script", Value::from_str(script)),
         ("namespace", Value::from_str(&interp.current_ns_name())),
-        ("stackdepth", Value::from_int(max_depth as i64)),
-        ("exceptdepth", Value::from_int(0)),
-    ]))
+        ("stackdepth", Value::from_int(max_depth as i64)), ("exceptdepth", Value::from_int(0)),
+    }))
 }
 
 /// Resolve a name against the procedure table only, mirroring dispatch's
@@ -2326,21 +2218,13 @@ fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
 
 // ── D-3 残差：INNER 的 bytecode 操作码形 ──────────────────────────────
 
-/// tclsh 8.6 的 ensemble 命令集：这些命令的**派发期**错误（arity/未知
-/// 子命令）在编译单元里由 ensemble 编译器记 `invokeReplace`。
-pub(crate) fn is_ensemble_name(name: &str) -> bool {
-    const ENSEMBLES: &[&str] = &[
-        "namespace",
-        "string",
-        "info",
-        "dict",
-        "array",
-        "file",
-        "binary",
-        "chan",
-        "encoding",
-    ];
-    ENSEMBLES.contains(&name.strip_prefix("::").unwrap_or(name))
+expr_fns! {
+    /// tclsh 8.6 的 ensemble 命令集：这些命令的**派发期**错误（arity/未知
+    /// 子命令）在编译单元里由 ensemble 编译器记 `invokeReplace`。
+    pub(crate) fn is_ensemble_name(name: &str) -> bool =
+        matches!(name.strip_prefix("::").unwrap_or(name),
+            "namespace" | "string" | "info" | "dict" | "array"
+            | "file" | "binary" | "chan" | "encoding");
 }
 
 /// INNER 载荷 = 已求值词列表本身（不带操作码名）。tclsh 对字面
@@ -2445,8 +2329,10 @@ mod incremental_tests {
         );
         let path = std::env::temp_dir().join(format!("rtcl_raw_source_{}.tcl", std::process::id()));
         std::fs::write(&path, "set src \"\"\"from-file\"\"\"\n").unwrap();
-        let src = format!("source {{{}}}", path.display());
-        assert_eq!(eval_str(&mut interp, &src), "from-file");
+        assert_eq!(
+            eval_str(&mut interp, &format!("source {{{}}}", path.display())),
+            "from-file"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2454,13 +2340,8 @@ mod incremental_tests {
     fn raw_strings_child_inherit_propagate_and_snapshot_isolation() {
         let mut parent = Interp::new();
         parent.set_raw_strings(true);
-        assert_eq!(
-            eval_str(
-                &mut parent,
-                "interp create child; child eval {set s \"\"\"inh\"\"\"}"
-            ),
-            "inh"
-        );
+        let q = "interp create child; child eval {set s \"\"\"inh\"\"\"}";
+        assert_eq!(eval_str(&mut parent, q), "inh");
         let mut p2 = Interp::new();
         p2.eval("interp create c2").unwrap();
         p2.set_raw_strings(true);

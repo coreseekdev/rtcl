@@ -1,37 +1,37 @@
-atime
-attributes
-channels
-copy
-delete
-dirname
-executable
-exists
-extension
-home
-isdirectory
-isfile
-join
-link
-lstat
-mkdir
-mtime
-nativename
-normalize
-owned
-pathtype
-readable
-readlink
-rename
-rootname
-separator
-size
-split
-stat
-system
-tail
-tempdir
-tempfile
-tildeexpand
-type
-volumes
-writable
+atime	name ?time?	3	4	0
+attributes	name ?-option value ...?	3	0	0
+channels	?pattern?	2	3	1
+copy	?-option value ...? source ?source ...? target	3	0	0
+delete	name ?arg ...?	2	0	0
+dirname	name	3	3	0
+executable	name	3	3	0
+exists	name	3	3	0
+extension	name	3	3	0
+home	?user?	2	3	0
+isdirectory	name	3	3	0
+isfile	name	3	3	0
+join	name ?name ...?	3	0	1
+link	?-linktype? linkname ?target?	3	0	0
+lstat	name ?varName?	3	4	0
+mkdir	name ?arg ...?	2	0	0
+mtime	name ?time?	3	4	0
+nativename	name	3	3	0
+normalize	name	3	3	0
+owned	name	3	3	0
+pathtype	name	3	3	1
+readable	name	3	3	0
+readlink	name	3	3	0
+rename	?-option value ...? source ?source ...? target	3	0	0
+rootname	name	3	3	0
+separator	?name?	2	3	1
+size	name	3	3	0
+split	name	3	3	1
+stat	name ?varName?	3	4	0
+system	name	3	3	1
+tail	name	3	3	0
+tempdir	?template?	2	3	0
+tempfile	?nameVar? ?template?	2	4	0
+tildeexpand	path	3	3	0
+type	name	3	3	0
+volumes		2	2	0
+writable	name	3	3	0

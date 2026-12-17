@@ -1,0 +1,31 @@
+run	text .t; .t insert 1.0 hello; .t insert end { world}
+eq	.t get 1.0 end	hello world
+run	.t delete 1.0 1.5
+eq	.t get 1.0 end	 world
+run	listbox .lb; .lb insert end a b c
+eq	.lb size	3
+eq	.lb get 1	b
+run	.lb delete 1
+eq	.lb get 0 end	a c
+run	.lb selection set 1
+eq	.lb curselection	1
+eq	.lb selection includes 1	1
+# A Tk scrollbar drives the listbox's yview and receives its
+# -yscrollcommand fractions.
+run	listbox .ls -height 3 -yscrollcommand {.ss set}; scrollbar .ss -command {.ls yview}; foreach c {a b c d e f g h i j} { .ls insert end $c }
+eq	.ls cget -height	3
+eq	.ls size	10
+eq	.ls yview	0.0 0.3
+eq	.ss get	0 0.3
+call	scrollbar_step	.ss	1	0
+neq	lindex [.ls yview] 0	0
+same	lindex [.ss get] 0	lindex [.ls yview] 0
+run	.ls yview moveto 1
+eq	lindex [.ls yview] 0	0.7
+# -listvariable is read at creation and written after edits.
+run	set ::items {x y}; listbox .lv -listvariable ::items
+eq	.lv size	2
+run	.lv insert end z
+eq	set ::items	x y z
+run	.lv delete 0
+eq	set ::items	y z

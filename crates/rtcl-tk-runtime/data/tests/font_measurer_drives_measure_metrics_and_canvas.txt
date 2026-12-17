@@ -1,0 +1,30 @@
+# Without a measurer the size-based approximations hold.
+eq	font measure {Helvetica 10} abc	18
+eq	font metrics {Helvetica 10} -ascent	8
+call	install_measurer
+# `font measure font ?-displayof win? text` uses the real width.
+eq	font measure {Helvetica 10} ab	20
+eq	font measure {Helvetica 10} -displayof . abc	30
+err	font measure {Helvetica 10}
+# `font metrics` returns named values and the full Tk list.
+eq	font metrics {Helvetica 8} -ascent	8
+eq	font metrics {Helvetica 8} -descent	2
+eq	font metrics {Helvetica 8} -linespace	10
+has	font metrics {Helvetica 8}	-ascent 8
+has	font metrics {Helvetica 8}	-descent 2
+has	font metrics {Helvetica 8}	-linespace 10
+has	font metrics {Helvetica 8}	-fixed 0
+# Fixed pitch is narrow and wide glyphs advancing alike, not one
+# glyph repeating linearly (which every font does).
+eq	font metrics {Helvetica 8} -fixed	0
+eq	font metrics {{DejaVu Sans Mono} 8} -fixed	1
+eq	font measure {Helvetica 10} iW	20
+eq	font measure {Helvetica 10} WW	30
+call	char_width_eq	Helvetica 10	10
+# Canvas text bboxes measure their longest line (Tk rounds the
+# bounds outwards).
+run	canvas .c -width 300 -height 200
+run	set id [.c create text 50 50 -text abcd -font {Helvetica 10}]
+eq	set ::v [.c bbox $id]	29 43 71 57
+run	.c itemconfigure $id -text {a\nbc}
+eq	set ::v [.c bbox $id]	39 37 61 63

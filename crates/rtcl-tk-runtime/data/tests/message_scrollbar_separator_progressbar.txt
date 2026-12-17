@@ -1,0 +1,13 @@
+run	message .m -text hello; scrollbar .s -orient vertical; ttk::separator .sep -orient horizontal; set ::pv 0; ttk::progressbar .p -variable ::pv -maximum 10
+eq	winfo class .m	Message
+eq	winfo class .s	Scrollbar
+eq	winfo class .sep	TSeparator
+eq	winfo class .p	TProgressbar
+run	.s set 0.2 0.6
+eq	.s get	0.2 0.6
+run	.p step 3
+eq	set ::pv	3
+# A step past the maximum wraps to zero, as ttk does.
+run	.p step 8
+eq	set ::pv	0
+call	progress_eq	.p	0	10

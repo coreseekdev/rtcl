@@ -1,0 +1,10 @@
+run	canvas .c -width 100 -height 100; set id [.c create rectangle 0 0 50 50]
+run	.c bind $id <B1-Motion> {set ::drag "%x,%y"};\n             .c bind $id <Motion> {set ::move "%x,%y"};\n             bind .c <Enter> {set ::enter "%x,%y"};\n             bind .c <Leave> {set ::leave 1}
+call	canvas_motion	.c	10	20	1
+eq	set ::drag	10,20
+call	canvas_motion	.c	30	40	-
+eq	set ::move	30,40
+call	enter_event	.c	1	2
+eq	set ::enter	1,2
+call	leave_event	.c	3	4
+eq	set ::leave	1

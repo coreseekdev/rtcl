@@ -1,0 +1,12 @@
+run	text .t; .t insert 1.0 abc
+has	event info	<<Copy>>
+eq	event info <<Copy>>	<Control-Key-c> <Key-F16> <Control-Lock-Key-C> <Meta-Key-w> <Lock-Meta-Key-W> <Control-Key-Insert>
+run	bind .t <<Copy>> {set ::c 1}; bind .t <<Paste>> {set ::p 1}
+call	text_key	.t	c	0	1	0	0
+eq	set ::c	1
+call	text_key	.t	v	0	1	0	0
+eq	set ::p	1
+# Without the modifier the physical key alone fires no virtual event.
+run	set ::c 0
+call	text_key	.t	c	0	0	0	0
+eq	set ::c	0

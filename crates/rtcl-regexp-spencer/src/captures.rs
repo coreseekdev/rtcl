@@ -129,7 +129,7 @@ impl<'a> Dissect<'a> {
                 false
             }
             NodeKind::Repeat { node, min, max } => {
-                self.repeat(node, *min, *max, begin, end, record, caps)
+                self.repeat_from(node, *min, *max, begin, end, begin, 0, record, caps)
             }
             NodeKind::Backref {
                 subno, min, max, ..
@@ -156,11 +156,9 @@ impl<'a> Dissect<'a> {
         // separator, a bounded class): the separator in `(\w+)-(\d+)`
         // was tried at all 28 offsets of its span.
         if let Some(len) = super::ast::fixed_len(node).filter(|l| *l > 0) {
-            return if pos + len <= limit {
-                vec![pos + len]
-            } else {
-                Vec::new()
-            };
+            return (pos + len <= limit)
+                .then(|| vec![pos + len])
+                .unwrap_or_default();
         }
         let span = limit - pos;
         if span <= DIRECT_SPLIT_SPAN || node.flags.backr {
@@ -246,21 +244,6 @@ impl<'a> Dissect<'a> {
         false
     }
 
-    /// 迭代节点（min/max）。`record=false` 时为纯语言成员检查（Spencer
-    /// 前缀扁平节点）；否则取最后一次迭代的捕获。
-    fn repeat(
-        &self,
-        child: &Node,
-        min: u32,
-        max: u32,
-        begin: usize,
-        end: usize,
-        record: bool,
-        caps: &mut Vec<Option<(usize, usize)>>,
-    ) -> bool {
-        self.repeat_from(child, min, max, begin, end, begin, 0, record, caps)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn repeat_from(
         &self,
@@ -307,7 +290,7 @@ impl<'a> Dissect<'a> {
             if count < max_count {
                 let save = caps.clone();
                 if record {
-                    self.zap(child, caps);
+                    super::zap_captures(child, caps);
                 }
                 if self.node(child, pos, pos, record, caps)
                     && self.repeat_from(child, min, max, begin, end, pos, count + 1, record, caps)
@@ -337,20 +320,18 @@ impl<'a> Dissect<'a> {
             let save = caps.clone();
             for k in 0..iters as usize {
                 if record {
-                    self.zap(child, caps);
+                    super::zap_captures(child, caps);
                 }
                 if !self.node(child, pos + k * len, pos + (k + 1) * len, record, caps) {
                     *caps = save;
                     return false;
                 }
             }
-            // A non-empty operand cannot add the empty iterations that
-            // would make up a shortfall against `min`.
-            if count.saturating_add(iters) < min {
-                *caps = save;
-                return false;
+            if count.saturating_add(iters) >= min {
+                return true;
             }
-            return true;
+            *caps = save;
+            return false;
         }
         // 迭代端点优先级跟随子节点偏好：贪婪子节点取最长端点，
         // 惰性子节点（仅记录捕获时）取最短端点——tclsh
@@ -366,7 +347,7 @@ impl<'a> Dissect<'a> {
         let mut try_endpoint = |ep: usize| -> bool {
             let save = caps.clone();
             if record {
-                self.zap(child, caps);
+                super::zap_captures(child, caps);
             }
             if self.node(child, pos, ep, record, caps)
                 && self.repeat_from(child, min, max, begin, end, ep, count + 1, record, caps)
@@ -382,24 +363,7 @@ impl<'a> Dissect<'a> {
             }
         }
         // 必要时允许零长迭代凑 min（不会推进 pos）。
-        if count < min {
-            let save = caps.clone();
-            if record {
-                self.zap(child, caps);
-            }
-            if self.node(child, pos, pos, record, caps)
-                && self.repeat_from(child, min, max, begin, end, pos, count + 1, record, caps)
-            {
-                return true;
-            }
-            *caps = save;
-        }
-        false
-    }
-
-    /// Spencer `zaptreesubs`：清除子树内所有捕获（每次迭代前）。
-    fn zap(&self, n: &Node, caps: &mut Vec<Option<(usize, usize)>>) {
-        super::zap_captures(n, caps);
+        count < min && try_endpoint(pos)
     }
 
     fn backref(

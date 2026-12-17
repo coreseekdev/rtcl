@@ -58,11 +58,13 @@
 //!   end: stock zlib keeps decoding the trailing bits (usually ending
 //!   in `data error`), miniz stops cleanly — probes avoid that shape.
 
-use super::compat::{bmsg, fail, fmsg, msg, prefix_hit, render_choices, wa};
+use super::compat::{bmsg, fail, fmsg, min_arity, msg, prefix_hit, render_choices, ret_if, when};
+use super::io::{break_if, check, ok_if};
 use crate::error::{Error, Result};
 use crate::interp::commands::list::{set_error_code, tcl_err, wrong_args, wrong_args_f};
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
+use crate::types::plain_fns;
 use crate::value::Value;
 use miniz_oxide::deflate::core::{
     compress, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush, TDEFLStatus,
@@ -70,14 +72,14 @@ use miniz_oxide::deflate::core::{
 use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
 
-macro_rules! zargs {
-    ($interp:expr, $($t:tt)*) => {
-        return Err(wrong_args_f($interp, "zlib", &format!($($t)*)))
-    };
-}
 macro_rules! zfail {
     ($interp:expr, $ec:expr, $($t:tt)*) => {
         fmsg!($interp, $ec, $($t)*)
+    };
+}
+macro_rules! zneed {
+    ($interp:expr, $cond:expr, $($t:tt)*) => {
+        check!($cond, wrong_args_f($interp, "zlib", &format!($($t)*)));
     };
 }
 
@@ -112,12 +114,9 @@ fn value_of_bytes(bytes: &[u8]) -> Value {
 
 // ── integer parsing (tclsh GetIntFromObj / GetWideIntFromObj) ──────
 
-fn not_an_integer(v: &Value) -> Error {
-    msg!("expected integer but got \"{}\"", v.as_str())
-}
-
-fn int_overflow() -> Error {
-    msg!("integer value too large to represent")
+plain_fns! {
+    fn not_an_integer(v: &Value) -> Error { msg!("expected integer but got \"{}\"", v.as_str()) }
+    fn int_overflow() -> Error { msg!("integer value too large to represent") }
 }
 
 /// Route an int-parse failure to its oracle errorCode: non-integers →
@@ -150,7 +149,7 @@ fn int32_of(v: &Value) -> std::result::Result<u32, Error> {
             };
             if !(-(1i64 << 31)..=(1i64 << 32) - 1).contains(&i) {
                 return Err(int_overflow());
-            }
+            };
             Ok(i as i32 as u32)
         }
         None => Err(not_an_integer(v)),
@@ -196,8 +195,8 @@ pub(crate) fn adler32(data: &[u8], seed: u32) -> u32 {
 
 // ── miniz compression wrapper ──────────────────────────────────────
 
-fn comp_flags(level: i32, window_bits: i32) -> u32 {
-    create_comp_flags_from_zip_params(level, window_bits, 0)
+plain_fns! {
+    fn comp_flags(level: i32, window_bits: i32) -> u32 { create_comp_flags_from_zip_params(level, window_bits, 0) }
 }
 
 const CHUNK: usize = 65536;
@@ -217,20 +216,12 @@ fn compress_feed(
         let (status, consumed, written) = compress(c, input, &mut out[start..], flush);
         out.truncate(start + written);
         input = &input[consumed..];
-        if status == TDEFLStatus::Done {
-            return Ok(());
-        }
+        ok_if!(status == TDEFLStatus::Done, ());
         if written == 0 && consumed == 0 {
-            if input.is_empty() {
-                return Ok(());
-            }
-            if out.len() == start {
-                bmsg!("data error");
-            }
+            ok_if!(input.is_empty(), ());
+            when!(out.len() == start, bmsg!("data error"));
         }
-        if input.is_empty() && flush != TDEFLFlush::Finish {
-            return Ok(());
-        }
+        ok_if!(input.is_empty() && flush != TDEFLFlush::Finish, ());
     }
 }
 
@@ -294,9 +285,7 @@ pub fn cmd_zlib(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "push",
         "stream",
     ];
-    if args.len() < 2 {
-        return Err(wa(args.len(), "zlib", 2, "subcommand ?arg ...?"));
-    };
+    min_arity!(args, "zlib", 2, "subcommand ?arg ...?");
     let sub = args[1].as_str();
     let Some(which) = prefix_hit(SUBCOMMANDS, sub).0 else {
         fail!(
@@ -324,25 +313,28 @@ pub fn cmd_zlib(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// distinction (oracle-pinned for stream instance options).
 fn resolve_option<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Result<&'t str> {
     let (hit, count) = prefix_hit(table, s);
-    if let Some(t) = hit {
-        return Ok(t);
-    }
-    set_error_code(interp, &ec::lookup_index_option(s));
-    let kind = if count > 1 { "ambiguous" } else { "bad" };
-    Err(tcl_err(format!(
-        "{} option \"{}\": must be {}",
-        kind,
-        s,
-        render_choices(table)
-    )))
+    let Some(t) = hit else {
+        set_error_code(interp, &ec::lookup_index_option(s));
+        let kind = if count > 1 { "ambiguous" } else { "bad" };
+        return Err(tcl_err(format!(
+            "{} option \"{}\": must be {}",
+            kind,
+            s,
+            render_choices(table)
+        )));
+    };
+    Ok(t)
 }
 
 // ── crc32 / adler32 ────────────────────────────────────────────────
 
 fn checksum_cmd(interp: &mut Interp, which: &str, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 || args.len() > 4 {
-        zargs!(interp, "{} data ?startValue?", which);
-    }
+    zneed!(
+        interp,
+        args.len() < 3 || args.len() > 4,
+        "{} data ?startValue?",
+        which
+    );
     let data = bytes_of(interp, &args[2])?;
     let start = match args.get(3) {
         Some(v) => int32_of(v).map_err(|e| int_parse_err(interp, e))?,
@@ -420,11 +412,11 @@ fn deflate_one_shot(level: u8, data: &[u8], fmt: ZFmt) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     if fmt == ZFmt::Zlib {
         out.extend_from_slice(&zlib_wrapper_header(level, false));
-    }
+    };
     compress_feed(&mut c, data, &mut out, TDEFLFlush::Finish)?;
     if fmt == ZFmt::Zlib {
         out.extend_from_slice(&adler32(data, 0).to_be_bytes());
-    }
+    };
     Ok(out)
 }
 
@@ -457,9 +449,12 @@ fn deflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
     } else {
         "deflate"
     };
-    if args.len() < 3 || args.len() > 4 {
-        zargs!(interp, "{} data ?level?", sub);
-    }
+    zneed!(
+        interp,
+        args.len() < 3 || args.len() > 4,
+        "{} data ?level?",
+        sub
+    );
     let data = bytes_of(interp, &args[2])?;
     let level = level_of(interp, args.get(3))?;
     Ok(value_of_bytes(&deflate_one_shot(level, &data, fmt)?))
@@ -471,9 +466,12 @@ fn inflate_cmd(interp: &mut Interp, args: &[Value], fmt: ZFmt) -> Result<Value> 
     } else {
         "inflate"
     };
-    if args.len() < 3 || args.len() > 4 {
-        zargs!(interp, "{} data ?bufferSize?", sub);
-    }
+    zneed!(
+        interp,
+        args.len() < 3 || args.len() > 4,
+        "{} data ?bufferSize?",
+        sub
+    );
     let data = bytes_of(interp, &args[2])?;
     let bufsize = match args.get(3) {
         Some(v) => buffer_size_of(interp, v)?,
@@ -504,9 +502,7 @@ fn inflate_all(
     let mut out = vec![0u8; bufsize.clamp(64, 65536)];
     let (mut pos, mut consumed) = (0usize, 0usize);
     loop {
-        if pos == out.len() {
-            out.resize(out.len() * 2, 0);
-        }
+        when!(pos == out.len(), out.resize(out.len() * 2, 0));
         let r = inflate(
             &mut state,
             &input[consumed..],
@@ -561,18 +557,14 @@ fn gzip_compress(data: &[u8], lvl: u8, header: &Option<GzHeaderOpts>) -> Result<
 fn gzip_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let users = &args[2..];
     let usage = || wrong_args("zlib", "gzip data ?-level level? ?-header header?");
-    if users.is_empty() {
-        return Err(usage());
-    }
+    check!(users.is_empty(), usage());
     // Legacy form: `zlib gzip data level` (two user args, level parses).
     if users.len() == 2 && int32_of(&users[1]).is_ok() {
         let level = level_of(interp, Some(&users[1]))?;
         let data = bytes_of(interp, &users[0])?;
         return gzip_compress(&data, level, &None);
     }
-    if users.len() % 2 == 0 {
-        return Err(usage());
-    }
+    check!(users.len() % 2 == 0, usage());
     let data = bytes_of(interp, &users[0])?;
     let mut level: Option<u8> = None;
     let mut header: Option<GzHeaderOpts> = None;
@@ -608,34 +600,26 @@ fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOp
                 Ok(None)
             } else {
                 let bytes: Vec<u8> = s.chars().map(|c| c as u8).collect();
-                if bytes.len() > max {
-                    return Err(tcl_err(too_large));
-                }
+                check!(bytes.len() > max, tcl_err(too_large));
                 Ok(Some(bytes))
             }
         };
-    if let Some(v) = map.get("comment") {
-        // 容量校验（oracle tclZlib.c 466：UtfToExternal 目标
-        // MAX_COMMENT_LEN-1 = 255 字节，超限 = "Comment too large
-        // for zip"——zlib-8.19 钉形）。
-        opts.comment = latin1(v.as_str(), 255, "Comment", "Comment too large for zip")?;
-    }
-    if let Some(v) = map.get("crc") {
-        opts.hcrc = bool_of(v)?;
-    }
-    if let Some(v) = map.get("filename") {
-        // 容量校验（oracle tclZlib.c 513：目标 MAXPATHLEN-1 =
-        // 4095 字节，超限 = "Filename too large for zip"——
-        // zlib-8.20 钉形）。
-        opts.filename = latin1(v.as_str(), 4095, "Filename", "Filename too large for zip")?;
-    }
+    opts.comment = map
+        .get("comment")
+        .map(|v| latin1(v.as_str(), 255, "Comment", "Comment too large for zip"))
+        .transpose()?
+        .flatten();
+    when!(let Some(v) = map.get("crc"), opts.hcrc = bool_of(v)?);
+    opts.filename = map
+        .get("filename")
+        .map(|v| latin1(v.as_str(), 4095, "Filename", "Filename too large for zip"))
+        .transpose()?
+        .flatten();
     if let Some(v) = map.get("os") {
-        let n = int32_of(v).map_err(|e| int_parse_err(interp, e))?;
-        opts.os = n as u8;
+        opts.os = int32_of(v).map_err(|e| int_parse_err(interp, e))? as u8;
     }
     if let Some(v) = map.get("time") {
-        let t = wide_of(v).map_err(|e| int_parse_err(interp, e))?;
-        opts.time = t as u32; // zlib writes the low 32 bits of the mtime
+        opts.time = wide_of(v).map_err(|e| int_parse_err(interp, e))? as u32;
     }
     if let Some(v) = map.get("type") {
         opts.text = match v.as_str() {
@@ -643,8 +627,7 @@ fn parse_gz_header_dict(interp: &mut Interp, dictv: &Value) -> Result<GzHeaderOp
             "text" => true,
             other => {
                 return Err(tcl_err(format!(
-                    "bad type \"{}\": must be binary or text",
-                    other
+                    "bad type \"{other}\": must be binary or text"
                 )))
             }
         };
@@ -700,9 +683,7 @@ fn write_gz_header(out: &mut Vec<u8>, level: u8, header: &Option<GzHeaderOpts>) 
     for (s, term) in [(name, true), (comment, true)] {
         if let Some(v) = s {
             out.extend_from_slice(v);
-            if term {
-                out.push(0);
-            }
+            when!(term, out.push(0));
         }
     }
     // RFC 1952 order: FHCRC comes AFTER FNAME/FCOMMENT and covers every
@@ -746,13 +727,16 @@ fn gunzip_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     match gunzip_one_shot(&data, bufsize) {
         Ok((out, hdr)) => {
-            if let Some(name) = header_var {
-                interp.set_var(&name, hdr)?;
-            }
+            when!(let Some(name) = header_var, interp.set_var(&name, hdr)?);
             Ok(value_of_bytes(&out))
         }
         Err(ze) => Err(raise(interp, ze)),
     }
+}
+
+plain_fns! {
+    fn le_u16(b: &[u8]) -> u16 { u16::from_le_bytes(b[..2].try_into().unwrap()) }
+    fn le_u32(b: &[u8]) -> u32 { u32::from_le_bytes(b[..4].try_into().unwrap()) }
 }
 
 /// Parse a gzip header; returns (header length, header dict entries in
@@ -760,35 +744,29 @@ fn gunzip_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn parse_gzip_header(input: &[u8]) -> std::result::Result<(usize, Vec<Value>), GzErr> {
     if input.len() < 10 || input[0] != 0x1f || input[1] != 0x8b || input[2] != 8 {
         return Err(GzErr::Data);
-    }
+    };
     let flg = input[3];
     let (text, hcrc_flag) = (flg & 1 != 0, flg & 2 != 0);
-    let time = u32::from_le_bytes(input[4..8].try_into().unwrap());
+    let time = le_u32(&input[4..8]);
     let os = input[9];
     let mut pos = 10usize;
     if flg & 4 != 0 {
-        if input.len() < pos + 2 {
-            return Err(GzErr::Stream);
-        }
-        let xlen = u16::from_le_bytes(input[pos..pos + 2].try_into().unwrap()) as usize;
+        check!(input.len() < pos + 2, GzErr::Stream);
+        let xlen = le_u16(&input[pos..pos + 2]) as usize;
         pos += 2;
-        if input.len() < pos + xlen {
-            return Err(GzErr::Stream);
-        }
+        check!(input.len() < pos + xlen, GzErr::Stream);
         pos += xlen;
     }
     let mut filename = None;
     let mut comment = None;
     if flg & 8 != 0 {
         filename = Some(read_nul_string(input, &mut pos).ok_or(GzErr::Stream)?);
-    }
+    };
     if flg & 16 != 0 {
         comment = Some(read_nul_string(input, &mut pos).ok_or(GzErr::Stream)?);
-    }
+    };
     if hcrc_flag {
-        if input.len() < pos + 2 {
-            return Err(GzErr::Stream);
-        }
+        check!(input.len() < pos + 2, GzErr::Stream);
         pos += 2; // HCRC is reported by zlib but never verified by tcl
     }
     let mut dict: Vec<Value> = Vec::new();
@@ -796,19 +774,11 @@ fn parse_gzip_header(input: &[u8]) -> std::result::Result<(usize, Vec<Value>), G
         dict.push(Value::from_str(k));
         dict.push(v);
     };
-    if let Some(c) = comment {
-        pair("comment", value_of_bytes(&c));
-    }
+    when!(let Some(c) = comment, pair("comment", value_of_bytes(&c)));
     pair("crc", Value::from_str(if hcrc_flag { "1" } else { "0" }));
-    if let Some(n) = filename {
-        pair("filename", value_of_bytes(&n));
-    }
-    if os != 255 {
-        pair("os", Value::from_int(os as i64));
-    }
-    if time != 0 {
-        pair("time", Value::from_int(time as i64));
-    }
+    when!(let Some(n) = filename, pair("filename", value_of_bytes(&n)));
+    when!(os != 255, pair("os", Value::from_int(os as i64)));
+    when!(time != 0, pair("time", Value::from_int(time as i64)));
     pair(
         "type",
         Value::from_str(if text { "text" } else { "binary" }),
@@ -848,23 +818,19 @@ impl From<GzErr> for ZErr {
 fn gunzip_one_shot(input: &[u8], bufsize: usize) -> std::result::Result<(Vec<u8>, Value), ZErr> {
     let (hdr_len, mut dict) = parse_gzip_header(input)?;
     let body = &input[hdr_len..];
-    if body.len() < 8 {
-        return Err(zstream());
-    }
+    check!(body.len() < 8, zstream());
     let (out, consumed) = inflate_all(
         InflateState::new(DataFormat::Raw),
         &body[..body.len() - 8],
         bufsize,
     )?;
     let footer = &body[consumed..];
-    if footer.len() < 8 {
-        return Err(zstream());
-    }
-    let want_crc = u32::from_le_bytes(footer[0..4].try_into().unwrap());
-    let want_len = u32::from_le_bytes(footer[4..8].try_into().unwrap());
+    check!(footer.len() < 8, zstream());
+    let want_crc = le_u32(&footer[0..4]);
+    let want_len = le_u32(&footer[4..8]);
     if want_crc != crc32(&out, 0) || want_len != out.len() as u32 {
         return Err(zdata());
-    }
+    };
     dict.push(Value::from_str("size"));
     dict.push(Value::from_int(out.len() as i64));
     Ok((out, Value::from_list(&dict)))
@@ -886,15 +852,11 @@ pub fn cmd_zlib_pkgconfig(_interp: &mut Interp, args: &[Value]) -> Result<Value>
     let bad_arity = |u: &str| Error::wrong_args_msg(format!("wrong # args: should be \"{}\"", u));
     match args[1].as_str() {
         "list" | "li" | "lis" => {
-            if args.len() != 2 {
-                return Err(bad_arity("zlib::pkgconfig list"));
-            }
+            check!(args.len() != 2, bad_arity("zlib::pkgconfig list"));
             Ok(Value::from_str("zlibVersion"))
         }
         "get" | "g" | "ge" => {
-            if args.len() != 3 {
-                return Err(bad_arity("zlib::pkgconfig get key"));
-            }
+            check!(args.len() != 3, bad_arity("zlib::pkgconfig get key"));
             match args[2].as_str() {
                 "zlibVersion" => Ok(Value::from_str("1.3.1")),
                 _ => Err(tcl_err("key not known")),
@@ -913,17 +875,17 @@ pub fn cmd_zlib_pkgconfig(_interp: &mut Interp, args: &[Value]) -> Result<Value>
 /// 分列（EC 均 TCL LOOKUP INDEX mode）。
 fn resolve_push_mode<'t>(interp: &mut Interp, table: &[&'t str], s: &str) -> Result<&'t str> {
     let (hit, count) = prefix_hit(table, s);
-    if let Some(t) = hit {
-        return Ok(t);
-    }
-    set_error_code(interp, &ec::lookup_index_mode(s));
-    let kind = if count > 1 { "ambiguous" } else { "bad" };
-    Err(tcl_err(format!(
-        "{} mode \"{}\": must be {}",
-        kind,
-        s,
-        render_choices(table)
-    )))
+    let Some(t) = hit else {
+        set_error_code(interp, &ec::lookup_index_mode(s));
+        let kind = if count > 1 { "ambiguous" } else { "bad" };
+        return Err(tcl_err(format!(
+            "{} mode \"{}\": must be {}",
+            kind,
+            s,
+            render_choices(table)
+        )));
+    };
+    Ok(t)
 }
 
 const MODES: &[&str] = &[
@@ -947,20 +909,14 @@ fn mode_of(name: &str) -> ZMode {
 }
 
 fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 {
-        return Err(wrong_args_f(
-            interp,
-            "zlib",
-            "push mode channel ?options...?",
-        ));
-    }
+    zneed!(interp, args.len() < 4, "push mode channel ?options...?");
     let modename = args[2].as_str();
     let modename = resolve_push_mode(interp, MODES, modename)?;
     let zmode = mode_of(modename);
     let chan = args[3].as_str().to_string();
     if !interp.channels.contains(&chan) {
         return Err(super::chan_not_found(interp, &chan));
-    }
+    };
     // 方向检查先于选项校验（oracle：`zlib push deflate stdin -level 99`
     // 报方向错）。压缩面要可写、解压面要可读（EC TCL ZIP UNWRITABLE /
     // UNREADABLE——与 chan 无关的 zlib 专属码）。
@@ -1145,40 +1101,42 @@ pub(crate) enum GzFooterFail {
 }
 
 macro_rules! zget {
-    ($($name:ident() -> $ret:ty { $field:ident })*) => {
-        $(pub(crate) fn $name(&self) -> $ret { self.$field })*
+    ($($(#[$m:meta])* $name:ident($s:ident) -> $ret:ty { $($body:tt)* })*) => {
+        $($(#[$m])* pub(crate) fn $name(&self) -> $ret { let $s = self; $($body)* })*
+    };
+}
+macro_rules! zmut {
+    ($($(#[$m:meta])* $name:ident($s:ident) -> $ret:ty { $($body:tt)* })*) => {
+        $($(#[$m])* pub(crate) fn $name(&mut self) -> $ret { let $s = self; $($body)* })*
     };
 }
 
 impl ZStreamState {
     zget! {
-        checksum() -> u32 { checksum }
-        gz_phase() -> GzPhase { gz_phase }
-        gz_footer_fail() -> Option<GzFooterFail> { gz_footer_fail }
+        checksum(s) -> u32 { s.checksum }
+        gz_phase(s) -> GzPhase { s.gz_phase }
+        gz_footer_fail(s) -> Option<GzFooterFail> { s.gz_footer_fail }
+        stream_done(s) -> bool { !s.mode.compressing() && s.eof() }
+        zlib_format(s) -> bool { s.mode == ZMode::DecZlib }
+        pending_leftover(s) -> usize { s.pending.len() * (s.end_seen as usize) }
+        gzip_format(s) -> bool { s.mode.uses_crc() }
+        compressing(s) -> bool { s.mode.compressing() }
     }
-    pub(crate) fn new(
-        mode: ZMode,
-        level: u8,
-        gz_header: Option<GzHeaderOpts>,
-        dict: Option<Vec<u8>>,
-    ) -> Self {
-        // CompZlib also compresses RAW: the zlib wrapper (78xx header +
-        // adler32 trailer) is written by hand around it, like gzip.
-        let compressor = if mode.compressing() {
-            Some(CompressorOxide::new(comp_flags(level as i32, -15)))
-        } else {
-            None
-        };
-        let inflater = mode.format().map(InflateState::new);
-        let mut state = ZStreamState {
+    zmut! {
+        take_output(s) -> Vec<u8> { std::mem::take(&mut s.out_buf) }
+        clear_pending(s) -> () { s.pending.clear() }
+    }
+    fn base(mode: ZMode, level: u8, gz_header: Option<GzHeaderOpts>) -> Self {
+        Self {
             mode,
             level,
-            compressor,
-            inflater,
+            compressor: mode
+                .compressing()
+                .then(|| CompressorOxide::new(comp_flags(level as i32, -15))),
+            inflater: mode.format().map(InflateState::new),
             pending: Vec::new(),
             out_buf: Vec::new(),
-            // z_stream.adler view: adler32 starts at 1, crc32 at 0; RAW
-            // streams never update it (zlib computes no raw checksum).
+            // z_stream.adler view: adler32 starts at 1, crc32 at 0.
             checksum: if mode.uses_crc() { 0 } else { 1 },
             gz_out_header: if mode == ZMode::CompGzip {
                 gz_header
@@ -1196,14 +1154,19 @@ impl ZStreamState {
             end_seen: false,
             dict: None,
             zlib_dec_header_done: false,
-        };
+        }
+    }
+
+    pub(crate) fn new(
+        mode: ZMode,
+        level: u8,
+        gz_header: Option<GzHeaderOpts>,
+        dict: Option<Vec<u8>>,
+    ) -> Self {
+        let mut state = Self::base(mode, level, gz_header);
         if let Some(d) = dict {
-            if let Some(c) = state.compressor.as_mut() {
-                c.set_dictionary(&d);
-            }
-            if let Some(inf) = state.inflater.as_mut() {
-                inf.set_dictionary(&d);
-            }
+            when!(let Some(c) = state.compressor.as_mut(), c.set_dictionary(&d));
+            when!(let Some(inf) = state.inflater.as_mut(), inf.set_dictionary(&d));
             state.dict = Some(d);
         }
         state
@@ -1213,53 +1176,13 @@ impl ZStreamState {
     /// （压缩侧 = LZ 历史；解压侧 = 窗口预置；均为 fork 新增面）。
     pub(crate) fn set_dictionary(&mut self, dict: Vec<u8>) {
         if let Some(c) = self.compressor.as_mut() {
-            if !self.gz_header_emitted {
-                c.set_dictionary(&dict);
-            }
+            when!(!self.gz_header_emitted, c.set_dictionary(&dict));
         }
-        if let Some(inf) = self.inflater.as_mut() {
-            inf.set_dictionary(&dict);
-        }
+        when!(let Some(inf) = self.inflater.as_mut(), inf.set_dictionary(&dict));
         self.dict = Some(dict);
     }
 
     // ── channel_zlib（活通道变换包装）的引擎缝 ──────────────────────
-
-    /// 压缩侧累计输出的搬移（fconfig 用不到；包装的定稿写出用）。
-    pub(crate) fn take_output(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.out_buf)
-    }
-
-    /// 解压流是否已收束（raw/zlib 尾块、gunzip 尾校验完成）。包装的
-    /// EOF 位 = 流收束且排水尽（oracle：流尾即变换通道 EOF，底层残余
-    /// 字节无视——trailing-bytes 钉形）。
-    pub(crate) fn stream_done(&self) -> bool {
-        !self.mode.compressing() && self.eof()
-    }
-
-    /// 是否 zlib 格式（DecZlib）——channel_zlib 的 CMF/FLG 前置头检查
-    /// 判定面（gunzip 容器头在 gzip 解析内、inflate 是 raw）。
-    pub(crate) fn zlib_format(&self) -> bool {
-        self.mode == ZMode::DecZlib
-    }
-
-    /// gzip 容器形判别（fconfigure 设置面 bad-option 列表按形分派——
-    /// oracle ZlibTransformSetOption 的 gzipChanOptions/gunzipChanOptions
-    /// 分支，tclZlib.c 3577）。
-    /// 流尾后的未消费输入（多流拼接面，zlib-13.2）：end_seen 后
-    /// pending 里剩下的字节 = 内层通道被过读的下一条流前缀。
-    pub(crate) fn pending_leftover(&self) -> usize {
-        self.pending.len() * (self.end_seen as usize)
-    }
-
-    /// 清空 pending（流尾 seek 回退后调用——余量已归还内层通道）。
-    pub(crate) fn clear_pending(&mut self) {
-        self.pending.clear();
-    }
-
-    pub(crate) fn gzip_format(&self) -> bool {
-        self.mode.uses_crc()
-    }
 
     /// 空输入冲刷（fconfigure -flush 面，oracle tclZlib.c
     /// ZlibTransformFlush 的 deflate(strm, Z_SYNC_FLUSH/Z_FULL_FLUSH)
@@ -1267,9 +1190,7 @@ impl ZStreamState {
     /// 空输入早退（流命令 `$s flush` 的 no-op 契约不变——oracle
     /// tclZlib.c 1284 空输入非 Finish 直接放行）。
     pub(crate) fn flush_only(&mut self, flush: PutFlush) -> std::result::Result<(), ZErr> {
-        if !self.mode.compressing() || self.finalized {
-            return Ok(());
-        }
+        ok_if!(!self.mode.compressing() || self.finalized, ());
         let mflush = flush.tdefl();
         compress_feed(
             self.compressor.as_mut().unwrap(),
@@ -1278,11 +1199,6 @@ impl ZStreamState {
             mflush,
         )
         .map_err(|_| zdata())
-    }
-
-    /// 压缩/解压侧判别（channel_zlib 的写/读路径分派面）。
-    pub(crate) fn compressing(&self) -> bool {
-        self.mode.compressing()
     }
 
     /// gunzip 的 `-header` 字典渲染：引擎未跑到 = memset-0 常量视图，
@@ -1312,27 +1228,10 @@ impl ZStreamState {
     }
 
     fn reset(&mut self) {
-        if let Some(c) = &mut self.compressor {
-            *c = CompressorOxide::new(comp_flags(self.level as i32, -15));
-        }
-        if let Some(fmt) = self.mode.format() {
-            self.inflater = Some(InflateState::new(fmt));
-        }
-        self.pending.clear();
-        self.out_buf.clear();
-        self.checksum = if self.mode.uses_crc() { 0 } else { 1 };
-        self.gz_header_dict = None;
-        self.gz_body_crc = 0;
-        self.gz_body_len = 0;
-        self.gz_phase = GzPhase::NeedHeader;
-        self.gz_footer_fail = None;
-        self.input_total = 0;
-        self.finalized = false;
-        self.end_seen = false;
-        // A gzip stream's out-header survives reset (the dict is a
-        // creation option); the emitted flag restarts with the reset.
-        self.gz_header_emitted = false;
-        self.zlib_dec_header_done = false;
+        let (mode, level, gz_header) = (self.mode, self.level, self.gz_out_header.clone());
+        let dict = self.dict.clone();
+        *self = Self::base(mode, level, gz_header);
+        self.dict = dict;
     }
 
     /// `put ?-flush-opt? data`: feed input (compress) or buffer it
@@ -1342,13 +1241,9 @@ impl ZStreamState {
             self.pending.extend_from_slice(data);
             return self.preprocess_zlib_dec_header();
         }
-        if self.finalized {
-            return Err(zstream());
-        }
+        check!(self.finalized, zstream());
         // "Must not do a zero-length compress unless finalizing" (tclZlib.c).
-        if data.is_empty() && flush != PutFlush::Finish {
-            return Ok(());
-        }
+        ok_if!(data.is_empty() && flush != PutFlush::Finish, ());
         match self.mode {
             ZMode::CompZlib => self.checksum = adler32(data, self.checksum),
             ZMode::CompGzip => self.checksum = crc32(data, self.checksum),
@@ -1408,13 +1303,9 @@ impl ZStreamState {
             self.zlib_dec_header_done = true;
             return Ok(());
         }
-        if self.pending.len() < 6 {
-            return Ok(());
-        }
+        ok_if!(self.pending.len() < 6, ());
         let adler = u32::from_be_bytes(self.pending[2..6].try_into().unwrap());
-        if self.dict.is_none() {
-            return Err(need_dict(adler));
-        }
+        check!(self.dict.is_none(), need_dict(adler));
         let mut nf = flg & 0xC0;
         while ((cmf as u32) * 256 + nf as u32) % 31 != 0 {
             nf += 1;
@@ -1430,9 +1321,7 @@ impl ZStreamState {
     /// `get ?count?`: drive the decompressor over pending input, then
     /// drain up to count bytes (count < 0 → all).
     pub(crate) fn get(&mut self, count: i64) -> std::result::Result<Vec<u8>, ZErr> {
-        if !self.mode.compressing() {
-            self.process_pending()?;
-        }
+        when!(!self.mode.compressing(), self.process_pending()?);
         let n = if count < 0 {
             self.out_buf.len()
         } else {
@@ -1453,19 +1342,13 @@ impl ZStreamState {
 
     /// Drive the decompressor over pending input into out_buf.
     fn process_pending(&mut self) -> std::result::Result<(), ZErr> {
-        if self.mode == ZMode::DecGzip {
-            return self.process_gzip();
-        }
+        ret_if!(self.mode == ZMode::DecGzip, self.process_gzip());
         let mut consumed_total = 0usize;
         let mut result = Ok(());
         loop {
-            if self.end_seen {
-                break;
-            }
+            break_if!(self.end_seen);
             if consumed_total >= self.pending.len() {
-                if self.finalized {
-                    result = Err(zstream());
-                }
+                when!(self.finalized, result = Err(zstream()));
                 break;
             }
             let mut window = vec![0u8; CHUNK];
@@ -1485,9 +1368,7 @@ impl ZStreamState {
                 Ok(_) | Err(miniz_oxide::MZError::Buf)
                     if res.bytes_written + res.bytes_consumed > 0 => {}
                 Ok(_) | Err(miniz_oxide::MZError::Buf) => {
-                    if self.finalized {
-                        result = Err(zstream());
-                    }
+                    when!(self.finalized, result = Err(zstream()));
                     break;
                 }
                 Err(_) => {
@@ -1497,9 +1378,7 @@ impl ZStreamState {
             }
         }
         self.pending.drain(..consumed_total.min(self.pending.len()));
-        if result.is_err() {
-            self.pending.clear();
-        }
+        when!(result.is_err(), self.pending.clear());
         result
     }
 
@@ -1525,9 +1404,7 @@ impl ZStreamState {
                         self.gz_phase = GzPhase::Footer;
                         continue;
                     }
-                    if self.pending.is_empty() {
-                        return Ok(());
-                    }
+                    ok_if!(self.pending.is_empty(), ());
                     let mut window = vec![0u8; CHUNK];
                     let res = inflate(
                         self.inflater.as_mut().unwrap(),
@@ -1552,11 +1429,9 @@ impl ZStreamState {
                     }
                 }
                 GzPhase::Footer => {
-                    if self.pending.len() < 8 {
-                        return Ok(());
-                    }
-                    let c = u32::from_le_bytes(self.pending[0..4].try_into().unwrap());
-                    let n = u32::from_le_bytes(self.pending[4..8].try_into().unwrap());
+                    ok_if!(self.pending.len() < 8, ());
+                    let c = le_u32(&self.pending[0..4]);
+                    let n = le_u32(&self.pending[4..8]);
                     if c != self.gz_body_crc || n != self.gz_body_len as u32 {
                         self.gz_footer_fail = Some(if c != self.gz_body_crc {
                             GzFooterFail::Crc
@@ -1582,13 +1457,11 @@ impl ZStreamState {
 fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let users = &args[2..];
     // Odd user count (mode + pairs); even → wrongargs (oracle-pinned).
-    if users.is_empty() || users.len() % 2 == 0 {
-        return Err(wrong_args_f(
-            interp,
-            "zlib",
-            "stream mode ?-option value...?",
-        ));
-    }
+    zneed!(
+        interp,
+        users.is_empty() || users.len() % 2 == 0,
+        "stream mode ?-option value...?"
+    );
     let modename = users[0].as_str();
     let mode = prefix_hit(MODES, modename).0.ok_or_else(|| {
         set_error_code(interp, &ec::lookup_index_mode(&modename));
@@ -1630,6 +1503,13 @@ fn stream_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_str(&name))
 }
 
+fn zstate<'a>(interp: &'a Interp, name: &str) -> &'a ZStreamState {
+    interp.zlib.zlib_streams.get(name).unwrap()
+}
+fn zstate_mut<'a>(interp: &'a mut Interp, name: &str) -> &'a mut ZStreamState {
+    interp.zlib.zlib_streams.get_mut(name).unwrap()
+}
+
 fn stream_opt_value<'a>(
     interp: &mut Interp,
     args: &'a [Value],
@@ -1661,9 +1541,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "reset",
     ];
     let raw_name = args[0].as_str().to_string();
-    if args.len() < 2 {
-        return Err(wrong_args(&raw_name, "option data ?...?"));
-    }
+    check!(args.len() < 2, wrong_args(&raw_name, "option data ?...?"));
     let q = super::namespace::qualify(
         interp.syms.borrow().get(interp.current_namespace),
         &raw_name,
@@ -1676,9 +1554,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let sub = resolve_option(interp, CMDS, subname)?;
     macro_rules! no_args {
         () => {
-            if args.len() != 2 {
-                return Err(wrong_args(&name, subname));
-            }
+            check!(args.len() != 2, wrong_args(&name, subname));
         };
     }
     match sub {
@@ -1689,18 +1565,15 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "checksum" => {
             no_args!();
-            Ok(Value::from_int(
-                interp.zlib.zlib_streams.get(&name).unwrap().checksum as i64,
-            ))
+            Ok(Value::from_int(zstate(interp, &name).checksum as i64))
         }
         "eof" => {
             no_args!();
-            let eof = interp.zlib.zlib_streams.get(&name).unwrap().eof();
-            Ok(Value::from_int(eof as i64))
+            Ok(Value::from_int(zstate(interp, &name).eof() as i64))
         }
         "header" => {
             no_args!();
-            let st = interp.zlib.zlib_streams.get(&name).unwrap();
+            let st = zstate(interp, &name);
             if st.mode != ZMode::DecGzip {
                 fmsg!(
                     interp,
@@ -1732,23 +1605,25 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // Unprocessed view (oracle-pinned): the memset-0
                 // gz_header shape — comment/filename keys with empty
                 // values, crc 0, os 0, type binary, no time, no size.
-                None => Ok(Value::from_list(&[
-                    Value::from_str("comment"),
-                    Value::empty(),
-                    Value::from_str("crc"),
-                    Value::from_str("0"),
-                    Value::from_str("filename"),
-                    Value::empty(),
-                    Value::from_str("os"),
-                    Value::from_int(0),
-                    Value::from_str("type"),
-                    Value::from_str("binary"),
-                ])),
+                None => {
+                    let pairs = [
+                        ("comment", Value::empty()),
+                        ("crc", Value::from_str("0")),
+                        ("filename", Value::empty()),
+                        ("os", Value::from_int(0)),
+                        ("type", Value::from_str("binary")),
+                    ];
+                    let v: Vec<Value> = pairs
+                        .into_iter()
+                        .flat_map(|(k, val)| [Value::from_str(k), val])
+                        .collect();
+                    Ok(Value::from_list(&v))
+                }
             }
         }
         "reset" => {
             no_args!();
-            interp.zlib.zlib_streams.get_mut(&name).unwrap().reset();
+            zstate_mut(interp, &name).reset();
             Ok(Value::empty())
         }
         "finalize" | "flush" | "fullflush" => {
@@ -1758,25 +1633,20 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "flush" => PutFlush::Sync,
                 _ => PutFlush::Full,
             };
-            let putres = interp
-                .zlib
-                .zlib_streams
-                .get_mut(&name)
-                .unwrap()
-                .put(&[], flush);
-            putres.map_err(|ze| raise(interp, ze))?;
+            zstate_mut(interp, &name)
+                .put(&[], flush)
+                .map_err(|ze| raise(interp, ze))?;
             Ok(Value::empty())
         }
         "get" => {
-            if args.len() > 3 {
-                return Err(wrong_args(&name, "?count?"));
-            }
+            check!(args.len() > 3, wrong_args(&name, "?count?"));
             let count = match args.get(2) {
                 Some(v) => wide_of(v).map_err(|e| int_parse_err(interp, e))?,
                 None => -1,
             };
-            let getres = interp.zlib.zlib_streams.get_mut(&name).unwrap().get(count);
-            let out = getres.map_err(|ze| raise(interp, ze))?;
+            let out = zstate_mut(interp, &name)
+                .get(count)
+                .map_err(|ze| raise(interp, ze))?;
             Ok(value_of_bytes(&out))
         }
         "put" | "add" => {
@@ -1841,14 +1711,7 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 i += 1;
             }
-            if let Some(d) = dict_opt {
-                interp
-                    .zlib
-                    .zlib_streams
-                    .get_mut(&name)
-                    .unwrap()
-                    .set_dictionary(d);
-            }
+            when!(let Some(d) = dict_opt, zstate_mut(interp, &name).set_dictionary(d));
             let data = bytes_of(interp, &args[last])?;
             if sub == "put" && data.is_empty() {
                 // Oracle: `put -flush {}` / `put -finalize {}` with empty
@@ -1856,25 +1719,17 @@ fn zlib_stream_instance(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // writes before the engine sees them).
                 return Ok(Value::empty());
             }
-            let putres = interp
-                .zlib
-                .zlib_streams
-                .get_mut(&name)
-                .unwrap()
-                .put(&data, flush);
-            putres.map_err(|ze| raise(interp, ze))?;
+            zstate_mut(interp, &name)
+                .put(&data, flush)
+                .map_err(|ze| raise(interp, ze))?;
             if sub == "put" {
                 // tclsh's put returns nothing — only `add` (= put + get)
                 // drains and returns the produced bytes.
                 return Ok(Value::empty());
             }
-            let getres = interp
-                .zlib
-                .zlib_streams
-                .get_mut(&name)
-                .unwrap()
-                .get(bufsize);
-            let out = getres.map_err(|ze| raise(interp, ze))?;
+            let out = zstate_mut(interp, &name)
+                .get(bufsize)
+                .map_err(|ze| raise(interp, ze))?;
             Ok(value_of_bytes(&out))
         }
         _ => unreachable!(),

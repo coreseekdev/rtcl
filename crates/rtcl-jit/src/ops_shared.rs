@@ -4,6 +4,33 @@
 use crate::abi::BinOp;
 use rtcl_core::{Error, Value};
 
+/// Charge one refuel chunk against the interpreter step budget.
+pub(crate) fn charge_chunk(interp: &mut rtcl_core::Interp, chunk: i64) -> Result<(), Error> {
+    for _ in 0..chunk {
+        rtcl_vm::VmContext::charge_step(interp)?;
+    }
+    Ok(())
+}
+
+/// Control-flow classification for fail kinds: 0=error, 1/3=break, 2/4=continue.
+pub(crate) fn classify_control(e: &Error) -> i32 {
+    if e.is_break() {
+        if e.loop_level() > 1 {
+            3
+        } else {
+            1
+        }
+    } else if e.is_continue() {
+        if e.loop_level() > 1 {
+            4
+        } else {
+            2
+        }
+    } else {
+        0
+    }
+}
+
 macro_rules! binop_dispatch {
     ($op:expr, $va:ident, $vb:ident; $($k:ident => $body:expr),* $(,)?) => {
         match $op {

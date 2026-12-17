@@ -254,18 +254,10 @@ pub fn is_zipfs_path(path: &str) -> bool {
 /// `NormalizeMountPoint` (tclZipfs.c:1112).  Returns the normalized
 /// `//zipfs:/...` mount point or the Tcl error text.
 pub fn try_normalize_mountpoint(raw: &str) -> Result<String, String> {
-    // UNC paths are invalid unless they are the zipfs volume itself.
-    if raw.starts_with("//") && !raw.starts_with("//zipfs:") {
-        return Err(format!("Invalid mount path \"{}\"", raw));
-    }
-    // `X:/...`, `X:...`, `\\...` (drive/UNC on Windows).
-    if raw.as_bytes().len() >= 2
-        && raw.as_bytes()[1] == b':'
-        && raw.as_bytes()[0].is_ascii_alphabetic()
-    {
-        return Err(format!("Invalid mount path \"{}\"", raw));
-    }
-    if raw.starts_with("\\\\") {
+    let b = raw.as_bytes();
+    let bad_unc = raw.starts_with("//") && !raw.starts_with("//zipfs:");
+    let bad_drive = b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic();
+    if bad_unc || bad_drive || raw.starts_with("\\\\") {
         return Err(format!("Invalid mount path \"{}\"", raw));
     }
     let joined = if raw.starts_with("//zipfs:") {
@@ -757,20 +749,16 @@ impl ZipFs {
             }
         }
         let is_vol_prefix = !writable && e.is_vol_prefix;
-        let data = if writable {
-            if trunc {
-                Vec::new()
-            } else if let Some(d) = &e.data {
-                d.clone()
-            } else {
-                decode_entry(&s, &e)?
+        let data = if writable && trunc {
+            Vec::new()
+        } else if writable {
+            match &e.data {
+                Some(d) => d.clone(),
+                None => decode_entry(&s, &e)?,
             }
         } else if e.is_vol_prefix {
             let base = base_offset.min(archive_len);
-            match mount_idx {
-                Some(mi) => s.mounts[mi].data[..base].to_vec(),
-                None => Vec::new(),
-            }
+            mount_idx.map_or_else(Vec::new, |mi| s.mounts[mi].data[..base].to_vec())
         } else if e.is_dir {
             Vec::new()
         } else {
@@ -1332,6 +1320,14 @@ pub struct ZipChannel {
 }
 
 impl ZipChannel {
+    fn check_dir_read(&self, code: i32) -> io::Result<()> {
+        if self.is_dir && !self.is_vol_prefix {
+            Err(io::Error::from_raw_os_error(code))
+        } else {
+            Ok(())
+        }
+    }
+
     fn write_commit(&mut self) {
         if !self.writable || self.done {
             return;
@@ -1341,17 +1337,7 @@ impl ZipChannel {
         if let Some(e) = s.entries.get_mut(&self.entry_name) {
             let mut data = std::mem::take(&mut self.data);
             data.truncate(self.num_bytes);
-            let len = data.len() as i64;
-            e.data = Some(data);
-            e.size = len;
-            e.comp_size = len;
-            e.method = 0;
-            e.crc32 = 0;
-            e.mtime = now_secs();
-            e.encrypted = false;
-            e.is_dir = false;
-            e.is_vol_prefix = false;
-            e.offset = 0;
+            e.set_volatile(data, now_secs());
         }
     }
     fn release(&mut self) {
@@ -1374,9 +1360,7 @@ impl ZipChannel {
 
 impl crate::channel::Channel for ZipChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.is_dir && !self.is_vol_prefix {
-            return Err(io::Error::from_raw_os_error(21));
-        }
+        self.check_dir_read(21)?;
         if self.cursor >= self.num_bytes {
             self.at_eof = true;
             return Ok(0);
@@ -1395,9 +1379,7 @@ impl crate::channel::Channel for ZipChannel {
         Ok(n)
     }
     fn read_line(&mut self) -> io::Result<Option<String>> {
-        if self.is_dir && !self.is_vol_prefix {
-            return Err(io::Error::from_raw_os_error(21));
-        }
+        self.check_dir_read(21)?;
         if self.cursor >= self.num_bytes {
             self.at_eof = true;
             return Ok(None);
@@ -1420,9 +1402,7 @@ impl crate::channel::Channel for ZipChannel {
         Ok(Some(s))
     }
     fn read_all(&mut self) -> io::Result<String> {
-        if self.is_dir && !self.is_vol_prefix {
-            return Err(io::Error::from_raw_os_error(21));
-        }
+        self.check_dir_read(21)?;
         if self.cursor >= self.num_bytes {
             self.at_eof = true;
             return Ok(String::new());
@@ -1464,9 +1444,7 @@ impl crate::channel::Channel for ZipChannel {
         Ok(())
     }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
-        if self.is_dir && !self.is_vol_prefix {
-            return Err(io::Error::from_raw_os_error(22));
-        }
+        self.check_dir_read(22)?;
         let end = self.num_bytes;
         let pos = match whence {
             io::SeekFrom::Start(o) => o as i128,

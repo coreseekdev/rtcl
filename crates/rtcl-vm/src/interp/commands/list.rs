@@ -19,7 +19,6 @@ pub(crate) fn tcl_err(msg: impl Into<String>) -> Error {
 
 /// Tcl's wrong-#-args error (`WrongNumArgs` so `fill_wrong_args` and
 /// `render_ens_wrong_args` substitute the invoked argv0 / ensemble head).
-#[allow(dead_code)]
 pub(crate) fn wrong_args(name: &str, usage: &str) -> Error {
     Error::wrong_args_with_usage(name, 1, 0, usage)
 }
@@ -57,6 +56,37 @@ fn lseq_domain_err(interp: &mut Interp, msg: impl Into<String>) -> Error {
         ],
     );
     tcl_err(msg)
+}
+
+macro_rules! bail_generic {
+    ($($arg:tt)*) => {
+        return Err($crate::interp::commands::list::generic_err(format!($($arg)*)))
+    };
+}
+pub(crate) use bail_generic;
+
+macro_rules! bail_tcl {
+    ($($arg:tt)*) => {
+        return Err($crate::interp::commands::list::tcl_err(format!($($arg)*)))
+    };
+}
+pub(crate) use bail_tcl;
+
+macro_rules! bail_code {
+    ($interp:expr, $code:expr, $($arg:tt)*) => {
+        return Err($crate::interp::commands::list::code_err(
+            $interp,
+            $code,
+            format!($($arg)*),
+        ))
+    };
+}
+pub(crate) use bail_code;
+
+macro_rules! bail_runtime {
+    ($code:expr, $($arg:tt)*) => {
+        return Err($crate::error::Error::runtime(format!($($arg)*), $code))
+    };
 }
 
 /// Split whitespace-separated static data into a command/option table.
@@ -145,13 +175,31 @@ pub(crate) fn set_error_code_list(interp: &mut Interp, elems: &[&str]) {
     interp.error_state.set_err_code_raised(true);
 }
 
-/// Parse a command argument as a list; malformed lists raise Tcl's error
+/// Render Tcl_HashStats output (dict/array `info`/`statistics`).
+pub(crate) fn hash_stats_report(
+    entries: usize,
+    buckets: u64,
+    hist: &[u64; 11],
+    avg: f64,
+) -> String {
+    let mut out = format!("{entries} entries in table, {buckets} buckets\n");
+    for (n, count) in hist.iter().enumerate() {
+        let label = if n == 10 {
+            "10 or more".to_string()
+        } else {
+            n.to_string()
+        };
+        let _ = writeln!(out, "number of buckets with {label} entries: {count}");
+    }
+    let _ = write!(out, "average search distance for entry: {avg:.1}");
+    out
+}
+
+/// Split a command argument as a list; malformed lists raise Tcl's error
 /// (`unmatched open brace in list` etc.) with the matching `::errorCode`.
 pub(crate) fn strict_list(interp: &mut Interp, v: &Value) -> Result<Vec<Value>> {
-    v.as_list_strict().map_err(|e| {
-        set_error_code(interp, e.code);
-        tcl_err(e.message)
-    })
+    v.as_list_strict()
+        .map_err(|e| code_err(interp, e.code, e.message))
 }
 
 /// [`strict_list`] with a borrow fast path: a value already carrying a
@@ -170,11 +218,11 @@ pub(crate) fn strict_list_cow<'a>(interp: &mut Interp, v: &'a Value) -> Result<C
 /// "(looks like invalid octal number)" hint (TclCheckBadOctal) — oracle:
 /// `string index abc 0o8` is the plain message.
 pub(crate) fn bad_index(interp: &mut Interp, idx: &str) -> Error {
-    set_error_code(interp, ec::TCL_VALUE_INDEX);
-    tcl_err(format!(
-        "bad index \"{}\": must be integer?[+-]integer? or end?[+-]integer?",
-        idx
-    ))
+    code_err(
+        interp,
+        ec::TCL_VALUE_INDEX,
+        format!("bad index \"{idx}\": must be integer?[+-]integer? or end?[+-]integer?"),
+    )
 }
 
 /// Tcl's whitespace set (also the list element separators).
@@ -299,50 +347,45 @@ pub(crate) fn parse_tcl_index(s: &str, len: usize) -> Option<i64> {
 /// [`parse_tcl_index`] with tclsh's explicit `endValue` (TclGetIntForIndexM
 /// callers differ: most pass `length-1`, `string insert` passes `length`).
 pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
-    use crate::types::bignum::{accumulate_mag, parse_int, strip_separators, IntRep};
-    use num_bigint::BigInt;
+    use crate::types::bignum::{parse_int, IntRep};
     use num_traits::{Signed, ToPrimitive};
-    // 'e' 分流在**原始串**上（oracle GetEndOffsetFromObj tclUtil.c:3596
-    // 的 `*bytes != 'e'`——end 臂无首部空白容许：" end"/"end "/" end-1"
-    // 拒（9.1 实跑钉形 2026-12-14，N2/util-9.2.x）；"end-1 " 的尾部
-    // 空白由 offset 数的 TclParseNumber 容许 → offset 尾 trim 保留。
-    // 数字臂自吃首尾空白（TclParseNumber 同——" 3"/"3 " 均合法）。
-    // Tcl 数字不以 'e' 起头，两臂互斥同 oracle。
+    // 'e' 分流在原始串上（end 臂无首部空白容许）；数字臂自吃首尾空白。
     let t = if s.starts_with('e') {
         s
     } else {
         trim_tcl_space(s)
     };
-    // 按符号饱和到 wide（Tcl：BIG → ±WIDE_MAX，C 源 mp_isneg 分支）。
-    // 热路径（`12345`/`end-7`）全程 i64/i128，零 BigInt 分配——只有
-    // bignum 项才提升（基准 e1_iostr_bench：BigInt 回退曾致 ix 命中
-    // +20%）。
-    fn sat_i128(v: i128) -> i64 {
-        v.clamp(i64::MIN as i128, i64::MAX as i128) as i64
-    }
-    fn saturate(v: &BigInt) -> i64 {
-        v.to_i64()
-            .unwrap_or(if v.is_negative() { i64::MIN } else { i64::MAX })
-    }
-    // 两项求和：双 i64 走 i128 精确（end/int±int 的 wide 数学饱和等价
-    // i128 后饱和）；含 bignum 走 BigInt 精确后截断（oracle：任一项
-    // BIG → 全式 expr 精确求值再 truncate）。
-    fn op_sum(a: IntRep, minus: bool, b: IntRep) -> i64 {
-        match (a, b) {
-            (IntRep::I64(x), IntRep::I64(y)) => sat_i128(if minus {
-                x as i128 - y as i128
-            } else {
-                x as i128 + y as i128
-            }),
-            (a, b) => {
-                let (x, y) = (a.to_big(), b.to_big());
-                let v = if minus { x - y } else { x + y };
-                saturate(&v)
+    fn to_wide(rep: &IntRep) -> i64 {
+        match rep {
+            IntRep::I64(i) => *i,
+            IntRep::Big(b) => {
+                b.to_i64()
+                    .unwrap_or(if b.is_negative() { i64::MIN } else { i64::MAX })
             }
         }
     }
-    // 2. "end[+-]integer"（先于数字臂——oracle 'e' 分流先行）：操作符
-    // 后无空白，第二项保留自己的符号。
+    // 两项求和：双 i64 走 i128 精确，含 bignum 走 BigInt 精确后截断。
+    fn op_sum(a: IntRep, minus: bool, b: IntRep) -> i64 {
+        match (&a, &b) {
+            (IntRep::I64(x), IntRep::I64(y)) => {
+                let v = if minus {
+                    *x as i128 - *y as i128
+                } else {
+                    *x as i128 + *y as i128
+                };
+                v.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+            }
+            _ => {
+                let v = if minus {
+                    a.to_big() - b.to_big()
+                } else {
+                    a.to_big() + b.to_big()
+                };
+                to_wide(&IntRep::Big(v))
+            }
+        }
+    }
+    // 2. "end[+-]integer"：操作符后无空白，第二项保留自己的符号。
     if s.starts_with('e') {
         let Some(rest) = t.strip_prefix("end") else {
             return None;
@@ -359,29 +402,14 @@ pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
     }
     // 1. 整值数字（Tcl_GetNumberFromObj 先行；end/表达式不是数字）。
     if let Some(rep) = parse_int(t) {
-        return Some(match rep {
-            IntRep::I64(i) => i,
-            IntRep::Big(b) => saturate(&b),
-        });
+        return Some(to_wide(&rep));
     }
     // 3. "integer[+-]integer"：首项是前缀扫描（剩余留给第二项）。
-    let (neg, radix, digits, stop) = scan_int_parts(t)?;
-    let first = match accumulate_mag(digits.as_bytes(), radix) {
-        Some(mag) if neg && mag == i64::MAX as u64 + 1 => IntRep::I64(i64::MIN),
-        Some(mag) if mag <= i64::MAX as u64 => {
-            IntRep::I64(if neg { -(mag as i64) } else { mag as i64 })
-        }
-        _ => {
-            let big = BigInt::parse_bytes(strip_separators(digits).as_bytes(), radix)?;
-            IntRep::Big(if neg { -big } else { big })
-        }
-    };
+    let (_, _, _, stop) = scan_int_parts(t)?;
+    let first = parse_int(&t[..stop])?;
     let rest = &t[stop..];
     if rest.is_empty() {
-        return Some(match first {
-            IntRep::I64(i) => i,
-            IntRep::Big(ref b) => saturate(b),
-        });
+        return Some(to_wide(&first));
     }
     let rb = rest.as_bytes();
     if rb.len() < 2 || !matches!(rb[0], b'+' | b'-') || is_tcl_space(rb[1]) {
@@ -426,15 +454,19 @@ pub fn cmd_lindex(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Tcl: lindex list i j k ... descends into nested lists.
     // A single index argument is itself parsed as a list of indices;
     // a malformed one is treated as a single index string.
-    let indices: Vec<Value> = if args.len() == 3 {
+    let single;
+    let indices: &[Value] = if args.len() == 3 {
         match args[2].as_list() {
-            Some(l) => l,
-            None => vec![args[2].clone()],
+            Some(l) => {
+                single = l;
+                &single
+            }
+            None => std::slice::from_ref(&args[2]),
         }
     } else {
-        args[2..].to_vec()
+        &args[2..]
     };
-    for idx_val in &indices {
+    for idx_val in indices {
         let idx_str = idx_val.as_str();
         current = if let Some(n) = current.lazy_len() {
             let raw = require_index(interp, idx_str, n)?;
@@ -706,10 +738,7 @@ pub fn cmd_lrepeat(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let count = tcl_count(interp, &args[1])?;
     if count < 0 {
         set_error_code(interp, ec::TCL_OPERATION_LREPEAT_NEGARG);
-        return Err(tcl_err(format!(
-            "bad count \"{}\": must be integer >= 0",
-            args[1].as_str()
-        )));
+        bail_tcl!("bad count \"{}\": must be integer >= 0", args[1].as_str());
     }
     let elements: Vec<Value> = args[2..].to_vec();
     if elements.is_empty() {
@@ -792,22 +821,17 @@ pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // lazy 视图（arithseries / lazy concat）= 纯列表元素面
         //（Tcl_ConcatObj 对 abstract-list 参数不落字符串物化——元素逐个
         // 生成即可；lseq-4.17 钉形：concat 后 series 实参字节面仍空）。
-        let lazy_elems: Option<Vec<Value>> = arg.lazy_len().map(|len| {
-            let mut elems = Vec::with_capacity(len);
-            for i in 0..len {
-                elems.push(arg.lazy_get(i).unwrap_or_else(Value::empty));
+        let elems = if let Some(e) = arg.canonical_list_elems() {
+            e
+        } else if let Some(len) = arg.lazy_len() {
+            (0..len)
+                .map(|i| arg.lazy_get(i).unwrap_or_else(Value::empty))
+                .collect()
+        } else {
+            if !arg.as_str().is_empty() {
+                return Ok(concat_slow(args));
             }
-            elems
-        });
-        let elems = match (arg.canonical_list_elems(), lazy_elems) {
-            (Some(e), _) => e,
-            (None, Some(e)) => e,
-            (None, None) => {
-                if !arg.as_str().is_empty() {
-                    return Ok(concat_slow(args));
-                }
-                continue;
-            }
+            continue;
         };
         any_canon = true;
         if !canon.is_empty() && elems.first().is_some_and(|e| e.as_str().starts_with('#')) {
@@ -974,17 +998,21 @@ fn decorate_loop_var_err(interp: &mut Interp, e: Error, cmd: &str, var: &str) ->
 /// Shared implementation of `lmap` (filter=false) and `lfilter` (filter=true).
 fn each_loop(interp: &mut Interp, args: &[Value], filter: bool) -> Result<Value> {
     const USAGE: &str = "varList list ?varList list ...? command";
-    let (name, need, kind) = if filter {
+    let (name, need, kind, site, frame) = if filter {
         (
             "lfilter",
             ec::TCL_OPERATION_LFILTER_NEEDVARS,
             super::loops::LoopKind::Lfilter,
+            super::super::eval_site::EvalSite::LfilterBody,
+            "\"lfilter\" body",
         )
     } else {
         (
             "lmap",
             ec::TCL_OPERATION_LMAP_NEEDVARS,
             super::loops::LoopKind::Lmap,
+            super::super::eval_site::EvalSite::LmapBody,
+            "\"lmap\" body",
         )
     };
     if args.len() < 4 || !args.len().is_multiple_of(2) {
@@ -1033,11 +1061,6 @@ fn each_loop(interp: &mut Interp, args: &[Value], filter: bool) -> Result<Value>
         }
         _ => 0,
     };
-    let site = if filter {
-        super::super::eval_site::EvalSite::LfilterBody
-    } else {
-        super::super::eval_site::EvalSite::LmapBody
-    };
     for idx in start_idx..max_iters {
         interp.charge_step()?;
         let mut prime: Option<Value> = None;
@@ -1084,24 +1107,17 @@ fn each_loop(interp: &mut Interp, args: &[Value], filter: bool) -> Result<Value>
                 );
                 return Err(e);
             }
-            Err(e) => {
+            Err(e) if e.is_break() || e.is_continue() => {
+                if e.loop_level() > 1 {
+                    return Err(e.with_decremented_loop_level());
+                }
                 if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
                     break;
                 }
-                if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    continue;
-                }
-                interp.err_exit_frame(if filter {
-                    "\"lfilter\" body"
-                } else {
-                    "\"lmap\" body"
-                });
+                continue;
+            }
+            Err(e) => {
+                interp.err_exit_frame(frame);
                 return Err(e);
             }
         }
@@ -1123,9 +1139,7 @@ pub fn cmd_lfilter(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// arguments decode per tclCmdIL.c `Tcl_LseqObjCmd`'s arg_key state
 /// machine, the math per tclArithSeries.c).
 pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    use crate::types::bignum::{accumulate_mag, int_rep, strip_separators, IntRep};
-    use num_bigint::BigInt;
-    use num_traits::{Signed, ToPrimitive};
+    use crate::types::bignum::{int_rep, IntRep};
 
     #[derive(Clone, Copy, PartialEq)]
     enum Op {
@@ -1233,41 +1247,41 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         if allowed & NUMERIC == 0 {
-            return Err(code_err(
+            bail_code!(
                 interp,
                 ec::TCL_LOOKUP_INDEX_OPERATION,
-                format!(
-                    "bad operation \"{}\": must be .., to, count, or by",
-                    v.as_str()
-                ),
-            ));
+                "bad operation \"{}\": must be .., to, count, or by",
+                v.as_str()
+            );
         }
-        return Err(code_err(
+        bail_code!(
             interp,
             ec::TCL_VALUE_NUMBER,
-            format!("expected number but got \"{}\"", v.as_str()),
-        ));
+            "expected number but got \"{}\"",
+            v.as_str()
+        );
     }
 
     let nth = |i: usize| nums.get(i).cloned();
     let zero = || Some((Value::from_int(0), Num::int(0)));
+    let three = || [nth(0), nth(1), nth(2), None];
     let roles = match arg_key {
         1 => [zero(), None, None, nth(0)],
         11 => [nth(0), nth(1), None, None],
-        111 => [nth(0), nth(1), nth(2), None],
+        111 => three(),
         121 => match ops[0] {
             Op::Dots | Op::To => [nth(0), nth(1), None, None],
             Op::By => [zero(), None, nth(1), nth(0)],
             Op::Count => [nth(0), None, None, nth(1)],
         },
         1211 => match ops[0] {
-            Op::Dots | Op::To => [nth(0), nth(1), nth(2), None],
+            Op::Dots | Op::To => three(),
             Op::Count => [nth(0), None, nth(2), nth(1)],
             _ => return Err(wrong(interp)),
         },
-        1121 if ops[0] == Op::By => [nth(0), nth(1), nth(2), None],
+        1121 if ops[0] == Op::By => three(),
         12121 if ops[1] == Op::By => match ops[0] {
-            Op::Dots | Op::To => [nth(0), nth(1), nth(2), None],
+            Op::Dots | Op::To => three(),
             Op::Count => [nth(0), None, nth(2), nth(1)],
             Op::By => return Err(wrong(interp)),
         },
@@ -1307,13 +1321,13 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ints[k] = if n.dbl { n.d as i64 } else { n.i };
         }
     }
-    let (mut istart, mut iend, mut istep) = (ints[0], ints[1], ints[2]);
-    let (mut dstart, mut dend, mut dstep) = (dbls[0], dbls[1], dbls[2]);
+    let (istart, iend, mut istep) = (ints[0], ints[1], ints[2]);
+    let (dstart, dend, mut dstep) = (dbls[0], dbls[1], dbls[2]);
 
     let prec_of = |slot: &Option<(Value, Num)>| -> u32 {
         slot.as_ref().map_or(0, |(v, _)| {
             let s = v.as_str();
-            if s.contains('e') || s.contains('E') {
+            if s.contains(['e', 'E']) {
                 0
             } else {
                 s.find('.').map_or(0, |p| (s.len() - p - 1) as u32)
@@ -1378,11 +1392,7 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             c
         } else if use_d {
             if dstart.is_infinite() || dend.is_infinite() {
-                return Err(code_err(
-                    interp,
-                    ec::TCL_MEMORY,
-                    "max length of a Tcl list exceeded",
-                ));
+                bail_code!(interp, ec::TCL_MEMORY, "max length of a Tcl list exceeded");
             }
             if dend.is_nan() && !dstart.is_nan() {
                 let shown = Value::from_float(dend).as_str().to_string();
@@ -1395,8 +1405,6 @@ pub fn cmd_lseq(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             arith_len_int(istart, iend, istep)
         }
-    } else if use_d {
-        count_val.unwrap_or(1)
     } else {
         count_val.unwrap_or(1)
     };
@@ -1688,38 +1696,29 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "?-nobackslashes? ?-nocommands? ?-novariables? string",
         ));
     }
-    // Parse flags
-    let mut no_backslashes = false;
-    let mut no_commands = false;
-    let mut no_variables = false;
+    let mut mask = 0u8;
     for arg in &args[1..args.len() - 1] {
-        match arg.as_str() {
-            "-nobackslashes" => no_backslashes = true,
-            "-nocommands" => no_commands = true,
-            "-novariables" => no_variables = true,
-            other => {
-                return Err(Error::runtime(
-                    format!(
-                        "bad option \"{}\": must be -nobackslashes, -nocommands, or -novariables",
-                        other
-                    ),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-        }
+        mask |= match arg.as_str() {
+            "-nobackslashes" => 1,
+            "-nocommands" => 2,
+            "-novariables" => 4,
+            other => bail_runtime!(
+                crate::error::ErrorCode::Generic,
+                "bad option \"{other}\": must be -nobackslashes, -nocommands, or -novariables"
+            ),
+        };
     }
     let input = args[args.len() - 1].as_str();
-    // Perform substitution respecting flags
-    let substituted = if no_backslashes && no_commands && no_variables {
+    let substituted = if mask == 7 {
         input.to_string()
     } else {
         let mut subst_args = vec![Value::from_str("subst")];
-        for (flag, set) in [
-            ("-nobackslashes", no_backslashes),
-            ("-nocommands", no_commands),
-            ("-novariables", no_variables),
+        for (flag, bit) in [
+            ("-nobackslashes", 1),
+            ("-nocommands", 2),
+            ("-novariables", 4),
         ] {
-            if set {
+            if mask & bit != 0 {
                 subst_args.push(Value::from_str(flag));
             }
         }
@@ -1728,7 +1727,6 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .as_str()
             .to_string()
     };
-    // Split result into a list
     let elements = Value::from_str(&substituted).as_list().unwrap_or_default();
     Ok(Value::from_list(&elements))
 }
@@ -1737,66 +1735,78 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub(crate) mod test_helpers {
     use crate::interp::Interp;
 
+    fn each_line(data: &str, mut f: impl FnMut(&str, &str)) {
+        for line in data.lines().filter(|l| !l.is_empty()) {
+            let (script, expected) = line.split_once('|').unwrap();
+            f(script, expected);
+        }
+    }
+
     pub fn ev(i: &mut Interp, s: &str) -> String {
         i.eval(s).unwrap().as_str().to_string()
     }
-
     pub fn fresh(s: &str) -> String {
         let mut i = Interp::new();
         ev(&mut i, s)
     }
-
     pub fn fresh_err(s: &str) -> String {
         let mut i = Interp::new();
         i.eval(s).unwrap_err().to_string()
     }
-
     pub fn eq_fresh(script: &str, expected: &str) {
         assert_eq!(fresh(script), expected, "script: {script}");
     }
-
     pub fn eq_err_fresh(script: &str, expected: &str) {
         assert_eq!(fresh_err(script), expected, "script: {script}");
     }
-
     pub fn contains_err(script: &str, needle: &str) {
         let got = fresh_err(script);
         assert!(got.contains(needle), "script: {script}, got: {got}");
     }
-
     pub fn starts_err(script: &str, prefix: &str) {
         let got = fresh_err(script);
         assert!(got.starts_with(prefix), "script: {script}, got: {got}");
     }
-
     pub fn check_lines(data: &str) {
-        for line in data.lines().filter(|l| !l.is_empty()) {
-            let (script, expected) = line.split_once('|').unwrap();
-            assert_eq!(fresh(script), expected, "script: {script}");
-        }
+        each_line(data, |s, e| assert_eq!(fresh(s), e, "script: {s}"));
     }
-
     pub fn check_err_lines(data: &str) {
-        for line in data.lines().filter(|l| !l.is_empty()) {
-            let (script, expected) = line.split_once('|').unwrap();
-            assert_eq!(fresh_err(script), expected, "script: {script}");
-        }
+        each_line(data, |s, e| assert_eq!(fresh_err(s), e, "script: {s}"));
     }
-
     pub fn check_starts_lines(data: &str) {
-        for line in data.lines().filter(|l| !l.is_empty()) {
-            let (script, prefix) = line.split_once('|').unwrap();
-            let got = fresh(script);
-            assert!(got.starts_with(prefix), "script: {script}, got: {got}");
-        }
+        each_line(data, |s, p| {
+            let got = fresh(s);
+            assert!(got.starts_with(p), "script: {s}, got: {got}");
+        });
+    }
+    pub fn check_ev_lines(i: &mut Interp, data: &str) {
+        each_line(data, |s, e| assert_eq!(ev(i, s), e, "script: {s}"));
     }
 
-    pub fn check_ev_lines(i: &mut Interp, data: &str) {
-        for line in data.lines().filter(|l| !l.is_empty()) {
-            let (script, expected) = line.split_once('|').unwrap();
-            assert_eq!(ev(i, script), expected, "script: {script}");
-        }
+    macro_rules! file_tests {
+        (lines: $($n:ident => $f:literal;)*) => { $(
+            #[test] fn $n() {
+                $crate::interp::commands::list::test_helpers::check_lines(include_str!($f));
+            }
+        )* };
+        (err: $($n:ident => $f:literal;)*) => { $(
+            #[test] fn $n() {
+                $crate::interp::commands::list::test_helpers::check_err_lines(include_str!($f));
+            }
+        )* };
+        (ev: $($n:ident => $f:literal;)*) => { $(
+            #[test] fn $n() {
+                let mut i = $crate::interp::Interp::new();
+                $crate::interp::commands::list::test_helpers::check_ev_lines(&mut i, include_str!($f));
+            }
+        )* };
+        (starts: $($n:ident => $f:literal;)*) => { $(
+            #[test] fn $n() {
+                $crate::interp::commands::list::test_helpers::check_starts_lines(include_str!($f));
+            }
+        )* };
     }
+    pub(crate) use file_tests;
 
     macro_rules! eq_tests {
         ($($(#[$a:meta])* $n:ident : $s:expr => $e:expr;)*) => { $(
@@ -1832,11 +1842,20 @@ pub(crate) mod test_helpers {
         )* };
     }
     pub(crate) use err_starts_tests;
+
+    macro_rules! nonempty_err_tests {
+        ($($n:ident: $s:expr;)*) => { $(
+            #[test] fn $n() { assert!(!fresh_err($s).is_empty()); }
+        )* };
+    }
+    pub(crate) use nonempty_err_tests;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_helpers::{check_ev_lines, check_lines, ev, fresh, fresh_err};
+    use super::test_helpers::{
+        check_ev_lines, check_lines, ev, file_tests, fresh, fresh_err, nonempty_err_tests,
+    };
     use super::{concat_trim, parse_tcl_index};
     use crate::interp::Interp;
 
@@ -1865,26 +1884,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn index_plain_and_prefixed() {
-        check_index_cases("plain");
+    macro_rules! index_tests {
+        ($($n:ident: $($g:literal),*;)*) => { $(
+            #[test] fn $n() { $(check_index_cases($g);)* }
+        )* };
     }
-
-    #[test]
-    fn index_chains() {
-        check_index_cases("chains_ok");
-        check_index_cases("chains_bad");
-    }
-
-    #[test]
-    fn index_malformed_octal() {
-        check_index_cases("octal_ok");
-        check_index_cases("octal_bad");
-    }
-
-    #[test]
-    fn index_91_wide_and_bignum() {
-        check_index_cases("wide");
+    index_tests! {
+        index_plain_and_prefixed: "plain";
+        index_chains: "chains_ok", "chains_bad";
+        index_malformed_octal: "octal_ok", "octal_bad";
+        index_91_wide_and_bignum: "wide";
     }
 
     #[test]
@@ -1910,43 +1919,33 @@ mod tests {
         i
     }
 
-    #[cfg(feature = "ext")]
-    #[test]
-    fn test_lsubst_simple() {
-        let mut i = ext_interp();
-        assert_eq!(ev(&mut i, "lsubst {a b c}"), "a b c");
+    macro_rules! ext_lsubst_tests {
+        ($($n:ident: $setup:expr, $script:expr => $expected:expr;)*) => { $(
+            #[cfg(feature = "ext")]
+            #[test]
+            fn $n() {
+                let mut i = ext_interp();
+                if !$setup.is_empty() {
+                    i.eval($setup).unwrap();
+                }
+                assert_eq!(ev(&mut i, $script), $expected);
+            }
+        )* };
+    }
+    ext_lsubst_tests! {
+        test_lsubst_simple: "", "lsubst {a b c}" => "a b c";
+        test_lsubst_variable: "set x hello", "lsubst {$x world}" => "hello world";
+        test_lsubst_novariables: "set x hello", "lsubst -novariables {$x world}" => "{$x} world";
     }
 
-    #[cfg(feature = "ext")]
-    #[test]
-    fn test_lsubst_variable() {
-        let mut i = ext_interp();
-        i.eval("set x hello").unwrap();
-        assert_eq!(ev(&mut i, "lsubst {$x world}"), "hello world");
+    nonempty_err_tests! {
+        test_lsubst_no_args_error: "lsubst";
+        test_lsubst_bad_option: "lsubst -badopt {a b}";
     }
 
-    #[cfg(feature = "ext")]
-    #[test]
-    fn test_lsubst_novariables() {
-        let mut i = ext_interp();
-        i.eval("set x hello").unwrap();
-        assert_eq!(ev(&mut i, "lsubst -novariables {$x world}"), "{$x} world");
-    }
-
-    #[test]
-    fn test_lsubst_no_args_error() {
-        assert!(!fresh_err("lsubst").is_empty());
-    }
-
-    #[test]
-    fn test_lsubst_bad_option() {
-        assert!(!fresh_err("lsubst -badopt {a b}").is_empty());
-    }
-
-    #[test]
-    fn test_lseq_huge_is_lazy() {
-        check_lines(include_str!("data/list_lseq_lazy_cases.txt"));
-    }
+    file_tests!(lines:
+        test_lseq_huge_is_lazy => "data/list_lseq_lazy_cases.txt";
+    );
 
     /// lseq 恒产 arithseries 表示，消费族不 shimmer。
     #[test]
@@ -1974,17 +1973,12 @@ mod tests {
         );
     }
 
-    /// ARITH DOMAIN 抬升码 = 三元列表（lseq-4.21.4/4.21.5 钉形）。
-    #[test]
-    fn test_lseq_nan_errorcode_list_form() {
-        check_lines(include_str!("data/list_lseq_nan_cases.txt"));
-    }
-
-    #[test]
-    fn test_series_lazy_and_eager_paths_agree() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/list_series_lazy_cases.txt"));
-    }
+    file_tests!(lines:
+        test_lseq_nan_errorcode_list_form => "data/list_lseq_nan_cases.txt";
+    );
+    file_tests!(ev:
+        test_series_lazy_and_eager_paths_agree => "data/list_series_lazy_cases.txt";
+    );
 
     #[test]
     fn test_lazy_concat_insert_replace() {

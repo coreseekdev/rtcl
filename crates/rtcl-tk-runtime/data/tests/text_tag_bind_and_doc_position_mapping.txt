@@ -1,0 +1,42 @@
+run	text .b; .b insert 1.0 "hello world"; .b tag add link 1.0 1.5;             .b tag bind link <Button-1> {set ::hit [%W get 1.0 1.5]};             .b tag bind link <Double-Button-1> {set ::double 1};             .b tag bind link <ButtonRelease-1> {set ::release 1};             .b tag bind link <Enter> {set ::enter 1};             .b tag bind link <Leave> {set ::leave 1};             .b tag bind link <Motion> {set ::motion "%x,%y"}
+eq	.b tag bind link	<Button-1> <ButtonRelease-1> <Double-Button-1> <Enter> <Leave> <Motion>
+eq	.b tag bind link <Button-1>	set ::hit [%W get 1.0 1.5]
+call	text_tag_press	.b	2	10	5	1
+eq	set ::hit	hello
+eq	set ::release	1
+run	set ::hit none; set ::double 0
+call	text_tag_press	.b	8	80	5	1
+eq	set ::hit	none
+eq	set ::double	0
+call	text_tag_press	.b	2	10	5	2
+eq	set ::double	1
+run	.b tag bind link <Button-1> {}
+eq	.b tag bind link <Button-1>	
+# Crossing and motion bindings use the same tag ranges.
+run	set ::leave 0
+call	text_tag_hover	.b	2	12	7
+eq	set ::enter	1
+eq	set ::motion	12,7
+eq	set ::leave	0
+call	text_tag_hover	.b	8	80	7
+eq	set ::leave	1
+run	set ::enter 0; set ::leave 0
+call	text_tag_hover	.b	2	12	7
+eq	set ::enter	1
+call	text_tag_hover_out	.b
+eq	set ::leave	1
+call	text_tag_hover_out	.b
+eq	set ::leave	1
+call	doc_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	1	0
+call	doc_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	2	1
+call	doc_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	3	2
+call	doc_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	5	3
+call	doc_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	6	4
+call	text_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	0	1
+call	text_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	1	2
+call	text_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	3	5
+call	text_pos_eq	{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}	4	6
+# `text see` records a pending position for the rich renderer.
+run	.b see 1.2
+call	take_text_see_eq	.b	2
+call	take_text_see_eq	.b	-

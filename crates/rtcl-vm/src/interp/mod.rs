@@ -30,6 +30,22 @@ macro_rules! fn_block {
         $vis fn $name($($args)*) -> $ret $body
     )*};
 }
+
+/// Build a vector of expression pairs from compact data rows.
+macro_rules! pairs {
+    ($(($k:expr, $v:expr)),* $(,)?) => { vec![$(($k, $v)),*] };
+}
+
+/// Declare simple functions whose body is a single expression, one row each.
+macro_rules! expr_fns {
+    ($(
+        $(#[$meta:meta])*
+        $vis:vis fn $name:ident($($args:tt)*) -> $ret:ty = $body:expr;
+    )*) => {$(
+        $(#[$meta])*
+        $vis fn $name($($args)*) -> $ret { $body }
+    )*};
+}
 pub mod commands;
 // unicode 表已抽独立 crate（rtcl-regexp-spencer 双端共用同一份 Tcl
 // 分类/大小写表）——re-export 保持 crate::interp::unicode 路径不变。
@@ -74,7 +90,7 @@ pub(crate) mod tip280;
 pub(crate) mod vararena;
 
 // Re-export utilities so command modules can reach them via `super::super::glob_match`
-pub(crate) use util::{glob_match, split_array_ref};
+pub(crate) use util::glob_match;
 pub(crate) use varmap::VarMap;
 
 pub use vm_exec::{
@@ -342,17 +358,11 @@ pub(crate) struct CachedCmd {
 /// args slice while the call is synchronous and materializes owned
 /// `Value`s only when the frame has to outlive the Rust call (coroutine
 /// suspension).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Level0View {
     owned: Option<Vec<Value>>,
     ptr: *const Value,
     len: usize,
-}
-
-impl Default for Level0View {
-    short_ret_methods! {
-        fn default() -> Self { Self::new() }
-    }
 }
 
 impl Clone for Level0View {
@@ -369,13 +379,6 @@ impl Clone for Level0View {
 }
 
 impl Level0View {
-    pub(crate) fn new() -> Self {
-        Self {
-            owned: None,
-            ptr: std::ptr::null(),
-            len: 0,
-        }
-    }
     pub(crate) fn from_owned(v: Vec<Value>) -> Self {
         let len = v.len();
         Self {
@@ -428,8 +431,6 @@ impl Level0View {
     }
     short_ret_methods! {
         pub(crate) fn is_empty(&self) -> bool { self.len == 0 }
-        #[allow(dead_code)]
-        pub(crate) fn len(&self) -> usize { self.len }
         pub(crate) fn first(&self) -> Option<&Value> { self.as_slice().first() }
     }
 }
@@ -780,31 +781,28 @@ pub(crate) struct TopSlots {
     pub aliased: Vec<bool>,
 }
 
-/// The recursion/nesting limit a fresh interpreter starts with, sized
-/// for the stack the platform gives it. Exceeding it must be Tcl's
-/// catchable error, never a stack overflow (abort; on wasm a trap that
-/// leaves the instance unusable).
-///
-/// - **native: 1000** (tclsh's `recursionlimit`). 999 levels need about
-///   4MB whatever the shape — a plain call, an `apply` inside `catch`,
-///   recursion inside `switch`, all the heavy constructs nested — so the
-///   default 8MB main-thread stack carries a 2x margin. A thread with a
-///   smaller stack needs [`Interp::set_max_call_depth`] (about 5000 bytes
-///   a level).
-/// - **wasm32: 150.** The engine's stack is about 1MiB (V8 carries wasm
-///   frames on the JS stack) and a level costs 1.4KB (a plain call, which
-///   overflowed at 736) to 5.2KB (`apply` inside `catch`, which overflowed
-///   at 200; measured in Node 22). With 1000 every recursion overflowed
-///   the stack before the limit was reached.
-///
-/// A depth count cannot see how heavy each level is; a host that knows
-/// its stack can set the limit to match.
-fn default_max_call_depth() -> usize {
-    if cfg!(target_arch = "wasm32") {
-        150
-    } else {
-        1000
-    }
+expr_fns! {
+    /// The recursion/nesting limit a fresh interpreter starts with, sized
+    /// for the stack the platform gives it. Exceeding it must be Tcl's
+    /// catchable error, never a stack overflow (abort; on wasm a trap that
+    /// leaves the instance unusable).
+    ///
+    /// - **native: 1000** (tclsh's `recursionlimit`). 999 levels need about
+    ///   4MB whatever the shape — a plain call, an `apply` inside `catch`,
+    ///   recursion inside `switch`, all the heavy constructs nested — so the
+    ///   default 8MB main-thread stack carries a 2x margin. A thread with a
+    ///   smaller stack needs [`Interp::set_max_call_depth`] (about 5000 bytes
+    ///   a level).
+    /// - **wasm32: 150.** The engine's stack is about 1MiB (V8 carries wasm
+    ///   frames on the JS stack) and a level costs 1.4KB (a plain call, which
+    ///   overflowed at 736) to 5.2KB (`apply` inside `catch`, which overflowed
+    ///   at 200; measured in Node 22). With 1000 every recursion overflowed
+    ///   the stack before the limit was reached.
+    ///
+    /// A depth count cannot see how heavy each level is; a host that knows
+    /// its stack can set the limit to match.
+    fn default_max_call_depth() -> usize =
+        if cfg!(target_arch = "wasm32") { 150 } else { 1000 };
 }
 
 /// 当前栈地址探针（栈向下生长平台上即「栈深度」坐标）。
@@ -912,31 +910,27 @@ impl Interp {
         // specs/package.allium PackageRequireTcl* 族 + TODO T10-5）。
         // FxHashedMap 无 From<[_; N]>，构造后插入。
         #[cfg(feature = "package")]
-        interp.pkg.packages.extend(
-            [
-                ("Tcl", "9.1.0"),
-                ("tcl", "9.1.0"),
-                ("tcl::tommath", "9.1.0"),
-                ("TclOO", "1.3.1"),
-                ("tcl::oo", "1.3.1"),
-                ("tcl::zlib", "2.0.1"),
-            ]
-            .map(|(n, v)| (n.to_string(), v.to_string())),
-        );
+        for (n, v) in pairs! {
+            ("Tcl", "9.1.0"), ("tcl", "9.1.0"), ("tcl::tommath", "9.1.0"),
+            ("TclOO", "1.3.1"), ("tcl::oo", "1.3.1"), ("tcl::zlib", "2.0.1"),
+        } {
+            interp.pkg.packages.insert(n.to_string(), v.to_string());
+        }
         // tclOO.c TclOOInit 的 initScript（oo-0.9 机制映射）：
         // `package ifneeded TclOO/tcl::oo 1.3.1 {# Already present, OK?}`
         // ——`package versions tcl::oo` 列 1.3.1 的出处（Tcl/tcl::
         // tommath 等纯 provide 包 versions 为空的同形差异由此而来）。
         #[cfg(feature = "package")]
         for name in ["TclOO", "tcl::oo"] {
-            interp.pkg.packages_ifneeded.insert(
-                name.to_string(),
-                vec![(
-                    "1.3.1".to_string(),
-                    "# Already present, OK?".to_string(),
-                    None,
-                )],
+            let entry = (
+                "1.3.1".to_string(),
+                "# Already present, OK?".to_string(),
+                None,
             );
+            interp
+                .pkg
+                .packages_ifneeded
+                .insert(name.to_string(), vec![entry]);
         }
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
@@ -981,11 +975,15 @@ impl Interp {
     /// 函数无 panic 面）——返回 Err。[`Self::new`] 回落「仅内建、无
     /// 标准库」并把错误记入 [`Self::stdlib_load_error`]；
     /// [`Self::try_new`] 把错误上抛给宿主。
-    fn load_stdlib(&mut self) -> Result<(), String> {
+    fn with_prelude<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         self.in_rt_prelude = true;
-        let r = self.load_stdlib_inner();
+        let r = f(self);
         self.in_rt_prelude = false;
         r
+    }
+
+    fn load_stdlib(&mut self) -> Result<(), String> {
+        self.with_prelude(Self::load_stdlib_inner)
     }
 
     fn load_stdlib_inner(&mut self) -> Result<(), String> {
@@ -1077,16 +1075,13 @@ impl Interp {
         };
         let init = script("init.tcl")?;
         let hist = script("history.tcl")?;
-        let zipfs_procs = table
-            .get("zipfs_procs.tcl")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .or_else(|| {
-                // Override library dirs lack this embedded script.
-                let v = vendored_tcl_tree_shared();
-                v.get("zipfs_procs.tcl")
-                    .copied()
-                    .and_then(|b| std::str::from_utf8(b).ok())
-            });
+        let zipfs_procs = script("zipfs_procs.tcl").ok().or_else(|| {
+            // Override library dirs lack this embedded script.
+            vendored_tcl_tree_shared()
+                .get("zipfs_procs.tcl")
+                .copied()
+                .and_then(|b| std::str::from_utf8(b).ok())
+        });
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
@@ -1162,10 +1157,11 @@ impl Interp {
     pub fn load_ui(&mut self) -> crate::error::Result<()> {
         const UI_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"));
         // ui.tcl 同属预置层（见 in_rt_prelude 字段注）——同口径排除。
-        self.in_rt_prelude = true;
-        let r = self.eval(UI_TCL);
-        self.in_rt_prelude = false;
-        r.map(|_| ())
+        self.with_prelude(|this| this.eval(UI_TCL).map(|_| ()))
+    }
+
+    fn eval_layer(&mut self, script: &str) -> crate::error::Result<()> {
+        self.eval(script).map(|_| ())
     }
 
     /// 加载 http::* 词表层（数据通道的 wasm 客户端，docs/ROADMAP.md
@@ -1173,23 +1169,20 @@ impl Interp {
     /// fetch 实现；原生：暂无，本方法仅供 wasm 宿主显式调用）。同样
     /// 调用时才解析桥命令，注册可晚于加载。
     pub fn load_http(&mut self) -> crate::error::Result<()> {
-        const HTTP_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/http.tcl"));
-        self.eval(HTTP_TCL).map(|_| ())
+        self.eval_layer(include_str!(concat!(env!("OUT_DIR"), "/http.tcl")))
     }
 
     /// 加载 log::* 词表层（内存 ring 事件存储 + 查询管道，
     /// docs/ROADMAP.md §3 起步版）。纯 Tcl，原生与 wasm 都可用。
     pub fn load_log(&mut self) -> crate::error::Result<()> {
-        const LOG_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/log.tcl"));
-        self.eval(LOG_TCL).map(|_| ())
+        self.eval_layer(include_str!(concat!(env!("OUT_DIR"), "/log.tcl")))
     }
 
     /// 加载 rules::* 词表层（规则/告警引擎，docs/ROADMAP.md §3）。
     /// after 轮询驱动；wasm 主线程形态需要宿主心跳把到点的 after
     /// 事件泵出来（www/event-loop.js）。
     pub fn load_rules(&mut self) -> crate::error::Result<()> {
-        const RULES_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rules.tcl"));
-        self.eval(RULES_TCL).map(|_| ())
+        self.eval_layer(include_str!(concat!(env!("OUT_DIR"), "/rules.tcl")))
     }
 
     /// Give a freshly built child interpreter what it starts with from
@@ -1328,11 +1321,8 @@ impl Interp {
         check_literal: bool,
         inlines: impl FnOnce() -> bool,
     ) -> bool {
-        if self.current_ns_name() != "::" {
-            return false;
-        }
         let name = args.first().map(|v| v.as_str()).unwrap_or("");
-        if name != names[0] && name != names[1] {
+        if self.current_ns_name() != "::" || (name != names[0] && name != names[1]) {
             return false;
         }
         if check_literal && !self.word_is_plain_literal(0, name) {
@@ -1506,19 +1496,22 @@ impl Interp {
     /// 本检查（oracle RunLimitHandlers + Tcl_BackgroundException）。
     pub(crate) fn resource_limit_check(&mut self) -> crate::error::Result<()> {
         macro_rules! check_limit {
-            ($bit:expr, $due:expr, $over:expr, $fixed:expr, $code:expr, $msg:literal) => {
-                let due = $due;
-                if due && $over {
-                    self.resource_limits.exceeded |= $bit;
-                    crate::interp::commands::interp_cmd::run_limit_handlers(self, $bit);
-                    if $fixed {
-                        self.resource_limits.exceeded &= !$bit;
-                    } else if self.resource_limits.exceeded & $bit != 0 {
-                        crate::interp::commands::list::set_error_code(self, $code);
-                        return Err(crate::error::Error::runtime(
-                            $msg,
-                            crate::error::ErrorCode::Generic,
-                        ));
+            ($bit:expr, $gran:ident, $over:expr, $fixed:expr, $code:expr, $msg:literal) => {
+                if self.resource_limits.active & $bit != 0 {
+                    let g = self.resource_limits.$gran;
+                    let tick = self.resource_limits.ticker;
+                    if (g == 1 || tick % g == 0) && $over {
+                        self.resource_limits.exceeded |= $bit;
+                        crate::interp::commands::interp_cmd::run_limit_handlers(self, $bit);
+                        if $fixed {
+                            self.resource_limits.exceeded &= !$bit;
+                        } else if self.resource_limits.exceeded & $bit != 0 {
+                            crate::interp::commands::list::set_error_code(self, $code);
+                            return Err(crate::error::Error::runtime(
+                                $msg,
+                                crate::error::ErrorCode::Generic,
+                            ));
+                        }
                     }
                 }
             };
@@ -1526,31 +1519,23 @@ impl Interp {
         if self.resource_limits.active == 0 {
             return Ok(());
         }
-        if self.resource_limits.active & 1 != 0 {
-            let t = self.resource_limits.ticker;
-            let due = self.resource_limits.cmd_granularity == 1
-                || t % self.resource_limits.cmd_granularity == 0;
-            check_limit!(
-                1,
-                due,
-                self.resource_limits
-                    .cmd_value
-                    .is_some_and(|v| v < self.cmd_count),
-                self.resource_limits
-                    .cmd_value
-                    .is_some_and(|v| v >= self.cmd_count),
-                crate::interp::error_code::TCL_LIMIT_COMMANDS,
-                "command count limit exceeded"
-            );
-        }
+        check_limit!(
+            1,
+            cmd_granularity,
+            self.resource_limits
+                .cmd_value
+                .is_some_and(|v| v < self.cmd_count),
+            self.resource_limits
+                .cmd_value
+                .is_some_and(|v| v >= self.cmd_count),
+            crate::interp::error_code::TCL_LIMIT_COMMANDS,
+            "command count limit exceeded"
+        );
         if self.resource_limits.active & 2 != 0 {
-            let t = self.resource_limits.ticker;
-            let due = self.resource_limits.time_granularity == 1
-                || t % self.resource_limits.time_granularity == 0;
             let now = crate::interp::commands::interp_cmd::now_epoch_ms();
             check_limit!(
                 2,
-                due,
+                time_granularity,
                 self.resource_limits.time_moment_ms <= now,
                 self.resource_limits.time_moment_ms >= now,
                 crate::interp::error_code::TCL_LIMIT_TIME,
@@ -1610,14 +1595,11 @@ impl Interp {
     /// Whether any live execution frame or namespace-eval scope still
     /// refers to `qualified` (Tcl namespace activationCount > 0).
     pub(crate) fn ns_has_active_scope(&self, qualified: &str) -> bool {
-        for f in &self.frames {
-            if let Some(id) = f.ns {
-                if self.syms.borrow().get(id) == qualified {
-                    return true;
-                }
-            }
-        }
-        self.ns.ns_stack.iter().any(|s| s == qualified)
+        self.frames
+            .iter()
+            .filter_map(|f| f.ns)
+            .any(|id| self.syms.borrow().get(id) == qualified)
+            || self.ns.ns_stack.iter().any(|s| s == qualified)
     }
 
     /// Run deferred namespace teardowns whose last active scope exited.
@@ -1813,9 +1795,8 @@ impl Interp {
             .root()
             .get("tcl_platform")
             .and_then(|v| v.elements())
-            .map(|t| t.len())
-            .unwrap_or(0);
-        self.global_mark_array("tcl_platform", Some(n as u32));
+            .map_or(0, |t| t.len()) as u32;
+        self.global_mark_array("tcl_platform", Some(n));
         #[cfg(feature = "env")]
         self.global_mark_array("env", Some(env_elems as u32));
         self.arrays_env_only = true;
@@ -1915,14 +1896,13 @@ impl Interp {
     /// in the current namespace, if one was cached under the live
     /// command-table generation.  Two Fx hashes, zero allocations.
     pub(crate) fn cmd_cache_get(&self, name: &str) -> Option<ResolvedCmd> {
-        if self.syms.borrow().get(self.current_namespace) == "::" {
-            let cached = self.cmd_cache_root.get(name)?;
-            return (cached.gen == self.cmd.generation).then(|| cached.target.clone());
-        }
-        let inner = self
-            .cmd_cache
-            .get(self.syms.borrow().get(self.current_namespace))?;
-        let cached = inner.get(name)?;
+        let map = if self.syms.borrow().get(self.current_namespace) == "::" {
+            &self.cmd_cache_root
+        } else {
+            self.cmd_cache
+                .get(self.syms.borrow().get(self.current_namespace))?
+        };
+        let cached = map.get(name)?;
         (cached.gen == self.cmd.generation).then(|| cached.target.clone())
     }
 
@@ -1952,9 +1932,7 @@ impl Interp {
                 .insert(name.to_string(), entry)
                 .is_none()
         };
-        if inserted {
-            self.cmd_cache_len += 1;
-        }
+        self.cmd_cache_len += usize::from(inserted);
     }
 
     /// Clear every compile cache together and reset its byte counter.
@@ -2254,31 +2232,31 @@ mod tests {
         };
     }
 
-    macro_rules! eval_tests {
-        ($( $(#[$meta:meta])* fn $name:ident() = $script:expr => $want:expr );* $(;)?) => {$(
+    macro_rules! script_tests {
+        ($helper:ident; $( $(#[$meta:meta])* fn $name:ident() = $script:expr => $want:expr );* $(;)?) => {$(
             $(#[$meta])* #[test]
-            fn $name() { assert_eq!(ev($script), $want, "{}", $script); }
-        )*};
-    }
-
-    macro_rules! ext_tests {
-        ($( $(#[$meta:meta])* fn $name:ident() = $script:expr => $want:expr );* $(;)?) => {$(
-            $(#[$meta])* #[test]
-            fn $name() { assert_eq!(ev_ext($script), $want, "{}", $script); }
+            fn $name() { assert_eq!($helper($script), $want, "{}", $script); }
         )*};
     }
 
     // ---- A1 eval 步数预算 / 递归限制 ----
 
-    #[test]
-    fn step_budget_trips_on_runaway_while() {
-        assert!(budget_err(100, "set n 0; while {1} {incr n}").contains("step budget"));
+    macro_rules! budget_tests {
+        ($(fn $name:ident($max:expr) { $($script:expr),* $(,)? })*) => {$(
+            #[test]
+            fn $name() {
+                for script in [$($script),*] {
+                    assert!(budget_err($max, script).contains("step budget"), "{script}");
+                }
+            }
+        )*};
     }
 
-    #[test]
-    fn step_budget_trips_on_empty_body_while() {
-        for script in ["while {1} {}", "while {1} {continue}"] {
-            assert!(budget_err(100, script).contains("step budget"), "{script}");
+    budget_tests! {
+        fn step_budget_trips_on_runaway_while(100) { "set n 0; while {1} {incr n}" }
+        fn step_budget_trips_on_empty_body_while(100) { "while {1} {}", "while {1} {continue}" }
+        fn step_budget_covers_loops_that_dispatch_nothing(1000) {
+            "timerate {} 3600000", "::tcl::unsupported::assemble {label L; jump L}"
         }
     }
 
@@ -2288,28 +2266,15 @@ mod tests {
         assert!(interp.max_steps().is_none());
         interp.eval("set n 0; while {$n < 2000} {incr n}").unwrap();
         assert_eq!(interp.eval("set n").unwrap().as_str(), "2000");
-        // 武装即清零：上一段 2000+ 步不累计进下一段预算。
         interp.set_max_steps(Some(50));
         interp.eval("set m 0; while {$m < 10} {incr m}").unwrap();
         assert_eq!(interp.eval("set m").unwrap().as_str(), "10");
     }
 
     #[test]
-    fn step_budget_covers_loops_that_dispatch_nothing() {
-        for script in [
-            "timerate {} 3600000",
-            "::tcl::unsupported::assemble {label L; jump L}",
-        ] {
-            assert!(budget_err(1000, script).contains("step budget"), "{script}");
-        }
-    }
-
-    #[test]
     fn recursion_limit_counts_tcl_levels_only() {
-        assert_eq!(
-            ev(include_str!("../../data/tests/recursion_limit_levels.tcl")),
-            "1 {too many nested evaluations (infinite loop?)} 9"
-        );
+        let out = ev(include_str!("../../data/tests/recursion_limit_levels.tcl"));
+        assert_eq!(out, "1 {too many nested evaluations (infinite loop?)} 9");
     }
 
     #[test]
@@ -2319,10 +2284,8 @@ mod tests {
         parent.set_stack_budget(6 * 1024 * 1024);
         let mut child = Interp::new();
         child.inherit_from(&parent);
-        assert_eq!(
-            (child.max_call_depth(), child.limits.gauge_budget),
-            (77, parent.limits.gauge_budget)
-        );
+        let got = (child.max_call_depth(), child.limits.gauge_budget);
+        assert_eq!(got, (77, parent.limits.gauge_budget));
     }
 
     #[test]
@@ -2330,23 +2293,17 @@ mod tests {
         let mut interp = Interp::new();
         assert_eq!(interp.max_call_depth(), default_max_call_depth());
         interp.set_max_call_depth(20);
-        assert_eq!(
-            interp
-                .eval("proc f {n} {f $n}; f 1")
-                .unwrap_err()
-                .to_string(),
-            "too many nested evaluations (infinite loop?)"
-        );
-        assert_eq!(
-            interp
-                .eval("catch {f 1} m; set ::errorCode")
-                .unwrap()
-                .as_str(),
-            "TCL LIMIT STACK"
-        );
+        let err = interp
+            .eval("proc f {n} {f $n}; f 1")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "too many nested evaluations (infinite loop?)");
+        let code = interp.eval("catch {f 1} m; set ::errorCode").unwrap();
+        assert_eq!(code.as_str(), "TCL LIMIT STACK");
         interp.set_max_call_depth(0);
         assert_eq!(interp.max_call_depth(), 1, "a limit is never zero");
     }
+
     #[test]
     fn step_budget_catches_proc_bodies_and_recursion() {
         let script =
@@ -2361,7 +2318,7 @@ mod tests {
 
     // ---- Basic evaluation / tailcall / stdlib ----
 
-    eval_tests! {
+    script_tests! { ev;
         fn test_tailcall_factorial() = include_str!("../../data/tests/tailcall_factorial.tcl") => "3628800";
         fn test_tailcall_deep_no_overflow() = include_str!("../../data/tests/tailcall_countdown.tcl") => "done";
         fn test_tailcall_mutual_recursion() = include_str!("../../data/tests/tailcall_mutual.tcl") => "1";
@@ -2383,11 +2340,9 @@ mod tests {
     #[test]
     fn test_pkgconfig_surface() {
         assert_eq!(ev("llength [::tcl::pkgconfig list]"), "18");
-        let exe = std::env::current_exe().ok();
-        let bindir = exe
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(|d| d.to_string_lossy().into_owned())
+        let bindir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "/usr/bin".to_string());
         assert_eq!(ev("::tcl::pkgconfig get bindir,install"), bindir);
         assert_eq!(
@@ -2412,7 +2367,7 @@ mod tests {
         );
     }
 
-    eval_tests! {
+    script_tests! { ev;
         fn test_set_var() = "set x 42" => "42";
         fn test_expr() = "expr 1 + 2" => "3";
         fn test_while() = "set i 0; while {$i < 5} { incr i }; set i" => "5";
@@ -2430,7 +2385,7 @@ mod tests {
 
     // ---- stdlib extensions ----
 
-    ext_tests! {
+    script_tests! { ev_ext;
         #[cfg(feature = "ext")]
         fn test_stdlib_function() = "function hello" => "hello";
         #[cfg(feature = "ext")]

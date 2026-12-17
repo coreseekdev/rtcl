@@ -1,0 +1,8 @@
+run	button .b -text X; set ::log {};\n             bind Button <Button-1> {lappend ::log class};\n             bind all <Button-1> {lappend ::log all}
+run	bind .b <Button-1> {lappend ::log widget}
+run	event generate .b <Button-1>
+eq	set ::log	widget class all
+run	set ::log {}; bind .b <Button-1> {lappend ::log widget; break}
+run	event generate .b <Button-1>
+eq	set ::log	widget
+call	run_binding_true	.b	<Button-1>

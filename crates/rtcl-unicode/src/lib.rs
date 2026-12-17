@@ -110,50 +110,56 @@ fn is_tcl_space_extra(c: char) -> bool {
         '\u{85}' | '\u{180E}' | '\u{200B}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}'
     )
 }
-/// Any letter (Lu Ll Lt Lm Lo): `string is alpha`, `[[:alpha:]]`.
-pub fn is_alpha(c: char) -> bool {
-    in_ranges(L, c)
+macro_rules! range_pred {
+    ($( $(#[$meta:meta])* $name:ident => $table:ident ),* $(,)?) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(c: char) -> bool {
+                in_ranges($table, c)
+            }
+        )*
+    };
 }
-/// An uppercase letter (Lu): Tcl's `string is upper`.  tclsh 8.6.17 的
-/// 分类 = Unicode 通用类别 Lu 本身（不含 Rust `char::is_uppercase` 的
-/// Other_Uppercase 扩集——Roman numerals Ⅷ U+2167、circled letters 等
-/// Nl/So 成员 tclsh 全部为 0，probe4 钉形）。
-pub fn is_lu(c: char) -> bool {
-    in_ranges(LU, c)
+macro_rules! union_pred {
+    ($( $(#[$meta:meta])* $name:ident => [$($table:ident),+] ),* $(,)?) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(c: char) -> bool {
+                $(in_ranges($table, c))||+
+            }
+        )*
+    };
 }
-/// A lowercase letter (Ll): Tcl's `string is lower`, `[[:lower:]]`.
-pub fn is_ll(c: char) -> bool {
-    in_ranges(LL, c)
-}
-/// A titlecase letter (Lt): the digraph/title forms U+01C5, U+01F2, ...; Tcl's
-/// case modes give them neither an upper nor a lower delta of their own.
-pub fn is_lt(c: char) -> bool {
-    in_ranges(LT, c)
-}
-/// A decimal digit (Nd): `string is digit`, `\\d`, `[[:digit:]]`.
-pub fn is_digit(c: char) -> bool {
-    in_ranges(ND, c)
-}
-/// tclsh 8.6.17 `string is digit` 的实际集：**手工滞后的 Nd 旧表**
-/// （Tcl 8.x 的 unidata 手写分段）——完整 Nd 减去 Unicode 10+ 新增段
-/// （mathematical bold U+1D7CE、Adlam U+1E950 等全 0；probe6/
-/// utf_char_classes 钉形：devanagari ९ = 1 而 𝟘 = 0）。regexp 的
-/// \d/[[:digit:]] 是另一张表（完整 Nd，re:digit 行），勿混用。
-pub fn is_digit_classic(c: char) -> bool {
-    in_ranges(DIGIT_CLASSIC, c)
-}
-/// A letter or decimal digit: `string is alnum`, `[[:alnum:]]`.
-pub fn is_alnum(c: char) -> bool {
-    in_ranges(L, c) || in_ranges(ND, c)
-}
-/// A word character (letters + Nd + Pc): `\\w`, `[[:word:]]`, \\y word
-/// boundaries (WORD_BITS).
-pub fn is_word(c: char) -> bool {
-    in_ranges(L, c) || in_ranges(ND, c) || in_ranges(PC, c)
-}
-/// Punctuation (Pc Pd Ps Pe Pi Pf Po): `string is punct`, `[[:punct:]]`.
-pub fn is_punct(c: char) -> bool {
-    in_ranges(P, c)
+range_pred!(
+    /// Any letter (Lu Ll Lt Lm Lo): `string is alpha`, `[[:alpha:]]`.
+    is_alpha => L,
+    /// An uppercase letter (Lu): Tcl's `string is upper`.
+    is_lu => LU,
+    /// A lowercase letter (Ll): Tcl's `string is lower`, `[[:lower:]]`.
+    is_ll => LL,
+    /// A titlecase letter (Lt): Tcl's case modes give them no own delta.
+    is_lt => LT,
+    /// A decimal digit (Nd): `string is digit`, `\\d`, `[[:digit:]]`.
+    is_digit => ND,
+    /// tclsh 8.6.17 `string is digit` classic digit table.
+    is_digit_classic => DIGIT_CLASSIC,
+    /// Punctuation (Pc Pd Ps Pe Pi Pf Po): `string is punct`, `[[:punct:]]`.
+    is_punct => P,
+);
+union_pred!(
+    /// A letter or decimal digit: `string is alnum`, `[[:alnum:]]`.
+    is_alnum => [L, ND],
+    /// A word character (letters + Nd + Pc): `\\w`, `[[:word:]]`.
+    is_word => [L, ND, PC],
+    /// A visible character (GRAPH_BITS): `string is graph`, `[[:graph:]]`.
+    is_graph => [L, M, N, P, S],
+    /// Printable per `string is print`: graph plus the Z* separators.
+    is_print => [L, M, N, P, S, Z],
+);
+/// Printable per the regexp class `[[:print:]]`: graph, Z*, and Tcl's extra
+/// space-list characters.
+pub fn is_print_re(c: char) -> bool {
+    is_graph(c) || in_ranges(Z, c) || is_tcl_space_extra(c)
 }
 /// Tcl's whitespace: ASCII space/\\t-\\r, the Z* separators, plus the explicit
 /// Tcl_UniCharIsSpace list. `string is space`, `\\s`, `[[:space:]]`.
@@ -166,21 +172,6 @@ pub fn is_space(c: char) -> bool {
 /// A control or format character (Cc | Cf): `string is control`, `[[:cntrl:]]`.
 pub fn is_control(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}') || in_ranges(CF, c)
-}
-/// A visible character (GRAPH_BITS): `string is graph`, `[[:graph:]]`.
-/// Everything but Cc, Cf, Cs, Co, separators and unassigned code points.
-pub fn is_graph(c: char) -> bool {
-    in_ranges(L, c) || in_ranges(M, c) || in_ranges(N, c) || in_ranges(P, c) || in_ranges(S, c)
-}
-/// Printable per `string is print`: graph plus the Z* separators.
-pub fn is_print(c: char) -> bool {
-    is_graph(c) || in_ranges(Z, c)
-}
-/// Printable per the regexp class `[[:print:]]`: graph, Z*, and Tcl's extra
-/// space-list characters (U+0085 U+180E U+200B U+2060 U+FEFF count here even
-/// though they are Cf; ASCII tabs do not).
-pub fn is_print_re(c: char) -> bool {
-    is_graph(c) || in_ranges(Z, c) || is_tcl_space_extra(c)
 }
 /// A space or tab: `[[:blank:]]` (ASCII only, per tclsh).
 pub fn is_blank(c: char) -> bool {

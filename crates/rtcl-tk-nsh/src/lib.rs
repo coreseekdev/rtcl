@@ -85,6 +85,21 @@ struct WysiwygEntry {
     editor_ref: ComponentRef<RichEditor>,
 }
 
+macro_rules! flat_button {
+    ($px:expr, $py:expr, $radius:expr) => {
+        nsh_base::button()
+            .px(px($px))
+            .py(px($py))
+            .rounded(px($radius))
+    };
+}
+
+macro_rules! clone_paths {
+    ($src:expr => $($name:ident),+ $(,)?) => {
+        $(let $name = $src.to_string();)+
+    };
+}
+
 fn notify_backend() {
     REVISION.with(|r| {
         if let Some(rev) = *r.borrow() {
@@ -290,6 +305,31 @@ fn pump_native_events() -> bool {
     pumped
 }
 
+/// Iterate the GTK main context until `ready` answers or the deadline.
+#[cfg(target_os = "linux")]
+fn pump_until(ready: impl Fn() -> bool) {
+    let context = gtk4::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while !ready() && std::time::Instant::now() < deadline {
+        context.iteration(true);
+    }
+}
+
+/// Show a GTK alert and wait for the chosen button index.
+#[cfg(target_os = "linux")]
+fn choose_alert(dialog: &gtk4::AlertDialog) -> Option<i32> {
+    let answer = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
+    let picked = answer.clone();
+    let parent = gtk_parent_window();
+    dialog.choose(
+        parent.as_ref(),
+        None::<&gtk4::gio::Cancellable>,
+        move |result| picked.set(Some(result.unwrap_or(-1))),
+    );
+    pump_until(|| answer.get().is_some());
+    answer.get()
+}
+
 /// `tk_dialog` as a GTK alert with the app's buttons, blocking until the
 /// user chooses (or the dialog closes: the default button).
 #[cfg(target_os = "linux")]
@@ -310,23 +350,7 @@ fn dialog_gtk(request: &rtcl_tk_runtime::DialogRequest) -> Option<usize> {
         .buttons(request.buttons.clone())
         .default_button(request.default as i32)
         .build();
-    let picked: std::rc::Rc<std::cell::Cell<Option<i32>>> =
-        std::rc::Rc::new(std::cell::Cell::new(None));
-    let done = picked.clone();
-    let parent = gtk_parent_window();
-    dialog.choose(
-        parent.as_ref(),
-        None::<&gtk4::gio::Cancellable>,
-        move |result| {
-            done.set(Some(result.unwrap_or(-1)));
-        },
-    );
-    let context = gtk4::glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while picked.get().is_none() && std::time::Instant::now() < deadline {
-        context.iteration(true);
-    }
-    match picked.get() {
+    match choose_alert(&dialog) {
         Some(index) if index >= 0 && (index as usize) < request.buttons.len() => {
             Some(index as usize)
         }
@@ -369,15 +393,7 @@ fn color_dialog_gtk(request: &rtcl_tk_runtime::ColorDialogRequest) -> Option<Str
             *done.borrow_mut() = Some(value);
         },
     );
-    let context = gtk4::glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        let answered = picked.borrow().is_some();
-        if answered || std::time::Instant::now() >= deadline {
-            break;
-        }
-        context.iteration(true);
-    }
+    pump_until(|| picked.borrow().is_some());
     let answer = picked.borrow_mut().take();
     answer.flatten()
 }
@@ -497,15 +513,7 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
             );
         }
     }
-    let context = gtk4::glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        let answered = picked.borrow().is_some();
-        if answered || std::time::Instant::now() >= deadline {
-            break;
-        }
-        context.iteration(true);
-    }
+    pump_until(|| picked.borrow().is_some());
     let answer = picked.borrow_mut().take();
     answer
 }
@@ -566,22 +574,7 @@ fn message_box_gtk(request: &rtcl_tk_runtime::MessageBoxRequest) -> String {
         builder = builder.cancel_button(cancel_index);
     }
     let dialog = builder.build();
-    let answer = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
-    let picked = answer.clone();
-    let parent = gtk_parent_window();
-    dialog.choose(
-        parent.as_ref(),
-        None::<&gtk4::gio::Cancellable>,
-        move |result| {
-            picked.set(Some(result.unwrap_or(-1)));
-        },
-    );
-    let context = gtk4::glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while answer.get().is_none() && std::time::Instant::now() < deadline {
-        context.iteration(true);
-    }
-    match answer.get() {
+    match choose_alert(&dialog) {
         Some(index) if index >= 0 && (index as usize) < buttons.len() => {
             buttons[index as usize].to_string()
         }
@@ -646,7 +639,7 @@ pub fn TkView() -> impl IntoElement {
             let _revision = revision.get();
             match rtcl_tk_runtime::snapshot_active() {
                 Some(tree) => {
-                    let mut column = view().flex_col().w_full().gap_2();
+                    let mut column = col().w_full().gap_2();
                     let native = native_menu_platform();
                     let bar = rtcl_tk_runtime::menu_bar();
                     if is_desktop() {
@@ -764,6 +757,14 @@ fn effective(tree: &TkTree, path: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn option_f32(tree: &TkTree, path: &str, name: &str, default: f32) -> f32 {
+    option(tree, path, name).parse().unwrap_or(default)
+}
+
+fn option_usize(tree: &TkTree, path: &str, name: &str, default: usize) -> usize {
+    option(tree, path, name).parse().unwrap_or(default)
+}
+
 fn is_disabled(tree: &TkTree, path: &str) -> bool {
     option(tree, path, "-state") == "disabled"
 }
@@ -853,6 +854,10 @@ fn canvas_wheel(path: &str, e: &WheelEvent) {
         -(e.delta.y.0 as f64),
         tk_state(&e.modifiers),
     );
+}
+
+fn tk_wheel(path: &str, e: &WheelEvent) {
+    canvas_wheel(path, e);
 }
 
 fn canvas_move_xy(path: &str, e: &MouseEvent) {
@@ -1462,6 +1467,32 @@ fn wysiwyg_session_from_doc(path: &str, json: &str) -> Option<(EditorSession, St
     Some((session, text))
 }
 
+fn insert_color_mark(
+    marks: &mut BTreeMap<String, nsh_core::element::Style>,
+    kind: &str,
+    value: &str,
+    background: bool,
+) {
+    if let Some(color) = parse_color(value) {
+        marks.insert(
+            format!("textStyle[{kind}={value}]"),
+            color_style(color, background),
+        );
+    }
+}
+
+fn insert_font_mark(marks: &mut BTreeMap<String, nsh_core::element::Style>, spec: &str) {
+    if let Some((_family, size, bold)) = rtcl_tk_runtime::resolve_font(spec) {
+        marks.insert(
+            format!("textStyle[fontSize={size}px]"),
+            font_size_style((size * 1.3333) as f32),
+        );
+        if bold {
+            marks.insert("bold".to_string(), bold_style());
+        }
+    }
+}
+
 fn collect_doc_marks(
     value: &serde_json::Value,
     marks: &mut BTreeMap<String, nsh_core::element::Style>,
@@ -1480,28 +1511,14 @@ fn collect_doc_marks(
                     if kind == "textStyle" {
                         let attrs = mark.get("attrs").and_then(|v| v.as_object());
                         let Some(attrs) = attrs else { continue };
-                        if let Some(color) = attrs
-                            .get("color")
-                            .and_then(|v| v.as_str())
-                            .filter(|c| !c.is_empty())
-                        {
-                            if let Some(parsed) = parse_color(color) {
-                                marks.insert(
-                                    format!("textStyle[color={color}]"),
-                                    color_style(parsed, false),
-                                );
+                        if let Some(color) = attrs.get("color").and_then(|v| v.as_str()) {
+                            if !color.is_empty() {
+                                insert_color_mark(marks, "color", color, false);
                             }
                         }
-                        if let Some(color) = attrs
-                            .get("backgroundColor")
-                            .and_then(|v| v.as_str())
-                            .filter(|c| !c.is_empty())
-                        {
-                            if let Some(parsed) = parse_color(color) {
-                                marks.insert(
-                                    format!("textStyle[backgroundColor={color}]"),
-                                    color_style(parsed, true),
-                                );
+                        if let Some(color) = attrs.get("backgroundColor").and_then(|v| v.as_str()) {
+                            if !color.is_empty() {
+                                insert_color_mark(marks, "backgroundColor", color, true);
                             }
                         }
                         if let Some(size) = attrs.get("fontSize").and_then(|v| v.as_str()) {
@@ -1536,31 +1553,13 @@ fn wysiwyg_styles(tags: &[rtcl_tk_runtime::TextTagView]) -> RichEditorStyles {
     let mut marks = BTreeMap::new();
     for tag in tags {
         if let Some(value) = tag.options.get("-foreground") {
-            if let Some(color) = parse_color(value) {
-                marks.insert(
-                    format!("textStyle[color={value}]"),
-                    color_style(color, false),
-                );
-            }
+            insert_color_mark(&mut marks, "color", value, false);
         }
         if let Some(value) = tag.options.get("-background") {
-            if let Some(color) = parse_color(value) {
-                marks.insert(
-                    format!("textStyle[backgroundColor={value}]"),
-                    color_style(color, true),
-                );
-            }
+            insert_color_mark(&mut marks, "backgroundColor", value, true);
         }
         if let Some(value) = tag.options.get("-font") {
-            if let Some((_family, size, bold)) = rtcl_tk_runtime::resolve_font(value) {
-                marks.insert(
-                    format!("textStyle[fontSize={size}px]"),
-                    font_size_style((size * 1.3333) as f32),
-                );
-                if bold {
-                    marks.insert("bold".to_string(), bold_style());
-                }
-            }
+            insert_font_mark(&mut marks, value);
         }
     }
     let mut styles = RichEditorStyles::default();
@@ -1639,16 +1638,8 @@ fn render_wysiwyg(tree: &TkTree, path: &str, tags: &[rtcl_tk_runtime::TextTagVie
     }
     let change_path = path.to_string();
     let change_session = session.clone();
-    let wheel_path = path.to_string();
-    let motion_path = path.to_string();
-    let press_path = path.to_string();
-    let selection_path = path.to_string();
-    let hover_path = path.to_string();
-    let hover_out_path = path.to_string();
-    let height = option(tree, path, "-height")
-        .parse::<f32>()
-        .unwrap_or(10.0)
-        .clamp(3.0, 40.0);
+    clone_paths!(path => wheel_path, motion_path, press_path, selection_path, hover_path, hover_out_path);
+    let height = option_f32(tree, path, "-height", 10.0).clamp(3.0, 40.0);
     view()
         .w_full()
         .h(px(height * 18.0 + 8.0))
@@ -1788,10 +1779,7 @@ fn render_rich_text(
         }
         block = block.child(span);
     }
-    let height = option(tree, path, "-height")
-        .parse::<f32>()
-        .unwrap_or(24.0)
-        .clamp(1.0, 40.0);
+    let height = option_f32(tree, path, "-height", 24.0).clamp(1.0, 40.0);
     let mut container = view().w_full().h(px(height * 18.0 + 8.0)).p(px(4.0));
     if let Some(bg) = option_color(tree, path, "-background") {
         container = container.bg(bg);
@@ -1916,6 +1904,14 @@ fn font_of(tree: &TkTree, path: &str) -> (Option<SharedString>, f32, bool) {
     }
 }
 
+fn row() -> View {
+    view().flex_row().items_center()
+}
+
+fn col() -> View {
+    view().flex_col()
+}
+
 fn text_style(content: impl IntoReactive<SharedString>, size: f32, color: AdaptiveColor) -> Text {
     text(content).text_size(px(size)).text_color(color)
 }
@@ -2005,10 +2001,7 @@ fn render_menu_bar(menu_path: &str) -> AnyElement {
         let path = menu_path.to_string();
         let submenu = item.options.get("-menu").cloned();
         bar = bar.child(
-            nsh_base::button()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
+            flat_button!(8.0, 3.0, 4.0)
                 .child(text_style(label, 13.0, FG))
                 .on_press(move |_: &()| match &submenu {
                     Some(sub) if !sub.is_empty() => rtcl_tk_runtime::toggle_menu(sub),
@@ -2064,29 +2057,12 @@ fn render_menu_dropdown(menu_path: &str) -> AnyElement {
             continue;
         }
         let label = item.options.get("-label").cloned().unwrap_or_default();
-        let var = item.options.get("-variable").cloned().unwrap_or_default();
-        let on = item
-            .options
-            .get("-onvalue")
-            .cloned()
-            .unwrap_or_else(|| "1".to_string());
-        let value = item.options.get("-value").cloned().unwrap_or_default();
+        let checked = rtcl_tk_runtime::menu_item_checked(menu_path, i);
         let mark = match item.kind.as_str() {
-            "checkbutton" => {
-                if rtcl_tk_runtime::var_value(&var).is_some_and(|v| v == on) {
-                    "☑ "
-                } else {
-                    "☐ "
-                }
-            }
-            "radiobutton" => {
-                if rtcl_tk_runtime::var_value(&var).is_some_and(|v| v == value) {
-                    "◉ "
-                } else {
-                    "○ "
-                }
-            }
-            "cascade" => "",
+            "checkbutton" if checked => "☑ ",
+            "checkbutton" => "☐ ",
+            "radiobutton" if checked => "◉ ",
+            "radiobutton" => "○ ",
             _ => "",
         };
         let suffix = if item.kind == "cascade" { " ▸" } else { "" };
@@ -2147,7 +2123,7 @@ fn render_children(tree: &TkTree, path: &str) -> AnyElement {
     // Pack children flow in order; consecutive left/right children share
     // a row, with the right-hand ones pushed to its end (a listbox and its
     // scrollbar, for instance).
-    let mut container = view().flex_col().gap_2();
+    let mut container = col().gap_2();
     let mut placed = Vec::new();
     let mut i = 0;
     while i < node.children.len() {
@@ -2191,7 +2167,7 @@ fn render_children(tree: &TkTree, path: &str) -> AnyElement {
                 }
                 i += 1;
             }
-            let mut row = view().flex_row().items_center().gap_2().w_full();
+            let mut row = row().gap_2().w_full();
             for c in lefts {
                 row = row.child(render_packed(tree, c, true));
             }
@@ -2317,10 +2293,10 @@ fn render_grid(tree: &TkTree, path: &str) -> AnyElement {
                 .push((child.as_str(), g.column));
         }
     }
-    let mut container = view().flex_col().gap_2();
+    let mut container = col().gap_2();
     for (row_index, mut cells) in rows {
         cells.sort_by_key(|(_, column)| *column);
-        let mut row = view().flex_row().items_center().gap_2().w_full();
+        let mut row = row().gap_2().w_full();
         let row_weight = rtcl_tk_runtime::grid_weight(path, row_index, true);
         if row_weight > 0 {
             row = row.flex_grow(row_weight as f32);
@@ -2348,14 +2324,10 @@ fn render_entry_input(tree: &TkTree, path: &str, spinbox: bool) -> AnyElement {
     let show = option(tree, path.as_str(), "-show").to_string();
     let disabled = is_disabled(tree, path.as_str());
     let readonly = option(tree, path.as_str(), "-state") == "readonly";
-    let change_path = path.clone();
-    let submit_path = path.clone();
-    let key_path = path.clone();
-    let paste_path = path.clone();
-    let press_path = path.clone();
-    let focus_path = path.clone();
-    let focus_in_path = path.clone();
-    let wheel_path = path.clone();
+    clone_paths!(
+        path => change_path, submit_path, key_path, paste_path, press_path, focus_path,
+        focus_in_path, wheel_path
+    );
     let input = nsh_base::input()
         .value(rtcl_tk_runtime::entry_value(&path))
         .auto_focus(rtcl_tk_runtime::focused(&path))
@@ -2392,14 +2364,7 @@ fn render_entry_input(tree: &TkTree, path: &str, spinbox: bool) -> AnyElement {
         .on_focus(move |_: &()| {
             rtcl_tk_runtime::focus_widget(&focus_in_path);
         })
-        .on_wheel(move |e: &WheelEvent| {
-            rtcl_tk_runtime::wheel_event(
-                &wheel_path,
-                -(e.delta.x.0 as f64),
-                -(e.delta.y.0 as f64),
-                tk_state(&e.modifiers),
-            );
-        });
+        .on_wheel(wheel_handler(wheel_path, tk_wheel));
     layout_events!(input, path).into_element()
 }
 
@@ -2537,10 +2502,7 @@ fn render_menubutton(tree: &TkTree, path: &str) -> AnyElement {
     let disabled = is_disabled(tree, path);
     let menu_path = option(tree, path, "-menu").to_string();
     let press_path = path.to_string();
-    let trigger = nsh_base::button()
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(4.0))
+    let trigger = flat_button!(8.0, 3.0, 4.0)
         .border_1()
         .border_color(BORDER)
         .bg(LIGHT_BG)
@@ -2684,10 +2646,7 @@ fn render_toplevel_window(
                 })
                 .child(text_style(window.title.clone(), 13.0, FG))
                 .child(
-                    nsh_base::button()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(3.0))
+                    flat_button!(6.0, 1.0, 3.0)
                         .accessibility_label("Close window")
                         .child(text("\u{2715}").text_size(px(11.0)).text_color(INDICATOR))
                         .on_press(move |_: &()| {
@@ -2777,10 +2736,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .grid
                     .as_ref()
                     .is_some_and(|g| g.sticky.left && g.sticky.right);
-            let mut button = nsh_base::button()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
+            let mut button = flat_button!(12.0, 6.0, 6.0)
                 .border_1()
                 .border_color(BORDER)
                 .bg(option_color(tree, path.as_str(), "-background").unwrap_or(BTN_BG))
@@ -2822,11 +2778,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .into_element()
         }
         WidgetKind::Spinbox => {
-            let press_path = path.to_string();
-            let up_path = path.to_string();
-            let down_path = path.to_string();
-            let focus_up = path.to_string();
-            let focus_down = path.to_string();
+            clone_paths!(path => press_path, up_path, down_path, focus_up, focus_down);
             let disabled = is_disabled(tree, path);
             let mut input = view()
                 .flex_1()
@@ -2959,10 +2911,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .parse::<f64>()
                 .unwrap_or(1.0);
             let disabled = is_disabled(tree, path.as_str());
-            let change_path = path.clone();
-            let press_path = path.clone();
-            let layout_path = path.clone();
-            let mut row = view().flex_row().items_center().gap_2();
+            clone_paths!(path => change_path, press_path);
+            let mut row = row().gap_2();
             if !option(tree, path.as_str(), "-label").is_empty() {
                 row = row.child(text(option(tree, path.as_str(), "-label").to_string()));
             }
@@ -2977,19 +2927,13 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .indicator_style(|s| s.h(px(4.0)).bg(BORDER))
                 .range_style(|s| s.h(px(4.0)).bg(ACCENT))
                 .thumb_style(|s| s.size(px(14.0)).rounded_full().bg(ACCENT))
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
                 .on_press_start(move |_: &()| {
                     rtcl_tk_runtime::widget_press(&press_path, 0.0, 0.0, 1);
                 })
                 .on_change(move |v: &SliderValue| {
                     rtcl_tk_runtime::scale_changed(&change_path, v.start());
                 });
+            let slider = layout_hook!(slider, path);
             row = row.child(pointer_events!(slider, path));
             row = row.child(text(format_number(value)).text_size(px(12.0)));
             row.into_element()
@@ -3001,10 +2945,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             }
             let path = path.to_string();
             let disabled = is_disabled(tree, path.as_str());
-            let change_path = path.clone();
-            let press_path = path.clone();
-            let focus_path = path.clone();
-            let wheel_path = path.clone();
+            clone_paths!(path => change_path, press_path, focus_path, wheel_path);
             // `text see index` scrolls the native multiline input to the
             // line (element ref's ScrollTo, delivered next frame after
             // the view mounts).
@@ -3044,23 +2985,13 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     );
                     rtcl_tk_runtime::focus_widget(&focus_path);
                 })
-                .on_wheel(move |e: &WheelEvent| {
-                    rtcl_tk_runtime::wheel_event(
-                        &wheel_path,
-                        -(e.delta.x.0 as f64),
-                        -(e.delta.y.0 as f64),
-                        tk_state(&e.modifiers),
-                    );
-                })
+                .on_wheel(wheel_handler(wheel_path, tk_wheel))
                 .element_ref(&input_ref);
             pointer_events!(input, path).into_element()
         }
         WidgetKind::Listbox => {
             let (items, selected) = rtcl_tk_runtime::list_items(path);
-            let rows = option(tree, path, "-height")
-                .parse::<usize>()
-                .unwrap_or(10)
-                .max(1);
+            let rows = option_usize(tree, path, "-height", 10).max(1);
             let total = items.len();
             let start = if total > rows {
                 ((rtcl_tk_runtime::widget_scroll_fraction(path) * total as f64).round() as usize)
@@ -3070,12 +3001,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             };
             let viewport_height = rows as f32 * 28.0 + 8.0;
             let content_height = (total as f32 * 28.0).max(viewport_height);
-            let mut list = view()
-                .flex_col()
-                .w_full()
-                .gap_1()
-                .p(px(3.0))
-                .h(px(content_height));
+            let mut list = col().w_full().gap_1().p(px(3.0)).h(px(content_height));
             let text_color = option_color(tree, path, "-foreground").unwrap_or(FG);
             let select_bg = option_color(tree, path, "-selectbackground").unwrap_or(SELECT_BG);
             let select_fg = option_color(tree, path, "-selectforeground").unwrap_or(FG);
@@ -3083,16 +3009,13 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let selected = selected.contains(&i);
                 let prefix = if selected { "▶ " } else { "   " };
                 // Per-row `itemconfigure` colours win over the widget's.
-                let item_bg = rtcl_tk_runtime::listbox_item_option(path, i, "-background")
-                    .and_then(|value| parse_color(&value));
-                let item_fg = rtcl_tk_runtime::listbox_item_option(path, i, "-foreground")
-                    .and_then(|value| parse_color(&value));
-                let item_select_bg =
-                    rtcl_tk_runtime::listbox_item_option(path, i, "-selectbackground")
-                        .and_then(|value| parse_color(&value));
-                let item_select_fg =
-                    rtcl_tk_runtime::listbox_item_option(path, i, "-selectforeground")
-                        .and_then(|value| parse_color(&value));
+                let item_color = |name: &str| {
+                    rtcl_tk_runtime::listbox_item_option(path, i, name)
+                        .and_then(|value| parse_color(&value))
+                };
+                let (item_bg, item_fg) = (item_color("-background"), item_color("-foreground"));
+                let item_select_bg = item_color("-selectbackground");
+                let item_select_fg = item_color("-selectforeground");
                 let row_path = path.to_string();
                 list = list.child(
                     nsh_base::button()
@@ -3196,7 +3119,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         .bg(MUTED),
                 );
             let mut bar = if horizontal {
-                view().flex_row().items_center().gap_1()
+                row().gap_1()
             } else {
                 view().flex_col().items_center().gap_1()
             };
@@ -3244,7 +3167,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
         WidgetKind::Notebook => {
             let pages = node.children.clone();
             let selected = rtcl_tk_runtime::notebook_selected(path);
-            let mut tabs = view().flex_row().items_center().gap_1().w_full();
+            let mut tabs = row().gap_1().w_full();
             for (i, page) in pages.iter().enumerate() {
                 let label = tree
                     .get(page)
@@ -3253,10 +3176,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let notebook = path.to_string();
                 let tab_path = path.to_string();
                 tabs = tabs.child(
-                    nsh_base::button()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
+                    flat_button!(10.0, 4.0, 5.0)
                         .bg(if i == selected { ACCENT } else { TRACK })
                         .child(
                             text(label)
@@ -3271,7 +3191,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         }),
                 );
             }
-            let mut column = view().flex_col().gap_2().w_full().child(tabs);
+            let mut column = col().gap_2().w_full().child(tabs);
             // Keep every page mounted and hide the inactive ones: re-mounting
             // the selected page on a switch loses its native widgets on GTK.
             for (i, page) in pages.iter().enumerate() {
@@ -3290,9 +3210,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             let open = rtcl_tk_runtime::open_combobox().as_deref() == Some(path.as_str());
             let disabled = is_disabled(tree, path.as_str());
             let readonly = option(tree, path.as_str(), "-state") == "readonly";
-            let change_path = path.clone();
-            let toggle_path = path.clone();
-            let press_path = path.clone();
+            clone_paths!(path => change_path, toggle_path, press_path);
             let row = view()
                 .flex_row()
                 .justify_start()
@@ -3310,10 +3228,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     ),
                 )
                 .child(
-                    nsh_base::button()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(5.0))
+                    flat_button!(8.0, 5.0, 5.0)
                         .border_1()
                         .border_color(BORDER)
                         .bg(BTN_BG)
@@ -3325,7 +3240,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         }),
                 );
             let row = pointer_events!(row, path);
-            let mut column = view().flex_col().items_start().w_full().gap_1().child(row);
+            let mut column = col().items_start().w_full().gap_1().child(row);
             if open {
                 let mut list = view()
                     .flex_col()
@@ -3356,14 +3271,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             layout_hook!(column, path).into_element()
         }
         WidgetKind::Canvas => {
-            let width = option(tree, path, "-width")
-                .parse::<f32>()
-                .unwrap_or(378.0)
-                .max(1.0);
-            let height = option(tree, path, "-height")
-                .parse::<f32>()
-                .unwrap_or(265.0)
-                .max(1.0);
+            let width = option_f32(tree, path, "-width", 378.0).max(1.0);
+            let height = option_f32(tree, path, "-height", 265.0).max(1.0);
             let Some(model) = rtcl_tk_runtime::canvas_snapshot(path) else {
                 return view().into_element();
             };
@@ -3652,20 +3561,15 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                             // the item nor the widget names a font.  Set on
                             // every text item: the painter's font, like its
                             // dash state, persists across items.
-                            let css_font = item
-                                .options
-                                .get("-font")
-                                .cloned()
-                                .filter(|spec| !spec.is_empty())
-                                .unwrap_or(widget_font);
-                            let css_font = if css_font.is_empty() {
+                            let spec = item.options.get("-font").cloned().unwrap_or(widget_font);
+                            let spec = if spec.is_empty() {
                                 // Tk's canvas default (Helvetica 12) when
                                 // neither the item nor the widget names one.
-                                canvas_item_font("Helvetica -12")
+                                "Helvetica -12".to_string()
                             } else {
-                                canvas_item_font(&css_font)
+                                spec
                             };
-                            if let Some(css) = css_font {
+                            if let Some(css) = canvas_item_font(&spec) {
                                 painter = painter.font(&css);
                             }
                             let (align, baseline) = canvas_text_anchor(anchor);
@@ -3749,14 +3653,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             layout_hook!(container, path).child(canvas).into_element()
         }
         WidgetKind::Chart => {
-            let width = option(tree, path, "-width")
-                .parse::<f32>()
-                .unwrap_or(300.0)
-                .max(40.0);
-            let height = option(tree, path, "-height")
-                .parse::<f32>()
-                .unwrap_or(160.0)
-                .max(40.0);
+            let width = option_f32(tree, path, "-width", 300.0).max(40.0);
+            let height = option_f32(tree, path, "-height", 160.0).max(40.0);
             let values = rtcl_core::value::Value::from_str(option(tree, path, "-values"))
                 .as_list()
                 .map(|list| {
@@ -3907,10 +3805,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             let mut order = Vec::new();
             collect_treeview_rows(&tv, None, 0, &mut order);
             let total = order.len();
-            let rows = option(tree, path, "-height")
-                .parse::<usize>()
-                .unwrap_or(10)
-                .max(1);
+            let rows = option_usize(tree, path, "-height", 10).max(1);
             let start = if total > rows {
                 ((rtcl_tk_runtime::widget_scroll_fraction(path) * total as f64).round() as usize)
                     .min(total - rows)

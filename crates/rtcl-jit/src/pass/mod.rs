@@ -95,6 +95,21 @@ pub fn stack_effect(op: &rtcl_ir::opcode::OpCode) -> (u32, u32) {
         .unwrap_or((0, 0))
 }
 
+/// [`stack_effect`] with the ByteCode-resolved foreach `ngroups` effect.
+pub(crate) fn stack_effect_code(code: &ByteCode, op: &rtcl_ir::opcode::OpCode) -> (u32, u32) {
+    use rtcl_ir::opcode::OpCode as O;
+    match op {
+        O::ForeachStart { info, .. } => (
+            code.foreach_info(*info)
+                .map(|f| f.groups.len() as u32)
+                .unwrap_or(0),
+            0,
+        ),
+        O::ForeachEnd => (0, 1),
+        other => stack_effect(other),
+    }
+}
+
 /// Nanopass L0 → L3 (without final single-unit Wasm assembly).
 /// Shared by single-unit `pass::run` and multi-unit `bundle::compile_*`.
 pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3), Unsupported> {

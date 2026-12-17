@@ -1,0 +1,27 @@
+test_oo_object_create_destroy	e	set r [list [oo::object create foo]]; foo destroy; lappend r [info commands foo]; set r	::foo {}
+test_oo_object_create_destroy	e	oo::object new	::oo::Obj20
+test_oo_9_1_bootstrap_objects	e	list [info object creationid ::oo::configuresupport::readableproperties] [info object creationid ::oo::configuresupport::writableproperties] [info object creationid ::oo::configuresupport::objreadableproperties] [info object creationid ::oo::configuresupport::objwritableproperties]	11 12 13 14
+test_oo_9_1_bootstrap_objects	e	list [info object creationid oo::singleton] [info object creationid oo::SingletonInstance] [info object creationid oo::abstract] [info object creationid oo::configuresupport::configurable] [info object creationid oo::configurable]	15 16 17 18 19
+test_oo_9_1_bootstrap_objects	e	list [info class superclasses oo::singleton] [info class superclasses oo::SingletonInstance] [info class superclasses oo::abstract] [info class superclasses oo::configurable] [info class superclasses oo::configuresupport::configurable]	::oo::class ::oo::object ::oo::class ::oo::class ::oo::object
+test_oo_9_1_bootstrap_objects	e	llength [info class instances oo::Slot]	11
+test_oo_9_1_bootstrap_objects	e	oo::singleton create S {}; expr {[S new] eq [S new]}	1
+test_oo_9_1_bootstrap_objects	r	oo::abstract create A {}; A create x	unknown method "create": must be destroy
+test_oo_9_1_classvariable	e	oo::class create Counted {variable number; constructor {} {classvariable count; set number [incr count]}; method report {} {classvariable count; list $number $count}}; set a [Counted new]; set b [Counted new]; list [$a report] [$b report]	{1 2} {2 2}
+test_oo_9_1_properties	e	oo::configurable create K {property a -kind readable; property b -kind writable; property c -kind readwrite}; list [info class properties K] [info class properties K -readable] [info class properties K -writable]	{-a -c} {-a -c} {-b -c}
+test_oo_9_1_properties	e	oo::configurable create C {property p}; C create c; set w [c configure -p 1]; list $w [c configure -p] [c configure]	{} 1 {-p 1}
+test_oo_9_1_properties	e	oo::configurable create Q {property p}; Q create q; catch {q configure -q 1} m; set m	bad property "-q": must be -p
+test_oo_9_1_properties	e	oo::configurable create G {property x -get {return 9} -set {set ::setv $value}}; G create g; list [g configure -x] [g configure -x 5] $::setv	9 {} 5
+test_oo_9_1_properties	r	oo::class create P {property x}	invalid command name "property"
+test_oo_class_methods_and_inheritance	e	oo::class create A {method m {a b} {return "$a-$b"}}; A create i; i m x y	x-y
+test_oo_class_methods_and_inheritance	r	oo::class create A {method m {a b} {}}; A create i; i m x	wrong # args: should be "i m a b"
+test_oo_class_methods_and_inheritance	r	oo::class create A {method pub {} {return 1}; method priv {} {return 2}}; A create i; i nosuch	unknown method "nosuch": must be destroy, priv or pub
+test_oo_inheritance_and_mixin	e	oo::class create B {method bm {} {return bm}}; oo::class create D {superclass B; method dm {} {return dm}}; D create i; list [i bm] [i dm]	bm dm
+test_oo_inheritance_and_mixin	e	oo::class create M {method mm {} {return mm}}; oo::class create C {mixin M; method cc {} {return cc}}; C create i; list [i mm] [i cc]	mm cc
+test_oo_inheritance_and_mixin	e	oo::class create M {method who {} {return mixin}}; oo::class create S {method who {} {return class}}; oo::class create U {superclass S; mixin M}; U create i; i who	mixin
+test_oo_next_and_self	e	oo::class create A {method m {} {return A}}; oo::class create N {superclass A; method m {} {return "N<[next]>"}}; N create i; i m	N<A>
+test_oo_next_and_self	e	oo::class create A {method m {} {return [self object]}}; A create obj; obj m	::obj
+test_oo_copy_and_destroy_cascade	e	oo::class create C {method t {} {return [self object]}}; C create a; oo::copy a b; b t	::b
+test_oo_copy_and_destroy_cascade	e	oo::class create B {}; oo::class create D {superclass B}; D create di; B destroy; list [info commands D] [info commands di]	{} {}
+test_oo_copy_and_destroy_cascade	r	oo::copy	wrong # args: should be "oo::copy sourceName ?targetName? ?targetNamespace?"
+test_oo_variable_linking	e	oo::class create V {variable x; constructor {} {set x 5}; method get {} {return $x}}; V create v; v get	5
+test_oo_variable_linking	r	oo::class create W {variable wx; method get {} {return $wx}}; W create w; w get	can't read "wx": no such variable

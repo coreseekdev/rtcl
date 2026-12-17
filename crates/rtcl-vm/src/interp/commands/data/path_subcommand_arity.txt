@@ -1,0 +1,13 @@
+aliases	2	2	2	
+bgerror	0	3	2	?cmdPrefix?
+debug	0	4	2	?-frame ?bool??
+eval	3	*	2	arg ?arg ...
+expose	3	4	2	hiddenCmdName ?cmdName?
+hide	3	4	2	cmdName ?hiddenCmdName?
+hidden	2	2	2	
+invokehidden	3	*	2	?-namespace ns? ?-global? ?--? cmd ?arg ..?
+issafe	2	2	2	
+limit	3	*	2	limitType ?-option value ...?
+marktrusted	2	2	2	
+recursionlimit	0	3	2	?newlimit?
+set	3	4	3	varName ?value?

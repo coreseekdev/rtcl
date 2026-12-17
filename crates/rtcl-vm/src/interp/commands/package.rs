@@ -26,6 +26,8 @@ use super::compat::{bail, err, fail, prefix_hit};
 use super::list::set_error_code;
 use crate::interp::error_code as ec;
 
+use super::fpmath::row_fns;
+
 /// 错误词面 `option ?arg ...?`（tclPkg.c:1090 Tcl_WrongNumArgs）。
 const USAGE_OPTIONS: &str = "option ?arg ...?";
 
@@ -45,46 +47,38 @@ const PKG_SUBCMDS: &[&str] = &[
     "vsatisfies",
 ];
 
-/// Wrong-args error with the current argument count.
-fn wa(args: &[Value], name: &str, min: usize, usage: &str) -> Error {
-    Error::wrong_args_with_usage(name, min, args.len(), usage)
+// Wrong-args error with the current argument count.
+row_fns! {
+    fn wa(args: &[Value], name: &str, min: usize, usage: &str) -> Error { Error::wrong_args_with_usage(name, min, args.len(), usage) }
 }
 
-/// Requirement split point: `+` disables the range dash.
-fn req_dash(req: &str) -> Option<usize> {
-    if req.contains('+') {
-        None
-    } else {
-        req.find('-')
-    }
+fn pkg_fail(interp: &mut Interp, code: &str, msg: String, kind: ErrorCode) -> Result<Value> {
+    set_error_code(interp, code);
+    Err(Error::runtime(msg, kind))
+}
+
+// Requirement split point: `+` disables the range dash.
+row_fns! {
+    fn req_dash(req: &str) -> Option<usize> { if req.contains('+') { None } else { req.find('-') } }
 }
 
 pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(wa(args, "package", 2, USAGE_OPTIONS));
     }
-
-    // ensemble 子命令解析：exact 优先 + 唯一前缀（oracle 钉形：
-    // `package v` → ambiguous option "v": must be files, forget, …）。
-    fn option_list() -> String {
-        let mut names: Vec<&str> = PKG_SUBCMDS.to_vec();
-        names.sort_unstable();
-        super::compat::render_choices(&names)
-    }
-    let subcmd_raw = args[1].as_str();
-    let subcmd: &str = match prefix_hit(PKG_SUBCMDS, subcmd_raw) {
-        (Some(one), _) => one,
-        (None, count) => {
-            let kind = if count > 1 { "ambiguous" } else { "bad" };
-            set_error_code(interp, &ec::lookup_index_option(subcmd_raw));
-            bail!(
-                InvalidOp,
-                "{} option \"{}\": must be {}",
+    let raw = args[1].as_str();
+    let (subcmd, count) = prefix_hit(PKG_SUBCMDS, raw);
+    let Some(subcmd) = subcmd else {
+        set_error_code(interp, &ec::lookup_index_option(raw));
+        let kind = if count > 1 { "ambiguous" } else { "bad" };
+        return Err(Error::runtime(
+            format!(
+                "{} option \"{raw}\": must be {}",
                 kind,
-                subcmd_raw,
-                option_list()
-            );
-        }
+                super::compat::render_choices(PKG_SUBCMDS)
+            ),
+            ErrorCode::InvalidOp,
+        ));
     };
     match subcmd {
         "provide" => pkg_provide(interp, args),
@@ -105,289 +99,171 @@ pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── 版本内部表示（tclPkg.c CheckVersionAndConvert）────────────────
 
-/// 版本语法 + 内部表示：`.` → 0 段、`a` → -2、`b` → -1、`+` 截断解析；
-/// 规则（TIP 268）：首字符须数字；其余仅数字/`.`/`a`/`b`；a/b 至多一个；
-/// a/b 与 `.` 不相邻（前后皆禁）；不得以 `.`/`a`/`b` 结尾。返回
-/// (段表, stable 旗标)。None = 语法错。
-pub(crate) fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
-    let b = s.as_bytes();
-    let mut segs: Vec<i64> = Vec::new();
-    let mut has_unstable = false;
-    if b.is_empty() || !b[0].is_ascii_digit() {
-        return None;
-    }
-    let mut cur: i64 = (b[0] - b'0') as i64;
-    let mut prev = b[0];
-    let mut i = 1;
-    while i < b.len() && b[i] != b'+' {
-        let c = b[i];
-        let bad = !c.is_ascii_digit()
-            && ((c != b'.' && c != b'a' && c != b'b')
-                || (has_unstable && (c == b'a' || c == b'b'))
-                || ((prev == b'a' || prev == b'b' || prev == b'.') && c == b'.')
-                || ((c == b'a' || c == b'b' || c == b'.') && prev == b'.'));
-        if bad {
-            return None;
-        }
-        if c == b'a' || c == b'b' {
-            has_unstable = true;
-        }
-        match c {
-            b'.' => {
-                segs.push(cur);
-                segs.push(0);
-                cur = 0;
-            }
-            b'a' => {
-                segs.push(cur);
-                segs.push(-2);
-                cur = 0;
-            }
-            b'b' => {
-                segs.push(cur);
-                segs.push(-1);
-                cur = 0;
-            }
-            d => cur = cur * 10 + (d - b'0') as i64,
-        }
-        prev = c;
-        i += 1;
-    }
-    if prev != b'.' && prev != b'a' && prev != b'b' {
-        segs.push(cur);
-        Some((segs, !has_unstable))
-    } else {
-        None
-    }
+// 版本语法 + 内部表示：`.` → 0 段、`a` → -2、`b` → -1、`+` 截断解析；
+// 规则（TIP 268）：首字符须数字；其余仅数字/`.`/`a`/`b`；a/b 至多一个；
+// a/b 与 `.` 不相邻（前后皆禁）；不得以 `.`/`a`/`b` 结尾。返回
+// (段表, stable 旗标)。None = 语法错。
+row_fns! {
+    fn version_sep(c: u8) -> i64 { if c == b'.' { 0 } else if c == b'a' { -2 } else { -1 } }
 }
 
-/// `expected version number but got "…"`（tclPkg.c:1746 出口；errorCode
-/// 由调用方以 [`version_code`] 置 TCL VALUE VERSION）。
-fn version_error(s: &str) -> Error {
-    Error::runtime(
-        format!("expected version number but got \"{s}\""),
-        ErrorCode::Generic,
-    )
+pub(crate) fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
+    let b = s.as_bytes();
+    let first = *b.first().filter(|c| c.is_ascii_digit())?;
+    let (mut segs, mut unstable) = (Vec::new(), false);
+    let (mut cur, mut prev) = ((first - b'0') as i64, first);
+    for &c in &b[1..] {
+        if c == b'+' {
+            break;
+        }
+        if c.is_ascii_digit() {
+            cur = cur * 10 + (c - b'0') as i64;
+        } else if matches!(c, b'.' | b'a' | b'b') {
+            if prev == b'.' || (c == b'.' && matches!(prev, b'a' | b'b')) || (c != b'.' && unstable)
+            {
+                return None;
+            }
+            unstable |= c != b'.';
+            segs.extend([cur, version_sep(c)]);
+            cur = 0;
+        } else {
+            return None;
+        }
+        prev = c;
+    }
+    if matches!(prev, b'.' | b'a' | b'b') {
+        return None;
+    }
+    segs.push(cur);
+    Some((segs, !unstable))
+}
+
+// `expected version number but got "…"`（tclPkg.c:1746 出口；errorCode
+// 由调用方以 [`version_code`] 置 TCL VALUE VERSION）。
+row_fns! {
+    fn version_error(s: &str) -> Error { Error::runtime(format!("expected version number but got \"{s}\""), ErrorCode::Generic) }
+    fn ver_error(interp: &mut Interp, s: &str) -> Error { set_error_code(interp, ec::TCL_VALUE_VERSION); version_error(s) }
 }
 
 /// 语法检查 + 错误码落账（tclPkg.c 每个 CheckVersionAndConvert 调用点
 /// 均为「错即返回」——errorCode TCL VALUE VERSION）。
 fn ver_check(interp: &mut Interp, s: &str) -> Result<(Vec<i64>, bool)> {
-    match check_version(s) {
-        Some(v) => Ok(v),
-        None => {
-            set_error_code(interp, ec::TCL_VALUE_VERSION);
-            Err(version_error(s))
-        }
-    }
+    check_version(s).ok_or_else(|| ver_error(interp, s))
 }
 
 /// tclPkg.c CompareVersions：段逐对比较。缺段 = 空 token（数值 0、
 /// 非负）；符号捷径（负 vs 非负立断）；双负先比绝对值再翻转符号；
 /// `is_major` 仅首段差时为真（每次成功匹配后即清零）。返回 (-1|0|1, major)。
 fn compare_versions(v1: &[i64], v2: &[i64]) -> (i32, bool) {
-    let mut this_is_major = true;
-    let (mut i, mut j) = (0usize, 0usize);
-    loop {
-        let a = v1.get(i).copied().unwrap_or(0);
-        let b = v2.get(j).copied().unwrap_or(0);
-        let (neg_a, neg_b) = (a < 0, b < 0);
-        if neg_a != neg_b {
-            return (if neg_a { -1 } else { 1 }, this_is_major);
+    let n = v1.len().max(v2.len());
+    for i in 0..n {
+        let (a, b) = (
+            v1.get(i).copied().unwrap_or(0),
+            v2.get(i).copied().unwrap_or(0),
+        );
+        if a != b {
+            return (if a < b { -1 } else { 1 }, i == 0);
         }
-        let res = match (a.abs().cmp(&b.abs()), neg_a) {
-            (std::cmp::Ordering::Equal, _) => 0,
-            (std::cmp::Ordering::Less, false) | (std::cmp::Ordering::Greater, true) => -1,
-            _ => 1,
-        };
-        if res != 0 {
-            return (res, this_is_major);
-        }
-        // 相等 → 前进（C：s1 未尽则进 s1；s1 尽而 s2 亦尽 = 全等）。
-        let a_more = i < v1.len();
-        let b_more = j < v2.len();
-        if !a_more && !b_more {
-            return (0, this_is_major);
-        }
-        if a_more {
-            i += 1;
-        }
-        if b_more {
-            j += 1;
-        }
-        this_is_major = false;
     }
+    (0, n == 0)
 }
 
 /// tclPkg.c CheckRequirement：requirement 语法
 /// `version | version-version | version-`；含 `+` 一律按简单版本；
 /// 首段后再现 `-` → `expected versionMin-versionMax but got "…"`。
-fn check_requirement(req: &str) -> Option<()> {
-    let dash = req_dash(req);
-    match dash {
-        None => check_version(req).map(|_| ()),
-        Some(d) => {
-            if req[d + 1..].contains('-') {
-                return None;
-            }
-            check_version(&req[..d])?;
-            let max_s = &req[d + 1..];
-            if !max_s.is_empty() {
-                check_version(max_s)?;
-            }
-            Some(())
-        }
-    }
-}
-
-/// requirement 语法检查 + 错误码落账（单 version 错 → TCL VALUE
-/// VERSION；双 `-` → TCL VALUE VERSIONRANGE）。错误词报**失败的半段**
-/// （C: CheckRequirement 对 min/max 各自过 CheckVersionAndConvert——
-/// `3.2-x.y` 报 "x.y"，package-4.55/4.56 钉形）。
 fn req_check(interp: &mut Interp, req: &str) -> Result<()> {
-    if check_requirement(req).is_some() {
-        return Ok(());
-    }
-    let dash = req_dash(req);
-    let e = match dash {
-        Some(d) if req[d + 1..].contains('-') => Error::runtime(
+    let Some(d) = req_dash(req) else {
+        return ver_check(interp, req).map(|_| ());
+    };
+    if req[d + 1..].contains('-') {
+        set_error_code(interp, "TCL VALUE VERSIONRANGE");
+        return Err(Error::runtime(
             format!("expected versionMin-versionMax but got \"{req}\""),
             ErrorCode::Generic,
-        ),
-        Some(d) => {
-            // 恰一个 `-`：min/max 各自版本语法检查，报坏的那半
-            // （max 空段不检查——`V-` 合法）。
-            let min_s = &req[..d];
-            let max_s = &req[d + 1..];
-            let bad = if check_version(min_s).is_none() {
-                min_s
-            } else if !max_s.is_empty() && check_version(max_s).is_none() {
-                max_s
-            } else {
-                req
-            };
-            version_error(bad)
-        }
-        None => version_error(req),
-    };
-    let code = match dash {
-        Some(d) if req[d + 1..].contains('-') => "TCL VALUE VERSIONRANGE",
-        _ => "TCL VALUE VERSION",
-    };
-    set_error_code(interp, code);
-    Err(e)
+        ));
+    }
+    let (min_s, max_s) = (&req[..d], &req[d + 1..]);
+    if check_version(min_s).is_none() {
+        return Err(ver_error(interp, min_s));
+    }
+    if !max_s.is_empty() && check_version(max_s).is_none() {
+        return Err(ver_error(interp, max_s));
+    }
+    Ok(())
 }
 
-/// tclPkg.c RequirementSatisfied（前提：req 已过语法检查）。
+// tclPkg.c RequirementSatisfied（前提：req 已过语法检查）。
+row_fns! {
+    fn version_a0(mut v: Vec<i64>) -> Vec<i64> { v.push(-2); v }
+}
+
 fn requirement_satisfied(have: &[i64], req: &str) -> bool {
-    let dash = req_dash(req);
-    match dash {
-        None => {
-            // 简单版本：补 a0（-2 段）后比较——同值或（大于且非主段差）
-            // 才算满足（`2.3` 对 `3.1` 不满足、对 `2.4` 满足）。
-            let Some((mut reqi, _)) = check_version(req) else {
-                return false;
-            };
-            reqi.push(-2);
-            let (res, is_major) = compare_versions(have, &reqi);
-            res == 0 || (res == 1 && !is_major)
-        }
-        Some(d) => {
-            let min_s = &req[..d];
-            let max_s = &req[d + 1..];
-            if max_s.is_empty() {
-                // `V-`：min 补 a0 后 have >= min。
-                let Some((mut min, _)) = check_version(min_s) else {
-                    return false;
-                };
-                min.push(-2);
-                compare_versions(have, &min).0 >= 0
-            } else {
-                let (Some((min, _)), Some((max, _))) = (check_version(min_s), check_version(max_s))
-                else {
-                    return false;
-                };
-                if compare_versions(&min, &max).0 == 0 {
-                    // min == max 内部等值 → 精确等值（不补 a0）。
-                    compare_versions(&min, have).0 == 0
-                } else {
-                    let mut minx = min;
-                    minx.push(-2);
-                    let mut maxx = max;
-                    maxx.push(-2);
-                    compare_versions(&minx, have).0 <= 0 && compare_versions(have, &maxx).0 < 0
-                }
-            }
-        }
+    let Some(d) = req_dash(req) else {
+        let Some(reqi) = check_version(req).map(|(v, _)| version_a0(v)) else {
+            return false;
+        };
+        let (res, is_major) = compare_versions(have, &reqi);
+        return res == 0 || (res == 1 && !is_major);
+    };
+    let (min_s, max_s) = (&req[..d], &req[d + 1..]);
+    if max_s.is_empty() {
+        return check_version(min_s)
+            .is_some_and(|(v, _)| compare_versions(have, &version_a0(v)).0 >= 0);
     }
+    let (Some((min, _)), Some((max, _))) = (check_version(min_s), check_version(max_s)) else {
+        return false;
+    };
+    if compare_versions(&min, &max).0 == 0 {
+        return compare_versions(&min, have).0 == 0;
+    }
+    compare_versions(&version_a0(min), have).0 <= 0
+        && compare_versions(have, &version_a0(max)).0 < 0
 }
 
-/// tclPkg.c SomeRequirementSatisfied：任一 requirement 满足即真。
-fn some_requirement_satisfied(have: &[i64], reqs: &[String]) -> bool {
-    reqs.iter().any(|r| requirement_satisfied(have, r))
+// tclPkg.c SomeRequirementSatisfied：任一 requirement 满足即真。
+row_fns! {
+    fn some_requirement_satisfied(have: &[i64], reqs: &[String]) -> bool { reqs.iter().any(|r| requirement_satisfied(have, r)) }
 }
 
-/// tclPkg.c AddRequirementsToResult：`exactly V`（奇长、中点 `-`、
-/// 两半字节等值）或原文。逐字节按 C 的 byte-length 语义。
-fn requirements_to_result(reqs: &[String]) -> String {
-    let mut s = String::new();
-    for v in reqs {
-        let vb = v.as_bytes();
-        let len = vb.len();
-        let exact_form =
-            (len & 0x1) != 0 && vb[len / 2] == b'-' && &vb[..len / 2] == &vb[len / 2 + 1..];
-        if exact_form {
-            s.push_str(" exactly ");
-            s.push_str(&v[len / 2 + 1..]);
-        } else {
-            s.push(' ');
-            s.push_str(v);
-        }
-    }
-    s
-}
-
-/// tclPkg.c AddRequirementsToDString：unknown 处理器的实参尾
-/// （有 requirement 逐个传，无 requirement 传字面 `0-`）。
-fn unknown_handler_args(name: &str, reqs: &[String]) -> Vec<String> {
-    let mut w = vec![name.to_string()];
-    if reqs.is_empty() {
-        w.push("0-".to_string());
-    } else {
-        w.extend(reqs.iter().cloned());
-    }
-    w
+// tclPkg.c AddRequirementsToResult：`exactly V`（奇长、中点 `-`、
+// 两半字节等值）或原文。逐字节按 C 的 byte-length 语义。
+row_fns! {
+    fn requirements_to_result(reqs: &[String]) -> String { reqs.iter().map(|v| { let vb = v.as_bytes(); let len = vb.len(); if (len & 1) != 0 && vb[len / 2] == b'-' && &vb[..len / 2] == &vb[len / 2 + 1..] { format!(" exactly {}", &v[len / 2 + 1..]) } else { format!(" {v}") } }).collect() }
 }
 
 // ── require 流水线（tclPkg.c PkgRequireCore 族）──────────────────
 
-/// `package require ?-exact? package ?requirement ...?`
-fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    const USAGE: &str = "?-exact? package ?requirement ...?";
-    if args.len() < 3 {
-        return Err(wa(args, "package require", 3, USAGE));
+const REQUIRE_USAGE: &str = "?-exact? package ?requirement ...?";
+
+fn parse_require_args(
+    interp: &mut Interp,
+    args: &[Value],
+    cmd: &str,
+) -> Result<(String, Vec<String>)> {
+    if args.len() < 3 || (args[2].as_str() == "-exact" && args.len() != 5) {
+        return Err(wa(args, cmd, 3, REQUIRE_USAGE));
     }
-    let argv2 = args[2].as_str();
-    let name: String;
-    let reqs: Vec<String>;
-    if argv2 == "-exact" {
-        // -exact 形：词数严格 = 5（name + 恰一个版本），多/少即
-        // wrong # args（tclPkg.c:1335）。
-        if args.len() != 5 {
-            return Err(wa(args, "package require", 3, USAGE));
-        }
+    if args[2].as_str() == "-exact" {
         let version = args[4].as_str();
         ver_check(interp, version)?;
-        name = args[3].as_str().to_string();
-        // 新式 requirement：`V-V`（tclPkg.c:1349）。
-        reqs = vec![format!("{version}-{version}")];
-    } else {
-        name = argv2.to_string();
-        for r in &args[3..] {
-            req_check(interp, r.as_str())?;
-        }
-        reqs = args[3..].iter().map(|v| v.as_str().to_string()).collect();
+        return Ok((
+            args[3].as_str().to_string(),
+            vec![format!("{version}-{version}")],
+        ));
     }
+    for r in &args[3..] {
+        req_check(interp, r.as_str())?;
+    }
+    Ok((
+        args[2].as_str().to_string(),
+        args[3..].iter().map(|v| v.as_str().to_string()).collect(),
+    ))
+}
+
+/// `package require ?-exact? package ?requirement ...?`
+fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let (name, reqs) = parse_require_args(interp, args, "package require")?;
+    use super::super::commands::coro::RustLoopKind;
     // Coroutine suspension inside the ifneeded / unknown script: the
     // frozen bytecode level replays this command after the script's
     // continuation finishes; consume the armed Rust continuation and run
@@ -397,34 +273,30 @@ fn pkg_require(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         |k| {
             matches!(
                 k,
-                super::super::commands::coro::RustLoopKind::PkgRequire { .. }
-                    | super::super::commands::coro::RustLoopKind::PkgUnknown { .. }
+                RustLoopKind::PkgRequire { .. } | RustLoopKind::PkgUnknown { .. }
             )
         },
         args,
     ) {
-        use super::super::commands::coro::RustLoopKind;
-        match rr.kind {
+        return match rr.kind {
             RustLoopKind::PkgRequire {
                 name,
                 version_to_provide,
                 reqs,
                 script,
-            } => {
-                return select_package_final(
-                    interp,
-                    &name,
-                    &reqs,
-                    &version_to_provide,
-                    &script,
-                    Ok(rr.feed),
-                );
-            }
+            } => select_package_final(
+                interp,
+                &name,
+                &reqs,
+                &version_to_provide,
+                &script,
+                Ok(rr.feed),
+            ),
             RustLoopKind::PkgUnknown { name, reqs } => {
-                return pkg_unknown_finish(interp, &name, &reqs, Ok(rr.feed));
+                pkg_unknown_finish(interp, &name, &reqs, Ok(rr.feed))
             }
             _ => unreachable!("predicate matched"),
-        }
+        };
     }
     pkg_require_core(interp, &name, &reqs, true, args)
 }
@@ -441,18 +313,9 @@ fn synthetic_error(interp: &mut Interp, msg: String, code: &str, frame: &str) ->
     Error::runtime(msg, ErrorCode::Generic)
 }
 
-/// PkgRequireCore：provided 在册 → Final；否则 SelectPackage。
-fn pkg_require_core(
-    interp: &mut Interp,
-    name: &str,
-    reqs: &[String],
-    allow_unknown: bool,
-    call_args: &[Value],
-) -> Result<Value> {
-    if let Some(have) = interp.pkg.packages.get(name).cloned() {
-        return pkg_require_core_final(interp, name, Some(&have), reqs);
-    }
-    select_package(interp, name, reqs, allow_unknown, call_args)
+// PkgRequireCore：provided 在册 → Final；否则 SelectPackage。
+row_fns! {
+    fn pkg_require_core(interp: &mut Interp, name: &str, reqs: &[String], allow_unknown: bool, call_args: &[Value]) -> Result<Value> { match interp.pkg.packages.get(name).cloned() { Some(have) => pkg_require_core_final(interp, name, Some(&have), reqs), None => select_package(interp, name, reqs, allow_unknown, call_args) } }
 }
 
 /// PkgRequireCoreFinal：can't find（附 requirement 尾，TCL PACKAGE
@@ -464,10 +327,12 @@ fn pkg_require_core_final(
     reqs: &[String],
 ) -> Result<Value> {
     let Some(have) = have else {
-        set_error_code(interp, ec::TCL_PACKAGE_UNFOUND);
-        let mut msg = format!("can't find package {name}");
-        msg.push_str(&requirements_to_result(reqs));
-        bail!(@s NotFound, msg);
+        return pkg_fail(
+            interp,
+            ec::TCL_PACKAGE_UNFOUND,
+            format!("can't find package {name}{}", requirements_to_result(reqs)),
+            ErrorCode::NotFound,
+        );
     };
     if !reqs.is_empty() {
         let Some((havei, _)) = check_version(have) else {
@@ -475,15 +340,42 @@ fn pkg_require_core_final(
             return Err(version_error(have));
         };
         if !some_requirement_satisfied(&havei, reqs) {
-            set_error_code(interp, ec::TCL_PACKAGE_VERSIONCONFLICT);
-            let mut msg = format!("version conflict for package \"{name}\": have {have}, need");
-            msg.push_str(&requirements_to_result(reqs));
-            bail!(@s Generic, msg);
+            return pkg_fail(
+                interp,
+                ec::TCL_PACKAGE_VERSIONCONFLICT,
+                format!(
+                    "version conflict for package \"{name}\": have {have}, need{}",
+                    requirements_to_result(reqs)
+                ),
+                ErrorCode::Generic,
+            );
         }
     }
     Ok(Value::from_str(have))
 }
 
+row_fns! {
+    fn ifneeded_match(ver: &str, reqs: &[String], stable_only: bool) -> Option<Vec<i64>> { check_version(ver).filter(|(vi, stable)| (!stable_only || *stable) && (reqs.is_empty() || some_requirement_satisfied(vi, reqs))).map(|(vi, _)| vi) }
+    fn higher_version(vi: &[i64], best: &Option<(Vec<i64>, String, String)>) -> bool { best.as_ref().map_or(true, |(cur, _, _)| compare_versions(vi, cur).0 > 0) }
+}
+
+fn pick_ifneeded(
+    interp: &Interp,
+    name: &str,
+    reqs: &[String],
+    stable_only: bool,
+) -> Option<(String, String)> {
+    let mut best: Option<(Vec<i64>, String, String)> = None;
+    for (ver, script, _) in interp.pkg.packages_ifneeded.get(name)? {
+        let Some(vi) = ifneeded_match(ver, reqs, stable_only) else {
+            continue;
+        };
+        if higher_version(&vi, &best) {
+            best = Some((vi, ver.clone(), script.clone()));
+        }
+    }
+    best.map(|(_, ver, script)| (ver, script))
+}
 /// SelectPackage：循环依赖检测 → 最高满足（stable 偏好）ifneeded
 /// 脚本 → 无登记且允许时走 `package unknown` 链（C: Step2 后复扫不再
 /// 重入 unknown——`allow_unknown=false`）。
@@ -494,67 +386,30 @@ fn select_package(
     allow_unknown: bool,
     call_args: &[Value],
 ) -> Result<Value> {
-    // 循环依赖（clientData 在册 = 本包正在 provide 中，tclPkg.c:663）。
     if let Some(vip) = interp.pkg.package_inprogress.get(name).cloned() {
-        set_error_code(interp, ec::TCL_PACKAGE_CIRCULARITY);
-        let mut msg =
-            format!("circular package dependency: attempt to provide {name} {vip} requires {name}");
-        msg.push_str(&requirements_to_result(reqs));
-        bail!(@s Generic, msg);
+        let msg = format!(
+            "circular package dependency: attempt to provide {name} {vip} requires {name}{}",
+            requirements_to_result(reqs)
+        );
+        return pkg_fail(interp, ec::TCL_PACKAGE_CIRCULARITY, msg, ErrorCode::Generic);
     }
-
-    // 扫 ifneeded 登记：最高满足 + 最高稳定满足（内部比较）。
-    let prefer_stable = interp.pkg.package_prefer == "stable";
-    let mut best: Option<(Vec<i64>, String)> = None;
-    let mut best_stable: Option<(Vec<i64>, String)> = None;
-    if let Some(entries) = interp.pkg.packages_ifneeded.get(name) {
-        for (ver, _script, _idx) in entries {
-            let Some((vi, stable)) = check_version(ver) else {
-                continue; // 语法坏登记不参选（C: continue）
-            };
-            if !reqs.is_empty() && !some_requirement_satisfied(&vi, reqs) {
-                continue;
-            }
-            let is_better = |cur: &Option<(Vec<i64>, String)>| {
-                cur.as_ref()
-                    .map_or(true, |(c, _)| compare_versions(&vi, c).0 > 0)
-            };
-            if is_better(&best) {
-                best = Some((vi.clone(), ver.clone()));
-            }
-            if stable && is_better(&best_stable) {
-                best_stable = Some((vi.clone(), ver.clone()));
-            }
-        }
-    }
-    if prefer_stable {
-        best = best_stable.or(best);
-    }
-
-    let Some((_, version_to_provide)) = best else {
-        if allow_unknown {
-            return pkg_unknown_step(interp, name, reqs, call_args);
-        }
-        return pkg_require_core_final(interp, name, None, reqs);
+    let best = pick_ifneeded(interp, name, reqs, false);
+    let best = if interp.pkg.package_prefer == "stable" {
+        pick_ifneeded(interp, name, reqs, true).or(best)
+    } else {
+        best
     };
-
-    // 在册标记（clientData = versionToProvide，C:819）+ 全局执行登记
-    // 脚本（TCL_EVAL_GLOBAL）。
+    let Some((version_to_provide, script)) = best else {
+        return if allow_unknown {
+            pkg_unknown_step(interp, name, reqs, call_args)
+        } else {
+            pkg_require_core_final(interp, name, None, reqs)
+        };
+    };
     interp
         .pkg
         .package_inprogress
         .insert(name.to_string(), version_to_provide.clone());
-    let script = interp
-        .pkg
-        .packages_ifneeded
-        .get(name)
-        .and_then(|entries| {
-            entries
-                .iter()
-                .find(|(v, _, _)| *v == version_to_provide)
-                .map(|(_, s, _)| s.clone())
-        })
-        .unwrap_or_default();
     let eval_res = eval_global_pkg(interp, &script);
     if eval_res.as_ref().err().is_some_and(|e| e.is_suspend()) {
         super::super::commands::coro::arm_rust_loop_resume(
@@ -571,25 +426,6 @@ fn select_package(
     select_package_final(interp, name, reqs, &version_to_provide, &script, eval_res)
 }
 
-/// Report a failed `ifneeded` provide: synthetic error + roll back the
-/// package registration and in-progress marker.
-fn provide_failed(
-    interp: &mut Interp,
-    name: &str,
-    version_to_provide: &str,
-    msg: String,
-    code: &str,
-) -> Result<Value> {
-    let frame = format!("package ifneeded {name} {version_to_provide}");
-    let e = synthetic_error(interp, msg, code, &frame);
-    interp.pkg.packages.remove(name);
-    Err(e)
-}
-
-/// SelectPackageFinal：三态（no version provided / provided instead /
-/// bad return code）+ 不良装载除账 + `("package ifneeded V S" script)`
-/// 错误装饰帧（C:916）。
-#[allow(clippy::too_many_arguments)]
 fn select_package_final(
     interp: &mut Interp,
     name: &str,
@@ -599,44 +435,49 @@ fn select_package_final(
     eval_res: Result<Value>,
 ) -> Result<Value> {
     interp.pkg.package_inprogress.remove(name);
-
+    let fail = |tail: String| {
+        format!("attempt to provide package {name} {version_to_provide} failed: {tail}")
+    };
     let (msg, code) = match eval_res {
         Ok(_) => match interp.pkg.packages.get(name).cloned() {
             None => (
-                format!("attempt to provide package {name} {version_to_provide} failed: no version of package {name} provided"),
+                fail(format!("no version of package {name} provided")),
                 "TCL PACKAGE UNPROVIDED",
             ),
             Some(have) => {
-                let pi = check_version(&have).map(|(v, _)| v);
-                let vi = check_version(version_to_provide).map(|(v, _)| v);
+                let (pi, vi) = (
+                    check_version(&have).map(|(v, _)| v),
+                    check_version(version_to_provide).map(|(v, _)| v),
+                );
                 if matches!((pi, vi), (Some(p), Some(v)) if compare_versions(&p, &v).0 == 0) {
                     #[cfg(feature = "file")]
                     commit_package_files(interp, name, Some(script));
                     return pkg_require_core_final(interp, name, Some(&have), reqs);
                 }
                 (
-                    format!("attempt to provide package {name} {version_to_provide} failed: package {name} {have} provided instead"),
+                    fail(format!("package {name} {have} provided instead")),
                     "TCL PACKAGE WRONGPROVIDE",
                 )
             }
         },
-        Err(ref e) if is_bad_return_code(e) => {
-            let code = completion_code(e);
-            (
-                format!("attempt to provide package {name} {version_to_provide} failed: bad return code: {code}"),
-                "TCL PACKAGE BADRESULT",
-            )
-        }
+        Err(ref e) if is_bad_return_code(e) => (
+            fail(format!("bad return code: {}", completion_code(e))),
+            "TCL PACKAGE BADRESULT",
+        ),
         Err(e) => {
-            // 脚本错误原样传播（errorCode 随之）；除账不良装载
-            //（version 与在册标记一并撤销，C:933）+ 装饰帧。
-            append_script_frame(interp, &format!("package ifneeded {name} {version_to_provide}"));
+            append_script_frame(
+                interp,
+                &format!("package ifneeded {name} {version_to_provide}"),
+            );
             interp.pkg.packages.remove(name);
             interp.pkg.package_inprogress.remove(name);
             return Err(e);
         }
     };
-    provide_failed(interp, name, version_to_provide, msg, code)
+    let frame = format!("package ifneeded {name} {version_to_provide}");
+    let e = synthetic_error(interp, msg, code, &frame);
+    interp.pkg.packages.remove(name);
+    Err(e)
 }
 
 /// PkgRequireCoreStep1：`package unknown` 处理器链。
@@ -650,19 +491,15 @@ fn pkg_unknown_step(
         return pkg_require_core_final(interp, name, None, reqs);
     };
     // handler 串按**原文**作脚本头（tclPkg.c DString：Tcl_DStringAppend
-    // script 原文 + 逐个 appendElement 实参尾——init.tcl 的 handler 是
-    // `{::tcl::tm::UnknownHandler ::tclPkgUnknown}` 整串含花括号，词切
-    // 分会丢花括号语义）。
-    let arg_tail = Value::from_list(
-        &unknown_handler_args(name, reqs)
-            .iter()
-            .map(|w| Value::from_str(w))
-            .collect::<Vec<_>>(),
-    )
-    .as_str()
-    .to_string();
-    let call_script = format!("{handler} {arg_tail}");
-    let eval_res = eval_global_pkg(interp, &call_script);
+    // script 原文 + 逐个 appendElement 实参尾）。
+    let mut handler_args = vec![Value::from_str(name)];
+    if reqs.is_empty() {
+        handler_args.push(Value::from_str("0-"));
+    } else {
+        handler_args.extend(reqs.iter().map(|w| Value::from_str(w)));
+    }
+    let arg_tail = Value::from_list(&handler_args).as_str().to_string();
+    let eval_res = eval_global_pkg(interp, &format!("{handler} {arg_tail}"));
     if eval_res.as_ref().err().is_some_and(|e| e.is_suspend()) {
         super::super::commands::coro::arm_rust_loop_resume(
             interp,
@@ -684,23 +521,16 @@ fn pkg_unknown_finish(
 ) -> Result<Value> {
     match eval_res {
         Err(e) if !is_bad_return_code(&e) => {
-            // 错误（含 proc 内 break 的物化形）传播 + `("package unknown"
-            // script)` 帧（tclPkg.c:563）。
             append_script_frame(interp, "package unknown");
             Err(e)
         }
         Err(e) => {
-            // 非 OK 非 error 完成码 → `bad return code: N`
-            //（tclPkg.c:556，无前缀、BADRESULT 码）。
-            let code = completion_code(&e);
             set_error_code(interp, ec::TCL_PACKAGE_BADRESULT);
-            Err(err!("bad return code: {code}"))
+            Err(err!("bad return code: {}", completion_code(&e)))
         }
         Ok(_) => {
             #[cfg(feature = "file")]
             commit_package_files(interp, name, None);
-            // 复扫（unknown 处理器可能已 provide/登记）——不再重入
-            // unknown 链（C: Step2 → SelectPackage(Final)）。
             if let Some(have) = interp.pkg.packages.get(name).cloned() {
                 return pkg_require_core_final(interp, name, Some(&have), reqs);
             }
@@ -718,21 +548,19 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let name = args[2].as_str();
     if args.len() == 3 {
-        // 查询：在册版本或空（C:1305-1313）。
         return Ok(interp
             .pkg
             .packages
             .get(name)
-            .map(|v| Value::from_str(v))
-            .unwrap_or_else(Value::empty));
+            .map_or_else(Value::empty, |v| Value::from_str(v)));
     }
     let version = args[3].as_str();
     ver_check(interp, version)?;
-    // Tcl_PkgProvideEx：在册同版本幂等；异版本冲突。
     if let Some(have) = interp.pkg.packages.get(name).cloned() {
-        let pi = check_version(&have).map(|(v, _)| v);
-        let vi = check_version(version).map(|(v, _)| v);
-        if let (Some(p), Some(v)) = (pi, vi) {
+        if let (Some(p), Some(v)) = (
+            check_version(&have).map(|x| x.0),
+            check_version(version).map(|x| x.0),
+        ) {
             if compare_versions(&p, &v).0 != 0 {
                 fail!(
                     interp,
@@ -754,45 +582,24 @@ fn pkg_provide(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 面；未在册 = not present（TCL LOOKUP PACKAGE），从不触发装载
 /// （tclPkg.c PKG_PRESENT）。
 fn pkg_present(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    const USAGE: &str = "?-exact? package ?requirement ...?";
-    if args.len() < 3 {
-        return Err(wa(args, "package present", 3, USAGE));
+    let exact = args.get(2).is_some_and(|v| v.as_str() == "-exact");
+    let (name, reqs) = parse_require_args(interp, args, "package present")?;
+    if let Some(have) = interp.pkg.packages.get(name.as_str()).cloned() {
+        return pkg_require_core_final(interp, &name, Some(&have), &reqs);
     }
-    let argv2 = args[2].as_str();
-    let exact = argv2 == "-exact";
-    if exact && args.len() != 5 {
-        return Err(wa(args, "package present", 3, USAGE));
-    }
-    let name: &str = if exact { args[3].as_str() } else { argv2 };
-    // 在册（provided）→ require 语义复用（同参数，C: goto require）。
-    if let Some(have) = interp.pkg.packages.get(name).cloned() {
-        let reqs: Vec<String> = if exact {
-            let v = args[4].as_str();
-            vec![format!("{v}-{v}")]
-        } else {
-            args[3..].iter().map(|v| v.as_str().to_string()).collect()
-        };
-        for r in &reqs {
-            req_check(interp, r)?;
-        }
-        return pkg_require_core_final(interp, name, Some(&have), &reqs);
-    }
-    // 未在册：语法检查（C:1279-1294）后报 not present。
-    let version_shown: Option<String> = if exact {
-        let v = args[4].as_str();
-        ver_check(interp, v)?;
-        Some(v.to_string())
+    let version_shown = if exact {
+        Some(args[4].as_str().to_string())
     } else {
-        for r in &args[3..] {
-            req_check(interp, r.as_str())?;
-        }
         args.get(3)
-            .and_then(|v| check_version(v.as_str()).map(|_| v.as_str().to_string()))
+            .filter(|v| check_version(v.as_str()).is_some())
+            .map(|v| v.as_str().to_string())
     };
-    set_error_code(interp, &ec::lookup_package(name));
-    Err(
-        err!(@s NotFound, match version_shown { Some(v) => format!("package {name} {v} is not present"), None => format!("package {name} is not present"), }),
-    )
+    set_error_code(interp, &ec::lookup_package(&name));
+    let msg = match version_shown {
+        Some(v) => format!("package {name} {v} is not present"),
+        None => format!("package {name} is not present"),
+    };
+    Err(err!(@s NotFound, msg))
 }
 
 // ── ifneeded / unknown / prefer / forget / names / versions ─────
@@ -802,53 +609,49 @@ fn pkg_ifneeded(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || args.len() > 5 {
         return Err(wa(args, "package ifneeded", 4, "package version ?script?"));
     }
-    let name = args[2].as_str().to_string();
-    let version = args[3].as_str().to_string();
-    // 版本语法检查（C:1164；查询与登记两形皆查——4.8 钉形）。
-    ver_check(interp, &version)?;
+    let (name, version) = (args[2].as_str(), args[3].as_str());
+    ver_check(interp, version)?;
+    let vi = check_version(version).map(|(v, _)| v);
     if args.len() == 5 {
         let src = interp.pkg.pkg_sourcing_pkgindex.clone().or_else(|| {
             let s = interp.script_name();
             (!s.is_empty()).then(|| s.to_string())
         });
-        let entries = interp.pkg.packages_ifneeded.entry(name).or_default();
-        // 版本等值复登记 = 覆写脚本（保持注册序位，C:1180-1224 的
-        // CompareVersions == 0 扫描；`01.4` 命中 `1.4`，oracle 钉形）。
-        let vi = check_version(&version).map(|(v, _)| v);
-        match entries
-            .iter_mut()
-            .find(|(v, _, _)| version_matches(v, &vi, &version))
-        {
-            Some(slot) => {
-                slot.1 = args[4].as_str().to_string();
-                slot.2 = src;
-            }
-            None => entries.push((version, args[4].as_str().to_string(), src)),
-        }
-        Ok(Value::empty())
-    } else {
-        // 查询：无此包 → 空；版本等值扫描（C:1180 同形）。
-        let vi = check_version(&version).map(|(v, _)| v);
-        Ok(interp
+        let entries = interp
             .pkg
             .packages_ifneeded
-            .get(&name)
-            .and_then(|entries| {
-                entries
-                    .iter()
-                    .find(|(v, _, _)| version_matches(v, &vi, &version))
-                    .map(|(_, s, _)| Value::from_str(s))
-            })
-            .unwrap_or_else(Value::empty))
+            .entry(name.to_string())
+            .or_default();
+        let script = args[4].as_str().to_string();
+        match ifneeded_pos(entries, &vi, version) {
+            Some(pos) => {
+                entries[pos].1 = script;
+                entries[pos].2 = src;
+            }
+            None => entries.push((version.to_string(), script, src)),
+        }
+        return Ok(Value::empty());
     }
+    Ok(interp
+        .pkg
+        .packages_ifneeded
+        .get(name)
+        .and_then(|entries| {
+            ifneeded_pos(entries, &vi, version).map(|pos| Value::from_str(&entries[pos].1))
+        })
+        .unwrap_or_else(Value::empty))
 }
 
-/// ifneeded 登记/查询的版本等值判定（内部表示 == 0）。
-fn version_matches(v: &str, vi: &Option<Vec<i64>>, version: &str) -> bool {
-    match (vi, check_version(v).map(|(x, _)| x)) {
-        (Some(a), Some(b)) => compare_versions(a, &b).0 == 0,
-        _ => v == version,
-    }
+row_fns! {
+    fn version_matches(v: &str, vi: &Option<Vec<i64>>, version: &str) -> bool { match (vi, check_version(v).map(|(x, _)| x)) { (Some(a), Some(b)) => compare_versions(a, &b).0 == 0, _ => v == version } }
+}
+
+row_fns! {
+    fn ifneeded_pos(entries: &[(String, String, Option<String>)], vi: &Option<Vec<i64>>, version: &str) -> Option<usize> { entries.iter().position(|(v, _, _)| version_matches(v, vi, version)) }
+}
+
+row_fns! {
+    fn values_list(items: &[String]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
 }
 
 /// `package unknown ?command?`
@@ -858,20 +661,14 @@ fn pkg_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     if args.len() == 3 {
         let script = args[2].as_str();
-        interp.pkg.package_unknown_handler = if script.is_empty() {
-            None
-        } else {
-            Some(script.to_string())
-        };
-        Ok(Value::empty())
-    } else {
-        Ok(interp
-            .pkg
-            .package_unknown_handler
-            .as_deref()
-            .map(Value::from_str)
-            .unwrap_or_else(Value::empty))
+        interp.pkg.package_unknown_handler = (!script.is_empty()).then(|| script.to_string());
+        return Ok(Value::empty());
     }
+    Ok(interp
+        .pkg
+        .package_unknown_handler
+        .as_deref()
+        .map_or_else(Value::empty, Value::from_str))
 }
 
 /// `package prefer ?latest|stable?` —— 粘性下移（C:1438 `newPref <
@@ -880,23 +677,15 @@ fn pkg_prefer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 3 {
         return Err(wa(args, "package prefer", 2, "?latest|stable?"));
     }
-    if args.len() == 3 {
-        let pref = args[2].as_str();
-        if pref != "latest" && pref != "stable" {
+    if let Some(pref) = args.get(2).map(|v| v.as_str()) {
+        if !matches!(pref, "latest" | "stable") {
             set_error_code(interp, &ec::lookup_index("preference", pref));
             bail!(
                 InvalidOp,
                 "bad preference \"{pref}\": must be latest or stable"
             );
         }
-        // 数值序 latest=0 < stable=1：仅下移采纳。
-        let cur = if interp.pkg.package_prefer == "latest" {
-            0
-        } else {
-            1
-        };
-        let new = if pref == "latest" { 0 } else { 1 };
-        if new < cur {
+        if pref == "latest" {
             interp.pkg.package_prefer = pref.to_string();
         }
     }
@@ -921,50 +710,26 @@ fn pkg_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(wa(args, "package names", 2, ""));
     }
-    let mut names: Vec<String> = interp
+    let names: std::collections::BTreeSet<String> = interp
         .pkg
         .packages
         .keys()
+        .chain(interp.pkg.packages_ifneeded.keys())
         .cloned()
-        .chain(interp.pkg.packages_ifneeded.keys().cloned())
         .collect();
-    names.sort_unstable();
-    names.dedup();
-    Ok(Value::from_list(
-        &names.iter().map(|n| Value::from_str(n)).collect::<Vec<_>>(),
-    ))
+    Ok(values_list(&names.into_iter().collect::<Vec<_>>()))
 }
 
-/// `package versions package` —— ifneeded 登记版本，**注册序**（specs
-/// PackageIfneededVersionsListsRegistered）。
-fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wa(args, "package versions", 3, "package"));
-    }
-    let name = args[2].as_str();
-    let vers: Vec<Value> = interp
-        .pkg
-        .packages_ifneeded
-        .get(name)
-        .map(|entries| entries.iter().map(|(v, _, _)| Value::from_str(v)).collect())
-        .unwrap_or_default();
-    Ok(Value::from_list(&vers))
+// `package versions package` —— ifneeded 登记版本，**注册序**（specs
+// PackageIfneededVersionsListsRegistered）。
+row_fns! {
+    fn pkg_versions(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 3 { Err(wa(args, "package versions", 3, "package")) } else { Ok(Value::from_list(&interp.pkg.packages_ifneeded.get(args[2].as_str()).map_or_else(Vec::new, |entries| entries.iter().map(|(v, _, _)| Value::from_str(v)).collect()))) } }
 }
 
-/// `package files name` —— 装载期 source 的文件清单（specs interp.allium
-/// msgcat 钉形；commit 见 [`commit_package_files`]）。
-fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wa(args, "package files", 3, "package"));
-    }
-    let name = args[2].as_str();
-    let files: Vec<Value> = interp
-        .pkg
-        .package_files
-        .get(name)
-        .map(|fs| fs.iter().map(|f| Value::from_str(f)).collect())
-        .unwrap_or_default();
-    Ok(Value::from_list(&files))
+// `package files name` —— 装载期 source 的文件清单（specs interp.allium
+// msgcat 钉形；commit 见 [`commit_package_files`]）。
+row_fns! {
+    fn pkg_files(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 3 { Err(wa(args, "package files", 3, "package")) } else { Ok(Value::from_list(&interp.pkg.package_files.get(args[2].as_str()).map_or_else(Vec::new, |fs| fs.iter().map(|f| Value::from_str(f)).collect()))) } }
 }
 
 /// `package vcompare version1 version2`
@@ -972,8 +737,10 @@ fn pkg_vcompare(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 4 {
         return Err(wa(args, "package vcompare", 4, "version1 version2"));
     }
-    let ia = ver_check(interp, args[2].as_str())?.0;
-    let ib = ver_check(interp, args[3].as_str())?.0;
+    let (ia, ib) = (
+        ver_check(interp, args[2].as_str())?.0,
+        ver_check(interp, args[3].as_str())?.0,
+    );
     Ok(Value::from_int(compare_versions(&ia, &ib).0 as i64))
 }
 
@@ -997,29 +764,13 @@ fn pkg_vsatisfies(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── 支撑面 ───────────────────────────────────────────────────────
 
-/// 脚本层完成码物化：break=3 / continue=4 / return=用户码（缺省 2）。
-/// oracle 钉形：ifneeded 登记脚本 `{break}` → bad return code: 3；
-/// `{return -code 2}` → bad return code: 2（proc 内 break 在 proc 边界
-/// 物化为 error，不走此路）。
-fn is_bad_return_code(e: &Error) -> bool {
-    e.is_break() || e.is_continue() || (e.is_return() && e.deferred_code() != 1)
-}
-
-fn completion_code(e: &Error) -> i32 {
-    if e.is_break() {
-        3
-    } else if e.is_continue() {
-        4
-    } else if e.is_return() {
-        let c = e.deferred_code();
-        if c == 0 {
-            2
-        } else {
-            c
-        }
-    } else {
-        1
-    }
+// 脚本层完成码物化：break=3 / continue=4 / return=用户码（缺省 2）。
+// oracle 钉形：ifneeded 登记脚本 `{break}` → bad return code: 3；
+// `{return -code 2}` → bad return code: 2（proc 内 break 在 proc 边界
+// 物化为 error，不走此路）。
+row_fns! {
+    fn is_bad_return_code(e: &Error) -> bool { e.is_break() || e.is_continue() || (e.is_return() && e.deferred_code() != 1) }
+    fn completion_code(e: &Error) -> i32 { if e.is_break() { 3 } else if e.is_continue() { 4 } else if e.is_return() { if e.deferred_code() == 0 { 2 } else { e.deferred_code() } } else { 1 } }
 }
 
 /// `("…")` 装饰帧追加（errorInfo 在册则续写；否则起行）——oracle
@@ -1038,10 +789,12 @@ fn append_script_frame(interp: &mut Interp, frame: &str) {
 /// Evaluate a `package unknown` or `package ifneeded` script at global scope
 /// (`::`, empty call frames — matching Tcl 9.1 `TCL_EVAL_GLOBAL` in `tclPkg.c`).
 fn eval_global_pkg(interp: &mut Interp, script: &str) -> Result<Value> {
-    let saved_frames = std::mem::take(&mut interp.frames);
-    let saved_ns_stack = std::mem::take(&mut interp.ns.ns_stack);
-    let saved_ns_fids = std::mem::take(&mut interp.ns.ns_frame_ids);
-    let saved_ns_l0 = std::mem::take(&mut interp.ns.ns_level0);
+    let (saved_frames, saved_ns_stack, saved_ns_fids, saved_ns_l0) = (
+        std::mem::take(&mut interp.frames),
+        std::mem::take(&mut interp.ns.ns_stack),
+        std::mem::take(&mut interp.ns.ns_frame_ids),
+        std::mem::take(&mut interp.ns.ns_level0),
+    );
     let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (0, None, None));
     let saved_ns = std::mem::replace(&mut interp.current_namespace, interp.ns_root);
     let r = interp.eval(script);
@@ -1085,21 +838,11 @@ fn commit_package_files(interp: &mut Interp, name: &str, script: Option<&str>) {
     }
 }
 
-/// 从 ifneeded 登记脚本抽取主脚本文件名：识别
-/// `[file join $dir NAME]` / 字面路径形；识别不出返回空（不记）。
-fn extract_script_file(script: &str) -> String {
-    if let Some(rest) = script.split("[file join $dir ").nth(1) {
-        if let Some(fname) = rest.split(']').next() {
-            let fname = fname.trim().trim_matches(['"', '{', '}']);
-            if !fname.is_empty() {
-                return fname.to_string();
-            }
-        }
+row_fns! {
+    fn extract_script_file(script: &str) -> String {
+        script.split("[file join $dir ").nth(1).and_then(|rest| rest.split(']').next())
+            .map(|f| f.trim().trim_matches(['"', '{', '}'])).filter(|f| !f.is_empty())
+            .or_else(|| script.split_whitespace().next_back().map(|w| w.trim_matches(['"', '{', '}'])))
+            .map(str::to_string).unwrap_or_default()
     }
-    // 字面路径兜底：`source NAME` 的末词。
-    script
-        .split_whitespace()
-        .next_back()
-        .map(|w| w.trim_matches(['"', '{', '}']).to_string())
-        .unwrap_or_default()
 }

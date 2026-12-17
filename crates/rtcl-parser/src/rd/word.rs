@@ -1,7 +1,7 @@
 //! Word-level parsing: braced, quoted, bare, variable, command substitution.
 
 use super::cursor::Cursor;
-use super::escape::{backslash_subst, backslash_subst_ex, process_braced_backslash_newline};
+use super::escape::{backslash_subst, process_braced_backslash_newline};
 use super::scan::{self, ScanFail};
 use super::token::Token;
 use super::tokens::Tokens;
@@ -33,6 +33,12 @@ fn skip_var_index_here(cur: &mut Cursor) -> ParseResult<usize> {
 // ---------------------------------------------------------------------------
 // Top-level word dispatch
 // ---------------------------------------------------------------------------
+
+fn flush_text(tokens: &mut Tokens, cur: &Cursor, start: usize) {
+    if cur.pos() != start {
+        tokens.push_str(cur.slice(start));
+    }
+}
 
 pub fn parse_next_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
     match cur.peek() {
@@ -148,57 +154,70 @@ fn parse_braced_word(cur: &mut Cursor) -> ParseResult<Word> {
 // Quoted word: "text" — substitutions active
 // ---------------------------------------------------------------------------
 
+enum WordMode {
+    Quoted { opener: usize, err_line: usize },
+    Bare,
+}
+
 fn parse_quoted_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
     debug_assert!(cur.is(Token::DoubleQuote));
     let err_line = cur.line();
     cur.advance(); // skip opening '"'
+    let opener = cur.pos() - 1;
+    parse_subst_word(cur, bracket_term, WordMode::Quoted { opener, err_line })
+}
 
+fn parse_bare_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
+    parse_subst_word(cur, bracket_term, WordMode::Bare)
+}
+
+fn parse_subst_word(cur: &mut Cursor, bracket_term: bool, mode: WordMode) -> ParseResult<Word> {
+    let quoted = matches!(mode, WordMode::Quoted { .. });
     let mut tokens = Tokens::new();
     let mut start = cur.pos();
-    let opener = start - 1;
 
-    while !cur.at_end() {
+    loop {
+        if if quoted {
+            cur.at_end()
+        } else {
+            cur.at_end_of_command(bracket_term) || cur.next_is_line_white()
+        } {
+            break;
+        }
         match cur.peek() {
-            Token::DoubleQuote => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
-                cur.advance(); // skip closing '"'
+            Token::DoubleQuote if quoted => {
+                flush_text(&mut tokens, cur, start);
+                cur.advance();
                 return Ok(tokens.take());
             }
             Token::LeftBracket => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
+                flush_text(&mut tokens, cur, start);
                 let cmd_text = parse_cmd_sub(cur, bracket_term)?;
                 tokens.push(Word::CommandSub(cmd_text));
                 start = cur.pos();
             }
             Token::Dollar => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
+                flush_text(&mut tokens, cur, start);
                 parse_dollar(cur, &mut tokens, bracket_term)?;
                 start = cur.pos();
             }
             Token::Backslash => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
+                if !quoted && cur.peek_at(1) == Token::Newline {
+                    if !tokens.is_empty() || cur.pos() != start {
+                        flush_text(&mut tokens, cur, start);
+                        backslash_subst(cur);
+                        return Ok(tokens.take());
+                    }
+                    backslash_subst(cur);
+                    start = cur.pos();
+                    continue;
                 }
-                {
-                    let (ch, _byte) = backslash_subst_ex(cur);
-                    tokens.push_char(ch);
-                }
+                flush_text(&mut tokens, cur, start);
+                tokens.push_char(backslash_subst(cur));
                 start = cur.pos();
             }
-            Token::Newline => {
-                // tclParse.c 引号内 CRLF 归一化：\r\n 对 → 单 \n
-                // （oracle 钉形 2026-12-04：引号内字面 CRLF 长 3 非 4）。
-                // **advance 必须在席**——遗漏即游标停在 Newline 上
-                // 无限 push '\n'（系统级 OOM 81GB 实证 2026-12-04）。
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
+            Token::Newline if quoted => {
+                flush_text(&mut tokens, cur, start);
                 tokens.push_char('\n');
                 cur.advance();
                 start = cur.pos();
@@ -209,86 +228,15 @@ fn parse_quoted_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> 
         }
     }
 
-    Err(word_error("missing \"", err_line, opener, true))
-}
-
-// ---------------------------------------------------------------------------
-// Bare word — no delimiters, substitutions active
-// ---------------------------------------------------------------------------
-
-fn parse_bare_word(cur: &mut Cursor, bracket_term: bool) -> ParseResult<Word> {
-    let mut tokens = Tokens::new();
-    let mut start = cur.pos();
-
-    while !cur.at_end_of_command(bracket_term) && !cur.next_is_line_white() {
-        match cur.peek() {
-            Token::LeftBracket => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
-                let cmd_text = parse_cmd_sub(cur, bracket_term)?;
-                tokens.push(Word::CommandSub(cmd_text));
-                start = cur.pos();
-            }
-            Token::Dollar => {
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
-                parse_dollar(cur, &mut tokens, bracket_term)?;
-                start = cur.pos();
-            }
-            Token::Backslash => {
-                // tclsh: a backslash-newline inside a BARE word ends the
-                // word (it is a word separator, not a space): `eval "list
-                // a b\<NL>c d"` yields {a b c d} (parseOld-7.10).  Inside
-                // quotes it stays a continuation space.
-                if cur.peek_at(1) == Token::Newline {
-                    if !tokens.is_empty() || cur.pos() != start {
-                        // 词内已产出任一 token（TEXT/COMMAND/VARIABLE）——
-                        // tclParse.c ParseTokens：`mask & TYPE_SPACE` 时
-                        // `break` 出 token 循环 = 词在此终止；词间空白扫描
-                        // （ParseWhiteSpace）吞 `\`+LF+后续 hspace 后开
-                        // 新词。判据是 **token 数**，不是纯文本累积——
-                        // `[cmd]\<NL>[cmd2]` 在 COMMAND token 后零纯文本
-                        // （pos==start 且 parts 非空），旧判漏之 → 两
-                        // [cmd] 被拼进同一词（fileName.test
-                        // filename-11.17 族事故核，探针
-                        // bsnl_word_termination.tcl 2026-12-14）；纯文本
-                        // 累积面（`x/y\<NL>p/q`）仍由 pos != start 兜住
-                        // （C 侧 TEXT token 逐段落盘）。
-                        if cur.pos() != start {
-                            tokens.push_str(cur.slice(start));
-                        }
-                        backslash_subst(cur);
-                        return Ok(tokens.take());
-                    }
-                    // 词首零 token：续行是纯词前空白——吞掉续行继续当前
-                    // 词，不物化空词（C 侧 goto finishToken 空 TEXT
-                    // token；tclsh `list \<NL>b` → just "b"）。
-                    backslash_subst(cur);
-                    start = cur.pos();
-                    continue;
-                }
-                if cur.pos() != start {
-                    tokens.push_str(cur.slice(start));
-                }
-                {
-                    let (ch, _byte) = backslash_subst_ex(cur);
-                    tokens.push_char(ch);
-                }
-                start = cur.pos();
-            }
-            _ => {
-                cur.advance();
-            }
+    match mode {
+        WordMode::Quoted { opener, err_line } => {
+            Err(word_error("missing \"", err_line, opener, true))
+        }
+        WordMode::Bare => {
+            flush_text(&mut tokens, cur, start);
+            Ok(tokens.take())
         }
     }
-
-    if cur.pos() != start {
-        tokens.push_str(cur.slice(start));
-    }
-
-    Ok(tokens.take())
 }
 
 // ---------------------------------------------------------------------------

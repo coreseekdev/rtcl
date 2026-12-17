@@ -23,22 +23,27 @@ use rtcl_unicode::grapheme as ug;
 // them as plain functions/macros means rustfmt still formats the ordinary
 // Rust around the call sites while the boilerplate itself stays one line.
 #[inline]
-fn wa(cmd: impl Into<String>, expected: usize, args: &[Value], usage: impl Into<String>) -> Error {
+pub(crate) fn wa(
+    cmd: impl Into<String>,
+    expected: usize,
+    args: &[Value],
+    usage: impl Into<String>,
+) -> Error {
     Error::wrong_args_with_usage(cmd, expected, args.len(), usage)
 }
 
 #[inline]
-fn ge(msg: impl Into<String>) -> Error {
+pub(crate) fn ge(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::Generic)
 }
 
 #[inline]
-fn nf(msg: impl Into<String>) -> Error {
+pub(crate) fn nf(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::NotFound)
 }
 
 #[inline]
-fn iv(msg: impl Into<String>) -> Error {
+pub(crate) fn iv(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::InvalidOp)
 }
 
@@ -49,9 +54,14 @@ fn ioe(msg: impl Into<String>) -> Error {
 
 /// Install an explicit `-errorcode` and return the command's error.
 #[inline]
-fn coded(interp: &mut Interp, code: &str, err: Error) -> Error {
+pub(crate) fn coded(interp: &mut Interp, code: &str, err: Error) -> Error {
     set_error_code(interp, code);
     err
+}
+
+/// Split whitespace-separated static data into a command/option table.
+pub(crate) fn data_words(data: &'static str) -> Vec<&'static str> {
+    data.split_whitespace().collect()
 }
 
 #[inline]
@@ -61,7 +71,7 @@ fn opt_arg<'a>(args: &'a [Value], i: usize) -> Option<&'a str> {
 
 /// Build a Tcl list from string-like items.
 #[inline]
-fn strs_value<I, S>(items: I) -> Value
+pub(crate) fn strs_value<I, S>(items: I) -> Value
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -137,6 +147,8 @@ macro_rules! check {
     }};
 }
 
+pub(crate) use check;
+
 macro_rules! need {
     ($args:expr, $n:expr, $expected:expr, $cmd:expr, $usage:expr) => {
         check!($args.len() != $n => wa($cmd, $expected, $args, $usage));
@@ -152,12 +164,16 @@ macro_rules! need {
     };
 }
 
+pub(crate) use need;
+
 /// Instruction-word arity check for `::tcl::unsupported::assemble`.
 macro_rules! code_ret {
     ($interp:expr, $code:expr => $err:expr) => {
         return Err(coded($interp, $code, $err));
     };
 }
+
+pub(crate) use code_ret;
 
 /// Operand-producing assemble instruction helper.
 macro_rules! asm_operand {
@@ -181,6 +197,23 @@ fn hostname_get() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "localhost".to_string())
+}
+
+#[cfg(not(feature = "std"))]
+fn hostname_get() -> String {
+    "localhost".to_string()
+}
+
+#[cfg(feature = "std")]
+fn executable_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(feature = "std"))]
+fn executable_path() -> String {
+    String::new()
 }
 
 /// Resolve a user-typed proc name to its registry key, mirroring the
@@ -215,39 +248,21 @@ pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
 }
 
 fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
-    let has = |i: &Interp, k: &str| i.cmd.proc_contains(k);
-    if has(interp, name) {
-        return Some(name.to_string());
-    }
-    if interp.syms.borrow().get(interp.current_namespace) != "::" && !name.starts_with("::") {
-        let qualified =
-            super::namespace::qualify(&interp.syms.borrow().get(interp.current_namespace), name);
-        if has(interp, &qualified) {
-            return Some(qualified);
-        }
-    }
-    if !name.starts_with("::") && name.contains("::") {
-        let qualified = format!("::{}", name);
-        if has(interp, &qualified) {
-            return Some(qualified);
-        }
-    }
-    if name.contains("::") {
-        let norm = super::namespace::normalise(name);
-        if norm != name && has(interp, &norm) {
-            return Some(norm);
-        }
+    let cur = super::namespace::current_ns(interp);
+    let mut cands = vec![name.to_string()];
+    if cur != "::" && !name.starts_with("::") {
+        cands.push(super::namespace::qualify(&cur, name));
     }
     if !name.starts_with("::") {
-        let qualified = format!("::{}", name);
-        if has(interp, &qualified) {
-            return Some(qualified);
-        }
+        cands.push(format!("::{}", name));
     }
-    if name.starts_with("::") && !name[2..].contains("::") && has(interp, &name[2..]) {
-        return Some(name[2..].to_string());
+    if name.contains("::") {
+        cands.push(super::namespace::normalise(name));
     }
-    None
+    if let Some(bare) = name.strip_prefix("::").filter(|b| !b.contains("::")) {
+        cands.push(bare.to_string());
+    }
+    cands.into_iter().find(|k| interp.cmd.proc_contains(k))
 }
 
 // ---------- env ----------
@@ -508,6 +523,7 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => rtcl_unicode::normalize::NormalizeForm::Nfkd,
     };
     let text = args[i].as_str();
+    let norm = |s: &str| Value::from_str(&rtcl_unicode::normalize::normalize(s, form));
     if let Some((idx, sur)) = text
         .chars()
         .enumerate()
@@ -526,13 +542,9 @@ pub fn cmd_unicode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             })
             .collect();
-        return Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-            &input, form,
-        )));
+        return Ok(norm(&input));
     }
-    Ok(Value::from_str(&rtcl_unicode::normalize::normalize(
-        text, form,
-    )))
+    Ok(norm(text))
 }
 
 /// `zipfs`——9.1 的 ZipFS 归档/挂载 ensemble (tclZipfs.c 对位).
@@ -578,14 +590,8 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         format!("zipfs {}", sub)
     };
-    let arg_err = |usage: &str| -> Error {
-        let msg = if usage.is_empty() {
-            format!("wrong # args: should be \"{} \"", head)
-        } else {
-            format!("wrong # args: should be \"{} {}\"", head, usage)
-        };
-        Error::wrong_args_msg(msg)
-    };
+    let arg_err =
+        |usage: &str| Error::wrong_args_msg(format!("wrong # args: should be \"{head} {usage}\""));
     match sub {
         "root" => {
             check!(args.len() != 2 => arg_err(""));
@@ -677,11 +683,12 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "mount" => {
             check!(args.len() > 5 => arg_err("?zipfile? ?mountpoint? ?password?"));
             if args.len() == 2 {
-                let mut out = Vec::new();
-                for (mp, tgt) in interp.zipfs.mount_pairs() {
-                    out.push(Value::from_str(&mp));
-                    out.push(Value::from_str(&tgt));
-                }
+                let out: Vec<Value> = interp
+                    .zipfs
+                    .mount_pairs()
+                    .into_iter()
+                    .flat_map(|(mp, tgt)| [Value::from_str(&mp), Value::from_str(&tgt)])
+                    .collect();
                 return Ok(Value::from_list(&out));
             }
             if args.len() == 3 {
@@ -814,20 +821,24 @@ fn make_zip_or_img(
             .collect()
     };
     let strip_s = strip.unwrap_or("");
+    let fs_read = |path: &str, e: std::io::Error, fallback: &str| {
+        let text = super::io::io_error_text(&e, fallback);
+        ioe(format!("couldn't read \"{}\": {}", path, text))
+    };
     let mut sources: Vec<crate::zipfs::ZipAddSource> = Vec::new();
     for (path, direct_name) in pairs {
         let name: &str = if mapping {
             direct_name.trim_start_matches('/')
         } else {
-            let n = if strip_s.is_empty() {
-                path.as_str()
+            let rest = if strip_s.is_empty() {
+                Some(path.as_str())
             } else {
-                match path.strip_prefix(strip_s) {
-                    Some(rest) => rest,
-                    None => continue,
-                }
+                path.strip_prefix(strip_s)
             };
-            n.trim_start_matches('/')
+            match rest {
+                Some(rest) => rest.trim_start_matches('/'),
+                None => continue,
+            }
         };
         if name.is_empty() {
             continue;
@@ -846,17 +857,12 @@ fn make_zip_or_img(
             (bytes, mt)
         } else {
             let p = super::io::normalize_file_path(interp, &path);
-            let meta = std::fs::metadata(&p).map_err(|e| {
-                let text = super::io::io_error_text(&e, "no such file or directory");
-                ioe(format!("couldn't read \"{}\": {}", path, text))
-            })?;
+            let meta = std::fs::metadata(&p)
+                .map_err(|e| fs_read(&path, e, "no such file or directory"))?;
             if meta.is_dir() {
                 continue;
             }
-            let bytes = std::fs::read(&p).map_err(|e| {
-                let text = super::io::io_error_text(&e, "i/o error");
-                ioe(format!("couldn't read \"{}\": {}", path, text))
-            })?;
+            let bytes = std::fs::read(&p).map_err(|e| fs_read(&path, e, "i/o error"))?;
             let mt = meta
                 .modified()
                 .ok()
@@ -957,26 +963,14 @@ pub fn cmd_tcl_init_auto_path(interp: &mut Interp, args: &[Value]) -> Result<Val
         }
     };
     if let Some(ap) = existing {
-        match ap.as_list_strict() {
-            Ok(elems) => {
-                for e in elems {
-                    items.push(e.as_str().to_string());
-                }
-            }
-            Err(e) => {
-                return Err(ge(e.message));
-            }
-        }
-    } else {
+        let elems = ap.as_list_strict().map_err(|e| ge(e.message))?;
+        items.extend(elems.iter().map(|e| e.as_str().to_string()));
+    } else if let Ok(envp) = interp.get_var("::env(TCLLIBPATH)").cloned() {
         // env(TCLLIBPATH)：列表元素 + tilde 展开（TclResolveTildePath）。
-        if let Ok(envp) = interp.get_var("::env(TCLLIBPATH)").cloned() {
-            if let Ok(elems) = envp.as_list_strict() {
-                for e in elems {
-                    let raw = e.as_str();
-                    let expanded = expand_tilde_path(raw);
-                    if let Some(p) = expanded {
-                        push_absent(&mut items, &p);
-                    }
+        if let Ok(elems) = envp.as_list_strict() {
+            for e in elems {
+                if let Some(p) = expand_tilde_path(e.as_str()) {
+                    push_absent(&mut items, &p);
                 }
             }
         }
@@ -1691,7 +1685,212 @@ fn info_simple(interp: &mut Interp, args: &[Value], sub: &str) -> Option<Result<
         "references" => (false, 0, "", "", Ok(value_list_filtered(interp.references.keys(), None, true))),
         "tainted" => (false, 0, "", "", Ok(value_list_filtered(interp.tainted_vars.keys(), opt_arg(args, 2), true))),
         "frame" => (args.len() > 3, 3, "info frame", "?number?", info_frame(interp, args)),
+        "hostname" => (args.len() != 2, 2, "info hostname", "", Ok(Value::from_str(&hostname_get()))),
+        "nameofexecutable" => (args.len() != 2, 2, "info nameofexecutable", "", Ok(Value::from_str(&executable_path()))),
+        "errorstack" => (args.len() > 3, 2, "info errorstack", "?interp?", info_errorstack(interp, args)),
+        "globals" => (args.len() > 3, 1, "info globals", "?pattern?", Ok(info_globals(interp, opt_arg(args, 2)))),
+        "body" => (args.len() != 3, 3, "info body", "procname", info_body(interp, args[2].as_str())),
+        "args" => (args.len() != 3, 2, "info args", "procname", info_args(interp, args[2].as_str())),
+        "default" => (args.len() != 5, 3, "info default", "procname arg varname", info_default(interp, args)),
+        "loaded" => (args.len() > 4, 2, "info loaded", "?interp? ?prefix?", info_loaded(interp, args)),
+        "functions" => (args.len() > 3, 1, "info functions", "?pattern?", info_functions(interp, opt_arg(args, 2).unwrap_or("*"))),
+        "coroutine" => (args.len() > 2, 1, "info coroutine", "", Ok(info_coroutine(interp))),
     )
+}
+
+fn info_wrong(interp: &mut Interp, args: &[Value], usage: &str) -> Error {
+    coded(interp, ec::TCL_WRONGARGS, wa("info", 2, args, usage))
+}
+
+fn proc_def_of(interp: &Interp, name: &str) -> Result<crate::interp::Rc<crate::interp::ProcDef>> {
+    let key = resolve_proc_key(interp, name).ok_or_else(|| not_proc(name))?;
+    Ok(interp.cmd.proc_get(&key).expect("proc 键在席").clone())
+}
+
+fn info_errorstack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let Some(name) = opt_arg(args, 2).filter(|s| !s.is_empty()) else {
+        return Ok(Value::from_str(&interp.error_stack_render()));
+    };
+    let Some(Some(child)) = interp.sub.child_interps.get(name) else {
+        code_ret!(interp, &ec::lookup_interp(name) => nf(format!("could not find interpreter \"{name}\"")));
+    };
+    Ok(Value::from_str(&child.error_stack_render()))
+}
+
+fn info_globals(interp: &Interp, pat: Option<&str>) -> Value {
+    let match_pat = pat.map(|p| p.trim_start_matches(':'));
+    let names: Vec<&str> = interp
+        .global_var_order()
+        .into_iter()
+        .filter(|name| !name.contains("::") && var_listed_in(interp, name, "::", false))
+        .collect();
+    value_list_filtered(tcl_order(names.iter().copied()), match_pat, false)
+}
+
+fn info_body(interp: &mut Interp, name: &str) -> Result<Value> {
+    if !interp.cmd.is_live(name) {
+        let bare = name.rsplit("::").next().unwrap_or(name);
+        let _ = interp.dispatch_values(&[Value::from_str("auto_load"), Value::from_str(bare)]);
+    }
+    let def = proc_def_of(interp, name)?;
+    let rendered = if def.body_braced {
+        super::proc::cook_body_value(&def.body)
+    } else {
+        def.body.to_string()
+    };
+    Ok(Value::from_str(&rendered))
+}
+
+fn info_args(interp: &Interp, name: &str) -> Result<Value> {
+    let proc_def = proc_def_of(interp, name)?;
+    Ok(strs_value(proc_def.params.iter().map(|(n, _)| n.as_str())))
+}
+
+fn info_default(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let name = args[2].as_str();
+    let proc_def = match proc_def_of(interp, name) {
+        Ok(d) => d,
+        Err(e) => return Err(coded(interp, &ec::lookup_procedure(name), e)),
+    };
+    let pname = args[3].as_str();
+    let Some(param) = proc_def
+        .params
+        .iter()
+        .find(|(n, _)| n.as_str() == pname)
+        .map(|(_, d)| d.clone())
+    else {
+        code_ret!(interp, &ec::lookup_argument(pname) => ge(format!(
+            "procedure \"{}\" doesn't have an argument \"{}\"",
+            name, pname
+        )));
+    };
+    interp.set_var(
+        args[4].as_str(),
+        Value::from_str(param.as_deref().unwrap_or("")),
+    )?;
+    Ok(Value::from_bool(param.is_some()))
+}
+
+fn info_loaded(interp: &Interp, args: &[Value]) -> Result<Value> {
+    if let Some(name) = opt_arg(args, 2).filter(|n| !n.is_empty()) {
+        check!(interp.sub.child_interps.contains_key(name) => nf(format!("could not find interpreter \"{name}\"")));
+    }
+    Ok(Value::from_list(&[]))
+}
+
+fn info_functions(interp: &Interp, pat: &str) -> Result<Value> {
+    let mut seen: FxHashedSet<String> = FxHashedSet::default();
+    let mut names: Vec<Value> = Vec::new();
+    for prefix in ["::tcl::mathfunc::", "tcl::mathfunc::"] {
+        let query = format!("{prefix}{pat}");
+        for v in list_commands_in(interp, Some(&query), true, true)?
+            .as_list_strict()
+            .unwrap_or_default()
+        {
+            let tail = v.as_str().rsplit("::").next().unwrap_or("").to_string();
+            if seen.insert(tail.clone()) {
+                names.push(Value::from_str(&tail));
+            }
+        }
+    }
+    Ok(Value::from_list(&names))
+}
+
+fn info_coroutine(interp: &Interp) -> Value {
+    let name = interp
+        .coro
+        .coro_ctx
+        .as_ref()
+        .map(|c| c.name.as_str())
+        .filter(|n| interp.command_exists(n) || interp.command_exists(n.trim_start_matches("::")))
+        .unwrap_or("");
+    Value::from_str(name)
+}
+
+fn info_returncodes(args: &[Value]) -> Value {
+    const NAMES: [&str; 5] = ["ok", "error", "return", "break", "continue"];
+    let name = if args.len() == 3 {
+        usize::try_from(args[2].as_int().unwrap_or(-1))
+            .ok()
+            .and_then(|i| NAMES.get(i).copied())
+            .unwrap_or("unknown")
+    } else {
+        "ok error return break continue"
+    };
+    Value::from_str(name)
+}
+
+fn info_alias(interp: &Interp, name: &str) -> Result<Value> {
+    let Some(info) = interp.aliases.get(name) else {
+        return Err(nf(format!("\"{}\" is not an alias", name)));
+    };
+    let mut parts = vec![Value::from_str(&info.target)];
+    parts.extend(info.prefix_args.iter().map(|a| Value::from_str(a)));
+    Ok(Value::from_list(&parts))
+}
+
+fn info_usage(interp: &Interp, name: &str) -> Result<Value> {
+    let usage = interp
+        .command_usage(name)
+        .ok_or_else(|| nf(format!("invalid command name \"{name}\"")))?;
+    Ok(Value::from_str(&if usage.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {usage}")
+    }))
+}
+
+fn info_help(interp: &Interp, name: &str) -> Result<Value> {
+    let help = interp
+        .command_help(name)
+        .ok_or_else(|| nf(format!("invalid command name \"{name}\"")))?;
+    let text = if help.is_empty() {
+        format!("No help available for command \"{name}\"")
+    } else {
+        help
+    };
+    Ok(Value::from_str(&text))
+}
+
+fn info_stacktrace(interp: &Interp) -> Value {
+    let entries: Vec<Value> = (0..interp.frames.len())
+        .rev()
+        .flat_map(|i| {
+            [
+                Value::from_str(&format!("frame{i}")),
+                Value::from_str(""),
+                Value::from_int(0),
+            ]
+        })
+        .collect();
+    Value::from_list(&entries)
+}
+
+fn info_statics(interp: &Interp, name: &str) -> Result<Value> {
+    let proc_def = proc_def_of(interp, name)?;
+    let mut keys: Vec<&String> = proc_def.statics.keys().collect();
+    keys.sort();
+    let entries: Vec<Value> = keys
+        .into_iter()
+        .flat_map(|k| [Value::from_str(k), proc_def.statics[k].clone()])
+        .collect();
+    Ok(Value::from_list(&entries))
+}
+
+fn info_cmdtype(interp: &mut Interp, name: &str) -> Result<Value> {
+    match crate::interp::cmd_table::CommandTable::resolve_cmd_type(interp, name) {
+        Some(kind) => Ok(Value::from_str(kind)),
+        None => Err(coded(
+            interp,
+            ec::TCL_LOOKUP_COMMAND,
+            tcl_err(format!("unknown command \"{name}\"")),
+        )),
+    }
+}
+
+fn info_source(interp: &Interp, name: &str) -> Result<Value> {
+    check!(!(interp.cmd.proc_contains(name) || interp.cmd.builtin_contains(name)) => nf(format!("invalid command name \"{name}\"")));
+    Ok(Value::from_str(""))
 }
 
 pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -1702,130 +1901,8 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return r;
     }
     match subcmd.as_str() {
-        // `info errorstack ?interp?`（9.1 TIP 482）：当前/子解释器最近
-        // 一次错误的内核错误栈，形与 -errorstack 选项同源。
-        "errorstack" => {
-            need!(max args, 3, 2, "info errorstack", "?interp?");
-            let Some(name) = opt_arg(args, 2).filter(|s| !s.is_empty()) else {
-                return Ok(Value::from_str(&interp.error_stack_render()));
-            };
-            let Some(Some(child)) = interp.sub.child_interps.get(name) else {
-                code_ret!(interp, &ec::lookup_interp(name) => nf(format!("could not find interpreter \"{name}\"")));
-            };
-            Ok(Value::from_str(&child.error_stack_render()))
-        }
-        "globals" => {
-            need!(max args, 3, 1, "info globals", "?pattern?");
-            let match_pat = opt_arg(args, 2).map(|p| p.trim_start_matches(':'));
-            let names: Vec<&str> = interp
-                .global_var_order()
-                .into_iter()
-                .filter(|name| !name.contains("::") && var_listed_in(interp, name, "::", false))
-                .collect();
-            Ok(value_list_filtered(
-                tcl_order(names.iter().copied()),
-                match_pat,
-                false,
-            ))
-        }
-        "body" => {
-            need!(args, 3, 3, "info body", "procname");
-            let name = args[2].as_str();
-            // X12（tclsh 律：proc 解析触发 auto-load，2026-12-07）：命
-            // 令不存在时先按 **尾名** auto_load（tclIndex 键 = 定义裸
-            // 名——tcltest.tcl 的 `auto_load ::parray; info body
-            // ::parray` 链：限定名直查 auto_index 必空、tclsh 的 C 级
-            // 命令解析 auto-load 于此触发）。静默失败可容忍（查无此
-            // 名照旧报 isn't a procedure）。
-            if !interp.cmd.is_live(name) {
-                let bare = name.rsplit("::").next().unwrap_or(name);
-                let _ =
-                    interp.dispatch_values(&[Value::from_str("auto_load"), Value::from_str(bare)]);
-            }
-            let Some(key) = resolve_proc_key(interp, name) else {
-                return Err(not_proc(name));
-            };
-            let def = interp.cmd.proc_get(&key).expect("proc 键在席");
-            let rendered = if def.body_braced {
-                super::proc::cook_body_value(&def.body)
-            } else {
-                def.body.to_string()
-            };
-            Ok(Value::from_str(&rendered))
-        }
-        "args" => {
-            need!(args, 3, 2, "info args", "procname");
-            let name = args[2].as_str();
-            let Some(key) = resolve_proc_key(interp, name) else {
-                return Err(not_proc(name));
-            };
-            let proc_def = interp.cmd.proc_get(&key).expect("proc 键在席");
-            Ok(strs_value(proc_def.params.iter().map(|(n, _)| n.as_str())))
-        }
-        "default" => {
-            need!(args, 5, 3, "info default", "procname arg varname");
-            let name = args[2].as_str();
-            let Some(key) = resolve_proc_key(interp, name) else {
-                code_ret!(interp, &ec::lookup_procedure(name) => not_proc(name));
-            };
-            let pname = args[3].as_str();
-            let param = interp
-                .cmd
-                .proc_get(&key)
-                .expect("proc 键在席")
-                .params
-                .iter()
-                .find(|(n, _)| n.as_str() == pname)
-                .map(|(_, d)| d.clone());
-            let Some(param) = param else {
-                code_ret!(interp, &ec::lookup_argument(pname) => ge(format!(
-                    "procedure \"{}\" doesn't have an argument \"{}\"",
-                    name, pname
-                )));
-            };
-            interp.set_var(
-                args[4].as_str(),
-                Value::from_str(param.as_deref().unwrap_or("")),
-            )?;
-            Ok(Value::from_bool(param.is_some()))
-        }
-        // `info loaded ?interp? ?prefix?`（9.1；oracle 钉形）：rtcl 无
-        // load 面 → 当前 interp 恒空表；非空 interp 名不存在则
-        // `could not find interpreter "X"`（interp children 同源校验）。
-        "loaded" => {
-            need!(max args, 4, 2, "info loaded", "?interp? ?prefix?");
-            if let Some(name) = opt_arg(args, 2).filter(|n| !n.is_empty()) {
-                check!(interp.sub.child_interps.contains_key(name) => nf(format!("could not find interpreter \"{name}\"")));
-            }
-            Ok(Value::from_list(&[]))
-        }
-        // `info sharedlibextension` — tclCmdMZ.c: .so/.dll 后缀（oracle
-        // = ".so" on unix）。rtcl 无 load 面 → 静态字面同形。
-        "functions" => {
-            need!(max args, 3, 1, "info functions", "?pattern?");
-            let pat = opt_arg(args, 2).unwrap_or("*");
-            let mut seen: FxHashedSet<String> = FxHashedSet::default();
-            let mut names: Vec<Value> = Vec::new();
-            for prefix in ["::tcl::mathfunc::", "tcl::mathfunc::"] {
-                let query = format!("{prefix}{pat}");
-                for v in list_commands_in(interp, Some(&query), true, true)?
-                    .as_list_strict()
-                    .unwrap_or_default()
-                {
-                    let tail = v.as_str().rsplit("::").next().unwrap_or("").to_string();
-                    if seen.insert(tail.clone()) {
-                        names.push(Value::from_str(&tail));
-                    }
-                }
-            }
-            Ok(Value::from_list(&names))
-        }
         "tclversion" => {
-            if args.len() != 2 {
-                return Err(Error::wrong_args_msg(
-                    "wrong # args: should be \"info tclversion\"",
-                ));
-            }
+            check!(args.len() != 2 => Error::wrong_args_msg("wrong # args: should be \"info tclversion\""));
             // Reads the global variable like tclsh (after `unset tcl_version`:
             // `can't read "tcl_version": no such variable`, `info-18.3`).
             get_var_err(
@@ -1833,26 +1910,6 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "::tcl_version",
                 nf("can't read \"tcl_version\": no such variable"),
             )
-        }
-        "coroutine" => {
-            // oracle：当前协程名（coroutine 体内），否则空串（info
-            // coroutine 无协程语境 → ""——io-44.7 等协程面依赖）。
-            // tclsh InfoCoroutineCmd 读协程的**注册命令**名：resume
-            // 命令已被 rename 删除（coroutine-3.5：`rename [info
-            // coroutine] {}` 后体内再调 info coroutine）→ 名随命令
-            // 消失 → ""。注册键 = 限定名或剥 :: 裸名（cmd_coroutine
-            // 的 resume_name 双形）——两形皆不在册即已删除。
-            need!(max args, 2, 1, "info coroutine", "");
-            let name = interp
-                .coro
-                .coro_ctx
-                .as_ref()
-                .map(|c| c.name.as_str())
-                .filter(|n| {
-                    interp.command_exists(n) || interp.command_exists(n.trim_start_matches("::"))
-                })
-                .unwrap_or("");
-            Ok(Value::from_str(name))
         }
         #[cfg(feature = "std")]
         "script" => {
@@ -1867,18 +1924,14 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // the name is const-marked in the reading scope.  A missing
         // variable reads 0 (pinned: `info constant foo` -> 0).
         "constant" => {
-            if args.len() != 3 {
-                code_ret!(interp, ec::TCL_WRONGARGS => wa("info", 2, args, "constant varName"));
-            }
+            check!(args.len() != 3 => info_wrong(interp, args, "constant varName"));
             Ok(Value::from_bool(interp.is_const_marked(args[2].as_str())))
         }
         // info consts ?pattern? — the const-marked names visible in the
         // current scope (frame marks first, then the global set), in
         // hash-table replay order.
         "consts" => {
-            if args.len() > 3 {
-                code_ret!(interp, ec::TCL_WRONGARGS => wa("info", 2, args, "consts ?pattern?"));
-            }
+            check!(args.len() > 3 => info_wrong(interp, args, "consts ?pattern?"));
             Ok(info_consts(interp, opt_arg(args, 2)))
         }
         // info cmdtype commandName — 9.0 (tclInfo.c InfoCmdTypeCmd):
@@ -1892,126 +1945,30 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.sub.is_safe,
                 tcl_err("not allowed to invoke subcommand cmdtype of info")
             );
-            if args.len() != 3 {
-                code_ret!(interp, ec::TCL_WRONGARGS => wa("info", 2, args, "cmdtype commandName"));
-            }
-            let name = args[2].as_str();
-            match crate::interp::cmd_table::CommandTable::resolve_cmd_type(interp, name) {
-                Some(kind) => Ok(Value::from_str(kind)),
-                None => Err(coded(
-                    interp,
-                    ec::TCL_LOOKUP_COMMAND,
-                    tcl_err(format!("unknown command \"{}\"", name)),
-                )),
-            }
+            check!(args.len() != 3 => info_wrong(interp, args, "cmdtype commandName"));
+            info_cmdtype(interp, args[2].as_str())
         }
-        "hostname" => {
-            // tclCmdAH.c Tcl_HostnameCmd：objc>1 → WrongNumArgs NULL
-            // （should be "info hostname"，f2/X15 普查钉形）。
-            need!(args, 2, 2, "info hostname", "");
-            #[cfg(feature = "std")]
-            {
-                let name = hostname_get();
-                Ok(Value::from_str(&name))
-            }
-            #[cfg(not(feature = "std"))]
-            Ok(Value::from_str("localhost"))
-        }
-        "nameofexecutable" => {
-            need!(args, 2, 2, "info nameofexecutable", "");
-            #[cfg(feature = "std")]
-            {
-                let exe = std::env::current_exe()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                Ok(Value::from_str(&exe))
-            }
-            #[cfg(not(feature = "std"))]
-            Ok(Value::from_str(""))
-        }
-        "returncodes" => {
-            const NAMES: [&str; 5] = ["ok", "error", "return", "break", "continue"];
-            let name = if args.len() == 3 {
-                usize::try_from(args[2].as_int().unwrap_or(-1))
-                    .ok()
-                    .and_then(|i| NAMES.get(i).copied())
-                    .unwrap_or("unknown")
-            } else {
-                "ok error return break continue"
-            };
-            Ok(Value::from_str(name))
-        }
+        "returncodes" => Ok(info_returncodes(args)),
         "alias" => {
             check!(args.len() != 3 => Error::wrong_args("info alias", 3, args.len()));
-            let name = args[2].as_str();
-            let Some(info) = interp.aliases.get(name) else {
-                return Err(nf(format!("\"{}\" is not an alias", name)));
-            };
-            let mut parts = vec![Value::from_str(&info.target)];
-            parts.extend(info.prefix_args.iter().map(|a| Value::from_str(a)));
-            Ok(Value::from_list(&parts))
+            info_alias(interp, args[2].as_str())
         }
         "usage" => {
             check!(args.len() != 3 => Error::wrong_args("info usage", 3, args.len()));
-            let name = args[2].as_str();
-            let usage = interp
-                .command_usage(name)
-                .ok_or_else(|| nf(format!("invalid command name \"{name}\"")))?;
-            Ok(Value::from_str(&if usage.is_empty() {
-                name.to_string()
-            } else {
-                format!("{name} {usage}")
-            }))
+            info_usage(interp, args[2].as_str())
         }
         "help" => {
             check!(args.len() != 3 => Error::wrong_args("info help", 3, args.len()));
-            let name = args[2].as_str();
-            let help = interp
-                .command_help(name)
-                .ok_or_else(|| nf(format!("invalid command name \"{name}\"")))?;
-            let text = if help.is_empty() {
-                format!("No help available for command \"{name}\"")
-            } else {
-                help
-            };
-            Ok(Value::from_str(&text))
+            info_help(interp, args[2].as_str())
         }
-        "stacktrace" => {
-            // info stacktrace — reuse the stacktrace command logic
-            // perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
-            let entries: Vec<Value> = (0..interp.frames.len())
-                .rev()
-                .flat_map(|i| {
-                    [
-                        Value::from_str(&format!("frame{i}")),
-                        Value::from_str(""),
-                        Value::from_int(0),
-                    ]
-                })
-                .collect();
-            Ok(Value::from_list(&entries))
-        }
+        "stacktrace" => Ok(info_stacktrace(interp)),
         "statics" => {
-            // info statics procName — list static variables as {name value ...}
             check!(args.len() != 3 => Error::wrong_args("info statics", 3, args.len()));
-            let name = args[2].as_str();
-            let key = resolve_proc_key(interp, name).ok_or_else(|| not_proc(name))?;
-            let proc_def = interp.cmd.proc_get(&key).expect("proc 键在席");
-            let mut entries: Vec<Value> = Vec::new();
-            let mut keys: Vec<&String> = proc_def.statics.keys().collect();
-            keys.sort();
-            for k in keys {
-                entries.extend([Value::from_str(k), proc_def.statics[k].clone()]);
-            }
-            Ok(Value::from_list(&entries))
+            info_statics(interp, args[2].as_str())
         }
         "source" => {
-            // info source cmdName — return definition source location
             check!(args.len() != 3 => Error::wrong_args("info source", 3, args.len()));
-            let name = args[2].as_str();
-            check!(!(interp.cmd.proc_contains(name) || interp.cmd.builtin_contains(name)) => nf(format!("invalid command name \"{name}\"")));
-            // Source tracking will be enhanced when proc records file/line
-            Ok(Value::from_str(""))
+            info_source(interp, args[2].as_str())
         }
         _ => Err(iv(format!("unknown info subcommand: {}", subcmd))),
     }
@@ -2155,15 +2112,8 @@ struct SubstFrame {
 #[derive(Debug)]
 enum FrameKind {
     Top,
-    Index {
-        var_name: String,
-        idx_close: usize,
-        skip_read: bool,
-    },
-    Bracket {
-        open: usize,
-        close_pending: bool,
-    },
+    Index { var_name: String, idx_close: usize },
+    Bracket { open: usize, close_pending: bool },
 }
 
 enum SubstStep {
@@ -2227,14 +2177,8 @@ impl<'a> SubstRunner<'a> {
     /// Drop the index frame an aborted bracket was subscripting and move
     /// the template cursor past the `]`.
     fn skip_index_rest(&mut self, bci: usize) {
-        let nci = if bci < self.chars.len() { bci + 1 } else { bci };
-        let f = self.frames.last_mut().expect("index frame");
-        f.ci = bci;
-        if let FrameKind::Index { skip_read, .. } = &mut f.kind {
-            *skip_read = true;
-        }
         self.frames.pop();
-        self.frames[0].ci = nci;
+        self.frames[0].ci = if bci < self.chars.len() { bci + 1 } else { bci };
     }
 
     /// Finish the current bracket frame as `Done`.
@@ -2293,21 +2237,13 @@ impl<'a> SubstRunner<'a> {
 
     fn finish_index(&mut self, interp: &mut Interp, ci: usize) -> Result<()> {
         let idx_frame = self.frames.pop().expect("index frame");
-        let FrameKind::Index {
-            var_name,
-            skip_read,
-            ..
-        } = idx_frame.kind
-        else {
+        let FrameKind::Index { var_name, .. } = idx_frame.kind else {
             panic!("expected index frame");
         };
-        let nci = if ci < self.chars.len() { ci + 1 } else { ci };
-        if !skip_read {
-            let full = format!("{}({})", var_name, idx_frame.buf);
-            let val = interp.get_var(&full)?;
-            self.frames[0].buf.push_str(val.as_str());
-        }
-        self.frames[0].ci = nci;
+        let full = format!("{}({})", var_name, idx_frame.buf);
+        let val = interp.get_var(&full)?;
+        self.frames[0].buf.push_str(val.as_str());
+        self.frames[0].ci = if ci < self.chars.len() { ci + 1 } else { ci };
         Ok(())
     }
 
@@ -2447,7 +2383,6 @@ impl<'a> SubstRunner<'a> {
                                 kind: FrameKind::Index {
                                     var_name,
                                     idx_close,
-                                    skip_read: false,
                                 },
                             });
                         } else if var_name.is_empty() {
@@ -2675,49 +2610,36 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             let array_sym = interp.syms.borrow().lookup(array_name);
             let slot = if let Some(frame) = interp.var_frame_mut() {
-                // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳；
-                // 改格 ⟺ Some——rep 前置拒绝都在改格前；镜像重放 debug
-                // 并跑）。
-                if frame.upvars.is_empty()
-                    || !array_sym.is_some_and(|s| frame.upvars.contains_key(&s))
-                {
-                    if let Some(host) = frame.vt.get_mut(array_name) {
-                        if host.is_array() {
-                            let r = host
-                                .elements
-                                .as_deref_mut()
-                                .and_then(|t| t.get_mut(elem_index))
-                                .filter(|v| v.has_value())
-                                .map(|c| append_in_place(&mut c.value, args));
-                            r
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
+                // D1 步骤 3：宿主单探测（vt 位 + 子表格——T7 快径两跳）。
+                let linked = !frame.upvars.is_empty()
+                    && array_sym.is_some_and(|s| frame.upvars.contains_key(&s));
+                if linked {
                     None
+                } else {
+                    frame
+                        .vt
+                        .get_mut(array_name)
+                        .filter(|h| h.is_array())
+                        .and_then(|h| h.elements.as_deref_mut())
+                        .and_then(|t| t.get_mut(elem_index))
+                        .filter(|v| v.has_value())
+                        .map(|c| append_in_place(&mut c.value, args))
                 }
             } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
                 // D1 步骤 3：arena 权威子表格（宿主单探测）。
-                let r = {
-                    match interp.var_arena.root_mut().get_mut(array_name) {
-                        Some(host) if host.is_array() => host
-                            .elements
-                            .as_deref_mut()
-                            .and_then(|t| t.get_mut(elem_index))
-                            .filter(|v| v.has_value())
-                            .map(|c| append_in_place(&mut c.value, args)),
-                        _ => None,
-                    }
-                };
-                r
+                interp
+                    .var_arena
+                    .root_mut()
+                    .get_mut(array_name)
+                    .filter(|h| h.is_array())
+                    .and_then(|h| h.elements.as_deref_mut())
+                    .and_then(|t| t.get_mut(elem_index))
+                    .filter(|v| v.has_value())
+                    .map(|c| append_in_place(&mut c.value, args))
             } else {
                 None
             };
-            let slot = slot.flatten();
-            if let Some(v) = slot {
+            if let Some(v) = slot.flatten() {
                 return Ok(v);
             }
         }
@@ -2775,20 +2697,6 @@ enum AsmIns {
     Swap,
     Over(i64),
     Invoke(usize),
-    Jump(usize),
-    BeginCatch(usize),
-    EndCatch,
-    Label,
-}
-
-/// One instruction in first-pass form: label references still by name.
-enum RawAsmIns {
-    Push(Value),
-    Pop,
-    Nop,
-    Swap,
-    Over(i64),
-    Invoke(usize),
     Jump(String),
     BeginCatch(String),
     EndCatch,
@@ -2815,7 +2723,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let script = args[1].as_str().to_string();
     let commands = crate::parser::parse_with_options(&script, interp.parse_options())?;
 
-    let mut raw: Vec<RawAsmIns> = Vec::new();
+    let mut raw: Vec<AsmIns> = Vec::new();
     let int_operand = |interp: &mut Interp, w: &crate::parser::Word| -> Result<i64> {
         let text = assemble_operand(interp, w)?;
         tcl_get_int(&text).ok_or_else(|| ge(format!("expected integer but got \"{}\"", text)))
@@ -2832,22 +2740,20 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // push stores the word's VALUE (literal text for literal
                 // words).
                 let v = interp.eval_word(&cmd.words[1])?;
-                raw.push(RawAsmIns::Push(v));
+                raw.push(AsmIns::Push(v));
             }
-            "pop" => raw.push(RawAsmIns::Pop),
+            "pop" => raw.push(AsmIns::Pop),
             // 9.1 新增指令（TIP720）：交换栈顶两值
             //（assemble {push a; push b; swap; pop} → b）。
-            "swap" => raw.push(RawAsmIns::Swap),
+            "swap" => raw.push(AsmIns::Swap),
             "over" => {
                 asm_need!(arity, "wrong # args: should be \"over count\"");
-                raw.push(RawAsmIns::Over(int_operand(interp, &cmd.words[1])?));
+                raw.push(AsmIns::Over(int_operand(interp, &cmd.words[1])?));
             }
-            "nop" => raw.push(RawAsmIns::Nop),
+            "nop" => raw.push(AsmIns::Nop),
             "invokeStk" => {
                 asm_need!(arity, "wrong # args: should be \"invokeStk count\"");
-                raw.push(RawAsmIns::Invoke(
-                    int_operand(interp, &cmd.words[1])? as usize
-                ));
+                raw.push(AsmIns::Invoke(int_operand(interp, &cmd.words[1])? as usize));
             }
             "jump" | "jump4" => {
                 raw.push(asm_operand!(
@@ -2855,7 +2761,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "wrong # args: should be \"jump label\"",
                     interp,
                     cmd.words[1],
-                    RawAsmIns::Jump
+                    AsmIns::Jump
                 ));
             }
             "beginCatch" => {
@@ -2864,17 +2770,17 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "wrong # args: should be \"beginCatch label\"",
                     interp,
                     cmd.words[1],
-                    RawAsmIns::BeginCatch
+                    AsmIns::BeginCatch
                 ));
             }
-            "endCatch" => raw.push(RawAsmIns::EndCatch),
+            "endCatch" => raw.push(AsmIns::EndCatch),
             "label" => {
                 raw.push(asm_operand!(
                     arity,
                     "wrong # args: should be \"label name\"",
                     interp,
                     cmd.words[1],
-                    RawAsmIns::Label
+                    AsmIns::Label
                 ));
             }
             other => {
@@ -2898,7 +2804,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut labels: FxHashedMap<String, usize> = FxHashedMap::default();
     for (i, ins) in raw.iter().enumerate() {
-        if let RawAsmIns::Label(name) = ins {
+        if let AsmIns::Label(name) = ins {
             if labels.insert(name.clone(), i).is_some() {
                 return Err(coded(
                     interp,
@@ -2908,30 +2814,20 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     }
-    let mut resolve = |name: &str| -> Result<usize> {
-        labels.get(name).copied().ok_or_else(|| {
-            coded(
+    for ins in &raw {
+        let name = match ins {
+            AsmIns::Jump(name) | AsmIns::BeginCatch(name) => name,
+            _ => continue,
+        };
+        if !labels.contains_key(name) {
+            return Err(coded(
                 interp,
                 &ec::assem_nolabel(name),
                 nf(format!("undefined label \"{}\"", name)),
-            )
-        })
-    };
-    let mut code: Vec<AsmIns> = Vec::with_capacity(raw.len());
-    for ins in raw {
-        code.push(match ins {
-            RawAsmIns::Push(v) => AsmIns::Push(v),
-            RawAsmIns::Pop => AsmIns::Pop,
-            RawAsmIns::Swap => AsmIns::Swap,
-            RawAsmIns::Nop => AsmIns::Nop,
-            RawAsmIns::Invoke(n) => AsmIns::Invoke(n),
-            RawAsmIns::Over(n) => AsmIns::Over(n),
-            RawAsmIns::Jump(name) => AsmIns::Jump(resolve(&name)?),
-            RawAsmIns::BeginCatch(name) => AsmIns::BeginCatch(resolve(&name)?),
-            RawAsmIns::EndCatch => AsmIns::EndCatch,
-            RawAsmIns::Label(_) => AsmIns::Label,
-        });
+            ));
+        }
     }
+    let code = raw;
 
     // Exception-context consistency (tclAssembly.c ProcessCatchesInBasicBlock).
     {
@@ -2963,7 +2859,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 match &code[pc] {
                     AsmIns::BeginCatch(target) => {
                         work.push((pc + 1, Some(pc), INCATCH));
-                        work.push((*target, Some(pc), CAUGHT));
+                        work.push((labels[target], Some(pc), CAUGHT));
                     }
                     AsmIns::EndCatch => match enclosing {
                         None => {
@@ -2978,7 +2874,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             work.push((pc + 1, oe, os));
                         }
                     },
-                    AsmIns::Jump(target) => work.push((*target, enclosing, state)),
+                    AsmIns::Jump(target) => work.push((labels[target], enclosing, state)),
                     _ => work.push((pc + 1, enclosing, state)),
                 }
             }
@@ -3013,7 +2909,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 check!(n < 2 => stack_underflow());
                 stack.swap(n - 1, n - 2);
             }
-            AsmIns::Nop | AsmIns::Label => {}
+            AsmIns::Nop | AsmIns::Label(_) => {}
             AsmIns::Over(depth) => {
                 // INST_OVER：操作数为立即数，压入栈顶下方 depth 处的
                 // 副本（0 = 复制栈顶；cmp_assemble a_over）。
@@ -3022,8 +2918,8 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let v = stack[stack.len() - 1 - d as usize].clone();
                 stack.push(v);
             }
-            AsmIns::Jump(target) => pc = *target,
-            AsmIns::BeginCatch(handler) => catches.push((*handler, stack.len())),
+            AsmIns::Jump(target) => pc = labels[target],
+            AsmIns::BeginCatch(handler) => catches.push((labels[handler], stack.len())),
             AsmIns::EndCatch => _ = catches.pop(),
             AsmIns::Invoke(n) => {
                 check!(stack.len() < *n => stack_underflow());
@@ -3082,6 +2978,7 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 //     stopped at end-of-input (unlimited width) or exactly at the width
 //     boundary (limited width); a plain mismatch stops quietly.
 /// One parsed conversion specifier.
+#[derive(Default)]
 struct ScanSpec {
     op: u8,
     suppress: bool,
@@ -3103,8 +3000,9 @@ enum ScanTok {
     Spec(ScanSpec),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum ScanSize {
+    #[default]
     Win32,
     Int64,
     Big,
@@ -3178,12 +3076,8 @@ fn validate_scan_format(
             ch = next_fmt_char(&chars, &mut i);
         }
         let mut spec = ScanSpec {
-            op: 0,
             suppress,
-            width: None,
-            xpg: None,
-            size: ScanSize::Win32,
-            set_start: None,
+            ..Default::default()
         };
         let mut xpg_slot = None;
         let mut size_mod = false;
@@ -3489,26 +3383,22 @@ fn num_ok(mag: u64, ovf: bool, neg: bool, n: usize, ds: usize) -> NumScan {
     }
 }
 
-/// %d/%u: TclParseNumber DECIMAL_ONLY — decimal digits with optional
-/// sign, underscore stops the scan (NO_UNDERSCORE), overflow saturates.
-fn scan_decimal(s: &[char], start: usize, limit: usize) -> NumScan {
-    acc_signed(s, start, limit, 10)
-}
-
-/// %x/%b: optional sign, optional 0x/0b prefix; a bare/junk prefix keeps
-/// only the leading "0".
-fn scan_prefixed(s: &[char], start: usize, limit: usize, base: u32, pfx: [char; 2]) -> NumScan {
+/// Scan an optionally signed digit run in `base`; `pfx` allows a `0x`/`0b`
+/// prefix whose junk form keeps the leading "0".
+fn scan_num(s: &[char], start: usize, limit: usize, base: u32, pfx: Option<[char; 2]>) -> NumScan {
     let end = start.saturating_add(limit).min(s.len());
     let mut i = start;
     let neg = scan_sign(s, &mut i, end);
-    if i < end && s[i] == '0' && i + 1 < end && (s[i + 1] == pfx[0] || s[i + 1] == pfx[1]) {
-        let mut j = i + 2;
-        let ds = j;
-        let (mag, ovf) = acc_radix(s, &mut j, end, base);
-        if j > ds {
-            return num_ok(mag, ovf, neg, j - start, ds);
+    if let Some([a, b]) = pfx {
+        if i + 1 < end && s[i] == '0' && (s[i + 1] == a || s[i + 1] == b) {
+            let mut j = i + 2;
+            let ds = j;
+            let (mag, ovf) = acc_radix(s, &mut j, end, base);
+            if j > ds {
+                return num_ok(mag, ovf, neg, j - start, ds);
+            }
+            return num_ok(0, false, false, i + 1 - start, i);
         }
-        return num_ok(0, false, false, i + 1 - start, i);
     }
     let ds = i;
     let (mag, ovf) = acc_radix(s, &mut i, end, base);
@@ -3516,14 +3406,6 @@ fn scan_prefixed(s: &[char], start: usize, limit: usize, base: u32, pfx: [char; 
         return NumScan::Fail(i);
     }
     num_ok(mag, ovf, neg, i - start, ds)
-}
-
-fn scan_x(s: &[char], start: usize, limit: usize) -> NumScan {
-    scan_prefixed(s, start, limit, 16, ['x', 'X'])
-}
-
-fn scan_b(s: &[char], start: usize, limit: usize) -> NumScan {
-    scan_prefixed(s, start, limit, 2, ['b', 'B'])
 }
 
 /// %i: TclParseNumber SCAN_PREFIXES — decimal, 0x hex, leading-0 octal.
@@ -3808,11 +3690,11 @@ pub fn cmd_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             b'd' | b'u' | b'i' | b'o' | b'x' | b'X' | b'b' => {
                 let limit = width.min(s.len().saturating_sub(pos));
                 let r = match op {
-                    b'd' | b'u' => scan_decimal(&s, pos, limit),
+                    b'd' | b'u' => scan_num(&s, pos, limit, 10, None),
                     b'i' => scan_i(&s, pos, limit),
-                    b'o' => acc_signed(&s, pos, limit, 8),
-                    b'x' | b'X' => scan_x(&s, pos, limit),
-                    b'b' => scan_b(&s, pos, limit),
+                    b'o' => scan_num(&s, pos, limit, 8, None),
+                    b'x' | b'X' => scan_num(&s, pos, limit, 16, Some(['x', 'X'])),
+                    b'b' => scan_num(&s, pos, limit, 2, Some(['b', 'B'])),
                     _ => unreachable!(),
                 };
                 match r {
@@ -3953,18 +3835,6 @@ fn big_from_span(s: &[char], ds: usize, end: usize, op: u8, neg: bool) -> Option
         text.push_str(&digits);
     }
     parse_int(&text).map(to_value)
-}
-
-fn acc_signed(s: &[char], start: usize, limit: usize, base: u32) -> NumScan {
-    let end = start.saturating_add(limit).min(s.len());
-    let mut i = start;
-    let neg = scan_sign(s, &mut i, end);
-    let ds = i;
-    let (mag, ovf) = acc_radix(s, &mut i, end, base);
-    if i == ds {
-        return NumScan::Fail(i);
-    }
-    num_ok(mag, ovf, neg, i - start, ds)
 }
 
 // ── ::tcl::pkgconfig ────────────────────────────────────────────────────
@@ -4129,12 +3999,11 @@ fn prefix_all(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<Valu
     // strict_list 单源，此前自造 "invalid list" 消息已退役）。
     let table = super::list::strict_list(interp, &args[0])?;
     let s = args[1].as_str();
-    let mut out = Vec::new();
-    for t in &table {
-        if t.as_str().starts_with(s) {
-            out.push(t.clone());
-        }
-    }
+    let out: Vec<Value> = table
+        .iter()
+        .filter(|t| t.as_str().starts_with(s))
+        .cloned()
+        .collect();
     Ok(Value::from_list(&out))
 }
 
@@ -4156,14 +4025,12 @@ fn prefix_longest(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<
         }
         best = Some(match best {
             None => tc,
-            Some(b) => {
-                let n = b.len().min(tc.len());
-                let mut k = 0;
-                while k < n && b[k] == tc[k] {
-                    k += 1;
-                }
-                b[..k].to_vec()
-            }
+            Some(b) => b
+                .iter()
+                .zip(&tc)
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| *a)
+                .collect(),
         });
     }
     Ok(Value::from_str(
@@ -4345,26 +4212,21 @@ pub fn cmd_tcl_bgerror(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         4 => Value::from_str("invoked \"continue\" outside of a loop"),
         n => Value::from_str(&format!("command returned bad code: {}", n)),
     };
-    if let Some(ec) = opts.as_ref().and_then(|d| d.get("-errorcode").cloned()) {
+    let opt = |key: &str| opts.as_ref().and_then(|d| d.get(key).cloned());
+    if let Some(ec) = opt("-errorcode") {
         let _ = interp.set_var("::errorCode", ec);
     }
-    if let Some(ei) = opts.as_ref().and_then(|d| d.get("-errorinfo").cloned()) {
-        if !ei.as_str().is_empty() {
-            let _ = interp.set_var("::errorInfo", ei);
-        }
+    if let Some(ei) = opt("-errorinfo").filter(|v| !v.as_str().is_empty()) {
+        let _ = interp.set_var("::errorInfo", ei);
     }
     let saved_code = interp.global_get("errorCode").cloned();
     let saved_info = interp.global_get("errorInfo").cloned();
     let restore_saved = |interp: &mut Interp| {
         for (name, saved) in [("::errorCode", &saved_code), ("::errorInfo", &saved_info)] {
-            match saved {
-                Some(v) => {
-                    let _ = interp.set_var(name, v.clone());
-                }
-                None if interp.global_has(&name[2..]) => {
-                    let _ = interp.unset_var(name);
-                }
-                None => {}
+            if let Some(v) = saved {
+                let _ = interp.set_var(name, v.clone());
+            } else if interp.global_has(&name[2..]) {
+                let _ = interp.unset_var(name);
             }
         }
     };
@@ -4446,16 +4308,11 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             )));
         }
     };
-    let n = match sub {
-        "index" | "offset" | "next" | "prev" => 2,
-        "range" => 3,
-        _ => 1,
-    };
-    let usage = match sub {
-        "index" | "offset" => "string grIndex",
-        "range" => "string grFirst grLast",
-        "next" | "prev" => "string indexVar",
-        _ => "string",
+    let (n, usage) = match sub {
+        "index" | "offset" => (2, "string grIndex"),
+        "range" => (3, "string grFirst grLast"),
+        "next" | "prev" => (2, "string indexVar"),
+        _ => (1, "string"),
     };
     check!(args.len() != n + 2 => wa(format!("{} {}", args[0].as_str(), sub), n + 2, args, usage));
     let idx = |i: usize, len: usize| grapheme_index(args[i].as_str(), len);
@@ -4468,14 +4325,17 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let (chars, starts) = grapheme_clusters(args[2].as_str());
             let gr_len = starts.len();
             let gr_index = idx(3, gr_len)?;
-            if gr_index < 0 || gr_index >= gr_len as i64 {
+            let Some(gi) = (0..gr_len as i64)
+                .contains(&gr_index)
+                .then_some(gr_index as usize)
+            else {
                 return Ok(if sub == "offset" {
                     Value::from_int(-1)
                 } else {
                     Value::empty()
                 });
-            }
-            let start = starts[gr_index as usize];
+            };
+            let start = starts[gi];
             if sub == "offset" {
                 return Ok(Value::from_int(start as i64));
             }
@@ -4487,20 +4347,18 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let uni_len = chars.len() as i64;
             let var = args[3].as_str().to_string();
             if sub == "next" {
-                let mut str_index = match interp.get_var(&var) {
+                let str_index = match interp.get_var(&var) {
                     Ok(v) => grapheme_index(v.as_str(), chars.len() + 1)?,
                     Err(_) => 0,
-                };
-                if str_index < 0 {
-                    str_index = 0;
                 }
-                let mut width = 0i64;
-                let mut out = Value::empty();
-                if (str_index as usize) < chars.len() {
+                .max(0);
+                let (width, out) = if (str_index as usize) < chars.len() {
                     let si = str_index as usize;
-                    width = ug::cluster_len_at(&chars, si) as i64;
-                    out = Value::from_str(&chars_string(&chars[si..si + width as usize]));
-                }
+                    let w = ug::cluster_len_at(&chars, si);
+                    (w as i64, Value::from_str(&chars_string(&chars[si..si + w])))
+                } else {
+                    (0, Value::empty())
+                };
                 interp.set_var(&var, Value::from_int(str_index + width))?;
                 return Ok(out);
             }
@@ -4518,9 +4376,7 @@ pub fn cmd_grapheme(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let end = str_index as usize;
             let start = ug::prev_cluster_start(&chars, end);
             interp.set_var(&var, Value::from_int(start as i64))?;
-            Ok(Value::from_str(
-                &chars[start..end].iter().collect::<String>(),
-            ))
+            Ok(Value::from_str(&chars_string(&chars[start..end])))
         }
         "range" => {
             let (chars, starts) = grapheme_clusters(args[2].as_str());
@@ -4603,11 +4459,9 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 库缺席：什么都不注册（oracle TclIcuInit 的 nopen==0 支）。
         return Ok(Value::empty());
     }
+    // 命名空间在席（oracle 的 Tcl_CreateObjCommandInNs 隐式建 ns 同形）。
+    interp.ensure_ns_path("::tcl::unsupported::icu");
     for (name, func, usage, help) in ICU_DYNAMIC_COMMANDS {
-        // 命名空间在席（oracle 的 Tcl_CreateObjCommandInNs 隐式建 ns
-        // 同形）——info commands 的 pattern 解析按 ns 走查，缺 ns 时
-        // `info commands ::tcl::unsupported::icu::*` 恒空。
-        interp.ensure_ns_path("::tcl::unsupported::icu");
         if interp.cmd.builtin_insert(name.to_string(), *func).is_none() {
             interp.note_new_command(name);
         }

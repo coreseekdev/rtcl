@@ -15,14 +15,12 @@
 
 #![allow(unsafe_code)]
 
+use crate::classic::PoolKey;
 use crate::exec::Host;
 use rtcl_core::Interp;
-use rtcl_parser::ByteCode;
+use rtcl_ir::ByteCode;
 use std::rc::Rc;
-
-use wasmtime::{AsContext, Caller, Linker, Val};
-
-type PoolKey = (usize, usize, u64, u64);
+use wasmtime::{AsContext, Linker, Val};
 
 crate::fast_engine_common!(wasmtime);
 
@@ -49,23 +47,6 @@ thread_local! {
 }
 
 crate::fast_store_lifecycle!(WT_FAST_STORE, WT_FAST_MODULES, PENDING_RETIRE);
-
-/// 共享 memory 读 n 个 u64（SCRATCH/参数区协议）。
-fn fast_read_words(c: &mut Caller<'_, FastHost>, base: i32, n: i32) -> Vec<u64> {
-    let n_words = n.max(0) as usize;
-    let mut bytes = vec![0u8; n_words * 8];
-    let mut words = vec![0u64; n_words];
-    if let Some(wasmtime::Extern::Memory(m)) = c.get_export("memory") {
-        if m.read(&mut *c, base.max(0) as usize, &mut bytes).is_ok() {
-            for (i, w) in words.iter_mut().enumerate() {
-                let mut b = [0u8; 8];
-                b.copy_from_slice(&bytes[i * 8..i * 8 + 8]);
-                *w = u64::from_le_bytes(b);
-            }
-        }
-    }
-    words
-}
 
 /// fast 版 take_fail（wasmi fast_take_fail 逐行复刻；pending 共享）。
 
@@ -126,28 +107,6 @@ fn fast_linker<C: wasmtime::AsContextMut<Data = FastHost>>(
         false
     );
     linker
-}
-
-/// 在共享 Store 内确保 slot（解析目标 → emit 缓存 → fast gate → 实例化
-/// → 表槽/句柄/登记）。不可 fast 化或实例化失败 → None。
-fn fast_ensure_slot(
-    c: &mut Caller<'_, FastHost>,
-    interp: &mut Interp,
-    code: &Rc<ByteCode>,
-) -> Option<usize> {
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(code) as usize,
-        code.epoch,
-        code.serial,
-    );
-    if let Some(s) = c.data().sh.slot_of(pool_key) {
-        return Some(s);
-    }
-    let module =
-        crate::classic::compile_cached(code, (Rc::as_ptr(code) as usize, code.epoch, code.serial))?;
-    let meta = module.fast?;
-    setup_fast_slot_store(c, interp, code, &module, meta, pool_key)
 }
 
 /// 初始化共享 fast Store（二阶段：句柄在 Store 存在后创建；16 页内存，

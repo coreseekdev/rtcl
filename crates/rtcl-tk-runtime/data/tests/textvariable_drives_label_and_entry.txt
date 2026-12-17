@@ -1,0 +1,9 @@
+run	set ::name World; label .l -textvariable ::name
+call	display_eq	.l	World
+run	set ::name Tcl
+call	display_eq	.l	Tcl
+run	entry .e -textvariable ::name
+call	entry_eq	.e	Tcl
+call	entry_changed	.e	Rust
+eq	set ::name	Rust
+eq	.e get	Rust

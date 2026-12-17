@@ -12,27 +12,52 @@
 //!   rtcl 返回 0；remainder 与上游同为带符号 NaN（印作 "-NaN"）。
 
 use super::super::Interp;
-use super::compat::{bail, plain_arity};
+use super::compat::bail;
 use crate::error::{Error, ErrorCode, Result};
 use crate::types::bignum::{int_rep, to_value, IntRep};
 use crate::types::c99::sys;
 use crate::types::expr_funcs::{f64_arg, float_value, fp_classify_word};
 use crate::value::Value;
 
-fn expected_number(v: &Value) -> Error {
-    crate::error::Error::Msg(format!("expected number but got \"{}\"", v.as_str()))
+macro_rules! row_fns {
+    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($arg:tt)*) $(-> $ret:ty)? $body:block )*) => {
+        $( $(#[$meta])* $vis fn $name($($arg)*) $(-> $ret)? $body )*
+    };
+}
+pub(crate) use row_fns;
+
+row_fns! {
+    fn expected_number(v: &Value) -> Error { crate::error::Error::Msg(format!("expected number but got \"{}\"", v.as_str())) }
+    fn big_value(b: num_bigint::BigInt) -> Value { match i64::try_from(b.clone()) { Ok(i) => Value::from_int(i), Err(_) => to_value(IntRep::Big(b)) } }
+    fn divide_by_zero() -> Error { Error::runtime("divide by zero", ErrorCode::InvalidOp) }
 }
 
-/// `fpclassify value` — 返回 zero/subnormal/normal/infinite/nan。
-pub fn cmd_fpclassify(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    plain_arity!(args.len() != 2, "fpclassify", "floatValue");
-    Ok(Value::from_str(fp_classify_word(&args[1])?))
+fn unary_arg<'a>(args: &'a [Value], name: &str) -> Result<&'a Value> {
+    if args.len() != 2 {
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{name} floatValue\""
+        )));
+    }
+    Ok(&args[1])
+}
+
+fn binary_args<'a>(args: &'a [Value], name: &str, usage: &str) -> Result<(&'a Value, &'a Value)> {
+    if args.len() != 3 {
+        return Err(Error::wrong_args_msg(format!(
+            "wrong # args: should be \"{name} {usage}\""
+        )));
+    }
+    Ok((&args[1], &args[2]))
+}
+
+// `fpclassify value` — 返回 zero/subnormal/normal/infinite/nan。
+row_fns! {
+    pub fn cmd_fpclassify(_interp: &mut Interp, args: &[Value]) -> Result<Value> { unary_arg(args, "fpclassify").and_then(|v| fp_classify_word(v).map(Value::from_str)) }
 }
 
 /// `frexp floatValue` — {fraction exponent}（frexp.n）。
 pub fn cmd_frexp(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    plain_arity!(args.len() != 2, "frexp", "floatValue");
-    let (frac, exp) = sys::frexp(f64_arg(&args[1])?);
+    let (frac, exp) = sys::frexp(f64_arg(unary_arg(args, "frexp")?)?);
     Ok(Value::from_list(&[
         float_value(frac),
         Value::from_int(exp as i64),
@@ -41,8 +66,7 @@ pub fn cmd_frexp(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `modf floatValue` — {integralPart fractionalPart}（modf.n）。
 pub fn cmd_modf(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    plain_arity!(args.len() != 2, "modf", "floatValue");
-    let (int_part, frac_part) = sys::modf(f64_arg(&args[1])?);
+    let (int_part, frac_part) = sys::modf(f64_arg(unary_arg(args, "modf")?)?);
     Ok(Value::from_list(&[
         float_value(int_part),
         float_value(frac_part),
@@ -51,8 +75,8 @@ pub fn cmd_modf(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `remquo dividend divisor` — {remainder quotient-bits}（remquo.n）。
 pub fn cmd_remquo(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    plain_arity!(args.len() != 3, "remquo", "dividend divisor");
-    let (mut rem, mut quo) = sys::remquo(f64_arg(&args[1])?, f64_arg(&args[2])?);
+    let (x, y) = binary_args(args, "remquo", "dividend divisor")?;
+    let (mut rem, mut quo) = sys::remquo(f64_arg(x)?, f64_arg(y)?);
     if rem.is_nan() {
         // 上游域错误的 NaN 带符号位（印作 "-NaN"）；quo 是垃圾，给 0。
         rem = f64::from_bits(0xfff8_0000_0000_0000u64);
@@ -66,22 +90,17 @@ pub fn cmd_remquo(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `divmod dividend divisor` — {quotient remainder}（divmod.n）。
 pub fn cmd_divmod(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    plain_arity!(args.len() != 3, "divmod", "dividend divisor");
-    let (x, y) = (&args[1], &args[2]);
+    let (x, y) = binary_args(args, "divmod", "dividend divisor")?;
     // GetNumberFromObj 口径：先看是不是数字（浮点也算），再要求整数。
-    let number = |v: &Value| int_rep(v).is_some() || v.as_float().is_some();
-    if !number(x) {
-        return Err(expected_number(x));
-    }
-    let Some(rep_x) = int_rep(x) else {
-        bail!("dividend must be an integer");
+    let int_arg = |v: &Value, what: &str| -> Result<IntRep> {
+        match int_rep(v) {
+            Some(rep) => Ok(rep),
+            None if v.as_float().is_some() => bail!("{what} must be an integer"),
+            None => Err(expected_number(v)),
+        }
     };
-    if !number(y) {
-        return Err(expected_number(y));
-    }
-    let Some(rep_y) = int_rep(y) else {
-        bail!("divisor must be an integer");
-    };
+    let rep_x = int_arg(x, "dividend")?;
+    let rep_y = int_arg(y, "divisor")?;
     // bignum 参与即走大数路径（9.1 的 typeX/typeY BIG 分支）：真正的
     // floor 除法——商向 -inf 取整，余数与除数同号。
     if matches!(rep_x, IntRep::Big(_)) || matches!(rep_y, IntRep::Big(_)) {
@@ -109,15 +128,4 @@ pub fn cmd_divmod(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let r = (xi as u64).wrapping_sub((yi as u64).wrapping_mul(q as u64)) as i64;
     Ok(Value::from_list(&[Value::from_int(q), Value::from_int(r)]))
-}
-
-fn big_value(b: num_bigint::BigInt) -> Value {
-    match i64::try_from(b.clone()) {
-        Ok(i) => Value::from_int(i),
-        Err(_) => to_value(IntRep::Big(b)),
-    }
-}
-
-fn divide_by_zero() -> Error {
-    Error::runtime("divide by zero", ErrorCode::InvalidOp)
 }

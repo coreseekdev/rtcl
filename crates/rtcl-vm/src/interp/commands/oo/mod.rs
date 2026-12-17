@@ -12,30 +12,25 @@ type FxMapK<K, V> = crate::interp::varmap::FxHashedMap<K, V>;
 
 use crate::interp::varmap::FxHashedSet as HashSet;
 
-#[inline]
-pub(super) fn wrong_args(
-    name: impl Into<String>,
-    min: usize,
-    got: usize,
-    usage: impl Into<String>,
-) -> Error {
-    Error::wrong_args_with_usage(name, min, got, usage)
+macro_rules! oo_fn_table {
+    ($( $(#[$meta:meta])* $vis:vis $(extern $abi:literal)? fn $name:ident ($($arg:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {
+        $( $(#[$meta])* #[inline] $vis $(extern $abi)? fn $name ($($arg)*) $(-> $ret)? { $($body)* } )*
+    };
 }
 
+oo_fn_table! {
+    pub(super) fn wrong_args(name: impl Into<String>, min: usize, got: usize, usage: impl Into<String>) -> Error { Error::wrong_args_with_usage(name, min, got, usage) }
+}
 #[inline]
 pub(super) fn oo_error(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
     set_error_code(interp, code);
     Error::Msg(msg.into())
 }
 
-#[inline]
-pub(super) fn strs_value(items: &[String]) -> Value {
-    Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>())
-}
-
-#[inline]
-pub(super) fn str_list(items: &[&str]) -> Value {
-    Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>())
+oo_fn_table! {
+    pub(super) fn strs_value(items: &[String]) -> Value { Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()) }
+    pub(super) fn str_list(items: &[&str]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
+    pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) { interp.oo.slot_words.insert(key.to_string(), word.to_string()); }
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
@@ -58,34 +53,19 @@ pub(super) fn push_unique(list: &mut Vec<String>, name: &str) {
     }
 }
 
-pub(super) fn canonical_name(k: &str) -> String {
-    if k.starts_with("::") {
-        k.to_string()
-    } else {
-        format!("::{k}")
-    }
-}
-
-macro_rules! oo_fn_table {
-    ($( $(#[$meta:meta])* $vis:vis $(extern $abi:literal)? fn $name:ident ($($arg:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {
-        $( $(#[$meta])* #[inline] $vis $(extern $abi)? fn $name ($($arg)*) $(-> $ret)? { $($body)* } )*
-    };
+oo_fn_table! {
+    pub(super) fn canonical_name(k: &str) -> String { if k.starts_with("::") { k.to_string() } else { format!("::{k}") } }
 }
 
 macro_rules! oo_fn_table_g {
-    ($( $(#[$meta:meta])* $vis:vis $(extern $abi:literal)? fn $name:ident [ $($gen:tt)* ] ($($arg:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {
-        $( $(#[$meta])* #[inline] $vis $(extern $abi)? fn $name <$($gen)*> ($($arg)*) $(-> $ret)? { $($body)* } )*
-    };
-}
-
-macro_rules! oo_fn_table_c {
-    ($( $(#[$meta:meta])* $vis:vis const fn $name:ident ($($arg:tt)*) -> $ret:ty { $($body:tt)* } )*) => {
-        $( $(#[$meta])* #[inline] const fn $name ($($arg)*) -> $ret { $($body)* } )*
+    ($( $(#[$meta:meta])* $vis:vis fn $name:ident [ $($gen:tt)* ] ($($arg:tt)*) -> $ret:ty { $($body:tt)* } )*) => {
+        $( $(#[$meta])* #[inline] $vis fn $name <$($gen)*> ($($arg)*) -> $ret { $($body)* } )*
     };
 }
 
 macro_rules! oo_rows {
     ($(($($item:expr),+)),* $(,)?) => { [$(($($item),+)),*] };
+    (flat $($item:expr),+ $(,)?) => { [$($item),+] };
 }
 
 macro_rules! oo_bail {
@@ -163,33 +143,27 @@ use lifecycle::*;
 use model::*;
 use resolve::*;
 
-fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef {
-    MethodDef::builtin(interp, name, true)
-}
-
-pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool {
-    interp.oo.obj_contains(key)
-}
-
-pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> {
-    resolve::resolve_object_key(interp, typed).map(|s| s.to_string())
-}
-
-pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> {
-    info::resolve_class_arg(interp, typed)
-}
-
-pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
-    info::class_method_def(interp, key, meth).map(|d| interp.oo.name_of(d.body).to_string())
+oo_fn_table! {
+    fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef { MethodDef::builtin(interp, name, true) }
+    pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool { interp.oo.obj_contains(key) }
+    fn method_body_name(interp: &Interp, def: MethodDef) -> String { interp.oo.name_of(def.body).to_string() }
+    pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> { resolve::resolve_object_key(interp, typed).map(|s| s.to_string()) }
+    pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> { info::resolve_class_arg(interp, typed) }
+    pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> { info::class_method_def(interp, key, meth).map(|d| method_body_name(interp, d)) }
 }
 
 pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
-    if let Some(o) = interp.oo.obj_get(key) {
-        if let Some((_, d)) = o.methods().iter().find(|(n, _)| n == meth) {
-            return Some(interp.oo.name_of(d.body).to_string());
-        }
-    }
-    info::class_method_def(interp, key, meth).map(|d| interp.oo.name_of(d.body).to_string())
+    let def = interp
+        .oo
+        .obj_get(key)
+        .and_then(|o| {
+            o.methods()
+                .iter()
+                .find(|(n, _)| n == meth)
+                .map(|(_, d)| d.clone())
+        })
+        .or_else(|| info::class_method_def(interp, key, meth));
+    def.map(|d| method_body_name(interp, d))
 }
 
 pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
@@ -203,21 +177,23 @@ pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) ->
 }
 
 fn reg_obj(interp: &mut Interp, key: &str, func: CommandFunc) {
-    if interp.cmd.object_insert(key.to_string(), func).is_none() {
-        interp.note_new_command(key);
+    let key = key.to_string();
+    if interp.cmd.object_insert(key.clone(), func).is_none() {
+        interp.note_new_command(&key);
     }
     interp.invalidate(InvalidationReason::TableMutated);
 }
 
 fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc) {
-    if interp.cmd.builtin_insert(key.to_string(), func).is_none() {
-        interp.note_new_command(key);
+    let key = key.to_string();
+    if interp.cmd.builtin_insert(key.clone(), func).is_none() {
+        interp.note_new_command(&key);
     }
     interp
         .command_categories
-        .insert(key.to_string(), crate::command::CommandCategory::Extension);
+        .insert(key.clone(), crate::command::CommandCategory::Extension);
     interp.command_meta.insert(
-        key.to_string(),
+        key,
         crate::command::CommandMeta {
             usage,
             help: "TclOO command",
@@ -235,9 +211,11 @@ fn register_boot_class(
     part: ClassPart,
 ) {
     let ns_str = format!("::oo::Obj{}", base + offset);
-    let ns = interp.oo.intern_name(&ns_str);
-    let kid = interp.oo.intern_name(key);
-    let class = interp.oo.intern_name("::oo::class");
+    let (ns, kid, class) = (
+        interp.oo.intern_name(&ns_str),
+        interp.oo.intern_name(key),
+        interp.oo.intern_name("::oo::class"),
+    );
     interp
         .oo
         .obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
@@ -260,83 +238,48 @@ pub(crate) fn init(interp: &mut Interp) {
     }
     let base = interp.oo.cur_obj_id();
     let boot_ns = |offset: usize| format!("::oo::Obj{}", base + offset);
-    for ns in [
-        boot_ns(7),
-        boot_ns(6),
-        "::oo::define".to_string(),
-        boot_ns(10),
-        "::oo::Helpers".to_string(),
-        boot_ns(9),
-        boot_ns(2),
-        "::oo::InfoObject".to_string(),
-        "::oo::InfoClass".to_string(),
-        boot_ns(5),
-        boot_ns(1),
-        boot_ns(3),
-        boot_ns(8),
-        "::oo::objdefine".to_string(),
-        boot_ns(4),
-    ] {
+    for ns in oo_rows! { flat
+        boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10), "::oo::Helpers".to_string(),
+        boot_ns(9), boot_ns(2), "::oo::InfoObject".to_string(), "::oo::InfoClass".to_string(), boot_ns(5),
+        boot_ns(1), boot_ns(3), boot_ns(8), "::oo::objdefine".to_string(), boot_ns(4),
+    } {
         interp.ensure_ns_path(&ns);
     }
 
     let _metaclass_id = interp.oo.intern_name("::oo::class");
-    let mut root = ClassPart {
+    let root = ClassPart {
         defns_instance: Some("::oo::objdefine".to_string()),
+        methods: builtin_methods(
+            interp,
+            &oo_rows! {
+                ("<cloned>", false), ("destroy", true), ("eval", false),
+                ("unknown", false), ("variable", false), ("varname", false),
+            },
+        ),
         ..Default::default()
     };
-    for (core, exported) in oo_rows! {
-        ("<cloned>", false), ("destroy", true), ("eval", false),
-        ("unknown", false), ("variable", false), ("varname", false),
-    } {
-        root.methods
-            .push((core.to_string(), MethodDef::builtin(interp, core, exported)));
-    }
     register_boot_class(interp, base, 1, "::oo::object", root);
 
-    let mut metaclass = ClassPart {
+    let metaclass = ClassPart {
         superclasses: vec!["::oo::object".to_string()],
         defns_class: Some("::oo::define".to_string()),
+        methods: builtin_methods(
+            interp,
+            &oo_rows! {
+                ("<cloned>", false), ("create", true), ("new", true), ("createWithNamespace", false),
+            },
+        ),
         ..Default::default()
     };
-    for (core, exported) in oo_rows! {
-        ("<cloned>", false), ("create", true), ("new", true), ("createWithNamespace", false),
-    } {
-        metaclass
-            .methods
-            .push((core.to_string(), MethodDef::builtin(interp, core, exported)));
-    }
     register_boot_class(interp, base, 2, "::oo::class", metaclass);
 
-    let slot_op = |n: &'static str| {
-        MethodDef::new(
-            Vec::new().into(),
-            interp.oo.empty_id,
-            true,
-            false,
-            MethodKind::Slot(n),
-            None,
-        )
-    };
-    fn slot_core(interp: &Interp, n: &'static str) -> MethodDef {
-        MethodDef::unexported(interp, MethodKind::Slot(n))
-    }
-    fn slot_defop(interp: &Interp, target: &'static str) -> MethodDef {
-        MethodDef::forward(
-            interp,
-            "my".to_string(),
-            vec![target.to_string()],
-            false,
-            false,
-        )
-    }
     let slot_methods = oo_rows! {
-        ("Get", slot_core(interp, "Get")), ("Resolve", slot_core(interp, "Resolve")),
-        ("Set", slot_core(interp, "Set")), ("-append", slot_op("-append")),
-        ("-appendifnew", slot_op("-appendifnew")), ("-clear", slot_op("-clear")),
-        ("-prepend", slot_op("-prepend")), ("-remove", slot_op("-remove")),
-        ("-set", slot_op("-set")), ("unknown", slot_core(interp, "unknown")),
-        ("--default-operation", slot_defop(interp, "-append")),
+        ("Get", MethodDef::slot(interp, "Get", false)), ("Resolve", MethodDef::slot(interp, "Resolve", false)),
+        ("Set", MethodDef::slot(interp, "Set", false)), ("-append", MethodDef::slot(interp, "-append", true)),
+        ("-appendifnew", MethodDef::slot(interp, "-appendifnew", true)), ("-clear", MethodDef::slot(interp, "-clear", true)),
+        ("-prepend", MethodDef::slot(interp, "-prepend", true)), ("-remove", MethodDef::slot(interp, "-remove", true)),
+        ("-set", MethodDef::slot(interp, "-set", true)), ("unknown", MethodDef::slot(interp, "unknown", false)),
+        ("--default-operation", MethodDef::slot_forward(interp, "-append")),
     }
     .into_iter()
     .map(|(n, d)| (n.to_string(), d))
@@ -354,16 +297,6 @@ pub(crate) fn init(interp: &mut Interp) {
         },
     );
 
-    fn slot_accessor(interp: &Interp, kid: u32, which: u8, word: &'static str) -> MethodDef {
-        MethodDef::unexported(
-            interp,
-            MethodKind::SlotAccessor {
-                slot: kid,
-                word,
-                which,
-            },
-        )
-    }
     let slots = oo_rows! {
         ("::oo::define::filter", 4, "filter", false),
         ("::oo::define::mixin", 5, "mixin", true),
@@ -384,21 +317,24 @@ pub(crate) fn init(interp: &mut Interp) {
         let nid = interp.oo.intern_name(&ns_str);
         let kid = interp.oo.intern_name(key);
         let mut obj = OoObject::new(nid, base + offset, slot_class_id);
-        let mut methods: Vec<(String, MethodDef)> = oo_rows! {
-            ("Get", slot_accessor(interp, kid, SLOT_GETTER, word)),
-            ("Set", slot_accessor(interp, kid, SLOT_SETTER, word)),
-        }
-        .into_iter()
-        .map(|(n, d)| (n.to_string(), d))
-        .collect();
+        let mut methods = vec![
+            (
+                "Get".to_string(),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_GETTER),
+            ),
+            (
+                "Set".to_string(),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_SETTER),
+            ),
+        ];
         if resolver {
             methods.push((
                 "Resolve".to_string(),
-                slot_accessor(interp, kid, SLOT_RESOLVER, word),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_RESOLVER),
             ));
             methods.push((
                 "--default-operation".to_string(),
-                slot_defop(interp, "-set"),
+                MethodDef::slot_forward(interp, "-set"),
             ));
         }
         obj.extra_mut().methods = methods;
@@ -406,10 +342,7 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.oo.ns_to_owner.insert(nid, kid);
         interp.oo.creation_order.push(kid);
         interp.oo.record_ns_insert(&ns_str);
-        interp
-            .oo
-            .slot_words
-            .insert(key.to_string(), word.to_string());
+        map_slot_word(interp, key, word);
     }
 
     for &(key, _, _, _) in &slots[7..] {
@@ -446,29 +379,8 @@ pub(crate) fn init(interp: &mut Interp) {
         "::tcl::oo::def" => "word ?arg ...?", cmd_oo_def;
     }
 
-    for word in DEFINE_WORDS.split_whitespace() {
-        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
-        let key = format!("::oo::define::{}", word);
-        if DEFINE_SLOTS.split_whitespace().any(|s| s == word) {
-            reg_obj(interp, &key, cmd_oo_slot);
-        } else {
-            register_define_word(interp, "::oo::define", word);
-        }
-    }
-    register_define_word(interp, "::oo::define", "property");
-    for path in ["::oo::define::property", "::oo::objdefine::property"] {
-        interp.oo.oo_hidden_ns_cmds.insert(path.to_string());
-    }
-    for word in OBJDEFINE_WORDS.split_whitespace() {
-        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
-        let key = format!("::oo::objdefine::{}", word);
-        if OBJDEFINE_SLOTS.split_whitespace().any(|s| s == word) {
-            reg_obj(interp, &key, cmd_oo_slot);
-        } else {
-            register_define_word(interp, "::oo::objdefine", word);
-        }
-    }
-    register_define_word(interp, "::oo::objdefine", "property");
+    init_define_words(interp, "::oo::define", DEFINE_WORDS, DEFINE_SLOTS);
+    init_define_words(interp, "::oo::objdefine", OBJDEFINE_WORDS, OBJDEFINE_SLOTS);
 
     oo_reg_oo! {
         interp;
@@ -481,25 +393,18 @@ pub(crate) fn init(interp: &mut Interp) {
         "::oo::Helpers::classvariable" => "variableName ?arg ...?", cmd_oo_classvariable;
     }
 
-    for (prefix, order, func) in [
-        (
-            "::oo::InfoClass",
-            INFOCLASS_ORDER,
-            cmd_oo_infoclass_sub as CommandFunc,
-        ),
-        (
-            "::oo::InfoObject",
-            INFOOBJECT_ORDER,
-            cmd_oo_infoobject_sub as CommandFunc,
-        ),
-    ] {
-        for word in order.split_whitespace() {
-            // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
-            let key = format!("{prefix}::{word}");
-            reg_oo(interp, &key, "?arg ...?", func);
-            interp.oo.slot_words.insert(key, word.to_string());
-        }
-    }
+    init_info_words(
+        interp,
+        "::oo::InfoClass",
+        INFOCLASS_ORDER,
+        cmd_oo_infoclass_sub,
+    );
+    init_info_words(
+        interp,
+        "::oo::InfoObject",
+        INFOOBJECT_ORDER,
+        cmd_oo_infoobject_sub,
+    );
 
     for (key, offset, superclass) in oo_rows! {
         ("::oo::singleton", 15, "::oo::class"),
@@ -518,10 +423,12 @@ pub(crate) fn init(interp: &mut Interp) {
                 .push(("new".to_string(), builtin_method(interp, "new")));
             cls_part
                 .hidden
-                .extend(["create".to_string(), "createWithNamespace".to_string()]);
+                .extend(["create", "createWithNamespace"].map(str::to_string));
         } else if key == "::oo::SingletonInstance" {
-            let m_cloned = MethodDef::unexported(interp, MethodKind::Builtin("singleton_cloned"));
-            cls_part.methods.push(("<cloned>".to_string(), m_cloned));
+            cls_part.methods.push((
+                "<cloned>".to_string(),
+                MethodDef::unexported(interp, MethodKind::Builtin("singleton_cloned")),
+            ));
             cls_part.methods.push((
                 "destroy".to_string(),
                 builtin_method(interp, "singleton_destroy"),
@@ -534,133 +441,66 @@ pub(crate) fn init(interp: &mut Interp) {
     interp.oo.ns_counter.set(base + 19);
 }
 
-fn register_define_word(interp: &mut Interp, ns: &str, word: &str) {
-    let key = format!("{}::{}", ns, word);
-    reg_oo(interp, &key, "?arg ...?", cmd_oo_define_word);
-    interp.oo.slot_words.insert(key, word.to_string());
+oo_fn_table! {
+    fn builtin_methods(interp: &Interp, rows: &[(&'static str, bool)]) -> Vec<(String, MethodDef)> { rows.iter().map(|&(name, exported)| (name.to_string(), MethodDef::builtin(interp, name, exported))).collect() }
+}
+
+fn init_info_words(interp: &mut Interp, prefix: &str, order: &str, func: CommandFunc) {
+    for word in order.split_whitespace() {
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        let key = format!("{prefix}::{word}");
+        reg_oo(interp, &key, "?arg ...?", func);
+        map_slot_word(interp, &key, word);
+    }
+}
+
+fn init_define_words(interp: &mut Interp, ns: &str, words: &str, slots: &str) {
+    for word in words.split_whitespace().chain(["property"]) {
+        let key = format!("{ns}::{word}");
+        if slots.split_whitespace().any(|s| s == word) {
+            reg_obj(interp, &key, cmd_oo_slot);
+        } else {
+            register_define_word(interp, &key, word);
+        }
+    }
+    // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+    interp
+        .oo
+        .oo_hidden_ns_cmds
+        .insert(format!("{ns}::property"));
+}
+
+fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
+    reg_oo(interp, key, "?arg ...?", cmd_oo_define_word);
+    map_slot_word(interp, key, word);
 }
 
 // ── tests ──────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
+    use crate::interp::commands::compat::case_tests;
     use crate::interp::Interp;
 
-    fn eval(script: &str) -> String {
-        let mut interp = Interp::new();
-        interp.eval(script).unwrap().as_str().to_string()
-    }
-
-    fn eval_err(script: &str) -> String {
-        let mut interp = Interp::new();
-        interp.eval(script).unwrap_err().to_string()
-    }
-
-    macro_rules! eval_cases {
-        ($($script:expr => $expected:expr;)*) => { $(assert_eq!(eval($script), $expected);)* };
-    }
-
-    macro_rules! eval_err_cases {
-        ($($script:expr => $expected:expr;)*) => { $(assert_eq!(eval_err($script), $expected);)* };
-    }
-
-    #[test]
-    fn test_oo_object_create_destroy() {
-        eval_cases! {
-            "set r [list [oo::object create foo]]; foo destroy; lappend r [info commands foo]; set r" => "::foo {}";
-            "oo::object new" => "::oo::Obj20";
-        }
-    }
-
-    #[test]
-    fn test_oo_9_1_bootstrap_objects() {
-        // Obj11-14 property slots, Obj15-19 additional classes.
-        eval_cases! {
-            "list [info object creationid ::oo::configuresupport::readableproperties] [info object creationid ::oo::configuresupport::writableproperties] [info object creationid ::oo::configuresupport::objreadableproperties] [info object creationid ::oo::configuresupport::objwritableproperties]" => "11 12 13 14";
-            "list [info object creationid oo::singleton] [info object creationid oo::SingletonInstance] [info object creationid oo::abstract] [info object creationid oo::configuresupport::configurable] [info object creationid oo::configurable]" => "15 16 17 18 19";
-            "list [info class superclasses oo::singleton] [info class superclasses oo::SingletonInstance] [info class superclasses oo::abstract] [info class superclasses oo::configurable] [info class superclasses oo::configuresupport::configurable]" => "::oo::class ::oo::object ::oo::class ::oo::class ::oo::object";
-            "llength [info class instances oo::Slot]" => "11";
-            "oo::singleton create S {}; expr {[S new] eq [S new]}" => "1";
-        }
-        eval_err_cases! {
-            "oo::abstract create A {}; A create x" => "unknown method \"create\": must be destroy";
-        }
-    }
-
-    #[test]
-    fn test_oo_9_1_classvariable() {
-        eval_cases! {
-            "oo::class create Counted {variable number; constructor {} {classvariable count; set number [incr count]}; method report {} {classvariable count; list $number $count}}; set a [Counted new]; set b [Counted new]; list [$a report] [$b report]" => "{1 2} {2 2}";
-        }
-    }
-
-    #[test]
-    fn test_oo_9_1_properties() {
-        eval_cases! {
-            "oo::configurable create K {property a -kind readable; property b -kind writable; property c -kind readwrite}; list [info class properties K] [info class properties K -readable] [info class properties K -writable]" => "{-a -c} {-a -c} {-b -c}";
-            "oo::configurable create C {property p}; C create c; set w [c configure -p 1]; list $w [c configure -p] [c configure]" => "{} 1 {-p 1}";
-            "oo::configurable create Q {property p}; Q create q; catch {q configure -q 1} m; set m" => "bad property \"-q\": must be -p";
-            "oo::configurable create G {property x -get {return 9} -set {set ::setv $value}}; G create g; list [g configure -x] [g configure -x 5] $::setv" => "9 {} 5";
-        }
-        eval_err_cases! {
-            "oo::class create P {property x}" => "invalid command name \"property\"";
-        }
-    }
-
-    #[test]
-    fn test_oo_class_methods_and_inheritance() {
-        eval_cases! {
-            "oo::class create A {method m {a b} {return \"$a-$b\"}}; A create i; i m x y" => "x-y";
-        }
-        eval_err_cases! {
-            "oo::class create A {method m {a b} {}}; A create i; i m x" => "wrong # args: should be \"i m a b\"";
-            "oo::class create A {method pub {} {return 1}; method priv {} {return 2}}; A create i; i nosuch" => "unknown method \"nosuch\": must be destroy, priv or pub";
-        }
-    }
-
-    #[test]
-    fn test_oo_inheritance_and_mixin() {
-        eval_cases! {
-            "oo::class create B {method bm {} {return bm}}; oo::class create D {superclass B; method dm {} {return dm}}; D create i; list [i bm] [i dm]" => "bm dm";
-            "oo::class create M {method mm {} {return mm}}; oo::class create C {mixin M; method cc {} {return cc}}; C create i; list [i mm] [i cc]" => "mm cc";
-            "oo::class create M {method who {} {return mixin}}; oo::class create S {method who {} {return class}}; oo::class create U {superclass S; mixin M}; U create i; i who" => "mixin";
-        }
-    }
-
-    #[test]
-    fn test_oo_next_and_self() {
-        eval_cases! {
-            "oo::class create A {method m {} {return A}}; oo::class create N {superclass A; method m {} {return \"N<[next]>\"}}; N create i; i m" => "N<A>";
-            "oo::class create A {method m {} {return [self object]}}; A create obj; obj m" => "::obj";
-        }
-    }
-
-    #[test]
-    fn test_oo_copy_and_destroy_cascade() {
-        eval_cases! {
-            "oo::class create C {method t {} {return [self object]}}; C create a; oo::copy a b; b t" => "::b";
-            "oo::class create B {}; oo::class create D {superclass B}; D create di; B destroy; list [info commands D] [info commands di]" => "{} {}";
-        }
-        eval_err_cases! {
-            "oo::copy" => "wrong # args: should be \"oo::copy sourceName ?targetName? ?targetNamespace?\"";
-        }
-    }
-
-    #[test]
-    fn test_oo_variable_linking() {
-        eval_cases! {
-            "oo::class create V {variable x; constructor {} {set x 5}; method get {} {return $x}}; V create v; v get" => "5";
-        }
-        eval_err_cases! {
-            "oo::class create W {variable wx; method get {} {return $wx}}; W create w; w get" => "can't read \"wx\": no such variable";
-        }
-    }
+    const CASES: &str = include_str!("../data/oo_cases.txt");
+    case_tests!(CASES,
+        test_oo_object_create_destroy => "test_oo_object_create_destroy",
+        test_oo_9_1_bootstrap_objects => "test_oo_9_1_bootstrap_objects",
+        test_oo_9_1_classvariable => "test_oo_9_1_classvariable", test_oo_9_1_properties => "test_oo_9_1_properties",
+        test_oo_class_methods_and_inheritance => "test_oo_class_methods_and_inheritance",
+        test_oo_inheritance_and_mixin => "test_oo_inheritance_and_mixin",
+        test_oo_next_and_self => "test_oo_next_and_self",
+        test_oo_copy_and_destroy_cascade => "test_oo_copy_and_destroy_cascade",
+        test_oo_variable_linking => "test_oo_variable_linking",
+    );
 
     #[test]
     fn test_oo_define_script_frames() {
         let mut interp = Interp::new();
-        let r = interp.eval("catch {oo::define oo::object {error foo}} msg; set errorInfo");
-        let out = r.unwrap().as_str().to_string();
+        let out = interp
+            .eval("catch {oo::define oo::object {error foo}} msg; set errorInfo")
+            .unwrap();
+        let out = out.as_str();
         assert!(
             out.contains("(in definition script for class \"::oo::object\" line 1)"),
             "{out}"

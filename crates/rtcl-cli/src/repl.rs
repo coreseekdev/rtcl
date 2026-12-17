@@ -70,15 +70,12 @@ impl ReplInput {
     pub fn feed_tcl_main_with_options(&mut self, line: &str, opts: ParseOptions) -> Option<String> {
         self.buffer.push_str(line);
         self.buffer.push('\n');
-        if rtcl_parser::is_complete_with_options(&self.buffer, opts) {
+        let done = rtcl_parser::is_complete_with_options(&self.buffer, opts);
+        done.then(|| {
             let mut s = std::mem::take(&mut self.buffer);
-            if s.ends_with('\n') {
-                s.pop();
-            }
-            Some(s)
-        } else {
-            None
-        }
+            s.pop();
+            s
+        })
     }
 
     /// Push one line (no trailing newline).  Returns the completed script

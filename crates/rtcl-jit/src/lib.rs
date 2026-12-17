@@ -143,6 +143,9 @@ pub mod pass;
 pub mod emit;
 pub mod engine;
 
+#[cfg(any(feature = "aot", feature = "jit-exec", feature = "wasm-host"))]
+mod proc_source;
+
 #[cfg(feature = "wasm-host")]
 #[allow(unsafe_code)]
 pub mod wasm_abi;

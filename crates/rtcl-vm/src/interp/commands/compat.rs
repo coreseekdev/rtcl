@@ -35,53 +35,21 @@ pub(crate) struct ReOpts {
 /// `Error::Msg` (verbatim message) forms.
 
 macro_rules! err {
-    (Generic, $($t:tt)*) => {
-        $crate::error::Error::runtime(format!($($t)*), $crate::error::ErrorCode::Generic)
-    };
-    (@s Generic, $msg:expr) => {
-        $crate::error::Error::runtime($msg, $crate::error::ErrorCode::Generic)
-    };
-    ($code:ident, $($t:tt)*) => {
-        $crate::error::Error::runtime(format!($($t)*), $crate::error::ErrorCode::$code)
-    };
     (@s $code:ident, $msg:expr) => {
         $crate::error::Error::runtime($msg, $crate::error::ErrorCode::$code)
     };
-    ($($t:tt)*) => {
-        $crate::error::Error::runtime(format!($($t)*), $crate::error::ErrorCode::Generic)
-    };
+    ($code:ident, $($t:tt)*) => { err!(@s $code, format!($($t)*)) };
+    ($($t:tt)*) => { err!(@s Generic, format!($($t)*)) };
 }
 macro_rules! bail {
-    (Generic, $($t:tt)*) => {
-        return Err($crate::error::Error::runtime(
-            format!($($t)*),
-            $crate::error::ErrorCode::Generic,
-        ))
-    };
-    (@s Generic, $msg:expr) => {
-        return Err($crate::error::Error::runtime(
-            $msg,
-            $crate::error::ErrorCode::Generic,
-        ))
-    };
-    ($code:ident, $($t:tt)*) => {
-        return Err($crate::error::Error::runtime(
-            format!($($t)*),
-            $crate::error::ErrorCode::$code,
-        ))
-    };
     (@s $code:ident, $msg:expr) => {
         return Err($crate::error::Error::runtime(
             $msg,
             $crate::error::ErrorCode::$code,
         ))
     };
-    ($($t:tt)*) => {
-        return Err($crate::error::Error::runtime(
-            format!($($t)*),
-            $crate::error::ErrorCode::Generic,
-        ))
-    };
+    ($code:ident, $($t:tt)*) => { bail!(@s $code, format!($($t)*)) };
+    ($($t:tt)*) => { bail!(@s Generic, format!($($t)*)) };
 }
 macro_rules! msg {
     ($($t:tt)*) => { $crate::error::Error::Msg(format!($($t)*)) };
@@ -109,6 +77,126 @@ macro_rules! fmsg {
 pub(crate) fn wa(actual: usize, name: &str, min: usize, usage: &str) -> Error {
     Error::wrong_args_with_usage(name, min, actual, usage)
 }
+macro_rules! arity_if {
+    ($cond:expr, $args:expr, $name:expr, $expected:expr, $usage:expr) => {
+        if $cond {
+            return Err($crate::interp::commands::compat::wa(
+                $args.len(),
+                $name,
+                $expected,
+                $usage,
+            ));
+        }
+    };
+}
+macro_rules! eq_arity {
+    ($args:expr, $name:expr, $n:expr, $usage:expr) => {
+        if $args.len() != $n {
+            return Err($crate::interp::commands::compat::wa(
+                $args.len(),
+                $name,
+                $n,
+                $usage,
+            ));
+        }
+    };
+}
+macro_rules! min_arity {
+    ($args:expr, $name:expr, $n:expr, $usage:expr) => {
+        if $args.len() < $n {
+            return Err($crate::interp::commands::compat::wa(
+                $args.len(),
+                $name,
+                $n,
+                $usage,
+            ));
+        }
+    };
+}
+macro_rules! max_arity {
+    ($args:expr, $name:expr, $n:expr, $usage:expr) => {
+        if $args.len() > $n {
+            return Err($crate::interp::commands::compat::wa(
+                $args.len(),
+                $name,
+                $n,
+                $usage,
+            ));
+        }
+    };
+}
+macro_rules! range_arity {
+    ($args:expr, $name:expr, $min:expr, $max:expr, $usage:expr) => {
+        if $args.len() < $min || $args.len() > $max {
+            return Err($crate::interp::commands::compat::wa(
+                $args.len(),
+                $name,
+                $min,
+                $usage,
+            ));
+        }
+    };
+}
+/// Run one conditional statement when `$cond` holds (or bind an `if let`).
+macro_rules! when {
+    (let $pat:pat = $expr:expr, $($stmt:tt)+) => {
+        if let $pat = $expr {
+            $($stmt)+;
+        }
+    };
+    ($cond:expr, $($stmt:tt)+) => {
+        if $cond {
+            $($stmt)+;
+        }
+    };
+}
+/// Conditional early return of an expression.
+macro_rules! ret_if {
+    ($cond:expr, $expr:expr $(,)?) => {
+        if $cond {
+            return $expr;
+        }
+    };
+}
+/// Conditional `bail!` (formatted runtime error).
+macro_rules! bail_if {
+    ($cond:expr, @s $code:ident, $msg:expr) => {
+        if $cond {
+            return Err($crate::error::Error::runtime(
+                $msg,
+                $crate::error::ErrorCode::$code,
+            ));
+        }
+    };
+    ($cond:expr, $code:ident, $($t:tt)*) => {
+        if $cond {
+            return Err($crate::error::Error::runtime(
+                format!($($t)*),
+                $crate::error::ErrorCode::$code,
+            ));
+        }
+    };
+    ($cond:expr, $($t:tt)*) => {
+        if $cond {
+            return Err($crate::error::Error::runtime(
+                format!($($t)*),
+                $crate::error::ErrorCode::Generic,
+            ));
+        }
+    };
+}
+/// Conditional `fail!` (`::errorCode` + formatted runtime error).
+macro_rules! fail_if {
+    ($interp:expr, $cond:expr, $ec:expr, $($t:tt)*) => {
+        if $cond {
+            $crate::interp::commands::list::set_error_code($interp, $ec);
+            return Err($crate::error::Error::runtime(
+                format!($($t)*),
+                $crate::error::ErrorCode::Generic,
+            ));
+        }
+    };
+}
 macro_rules! plain_arity {
     ($cond:expr, $name:expr, $usage:expr) => {
         if $cond {
@@ -129,9 +217,7 @@ pub(crate) fn prefix_hit<'a>(table: &[&'a str], s: &str) -> (Option<&'a str>, us
     let mut hit: Option<&'a str> = None;
     let mut count = 0;
     for t in table {
-        if *t == s {
-            return (Some(t), 1);
-        }
+        ret_if!(*t == s, (Some(t), 1));
         if t.starts_with(s) {
             hit = Some(t);
             count += 1;
@@ -156,18 +242,20 @@ pub(crate) fn render_choices(table: &[&str]) -> String {
         }
     }
 }
-pub(crate) use {bail, bmsg, err, fail, fmsg, msg, plain_arity, wrong_args};
+pub(crate) use {
+    arity_if, bail, bail_if, bmsg, eq_arity, err, fail, fail_if, fmsg, max_arity, min_arity, msg,
+    plain_arity, range_arity, ret_if, when, wrong_args,
+};
 
 #[cfg(test)]
 macro_rules! case_tests {
     ($data:expr, $( $(#[$m:meta])* $name:ident => $tag:literal ),* $(,)?) => {
-        $(
-            $(#[$m])*
-            #[test]
-            fn $name() {
-                $crate::interp::commands::compat::cases::run($data, $tag);
-            }
-        )*
+        $( $(#[$m])* #[test] fn $name() { $crate::interp::commands::compat::cases::run($data, $tag); } )*
+    };
+    ($data:expr, $( $(#[$m:meta])* $name:ident ),* $(,)?) => {
+        $( $(#[$m])* #[test] fn $name() {
+            $crate::interp::commands::compat::cases::run($data, stringify!($name));
+        } )*
     };
 }
 #[cfg(test)]
@@ -175,6 +263,7 @@ pub(crate) use case_tests;
 
 #[cfg(test)]
 pub(crate) mod cases {
+    use super::super::io::continue_if;
     use crate::interp::Interp;
 
     fn unescape(s: &str) -> String {
@@ -219,13 +308,9 @@ pub(crate) mod cases {
     pub(crate) fn run(data: &str, tag: &str) {
         let mut interp = Interp::new();
         for line in data.lines() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
+            continue_if!(line.is_empty() || line.starts_with('#'));
             let mut parts = line.splitn(4, '\t');
-            if parts.next() != Some(tag) {
-                continue;
-            }
+            continue_if!(parts.next() != Some(tag));
             let op = parts.next().unwrap();
             let script = unescape(parts.next().unwrap());
             let want = unescape(parts.next().unwrap_or(""));
@@ -285,9 +370,7 @@ pub fn cmd_yieldto(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 pub fn cmd_coroutine(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // tclsh: coroutine name cmd ?arg ...?  (`coroutine c` is an arity
     // error; `coroutine c {}` reads the empty command name).
-    if args.len() < 3 {
-        return Err(wa(args.len(), "coroutine", 2, "name cmd ?arg ...?"));
-    }
+    arity_if!(args.len() < 3, args, "coroutine", 2, "name cmd ?arg ...?");
     Err(Error::runtime(
         format!(
             "invalid command name \"{}\"",

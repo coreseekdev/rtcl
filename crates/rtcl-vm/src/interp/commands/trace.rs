@@ -12,6 +12,8 @@ use crate::interp::{ExecStepCtx, ExecTrace, VarTrace};
 use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
+use super::fpmath::row_fns;
+
 const TRACE_SUBCMDS: &[&str] = &["add", "info", "remove"];
 const VAR_OPS: &[&str] = &["array", "read", "unset", "write"];
 /// info/vinfo 的渲染序（tclsh traceCmd.c 的固定序，与 VAR_OPS 的错误
@@ -21,26 +23,12 @@ const VAR_OPS_RENDER: &[&str] = &["read", "write", "unset", "array"];
 const CMD_OPS: &[&str] = &["delete", "rename"];
 const EXEC_OPS: &[&str] = &["enter", "leave", "enterstep", "leavestep"];
 
-fn bad_option(what: &str, ops: &[&str]) -> Error {
-    Error::runtime(
-        format!("bad option \"{}\": must be {}", what, render_choices(ops)),
-        crate::error::ErrorCode::Generic,
-    )
-}
-
-/// Resolve a trace subcommand (exact wins, then unique prefix).
-fn resolve_subcmd(sub: &str) -> Result<&'static str> {
-    prefix_hit(TRACE_SUBCMDS, sub)
-        .0
-        .ok_or_else(|| bad_option(sub, TRACE_SUBCMDS))
-}
-
-/// Resolve a trace type (execution | command | variable).
-fn resolve_type(ty: &str) -> Result<&'static str> {
-    let types = ["execution", "command", "variable"];
-    prefix_hit(&types, ty)
-        .0
-        .ok_or_else(|| bad_option(ty, &types))
+row_fns! {
+    fn bad_option(what: &str, ops: &[&str]) -> Error { Error::runtime(format!("bad option \"{}\": must be {}", what, render_choices(ops)), crate::error::ErrorCode::Generic) }
+    /// Resolve a trace subcommand (exact wins, then unique prefix).
+    fn resolve_subcmd(sub: &str) -> Result<&'static str> { prefix_hit(TRACE_SUBCMDS, sub).0.ok_or_else(|| bad_option(sub, TRACE_SUBCMDS)) }
+    /// Resolve a trace type (execution | command | variable).
+    fn resolve_type(ty: &str) -> Result<&'static str> { prefix_hit(&["execution", "command", "variable"], ty).0.ok_or_else(|| bad_option(ty, &["execution", "command", "variable"])) }
 }
 
 /// Parse an op list (words) against a vocabulary; render canonically.
@@ -53,22 +41,23 @@ fn parse_ops(interp: &mut Interp, raw: &Value, vocab: &[&str]) -> Result<Vec<Str
             render_choices(vocab)
         );
     }
-    let mut ops = Vec::new();
-    for it in items {
-        let op = it.as_str();
-        if !vocab.contains(&op) {
-            bail!(
-                "bad operation \"{}\": must be {}",
-                op,
-                render_choices(vocab)
-            );
-        }
-        if !ops.iter().any(|o| o == op) {
-            ops.push(op.to_string());
-        }
-    }
+    let mut ops: Vec<String> = items
+        .into_iter()
+        .map(|it| {
+            let op = it.as_str();
+            if vocab.contains(&op) {
+                Ok(op.to_string())
+            } else {
+                Err(Error::runtime(
+                    format!("bad operation \"{op}\": must be {}", render_choices(vocab)),
+                    crate::error::ErrorCode::Generic,
+                ))
+            }
+        })
+        .collect::<Result<_>>()?;
     // Canonical order = the vocabulary order.
     ops.sort_by_key(|o| vocab.iter().position(|v| v == o).unwrap());
+    ops.dedup();
     Ok(ops)
 }
 
@@ -79,65 +68,41 @@ fn canon_var_ops(mut ops: Vec<String>) -> Vec<String> {
     ops
 }
 
-/// Split `name` into (base, Some(elem)) when it is an element reference
-/// (including Tcl 9 empty-name array `(elem)` where `open == 0`, ARCH-TODO N6.3).
-fn split_elem(name: &str) -> Option<(&str, &str)> {
-    let open = name.find('(')?;
-    let close = name.rfind(')')?;
-    if close == name.len() - 1 && close > open {
-        Some((&name[..open], &name[open + 1..close]))
-    } else {
-        None
-    }
+// Split `name` into (base, Some(elem)) when it is an element reference
+// (including Tcl 9 empty-name array `(elem)` where `open == 0`, ARCH-TODO N6.3).
+row_fns! {
+    fn split_elem(name: &str) -> Option<(&str, &str)> { name.find('(').and_then(|open| name.rfind(')').filter(|&close| close == name.len() - 1 && close > open).map(|close| (&name[..open], &name[open + 1..close]))) }
 }
 
-/// Parse `name opList command` for the variable trace add/remove forms.
+// Parse `name opList command` for the variable trace add/remove forms.
+row_fns! {
+    fn check_trace_arity(rest: &[Value], cmd: &str) -> Result<()> { if rest.len() != 3 { Err(Error::wrong_args_with_usage(cmd, 4, rest.len() + 1, "name opList command")) } else { Ok(()) } }
+}
+
 fn var_trace_parts(
     interp: &mut Interp,
     rest: &[Value],
     cmd: &str,
 ) -> Result<(String, Vec<String>, String)> {
-    if rest.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            cmd,
-            4,
-            rest.len() + 1,
-            "name opList command",
-        ));
-    }
-    // upvar 链接名先解析落点（oracle 的 variable 链接共享同一 Var——
-    // trace 落 ::ns::X 本体，qualified 读同触发；9.1 tcltest Option
-    // 机制钉形：Establish 的 `trace add variable temporaryDirectory`
-    // 经帧链接落 ::tcltest::temporaryDirectory）。
-    let name = match interp.frame_upvar_global(rest[0].as_str()) {
-        Some(g) => g,
-        None => rest[0].as_str().to_string(),
-    };
+    check_trace_arity(rest, cmd)?;
+    let name = interp
+        .frame_upvar_global(rest[0].as_str())
+        .unwrap_or_else(|| rest[0].as_str().to_string());
     let ops = canon_var_ops(parse_ops(interp, &rest[1], VAR_OPS)?);
-    let script = rest[2].as_str().to_string();
-    Ok((name, ops, script))
+    Ok((name, ops, rest[2].as_str().to_string()))
 }
 
-/// Parse `name opList command` for the command/execution trace forms.
 fn command_trace_parts(
     interp: &mut Interp,
     rest: &[Value],
     label: &str,
     vocab: &[&str],
 ) -> Result<(String, Vec<String>, String)> {
-    if rest.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            label,
-            4,
-            rest.len() + 1,
-            "name opList command",
-        ));
-    }
+    check_trace_arity(rest, label)?;
     let name = rest[0].as_str().to_string();
     let ops = parse_ops(interp, &rest[1], vocab)?;
-    let script = rest[2].as_str().to_string();
     let key = stored_command_key(interp, &name)?;
-    Ok((key, ops, script))
+    Ok((key, ops, rest[2].as_str().to_string()))
 }
 
 /// Register a variable trace; element traces on never-set elements also
@@ -149,32 +114,23 @@ fn add_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
     let (name, ops, script) = var_trace_parts(interp, rest, "trace add variable")?;
     let trace = VarTrace { ops, script };
     // A traced frame-local name leaves the slot model: slot writes don't
-    // run the trace machinery, so the name-keyed store must own it (a
-    // no-op for globals, qualified names, and non-table names).
+    // run the trace machinery, so the name-keyed store must own it.
     interp.degrade_frame_local_here(&name);
     if let Some((base, elem)) = split_elem(&name) {
-        let base_s = base.to_string();
-        if !interp.is_array_semantic(base) {
-            if interp.var_exists(base) {
+        let (base_s, elem) = (base.to_string(), elem.to_string());
+        if !interp.is_array_semantic(&base_s) {
+            if interp.var_exists(&base_s) {
                 bail!("can't trace \"{}\": variable isn't array", name);
             }
-            // Phantom creation: the array starts existing (size 0).
             interp.mark_array(&base_s)?;
         }
-        let elem = elem.to_string();
         let exists = interp.get_var(&name).is_ok();
         interp.trace_register_elem(&base_s, &elem, trace);
         if !exists {
-            // Structural change: searches die (set-old-9.10).
             interp.bump_stamp_by_name(&base_s);
         }
     } else {
         interp.trace_register_var(&name, trace, true);
-        // The variable is in its table from now on, value or not (tclsh
-        // keeps the Var): a write to the bare name inside a namespace
-        // body lands on it.  宿主占位条目由 trace_register_var 就地确保
-        // （bare-:: 与旧 note_global_entry 同形 UNDEFINED 占位；限定名/
-        // ns 体裸名为本步同形扩展——oracle 实测 trace 注册即建 Var）。
     }
     Ok(Value::empty())
 }
@@ -183,18 +139,16 @@ fn remove_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
     let (name, ops, script) = var_trace_parts(interp, rest, "trace remove variable")?;
     if let Some((base, elem)) = split_elem(&name) {
         interp.trace_unregister_elem(base, elem, &ops, &script);
-    } else {
-        let removed = interp.trace_unregister_var(&name, &ops, &script);
-        // With its last trace gone, a variable that never had a value
-        // loses its keep-alive phantom bit again (tclsh: the undefined
-        // Var stays only while traces reference it).  条目本体与（可能
-        // 已空的）trace 集留存——upvar-8.7 的「被追踪」判定按在席记录
-        // 键（lingering 键形，基线钉形）。
-        if removed && interp.trace_set_empty_at(&name) {
-            interp.trace_host_relax(&name);
-        }
+    } else if interp.trace_unregister_var(&name, &ops, &script) && interp.trace_set_empty_at(&name)
+    {
+        interp.trace_host_relax(&name);
     }
     Ok(Value::empty())
+}
+
+row_fns! {
+    fn trace_info_row(ops: &[String], script: &str) -> Value { Value::from_list(&[Value::from_str(&ops.join(" ")), Value::from_str(script)]) }
+    fn trace_frame_op(op: &str) -> &str { match op { "enterstep" => "enter", "leavestep" => "leave", _ => op } }
 }
 
 fn info_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
@@ -207,70 +161,95 @@ fn info_variable(interp: &mut Interp, rest: &[Value]) -> Result<Value> {
         ));
     }
     let name = rest[0].as_str();
-    let mut out: Vec<Value> = Vec::new();
     let traces = if let Some((base, elem)) = split_elem(name) {
         interp.trace_info_elem(base, elem)
     } else {
         interp.trace_info_var(name)
     };
-    for t in traces.into_iter().rev() {
-        let rendered = t.ops.join(" ");
-        out.push(Value::from_list(&[
-            Value::from_str(&rendered),
-            Value::from_str(&t.script),
-        ]));
-    }
-    Ok(Value::from_list(&out))
+    Ok(Value::from_list(
+        &traces
+            .iter()
+            .rev()
+            .map(|t| trace_info_row(&t.ops, &t.script))
+            .collect::<Vec<_>>(),
+    ))
 }
 
-/// Shared storage handling for command/execution traces. Both require the
-/// command to exist (`unknown command "X"` — trace-19.0.1, trace-28.8,
-/// trace-28.9).
-fn stored_command_key(interp: &Interp, name: &str) -> Result<String> {
-    match super::proc::resolve_command_key(interp, name) {
-        Some(k) => Ok(k),
-        None => Err(err!(NotFound, "unknown command \"{}\"", name)),
+// Shared storage handling for command/execution traces. Both require the
+// command to exist (`unknown command "X"` — trace-19.0.1, trace-28.8,
+// trace-28.9).
+row_fns! {
+    fn stored_command_key(interp: &Interp, name: &str) -> Result<String> { match super::proc::resolve_command_key(interp, name) { Some(k) => Ok(k), None => Err(err!(NotFound, "unknown command \"{}\"", name)) } }
+}
+
+trait TraceRec {
+    fn ops(&self) -> &Vec<String>;
+    fn script(&self) -> &str;
+}
+
+impl TraceRec for (Vec<String>, String, String) {
+    fn ops(&self) -> &Vec<String> {
+        &self.0
+    }
+
+    fn script(&self) -> &str {
+        &self.1
     }
 }
 
-fn store_trace(
+impl TraceRec for ExecTrace {
+    fn ops(&self) -> &Vec<String> {
+        &self.ops
+    }
+
+    fn script(&self) -> &str {
+        &self.script
+    }
+}
+
+fn store_trace<T>(
     interp: &mut Interp,
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
+    table: &mut HashMap<String, Vec<T>>,
     ty: &str,
     vocab: &[&str],
     rest: &[Value],
+    make: impl FnOnce(&mut Interp, Vec<String>, String) -> T,
 ) -> Result<Value> {
     let (key, ops, script) = command_trace_parts(interp, rest, &format!("trace add {ty}"), vocab)?;
-    // 命令 trace 记录**声明命名空间**：delete/rename 回调在注册者
-    // 的命名空间语境求值（namespace-7.9/51.13/56.6/57.0）。
-    let decl_ns = interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string();
-    table.entry(key).or_default().push((ops, script, decl_ns));
+    let record = make(interp, ops, script);
+    table.entry(key).or_default().push(record);
     Ok(Value::empty())
 }
 
-fn store_exec_trace(
+fn with_cmd_traces<R>(
     interp: &mut Interp,
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<ExecTrace>>,
-    ty: &str,
-    vocab: &[&str],
-    rest: &[Value],
-) -> Result<Value> {
-    let (key, ops, script) = command_trace_parts(interp, rest, &format!("trace add {ty}"), vocab)?;
-    let id = interp.next_exec_trace_id();
-    table
-        .entry(key)
-        .or_default()
-        .push(ExecTrace { id, ops, script });
-    Ok(Value::empty())
+    f: impl FnOnce(&mut Interp, &mut HashMap<String, Vec<(Vec<String>, String, String)>>) -> R,
+) -> R {
+    let mut table = std::mem::take(&mut interp.trace.cmd_traces);
+    let r = f(interp, &mut table);
+    interp.trace.cmd_traces = table;
+    r
+}
+
+fn with_exec_traces<R>(
+    interp: &mut Interp,
+    f: impl FnOnce(&mut Interp, &mut HashMap<String, Vec<ExecTrace>>) -> R,
+) -> R {
+    let mut table = std::mem::take(&mut interp.trace.exec_traces);
+    let r = f(interp, &mut table);
+    interp.trace.exec_traces = table;
+    r
 }
 
 use crate::interp::varmap::FxHashedMap as HashMap;
+
+fn rekey_map<V>(map: &mut HashMap<String, Vec<V>>, old_key: &str, new_key: &str) {
+    map.remove(old_key)
+        .into_iter()
+        .filter(|_| !new_key.is_empty())
+        .for_each(|v| map.entry(new_key.to_string()).or_default().extend(v));
+}
 
 impl Interp {
     pub(crate) fn next_exec_trace_id(&mut self) -> u64 {
@@ -282,24 +261,8 @@ impl Interp {
     /// `new_key` (delete) drops them.  Execution traces follow the same
     /// rename.
     pub(crate) fn rekey_cmd_traces(&mut self, old_key: &str, new_key: &str) {
-        if let Some(v) = self.trace.cmd_traces.remove(old_key) {
-            if !new_key.is_empty() {
-                self.trace
-                    .cmd_traces
-                    .entry(new_key.to_string())
-                    .or_default()
-                    .extend(v);
-            }
-        }
-        if let Some(v) = self.trace.exec_traces.remove(old_key) {
-            if !new_key.is_empty() {
-                self.trace
-                    .exec_traces
-                    .entry(new_key.to_string())
-                    .or_default()
-                    .extend(v);
-            }
-        }
+        rekey_map(&mut self.trace.cmd_traces, old_key, new_key);
+        rekey_map(&mut self.trace.exec_traces, old_key, new_key);
     }
 
     /// `proc` redefinition silently drops the old command's stored
@@ -309,19 +272,23 @@ impl Interp {
         self.trace.exec_traces.remove(key);
     }
 
-    /// Fire one batch of execution-trace records by id (most-recent
-    /// first).  `extra` carries the op-specific middle arguments (result /
-    /// code for leave-style ops).  Handler errors ALWAYS propagate and
-    /// REPLACE the traced command's outcome while the record stays
-    /// registered (tclsh 8.6.17 dual-probed: leave handler error →
-    /// `catch {foo}` = LE, record count 1 — D-39③; the former
-    /// discard+auto-remove read of traceCmd.c was wrong).
-    /// Returns `Some(result)` for leave-style ops: the result argument the
-    /// NEXT callback in the sequence must see (tclsh 9.1: each leave/
-    /// leavestep callback's normal return feeds forward as the next
-    /// callback's `result` argument — D-39 精化项 chaining pin; the
-    /// traced command's own outcome is NOT replaced). `None` for enter-
-    /// style ops or when no live record fired.
+    // Fire one batch of execution-trace records by id (most-recent
+    // first).  `extra` carries the op-specific middle arguments (result /
+    // code for leave-style ops).  Handler errors ALWAYS propagate and
+    // REPLACE the traced command's outcome while the record stays
+    // registered (tclsh 8.6.17 dual-probed: leave handler error →
+    // `catch {foo}` = LE, record count 1 — D-39③; the former
+    // discard+auto-remove read of traceCmd.c was wrong).
+    // Returns `Some(result)` for leave-style ops: the result argument the
+    // NEXT callback in the sequence must see (tclsh 9.1: each leave/
+    // leavestep callback's normal return feeds forward as the next
+    // callback's `result` argument — D-39 精化项 chaining pin; the
+    // traced command's own outcome is NOT replaced). `None` for enter-
+    // style ops or when no live record fired.
+    row_fns! {
+        fn trace_frame_text(&self, frame_text: Option<&str>) -> String { match frame_text { Some(t) => t.to_string(), None => match self.step_frame_override.clone() { Some(ov) => ov, None => self.cur_cmd_text.slice(&self.cur_source).to_string() } } }
+    }
+
     fn exec_fire_ids(
         &mut self,
         key: &str,
@@ -331,15 +298,14 @@ impl Interp {
         extra: &[&str],
         frame_text: Option<&str>,
     ) -> Result<Option<String>> {
-        let records: Vec<(u64, String)> = match self.trace.exec_traces.get(key) {
-            Some(v) => v
-                .iter()
-                .filter(|t| ids.contains(&t.id) && t.ops.iter().any(|o| o == op))
-                .map(|t| (t.id, t.script.clone()))
-                .collect(),
-            None => return Ok(None),
+        let Some(v) = self.trace.exec_traces.get(key) else {
+            return Ok(None);
         };
-        let _q = |v: &str| Value::from_list(&[Value::from_str(v)]).as_str().to_string();
+        let records: Vec<(u64, String)> = v
+            .iter()
+            .filter(|t| ids.contains(&t.id) && t.ops.iter().any(|o| o == op))
+            .map(|t| (t.id, t.script.clone()))
+            .collect();
         let chaining = op == "leave" || op == "leavestep";
         let mut extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
         // 专帧族文本（errframe 批 2026-12-01，oracle 9.1 钉形）：
@@ -348,25 +314,9 @@ impl Interp {
         // `g 5`——f2c 钉形；ensstep 改写形由调用方传改写形文本），
         // op 名只取 enter/leave 两形（enterstep→enter、leavestep→
         // leave，oracle f2b/f2d 钉形）。
-        let frame_owned: String = match frame_text {
-            Some(t) => t.to_string(),
-            None => {
-                // 改写形分派窗覆写（ens_step_dispatch 置位）优先，其余
-                // = 命令源码片段。
-                match self.step_frame_override.clone() {
-                    Some(ov) => ov,
-                    None => self.cur_cmd_text.slice(&self.cur_source).to_string(),
-                }
-            }
-        };
+        let frame_owned = self.trace_frame_text(frame_text);
         let frame_text = frame_owned.as_str();
-        let frame_op = if op == "enterstep" {
-            "enter"
-        } else if op == "leavestep" {
-            "leave"
-        } else {
-            op
-        };
+        let frame_op = trace_frame_op(op);
         // exec trace 触发序（2026-11-05 文件模式实测矩阵）：enter/
         // enterstep = 最新先（B A），leave/leavestep = 注册序最旧先
         // （A B——trace-34.2 自洽所需，bar 先跑才能摘掉 soom）。与
@@ -381,19 +331,16 @@ impl Interp {
             // 恒等式语义全 op 通用——34.2/34.3：leave/enterstep handler
             // 里 trace remove 另一条记录，后者即哑）。快照只为顺序，
             // 存活以注册表为准。
-            if let Some(v) = self.trace.exec_traces.get(key) {
-                if !v.iter().any(|t| t.id == id) {
-                    continue;
-                }
-            } else {
+            let Some(v) = self.trace.exec_traces.get(key) else {
                 break;
+            };
+            if !v.iter().any(|t| t.id == id) {
+                continue;
             }
             // perf-lint:expect(PERF012, reason = "trace callback command construction — once per trace fire, eval dominates")
-            let mut trace_args: Vec<&str> = Vec::with_capacity(1 + extra.len());
-            trace_args.push(cmdtext);
-            for e in &extra {
-                trace_args.push(e.as_str());
-            }
+            let trace_args: Vec<&str> = std::iter::once(cmdtext)
+                .chain(extra.iter().map(|e| e.as_str()))
+                .collect();
             let cmd = crate::interp::trace_invoke::compose_callback(&script, &trace_args, op);
             self.trace.trace_guards.enter_step_run();
             // errframe 批：handler 报错的 errorInfo 面按 oracle 形补齐。
@@ -457,10 +404,8 @@ impl Interp {
             // `result` 实参（同键注册序批内 + 跨键批间皆然）；code
             // 实参不变；被追踪命令自身的终结果不替换（`[foo]` 仍是
             // 原结果）。enter/enterstep 的返回照旧丢弃。
-            if chaining && !extra.is_empty() {
-                if let Some(v) = ok_val {
-                    extra[1] = v.as_str().to_string();
-                }
+            if let Some(v) = ok_val.filter(|_| chaining && !extra.is_empty()) {
+                extra[1] = v.as_str().to_string();
             }
         }
         Ok(if chaining {
@@ -482,40 +427,25 @@ impl Interp {
         if self.trace.trace_guards.step_running() > 0 || self.trace.exec_traces.is_empty() {
             return Ok(());
         }
-        let ids: Vec<u64> = match self.trace.exec_traces.get(key) {
-            Some(v) => v.iter().map(|t| t.id).collect(),
-            None => return Ok(()),
+        let Some(v) = self.trace.exec_traces.get(key) else {
+            return Ok(());
         };
+        let ids: Vec<u64> = v.iter().map(|t| t.id).collect();
         self.exec_fire_ids(key, &ids, cmdtext, op, extra, frame_text)
             .map(|_| ())
     }
 
-    /// Fire the `enter` execution traces for `key`; the callback's error
-    /// replaces the command's own invocation (trace-40.1).  `frame_text`：
-    /// 专帧文本（None = 命令源码片段）。
-    pub(crate) fn exec_fire_enter(
-        &mut self,
-        key: &str,
-        cmdtext: &str,
-        frame_text: Option<&str>,
-    ) -> Result<()> {
-        self.exec_fire_simple(key, cmdtext, "enter", &[], frame_text)
+    // Fire the `enter` execution traces for `key`; the callback's error
+    // replaces the command's own invocation (trace-40.1).  `frame_text`：
+    // 专帧文本（None = 命令源码片段）。
+    row_fns! {
+        pub(crate) fn exec_fire_enter(&mut self, key: &str, cmdtext: &str, frame_text: Option<&str>) -> Result<()> { self.exec_fire_simple(key, cmdtext, "enter", &[], frame_text) }
     }
 
-    /// Fire the `leave` execution traces for `key`; a handler error
-    /// propagates and becomes the command's outcome (D-39③).
-    pub(crate) fn exec_fire_leave(
-        &mut self,
-        key: &str,
-        cmdtext: &str,
-        code: &str,
-        result: &str,
-        frame_text: Option<&str>,
-    ) -> Result<()> {
-        // Chaining happens inside the batch; the command's own outcome is
-        // NOT replaced (tclsh 9.1: `[foo]` keeps the original result even
-        // when a leave callback returns one).
-        self.exec_fire_simple(key, cmdtext, "leave", &[code, result], frame_text)
+    // Fire the `leave` execution traces for `key`; a handler error
+    // propagates and becomes the command's outcome (D-39③).
+    row_fns! {
+        pub(crate) fn exec_fire_leave(&mut self, key: &str, cmdtext: &str, code: &str, result: &str, frame_text: Option<&str>) -> Result<()> { self.exec_fire_simple(key, cmdtext, "leave", &[code, result], frame_text) }
     }
 
     /// Enterstep half of a command about to dispatch inside traced procs'
@@ -529,42 +459,22 @@ impl Interp {
         args: &[Value],
         frame_text: Option<&str>,
     ) -> Result<Option<ExecStepCtx>> {
-        if self.trace.trace_guards.step_running() > 0 || self.trace.exec_traces.is_empty() {
-            return Ok(None);
-        }
-        if self.trace.trace_guards.step_stack_empty() {
+        if self.trace.trace_guards.step_running() > 0
+            || self.trace.exec_traces.is_empty()
+            || self.trace.trace_guards.step_stack_empty()
+        {
             return Ok(None);
         }
         let cmdtext = Value::from_list(args).as_str().to_string();
         // 专帧文本（errframe 批）：改写形 fire 由调用方传入改写形文本，
         // 原词形 fire 缺省取命令源码片段（改写形分派窗覆写优先）。
-        let frame_owned;
-        let ft = match frame_text {
-            Some(t) => t,
-            None => match &self.step_frame_override {
-                Some(ov) => ov.as_str(),
-                None => {
-                    frame_owned = self.cur_cmd_text.slice(&self.cur_source).to_string();
-                    &frame_owned
-                }
-            },
-        }
-        .to_string();
+        let ft = self.trace_frame_text(frame_text);
         let mut steps: Vec<(String, Vec<u64>)> = Vec::new();
         for (key, ids) in self.trace.trace_guards.step_stack() {
-            // 同键去重（traceev 批 2026-11-30，oracle 钉形 p10/p11/p15）：
-            // 递归 traced proc / 嵌套 traced eval 使同键在栈上叠多帧，
-            // 每步只发一批——批序 = 栈内首现序（最外层先），leavestep
-            // 端反序 + 链式进位不受影响。旧形按帧倍发（oracle `r 2`
-            // 递归 10 步 vs rtcl 18）。
-            if steps.iter().any(|(k, _)| k == key) {
+            if steps.iter().any(|(k, _)| k == key) || ids.is_empty() {
                 continue;
             }
-            // 入口快照（非现取）：调用期内新加的执行 trace 不参与本帧
-            // step（trace-36/37/38）。
-            if !ids.is_empty() {
-                steps.push((key.clone(), ids.clone()));
-            }
+            steps.push((key.clone(), ids.clone()));
         }
         if steps.is_empty() {
             return Ok(None);
@@ -634,21 +544,14 @@ impl Interp {
     }
 
     fn fire_cmd_traces_unguarded(&mut self, key: &str, old: &str, new: &str, op: &str) {
-        let scripts: Vec<(String, String)> = self
-            .trace
-            .cmd_traces
-            .get(key)
-            .map(|v| {
+        let scripts: Vec<(String, String)> =
+            self.trace.cmd_traces.get(key).map_or_else(Vec::new, |v| {
                 v.iter()
                     .filter(|(ops, _, _)| ops.iter().any(|o| o == op))
                     .map(|(_, s, ns)| (s.clone(), ns.clone()))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if op == "delete" {
-            // tclsh fires a command's delete trace ONCE: consume the
-            // registration up front so a nested delete (a callback deleting
-            // the enclosing namespace — `namespace-56.2`) cannot re-fire it.
             self.trace.cmd_traces.remove(key);
             self.trace.exec_traces.remove(key);
         }
@@ -705,73 +608,60 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     };
     let sub = resolve_subcmd(args[1].as_str())?;
     match sub {
-        "add" => {
+        "add" | "remove" => {
             if args.len() < 3 {
-                return Err(wa(args.len(), "trace add", 3, "type ?arg ...?"));
+                return Err(wa(args.len(), &format!("trace {sub}"), 3, "type ?arg ...?"));
             };
-            match resolve_type(args[2].as_str())? {
-                "variable" => add_variable(interp, &args[3..]),
-                "command" => {
-                    let mut t = std::mem::take(&mut interp.trace.cmd_traces);
-                    let r = store_trace(interp, &mut t, "command", CMD_OPS, &args[3..]);
-                    interp.trace.cmd_traces = t;
-                    r
-                }
-                "execution" => {
-                    let mut t = std::mem::take(&mut interp.trace.exec_traces);
-                    let r = store_exec_trace(interp, &mut t, "execution", EXEC_OPS, &args[3..]);
-                    interp.trace.exec_traces = t;
-                    if r.is_ok() {
-                        // M3：执行 trace 的注册改变「折叠 op 世界」的可
-                        // 观察性——trace 只在分派/树走查面触发，而折叠
-                        // op（set/incr/lappend…）绕过分派。不 bump 的
-                        // 窗口：同一编译单元内 add 之后的折叠 op 全部
-                        // 漏触发（h2/h5 探针定谳：interp 字节码与 JIT
-                        // set 宿主臂双方都漏）。bump 后 exec_bytecode
-                        // 的逐 op epoch 检查从 add 起重分派 →
-                        // bytecode_applicable 活检（exec_traces 非空）
-                        // 压到树走查；JIT classic/fast 面的回边 epoch
-                        // 比对同点 STALE。粒度对齐 bytecode_applicable
-                        //（任意执行 trace 全关字节码），非 Tier1 名的
-                        // trace 同样收窄世界——保守 sweep 正确且罕见。
-                        interp.invalidate(InvalidationReason::Sweep);
-                    }
-                    r
-                }
-                _ => unreachable!(),
-            }
-        }
-        "remove" => {
-            if args.len() < 3 {
-                return Err(wa(args.len(), "trace remove", 3, "type ?arg ...?"));
+            let rest = &args[3..];
+            let ty = resolve_type(args[2].as_str())?;
+            let r = match (sub, ty) {
+                ("add", "variable") => return add_variable(interp, rest),
+                ("add", "command") => with_cmd_traces(interp, |interp, table| {
+                    store_trace(
+                        interp,
+                        table,
+                        "command",
+                        CMD_OPS,
+                        rest,
+                        |interp, ops, script| {
+                            let decl_ns = interp
+                                .syms
+                                .borrow()
+                                .get(interp.current_namespace)
+                                .to_string();
+                            (ops, script, decl_ns)
+                        },
+                    )
+                }),
+                ("add", _) => with_exec_traces(interp, |interp, table| {
+                    store_trace(
+                        interp,
+                        table,
+                        "execution",
+                        EXEC_OPS,
+                        rest,
+                        |interp, ops, script| ExecTrace {
+                            id: interp.next_exec_trace_id(),
+                            ops,
+                            script,
+                        },
+                    )
+                }),
+                (_, "variable") => return remove_variable(interp, rest),
+                (_, "command") => with_cmd_traces(interp, |interp, table| {
+                    remove_trace(interp, table, CMD_OPS, rest, "command")
+                }),
+                _ => with_exec_traces(interp, |interp, table| {
+                    remove_trace(interp, table, EXEC_OPS, rest, "execution")
+                }),
             };
-            match resolve_type(args[2].as_str())? {
-                "variable" => remove_variable(interp, &args[3..]),
-                "command" => {
-                    let mut t = std::mem::take(&mut interp.trace.cmd_traces);
-                    let r = remove_stored(interp, &mut t, CMD_OPS, &args[3..], "command");
-                    interp.trace.cmd_traces = t;
-                    r
-                }
-                "execution" => {
-                    let mut t = std::mem::take(&mut interp.trace.exec_traces);
-                    let r = remove_exec_trace(interp, &mut t, EXEC_OPS, &args[3..], "execution");
-                    interp.trace.exec_traces = t;
-                    if r.is_ok() {
-                        // F2 与 add 对称：trace 面变化即 bump——末条 trace
-                        // 摘除后世界回到「无 trace」形状（单元重编译恢复
-                        // Tier1 折叠），既有 trace_mode 单元失配重编译。
-                        interp.invalidate(InvalidationReason::Sweep);
-                    }
-                    r
-                }
-                _ => unreachable!(),
+            if ty == "execution" && r.is_ok() {
+                interp.invalidate(InvalidationReason::Sweep);
             }
+            r
         }
         "info" => {
             if args.len() != 4 {
-                // tclsh 9.1 usage 头带具体 type（variable/command/execution）；
-                // 未给出/不可解析时用字面 type。
                 let ty = args
                     .get(2)
                     .and_then(|v| resolve_type(v.as_str()).ok())
@@ -783,20 +673,15 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     &format!("{ty} name"),
                 ));
             }
+            let rest = &args[3..];
             match resolve_type(args[2].as_str())? {
-                "variable" => info_variable(interp, &args[3..]),
-                "command" => {
-                    let t = std::mem::take(&mut interp.trace.cmd_traces);
-                    let r = info_stored(interp, &t, &args[3..]);
-                    interp.trace.cmd_traces = t;
-                    r
-                }
-                "execution" => {
-                    let t = std::mem::take(&mut interp.trace.exec_traces);
-                    let r = info_exec_trace(interp, &t, &args[3..]);
-                    interp.trace.exec_traces = t;
-                    r
-                }
+                "variable" => info_variable(interp, rest),
+                "command" => with_cmd_traces(interp, |interp, table| {
+                    info_trace(interp, table, rest, false)
+                }),
+                "execution" => with_exec_traces(interp, |interp, table| {
+                    info_trace(interp, table, rest, true)
+                }),
                 _ => unreachable!(),
             }
         }
@@ -804,22 +689,23 @@ pub fn cmd_trace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-fn remove_stored(
+fn remove_trace<T: TraceRec>(
     interp: &mut Interp,
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<(Vec<String>, String, String)>>,
+    table: &mut HashMap<String, Vec<T>>,
     vocab: &[&str],
     rest: &[Value],
     ty: &str,
 ) -> Result<Value> {
-    // Mirror the store-time key resolution; a missing command errors
-    // (trace-27.2, trace-27.3).
+    // Mirror the store-time key resolution; missing commands error (trace-27.2/27.3).
     let (key, ops, script) =
         command_trace_parts(interp, rest, &format!("trace remove {ty}"), vocab)?;
     if let Some(v) = table.get_mut(&key) {
-        if let Some(i) = v.iter().position(|(o, s, _)| *o == ops && *s == script) {
+        if let Some(i) = v
+            .iter()
+            .position(|t| *t.ops() == ops && t.script() == script)
+        {
             v.remove(i);
-            // 末条摘除即摘 key（同 remove_exec_trace：空 Vec 残留钉形状）。
             if v.is_empty() {
                 table.remove(&key);
             }
@@ -828,35 +714,12 @@ fn remove_stored(
     Ok(Value::empty())
 }
 
-fn remove_exec_trace(
+fn info_trace<T: TraceRec>(
     interp: &mut Interp,
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &mut HashMap<String, Vec<ExecTrace>>,
-    vocab: &[&str],
+    table: &HashMap<String, Vec<T>>,
     rest: &[Value],
-    ty: &str,
-) -> Result<Value> {
-    let (key, ops, script) =
-        command_trace_parts(interp, rest, &format!("trace remove {ty}"), vocab)?;
-    if let Some(v) = table.get_mut(&key) {
-        if let Some(i) = v.iter().position(|t| t.ops == ops && t.script == script) {
-            v.remove(i);
-            // 末条摘除即摘 key：空 Vec 残留使 is_empty() 恒 false——
-            // trace_mode 编译形状永久钉住（review m2 真根因：oracle
-            // 回无 trace 世界，rtcl 卡 trace 形 3/层 记账不回）。
-            if v.is_empty() {
-                table.remove(&key);
-            }
-        }
-    }
-    Ok(Value::empty())
-}
-
-fn info_stored(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &HashMap<String, Vec<(Vec<String>, String, String)>>,
-    rest: &[Value],
+    reverse: bool,
 ) -> Result<Value> {
     if rest.len() != 1 {
         return Err(Error::wrong_args_with_usage(
@@ -866,75 +729,37 @@ fn info_stored(
             "name",
         ));
     }
-    let name = rest[0].as_str();
+    let key = stored_command_key(interp, rest[0].as_str())?;
     let mut out: Vec<Value> = Vec::new();
-    // A missing command errors (trace-27.3 shape).
-    let key = stored_command_key(interp, name)?;
     if let Some(v) = table.get(&key) {
-        for (ops, script, _) in v {
-            out.push(Value::from_list(&[
-                Value::from_str(&ops.join(" ")),
-                Value::from_str(script),
-            ]));
+        if reverse {
+            out.extend(v.iter().rev().map(|t| trace_info_row(t.ops(), t.script())));
+        } else {
+            out.extend(v.iter().map(|t| trace_info_row(t.ops(), t.script())));
         }
     }
-    let _ = interp;
     Ok(Value::from_list(&out))
 }
-
-fn info_exec_trace(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    table: &HashMap<String, Vec<ExecTrace>>,
-    rest: &[Value],
-) -> Result<Value> {
-    if rest.len() != 1 {
-        return Err(Error::wrong_args_with_usage(
-            "trace info",
-            3,
-            rest.len() + 1,
-            "name",
-        ));
-    }
-    let name = rest[0].as_str();
-    let mut out: Vec<Value> = Vec::new();
-    let key = stored_command_key(interp, name)?;
-    if let Some(v) = table.get(&key) {
-        // tclsh 9.1 实测（d39_info 钉形 2026-11-29）：execution 的
-        // info 列表 = **最新注册先**（与触发序——leave 族最旧先——
-        // 相互独立）。此前按注册序列表是分歧。
-        for t in v.iter().rev() {
-            out.push(Value::from_list(&[
-                Value::from_str(&t.ops.join(" ")),
-                Value::from_str(&t.script),
-            ]));
-        }
-    }
-    let _ = interp;
-    Ok(Value::from_list(&out))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::interp::commands::compat::case_tests;
     const CASES: &str = include_str!("data/trace_cases.txt");
     case_tests!(CASES,
-    test_trace_add_info_remove => "test_trace_add_info_remove",
-    test_trace_write_read_fire_order => "test_trace_write_read_fire_order",
-    test_trace_write_error_propagates => "test_trace_write_error_propagates",
-    test_trace_ops_errors => "test_trace_ops_errors",
-    test_trace_element_phantom => "test_trace_element_phantom",
-    test_trace_phantom_invalidates_searches => "test_trace_phantom_invalidates_searches",
-    test_trace_array_op_fires_on_creation => "test_trace_array_op_fires_on_creation",
-    test_trace_unset_fires_after_delete => "test_trace_unset_fires_after_delete",
-    test_cmd_trace_fires_on_rename_and_delete => "test_cmd_trace_fires_on_rename_and_delete",
-    cmd_traces_follow_rename => "cmd_traces_follow_rename",
-    cmd_trace_callback_receives_old_and_new_names => "cmd_trace_callback_receives_old_and_new_names",
-    test_trace_most_recent_fires_first => "test_trace_most_recent_fires_first",
-    test_trace_info_reverse_order => "test_trace_info_reverse_order",
-    test_trace_names_on_missing_fires_array => "test_trace_names_on_missing_fires_array",
-    test_trace_add_command_requires_existing => "test_trace_add_command_requires_existing",
-    test_trace_read_fires_on_missing_scalar_not_elem => "test_trace_read_fires_on_missing_scalar_not_elem",
-    upvar_alias_elem_trace_lands_on_target => "upvar_alias_elem_trace_lands_on_target",
+        test_trace_add_info_remove => "test_trace_add_info_remove",
+        test_trace_write_read_fire_order => "test_trace_write_read_fire_order",
+        test_trace_write_error_propagates => "test_trace_write_error_propagates",
+        test_trace_ops_errors => "test_trace_ops_errors", test_trace_element_phantom => "test_trace_element_phantom",
+        test_trace_phantom_invalidates_searches => "test_trace_phantom_invalidates_searches",
+        test_trace_array_op_fires_on_creation => "test_trace_array_op_fires_on_creation",
+        test_trace_unset_fires_after_delete => "test_trace_unset_fires_after_delete",
+        test_cmd_trace_fires_on_rename_and_delete => "test_cmd_trace_fires_on_rename_and_delete",
+        cmd_traces_follow_rename => "cmd_traces_follow_rename",
+        cmd_trace_callback_receives_old_and_new_names => "cmd_trace_callback_receives_old_and_new_names",
+        test_trace_most_recent_fires_first => "test_trace_most_recent_fires_first",
+        test_trace_info_reverse_order => "test_trace_info_reverse_order",
+        test_trace_names_on_missing_fires_array => "test_trace_names_on_missing_fires_array",
+        test_trace_add_command_requires_existing => "test_trace_add_command_requires_existing",
+        test_trace_read_fires_on_missing_scalar_not_elem => "test_trace_read_fires_on_missing_scalar_not_elem",
+        upvar_alias_elem_trace_lands_on_target => "upvar_alias_elem_trace_lands_on_target",
     );
 }

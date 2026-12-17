@@ -1,0 +1,31 @@
+call	tiny_png
+run	image create photo t -file $::png
+eq	image width t	1
+eq	t height	1
+eq_var	t cget -file	::png
+run	image create photo c -file $::png -width 9 -height 8
+eq	image width c	9
+eq	c height	8
+eq	c cget -width	9
+run	c configure -width 0 -height 0
+eq	image width c	1
+run	image create photo d -data $::b64
+eq	image width d	1
+eq_var	d cget -data	::b64
+eq	d cget -file	
+call	image_path_b64	d
+run	set uri "data:image/png;base64,$::b64"
+run	image create photo u -data $uri
+eq	image width u	1
+same	u cget -data	set uri
+run	t configure -data $::b64
+eq	t cget -file	
+eq_var	t cget -data	::b64
+eq	image width t	1
+err_has	image create photo nope -file /nonexistent/rtcl.png	couldn't open "/nonexistent/rtcl.png"
+eq	image exists nope	0
+err_has	image create photo bad -data !!!	couldn't recognize image data
+err	t configure -file /nonexistent/rtcl.png
+eq	t cget -file	
+eq_var	t cget -data	::b64
+eq	image width t	1

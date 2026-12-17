@@ -1,0 +1,44 @@
+run	\n            set ::picked {}\n            menu .bar -tearoff 0\n            menu .bar.file -tearoff 0\n            .bar.file add command -label "New" -underline 0 -command {append ::picked N}\n            .bar.file add command -label "Open" -underline 0 -state disabled\n            .bar.file add separator\n            .bar.file add command -label "Save" -underline 0 -command {append ::picked S}\n            .bar add cascade -label "File" -underline 0 -menu .bar.file\n            menu .bar.edit -tearoff 0\n            .bar.edit add command -label "Copy" -command {append ::picked C}\n            .bar.edit add cascade -label "Options" -menu .bar.opts\n            menu .bar.opts -tearoff 0\n            .bar.opts add command -label "Wrap" -command {append ::picked W}\n            .bar add cascade -label "Edit" -underline 0 -menu .bar.edit\n            . configure -menu .bar\n        
+call	mnemonic	f	1
+call	open_menu_eq	.bar.file
+call	mnemonic	f	1
+call	open_menu_eq	-
+call	mnemonic	F	1
+call	open_menu_eq	.bar.file
+call	mnemonic	z	0
+call	menu_move	down	1
+call	menu_focus_eq	.bar.file	0
+call	menu_move	down	1
+call	menu_focus_eq	.bar.file	3
+call	menu_invoke	1
+eq	set ::picked	S
+call	open_menu_eq	-
+call	mnemonic	f	1
+call	menu_move	up	1
+call	menu_focus_eq	.bar.file	3
+call	menu_sibling	next	1
+call	open_menu_eq	.bar.edit
+call	menu_sibling	next	1
+call	open_menu_eq	.bar.file
+call	menu_sibling	prev	1
+call	open_menu_eq	.bar.edit
+call	menu_close	1
+call	mnemonic	e	1
+call	menu_move	down	1
+call	menu_invoke	1
+eq	set ::picked	SC
+call	open_menu_eq	-
+call	mnemonic	e	1
+call	menu_move	down	1
+call	menu_move	down	1
+call	menu_focus_eq	.bar.edit	1
+call	menu_invoke	1
+call	open_menu_eq	.bar.opts
+call	menu_close	1
+call	open_menu_eq	-
+call	menu_close	0
+call	menu_move	down	0
+call	menu_invoke	0
+call	menu_sibling	next	0
+call	mnemonic	f	1
+call	menu_close	1

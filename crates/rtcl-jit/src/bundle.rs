@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use wasm_encoder::{
     BlockType, CodeSection, CustomSection, ExportKind, ExportSection, Function, FunctionSection,
-    GlobalSection, GlobalType, Instruction, MemorySection, MemoryType, Module, ValType,
+    GlobalSection, GlobalType, Instruction, MemorySection, MemoryType, ValType,
 };
 
 const I32: ValType = ValType::I32;
@@ -157,6 +157,19 @@ fn sanitize_export_name(name: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+fn first_word(code: &ByteCode, site: u32) -> &str {
+    code.sites
+        .get(site as usize)
+        .map(|sp| {
+            sp.text
+                .slice(code.source.as_ref())
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+        })
+        .unwrap_or("")
 }
 
 /// Compile a single Tcl `proc` (`UnitKind::Fn`) into an independent `.wasm` module.
@@ -298,14 +311,11 @@ pub fn compile_bundle(
         })
     };
     let has_risky_sites = |u: &ByteCode| -> bool {
-        u.sites.iter().any(|s| {
-            let w = s
-                .text
-                .slice(u.source.as_ref())
-                .split_whitespace()
-                .next()
-                .unwrap_or("");
-            matches!(w, "namespace" | "eval" | "uplevel" | "interp")
+        (0..u.sites.len() as u32).any(|i| {
+            matches!(
+                first_word(u, i),
+                "namespace" | "eval" | "uplevel" | "interp"
+            )
         })
     };
     let np_of: Vec<Option<usize>> = lowered_members
@@ -319,56 +329,40 @@ pub fn compile_bundle(
         })
         .collect();
 
-    // 边收集：edges[i] = [(site, target_j, word, slot_arg=DIRECT_WORD_BASE)]。
     let mut edges: Vec<Vec<(u32, usize)>> = vec![Vec::new(); lowered_members.len()];
     for (mi, (_, u, _l2, l3, fast_ok)) in lowered_members.iter().enumerate() {
         if !*fast_ok {
             continue;
         }
+        let (bare_i, short_i) = &name_keys[mi];
         assemble::walk(l3, &mut |n| {
-            if let L3::Instr(crate::ir::Instr::CallSite { site, .. }) = n {
-                let word = u
-                    .sites
-                    .get(*site as usize)
-                    .map(|sp| {
-                        sp.text
-                            .slice(u.source.as_ref())
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
-                if word.is_empty() {
-                    return;
-                }
-                let wtrim = word.trim_start_matches("::");
-                let (bare_i, short_i) = &name_keys[mi];
-                if wtrim == bare_i.as_str() {
-                    edges[mi].push((*site, mi));
-                    return;
-                }
-                if let Some((tj, _)) = name_keys
+            let L3::Instr(crate::ir::Instr::CallSite { site, .. }) = n else {
+                return;
+            };
+            let w = first_word(u, *site).trim_start_matches("::");
+            if w.is_empty() {
+                return;
+            }
+            let target = if w == bare_i {
+                Some(mi)
+            } else if let Some((tj, _)) = name_keys
+                .iter()
+                .enumerate()
+                .find(|(j, (b, _))| *j != mi && b == w)
+            {
+                Some(tj)
+            } else if same_ns {
+                name_keys
                     .iter()
                     .enumerate()
-                    .find(|(j, (b, _))| *j != mi && b.as_str() == wtrim)
-                {
-                    edges[mi].push((*site, tj));
-                    return;
-                }
-                if same_ns {
-                    if let Some((tj, _)) = name_keys
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (b, s))| s.as_str() == wtrim && b.as_str() != bare_i.as_str())
-                    {
-                        edges[mi].push((*site, tj));
-                        return;
-                    }
-                    if short_i.as_str() == wtrim {
-                        edges[mi].push((*site, mi));
-                    }
-                }
+                    .find(|(_, (b, sh))| sh == w && b != bare_i)
+                    .map(|(tj, _)| tj)
+                    .or_else(|| (short_i == w).then_some(mi))
+            } else {
+                None
+            };
+            if let Some(tj) = target {
+                edges[mi].push((*site, tj));
             }
         });
     }
@@ -384,13 +378,7 @@ pub fn compile_bundle(
             caller_ok && np_of[*tj].is_some()
         });
     }
-    let has_direct = edges.iter().any(|e| !e.is_empty());
-    let unified_on = false; // C2c：统一池退役
-    let _ = (has_direct, unified_on);
-
     // 每成员 remap = None（恒等）；无统一表。
-    let remaps: Vec<Option<RemapOff>> = vec![None; lowered_members.len()];
-    let unified: Option<BundleUnified> = None;
 
     // 4. Build TypeSection: standard ABI types (0..25, 24=FRAME_ENTER
     //    25=FRAME_LEAVE) + bundle dispatch types:
@@ -431,7 +419,6 @@ pub fn compile_bundle(
             fast_impl_idx,
             cur_site_global,
             &assemble::DirectSpec::default(),
-            None,
         );
         funcs.function(ty::RUN);
         code_section.function(&emitted.run_body);
@@ -474,54 +461,42 @@ pub fn compile_bundle(
     // <wrapper>` 需要在发射调用方 fast 体**之前**知道被调方 wrapper 的
     // 函数段下标——先按确定性顺序分配全部索引，再逐成员发射。
     // fast-eligible 成员才启用。
-    let mut layout: Vec<(u32, u32, u32, assemble::DirectSpec)> =
-        Vec::with_capacity(lowered_members.len());
-    {
-        let mut wrap_of: Vec<u32> = vec![0; lowered_members.len()];
-        let mut idxs: Vec<(u32, u32)> = Vec::with_capacity(lowered_members.len());
-        let mut next = next_func_idx;
-        for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
-            let run_idx = next;
-            next += 1;
-            let impl_idx = next;
-            if *fast_ok {
-                wrap_of[mi] = impl_idx + 1;
-                next += 2;
-            }
-            idxs.push((run_idx, impl_idx));
+    let mut wrap_of: Vec<u32> = vec![0; lowered_members.len()];
+    let mut idxs: Vec<(u32, u32)> = Vec::with_capacity(lowered_members.len());
+    let mut next = next_func_idx;
+    for (mi, (_, _, _, _, fast_ok)) in lowered_members.iter().enumerate() {
+        let (run_idx, impl_idx) = (next, next + 1);
+        next += if *fast_ok { 3 } else { 1 };
+        if *fast_ok {
+            wrap_of[mi] = impl_idx + 1;
         }
-        for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
-            let (run_idx, impl_idx) = idxs[mi];
-            let mut spec = assemble::DirectSpec::default();
-            spec.self_entry_id = mi as i32;
-            if *fast_ok {
-                for (site, tj) in &edges[mi] {
-                    if *tj == mi {
-                        // 自边：wrapper 下标发射期补全（fast_impl+1），
-                        // argc = 本单元 np+1。
-                        spec.self_sites.insert(*site, 0);
-                    } else if let Some(tnp) = np_of[*tj] {
-                        // 跨边：目标 wrapper 下标 + 静态 argc 门（不匹配
-                        // 交宿主分派给 wrong#args 规范错误）。
-                        spec.cross.insert(
-                            *site,
-                            assemble::DirectEdge {
-                                wrap_idx: wrap_of[*tj],
-                                entry_id: *tj as i32,
-                                argc: tnp as u32 + 1,
-                            },
-                        );
-                    }
+        idxs.push((run_idx, impl_idx));
+    }
+    next_func_idx = next;
+
+    for (idx, (m_name, unfused, l2, l3, fast_ok)) in lowered_members.into_iter().enumerate() {
+        let id = idx as u32;
+        let (run_idx, fast_impl_idx) = idxs[idx];
+        let mut direct_spec = assemble::DirectSpec {
+            self_entry_id: idx as i32,
+            ..Default::default()
+        };
+        if fast_ok {
+            for (site, tj) in &edges[idx] {
+                if *tj == idx {
+                    direct_spec.self_sites.insert(*site, 0);
+                } else if let Some(tnp) = np_of[*tj] {
+                    direct_spec.cross.insert(
+                        *site,
+                        assemble::DirectEdge {
+                            wrap_idx: wrap_of[*tj],
+                            entry_id: *tj as i32,
+                            argc: tnp as u32 + 1,
+                        },
+                    );
                 }
             }
-            layout.push((run_idx, impl_idx, wrap_of[mi], spec));
         }
-        next_func_idx = next;
-    }
-
-    for (idx, (m_name, unfused, l2, l3, _fast_ok)) in lowered_members.into_iter().enumerate() {
-        let id = idx as u32;
-        let (run_idx, fast_impl_idx, _wrap_idx, direct_spec) = layout[idx].clone();
         let direct_edges = (direct_spec.self_sites.len() + direct_spec.cross.len()) as u32;
         let emitted = assemble::emit_unit_bodies(
             &l3,
@@ -531,7 +506,6 @@ pub fn compile_bundle(
             fast_impl_idx,
             cur_site_global,
             &direct_spec,
-            remaps[idx],
         );
 
         funcs.function(ty::RUN);
@@ -556,10 +530,7 @@ pub fn compile_bundle(
         }
 
         let (export_fast, fast_meta) = if let Some((fb, fw, meta)) = emitted.fast {
-            // wrap/impl/run 三连下标来自 layout 预分配（next_func_idx 已含
-            // 全部成员位——循环内不得再递增，否则导出下标越界）。
-            debug_assert_eq!(_wrap_idx, fast_impl_idx + 1);
-            let wrap_idx = _wrap_idx;
+            let wrap_idx = wrap_of[idx];
             funcs.function(ty::PROC_IMPL);
             funcs.function(ty::PROC_MAIN);
             code_section.function(&fb);
@@ -605,7 +576,7 @@ pub fn compile_bundle(
             l3,
             features,
             cost,
-            remap: remaps[idx],
+            remap: None,
             direct_edges,
         });
     }
@@ -660,8 +631,10 @@ pub fn compile_bundle(
         exports.export("cur_proc", ExportKind::Global, 3);
     }
 
-    let mut memory = MemorySection::new();
-    if !import_mem {
+    let memory = if import_mem {
+        None
+    } else {
+        let mut memory = MemorySection::new();
         memory.memory(MemoryType {
             minimum: 1,
             maximum: None,
@@ -669,7 +642,8 @@ pub fn compile_bundle(
             shared: false,
             page_size_log2: None,
         });
-    }
+        Some(memory)
+    };
 
     // 7. Build structured `rtcl.manifest` custom section.
     let manifest = build_manifest_text(
@@ -682,16 +656,15 @@ pub fn compile_bundle(
     );
 
     // 8. Assemble final Wasm module binary.
-    let mut module = Module::new();
-    module.section(&types);
-    module.section(&imports);
-    module.section(&funcs);
-    if !import_mem {
-        module.section(&memory);
-    }
-    module.section(&globals);
-    module.section(&exports);
-    module.section(&code_section);
+    let mut module = assemble::finish_module(
+        types,
+        imports,
+        funcs,
+        memory,
+        globals,
+        exports,
+        code_section,
+    );
     module.section(&CustomSection {
         name: Cow::Borrowed("rtcl.manifest"),
         data: Cow::Borrowed(manifest.as_bytes()),
@@ -707,7 +680,7 @@ pub fn compile_bundle(
         top: top_out,
         entries,
         skipped,
-        unified,
+        unified: None,
         manifest,
     })
 }

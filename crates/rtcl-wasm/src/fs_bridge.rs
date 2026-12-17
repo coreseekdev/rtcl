@@ -81,12 +81,7 @@ fn invoke(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result<J
     let f = js_sys::Reflect::get(obj, &JsValue::from_str(method))
         .map_err(|e| js_err(&e))?
         .dyn_into::<js_sys::Function>()
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::Other,
-                format!("fs.{} is not a function", method),
-            )
-        })?;
+        .map_err(|_| io::Error::other(format!("fs.{} is not a function", method)))?;
     let argv = js_sys::Array::from_iter(args.iter().map(|a| (*a).clone()));
     f.apply(&JsValue::NULL, &js_sys::Array::from(&argv))
         .map_err(|e| js_err(&e))
@@ -101,12 +96,8 @@ fn call_ret(obj: &js_sys::Object, method: &str, args: &[&JsValue]) -> io::Result
 }
 
 fn string_result(r: io::Result<JsValue>, what: &str) -> io::Result<String> {
-    r?.as_string().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Other,
-            format!("{what} did not return a string"),
-        )
-    })
+    r?.as_string()
+        .ok_or_else(|| io::Error::other(format!("{what} did not return a string")))
 }
 
 /// Registered JS filesystem — Send-safe handle (object lives in TLS).
@@ -155,13 +146,13 @@ impl JsFs {
         let Ok(obj) = fs_obj(self.id) else {
             return false;
         };
-        matches!(
-            call_ret(&obj, "access", &[&JsValue::from_str(path)]),
-            Ok(v) if v.is_object()
-                && js_sys::Reflect::get(&v, &JsValue::from_str(key))
-                    .map(|b| b.is_truthy())
-                    .unwrap_or(false)
-        )
+        let Ok(v) = call_ret(&obj, "access", &[&JsValue::from_str(path)]) else {
+            return false;
+        };
+        v.is_object()
+            && js_sys::Reflect::get(&v, &JsValue::from_str(key))
+                .map(|b| b.is_truthy())
+                .unwrap_or(false)
     }
 
     /// stat(path) 数值字段。
@@ -213,16 +204,15 @@ impl HostFs for JsFs {
         _permissions: u32,
     ) -> io::Result<(Box<dyn Channel>, bool)> {
         let obj = fs_obj(self.id)?;
-        let binary =
-            mode.to_ascii_lowercase().contains("binary") || mode.to_ascii_lowercase().contains('b');
+        let lower = mode.to_ascii_lowercase();
+        let binary = lower.contains("binary") || lower.contains('b');
         let handle = call_ret(
             &obj,
             "open",
             &[&JsValue::from_str(path), &JsValue::from_str(mode)],
         )?;
         if !handle.is_object() {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            return Err(io::Error::other(
                 "fs.open did not return a file handle object",
             ));
         }
@@ -285,11 +275,8 @@ impl HostFs for JsFs {
     fn stat_full(&self, path: &str, follow: bool) -> io::Result<rtcl_vm::host::FsStat> {
         let obj = fs_obj(self.id)?;
         let follow_v = JsValue::from_bool(follow);
-        let v =
-            call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v]).or_else(|_| {
-                // 契约的最小形：宿主只给 stat(path) 时由基础面合成。
-                call_ret(&obj, "stat", &[&JsValue::from_str(path)])
-            })?;
+        let v = call_ret(&obj, "statfull", &[&JsValue::from_str(path), &follow_v])
+            .or_else(|_| call_ret(&obj, "stat", &[&JsValue::from_str(path)]))?;
         if !v.is_object() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -307,16 +294,10 @@ impl HostFs for JsFs {
                 .map(|b| b.is_truthy())
                 .unwrap_or(false)
         };
-        let size = g("size");
-        let mtime = g("mtime");
-        let atime = g("atime");
-        let is_dir = truthy("dir");
-        let is_file = truthy("file");
-        let is_link = truthy("link");
         Ok(rtcl_vm::host::FsStat {
-            size,
-            mtime,
-            atime,
+            size: g("size"),
+            mtime: g("mtime"),
+            atime: g("atime"),
             ctime: g("ctime"),
             dev: g("dev"),
             ino: g("ino"),
@@ -326,9 +307,9 @@ impl HostFs for JsFs {
             mode: g("mode"),
             blksize: g("blksize"),
             blocks: g("blocks"),
-            is_dir,
-            is_file,
-            is_link,
+            is_dir: truthy("dir"),
+            is_file: truthy("file"),
+            is_link: truthy("link"),
             readable: true,
             writable: true,
             executable: false,
@@ -376,9 +357,6 @@ impl Channel for JsChannel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let v = self.call("read", &[&JsValue::from(buf.len() as u32)])?;
         let Some(s) = v.as_string() else { return Ok(0) };
-        if s.is_empty() {
-            return Ok(0);
-        }
         let n = buf.len().min(s.chars().count());
         for (i, c) in s.chars().take(n).enumerate() {
             buf[i] = (c as u32) as u8;
@@ -388,17 +366,15 @@ impl Channel for JsChannel {
 
     fn read_line(&mut self) -> io::Result<Option<String>> {
         let v = self.call("readline", &[])?;
-        Ok(if v.is_null() || v.is_undefined() {
-            None
-        } else {
-            v.as_string()
-        })
+        Ok((!v.is_null() && !v.is_undefined())
+            .then(|| v.as_string())
+            .flatten())
     }
 
     fn read_all(&mut self) -> io::Result<String> {
         self.call("readall", &[])?
             .as_string()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "readall did not return a string"))
+            .ok_or_else(|| io::Error::other("readall did not return a string"))
     }
 
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {

@@ -19,10 +19,7 @@ oo_fn_table! {
     fn slot_one_arg(typed: &str, method: &str, usage: &str, call_args: &[Value]) -> Result<()> { if call_args.len() == 1 { Ok(()) } else { Err(slot_wrong_args(typed, method, usage, call_args.len() + 1, 2)) } }
     fn slot_resolve_class(interp: &Interp, arg: &Value) -> Value { match resolve_class_in_outer_context(interp, arg.as_str()) { Some(canonical) => Value::from_str(&canonical), None => arg.clone() } }
     fn oo_runtime_error(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error { set_error_code(interp, code); Error::runtime(msg, ErrorCode::Generic) }
-}
-
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-oo_fn_table! {
     fn builtin_variable(interp: &mut Interp, key: &str, call_args: &[Value]) -> Result<Value> { let ns = object_ns_of(interp, key).to_string(); oo_variable_method(interp, &ns, call_args) }
     fn builtin_varname(interp: &mut Interp, key: &str, call_args: &[Value]) -> Result<Value> { let ns = object_ns_of(interp, key).to_string(); let name = call_args.first().map(|v| v.as_str()).unwrap_or(""); if let Some(suffix) = active_private_suffix(interp, name) { let keyp = format!("{ns}::{suffix}"); note_phantom_if_absent(interp, &keyp); return Ok(Value::from_str(&keyp)); } let (base, elem) = split_array_ref(name).map(|(b, i)| (b, Some(i))).unwrap_or((name, None)); let key0 = format!("{}::{}", ns.trim_start_matches(':'), base); let full = match interp.link_follow(&key0) { Some(t) => elem.map_or_else(|| format!("::{t}"), |i| format!("::{t}({i})")), None => { note_phantom_if_absent(interp, &key0); format!("{}::{}", ns, name) } }; Ok(Value::from_str(&full)) }
     fn builtin_singleton(interp: &mut Interp, name: &str) -> Error { let what = if name == "singleton_destroy" { "destroy" } else { "clone" }; oo_error(interp, ec::TCL_OO_SINGLETON, format!("may not {what} a singleton object")) }
@@ -33,6 +30,7 @@ oo_fn_table! {
     fn exec_slot_accessor(interp: &mut Interp, word: &'static str, which: u8, typed: &str, method: &str, call_args: &[Value]) -> Result<Value> { let Some(target) = interp.oo.define_stack.last().cloned() else { oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; DEF_CONTEXT_ERR); }; match which { SLOT_GETTER => { slot_no_args(typed, method, call_args)?; slot_read_storage(interp, &target, word) } SLOT_SETTER => { slot_one_arg(typed, method, "list", call_args)?; let items: Vec<String> = call_args[0].as_list().unwrap_or_else(|| vec![call_args[0].clone()]).iter().map(|v| v.as_str().to_string()).collect(); slot_write_storage(interp, &target, word, items)?; Ok(Value::empty()) } _ => { slot_one_arg(typed, method, "slotElement", call_args)?; Ok(slot_resolve_class(interp, &call_args[0])) } } }
     fn exec_prop_accessor(interp: &mut Interp, key: &str, var: &str, is_getter: bool, call_args: &[Value], typed: &str) -> Result<Value> { let ns_str = object_ns_of(interp, key).to_string(); interp.ensure_ns_materialized(&ns_str); let var_key = format!("{ns_str}::{var}"); if is_getter { match call_args { [] => interp.get_var(&var_key).cloned().map_err(|_| Error::Msg(format!("can't read \"{var}\": no such variable"))), _ => Err(wrong_args(typed, 2, 1 + call_args.len(), "")) } } else { match call_args { [value] => interp.set_var(&var_key, value.clone()).map(|_| Value::empty()), _ => Err(wrong_args(typed, 2, 1 + call_args.len(), "value")) } } }
     fn prepare_head_args(entry: &ChainEntry, typed: &str, typed_val: &Value, method_id: u32, method: &str, args: &mut Vec<Value>) { let mut hc = entry.def.head_cache.borrow_mut(); match hc.as_mut() { Some((t, m, h0, h1)) if t.same_allocation(typed_val) && *m == method_id => args.extend([h0.clone(), h1.clone()]), _ => { let h0 = Value::from_str(typed); let h1 = Value::from_str(method); args.extend([h0.clone(), h1.clone()]); *hc = Some((typed_val.clone(), method_id, h0, h1)); } } }
+    fn push_active(interp: &mut Interp, obj: u32, method: u32, chain: &Rc<[ChainEntry]>, index: usize, private_view: bool, ctx: Option<Owner>, unknown_chain: bool) { interp.oo.active.push(ActiveMethod { obj, method, chain: Rc::clone(chain), index, frame_depth: interp.frames.len(), virtual_frame: false, chain_invalid: false, private_view, ctx, unknown_chain }); }
 }
 
 fn exec_builtin(
@@ -145,18 +143,16 @@ pub(super) fn exec_chain_entry(
                     args.clear();
                     prepare_head_args(entry, typed, typed_val, method_id, method, &mut args);
                     args.extend_from_slice(call_args);
-                    interp.oo.active.push(ActiveMethod {
-                        obj: key_id,
-                        method: method_id,
-                        chain: Rc::clone(chain),
+                    push_active(
+                        interp,
+                        key_id,
+                        method_id,
+                        chain,
                         index,
-                        frame_depth: interp.frames.len(),
-                        virtual_frame: false,
-                        chain_invalid: false,
                         private_view,
                         ctx,
                         unknown_chain,
-                    });
+                    );
                     let was_fh_entry = interp.oo.filter_handling;
                     interp.oo.filter_handling = entry.is_filter
                         || (was_fh_entry && !chain.first().is_some_and(|e| e.is_filter));
@@ -182,14 +178,8 @@ oo_fn_table! {
     pub(super) fn exec_chain_simple(interp: &mut Interp, key_id: u32, method_id: u32, chain: &Rc<[ChainEntry]>, call_args: &[Value], typed: &str, typed_val: &Value, private_view: bool, ctx: Option<Owner>) -> Result<Value> { exec_chain_entry(interp, key_id, method_id, 0, chain, call_args, typed, typed_val, false, private_view, ctx, 2, false) }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn exec_chain_cached(interp: &mut Interp, key_id: u32, method_id: u32, chain: &Rc<[ChainEntry]>, call_args: &[Value], typed: &str, typed_val: &Value, private_view: bool, ctx: Option<Owner>, unknown_chain: bool) -> Result<Value> { exec_chain_entry(interp, key_id, method_id, 0, chain, call_args, typed, typed_val, true, private_view, ctx, 2, unknown_chain) }
-}
-
-oo_fn_table! {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn method_proc_def(body: &str, def_params: &[(String, Option<String>)], method: &str, src: Option<(Rc<str>, usize)>) -> ProcDef { let mut params: Vec<(String, Option<String>)> = vec![(method.to_string(), None)]; params.extend(def_params.iter().cloned()); ProcDef { params: Rc::from(params), body: Rc::from(body), statics: Rc::new(HashMap::default()), compiled: None, src_file: src.as_ref().map(|(f, _)| Rc::clone(f)), body_base: src.as_ref().map(|(_, l)| *l).unwrap_or(0), lambda_term: None, synthetic_method_param: true, body_braced: false, src_anchored: false, body_cl: None, qualified_name: Some(Rc::from(if method.starts_with("::") { method.to_string() } else { format!("::{method}") })) } }
-}
-
-oo_fn_table! {
     fn compile_method_proc(interp: &mut Interp, pd: &mut ProcDef, body: &str) { let shadows = interp.shadowed_tier1_folds(); let mathop_folds = interp.mathop_fold_heads(); let compiled = compile_proc_body_cl(&pd.params, body, interp.tier1_epoch, &shadows, &mathop_folds, !interp.trace.exec_traces.is_empty(), None, rtcl_parser::CompileDepth { base_levels: interp.num_levels, max_depth: interp.limits.max_call_depth }, interp.raw_strings); if let Some(code) = &compiled { interp.const_pool_insert(code); } pd.compiled = compiled; }
     fn append_private_specs(interp: &mut Interp, specs: &mut Vec<MethodVarSpec>, names: &[&str], private: Option<&Rc<[(String, usize)]>>, pd: &ProcDef) { let slot_of = |name: &str| pd.compiled.as_ref().and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32)); for (pname, epoch) in private.into_iter().flat_map(|p| p.iter()) { if names.contains(&pname.as_str()) || specs.iter().any(|s| interp.syms.borrow().get(s.name) == pname) { continue; } let suffix = format!("{epoch} : {pname}"); let target = interp.syms.borrow_mut().intern(&suffix); let local = interp.syms.borrow_mut().intern(pname); specs.push(method_var_spec(local, Some(target), slot_of(pname), true)); } }
     fn method_var_specs(interp: &mut Interp, def: &MethodDef, vars: Option<&Rc<[String]>>, private: Option<&Rc<[(String, usize)]>>, pd: &ProcDef) -> Vec<MethodVarSpec> { let names: Vec<&str> = def.params.iter().map(|(p, _)| p.as_str()).collect(); let slot_of = |name: &str| pd.compiled.as_ref().and_then(|c| c.locals().iter().position(|l| l == name).map(|i| i as u32)); let mut specs: Vec<MethodVarSpec> = vars.map(|v| &v[..]).unwrap_or(&[]).iter().filter(|v| !names.contains(&v.as_str())).map(|v| { let name_id = interp.syms.borrow_mut().intern(v); method_var_spec(name_id, None, slot_of(v), v.contains(':')) }).collect(); append_private_specs(interp, &mut specs, &names, private, pd); specs }
@@ -265,15 +255,15 @@ pub(super) fn memoised_proc_def(
                         memo.pop_front();
                     }
                     let empty_specs = specs.is_empty();
-                    memo.push_back(ProcMemoEntry {
-                        vars: vars.clone(),
-                        private: private.clone(),
-                        method: method_id,
-                        def: Rc::clone(&proc_def),
-                        var_specs: Rc::clone(&specs),
-                        hot_links: std::collections::VecDeque::new(),
-                        last_miss_ns: if empty_specs { None } else { Some(ns_id) },
-                    });
+                    let entry = new_memo_entry(
+                        vars.clone(),
+                        private.clone(),
+                        method_id,
+                        Rc::clone(&proc_def),
+                        Rc::clone(&specs),
+                        (!empty_specs).then_some(ns_id),
+                    );
+                    memo.push_back(entry);
                     if empty_specs {
                         return (proc_def, None);
                     }
@@ -305,17 +295,11 @@ pub(super) fn memoised_proc_def(
 oo_fn_table! {
     fn note_phantom_if_absent(interp: &mut Interp, key: &str) { if !interp.var_arena.root().contains(key.trim_start_matches(':')) { interp.global_note_phantom(key); } }
     fn active_private_suffix(interp: &mut Interp, name: &str) -> Option<String> { for a in interp.oo.active.iter().rev() { let Some(e) = a.chain.get(a.index) else { continue; }; if matches!(&e.def.kind, MethodKind::Builtin("varname" | "variable")) { continue; } let list = e.private_vars.as_ref()?; return list.iter().find(|(n, _)| n == name).map(|(n, id)| format!("{} : {}", id, n)); } None }
-}
-
-oo_fn_table! {
     fn link_private_var(interp: &mut Interp, fi: usize, name: &str, objkey: &str) -> bool { let name_sym = interp.syms.borrow_mut().intern(name); if let Some(UpvarLink::Global(g)) = interp.frames[fi].upvars.get(&name_sym).cloned() { if interp.syms.borrow().get(g) == objkey { return true; } } let slot = interp.frames[fi].slot_index_of(name).map(|i| i as u32); let glink = UpvarLink::Global(interp.syms.borrow_mut().intern(objkey)); interp.degrade_frame_link_sym(fi, name_sym, slot, &glink); if let Some(v) = interp.global_get(objkey).cloned().or_else(|| interp.global_get(name).cloned()) { frame_local_insert(&mut interp.frames[fi], name.to_string(), v); } interp.frames[fi].upvars.insert(name_sym, glink); interp.shadow_prelink_var(fi, name); frame_log_link(&mut interp.frames[fi], name); false }
     pub(super) fn oo_variable_method(interp: &mut Interp, obj_ns: &str, call_args: &[Value]) -> Result<Value> { let caller_ns = current_ns_str(interp); let objkey_prefix = format!("{obj_ns}::"); for a in call_args { let name = a.as_str(); let private_suffix = active_private_suffix(interp, name); if name.contains("::") { return Err(oo_runtime_error(interp, ec::TCL_UPVAR_INVERTED, format!("variable name \"{name}\" illegal: must not contain namespace separator"))); } if split_array_ref(name).is_some() { return Err(oo_runtime_error(interp, ec::TCL_UPVAR_LOCAL_ELEMENT, format!("can't define \"{name}\": name refers to an element in an array"))); } let frame_idx = interp.var_frame_idx(); if let Some(fi) = frame_idx { let exists = interp.var_frame().and_then(|f| frame_local_get(f, name)).is_some_and(|v| !v.is_unset()); if exists { oo_bail!(interp; ec::TCL_UPVAR_EXISTS; format!("variable \"{name}\" already exists")); } let _ = fi; } else { let alias_key = interp.canonical_global_in(&caller_ns, name); if alias_key == format!("{objkey_prefix}{name}") { oo_bail!(interp; ec::TCL_UPVAR_SELF; "can't upvar from variable to itself"); } if interp.var_arena.root().get(&alias_key).is_some_and(|v| v.has_value() || v.is_array()) { oo_bail!(interp; ec::TCL_UPVAR_EXISTS; format!("variable \"{name}\" already exists")); } } let target_local = private_suffix.clone().unwrap_or_else(|| name.to_string()); let objkey = if private_suffix.is_some() { format!("{}::{}", obj_ns.trim_start_matches(':'), target_local) } else { format!("{objkey_prefix}{target_local}") }; interp.global_note_phantom(&objkey); if let Some(info) = interp.ns.namespaces.get_mut(obj_ns) { info.variables.insert(target_local.clone()); } if let (Some(_), Some(fi)) = (&private_suffix, frame_idx) { if link_private_var(interp, fi, name, &objkey) { continue; } } else if let Some(_) = frame_idx { let ns_id = interp.syms.borrow_mut().intern(obj_ns); let prev = std::mem::replace(&mut interp.current_namespace, ns_id); let one = [Value::from_str("variable"), a.clone()]; let r = interp.dispatch_values(&one); interp.current_namespace = prev; r?; } else { let alias_key = interp.canonical_global_in(&caller_ns, name); let target_sym = interp.syms.borrow_mut().intern(objkey.as_str()); interp.var_arena.root_mut().set_link(&alias_key, target_sym); interp.top_flush(); interp.top_slots = None; } } Ok(Value::empty()) }
 }
-pub(super) fn object_ns_of<'a>(interp: &'a Interp, key: &str) -> &'a str {
-    interp
-        .oo
-        .obj_get(key)
-        .map_or("::", |o| interp.oo.name_of(o.ns))
+oo_fn_table_g! {
+    pub(super) fn object_ns_of['a](interp: &'a Interp, key: &str) -> &'a str { interp.oo.obj_get(key).map_or("::", |o| interp.oo.name_of(o.ns)) }
 }
 
 oo_fn_table! {
@@ -327,9 +311,6 @@ oo_fn_table! {
     pub(super) fn my_call_ctx(interp: &Interp, key: &str) -> Option<Owner> { let act = interp.oo.active.last()?; if act.frame_depth + 1 != interp.frames.len() { return None; } match act.chain.get(act.index).map(|e| e.owner) { Some(Owner::Object) => (interp.oo.name_of(act.obj) == key).then_some(Owner::Object), Some(Owner::Class(cid)) => Some(Owner::Class(cid)), None => None } }
     pub(super) fn cache_entry(interp: &mut Interp, typed_val: &Value, method_val: &Value, key_id: u32, method_id: u32, ctx_id: u32, /* perf-lint:expect(PERF009, reason = "clones shared chain Rc into OoCallCache entry") */ chain: &Rc<[ChainEntry]>) -> OoCallCache { let ns = lookup_ns(interp); let ns_id = interp.oo.lookup_name(ns.as_str()).unwrap_or_else(|| interp.oo.intern_name(&ns)); OoCallCache { ns: ns_id, stamp: interp.oo.mutation_ctr, typed: typed_val.clone(), method: method_val.clone(), key: key_id, method_id, ctx: ctx_id, chain: Rc::clone(chain) } }
     fn torn_down_error(interp: &mut Interp, method: &str) -> Error { set_error_code(interp, &ec::lookup_method(method)); Error::Msg(format!("impossible to invoke method \"{method}\": no defined method or unknown method")) }
-}
-
-oo_fn_table! {
     fn dispatch_chain(interp: &mut Interp, key: &str, method: &str, chain0: Rc<[ChainEntry]>, include_private: bool, was_fh: bool) -> Rc<[ChainEntry]> { let public_internal = !include_private && chain0.first().is_some_and(|e| e.internal); if public_internal { return Rc::clone(&interp.oo.caches.empty_chain); } if was_fh || matches!(method, "create" | "new" | "destructor" | "constructor") { return chain0; } let any_obj_filters = interp.oo.obj_get(key).is_some_and(|o| !o.filters().is_empty()); let fdecl = if any_obj_filters || interp.oo.has_any_class_filter { super::info::filter_declarers(interp, key, false) } else { Vec::new() }; if fdecl.is_empty() { return chain0; } let mut entries: Vec<ChainEntry> = Vec::new(); for (f, declarer) in &fdecl { let declarer_id = interp.oo.lookup_name(declarer); let (fchain, _) = chain_for(interp, key, f, true, None); for mut e in fchain.iter().cloned() { e.is_filter = true; e.filter_declarer = declarer_id; e.name = f.clone(); entries.push(e); } } if entries.is_empty() { chain0 } else { entries.extend(chain0.iter().cloned()); Rc::from(entries) } }
 }
 
@@ -423,12 +404,12 @@ pub(super) extern "Rust" fn cmd_oo_object(interp: &mut Interp, args: &[Value]) -
         };
         if let Some(c) = interp.oo.caches.obj_slot.as_ref() {
             if c.ctx == fast_ctx_id && cache_entry_live(interp, c, &args[0], &args[1]) {
-                let (key_id, method_id, chain) = (c.key, c.method_id, Rc::clone(&c.chain));
+                let (k, m, ch) = (c.key, c.method_id, Rc::clone(&c.chain));
                 return exec_chain_cached(
                     interp,
-                    key_id,
-                    method_id,
-                    &chain,
+                    k,
+                    m,
+                    &ch,
                     &args[2..],
                     typed,
                     &args[0],
@@ -463,55 +444,25 @@ oo_fn_table! {
     pub(super) fn find_class_props(interp: &Interp, class: &str, writable: bool, acc: &mut Vec<String>, depth: usize) { if depth > 64 { return; } let Some(cl) = interp.oo.class_of(class) else { return; }; for n in cl.properties.side(writable) { push_unique(acc, n); } if class == "::oo::object" { return; } for m in cl.mixins.iter().chain(&cl.superclasses) { find_class_props(interp, m, writable, acc, depth + 1); } }
     pub(super) fn all_object_props(interp: &Interp, key: &str, writable: bool) -> Vec<String> { let mut acc: Vec<String> = Vec::new(); if let Some(o) = interp.oo.obj_get(key) { if let Some(ps) = o.properties() { for n in ps.side(writable) { push_unique(&mut acc, n); } } for m in o.mixins() { find_class_props(interp, m, writable, &mut acc, 0); } find_class_props(interp, interp.oo.name_of(o.class), writable, &mut acc, 0); } acc.sort(); acc }
     pub(super) fn all_class_props(interp: &Interp, class_key: &str, writable: bool) -> Vec<String> { let mut acc: Vec<String> = Vec::new(); find_class_props(interp, class_key, writable, &mut acc, 0); acc.sort(); acc }
-}
-
-oo_fn_table! {
     fn index_pos(candidates: &[String], typed: &str) -> Option<usize> { if let Some(p) = candidates.iter().position(|c| c == typed) { return Some(p); } let mut hit = None; let mut count = 0; for (i, c) in candidates.iter().enumerate() { if c.starts_with(typed) { hit = Some(i); count += 1; } } (count == 1).then_some(hit).flatten() }
-}
-
-oo_fn_table! {
     fn prop_lookup(interp: &mut Interp, key: &str, typed: &str, writable: bool) -> Result<String> { let candidates = all_object_props(interp, key, writable); if let Some(i) = index_pos(&candidates, typed) { return Ok(candidates[i].clone()); } let other = all_object_props(interp, key, !writable); if let Some(i) = index_pos(&other, typed) { oo_bail!(interp; &ec::lookup_index("property", typed); format!("property \"{}\" is {} only", other[i], if writable { "read" } else { "write" })); } let menu = render_or_list_oxford(&candidates); let msg = if candidates.is_empty() { format!("bad property \"{typed}\": no valid options") } else { format!("bad property \"{typed}\": must be {menu}") }; Err(oo_error(interp, &ec::lookup_index("property", typed), msg)) }
 
     fn cfg_call(interp: &mut Interp, obj_key: &str, stored: &str, value: Option<Value>, action: &str) -> Result<Value> { let prefix = if value.is_some() { "Write" } else { "Read" }; let impl_name = format!("<{prefix}Prop{stored}>"); let mycmd = format!("{}::my", object_ns_of(interp, obj_key)); let mut words = vec![Value::from_str(&mycmd), Value::from_str(&impl_name)]; words.extend(value); let r = interp.dispatch_values(&words); match r { Err(e) if e.is_continue() || e.is_break() => { let what = if e.is_continue() { "continue" } else { "break" }; Err(Error::Msg(format!("property {action} for {stored} did a {what}"))) } other => other } }
 
     pub(super) fn cfg_get(interp: &mut Interp, obj_key: &str, stored: &str) -> Result<Value> { cfg_call(interp, obj_key, stored, None, "getter") }
-}
-
-oo_fn_table! {
     pub(super) fn cfg_set(interp: &mut Interp, obj_key: &str, stored: &str, value: Value) -> Result<Value> { cfg_call(interp, obj_key, stored, Some(value), "setter") }
-}
-
-oo_fn_table! {
     pub(super) fn cmd_configure(interp: &mut Interp, obj_key: &str, args: &[Value], typed: &str) -> Result<Value> { let saved = interp.oo.prop_cfg_busy; interp.oo.prop_cfg_busy = true; let r = configure_impl(interp, obj_key, args, typed); interp.oo.prop_cfg_busy = saved; r }
-}
-
-oo_fn_table! {
     fn configure_impl(interp: &mut Interp, obj_key: &str, args: &[Value], typed: &str) -> Result<Value> { if args.is_empty() { let mut out: Vec<Value> = Vec::new(); for name in all_object_props(interp, obj_key, false) { let v = cfg_get(interp, obj_key, &name)?; out.push(Value::from_str(&name)); out.push(v); } return Ok(Value::from_list(&out)); } if args.len() == 1 { let stored = prop_lookup(interp, obj_key, args[0].as_str(), false)?; return cfg_get(interp, obj_key, &stored); } if args.len() % 2 != 0 { oo_bail!(wrong &format!("{typed} configure"); 2; args.len() + 1; "?-option value ...?"); } let mut i = 0; while i < args.len() { let stored = prop_lookup(interp, obj_key, args[i].as_str(), true)?; cfg_set(interp, obj_key, &stored, args[i + 1].clone())?; i += 2; } Ok(Value::empty()) }
 
     pub(super) extern "Rust" fn cmd_oo_classvariable(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() < 2 { oo_bail!(wrong "classvariable"; 2; args.len(); "name ..."); } let owner = interp.oo.active.last().and_then(|a| a.chain.get(a.index).map(|e| e.owner)); let ns = match owner { Some(Owner::Class(cid)) => interp.oo.obj_get(interp.oo.name_of(cid)).map(|x| interp.oo.name_of(x.ns).to_string()), _ => None }; let Some(ns) = ns else { oo_bail!(interp; ec::TCL_OO_UNMATCHED_CONTEXT; "method not defined by a class"); }; for a in &args[1..] { let v = a.as_str(); if v.find('(').is_some_and(|i| v[i + 1..].contains(')')) { oo_bail!(interp; ec::TCL_UPVAR_LOCAL_ELEMENT; format!("bad variable name \"{v}\": can't create a scalar variable that looks like an array element")); } if v.contains("::") { oo_bail!(interp; ec::TCL_UPVAR_LOCAL_ELEMENT; format!("bad variable name \"{v}\": can't create a local variable with a namespace separator in it")); } } let prev = interp.current_namespace; interp.current_namespace = interp.syms.borrow_mut().intern(&ns); let mut r = Ok(Value::empty()); for a in &args[1..] { let one = [Value::from_str("variable"), a.clone()]; if let Err(e) = cmd_variable(interp, &one) { r = Err(e); break; } } interp.current_namespace = prev; r }
 
     pub(crate) fn active_obj_ns(interp: &Interp) -> Option<String> { let a = interp.oo.active.last()?; let o = interp.oo.obj_get(interp.oo.name_of(a.obj))?; Some(interp.oo.name_of(o.ns).to_string()) }
-}
-
-oo_fn_table! {
     fn oo_callback_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> { let typed = args[0].as_str(); let ns = active_obj_ns(interp).ok_or_else(|| Error::Msg(format!("{typed} may only be called from inside a method")))?; let mut out = vec![Value::from_str(&format!("{ns}::my"))]; out.extend_from_slice(&args[1..]); Ok(Value::from_list(&out)) }
-}
-
-oo_fn_table! {
     pub(crate) extern "Rust" fn cmd_oo_mymethod(interp: &mut Interp, args: &[Value]) -> Result<Value> { oo_callback_impl(interp, args) }
-}
-
-oo_fn_table! {
     pub(crate) extern "Rust" fn cmd_oo_callback(interp: &mut Interp, args: &[Value]) -> Result<Value> { oo_callback_impl(interp, args) }
-}
-
-oo_fn_table! {
     pub(crate) extern "Rust" fn cmd_oo_link(interp: &mut Interp, args: &[Value]) -> Result<Value> { let ctx_err = || Error::Msg("link may only be called from inside a method".to_string()); let act = interp.oo.active.last().cloned().ok_or_else(ctx_err)?; let ns = active_obj_ns(interp).ok_or_else(ctx_err)?; let my_cmd = format!("{ns}::my"); let my_exists = interp.oo.my_commands.contains_key(&my_cmd) || interp.oo.resolve_virtual_my_owner(&my_cmd).is_some(); if !my_exists { oo_bail!(msg "cannot link to non-existent callback handle".to_string()); } let owner = interp.oo.name_of(act.obj).to_string(); for raw in &args[1..] { let l = raw.as_list_strict().map_err(|e| Error::runtime(e.message, ErrorCode::Generic))?; let (src, dst) = match l.as_slice() { [one] => (one.as_str().to_string(), one.as_str().to_string()), [a, b] => (a.as_str().to_string(), b.as_str().to_string()), _ => oo_bail!(msg "bad link description; must only have one or two elements".to_string()) }; let full_src = if src.starts_with("::") { src } else { format!("{ns}::{src}") }; let alias_args = [Value::from_str("alias"), Value::from_str(&full_src), Value::from_str(&my_cmd), Value::from_str(&dst)]; super::super::introspect::cmd_alias(interp, &alias_args)?; let list = interp.oo.linked_cmds.entry(owner.clone()).or_default(); if !list.iter().any(|x| x == &full_src) { list.push(full_src); } } Ok(Value::empty()) }
 
     pub(crate) fn cleanup_linked_cmds(interp: &mut Interp, owner: &str) { let Some(cmds) = interp.oo.linked_cmds.remove(owner) else { return; }; for src in cmds { interp.aliases.remove(&src); if interp.cmd.builtin_remove(&src).is_some() { interp.command_categories.remove(&src); interp.command_meta.remove(&src); interp.note_delete_command(&src); } interp.sub.alias_tokens.retain(|_, k| k.as_str() != src.as_str()); } interp.invalidate(InvalidationReason::TableMutated); }
-}
-
-oo_fn_table! {
     fn my_command_key(interp: &Interp, typed: &str) -> Option<String> { let cmd_key = qualify(lookup_ns(interp).as_str(), typed); let my = &interp.oo.my_commands; let q = format!("::{}", typed.trim_start_matches("::")); my.get(&cmd_key).cloned().or_else(|| interp.oo.resolve_virtual_my_owner(&cmd_key).map(str::to_string)).or_else(|| my.get(typed).cloned()).or_else(|| my.get(&q).cloned()) }
     pub(super) extern "Rust" fn cmd_oo_my(interp: &mut Interp, args: &[Value]) -> Result<Value> { let typed = args[0].as_str(); let ctx = if args.len() >= 2 { match current_method_owner(interp) { None => None, Some(owner) => { let ctx_id = match owner { Owner::Class(cid) => cid, Owner::Object => 0 }; my_cache_hit(interp, &args[0], &args[1], ctx_id).map(|i| { let c = interp.oo.caches.my_slots[i].as_ref().unwrap(); (c.key, c.method_id, Rc::clone(&c.chain), c.ctx) }) } } } else { None }; if let Some((key_id, method_id, chain, cctx)) = ctx { let cowner = match cctx { 0 => None, id if id == key_id => Some(Owner::Object), id => Some(Owner::Class(id)) }; return exec_chain_cached(interp, key_id, method_id, &chain, &args[2..], typed, &args[0], true, cowner, false); } let key = my_command_key(interp, typed).ok_or_else(|| Error::invalid_command(typed))?; if args.len() < 2 { return invoke_unknown_chain(interp, &key, typed, true, my_call_ctx(interp, &key), 1); } let method = args[1].as_str(); let ctx = my_call_ctx(interp, &key); invoke_method(interp, &key, method, &args[1], &args[2..], typed, &args[0], true, ctx) }
 
@@ -533,22 +484,12 @@ pub(super) fn resolve_sub<'a>(word: &str, list: &'a str) -> Option<&'a str> {
             prefix_count += 1;
         }
     }
-    if prefix_count == 1 {
-        prefix_hit
-    } else {
-        None
-    }
+    (prefix_count == 1).then_some(prefix_hit).flatten()
 }
 
 oo_fn_table! {
     pub(super) fn chain_desc(interp: &Interp, entry: &ChainEntry, unknown_chain: bool) -> Value { let owner = owner_word(interp, &entry.owner); let kind = if entry.is_filter { "filter" } else if unknown_chain { "unknown" } else if entry.def.private { "private" } else { "method" }; super::info::call_chain_item(kind, &entry.name, owner, &super::info::call_entry_detail(interp, &entry.def)) }
-}
-
-oo_fn_table! {
     fn filtering_entry(act: &ActiveMethod) -> Result<&ChainEntry> { let e = act.chain.get(act.index).ok_or_else(|| Error::Msg("not inside a filtering context".to_string()))?; if e.is_filter { Ok(e) } else { Err(Error::Msg("not inside a filtering context".to_string())) } }
-}
-
-oo_fn_table! {
     fn self_class_value(interp: &mut Interp, act: &ActiveMethod, obj_name: &str) -> Result<Value> { match act.chain.get(act.index).map(|e| e.owner) { Some(Owner::Class(cid)) => Ok(Value::from_str(interp.oo.name_of(cid))), Some(Owner::Object) => Err(oo_error(interp, ec::TCL_OO_UNMATCHED_CONTEXT, "method not defined by a class")), None => Ok(Value::from_str(&object_class_of(interp, obj_name))) } }
     fn self_call_value(interp: &Interp, act: &ActiveMethod) -> Value { let uc = act.unknown_chain; let descs: Vec<Value> = act.chain.iter().map(|e| chain_desc(interp, e, uc)).collect(); Value::from_list(&[Value::from_list(&descs), Value::from_int(act.index as i64)]) }
     fn self_next_value(interp: &Interp, act: &ActiveMethod) -> Value { let Some(e) = act.chain.get(act.index + 1) else { return Value::from_list(&[]); }; let owner = match e.owner { Owner::Object => "", Owner::Class(cid) => interp.oo.name_of(cid) }; Value::from_list(&[Value::from_str(owner), Value::from_str(&e.name)]) }
@@ -557,24 +498,12 @@ oo_fn_table! {
     pub(super) extern "Rust" fn cmd_oo_self(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() < 2 { return match top_active(interp) { Some(a) => Ok(Value::from_str(interp.oo.name_of(a.obj))), None => Err(context_required(interp, "self")) }; } let word = args[1].as_str(); if args.len() > 2 { oo_bail!(wrong "self"; 2; args.len(); "subcommand"); } let Some(sub) = resolve_sub(word, SELF_SUBCMDS) else { let msg = format!("bad subcommand \"{word}\": must be {}", render_words_oxford(SELF_SUBCMDS)); return Err(Error::runtime(msg, ErrorCode::Generic)); }; let act = match top_active(interp) { Some(a) => a, None => return Err(context_required(interp, "self")) }; let obj_name = interp.oo.name_of(act.obj).to_string(); let method_name = interp.oo.name_of(act.method).to_string(); let entry_name = act.chain.get(act.index).map_or(method_name.as_str(), |e| e.name.as_str()).to_string(); oo_match! { sub; "object" => Ok(Value::from_str(&obj_name)), "class" => self_class_value(interp, &act, &obj_name), "namespace" => Ok(Value::from_str(object_ns_of(interp, &obj_name))), "method" => Ok(Value::from_str(&entry_name)), "call" => Ok(self_call_value(interp, &act)), "next" => Ok(self_next_value(interp, &act)), "filter" => self_filter_value(interp, &act, &obj_name, &entry_name), "target" => self_target_value(interp, &act), "caller" => Err(Error::Msg("caller is not an object".to_string())), _ => Err(Error::invalid_command("self")), } }
 
     pub(super) fn object_class_of(interp: &Interp, key: &str) -> String { interp.oo.obj_get(key).map(|o| interp.oo.name_of(o.class).to_string()).unwrap_or_default() }
-}
-
-oo_fn_table! {
     #[allow(clippy::too_many_arguments)]
     fn run_next(interp: &mut Interp, act: &ActiveMethod, next_index: usize, call_args: &[Value], typed: &str, typed_val: &Value, unknown_hdr: usize) -> Result<Value> { let saved_ns = interp.current_namespace; if let Some(cn) = interp.frames.get(act.frame_depth).and_then(|f| f.call_ns) { interp.current_namespace = cn; } let r = exec_chain_entry(interp, act.obj, act.method, next_index, &act.chain, call_args, typed, typed_val, false, act.private_view, act.ctx, unknown_hdr, false); interp.current_namespace = saved_ns; if let Err(e) = &r { if interp.err_is_error(e) && !interp.error_state.stack.call_body() { set_tcloo_next_inner(interp); } } r }
-}
-
-oo_fn_table! {
     pub(super) extern "Rust" fn cmd_oo_next(interp: &mut Interp, args: &[Value]) -> Result<Value> { let act = match top_active(interp) { Some(a) => a, None => return Err(context_required(interp, "next")) }; let next_index = act.index + 1; if act.chain_invalid || next_index >= act.chain.len() { set_tcloo_next_inner(interp); let msg = match interp.oo.name_of(act.method) { "destructor" => "no next destructor implementation", "constructor" => "no next constructor implementation", _ => "no next method implementation" }; return Err(Error::Msg(msg.to_string())); } let call_args: Vec<Value> = args[1..].to_vec(); let mut l0 = vec![Value::from_str("next")]; l0.extend(args[1..].iter().cloned()); interp.frame_level0_args = Some(l0); interp.frame_next_call = true; let typed_val = Value::from_str("next"); run_next(interp, &act, next_index, &call_args, "next", &typed_val, 1) }
-}
-
-oo_fn_table! {
     fn next_method_type(interp: &Interp, act: &ActiveMethod) -> &'static str { match interp.oo.name_of(act.method) { "destructor" => "destructor", "constructor" => "constructor", _ => "method" } }
     pub(super) extern "Rust" fn cmd_oo_nextto(interp: &mut Interp, args: &[Value]) -> Result<Value> { let act = match top_active(interp) { Some(a) => a, None => return Err(context_required(interp, args[0].as_str())) }; if args.len() < 2 { oo_bail!(wrong args[0].as_str(); 2; args.len(); "class ?arg...?"); } let typed = args[1].as_str(); let Some(target_id) = resolve_object_key_id(interp, typed) else { return Err(does_not_refer!(interp, true, typed)); }; if !interp.oo.objects.get(&target_id).is_some_and(|o| o.is_class()) { oo_bail!(interp; &ec::lookup_class(&tcl_quote(typed)); format!("\"{typed}\" is not a class")); } let start = act.index + 1; let hit = act.chain[start..].iter().position(|e| !e.is_filter && e.owner == Owner::Class(target_id)).map(|p| start + p); let next_index = match hit { Some(i) => i, None => { let method_type = next_method_type(interp, &act); let earlier = act.chain[..=act.index].iter().any(|e| !e.is_filter && e.owner == Owner::Class(target_id)); if earlier { oo_bail!(interp; ec::TCL_OO_CLASS_NOT_REACHABLE; format!("{method_type} implementation by \"{typed}\" not reachable from here")); } oo_bail!(interp; ec::TCL_OO_CLASS_NOT_THERE; format!("{method_type} has no non-filter implementation by \"{typed}\"")); } }; let call_args: Vec<Value> = args[2..].to_vec(); interp.frame_level0_args = Some(args.to_vec()); interp.frame_next_call = true; let typed_head = format!("{} {}", tcl_quote(args[0].as_str()), tcl_quote(typed)); let typed_val = Value::from_str(&typed_head); run_next(interp, &act, next_index, &call_args, &typed_head, &typed_val, 2) }
 
     pub(super) fn context_required(interp: &mut Interp, cmd: &str) -> Error { oo_error(interp, ec::TCL_OO_CONTEXT_REQUIRED, format!("{cmd} may only be called from inside a method")) }
-}
-
-oo_fn_table! {
     pub(super) fn set_tcloo_next_inner(interp: &mut Interp) { interp.error_state.stack.set_pending_inner(Some("tclooNext".to_string())); interp.error_state.stack.set_call_body(false); }
 }

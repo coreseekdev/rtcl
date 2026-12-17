@@ -1,0 +1,15 @@
+host_stderr_fails	OUT\n	ERR\n	0		exec mock	1 {OUT\nERR} NONE
+host_stderr_only		ERR\n	0		exec mock	1 ERR NONE
+host_stderr_ignorestderr	OUT\n	ERR\n	0		exec -ignorestderr mock	0 OUT NONE
+host_stderr_keepnewline	OUT\n	ERR\n	0		exec -keepnewline mock	1 {OUT\nERR\n} NONE
+host_exit_code			3		exec mock	1 {child process exited abnormally} {CHILDSTATUS 7 3}
+host_exit_stdout	A\n		3		exec mock	1 {A\nchild process exited abnormally} {CHILDSTATUS 7 3}
+host_exit_with_stderr	A	B\n	3		exec mock	1 AB {CHILDSTATUS 7 3}
+host_success_leaves_errorcode	hi\n		0	set ::errorCode SENTINEL	exec mock	0 hi SENTINEL
+host_two_failures			1,2		exec a | b	1 {child process exited abnormally} {CHILDSTATUS 7 2}
+host_bad_switch					exec -badswitch echo hello	1 {bad option "-badswitch": must be -ignorestderr, -keepnewline, or --} {TCL LOOKUP INDEX option -badswitch}
+host_trailing_pipe					exec mock |	1 {illegal use of | or |& in command} {TCL OPERATION EXEC PIPESYNTAX}
+host_no_command					exec > somewhere	1 {illegal use of | or |& in command} {TCL OPERATION EXEC PIPESYNTAX}
+host_2at1_not_last					exec mock 2>@1 | mock	1 {must specify "2>@1" as last word in command} {TCL OPERATION EXEC PIPESYNTAX}
+host_2at1_merged	1\n2\n	E1\nE2\n	0		exec mock 2>@1	0 {1\n2\nE1\nE2} NONE
+host_channel_redirect_refused					exec mock >@ stdout	1 {redirection to a channel is not supported by the host's exec} NONE

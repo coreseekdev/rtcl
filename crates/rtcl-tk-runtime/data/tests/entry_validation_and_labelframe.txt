@@ -1,0 +1,7 @@
+run	entry .e -validate key -validatecommand {expr {[string length %P] <= 3}}; ttk::labelframe .lf -text Options
+call	entry_changed	.e	abc
+call	entry_eq	.e	abc
+call	entry_changed	.e	abcd
+call	entry_eq	.e	abc
+eq	winfo class .lf	TLabelframe
+eq	cget .lf -text	Options

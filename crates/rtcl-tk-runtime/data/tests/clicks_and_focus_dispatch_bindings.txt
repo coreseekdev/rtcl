@@ -1,0 +1,34 @@
+run	listbox .l -height 3; .l insert end a b c; set ::log {};\n             bind .l <Button-1> {lappend ::log lb};\n             bind .l <Double-Button-1> {lappend ::log lb2}
+call	listbox_select	.l	1
+call	listbox_select	.l	1
+# The second click runs both <Button-1> and <Double-Button-1>.
+eq	set ::log	lb lb lb2
+eq	.l curselection	1
+run	ttk::treeview .tv -height 3; .tv insert {} end -id a -text a;\n             .tv insert {} end -id b -text b; set ::log {};\n             bind .tv <Button-1> {lappend ::log tv}
+call	treeview_select	.tv	b
+eq	set ::log	tv
+eq	.tv selection	b
+run	button .b; entry .e; set ::log {};\n             bind .b <FocusOut> {lappend ::log out};\n             bind .e <FocusIn> {lappend ::log in}
+run	focus .b; focus .e
+eq	set ::log	out in
+eq	focus	.e
+call	listbox_select	.l	0
+eq	focus	.l
+call	focused_nav	Down
+eq	.l curselection	1
+call	focused_nav	End
+eq	.l curselection	2
+call	focused_nav	Home
+eq	.l curselection	0
+call	treeview_select	.tv	a
+call	focused_nav	Down
+eq	.tv selection	b
+call	focused_nav	Up
+eq	.tv selection	a
+# A user class binding for the same key replaces the default move.
+run	bind Listbox <Key-Down> {set ::nav blocked}; set ::nav {}
+call	listbox_select	.l	0
+call	focused_nav	Down
+eq	.l curselection	0
+eq	set ::nav	blocked
+run	bind Listbox <Key-Down> {}

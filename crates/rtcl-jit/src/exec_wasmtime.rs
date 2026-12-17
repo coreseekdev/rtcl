@@ -6,7 +6,6 @@
 //! 共用的注册体：全套 `rtcl::*` 宿主路由 + fuel/epoch/caching 三个
 //! 可变 global，返回 global 句柄供池命中重置。
 
-use crate::abi::code;
 use crate::emit;
 use crate::exec::{Host, JitRun};
 use rtcl_core::Interp;
@@ -66,62 +65,41 @@ pub fn execute(
     // run 结束缓存回写（wasmi 侧 exec::execute 同款——跨单元读帧的
     // 正确性缺口：caching=1 期间 StoreVar 只写 wasm 缓存，缓存随
     // Store 丢弃，interp 帧从未回写）。
-    {
-        let nvars = module.l2.vars.len().min(crate::abi::cache::MAX_VARS);
-        if nvars > 0 {
-            let mem = instance
-                .get_export(&mut store, "memory")
-                .and_then(|e| e.into_memory());
-            if let Some(m) = mem {
-                let mut states = vec![0u8; nvars];
-                if m.read(&mut store, crate::abi::cache::STATE as usize, &mut states)
-                    .is_ok()
-                {
-                    let mut vals = vec![0u8; nvars * 8];
-                    let _ = m.read(&mut store, crate::abi::cache::VALUES as usize, &mut vals);
-                    for (k, v) in module.l2.vars.iter().enumerate() {
-                        if states[k] == 2 {
-                            let mut b = [0u8; 8];
-                            b.copy_from_slice(&vals[k * 8..k * 8 + 8]);
-                            let tagged = i64::from_le_bytes(b);
-                            let name_h = crate::abi::const_handle(v.const_idx) as i32;
-                            store.data_mut().set_var_raw(name_h, tagged);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    store_cache_drain_wt(&mut store, &instance, &module.l2.vars);
 
     rtcl_vm::interp::set_jit_call_in_flight(false);
-    // ④ 中途 bump 重分派（与 exec.rs wasmi 顶层同款）。
-    let rc = if rc == code::STALE {
-        let stale = { store.data().stale_site };
-        match stale.and_then(|site| {
-            store
-                .data_mut()
-                .interp_mut()
-                .jit_redispatch_after(&bc, site)
-        }) {
-            Some((true, Ok(v))) => {
-                store.data_mut().result = Some(v);
-                code::OK
-            }
-            Some((true, Err(e))) => {
-                store.data_mut().set_pending(e, true);
-                code::ERROR
-            }
-            Some((false, _)) => code::OK,
-            None => code::STALE,
-        }
-    } else {
-        rc
-    };
+    let rc = store.data_mut().redispatch_stale(&bc, rc);
     store.data_mut().arena_truncate(watermark);
 
     let host = store.into_data();
     let run = crate::exec::finish(host, rc, file);
     (interp_cell, run)
+}
+
+fn store_cache_drain_wt(
+    store: &mut wasmtime::Store<Host>,
+    instance: &wasmtime::Instance,
+    vars: &[crate::ir::VarSlot],
+) {
+    let nvars = vars.len().min(crate::abi::cache::MAX_VARS);
+    if nvars == 0 {
+        return;
+    }
+    let Some(m) = instance
+        .get_export(&mut *store, "memory")
+        .and_then(|e| e.into_memory())
+    else {
+        return;
+    };
+    let mut states = vec![0u8; nvars];
+    if m.read(&mut *store, crate::abi::cache::STATE as usize, &mut states)
+        .is_err()
+    {
+        return;
+    }
+    let mut vals = vec![0u8; nvars * 8];
+    let _ = m.read(&mut *store, crate::abi::cache::VALUES as usize, &mut vals);
+    store.data_mut().drain_cache_bytes(vars, &states, &vals);
 }
 
 /// wasmtime 的 ABI 注册（顶层与 proc 池路径共用）：三个可变 global +
@@ -184,15 +162,6 @@ pub(crate) fn register_wasmtime_abi(
         "fast_depth" => g_fd,
         "dirty" => g_dty,
     );
-    linker
-        .func_wrap("rtcl", "resolve_proc", |_s: i32, _a: i32, _b: i32| -> i64 {
-            unreachable!("resolve_proc stub (wasmtime store)")
-        })
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {})
-        .unwrap();
-
     crate::classic_host_imports!(linker, g_caching, g_fuel, Caller, Val, read_words_wt);
 
     let instance = linker

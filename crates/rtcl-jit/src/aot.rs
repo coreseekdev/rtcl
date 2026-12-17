@@ -13,7 +13,7 @@
 use crate::bundle::{self, BundleMember, WasmBundle};
 use crate::emit;
 use crate::pass::EmitConfig;
-use rtcl_parser::{ByteCode, Compiler, ScriptUnit, Word};
+use rtcl_parser::{ByteCode, Compiler, ScriptUnit};
 use std::rc::Rc;
 
 /// Compiled multi-granularity artifact (`fn | module | app`) produced by `towasm`.
@@ -27,111 +27,7 @@ pub struct BundleArtifact {
 /// into [`BundleMember`] items suitable for [`compile_fn`], [`compile_module`],
 /// or [`compile_app`].
 pub fn extract_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>, String> {
-    let unit = ScriptUnit::parse(script).map_err(|e| format!("parse: {e:?}"))?;
-    let mut out = Vec::new();
-    for cmd in &unit.commands {
-        let Some(Word::Literal(head)) = cmd.words.first() else {
-            continue;
-        };
-        if head == "proc" && cmd.words.len() >= 4 {
-            let (
-                Some(Word::Literal(raw_name)),
-                Some(Word::Literal(param_src)),
-                Some(Word::Literal(body_src)),
-            ) = (
-                cmd.words.get(1),
-                cmd.words.get(2),
-                cmd.words.get(cmd.words.len() - 1),
-            )
-            else {
-                continue;
-            };
-            let fq_name = qualify_name(ns_prefix, raw_name);
-            let params = parse_simple_param_names(param_src);
-            let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
-            let body_unit =
-                ScriptUnit::parse(body_src).map_err(|e| format!("parse proc {fq_name}: {e:?}"))?;
-            let bc = Compiler::compile_unit_locals(
-                Rc::clone(&body_unit.source),
-                &body_unit.commands,
-                &param_refs,
-            )
-            .unfused();
-            out.push(BundleMember {
-                name: fq_name,
-                code: bc,
-            });
-        } else if head == "namespace" && cmd.words.len() >= 4 {
-            if let (
-                Some(Word::Literal(sub)),
-                Some(Word::Literal(ns)),
-                Some(Word::Literal(body_src)),
-            ) = (cmd.words.get(1), cmd.words.get(2), cmd.words.get(3))
-            {
-                if sub == "eval" {
-                    let child_ns = qualify_name(ns_prefix, ns);
-                    let nested = extract_procs(body_src, &child_ns)?;
-                    out.extend(nested);
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn qualify_name(ns: &str, name: &str) -> String {
-    if name.starts_with("::") || ns.is_empty() || ns == "::" {
-        name.to_string()
-    } else {
-        let norm_ns = ns.trim_start_matches("::").trim_end_matches("::");
-        format!("::{norm_ns}::{}", name.trim_start_matches("::"))
-    }
-}
-
-fn parse_simple_param_names(param_src: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut chars = param_src.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() {
-            chars.next();
-            continue;
-        }
-        if c == '{' {
-            chars.next();
-            let mut depth = 1usize;
-            let mut inner = String::new();
-            for ch in chars.by_ref() {
-                if ch == '{' {
-                    depth += 1;
-                    inner.push(ch);
-                } else if ch == '}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                    inner.push(ch);
-                } else {
-                    inner.push(ch);
-                }
-            }
-            if let Some(first) = inner.split_whitespace().next() {
-                names.push(first.to_string());
-            }
-        } else {
-            let mut word = String::new();
-            while let Some(&ch) = chars.peek() {
-                if ch.is_whitespace() {
-                    break;
-                }
-                word.push(ch);
-                chars.next();
-            }
-            if !word.is_empty() {
-                names.push(word);
-            }
-        }
-    }
-    names
+    crate::proc_source::extract_procs(script, ns_prefix, crate::proc_source::ExtractMode::Aot)
 }
 
 /// Compile a single Tcl `proc` (`fn`) from `script` into an independent `.wasm` module.
@@ -219,12 +115,10 @@ pub fn compile_script(script: &str) -> Result<Artifact, String> {
 /// 从产物字节解析 imports/exports/内存/表 → 契约清单（wasmparser
 /// 解析真值，不依赖手工同步 abi.rs 常量）。
 fn build_manifest(bytes: &[u8]) -> String {
-    let mut out = String::from("# towasm artifact manifest\n");
     let mut imports = Vec::new();
     let mut exports = Vec::new();
     let mut memory = None::<(u64, Option<u64>)>;
     let mut table = None::<(u64, Option<u64>)>;
-    let mut has_funcref_table = false;
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload.expect("wasm payload") {
             wasmparser::Payload::ImportSection(s) => {
@@ -239,7 +133,6 @@ fn build_manifest(bytes: &[u8]) -> String {
                     };
                     imports.push(format!("  {} {}.{}", kind, imp.module, imp.name));
                     if let wasmparser::TypeRef::Table(t) = imp.ty {
-                        has_funcref_table = true;
                         table = Some((t.initial, t.maximum));
                     }
                     if let wasmparser::TypeRef::Memory(m) = imp.ty {
@@ -269,12 +162,13 @@ fn build_manifest(bytes: &[u8]) -> String {
             _ => {}
         }
     }
-    out.push_str(&format!("imports({}):\n", imports.len()));
-    out.push_str(&imports.join("\n"));
-    out.push('\n');
-    out.push_str(&format!("exports({}):\n", exports.len()));
-    out.push_str(&exports.join("\n"));
-    out.push('\n');
+    let mut out = format!(
+        "# towasm artifact manifest\nimports({}):\n{}\nexports({}):\n{}\n",
+        imports.len(),
+        imports.join("\n"),
+        exports.len(),
+        exports.join("\n")
+    );
     if let Some((min, max)) = memory {
         out.push_str(&format!(
             "memory: min={min} max={}\n",
@@ -287,13 +181,13 @@ fn build_manifest(bytes: &[u8]) -> String {
             max.map(|m| m.to_string()).unwrap_or("-".into())
         ));
     }
-    if has_funcref_table {
+    if table.is_some() {
         out.push_str("proposals: reference-types (funcref table import)\n");
     }
     out.push_str("abi: docs/JIT-WASM-GC.md ABI v2 / crates/rtcl-jit/src/abi.rs\n");
     out.push_str(
-        "proc-bodies: runtime-compiled (jiterpreter 模式——本产物仅含顶层单元；\\
-proc 体在宿主执行 `proc` 定义命令时编译并挂 fast-tier funcref 表；\\
+        "proc-bodies: runtime-compiled (jiterpreter 模式——本产物仅含顶层单元；\
+proc 体在宿主执行 `proc` 定义命令时编译并挂 fast-tier funcref 表；\
 AOT 模块集 = towasm 路线图)\n",
     );
     out

@@ -309,8 +309,13 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
         (pattern.to_string(), false)
     };
     let scan = scan_owned.as_str();
-    let nongreedy = !quote && pattern_is_nongreedy(scan);
-    let lex = about_lex(scan);
+    let (prefix_end, dialect_bre, dialect_ere) = about_prefix(pattern);
+    let nongreedy = !quote
+        && scan
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[1] == b'?' && matches!(w[0], b'+' | b'*' | b'?' | b'}'));
+    let lex = about_lex(scan, prefix_end, dialect_bre, dialect_ere);
     let ubbs = pattern_has_class_backslash(scan);
 
     // 位序与 tclsh 的 re_info 一致（native 同序）：UBACKREF →
@@ -319,11 +324,17 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
     // UIMPOSSIBLE → USHORTEST。
     let flags: &[(&str, bool)] = &[
         ("REG_UBACKREF", lex.backref),
-        ("REG_ULOOKAHEAD", pattern_has_lookahead(scan)),
+        (
+            "REG_ULOOKAHEAD",
+            pattern_has_lookahead(scan, dialect_bre, dialect_ere),
+        ),
         ("REG_UBOUNDS", lex.bounds),
         ("REG_UBRACES", lex.braces),
         ("REG_UBSALNUM", lex.ubsalnum),
-        ("REG_UPBOTCH", pattern_has_upbotch(scan)),
+        (
+            "REG_UPBOTCH",
+            pattern_has_upbotch(scan, prefix_end, dialect_ere),
+        ),
         ("REG_UBBS", ubbs),
         (
             "REG_UNONPOSIX",
@@ -332,26 +343,30 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
         ("REG_UUNSPEC", lex.unspec),
         ("REG_UUNPORT", bracket_range),
         // -nocase 本身不置 ULOCALE；只有 Unicode 依赖的类才置。
-        ("REG_ULOCALE", pattern_uses_ulocale(scan)),
+        (
+            "REG_ULOCALE",
+            pattern_uses_ulocale(scan, dialect_bre, dialect_ere),
+        ),
         // 不可命中的模式 tclsh 不再置 UEMPTYMATCH。
         ("REG_UEMPTYMATCH", empty_ok && !impossible),
         ("REG_UIMPOSSIBLE", impossible),
         // Spencer 根偏好 SHORTER 才置位（native：引擎 flags.shorter）。
         ("REG_USHORTEST", shortest),
     ];
-    let out_flags: Vec<&str> = flags
-        .iter()
-        .filter_map(|&(name, on)| on.then_some(name))
-        .collect();
-
     let mut out = Vec::new();
     put_u32(&mut out, 0);
     put_u32(&mut out, prog.nsubs as u32);
-    put_u32(&mut out, out_flags.len() as u32);
-    for f in &out_flags {
-        put_u32(&mut out, f.len() as u32);
-        out.extend_from_slice(f.as_bytes());
+    let count_at = out.len();
+    put_u32(&mut out, 0);
+    let mut nflags = 0u32;
+    for &(name, on) in flags {
+        if on {
+            put_u32(&mut out, name.len() as u32);
+            out.extend_from_slice(name.as_bytes());
+            nflags += 1;
+        }
     }
+    out[count_at..count_at + 4].copy_from_slice(&nflags.to_le_bytes());
     out
 }
 
@@ -382,21 +397,68 @@ struct AboutLex {
     unspec: bool,
 }
 
-/// 前缀里声明的方言：`(bre, ere)`；默认 ARE。
-fn about_dialect(pat: &str) -> (bool, bool) {
-    let p = pat.strip_prefix("***:").unwrap_or(pat);
-    let Some(rest) = p.strip_prefix("(?") else {
-        return (false, false);
-    };
-    let Some(end) = rest.find(')') else {
-        return (false, false);
-    };
-    let letters = &rest[..end];
-    if !letters.chars().all(|c| c.is_ascii_alphabetic()) {
-        return (false, false);
+/// Scan pattern bytes skipping `\X` escapes and optionally tracking `[...]`
+/// membership; `f(i, bytes, in_class)` returns true to stop the scan.
+fn scan_escaped(
+    b: &[u8],
+    track_class: bool,
+    mut f: impl FnMut(usize, &[u8], bool) -> bool,
+) -> bool {
+    let (mut i, mut in_class) = (0usize, false);
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\\' {
+            if f(i, b, in_class) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if f(i, b, in_class) {
+            return true;
+        }
+        if track_class {
+            if c == b'[' {
+                in_class = true;
+            } else if c == b']' {
+                in_class = false;
+            }
+        }
+        i += 1;
     }
-    let bre = letters.contains('b');
-    (bre, !bre && letters.contains('e'))
+    false
+}
+
+/// Leading prefix/dialect: returns `(scan_start, bre, ere)` and skips the
+/// embedded `(?letters)` option group the way `-about` lexing does.
+fn about_prefix(pat: &str) -> (usize, bool, bool) {
+    let quoted = pat.starts_with("***=");
+    let specific = pat.starts_with("***:");
+    let mut i = if quoted || specific { 4 } else { 0 };
+    let p = if specific { &pat[4..] } else { pat };
+    let (mut bre, mut ere) = (false, false);
+    if let Some(rest) = p.strip_prefix("(?") {
+        if let Some(end) = rest.find(')') {
+            let letters = &rest[..end];
+            if letters.chars().all(|c| c.is_ascii_alphabetic()) {
+                bre = letters.contains('b');
+                ere = !bre && letters.contains('e');
+            }
+        }
+    }
+    if !quoted {
+        let b = pat.as_bytes();
+        if b.get(i) == Some(&b'(') && b.get(i + 1) == Some(&b'?') {
+            let mut j = i + 2;
+            while j < b.len() && b[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if b.get(j) == Some(&b')') {
+                i = j + 1;
+            }
+        }
+    }
+    (i, bre, ere)
 }
 
 /// Scan a decimal run at `*j`, advancing past it; returns (value, had_digit).
@@ -408,6 +470,22 @@ fn scan_dec_digits(b: &[u8], j: &mut usize) -> (u32, bool) {
         *j += 1;
     }
     (v, *j > start)
+}
+
+/// Optional `,n` tail of a bound after the leading decimal run.
+fn scan_bound_list(b: &[u8], j: &mut usize, m: u32) -> (u32, bool) {
+    let mut n = m;
+    let mut unbounded = false;
+    if *j < b.len() && b[*j] == b',' {
+        *j += 1;
+        let (v, had_n) = scan_dec_digits(b, j);
+        if had_n {
+            n = v;
+        } else {
+            unbounded = true;
+        }
+    }
+    (n, unbounded)
 }
 
 /// Shared bounds-validity check for `{m}`, `{m,}`, `{m,n}`: `m`/`n` cap at
@@ -423,17 +501,7 @@ fn about_valid_bound(b: &[u8], i: usize) -> Option<usize> {
     if !had_m {
         return None;
     }
-    let mut n = m;
-    let mut unbounded = false;
-    if j < b.len() && b[j] == b',' {
-        j += 1;
-        let (v, had_n) = scan_dec_digits(b, &mut j);
-        if !had_n {
-            unbounded = true;
-        } else {
-            n = v;
-        }
-    }
+    let (n, unbounded) = scan_bound_list(b, &mut j, m);
     if j >= b.len() || b[j] != b'}' || !valid_bound_range(m, n, unbounded) {
         return None;
     }
@@ -447,19 +515,10 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
     }
     let mut j = i + 2;
     let (m, had_m) = scan_dec_digits(b, &mut j);
-    let mut n = m;
-    let mut unbounded = false;
-    if j < b.len() && b[j] == b',' {
-        j += 1;
-        let (v, had_n) = scan_dec_digits(b, &mut j);
-        if !had_n {
-            unbounded = true;
-        } else {
-            n = v;
-        }
-    } else if !had_m {
+    if !had_m && (j >= b.len() || b[j] != b',') {
         return None;
     }
+    let (n, unbounded) = scan_bound_list(b, &mut j, m);
     if j + 1 >= b.len() || b[j] != b'\\' || b[j + 1] != b'}' {
         return None;
     }
@@ -473,53 +532,46 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
 /// 内容），返回 (扫描串, 是否真的忽略过内容)。
 fn strip_expanded(pat: &str, escape_in_class: bool) -> (String, bool) {
     let b = pat.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut out = Vec::with_capacity(b.len());
     let (mut i, mut in_class, mut ignored) = (0usize, false, false);
     while i < b.len() {
         let c = b[i];
         if in_class {
-            if c == b'\\' && escape_in_class && i + 1 < b.len() {
-                out.push(c);
-                out.push(b[i + 1]);
+            if c == b']' {
+                in_class = false;
+            } else if c == b'\\' && escape_in_class && i + 1 < b.len() {
+                out.extend_from_slice(&b[i..i + 2]);
                 i += 2;
                 continue;
             }
-            out.push(c);
-            if c == b']' {
-                in_class = false;
-            }
-            i += 1;
-            continue;
-        }
-        match c {
-            b'[' => {
-                in_class = true;
-                out.push(c);
-                i += 1;
-            }
-            b'\\' if i + 1 < b.len() => {
-                out.push(c);
-                out.push(b[i + 1]);
-                i += 2;
-            }
-            b'#' => {
-                ignored = true;
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
+        } else {
+            match c {
+                b'[' => in_class = true,
+                b'\\' if i + 1 < b.len() => {
+                    out.extend_from_slice(&b[i..i + 2]);
+                    i += 2;
+                    continue;
                 }
-                if i < b.len() {
-                    i += 1;
+                b'#' => {
+                    ignored = true;
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                    if i < b.len() {
+                        i += 1;
+                    }
+                    continue;
                 }
-            }
-            c if c.is_ascii_whitespace() => {
-                ignored = true;
-                i += 1;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
+                c if c.is_ascii_whitespace() => {
+                    ignored = true;
+                    i += 1;
+                    continue;
+                }
+                _ => {}
             }
         }
+        out.push(c);
+        i += 1;
     }
     (
         String::from_utf8(out).unwrap_or_else(|_| pat.to_string()),
@@ -529,55 +581,17 @@ fn strip_expanded(pat: &str, escape_in_class: bool) -> (String, bool) {
 
 /// 字符类里出现反斜杠（任意方言）→ REG_UBBS。`***=` 字面模式除外。
 fn pattern_has_class_backslash(pat: &str) -> bool {
-    if pat.starts_with("***=") {
-        return false;
-    }
-    let b = pat.as_bytes();
-    let mut in_class = false;
-    let mut i = 0usize;
-    while i < b.len() {
-        match b[i] {
-            b'[' if !in_class => in_class = true,
-            b']' if in_class => in_class = false,
-            b'\\' if in_class => return true,
-            b'\\' => i += 1,
-            _ => {}
-        }
-        i += 1;
-    }
-    false
+    !pat.starts_with("***=")
+        && scan_escaped(pat.as_bytes(), true, |i, b, in_class| {
+            in_class && b[i] == b'\\'
+        })
 }
 
 /// 扫描 pattern（跳过前缀/字符类/转义）收集 -about 语法位。
-fn about_lex(pat: &str) -> AboutLex {
+fn about_lex(pat: &str, mut i: usize, bre: bool, ere: bool) -> AboutLex {
     let mut out = AboutLex::default();
     let b = pat.as_bytes();
-    let mut i = 0usize;
-    let mut quoted = false;
     if pat.starts_with("***=") {
-        quoted = true;
-        i = 4;
-    } else if pat.starts_with("***:") {
-        i = 4;
-    }
-    let mut bre = false;
-    let mut ere = false;
-    // 开头的内嵌选项组（(?b) / (?e) / (?i) ...）。
-    if !quoted {
-        let (bflag, eflag) = about_dialect(pat);
-        bre = bflag;
-        ere = eflag;
-        if b.get(i) == Some(&b'(') && b.get(i + 1) == Some(&b'?') {
-            let mut j = i + 2;
-            while j < b.len() && b[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            if b.get(j) == Some(&b')') {
-                i = j + 1;
-            }
-        }
-    }
-    if quoted {
         out.unspec = i >= b.len();
         return out;
     }
@@ -683,160 +697,79 @@ fn about_lex(pat: &str) -> AboutLex {
     out
 }
 
-/// Non-greedy quantifier present (`+?` `*?` `??` `}?`)?
-fn pattern_is_nongreedy(pat: &str) -> bool {
-    pat.as_bytes()
-        .windows(2)
-        .any(|w| w[1] == b'?' && matches!(w[0], b'+' | b'*' | b'?' | b'}'))
-}
-
 /// Constructs POSIX ERE cannot express (Perl classes like `\d`,
 /// lookaround, `(?` groups)?  Non-greedy quantifiers count too.
 fn pattern_is_nonposix(pat: &str, nongreedy: bool) -> bool {
-    if nongreedy {
-        return true;
-    }
     // `***=` / `***:` 元语法本身就是非 POSIX 扩展。
-    if pat.starts_with("***=") || pat.starts_with("***:") {
-        return true;
-    }
-    let b = pat.as_bytes();
-    let (mut in_class, mut i) = (false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => {
-                if i + 1 < b.len() && b[i + 1].is_ascii_alphanumeric() {
-                    return true;
-                }
-                i += 2;
+    nongreedy
+        || pat.starts_with("***=")
+        || pat.starts_with("***:")
+        || scan_escaped(pat.as_bytes(), true, |i, b, in_class| {
+            if b[i] == b'\\' {
+                b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric())
+            } else {
+                b[i] == b'(' && !in_class && b.get(i + 1) == Some(&b'?')
             }
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class && b.get(i + 1) == Some(&b'?') => return true,
-            _ => i += 1,
-        }
-    }
-    false
+        })
 }
 
 /// `(?=` / `(?!` outside classes and escapes（-about 的
 /// REG_ULOOKAHEAD；语法上是 non-POSIX，与 REG_UNONPOSIX 并列输出）。
-fn pattern_has_lookahead(pat: &str) -> bool {
-    if pat.starts_with("***=") {
-        return false;
-    }
-    let (bre, ere) = about_dialect(pat);
-    if bre || ere {
-        return false;
-    }
-    let b = pat.as_bytes();
-    let (mut in_class, mut i) = (false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                if b.get(i + 1) == Some(&b'?') && matches!(b.get(i + 2), Some(b'=') | Some(b'!')) {
-                    return true;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
+fn pattern_has_lookahead(pat: &str, bre: bool, ere: bool) -> bool {
+    !pat.starts_with("***=")
+        && !bre
+        && !ere
+        && scan_escaped(pat.as_bytes(), true, |i, b, in_class| {
+            !in_class
+                && b[i] == b'('
+                && b.get(i + 1) == Some(&b'?')
+                && matches!(b.get(i + 2), Some(b'=') | Some(b'!'))
+        })
 }
 
 /// Tcl 里 REG_ULOCALE 表示用到了 Unicode 依赖的类：Perl 类
 /// `\d\s\w` 及其反集、词断言 `\y\m\M\Y`、POSIX `[[:class:]]`。
 /// `-nocase` 本身不产生该标志（tclsh 8.6.17 实测）。
-fn pattern_uses_ulocale(pat: &str) -> bool {
-    if pat.starts_with("***=") {
-        return false;
-    }
-    let (bre, ere) = about_dialect(pat);
+fn pattern_uses_ulocale(pat: &str, bre: bool, ere: bool) -> bool {
     let escapes_locale = !bre && !ere;
-    let b = pat.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' if i + 1 < b.len() => {
-                if escapes_locale
-                    && matches!(
-                        b[i + 1],
-                        b'd' | b'D' | b's' | b'S' | b'w' | b'W' | b'y' | b'm' | b'M' | b'Y'
-                    )
-                {
-                    return true;
-                }
-                i += 2;
+    !pat.starts_with("***=")
+        && scan_escaped(pat.as_bytes(), false, |i, b, _| {
+            if b[i] == b'\\' {
+                escapes_locale
+                    && b.get(i + 1).is_some_and(|c| {
+                        matches!(
+                            c,
+                            b'd' | b'D' | b's' | b'S' | b'w' | b'W' | b'y' | b'm' | b'M' | b'Y'
+                        )
+                    })
+            } else {
+                b[i] == b'[' && b.get(i + 1) == Some(&b'[') && b.get(i + 2) == Some(&b':')
             }
-            b'[' => {
-                // `[[:alpha:]]`：POSIX 类名（Unicode 表）。
-                if b.get(i + 1) == Some(&b'[') && b.get(i + 2) == Some(&b':') {
-                    return true;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
+        })
 }
 
 /// ERE 方言（`(?e)` / `***:(?e)`）下存在多余的 `)`——tclsh 把它当
 /// 字面字符并在 -about 里报 REG_UPBOTCH。
-fn pattern_has_upbotch(pat: &str) -> bool {
-    let p = pat.strip_prefix("***:").unwrap_or(pat);
-    let Some(rest) = p.strip_prefix("(?") else {
-        return false;
-    };
-    let Some(end) = rest.find(')') else {
-        return false;
-    };
-    let letters = &rest[..end];
-    if !letters.contains('e') || letters.contains('b') {
+fn pattern_has_upbotch(pat: &str, start: usize, ere: bool) -> bool {
+    if !ere {
         return false;
     }
-    let b = rest[end + 1..].as_bytes();
-    let (mut depth, mut in_class, mut i) = (0usize, false, 0usize);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                depth += 1;
-                i += 1;
-            }
-            b')' if !in_class => {
-                if depth == 0 {
-                    return true;
-                }
-                depth -= 1;
-                i += 1;
-            }
-            _ => i += 1,
+    let mut depth = 0usize;
+    scan_escaped(&pat.as_bytes()[start..], true, |i, b, in_class| {
+        if in_class {
+            return false;
         }
-    }
-    false
+        match b[i] {
+            b'(' => {
+                depth += 1;
+                false
+            }
+            b')' if depth == 0 => true,
+            b')' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        }
+    })
 }

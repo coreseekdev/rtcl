@@ -1,0 +1,12 @@
+run	menu .m -tearoff 0; .m add command -label A;             menubutton .mb -text Options -menu .m
+eq	.mb cget -menu	.m
+eq	.mb cget -text	Options
+eq	winfo class .mb	Menubutton
+run	ttk::menubutton .tm -text T -menu .m
+eq	winfo class .tm	TMenubutton
+run	.m add checkbutton -label B -variable ::b -onvalue 1 -offvalue 0;             .m add radiobutton -label R -variable ::r -value red;             set ::b 1; set ::r red
+call	menu_checked	.m	1	1
+call	menu_checked	.m	2	1
+run	set ::b 0; set ::r blue
+call	menu_checked	.m	1	0
+call	menu_checked	.m	2	0

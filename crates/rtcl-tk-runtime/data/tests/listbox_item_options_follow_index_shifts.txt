@@ -1,0 +1,12 @@
+run	listbox .l -height 4; .l insert end one two three; .l selection set 1
+run	.l itemconfigure 1 -foreground red -background yellow
+eq	.l itemcget 1 -foreground	red
+has	.l itemconfigure 1	-background yellow
+# Inserting before the row shifts both its options and the selection.
+run	.l insert 0 zero
+eq	.l itemcget 2 -foreground	red
+eq	.l itemcget 0 -foreground	
+eq	.l curselection	2
+run	.l delete 0
+eq	.l itemcget 1 -background	yellow
+eq	.l curselection	1

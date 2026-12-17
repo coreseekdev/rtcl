@@ -2161,7 +2161,7 @@ if
 i64.const 1024
 global.set 0
 end
-local.get %0
+local.get @tmp64
 i64.const 2
 i64.eq
 if

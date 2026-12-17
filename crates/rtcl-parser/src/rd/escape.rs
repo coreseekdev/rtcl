@@ -184,7 +184,7 @@ pub fn cook_with_cl(
     mode: CookMode,
 ) -> (String, Vec<u32>) {
     let bytes = s.as_bytes();
-    let outer_slice = match outer_cl {
+    let outer = match outer_cl {
         Some(locs) if !locs.is_empty() => {
             let end = base + bytes.len() as u32;
             let lo = locs.partition_point(|&c| c < base);
@@ -194,23 +194,18 @@ pub fn cook_with_cl(
         _ => &[],
     };
     if !bytes.contains(&b'\\') {
-        let cl = outer_slice.iter().map(|&c| c - base).collect();
-        return (s.to_string(), cl);
+        return (s.to_string(), outer.iter().map(|&c| c - base).collect());
     }
-
-    let mut result = String::with_capacity(s.len());
-    let mut cl_out = Vec::new();
-    let mut oi = 0usize;
-    let mut i = 0usize;
+    let (mut result, mut cl_out) = (String::with_capacity(s.len()), Vec::new());
+    let (mut oi, mut i) = (0usize, 0usize);
     while i < bytes.len() {
         let cur_abs = base + i as u32;
-        while oi < outer_slice.len() && outer_slice[oi] <= cur_abs {
+        while oi < outer.len() && outer[oi] <= cur_abs {
             cl_out.push(result.len() as u32);
             oi += 1;
         }
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            // `\`+换行+空白 → 单空格（LF 与 CRLF 同）。
-            let cont = if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
+            let cont = if bytes[i + 1] == b'\r' && bytes.get(i + 2) == Some(&b'\n') {
                 Some(3usize)
             } else if bytes[i + 1] == b'\n' {
                 Some(2usize)
@@ -219,13 +214,13 @@ pub fn cook_with_cl(
             };
             if let Some(skip) = cont {
                 i += skip;
-                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
                     i += 1;
                 }
                 result.push(' ');
                 cl_out.push(result.len() as u32);
                 let after_abs = base + i as u32;
-                while oi < outer_slice.len() && outer_slice[oi] < after_abs {
+                while oi < outer.len() && outer[oi] < after_abs {
                     cl_out.push(result.len() as u32);
                     oi += 1;
                 }
@@ -233,7 +228,6 @@ pub fn cook_with_cl(
             }
             match mode {
                 CookMode::Braced => {
-                    // 其余 `\X` 在花括号内**字面**：反斜杠 + 字符原样。
                     result.push('\\');
                     i += 1;
                     let ch = s[i..].chars().next().unwrap();
@@ -241,7 +235,6 @@ pub fn cook_with_cl(
                     i += ch.len_utf8();
                 }
                 CookMode::Quoted => {
-                    // 其余转义 = canonical 解码（lexer 同一引擎）。
                     let rest: Vec<char> = s[i + 1..].chars().collect();
                     let (ch, used) = decode_backslash_chars(&rest);
                     i += 1;
@@ -253,12 +246,7 @@ pub fn cook_with_cl(
             }
             continue;
         }
-        // 引号内容的字面 CRLF 归一为 LF（词解析同律）；花括号保留原样。
-        if mode == CookMode::Quoted
-            && bytes[i] == b'\r'
-            && i + 1 < bytes.len()
-            && bytes[i + 1] == b'\n'
-        {
+        if mode == CookMode::Quoted && bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
             result.push('\n');
             i += 2;
             continue;
@@ -267,7 +255,7 @@ pub fn cook_with_cl(
         result.push(ch);
         i += ch.len_utf8();
     }
-    while oi < outer_slice.len() {
+    while oi < outer.len() {
         cl_out.push(result.len() as u32);
         oi += 1;
     }

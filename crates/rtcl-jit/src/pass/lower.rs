@@ -24,6 +24,8 @@ struct Ctx<'a> {
     idom: Vec<u32>,
     /// foreach 计数器序号（i/iters 对，local = foreach_base + 2n）。
     fcounters: u32,
+    /// (info idx, counter) — same allocation order as emission.
+    foreach_counters: Vec<(u32, u32)>,
 }
 
 fn br(target: u32, backedge: bool, fail: u32) -> L3 {
@@ -47,7 +49,6 @@ fn brif(target: u32, cond: BReg, when_zero: bool) -> L3 {
 }
 
 pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
-    FOREACH_COUNTERS.with(|m| m.borrow_mut().clear());
     let n = l2.ops.len();
     // 空单元（`proc p {}` 的体）：无 CFG 可结构化——直接出最小模块
     // （置空结果 + OK）。可达集种子会摸 edges[0]，空表越界。
@@ -56,7 +57,7 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
             L3::Instr(Instr::EpochCheck { at_entry: true }),
             L3::Instr(Instr::Const {
                 dst: Reg(0),
-                bits: crate::abi::EMPTY_HANDLE,
+                bits: EMPTY_HANDLE,
                 what: ConstWhat::Handle,
             }),
             L3::Instr(Instr::SetResult { src: Reg(0) }),
@@ -75,6 +76,7 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
         loops: Vec::new(),
         idom,
         fcounters: 0,
+        foreach_counters: Vec::new(),
     };
     // 可达集（从 0 出发沿 edges）。
     let mut work = vec![0u32];
@@ -88,28 +90,26 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
     }
     let body = seq(&mut ctx, 0, n as u32)?;
     // 单元终结：流末值 = 栈顶槽（深度是 pc 的确定函数）。
-    let final_depth = final_depth(l2, code);
+    let final_depth = l2.ops.iter().fold(0u32, |d, a| {
+        let (pops, pushes) = crate::pass::stack_effect_code(code, &a.op);
+        d - pops.min(d) + pushes
+    });
     let exit_reg = l2.max_depth; // final_depth==0 时的出口专用槽
-    let term = if final_depth > 0 {
-        L3::Instr(Instr::SetResult {
-            src: Reg(final_depth - 1),
-        })
-    } else {
-        L3::Instr(Instr::Const {
-            dst: Reg(exit_reg),
-            bits: EMPTY_HANDLE,
-            what: ConstWhat::Handle,
-        })
-    };
     let mut items = match body {
         L3::Seq(items) => items,
         other => vec![other],
     };
-    if final_depth == 0 {
-        items.push(term);
-        items.push(L3::Instr(Instr::SetResult { src: Reg(exit_reg) }));
+    if final_depth > 0 {
+        items.push(L3::Instr(Instr::SetResult {
+            src: Reg(final_depth - 1),
+        }));
     } else {
-        items.push(term);
+        items.push(L3::Instr(Instr::Const {
+            dst: Reg(exit_reg),
+            bits: EMPTY_HANDLE,
+            what: ConstWhat::Handle,
+        }));
+        items.push(L3::Instr(Instr::SetResult { src: Reg(exit_reg) }));
     }
     items.push(L3::Instr(Instr::ReturnCode {
         code: crate::abi::code::OK,
@@ -122,29 +122,6 @@ pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
     let mut labels = Vec::new();
     resolve(&mut root, &mut labels).map_err(Unsupported)?;
     Ok((root, ctx.bregs))
-}
-
-fn final_depth(l2: &L2, code: &rtcl_ir::bytecode::ByteCode) -> u32 {
-    // 与 alloc_locals 的深度表同一套 foreach 效应（Start 弹 ngroups、
-    // End 推 1——vm_exec 真语义）。通用 stack_effect 对 foreach 按
-    // (0,0)（无 ByteCode 访问不知 ngroups），单元终结 SetResult 的
-    // src 因此比 ForeachEnd dst 高 ngroups-1 格——lmap/foreach 为末
-    // 命令时返回 iters/残留值（p5 返 "3"、crash 返 "z" 实证）。
-    let mut d = 0u32;
-    for a in l2.ops.iter() {
-        let (pops, pushes) = match &a.op {
-            OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info)
-                    .map(|f| f.groups.len() as u32)
-                    .unwrap_or(0),
-                0,
-            ),
-            OpCode::ForeachEnd => (0, 1),
-            other => crate::pass::stack_effect(other),
-        };
-        d = d - pops.min(d) + pushes;
-    }
-    d
 }
 
 /// 顺序结构化 `[start, end)` 内的可达且未放置的 op。
@@ -179,7 +156,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                 let ng = ctx.l2.reads[pc as usize].len() as u16;
                 let counter = ctx.fcounters;
                 ctx.fcounters += 1;
-                FOREACH_COUNTERS.with(|m| m.borrow_mut().push((info, counter)));
+                ctx.foreach_counters.push((info, counter));
                 let (header, body) = loop_body(ctx, pc + 1, next, end)?;
                 ctx.loops.pop();
                 if (end as usize) < ctx.l2.ops.len() {
@@ -208,7 +185,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     // ForeachEnd（brk 出口与正常出口都在此汇合）。
                     L3::Instr(Instr::ForeachEnd {
                         // 槽号 = 深度-1（depth_after 是执行后的深度计数）。
-                        dst: Reg(depth_at_end(ctx, end).saturating_sub(1)),
+                        dst: Reg(ctx.l2.depth_after[end as usize].saturating_sub(1)),
                     }),
                 ]));
                 pc = end + 1;
@@ -398,13 +375,6 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
     Ok(L3::Seq(items))
 }
 
-/// pc 处（含）执行后的值栈深度——查 alloc_locals 的模拟表（重放需
-/// 复刻 ForeachStart 的 ngroups 特判，查表免重复；lmap 列表 dst 曾因
-/// 重放高估 1 槽而错位——puts 读到残留的末次迭代值）。
-fn depth_at_end(ctx: &Ctx, end: u32) -> u32 {
-    ctx.l2.depth_after[end as usize]
-}
-
 /// 循环体结构（for/foreach 共用）：cont 介于 header/brk 时 body 包
 /// Block(cont)——continue 落到 next/ForeachNext 区。
 fn loop_body(ctx: &mut Ctx, header: u32, cont: u32, brk: u32) -> Result<(u32, L3), Unsupported> {
@@ -424,27 +394,12 @@ fn loop_body(ctx: &mut Ctx, header: u32, cont: u32, brk: u32) -> Result<(u32, L3
 
 /// 该 info 的计数器序号（ForeachStart 分配序与发射序一致：按 info idx
 /// 稳定——ForeachNext 查询同表）。
-fn foreach_counter_of(_ctx: &Ctx, info: u32) -> u32 {
-    // ForeachStart 顺序处理，counter 按出现序分配；info 与 counter 的
-    // 对应存于侧表（thread_local 会破坏纯函数性——改在 run() 里收集）。
-    FOREACH_COUNTERS.with(|m| {
-        m.borrow()
-            .iter()
-            .find(|(i, _)| *i == info)
-            .map(|(_, c)| *c)
-            .unwrap_or(0)
-    })
-}
-
-thread_local! {
-    // strict lint 豁免：编译期一次性 foreach 计数器（每个 LoopEnter 站点
-    // 恰好 touch 一次，冷路径）；单线程编译器上下文无争用。
-    #[expect(
-        clippy::disallowed_types,
-        reason = "编译期一次性计数器：单线程 cold path，thread_local RefCell 为最小形态"
-    )]
-    static FOREACH_COUNTERS: std::cell::RefCell<Vec<(u32, u32)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+fn foreach_counter_of(ctx: &Ctx, info: u32) -> u32 {
+    ctx.foreach_counters
+        .iter()
+        .find(|(i, _)| *i == info)
+        .map(|(_, c)| *c)
+        .unwrap_or(0)
 }
 
 fn binop_from_op(op: &OpCode) -> Option<BinOp> {
@@ -482,16 +437,18 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             .unwrap_or(0)
     };
     let dst = || Reg(w.expect("value-producing op"));
+    let ret = |f: u32| Reg(r[f as usize]);
     let cst = |bits: i64, what: ConstWhat| Instr::Const {
         dst: dst(),
         bits,
         what,
     };
     let callsite = |cmd_id: u16, argc: u32| {
-        let (cont, brk) = match ctx.loops.last() {
-            Some(&(c, b)) => (Some(c), Some(b)),
-            None => (None, None),
-        };
+        let (cont, brk) = ctx
+            .loops
+            .last()
+            .map(|&(c, b)| (Some(c), Some(b)))
+            .unwrap_or((None, None));
         Instr::CallSite {
             dst: dst(),
             cmd_id,
@@ -519,7 +476,7 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
         OpCode::BeginCmd(k) => Instr::SetSite(*k),
         OpCode::Dup => Instr::Copy {
             dst: dst(),
-            src: Reg(r[0]),
+            src: ret(0),
         },
         OpCode::LoadVar(_) => Instr::LoadVar {
             dst: dst(),
@@ -527,7 +484,7 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             fail: fail(),
         },
         OpCode::StoreVar(_) | OpCode::StoreVarPop(_) => Instr::StoreVar {
-            src: Reg(r[0]),
+            src: ret(0),
             var: var(ctx, pc),
             keep: matches!(op, OpCode::StoreVar(_)),
             fail: fail(),
@@ -544,26 +501,21 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             srcs: r.iter().map(|x| Reg(*x)).collect(),
             fail: 0,
         },
-        OpCode::ForeachCollect => Instr::ForeachCollect { src: Reg(r[0]) },
+        OpCode::ForeachCollect => Instr::ForeachCollect { src: ret(0) },
         OpCode::ForeachEnd => Instr::ForeachEnd { dst: dst() },
-        OpCode::EvalScript | OpCode::EvalExpr | OpCode::EvalExprCond => {
-            if matches!(op, OpCode::EvalScript) {
-                Instr::EvalScript {
-                    dst: dst(),
-                    src: Reg(r[0]),
-                    fail: fail(),
-                }
-            } else {
-                Instr::EvalExpr {
-                    dst: dst(),
-                    src: Reg(r[0]),
-                    fail: fail(),
-                }
-            }
-        }
+        OpCode::EvalScript => Instr::EvalScript {
+            dst: dst(),
+            src: ret(0),
+            fail: fail(),
+        },
+        OpCode::EvalExpr | OpCode::EvalExprCond => Instr::EvalExpr {
+            dst: dst(),
+            src: ret(0),
+            fail: fail(),
+        },
         OpCode::LappendVar(_) => Instr::LappendVar {
             dst: dst(),
-            src: Reg(r[0]),
+            src: ret(0),
             var: var(ctx, pc),
             fail: fail(),
         },
@@ -579,15 +531,15 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             Instr::Cmp {
                 cc,
                 dst: dst(),
-                a: Reg(r[0]),
-                b: Reg(r[1]),
+                a: ret(0),
+                b: ret(1),
                 fail: fail(),
             }
         }
         OpCode::Neg | OpCode::Not | OpCode::BitNot => Instr::Unary {
             kind: binop_from_op(op).unwrap(),
             dst: dst(),
-            a: Reg(r[0]),
+            a: ret(0),
             fail: fail(),
         },
         OpCode::Exit(c) => Instr::Exit { code: *c },
@@ -598,8 +550,8 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             Instr::Arith {
                 kind,
                 dst: dst(),
-                a: Reg(r[0]),
-                b: Reg(r[1]),
+                a: ret(0),
+                b: ret(1),
                 fail: fail(),
             }
         }
@@ -626,88 +578,56 @@ fn backedge_fail(ctx: &Ctx, pc: u32, t: u32) -> u32 {
 /// 超时的根因）；位图同算法快 ~64×。
 fn post_dominate(l2: &L2, n: u32) -> Vec<u32> {
     let total = n as usize + 1;
-    let words = (total + 63) / 64;
-    let set_bit = |w: &mut [u64], i: usize| w[i >> 6] |= 1u64 << (i & 63);
-    // 末字填充位（≥total）一律清零：位迭代/idom 索引不越界。
-    let pad_mask = if total % 64 == 0 {
-        u64::MAX
-    } else {
-        (1u64 << (total % 64)) - 1
-    };
-    // 初值：每点 = 全集（含自身；逆向图根 n 除外——只含自己）。
-    let mut dom: Vec<Vec<u64>> = vec![vec![u64::MAX; words]; total];
-    for row in dom.iter_mut() {
-        row[words - 1] &= pad_mask;
+    let words = total.div_ceil(64);
+    let mut dom = vec![vec![u64::MAX; words]; total];
+    if total % 64 != 0 {
+        let pad = (1u64 << (total % 64)) - 1;
+        for row in &mut dom {
+            row[words - 1] = pad;
+        }
     }
-    for w in dom[n as usize].iter_mut() {
-        *w = 0;
-    }
-    set_bit(&mut dom[n as usize], n as usize);
-    let mut changed = true;
-    while changed {
-        changed = false;
+    dom[n as usize].fill(0);
+    dom[n as usize][n as usize >> 6] = 1u64 << (n & 63);
+    loop {
+        let mut changed = false;
         for v in 0..total {
             if v == n as usize {
                 continue;
             }
-            // 逆向图中 v 的前驱 = 正向的后继（edges[v]；终端连虚拟出口）。
-            let mut inter = vec![u64::MAX; words];
             let succ: Vec<usize> = l2.edges[v]
                 .iter()
                 .map(|&p| p as usize)
                 .filter(|&p| p < total)
                 .collect();
-            let src = if succ.is_empty() {
-                n as usize
-            } else {
-                usize::MAX
-            };
-            let mut any = false;
-            if src != usize::MAX {
-                for (d, s) in inter.iter_mut().zip(&dom[src]) {
-                    *d &= s;
+            let mut inter = vec![u64::MAX; words];
+            if succ.is_empty() {
+                for (d, s) in inter.iter_mut().zip(&dom[n as usize]) {
+                    *d &= *s;
                 }
-                any = true;
             } else {
                 for p in succ {
                     for (d, s) in inter.iter_mut().zip(&dom[p]) {
-                        *d &= s;
+                        *d &= *s;
                     }
-                    any = true;
                 }
             }
-            if !any {
-                continue;
-            }
-            set_bit(&mut inter, v);
+            inter[v >> 6] |= 1u64 << (v & 63);
             if inter != dom[v] {
                 dom[v] = inter;
                 changed = true;
             }
         }
+        if !changed {
+            break;
+        }
     }
-    // idom(v) = dom(v)\{v} 中 |dom| 最大者（并列取最大 pc——BTreeSet
-    // 升伟迭代 + max_by_key 的末位决胜同款）。
-    let popcnt = |s: &[u64]| -> u32 { s.iter().map(|w| w.count_ones()).sum() };
+    let pop = |s: &[u64]| -> u32 { s.iter().map(|w| w.count_ones()).sum() };
     let mut idom = vec![u32::MAX; total];
     for v in 0..total {
-        let mut best: Option<(u32, usize)> = None; // (popcount, node)
-        for w in 0..words {
-            let mut bits = dom[v][w];
-            while bits != 0 {
-                let b = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let c = w * 64 + b;
-                if c == v {
-                    continue;
-                }
-                let pc = popcnt(&dom[c]);
-                // >=：并列时后（更大 pc）胜——与 BTreeSet 版决胜一致。
-                if best.is_none() || pc >= best.unwrap().0 {
-                    best = Some((pc, c));
-                }
-            }
-        }
+        let best = (0..total)
+            .filter(|&c| c != v && (dom[v][c >> 6] >> (c & 63)) & 1 == 1)
+            .map(|c| (pop(&dom[c]), c))
+            .max_by_key(|&(pc, c)| (pc, c));
         if let Some((_, c)) = best {
             idom[v] = c as u32;
         }
@@ -777,18 +697,14 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
         }) => {
             // 目标 pc → 分支深度（调用现场到目标循环标签）。解析失败
             // （目标不是祖先标签）= 出口深度 None → return 码路径。
-            *brk_depth = brk.and_then(|t| resolve_target_opt(labels, t));
-            *cont_depth = cont.and_then(|t| resolve_target_opt(labels, t));
+            *brk_depth = brk.and_then(|t| label_depth(labels, t));
+            *cont_depth = cont.and_then(|t| label_depth(labels, t));
             // kind-5 逃逸：ESC_UNIT（或解析失败）恒 None = 单元返回。
             *esc_depth = esc
                 .filter(|t| *t != crate::ir::ESC_UNIT)
-                .and_then(|t| resolve_target_opt(labels, t));
+                .and_then(|t| label_depth(labels, t));
         }
         L3::Instr(_) => {}
     }
     Ok(())
-}
-
-fn resolve_target_opt(labels: &[Label], t: u32) -> Option<u32> {
-    label_depth(labels, t)
 }

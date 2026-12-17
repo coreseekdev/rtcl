@@ -1,0 +1,35 @@
+run	ttk::style configure TButton -background red -foreground white
+eq	ttk::style lookup TButton -background	red
+eq	ttk::style lookup TButton -missing fallback	fallback
+run	ttk::style map TButton -background {active blue}
+eq	ttk::style configure TButton -background	red
+eq	ttk::style map TButton -background	active blue
+eq	ttk::style theme use	default
+# Tk's theme set, in its own order.
+eq	ttk::style theme names	clam alt default classic
+# Per-theme scoping: a value configured in one theme doesn't leak
+# into another, and the builtins answer lookups unconfigured.
+run	ttk::style theme use clam
+eq	ttk::style lookup TButton -padding	5
+run	ttk::style configure TButton -padding {6 4}
+eq	ttk::style lookup TButton -padding	6 4
+run	ttk::style theme use default
+eq	ttk::style lookup TButton -padding	3 3
+err	ttk::style theme use nosuch
+run	ttk::style theme use clam
+eq	ttk::style theme current	clam
+run	ttk::style layout TButton {Button.border Button.focus}
+eq	ttk::style layout TButton	Button.border -sticky nswe Button.focus -sticky nswe
+run	ttk::style element create MyInd -type image
+eq	ttk::style element names My*	MyInd
+run	button .b
+run	grab set .b
+eq	grab status .b	local
+eq	grab current	.b
+run	grab set -global .b
+eq	grab status .b	global
+run	grab release .b
+eq	grab current	
+run	ttk::button .tb -text T; button .plain -text P
+call	style_value	.tb	-background	red
+call	style_value	.plain	-background	-

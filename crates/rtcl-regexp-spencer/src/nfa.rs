@@ -70,28 +70,22 @@ impl Builder {
         id
     }
 
+    fn add_trans(&mut self, t: Trans) -> usize {
+        let st = self.new_state();
+        self.states[st].trans.push(t);
+        st
+    }
+
     /// 把 `node` 编译成 "entry state → next" 的片段，返回 entry。
     fn compile(&mut self, node: &Node, next: usize) -> Result<usize, Error> {
         match &node.kind {
             NodeKind::Empty => Ok(next),
-            NodeKind::Char(c) => {
-                let st = self.new_state();
-                self.states[st].trans.push(Trans::Char(
-                    CharSet::from_char(char::from_u32(*c).unwrap_or('\u{FFFD}')),
-                    next,
-                ));
-                Ok(st)
-            }
-            NodeKind::Class(set) => {
-                let st = self.new_state();
-                self.states[st].trans.push(Trans::Char(set.clone(), next));
-                Ok(st)
-            }
-            NodeKind::Assert(k) => {
-                let st = self.new_state();
-                self.states[st].trans.push(Trans::Assert(*k, next));
-                Ok(st)
-            }
+            NodeKind::Char(c) => Ok(self.add_trans(Trans::Char(
+                CharSet::from_char(char::from_u32(*c).unwrap_or('\u{FFFD}')),
+                next,
+            ))),
+            NodeKind::Class(set) => Ok(self.add_trans(Trans::Char(set.clone(), next))),
+            NodeKind::Assert(k) => Ok(self.add_trans(Trans::Assert(*k, next))),
             NodeKind::Concat(parts) => {
                 let mut cur = next;
                 for p in parts.iter().rev() {
@@ -113,13 +107,11 @@ impl Builder {
                 let sub = compile(node, self.icase)?;
                 let idx = self.lacons.len();
                 self.lacons.push(sub);
-                let st = self.new_state();
-                self.states[st].trans.push(Trans::Lacon {
+                Ok(self.add_trans(Trans::Lacon {
                     negative: *negative,
                     prog: idx,
                     to: next,
-                });
-                Ok(st)
+                }))
             }
             // 回引是非正则构造：NFA 只建 epsilon 占位；实际执行由
             // Searcher 检测 has_backref 后路由 backtrack.rs。
@@ -400,23 +392,7 @@ fn nullable_eps(states: &[State], start: usize, accept: usize) -> bool {
 
 /// 纯字面（Concat/Capture 里全是 Char）→ 可走子串搜索。
 fn pure_literal(node: &Node) -> Option<Vec<char>> {
-    fn walk(n: &Node, out: &mut Vec<char>) -> bool {
-        match &n.kind {
-            NodeKind::Char(c) => {
-                out.push(char::from_u32(*c).unwrap_or('\u{FFFD}'));
-                true
-            }
-            NodeKind::Capture { node, .. } => walk(node, out),
-            NodeKind::Concat(parts) => parts.iter().all(|p| walk(p, out)),
-            _ => false,
-        }
-    }
-    let mut out = Vec::new();
-    if walk(node, &mut out) {
-        Some(out)
-    } else {
-        None
-    }
+    pure_literal_of(node).map(|s| s.chars().collect())
 }
 
 /// 最大捕获组编号。

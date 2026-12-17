@@ -1,0 +1,12 @@
+run	frame .f; entry .f.a; entry .f.b; focus .f.b; bindtags .f.a
+eq	focus	.f.b
+call	focused_true	.f.b
+eq	lindex [bindtags .f.a] 1	Entry
+eq	tk_focusNext .f.a	.f.b
+eq	tk_focusPrev .f.a	.f.b
+run	bindtags .f.a {.f.a Entry all}
+eq	bindtags .f.a	.f.a Entry all
+run	font create Title -family {DejaVu Sans} -size 20 -weight bold; option add *Entry.background red
+eq	font actual Title -size	20
+eq	option get .e background Entry	red
+eq	font measure Title abc	36

@@ -17,6 +17,10 @@ fn invalid(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::InvalidOp)
 }
 
+fn usage(name: &'static str) -> Error {
+    Error::wrong_args_with_usage(name, 1, 0, crate::interp::registry::usage(name))
+}
+
 // ── Public entry points ────────────────────────────────────────
 
 /// `json` ensemble — dispatches to `decode` / `encode`.
@@ -58,12 +62,7 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         i += 1;
     }
     if i >= args.len() {
-        return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::decode",
-            1,
-            0,
-            crate::interp::registry::usage("::rtcl::json::decode"),
-        ));
+        return Err(usage("::rtcl::json::decode"));
     }
     let json_str = args[i].as_str();
     if json_str.is_empty() {
@@ -85,12 +84,7 @@ pub fn cmd_json_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_json_encode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let start = usize::from(args.get(1).is_some_and(|v| v.as_str() == "encode")) + 1;
     if args.len() <= start {
-        return Err(Error::wrong_args_with_usage(
-            "::rtcl::json::encode",
-            1,
-            0,
-            crate::interp::registry::usage("::rtcl::json::encode"),
-        ));
+        return Err(usage("::rtcl::json::encode"));
     }
     let schema_str = args.get(start + 1).map_or("str", |v| v.as_str());
     let schema = parse_schema(schema_str)?;
@@ -113,6 +107,7 @@ const MAX_JSON_DEPTH: usize = 1000;
 type Parsed = (Value, String);
 
 struct JsonParser<'a> {
+    text: &'a str,
     input: &'a [u8],
     pos: usize,
     build_schema: bool,
@@ -120,9 +115,10 @@ struct JsonParser<'a> {
 }
 
 impl<'a> JsonParser<'a> {
-    fn new(s: &'a str, build_schema: bool) -> Self {
+    fn new(text: &'a str, build_schema: bool) -> Self {
         JsonParser {
-            input: s.as_bytes(),
+            text,
+            input: text.as_bytes(),
             pos: 0,
             build_schema,
             depth: 0,
@@ -132,14 +128,14 @@ impl<'a> JsonParser<'a> {
     /// One level of array/object nesting.
     fn nested(&mut self, f: impl FnOnce(&mut Self) -> Result<Parsed>) -> Result<Parsed> {
         self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            self.depth -= 1;
-            return Err(invalid(format!(
+        let r = if self.depth > MAX_JSON_DEPTH {
+            Err(invalid(format!(
                 "invalid JSON string: nested more than {} levels",
                 MAX_JSON_DEPTH
-            )));
-        }
-        let r = f(self);
+            )))
+        } else {
+            f(self)
+        };
         self.depth -= 1;
         r
     }
@@ -149,6 +145,14 @@ impl<'a> JsonParser<'a> {
     fn schema(&self, s: &str) -> String {
         if self.build_schema {
             s.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    fn schema_list(&self, head: &str, parts: &[String], braces: bool) -> String {
+        if self.build_schema {
+            join_schema(head, parts, braces)
         } else {
             String::new()
         }
@@ -166,7 +170,6 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_root(&mut self, null_val: &str, index_mode: bool) -> Result<Parsed> {
-        self.skip_ws();
         match self.peek() {
             Some(b'{') => self.parse_object(null_val, index_mode),
             Some(b'[') => self.parse_array(null_val, index_mode),
@@ -176,7 +179,6 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_value(&mut self, null_val: &str, index_mode: bool) -> Result<Parsed> {
-        self.skip_ws();
         match self.peek() {
             Some(b'{') => self.nested(|p| p.parse_object(null_val, index_mode)),
             Some(b'[') => self.nested(|p| p.parse_array(null_val, index_mode)),
@@ -224,34 +226,25 @@ impl<'a> JsonParser<'a> {
     fn parse_object(&mut self, null_val: &str, index_mode: bool) -> Result<Parsed> {
         self.expect(b'{')?;
         let mut entries = DictMap::ordered();
-        let mut schema_parts: Vec<String> = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
             return Ok((Value::from_dict_cached(entries), self.schema("obj")));
         }
         loop {
-            self.skip_ws();
             let key = self.parse_string()?;
             self.expect(b':')?;
             let (val, val_schema) = self.parse_value(null_val, index_mode)?;
             if self.build_schema {
-                schema_parts.push(key.clone());
-                schema_parts.push(val_schema);
+                parts.push(key.clone());
+                parts.push(val_schema);
             }
             entries.insert(key, val);
             if !self.next_sep(b'}')? {
                 break;
             }
         }
-        let schema = if !self.build_schema {
-            String::new()
-        } else {
-            let mut s = String::from("obj");
-            for part in &schema_parts {
-                push_schema_part(&mut s, part, true);
-            }
-            s
-        };
+        let schema = self.schema_list("obj", &parts, true);
         Ok((Value::from_dict_cached(entries), schema))
     }
 
@@ -261,14 +254,12 @@ impl<'a> JsonParser<'a> {
         let mut schemas: Vec<String> = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
-            return if index_mode {
-                Ok((
-                    Value::from_dict_cached(DictMap::ordered()),
-                    self.schema("list"),
-                ))
+            let empty = if index_mode {
+                Value::from_dict_cached(DictMap::ordered())
             } else {
-                Ok((Value::from_list_cached(vec![]), self.schema("list")))
+                Value::from_list_cached(vec![])
             };
+            return Ok((empty, self.schema("list")));
         }
         loop {
             let (val, val_schema) = self.parse_value(null_val, index_mode)?;
@@ -280,27 +271,19 @@ impl<'a> JsonParser<'a> {
                 break;
             }
         }
-        // Determine schema (only when requested)
         let schema = if !self.build_schema {
             String::new()
-        } else if schemas.is_empty() {
-            "list".to_string()
-        } else {
-            let first = &schemas[0];
-            let all_same = schemas.iter().all(|s| s == first);
-            if all_same
-                && !first.starts_with("obj")
-                && !first.starts_with("list")
-                && !first.starts_with("mixed")
-            {
-                format!("list {}", first)
+        } else if let Some(first) = schemas.first() {
+            let plain = !["obj", "list", "mixed"]
+                .iter()
+                .any(|p| first.starts_with(p));
+            if plain && schemas.iter().all(|s| s == first) {
+                format!("list {first}")
             } else {
-                let mut s = String::from("mixed");
-                for sch in &schemas {
-                    push_schema_part(&mut s, sch, false);
-                }
-                s
+                join_schema("mixed", &schemas, false)
             }
+        } else {
+            "list".to_string()
         };
         if index_mode {
             let dict = DictMap::from_iter_with_order(
@@ -317,40 +300,24 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_string(&mut self) -> Result<String> {
-        self.skip_ws();
         self.expect(b'"')?;
         let mut s = String::new();
         loop {
-            let Some(&b) = self.input.get(self.pos) else {
+            let Some(ch) = self.text.get(self.pos..).and_then(|r| r.chars().next()) else {
                 return Err(invalid("truncated JSON string"));
             };
-            match b {
-                b'"' => {
+            match ch {
+                '"' => {
                     self.pos += 1;
                     return Ok(s);
                 }
-                b'\\' => {
+                '\\' => {
                     self.pos += 1;
                     self.parse_escape(&mut s)?;
                 }
-                _ if b < 0x80 => {
-                    s.push(b as char);
-                    self.pos += 1;
-                }
-                _ => {
-                    // UTF-8 passthrough — handle multi-byte sequences correctly
-                    let seq_len = match b {
-                        0xC0..=0xDF => 2,
-                        0xE0..=0xEF => 3,
-                        0xF0..=0xF7 => 4,
-                        _ => 1,
-                    };
-                    let end = (self.pos + seq_len).min(self.input.len());
-                    match std::str::from_utf8(&self.input[self.pos..end]) {
-                        Ok(ch) => s.push_str(ch),
-                        Err(_) => return Err(invalid("invalid UTF-8 in JSON string")),
-                    }
-                    self.pos = end;
+                c => {
+                    s.push(c);
+                    self.pos += c.len_utf8();
                 }
             }
         }
@@ -361,18 +328,20 @@ impl<'a> JsonParser<'a> {
             return Err(invalid("truncated JSON string"));
         };
         self.pos += 1;
-        match c {
-            b'"' => out.push('"'),
-            b'\\' => out.push('\\'),
-            b'/' => out.push('/'),
-            b'b' => out.push('\u{08}'),
-            b'f' => out.push('\u{0C}'),
-            b'n' => out.push('\n'),
-            b'r' => out.push('\r'),
-            b't' => out.push('\t'),
+        let mapped = match c {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{08}',
+            b'f' => '\u{0C}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
             b'u' => {
                 let cp = self.parse_hex4()?;
-                let scalar = if (0xD800..=0xDBFF).contains(&cp) {
+                let scalar = if (0xDC00..=0xDFFF).contains(&cp) {
+                    return Err(invalid(format!("lone low surrogate \\u{:04X}", cp)));
+                } else if (0xD800..=0xDBFF).contains(&cp) {
                     if self.input.get(self.pos..self.pos + 2) != Some(&b"\\u"[..]) {
                         return Err(invalid(format!("lone high surrogate \\u{:04X}", cp)));
                     }
@@ -385,34 +354,29 @@ impl<'a> JsonParser<'a> {
                         )));
                     }
                     0x10000 + ((cp as u32 - 0xD800) << 10) + (low as u32 - 0xDC00)
-                } else if (0xDC00..=0xDFFF).contains(&cp) {
-                    return Err(invalid(format!("lone low surrogate \\u{:04X}", cp)));
                 } else {
                     cp as u32
                 };
-                let ch = char::from_u32(scalar).ok_or_else(|| {
-                    invalid(format!("invalid unicode codepoint U+{:04X}", scalar))
-                })?;
-                out.push(ch);
+                char::from_u32(scalar)
+                    .ok_or_else(|| invalid(format!("invalid unicode codepoint U+{:04X}", scalar)))?
             }
             c => {
                 out.push('\\');
-                out.push(c as char);
+                c as char
             }
-        }
+        };
+        out.push(mapped);
         Ok(())
     }
 
     fn parse_hex4(&mut self) -> Result<u16> {
-        if self.pos + 4 > self.input.len() {
+        let Some(hex) = self.input.get(self.pos..self.pos + 4) else {
             return Err(invalid("truncated unicode escape"));
-        }
-        let hex_str = std::str::from_utf8(&self.input[self.pos..self.pos + 4])
-            .map_err(|_| invalid("invalid unicode escape"))?;
-        let val = u16::from_str_radix(hex_str, 16)
-            .map_err(|_| invalid(format!("invalid unicode escape: \\u{}", hex_str)))?;
+        };
+        let hex = std::str::from_utf8(hex).map_err(|_| invalid("invalid unicode escape"))?;
         self.pos += 4;
-        Ok(val)
+        u16::from_str_radix(hex, 16)
+            .map_err(|_| invalid(format!("invalid unicode escape: \\u{hex}")))
     }
 
     fn skip_digits(&mut self) {
@@ -484,6 +448,15 @@ fn push_schema_part(out: &mut String, word: &str, braces_in_word: bool) {
     }
 }
 
+/// `head` followed by space-separated schema parts.
+fn join_schema(head: &str, parts: &[String], braces_in_word: bool) -> String {
+    let mut out = String::from(head);
+    for part in parts {
+        push_schema_part(&mut out, part, braces_in_word);
+    }
+    out
+}
+
 /// Schema types for encoding.
 #[derive(Debug, Clone)]
 enum Schema {
@@ -514,56 +487,49 @@ fn parse_schema_at(s: &str, depth: usize) -> Result<Schema> {
         return Ok(Schema::Str);
     }
     let (keyword, rest) = split_first_word(s);
-    match keyword {
-        "obj" => Ok(Schema::Obj(parse_schema_fields(rest, depth)?)),
-        "list" if rest.is_empty() => Ok(Schema::List(Box::new(Schema::Str))),
-        "list" => Ok(Schema::List(Box::new(parse_schema_at(rest, depth + 1)?))),
-        // Siblings, not nesting: each part restarts at the same depth.
-        "mixed" => Ok(Schema::Mixed(
+    Ok(match keyword {
+        "obj" => Schema::Obj(parse_schema_fields(rest, depth)?),
+        "list" => Schema::List(Box::new(if rest.is_empty() {
+            Schema::Str
+        } else {
+            parse_schema_at(rest, depth + 1)?
+        })),
+        "mixed" => Schema::Mixed(
             split_tcl_words(rest)
                 .iter()
                 .map(|p| parse_schema_at(p, depth))
                 .collect::<Result<Vec<_>>>()?,
-        )),
-        "num" => Ok(Schema::Num),
-        "bool" => Ok(Schema::Bool),
-        _ => Ok(Schema::Str),
-    }
+        ),
+        "num" => Schema::Num,
+        "bool" => Schema::Bool,
+        _ => Schema::Str,
+    })
 }
 
 fn parse_schema_fields(s: &str, depth: usize) -> Result<Vec<(String, Schema)>> {
-    let words = split_tcl_words(s);
-    let mut fields = Vec::new();
-    let mut i = 0;
-    while i + 1 < words.len() {
-        let schema = parse_schema_at(&words[i + 1], depth)?;
-        fields.push((words[i].clone(), schema));
-        i += 2;
-    }
-    Ok(fields)
+    split_tcl_words(s)
+        .chunks_exact(2)
+        .map(|w| Ok((w[0].clone(), parse_schema_at(&w[1], depth)?)))
+        .collect()
 }
 
 /// Split a string into first word and remainder.
 fn split_first_word(s: &str) -> (&str, &str) {
     let s = s.trim();
-    match s.find(|c: char| c.is_whitespace()) {
-        Some(pos) => (&s[..pos], s[pos..].trim_start()),
-        None => (s, ""),
-    }
+    s.find(|c: char| c.is_whitespace())
+        .map_or((s, ""), |pos| (&s[..pos], s[pos..].trim_start()))
 }
 
 /// Split a string into Tcl-like words (respecting braces).
 fn split_tcl_words(s: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut chars = s.chars().peekable();
-    while let Some(&c) = chars.peek() {
+    while let Some(c) = chars.next() {
         if c.is_whitespace() {
-            chars.next();
             continue;
         }
         let mut word = String::new();
         if c == '{' {
-            chars.next();
             let mut depth = 1;
             for c in chars.by_ref() {
                 match c {
@@ -580,6 +546,7 @@ fn split_tcl_words(s: &str) -> Vec<String> {
                 }
             }
         } else {
+            word.push(c);
             while let Some(&c) = chars.peek() {
                 if c.is_whitespace() {
                     break;
@@ -655,22 +622,17 @@ fn encode_object(value: &Value, fields: &[(String, Schema)], buf: &mut String) -
     let mut sorted_keys: Vec<&String> = dict.keys().collect();
     sorted_keys.sort_unstable();
     // Build field lookup for named schemas
-    let mut field_map = crate::interp::varmap::FxHashedMap::default();
-    let mut wildcard_schema: Option<&Schema> = None;
-    for (name, schema) in fields {
-        if name == "*" {
-            wildcard_schema = Some(schema);
-        } else {
-            field_map.insert(name.as_str(), schema);
-        }
-    }
+    let field_map: crate::interp::varmap::FxHashedMap<&str, &Schema> = fields
+        .iter()
+        .filter(|(name, _)| name != "*")
+        .map(|(name, schema)| (name.as_str(), schema))
+        .collect();
+    let wildcard_schema = fields.iter().find(|(name, _)| name == "*").map(|(_, s)| s);
     buf.push('{');
-    let mut first = true;
-    for key in &sorted_keys {
-        if !first {
+    for (i, key) in sorted_keys.iter().enumerate() {
+        if i > 0 {
             buf.push_str(", ");
         }
-        first = false;
         encode_string(key, buf);
         buf.push_str(": ");
         if let Some(val) = dict.get(key) {
@@ -762,53 +724,36 @@ mod tests {
         )* };
     }
 
+    macro_rules! dec_contains_tests {
+        ($($name:ident: $opts:expr, $json:expr => $script:expr => [$($needle:expr),* $(,)?];)*) => { $(
+            #[test]
+            fn $name() {
+                let mut i = Interp::new();
+                let r = decode_opts(&mut i, $opts, $json).unwrap();
+                i.set_var("r", r).unwrap();
+                let got = ev(&mut i, $script);
+                $(assert!(got.contains($needle), "got: {got}");)*
+            }
+        )* };
+    }
+
+    macro_rules! dec_err_list_tests {
+        ($($name:ident: [$($json:expr),* $(,)?];)*) => { $(
+            #[test]
+            fn $name() {
+                $(assert!(decode(&mut Interp::new(), $json).is_err(), "json: {}", $json);)*
+            }
+        )* };
+    }
+
     include!("data/json_test_cases.txt");
-
-    #[test]
-    fn test_decode_schema_mode() {
-        let mut i = Interp::new();
-        let r = decode_opts(&mut i, "-schema", r#"{"a":1,"b":"hello"}"#).unwrap();
-        i.set_var("result", r).unwrap();
-        let schema = ev(&mut i, "lindex $result 1");
-        assert!(
-            schema.contains("obj"),
-            "schema should contain 'obj': {}",
-            schema
-        );
+    dec_contains_tests! {
+        test_decode_schema_mode: "-schema", r#"{"a":1,"b":"hello"}"# => "lindex $r 1" => ["obj"];
+        test_roundtrip_object: "", r#"{"name":"test","count":42}"# => r#"::rtcl::json::encode $r {obj count num name str}"# => [r#""count": 42"#, r#""name": "test""#];
+        test_roundtrip_with_schema: "-schema", r#"{"x":1,"y":"hello"}"# => "set data [lindex $r 0]; set schema [lindex $r 1]; ::rtcl::json::encode $data $schema" => [r#""x": 1"#, r#""y": "hello""#];
     }
-
-    #[test]
-    fn test_decode_lone_surrogate_error() {
-        for json in [
-            r#"{"x":"\uD83D"}"#,
-            r#"{"x":"\uDE00"}"#,
-            r#"{"x":"\uD83D\u0041"}"#,
-        ] {
-            assert!(decode(&mut Interp::new(), json).is_err(), "json: {json}");
-        }
-    }
-
-    #[test]
-    fn test_roundtrip_object() {
-        let mut i = Interp::new();
-        let d = decode(&mut i, r#"{"name":"test","count":42}"#).unwrap();
-        i.set_var("d", d).unwrap();
-        let encoded = ev(
-            &mut i,
-            r#"::rtcl::json::encode $d {obj count num name str}"#,
-        );
-        assert!(encoded.contains(r#""count": 42"#));
-        assert!(encoded.contains(r#""name": "test""#));
-    }
-
-    #[test]
-    fn test_roundtrip_with_schema() {
-        let mut i = Interp::new();
-        let r = decode_opts(&mut i, "-schema", r#"{"x":1,"y":"hello"}"#).unwrap();
-        i.set_var("result", r).unwrap();
-        let encoded = ev(&mut i, "set data [lindex $result 0]; set schema [lindex $result 1]; ::rtcl::json::encode $data $schema");
-        assert!(encoded.contains(r#""x": 1"#));
-        assert!(encoded.contains(r#""y": "hello""#));
+    dec_err_list_tests! {
+        test_decode_lone_surrogate_error: [r#"{"x":"\uD83D"}"#, r#"{"x":"\uDE00"}"#, r#"{"x":"\uD83D\u0041"}"#];
     }
 
     #[test]

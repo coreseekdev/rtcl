@@ -19,9 +19,10 @@
 use super::clock::{
     clock_gregorian_era_year_day, clock_is_greg_leap, clock_jd_from_monthday,
     clock_jd_from_weekday, clock_lookup_last_transition, clock_month_day,
-    clock_weekday_on_or_before, clock_year_week_day, LocaleData, TzRes, TzRows,
+    clock_weekday_on_or_before, clock_year_week_day, is_leap, LocaleData, TzRes, TzRows,
+    DAYS_IN_PRIOR_MONTHS, GREGORIAN_CHANGE_JDN, JDAY_1_JAN_1_CE_GREGORIAN, JDAY_1_JAN_1_CE_JULIAN,
+    JDN_POSIX_EPOCH, ONE_YEAR, SECONDS_PER_DAY,
 };
-use super::clock::{GREGORIAN_CHANGE_JDN, JDN_POSIX_EPOCH, SECONDS_PER_DAY};
 use crate::error::Error;
 use crate::interp::commands::clock::{ClockConfig, ClockDateFields};
 use crate::interp::Interp;
@@ -29,9 +30,6 @@ use crate::value::Value;
 
 // ── 常量（tclDate.h/tclClock.c）──────────────────────────────
 
-pub(crate) const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
-pub(crate) const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
-pub(crate) const ONE_YEAR: i64 = 365;
 /// TCL_MIN_SECONDS / TCL_MAX_SECONDS（tclDate.h）。
 pub(crate) const TCL_MIN_SECONDS: i64 = -0x00F0000000000000;
 pub(crate) const TCL_MAX_SECONDS: i64 = 0x00F0000000000000;
@@ -104,16 +102,6 @@ pub(crate) enum RelPtr {
     Month,
 }
 
-/// hath / daysInPriorMonths（tclClock.c:32-38）。
-const HATH: [[i64; 12]; 2] = [
-    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
-    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
-];
-const DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
-    [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
-    [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
-];
-
 // ── DateInfo（tclDate.h DateInfo 对位）───────────────────────
 
 #[derive(Default)]
@@ -167,10 +155,23 @@ impl DateInfo {
             Err(())
         }
     }
-}
 
-fn year_is_leap(y: i64) -> bool {
-    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    fn set_tz(&mut self, timezone: i64, dst_mode: DstMode) {
+        self.timezone = timezone;
+        self.dst_mode = dst_mode;
+    }
+
+    fn set_month_ordinal(&mut self, incr: i64, ordinal: i64) {
+        self.month_ordinal_incr = incr;
+        self.month_ordinal = ordinal;
+    }
+
+    fn set_rel_target(&mut self, pointer: RelPtr, relconv: bool) {
+        self.rel_pointer = pointer;
+        if relconv {
+            self.flags |= CLF_RELCONV;
+        }
+    }
 }
 
 fn set_ymd(info: &mut DateInfo, y: i64, m: i64, d: i64) {
@@ -188,6 +189,19 @@ fn set_hms(info: &mut DateInfo, h: i32, mi: i32, s: i64) {
     info.date.hour = h;
     info.date.minutes = mi;
     info.date.second_of_min = s;
+}
+
+fn set_hms_compact(info: &mut DateInfo, v: i64) {
+    set_hms(
+        info,
+        (v / 10000) as i32,
+        ((v % 10000) / 100) as i32,
+        v % 100,
+    );
+}
+
+fn set_hms_short(info: &mut DateInfo, v: i64) {
+    set_hms(info, (v / 100) as i32, (v % 100) as i32, 0);
 }
 
 fn set_compact_ymd(info: &mut DateInfo, v: i64) {
@@ -399,36 +413,24 @@ fn lookup_word(word: &str) -> (i32, i64) {
     } else if let Some(r) = lookup_exact(&tables.month_day, &bp) {
         return r;
     }
-    if let Some(r) =
-        lookup_exact(&tables.timezone, &bp).or_else(|| lookup_exact(&tables.units, &bp))
-    {
-        return r;
-    }
-    // 剥复数 s 再试单位表（剥形**沿用**——"this" → "thi" 落 OtherTable
-    // 不中 → tID，oracle 同形）。
-    if bp.len() > 1 && bp.last() == Some(&b's') {
+    let mut hit = lookup_exact(&tables.timezone, &bp).or_else(|| lookup_exact(&tables.units, &bp));
+    if hit.is_none() && bp.len() > 1 && bp.last() == Some(&b's') {
         bp.pop();
-        if let Some(r) = lookup_exact(&tables.units, &bp) {
-            return r;
+        hit = lookup_exact(&tables.units, &bp);
+    }
+    if hit.is_none() {
+        hit = lookup_exact(&tables.other, &bp);
+    }
+    if hit.is_none() && bp.len() == 1 && bp[0] < 0x80 && is_alpha(bp[0]) {
+        hit = lookup_exact(&tables.military, &bp);
+    }
+    if hit.is_none() {
+        let stripped: Vec<u8> = bp.iter().copied().filter(|&c| c != b'.').collect();
+        if stripped.len() != bp.len() {
+            hit = lookup_exact(&tables.timezone, &stripped);
         }
     }
-    if let Some(r) = lookup_exact(&tables.other, &bp) {
-        return r;
-    }
-    // 军事时区（单字母字母表——剥形后长度 1 亦可）。
-    if bp.len() == 1 && bp[0] < 0x80 && is_alpha(bp[0]) {
-        if let Some(r) = lookup_exact(&tables.military, &bp) {
-            return r;
-        }
-    }
-    // 剥句点再试时区表。
-    let stripped: Vec<u8> = bp.iter().copied().filter(|&c| c != b'.').collect();
-    if stripped.len() != bp.len() {
-        if let Some(r) = lookup_exact(&tables.timezone, &stripped) {
-            return r;
-        }
-    }
-    (T_ID, 0)
+    hit.unwrap_or((T_ID, 0))
 }
 
 /// TclDatelex 一枚举。列号语义照抄 C：first_column = lexer 进入位
@@ -449,7 +451,7 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
         }
     };
     'outer: loop {
-        if at(cur) != 0 && is_space_c(at(cur)) {
+        if is_space_c(at(cur)) {
             while is_space_c(at(cur)) {
                 cur += 1;
             }
@@ -472,7 +474,7 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
             }
             let dc = p - cur;
             info.digit_count = dc as i64;
-            if dc == 14 || dc == 12 {
+            if matches!(dc, 12 | 14) {
                 let Some(v) = str_to_wide(&input[cur..cur + 8], 1) else {
                     out_tok = T_ID;
                     break 'outer;
@@ -490,7 +492,7 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
             };
             cur = p;
             out_num = v;
-            if dc == 8 || dc == 6 {
+            if matches!(dc, 6 | 8) {
                 out_tok = if dc == 8 { T_ISOBAS8 } else { T_ISOBAS6 };
                 last_col_set = Some((cur - start_pos - 1) as i64);
                 break 'outer;
@@ -743,24 +745,17 @@ fn do_reduce(
             info.meridian = mer_from(sv(2));
         }
         17 => info.meridian = mer_from(sv(2)),
-        18 | 20 => {
-            info.timezone = sv(1);
-            info.dst_mode = DstMode::On;
-        }
-        19 => {
-            info.timezone = sv(1);
-            info.dst_mode = DstMode::Off;
-        }
+        18 | 20 => info.set_tz(sv(1), DstMode::On),
+        19 => info.set_tz(sv(1), DstMode::Off),
         21 | 22 => {
-            let s = sv(2) as i32;
             let n3 = sv(3) as i32;
-            let v = if rule == 21 {
+            let off = if rule == 21 {
                 n3 % 100 + (n3 / 100) * 60
             } else {
                 n3.wrapping_mul(60)
             };
-            info.timezone = (sv(1) as i32).wrapping_sub(s.wrapping_mul(v)) as i64;
-            info.dst_mode = DstMode::Off;
+            let delta = (sv(2) as i32).wrapping_mul(off);
+            info.set_tz((sv(1) as i32).wrapping_sub(delta) as i64, DstMode::Off);
         }
         23 => info.ensure_digits()?,
         24 => {
@@ -770,8 +765,7 @@ fn do_reduce(
             } else {
                 v.wrapping_mul(60)
             };
-            info.timezone = -(sv(1) as i32).wrapping_mul(off) as i64;
-            info.dst_mode = DstMode::Off;
+            info.set_tz(-(sv(1) as i32).wrapping_mul(off) as i64, DstMode::Off);
         }
         27 | 28 => set_dow(info, 1, sv(1)),
         29 => set_dow(info, sv(1), sv(2)),
@@ -795,46 +789,25 @@ fn do_reduce(
         40 => set_md(info, sv(2), sv(1)),
         41 => set_ymd(info, 1970, 1, 1),
         42 => set_ymd(info, sv(3), sv(2), sv(1)),
-        43 => {
-            info.month_ordinal_incr = 1;
-            info.month_ordinal = sv(2);
-        }
-        44 => {
-            info.month_ordinal_incr = sv(2);
-            info.month_ordinal = sv(3);
-        }
+        43 => info.set_month_ordinal(1, sv(2)),
+        44 => info.set_month_ordinal(sv(2), sv(3)),
         47 | 48 => set_compact_ymd(info, sv(1)),
-        50 => {
-            let v = sv(1);
-            set_hms(
-                info,
-                (v / 10000) as i32,
-                ((v % 10000) / 100) as i32,
-                v % 100,
-            );
-        }
+        50 => set_hms_compact(info, sv(1)),
         53 => {
             set_compact_ymd(info, sv(1));
-            let t = sv(2);
-            set_hms(
-                info,
-                (t / 10000) as i32,
-                ((t % 10000) / 100) as i32,
-                t % 100,
-            );
+            set_hms_compact(info, sv(2));
         }
         54 => {
             if info.digit_count != 4 {
                 return Err(());
             }
             set_compact_ymd(info, sv(1));
-            let t = sv(2);
-            set_hms(info, (t / 100) as i32, (t % 100) as i32, 0);
+            set_hms_short(info, sv(2));
         }
         55 => {
             let n = sv(2);
-            set_ymd(info, n / 1000 + 2323 - 377, 1, 1);
-            let leap = year_is_leap(info.date.year) as i64;
+            set_ymd(info, n / 1000 + 1946, 1, 1);
+            let leap = is_leap(info.date.year) as i64;
             info.rel_day += ((n % 1000) * (365 + leap)) / 1000;
             info.rel_seconds += sv(4) * (144 * 60);
             info.flags |= CLF_RELCONV;
@@ -849,14 +822,8 @@ fn do_reduce(
         64 => yyval = -1,
         65 => yyval = 1,
         66 | 69 => info.rel_pointer = RelPtr::Seconds,
-        67 | 70 => {
-            info.rel_pointer = RelPtr::Day;
-            info.flags |= CLF_RELCONV;
-        }
-        68 => {
-            info.rel_pointer = RelPtr::Month;
-            info.flags |= CLF_RELCONV;
-        }
+        67 | 70 => info.set_rel_target(RelPtr::Day, true),
+        68 => info.set_rel_target(RelPtr::Month, true),
         74 => {
             let v = sv(1);
             if (info.flags & (CLF_TIME | CLF_HAVEDATE | CLF_TREK)) == (CLF_TIME | CLF_HAVEDATE) {
@@ -975,11 +942,8 @@ pub(crate) fn c_utc_to_local(
     tz_key: &str,
     tzr: &TzRes,
     gmt_literal: bool,
-    changeover: i64,
-    _cfg: &ClockConfig,
     state: &mut super::clock::TzState,
 ) -> (i64, String) {
-    let _ = changeover;
     if gmt_literal {
         return (0, "GMT".to_string());
     }
@@ -1012,7 +976,7 @@ pub(crate) fn c_utc_to_local(
     (offset, name)
 }
 
-fn fill_calendar(f: &mut ClockDateFields, changeover: i64) {
+pub(crate) fn fill_calendar(f: &mut ClockDateFields, changeover: i64) {
     clock_gregorian_era_year_day(f, changeover);
     clock_month_day(f);
     clock_year_week_day(f, changeover);
@@ -1025,10 +989,9 @@ pub(crate) fn c_get_date_fields(
     tzr: &TzRes,
     gmt_literal: bool,
     changeover: i64,
-    cfg: &ClockConfig,
     state: &mut super::clock::TzState,
 ) -> ClockDateFields {
-    let (offset, name) = c_utc_to_local(seconds, tz_key, tzr, gmt_literal, changeover, cfg, state);
+    let (offset, name) = c_utc_to_local(seconds, tz_key, tzr, gmt_literal, state);
     let mut f = ClockDateFields {
         seconds,
         tz_offset: offset,
@@ -1081,11 +1044,8 @@ pub(crate) fn c_convert_local_to_utc(
     tz_key: &str,
     tzr: &TzRes,
     gmt_literal: bool,
-    changeover: i64,
-    _cfg: &ClockConfig,
     state: &mut super::clock::TzState,
 ) {
-    let _ = changeover;
     if gmt_literal {
         fields.seconds = fields.local_seconds;
         fields.tz_offset = 0;
@@ -1193,10 +1153,15 @@ fn clock_valid_date(
     opts_flags: &mut i32,
     cfg: &ClockConfig,
     stage: i32,
-    gmt_literal: bool,
 ) -> Result<(), Error> {
-    let _ = gmt_literal;
     let mut err: Option<ValidErr> = None;
+    macro_rules! bad_if {
+        ($cond:expr, $msg:literal, $code:literal) => {
+            if err.is_none() && $cond {
+                set_verr(&mut err, $msg, $code);
+            }
+        };
+    }
     let mut temp_cpy: Option<ClockDateFields> = None;
     let flags = info.flags;
     if (stage & VALIDATE_S1) != 0 && (*opts_flags & VALIDATE_S1) != 0 {
@@ -1217,16 +1182,17 @@ fn clock_valid_date(
                     info.date.year = info.date.iso8601_year;
                 }
             }
-            if err.is_none()
-                && fy == (CLF_ISO8601YEAR | CLF_YEAR)
-                && info.date.year != info.date.iso8601_year
-            {
-                set_verr(&mut err, "ambiguous year", "year");
-            }
+            bad_if!(
+                fy == (CLF_ISO8601YEAR | CLF_YEAR) && info.date.year != info.date.iso8601_year,
+                "ambiguous year",
+                "year"
+            );
         }
-        if err.is_none() && flags & CLF_MONTH != 0 && !(1..=12).contains(&info.date.month) {
-            set_verr(&mut err, "invalid month", "month");
-        }
+        bad_if!(
+            flags & CLF_MONTH != 0 && !(1..=12).contains(&info.date.month),
+            "invalid month",
+            "month"
+        );
         if err.is_none() && flags & CLF_ASSEMBLE_JULIANDAY != 0 {
             clock_assemble_julian_day(info);
             info.flags &= !CLF_ASSEMBLE_JULIANDAY;
@@ -1235,17 +1201,17 @@ fn clock_valid_date(
             let bad = !(1..=31).contains(&info.date.day_of_month)
                 || (flags & CLF_MONTH != 0
                     && info.date.day_of_month
-                        > HATH[clock_is_greg_leap(&info.date) as usize]
+                        > DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize]
                             [(info.date.month - 1) as usize]);
-            if bad {
-                set_verr(&mut err, "invalid day", "day");
-            }
+            bad_if!(bad, "invalid day", "day");
         }
         if err.is_none() && flags & CLF_DAYOFYEAR != 0 {
             let lim = DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize][12];
-            if !(1..=lim).contains(&info.date.day_of_year) {
-                set_verr(&mut err, "invalid day of year", "day of year");
-            }
+            bad_if!(
+                !(1..=lim).contains(&info.date.day_of_year),
+                "invalid day of year",
+                "day of year"
+            );
         }
         if err.is_none()
             && flags & (CLF_DAYOFYEAR | CLF_DAYOFMONTH | CLF_MONTH)
@@ -1254,9 +1220,11 @@ fn clock_valid_date(
             let mut check = info.date.clone();
             temp_cpy = Some(info.date.clone());
             tcl_jd_from_era_year_day(&mut check, GREGORIAN_CHANGE_JDN);
-            if check.julian_day != info.date.julian_day {
-                set_verr(&mut err, "ambiguous day", "day");
-            }
+            bad_if!(
+                check.julian_day != info.date.julian_day,
+                "ambiguous day",
+                "day"
+            );
         }
         if err.is_none() && flags & CLF_TIME != 0 {
             let max_h = if info.meridian == Meridian::Mer24 {
@@ -1278,27 +1246,27 @@ fn clock_valid_date(
                     set_verr(&mut err, "invalid time (hour)", "hour");
                 }
             }
-            if err.is_none() && !(0..=59).contains(&info.date.minutes) {
-                set_verr(&mut err, "invalid time (minutes)", "minutes");
-            }
-            if err.is_none()
-                && (!(0..=59).contains(&info.date.second_of_min) || info.date.second_of_day <= -1)
-            {
-                set_verr(&mut err, "invalid time", "seconds");
-            }
+            bad_if!(
+                !(0..=59).contains(&info.date.minutes),
+                "invalid time (minutes)",
+                "minutes"
+            );
+            bad_if!(
+                !(0..=59).contains(&info.date.second_of_min) || info.date.second_of_day <= -1,
+                "invalid time",
+                "seconds"
+            );
         }
         if err.is_none() && ((stage & VALIDATE_S2) == 0 || (*opts_flags & VALIDATE_S2) == 0) {
             return Ok(());
         }
     }
     *opts_flags &= !VALIDATE_S2;
-    if flags & CLF_TIME != 0 && info.date.local_seconds == TCL_INV_SECONDS {
-        set_verr(
-            &mut err,
-            "invalid time (does not exist in this time-zone)",
-            "out-of-time",
-        );
-    }
+    bad_if!(
+        flags & CLF_TIME != 0 && info.date.local_seconds == TCL_INV_SECONDS,
+        "invalid time (does not exist in this time-zone)",
+        "out-of-time"
+    );
     if err.is_none() && flags & CLF_DAYOFWEEK != 0 {
         let mut temp = temp_cpy.take().unwrap_or_else(|| info.date.clone());
         clock_year_week_day(&mut temp, GREGORIAN_CHANGE_JDN);
@@ -1369,7 +1337,6 @@ pub(crate) enum ScanEngineFail {
 fn clock_scan_commit(
     interp: &mut Interp,
     info: &mut DateInfo,
-    _opts: &ScanOpts,
     opts_flags: &mut i32,
     tzr: &TzRes,
     tz_key: &str,
@@ -1379,7 +1346,7 @@ fn clock_scan_commit(
 ) -> Result<(), ScanEngineFail> {
     if (*opts_flags & VALIDATE_S1) != 0 && (info.flags & (CLF_ASSEMBLE_SECONDS | CLF_LOCALSEC)) != 0
     {
-        clock_valid_date(interp, info, opts_flags, cfg, VALIDATE_S1, gmt_literal)
+        clock_valid_date(interp, info, opts_flags, cfg, VALIDATE_S1)
             .map_err(ScanEngineFail::Propagate)?;
     }
     if (info.flags & CLF_ASSEMBLE_JULIANDAY) != 0 {
@@ -1407,15 +1374,7 @@ fn clock_scan_commit(
             + info.date.second_of_day;
     }
     if (info.flags & (CLF_ASSEMBLE_SECONDS | CLF_LOCALSEC)) != 0 {
-        c_convert_local_to_utc(
-            &mut info.date,
-            tz_key,
-            tzr,
-            gmt_literal,
-            GREGORIAN_CHANGE_JDN,
-            cfg,
-            state,
-        );
+        c_convert_local_to_utc(&mut info.date, tz_key, tzr, gmt_literal, state);
     }
     info.date.seconds += info.rel_seconds;
     Ok(())
@@ -1427,7 +1386,6 @@ fn clock_scan_commit(
 fn clock_calc_rel_time(
     interp: &mut Interp,
     info: &mut DateInfo,
-    opts: &ScanOpts,
     opts_flags: &mut i32,
     tzr: &TzRes,
     tz_key: &str,
@@ -1447,7 +1405,7 @@ fn clock_calc_rel_time(
             let m = ym.rem_euclid(12);
             info.date.month = m + 1;
             info.date.year = year;
-            let h = HATH[clock_is_greg_leap(&info.date) as usize][m as usize];
+            let h = DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize][m as usize];
             if info.date.day_of_month > h {
                 info.date.day_of_month = h;
             }
@@ -1512,7 +1470,6 @@ fn clock_calc_rel_time(
                 clock_scan_commit(
                     interp,
                     info,
-                    opts,
                     opts_flags,
                     tzr,
                     tz_key,
@@ -1521,33 +1478,20 @@ fn clock_calc_rel_time(
                     state,
                 )?;
                 info.rel_seconds = 0;
-                let f = c_get_date_fields(
+                let mut f = c_get_date_fields(
                     info.date.seconds,
                     tz_key,
                     tzr,
                     gmt_literal,
                     GREGORIAN_CHANGE_JDN,
-                    cfg,
                     state,
                 );
-                let local = f.local_seconds;
-                let tz_offset = f.tz_offset;
-                let tz_name = f.tz_name;
-                let mut nf = ClockDateFields {
-                    seconds: info.date.seconds,
-                    tz_offset,
-                    tz_name,
-                    ..Default::default()
-                };
-                nf.local_seconds = local;
-                nf.julian_day = nf.local_seconds.div_euclid(SECONDS_PER_DAY) + JDN_POSIX_EPOCH;
-                fill_calendar(&mut nf, GREGORIAN_CHANGE_JDN);
-                nf.hour = info.date.hour;
-                nf.minutes = info.date.minutes;
-                nf.second_of_min = info.date.second_of_min;
-                info.date = nf;
-                info.date.second_of_day = local.rem_euclid(SECONDS_PER_DAY);
-                info.date.day_of_week = prev_day_of_week;
+                f.hour = info.date.hour;
+                f.minutes = info.date.minutes;
+                f.second_of_min = info.date.second_of_min;
+                f.second_of_day = f.local_seconds.rem_euclid(SECONDS_PER_DAY);
+                f.day_of_week = prev_day_of_week;
+                info.date = f;
             } else {
                 // GMT 面：跨日进位环；未跨日保留 rel_seconds（commit 里
                 // 按 UTC 直加——C 同形，yySecondOfDay 不在此更新）。
@@ -1587,7 +1531,6 @@ fn init_scan_base(
     tzr0: &TzRes,
     tz_key0: &str,
     gmt_literal0: bool,
-    cfg: &ClockConfig,
     state: &mut super::clock::TzState,
 ) {
     let localtime = matches!(tzr0, TzRes::LocaltimeC);
@@ -1606,7 +1549,6 @@ fn init_scan_base(
             tzr0,
             gmt_literal0,
             GREGORIAN_CHANGE_JDN,
-            cfg,
             state,
         );
         if !localtime {
@@ -1624,6 +1566,19 @@ fn init_scan_base(
     info.meridian = Meridian::Mer24;
 }
 
+fn adjust_year_century(year: &mut i64, century: Option<i64>, cfg: &ClockConfig) {
+    if *year < 100 {
+        if let Some(c) = century {
+            *year += c * 100;
+        } else {
+            if *year >= cfg.century_switch {
+                *year -= 100;
+            }
+            *year += cfg.year_century;
+        }
+    }
+}
+
 /// 自由格式扫描总入口。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn engine_free_scan(
@@ -1637,7 +1592,7 @@ pub(crate) fn engine_free_scan(
     state: &mut super::clock::TzState,
 ) -> Result<i64, ScanEngineFail> {
     let mut info = DateInfo::default();
-    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, cfg, state);
+    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, state);
 
     let mut tzr = tzr0.clone();
     let mut tz_key = tz_key0.to_string();
@@ -1682,14 +1637,8 @@ pub(crate) fn engine_free_scan(
         ))));
     }
 
-    // CLF_YEAR → 世纪窗。
     if (info.flags & CLF_YEAR) != 0 {
-        if info.date.year < 100 {
-            if info.date.year >= cfg.century_switch {
-                info.date.year -= 100;
-            }
-            info.date.year += cfg.year_century;
-        }
+        adjust_year_century(&mut info.date.year, None, cfg);
         info.date.bce = false;
         info.date_flags &= !CLF_BCE;
         info.flags |= CLF_ASSEMBLE_JULIANDAY | CLF_ASSEMBLE_SECONDS;
@@ -1700,13 +1649,9 @@ pub(crate) fn engine_free_scan(
             let min_east = -(info.timezone as i64);
             let dst_flag = 1 - (info.dst_mode as i64);
             let zs = format_numeric_tz(60 * min_east + 3600 * dst_flag);
-            match setup_zone(interp, &zs) {
-                Ok((t, k)) => {
-                    tzr = t;
-                    tz_key = k;
-                }
-                Err(e) => return Err(ScanEngineFail::Propagate(e)),
-            };
+            let (t, k) = setup_zone(interp, &zs).map_err(ScanEngineFail::Propagate)?;
+            tzr = t;
+            tz_key = k;
             gmt_literal = false;
         } else {
             tzr = TzRes::Utc;
@@ -1718,15 +1663,8 @@ pub(crate) fn engine_free_scan(
     // stage-1 校验（先于相对量混合——free scan 专属次序）。
     let mut opts_flags = opts.flags;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(
-            interp,
-            &mut info,
-            &mut opts_flags,
-            cfg,
-            VALIDATE_S1,
-            gmt_literal,
-        )
-        .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, VALIDATE_S1)
+            .map_err(ScanEngineFail::Propagate)?;
     }
     if (info.flags & (CLF_TIME | CLF_HAVEDATE)) == CLF_HAVEDATE {
         info.date.second_of_day = 0;
@@ -1755,7 +1693,6 @@ pub(crate) fn engine_free_scan(
         clock_calc_rel_time(
             interp,
             &mut info,
-            opts,
             &mut opts_flags,
             &tzr,
             &tz_key,
@@ -1767,7 +1704,6 @@ pub(crate) fn engine_free_scan(
     clock_scan_commit(
         interp,
         &mut info,
-        opts,
         &mut opts_flags,
         &tzr,
         &tz_key,
@@ -1776,15 +1712,8 @@ pub(crate) fn engine_free_scan(
         state,
     )?;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(
-            interp,
-            &mut info,
-            &mut opts_flags,
-            cfg,
-            CLF_VALIDATE,
-            gmt_literal,
-        )
-        .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, CLF_VALIDATE)
+            .map_err(ScanEngineFail::Propagate)?;
     }
     Ok(info.date.seconds)
 }
@@ -1810,7 +1739,7 @@ fn setup_zone(interp: &mut Interp, name: &str) -> Result<(TzRes, String), Error>
 // ── TclClockScan（tclClockFmt.c 格式化扫描引擎直译）──────────
 
 /// 字段落点。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum FieldOff {
     DayOfMonth,
     Month,
@@ -1825,12 +1754,14 @@ enum FieldOff {
     Iso8601Week,
     Seconds,
     LocalSeconds,
+    #[default]
     None,
 }
 
 /// 解析 proc 种类。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum ParserKind {
+    #[default]
     Month,
     DayOfWeek,
     AmPm,
@@ -1842,8 +1773,9 @@ enum ParserKind {
 }
 
 /// token 种类（CTOKT_*）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum TokType {
+    #[default]
     Int,
     Wide,
     Parser,
@@ -1852,6 +1784,7 @@ enum TokType {
     Char,
 }
 
+#[derive(Clone, Copy, Default)]
 struct ScnTok {
     typ: TokType,
     flags: i32,
@@ -1885,11 +1818,7 @@ impl ScnTok {
             offs,
             parser,
             ch,
-            word: (0, 0),
-            look_ah_min: 0,
-            look_ah_max: 0,
-            look_ah_tok: 0,
-            end_distance: 0,
+            ..Self::default()
         }
     }
 }
@@ -1924,6 +1853,10 @@ macro_rules! parser_row {
     ($flags:expr, $offs:ident, $parser:ident) => {
         scn_row!(Parser, $flags, 0, 0xffff, $offs, $parser, 0)
     };
+}
+
+fn plain_tok(typ: TokType, ch: u8) -> ScnTok {
+    ScnTok::new(typ, 0, 1, 1, FieldOff::None, ParserKind::Month, ch)
 }
 
 fn st_table(spec: u8) -> Option<ScnTok> {
@@ -2037,7 +1970,7 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
         if n > 0 && toks[n - 1].typ == TokType::Word {
             return n - 1;
         }
-        let mut t = ScnTok::new(TokType::Word, 0, 1, 1, FieldOff::None, ParserKind::Month, 0);
+        let mut t = plain_tok(TokType::Word, 0);
         t.word = (p, p);
         toks.push(t);
         toks.len() - 1
@@ -2068,25 +2001,23 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
             p += 1;
             match fmt[p] {
                 b'%' => {
-                    let mut t =
-                        ScnTok::new(TokType::Word, 0, 1, 1, FieldOff::None, ParserKind::Month, 0);
+                    let mut t = plain_tok(TokType::Word, 0);
                     t.word = (p, p + 1);
                     toks.push(t);
                     p += 1;
                     continue;
                 }
                 mod_c @ (b'E' | b'O') => {
-                    let map_ok = p + 1 < e
-                        && match mod_c {
-                            b'E' => et_table(fmt[p + 1]).is_some(),
-                            _ => ot_table(fmt[p + 1]).is_some(),
-                        };
-                    if map_ok {
-                        let mut t = if mod_c == b'E' {
-                            et_table(fmt[p + 1]).unwrap()
+                    let mapped = if p + 1 < e {
+                        if mod_c == b'E' {
+                            et_table(fmt[p + 1])
                         } else {
-                            ot_table(fmt[p + 1]).unwrap()
-                        };
+                            ot_table(fmt[p + 1])
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(mut t) = mapped {
                         t.word = (p + 1, p + 2);
                         toks.push(t);
                         accumulate_lookahead(&mut toks);
@@ -2119,15 +2050,7 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
             while p < e && is_space_c(fmt[p]) {
                 p += 1;
             }
-            let mut t = ScnTok::new(
-                TokType::Space,
-                0,
-                1,
-                1,
-                FieldOff::None,
-                ParserKind::Month,
-                0,
-            );
+            let mut t = plain_tok(TokType::Space, 0);
             t.word = (st, p);
             toks.push(t);
             space_count += 1;
@@ -2186,35 +2109,25 @@ fn greedy_len(
     let tok = &toks[ti];
     let mut min_len = tok.min_size;
     let mut end = date_end;
-    let mut p = from + min_len;
     if ti + 1 < toks.len() {
         let dist = tok.end_distance.saturating_add(space_count.max(0) as usize);
         end = end.saturating_sub(dist);
-        p = find_token_begin(input, fmt, p.min(end), end, &toks[ti + 1]);
+        let p = find_token_begin(input, fmt, (from + min_len).min(end), end, &toks[ti + 1]);
         if p < end {
             min_len = p - from;
         }
     }
-    let mut max_len = end.saturating_sub(from);
-    if max_len > tok.max_size {
-        max_len = tok.max_size;
-    }
-    if min_len < tok.min_size {
-        min_len = tok.min_size;
-    }
-    if min_len > max_len {
-        max_len = min_len;
-    }
-    if max_len > date_end - from {
-        max_len = date_end - from;
-    }
-    if tok.typ == TokType::Int || tok.typ == TokType::Wide {
-        let mut q = from;
+    let mut max_len = end
+        .saturating_sub(from)
+        .min(tok.max_size)
+        .max(min_len)
+        .min(date_end - from);
+    if matches!(tok.typ, TokType::Int | TokType::Wide) {
         let e = (from + max_len).min(date_end);
-        while q < e && input[q].is_ascii_digit() {
-            q += 1;
-        }
-        max_len = q - from;
+        max_len = input[from..e]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
     }
     if min_len < max_len && tok.look_ah_tok > 0 {
         let la_i = ti + tok.look_ah_tok + 1;
@@ -2273,6 +2186,14 @@ fn find_token_begin(input: &[u8], fmt: &[u8], mut p: usize, end: usize, tok: &Sc
             TokType::Char => return find_char(input, p, end, tok.ch),
             TokType::Parser => {}
         }
+    }
+    p
+}
+
+fn skip_spaces(input: &[u8], mut p: usize, end: usize, count: &mut i64) -> usize {
+    while p < end && is_space_c(input[p]) {
+        *count -= 1;
+        p += 1;
     }
     p
 }
@@ -2358,6 +2279,10 @@ fn obj_list_search(
 /// * 节点值 = 恰为 p[:b] 的词的值（无词 = NULL）；
 ///   NULL + 输入耗尽 = 歧义（C 的 f >= end 面，不回退）；
 ///   NULL + 输入未耗尽 = prevItem 回退（p 内最长有值词前缀）。
+fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
 fn tree_search(
     words: &[(String, i64)],
     input: &[u8],
@@ -2367,31 +2292,20 @@ fn tree_search(
 ) -> Option<(i64, usize)> {
     let lim = (from + max_len).min(input.len());
     let seg: Vec<u8> = input[from..lim].to_ascii_lowercase();
-    let mut m = 0usize;
-    for (w, _) in words {
-        let wb = w.as_bytes();
-        let c = wb
-            .iter()
-            .zip(seg.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        if c > m {
-            m = c;
-        }
-    }
+    let m = words
+        .iter()
+        .map(|(w, _)| common_prefix_len(w.as_bytes(), &seg))
+        .max()
+        .unwrap_or(0);
     if m == 0 {
         return None;
     }
     let p = &seg[..m];
-    // 路径端恰为 k 的词的值（k 可大于 p——节点路径延伸过输入）。
     let val_at = |k: usize| -> Option<i64> {
-        if k == 0 {
-            return None;
-        }
         let mut v: Option<i64> = None;
         for (w, val) in words {
             let wb = w.as_bytes();
-            if wb.len() == k && wb.starts_with(p) {
+            if k > 0 && wb.len() == k && wb.starts_with(p) {
                 match v {
                     Some(x) if x != *val => return None,
                     _ => v = Some(*val),
@@ -2400,68 +2314,40 @@ fn tree_search(
         }
         v
     };
-    // 边界候选（≥ m）。
-    let mut b: Option<usize> = None;
-    fn cons(k: usize, m: usize, b: &mut Option<usize>) {
-        if k >= m && k < b.unwrap_or(usize::MAX) {
-            *b = Some(k);
+    let matching: Vec<&[u8]> = words
+        .iter()
+        .map(|(w, _)| w.as_bytes())
+        .filter(|wb| common_prefix_len(wb, p) == m)
+        .collect();
+    let b = matching
+        .iter()
+        .map(|wb| wb.len())
+        .chain(matching.iter().enumerate().flat_map(|(i, w1)| {
+            matching[i + 1..]
+                .iter()
+                .map(move |w2| common_prefix_len(w1, w2))
+        }))
+        .filter(|&k| k >= m)
+        .min()?;
+    if let Some(v) = val_at(b) {
+        if m >= min_len {
+            return Some((v, m));
         }
+        return None;
     }
-    for (w, _) in words {
+    if m >= seg.len() {
+        return None;
+    }
+    let mut best: Option<(usize, i64)> = None;
+    for (w, v) in words {
         let wb = w.as_bytes();
-        let c = wb.iter().zip(p.iter()).take_while(|(a, b)| a == b).count();
-        if c == m {
-            // 词与输入共享整段 p：词尾 = 路径上的边界（≥ m 或 == m）。
-            cons(wb.len(), m, &mut b);
-        }
-    }
-    for i in 0..words.len() {
-        let w1 = words[i].0.as_bytes();
-        let c1 = w1.iter().zip(p.iter()).take_while(|(a, b)| a == b).count();
-        if c1 < m {
-            continue; // w1 不在走查路径上（与输入分歧早于 m）
-        }
-        for j in (i + 1)..words.len() {
-            let w2 = words[j].0.as_bytes();
-            let c2 = w2.iter().zip(p.iter()).take_while(|(a, b)| a == b).count();
-            if c2 < m {
-                continue;
-            }
-            let k = w1.iter().zip(w2.iter()).take_while(|(a, b)| a == b).count();
-            if k >= m {
-                // 两词的分歧点在路径上（共享整段 p 后才分歧）。
-                cons(k, m, &mut b);
+        if !wb.is_empty() && wb.len() <= m && p.starts_with(wb) {
+            if best.map(|(bl, _)| wb.len() > bl).unwrap_or(true) {
+                best = Some((wb.len(), *v));
             }
         }
     }
-    let b = b?;
-    match val_at(b) {
-        Some(v) => {
-            if m >= min_len {
-                Some((v, m))
-            } else {
-                None
-            }
-        }
-        None => {
-            if m >= seg.len() {
-                // 输入耗尽于 NULL 节点 = 歧义（f >= end，不回退）。
-                None
-            } else {
-                // prevItem 回退：p 内最长有值词前缀。
-                let mut best: Option<(usize, i64)> = None;
-                for (w, v) in words {
-                    let wb = w.as_bytes();
-                    if !wb.is_empty() && wb.len() <= m && p.starts_with(wb) {
-                        if best.map(|(bl, _)| wb.len() > bl).unwrap_or(true) {
-                            best = Some((wb.len(), *v));
-                        }
-                    }
-                }
-                best.and_then(|(l, v)| if l >= min_len { Some((v, l)) } else { None })
-            }
-        }
-    }
+    best.and_then(|(l, v)| if l >= min_len { Some((v, l)) } else { None })
 }
 
 /// LOCALE_NUMERALS 树词表（缺表 = 默认 "00".."99"）。
@@ -2597,7 +2483,7 @@ pub(crate) fn engine_fmt_scan(
 ) -> Result<i64, ScanEngineFail> {
     let (toks, scn_space_count) = tokenize_scan_fmt(fmt.as_bytes());
     let mut info = DateInfo::default();
-    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, cfg, state);
+    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, state);
 
     let mut tzr = tzr0.clone();
     let mut tz_key = tz_key0.to_string();
@@ -2608,32 +2494,15 @@ pub(crate) fn engine_fmt_scan(
     let input_b = input.as_bytes();
     let fmt_b = fmt.as_bytes();
     let p = 0usize;
-    let mut end = input_b.len();
-    let mut space_count: i64 = 0;
-    {
-        let mut q = p;
-        let mut x = end;
-        while q < end {
-            if is_space_c(input_b[q]) {
-                q += 1;
-                x = q;
-                space_count += 1;
-                while q < end && is_space_c(input_b[q]) {
-                    q += 1;
-                    space_count += 1;
-                }
-                continue;
-            }
-            x = end;
-            q += 1;
-        }
-        space_count -= (end - x) as i64;
-        end = x;
-        space_count -= scn_space_count as i64;
-        if space_count < 0 {
-            space_count = 0;
-        }
-    }
+    let total_spaces = input_b.iter().filter(|&&b| is_space_c(b)).count() as i64;
+    let trailing = input_b.iter().rev().take_while(|&&b| is_space_c(b)).count();
+    let end = if trailing > 0 {
+        input_b.len() - trailing + 1
+    } else {
+        input_b.len()
+    };
+    let mut space_count =
+        (total_spaces - trailing.saturating_sub(1) as i64 - scn_space_count as i64).max(0);
     info.date_start = p;
     info.date_input = p;
     info.date_end = end;
@@ -2643,11 +2512,8 @@ pub(crate) fn engine_fmt_scan(
     let mut cur_pos = p;
     'scan: while ti < toks.len() {
         let tok = &toks[ti];
-        if tok.typ != TokType::Space && tok.typ != TokType::Word && tok.typ != TokType::Char {
-            while cur_pos < end && is_space_c(input_b[cur_pos]) {
-                space_count -= 1;
-                cur_pos += 1;
-            }
+        if !matches!(tok.typ, TokType::Space | TokType::Word | TokType::Char) {
+            cur_pos = skip_spaces(input_b, cur_pos, end, &mut space_count);
         }
         info.date_input = cur_pos;
         if cur_pos >= end {
@@ -2657,14 +2523,15 @@ pub(crate) fn engine_fmt_scan(
             TokType::Int | TokType::Wide => {
                 let mut sign: i32 = 1;
                 if (tok.flags & CLF_SIGNED) != 0 {
-                    if input_b[cur_pos] == b'+' {
-                        cur_pos += 1;
-                        info.date_input = cur_pos;
-                    } else if input_b[cur_pos] == b'-' {
-                        cur_pos += 1;
-                        info.date_input = cur_pos;
-                        sign = -1;
+                    match input_b[cur_pos] {
+                        b'+' => cur_pos += 1,
+                        b'-' => {
+                            cur_pos += 1;
+                            sign = -1;
+                        }
+                        _ => {}
                     }
+                    info.date_input = cur_pos;
                 }
                 let (_, size) =
                     greedy_len(&toks, fmt_b, ti, input_b, info.date_input, end, space_count);
@@ -2716,12 +2583,11 @@ pub(crate) fn engine_fmt_scan(
                     }
                     Err(ParseRet::Error(e)) => return Err(e),
                 }
-                while cur_pos < info.date_input && cur_pos < input_b.len() {
-                    if is_space_c(input_b[cur_pos]) {
-                        space_count -= 1;
-                    }
-                    cur_pos += 1;
-                }
+                let hi = info.date_input.min(input_b.len());
+                space_count -= input_b[cur_pos..hi]
+                    .iter()
+                    .filter(|b| is_space_c(**b))
+                    .count() as i64;
                 cur_pos = info.date_input;
                 flags = (flags & !tok.flags) | tok.flags;
             }
@@ -2729,11 +2595,7 @@ pub(crate) fn engine_fmt_scan(
                 if !is_space_c(input_b[cur_pos]) {
                     return Err(ScanEngineFail::Mismatch);
                 }
-                cur_pos += 1;
-                while cur_pos < end && is_space_c(input_b[cur_pos]) {
-                    space_count -= 1;
-                    cur_pos += 1;
-                }
+                cur_pos = skip_spaces(input_b, cur_pos + 1, end, &mut space_count);
             }
             TokType::Word => {
                 let Some(x) = find_word_end(tok, fmt_b, cur_pos, input_b, end) else {
@@ -2805,29 +2667,15 @@ pub(crate) fn engine_fmt_scan(
                 flags &= !CLF_ISO8601WEEK;
             }
             if (flags & CLF_YEAR) != 0 {
-                if info.date.year < 100 {
-                    if (flags & CLF_CENTURY) == 0 {
-                        if info.date.year >= cfg.century_switch {
-                            info.date.year -= 100;
-                        }
-                        info.date.year += cfg.year_century;
-                    } else {
-                        info.date.year += info.century * 100;
-                    }
-                }
+                let century = ((flags & CLF_CENTURY) != 0).then_some(info.century);
+                adjust_year_century(&mut info.date.year, century, cfg);
             }
             if (flags & (CLF_ISO8601WEEK | CLF_ISO8601YEAR)) != 0 {
                 if (flags & (CLF_ISO8601YEAR | CLF_YEAR)) == CLF_YEAR {
                     info.date.iso8601_year = info.date.year;
-                } else if info.date.iso8601_year < 100 {
-                    if (flags & CLF_ISO8601CENTURY) == 0 {
-                        if info.date.iso8601_year >= cfg.century_switch {
-                            info.date.iso8601_year -= 100;
-                        }
-                        info.date.iso8601_year += cfg.year_century;
-                    } else {
-                        info.date.iso8601_year += info.century * 100;
-                    }
+                } else {
+                    let century = ((flags & CLF_ISO8601CENTURY) != 0).then_some(info.century);
+                    adjust_year_century(&mut info.date.iso8601_year, century, cfg);
                 }
                 if (flags & (CLF_ISO8601YEAR | CLF_YEAR)) == CLF_ISO8601YEAR {
                     info.date.year = info.date.iso8601_year;
@@ -2855,7 +2703,6 @@ pub(crate) fn engine_fmt_scan(
     clock_scan_commit(
         interp,
         &mut info,
-        opts,
         &mut opts_flags,
         &tzr,
         &tz_key,
@@ -2864,15 +2711,8 @@ pub(crate) fn engine_fmt_scan(
         state,
     )?;
     if (opts.flags & CLF_VALIDATE) != 0 {
-        clock_valid_date(
-            interp,
-            &mut info,
-            &mut opts_flags,
-            cfg,
-            CLF_VALIDATE,
-            gmt_literal,
-        )
-        .map_err(ScanEngineFail::Propagate)?;
+        clock_valid_date(interp, &mut info, &mut opts_flags, cfg, CLF_VALIDATE)
+            .map_err(ScanEngineFail::Propagate)?;
     }
     Ok(info.date.seconds)
 }
@@ -2989,14 +2829,16 @@ fn run_parser(
             let cur_tok = fmt.get(tok.word.0).copied().unwrap_or(0);
             let is_a = cur_tok == b'a' || cur_tok == b'A';
             if !is_a && ((min_len <= 1 && max_len >= 1) || tok.ch == b'u' || tok.ch == b'w') {
-                let mut val: i64 = -1;
-                if tok.ch != b'u' && tok.ch != b'w' {
-                    if input[info.date_input].is_ascii_digit() {
-                        val = (input[info.date_input] - b'0') as i64;
+                let val = if tok.ch != b'u' && tok.ch != b'w' {
+                    let c = input[info.date_input];
+                    if c.is_ascii_digit() {
+                        (c - b'0') as i64
+                    } else {
+                        -1
                     }
                 } else {
-                    val = tree_apply(&numerals_words(ldata), input, info, min_len, max_len)? - 1;
-                }
+                    tree_apply(&numerals_words(ldata), input, info, min_len, max_len)? - 1
+                };
                 if val == -1 {
                     return Err(ParseRet::NotMatch);
                 }
@@ -3093,52 +2935,40 @@ fn run_parser(
         }
         ParserKind::TimeZone => {
             let mut q = info.date_input;
-            let mut len = 0usize;
             let tz: String;
             if q >= end {
                 return Err(ParseRet::NotMatch);
             }
             if input[q] == b'+' || input[q] == b'-' {
-                let mut buf = String::new();
-                buf.push(input[q] as char);
+                let start = q;
                 q += 1;
-                len += 1;
                 let mlen = max_len.min(9);
-                while len + 1 < mlen {
-                    if q >= end || !input[q].is_ascii_digit() {
-                        break;
-                    }
-                    buf.push(input[q] as char);
+                while q - start + 1 < mlen && q < end && input[q].is_ascii_digit() {
                     q += 1;
-                    len += 1;
-                    if q >= end || !input[q].is_ascii_digit() {
-                        break;
-                    }
-                    buf.push(input[q] as char);
-                    q += 1;
-                    len += 1;
-                    if len + 2 < mlen && q < end && input[q] == b':' {
+                    if q < end && input[q].is_ascii_digit() {
                         q += 1;
-                        len += 1;
+                        if q - start + 2 < mlen && q < end && input[q] == b':' {
+                            q += 1;
+                        }
+                    } else {
+                        break;
                     }
                 }
+                let len = q - start;
                 if len < min_len {
                     return Err(ParseRet::NotMatch);
                 }
-                tz = buf;
+                tz = String::from_utf8_lossy(&input[start..q]).into_owned();
             } else {
-                let mlen = max_len.min(4);
-                while len < mlen {
-                    if q >= end {
-                        break;
-                    }
+                let limit = (q + max_len.min(4)).min(end);
+                while q < limit {
                     let c = input[q];
-                    if (c & 0x80) != 0 || (!c.is_ascii_alphabetic() && !c.is_ascii_digit()) {
+                    if (c & 0x80) != 0 || !c.is_ascii_alphanumeric() {
                         break;
                     }
                     q += 1;
-                    len += 1;
                 }
+                let len = q - info.date_input;
                 if len < min_len {
                     return Err(ParseRet::NotMatch);
                 }
@@ -3187,7 +3017,7 @@ fn run_parser(
                 bgreg: false,
                 ..Default::default()
             };
-            let leap = if year_is_leap(f.year) { 366i64 } else { 365i64 };
+            let leap = if is_leap(f.year) { 366i64 } else { 365i64 };
             let prod = fract_year * leap;
             f.day_of_year = prod / 1000 + 1 + (prod % 1000 >= 500) as i64;
             tcl_jd_from_era_year_day(&mut f, GREGORIAN_CHANGE_JDN);

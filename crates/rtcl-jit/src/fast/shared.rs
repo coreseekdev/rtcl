@@ -214,11 +214,7 @@ pub(crate) fn sh_call_dispatch(
     args: Vec<Value>,
     site: i32,
     epoch0: u64,
-    direct: bool,
 ) -> (i64, bool) {
-    // 架构合并（2026-12-10）：direct 与非 direct 同一路径；JIT 私有
-    // proc 直调实现已删除，统一 dispatch_values → call_proc。
-    let _ = direct;
     let r = s.irp().dispatch_values(&args);
     // 无条件 dirty：非 proc 命令的宿主分派可能改任意帧变量
     //（lappend/eval 型 catch…）；proc 直呼的 Some 臂不经此处。
@@ -287,32 +283,11 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
     let frameless = fi.bodies.last().is_some_and(|(_, st)| *st == fi.site);
     let (head, frames) = {
         let h = &s.hosts[cur];
-        let head = if fi.site != u32::MAX && !frameless {
-            Some((h.site_text_of(fi.site), h.lines_of(fi.site)))
-        } else {
-            None
-        };
-        let frames: Vec<_> = fi
-            .bodies
-            .iter()
-            .map(|(_, site)| {
-                (
-                    h.site_text_of(*site),
-                    h.lines_of(*site),
-                    h.site_first_word_of(*site),
-                    h.body_open_line_of(*site),
-                )
-            })
-            .collect();
-        (head, frames)
+        let head = (fi.site != u32::MAX && !frameless)
+            .then(|| (h.site_text_of(fi.site), h.lines_of(fi.site)));
+        (head, h.frames_of(&fi.bodies))
     };
-    let irp = s.irp();
-    if let Some((text, line)) = head {
-        let msg = e.message_text();
-        irp.jit_err_set_line(line);
-        irp.jit_err_harness_frame(&msg, &text, line);
-    }
-    crate::host::unwind_proc_bodies(irp, &e, &fi, false, &frames);
+    crate::host::emit_proc_fail(s.irp(), &e, &fi, head, false, &frames);
     s.fail_pending(e);
     0
 }
@@ -338,12 +313,7 @@ pub(crate) fn sh_rc_to_i64(s: &mut FastShared, val: i64, rc: i32) -> i64 {
 
 fn promote_raw(s: &mut FastShared, cur: usize, r: i64, msg: &str) -> i64 {
     if r == abi::ERR_SENTINEL {
-        let e = s.hosts[cur]
-            .pending
-            .take()
-            .map(|p| p.err)
-            .unwrap_or_else(|| Error::Msg(msg.into()));
-        s.fail_pending(e);
+        s.promote_pending(cur, msg);
     }
     r
 }
@@ -378,13 +348,12 @@ pub(crate) fn sh_call_words(
     words: &[u64],
     site: i32,
     epoch0: u64,
-    direct: bool,
 ) -> (i64, bool) {
     let args: Vec<Value> = {
         let h = &s.hosts[cur];
         words.iter().map(|&w| h.value_of(w as i64)).collect()
     };
-    sh_call_dispatch(s, cur, args, site, epoch0, direct)
+    sh_call_dispatch(s, cur, args, site, epoch0)
 }
 
 /// fast 路由闭包骨架：读 cur → routed body。
@@ -536,6 +505,36 @@ macro_rules! fast_engine_common {
         type EngineVal = $eng::Val;
         type EngineExtern = $eng::Extern;
 
+        fn fast_read_words(c: &mut EngineCaller<'_>, base: i32, n: i32) -> Vec<u64> {
+            let n_words = n.max(0) as usize;
+            let mut bytes = vec![0u8; n_words * 8];
+            let mut words = vec![0u64; n_words];
+            if let Some($eng::Extern::Memory(m)) = c.get_export("memory") {
+                if m.read(&mut *c, base.max(0) as usize, &mut bytes).is_ok() {
+                    for (i, w) in words.iter_mut().enumerate() {
+                        let mut b = [0u8; 8];
+                        b.copy_from_slice(&bytes[i * 8..i * 8 + 8]);
+                        *w = u64::from_le_bytes(b);
+                    }
+                }
+            }
+            words
+        }
+
+        fn fast_ensure_slot(
+            c: &mut EngineCaller<'_>,
+            interp: &mut rtcl_core::Interp,
+            code: &std::rc::Rc<rtcl_ir::ByteCode>,
+        ) -> Option<usize> {
+            let key = crate::classic::pool_key(interp, code);
+            if let Some(s) = c.data().sh.slot_of(key) {
+                return Some(s);
+            }
+            let module = crate::classic::compile_cached(code, crate::classic::code_key(code))?;
+            let meta = module.fast?;
+            setup_fast_slot_store(c, interp, code, &module, meta, key)
+        }
+
         fn set_dirty(c: &mut EngineCaller<'_>) {
             if let Some(g) = c.data().o_dirty.clone() {
                 let _ = g.set(&mut *c, EngineVal::I32(1));
@@ -582,13 +581,10 @@ macro_rules! fast_linker_imports {
         $linker
             .func_wrap("rtcl", "refuel", move |mut c: $caller<'_>| -> i64 {
                 let chunk = $crate::abi::REFUEL_CHUNK;
-                for _ in 0..chunk {
-                    if let Err(e) =
-                        rtcl_vm::VmContext::charge_step(unsafe { &mut *c.data().sh.interp })
-                    {
-                        c.data_mut().sh.fail_pending(e);
-                        return $crate::abi::ERR_SENTINEL;
-                    }
+                let irp = unsafe { &mut *c.data().sh.interp };
+                if let Err(e) = $crate::ops_shared::charge_chunk(irp, chunk) {
+                    c.data_mut().sh.fail_pending(e);
+                    return $crate::abi::ERR_SENTINEL;
                 }
                 let _ = $fuel_g.set(&mut c, $val::I64(chunk));
                 0
@@ -655,7 +651,6 @@ macro_rules! fast_linker_imports {
                         &words,
                         site,
                         epoch0,
-                        true,
                     );
                     if cross {
                         set_dirty(&mut c);
@@ -718,7 +713,6 @@ macro_rules! fast_linker_imports {
                                 &words,
                                 site,
                                 epoch0,
-                                false,
                             );
                             if cross {
                                 set_dirty(&mut c);

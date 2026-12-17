@@ -1,0 +1,17 @@
+# Without a backend handler the default button is reported.
+eq	tk_messageBox -message hi	ok
+eq	tk_messageBox -type yesno	yes
+eq	tk_messageBox -type yesno -default no	no
+eq	tk_messageBox -type retrycancel -default cancel	cancel
+eq	tk_messageBox -type abortretryignore	abort
+err_has	tk_messageBox -type nope	bad -type
+err_has	tk_messageBox -bogus x	bad option
+call	msg_no
+eq	tk_messageBox -type yesno -title T -message M -detail D -icon warning -default yes	no
+call	field	msg	kind	yesno
+call	field	msg	title	T
+call	field	msg	message	M
+call	field	msg	detail	D
+call	field	msg	icon	warning
+call	field	msg	default	yes
+call	msg_reset

@@ -1,0 +1,15 @@
+run	button .b -text B; set ::log {};\n             bind .b <Button-1> {lappend ::log b1};\n             bind .b <Double-Button-1> {lappend ::log b2};\n             bind .b <Triple-Button-1> {lappend ::log b3}
+call	press_button	.b
+call	press_button	.b
+call	press_button	.b
+eq	set ::log	b1 b1 b2 b1 b3
+run	set ::log {}; event add <<MyClick>> <Button-1>;\n             bind .b <<MyClick>> {lappend ::log virtual}
+run	event generate .b <Button-1>
+eq	set ::log	b1 virtual
+eq	event info <<MyClick>>	<Button-1>
+has	event info	<<MyClick>>
+run	set ::log {}; event generate .b <<MyClick>>
+eq	set ::log	virtual
+run	event delete <<MyClick>>; set ::log {}; event generate .b <Button-1>
+eq	set ::log	b1
+not_has	event info	<<MyClick>>

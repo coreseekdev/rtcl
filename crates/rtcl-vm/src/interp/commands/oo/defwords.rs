@@ -15,13 +15,7 @@ oo_fn_table! {
     fn current_key_of_ns(interp: &Interp, ns_id: u32) -> Option<String> { if let Some(&owner) = interp.oo.ns_to_owner.get(&ns_id) { return Some(interp.oo.name_of(owner).to_string()); } interp.oo.objects.contains_key(&ns_id).then(|| interp.oo.name_of(ns_id).to_string()) }
 
     fn outer_caller_ns(interp: &Interp, default: &str) -> String { interp.oo.define_caller_ns.map(|id| interp.oo.name_of(id).to_string()).unwrap_or_else(|| default.to_string()) }
-}
-
-oo_fn_table! {
     fn in_define_context(interp: &Interp) -> bool { !interp.oo.define_stack.is_empty() && interp.oo.define_frame_depths.last().is_some_and(|d| *d == interp.frames.len()) }
-}
-
-oo_fn_table! {
     fn defns_push_late(chain: &mut Vec<String>, k: String) { if let Some(pos) = chain.iter().position(|x| x == &k) { let e = chain.remove(pos); chain.push(e); } else { chain.push(k); } }
     fn defns_collect(interp: &Interp, cls_key: &str, chain: &mut Vec<String>) { let Some(c) = interp.oo.class_of(cls_key) else { return; }; for m in &c.mixins { defns_collect(interp, m, chain); } defns_push_late(chain, cls_key.to_string()); for s in &c.superclasses { defns_collect(interp, s, chain); } }
     pub(super) fn resolve_defns_ns(interp: &Interp, target_key: &str, for_class: bool) -> Option<String> { let mut chain: Vec<String> = Vec::new(); let mixins: Vec<String> = interp.oo.obj_get(target_key).map(|o| o.mixins().to_vec()).unwrap_or_default(); for m in &mixins { defns_collect(interp, m, &mut chain); } if let Some(o) = interp.oo.obj_get(target_key) { let cls = interp.oo.name_of(o.class).to_string(); defns_collect(interp, &cls, &mut chain); } for cls in &chain { let defns = interp.oo.class_of(cls).and_then(|c| if for_class { c.defns_class.clone() } else { c.defns_instance.clone() }); if let Some(ns) = defns.filter(|ns| interp.ns_exists(ns)) { return Some(ns); } } None }
@@ -116,6 +110,13 @@ fn target_mut<'a>(interp: &'a mut Interp, target: &DefineTarget) -> Option<Targe
             .map(|ob| TargetMut::Object(ob.extra_mut())),
     }
 }
+
+fn update_target(interp: &mut Interp, target: &DefineTarget, f: impl FnOnce(&mut TargetMut)) {
+    if let Some(mut part) = target_mut(interp, target) {
+        f(&mut part);
+    }
+    bump_mutation_stamp(interp);
+}
 oo_fn_table! {
 pub(super) fn slot_read_storage(
         interp: &Interp,
@@ -125,58 +126,18 @@ pub(super) fn slot_read_storage(
         let cls = |c: &str| interp.oo.class_of(c);
         let obj = |o: &str| interp.oo.obj_get(o);
         let private = interp.oo.define_private;
-        let class_vars = |c: &str| {
-            cls(c).map(|cl| {
-                if private {
-                    cl.private_variables.clone()
-                } else {
-                    cl.variables.to_vec()
-                }
-            })
-        };
-        let obj_vars = |o: &str| {
-            obj(o).map(|ob| {
-                if private {
-                    ob.private_variables().to_vec()
-                } else {
-                    ob.variables_opt().map(|v| v.to_vec()).unwrap_or_default()
-                }
-            })
-        };
-        let class_prop = |c: &str, readable: bool| {
-            cls(c).map(|cl| {
-                if readable {
-                    cl.properties.readable.clone()
-                } else {
-                    cl.properties.writable.clone()
-                }
-            })
-        };
-        let obj_prop = |o: &str, readable: bool| {
-            obj(o).map(|ob| {
-                ob.properties()
-                    .map(|p| {
-                        if readable {
-                            p.readable.clone()
-                        } else {
-                            p.writable.clone()
-                        }
-                    })
-                    .unwrap_or_default()
-            })
-        };
         let items: Vec<String> = match (word, target) {
             ("filter", DefineTarget::Class(c)) => cls(c).map(|cl| cl.filters.clone()),
             ("filter", DefineTarget::Object(o)) => obj(o).map(|ob| ob.filters().to_vec()),
             ("mixin", DefineTarget::Class(c)) => cls(c).map(|cl| cl.mixins.clone()),
             ("mixin", DefineTarget::Object(o)) => obj(o).map(|ob| ob.mixins().to_vec()),
             ("superclass", DefineTarget::Class(c)) => cls(c).map(|cl| cl.superclasses.clone()),
-            ("variable", DefineTarget::Class(c)) => class_vars(c),
-            ("variable", DefineTarget::Object(o)) => obj_vars(o),
-            ("readableproperties", DefineTarget::Class(c)) => class_prop(c, true),
-            ("writableproperties", DefineTarget::Class(c)) => class_prop(c, false),
-            ("objreadableproperties", DefineTarget::Object(o)) => obj_prop(o, true),
-            ("objwritableproperties", DefineTarget::Object(o)) => obj_prop(o, false),
+            ("variable", DefineTarget::Class(c)) => cls(c).map(|cl| if private { cl.private_variables.clone() } else { cl.variables.to_vec() }),
+            ("variable", DefineTarget::Object(o)) => obj(o).map(|ob| if private { ob.private_variables().to_vec() } else { ob.variables_opt().map_or_else(Vec::new, |v| v.to_vec()) }),
+            ("readableproperties", DefineTarget::Class(c)) => cls(c).map(|cl| cl.properties.readable.clone()),
+            ("writableproperties", DefineTarget::Class(c)) => cls(c).map(|cl| cl.properties.writable.clone()),
+            ("objreadableproperties", DefineTarget::Object(o)) => obj(o).map(|ob| ob.properties().map_or_else(Vec::new, |p| p.readable.clone())),
+            ("objwritableproperties", DefineTarget::Object(o)) => obj(o).map(|ob| ob.properties().map_or_else(Vec::new, |p| p.writable.clone())),
             _ => None,
         }
         .unwrap_or_default();
@@ -184,165 +145,95 @@ pub(super) fn slot_read_storage(
     }
 
     fn check_repetitious(interp: &mut Interp, canon: &[String], what: &str) -> Result<()> {
-        for i in 1..canon.len() {
-            if canon[..i].contains(&canon[i]) {
-                oo_bail!(interp; ec::TCL_OO_REPETITIOUS; format!("class should only be a direct {what} once"));
-            }
+        for (i, item) in canon.iter().enumerate().skip(1) {
+            if canon[..i].contains(item) { oo_bail!(interp; ec::TCL_OO_REPETITIOUS; format!("class should only be a direct {what} once")); }
         }
         Ok(())
     }
 
     fn canon_class_items(interp: &mut Interp, items: &[String], word: &str) -> Result<Vec<String>> {
-        let bad_class_msg = if word == "mixin" {
-            "may only mix in classes"
-        } else {
-            "only a class can be a superclass"
-        };
-        let mut canon: Vec<String> = Vec::with_capacity(items.len());
+        let bad = if word == "mixin" { "may only mix in classes" } else { "only a class can be a superclass" };
+        let mut canon = Vec::with_capacity(items.len());
         for typed in items {
-            let Some(key) = resolve_object_key_in_outer_context(interp, typed) else {
-                return Err(does_not_refer!(interp, true, typed));
-            };
-            if !interp.oo.is_class(&key) {
-                set_error_code(interp, &ec::lookup_class(typed));
-                return Err(Error::Msg(bad_class_msg.to_string()));
-            }
+            let Some(key) = resolve_object_key_in_outer_context(interp, typed) else { return Err(does_not_refer!(interp, true, typed)); };
+            if !interp.oo.is_class(&key) { set_error_code(interp, &ec::lookup_class(typed)); return Err(Error::Msg(bad.to_string())); }
             canon.push(key);
         }
         Ok(canon)
     }
 
     fn mixin_cycle_to_self(interp: &Interp, cname: &str, canon: &[String]) -> bool {
-        let mut seen: Vec<String> = Vec::new();
-        let mut frontier = canon.to_vec();
+        let (mut seen, mut frontier) = (Vec::new(), canon.to_vec());
         for _ in 0..64 {
-            let mut next: Vec<String> = Vec::new();
+            if frontier.iter().any(|c| c == cname) { return true; }
+            let mut next = Vec::new();
             for c in &frontier {
-                if c == cname {
-                    return true;
-                }
                 if let Some(cls) = interp.oo.class_of(c) {
                     for m in cls.mixins.iter().chain(&cls.superclasses) {
-                        if !seen.contains(m) {
-                            seen.push(m.clone());
-                            next.push(m.clone());
-                        }
+                        if !seen.contains(m) { seen.push(m.clone()); next.push(m.clone()); }
                     }
                 }
             }
-            if next.is_empty() {
-                break;
-            }
+            if next.is_empty() { break; }
             frontier = next;
         }
         false
     }
 
-    fn write_slot_mixin(
-        interp: &mut Interp,
-        target: &DefineTarget,
-        canon: Vec<String>,
-    ) -> Result<()> {
+    fn write_slot_mixin(interp: &mut Interp, target: &DefineTarget, canon: Vec<String>) -> Result<()> {
         let target_name = def_target_name(target);
-        if canon.iter().any(|c| c == &target_name) && matches!(target, DefineTarget::Class(_)) {
+        let self_mixin = canon.iter().any(|c| c == &target_name) && matches!(target, DefineTarget::Class(_));
+        if self_mixin || matches!(target, DefineTarget::Class(cname) if mixin_cycle_to_self(interp, cname, &canon)) {
             oo_bail!(interp; ec::TCL_OO_SELF_MIXIN; "may not mix a class into itself");
         }
         check_repetitious(interp, &canon, "mixin")?;
-        if let DefineTarget::Class(cname) = target {
-            if mixin_cycle_to_self(interp, cname, &canon) {
-                oo_bail!(interp; ec::TCL_OO_SELF_MIXIN; "may not mix a class into itself");
-            }
-        }
-        if let Some(mut part) = target_mut(interp, target) {
-            *part.mixins_mut() = canon;
-        }
-        bump_mutation_stamp(interp);
+        update_target(interp, target, |part| *part.mixins_mut() = canon);
         Ok(())
     }
 
-    fn write_slot_superclass(
-        interp: &mut Interp,
-        target: &DefineTarget,
-        canon: Vec<String>,
-    ) -> Result<()> {
+    fn write_slot_superclass(interp: &mut Interp, target: &DefineTarget, canon: Vec<String>) -> Result<()> {
         let target_name = def_target_name(target);
-        for c in &canon {
-            if c == &target_name || linearize(interp, c).contains(&target_name) {
-                oo_bail!(interp; ec::TCL_OO_CIRCULARITY; "attempt to form circular dependency graph");
-            }
+        if canon.iter().any(|c| c == &target_name || linearize(interp, c).contains(&target_name)) {
+            oo_bail!(interp; ec::TCL_OO_CIRCULARITY; "attempt to form circular dependency graph");
         }
         check_repetitious(interp, &canon, "superclass")?;
         if let DefineTarget::Class(name) = target {
             let mut supers = canon;
             if supers.is_empty() {
-                let default = if class_hierarchy_contains(interp, name, "::oo::class") {
-                    "::oo::class"
-                } else {
-                    "::oo::object"
-                };
+                let default = if class_hierarchy_contains(interp, name, "::oo::class") { "::oo::class" } else { "::oo::object" };
                 supers.push(default.to_string());
             }
-            if let Some(c) = interp.oo.class_of_mut(name) {
-                c.superclasses = supers;
-            }
+            update_target(interp, target, |part| if let TargetMut::Class(c) = part { c.superclasses = supers; });
+            return Ok(());
         }
         bump_mutation_stamp(interp);
         Ok(())
     }
 
-    pub(super) fn slot_write_storage(
-        interp: &mut Interp,
-        target: &DefineTarget,
-        word: &str,
-        items: Vec<String>,
-    ) -> Result<()> {
+    pub(super) fn slot_write_storage(interp: &mut Interp, target: &DefineTarget, word: &str, items: Vec<String>) -> Result<()> {
         match word {
-            "filter" => {
-                if let Some(mut part) = target_mut(interp, target) {
-                    *part.filters_mut() = items;
-                }
-                bump_mutation_stamp(interp);
-            }
-            "mixin" => {
+            "filter" => update_target(interp, target, |part| *part.filters_mut() = items),
+            "mixin" | "superclass" => {
                 let canon = canon_class_items(interp, &items, word)?;
-                write_slot_mixin(interp, target, canon)?;
-            }
-            "superclass" => {
-                let canon = canon_class_items(interp, &items, word)?;
-                write_slot_superclass(interp, target, canon)?;
+                if word == "mixin" { write_slot_mixin(interp, target, canon)?; } else { write_slot_superclass(interp, target, canon)?; }
             }
             "variable" => {
                 for name in &items {
-                    if name.contains("::") {
-                        oo_bail!(msg format!("invalid declared variable name \"{name}\": must not contain namespace separators"));
-                    }
-                    if name.contains('(') {
-                        oo_bail!(msg format!("invalid declared variable name \"{name}\": must not refer to an array element"));
-                    }
+                    if name.contains("::") { oo_bail!(msg format!("invalid declared variable name \"{name}\": must not contain namespace separators")); }
+                    if name.contains('(') { oo_bail!(msg format!("invalid declared variable name \"{name}\": must not refer to an array element")); }
                 }
-                let uniq = dedup_in_order(items);
-                let in_private_ctx = interp.oo.define_private;
-                if let Some(mut part) = target_mut(interp, target) {
+                let (uniq, in_private_ctx) = (dedup_in_order(items), interp.oo.define_private);
+                update_target(interp, target, |part| {
                     if in_private_ctx {
-                        let pv = part.private_variables_mut();
-                        for name in uniq {
-                            push_unique(pv, &name);
-                        }
+                        uniq.iter().for_each(|name| push_unique(part.private_variables_mut(), name));
                     } else {
                         part.set_variables(uniq.into());
                     }
-                }
-                bump_mutation_stamp(interp);
+                });
             }
-            "readableproperties"
-            | "writableproperties"
-            | "objreadableproperties"
-            | "objwritableproperties" => {
+            "readableproperties" | "writableproperties" | "objreadableproperties" | "objwritableproperties" => {
                 let readable = word.contains("readable");
-                if let Some(mut part) = target_mut(interp, target) {
-                    part.properties_mut().set_list(readable, items);
-                }
-                bump_mutation_stamp(interp);
+                update_target(interp, target, |part| part.properties_mut().set_list(readable, items));
             }
             _ => {}
         }
@@ -351,76 +242,23 @@ pub(super) fn slot_read_storage(
 
     pub(super) extern "Rust" fn cmd_oo_slot(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let typed = args[0].as_str();
-        let key = if interp.oo.obj_contains(typed) {
-            typed.to_string()
-        } else {
+        let key = if interp.oo.obj_contains(typed) { typed.to_string() } else {
             let tail = typed.rsplit("::").next().unwrap_or(typed);
-            let prefix = if current_ns_str(interp) == "::oo::objdefine" {
-                "::oo::objdefine"
-            } else {
-                "::oo::define"
-            };
+            let prefix = if current_ns_str(interp) == "::oo::objdefine" { "::oo::objdefine" } else { "::oo::define" };
             format!("{prefix}::{tail}")
         };
-        if args.len() < 2 {
-            return invoke_unknown_chain(interp, &key, typed, false, None, 1);
-        }
-        let method = args[1].as_str();
-        let typed_val = args[0].clone();
-        let mv = args[1].clone();
-        invoke_method(
-            interp,
-            &key,
-            method,
-            &mv,
-            &args[2..],
-            &key,
-            &typed_val,
-            false,
-            None,
-        )
+        if args.len() < 2 { return invoke_unknown_chain(interp, &key, typed, false, None, 1); }
+        let (method, typed_val, mv) = (args[1].as_str(), args[0].clone(), args[1].clone());
+        invoke_method(interp, &key, method, &mv, &args[2..], &key, &typed_val, false, None)
     }
 
-    pub(super) fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
-        def_dispatch(interp, word, rest)
+    pub(super) fn run_def_word(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> { def_dispatch(interp, word, rest) }
+    fn missing_method(name: &str) -> Error { Error::Msg(format!("method {name} does not exist")) }
+    fn target_kind(target: &DefineTarget) -> &'static str { if matches!(target, DefineTarget::Class(_)) { "class" } else { "object" } }
+    fn class_root_message(cname: &str) -> &'static str { if cname == "::oo::object" { "may not modify the class of the root object class" } else { "may not modify the class of the class of classes" } }
+    fn tcl_method_def(interp: &mut Interp, params: Vec<(String, Option<String>)>, body: &str, exported: bool, private: bool, src: Option<(Rc<str>, usize)>) -> MethodDef {
+        MethodDef::new(params.into(), interp.oo.intern_name(body), exported, private, MethodKind::Tcl, src)
     }
-    fn missing_method(name: &str) -> Error {
-        Error::Msg(format!("method {name} does not exist"))
-    }
-    fn target_kind(target: &DefineTarget) -> &'static str {
-        if matches!(target, DefineTarget::Class(_)) {
-            "class"
-        } else {
-            "object"
-        }
-    }
-    fn class_root_message(cname: &str) -> &'static str {
-        if cname == "::oo::object" {
-            "may not modify the class of the root object class"
-        } else {
-            "may not modify the class of the class of classes"
-        }
-    }
-    fn tcl_method_def(
-        interp: &mut Interp,
-        params: Vec<(String, Option<String>)>,
-        body: &str,
-        exported: bool,
-        private: bool,
-        src: Option<(Rc<str>, usize)>,
-    ) -> MethodDef {
-        MethodDef::new(
-            params.into(),
-            interp.oo.intern_name(body),
-            exported,
-            private,
-            MethodKind::Tcl,
-            src,
-        )
-    }
-}
-
-oo_fn_table! {
     pub(super) extern "Rust" fn cmd_oo_unknown_definition(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() < 2 { oo_bail!(interp; ec::TCL_OO_BAD_UNKNOWN; "bad call of unknown handler"); } check_define_deleted(interp)?; if !in_define_context(interp) { oo_bail!(interp; ec::TCL_OO_MONKEY_BUSINESS; DEF_CONTEXT_ERR); } let sought = args[1].as_str(); let no_match = |interp: &mut Interp| -> Error { set_error_code(interp, &ec::lookup_command(sought)); Error::InvalidCommand { name: sought.to_string() } }; if sought.is_empty() || sought.contains("::") { return Err(no_match(interp)); } let cur_ns = current_ns_str(interp); let prefix = format!("{cur_ns}::"); let mut matches: Vec<String> = Vec::new(); let consider = |key: &str, matches: &mut Vec<String>| { if let Some(tail) = key.strip_prefix(prefix.as_str()) { if !tail.contains("::") && !interp.oo.oo_hidden_ns_cmds.contains(key) && tail.starts_with(sought) && !matches.contains(&tail.to_string()) { matches.push(tail.to_string()); } } }; for key in interp.cmd.proc_keys() { consider(key, &mut matches); } for key in interp.cmd.builtin_keys() { consider(key, &mut matches); } for key in interp.cmd.ensemble_keys() { consider(key, &mut matches); } for key in interp.cmd.object_keys() { consider(key, &mut matches); } for key in interp.cmd.alias_keys() { consider(key, &mut matches); } if matches.len() != 1 { return Err(no_match(interp)); } let full = format!("{prefix}{}", matches[0]); let mut a: Vec<Value> = Vec::with_capacity(args.len()); a.push(Value::from_str(&full)); a.extend_from_slice(&args[2..]); interp.dispatch_values(&a) }
 
     pub(super) fn parse_param_list(interp: &mut Interp, text: &str) -> Result<Vec<(String, Option<String>)>> { let items = Value::from_str(text).as_list().unwrap_or_else(|| vec![Value::from_str(text)]); let mut specs: Vec<(String, Option<String>)> = Vec::new(); let formal_error = |interp: &mut Interp, msg: String| -> Result<()> { set_error_code(interp, ec::TCL_OPERATION_PROC_FORMALARGUMENTFORMAT); Err(Error::Msg(msg)) }; for item in items { let parts = item.as_list().unwrap_or_else(|| vec![item.clone()]); if parts.len() > 2 { formal_error(interp, format!("too many fields in argument specifier \"{}\"", item.as_str()))?; } if parts.is_empty() || parts[0].as_str().is_empty() { formal_error(interp, "argument with no name".to_string())?; } let name = parts[0].as_str(); let bytes = name.as_bytes(); let last = bytes.len().saturating_sub(1); for i in 0..last { if bytes[i] == b'(' && bytes[last] == b')' { formal_error(interp, format!("formal parameter \"{name}\" is an array element"))?; } if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') { formal_error(interp, format!("formal parameter \"{name}\" is not a simple name"))?; } } let name = name.to_string(); let default = parts.get(1).map(|v| v.as_str().to_string()); specs.push((name, default)); } Ok(specs) }
@@ -468,19 +306,9 @@ impl DefWordSpec {
         }
     }
 
-    #[inline]
-    fn arity_bad(&self, n: usize) -> bool {
-        n < self.min || self.max.map_or(false, |m| n > m) || self.bad_arity == Some(n)
-    }
-
-    #[inline]
-    fn arity_bad_for_target(&self, n: usize, is_obj: bool) -> bool {
-        let max = if is_obj {
-            self.obj_max.or(self.max)
-        } else {
-            self.max
-        };
-        n < self.min || max.map_or(false, |m| n > m) || self.bad_arity == Some(n)
+    oo_fn_table! {
+        fn arity_bad(&self, n: usize) -> bool { self.arity_bad_for_target(n, false) }
+        fn arity_bad_for_target(&self, n: usize, is_obj: bool) -> bool { n < self.min || self.bad_arity == Some(n) || (if is_obj { self.obj_max.or(self.max) } else { self.max }).map_or(false, |m| n > m) }
     }
 }
 
@@ -537,9 +365,8 @@ oo_fn_table! {
 }
 
 pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> Result<Value> {
-    let target = match interp.oo.define_stack.last() {
-        Some(t) => t.clone(),
-        None => return Err(Error::invalid_command(word)),
+    let Some(target) = interp.oo.define_stack.last().cloned() else {
+        return Err(Error::invalid_command(word));
     };
     let cmd_name = interp
         .oo
@@ -585,166 +412,82 @@ pub(super) fn def_dispatch(interp: &mut Interp, word: &str, rest: &[Value]) -> R
         _ => Err(Error::invalid_command(word)),
     }
 }
+
 oo_fn_table! {
-    pub(super) fn index_from_obj(
-        interp: &mut Interp,
-        typed: &str,
-        table: &[&str],
-        msg: &str,
-    ) -> Result<usize> {
-        if let Some(pos) = table.iter().position(|t| *t == typed) {
-            return Ok(pos);
-        }
-        let hits: Vec<usize> = table
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.starts_with(typed))
-            .map(|(i, _)| i)
-            .collect();
-        if hits.len() == 1 {
-            return Ok(hits[0]);
-        }
+    pub(super) fn index_from_obj(interp: &mut Interp, typed: &str, table: &[&str], msg: &str) -> Result<usize> {
+        if let Some(pos) = table.iter().position(|t| *t == typed) { return Ok(pos); }
+        let hits: Vec<usize> = table.iter().enumerate().filter(|(_, t)| t.starts_with(typed)).map(|(i, _)| i).collect();
+        if hits.len() == 1 { return Ok(hits[0]); }
         let menu = render_or_list_oxford(&table.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let err = if hits.len() > 1 {
-            format!("ambiguous {msg} \"{typed}\": must be {menu}")
-        } else if table.is_empty() {
-            format!("bad {msg} \"{typed}\": no valid options")
-        } else {
-            format!("bad {msg} \"{typed}\": must be {menu}")
-        };
+        let err = if hits.len() > 1 { format!("ambiguous {msg} \"{typed}\": must be {menu}") }
+            else if table.is_empty() { format!("bad {msg} \"{typed}\": no valid options") }
+            else { format!("bad {msg} \"{typed}\": must be {menu}") };
         Err(oo_error(interp, &ec::lookup_index(msg, typed), err))
     }
 
-    fn prop_name_error(name: &str) -> Option<&'static str> {
-        if name.starts_with('-') {
-            Some("must not begin with -")
-        } else if !is_simple_list_word(name) {
-            Some("must be a simple word")
-        } else if name.contains("::") {
-            Some("must not contain namespace separators")
-        } else if name.contains('(') || name.contains(')') {
-            Some("must not contain parentheses")
-        } else {
-            None
-        }
-    }
+    fn prop_name_error(name: &str) -> Option<&'static str> { if name.starts_with('-') { Some("must not begin with -") } else if !is_simple_list_word(name) { Some("must be a simple word") } else if name.contains("::") { Some("must not contain namespace separators") } else if name.contains('(') || name.contains(')') { Some("must not contain parentheses") } else { None } }
 
-    fn is_simple_list_word(s: &str) -> bool {
-        !s.is_empty()
-            && !s.bytes().any(|b| {
-                matches!(
-                    b,
-                    b' ' | b'\t' | b'\n' | b'\r' | b';' | b'"' | b'{' | b'}' | b'\\' | b'['
-                )
-            })
-    }
+    fn is_simple_list_word(s: &str) -> bool { const FORBIDDEN: &[u8] = b" \t\n\r;\"{}[\\"; !s.is_empty() && !s.bytes().any(|b| FORBIDDEN.contains(&b)) }
 
-    fn install_prop_script(
-        interp: &mut Interp,
-        target: &DefineTarget,
-        name: &str,
-        is_getter: bool,
-        params: &str,
-        body: &str,
-    ) -> Result<Value> {
-        let def = MethodDef::tcl(
-            parse_param_list(interp, params)?,
-            interp.oo.intern_name(body),
-            false,
-            false,
-        );
+    fn install_prop_script(interp: &mut Interp, target: &DefineTarget, name: &str, is_getter: bool, params: &str, body: &str) -> Result<Value> {
+        let def = MethodDef::tcl(parse_param_list(interp, params)?, interp.oo.intern_name(body), false, false);
         let side = if is_getter { "Read" } else { "Write" };
         set_method(interp, target, &format!("<{side}Prop-{name}>"), def)
     }
 
-    pub(super) fn def_property(
-        interp: &mut Interp,
-        target: &DefineTarget,
-        rest: &[Value],
-    ) -> Result<Value> {
+    pub(super) fn def_property(interp: &mut Interp, target: &DefineTarget, rest: &[Value]) -> Result<Value> {
         let configurable = match target {
             DefineTarget::Class(c) => interp.oo.class_of(c).is_some_and(|x| x.configurable),
             DefineTarget::Object(o) => interp.oo.obj_get(o.as_str()).is_some_and(|obj| {
-                interp
-                    .oo
-                    .class_of(interp.oo.name_of(obj.class))
-                    .is_some_and(|c| c.configurable)
+                interp.oo.class_of(interp.oo.name_of(obj.class)).is_some_and(|c| c.configurable)
                     || obj.as_class().is_some_and(|c| c.configurable)
             }),
         };
-        if !configurable {
-            return Err(Error::invalid_command("property"));
-        }
+        if !configurable { return Err(Error::invalid_command("property")); }
         const OPTIONS: [&str; 3] = ["-get", "-kind", "-set"];
         const KINDS: [&str; 3] = ["readable", "readwrite", "writable"];
         let mut i = 0;
         while i < rest.len() {
             let prop_obj = rest[i].as_str().to_string();
             i += 1;
-            let mut kind_idx = 1usize;
-            let mut getter_script: Option<String> = None;
-            let mut setter_script: Option<String> = None;
+            let (mut kind_idx, mut getter_script, mut setter_script) = (1usize, None::<String>, None::<String>);
             while i < rest.len() && rest[i].as_str().starts_with('-') {
-                let opt = rest[i].as_str();
-                let oi = index_from_obj(interp, opt, &OPTIONS, "option")?;
+                let oi = index_from_obj(interp, rest[i].as_str(), &OPTIONS, "option")?;
                 if i + 1 >= rest.len() {
                     let what = if oi == 1 { "kind value" } else { "body" };
                     oo_bail!(interp; ec::TCL_WRONGARGS; format!("missing {what} to go with {} option", OPTIONS[oi]));
                 }
-                let arg = rest[i + 1].as_str().to_string();
+                let arg = rest[i + 1].as_str();
                 i += 2;
                 match oi {
-                    0 => getter_script = Some(arg),
-                    1 => kind_idx = index_from_obj(interp, &arg, &KINDS, "kind")?,
-                    _ => setter_script = Some(arg),
+                    0 => getter_script = Some(arg.to_string()),
+                    1 => kind_idx = index_from_obj(interp, arg, &KINDS, "kind")?,
+                    _ => setter_script = Some(arg.to_string()),
                 }
             }
-            let kind_ro = kind_idx == 0;
-            let kind_wo = kind_idx == 2;
+            let (kind_ro, kind_wo) = (kind_idx == 0, kind_idx == 2);
             if let Some(reason) = prop_name_error(&prop_obj) {
                 oo_bail!(interp; ec::TCL_OO_PROPERTY_FORMAT; format!("bad property name \"{prop_obj}\": {reason}"));
             }
             let stripped = prop_obj.trim_start_matches('-');
-            let want_std_getter = !kind_wo && getter_script.is_none();
-            let want_std_setter = !kind_ro && setter_script.is_none();
-            for (is_getter, want) in [(true, want_std_getter), (false, want_std_setter)] {
-                if !want {
-                    continue;
-                }
-                let def = MethodDef::unexported(
-                    interp,
-                    MethodKind::PropAccessor {
-                        var: stripped.to_string(),
-                        is_getter,
-                    },
-                );
+            for (is_getter, want) in [(true, !kind_wo && getter_script.is_none()), (false, !kind_ro && setter_script.is_none())] {
+                if !want { continue; }
+                let kind = MethodKind::PropAccessor { var: stripped.to_string(), is_getter };
                 let side = if is_getter { "Read" } else { "Write" };
-                let _ = set_method(interp, target, &format!("<{side}Prop-{stripped}>"), def);
+                let _ = set_method(interp, target, &format!("<{side}Prop-{stripped}>"), MethodDef::unexported(interp, kind));
             }
             if let Some(mut part) = target_mut(interp, target) {
-                part.properties_mut()
-                    .register(&format!("-{stripped}"), !kind_wo, !kind_ro);
+                part.properties_mut().register(&format!("-{stripped}"), !kind_wo, !kind_ro);
             }
-            if let Some(body) = getter_script {
-                install_prop_script(interp, target, &stripped, true, "", &body)?;
-            }
-            if let Some(body) = setter_script {
-                install_prop_script(interp, target, &stripped, false, "value", &body)?;
-            }
+            if let Some(body) = getter_script { install_prop_script(interp, target, stripped, true, "", &body)?; }
+            if let Some(body) = setter_script { install_prop_script(interp, target, stripped, false, "value", &body)?; }
         }
         bump_mutation_stamp(interp);
         Ok(Value::empty())
     }
 
-    pub(super) fn def_target_name(target: &DefineTarget) -> String {
-        match target {
-            DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone(),
-        }
-    }
-}
-
-oo_fn_table! {
-    pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str, def: MethodDef) -> Result<Value> { let exported = def.exported; if let Some(mut part) = target_mut(interp, target) { let methods = part.methods_mut(); if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) { slot.1 = def; } else { methods.push((name.to_string(), def)); } if exported { part.hidden_mut().retain(|h| h != name); part.mentioned_mut().retain(|m| m != name); } } bump_mutation_stamp(interp); Ok(Value::empty()) }
+    pub(super) fn def_target_name(target: &DefineTarget) -> String { match target { DefineTarget::Class(c) | DefineTarget::Object(c) => c.clone() } }
+    pub(super) fn set_method(interp: &mut Interp, target: &DefineTarget, name: &str, def: MethodDef) -> Result<Value> { let exported = def.exported; update_target(interp, target, |part| { let methods = part.methods_mut(); if let Some(slot) = methods.iter_mut().find(|(n, _)| n == name) { slot.1 = def; } else { methods.push((name.to_string(), def)); } if exported { part.hidden_mut().retain(|h| h != name); part.mentioned_mut().retain(|m| m != name); } }); Ok(Value::empty()) }
 
     pub(super) fn set_export(interp: &mut Interp, target: &DefineTarget, name: &str, exported: bool) -> bool { bump_mutation_stamp(interp); if let DefineTarget::Object(_) = target { let Some(mut part) = target_mut(interp, target) else { return false; }; if let Some(slot) = part.methods_mut().iter_mut().find(|(n, _)| n == name) { slot.1.exported = exported; slot.1.private = false; if exported { part.hidden_mut().retain(|h| h != name); } return true; } if exported { part.hidden_mut().retain(|h| h != name); push_unique(part.exported_extra_mut(), name); } else { part.exported_extra_mut().retain(|x| x != name); push_unique(part.hidden_mut(), name); } return true; } if let DefineTarget::Class(cn) = target { let has_own = interp.oo.class_of(cn).is_some_and(|c| c.methods.iter().any(|(n, _)| n == name)); if has_own { if let Some(mut part) = target_mut(interp, target) { if let Some(slot) = part.methods_mut().iter_mut().find(|(n, _)| n == name) { slot.1.exported = exported; slot.1.private = false; return true; } } } if let Some(mut part) = target_mut(interp, target) { if exported { push_unique(part.exported_extra_mut(), name); return true; } part.exported_extra_mut().retain(|x| x != name); return false; } } false }
 

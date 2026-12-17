@@ -1,0 +1,26 @@
+run	listbox .l -height 3; foreach n {0 1 2 3 4 5 6 7 8 9} {.l insert end $n};\n             set ::log {};\n             bind .l <MouseWheel> {lappend ::log wheel%D};\n             bind .l <Button-4> {lappend ::log up};\n             bind .l <Button-5> {lappend ::log down};\n             bind .l <B1-Motion> {lappend ::log drag};\n             bind .l <Motion> {lappend ::log move};\n             bind .l <<LongPress>> {lappend ::log long};\n             bind .l <<Pan>> {set ::pan %D};\n             bind .l <<Pinch>> {set ::pinch %D};\n             bind .l <Touch> {incr ::touch}
+call	wheel_event	.l	0	1	0
+eq	set ::log	up wheel120
+eq	lindex [.l yview] 0	0.0
+call	wheel_event	.l	0	-1	0
+has	set ::log	down
+eq	lindex [.l yview] 0	0.3
+call	motion_event	.l	5	6	1	0
+has	set ::log	drag
+call	motion_event	.l	5	6	-	0
+has	set ::log	move
+call	long_press_event	.l	5	6
+has	set ::log	long
+call	pan_event	.l	0	12	0
+eq	set ::pan	12
+call	pinch_event	.l	1.5
+eq	set ::pinch	150
+run	set ::touch 0
+call	touch_event	.l	5	6	start
+eq	set ::touch	1
+# A user class wheel binding replaces the default scrolling.
+run	bind Listbox <MouseWheel> {lappend ::log classwheel}; set ::log {}
+call	wheel_event	.l	0	-1	0
+eq	set ::log	down wheel-120 classwheel
+eq	lindex [.l yview] 0	0.3
+run	bind Listbox <MouseWheel> {}

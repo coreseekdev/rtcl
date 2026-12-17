@@ -6,8 +6,8 @@ use crate::interp::{glob_match, Interp};
 use crate::value::Value;
 
 use super::list::{
-    bad_index, code_err, data_words, lookup_prefix, must_be, parse_tcl_index, scan_tcl_int,
-    set_error_code, strict_list, tcl_err, tcl_get_int, trim_tcl_space,
+    bad_index, bail_code, bail_tcl, code_err, data_words, lookup_prefix, must_be, parse_tcl_index,
+    scan_tcl_int, set_error_code, strict_list, tcl_err, tcl_get_int, trim_tcl_space,
 };
 
 /// The lsearch option table, in tclsh 8.6.17's order. `-bool`, `-command`
@@ -15,18 +15,6 @@ use super::list::{
 /// matching tclsh they never appear in the bad-option error message.
 static LSEARCH_OPTIONS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| data_words(include_str!("data/lsearch_options.txt")));
-
-/// The documented (tclsh 9.1) option list, for error messages.
-/// -stride 在 9.x 是文档化选项（8.6 时代作为 rtcl 扩展隐藏在错误清单
-/// 外）；-bool/-command 仍为 rtcl 扩展，接受但不列入。
-fn lsearch_option_list() -> String {
-    must_be(
-        LSEARCH_OPTIONS
-            .iter()
-            .copied()
-            .filter(|o| !matches!(*o, "-bool" | "-command")),
-    )
-}
 
 fn opt_arg(interp: &mut Interp, i: usize, limit: usize, msg: &str) -> Result<usize> {
     if i >= limit {
@@ -36,49 +24,63 @@ fn opt_arg(interp: &mut Interp, i: usize, limit: usize, msg: &str) -> Result<usi
     }
 }
 
-pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    use crate::value::SeriesRep;
-    use std::cmp::Ordering;
+fn parse_index_list(interp: &mut Interp, v: &Value) -> Result<Vec<IndexSpec>> {
+    strict_list(interp, v)?
+        .iter()
+        .map(|iv| validate_index_spec(interp, iv.as_str()))
+        .collect()
+}
 
-    /// lsearch source: ordinary list or lazy lseq series.  All option
-    /// paths index through this view, so a huge series is never
-    /// materialized just to search it.
-    enum SearchList {
-        Vec(Vec<Value>),
-        Series(SeriesRep),
-        Concat(Value),
+fn value_number_err(interp: &mut Interp, kind: &str, s: &str) -> Error {
+    code_err(
+        interp,
+        ec::TCL_VALUE_NUMBER,
+        format!("expected {kind} but got \"{s}\""),
+    )
+}
+
+fn parse_stride(interp: &mut Interp, s: &str, min: i64, code: &str) -> Result<i64> {
+    let wide = tcl_get_int(s).ok_or_else(|| value_number_err(interp, "integer", s))?;
+    if wide < min {
+        bail_code!(interp, code, "stride length must be at least {min}");
+    }
+    Ok(wide)
+}
+
+fn wide_of(item: &Value) -> Result<i64> {
+    tcl_get_int(item.as_str())
+        .ok_or_else(|| tcl_err(format!("expected integer but got \"{}\"", item.as_str())))
+}
+
+fn real_of(item: &Value) -> Result<f64> {
+    parse_tcl_double(item.as_str()).ok_or_else(|| {
+        tcl_err(format!(
+            "expected floating-point number but got \"{}\"",
+            item.as_str()
+        ))
+    })
+}
+
+pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    /// lsearch source: ordinary list or lazy series/concat view.
+    struct SearchList {
+        items: Option<Vec<Value>>,
+        src: Value,
     }
     impl SearchList {
         fn len(&self) -> usize {
-            match self {
-                SearchList::Vec(v) => v.len(),
-                SearchList::Series(s) => usize::try_from(s.len.max(0)).unwrap_or(usize::MAX),
-                SearchList::Concat(v) => v.concat_rep().map_or(0, |c| c.len),
-            }
+            self.items
+                .as_ref()
+                .map_or_else(|| self.src.lazy_len().unwrap_or(0), Vec::len)
         }
         fn get(&self, i: usize) -> Value {
-            match self {
-                SearchList::Vec(v) => v.get(i).cloned().unwrap_or_else(Value::empty),
-                SearchList::Series(s) => {
-                    if (i as i64) < s.len {
-                        s.element(i as i64)
-                    } else {
-                        Value::empty()
-                    }
-                }
-                SearchList::Concat(v) => v
-                    .concat_rep()
-                    .and_then(|c| c.get(i))
-                    .unwrap_or_else(Value::empty),
+            match &self.items {
+                Some(v) => v.get(i).cloned().unwrap_or_else(Value::empty),
+                None => self.src.lazy_get(i).unwrap_or_else(Value::empty),
             }
         }
         fn range(&self, a: usize, b: usize) -> Vec<Value> {
-            let b = b.min(self.len());
-            let mut out = Vec::with_capacity(b.saturating_sub(a));
-            for i in a..b {
-                out.push(self.get(i));
-            }
-            out
+            (a..b.min(self.len())).map(|i| self.get(i)).collect()
         }
     }
 
@@ -123,7 +125,14 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Option loop: tclsh parses options in positions 1..objc-2 only, and
     // every argument there must match the option table (prefix matching).
+    let limit = args.len() - 3;
     let mut i = 1usize;
+    macro_rules! opt_value {
+        ($msg:expr) => {{
+            i = opt_arg(interp, i, limit, $msg)?;
+            &args[i]
+        }};
+    }
     while i < args.len() - 2 {
         let arg = args[i].as_str();
         let opt = match lookup_prefix(LSEARCH_OPTIONS.as_slice(), arg) {
@@ -134,11 +143,17 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     "bad option"
                 };
-                return Err(code_err(
+                let list = must_be(
+                    LSEARCH_OPTIONS
+                        .iter()
+                        .copied()
+                        .filter(|o| !matches!(*o, "-bool" | "-command")),
+                );
+                bail_code!(
                     interp,
                     ec::TCL_LOOKUP_INDEX_OPTION,
-                    format!("{} \"{}\": {}", kind, arg, lsearch_option_list()),
-                ));
+                    "{kind} \"{arg}\": {list}"
+                );
             }
         };
         match opt {
@@ -150,8 +165,11 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             "-bool" => bool_mode = true,
             "-command" => {
-                i = opt_arg(interp, i, args.len() - 3, "missing value for -command")?;
-                command = Some(args[i].as_str().to_string());
+                command = Some(
+                    opt_value!("missing value for -command")
+                        .as_str()
+                        .to_string(),
+                )
             }
             "-decreasing" => increasing = false,
             "-dictionary" => data = DataType::Dictionary,
@@ -159,17 +177,8 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-glob" => mode = Mode::Glob,
             "-increasing" => increasing = true,
             "-index" => {
-                i = opt_arg(
-                    interp,
-                    i,
-                    args.len() - 3,
-                    "\"-index\" option must be followed by list index",
-                )?;
-                let raw = strict_list(interp, &args[i])?;
-                index_specs = raw
-                    .iter()
-                    .map(|iv| validate_index_spec(interp, iv.as_str()))
-                    .collect::<Result<Vec<_>>>()?;
+                let v = opt_value!("\"-index\" option must be followed by list index");
+                index_specs = parse_index_list(interp, v)?;
             }
             "-inline" => inline = true,
             "-integer" => data = DataType::Integer,
@@ -178,33 +187,10 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "-real" => data = DataType::Real,
             "-regexp" => mode = Mode::Regexp,
             "-sorted" => mode = Mode::Sorted,
-            "-start" => {
-                i = opt_arg(interp, i, args.len() - 3, "missing starting index")?;
-                start_str = Some(args[i].as_str().to_string());
-            }
+            "-start" => start_str = Some(opt_value!("missing starting index").as_str().to_string()),
             "-stride" => {
-                i = opt_arg(
-                    interp,
-                    i,
-                    args.len() - 3,
-                    "\"-stride\" option must be followed by stride length",
-                )?;
-                let s = args[i].as_str();
-                let w = tcl_get_int(s).ok_or_else(|| {
-                    code_err(
-                        interp,
-                        ec::TCL_VALUE_NUMBER,
-                        format!("expected integer but got \"{s}\""),
-                    )
-                })?;
-                if w < 1 {
-                    return Err(code_err(
-                        interp,
-                        ec::TCL_OPERATION_LSEARCH_BADSTRIDE,
-                        "stride length must be at least 1",
-                    ));
-                }
-                stride = w;
+                let v = opt_value!("\"-stride\" option must be followed by stride length");
+                stride = parse_stride(interp, v.as_str(), 1, ec::TCL_OPERATION_LSEARCH_BADSTRIDE)?;
             }
             "-subindices" => subindices = true,
             _ => unreachable!(),
@@ -243,13 +229,13 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None
     };
 
-    let list = if let Some(s) = args[args.len() - 2].series() {
-        SearchList::Series(s)
-    } else if args[args.len() - 2].concat_rep().is_some() {
-        SearchList::Concat(args[args.len() - 2].clone())
+    let src = args[args.len() - 2].clone();
+    let items = if src.lazy_len().is_some() {
+        None
     } else {
-        SearchList::Vec(strict_list(interp, &args[args.len() - 2])?)
+        Some(strict_list(interp, &src)?)
     };
+    let list = SearchList { items, src };
 
     // -stride group sanity; with -index, the leading index value becomes
     // the offset of the compared element within each group (TIP #351).
@@ -263,9 +249,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             group_offset = index_specs[0].decode(stride - 1);
             if group_offset < 0 || group_offset >= stride {
                 set_error_code(interp, ec::TCL_OPERATION_LSEARCH_BADINDEX);
-                return Err(tcl_err(
-                    "when used with \"-stride\", the leading \"-index\" value must be within the group",
-                ));
+                bail_tcl!("when used with \"-stride\", the leading \"-index\" value must be within the group");
             }
             &index_specs[1..]
         } else {
@@ -294,63 +278,27 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let pat_str = pat_val.as_str();
-    let mut pat_wide: i64 = 0;
-    let mut pat_double: f64 = 0.0;
+    let (mut pat_wide, mut pat_double) = (0i64, 0.0f64);
     if matches!(mode, Mode::Exact | Mode::Sorted) {
         match data {
             DataType::Integer => {
-                pat_wide = tcl_get_int(pat_str).ok_or_else(|| {
-                    code_err(
-                        interp,
-                        ec::TCL_VALUE_NUMBER,
-                        format!("expected integer but got \"{pat_str}\""),
-                    )
-                })?;
+                pat_wide = tcl_get_int(pat_str)
+                    .ok_or_else(|| value_number_err(interp, "integer", pat_str))?;
             }
             DataType::Real => {
-                pat_double = parse_tcl_double(pat_str).ok_or_else(|| {
-                    code_err(
-                        interp,
-                        ec::TCL_VALUE_NUMBER,
-                        format!("expected floating-point number but got \"{pat_str}\""),
-                    )
-                })?;
+                pat_double = parse_tcl_double(pat_str)
+                    .ok_or_else(|| value_number_err(interp, "floating-point number", pat_str))?;
             }
             _ => {}
         }
     }
 
-    let wide_of = |item: &Value| -> Result<i64> {
-        tcl_get_int(item.as_str())
-            .ok_or_else(|| tcl_err(format!("expected integer but got \"{}\"", item.as_str())))
-    };
-    let real_of = |item: &Value| -> Result<f64> {
-        parse_tcl_double(item.as_str()).ok_or_else(|| {
-            tcl_err(format!(
-                "expected floating-point number but got \"{}\"",
-                item.as_str()
-            ))
-        })
-    };
     let cmp_pat = |item: &Value| -> Result<i64> {
         Ok(match data {
             DataType::Ascii if nocase => utf_casecmp(pat_str, item.as_str()),
-            DataType::Ascii => match pat_str.as_bytes().cmp(item.as_str().as_bytes()) {
-                Ordering::Less => -1,
-                Ordering::Equal => 0,
-                Ordering::Greater => 1,
-            },
+            DataType::Ascii => pat_str.as_bytes().cmp(item.as_str().as_bytes()) as i64,
             DataType::Dictionary => dict_compare(pat_str, item.as_str()),
-            DataType::Integer => {
-                let w = wide_of(item)?;
-                if pat_wide == w {
-                    0
-                } else if pat_wide < w {
-                    -1
-                } else {
-                    1
-                }
-            }
+            DataType::Integer => pat_wide.cmp(&wide_of(item)?) as i64,
             DataType::Real => {
                 let d = real_of(item)?;
                 if pat_double == d {
@@ -370,6 +318,13 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         Value::from_list(&path)
     };
+    let item_at = |interp: &mut Interp, ui: usize| -> Result<Value> {
+        if index_specs.is_empty() {
+            Ok(list.get(ui))
+        } else {
+            select_from_sublist(interp, &list.get(ui), index_specs)
+        }
+    };
 
     let mut index: i64 = -1;
     let mut matched_any = false;
@@ -385,11 +340,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut mid = (lower + upper) / 2;
             mid -= mid % gs;
             let ui = (mid + group_offset) as usize;
-            let item = if index_specs.is_empty() {
-                list.get(ui)
-            } else {
-                select_from_sublist(interp, &list.get(ui), &index_specs)?
-            };
+            let item = item_at(interp, ui)?;
             let cmp = cmp_pat(&item)?;
             if cmp == 0 {
                 index = mid;
@@ -414,11 +365,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut p = start;
         while (p as usize) < list.len() {
             let ui = p as usize + group_offset as usize;
-            let item = if index_specs.is_empty() {
-                list.get(ui)
-            } else {
-                select_from_sublist(interp, &list.get(ui), &index_specs)?
-            };
+            let item = item_at(interp, ui)?;
             let mut m = if let Some(ref cmd) = command {
                 // perf-lint:expect(PERF012, reason = "once-per-invocation eval script construction")
                 let script = format!(
@@ -465,10 +412,13 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let g0 = p as usize;
                     let end = (g0 + stride as usize).min(list.len());
                     all_results.extend(list.range(g0, end));
-                } else if inline && subindices && !index_specs.is_empty() {
-                    all_results.push(select_from_sublist(interp, &list.get(ui), &index_specs)?);
                 } else if inline {
-                    all_results.push(list.get(ui));
+                    let v = if subindices && !index_specs.is_empty() {
+                        select_from_sublist(interp, &list.get(ui), &index_specs)?
+                    } else {
+                        list.get(ui)
+                    };
+                    all_results.push(v);
                 } else if subindices {
                     all_results.push(index_path(p + group_offset));
                 } else {
@@ -497,11 +447,7 @@ pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str(""));
     }
     if subindices {
-        return select_from_sublist(
-            interp,
-            &list.get((index + group_offset) as usize),
-            index_specs,
-        );
+        return item_at(interp, (index + group_offset) as usize);
     }
     if stride > 1 {
         let ui = index as usize;
@@ -592,10 +538,6 @@ struct SortState {
 
 static LSORT_OPTIONS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| data_words(include_str!("data/lsort_options.txt")));
-
-fn option_must_be() -> String {
-    must_be(LSORT_OPTIONS.iter().copied())
-}
 
 /// Parse a Tcl double the way Tcl_GetDoubleFromObj does for our purposes:
 /// whitespace-trimmed decimal float, signed, with hex integers and
@@ -704,21 +646,20 @@ fn select_from_sublist(interp: &mut Interp, obj: &Value, specs: &[IndexSpec]) ->
                 IndexSpec::End(o) => -*o,
                 IndexSpec::Plain(_) => 0,
             };
-            return Err(code_err(
+            bail_code!(
                 interp,
                 ec::TCL_OPERATION_LSORT_INDEXFAILED,
-                format!(
-                    "element end-{off} missing from sublist \"{}\"",
-                    cur.as_str()
-                ),
-            ));
+                "element end-{off} missing from sublist \"{}\"",
+                cur.as_str()
+            );
         }
         if idx as usize >= elems.len() {
-            return Err(code_err(
+            bail_code!(
                 interp,
                 ec::TCL_OPERATION_LSORT_INDEXFAILED,
-                format!("element {idx} missing from sublist \"{}\"", cur.as_str()),
-            ));
+                "element {idx} missing from sublist \"{}\"",
+                cur.as_str()
+            );
         }
         cur = elems[idx as usize].clone();
     }
@@ -852,14 +793,7 @@ fn sort_compare(
     interp: &mut Interp,
 ) -> i64 {
     let order: i64 = match st.mode {
-        SortMode::Ascii => {
-            let (x, y) = (arena[a].key.as_str(), arena[b].key.as_str());
-            match x.cmp(y) {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            }
-        }
+        SortMode::Ascii => arena[a].key.as_str().cmp(arena[b].key.as_str()) as i64,
         SortMode::AsciiNc => utf_casecmp(arena[a].key.as_str(), arena[b].key.as_str()),
         SortMode::Dictionary => dict_compare(arena[a].key.as_str(), arena[b].key.as_str()),
         SortMode::Integer => {
@@ -964,9 +898,7 @@ fn merge_lists(
 pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         set_error_code(interp, ec::TCL_WRONGARGS);
-        return Err(tcl_err(
-            "wrong # args: should be \"lsort ?-option value ...? list\"",
-        ));
+        bail_tcl!("wrong # args: should be \"lsort ?-option value ...? list\"");
     }
 
     let mut mode = SortMode::Ascii;
@@ -982,7 +914,14 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Option loop covers args[1..len-1]; the final argument is always the
     // list. Every option must be recognized — abbreviations included, but
     // there is no `--` terminator in Tcl 8.6's lsort.
+    let limit = args.len() - 2;
     let mut i = 1;
+    macro_rules! opt_value {
+        ($msg:expr) => {{
+            i = opt_arg(interp, i, limit, $msg)?;
+            &args[i]
+        }};
+    }
     while i < args.len() - 1 {
         let name = args[i].as_str();
         let opt = match lookup_prefix(LSORT_OPTIONS.as_slice(), name) {
@@ -993,68 +932,33 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     "bad option"
                 };
-                return Err(code_err(
-                    interp,
-                    &ec::lookup_index_option(&name),
-                    format!("{} \"{}\": {}", kind, name, option_must_be()),
-                ));
+                let list = must_be(LSORT_OPTIONS.iter().copied());
+                let msg = format!("{kind} \"{name}\": {list}");
+                return Err(code_err(interp, &ec::lookup_index_option(&name), msg));
             }
         };
         match opt {
             "-ascii" => mode = SortMode::Ascii,
             "-command" => {
-                i = opt_arg(
-                    interp,
-                    i,
-                    args.len() - 2,
-                    "\"-command\" option must be followed by comparison command",
-                )?;
+                let v = opt_value!("\"-command\" option must be followed by comparison command");
                 mode = SortMode::Command;
-                command_value = Some(args[i].clone());
+                command_value = Some(v.clone());
             }
             "-decreasing" => decreasing = true,
             "-dictionary" => mode = SortMode::Dictionary,
             "-increasing" => decreasing = false,
             "-index" => {
-                i = opt_arg(
-                    interp,
-                    i,
-                    args.len() - 2,
-                    "\"-index\" option must be followed by list index",
-                )?;
-                let elems = strict_list(interp, &args[i])?;
-                index_specs = elems
-                    .iter()
-                    .map(|e| validate_index_spec(interp, e.as_str()))
-                    .collect::<Result<Vec<_>>>()?;
+                let v = opt_value!("\"-index\" option must be followed by list index");
+                index_specs = parse_index_list(interp, v)?;
             }
             "-indices" => indices = true,
             "-integer" => mode = SortMode::Integer,
             "-nocase" => nocase = true,
             "-real" => mode = SortMode::Real,
             "-stride" => {
-                i = opt_arg(
-                    interp,
-                    i,
-                    args.len() - 2,
-                    "\"-stride\" option must be followed by stride length",
-                )?;
-                let s = args[i].as_str();
-                let wide = tcl_get_int(s).ok_or_else(|| {
-                    code_err(
-                        interp,
-                        ec::TCL_VALUE_NUMBER,
-                        format!("expected integer but got \"{s}\""),
-                    )
-                })?;
-                if wide < 2 {
-                    return Err(code_err(
-                        interp,
-                        ec::TCL_OPERATION_LSORT_BADSTRIDE,
-                        "stride length must be at least 2",
-                    ));
-                }
-                group_size = wide;
+                let v = opt_value!("\"-stride\" option must be followed by stride length");
+                group_size =
+                    parse_stride(interp, v.as_str(), 2, ec::TCL_OPERATION_LSORT_BADSTRIDE)?;
                 group = true;
             }
             "-unique" => unique = true,
@@ -1151,9 +1055,9 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         group_offset = index_specs[0].decode(group_size - 1);
         if group_offset < 0 || group_offset >= group_size {
             set_error_code(interp, ec::TCL_OPERATION_LSORT_BADINDEX);
-            return Err(tcl_err(
-                "when used with \"-stride\", the leading \"-index\" value must be within the group",
-            ));
+            bail_tcl!(
+                "when used with \"-stride\", the leading \"-index\" value must be within the group"
+            );
         }
         &index_specs[1..]
     } else {
@@ -1173,10 +1077,10 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut arena: Vec<SortElement> = Vec::new();
     if arena.try_reserve_exact(effective_len).is_err() {
         set_error_code(interp, ec::TCL_MEMORY);
-        return Err(tcl_err(format!(
+        bail_tcl!(
             "no enough memory to proccess sort of {} items",
             effective_len
-        )));
+        );
     }
     let mut sublists: [Option<usize>; NUM_LISTS] = [None; NUM_LISTS];
 
@@ -1192,22 +1096,12 @@ pub fn cmd_lsort(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             SortMode::Ascii | SortMode::AsciiNc | SortMode::Dictionary => {
                 Key::Str(key_obj.as_str().to_string())
             }
-            SortMode::Integer => Key::Wide(tcl_get_int(key_obj.as_str()).ok_or_else(|| {
-                code_err(
-                    interp,
-                    ec::TCL_VALUE_NUMBER,
-                    format!("expected integer but got \"{}\"", key_obj.as_str()),
-                )
-            })?),
+            SortMode::Integer => Key::Wide(
+                tcl_get_int(key_obj.as_str())
+                    .ok_or_else(|| value_number_err(interp, "integer", key_obj.as_str()))?,
+            ),
             SortMode::Real => Key::Real(parse_tcl_double(key_obj.as_str()).ok_or_else(|| {
-                code_err(
-                    interp,
-                    ec::TCL_VALUE_NUMBER,
-                    format!(
-                        "expected floating-point number but got \"{}\"",
-                        key_obj.as_str()
-                    ),
-                )
+                value_number_err(interp, "floating-point number", key_obj.as_str())
             })?),
             SortMode::Command => Key::Obj(key_obj),
         };

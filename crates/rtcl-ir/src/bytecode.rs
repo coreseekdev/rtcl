@@ -101,34 +101,21 @@ impl FoldV {
     }
 }
 
-/// The operator byte an [`OpCode::ExprFoldError`] carries, keyed to the
-/// executor's expr_ops dispatch (`/` Div, `%` Mod, `P` Pow, `<` Shl,
-/// `>` Shr, `&`/`|`/`^` BitAnd/Or/Xor, `~` BitNot).  `Some(())` when the
-/// window's constant evaluation the runtime refuses.
-fn fold_errors(op: &OpCode, a: FoldV, b: FoldV) -> bool {
+/// The [`OpCode::ExprFoldError`] operator byte when folding `a` / `b` errors.
+fn fold_error_char(op: &OpCode, a: FoldV, b: FoldV) -> Option<u8> {
     let (ai, af) = (a.as_int(), a.as_float());
     let (bi, bf) = (b.as_int(), b.as_float());
     let float_involved = af.is_some() || bf.is_some();
-    match op {
-        // 1/0 and friends: divide by zero.  With a float involved only
-        // 0/0.0 errors (domain, either form — `0.0/0` too); x/0.0 (x≠0)
-        // is ±Inf per IEEE.
+    let errs = match op {
         OpCode::Div => {
-            let a_zero = ai == Some(0) || af == Some(0.0);
-            let b_zero = bi == Some(0) || bf == Some(0.0);
+            let zero = |i: Option<i64>, f: Option<f64>| i == Some(0) || f == Some(0.0);
             if float_involved {
-                a_zero && b_zero
+                zero(ai, af) && zero(bi, bf)
             } else {
                 bi == Some(0)
             }
         }
-        // % takes ints only: any float operand errors (left first);
-        // otherwise a zero divisor.
         OpCode::Mod => float_involved || bi == Some(0),
-        // 0**neg errors; other int bases with a negative exponent give 0;
-        // the ≥2^28-bit magnitude cap errors except for the units
-        // short-circuits (0**n, 1**n, (-1)**n) — the runtime checks the
-        // units first.  A float base errors only for 0.0**neg.
         OpCode::Pow => {
             if let (Some(x), Some(y)) = (ai, bi) {
                 if x == 0 && y < 0 {
@@ -144,29 +131,13 @@ fn fold_errors(op: &OpCode, a: FoldV, b: FoldV) -> bool {
                 base_zero && exp < 0.0
             }
         }
-        // Shifts take ints only; a negative count errors; `<<` past
-        // rtcl's bignum cap errors ("integer value too large to
-        // represent" — the runtime int_shift raises it before shifting).
         OpCode::Shl | OpCode::Shr => {
-            if float_involved {
-                true
-            } else {
-                match bi {
-                    Some(c) if c < 0 => true,
-                    Some(c) => *op == OpCode::Shl && c > (1 << 27),
-                    None => false,
-                }
-            }
+            float_involved || bi.is_some_and(|c| c < 0 || (*op == OpCode::Shl && c > (1 << 27)))
         }
-        // Bitwise ops take ints only.
         OpCode::BitAnd | OpCode::BitOr | OpCode::BitXor => float_involved,
-        _ => false,
-    }
-}
-
-/// The ExprFoldError operator byte for `op` when it errors over `a`/`b`.
-fn fold_error_char(op: &OpCode, a: FoldV, b: FoldV) -> Option<u8> {
-    fold_errors(op, a, b).then(|| match op {
+        _ => return None,
+    };
+    errs.then(|| match op {
         OpCode::Div => b'/',
         OpCode::Mod => b'%',
         OpCode::Pow => b'P',
@@ -484,26 +455,20 @@ fn fits16(v: u32) -> bool {
 /// Comparison op → `cc` encoding shared by the superinstruction peepholes
 /// and the pair fusions (see the `AddSlotSlot` variant docs).
 fn cmp_cc_of(op: &OpCode) -> Option<u8> {
-    match op {
-        OpCode::Lt => Some(0),
-        OpCode::Gt => Some(1),
-        OpCode::Le => Some(2),
-        OpCode::Ge => Some(3),
-        OpCode::Eq => Some(4),
-        OpCode::Ne => Some(5),
-        _ => None,
-    }
+    use OpCode::{Eq, Ge, Gt, Le, Lt, Ne};
+    [Lt, Gt, Le, Ge, Eq, Ne]
+        .iter()
+        .position(|o| o == op)
+        .map(|i| i as u8)
 }
 
 /// Swapped-operand comparison encoding: `a < b` ⇔ `b > a`, `a <= b` ⇔
 /// `b >= a` (eq/ne are symmetric).
 fn cmp_cc_mirror(cc: u8) -> u8 {
-    match cc {
-        0 => 1,
-        1 => 0,
-        2 => 3,
-        3 => 2,
-        other => other,
+    if cc < 4 {
+        cc ^ 1
+    } else {
+        cc
     }
 }
 
@@ -626,6 +591,70 @@ fn fuse_for_next(
     Some((op, 3))
 }
 
+fn fold_val(op: &OpCode) -> Option<FoldV> {
+    match op {
+        OpCode::PushInt(k) => Some(FoldV::Int(*k)),
+        OpCode::PushFloat(f) => Some(FoldV::Float(*f)),
+        _ => None,
+    }
+}
+
+/// Fold a constant binary arithmetic/comparison window exactly as the
+/// runtime would (domain checks included).
+fn fold_const_pair(a: i64, b: i64, op: &OpCode) -> Option<FoldResult> {
+    match op {
+        OpCode::Add => a.checked_add(b).map(FoldResult::Int),
+        OpCode::Sub => a.checked_sub(b).map(FoldResult::Int),
+        OpCode::Mul => a.checked_mul(b).map(FoldResult::Int),
+        OpCode::Div if a >= 0 && b > 0 => Some(FoldResult::Int(a / b)),
+        OpCode::Mod if a >= 0 && b > 0 => Some(FoldResult::Int(a % b)),
+        OpCode::Pow if (0..(1 << 28)).contains(&b) => a.checked_pow(b as u32).map(FoldResult::Int),
+        OpCode::Eq => Some(FoldResult::Bool(a == b)),
+        OpCode::Ne => Some(FoldResult::Bool(a != b)),
+        OpCode::Lt => Some(FoldResult::Bool(a < b)),
+        OpCode::Gt => Some(FoldResult::Bool(a > b)),
+        OpCode::Le => Some(FoldResult::Bool(a <= b)),
+        OpCode::Ge => Some(FoldResult::Bool(a >= b)),
+        OpCode::BitAnd => Some(FoldResult::Int(a & b)),
+        OpCode::BitOr => Some(FoldResult::Int(a | b)),
+        OpCode::BitXor => Some(FoldResult::Int(a ^ b)),
+        OpCode::Shl if (0..64).contains(&b) => {
+            let fits = if a >= 0 {
+                b == 0 || a <= (i64::MAX >> b)
+            } else {
+                b == 0 || a >= (i64::MIN >> b)
+            };
+            fits.then_some(FoldResult::Int(a << b))
+        }
+        OpCode::Shr if b >= 64 => Some(FoldResult::Int(if a < 0 { -1 } else { 0 })),
+        OpCode::Shr if b >= 0 => Some(FoldResult::Int(a >> b)),
+        _ => None,
+    }
+}
+
+/// Replace each matching window with one op and `Nop` out its tail.
+fn rewrite_windows(
+    ops: &mut [OpCode],
+    width: usize,
+    mut f: impl FnMut(&[OpCode]) -> Option<OpCode>,
+) -> bool {
+    let mut changed = false;
+    let mut i = 0;
+    while i + width <= ops.len() {
+        if let Some(op) = f(&ops[i..i + width]) {
+            ops[i] = op;
+            for slot in &mut ops[i + 1..i + width] {
+                *slot = OpCode::Nop;
+            }
+            changed = true;
+            i += width;
+        } else {
+            i += 1;
+        }
+    }
+    changed
+}
+
 impl ByteCode {
     /// Rough heap footprint for cache budgets: the unit itself, source
     /// text, string pools, instruction/site tables and foreach shapes.
@@ -690,14 +719,18 @@ impl ByteCode {
         self.byte_consts.binary_search(&idx).is_ok()
     }
 
-    /// Emit PushConst/PushConstWide for a **byte** literal.
-    pub fn emit_push_bytes_const(&mut self, s: &str, line: u32) -> usize {
-        let idx = self.add_bytes_const(s);
+    fn emit_push_idx(&mut self, idx: u32, line: u32) -> usize {
         if idx <= u16::MAX as u32 {
             self.emit(OpCode::PushConst(idx as u16), line)
         } else {
             self.emit(OpCode::PushConstWide(idx), line)
         }
+    }
+
+    /// Emit PushConst/PushConstWide for a **byte** literal.
+    pub fn emit_push_bytes_const(&mut self, s: &str, line: u32) -> usize {
+        let idx = self.add_bytes_const(s);
+        self.emit_push_idx(idx, line)
     }
 
     /// An operand the instruction set cannot carry (see
@@ -717,11 +750,7 @@ impl ByteCode {
     /// Emit a `PushConst` or `PushConstWide` instruction for the given string.
     pub fn emit_push_const(&mut self, s: &str, line: u32) -> usize {
         let idx = self.add_const_wide(s);
-        if idx <= u16::MAX as u32 {
-            self.emit(OpCode::PushConst(idx as u16), line)
-        } else {
-            self.emit(OpCode::PushConstWide(idx), line)
-        }
+        self.emit_push_idx(idx, line)
     }
 
     /// Emit a `PushConst`/`PushConstWide` carrying TIP #280 continuation-line
@@ -732,11 +761,7 @@ impl ByteCode {
         let idx = self.constants.len() as u32;
         self.constants.push(s.to_string());
         self.const_cls.push((idx, cl));
-        if idx <= u16::MAX as u32 {
-            self.emit(OpCode::PushConst(idx as u16), line)
-        } else {
-            self.emit(OpCode::PushConstWide(idx), line)
-        }
+        self.emit_push_idx(idx, line)
     }
 
     /// Look up a constant by index (u32 — wide pool path, D2 第二步).
@@ -1173,270 +1198,107 @@ impl ByteCode {
 
     /// Single round of pattern matching. Returns `true` if any change was made.
     fn peephole_pass(&mut self) -> bool {
-        // --- slot superinstructions (loop unrolling) ---
-        //
-        // [LoadLocal a, LoadLocal b, ADD/CMP]      -> AddSlotSlot/CmpSlotSlot
-        // [LoadLocal a, PushInt k, ADD/CMP]        -> AddSlotImm(a, k, cc)
-        // [PushInt k, LoadLocal b, CMP]            -> CmpSlotImm(b, k, cc')
-        //
-        // The accumulator/condition shapes of every arithmetic loop, INCLUDING
-        // the copies inside `[expr ...]` bracket words (the window needs no
-        // StoreLocal suffix, so brackets don't block it).  cc' mirrors the
-        // comparison for the swapped operands (Lt<->Gt, Le<->Ge).  The fused
-        // ops replicate LoadLocal's fallback (`eval_var_ref` on the table
-        // name) inside themselves, so unset/linked slots and non-numeric
-        // operands produce the identical values and errors.
-        let mut slot_fused = false;
-        {
-            let cc_of = cmp_cc_of;
-            let mirror = cmp_cc_mirror;
-            let len = self.ops.len();
-            let _changed = false;
-            if len >= 3 {
-                let mut i = 0;
-                while i + 2 < len {
-                    let fused: Option<OpCode> =
-                        match (&self.ops[i], &self.ops[i + 1], &self.ops[i + 2]) {
-                            (OpCode::LoadLocal(a), OpCode::LoadLocal(b), op)
-                                if fits16(*a) && fits16(*b) =>
-                            {
-                                if matches!(op, OpCode::Add) {
-                                    Some(OpCode::AddSlotSlot(*a as u16, *b as u16))
-                                } else {
-                                    cc_of(op)
-                                        .map(|cc| OpCode::CmpSlotSlot(*a as u16, *b as u16, cc))
-                                }
-                            }
-                            (OpCode::LoadLocal(a), OpCode::PushInt(k), op) if fits16(*a) => {
-                                if matches!(op, OpCode::Add) {
-                                    Some(OpCode::AddSlotImm(*a as u16, *k))
-                                } else {
-                                    cc_of(op).map(|cc| OpCode::CmpSlotImm(*a as u16, *k, cc))
-                                }
-                            }
-                            (OpCode::PushInt(k), OpCode::LoadLocal(b), op) if fits16(*b) => {
-                                cc_of(op).map(|cc| OpCode::CmpSlotImm(*b as u16, *k, mirror(cc)))
-                            }
-                            _ => None,
-                        };
-                    if let Some(f) = fused {
-                        self.ops[i] = f;
-                        self.ops[i + 1] = OpCode::Nop;
-                        self.ops[i + 2] = OpCode::Nop;
-                        slot_fused = true;
-                        i += 3;
-                    } else {
-                        i += 1;
-                    }
+        // Slot superinstructions for loop arithmetic / comparisons.
+        let slot_fused = rewrite_windows(&mut self.ops, 3, |w| match (&w[0], &w[1], &w[2]) {
+            (OpCode::LoadLocal(a), OpCode::LoadLocal(b), op) if fits16(*a) && fits16(*b) => {
+                if matches!(op, OpCode::Add) {
+                    Some(OpCode::AddSlotSlot(*a as u16, *b as u16))
+                } else {
+                    cmp_cc_of(op).map(|cc| OpCode::CmpSlotSlot(*a as u16, *b as u16, cc))
                 }
             }
-            if slot_fused {
-                self.strip_nops();
+            (OpCode::LoadLocal(a), OpCode::PushInt(k), op) if fits16(*a) => {
+                if matches!(op, OpCode::Add) {
+                    Some(OpCode::AddSlotImm(*a as u16, *k))
+                } else {
+                    cmp_cc_of(op).map(|cc| OpCode::CmpSlotImm(*a as u16, *k, cc))
+                }
             }
+            (OpCode::PushInt(k), OpCode::LoadLocal(b), op) if fits16(*b) => {
+                cmp_cc_of(op).map(|cc| OpCode::CmpSlotImm(*b as u16, *k, cmp_cc_mirror(cc)))
+            }
+            _ => None,
+        });
+        if slot_fused {
+            self.strip_nops();
         }
-        let _len = self.ops.len();
         let len = self.ops.len();
         if len < 2 {
             return false;
         }
         let mut changed = false;
 
-        // --- 2-op literal negation fold ---
-        //
-        // [PushInt k, Neg] → PushInt(-k) (checked; i64::MIN stays
-        // runtime — Neg widens to the exact bignum there).  Without it
-        // `0**-1` compiles to [0, 1, Neg, Pow] and the fold-error window
-        // below never sees [0, -1, Pow].
-        {
-            let len = self.ops.len();
-            let mut i = 0;
-            while i + 1 < len {
-                if let (OpCode::PushInt(k), OpCode::Neg) = (&self.ops[i], &self.ops[i + 1]) {
-                    let k = *k;
-                    if let Some(neg) = k.checked_neg() {
-                        self.ops[i] = OpCode::PushInt(neg);
-                        self.ops[i + 1] = OpCode::Nop;
-                        changed = true;
-                        i += 2;
-                        continue;
-                    }
+        // 2-op literal negation fold: [PushInt k, Neg] → PushInt(-k).
+        changed |= rewrite_windows(&mut self.ops, 2, |w| match (&w[0], &w[1]) {
+            (OpCode::PushInt(k), OpCode::Neg) => k.checked_neg().map(OpCode::PushInt),
+            _ => None,
+        });
+
+        // 3-op fold-error windows: constants whose evaluation errors.
+        let mut i = 0;
+        while i + 2 < len {
+            if let (Some(av), Some(bv)) = (fold_val(&self.ops[i]), fold_val(&self.ops[i + 1])) {
+                if let Some(opc) = fold_error_char(&self.ops[i + 2], av, bv) {
+                    let ia = self.add_const(&av.const_form());
+                    let ib = self.add_const(&bv.const_form());
+                    self.ops[i] = OpCode::ExprFoldError(opc as u16, ia, ib);
+                    self.ops[i + 1] = OpCode::Nop;
+                    self.ops[i + 2] = OpCode::Nop;
+                    changed = true;
+                    i += 3;
+                    continue;
                 }
-                i += 1;
             }
+            i += 1;
         }
 
-        // --- 3-op fold-error windows (C16) ---
-        //
-        // A [PushInt/PushFloat, PushInt/PushFloat, ArithOp] window whose
-        // constant evaluation the runtime refuses (1/0, 1%0.0, 0**-1,
-        // 3**268435456, negative shifts, float bit-operands, 0/0.0) is
-        // replaced with ExprFoldError carrying the two constants: the
-        // executor re-raises the exact runtime error at that point in
-        // the op stream, and the expr command frame appends with tclsh
-        // 9.1's folded-literal keyword `invoked from within` — tclsh
-        // plants the same deferred error when its compile-time fold of
-        // the constant subtree fails.  Successfully folding windows are
-        // left to the value fold below; everything else runs at runtime.
-        if len >= 3 {
-            let mut i = 0;
-            while i + 2 < len {
-                let av = match &self.ops[i] {
-                    OpCode::PushInt(k) => Some(FoldV::Int(*k)),
-                    OpCode::PushFloat(f) => Some(FoldV::Float(*f)),
-                    _ => None,
-                };
-                let bv = match &self.ops[i + 1] {
-                    OpCode::PushInt(k) => Some(FoldV::Int(*k)),
-                    OpCode::PushFloat(f) => Some(FoldV::Float(*f)),
-                    _ => None,
-                };
-                if let (Some(av), Some(bv)) = (av, bv) {
-                    if let Some(opc) = fold_error_char(&self.ops[i + 2], av, bv) {
-                        let ia = self.add_const(&av.const_form());
-                        let ib = self.add_const(&bv.const_form());
-                        self.ops[i] = OpCode::ExprFoldError(opc as u16, ia, ib);
-                        self.ops[i + 1] = OpCode::Nop;
-                        self.ops[i + 2] = OpCode::Nop;
-                        changed = true;
-                        i += 3;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-        }
-
-        // Unary window: [PushFloat f, BitNot] — a float operand of `~`
-        // errors at fold (9.1: `~4.0` → cannot use floating-point value
-        // "4.0" as operand of "~").  The pending PushFloat stays: the
-        // fold error raises before any stack consumer and the unwind
-        // discards it.  (Outside the 3-op guard above: `expr {~4.0}` is
-        // exactly two ops.)
-        {
-            let len = self.ops.len();
-            let mut i = 0;
-            while i + 1 < len {
-                if let OpCode::PushFloat(f) = &self.ops[i] {
-                    if matches!(self.ops[i + 1], OpCode::BitNot) {
-                        let idx = self.add_const(&FoldV::Float(*f).const_form());
-                        self.ops[i + 1] = OpCode::ExprFoldError(b'~' as u16, idx, idx);
-                        changed = true;
-                        i += 2;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-        }
-
-        // --- 3-op constant folding ---
-        //
-        // Fold ONLY when the folded result is exactly what runtime
-        // evaluation would produce: Tcl widens i64 overflow to bignum,
-        // floors `/`/`%` (== trunc only in the a≥0, b>0 domain), errors
-        // on negative shift counts, and errors on huge exponents.  When
-        // a fold doesn't apply, leave the ops — the executor's shared
-        // expr_ops helpers compute the exact semantics.
-        if len >= 3 {
-            let mut i = 0;
-            while i + 2 < len {
-                if let (OpCode::PushInt(a), OpCode::PushInt(b)) = (&self.ops[i], &self.ops[i + 1]) {
-                    let a = *a;
-                    let b = *b;
-                    let folded = match &self.ops[i + 2] {
-                        OpCode::Add => a.checked_add(b).map(FoldResult::Int),
-                        OpCode::Sub => a.checked_sub(b).map(FoldResult::Int),
-                        OpCode::Mul => a.checked_mul(b).map(FoldResult::Int),
-                        // Floor division == truncating only for a≥0, b>0
-                        OpCode::Div if a >= 0 && b > 0 => Some(FoldResult::Int(a / b)),
-                        OpCode::Mod if a >= 0 && b > 0 => Some(FoldResult::Int(a % b)),
-                        // checked_pow matches runtime exactly (unit cases
-                        // included); huge exponents error at runtime.
-                        OpCode::Pow if (0..(1 << 28)).contains(&b) => {
-                            a.checked_pow(b as u32).map(FoldResult::Int)
-                        }
-                        OpCode::Eq => Some(FoldResult::Bool(a == b)),
-                        OpCode::Ne => Some(FoldResult::Bool(a != b)),
-                        OpCode::Lt => Some(FoldResult::Bool(a < b)),
-                        OpCode::Gt => Some(FoldResult::Bool(a > b)),
-                        OpCode::Le => Some(FoldResult::Bool(a <= b)),
-                        OpCode::Ge => Some(FoldResult::Bool(a >= b)),
-                        OpCode::BitAnd => Some(FoldResult::Int(a & b)),
-                        OpCode::BitOr => Some(FoldResult::Int(a | b)),
-                        OpCode::BitXor => Some(FoldResult::Int(a ^ b)),
-                        // checked_shl only validates the COUNT (Rust:
-                        // shifts are defined wrapping); a positive shift
-                        // can still overflow i64, and the runtime widens
-                        // to bignum — fold only when the result fits
-                        // (expr-24.10: 500000000000000<<28).
-                        OpCode::Shl if (0..64).contains(&b) => {
-                            let fits = if a >= 0 {
-                                b == 0 || a <= (i64::MAX >> b)
-                            } else {
-                                b == 0 || a >= (i64::MIN >> b)
-                            };
-                            if fits {
-                                Some(FoldResult::Int(a << b))
-                            } else {
-                                None
-                            }
-                        }
-                        // Arithmetic >> saturates past the width, matching Tcl
-                        OpCode::Shr if b >= 64 => Some(FoldResult::Int(if a < 0 { -1 } else { 0 })),
-                        OpCode::Shr if b >= 0 => Some(FoldResult::Int(a >> b)),
-                        _ => None,
-                    };
-                    if let Some(result) = folded {
-                        match result {
-                            FoldResult::Int(n) => self.ops[i] = OpCode::PushInt(n),
-                            FoldResult::Bool(true) => self.ops[i] = OpCode::PushTrue,
-                            FoldResult::Bool(false) => self.ops[i] = OpCode::PushFalse,
-                        }
-                        self.ops[i + 1] = OpCode::Nop;
-                        self.ops[i + 2] = OpCode::Nop;
-                        changed = true;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-        }
-
-        // --- 2-op patterns ---
-        let len = self.ops.len();
+        // Unary window: [PushFloat f, BitNot].
         let mut i = 0;
         while i + 1 < len {
-            match (&self.ops[i], &self.ops[i + 1]) {
-                // StoreVar(x) + Pop → StoreVarPop(x)（宽门：StoreVarPop
-                // 保持 u16 融合产物；超宽 idx 保留 StoreVar+Pop 原窗）
-                (OpCode::StoreVar(idx), OpCode::Pop) if fits16(*idx) => {
-                    let idx = *idx as u16;
-                    self.ops[i] = OpCode::StoreVarPop(idx);
-                    self.ops[i + 1] = OpCode::Nop;
-                    changed = true;
-                    i += 2;
-                }
-                // PushInt(1) before JumpFalse/JumpTrue → PushTrue
-                (OpCode::PushInt(1), OpCode::JumpFalse(_) | OpCode::JumpTrue(_)) => {
-                    self.ops[i] = OpCode::PushTrue;
-                    changed = true;
-                    i += 1;
-                }
-                // PushInt(0) before JumpFalse/JumpTrue → PushFalse
-                (OpCode::PushInt(0), OpCode::JumpFalse(_) | OpCode::JumpTrue(_)) => {
-                    self.ops[i] = OpCode::PushFalse;
-                    changed = true;
-                    i += 1;
-                }
-                // 注意：Not+Not **不消除**——tcl 的 `!` 是数值真值取反
-                // （!5=0），`!!5` = !(!5) = 1 ≠ 5（oracle 钉形
-                // 2026-12-04）；对 0/1 操作数恒等成立、一般数值不成立。
-                _ => {
-                    i += 1;
-                }
+            if let (OpCode::PushFloat(f), OpCode::BitNot) = (&self.ops[i], &self.ops[i + 1]) {
+                let idx = self.add_const(&FoldV::Float(*f).const_form());
+                self.ops[i + 1] = OpCode::ExprFoldError(b'~' as u16, idx, idx);
+                changed = true;
+                i += 2;
+            } else {
+                i += 1;
             }
         }
 
+        // 3-op constant folding (exact runtime-equivalent domain only).
+        changed |= rewrite_windows(&mut self.ops, 3, |w| match (&w[0], &w[1]) {
+            (OpCode::PushInt(a), OpCode::PushInt(b)) => {
+                fold_const_pair(*a, *b, &w[2]).map(|r| match r {
+                    FoldResult::Int(n) => OpCode::PushInt(n),
+                    FoldResult::Bool(true) => OpCode::PushTrue,
+                    FoldResult::Bool(false) => OpCode::PushFalse,
+                })
+            }
+            _ => None,
+        });
+
+        // 2-op patterns.
+        changed |= rewrite_windows(&mut self.ops, 2, |w| match (&w[0], &w[1]) {
+            (OpCode::StoreVar(idx), OpCode::Pop) if fits16(*idx) => {
+                Some(OpCode::StoreVarPop(*idx as u16))
+            }
+            _ => None,
+        });
+        for i in 0..len - 1 {
+            let folded = match (&self.ops[i], &self.ops[i + 1]) {
+                (OpCode::PushInt(1), OpCode::JumpFalse(_) | OpCode::JumpTrue(_)) => {
+                    Some(OpCode::PushTrue)
+                }
+                (OpCode::PushInt(0), OpCode::JumpFalse(_) | OpCode::JumpTrue(_)) => {
+                    Some(OpCode::PushFalse)
+                }
+                _ => None,
+            };
+            if let Some(op) = folded {
+                self.ops[i] = op;
+                changed = true;
+            }
+        }
         changed
     }
 

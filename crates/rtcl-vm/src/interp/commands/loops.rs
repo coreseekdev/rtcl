@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use super::compat::{bail, err, wa};
+use super::super::eval_site::EvalSite;
+use super::compat::{arity_if, bail_if, eq_arity, err, range_arity, wa, when};
+use super::io::{break_if, check, continue_if};
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::{ConcatRep, SeriesRep, Value};
@@ -83,15 +85,31 @@ fn eval_loop_body(
         interp.push_cmd_frame(kind, file, base_line);
         true
     };
-    if same_unit {
-        interp.next_eval_lexical = true;
-    }
-    let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
-    if pushed_cf {
-        interp.pop_cmd_frame();
-    }
+    when!(same_unit, interp.next_eval_lexical = true);
+    let r = interp.eval_site_body(EvalSite::LoopBody, body);
+    when!(pushed_cf, interp.pop_cmd_frame());
     interp.line_offset = saved_offset;
     r
+}
+
+fn eval_loop_cond(
+    interp: &mut Interp,
+    idx: usize,
+    args: &[Value],
+    feed: Option<Value>,
+    kind: c::RustLoopKind,
+) -> Result<bool> {
+    let cond = match feed {
+        Some(v) => v,
+        None => match interp.eval_expr_cond_arg(idx, &args[idx], args.len()) {
+            Ok(v) => v,
+            Err(e) => {
+                when!(e.is_suspend(), c::arm_rust_loop_resume(interp, kind, args));
+                return Err(e);
+            }
+        },
+    };
+    crate::types::expr_funcs::strict_bool(&cond)
 }
 
 fn loop_error(
@@ -157,6 +175,74 @@ fn foreach_groups<'a>(
     Ok((groups, max_iters))
 }
 
+/// Bind one foreach iteration's loop variables; returns the lfilter prime
+/// value (first variable of the first varlist) and handles suspension.
+fn bind_foreach_vars(
+    interp: &mut Interp,
+    groups: &[VarGroup<'_>],
+    idx: usize,
+    kind: LoopKind,
+    compiled: bool,
+    collected: &[Value],
+    args: &[Value],
+) -> Result<Option<Value>> {
+    let mut prime = None;
+    for (gi, g) in groups.iter().enumerate() {
+        let gn = g.vars.len();
+        for (vi, var) in g.vars.iter().enumerate() {
+            let value = g.data.get(idx * gn + vi).unwrap_or_else(Value::empty);
+            if gi == 0 && vi == 0 && kind == LoopKind::Lfilter {
+                prime = Some(value.clone());
+            };
+            if let Err(e) = interp.set_var(var, value) {
+                if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
+                    set_error_code(interp, ec::TCL_WRITE_VARNAME);
+                    if !compiled {
+                        if interp.error_state.info_is_none() {
+                            interp.error_state.set_err_info(Some(e.message_text()));
+                        }
+                        if let Some(info) = interp.error_state.info_mut() {
+                            let _ =
+                                write!(info, "\n    (setting foreach loop variable \"{}\")", var);
+                        }
+                    }
+                }
+                if e.is_suspend() {
+                    let rk = match kind {
+                        LoopKind::Foreach => c::RustLoopKind::ForeachVarBind { idx },
+                        _ => c::RustLoopKind::LmapVarBind {
+                            idx,
+                            collected: collected.to_vec(),
+                        },
+                    };
+                    c::arm_rust_loop_resume(interp, rk, args);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(prime)
+}
+
+/// Evaluate a dispatched foreach body: an inline literal body gets the
+/// rebased line offset, a dynamic body is dispatched at its argument site.
+fn eval_offset_or_arg(
+    interp: &mut Interp,
+    body_idx: usize,
+    body: &Value,
+    total_args: usize,
+    saved_offset: usize,
+) -> Result<Value> {
+    if let Some(off) = body_offset(interp, body_idx, body.as_str(), saved_offset) {
+        interp.line_offset = off;
+        let r = interp.eval_site_body(EvalSite::LoopBody, body);
+        interp.line_offset = saved_offset;
+        r
+    } else {
+        interp.eval_site_arg(EvalSite::LoopArg, body_idx, body, total_args)
+    }
+}
+
 /// Classify a body/next-script completion as a break, a single-level
 /// continue (carrying the original completion for next-script escape), or
 /// an error / multi-level completion to propagate.
@@ -170,12 +256,12 @@ fn loop_action(e: Error) -> LoopAction {
     if e.is_break() {
         if e.loop_level() > 1 {
             return LoopAction::Error(e.with_decremented_loop_level());
-        }
+        };
         LoopAction::Break
     } else if e.is_continue() {
         if e.loop_level() > 1 {
             return LoopAction::Error(e.with_decremented_loop_level());
-        }
+        };
         LoopAction::Continue(e)
     } else {
         LoopAction::Error(e)
@@ -183,14 +269,7 @@ fn loop_action(e: Error) -> LoopAction {
 }
 
 pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wa(
-            args.len(),
-            "while",
-            3,
-            crate::interp::registry::usage("while"),
-        ));
-    };
+    eq_arity!(args, "while", 3, crate::interp::registry::usage("while"));
 
     let test = args[1].as_str();
     let body = &args[2];
@@ -252,21 +331,14 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // VM 回边，空体 while 也被覆盖）。
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = match cond_feed.take() {
-            // 条件挂起恢复：条件值 = 内层单元完成的结果（feed 路由）。
-            Some(v) => v,
-            None => interp
-                .eval_expr_cond_arg(1, &args[1], args.len())
-                .map_err(|e| {
-                    if e.is_suspend() {
-                        c::arm_rust_loop_resume(interp, c::RustLoopKind::WhileCondPending, args);
-                    }
-                    e
-                })?,
-        };
-        if !crate::types::expr_funcs::strict_bool(&cond)? {
-            break;
-        }
+        let cond = eval_loop_cond(
+            interp,
+            1,
+            args,
+            cond_feed.take(),
+            c::RustLoopKind::WhileCondPending,
+        )?;
+        break_if!(!cond);
         let r = eval_loop_body(
             interp,
             2,
@@ -276,31 +348,19 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             saved_offset,
             same_unit,
         );
-        match r {
-            Ok(_) => {}
-            // 协程挂起：体的求值单元在中段冻结——本命令记录「体挂起」
-            // 位置后原样上抛；resume 重入本分派 op，循环落回条件。
-            Err(e) if e.is_suspend() => {
+        if let Err(e) = r {
+            if e.is_suspend() {
                 c::arm_rust_loop_resume(interp, c::RustLoopKind::WhileBodyPending, args);
                 return Err(e);
             }
-            Err(e) => match loop_action(e) {
+            match loop_action(e) {
                 LoopAction::Break => break,
                 LoopAction::Continue(_) => continue,
                 LoopAction::Error(e) => {
-                    // tclsh compiles while inline: a body error names no frame
-                    // for the while command itself (N8).  Only true errors arm
-                    // the suppression — a return/exit completion never reaches
-                    // an append, and a leaked `fresh` would swallow a harness
-                    // frame of the NEXT error in the interp.
-                    // 仅**字面量体**（内联进同一单元）：动态体是独立求值的
-                    // 脚本，tclsh 给它挂 `("while" body line N)` 出口帧并在
-                    // while 命令站点记 invoker 帧。文件执行语境例外：字面体
-                    // 同样经 TEOV 分派（体 = 独立单元），帧形与动态体一致。
                     loop_error(interp, &e, inline_shape, file_ctx, "\"while\" body", false);
                     return Err(e);
                 }
-            },
+            }
         }
     }
 
@@ -309,14 +369,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 5 {
-        return Err(wa(
-            args.len(),
-            "for",
-            5,
-            crate::interp::registry::usage("for"),
-        ));
-    };
+    eq_arity!(args, "for", 5, crate::interp::registry::usage("for"));
 
     let start = args[1].as_str();
     let test = args[2].as_str();
@@ -343,9 +396,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let next_offset = body_offset(interp, 3, next.as_str(), saved_offset);
     let body_offset = body_offset(interp, 4, body.as_str(), saved_offset);
 
-    if same_unit {
-        interp.next_eval_lexical = true;
-    }
+    when!(same_unit, interp.next_eval_lexical = true);
     // 协程挂起续体（coro-suspend 批，同 cmd_while）：start 已跑过的
     // 挂起恢复——CondPending=条件值已到手 / BodyPending / NextPending
     // = 对应脚本完成，落回下一站。
@@ -367,11 +418,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if for_feed.is_none() {
         if let Some(off) = start_offset {
             interp.line_offset = off;
-            let sr = interp.eval_site_plain(
-                super::super::eval_site::EvalSite::ForStart,
-                start,
-                args[1].cl_locs(),
-            );
+            let sr = interp.eval_site_plain(EvalSite::ForStart, start, args[1].cl_locs());
             interp.line_offset = saved_offset;
             if let Err(e) = sr {
                 if interp.err_is_error(&e) && !(inline_shape && !file_ctx) {
@@ -380,12 +427,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(e);
             }
         } else {
-            if let Err(e) = interp.eval_site_arg(
-                super::super::eval_site::EvalSite::LoopArg,
-                1,
-                &args[1],
-                args.len(),
-            ) {
+            if let Err(e) = interp.eval_site_arg(EvalSite::LoopArg, 1, &args[1], args.len()) {
                 if interp.err_is_error(&e) && !(inline_shape && !file_ctx) {
                     interp.err_exit_frame_raw("\"for\" initial command");
                 }
@@ -397,23 +439,12 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     loop {
         interp.charge_step()?;
         // 条件语境不做结果规范化（eval_expr_cond，C16 9.1 钉形）。
-        let cond = match for_feed.take() {
-            Some((c::RustLoopKind::ForCondPending, v)) => v,
-            other => {
-                let _ = other;
-                interp
-                    .eval_expr_cond_arg(2, &args[2], args.len())
-                    .map_err(|e| {
-                        if e.is_suspend() {
-                            c::arm_rust_loop_resume(interp, c::RustLoopKind::ForCondPending, args);
-                        }
-                        e
-                    })?
-            }
+        let feed = match for_feed.take() {
+            Some((c::RustLoopKind::ForCondPending, v)) => Some(v),
+            _ => None,
         };
-        if !crate::types::expr_funcs::strict_bool(&cond)? {
-            break;
-        }
+        let cond = eval_loop_cond(interp, 2, args, feed, c::RustLoopKind::ForCondPending)?;
+        break_if!(!cond);
 
         let body_res = eval_loop_body(
             interp,
@@ -424,61 +455,39 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             saved_offset,
             same_unit,
         );
-        match body_res {
-            Ok(_) => {}
-            Err(e) if e.is_suspend() => {
+        if let Err(e) = body_res {
+            if e.is_suspend() {
                 c::arm_rust_loop_resume(interp, c::RustLoopKind::ForBodyPending, args);
                 return Err(e);
             }
-            Err(e) => match loop_action(e) {
+            match loop_action(e) {
                 LoopAction::Break => break,
                 LoopAction::Continue(_) => {}
                 LoopAction::Error(e) => {
-                    // tclsh compiles for inline like while: frameless.
-                    // True errors only — see the while-arm note above.
-                    // 派发体（动态词）挂 `("for" body line N)` 出口帧，
-                    // 由 for 命令站点的 harness 记 invoker 帧。文件执行
-                    // 语境字面体同形（体 = 独立单元）。
                     loop_error(interp, &e, inline_shape, file_ctx, "\"for\" body", false);
                     return Err(e);
                 }
-            },
+            }
         }
 
-        if same_unit {
-            interp.next_eval_lexical = true;
-        }
+        when!(same_unit, interp.next_eval_lexical = true);
         let next_res = if let Some(off) = next_offset {
             interp.line_offset = off;
-            let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, next);
+            let r = interp.eval_site_body(EvalSite::LoopBody, next);
             interp.line_offset = saved_offset;
             r
         } else {
-            interp.eval_site_arg(
-                super::super::eval_site::EvalSite::LoopArg,
-                3,
-                next,
-                args.len(),
-            )
+            eval_offset_or_arg(interp, 3, next, args.len(), saved_offset)
         };
-        match next_res {
-            Ok(_) => {}
-            Err(e) if e.is_suspend() => {
+        if let Err(e) = next_res {
+            if e.is_suspend() {
                 c::arm_rust_loop_resume(interp, c::RustLoopKind::ForNextPending, args);
                 return Err(e);
             }
-            Err(e) => match loop_action(e) {
-                // `break` in the next script ends the loop (for-8.1).
+            match loop_action(e) {
                 LoopAction::Break => break,
-                // Unlike a body continue, a `continue` raised by the next
-                // script escapes the `for` itself: tclsh's compiled next
-                // script has no in-loop continue target (for-8.2..for-8.12).
                 LoopAction::Continue(e) => return Err(e),
                 LoopAction::Error(e) => {
-                    // True errors only — see the while-arm note above.
-                    // 派发的 loop-end 脚本：tclsh 挂无行号的
-                    // `("for" loop-end command)` 出口帧。文件执行语境
-                    // 字面 next 同形。
                     loop_error(
                         interp,
                         &e,
@@ -489,7 +498,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     );
                     return Err(e);
                 }
-            },
+            }
         }
     }
 
@@ -498,14 +507,13 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 || !args.len().is_multiple_of(2) {
-        return Err(wa(
-            args.len(),
-            "foreach",
-            4,
-            "varList list ?varList list ...? command",
-        ));
-    };
+    arity_if!(
+        args.len() < 4 || !args.len().is_multiple_of(2),
+        args,
+        "foreach",
+        4,
+        "varList list ?varList list ...? command"
+    );
 
     // The compiled shape (tclsh inlines foreach inside proc bodies — the
     // compiledLocals context): frameless body errors with absolute lines
@@ -541,75 +549,25 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => 0,
     };
 
+    let body_idx = args.len() - 1;
     for idx in start_idx..max_iters {
         interp.charge_step()?;
-        for g in &groups {
-            let n = g.vars.len();
-            for (vi, var) in g.vars.iter().enumerate() {
-                let data_idx = idx * n + vi;
-                let value = g.data.get(data_idx).unwrap_or_else(Value::empty);
-                if let Err(e) = interp.set_var(var, value) {
-                    // Tcl's compiled foreach appends a dedicated frame
-                    // between the message and the enclosing command's
-                    // frame when a loop-variable write fails
-                    // (foreach-1.14: `(setting foreach loop variable "a")`),
-                    // and installs TCL WRITE VARNAME as ::errorCode.
-                    // 步骤 6b：catch 词法体（lexical_ctx）内联 foreach
-                    // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
-                    // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
-                    if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
-                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
-                        if interp.error_state.info_is_none() {
-                            interp.error_state.set_err_info(Some(e.message_text()));
-                        }
-                        if let Some(info) = interp.error_state.info_mut() {
-                            let _ =
-                                write!(info, "\n    (setting foreach loop variable \"{}\")", var);
-                        }
-                    }
-                    if e.is_suspend() {
-                        c::arm_rust_loop_resume(
-                            interp,
-                            c::RustLoopKind::ForeachVarBind { idx },
-                            args,
-                        );
-                    }
-                    return Err(e);
-                }
-            }
-        }
+        bind_foreach_vars(interp, &groups, idx, LoopKind::Foreach, false, &[], args)?;
         let saved_offset = interp.line_offset;
-        let body_idx = args.len() - 1;
-        let iter_res = if let Some(off) = body_offset(interp, body_idx, body.as_str(), saved_offset)
-        {
-            interp.line_offset = off;
-            let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
-            interp.line_offset = saved_offset;
-            r
-        } else {
-            interp.eval_site_arg(
-                super::super::eval_site::EvalSite::LoopArg,
-                body_idx,
-                body,
-                args.len(),
-            )
-        };
-        match iter_res {
-            Ok(_) => {}
-            Err(e) if e.is_suspend() => {
+        let iter_res = eval_offset_or_arg(interp, body_idx, body, args.len(), saved_offset);
+        if let Err(e) = iter_res {
+            if e.is_suspend() {
                 c::arm_rust_loop_resume(interp, c::RustLoopKind::ForeachBodyDone { idx }, args);
                 return Err(e);
             }
-            Err(e) => match loop_action(e) {
+            match loop_action(e) {
                 LoopAction::Break => break,
                 LoopAction::Continue(_) => continue,
                 LoopAction::Error(e) => {
-                    // Unlike compiled while/for, foreach keeps its own command
-                    // frame and adds `("foreach" body line N)` (F1).
                     interp.err_exit_frame("\"foreach\" body");
                     return Err(e);
                 }
-            },
+            }
         }
     }
 
@@ -626,31 +584,21 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `lmap` (identical gates, `collect` the only difference).
 pub(crate) fn foreach_inline_shape(interp: &Interp, args: &[Value]) -> bool {
     let n = args.len();
-    if n < 4 || !n.is_multiple_of(2) {
+    if n < 4 || !n.is_multiple_of(2) || interp.cur_cmd_word_srcs.len() != n {
+        return false;
+    };
+    if interp
+        .cur_cmd_word_srcs
+        .iter()
+        .any(|ws| ws.slice(&interp.cur_source).starts_with("{*}"))
+    {
         return false;
     }
-    // `{*}` re-shapes the argument list at runtime — the compiler cannot
-    // treat the invocation statically, and neither can this value-level
-    // walk (indices past an expansion point to the wrong words).
-    if interp.cur_cmd_word_srcs.len() != n {
-        return false;
-    }
-    for ws in interp.cur_cmd_word_srcs.iter() {
-        if ws.slice(&interp.cur_source).starts_with("{*}") {
-            return false;
-        }
-    }
-    for wi in (1..n - 1).step_by(2) {
+    (1..n - 1).step_by(2).all(|wi| {
         let value = args[wi].as_str();
-        if !interp.word_is_plain_literal(wi, value) {
-            return false;
-        }
-        match rtcl_parser::split_varlist_simple(value) {
-            Some(names) if !names.is_empty() => {}
-            _ => return false,
-        }
-    }
-    interp.body_would_compile(n - 1, args[n - 1].as_str())
+        interp.word_is_plain_literal(wi, value)
+            && rtcl_parser::split_varlist_simple(value).is_some_and(|names| !names.is_empty())
+    }) && interp.body_would_compile(n - 1, args[n - 1].as_str())
 }
 
 /// The three constructs that share tclsh's `EachloopCmd` shape: plain
@@ -714,9 +662,7 @@ pub(crate) fn foreach_lexical(
             // 本迭代的体已在挂起单元的回放中完成——结果（feed）即刻
             // 收集（lfilter 的 prime 判定不可重放：该面记录为已知分
             // 歧，收集面不腐蚀——feed 丢弃）。
-            if kind == LoopKind::Lmap {
-                collected.push(std::mem::take(feed));
-            }
+            when!(kind == LoopKind::Lmap, collected.push(std::mem::take(feed)));
             *idx + 1
         }
         Some(c::RustLoopResume {
@@ -729,41 +675,7 @@ pub(crate) fn foreach_lexical(
         _ => 0,
     };
     for idx in start_idx..max_iters {
-        // lfilter's collected value is the FIRST variable of the FIRST
-        // varlist (tclCmdAH.c `primeValueObj`), captured at assignment
-        // time — before the body runs.
-        let mut prime: Option<Value> = None;
-        for (gi, g) in groups.iter().enumerate() {
-            let gn = g.vars.len();
-            for (vi, var) in g.vars.iter().enumerate() {
-                let value = g.data.get(idx * gn + vi).unwrap_or_else(Value::empty);
-                if gi == 0 && vi == 0 && kind == LoopKind::Lfilter {
-                    prime = Some(value.clone());
-                }
-                if let Err(e) = interp.set_var(var, value) {
-                    // Plain failure: the error propagates to the enclosing
-                    // command's ordinary harness frame; only the errorCode
-                    // install is ours.
-                    // 步骤 6b：catch 词法体（lexical_ctx）内联 foreach
-                    // 的 var-write 失败 PLAIN（语料钉形 gen_lmap-4.15：
-                    // proc 体直排=装饰 foreach-1.14，catch 体=plain）。
-                    if interp.err_is_error(&e) && !interp.lexical_ctx_unit {
-                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
-                    }
-                    if e.is_suspend() {
-                        let rk = match kind {
-                            LoopKind::Lmap | LoopKind::Lfilter => c::RustLoopKind::LmapVarBind {
-                                idx,
-                                collected: collected.clone(),
-                            },
-                            LoopKind::Foreach => c::RustLoopKind::ForeachVarBind { idx },
-                        };
-                        c::arm_rust_loop_resume(interp, rk, args);
-                    }
-                    return Err(e);
-                }
-            }
-        }
+        let prime = bind_foreach_vars(interp, &groups, idx, kind, true, &collected, args)?;
         // The body is part of the unit the compiler would have built —
         // keep the lexical context through its script.
         let r = eval_loop_body(
@@ -790,24 +702,17 @@ pub(crate) fn foreach_lexical(
                 c::arm_rust_loop_resume(interp, rk, args);
                 return Err(e);
             }
-            Ok(v) => {
-                match kind {
-                    LoopKind::Lmap => collected.push(v),
-                    LoopKind::Lfilter => {
-                        // tclCmdAH.c ForeachLoopStep: TCL_OK converts the
-                        // result to a boolean; only a TRUE one collects
-                        // the prime value. `continue` never reaches here.
-                        if let Some(p) = prime {
-                            match crate::types::expr_funcs::strict_bool(&v) {
-                                Ok(true) => collected.push(p),
-                                Ok(false) => {}
-                                Err(e) => return Err(e),
-                            }
-                        }
+            Ok(v) => match kind {
+                LoopKind::Lmap => collected.push(v),
+                LoopKind::Lfilter => {
+                    if let Some(p) = prime {
+                        if crate::types::expr_funcs::strict_bool(&v)? {
+                            collected.push(p);
+                        };
                     }
-                    LoopKind::Foreach => {}
                 }
-            }
+                LoopKind::Foreach => {}
+            },
             Err(e) => match loop_action(e) {
                 LoopAction::Break => break,
                 LoopAction::Continue(_) => continue,
@@ -818,7 +723,7 @@ pub(crate) fn foreach_lexical(
                     // frame).
                     if interp.err_is_error(&e) {
                         interp.error_state.set_err_fresh(true);
-                    }
+                    };
                     return Err(e);
                 }
             },
@@ -827,7 +732,7 @@ pub(crate) fn foreach_lexical(
 
     if matches!(kind, LoopKind::Lmap | LoopKind::Lfilter) {
         return Ok(Value::from_list(&collected));
-    }
+    };
     Ok(Value::empty())
 }
 
@@ -835,9 +740,7 @@ pub(crate) fn foreach_lexical(
 /// Time the execution of a script, returns "N microseconds per iteration".
 #[cfg(feature = "std")]
 pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(wa(args.len(), "time", 2, "command ?count?"));
-    };
+    range_arity!(args, "time", 2, 3, "command ?count?");
     let script = &args[1];
     // 计数先于脚本校验（cmdMZ-5.3）。负计数 = 0 次迭代照常完成。
     let count: i64 = if args.len() == 3 {
@@ -851,7 +754,7 @@ pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let start_ms = interp.host.clock.now_ms();
     for _ in 0..count.max(0) {
         interp.charge_step()?;
-        let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
+        let _ = interp.eval_site_body(EvalSite::LoopBody, script)?;
     }
     let elapsed_us = (interp.host.clock.now_ms() - start_ms) * 1000.0;
     // 计数 ≤ 1 = 整数面；> 1 = 双精度除面。
@@ -988,7 +891,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // never saw these iterations (`timerate {} 100000000` outran an
             // armed step budget).
             interp.charge_step()?;
-            let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script);
+            let r = interp.eval_site_body(EvalSite::LoopBody, script);
             count += 1;
             match r {
                 Ok(_) => {}
@@ -1003,13 +906,9 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             // Don't check time up to threshold.
             threshold -= 1;
-            if threshold > 0 {
-                continue;
-            }
+            continue_if!(threshold > 0);
             middle_us = now_us_of(interp);
-            if middle_us >= stop_us || count >= maxcnt {
-                break;
-            }
+            break_if!(middle_us >= stop_us || count >= maxcnt);
             // Average iteration time (scaled) in µs fractions.
             threshold = (middle_us - start_us) * TR_SCALE / count;
             if threshold > avg_iter_tm {
@@ -1042,9 +941,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             last_us = middle_us;
             last_count = count;
             threshold = (stop_us.saturating_sub(middle_us)) * TR_SCALE;
-            if threshold as f64 / est_iter_tm < 0.975 {
-                break;
-            }
+            break_if!(threshold as f64 / est_iter_tm < 0.975);
             threshold = (threshold as f64 / est_iter_tm) as u64;
             if count < 10 || factor >= TR_FACT_SINGLE_ITER {
                 threshold = 1;
@@ -1153,9 +1050,7 @@ pub fn cmd_range(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         4 => {
             let (s, e, st) = (int(1)?, int(2)?, int(3)?);
-            if st == 0 {
-                bail!("step cannot be zero");
-            }
+            bail_if!(st == 0, "step cannot be zero");
             (s, e, st)
         }
         _ => {
@@ -1195,9 +1090,7 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let first = int(2)?;
             let limit = int(3)?;
             let st = int(4)?;
-            if st == 0 {
-                bail!("step cannot be zero");
-            }
+            bail_if!(st == 0, "step cannot be zero");
             (first, limit, st)
         }
         _ => {
@@ -1215,23 +1108,17 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut i = i;
     loop {
         interp.charge_step()?;
-        if if step > 0 { i >= limit } else { i <= limit } {
-            break;
-        }
+        break_if!(if step > 0 { i >= limit } else { i <= limit });
         interp.set_var(&var, Value::from_int(i))?;
-        match interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body) {
+        match interp.eval_site_body(EvalSite::LoopBody, body) {
             Ok(v) => result = v,
             Err(e) => {
                 if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
+                    check!(e.loop_level() > 1, e.with_decremented_loop_level());
                     break;
                 }
                 if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
+                    check!(e.loop_level() > 1, e.with_decremented_loop_level());
                     i += step;
                     continue;
                 }
@@ -1247,29 +1134,33 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 mod tests {
     use crate::interp::commands::compat::case_tests;
     const CASES: &str = include_str!("data/loops_cases.txt");
-    case_tests!(CASES,
-    #[cfg(feature = "ext")]
-    test_loop_3arg => "test_loop_3arg",
-    #[cfg(feature = "ext")]
-    test_loop_4arg => "test_loop_4arg",
-    #[cfg(feature = "ext")]
-    test_loop_5arg => "test_loop_5arg",
-    #[cfg(feature = "ext")]
-    test_loop_negative_step => "test_loop_negative_step",
-    test_loop_zero_step_error => "test_loop_zero_step_error",
-    #[cfg(feature = "ext")]
-    test_loop_break => "test_loop_break",
-    #[cfg(feature = "ext")]
-    test_loop_continue => "test_loop_continue",
-    #[cfg(feature = "ext")]
-    test_loop_empty_body => "test_loop_empty_body",
-    test_loop_wrong_args => "test_loop_wrong_args",
-    test_break_no_args => "test_break_no_args",
-    test_continue_no_args => "test_continue_no_args",
-    test_break_in_next_script_ends_loop => "test_break_in_next_script_ends_loop",
-    test_continue_in_next_script_escapes_for => "test_continue_in_next_script_escapes_for",
-    test_return_level0_in_for_body_is_normal => "test_return_level0_in_for_body_is_normal",
-    test_foreach_malformed_list_error => "test_foreach_malformed_list_error",
-    test_foreach_set_array_var_error_info => "test_foreach_set_array_var_error_info",
+    case_tests!(
+        CASES,
+        test_loop_zero_step_error,
+        test_loop_wrong_args,
+        test_break_no_args,
+        test_continue_no_args,
+        test_break_in_next_script_ends_loop,
+        test_continue_in_next_script_escapes_for,
+        test_return_level0_in_for_body_is_normal,
+        test_foreach_malformed_list_error,
+        test_foreach_set_array_var_error_info
+    );
+    case_tests!(
+        CASES,
+        #[cfg(feature = "ext")]
+        test_loop_3arg,
+        #[cfg(feature = "ext")]
+        test_loop_4arg,
+        #[cfg(feature = "ext")]
+        test_loop_5arg,
+        #[cfg(feature = "ext")]
+        test_loop_negative_step,
+        #[cfg(feature = "ext")]
+        test_loop_break,
+        #[cfg(feature = "ext")]
+        test_loop_continue,
+        #[cfg(feature = "ext")]
+        test_loop_empty_body
     );
 }

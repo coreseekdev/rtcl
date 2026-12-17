@@ -159,11 +159,6 @@ mod tests {
         }
     }
 
-    fn found(pat: &str, text: &str, opts: Options, from: usize) -> Option<(usize, usize)> {
-        let prog = compile(pat, opts).unwrap();
-        find(&prog, text, from).map(|m| (m.start, m.end))
-    }
-
     fn check(pat: &str, text: &str, opts: Options, want: Option<(usize, usize)>) {
         let prog = compile(pat, opts).unwrap();
         let got = find(&prog, text, 0).map(|m| (m.start, m.end));
@@ -178,12 +173,8 @@ mod tests {
         assert!(compile(pat, opts).is_ok(), "{pat}");
     }
 
-    #[test]
-    fn fixture_cases() {
-        for line in include_str!("data/lib_cases.tsv")
-            .lines()
-            .filter(|l| !l.is_empty())
-        {
+    fn run_cases(data: &str) {
+        for line in data.lines().filter(|l| !l.is_empty()) {
             let c: Vec<&str> = line.split('\t').collect();
             let (name, kind, num, pat, text, want) =
                 (c[0], c[1], c[2], unhex(c[3]), unhex(c[4]), unhex(c[5]));
@@ -246,43 +237,55 @@ mod tests {
                 "bre_ok" => check_ok(&pat, bre()),
                 "ere_iserr" => assert!(compile(&pat, ere()).is_err(), "{name}"),
                 "ok" => check_ok(&pat, Options::default()),
+                "anchored_ss" => {
+                    let (from, ss) = num.split_once(':').unwrap();
+                    let prog = compile(
+                        &pat,
+                        Options {
+                            nlanch: true,
+                            ..Options::default()
+                        },
+                    )
+                    .unwrap();
+                    let chars: Vec<char> = text.chars().collect();
+                    let got = matcher::find_from(
+                        &prog,
+                        &chars,
+                        from.parse().unwrap(),
+                        ss.parse().unwrap(),
+                    );
+                    assert_eq!(got.map(|m| (m.start, m.end)), span(&want), "{name}");
+                }
+                "caps" => {
+                    let prog = compile(&pat, Options::default()).unwrap();
+                    let chars: Vec<char> = text.chars().collect();
+                    let caps = captures::exec(&prog, &chars, 0, 0).unwrap();
+                    for part in want.split(';') {
+                        let v: Vec<usize> = part.split(',').map(|x| x.parse().unwrap()).collect();
+                        assert_eq!(caps.spans[v[0]], Some((v[1], v[2])), "{name}");
+                    }
+                }
+                "cps_find" => {
+                    let prog = compile(&pat, Options::default()).unwrap();
+                    let chars: Vec<char> = text
+                        .split(',')
+                        .map(|x| char::from_u32(x.parse().unwrap()).unwrap())
+                        .collect();
+                    let m = matcher::find_from(&prog, &chars, idx, idx).unwrap();
+                    assert_eq!(Some((m.start, m.end)), span(&want), "{name}");
+                }
                 other => panic!("{name}: unknown kind {other}"),
             }
         }
     }
 
     #[test]
+    fn fixture_cases() {
+        run_cases(include_str!("data/lib_cases.tsv"));
+    }
+
+    #[test]
     fn custom_matcher_edges() {
-        let nlanch = Options {
-            nlanch: true,
-            ..Options::default()
-        };
-        let prog = compile("^", nlanch).unwrap();
-        let chars: Vec<char> = "\n".chars().collect();
-        assert_eq!(matcher::find_from(&prog, &chars, 1, 2), None);
-        assert_eq!(
-            found(r"a?(a*)[^a](a)\1", "abab", Options::default(), 0),
-            Some((0, 3))
-        );
-        assert_eq!(
-            found("(?i)A{0,2}", "aaa", Options::default(), 0),
-            Some((0, 2))
-        );
-        let chars: Vec<char> = "abc".chars().collect();
-        let prog = compile(r"(..)+", Options::default()).unwrap();
-        let caps = captures::exec(&prog, &chars, 0, 0).unwrap();
-        assert_eq!((caps.spans[0], caps.spans[1]), (Some((0, 2)), Some((0, 2))));
-        let prog = compile(r"(?![^ab]{2}|$)[^ab]*?", Options::default()).unwrap();
-        assert!(prog.flags.shorter);
-        let chars: Vec<char> = [0xF0u32, 0x9F, 0x98, 0x80, 0x61]
-            .iter()
-            .map(|c| char::from_u32(*c).unwrap())
-            .collect();
-        let m = matcher::find_from(&prog, &chars, 3, 3).unwrap();
-        assert_eq!((m.start, m.end), (3, 3));
-        let chars: Vec<char> = "aaa".chars().collect();
-        let prog = compile(r"(a{1,2}?){0,2}", Options::default()).unwrap();
-        let caps = captures::exec(&prog, &chars, 0, 0).unwrap();
-        assert_eq!((caps.spans[0], caps.spans[1]), (Some((0, 3)), Some((1, 3))));
+        run_cases(include_str!("data/lib_edge_cases.tsv"));
     }
 }

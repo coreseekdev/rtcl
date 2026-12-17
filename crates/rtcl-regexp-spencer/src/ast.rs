@@ -25,38 +25,34 @@ pub struct Flags {
     pub bracket: bool,
 }
 
+const fn flag_bits(
+    longer: bool,
+    shorter: bool,
+    mixed: bool,
+    cap: bool,
+    backr: bool,
+    bracket: bool,
+) -> Flags {
+    Flags {
+        longer,
+        shorter,
+        mixed,
+        cap,
+        backr,
+        bracket,
+    }
+}
+
 impl Flags {
-    pub const NONE: Flags = Flags {
-        longer: false,
-        shorter: false,
-        mixed: false,
-        cap: false,
-        backr: false,
-        bracket: false,
-    };
-    pub const LONGER: Flags = Flags {
-        longer: true,
-        ..Flags::NONE
-    };
-    pub const SHORTER: Flags = Flags {
-        shorter: true,
-        ..Flags::NONE
-    };
-    pub const CAP: Flags = Flags {
-        cap: true,
-        ..Flags::NONE
-    };
-    pub const BACKR: Flags = Flags {
-        backr: true,
-        ..Flags::NONE
-    };
-    pub const BRACKET: Flags = Flags {
-        bracket: true,
-        ..Flags::NONE
-    };
+    pub const NONE: Flags = flag_bits(false, false, false, false, false, false);
+    pub const LONGER: Flags = flag_bits(true, false, false, false, false, false);
+    pub const SHORTER: Flags = flag_bits(false, true, false, false, false, false);
+    pub const CAP: Flags = flag_bits(false, false, false, true, false, false);
+    pub const BACKR: Flags = flag_bits(false, false, false, false, true, false);
+    pub const BRACKET: Flags = flag_bits(false, false, false, false, false, true);
 
     fn pref_bits(self) -> u8 {
-        (if self.longer { 1 } else { 0 }) | (if self.shorter { 2 } else { 0 })
+        self.longer as u8 | ((self.shorter as u8) << 1)
     }
 
     /// `UP(f) = (f & ~NOPROP) | (LMIX(f) & SMIX(f) & MIXED)`：
@@ -66,9 +62,7 @@ impl Flags {
             longer: false,
             shorter: false,
             mixed: self.mixed || (self.longer && self.shorter),
-            cap: self.cap,
-            backr: self.backr,
-            bracket: self.bracket,
+            ..self
         }
     }
 
@@ -197,12 +191,10 @@ fn weight_of(kind: &NodeKind) -> u64 {
         Repeat { node, min, max } => {
             let w = node.weight;
             if *max >= DUPINF {
-                // The loop plus `min` mandatory copies of the body.
                 w.saturating_mul(u64::from(*min))
                     .saturating_add(w)
                     .saturating_add(2)
             } else {
-                // `max` copies in a row, `(max - min)` of them skippable.
                 w.saturating_mul(u64::from(*max))
                     .saturating_add(u64::from(max - min))
                     .saturating_add(1)
@@ -478,17 +470,10 @@ fn wordness(n: &Node) -> WordKind {
             None => WordKind::Unknown,
         },
         NodeKind::Class(set) => {
-            let (mut any_word, mut any_nonword) = (false, false);
-            for b in 0u8..128 {
-                if set.matches(b as char, false) {
-                    if char_word(b as char) {
-                        any_word = true;
-                    } else {
-                        any_nonword = true;
-                    }
-                }
-            }
-            match (any_word, any_nonword) {
+            let any = |word: bool| {
+                (0u8..128).any(|b| set.matches(b as char, false) && char_word(b as char) == word)
+            };
+            match (any(true), any(false)) {
                 (true, false) => WordKind::Word,
                 (false, true) => WordKind::NonWord,
                 _ => WordKind::Unknown,
@@ -587,34 +572,27 @@ fn wordness_edge(n: &Node, from_end: bool) -> u8 {
     }
 }
 
-/// 位置前一个字符的候选词性集合（可选节点可按“跳过”或“消耗”展开）。
-fn prev_word_candidates(parts: &[Node], end: usize) -> u8 {
+fn word_candidates<'a>(parts: impl Iterator<Item = &'a Node>, pick: fn(&Node) -> u8) -> u8 {
     let mut acc = 0u8;
-    for p in parts[..end].iter().rev() {
+    for p in parts {
         if !can_consume(p) {
             continue;
         }
-        acc |= last_wordness_if_consumes(p);
+        acc |= pick(p);
         if necessarily_consumes(p) {
             return acc;
         }
     }
-    // 全部可跳过时，前一个字符来自匹配之外的上下文（任一可能）。
     acc | WS_ANY
 }
 
+/// 位置前一个字符的候选词性集合（可选节点可按“跳过”或“消耗”展开）。
+fn prev_word_candidates(parts: &[Node], end: usize) -> u8 {
+    word_candidates(parts[..end].iter().rev(), last_wordness_if_consumes)
+}
+
 fn next_word_candidates(parts: &[Node], start: usize) -> u8 {
-    let mut acc = 0u8;
-    for p in &parts[start..] {
-        if !can_consume(p) {
-            continue;
-        }
-        acc |= first_wordness_if_consumes(p);
-        if necessarily_consumes(p) {
-            return acc;
-        }
-    }
-    acc | WS_ANY
+    word_candidates(parts[start..].iter(), first_wordness_if_consumes)
 }
 
 /// 收集同一位置上的零宽约束（穿透分组；可选重复/环视不强制）。
@@ -692,16 +670,6 @@ fn can_consume(n: &Node) -> bool {
     }
 }
 
-/// 节点是否必定以串/行首约束开始（穿透空节点与分组）。
-fn starts_with_start_anchor(n: &Node) -> bool {
-    anchor_edge(n, true)
-}
-
-/// 节点是否必定以串/行尾约束结束。
-fn ends_with_end_anchor(n: &Node) -> bool {
-    anchor_edge(n, false)
-}
-
 /// Shared edge-anchor walk: `at_start` selects the leading edge (start
 /// anchors, forward concat walk) or the trailing edge (end anchors,
 /// reverse concat walk).
@@ -770,6 +738,29 @@ pub fn impossible(tree: &Node) -> bool {
     impossible_ctx(tree, false) || word_solver_says_impossible(tree)
 }
 
+fn word_run_ok(v: &[Node], start: usize, end: usize) -> bool {
+    let mut asserts = Vec::new();
+    let mut prev_fixed = false;
+    let mut next_fixed = false;
+    for p in &v[start..end] {
+        collect_zero_width_constraints(p, &mut prev_fixed, &mut next_fixed, &mut asserts);
+    }
+    if asserts.is_empty() {
+        return true;
+    }
+    let prev = if prev_fixed {
+        WS_NON
+    } else {
+        prev_word_candidates(v, start)
+    };
+    let next = if next_fixed {
+        WS_NON
+    } else {
+        next_word_candidates(v, end)
+    };
+    word_run_feasible(&asserts, prev, next)
+}
+
 fn impossible_ctx(n: &Node, empty: bool) -> bool {
     // 强制空串上下文里不能出现任何必然消耗的节点。
     if empty && necessarily_consumes(n) {
@@ -790,10 +781,10 @@ fn impossible_ctx(n: &Node, empty: bool) -> bool {
                 if impossible_ctx(part, child_empty) {
                     return true;
                 }
-                if starts_with_start_anchor(part) && v[..i].iter().any(necessarily_consumes) {
+                if anchor_edge(part, true) && v[..i].iter().any(necessarily_consumes) {
                     return true;
                 }
-                if ends_with_end_anchor(part) && v[i + 1..].iter().any(necessarily_consumes) {
+                if anchor_edge(part, false) && v[i + 1..].iter().any(necessarily_consumes) {
                     return true;
                 }
             }
@@ -808,30 +799,11 @@ fn impossible_ctx(n: &Node, empty: bool) -> bool {
                         continue;
                     }
                     let start = i;
-                    let mut asserts = Vec::new();
-                    let mut prev_fixed = false;
-                    let mut next_fixed = false;
                     while i < v.len() && !can_consume(&v[i]) {
-                        collect_zero_width_constraints(
-                            &v[i],
-                            &mut prev_fixed,
-                            &mut next_fixed,
-                            &mut asserts,
-                        );
                         i += 1;
                     }
-                    if !asserts.is_empty() {
-                        let mut prev_set = prev_word_candidates(v, start);
-                        let mut next_set = next_word_candidates(v, i);
-                        if prev_fixed {
-                            prev_set = WS_NON;
-                        }
-                        if next_fixed {
-                            next_set = WS_NON;
-                        }
-                        if !word_run_feasible(&asserts, prev_set, next_set) {
-                            return true;
-                        }
+                    if !word_run_ok(v, start, i) {
+                        return true;
                     }
                 }
             }
@@ -851,18 +823,7 @@ fn impossible_ctx(n: &Node, empty: bool) -> bool {
 /// 空路径上所有必执行零宽约束（忽略可消耗节点）是否可同时成立：
 /// 空匹配时全部消耗节点都跳过，词约束落在同一位置。
 fn nullable_path_constraints_feasible(v: &[Node]) -> bool {
-    let mut asserts = Vec::new();
-    let mut prev_fixed = false;
-    let mut next_fixed = false;
-    for p in v {
-        collect_zero_width_constraints(p, &mut prev_fixed, &mut next_fixed, &mut asserts);
-    }
-    if asserts.is_empty() {
-        return true;
-    }
-    let prev_set = if prev_fixed { WS_NON } else { WS_ANY };
-    let next_set = if next_fixed { WS_NON } else { WS_ANY };
-    word_run_feasible(&asserts, prev_set, next_set)
+    word_run_ok(v, 0, v.len())
 }
 
 /// `-about` 的 REG_UEMPTYMATCH 口径：结构可空且该空路径不是
@@ -966,8 +927,10 @@ impl WBuilder {
         Some(id)
     }
 
-    fn push(&mut self, st: usize, t: WTrans) {
+    fn trans(&mut self, t: WTrans) -> Option<usize> {
+        let st = self.new_state()?;
         self.states[st].push(t);
+        Some(st)
     }
 
     fn compile(&mut self, node: &Node, next: usize) -> Option<usize> {
@@ -979,21 +942,10 @@ impl WBuilder {
             NodeKind::Char(c) => {
                 let c = char::from_u32(*c)?;
                 let mask = if char_word(c) { WB_W } else { WB_N };
-                let st = self.new_state()?;
-                self.push(st, WTrans::Sym(mask, next));
-                Some(st)
+                self.trans(WTrans::Sym(mask, next))
             }
-            NodeKind::Class(set) => {
-                let mask = charset_word_mask(set);
-                let st = self.new_state()?;
-                self.push(st, WTrans::Sym(mask, next));
-                Some(st)
-            }
-            NodeKind::Assert(k) => {
-                let st = self.new_state()?;
-                self.push(st, WTrans::Assert(*k, next));
-                Some(st)
-            }
+            NodeKind::Class(set) => self.trans(WTrans::Sym(charset_word_mask(set), next)),
+            NodeKind::Assert(k) => self.trans(WTrans::Assert(*k, next)),
             NodeKind::Concat(v) => {
                 let mut cur = next;
                 for p in v.iter().rev() {
@@ -1005,7 +957,7 @@ impl WBuilder {
                 let st = self.new_state()?;
                 for b in v {
                     let entry = self.compile(b, next)?;
-                    self.push(st, WTrans::Eps(entry));
+                    self.states[st].push(WTrans::Eps(entry));
                 }
                 Some(st)
             }
@@ -1016,8 +968,7 @@ impl WBuilder {
             // 回引：按任意长度的任意词性序列过近似（捕获文本可空）。
             NodeKind::Backref { .. } => {
                 let loop_st = self.new_state()?;
-                self.push(loop_st, WTrans::Eps(next));
-                self.push(loop_st, WTrans::Sym(WB_ANY, loop_st));
+                self.states[loop_st].extend([WTrans::Eps(next), WTrans::Sym(WB_ANY, loop_st)]);
                 Some(loop_st)
             }
         }
@@ -1027,8 +978,7 @@ impl WBuilder {
         if max >= DUPINF {
             let loop_st = self.new_state()?;
             let body = self.compile(node, loop_st)?;
-            self.push(loop_st, WTrans::Eps(body));
-            self.push(loop_st, WTrans::Eps(next));
+            self.states[loop_st].extend([WTrans::Eps(body), WTrans::Eps(next)]);
             let mut entry = loop_st;
             for _ in 0..min {
                 entry = self.compile(node, entry)?;
@@ -1042,8 +992,7 @@ impl WBuilder {
             for _ in 0..(max - min) {
                 let body = self.compile(node, cur)?;
                 let st = self.new_state()?;
-                self.push(st, WTrans::Eps(body));
-                self.push(st, WTrans::Eps(cur));
+                self.states[st].extend([WTrans::Eps(body), WTrans::Eps(cur)]);
                 cur = st;
             }
             Some(cur)
@@ -1069,10 +1018,6 @@ fn charset_word_mask(set: &CharSet) -> u8 {
             super::charset::Item::Pred(p) => pred_word_mask(*p),
         };
         mask |= m;
-    }
-    if mask == 0 {
-        // 实际不匹配任何字符（例如类为空）：给一个死符号。
-        return 0;
     }
     mask
 }
@@ -1116,22 +1061,14 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
 
     // 匹配起点前的字符词性未知（可在词/非词之后开始）；串首锚点
     // 会通过 prev==N 约束排除词后起点。
-    let mut stack = vec![
-        WState {
-            node: start as u32,
-            prev: WB_N,
-            consumed: false,
-            next_mask: WB_ANY,
-            at_end: false,
-        },
-        WState {
-            node: start as u32,
-            prev: WB_W,
-            consumed: false,
-            next_mask: WB_ANY,
-            at_end: false,
-        },
-    ];
+    let first = |prev| WState {
+        node: start as u32,
+        prev,
+        consumed: false,
+        next_mask: WB_ANY,
+        at_end: false,
+    };
+    let mut stack = vec![first(WB_N), first(WB_W)];
     let mut seen: crate::fxhash::FxSet<WState> = crate::fxhash::FxSet::default();
     while let Some(st) = stack.pop() {
         if !seen.insert(st) {
@@ -1141,12 +1078,8 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
         if n == accept {
             // 未经过串尾锚点时，匹配后的下一个字符词性未知（W/N
             // 均可）；经过 $/\Z 时只能是串尾虚拟非词。
-            let ok = if st.at_end {
-                st.next_mask & WB_N != 0
-            } else {
-                st.next_mask != 0
-            };
-            if ok {
+            let end_mask = if st.at_end { WB_N } else { WB_ANY };
+            if st.next_mask & end_mask != 0 {
                 return false;
             }
             continue;
@@ -1157,26 +1090,20 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
                     node: *to as u32,
                     ..st
                 }),
-                WTrans::Sym(mask, to) => {
-                    if st.at_end {
-                        continue;
-                    }
+                WTrans::Sym(mask, to) if !st.at_end => {
                     for w in [WB_W, WB_N] {
-                        if mask & w == 0 {
-                            continue;
+                        if mask & w != 0 && st.next_mask & w != 0 {
+                            stack.push(WState {
+                                node: *to as u32,
+                                prev: w,
+                                consumed: true,
+                                next_mask: WB_ANY,
+                                at_end: false,
+                            });
                         }
-                        if st.next_mask & w == 0 {
-                            continue;
-                        }
-                        stack.push(WState {
-                            node: *to as u32,
-                            prev: w,
-                            consumed: true,
-                            next_mask: WB_ANY,
-                            at_end: false,
-                        });
                     }
                 }
+                WTrans::Sym(_, _) => {}
                 WTrans::Assert(k, to) => {
                     let mut ns = st;
                     let ok = match k {
@@ -1191,20 +1118,12 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
                             true
                         }
                         AssertKind::WordStart => {
-                            if st.prev != WB_N {
-                                false
-                            } else {
-                                ns.next_mask &= WB_W;
-                                true
-                            }
+                            ns.next_mask &= WB_W;
+                            st.prev == WB_N
                         }
                         AssertKind::WordEnd => {
-                            if st.prev != WB_W {
-                                false
-                            } else {
-                                ns.next_mask &= WB_N;
-                                true
-                            }
+                            ns.next_mask &= WB_N;
+                            st.prev == WB_W
                         }
                         AssertKind::WordB => {
                             ns.next_mask &= if st.prev == WB_W { WB_N } else { WB_W };

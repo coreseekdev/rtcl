@@ -11,6 +11,16 @@
 use rtcl_core::Interp;
 use rtcl_jit::aot::{compile_app, compile_fn, compile_module, compile_script};
 
+fn write_out(path: &str, bytes: &[u8]) {
+    if path == "-" {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(bytes);
+    } else if let Err(e) = std::fs::write(path, bytes) {
+        eprintln!("towasm: cannot write {path}: {e}");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut input: Option<String> = None;
@@ -67,18 +77,10 @@ fn main() {
             }
         };
         if let Some(mf) = &manifest {
-            if mf == "-" {
-                print!("{}", art.manifest);
-            } else if let Err(e) = std::fs::write(mf, &art.manifest) {
-                eprintln!("towasm: cannot write {mf}: {e}");
-                std::process::exit(1);
-            }
+            write_out(mf, art.manifest.as_bytes());
         }
         if let Some(out) = &out {
-            if let Err(e) = std::fs::write(out, &art.bundle.bytes) {
-                eprintln!("towasm: cannot write {out}: {e}");
-                std::process::exit(1);
-            }
+            write_out(out, &art.bundle.bytes);
             eprintln!(
                 "towasm ({}): {} -> {} ({} bytes, {} compiled procs, {} skipped)",
                 unit_kind,
@@ -104,18 +106,10 @@ fn main() {
         }
     };
     if let Some(mf) = &manifest {
-        if mf == "-" {
-            print!("{}", art.manifest);
-        } else if let Err(e) = std::fs::write(mf, &art.manifest) {
-            eprintln!("towasm: cannot write {mf}: {e}");
-            std::process::exit(1);
-        }
+        write_out(mf, art.manifest.as_bytes());
     }
     if let Some(out) = &out {
-        if let Err(e) = std::fs::write(out, &art.bytes) {
-            eprintln!("towasm: cannot write {out}: {e}");
-            std::process::exit(1);
-        }
+        write_out(out, &art.bytes);
         eprintln!("towasm: {} -> {} ({} bytes)", input, out, art.bytes.len());
     }
     if verify {

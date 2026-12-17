@@ -1,0 +1,20 @@
+run	listbox .l -height 3; .l insert end a b c; set ::log {};\n             bind .l <<ListboxSelect>> {lappend ::log lb}; set ::log {}
+call	listbox_select	.l	1
+eq	set ::log	lb
+run	ttk::treeview .tv; .tv insert {} end -id root -text R;\n             set ::log {};\n             bind .tv <<TreeviewOpen>> {lappend ::log open};\n             bind .tv <<TreeviewClose>> {lappend ::log close};\n             bind .tv <<TreeviewSelect>> {lappend ::log sel}
+call	treeview_toggle	.tv	root
+has	set ::log	open
+call	treeview_select	.tv	root
+has	set ::log	sel
+call	treeview_toggle	.tv	root
+has	set ::log	close
+run	ttk::combobox .cb -values {A B}; set ::log {};\n             bind .cb <<ComboboxSelected>> {lappend ::log picked}
+call	combobox_item	.cb	1
+eq	set ::log	picked
+eq	.cb get	B
+run	ttk::notebook .nb; frame .nb.a; frame .nb.b; .nb add .nb.a; .nb add .nb.b;\n             set ::log {}; bind .nb <<NotebookTabChanged>> {lappend ::log tab}
+call	notebook_tab	.nb	1
+eq	set ::log	tab
+run	button .b -command {incr ::inv}; set ::inv 0; set ::log {};\n             bind .b <<Invoke>> {lappend ::log invoke}; event generate .b <<Invoke>>
+eq	set ::inv	1
+eq	set ::log	invoke

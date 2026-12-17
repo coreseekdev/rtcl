@@ -76,11 +76,7 @@ pub fn js_dispatch_cmd(
             // 保真）。__dynmod:*（v1 遗留形）保持 join 串拆分。
             // lazy-string（§6 转发面）：HostStr 参数直取池串零转码
             // （value_to_js 对原生值保持既有 String() 语义）。
-            if cmd_name.starts_with("__dynmodv2:") {
-                for arg in &args[3..] {
-                    js_args.push(&crate::js_string::value_to_js(arg));
-                }
-            } else if cmd_name.starts_with("__dynmod:") && args.len() >= 3 {
+            if cmd_name.starts_with("__dynmod:") && !cmd_name.starts_with("__dynmodv2:") {
                 let joined = args[args.len() - 1].to_string();
                 for part in joined.split('\u{0001}') {
                     js_args.push(&JsValue::from_str(part));
@@ -118,12 +114,12 @@ pub fn js_error_message(e: &JsValue) -> String {
     if let Some(s) = e.as_string() {
         return s;
     }
-    if let Some(err) = e.dyn_ref::<js_sys::Error>() {
-        if let Some(m) = err.message().as_string() {
-            return m;
-        }
+    if let Some(s) = e
+        .dyn_ref::<js_sys::Error>()
+        .and_then(|err| err.message().as_string())
+    {
+        return s;
     }
-    // Fall back to JS String() conversion.
     if let Ok(sf) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("String")) {
         if let Ok(s) = js_sys::Function::from(sf).call1(&JsValue::NULL, e) {
             if let Some(s) = s.as_string() {
@@ -138,13 +134,17 @@ pub fn js_error_message(e: &JsValue) -> String {
 /// dispatches back to this interpreter's bucket.  `false` when `name`
 /// cannot be a command name (braces or backslashes in it: the wrapper
 /// spells the name in a braced word).
+fn valid_cmd_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['{', '}', '\\'])
+}
+
 pub fn register_js_command(
     interp: &mut rtcl_core::Interp,
     interp_id: u64,
     name: &str,
     func: js_sys::Function,
 ) -> bool {
-    if name.is_empty() || name.contains(['{', '}', '\\']) {
+    if !valid_cmd_name(name) {
         return false;
     }
     JS_COMMANDS.with(|cmds| {
@@ -166,7 +166,7 @@ pub fn register_js_command(
 
 /// Remove a JS callback and its Tcl proc wrapper. Returns true if it existed.
 pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, name: &str) -> bool {
-    if name.is_empty() || name.contains(['{', '}', '\\']) {
+    if !valid_cmd_name(name) {
         return false;
     }
     let existed = JS_COMMANDS.with(|cmds| {

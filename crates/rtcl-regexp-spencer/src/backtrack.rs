@@ -44,12 +44,13 @@ pub(crate) fn find(prog: &Prog, text: &[char], from: usize, search_start: usize)
         if ends.is_empty() {
             continue;
         }
-        let mut best = ends[0].0;
-        for (e, _) in &ends[1..] {
-            if (shortest && *e < best) || (!shortest && *e > best) {
-                best = *e;
+        let best = ends.iter().map(|x| x.0).fold(ends[0].0, |best, e| {
+            if (shortest && e < best) || (!shortest && e > best) {
+                e
+            } else {
+                best
             }
-        }
+        });
         return Some(Match { start, end: best });
     }
     None
@@ -65,11 +66,9 @@ impl<'a> Bt<'a> {
         match &n.kind {
             NodeKind::Empty => out.push((pos, caps.clone())),
             NodeKind::Char(c) => {
-                if pos < self.text.len() {
-                    let ch = char::from_u32(*c).unwrap_or('\u{FFFD}');
-                    if self.char_eq(self.text[pos], ch) {
-                        out.push((pos + 1, caps.clone()));
-                    }
+                let ch = char::from_u32(*c).unwrap_or('\u{FFFD}');
+                if pos < self.text.len() && super::char_eq(self.prog.icase, self.text[pos], ch) {
+                    out.push((pos + 1, caps.clone()));
                 }
             }
             NodeKind::Class(set) => {
@@ -266,10 +265,6 @@ impl<'a> Bt<'a> {
                 out,
             );
         }
-    }
-
-    fn char_eq(&self, a: char, b: char) -> bool {
-        super::char_eq(self.prog.icase, a, b)
     }
 }
 

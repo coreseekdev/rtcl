@@ -8,7 +8,7 @@
 //! `max_depth+3 .. +bregs = 布尔寄存器(i32)`、最后一枚 = FAIL kind(i32)。
 
 use crate::abi::{self, cache, code, funs, import, ty, BinOp};
-use crate::ir::{CmpOp, ConstWhat, Instr, L2, L3};
+use crate::ir::{CmpOp, Instr, L2, L3};
 use crate::pass::EmitConfig;
 use rtcl_ir::bytecode::ByteCode;
 use wasm_encoder::{
@@ -50,9 +50,6 @@ struct Env<'a> {
     /// 共享线性内存偏移基址（独立模块=0；Wasm-in-Wasm 共享宿主线性内存时
     /// 指向宿主静态 JIT 缓冲区，零指令代价经 MemArg.offset 偏置）。
     mem_base: u32,
-    /// 统一表重映射偏移（bundle 跨成员直连开启时 Some——名字句柄、
-    /// PushConst 句柄、站点/info 下标在发射点重映射到统一池）。
-    remap: Option<crate::ir::RemapOff>,
     /// handler-table 模式（C1）：宿主交互 call_indirect rtcl.funs
     /// 直调 guest 导出（零 JS 跳）；false = import 面。
     handler_table: bool,
@@ -136,27 +133,8 @@ impl<'a> Env<'a> {
     fn b(&self, b: u32) -> u32 {
         self.bool_base + b
     }
-    /// 池相对 const 索引 → 统一池索引（无统一表时恒等）。
-    fn map_const(&self, idx: u32) -> u32 {
-        match &self.remap {
-            Some(o) => o.map_const(idx),
-            None => idx,
-        }
-    }
-    fn site_id(&self, site: u32) -> u32 {
-        match &self.remap {
-            Some(o) => o.map_site(site),
-            None => site,
-        }
-    }
-    fn info_id(&self, info: u32) -> u32 {
-        match &self.remap {
-            Some(o) => o.map_info(info),
-            None => info,
-        }
-    }
     fn name_handle(&self, var: u32) -> i32 {
-        crate::abi::const_handle(self.map_const(self.l2.vars[var as usize].const_idx)) as i32
+        crate::abi::const_handle(self.l2.vars[var as usize].const_idx) as i32
     }
     /// 宿主交互调用（纯导入）：handler-table 模式 = funs 表 call_indirect
     /// 直调 guest 导出（零 JS 跳）；否则既有 import。`ty_idx` 必须与该
@@ -372,8 +350,8 @@ fn tpl_env_atom(s: &mut &[u8], args: &[i64], e: Option<&Env<'_>>) -> i64 {
         "epoch_home" => e.epoch_home as i64,
         "nh" => e.name_handle(arg as u32) as i64,
         "b" => e.b(arg as u32) as i64,
-        "site" => e.site_id(arg as u32) as i64,
-        "info" => e.info_id(arg as u32) as i64,
+        "site" => arg,
+        "info" => arg,
         "tag" => abi::tag_imm(arg),
         "slotbase" => e.fast.as_ref().expect("fast env atom").slot_base as i64,
         "tmp64" => e.fast.as_ref().expect("fast env atom").tmp64 as i64,
@@ -581,31 +559,34 @@ pub(crate) fn build_types() -> TypeSection {
     types
 }
 
-fn emit_import_rows(
-    imports: &mut ImportSection,
-    section: &str,
-    mut_g: &impl Fn(ValType) -> GlobalType,
-) {
+fn import_rows(section: &str) -> Vec<&'static str> {
     let mut active = false;
+    let mut out = Vec::new();
     for line in ABI_IMPORTS.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             active = name == section;
-            continue;
+        } else if active {
+            out.push(line);
         }
-        if !active {
-            continue;
-        }
-        let mut it = line.split_whitespace();
+    }
+    out
+}
+
+fn emit_import_rows(
+    imports: &mut ImportSection,
+    section: &str,
+    mut_g: &impl Fn(ValType) -> GlobalType,
+) {
+    for row in import_rows(section) {
+        let mut it = row.split_whitespace();
         match it.next().expect("abi import row") {
             "global" => {
-                imports.import(
-                    "rtcl",
-                    it.next().expect("global name"),
-                    EntityType::Global(mut_g(parse_val_type(it.next().expect("global ty")))),
-                );
+                let name = it.next().expect("global name");
+                let ty = parse_val_type(it.next().expect("global ty"));
+                imports.import("rtcl", name, EntityType::Global(mut_g(ty)));
             }
             "func" => {
                 let name = it.next().expect("func name");
@@ -667,6 +648,29 @@ pub(crate) fn build_imports(
     imports
 }
 
+/// Assemble a wasm module from the shared ABI sections (single-unit and bundle).
+pub(crate) fn finish_module(
+    types: TypeSection,
+    imports: ImportSection,
+    funcs: FunctionSection,
+    memory: Option<MemorySection>,
+    globals: GlobalSection,
+    exports: ExportSection,
+    code: CodeSection,
+) -> Module {
+    let mut module = Module::new();
+    module.section(&types);
+    module.section(&imports);
+    module.section(&funcs);
+    if let Some(memory) = memory {
+        module.section(&memory);
+    }
+    module.section(&globals);
+    module.section(&exports);
+    module.section(&code);
+    module
+}
+
 /// Check whether a lowered unit passes `fast_gate`.
 pub(crate) fn is_fast_eligible(l2: &L2, l3: &L3, code: &ByteCode) -> bool {
     fast_gate_inner(l2, l3, code).is_some()
@@ -675,43 +679,39 @@ pub(crate) fn is_fast_eligible(l2: &L2, l3: &L3, code: &ByteCode) -> bool {
 /// C2d 尾位置扫描：线性化 L3，CallSite 后跨结构收尾直达
 /// SetResult(dst) → ReturnCode(OK/RETURN)。
 fn scan_tail_sites(l3: &L3) -> rustc_hash::FxHashSet<(u32, u32)> {
-    enum Item<'x> {
-        Op(&'x L3),
-        End,
-    }
-    fn collect<'x>(n: &'x L3, out: &mut Vec<Item<'x>>) {
+    fn linearize<'x>(n: &'x L3, out: &mut Vec<Option<&'x L3>>) {
         match n {
-            L3::Seq(items) => items.iter().for_each(|i| collect(i, out)),
+            L3::Seq(items) => items.iter().for_each(|i| linearize(i, out)),
             L3::If { then_, else_, .. } => {
-                collect(then_, out);
-                collect(else_, out);
-                out.push(Item::End);
+                linearize(then_, out);
+                linearize(else_, out);
+                out.push(None);
             }
             L3::Loop { body, .. } | L3::Block { body, .. } => {
-                collect(body, out);
-                out.push(Item::End);
+                linearize(body, out);
+                out.push(None);
             }
-            other => out.push(Item::Op(other)),
+            other => out.push(Some(other)),
         }
     }
     let mut lin = Vec::new();
-    collect(l3, &mut lin);
+    linearize(l3, &mut lin);
     let mut out = rustc_hash::FxHashSet::default();
-    for i in 0..lin.len() {
-        let Item::Op(L3::Instr(Instr::CallSite { dst, site, .. })) = &lin[i] else {
+    for (i, item) in lin.iter().enumerate() {
+        let Some(L3::Instr(Instr::CallSite { dst, site, .. })) = item else {
             continue;
         };
         let mut j = i + 1;
-        while matches!(lin.get(j), Some(Item::End)) {
+        while matches!(lin.get(j), Some(None)) {
             j += 1;
         }
         let is_res = matches!(
             lin.get(j),
-            Some(Item::Op(L3::Instr(Instr::SetResult { src }))) if src.0 == dst.0
+            Some(Some(L3::Instr(Instr::SetResult { src }))) if src.0 == dst.0
         );
         let is_ret = matches!(
             lin.get(j + 1),
-            Some(Item::Op(L3::Instr(Instr::ReturnCode { code }))) if matches!(*code, code::OK | code::RETURN)
+            Some(Some(L3::Instr(Instr::ReturnCode { code }))) if matches!(*code, code::OK | code::RETURN)
         );
         if is_res && is_ret {
             out.insert((*site, dst.0));
@@ -730,7 +730,6 @@ pub(crate) fn emit_unit_bodies(
     fast_impl_idx: u32,
     cur_site_global: u32,
     direct: &DirectSpec,
-    remap: Option<crate::ir::RemapOff>,
 ) -> EmittedUnit {
     let nv = l2.max_depth + 1;
     #[cfg(not(target_family = "wasm"))]
@@ -769,7 +768,6 @@ pub(crate) fn emit_unit_bodies(
         fast: None,
         site_g: cur_site_global,
         mem_base: cfg.mem_base,
-        remap,
         handler_table: cfg.handler_table,
         tail_sites: &tail_sites,
     };
@@ -806,21 +804,25 @@ pub(crate) fn emit_unit_bodies(
     // fast_impl（局部布局与 run 完全一致，零移位）；proc_main 只做
     // cur_proc 保存/设置、fast_depth++、参数区拷贝（per-depth 切片，
     // 递归互不覆盖）、fuel、尾调 fast_impl、出栈恢复。
-    let mut fast_meta = None;
-    let mut fast_impl: Option<Function> = None;
-    let mut fast_wrap: Option<Function> = None;
+    let mut fast = None;
     if let Some(np) = nparams {
         // 参数 var 映射：l2.vars 中 const_idx ∈ [const_base, const_base+np)
-        let mut param_slot = rustc_hash::FxHashMap::default();
         let consts_len2 = code.constants().len() as u32;
-        let mut nvars2 = 0usize;
-        for (vi, v) in l2.vars.iter().enumerate() {
-            if let Some(slot) = v.const_idx.checked_sub(consts_len2) {
-                nvars2 = nvars2.max(slot as usize + 1);
-                param_slot.insert(vi as u32, slot);
-            }
-        }
-        let nvars = nvars2;
+        let slot_pairs: Vec<(u32, u32)> = l2
+            .vars
+            .iter()
+            .enumerate()
+            .filter_map(|(vi, v)| {
+                let slot = v.const_idx.checked_sub(consts_len2)?;
+                Some((vi as u32, slot))
+            })
+            .collect();
+        let nvars = slot_pairs
+            .iter()
+            .map(|(_, slot)| *slot as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let param_slot: rustc_hash::FxHashMap<u32, u32> = slot_pairs.iter().copied().collect();
         // M2 缓存组（fast 侧预留；classic 同字段）：icache 追加在 i64
         // 组末（TMP64 之后）——i32 侧全部绝对基址随之平移（同 run 的
         // 撞位教训）。
@@ -834,51 +836,40 @@ pub(crate) fn emit_unit_bodies(
         // fast_impl 内恒定）：所有槽寻址 5 指令 → 1 local.get（fl 循环
         // 8 个寻址点/迭代，~35 指令/迭代）。
         let slot_base_local = nv + 4 + 2 * nf + fb_ic;
-        let vnh = {
-            let mut v = vec![0i32; l2.vars.len()];
-            for (vi, vv) in l2.vars.iter().enumerate() {
-                v[vi] = crate::abi::const_handle(env.map_const(vv.const_idx)) as i32;
-            }
-            v
-        };
-        let slot_names = {
-            let mut sn = vec![0i32; nvars];
-            for (vi, slot) in &param_slot {
-                sn[*slot as usize] = vnh[*vi as usize];
-            }
-            sn
-        };
-        // 字节码 locals 槽 → fast 槽（foreach 循环变量定向 resync 用）。
-        let slot_of_local: rustc_hash::FxHashMap<u32, u32> = l2
+        let vnh: Vec<i32> = l2
             .vars
             .iter()
-            .enumerate()
-            .filter_map(|(vi, v)| {
-                let fs = param_slot.get(&(vi as u32))?;
-                Some((v.const_idx.checked_sub(consts_len2)?, *fs))
-            })
+            .map(|vv| crate::abi::const_handle(vv.const_idx) as i32)
+            .collect();
+        let mut slot_names = vec![0i32; nvars];
+        for (vi, slot) in &param_slot {
+            slot_names[*slot as usize] = vnh[*vi as usize];
+        }
+        // 字节码 locals 槽 → fast 槽（foreach 循环变量定向 resync 用）。
+        let slot_of_local: rustc_hash::FxHashMap<u32, u32> = slot_pairs
+            .iter()
+            .map(|(vi, slot)| (*slot, param_slot[vi]))
             .collect();
         // foreach info → [(fast_slot, name_h)]（循环变量定向 resync 表；
         // 无 fast 槽的循环变量不在表内——其读取走宿主路由）。键 = l3
         // 发射口径的 info id（统一表开启时 +infos_pfx）。
-        let mut foreach_var_handles: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>> =
-            rustc_hash::FxHashMap::default();
-        for ii in 0..code.foreach_info_len() {
-            if let Some(fi) = code.foreach_info(ii) {
+        let foreach_var_handles: rustc_hash::FxHashMap<u32, Vec<(u32, i32)>> = (0..code
+            .foreach_info_len())
+            .filter_map(|ii| {
+                let fi = code.foreach_info(ii)?;
                 let list = fi
                     .groups
                     .iter()
                     .flatten()
                     .filter_map(|t| {
                         let slot = slot_of_local.get(&(t.slot? as u32))?;
-                        let name_h =
-                            crate::abi::const_handle(env.map_const(t.name_idx as u32)) as i32;
+                        let name_h = crate::abi::const_handle(t.name_idx as u32) as i32;
                         Some((*slot, name_h))
                     })
                     .collect();
-                foreach_var_handles.insert(env.info_id(ii), list);
-            }
-        }
+                Some((ii, list))
+            })
+            .collect();
         let (has_slot_writes, resync_on) = {
             let (mut w, mut r) = (false, false);
             walk(l3, &mut |n| match n {
@@ -903,23 +894,21 @@ pub(crate) fn emit_unit_bodies(
                 resync_on,
                 res_reg: std::cell::Cell::new(None),
                 epoch: code.epoch,
-                direct: {
-                    let mut d = rustc_hash::FxHashMap::default();
-                    for (site, _word_h) in &direct.self_sites {
-                        d.insert(
+                direct: direct
+                    .self_sites
+                    .keys()
+                    .map(|site| {
+                        (
                             *site,
                             DirectEdge {
                                 wrap_idx: fast_impl_idx + 1,
                                 entry_id: direct.self_entry_id,
                                 argc: np as u32 + 1,
                             },
-                        );
-                    }
-                    for (site, edge) in &direct.cross {
-                        d.insert(*site, *edge);
-                    }
-                    d
-                },
+                        )
+                    })
+                    .chain(direct.cross.iter().map(|(site, edge)| (*site, *edge)))
+                    .collect(),
                 self_entry_id: direct.self_entry_id,
             }),
             foreach_base: nv + 3,
@@ -942,7 +931,6 @@ pub(crate) fn emit_unit_bodies(
         emit_param_base(&mut fb, &fenv, slot_base_local);
         emit_node(l3, &fenv, &mut fb);
         fb.instruction(&Instruction::End);
-        fast_impl = Some(fb);
 
         // proc_main wrapper：locals = 2 i32（saved_cur, param_base）
         // + 出口暂存（val i64 / rc i32）——结果对不能垫在 flush 栈下：
@@ -950,7 +938,6 @@ pub(crate) fn emit_unit_bodies(
         // 不变式），必须先落 local。
         // 尾部 (1, I64) = refuel 结果暂存（local 7——handler_table 模式
         // 下充值逻辑搬进 wasm，需先落结果再判两次）。
-        let fw_refuel_tmp = 7u32;
         let mut fw = Function::new(vec![(2, I32), (1, I64), (1, I32), (1, I64)]);
         // cur_proc 保存/设置 + fast_depth++（错误帧内外层判别 + 参数区切片下标）
         tpl!(&mut fw, &fenv, "wrap_init");
@@ -1002,7 +989,7 @@ pub(crate) fn emit_unit_bodies(
         // chunk 耗尽）全体报「failed without pending」的根因。
         tpl!(&mut fw, &fenv, "wrap_fuel_dec_open");
         if cfg.handler_table {
-            tpl!(&mut fw, &fenv, "wrap_refuel_handler", fw_refuel_tmp);
+            tpl!(&mut fw, &fenv, "wrap_refuel_handler", 7);
         } else {
             fw.instruction(&Instruction::Call(import::REFUEL));
         }
@@ -1033,18 +1020,15 @@ pub(crate) fn emit_unit_bodies(
         // 恢复栈；透传返回。镜像回写（出口）：镜像反映退栈后的深度，
         // 防滞留高值把 exec 钩子后续 RunFast 永久降档。
         tpl!(&mut fw, &fenv, "wrap_final");
-        fast_wrap = Some(fw);
-
-        fast_meta = Some(crate::emit::FastMeta {
-            nparams: np,
-            epoch: code.epoch,
-        });
+        fast = Some((
+            fb,
+            fw,
+            crate::emit::FastMeta {
+                nparams: np,
+                epoch: code.epoch,
+            },
+        ));
     }
-
-    let fast = match (fast_impl, fast_wrap, fast_meta) {
-        (Some(fb), Some(fw), Some(meta)) => Some((fb, fw, meta)),
-        _ => None,
-    };
     EmittedUnit {
         run_body: body,
         fast,
@@ -1067,7 +1051,6 @@ pub fn run(
         import::FAST_IMPL,
         cur_site_global,
         &DirectSpec::default(),
-        None,
     );
     let has_fast = emitted.fast.is_some();
     let import_mem = has_fast || cfg.import_memory;
@@ -1103,8 +1086,10 @@ pub fn run(
         exports.export("cur_proc", ExportKind::Global, 3);
     }
 
-    let mut memory = MemorySection::new();
-    if !import_mem {
+    let memory = if import_mem {
+        None
+    } else {
+        let mut memory = MemorySection::new();
         memory.memory(MemoryType {
             minimum: 1,
             maximum: None,
@@ -1112,7 +1097,8 @@ pub fn run(
             shared: false,
             page_size_log2: None,
         });
-    }
+        Some(memory)
+    };
 
     let mut code_section = CodeSection::new();
     code_section.function(&emitted.run_body);
@@ -1128,16 +1114,15 @@ pub fn run(
     ver_body.instruction(&Instruction::End);
     code_section.function(&ver_body);
 
-    let mut module = Module::new();
-    module.section(&types);
-    module.section(&imports);
-    module.section(&funcs);
-    if !import_mem {
-        module.section(&memory);
-    }
-    module.section(&globals);
-    module.section(&exports);
-    module.section(&code_section);
+    let module = finish_module(
+        types,
+        imports,
+        funcs,
+        memory,
+        globals,
+        exports,
+        code_section,
+    );
     (module.finish(), fast_meta)
 }
 
@@ -1313,40 +1298,38 @@ pub(crate) fn walk(n: &L3, f: &mut impl FnMut(&L3)) {
 
 /// Reg 操作数枚举（uses/defs 分计——非 SSA 即放弃融合）。
 fn reg_use_def(i: &Instr, r: u32, uses: &mut usize, defs: &mut usize) {
-    fn hit(x: u32, r: u32, n: &mut usize) {
-        *n += usize::from(x == r);
-    }
+    let hit = |x: u32, n: &mut usize| *n += usize::from(x == r);
     match i {
         Instr::Const { dst, .. }
         | Instr::BoxFloat { dst, .. }
         | Instr::LoadVar { dst, .. }
         | Instr::IncrVar { dst, .. }
-        | Instr::ForeachEnd { dst } => hit(dst.0, r, defs),
+        | Instr::ForeachEnd { dst } => hit(dst.0, defs),
         Instr::Copy { dst, src }
         | Instr::EvalScript { dst, src, .. }
         | Instr::EvalExpr { dst, src, .. }
         | Instr::LappendVar { dst, src, .. } => {
-            hit(dst.0, r, defs);
-            hit(src.0, r, uses);
+            hit(dst.0, defs);
+            hit(src.0, uses);
         }
         Instr::Concat { dst, srcs, .. } | Instr::CallSite { dst, srcs, .. } => {
-            hit(dst.0, r, defs);
-            srcs.iter().for_each(|x| hit(x.0, r, uses));
+            hit(dst.0, defs);
+            srcs.iter().for_each(|x| hit(x.0, uses));
         }
-        Instr::ForeachStart { srcs, .. } => srcs.iter().for_each(|x| hit(x.0, r, uses)),
+        Instr::ForeachStart { srcs, .. } => srcs.iter().for_each(|x| hit(x.0, uses)),
         Instr::ForeachCollect { src } | Instr::StoreVar { src, .. } | Instr::SetResult { src } => {
-            hit(src.0, r, uses)
+            hit(src.0, uses)
         }
         Instr::Arith { dst, a, b, .. } | Instr::Cmp { dst, a, b, .. } => {
-            hit(dst.0, r, defs);
-            hit(a.0, r, uses);
-            hit(b.0, r, uses);
+            hit(dst.0, defs);
+            hit(a.0, uses);
+            hit(b.0, uses);
         }
         Instr::Unary { dst, a, .. } => {
-            hit(dst.0, r, defs);
-            hit(a.0, r, uses);
+            hit(dst.0, defs);
+            hit(a.0, uses);
         }
-        Instr::BoolTest { v, .. } | Instr::BoolOfBool { v, .. } => hit(v.0, r, uses),
+        Instr::BoolTest { v, .. } | Instr::BoolOfBool { v, .. } => hit(v.0, uses),
         _ => {}
     }
 }
@@ -1354,8 +1337,8 @@ fn reg_use_def(i: &Instr, r: u32, uses: &mut usize, defs: &mut usize) {
 /// Cmp-BoolOfBool 融合扫描：同层相邻、v==dst、全单元 defs==1 且
 /// uses==1（唯一读者就是紧随的转换）。
 fn scan_fused_cmps(l3: &L3) -> rustc_hash::FxHashMap<u32, u32> {
-    let mut out = rustc_hash::FxHashMap::default();
-    fn go(n: &L3, root: &L3, out: &mut rustc_hash::FxHashMap<u32, u32>) {
+    let mut pairs = Vec::new();
+    fn collect(n: &L3, out: &mut Vec<(u32, u32)>) {
         match n {
             L3::Seq(items) => {
                 for w in items.windows(2) {
@@ -1365,31 +1348,33 @@ fn scan_fused_cmps(l3: &L3) -> rustc_hash::FxHashMap<u32, u32> {
                     ) = (&w[0], &w[1])
                     {
                         if v.0 == dst.0 {
-                            let (mut uses, mut defs) = (0usize, 0usize);
-                            walk(root, &mut |x| {
-                                if let L3::Instr(i) = x {
-                                    reg_use_def(i, dst.0, &mut uses, &mut defs);
-                                }
-                            });
-                            if uses == 1 && defs == 1 {
-                                out.insert(dst.0, breg.0);
-                            }
+                            out.push((dst.0, breg.0));
                         }
                     }
                 }
-                for it in items {
-                    go(it, root, out);
-                }
+                items.iter().for_each(|it| collect(it, out));
             }
             L3::If { then_, else_, .. } => {
-                go(then_, root, out);
-                go(else_, root, out);
+                collect(then_, out);
+                collect(else_, out);
             }
-            L3::Loop { body, .. } | L3::Block { body, .. } => go(body, root, out),
+            L3::Loop { body, .. } | L3::Block { body, .. } => collect(body, out),
             _ => {}
         }
     }
-    go(l3, l3, &mut out);
+    collect(l3, &mut pairs);
+    let mut out = rustc_hash::FxHashMap::default();
+    for (dst, breg) in pairs {
+        let (mut uses, mut defs) = (0usize, 0usize);
+        walk(l3, &mut |x| {
+            if let L3::Instr(i) = x {
+                reg_use_def(i, dst, &mut uses, &mut defs);
+            }
+        });
+        if uses == 1 && defs == 1 {
+            out.insert(dst, breg);
+        }
+    }
     out
 }
 
@@ -1458,10 +1443,6 @@ fn store_scratch_srcs(f: &mut Function, e: &Env, srcs: &[crate::ir::Reg]) {
             r.0
         );
     }
-}
-
-fn check_sentinel(e: &Env, f: &mut Function, reg: u32, fail: u32) {
-    tpl!(f, e, "check_sentinel_seq", reg, fail);
 }
 
 /// `rtcl.fail(id)` → i32 kind；kind==0（纯错误）→ return TCL_ERROR。
@@ -1606,9 +1587,9 @@ fn emit_slot_flush(e: &Env, f: &mut Function, fail: u32) {
     f.instruction(&Instruction::End); // $noflush
 }
 
-fn fast_slot<'a>(e: &'a Env<'_>, var: u32) -> Option<(&'a FastCtx, u32)> {
+fn fast_slot(e: &Env, var: u32) -> Option<u32> {
     let fc = e.fast.as_ref()?;
-    Some((fc, *fc.param_slot.get(&var)?))
+    fc.param_slot.get(&var).copied()
 }
 
 fn fast_sel<'a>(e: &Env, fast: &'a str, classic: &'a str) -> &'a str {
@@ -1619,65 +1600,83 @@ fn fast_sel<'a>(e: &Env, fast: &'a str, classic: &'a str) -> &'a str {
     }
 }
 
+fn bounded_flush(e: &Env, f: &mut Function, srcs: &[crate::ir::Reg], fail: u32) {
+    store_scratch_srcs(f, e, srcs);
+    emit_flush(e, f, fail);
+    emit_slot_flush(e, f, fail);
+}
+
+fn emit_kind_returns(
+    e: &Env,
+    f: &mut Function,
+    fail: u32,
+    fast: bool,
+    brk: Option<u32>,
+    cont_depth: Option<u32>,
+    cont_back: bool,
+    esc: Option<u32>,
+    esc_depth: Option<u32>,
+) {
+    let off = u32::from(fast) + 1;
+    if let Some(d) = brk {
+        tpl!(f, e, "kind_br_if", 1, d + off);
+    } else if !fast {
+        tpl!(f, e, "kind_if_i32_return", 1, code::BREAK);
+    }
+    match (cont_depth, cont_back) {
+        (Some(d), true) => tpl!(f, e, "kind_if_br_fuel", 2, d + off + 1, fail),
+        (Some(d), false) => tpl!(f, e, "kind_if_br", 2, d + off + 1),
+        (None, _) if !fast => tpl!(f, e, "kind_if_i32_return", 2, code::CONTINUE),
+        _ => {}
+    }
+    if !fast {
+        tpl!(f, e, "kind_if_i32_return", 6, code::STALE);
+    }
+    if let Some(d) = esc_depth {
+        tpl!(f, e, "kind_if_br", 5, d + off + 1);
+    } else if esc.is_some() {
+        tpl!(
+            f,
+            e,
+            fast_sel(e, "kind_if_fast_ret", "kind_if_i32_return"),
+            5,
+            code::CONTINUE
+        );
+    }
+    tpl!(
+        f,
+        e,
+        fast_sel(e, "fast_kind_returns", "classic_kind_returns")
+    );
+}
+
 fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
     match i {
         Instr::Const { dst, bits, what } => {
-            // Handle 形常量（PushConst/PushConstWide）：bits = 句柄 =
-            // const_handle(池相对 idx)——统一表开启时重映射到统一池
-            //（arena 前缀预驻留口径同步，SessionTemplate 统一池）。
-            let bits = match (what, e.remap) {
-                (ConstWhat::Handle, Some(o)) => {
-                    // idx < 0 = EMPTY_HANDLE（arena[2]，非池条目）→ 原样。
-                    let idx = (bits >> 1) - abi::CONST_ARENA_BASE as i64;
-                    if idx >= 0 {
-                        crate::abi::const_handle(o.map_const(idx as u32))
-                    } else {
-                        *bits
-                    }
-                }
-                _ => *bits,
-            };
-            f.instruction(&Instruction::I64Const(bits));
+            let _ = what;
+            f.instruction(&Instruction::I64Const(*bits));
             f.instruction(&Instruction::LocalSet(dst.0));
         }
-        Instr::Copy { dst, src } => {
-            tpl0!(f, "local_copy_seq", dst.0, src.0);
-        }
-        Instr::BoxFloat { dst, v } => {
-            tpl!(f, e, "box_float", v.to_bits() as i64, dst.0 as i64);
-        }
-        Instr::LoadVar { dst, var, fail } => {
-            if let Some((_, slot)) = fast_slot(e, *var) {
-                tpl!(f, e, "load_var_fast", dst.0, slot, *var, *fail);
-                return;
-            }
-            tpl!(f, e, "load_var_classic", dst.0, *var, *fail);
-        }
-        Instr::StoreVar {
-            src,
-            var,
-            keep: _,
-            fail,
-        } => {
-            if let Some((_, slot)) = fast_slot(e, *var) {
-                tpl!(f, e, "store_var_fast", src.0, slot);
-                return;
-            }
-            tpl!(f, e, "store_var_classic", src.0, *var, *fail);
-        }
+        Instr::Copy { dst, src } => tpl0!(f, "local_copy_seq", dst.0, src.0),
+        Instr::BoxFloat { dst, v } => tpl!(f, e, "box_float", v.to_bits() as i64, dst.0 as i64),
+        Instr::LoadVar { dst, var, fail } => match fast_slot(e, *var) {
+            Some(slot) => tpl!(f, e, "load_var_fast", dst.0, slot, *var, *fail),
+            None => tpl!(f, e, "load_var_classic", dst.0, *var, *fail),
+        },
+        Instr::StoreVar { src, var, fail, .. } => match fast_slot(e, *var) {
+            Some(slot) => tpl!(f, e, "store_var_fast", src.0, slot),
+            None => tpl!(f, e, "store_var_classic", src.0, *var, *fail),
+        },
         Instr::IncrVar {
             dst,
             var,
             amount,
             fail,
             site,
-        } => {
-            if let Some((_, slot)) = fast_slot(e, *var) {
-                tpl!(f, e, "incr_var_fast", dst.0, slot, *var, *fail, *amount);
-                return;
-            }
-            tpl!(f, e, "incr_var_classic", dst.0, *var, *fail, *amount, *site);
-        }
+        } => match fast_slot(e, *var) {
+            Some(slot) => tpl!(f, e, "incr_var_fast", dst.0, slot, *var, *fail, *amount),
+            None => tpl!(f, e, "incr_var_classic", dst.0, *var, *fail, *amount, *site),
+        },
         Instr::CallSite {
             dst,
             cmd_id,
@@ -1696,10 +1695,8 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             emit_slot_flush(e, f, *fail);
             if let Some(fc) = &e.fast {
                 store_scratch_srcs(f, e, srcs);
-                let tail = fc
-                    .direct
-                    .get(site)
-                    .filter(|ed| *argc as u32 == ed.argc && e.tail_sites.contains(&(*site, dst.0)));
+                let edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
+                let tail = edge.filter(|_| e.tail_sites.contains(&(*site, dst.0)));
                 if let Some(ed) = tail {
                     let is_self = ed.entry_id == fc.self_entry_id;
                     tpl!(f, e, "tail_epoch");
@@ -1724,11 +1721,10 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                     }
                     tpl!(f, e, "clear_mask");
                     f.instruction(&Instruction::ReturnCall(ed.wrap_idx - 1));
-                    f.instruction(&Instruction::End); // $tail_fallback
+                    f.instruction(&Instruction::End);
                 }
-                let direct_edge = fc.direct.get(site).filter(|ed| *argc as u32 == ed.argc);
                 tpl!(f, e, "dispatch_epoch");
-                if let Some(ed) = direct_edge {
+                if let Some(ed) = edge {
                     tpl!(f, e, "depth_guard", DIRECT_DEPTH_LIMIT);
                     if e.handler_table {
                         tpl!(f, e, "word_mirror", *site);
@@ -1739,27 +1735,26 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 }
                 tpl!(f, e, "fast_rc_check_tail", *fail);
                 tpl!(f, e, "fast_fallback_head", *site, *argc, dst.0, *fail);
-                if let Some(d) = brk_depth {
-                    tpl!(f, e, "kind_br_if", 1, d + 2);
-                }
-                if let Some(d) = cont_depth {
-                    if *cont_back {
-                        tpl!(f, e, "kind_if_br_fuel", 2, d + 3, *fail);
+                emit_kind_returns(
+                    e,
+                    f,
+                    *fail,
+                    true,
+                    *brk_depth,
+                    *cont_depth,
+                    *cont_back,
+                    *esc,
+                    *esc_depth,
+                );
+                tpl!(
+                    f,
+                    e,
+                    if fc.resync_on {
+                        "fast_resync_gate"
                     } else {
-                        tpl!(f, e, "kind_if_br", 2, d + 3);
+                        "fast_end_end"
                     }
-                }
-                if let Some(d) = esc_depth {
-                    tpl!(f, e, "kind_if_br", 5, d + 3);
-                } else if esc.is_some() {
-                    tpl!(f, e, "kind_if_fast_ret", 5, code::CONTINUE);
-                }
-                tpl!(f, e, "fast_kind_returns");
-                if fc.resync_on {
-                    tpl!(f, e, "fast_resync_gate");
-                } else {
-                    tpl!(f, e, "fast_end_end");
-                }
+                );
                 return;
             }
             if site_eval_fallback() {
@@ -1771,27 +1766,17 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             f.instruction(&Instruction::LocalSet(dst.0));
             invalidate_int_caches(e, f);
             tpl!(f, e, "classic_sentinel_head", dst.0, *fail);
-            if let Some(d) = brk_depth {
-                tpl!(f, e, "kind_br_if", 1, d + 1);
-            } else {
-                tpl!(f, e, "kind_if_i32_return", 1, code::BREAK);
-            }
-            if let Some(d) = cont_depth {
-                if *cont_back {
-                    tpl!(f, e, "kind_if_br_fuel", 2, d + 2, *fail);
-                } else {
-                    tpl!(f, e, "kind_if_br", 2, d + 2);
-                }
-            } else {
-                tpl!(f, e, "kind_if_i32_return", 2, code::CONTINUE);
-            }
-            tpl!(f, e, "kind_if_i32_return", 6, code::STALE);
-            if let Some(d) = esc_depth {
-                tpl!(f, e, "kind_if_br", 5, d + 2);
-            } else if esc.is_some() {
-                tpl!(f, e, "kind_if_i32_return", 5, code::CONTINUE);
-            }
-            tpl!(f, e, "classic_kind_returns");
+            emit_kind_returns(
+                e,
+                f,
+                *fail,
+                false,
+                *brk_depth,
+                *cont_depth,
+                *cont_back,
+                *esc,
+                *esc_depth,
+            );
             tpl!(f, e, "classic_sentinel_end");
         }
         Instr::Arith {
@@ -1815,17 +1800,23 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 .copied()
                 .map(|br| e.b(br) as i64)
                 .unwrap_or(-1);
-            let name = match (e.float_lane, cc) {
-                (false, CmpOp::Lt) => "cmp_lt",
-                (false, CmpOp::Gt) => "cmp_gt",
-                (false, CmpOp::Le) => "cmp_le",
-                (false, CmpOp::Ge) => "cmp_ge",
-                (true, CmpOp::Lt) => "cmp_float_lt",
-                (true, CmpOp::Gt) => "cmp_float_gt",
-                (true, CmpOp::Le) => "cmp_float_le",
-                (true, CmpOp::Ge) => "cmp_float_ge",
+            let prefix = if e.float_lane { "cmp_float_" } else { "cmp_" };
+            let suffix = match cc {
+                CmpOp::Lt => "lt",
+                CmpOp::Gt => "gt",
+                CmpOp::Le => "le",
+                CmpOp::Ge => "ge",
             };
-            tpl!(f, e, name, a.0, b.0, dst.0, *fail, fused);
+            tpl!(
+                f,
+                e,
+                &format!("{prefix}{suffix}"),
+                a.0,
+                b.0,
+                dst.0,
+                *fail,
+                fused
+            );
         }
         Instr::Unary { kind, dst, a, fail } => emit_unary(*kind, dst.0, a.0, *fail, e, f),
         Instr::BoolOfBool { dst, v } => {
@@ -1837,23 +1828,19 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             }
             tpl!(f, e, "bool_of_bool", v.0, dst.0);
         }
-        Instr::BoolTest { dst, v, fail } => {
-            tpl!(f, e, "bool_test", v.0, dst.0, *fail);
-        }
-        Instr::Concat { dst, srcs, fail: _ } => {
+        Instr::BoolTest { dst, v, fail } => tpl!(f, e, "bool_test", v.0, dst.0, *fail),
+        Instr::Concat { dst, srcs, .. } => {
             store_scratch_srcs(f, e, srcs);
             tpl!(f, e, "concat_tail", srcs.len(), dst.0);
         }
         Instr::ForeachStart {
             info,
-            ngroups: _,
             counter,
             srcs,
             fail,
+            ..
         } => {
-            store_scratch_srcs(f, e, srcs);
-            emit_flush(e, f, *fail);
-            emit_slot_flush(e, f, *fail);
+            bounded_flush(e, f, srcs, *fail);
             tpl!(
                 f,
                 e,
@@ -1863,14 +1850,10 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 srcs.len(),
                 *fail
             );
-            emit_resync_foreach(f, e, e.info_id(*info));
+            emit_resync_foreach(f, e, *info);
         }
-        Instr::ForeachEntry { counter, b } => {
-            tpl!(f, e, "foreach_entry", *counter, b.0);
-        }
-        Instr::ForeachStep { counter, b } => {
-            tpl!(f, e, "foreach_step", *counter, b.0);
-        }
+        Instr::ForeachEntry { counter, b } => tpl!(f, e, "foreach_entry", *counter, b.0),
+        Instr::ForeachStep { counter, b } => tpl!(f, e, "foreach_step", *counter, b.0),
         Instr::ForeachBind {
             info,
             counter,
@@ -1879,27 +1862,19 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
             emit_flush(e, f, *fail);
             emit_slot_flush(e, f, *fail);
             tpl!(f, e, "foreach_bind_tail", *info, *counter, *fail);
-            emit_resync_foreach(f, e, e.info_id(*info));
+            emit_resync_foreach(f, e, *info);
         }
-        Instr::ForeachCollect { src } => {
-            tpl!(f, e, "foreach_collect_call", src.0);
-        }
-        Instr::ForeachEnd { dst } => {
-            tpl!(f, e, "foreach_end_call", dst.0);
-        }
-        Instr::EvalScript { dst, src, fail } => {
-            tpl!(f, e, "eval_script", src.0, dst.0, *fail);
-        }
-        Instr::EvalExpr { dst, src, fail } => {
-            tpl!(f, e, "eval_expr", src.0, dst.0, *fail);
-        }
+        Instr::ForeachCollect { src } => tpl!(f, e, "foreach_collect_call", src.0),
+        Instr::ForeachEnd { dst } => tpl!(f, e, "foreach_end_call", dst.0),
+        Instr::EvalScript { dst, src, fail } => tpl!(f, e, "eval_script", src.0, dst.0, *fail),
+        Instr::EvalExpr { dst, src, fail } => tpl!(f, e, "eval_expr", src.0, dst.0, *fail),
         Instr::LappendVar {
             dst,
             src,
             var,
             fail,
         } => {
-            tpl!(f, e, "lappend_var", src.0, dst.0, *fail, *var);
+            tpl!(f, e, "lappend_var", src.0, dst.0, *fail, *var)
         }
         Instr::SetSite(k) => {
             if e.fast.is_none() {
@@ -1921,21 +1896,15 @@ fn emit_instr(i: &Instr, e: &Env, f: &mut Function) {
                 tpl0!(f, "return_classic", *code);
             }
         }
-        Instr::Fail { fail } => {
-            tpl!(f, e, fast_sel(e, "fail_fast", "fail_classic"), *fail);
-        }
-        Instr::FlowExit { code, fail } => {
-            tpl!(
-                f,
-                e,
-                fast_sel(e, "flow_exit_fast", "flow_exit_classic"),
-                *fail,
-                *code
-            );
-        }
-        Instr::Exit { code } => {
-            tpl!(f, e, fast_sel(e, "exit_fast", "exit_classic"), *code);
-        }
+        Instr::Fail { fail } => tpl!(f, e, fast_sel(e, "fail_fast", "fail_classic"), *fail),
+        Instr::FlowExit { code, fail } => tpl!(
+            f,
+            e,
+            fast_sel(e, "flow_exit_fast", "flow_exit_classic"),
+            *fail,
+            *code
+        ),
+        Instr::Exit { code } => tpl!(f, e, fast_sel(e, "exit_fast", "exit_classic"), *code),
         Instr::BackedgeFuel { fail } => emit_fuel(e, f, *fail),
         Instr::EpochCheck { at_entry } => {
             let name = if *at_entry {
@@ -1979,15 +1948,12 @@ fn emit_flush(e: &Env, f: &mut Function, fail: u32) {
 }
 
 fn emit_unary(kind: BinOp, dst: u32, a: u32, fail: u32, e: &Env, f: &mut Function) {
-    let name = if e.float_lane && kind == BinOp::Neg {
-        "unary_neg_float"
-    } else {
-        match kind {
-            BinOp::Neg => "unary_neg",
-            BinOp::Not => "unary_not",
-            BinOp::BitNot => "unary_bitnot",
-            _ => unreachable!("unary kind"),
-        }
+    let name = match kind {
+        BinOp::Neg if e.float_lane => "unary_neg_float",
+        BinOp::Neg => "unary_neg",
+        BinOp::Not => "unary_not",
+        BinOp::BitNot => "unary_bitnot",
+        _ => unreachable!("unary kind"),
     };
     tpl!(f, e, name, a, dst, fail);
 }

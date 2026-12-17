@@ -39,6 +39,7 @@ pub struct Matcher {
 }
 
 /// DFA 扫描的复用缓冲（跨多次 find 保持，减少密集匹配的每次分配）。
+#[derive(Default)]
 struct DfaScratch {
     stamp: Vec<u32>,
     /// 当前状态集的起点（与 cur 对应）。
@@ -51,17 +52,15 @@ struct DfaScratch {
     gen: u32,
 }
 
-impl DfaScratch {
-    fn new() -> DfaScratch {
-        DfaScratch {
-            stamp: Vec::new(),
-            start_of: Vec::new(),
-            start_next: Vec::new(),
-            cur: Vec::new(),
-            next: Vec::new(),
-            gen: 0,
-        }
+fn bump_gen(gen: &mut u32, stamp: &mut [u32]) {
+    *gen = gen.wrapping_add(1);
+    if *gen == 0 {
+        stamp.fill(0);
+        *gen = 1;
     }
+}
+
+impl DfaScratch {
     fn ensure(&mut self, n: usize) {
         if self.stamp.len() < n {
             self.stamp.resize(n, 0);
@@ -70,13 +69,18 @@ impl DfaScratch {
         }
     }
     fn next_gen(&mut self) -> u32 {
-        self.gen = self.gen.wrapping_add(1);
-        if self.gen == 0 {
-            self.stamp.fill(0);
-            self.gen = 1;
-        }
+        bump_gen(&mut self.gen, &mut self.stamp);
         self.gen
     }
+}
+
+/// First occurrence of `needle` in `text` at or after `from`.
+fn find_slice(text: &[char], needle: &[char], from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from);
+    }
+    let last = text.len().checked_sub(needle.len())?;
+    (from..=last).find(|&k| text[k] == needle[0] && text[k + 1..k + needle.len()] == needle[1..])
 }
 
 impl Matcher {
@@ -91,7 +95,7 @@ impl Matcher {
         };
         Matcher {
             dfa,
-            scratch: DfaScratch::new(),
+            scratch: DfaScratch::default(),
         }
     }
 
@@ -109,7 +113,7 @@ impl Matcher {
         if !prog.icase {
             if let Some(lit) = &prog.required_literal {
                 let lc: Vec<char> = lit.chars().collect();
-                if !text[from..].windows(lc.len()).any(|w| w == lc.as_slice()) {
+                if find_slice(text, &lc, from).is_none() {
                     return None;
                 }
                 filtered = true;
@@ -130,37 +134,21 @@ impl Matcher {
         }
         if let Some(lit) = &prog.pure_literal {
             if !prog.icase {
-                if lit.is_empty() {
-                    return Some(Match {
-                        start: from,
-                        end: from,
-                    });
-                }
-                let first = lit[0];
-                let mut k = from;
-                while k + lit.len() <= text.len() {
-                    if text[k] == first && text[k + 1..k + lit.len()] == lit[1..] {
-                        return Some(Match {
-                            start: k,
-                            end: k + lit.len(),
-                        });
-                    }
-                    k += 1;
-                }
-                return None;
+                let k = find_slice(text, lit, from)?;
+                return Some(Match {
+                    start: k,
+                    end: k + lit.len(),
+                });
             }
         }
         if !prog.literal_prefix.is_empty() && !prog.icase {
             let needle = &prog.literal_prefix;
-            let first = needle[0];
             let mut k = from;
-            while k + needle.len() <= text.len() {
-                if text[k] == first && text[k + 1..k + needle.len()] == needle[1..] {
-                    if let Some(m) = self.scan(prog, text, k, search_start) {
-                        return Some(m);
-                    }
+            while let Some(pos) = find_slice(text, needle, k) {
+                if let Some(m) = self.scan(prog, text, pos, search_start) {
+                    return Some(m);
                 }
-                k += 1;
+                k = pos + 1;
             }
             return None;
         }
@@ -277,7 +265,8 @@ fn dfa_scan(
         let color = dfa.color(ch);
         let gen = scratch.next_gen();
         scratch.next.clear();
-        for &id in &scratch.cur {
+        for idx in 0..scratch.cur.len() {
+            let id = scratch.cur[idx];
             let st = scratch.start_of[id as usize];
             if let Some(b) = best {
                 if st > b.start || (shortest && st == b.start) {
@@ -285,11 +274,7 @@ fn dfa_scan(
                 }
             }
             if let Some(ns) = dfa.step(prog, id, color)? {
-                if scratch.stamp.len() < dfa.state_count() {
-                    scratch.stamp.resize(dfa.state_count(), 0);
-                    scratch.start_of.resize(dfa.state_count(), 0);
-                    scratch.start_next.resize(dfa.state_count(), 0);
-                }
+                scratch.ensure(dfa.state_count());
                 let ni = ns as usize;
                 if scratch.stamp[ni] != gen {
                     scratch.stamp[ni] = gen;
@@ -320,13 +305,7 @@ fn inject_allowed(prog: &Prog, text: &[char], p: usize) -> bool {
     match &prog.first {
         None => true,
         Some(sets) => {
-            if prog.nullable {
-                true
-            } else if p < text.len() {
-                sets.iter().any(|s| s.matches(text[p], prog.icase))
-            } else {
-                false
-            }
+            prog.nullable || (p < text.len() && sets.iter().any(|s| s.matches(text[p], prog.icase)))
         }
     }
 }
@@ -388,32 +367,48 @@ fn nfa_scan(prog: &Prog, text: &[char], from: usize, search_start: usize) -> Opt
     best
 }
 
-/// lookahead：子 Prog 是否在 `pos` 起有 anchored 匹配（不要求到串尾）。
-pub(crate) fn matches_at(prog: &Prog, text: &[char], pos: usize, search_start: usize) -> bool {
+/// Run one anchored NFA scan from `pos`, calling `on_end` at every
+/// accepting offset; stop early when it returns true.
+fn anchored_scan(
+    prog: &Prog,
+    text: &[char],
+    pos: usize,
+    search_start: usize,
+    limit: usize,
+    mut on_end: impl FnMut(usize) -> bool,
+) {
     let mut sc = Scanner::new(prog, text, search_start);
     let mut seeds = vec![(prog.start, 0usize)];
     sc.closure(&seeds, pos);
-    if sc.cur.contains(&prog.accept) {
-        return true;
+    if sc.cur.contains(&prog.accept) && on_end(pos) {
+        return;
     }
     let mut p = pos;
-    while p < text.len() {
+    while p < limit && p < text.len() {
         sc.step_char(text[p], &mut seeds);
         p += 1;
         if seeds.is_empty() {
-            return false;
+            return;
         }
         sc.closure(&seeds, p);
-        if sc.cur.contains(&prog.accept) {
-            return true;
+        if sc.cur.contains(&prog.accept) && on_end(p) {
+            return;
         }
     }
-    false
+}
+
+/// lookahead：子 Prog 是否在 `pos` 起有 anchored 匹配（不要求到串尾）。
+pub(crate) fn matches_at(prog: &Prog, text: &[char], pos: usize, search_start: usize) -> bool {
+    let mut found = false;
+    anchored_scan(prog, text, pos, search_start, text.len(), |_| {
+        found = true;
+        true
+    });
+    found
 }
 
 /// End offsets `p` — ascending, `pos <= p <= limit` — at which `prog`
-/// has an anchored match of `text[pos..p)`: one NFA simulation. The
-/// capture dissection used to try every offset as a split point.
+/// has an anchored match of `text[pos..p)`: one NFA simulation.
 pub(crate) fn prefix_ends(
     prog: &Prog,
     text: &[char],
@@ -422,24 +417,10 @@ pub(crate) fn prefix_ends(
     limit: usize,
 ) -> Vec<usize> {
     let mut ends = Vec::new();
-    let mut sc = Scanner::new(prog, text, search_start);
-    let mut seeds = vec![(prog.start, 0usize)];
-    sc.closure(&seeds, pos);
-    if sc.cur.contains(&prog.accept) {
-        ends.push(pos);
-    }
-    let mut p = pos;
-    while p < limit && p < text.len() {
-        sc.step_char(text[p], &mut seeds);
-        p += 1;
-        if seeds.is_empty() {
-            break;
-        }
-        sc.closure(&seeds, p);
-        if sc.cur.contains(&prog.accept) {
-            ends.push(p);
-        }
-    }
+    anchored_scan(prog, text, pos, search_start, limit, |p| {
+        ends.push(p);
+        false
+    });
     ends
 }
 
@@ -470,11 +451,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn next_gen(&mut self) {
-        self.gen = self.gen.wrapping_add(1);
-        if self.gen == 0 {
-            self.stamp.fill(0);
-            self.gen = 1;
-        }
+        bump_gen(&mut self.gen, &mut self.stamp);
     }
 
     fn closure(&mut self, seeds: &[(usize, usize)], pos: usize) {
@@ -527,12 +504,8 @@ impl<'a> Scanner<'a> {
     }
 }
 
-fn is_word(c: char) -> bool {
-    unicode::is_word(c)
-}
-
 fn word_at(text: &[char], pos: usize) -> bool {
-    text.get(pos).map(|&c| is_word(c)).unwrap_or(false)
+    text.get(pos).is_some_and(|&c| unicode::is_word(c))
 }
 
 pub(crate) fn assert_ok(k: AssertKind, pos: usize, text: &[char], search_start: usize) -> bool {
@@ -560,14 +533,8 @@ pub(crate) fn assert_ok(k: AssertKind, pos: usize, text: &[char], search_start: 
         AssertKind::Eol => pos == text.len() || text.get(pos) == Some(&'\n'),
         AssertKind::WordStart => word_at(text, pos) && !prev_word,
         AssertKind::WordEnd => prev_word && !word_at(text, pos),
-        AssertKind::WordB => {
-            let after = word_at(text, pos);
-            prev_word != after
-        }
-        AssertKind::NotWordB => {
-            let after = word_at(text, pos);
-            prev_word == after
-        }
+        AssertKind::WordB => prev_word != word_at(text, pos),
+        AssertKind::NotWordB => prev_word == word_at(text, pos),
     }
 }
 

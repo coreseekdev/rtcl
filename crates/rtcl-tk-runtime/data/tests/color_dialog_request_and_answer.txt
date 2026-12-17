@@ -1,0 +1,8 @@
+eq	tk_chooseColor	
+eq	tk_chooseColor -initialcolor red	red
+call	color_blue
+eq	tk_chooseColor -title Pick -initialcolor #ff0000 -parent .	#0000ff
+call	field	color	title	Pick
+call	field	color	initial	#ff0000
+call	field	color	parent	.
+err_has	tk_chooseColor -bogus x	bad option

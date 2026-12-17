@@ -27,30 +27,6 @@ use std::sync::{Arc, Mutex};
 /// A unique channel identifier (e.g. "file3", "stdin").
 pub type ChannelId = String;
 
-fn perm_err(msg: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, msg)
-}
-
-fn unsup_err(msg: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, msg)
-}
-
-fn write_zero_err() -> io::Error {
-    io::Error::new(io::ErrorKind::WriteZero, "write returned 0")
-}
-
-#[cfg(unix)]
-fn perm_msg(msg: String) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, msg)
-}
-
-fn no_such_channel(id: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("can not find channel named \"{}\"", id),
-    )
-}
-
 fn release_std(fd: i32, close_fd: bool) -> io::Result<()> {
     std_fd_release(fd, close_fd);
     Ok(())
@@ -124,6 +100,129 @@ macro_rules! channel_methods {
             }
         )*
     };
+}
+
+channel_methods! {
+    fn perm_err(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, msg) }
+    fn unsup_err(msg: &'static str) -> io::Error { io::Error::new(io::ErrorKind::Unsupported, msg) }
+    fn write_zero_err() -> io::Error { io::Error::new(io::ErrorKind::WriteZero, "write returned 0") }
+    #[cfg(unix)]
+    fn perm_msg(msg: String) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, msg) }
+    fn is_byte_encoding(enc: &str) -> bool { matches!(enc, "ascii" | "iso8859-1" | "identity" | "binary") }
+    #[cfg(all(feature = "net", unix))]
+    fn getsockopt_error(fd: std::os::fd::RawFd) -> Option<io::Error> {
+        sock_so_error(fd).map(io::Error::from_raw_os_error)
+    }
+    #[cfg(not(unix))]
+    fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> { Err(unsup_err("invalid seek")) }
+    #[cfg(all(unix, not(any(feature = "clock", feature = "net", feature = "exec"))))]
+    fn set_fd_blocking(_fd: i32, _blocking: bool) -> io::Result<()> { Ok(()) }
+    #[cfg(not(all(unix, feature = "net")))]
+    fn wrap_std_inet_socket(
+        _fd: i32, _readable: bool, _writable: bool, default: impl FnOnce() -> Box<dyn Channel>,
+    ) -> Box<dyn Channel> { default() }
+    /// 名册占用查询（分配探针用）。
+    pub(crate) fn global_names_occupied(id: &str) -> bool { GLOBAL_CHANNEL_NAMES.with(|g| g.borrow().contains(id)) }
+    /// 名册登记（register 全路径共用）。
+    pub(crate) fn global_names_insert(id: &str) {
+        GLOBAL_CHANNEL_NAMES.with(|g| { g.borrow_mut().insert(id.to_string()); })
+    }
+    /// 名册注销（表项摘除点共用）。
+    pub(crate) fn global_names_remove(id: &str) { GLOBAL_CHANNEL_NAMES.with(|g| { g.borrow_mut().remove(id); }) }
+    /// 一次 poll(2) 探测（阻塞 ms：-1 永等、0 非阻塞）。
+    #[cfg(all(feature = "net", unix))]
+    fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: i32) -> libc::c_int {
+        poll_fd(fd, events, timeout_ms).0
+    }
+    /// 非阻塞 poll(2) 的 revents（错误/超时返回 0）。
+    #[cfg(all(feature = "net", unix))]
+    fn poll_revents(fd: std::os::fd::RawFd, events: std::os::raw::c_short) -> std::os::raw::c_short {
+        match poll_fd(fd, events, 0) { (rc, re) if rc > 0 => re, _ => 0 }
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn push_poll_fd(fds: &mut Vec<libc::pollfd>, fd: std::os::fd::RawFd, events: libc::c_short) {
+        fds.push(libc::pollfd { fd, events, revents: 0 })
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn poll_events(read: bool, write: bool) -> libc::c_short {
+        (if read { libc::POLLIN } else { 0 }) | (if write { libc::POLLOUT } else { 0 })
+    }
+    #[cfg(all(feature = "net", unix))]
+    fn sock_family(addr: &std::net::SocketAddr) -> libc::c_int {
+        if addr.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 }
+    }
+    /// 行界 EOL 的输出翻译序列。
+    fn output_eol_seq(mode: TranslationMode) -> &'static str {
+        match mode { TranslationMode::Cr => "\r", TranslationMode::CrLf => "\r\n", _ => "\n" }
+    }
+    fn strict_cut_pos(cfg: &ChannelConfig, seg: &str, utf8: bool) -> Option<usize> {
+        if !utf8 && cfg.profile == "strict" { crate::encoding::first_unencodable(seg, &cfg.encoding) } else { None }
+    }
+    /// 读状态无残留（快路径前提的数据项）。
+    fn clean_read_state(cfg: &ChannelConfig) -> bool {
+        cfg.eofchar_in.is_none() && cfg.read_pending.is_empty()
+            && cfg.read_chars.is_empty() && cfg.read_bytes.is_empty()
+    }
+    pub(crate) fn tcl8_byte_char(b: u8) -> char {
+        if (0x80..=0x9F).contains(&b) { TCL8_C1.chars().nth((b - 0x80) as usize).unwrap() } else { b as char }
+    }
+    /// 判废字节出字：replace → U+FFFD；tcl8 → tcl8_byte_char。
+    fn bad_byte_char(profile: &str, b: u8) -> char { if profile == "replace" { '\u{FFFD}' } else { tcl8_byte_char(b) } }
+    fn push_bad(out: &mut String, profile: &str, bytes: &[u8]) {
+        for &b in bytes { out.push(bad_byte_char(profile, b)); }
+    }
+    /// utf-8 头扫描：(有效前缀长, 坏段)。
+    fn utf8_head(buf: &[u8]) -> (usize, Option<usize>) {
+        match std::str::from_utf8(buf) { Ok(_) => (buf.len(), None), Err(e) => (e.valid_up_to(), e.error_len()) }
+    }
+    /// ascii strict 判废位：返回首个 ≥0x80 字节位置。
+    fn ascii_strict_pos(avail: &[u8], enc: &str, utf8: bool, cfg: &ChannelConfig) -> Option<usize> {
+        if !utf8 && enc == "ascii" && cfg.profile == "strict" { avail.iter().position(|&b| b >= 0x80) } else { None }
+    }
+    /// 字节路径的孤立 CR 收束字节（Auto→LF、CrLf→CR、Cr→LF、Lf 原样）。
+    fn lone_cr_term(b: u8, mode: TranslationMode) -> u8 {
+        match mode {
+            TranslationMode::Lf => b,
+            TranslationMode::Cr | TranslationMode::Auto => b'\n',
+            TranslationMode::CrLf => b'\r',
+        }
+    }
+    /// 非阻塞 gets 的门探：字节里是否存在可能的行界。
+    fn line_gate_has_eol(bytes: &[u8], mode: &TranslationMode) -> bool {
+        match mode {
+            TranslationMode::Lf => bytes.contains(&b'\n'),
+            TranslationMode::Cr => bytes.contains(&b'\r'),
+            TranslationMode::Auto | TranslationMode::CrLf => bytes.contains(&b'\r') || bytes.contains(&b'\n'),
+        }
+    }
+    /// 平台默认 EOL（unix LF / windows CRLF）。
+    pub fn platform_translation() -> TranslationMode {
+        if cfg!(windows) { TranslationMode::CrLf } else { TranslationMode::Lf }
+    }
+    fn no_such_channel(id: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, format!("can not find channel named \"{}\"", id))
+    }
+    pub(crate) fn write_channel_stall(ch: &mut dyn Channel, data: &[u8], allow_stall: bool) -> io::Result<usize> {
+        write_stall_impl(data, allow_stall, |b| ch.write_bytes(b))
+    }
+    pub(crate) fn channel_write_str_cfg(ch: &mut dyn Channel, cfg: &mut ChannelConfig, s: &str) -> io::Result<usize> {
+        write_stage_machine(ch, cfg, s, false)
+    }
+    pub(crate) fn channel_write_str_utf8_cfg(
+        ch: &mut dyn Channel, cfg: &mut ChannelConfig, s: &str,
+    ) -> io::Result<usize> {
+        write_stage_machine(ch, cfg, s, true)
+    }
+    fn bad_byte_or_eilseq(profile: &str, b: u8) -> io::Result<char> {
+        if profile == "strict" { Err(io::Error::from_raw_os_error(84)) } else { Ok(bad_byte_char(profile, b)) }
+    }
+    fn emit_text(out: &mut String, bytes: &[u8], utf8: bool) {
+        if utf8 { out.push_str(unsafe { std::str::from_utf8_unchecked(bytes) }) } else { push_latin1(out, bytes) }
+    }
+    #[cfg(unix)]
+    fn std_fd_register(fd: i32) {
+        if (0..3).contains(&fd) { STD_FD_REFS[fd as usize].fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+    }
 }
 
 /// Socket bool-option target (unix 面：首 fd 查询 / 全 fd 设置 / failed 短路)。
@@ -384,25 +483,6 @@ thread_local! {
         = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
-/// 名册占用查询（分配探针用）。
-pub(crate) fn global_names_occupied(id: &str) -> bool {
-    GLOBAL_CHANNEL_NAMES.with(|g| g.borrow().contains(id))
-}
-
-/// 名册登记（register 全路径共用）。
-pub(crate) fn global_names_insert(id: &str) {
-    GLOBAL_CHANNEL_NAMES.with(|g| {
-        g.borrow_mut().insert(id.to_string());
-    });
-}
-
-/// 名册注销（表项摘除点共用）。
-pub(crate) fn global_names_remove(id: &str) {
-    GLOBAL_CHANNEL_NAMES.with(|g| {
-        g.borrow_mut().remove(id);
-    });
-}
-
 /// poll(2) 就绪探测结果（通道就绪事件层的探测面）。
 #[cfg(feature = "net")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -415,56 +495,33 @@ pub struct Readiness {
     pub writable: bool,
 }
 
-/// 一次 poll(2) 探测（阻塞 ms：-1 永等、0 非阻塞）。
+/// 一次 poll(2) 探测（返回 rc 与 revents）。
 #[cfg(all(feature = "net", unix))]
-fn poll_once(
+fn poll_fd(
     fd: std::os::fd::RawFd,
     events: std::os::raw::c_short,
     timeout_ms: i32,
-) -> libc::c_int {
+) -> (libc::c_int, std::os::raw::c_short) {
     let mut pfd = libc::pollfd {
         fd,
         events,
         revents: 0,
     };
-    unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
+    let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) };
+    (rc, pfd.revents)
 }
 
-/// 非阻塞 poll(2) 的 revents（错误/超时返回 0）。
 #[cfg(all(feature = "net", unix))]
-fn poll_revents(fd: std::os::fd::RawFd, events: std::os::raw::c_short) -> std::os::raw::c_short {
-    let mut pfd = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
-    if unsafe { libc::poll(&mut pfd as *mut _, 1, 0) } > 0 {
-        pfd.revents
+fn poll_read_write(fd: std::os::fd::RawFd, want_read: bool, want_write: bool) -> Readiness {
+    let events = poll_events(want_read, want_write);
+    let re = if events != 0 {
+        poll_revents(fd, events)
     } else {
         0
-    }
-}
-
-#[cfg(all(feature = "net", unix))]
-fn push_poll_fd(fds: &mut Vec<libc::pollfd>, fd: std::os::fd::RawFd, events: libc::c_short) {
-    fds.push(libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    });
-}
-
-#[cfg(all(feature = "net", unix))]
-fn poll_events(read: bool, write: bool) -> libc::c_short {
-    (if read { libc::POLLIN } else { 0 }) | (if write { libc::POLLOUT } else { 0 })
-}
-
-#[cfg(all(feature = "net", unix))]
-fn sock_family(addr: &std::net::SocketAddr) -> libc::c_int {
-    if addr.is_ipv4() {
-        libc::AF_INET
-    } else {
-        libc::AF_INET6
+    };
+    Readiness {
+        readable: want_read && re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+        writable: want_write && re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
     }
 }
 
@@ -498,29 +555,15 @@ fn read_all_string<R: Read>(r: &mut R) -> io::Result<String> {
     Ok(s)
 }
 
-/// 尽力写字节流：短写推进，`Ok(0)` / WouldBlock 留着并返回已写数。
-fn write_stall<W: Write>(w: &mut W, data: &[u8]) -> io::Result<usize> {
-    let mut off = 0;
-    while off < data.len() {
-        match w.write(&data[off..]) {
-            Ok(0) => break,
-            Ok(n) => off += n,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(off)
-}
-
-/// 尽力写 dyn Channel：短写推进，`Ok(0)` / WouldBlock 留着并返回已写数。
-pub(crate) fn write_channel_stall(
-    ch: &mut dyn Channel,
+/// 尽力写出：短写推进，`Ok(0)` /（可选）WouldBlock 留着并返回已写数。
+fn write_stall_impl(
     data: &[u8],
     allow_stall: bool,
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
 ) -> io::Result<usize> {
     let mut off = 0;
     while off < data.len() {
-        match ch.write_bytes(&data[off..]) {
+        match write(&data[off..]) {
             Ok(0) => break,
             Ok(n) => off += n,
             Err(e) if allow_stall && e.kind() == io::ErrorKind::WouldBlock => break,
@@ -530,16 +573,9 @@ pub(crate) fn write_channel_stall(
     Ok(off)
 }
 
-/// 行界 EOL 的输出翻译序列（tclIO.c Write() 行界 switch）：行界在
-/// `\n` 处**原子**展开——crlf 发 `\r\n`、cr 发 `\r`、lf/auto（unix
-/// 平台形）发 `\n`。9.1 以此取代 8.x 的 savedLF/sawLF 跨块状态：
-/// 行界永不跨块拆译，缓冲器边界只可能把 EOL 序列整段挪入下一块。
-fn output_eol_seq(mode: TranslationMode) -> &'static str {
-    match mode {
-        TranslationMode::Cr => "\r",
-        TranslationMode::CrLf => "\r\n",
-        _ => "\n",
-    }
+/// 尽力写字节流：短写推进，`Ok(0)` / WouldBlock 留着并返回已写数。
+fn write_stall<W: Write>(w: &mut W, data: &[u8]) -> io::Result<usize> {
+    write_stall_impl(data, true, |b| w.write(b))
 }
 
 /// stage 全量排空（FlushChannel 显式面）：checkflush / flush / seek /
@@ -551,17 +587,6 @@ pub(crate) fn drain_out_stage(ch: &mut dyn Channel, cfg: &mut ChannelConfig) -> 
     }
     let stage = std::mem::take(&mut cfg.out_stage);
     emit_overflowable(ch, cfg.blocking, &stage)
-}
-
-/// stage 满块隐式冲刷的单块出射（FlushChannel at IsBufferFull）：块
-/// （恰 buffer_size 字节）直落通道——io-5.2 oracle 钉形（puts 途中
-/// 文件已见满块 16 字节）。非阻塞通道 EAGAIN/短写 → 残余入 out_buf
-/// 溢出队列（oracle FlushChannel 非阻塞面：BG_FLUSH_SCHEDULED）。
-fn emit_stage_block(ch: &mut dyn Channel, cfg: &ChannelConfig, block: &[u8]) -> io::Result<()> {
-    if !cfg.blocking {
-        return emit_overflowable(ch, false, block);
-    }
-    write_all_bytes(ch, block)
 }
 
 /// 非阻塞出射（oracle FlushChannel 非阻塞面对应物）：先出射通道
@@ -577,7 +602,7 @@ pub(crate) fn emit_overflowable(
     if blocking || ch.out_buffer_mut().is_none() {
         return write_all_bytes(ch, bytes);
     }
-    let mut data: Vec<u8> = match ch.out_buffer_mut() {
+    let data: Vec<u8> = match ch.out_buffer_mut() {
         Some(buf) if !buf.is_empty() => {
             let mut d = std::mem::take(buf);
             d.extend_from_slice(bytes);
@@ -585,13 +610,20 @@ pub(crate) fn emit_overflowable(
         }
         _ => bytes.to_vec(),
     };
+    write_out_queue(ch, data).map(|_| ())
+}
+
+/// 写溢出队列：短写/WouldBlock 残余回队（返回 false = 未排空）。
+pub(crate) fn write_out_queue(ch: &mut dyn Channel, mut data: Vec<u8>) -> io::Result<bool> {
     let off = write_channel_stall(ch, &data, true)?;
     if off < data.len() {
+        let rest = data.split_off(off);
         if let Some(buf) = ch.out_buffer_mut() {
-            *buf = data.split_off(off);
+            *buf = rest;
         }
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// close 面的溢出队列全量排空（Tcl_Close → FlushChannel 全队列律，
@@ -617,27 +649,11 @@ pub(crate) fn drain_out_queue_for_close(ch: &mut dyn Channel) -> io::Result<()> 
 /// true；其余错误上抛（oracle FlushChannel 错误面）。队列空 = 立即
 /// true（no-op）。
 pub(crate) fn bg_flush_step(ch: &mut dyn Channel) -> io::Result<bool> {
-    let mut queued = match ch.out_buffer_mut() {
+    let queued = match ch.out_buffer_mut() {
         Some(buf) if !buf.is_empty() => std::mem::take(buf),
         _ => return Ok(true),
     };
-    let off = write_channel_stall(ch, &queued, true)?;
-    if off < queued.len() {
-        if let Some(buf) = ch.out_buffer_mut() {
-            let mut rest = queued.split_off(off);
-            std::mem::swap(buf, &mut rest);
-        }
-        return Ok(false);
-    }
-    Ok(true)
-}
-
-fn strict_cut_pos(cfg: &ChannelConfig, seg: &str, utf8: bool) -> Option<usize> {
-    if !utf8 && cfg.profile == "strict" {
-        crate::encoding::first_unencodable(seg, &cfg.encoding)
-    } else {
-        None
-    }
+    write_out_queue(ch, queued)
 }
 
 fn encode_seg(cfg: &mut ChannelConfig, seg: &str, utf8: bool) -> Vec<u8> {
@@ -775,7 +791,7 @@ fn write_stage_machine(
         while cfg.out_stage.len() >= bs {
             let tail = cfg.out_stage.split_off(bs);
             let head = std::mem::take(&mut cfg.out_stage);
-            emit_stage_block(ch, cfg, &head)?;
+            emit_overflowable(ch, cfg.blocking, &head)?;
             flushed += head.len();
             // EOL 随块出射 → needNlFlush 清零；跨界留驻 → 位次换算
             // 到新 stage 头（例外面：src[-1]=='\n' 且 saved!=0）。
@@ -800,53 +816,12 @@ fn write_stage_machine(
     Ok(total)
 }
 
-/// 写串：按通道 `-translation`（输出侧）在行界翻译，按 `-encoding`
-/// 编码，经输出 stage 缓冲出射（[`write_stage_machine`]）。
-pub(crate) fn channel_write_str_cfg(
-    ch: &mut dyn Channel,
-    cfg: &mut ChannelConfig,
-    s: &str,
-) -> io::Result<usize> {
-    // profile 语义统一由阶段机承载：strict = 可编码前缀入 stage、判废
-    // 字符处 EILSEQ（75.9 写后回读 "A"）；tcl8/replace = fallback 出字
-    // （ascii/iso8859-1 的 '?'、表编码的 .enc fallback → 75.2 "A?"）。
-    // 原前置守卫「任一不可表示字符即错」会把前缀整个丢掉，且不分
-    // profile（tcl8 也报错）——移除，判废位只留阶段机单源。
-    write_stage_machine(ch, cfg, s, false)
-}
-
-/// 写串（翻译后按 **UTF-8 内部字节** 落盘，忽略 `-encoding`）。
-///
-/// `chan copy` 的 tclsh 怪形：目标 `-encoding binary` 时，若源通道是
-/// 真实编码（utf-8/iso8859-1/...），Tcl 把对象写为其 UTF-8 内部表示
-/// （c3 a9），只有源通道也是 binary（字节串对象）时才逐低字节写
-/// （e9）。`puts` 不适用此规则（仍走 `channel_write_str_cfg`）。
-pub(crate) fn channel_write_str_utf8_cfg(
-    ch: &mut dyn Channel,
-    cfg: &mut ChannelConfig,
-    s: &str,
-) -> io::Result<usize> {
-    write_stage_machine(ch, cfg, s, true)
-}
-
 /// 一次系统调用读入的预读块大小（P1/P9：读按块走——`read`/`gets`/
 /// `chan copy` 与慢路径的 `read_byte` 都从块里取字节，块空才碰底层）。
 #[allow(dead_code)]
 const READ_CHUNK: usize = 64 * 1024;
 
 /// 字节型编码（1 字节 = 1 字符，无解码状态）。
-fn is_byte_encoding(enc: &str) -> bool {
-    matches!(enc, "ascii" | "iso8859-1" | "identity" | "binary")
-}
-
-/// 读状态无残留（快路径前提的数据项）。
-fn clean_read_state(cfg: &ChannelConfig) -> bool {
-    cfg.eofchar_in.is_none()
-        && cfg.read_pending.is_empty()
-        && cfg.read_chars.is_empty()
-        && cfg.read_bytes.is_empty()
-}
-
 /// 读管线快路径前提：无 eofchar、无残留解码字符/回推字符/残字，
 /// 编码是 utf-8 或字节型。其余情况走原逐字符路径（语义不变）。
 fn fast_read_ok(cfg: &ChannelConfig, enc: &str) -> bool {
@@ -863,46 +838,6 @@ const TCL8_C1: &str = concat!(
     "\u{90}\u{2018}\u{2019}\u{201C}\u{201D}\u{2022}\u{2013}\u{2014}",
     "\u{02DC}\u{2122}\u{0161}\u{203A}\u{0153}\u{9D}\u{017E}\u{0178}",
 );
-pub(crate) fn tcl8_byte_char(b: u8) -> char {
-    if (0x80..=0x9F).contains(&b) {
-        TCL8_C1.chars().nth((b - 0x80) as usize).unwrap()
-    } else {
-        b as char
-    }
-}
-
-/// 判废字节出字：replace → U+FFFD；tcl8 → tcl8_byte_char；strict 由
-/// 调用方先行判废（此函数只在非 strict 面）。
-fn bad_byte_char(profile: &str, b: u8) -> char {
-    if profile == "replace" {
-        '\u{FFFD}'
-    } else {
-        tcl8_byte_char(b)
-    }
-}
-
-fn bad_byte_or_eilseq(profile: &str, b: u8) -> io::Result<char> {
-    if profile == "strict" {
-        return Err(io::Error::from_raw_os_error(84));
-    }
-    Ok(bad_byte_char(profile, b))
-}
-
-fn push_bad(out: &mut String, profile: &str, bytes: &[u8]) {
-    for &b in bytes {
-        out.push(bad_byte_char(profile, b));
-    }
-}
-
-/// utf-8 头扫描：(有效前缀长, 坏段)。`None`：valid==len 即全有效，
-/// 否则尾部不完整（等更多字节或 EOF）；`Some(k)`：valid 后 k 字节判废。
-fn utf8_head(buf: &[u8]) -> (usize, Option<usize>) {
-    match std::str::from_utf8(buf) {
-        Ok(_) => (buf.len(), None),
-        Err(e) => (e.valid_up_to(), e.error_len()),
-    }
-}
-
 fn find_byte(s: &[u8], b: u8) -> Option<usize> {
     // SWAR（8 字节一步的零检测，broadcast 异或后 trailing_zeros/8
     // 即块内首现——首零字节下方无借记传播）。热路：line_scan 行界
@@ -966,16 +901,6 @@ fn cap_segment(seg: &[u8], want: usize, capped: bool, utf8: bool) -> (usize, usi
         cnt += 1;
     }
     (seg.len(), cnt)
-}
-
-/// 文本段推入（utf-8 原文整段直推；字节编码按字节值出字符）。
-fn emit_text(out: &mut String, bytes: &[u8], utf8: bool) {
-    if utf8 {
-        // SAFETY: bytes 是已验证 UTF-8 前缀的子段。
-        out.push_str(unsafe { std::str::from_utf8_unchecked(bytes) });
-    } else {
-        push_latin1(out, bytes);
-    }
 }
 
 /// 输入侧 EOL 翻译的块扫描（`read` 快路径）：把 `s`（已验证 UTF-8 或
@@ -1102,12 +1027,27 @@ fn line_scan(s: &[u8], mode: TranslationMode) -> LineScan {
     }
 }
 
-/// ascii strict 判废位：返回首个 ≥0x80 字节位置。
-fn ascii_strict_pos(avail: &[u8], enc: &str, utf8: bool, cfg: &ChannelConfig) -> Option<usize> {
-    if !utf8 && enc == "ascii" && cfg.profile == "strict" {
-        avail.iter().position(|&b| b >= 0x80)
-    } else {
-        None
+/// INPUT_SAW_CR 入口跳位：上次行界落尾 CR 后，首字节 \n 消费一次。
+fn consume_saw_cr_input(ch: &mut dyn Channel, cfg: &mut ChannelConfig) {
+    if !cfg.input_saw_cr {
+        return;
+    }
+    if !cfg.read_bytes.is_empty() {
+        cfg.input_saw_cr = false;
+        if cfg.read_bytes[0] == b'\n' {
+            cfg.read_bytes.drain(..1);
+        }
+        return;
+    }
+    match ch.fill_buf() {
+        Ok(buf) if !buf.is_empty() => {
+            cfg.input_saw_cr = false;
+            if buf[0] == b'\n' {
+                ch.buf_consume(1);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+        Ok(_) | Err(_) => cfg.input_saw_cr = false,
     }
 }
 
@@ -1179,7 +1119,7 @@ impl<'a> ChannelReader<'a> {
             self.cfg.read_bytes.drain(..c.len_utf8());
             return Ok(Some(c));
         }
-        if matches!(enc, "ascii" | "iso8859-1" | "identity" | "binary") {
+        if is_byte_encoding(enc) {
             let ch = if enc == "ascii" && b0 >= 0x80 {
                 bad_byte_or_eilseq(&self.cfg.profile, b0)?
             } else {
@@ -1240,10 +1180,7 @@ impl<'a> ChannelReader<'a> {
             self.cfg.read_bytes.clear();
             return Ok(Some('\u{FFFD}'));
         }
-        if !matches!(
-            enc,
-            "utf-8" | "ascii" | "iso8859-1" | "identity" | "binary" | "unicode"
-        ) {
+        if enc != "utf-8" && enc != "unicode" && !is_byte_encoding(enc) {
             if let Some((text, consumed)) =
                 crate::encoding::decode_step(&self.cfg.read_bytes, enc, &mut self.cfg.dec_state)
                     .filter(|(_, consumed)| *consumed > 0)
@@ -1265,20 +1202,7 @@ impl<'a> ChannelReader<'a> {
     /// read_byte 消费再回插 = 快路径条件破坏 + \r 后视阻塞面）；无字
     /// 节可判（EAGAIN）→ 位保留待下次入口。
     fn consume_saw_cr(&mut self) {
-        if !self.cfg.input_saw_cr {
-            return;
-        }
-        match self.ch.fill_buf() {
-            Ok(buf) if !buf.is_empty() => {
-                self.cfg.input_saw_cr = false;
-                if buf[0] == b'\n' {
-                    self.ch.buf_consume(1);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            // 真 EOF / 其它错误：位清（尾 \r 即行界，无 \n 可跳）。
-            Ok(_) | Err(_) => self.cfg.input_saw_cr = false,
-        }
+        consume_saw_cr_input(self.ch, self.cfg);
     }
 
     /// 下一个原始（未翻译）字符。
@@ -1744,15 +1668,6 @@ impl<'a> ChannelReader<'a> {
     }
 }
 
-/// 字节路径的孤立 CR 收束字节（Auto→LF、CrLf→CR、Cr→LF、Lf 原样）。
-fn lone_cr_term(b: u8, mode: TranslationMode) -> u8 {
-    match mode {
-        TranslationMode::Lf => b,
-        TranslationMode::Cr | TranslationMode::Auto => b'\n',
-        TranslationMode::CrLf => b'\r',
-    }
-}
-
 /// 按通道 `-encoding` 读 `count` 个**字符**（翻译后计数）。
 /// 读操作统一入口（tclIO.c 各 Read* 的入口旗面）：
 /// * 编码判废粘滞位（仅解码读面启用）= 上次非阻塞短读以 EILSEQ 收场；
@@ -1948,19 +1863,34 @@ pub(crate) fn channel_read_copy_chunk_cfg(
     Ok(out)
 }
 
-/// 非阻塞 gets 的**门探**（非裁决）：held/窗口字节里是否存在可能的
-/// 行界字节。有 → 落常规路径按 translation 精确裁决；无 → -1 HOLD。
-/// （裁决权威仍是 line_read/line_slow，此处只决定走哪条路。）
-fn line_gate_has_eol(bytes: &[u8], mode: &TranslationMode) -> bool {
-    match mode {
-        TranslationMode::Lf => bytes.contains(&b'\n'),
-        TranslationMode::Cr => bytes.contains(&b'\r'),
-        // auto：CR/LF 皆界；crlf：见界字符即走常规路径（孤立界字符
-        // 由慢路径回推留内容）。
-        TranslationMode::Auto | TranslationMode::CrLf => {
-            bytes.contains(&b'\r') || bytes.contains(&b'\n')
+/// 非阻塞 gets 的汇流门：窗口字节并入 read_bytes；无行界且非 EOF 时置
+/// blocked/want_more 并返回 false（gets = -1 HOLD）。
+fn merge_nonblocking_fill(ch: &mut dyn Channel, cfg: &mut ChannelConfig) -> io::Result<bool> {
+    loop {
+        match ch.fill_buf() {
+            Ok(buf) if buf.is_empty() => break,
+            Ok(buf) => {
+                cfg.read_bytes.extend_from_slice(buf);
+                let n = buf.len();
+                ch.buf_consume(n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
         }
     }
+    if !line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in) && !ch.eof() {
+        cfg.input_want_more = true;
+        ch.set_input_blocked(true);
+        return Ok(false);
+    }
+    // 汇流预读 EOF 只作观察：含完整行界才清旗，无行界尾保留 EOF 收束信号。
+    if ch.eof()
+        && !cfg.read_bytes.is_empty()
+        && line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in)
+    {
+        ch.clear_at_eof();
+    }
+    Ok(true)
 }
 
 /// 按通道 `-encoding`/`-translation` 读一整行（gets 用，返回不含行尾）。
@@ -1987,106 +1917,36 @@ pub(crate) fn channel_read_line_cfg(
     // 通道窗口的首字节 \n 消费一次（CRLF 跨缓冲界——io-29.36.2 钉形）。
     // 汇流把窗口搬空，reader 层的 consume_saw_cr 看到的 fill_buf 已空
     // ——跳位必须在汇流之前对两处缓冲判。
-    if cfg.input_saw_cr {
-        if !cfg.read_bytes.is_empty() {
-            cfg.input_saw_cr = false;
-            if cfg.read_bytes[0] == b'\n' {
-                cfg.read_bytes.drain(..1);
-            }
-        } else {
-            match ch.fill_buf() {
-                Ok(buf) if !buf.is_empty() => {
-                    cfg.input_saw_cr = false;
-                    if buf[0] == b'\n' {
-                        ch.buf_consume(1);
-                    }
-                }
-                Ok(_) => {
-                    cfg.input_saw_cr = false;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(_) => {
-                    cfg.input_saw_cr = false;
-                }
-            }
-        }
-    }
+    consume_saw_cr_input(ch, cfg);
     // X13/io-6.56（oracle FilterInputBytes 律 2026-12-09）：非阻塞
     // gets 先**汇流**——通道窗口可用字节全部并入 filter 缓冲
     // （read_bytes，自通道消耗 → poll 转静默 = readable 兴趣自动摘
     // 除），行装配只看合一队列（held+新数据内内联合并，无竞窗——
     // io-6.56 的 foobarbaz 律）。合流后无完整行界 → gets = -1、数据
     // HELD 不丢。真 EOF 不入 -1 门（残尾无行界也须按末行交出）。
-    if !cfg.blocking && !ch.eof() {
-        loop {
-            match ch.fill_buf() {
-                Ok(buf) if buf.is_empty() => break,
-                Ok(buf) => {
-                    cfg.read_bytes.extend_from_slice(buf);
-                    let n = buf.len();
-                    ch.buf_consume(n);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
-            }
-        }
-        if !line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in) {
-            // EOF 在汇流中落位（对端退出：fill_buf 空表 latch）→
-            // 不入 -1 门——落常规路径交残尾/EOF -1（blocked 位由
-            // EOF 面摘除，io-48.3 末事件 fb=0 钉形）。
-            if !ch.eof() {
-                // gets 无完整行 = blocked 面（`chan blocked` → 1，
-                // 16.9 的 b=1 钉形）。CHANNEL_NEED_MORE_DATA 置位
-                //（tclIO.c 8289-8306：合成定时重发面就此收手防热旋）。
-                cfg.input_want_more = true;
-                ch.set_input_blocked(true);
-                return Ok(None);
-            }
-        }
-        // 汇流读前探到 EOF 只是**预读观察**——Tcl 的 eof 旗在用户级
-        // 读触底时才落（io-48.2：末行消费后 eof 仍 0，下一次 gets 才
-        // 见 1；原形预读置位少一次事件）。仅当缓冲**含完整行界**时
-        // 清旗（行机可继续消费）；无行界的尾巴必须保留 EOF——它正是
-        // 「EOF 前最后一行」的收束信号（io-29.36.2 的 "3 line" 尾）。
-        if ch.eof()
-            && !cfg.read_bytes.is_empty()
-            && line_gate_has_eol(&cfg.read_bytes, &cfg.translation_in)
-        {
-            ch.clear_at_eof();
-        }
+    if !cfg.blocking && !ch.eof() && !merge_nonblocking_fill(ch, cfg)? {
+        return Ok(None);
     }
     let enc = cfg.encoding.clone();
     let mode = cfg.translation_in;
-    let mut reader = ChannelReader::new(ch, cfg);
-    reader.consume_saw_cr();
-    if fast_read_ok(reader.cfg, &enc) {
-        // 行交出 = 本 gets **成功收束**——EWOULDBLOCK 残留位摘除
-        // （io-48.3：fblocked 反映「上一次输入操作是否因无数据半途
-        // 而止」——成功的 gets 不 blocked；慢路径末步的 EAGAIN 落位
-        // 不得外泄）。
-        let r = reader.line_read(&enc, mode);
-        if matches!(&r, Ok(Some(_))) || (matches!(&r, Ok(None)) && ch.eof()) {
-            ch.set_input_blocked(false);
+    let r = {
+        let mut reader = ChannelReader::new(ch, cfg);
+        reader.consume_saw_cr();
+        if fast_read_ok(reader.cfg, &enc) {
+            reader.line_read(&enc, mode)
+        } else {
+            let mut out = String::new();
+            let mut saw = false;
+            reader.line_slow(&enc, mode, &mut out, &mut saw)?;
+            Ok(saw.then_some(out))
         }
-        // 行交出 = 本 gets 成功收束 → NEED_MORE_DATA 复位（oracle「some
-        // operation is performed」律）；无行交出（-1）→ 置位同汇流门。
-        cfg.input_want_more = !matches!(&r, Ok(Some(_)));
-        return r;
+    };
+    // 行交出 = 本 gets 成功收束：EWOULDBLOCK 残留位摘除、NEED_MORE_DATA 复位。
+    if matches!(&r, Ok(Some(_))) || (matches!(&r, Ok(None)) && ch.eof()) {
+        ch.set_input_blocked(false);
     }
-    let mut out = String::new();
-    let mut saw = false;
-    reader.line_slow(&enc, mode, &mut out, &mut saw)?;
-    if !saw {
-        if ch.eof() {
-            ch.set_input_blocked(false);
-        }
-        cfg.input_want_more = true;
-        return Ok(None);
-    }
-    // 行交出 = 本 gets 成功收束（blocked 位摘除，快路径同律）。
-    ch.set_input_blocked(false);
-    cfg.input_want_more = false;
-    Ok(Some(out))
+    cfg.input_want_more = !matches!(&r, Ok(Some(_)));
+    r
 }
 
 /// 按通道 `-encoding`/`-translation` 读到 EOF。
@@ -2187,11 +2047,6 @@ fn channel_read_translated_bytes_impl(
     // 2) 翻译回推/解码残字 + 新读字节，按字节层 EOL 翻译。
     let mode = cfg.translation_in;
     let eofc = cfg.eofchar_in;
-    let lone_cr = if mode == TranslationMode::CrLf {
-        b'\r'
-    } else {
-        b'\n'
-    };
     let mut pending: VecDeque<char> = std::mem::take(&mut cfg.read_pending);
     let mut raw: VecDeque<u8> = cfg.read_bytes.drain(..).collect();
     loop {
@@ -2237,7 +2092,7 @@ fn channel_read_translated_bytes_impl(
                         out.push(b'\n');
                     }
                     Some(other) => {
-                        out.push(lone_cr);
+                        out.push(lone_cr_term(b'\r', mode));
                         if (other as u32) < 0x80 {
                             if other == eofc.map(|c| c as u8).unwrap_or(0) {
                                 ch.set_at_eof();
@@ -2248,7 +2103,7 @@ fn channel_read_translated_bytes_impl(
                             raw.push_front(other);
                         }
                     }
-                    None => out.push(lone_cr),
+                    None => out.push(lone_cr_term(b'\r', mode)),
                 }
             }
         }
@@ -2292,15 +2147,6 @@ impl TranslationMode {
             TranslationMode::CrLf => "crlf",
             TranslationMode::Cr => "cr",
         }
-    }
-}
-
-/// 平台默认 EOL（unix LF / windows CRLF）。
-pub fn platform_translation() -> TranslationMode {
-    if cfg!(windows) {
-        TranslationMode::CrLf
-    } else {
-        TranslationMode::Lf
     }
 }
 
@@ -2681,21 +2527,13 @@ fn tcp_read(stream: &mut std::net::TcpStream, eof: &mut bool, buf: &mut [u8]) ->
 
 #[cfg(feature = "net")]
 impl TcpChannel {
-    pub fn new(stream: std::net::TcpStream) -> Self {
-        Self::new_with_access(stream, true, true)
-    }
-
-    pub fn new_with_access(
-        stream: std::net::TcpStream,
-        access_read: bool,
-        access_write: bool,
-    ) -> Self {
-        Self {
-            stream: Some(stream),
-            access_read,
-            access_write,
-            ..Default::default()
+    channel_methods! {
+        pub fn new(stream: std::net::TcpStream) -> Self { Self::new_with_access(stream, true, true) }
+        pub fn new_with_access(stream: std::net::TcpStream, access_read: bool, access_write: bool) -> Self {
+            Self { stream: Some(stream), access_read, access_write, ..Default::default() }
         }
+        #[cfg(unix)]
+        fn stream_fd(&self) -> Option<std::os::fd::RawFd> { self.stream.as_ref().map(|s| s.as_raw_fd()) }
     }
 
     /// `-async`：先建 socket（非阻塞 connect 发起），句柄立即返回。
@@ -2941,23 +2779,14 @@ impl TcpChannel {
         self.ensure_connected()?;
         io::Write::flush(self.stream.as_mut().unwrap())
     }
-
-    #[cfg(unix)]
-    fn stream_fd(&self) -> Option<std::os::fd::RawFd> {
-        self.stream.as_ref().map(|s| s.as_raw_fd())
-    }
 }
 
 #[cfg(all(feature = "net", unix))]
 impl SockOptTarget for TcpChannel {
-    fn opt_fd(&self) -> Option<std::os::fd::RawFd> {
-        self.stream_fd()
-    }
-    fn opt_fds(&self) -> Vec<std::os::fd::RawFd> {
-        self.stream_fd().into_iter().collect()
-    }
-    fn opt_disabled(&self) -> bool {
-        self.failed
+    channel_methods! {
+        fn opt_fd(&self) -> Option<std::os::fd::RawFd> { self.stream_fd() }
+        fn opt_fds(&self) -> Vec<std::os::fd::RawFd> { self.stream_fd().into_iter().collect() }
+        fn opt_disabled(&self) -> bool { self.failed }
     }
 }
 
@@ -3083,6 +2912,12 @@ impl Channel for TcpChannel {
         fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> { self.stream.as_ref().map(|s| s.local_addr().map(|a| vec![a])) }
         #[cfg(all(feature = "net", unix))]
         fn watch_fds(&self) -> Vec<std::os::fd::RawFd> { self.stream.as_ref().map(|s| vec![s.as_raw_fd()]).unwrap_or_default() }
+        fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
+            match self.ensure_connected() {
+                Ok(()) => self.stream.as_ref().map(|s| s.peer_addr()),
+                Err(e) => Some(Err(e)),
+            }
+        }
     }
     fn close(mut self: Box<Self>) -> io::Result<()> {
         // 关通道外送连接期间的缓冲（tclsh close 前隐式 flush；flush 错误
@@ -3152,12 +2987,6 @@ impl Channel for TcpChannel {
             self.read_shut = true
         };
         Ok(())
-    }
-    fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
-        match self.ensure_connected() {
-            Ok(()) => self.stream.as_ref().map(|s| s.peer_addr()),
-            Err(e) => Some(Err(e)),
-        }
     }
     fn sock_error(&mut self) -> Option<Option<io::Error>> {
         if let Some(errno) = self.last_error.take() {
@@ -3233,15 +3062,7 @@ impl Channel for TcpChannel {
                     writable: want_write,
                 });
             }
-            let events = poll_events(want_read, want_write);
-            if events == 0 {
-                return Some(Readiness::default());
-            }
-            let re = poll_revents(fd, events);
-            Some(Readiness {
-                readable: re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
-                writable: re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
-            })
+            Some(poll_read_write(fd, want_read, want_write))
         }
     }
 }
@@ -3260,11 +3081,6 @@ fn sock_so_error(fd: std::os::fd::RawFd) -> Option<libc::c_int> {
         );
     }
     (err != 0).then_some(err)
-}
-
-#[cfg(all(feature = "net", unix))]
-fn getsockopt_error(fd: std::os::fd::RawFd) -> Option<io::Error> {
-    sock_so_error(fd).map(io::Error::from_raw_os_error)
 }
 
 #[cfg(all(feature = "net", unix))]
@@ -3335,11 +3151,9 @@ impl TcpServerChannel {
 
 #[cfg(all(feature = "net", unix))]
 impl SockOptTarget for TcpServerChannel {
-    fn opt_fd(&self) -> Option<std::os::fd::RawFd> {
-        self.listeners.first().map(|l| l.as_raw_fd())
-    }
-    fn opt_fds(&self) -> Vec<std::os::fd::RawFd> {
-        self.listeners.iter().map(|l| l.as_raw_fd()).collect()
+    channel_methods! {
+        fn opt_fd(&self) -> Option<std::os::fd::RawFd> { self.listeners.first().map(|l| l.as_raw_fd()) }
+        fn opt_fds(&self) -> Vec<std::os::fd::RawFd> { self.listeners.iter().map(|l| l.as_raw_fd()).collect() }
     }
 }
 
@@ -3362,11 +3176,10 @@ impl Channel for TcpServerChannel {
         fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> { Some(Err(io::Error::from_raw_os_error(107))) }
         #[cfg(all(feature = "net", unix))]
         fn watch_fds(&self) -> Vec<std::os::fd::RawFd> { self.listeners.iter().map(|l| l.as_raw_fd()).collect() }
-    }
-    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
-        // 逐侦听 fd 一组（v4 先 v6 后）；wildcard 绑定出
-        // `0.0.0.0 0.0.0.0 PORT :: :: PORT` 六元组（tclsh 9.1 同）。
-        Some(self.listeners.iter().map(|l| l.local_addr()).collect())
+        // 逐侦听 fd 一组（v4 先 v6 后）。
+        fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+            Some(self.listeners.iter().map(|l| l.local_addr()).collect())
+        }
     }
     fn sock_error(&mut self) -> Option<Option<io::Error>> {
         #[cfg(unix)]
@@ -3439,27 +3252,12 @@ pub struct SocketOpenError {
 
 #[cfg(feature = "net")]
 impl SocketOpenError {
-    fn new_msg(message: String) -> Self {
-        Self {
-            message,
-            value_error: false,
-            value_number: false,
-            os: None,
+    channel_methods! {
+        fn new_msg(message: String) -> Self {
+            Self { message, value_error: false, value_number: false, os: None }
         }
-    }
-
-    fn value_error(message: String) -> Self {
-        Self {
-            value_error: true,
-            ..Self::new_msg(message)
-        }
-    }
-
-    fn from_os(os: io::Error) -> Self {
-        Self {
-            os: Some(os),
-            ..Self::new_msg(String::new())
-        }
+        fn value_error(message: String) -> Self { Self { value_error: true, ..Self::new_msg(message) } }
+        fn from_os(os: io::Error) -> Self { Self { os: Some(os), ..Self::new_msg(String::new()) } }
     }
 }
 
@@ -3514,16 +3312,6 @@ fn wrap_std_inet_socket(
     let raw = dup.into_raw_fd();
     let stream = unsafe { std::net::TcpStream::from_raw_fd(raw) };
     Box::new(TcpChannel::new_with_access(stream, readable, writable))
-}
-
-#[cfg(not(all(unix, feature = "net")))]
-fn wrap_std_inet_socket(
-    _fd: i32,
-    _readable: bool,
-    _writable: bool,
-    default: impl FnOnce() -> Box<dyn Channel>,
-) -> Box<dyn Channel> {
-    default()
 }
 
 pub struct ChannelTable {
@@ -3766,6 +3554,10 @@ impl ChannelTable {
         pub fn set_stdout(&mut self, channel: Box<dyn Channel>) { self.set_std_channel("stdout", channel, false) }
         /// Replace stderr with a custom channel (for embedders / testing).
         pub fn set_stderr(&mut self, channel: Box<dyn Channel>) { self.set_std_channel("stderr", channel, false) }
+        /// Next handle name for a reflected channel (`chan create`): `rc0`, `rc1`, ...
+        pub fn alloc_reflected_name(&mut self) -> ChannelId { next_counter_name(&mut self.refl_counter, "rc") }
+        /// Next handle name for a transform (`chan push`): `rt0`, `rt1`, ...
+        pub fn alloc_transform_name(&mut self) -> ChannelId { next_counter_name(&mut self.trans_counter, "rt") }
     }
 
     pub fn open_file(&mut self, path: &str, mode: &str) -> io::Result<ChannelId> {
@@ -4249,11 +4041,9 @@ impl ChannelTable {
 
     /// Allocate a new file-style channel ID, register the channel, and return the ID.
     pub fn register_new(&mut self, channel: Box<dyn Channel>) -> ChannelId {
-        if let Some(id) = self.take_std_slot() {
-            self.register(id.clone(), channel);
-            return id;
-        }
-        let id = self.next_file_name();
+        let id = self
+            .take_std_slot()
+            .unwrap_or_else(|| self.next_file_name());
         self.register(id.clone(), channel);
         id
     }
@@ -4272,16 +4062,6 @@ impl ChannelTable {
             }
             n += 1;
         }
-    }
-
-    /// Next handle name for a reflected channel (`chan create`): `rc0`, `rc1`, ...
-    pub fn alloc_reflected_name(&mut self) -> ChannelId {
-        next_counter_name(&mut self.refl_counter, "rc")
-    }
-
-    /// Next handle name for a transform (`chan push`): `rt0`, `rt1`, ...
-    pub fn alloc_transform_name(&mut self) -> ChannelId {
-        next_counter_name(&mut self.trans_counter, "rt")
     }
 
     /// 可变借用通道本体（X13：共享单元走 RefMut——借用纪律同原
@@ -4394,11 +4174,9 @@ impl ChannelTable {
         if let Some(i) = ["stdin", "stdout", "stderr"].iter().position(|s| *s == id) {
             self.std_freed[i] = true;
         }
-        if self.detach_ex(id, at_exit)? {
-            Ok(())
-        } else {
-            Err(no_such_channel(id))
-        }
+        self.detach_ex(id, at_exit)?
+            .then_some(())
+            .ok_or_else(|| no_such_channel(id))
     }
 
     /// Remove a channel without invoking its close handler (used to swap in
@@ -4503,11 +4281,6 @@ fn std_fd_seek(fd: i32, whence: io::SeekFrom) -> io::Result<u64> {
     f.seek(whence)
 }
 
-#[cfg(not(unix))]
-fn std_fd_seek(_fd: i32, _whence: io::SeekFrom) -> io::Result<u64> {
-    Err(unsup_err("invalid seek"))
-}
-
 /// 标准流 fd 的 O_NONBLOCK 切换（tclIO.c SetBlockMode：`fconfigure
 /// stdout -blocking 0` 落 fd 层——否则 TIP#398 的退出面 write 仍被内核
 /// 阻塞/EPIPE，io-29.33b）。
@@ -4528,12 +4301,6 @@ fn set_fd_blocking(fd: i32, blocking: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// 无 libc 链接的精简组合：fd 旗标不可调，保持原状（no-op）。
-#[cfg(all(unix, not(any(feature = "clock", feature = "net", feature = "exec"))))]
-fn set_fd_blocking(_fd: i32, _blocking: bool) -> io::Result<()> {
-    Ok(())
-}
-
 /// Process-wide registration counts for the standard descriptors (mirrors
 /// Tcl's shared standard Tcl_Channel refcount: closing stdout in a child
 /// interp must not close the OS fd while the parent still holds it).
@@ -4543,13 +4310,6 @@ static STD_FD_REFS: [std::sync::atomic::AtomicUsize; 3] = [
     std::sync::atomic::AtomicUsize::new(0),
     std::sync::atomic::AtomicUsize::new(0),
 ];
-
-#[cfg(unix)]
-fn std_fd_register(fd: i32) {
-    if (0..3).contains(&fd) {
-        STD_FD_REFS[fd as usize].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
 
 #[cfg(unix)]
 fn std_fd_release(fd: i32, close_fd: bool) {
@@ -4578,11 +4338,9 @@ struct OsStdin {
 }
 
 impl OsStdin {
-    fn new() -> Self {
-        OsStdin {
-            reader: BufReader::new(io::stdin()),
-            at_eof: false,
-            fd_blocked: false,
+    channel_methods! {
+        fn new() -> Self {
+            OsStdin { reader: BufReader::new(io::stdin()), at_eof: false, fd_blocked: false }
         }
     }
 }
@@ -4614,6 +4372,9 @@ impl Channel for OsStdin {
         fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> { dup_raw(io::stdin().as_raw_fd()).map(Some) }
         fn close(self: Box<Self>) -> io::Result<()> { release_std(0, true) }
         fn close_at_exit(self: Box<Self>) -> io::Result<()> { release_std(0, false) }
+        #[cfg(feature = "net")]
+        fn watch_fds(&self) -> Vec<std::os::fd::RawFd> { vec![self.reader.get_ref().as_raw_fd()] }
+        fn buf_consume(&mut self, n: usize) { if n != 0 { BufRead::consume(&mut self.reader, n); } }
     }
     /// X13/io.test（2026-12-09）：stdin 管道的 fileevent/vwait 可等面
     /// （oracle cat 子进程：`fileevent stdin readable` + `vwait forever`
@@ -4621,22 +4382,11 @@ impl Channel for OsStdin {
     /// 子进程永等 = io.test io-6.7 类挂死根因）。
     /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
     /// poll 集（notifier readable 兴趣）。
-    #[cfg(feature = "net")]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        vec![self.reader.get_ref().as_raw_fd()]
-    }
-    #[cfg(feature = "net")]
+    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
-        let ready = want_read
-            && (self.at_eof
-                || !self.reader.buffer().is_empty()
-                || poll_revents(self.reader.get_ref().as_raw_fd(), libc::POLLIN)
-                    & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)
-                    != 0);
-        Some(Readiness {
-            readable: ready,
-            writable: false,
-        })
+        let mut r = poll_read_write(self.reader.get_ref().as_raw_fd(), want_read, false);
+        r.readable |= want_read && (self.at_eof || !self.reader.buffer().is_empty());
+        Some(r)
     }
     fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
         //（Tcl_Seek 语义），失败把 errno 交上层（ESPIPE → invalid seek）。
@@ -4662,11 +4412,6 @@ impl Channel for OsStdin {
         self.at_eof = buf.is_empty();
         self.fd_blocked = false;
         Ok(buf)
-    }
-    fn buf_consume(&mut self, n: usize) {
-        if n != 0 {
-            BufRead::consume(&mut self.reader, n);
-        }
     }
     /// X13/io.test（2026-12-09）：`-blocking 0` 落 fd 0 的 O_NONBLOCK
     /// （oracle cat 子进程面——fileevent readable 律的数据源）。
@@ -4706,19 +4451,11 @@ impl Channel for OsStdout {
             other => other,
         }
     }
-    #[cfg(all(feature = "net", unix))]
-    fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
-        let re = if want_write {
-            poll_revents(1, libc::POLLOUT)
-        } else {
-            0
-        };
-        Some(Readiness {
-            readable: false,
-            writable: want_write && (re & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0),
-        })
-    }
     channel_methods! {
+        #[cfg(all(feature = "net", unix))]
+        fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
+            Some(poll_read_write(1, false, want_write))
+        }
         fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> { io::stdout().write(data) }
         fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> { Some(&mut self.out_buf) }
         fn pending_output(&self) -> usize { self.out_buf.len() }
@@ -4770,22 +4507,15 @@ enum FileMode {
 }
 
 impl FileMode {
-    fn reader(&self) -> Option<&BufReader<std::fs::File>> {
-        match self {
-            FileMode::Read(r) | FileMode::ReadWrite(r) => Some(r),
-            FileMode::Write(_) => None,
+    channel_methods! {
+        fn reader(&self) -> Option<&BufReader<std::fs::File>> {
+            match self { FileMode::Read(r) | FileMode::ReadWrite(r) => Some(r), FileMode::Write(_) => None }
         }
-    }
-    fn reader_mut(&mut self) -> Option<&mut BufReader<std::fs::File>> {
-        match self {
-            FileMode::Read(r) | FileMode::ReadWrite(r) => Some(r),
-            FileMode::Write(_) => None,
+        fn reader_mut(&mut self) -> Option<&mut BufReader<std::fs::File>> {
+            match self { FileMode::Read(r) | FileMode::ReadWrite(r) => Some(r), FileMode::Write(_) => None }
         }
-    }
-    fn file(&self) -> &std::fs::File {
-        match self {
-            FileMode::Read(r) | FileMode::ReadWrite(r) => r.get_ref(),
-            FileMode::Write(f) => f,
+        fn file(&self) -> &std::fs::File {
+            match self { FileMode::Read(r) | FileMode::ReadWrite(r) => r.get_ref(), FileMode::Write(f) => f }
         }
     }
 }
@@ -4835,15 +4565,6 @@ impl FileChannel {
         #[cfg(not(unix))]
         let _ = f;
     }
-    fn bare(mode: FileMode, rw_pos: Option<u64>) -> Self {
-        FileChannel {
-            mode,
-            at_eof: false,
-            rw_pos,
-            out_buf: Vec::new(),
-            append_opened: false,
-        }
-    }
     fn prep(
         f: std::fs::File,
         make: impl FnOnce(std::fs::File) -> FileMode,
@@ -4853,6 +4574,9 @@ impl FileChannel {
         Self::bare(make(f), rw_pos)
     }
     channel_methods! {
+        fn bare(mode: FileMode, rw_pos: Option<u64>) -> Self {
+            FileChannel { mode, at_eof: false, rw_pos, out_buf: Vec::new(), append_opened: false }
+        }
         fn new_read(f: std::fs::File) -> Self { Self::prep(f, |f| FileMode::Read(BufReader::new(f)), None) }
         fn new_write(f: std::fs::File) -> Self { Self::prep(f, FileMode::Write, None) }
         fn new_readwrite(f: std::fs::File) -> Self { Self::prep(f, |f| FileMode::ReadWrite(BufReader::new(f)), Some(0)) }
@@ -4992,6 +4716,11 @@ impl Channel for FileChannel {
         fn is_readable(&self) -> bool { !matches!(self.mode, FileMode::Write(_)) }
         fn is_writable(&self) -> bool { !matches!(self.mode, FileMode::Read(_)) }
         fn channel_type(&self) -> &'static str { "file" }
+        // A duplicate shares the file's position: what the child writes lands where this channel would write it.
+        #[cfg(unix)]
+        fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+            dup_raw(self.mode.file().as_raw_fd()).map(Some)
+        }
         #[cfg(all(feature = "net", unix))]
         fn watch_fds(&self) -> Vec<std::os::fd::RawFd> { vec![self.mode.file().as_raw_fd()] }
     }
@@ -5025,31 +4754,13 @@ impl Channel for FileChannel {
         let _ = self.drain_out_buffer();
         Ok(())
     }
-    #[cfg(unix)]
-    fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
-        // A duplicate shares the file's position: what the child writes
-        // lands where this channel would write it.
-        dup_raw(self.mode.file().as_raw_fd()).map(Some)
-    }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
         let fd = self.mode.file().as_raw_fd();
         let has_buf = self.mode.reader().is_some_and(|r| !r.buffer().is_empty());
-        let events: libc::c_short = (if want_read && !has_buf {
-            libc::POLLIN
-        } else {
-            0
-        }) | (if want_write { libc::POLLOUT } else { 0 });
-        let re = if events != 0 {
-            poll_revents(fd, events)
-        } else {
-            0
-        };
-        Some(Readiness {
-            readable: want_read
-                && (has_buf || (re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0)),
-            writable: want_write && (re & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0),
-        })
+        let mut r = poll_read_write(fd, want_read && !has_buf, want_write);
+        r.readable |= want_read && has_buf;
+        Some(r)
     }
 }
 
@@ -5090,30 +4801,21 @@ pub(crate) struct PipeChannel {
 #[cfg(all(unix, feature = "exec"))]
 impl PipeChannel {
     /// 管线通道（TclCreatePipeline 全量面）：首段 + 中间段 + 显式 os
-    /// pipe 端 + stderr 捕获读端（对应 TclpCreateCommandChannel(outPipe,
-    /// inPipe, errFile, numPids, pidPtr)）。
-    pub fn from_parts(
-        child: std::process::Child,
-        extra_children: Vec<std::process::Child>,
-        reader: Option<std::process::ChildStdout>,
-        writer: Option<std::process::ChildStdin>,
-        stderr_capture: Option<std::fs::File>,
-    ) -> Self {
-        PipeChannel {
-            child,
-            extra_children,
-            stderr_capture,
-            reader: reader.map(BufReader::new),
-            writer,
-            at_eof: false,
-            blocking: true,
-            would_block: false,
-            out_buf: Vec::new(),
+    /// pipe 端 + stderr 捕获读端。
+    channel_methods! {
+        pub fn from_parts(
+            child: std::process::Child,
+            extra_children: Vec<std::process::Child>,
+            reader: Option<std::process::ChildStdout>,
+            writer: Option<std::process::ChildStdin>,
+            stderr_capture: Option<std::fs::File>,
+        ) -> Self {
+            PipeChannel {
+                child, extra_children, stderr_capture, reader: reader.map(BufReader::new), writer,
+                at_eof: false, blocking: true, would_block: false, out_buf: Vec::new(),
+            }
         }
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+        pub fn pid(&self) -> u32 { self.child.id() }
     }
 
     fn collect_children(
@@ -5325,6 +5027,23 @@ impl Channel for PipeChannel {
         /// bg_flush_step 的落点；pending output 计数同步）。
         fn out_buffer_mut(&mut self) -> Option<&mut Vec<u8>> { Some(&mut self.out_buf) }
         fn pending_output(&self) -> usize { self.out_buf.len() }
+        fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+            self.collect_children(true)
+        }
+        fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
+            self.collect_children(false)
+        }
+        fn pids(&self) -> Vec<u32> {
+            std::iter::once(self.child.id()).chain(self.extra_children.iter().map(|c| c.id())).collect()
+        }
+        fn buf_consume(&mut self, n: usize) {
+            if n != 0 { if let Some(r) = &mut self.reader { BufRead::consume(r, n); } }
+        }
+        #[cfg(all(feature = "net", unix))]
+        fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+            self.reader.as_ref().map(|r| r.get_ref().as_raw_fd()).into_iter()
+                .chain(self.writer.as_ref().map(|w| w.as_raw_fd())).collect()
+        }
     }
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         let r = self
@@ -5346,13 +5065,6 @@ impl Channel for PipeChannel {
             self.at_eof = false;
         }
         Ok(buf)
-    }
-    fn buf_consume(&mut self, n: usize) {
-        if n != 0 {
-            if let Some(r) = &mut self.reader {
-                BufRead::consume(r, n);
-            }
-        }
     }
     fn close(mut self: Box<Self>) -> io::Result<()> {
         drop(self.writer.take());
@@ -5419,27 +5131,6 @@ impl Channel for PipeChannel {
         }
         Some(Ok(()))
     }
-    fn pids(&self) -> Vec<u32> {
-        let mut v = vec![self.child.id()];
-        v.extend(self.extra_children.iter().map(|c| c.id()));
-        v
-    }
-    fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
-        self.collect_children(true)
-    }
-    fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
-        self.collect_children(false)
-    }
-    #[cfg(all(feature = "net", unix))]
-    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        [
-            self.reader.as_ref().map(|r| r.get_ref().as_raw_fd()),
-            self.writer.as_ref().map(|w| w.as_raw_fd()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
-    }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
         let readable = want_read
@@ -5480,10 +5171,10 @@ pub struct MemoryInputPipe {
 }
 
 impl MemoryInputPipe {
-    /// Create a pipe pre-loaded with `data`.
-    pub fn new(data: impl Into<Vec<u8>>) -> Self {
-        Self {
-            buf: Arc::new(Mutex::new(Cursor::new(data.into()))),
+    channel_methods! {
+        /// Create a pipe pre-loaded with `data`.
+        pub fn new(data: impl Into<Vec<u8>>) -> Self {
+            Self { buf: Arc::new(Mutex::new(Cursor::new(data.into()))) }
         }
     }
 
@@ -5513,19 +5204,16 @@ impl From<Vec<u8>> for MemoryInputPipe {
 }
 
 impl Channel for MemoryInputPipe {
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        read_line_strip(&mut *inner)
-    }
-    fn read_all(&mut self) -> io::Result<String> {
-        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        read_all_string(&mut *inner)
-    }
-    fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
-        let mut inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        inner.seek(whence)
-    }
     channel_methods! {
+        fn read_line(&mut self) -> io::Result<Option<String>> {
+            read_line_strip(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()))
+        }
+        fn read_all(&mut self) -> io::Result<String> {
+            read_all_string(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()))
+        }
+        fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
+            self.buf.lock().unwrap_or_else(|p| p.into_inner()).seek(whence)
+        }
         fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.buf.lock().unwrap_or_else(|p| p.into_inner()).read(buf) }
         fn write_bytes(&mut self, _data: &[u8]) -> io::Result<usize> { Err(perm_err("MemoryInputPipe is read-only")) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
@@ -5549,11 +5237,10 @@ struct PipeShared {
 }
 
 impl PipeShared {
-    fn new() -> Arc<Self> {
-        Arc::new(PipeShared {
-            buf: Mutex::new(Vec::new()),
-            open: std::sync::atomic::AtomicBool::new(true),
-        })
+    channel_methods! {
+        fn new() -> Arc<Self> {
+            Arc::new(PipeShared { buf: Mutex::new(Vec::new()), open: std::sync::atomic::AtomicBool::new(true) })
+        }
     }
 }
 
@@ -5581,19 +5268,6 @@ pub fn pipe_pair() -> (PipeReaderEnd, PipeWriterEnd) {
 }
 
 impl Channel for PipeReaderEnd {
-    /// X13/chan-17.4（oracle 2026-12-08）：`chan pipe` = 进程内共享缓
-    /// 冲 pipe（无 fd）——readiness = **同步缓冲检查**（有未读数据即
-    /// readable；poll/fd 机器不适用）。事件泵逐泵调用即触发 readable
-    /// 处理器（17.4 钉形：写后 FIRED）。
-    #[cfg(all(feature = "net", unix))]
-    fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
-        let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
-        let readable = want_read && inner.len() > self.pos;
-        Some(Readiness {
-            readable,
-            writable: false,
-        })
-    }
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         let n = buf.len().min(inner.len().saturating_sub(self.pos));
@@ -5622,11 +5296,18 @@ impl Channel for PipeReaderEnd {
         self.pos = inner.len();
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
-    fn eof(&self) -> bool {
-        !self.shared.open.load(std::sync::atomic::Ordering::SeqCst)
-            && self.pos >= self.shared.buf.lock().map(|b| b.len()).unwrap_or(0)
-    }
     channel_methods! {
+        #[cfg(all(feature = "net", unix))]
+        fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
+            Some(Readiness {
+                readable: want_read && self.shared.buf.lock().unwrap_or_else(|p| p.into_inner()).len() > self.pos,
+                writable: false,
+            })
+        }
+        fn eof(&self) -> bool {
+            !self.shared.open.load(std::sync::atomic::Ordering::SeqCst)
+                && self.pos >= self.shared.buf.lock().map(|b| b.len()).unwrap_or(0)
+        }
         fn write_bytes(&mut self, _data: &[u8]) -> io::Result<usize> { Err(perm_err("pipe read end is not writable")) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
         fn tell(&mut self) -> io::Result<u64> { Ok(self.pos as u64) }
@@ -5637,23 +5318,11 @@ impl Channel for PipeReaderEnd {
 }
 
 impl Channel for PipeWriterEnd {
-    /// X13/chan-17.4：写端恒 writable（进程内缓冲无界）。
-    #[cfg(all(feature = "net", unix))]
-    fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
-        Some(Readiness {
-            readable: false,
-            writable: want_write,
-        })
-    }
     deny_read_methods!("pipe write end is not readable");
     fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
         let mut inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
         inner.extend_from_slice(data);
         Ok(data.len())
-    }
-    fn tell(&mut self) -> io::Result<u64> {
-        let inner = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(inner.len() as u64)
     }
     fn close(self: Box<Self>) -> io::Result<()> {
         self.shared
@@ -5662,6 +5331,13 @@ impl Channel for PipeWriterEnd {
         Ok(())
     }
     channel_methods! {
+        #[cfg(all(feature = "net", unix))]
+        fn poll_readiness(&mut self, _want_read: bool, want_write: bool) -> Option<Readiness> {
+            Some(Readiness { readable: false, writable: want_write })
+        }
+        fn tell(&mut self) -> io::Result<u64> {
+            Ok(self.shared.buf.lock().unwrap_or_else(|p| p.into_inner()).len() as u64)
+        }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
         fn eof(&self) -> bool { false }
     }
@@ -5730,12 +5406,14 @@ pub struct MemoryOutputPipe {
 }
 
 impl MemoryOutputPipe {
-    /// Create a new output pipe with the given capacity (bytes).
-    /// Use `usize::MAX` for unlimited.
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            buf: Arc::new(Mutex::new(Vec::new())),
-            capacity,
+    channel_methods! {
+        /// Create a new output pipe with the given capacity (bytes).
+        pub fn new(capacity: usize) -> Self { Self { buf: Arc::new(Mutex::new(Vec::new())), capacity } }
+        /// Snapshot the current contents.
+        pub fn contents(&self) -> Vec<u8> { self.buf.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+        /// Try to unwrap the inner buffer (only succeeds if this is the last reference).
+        pub fn try_into_inner(self) -> Option<Vec<u8>> {
+            Arc::into_inner(self.buf).map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
         }
     }
 
@@ -5743,16 +5421,6 @@ impl MemoryOutputPipe {
     // perf-lint:expect(PERF003, reason = "channel state shared across reader/writer threads — Arc<Mutex> is the thread-safety contract, not a perf dodge")
     pub fn from_shared(buf: Arc<Mutex<Vec<u8>>>, capacity: usize) -> Self {
         Self { buf, capacity }
-    }
-
-    /// Snapshot the current contents.
-    pub fn contents(&self) -> Vec<u8> {
-        self.buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// Try to unwrap the inner buffer (only succeeds if this is the last reference).
-    pub fn try_into_inner(self) -> Option<Vec<u8>> {
-        Arc::into_inner(self.buf).map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -5769,9 +5437,8 @@ impl Channel for MemoryOutputPipe {
         Ok(n)
     }
     seek_unsupported!("MemoryOutputPipe is not seekable");
-    fn tell(&mut self) -> io::Result<u64> {
-        let inner = self.buf.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(inner.len() as u64)
+    channel_methods! {
+        fn tell(&mut self) -> io::Result<u64> { Ok(self.buf.lock().unwrap_or_else(|p| p.into_inner()).len() as u64) }
     }
     channel_meta_ok!("memory", false, true, false);
 }
@@ -5822,108 +5489,81 @@ fn strip_eol(s: &mut String) {
 mod tests {
     use super::*;
 
+    macro_rules! one {
+        ($name:ident, $($body:tt)*) => {
+            #[test]
+            fn $name() { $($body)* }
+        };
+    }
+
     fn snapshot(shared: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
         shared.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    #[test]
-    fn test_memory_input_pipe_basic() {
+    one!(test_memory_input_pipe_basic,
         let mut pipe = MemoryInputPipe::new(b"hello world\n".to_vec());
-        let line = pipe.read_line().unwrap();
-        assert_eq!(line, Some("hello world".to_string()));
-        let line2 = pipe.read_line().unwrap();
-        assert_eq!(line2, None);
+        assert_eq!(pipe.read_line().unwrap(), Some("hello world".to_string()));
+        assert_eq!(pipe.read_line().unwrap(), None);
         assert!(pipe.eof());
-    }
-
-    #[test]
-    fn test_memory_input_pipe_read_bytes() {
+    );
+    one!(test_memory_input_pipe_read_bytes,
         let mut pipe = MemoryInputPipe::new(b"abcdef".to_vec());
         let mut buf = [0u8; 3];
-        let n = pipe.read_bytes(&mut buf).unwrap();
-        assert_eq!(n, 3);
+        assert_eq!(pipe.read_bytes(&mut buf).unwrap(), 3);
         assert_eq!(&buf, b"abc");
-        let n2 = pipe.read_bytes(&mut buf).unwrap();
-        assert_eq!(n2, 3);
+        assert_eq!(pipe.read_bytes(&mut buf).unwrap(), 3);
         assert_eq!(&buf, b"def");
-    }
-
-    #[test]
-    fn test_memory_output_pipe_basic() {
+    );
+    one!(test_memory_output_pipe_basic,
         let mut pipe = MemoryOutputPipe::new(1024);
-        let n = pipe.write_bytes(b"hello").unwrap();
-        assert_eq!(n, 5);
-        let n2 = pipe.write_bytes(b" world").unwrap();
-        assert_eq!(n2, 6);
+        assert_eq!(pipe.write_bytes(b"hello").unwrap(), 5);
+        assert_eq!(pipe.write_bytes(b" world").unwrap(), 6);
         assert_eq!(pipe.contents(), b"hello world");
-    }
-
-    #[test]
-    fn test_memory_output_pipe_capacity() {
+    );
+    one!(test_memory_output_pipe_capacity,
         let mut pipe = MemoryOutputPipe::new(5);
-        let n = pipe.write_bytes(b"hello").unwrap();
-        assert_eq!(n, 5);
-        // Exceeds capacity
-        let result = pipe.write_bytes(b"x");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_memory_output_pipe_shared() {
+        assert_eq!(pipe.write_bytes(b"hello").unwrap(), 5);
+        assert!(pipe.write_bytes(b"x").is_err());
+    );
+    one!(test_memory_output_pipe_shared,
         let shared = Arc::new(Mutex::new(Vec::new()));
         let mut pipe = MemoryOutputPipe::from_shared(shared.clone(), usize::MAX);
         pipe.write_bytes(b"test").unwrap();
         assert_eq!(snapshot(&shared), b"test");
-    }
-
-    #[test]
-    fn test_sink_channel() {
+    );
+    one!(test_sink_channel,
         let mut sink = SinkChannel;
-        let n = sink.write_bytes(b"discarded").unwrap();
-        assert_eq!(n, 9);
+        assert_eq!(sink.write_bytes(b"discarded").unwrap(), 9);
         assert!(!sink.eof());
         assert!(!sink.is_readable());
         assert!(sink.is_writable());
-    }
-
-    #[test]
-    fn test_channel_table_set_stdin() {
+    );
+    one!(test_channel_table_set_stdin,
         let mut table = ChannelTable::new();
-        let input = MemoryInputPipe::from("line one\nline two\n");
-        table.set_stdin(Box::new(input));
-        let mut ch = table.get_mut("stdin").unwrap();
-        let line = ch.read_line().unwrap();
-        assert_eq!(line, Some("line one".to_string()));
-    }
-
-    #[test]
-    fn test_channel_table_set_stdout_capture() {
+        table.set_stdin(Box::new(MemoryInputPipe::from("line one\nline two\n")));
+        assert_eq!(
+            table.get_mut("stdin").unwrap().read_line().unwrap(),
+            Some("line one".to_string())
+        );
+    );
+    one!(test_channel_table_set_stdout_capture,
         let capture = Arc::new(Mutex::new(Vec::new()));
         let mut table = ChannelTable::new();
-        table.set_stdout(Box::new(MemoryOutputPipe::from_shared(
-            capture.clone(),
-            usize::MAX,
-        )));
+        table.set_stdout(Box::new(MemoryOutputPipe::from_shared(capture.clone(), usize::MAX)));
         let mut ch = table.get_mut("stdout").unwrap();
         let mut cfg = ChannelConfig::default();
-        // X13 表项守卫形（RefMut 解引用）；输出阶段机（tclIO.c Write
-        // 同构）：full 缓冲下写入滞留 stage（10 字节 < buffer_size，
-        // 不触发满块隐式冲刷）；显式排空（Tcl_Flush → FlushChannel
-        // 全队列）才落通道。
+        // full 缓冲下写入滞留 stage；显式排空才落通道。
         channel_write_str_cfg(&mut *ch, &mut cfg, "captured!\n").unwrap();
         assert_eq!(snapshot(&capture), b"");
         drain_out_stage(&mut *ch, &mut cfg).unwrap();
         assert_eq!(snapshot(&capture), b"captured!\n");
-    }
-
-    #[test]
-    fn test_channel_table_register_new() {
+    );
+    one!(test_channel_table_register_new,
         let mut table = ChannelTable::new();
-        let pipe = MemoryInputPipe::from("data");
-        let id = table.register_new(Box::new(pipe));
+        let id = table.register_new(Box::new(MemoryInputPipe::from("data")));
         assert!(id.starts_with("file"));
         assert!(table.contains(&id));
-    }
+    );
 }
 
 /// std::fs file-channel constructor — the NativeFs data plane (extracted

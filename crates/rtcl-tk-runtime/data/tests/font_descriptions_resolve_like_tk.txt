@@ -1,0 +1,13 @@
+call	font_eq	{DejaVu Sans Mono} 10	DejaVu Sans Mono	10	0
+call	font_eq	{DejaVu Sans} 10 bold	DejaVu Sans	10	1
+call	font_eq	Helvetica 14	Helvetica	14	0
+call	font_eq	Times 12 italic underline	Times	12	0
+call	font_eq	Times New Roman 12	Times New Roman	12	0
+call	font_eq	Courier bold	Courier	12	1
+call	font_eq	{Nimbus Roman} 12 roman	Nimbus Roman	12	0
+call	font_eq	Helvetica 12 roman	Helvetica	12	0
+call	font_eq	Helvetica -16	Helvetica	12	0
+call	font_eq	Helvetica 0	Helvetica	12	0
+call	font_eq	-family Courier -size -12 -weight bold	Courier	9	1
+run	font create Big -family {DejaVu Sans} -size -20
+call	font_eq	Big	DejaVu Sans	15	0

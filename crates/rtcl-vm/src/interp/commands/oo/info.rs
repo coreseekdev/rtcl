@@ -24,39 +24,37 @@ fn dispatch_info_entry(
         sub.push(Value::from_str(&word));
     }
     sub.extend_from_slice(&args[1..]);
-    let prefix = args[0].as_str().to_string();
+    let prefix = args[0].as_str();
     if is_class {
-        info_class(interp, &sub, &prefix)
+        info_class(interp, &sub, prefix)
     } else {
-        info_object(interp, &sub, &prefix)
+        info_object(interp, &sub, prefix)
     }
 }
 
-pub(super) extern "Rust" fn cmd_oo_infoclass(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    dispatch_info_entry(interp, args, "class", true, false)
+macro_rules! info_class_range {
+    ($interp:expr, $args:expr, $prefix:expr, $n:expr, $sub:expr, $hi:expr, $usage:expr; $key:ident => $body:expr) => {{
+        arity_range_check($prefix, $sub, $n, 4, $hi, $usage, true)?;
+        let $key = resolve_class_arg($interp, $args[3].as_str())?;
+        Ok($body)
+    }};
 }
 
-pub(super) extern "Rust" fn cmd_oo_infoclass_sub(
-    interp: &mut Interp,
-    args: &[Value],
-) -> Result<Value> {
-    dispatch_info_entry(interp, args, "class", true, true)
+macro_rules! info_class4_raw {
+    ($interp:expr, $args:expr, $prefix:expr, $n:expr, $sub:expr, $usage:expr; $key:ident => $body:expr) => {{
+        arity_eq($prefix, $sub, $n, 4, 4, $usage)?;
+        let $key = resolve_class_arg($interp, $args[3].as_str())?;
+        Ok($body)
+    }};
 }
 
-/// `::oo::InfoObject` — see [`cmd_oo_infoclass`].
-pub(super) extern "Rust" fn cmd_oo_infoobject(
-    interp: &mut Interp,
-    args: &[Value],
-) -> Result<Value> {
-    dispatch_info_entry(interp, args, "object", false, false)
-}
-
-/// `::oo::InfoObject::<sub>` — see [`cmd_oo_infoclass_sub`].
-pub(super) extern "Rust" fn cmd_oo_infoobject_sub(
-    interp: &mut Interp,
-    args: &[Value],
-) -> Result<Value> {
-    dispatch_info_entry(interp, args, "object", false, true)
+oo_fn_table! {
+    pub(super) extern "Rust" fn cmd_oo_infoclass(interp: &mut Interp, args: &[Value]) -> Result<Value> { dispatch_info_entry(interp, args, "class", true, false) }
+    pub(super) extern "Rust" fn cmd_oo_infoclass_sub(interp: &mut Interp, args: &[Value]) -> Result<Value> { dispatch_info_entry(interp, args, "class", true, true) }
+    /// `::oo::InfoObject` — see [`cmd_oo_infoclass`].
+    pub(super) extern "Rust" fn cmd_oo_infoobject(interp: &mut Interp, args: &[Value]) -> Result<Value> { dispatch_info_entry(interp, args, "object", false, false) }
+    /// `::oo::InfoObject::<sub>` — see [`cmd_oo_infoclass_sub`].
+    pub(super) extern "Rust" fn cmd_oo_infoobject_sub(interp: &mut Interp, args: &[Value]) -> Result<Value> { dispatch_info_entry(interp, args, "object", false, true) }
 }
 
 pub(super) extern "Rust" fn cmd_oo_delegate_name(
@@ -92,67 +90,43 @@ pub(crate) extern "Rust" fn cmd_info_entry(interp: &mut Interp, args: &[Value]) 
     misc::cmd_info(interp, args)
 }
 
-fn sub_err(prefix: &str, sub: &str, min: usize, got: usize, usage: &str) -> Error {
-    wrong_args(usage_of(prefix, sub), min, got, usage)
+oo_fn_table! {
+    fn sub_err(prefix: &str, sub: &str, min: usize, got: usize, usage: &str) -> Error { wrong_args(usage_of(prefix, sub), min, got, usage) }
+    fn raw_sub_err(prefix: &str, sub: &str, min: usize, got: usize, usage: &str) -> Error { wrong_args(format!("{prefix} {sub}"), min, got, usage) }
 }
 
-fn raw_sub_err(prefix: &str, sub: &str, min: usize, got: usize, usage: &str) -> Error {
-    wrong_args(format!("{prefix} {sub}"), min, got, usage)
+oo_fn_table! {
+    fn arity_eq(prefix: &str, sub: &str, n: usize, eq: usize, min: usize, usage: &str) -> Result<()> { if n != eq { Err(sub_err(prefix, sub, min, n, usage)) } else { Ok(()) } }
+    fn arity_min_check(prefix: &str, sub: &str, n: usize, min: usize, usage: &str, raw: bool) -> Result<()> { if n < min { Err(if raw { raw_sub_err(prefix, sub, min, n, usage) } else { sub_err(prefix, sub, min, n, usage) }) } else { Ok(()) } }
+    fn arity_range_check(prefix: &str, sub: &str, n: usize, lo: usize, hi: usize, usage: &str, raw: bool) -> Result<()> { if n < lo || n > hi { Err(if raw { raw_sub_err(prefix, sub, lo, n, usage) } else { sub_err(prefix, sub, lo, n, usage) }) } else { Ok(()) } }
 }
 
-macro_rules! arity_eq {
-    ($p:expr, $n:expr, $sub:expr, $eq:expr, $usage:expr) => {
-        if $n != $eq {
-            return Err(sub_err($p, $sub, $eq, $n, $usage));
-        }
-    };
-    ($p:expr, $n:expr, $sub:expr, $eq:expr, $min:expr, $usage:expr) => {
-        if $n != $eq {
-            return Err(sub_err($p, $sub, $min, $n, $usage));
-        }
-    };
+macro_rules! info_obj4 {
+    ($interp:expr, $args:expr, $prefix:expr, $n:expr, $sub:expr, $usage:expr; $key:ident => $body:expr) => {{
+        arity_eq($prefix, $sub, $n, 4, 4, $usage)?;
+        let $key = resolve_object_arg($interp, $args[3].as_str())?;
+        Ok($body)
+    }};
 }
 
-macro_rules! arity_min {
-    ($p:expr, $n:expr, $sub:expr, $min:expr, $usage:expr) => {
-        if $n < $min {
-            return Err(sub_err($p, $sub, $min, $n, $usage));
-        }
-    };
-    ($p:expr, $n:expr, $sub:expr, $min:expr, $usage:expr, raw) => {
-        if $n < $min {
-            return Err(raw_sub_err($p, $sub, $min, $n, $usage));
-        }
-    };
+macro_rules! info_class4 {
+    ($interp:expr, $args:expr, $prefix:expr, $n:expr, $sub:expr, $usage:expr; $key:ident => $body:expr) => {{
+        arity_eq($prefix, $sub, $n, 4, 4, $usage)?;
+        let $key = resolve_class_arg($interp, $args[3].as_str())?;
+        Ok($body)
+    }};
 }
 
-macro_rules! arity_range {
-    ($p:expr, $n:expr, $sub:expr, $lo:expr, $hi:expr, $usage:expr) => {
-        if $n < $lo || $n > $hi {
-            return Err(sub_err($p, $sub, $lo, $n, $usage));
-        }
-    };
-    ($p:expr, $n:expr, $sub:expr, $lo:expr, $hi:expr, $usage:expr, raw) => {
-        if $n < $lo || $n > $hi {
-            return Err(raw_sub_err($p, $sub, $lo, $n, $usage));
-        }
-    };
+macro_rules! info_typed4 {
+    ($interp:expr, $args:expr, $prefix:expr, $n:expr, $sub:expr, $class_mode:expr, $usage:expr; $key:ident => $body:expr) => {{
+        arity_eq($prefix, $sub, $n, 4, 4, $usage)?;
+        let $key = resolve_typed($interp, $args[3].as_str(), $class_mode)?;
+        Ok($body)
+    }};
 }
 
-macro_rules! raw_arity_eq {
-    ($p:expr, $n:expr, $sub:expr, $eq:expr, $usage:expr) => {
-        if $n != $eq {
-            return Err(raw_sub_err($p, $sub, $eq, $n, $usage));
-        }
-    };
-}
-
-pub(super) fn unknown_sub_error(word: &str, list: &str) -> Error {
-    Error::Msg(format!(
-        "unknown or ambiguous subcommand \"{}\": must be {}",
-        word,
-        render_words_oxford(list)
-    ))
+oo_fn_table! {
+    pub(super) fn unknown_sub_error(word: &str, list: &str) -> Error { Error::Msg(format!("unknown or ambiguous subcommand \"{}\": must be {}", word, render_words_oxford(list))) }
 }
 
 #[derive(Default)]
@@ -176,12 +150,7 @@ fn parse_method_flags(args: &[Value]) -> Result<MethodFlags> {
                     .get(i + 1)
                     .map(Value::as_str)
                     .ok_or_else(|| Error::Msg("missing option for -scope".to_string()))?;
-                if !matches!(v, "public" | "unexported" | "private") {
-                    return Err(Error::Msg(format!(
-                        "bad scope \"{v}\": must be private, public, or unexported"
-                    )));
-                }
-                flags.scope = Some(v.to_string());
+                flags.scope = Some(method_scope(v)?);
                 i += 1;
             }
             other => {
@@ -195,31 +164,10 @@ fn parse_method_flags(args: &[Value]) -> Result<MethodFlags> {
     Ok(flags)
 }
 
-fn parse_property_flags(flags: &[Value]) -> Result<(bool, bool)> {
-    let (mut all, mut writable) = (false, false);
-    for flag in flags {
-        match flag.as_str() {
-            "-all" => all = true,
-            "-readable" => writable = false,
-            "-writable" => writable = true,
-            other => {
-                return Err(Error::Msg(format!(
-                    "bad option \"{other}\": must be -all, -readable, or -writable"
-                )))
-            }
-        }
-    }
-    Ok((all, writable))
-}
-
-fn private_flag(args: &[Value]) -> Result<bool> {
-    match args.get(4).map(Value::as_str) {
-        None => Ok(false),
-        Some("-private") => Ok(true),
-        Some(opt) => Err(Error::Msg(format!(
-            "option \"{opt}\" is not exactly \"-private\""
-        ))),
-    }
+oo_fn_table! {
+    fn parse_property_flags(flags: &[Value]) -> Result<(bool, bool)> { flags.iter().try_fold((false, false), |(mut all, mut writable), flag| match flag.as_str() { "-all" => { all = true; Ok((all, writable)) }, "-readable" => { writable = false; Ok((all, writable)) }, "-writable" => { writable = true; Ok((all, writable)) }, other => Err(Error::Msg(format!("bad option \"{other}\": must be -all, -readable, or -writable"))) }) }
+    fn private_flag(args: &[Value]) -> Result<bool> { match args.get(4).map(Value::as_str) { None => Ok(false), Some("-private") => Ok(true), Some(opt) => Err(Error::Msg(format!("option \"{opt}\" is not exactly \"-private\""))) } }
+    fn method_scope(v: &str) -> Result<String> { if matches!(v, "public" | "unexported" | "private") { Ok(v.to_string()) } else { Err(Error::Msg(format!("bad scope \"{v}\": must be private, public, or unexported"))) } }
 }
 
 fn sorted_own_props(interp: &Interp, key: &str, writable: bool, is_class: bool) -> Vec<String> {
@@ -235,35 +183,28 @@ fn sorted_own_props(interp: &Interp, key: &str, writable: bool, is_class: bool) 
     own
 }
 
-pub(super) fn resolve_object_arg(
-    interp: &mut Interp,
-    typed: &str,
-) -> std::result::Result<String, Error> {
-    resolve_object_key(interp, typed)
-        .map(|k| k.to_string())
-        .ok_or_else(|| does_not_refer!(interp, true, typed))
-}
-
+oo_fn_table! {
+    pub(super) fn resolve_object_arg(interp: &mut Interp, typed: &str) -> std::result::Result<String, Error> { resolve_object_key(interp, typed).map(|k| k.to_string()).ok_or_else(|| does_not_refer!(interp, true, typed)) }
 /// 对象/类的 creation epoch（`info object creationid`）。0 只会出现在 非法键上——调用方先做对象解析。
-pub(super) fn object_epoch(interp: &Interp, key: &str) -> usize {
-    interp.oo.obj_get(key).map(|o| o.epoch).unwrap_or(0)
+    pub(super) fn object_epoch(interp: &Interp, key: &str) -> usize { interp.oo.obj_get(key).map(|o| o.epoch).unwrap_or(0) }
 }
 
 fn methods_replay(methods: &[(String, MethodDef)], hidden: &[String], private: bool) -> Value {
-    let mut replay: Vec<(String, bool, bool)> = methods
+    let replay: Vec<(&str, bool, bool)> = methods
         .iter()
-        .map(|(n, d)| (n.clone(), d.exported, d.private))
+        .map(|(n, d)| (n.as_str(), d.exported, d.private))
+        .chain(hidden.iter().map(|h| (h.as_str(), false, false)))
         .collect();
-    replay.extend(hidden.iter().map(|h| (h.clone(), false, false)));
-    let mut names: Vec<String> = Vec::new();
-    for name in tcl_order(replay.iter().map(|(n, _, _)| n.as_str())) {
-        if let Some((_, exported, def_private)) = replay.iter().find(|(n, _, _)| n.as_str() == name)
-        {
-            if !def_private && (*exported || private) && !names.iter().any(|x| x == name) {
-                names.push(name.to_string());
-            }
-        }
-    }
+    let names: Vec<String> = tcl_order(replay.iter().map(|(n, _, _)| *n))
+        .into_iter()
+        .filter(|name| {
+            replay
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .is_some_and(|(_, exported, def_private)| !*def_private && (*exported || private))
+        })
+        .map(str::to_string)
+        .collect();
     strs_value(&names)
 }
 
@@ -274,32 +215,24 @@ fn all_methods_value(
     walk: Vec<(String, ChainEntry, bool)>,
 ) -> Value {
     let forced = forced_export_names(interp, key);
-    let mut names: Vec<String> = Vec::new();
-    for (name, entry, masked) in walk {
-        if (masked && !private) || entry.def.private {
-            continue;
-        }
-        if !private && !entry.def.exported && !forced.contains(&name) {
-            continue;
-        }
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
+    let mut names: Vec<String> = walk
+        .into_iter()
+        .filter_map(|(name, entry, masked)| {
+            if (masked && !private) || entry.def.private {
+                return None;
+            }
+            (!private && !entry.def.exported && !forced.contains(&name))
+                .then_some(None)
+                .unwrap_or(Some(name))
+        })
+        .collect();
     names.sort();
     names.dedup();
     strs_value(&names)
 }
 
-pub(super) fn methods_listing(interp: &Interp, key: &str, all: bool, private: bool) -> Value {
-    if !all {
-        let (methods, hidden): (&[(String, MethodDef)], &[String]) = match interp.oo.obj_get(key) {
-            Some(o) => (o.methods(), o.hidden()),
-            None => (&[], &[]),
-        };
-        return methods_replay(methods, hidden, private);
-    }
-    all_methods_value(interp, key, private, walk_visible(interp, key))
+oo_fn_table! {
+    pub(super) fn methods_listing(interp: &Interp, key: &str, all: bool, private: bool) -> Value { if all { all_methods_value(interp, key, private, walk_visible(interp, key)) } else { match interp.oo.obj_get(key) { Some(o) => methods_replay(o.methods(), o.hidden(), private), None => methods_replay(&[], &[], private) } } }
 }
 
 fn scope_matches(scope: &str, exported: bool, private: bool) -> bool {
@@ -310,65 +243,16 @@ fn scope_matches(scope: &str, exported: bool, private: bool) -> bool {
     }
 }
 
-fn scope_listing<'a>(entries: impl Iterator<Item = (&'a str, bool, bool)>, scope: &str) -> Value {
-    let mut names: Vec<String> = Vec::new();
-    for (name, exported, private) in entries {
-        if scope_matches(scope, exported, private) && !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
-        }
-    }
-    let ordered: Vec<String> = tcl_order(names.iter().map(String::as_str))
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    strs_value(&ordered)
+oo_fn_table_g! {
+    fn scope_listing['a](entries: impl Iterator<Item = (&'a str, bool, bool)>, scope: &str) -> Value { Value::from_list(&tcl_order(entries.filter_map(|(name, exported, private)| scope_matches(scope, exported, private).then_some(name))).into_iter().map(Value::from_str).collect::<Vec<_>>()) }
 }
 
-/// `-scope public|unexported|private` 清单面（Tcl 9.1 TIP 500）； `-scope` 强制 recurse=false（`-all` 被忽略）——自有表精确匹配。
-pub(super) fn methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value {
-    let entries = interp.oo.obj_get(key).into_iter().flat_map(|o| {
-        o.methods()
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.exported, d.private))
-    });
-    scope_listing(entries, scope)
-}
-
-/// 类侧 `-scope` 清单（TIP 500）。
-pub(super) fn class_methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value {
-    let entries = interp.oo.class_of(key).into_iter().flat_map(|cl| {
-        cl.methods
-            .iter()
-            .map(|(n, d)| (n.as_str(), d.exported, d.private))
-    });
-    scope_listing(entries, scope)
-}
-
-/// Instance-method names of a class (own, or the full chain with `-all`).
-pub(super) fn class_methods_listing(
-    interp: &Interp,
-    key: &str,
-    all: bool,
-    private: bool,
-    local_private: bool,
-) -> Value {
-    if local_private {
-        return Value::from_list(&[]);
-    }
-    if !all {
-        let (methods, hidden): (&[(String, MethodDef)], &[String]) = match interp.oo.class_of(key) {
-            Some(cl) => (&cl.methods, &cl.hidden),
-            None => (&[], &[]),
-        };
-        return methods_replay(methods, hidden, private);
-    }
-    all_methods_value(interp, key, private, class_walk_visible(interp, key))
-}
-
-fn push_masked(masked: &mut Vec<String>, hidden: &[String]) {
-    for h in hidden {
-        push_unique(masked, h);
-    }
+// `-scope public|unexported|private` 清单面（Tcl 9.1 TIP 500）； `-scope` 强制 recurse=false（`-all` 被忽略）——自有表精确匹配。
+oo_fn_table! {
+    pub(super) fn methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value { scope_listing(interp.oo.obj_get(key).into_iter().flat_map(|o| o.methods().iter().map(|(n, d)| (n.as_str(), d.exported, d.private))), scope) }
+    pub(super) fn class_methods_scope(interp: &Interp, key: &str, _all: bool, scope: &str) -> Value { scope_listing(interp.oo.class_of(key).into_iter().flat_map(|cl| cl.methods.iter().map(|(n, d)| (n.as_str(), d.exported, d.private))), scope) }
+    pub(super) fn class_methods_listing(interp: &Interp, key: &str, all: bool, private: bool, local_private: bool) -> Value { if local_private { Value::from_list(&[]) } else if all { all_methods_value(interp, key, private, class_walk_visible(interp, key)) } else { match interp.oo.class_of(key) { Some(cl) => methods_replay(&cl.methods, &cl.hidden, private), None => methods_replay(&[], &[], private) } } }
+    fn push_masked(masked: &mut Vec<String>, hidden: &[String]) { hidden.iter().for_each(|h| push_unique(masked, h)) }
 }
 
 fn push_walk_methods(
@@ -393,25 +277,29 @@ fn push_walk_methods(
 }
 
 pub(super) fn walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
-    let mut out: Vec<(String, ChainEntry, bool)> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut masked: Vec<String> = Vec::new();
-    if let Some(obj) = interp.oo.obj_get(key) {
-        push_masked(&mut masked, obj.hidden());
-        push_walk_methods(
-            obj.methods(),
-            Owner::Object,
-            obj.variables_opt().cloned(),
-            &masked,
-            &mut seen,
-            &mut out,
-        );
-        for m in obj.mixins() {
-            class_walk_push(interp, m, &mut masked, &mut seen, &mut out);
-        }
-        let cls = interp.oo.name_of(obj.class).to_string();
-        class_walk_push(interp, &cls, &mut masked, &mut seen, &mut out);
+    let (mut out, mut seen, mut masked) = (Vec::new(), Vec::new(), Vec::new());
+    let Some(obj) = interp.oo.obj_get(key) else {
+        return out;
+    };
+    push_masked(&mut masked, obj.hidden());
+    push_walk_methods(
+        obj.methods(),
+        Owner::Object,
+        obj.variables_opt().cloned(),
+        &masked,
+        &mut seen,
+        &mut out,
+    );
+    for m in obj.mixins() {
+        class_walk_push(interp, m, &mut masked, &mut seen, &mut out);
     }
+    class_walk_push(
+        interp,
+        interp.oo.name_of(obj.class),
+        &mut masked,
+        &mut seen,
+        &mut out,
+    );
     out
 }
 
@@ -436,69 +324,32 @@ fn class_walk_push(
                 if let Some(mcls) = interp.oo.class_of(&c2) {
                     let m2 = interp.oo.lookup_name(&c2).expect("mixin class interned");
                     push_masked(masked, &mcls.hidden);
-                    push_walk_methods(
-                        &mcls.methods,
-                        Owner::Class(m2),
-                        Some(Rc::clone(&mcls.variables)),
-                        masked,
-                        seen,
-                        out,
-                    );
+                    let vars = Some(Rc::clone(&mcls.variables));
+                    push_walk_methods(&mcls.methods, Owner::Class(m2), vars, masked, seen, out);
                 }
             }
         }
-        push_walk_methods(
-            &cls.methods,
-            Owner::Class(cid),
-            Some(Rc::clone(&cls.variables)),
-            masked,
-            seen,
-            out,
-        );
+        let vars = Some(Rc::clone(&cls.variables));
+        push_walk_methods(&cls.methods, Owner::Class(cid), vars, masked, seen, out);
     }
 }
 
 /// 类侧 `-all` 清单 walk（TclOOGetSortedClassMethodList）。
 pub(super) fn class_walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
-    let mut out: Vec<(String, ChainEntry, bool)> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut masked: Vec<String> = Vec::new();
+    let (mut out, mut seen, mut masked) = (Vec::new(), Vec::new(), Vec::new());
     class_walk_push(interp, key, &mut masked, &mut seen, &mut out);
     out
 }
 
-pub(super) fn call_chain_item(kind: &str, name: &str, owner: &str, detail: &str) -> Value {
-    str_list(&[kind, name, owner, detail])
-}
-
+oo_fn_table! {
+    pub(super) fn call_chain_item(kind: &str, name: &str, owner: &str, detail: &str) -> Value { str_list(&[kind, name, owner, detail]) }
 /// Core-behaviour descriptor word (`None` for Tcl/forward methods).
-fn method_kind_desc(interp: &Interp, kind: &MethodKind) -> Option<String> {
-    match kind {
-        MethodKind::Builtin(b) => Some(format!("core method: \"{b}\"")),
-        MethodKind::Slot(n) => Some(format!("core method: {n} slot")),
-        MethodKind::SlotAccessor { slot, which, .. } => {
-            let name = interp.oo.name_of(*slot);
-            let decl = name.strip_prefix("::oo::").unwrap_or(name);
-            let which = match *which {
-                SLOT_GETTER => "Getter",
-                SLOT_SETTER => "Setter",
-                _ => "Resolver",
-            };
-            Some(format!("core method: {decl} {which}"))
-        }
-        _ => None,
-    }
+    fn method_kind_desc(interp: &Interp, kind: &MethodKind) -> Option<String> { match kind { MethodKind::Builtin(b) => Some(format!("core method: \"{b}\"")), MethodKind::Slot(n) => Some(format!("core method: {n} slot")), MethodKind::SlotAccessor { slot, which, .. } => { let name = interp.oo.name_of(*slot); Some(format!("core method: {} {}", name.strip_prefix("::oo::").unwrap_or(name), match *which { SLOT_GETTER => "Getter", SLOT_SETTER => "Setter", _ => "Resolver" })) } _ => None } }
+    pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String { method_kind_desc(interp, &def.kind).unwrap_or_else(|| "method".to_string()) }
 }
 
-pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String {
-    method_kind_desc(interp, &def.kind).unwrap_or_else(|| "method".to_string())
-}
-
-pub(super) fn owner_word<'a>(interp: &'a Interp, owner: &Owner) -> &'a str {
-    match owner {
-        Owner::Object => "object",
-        Owner::Class(cid) => interp.oo.name_of(*cid),
-    }
+oo_fn_table_g! {
+    pub(super) fn owner_word['a](interp: &'a Interp, owner: &Owner) -> &'a str { match owner { Owner::Object => "object", Owner::Class(cid) => interp.oo.name_of(*cid) } }
 }
 
 pub(super) fn class_call_chain(
@@ -508,7 +359,6 @@ pub(super) fn class_call_chain(
     include_private: bool,
 ) -> Vec<ChainEntry> {
     let mut out: Vec<ChainEntry> = Vec::new();
-    // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
     let mut hidden: HashSet<String> = HashSet::default();
     let forced: HashSet<String> = linearize(interp, key)
         .iter()
@@ -526,14 +376,21 @@ pub(super) fn class_call_chain(
             &mut out,
         );
     };
-    if let Some(cls) = interp.oo.class_of(key) {
-        for c in cls.mixins.iter().flat_map(|m| linearize(interp, m)) {
+    let mixins = |class: &str| {
+        interp
+            .oo
+            .class_of(class)
+            .map(|c| c.mixins.clone())
+            .unwrap_or_default()
+    };
+    for m in mixins(key) {
+        for c in linearize(interp, &m) {
             push(&c);
         }
     }
     for c in linearize(interp, key) {
-        if let Some(cl) = interp.oo.class_of(&c) {
-            for c2 in cl.mixins.iter().flat_map(|mx| linearize(interp, mx)) {
+        for mx in mixins(&c) {
+            for c2 in linearize(interp, &mx) {
                 push(&c2);
             }
         }
@@ -541,6 +398,9 @@ pub(super) fn class_call_chain(
     }
     out
 }
+
+const WALK_BUILDING_MIXINS: u8 = 2;
+const WALK_KNOWN_STATE: u8 = 4;
 
 fn pub_class_walk(
     interp: &Interp,
@@ -551,57 +411,45 @@ fn pub_class_walk(
     out: &mut Vec<ChainEntry>,
     depth: usize,
 ) {
-    const WALK_TRAVERSED_MIXIN: u8 = 1;
+    const TRAVERSED_MIXIN: u8 = 1;
     if depth > 64 {
         return;
     }
     let Some(cls) = interp.oo.class_of(class) else {
         return;
     };
+    let recurse = |class: &str, flags: u8, out: &mut Vec<ChainEntry>| {
+        pub_class_walk(interp, class, method, public, flags, out, depth + 1)
+    };
     for m in &cls.mixins {
-        pub_class_walk(
-            interp,
-            m,
-            method,
-            public,
-            flags | WALK_TRAVERSED_MIXIN,
-            out,
-            depth + 1,
-        );
+        recurse(m, flags | TRAVERSED_MIXIN, out);
     }
-    let blank = cls.exported_extra.iter().any(|n| n == method);
-    match cls.methods.iter().find(|(n, _)| n == method) {
-        Some((_, def)) if !def.private => {
-            if flags & WALK_KNOWN_STATE == 0 {
-                if !def.exported && public {
-                    return;
-                }
-                flags |= WALK_KNOWN_STATE;
+    let known = flags & WALK_KNOWN_STATE != 0;
+    let def = cls
+        .methods
+        .iter()
+        .find(|(n, _)| n == method)
+        .map(|(_, d)| d)
+        .filter(|d| !d.private);
+    if let Some(def) = def {
+        if !known {
+            if !def.exported && public {
+                return;
             }
-            if (flags & WALK_BUILDING_MIXINS == 0) == (flags & WALK_TRAVERSED_MIXIN == 0) {
-                let cid = interp.oo.lookup_name(class);
-                push_pub_entry(
-                    Owner::Class(cid.expect("walk class interned")),
-                    method,
-                    def.clone(),
-                    Some(Rc::clone(&cls.variables)),
-                    out,
-                );
-            }
+            flags |= WALK_KNOWN_STATE;
         }
-        _ => {
-            if blank && flags & WALK_KNOWN_STATE == 0 {
-                flags |= WALK_KNOWN_STATE;
-            }
+        if (flags & WALK_BUILDING_MIXINS == 0) == (flags & TRAVERSED_MIXIN == 0) {
+            let cid = interp.oo.lookup_name(class).expect("walk class interned");
+            let vars = Some(Rc::clone(&cls.variables));
+            push_pub_entry(Owner::Class(cid), method, def.clone(), vars, out);
         }
+    } else if !known && cls.exported_extra.iter().any(|n| n == method) {
+        flags |= WALK_KNOWN_STATE;
     }
     for sup in &cls.superclasses {
-        pub_class_walk(interp, sup, method, public, flags, out, depth + 1);
+        recurse(sup, flags, out);
     }
 }
-
-const WALK_BUILDING_MIXINS: u8 = 2;
-const WALK_KNOWN_STATE: u8 = 4;
 
 fn push_pub_entry(
     owner: Owner,
@@ -616,9 +464,9 @@ fn push_pub_entry(
     {
         let e = out.remove(pos);
         out.push(e);
-        return;
+    } else {
+        out.push(ChainEntry::new(owner, def, method, vars));
     }
-    out.push(ChainEntry::new(owner, def, method, vars));
 }
 
 fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
@@ -627,12 +475,17 @@ fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
     };
     let self_cls = interp.oo.name_of(obj.class).to_string();
     let obj_blank = obj.exported_extra().iter().any(|n| n == method);
+    let obj_def = obj
+        .methods()
+        .iter()
+        .find(|(n, _)| n == method)
+        .map(|(_, d)| d);
     let mut out: Vec<ChainEntry> = Vec::new();
     for pass in [WALK_BUILDING_MIXINS, 0] {
         let mut flags = pass;
         let mut blocked = false;
-        match obj.methods().iter().find(|(n, _)| n == method) {
-            Some((_, def)) if !def.private => {
+        match obj_def {
+            Some(def) if !def.private => {
                 if obj_blank || def.exported {
                     flags |= WALK_KNOWN_STATE;
                 } else {
@@ -649,15 +502,10 @@ fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
             pub_class_walk(interp, m, method, true, flags | 1, &mut out, 0);
         }
         if !blocked {
-            if let Some((_, def)) = obj.methods().iter().find(|(n, _)| n == method) {
-                if !def.private && (flags & WALK_BUILDING_MIXINS == 0) == (flags & 1 == 0) {
-                    push_pub_entry(
-                        Owner::Object,
-                        method,
-                        def.clone(),
-                        obj.variables_opt().cloned(),
-                        &mut out,
-                    );
+            if let Some(def) = obj_def.filter(|d| !d.private) {
+                if (flags & WALK_BUILDING_MIXINS == 0) == (flags & 1 == 0) {
+                    let vars = obj.variables_opt().cloned();
+                    push_pub_entry(Owner::Object, method, def.clone(), vars, &mut out);
                 }
             }
             pub_class_walk(interp, &self_cls, method, true, flags, &mut out, 0);
@@ -708,13 +556,8 @@ pub(super) fn filter_declarers(
     out
 }
 
-fn chain_item(interp: &Interp, kind: &str, name: &str, e: &ChainEntry) -> Value {
-    call_chain_item(
-        kind,
-        name,
-        owner_word(interp, &e.owner),
-        &call_entry_detail(interp, &e.def),
-    )
+oo_fn_table! {
+    fn chain_item(interp: &Interp, kind: &str, name: &str, e: &ChainEntry) -> Value { call_chain_item(kind, name, owner_word(interp, &e.owner), &call_entry_detail(interp, &e.def)) }
 }
 
 pub(super) fn call_chain_desc(
@@ -741,178 +584,43 @@ pub(super) fn call_chain_desc(
     } else {
         pub_view_chain(interp, key, method)
     };
-    if chain.is_empty() {
-        for e in unrestricted("unknown") {
-            items.push(chain_item(interp, "unknown", "unknown", &e));
-        }
+    let (kind, name, entries) = if chain.is_empty() {
+        ("unknown", "unknown", unrestricted("unknown"))
     } else {
-        for e in &chain {
-            items.push(chain_item(interp, "method", method, e));
-        }
+        ("method", method, chain)
+    };
+    for e in &entries {
+        items.push(chain_item(interp, kind, name, e));
     }
     Value::from_list(&items)
 }
 
-/// Definition of a method looked up on an object's dispatch chain.
-pub(super) fn object_method_def(interp: &Interp, key: &str, method: &str) -> Option<MethodDef> {
-    interp.oo.obj_get(key).and_then(|o| {
-        o.methods()
-            .iter()
-            .find(|(n, _)| n == method)
-            .map(|(_, d)| d.clone())
-    })
-}
-
+// Definition of a method looked up on an object's dispatch chain.
+oo_fn_table! {
+    pub(super) fn object_method_def(interp: &Interp, key: &str, method: &str) -> Option<MethodDef> { interp.oo.obj_get(key).and_then(|o| o.methods().iter().find(|(n, _)| n == method).map(|(_, d)| d.clone())) }
 /// methodtype/definition/forward 的类侧：只查**自有**方法表（含核心 方法——mt8/mt9 的 `core method: "…"` 形依赖此处不跳过 Builtin）。
-pub(super) fn own_class_method_def(
-    interp: &Interp,
-    class_key: &str,
-    method: &str,
-) -> Option<MethodDef> {
-    interp.oo.class_of(class_key).and_then(|cl| {
-        cl.methods
-            .iter()
-            .find(|(n, _)| n == method)
-            .map(|(_, d)| d.clone())
-    })
-}
-
-#[allow(dead_code)]
-pub(super) fn class_method_def(
-    interp: &Interp,
-    class_key: &str,
-    method: &str,
-) -> Option<MethodDef> {
-    for c in linearize(interp, class_key) {
-        if let Some((_, def)) = interp
-            .oo
-            .class_of(&c)
-            .and_then(|cl| cl.methods.iter().find(|(n, _)| n == method))
-        {
-            if !matches!(def.kind, MethodKind::Builtin(_)) {
-                return Some(def.clone());
-            }
-        }
-    }
-    None
-}
-
-fn params_value(params: &[(String, Option<String>)]) -> Value {
-    let params: Vec<Value> = params
-        .iter()
-        .map(|(name, default)| match default {
-            Some(d) => Value::from_list(&[Value::from_str(name), Value::from_str(d)]),
-            None => Value::from_str(name),
-        })
-        .collect();
-    Value::from_list(&params)
-}
-
-fn method_info_result(
-    interp: &Interp,
-    def: Option<MethodDef>,
-    name: &str,
-    methodtype: bool,
-) -> Result<Value> {
-    match def {
-        Some(def) if methodtype => Ok(method_type_value(interp, &def)),
-        Some(def) => Ok(method_def_value(interp, &def)),
-        None => Err(Error::Msg(format!("unknown method \"{name}\""))),
-    }
-}
-
-fn forward_info_result(interp: &Interp, def: Option<MethodDef>, name: &str) -> Result<Value> {
-    match def {
-        Some(def) => Ok(method_forward_words(interp, &def)),
-        None => Err(Error::Msg(format!("unknown method \"{name}\""))),
-    }
-}
-
-pub(super) fn method_def_value(interp: &Interp, def: &MethodDef) -> Value {
-    Value::from_list(&[
-        params_value(&def.params),
-        Value::from_str(interp.oo.name_of(def.body)),
-    ])
-}
-
+    pub(super) fn own_class_method_def(interp: &Interp, class_key: &str, method: &str) -> Option<MethodDef> { interp.oo.class_of(class_key).and_then(|cl| cl.methods.iter().find(|(n, _)| n == method).map(|(_, d)| d.clone())) }
+    pub(super) fn class_method_def(interp: &Interp, class_key: &str, method: &str) -> Option<MethodDef> { linearize(interp, class_key).into_iter().find_map(|c| interp.oo.class_of(&c).and_then(|cl| cl.methods.iter().find(|(n, _)| n == method)).filter(|(_, d)| !matches!(d.kind, MethodKind::Builtin(_))).map(|(_, d)| d.clone())) }
+    fn params_value(params: &[(String, Option<String>)]) -> Value { Value::from_list(&params.iter().map(|(name, default)| match default { Some(d) => Value::from_list(&[Value::from_str(name), Value::from_str(d)]), None => Value::from_str(name) }).collect::<Vec<_>>()) }
+    fn method_info_result(interp: &Interp, def: Option<MethodDef>, name: &str, kind: &str) -> Result<Value> { match def { Some(def) => Ok(match kind { "methodtype" => method_type_value(interp, &def), "forward" => method_forward_words(interp, &def), _ => method_def_value(interp, &def) }), None => Err(Error::Msg(format!("unknown method \"{name}\""))) } }
+    fn member_usage(class_mode: bool) -> &'static str { if class_mode { "className methodName" } else { "objName methodName" } }
+    pub(super) fn method_def_value(interp: &Interp, def: &MethodDef) -> Value { Value::from_list(&[params_value(&def.params), Value::from_str(interp.oo.name_of(def.body))]) }
 /// usage 前缀拼接：`info class` + sub → "info class forward"； `::oo::InfoClass::forward`（自带 sub 尾）→ 原样（di8：不重复）。
-pub(super) fn usage_of(prefix: &str, sub: &str) -> String {
-    if prefix.ends_with(sub) {
-        prefix.to_string()
-    } else {
-        format!("{} {}", prefix, sub)
-    }
-}
-
+    pub(super) fn usage_of(prefix: &str, sub: &str) -> String { if prefix.ends_with(sub) { prefix.to_string() } else { format!("{} {}", prefix, sub) } }
 /// methodtype 的结果值：自有核心方法 = `core method: "<name>"`（mt8/ mt9 oracle 形），其余按 method_def_type。
-pub(super) fn method_type_value(interp: &Interp, def: &MethodDef) -> Value {
-    match method_kind_desc(interp, &def.kind) {
-        Some(s) => Value::from_str(&s),
-        None => Value::from_str(method_def_type(def)),
-    }
+    pub(super) fn method_type_value(interp: &Interp, def: &MethodDef) -> Value { match method_kind_desc(interp, &def.kind) { Some(s) => Value::from_str(&s), None => Value::from_str(method_def_type(def)) } }
+    pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value { if let MethodKind::Forward { cmd, prefix } = &def.kind { Value::from_list(&std::iter::once(Value::from_str(cmd)).chain(prefix.iter().map(|w| Value::from_str(w))).collect::<Vec<_>>()) } else { method_def_value(interp, def) } }
+    pub(super) fn method_def_type(def: &MethodDef) -> &'static str { match def.kind { MethodKind::Tcl | MethodKind::Slot(_) | MethodKind::SlotAccessor { .. } | MethodKind::PropAccessor { .. } => "method", MethodKind::Builtin(_) => "core method", MethodKind::Forward { .. } => "forward" } }
+    pub(super) fn resolve_class_arg(interp: &mut Interp, typed: &str) -> std::result::Result<String, Error> { resolve_object_key(interp, typed).map(str::to_string).ok_or_else(|| does_not_refer!(interp, true, typed)).and_then(|key| if interp.oo.is_class(&key) { Ok(key) } else { let code = ec::lookup_class(typed); Err(oo_error(interp, &code, format!("\"{typed}\" is not a class"))) }) }
 }
 
-pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value {
-    if let MethodKind::Forward { cmd, prefix } = &def.kind {
-        let mut words = vec![Value::from_str(cmd)];
-        words.extend(prefix.iter().map(|w| Value::from_str(w)));
-        return Value::from_list(&words);
-    }
-    method_def_value(interp, def)
+oo_fn_table_g! {
+    fn class_fields[F: FnOnce(&ClassPart) -> Vec<String>](interp: &Interp, key: &str, f: F) -> Vec<String> { interp.oo.class_of(key).map(f).unwrap_or_default() }
+    fn object_fields[F: FnOnce(&OoObject) -> Vec<String>](interp: &Interp, key: &str, f: F) -> Vec<String> { interp.oo.obj_get(key).map(f).unwrap_or_default() }
 }
 
-pub(super) fn method_def_type(def: &MethodDef) -> &'static str {
-    match def.kind {
-        MethodKind::Tcl
-        | MethodKind::Slot(_)
-        | MethodKind::SlotAccessor { .. }
-        | MethodKind::PropAccessor { .. } => "method",
-        MethodKind::Builtin(_) => "core method",
-        MethodKind::Forward { .. } => "forward",
-    }
-}
-
-pub(super) fn resolve_class_arg(
-    interp: &mut Interp,
-    typed: &str,
-) -> std::result::Result<String, Error> {
-    let key = resolve_object_key(interp, typed)
-        .map(str::to_string)
-        .ok_or_else(|| does_not_refer!(interp, true, typed))?;
-    if interp.oo.is_class(&key) {
-        Ok(key)
-    } else {
-        let code = ec::lookup_class(typed);
-        Err(oo_error(
-            interp,
-            &code,
-            format!("\"{typed}\" is not a class"),
-        ))
-    }
-}
-
-fn class_fields<F: FnOnce(&ClassPart) -> Vec<String>>(
-    interp: &Interp,
-    key: &str,
-    f: F,
-) -> Vec<String> {
-    interp.oo.class_of(key).map(f).unwrap_or_default()
-}
-
-fn object_fields<F: FnOnce(&OoObject) -> Vec<String>>(
-    interp: &Interp,
-    key: &str,
-    f: F,
-) -> Vec<String> {
-    interp.oo.obj_get(key).map(f).unwrap_or_default()
-}
-
-fn resolve_typed(interp: &mut Interp, typed: &str, class_mode: bool) -> Result<String> {
-    if class_mode {
-        resolve_class_arg(interp, typed)
-    } else {
-        resolve_object_arg(interp, typed)
-    }
+oo_fn_table! {
+    fn resolve_typed(interp: &mut Interp, typed: &str, class_mode: bool) -> Result<String> { if class_mode { resolve_class_arg(interp, typed) } else { resolve_object_arg(interp, typed) } }
 }
 
 fn object_vars(interp: &Interp, key: &str, pattern: Option<&str>) -> Vec<String> {
@@ -923,14 +631,10 @@ fn object_vars(interp: &Interp, key: &str, pattern: Option<&str>) -> Vec<String>
         .root()
         .keys_with_prefix(&prefix)
         .into_iter()
-        .map(|k| {
-            k[prefix.len()..]
-                .split('(')
-                .next()
-                .unwrap_or("")
-                .to_string()
+        .filter_map(|k| {
+            let base = k[prefix.len()..].split('(').next().unwrap_or("");
+            (!base.is_empty()).then(|| base.to_string())
         })
-        .filter(|n| !n.is_empty())
         .collect();
     if let Some(nsi) = interp.ns.namespaces.get(ns) {
         for v in &nsi.variables {
@@ -953,12 +657,122 @@ fn object_vars(interp: &Interp, key: &str, pattern: Option<&str>) -> Vec<String>
     names
 }
 
-pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value> {
-    info_dispatch(interp, args, prefix, false)
+oo_fn_table! {
+    pub(super) fn info_object(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value> { info_dispatch(interp, args, prefix, false) }
+    pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value> { info_dispatch(interp, args, prefix, true) }
+    fn info_item_list(interp: &Interp, key: &str, class_mode: bool, class_fn: impl FnOnce(&ClassPart) -> Vec<String>, obj_fn: impl FnOnce(&OoObject) -> Vec<String>) -> Value { strs_value(&if class_mode { class_fields(interp, key, class_fn) } else { object_fields(interp, key, obj_fn) }) }
+    fn info_variable_list(interp: &Interp, key: &str, class_mode: bool, private: bool) -> Value { info_item_list(interp, key, class_mode, |c| if private { c.private_variables.clone() } else { (*c.variables).to_vec() }, |o| if private { o.private_variables().to_vec() } else { o.variables_opt().map_or_else(Vec::new, |v| v.to_vec()) }) }
+    fn info_methods_value(interp: &Interp, key: &str, args: &[Value], class_mode: bool) -> Result<Value> { parse_method_flags(args).map(|flags| match flags.scope.as_deref() { Some(sc) => if class_mode { class_methods_scope(interp, key, flags.all, sc) } else { methods_scope(interp, key, flags.all, sc) }, None => if class_mode { class_methods_listing(interp, key, flags.all, flags.private, flags.local_private) } else { methods_listing(interp, key, flags.all, flags.private || flags.local_private) } }) }
+    fn creation_names(interp: &Interp, pred: impl Fn(&str) -> bool) -> Vec<String> { interp.oo.creation_order.iter().filter_map(|&kid| pred(interp.oo.name_of(kid)).then(|| interp.oo.name_of(kid).to_string())).collect() }
 }
 
-pub(super) fn info_class(interp: &mut Interp, args: &[Value], prefix: &str) -> Result<Value> {
-    info_dispatch(interp, args, prefix, true)
+fn info_isa(
+    interp: &mut Interp,
+    prefix: &str,
+    n: usize,
+    sub: &str,
+    args: &[Value],
+) -> Result<Value> {
+    arity_min_check(prefix, sub, n, 5, "category objName ?arg ...?", true)?;
+    const ISA_CATS: &str = "class metaclass mixin object typeof";
+    let cat = args[3].as_str();
+    let Some(category) = resolve_sub(cat, ISA_CATS) else {
+        return Err(Error::Msg(format!(
+            "bad category \"{cat}\": must be {}",
+            render_words_oxford(ISA_CATS)
+        )));
+    };
+    let (min_args, usage) = if matches!(category, "mixin" | "typeof") {
+        (6usize, "objName className")
+    } else {
+        (5usize, "objName")
+    };
+    if n != min_args {
+        return Err(wrong_args(
+            format!("{} {}", usage_of(prefix, sub), category),
+            min_args,
+            n,
+            usage,
+        ));
+    }
+    let Some(key) = resolve_object_key(interp, args[4].as_str()) else {
+        return Ok(Value::from_str("0"));
+    };
+    let key = key.to_string();
+    let result = match category {
+        "class" => interp.oo.is_class(&key),
+        "object" => interp.oo.obj_contains(key.as_str()),
+        "metaclass" => {
+            key == "::oo::class"
+                || interp.oo.is_class(&key)
+                    && linearize(interp, &key).iter().any(|c| c == "::oo::class")
+        }
+        "mixin" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
+            interp
+                .oo
+                .obj_get(&key)
+                .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
+        }),
+        "typeof" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
+            interp
+                .oo
+                .obj_get(&key)
+                .is_some_and(|o| class_hierarchy_contains(interp, interp.oo.name_of(o.class), t))
+        }),
+        _ => false,
+    };
+    Ok(Value::from_bool(result))
+}
+
+fn info_properties(
+    interp: &mut Interp,
+    prefix: &str,
+    n: usize,
+    sub: &str,
+    args: &[Value],
+    class_mode: bool,
+) -> Result<Value> {
+    arity_min_check(
+        prefix,
+        sub,
+        n,
+        4,
+        if class_mode {
+            "className ?-all|-readable|-writable?"
+        } else {
+            "objName ?options...?"
+        },
+        class_mode,
+    )?;
+    let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
+    let (all, writable) = parse_property_flags(&args[4..])?;
+    Ok(strs_value(&if all {
+        if class_mode {
+            all_class_props(interp, &key, writable)
+        } else {
+            all_object_props(interp, &key, writable)
+        }
+    } else {
+        sorted_own_props(interp, &key, writable, class_mode)
+    }))
+}
+
+fn info_constructors(interp: &Interp, key: &str, sub: &str) -> Value {
+    let cls = interp.oo.class_of(key);
+    if sub == "destructor" {
+        cls.and_then(|c| c.destructor.as_ref())
+            .map_or_else(Value::empty, |d| Value::from_str(interp.oo.name_of(d.body)))
+    } else {
+        cls.and_then(|c| c.constructor.as_ref()).map_or_else(
+            || Value::from_list(&[]),
+            |d| {
+                Value::from_list(&[
+                    params_value(&d.params),
+                    Value::from_str(interp.oo.name_of(d.body)),
+                ])
+            },
+        )
+    }
 }
 
 fn info_dispatch(
@@ -982,25 +796,21 @@ fn info_dispatch(
     };
     match sub {
         "namespace" => {
-            arity_eq!(prefix, n, sub, 4, "objName");
-            let key = resolve_object_arg(interp, args[3].as_str())?;
-            Ok(Value::from_str(object_ns_of(interp, &key)))
+            info_obj4!(interp, args, prefix, n, sub, "objName"; key => Value::from_str(object_ns_of(interp, &key)))
         }
         "class" => {
-            arity_range!(prefix, n, sub, 4, 5, "objName ?className?");
+            arity_range_check(prefix, sub, n, 4, 5, "objName ?className?", false)?;
             let key = resolve_object_arg(interp, args[3].as_str())?;
             let cls = object_class_of(interp, &key);
-            if n == 5 {
+            Ok(if n == 5 {
                 let want = resolve_class_arg(interp, args[4].as_str())?;
-                Ok(Value::from_bool(class_hierarchy_contains(
-                    interp, &cls, &want,
-                )))
+                Value::from_bool(class_hierarchy_contains(interp, &cls, &want))
             } else {
-                Ok(Value::from_str(&cls))
-            }
+                Value::from_str(&cls)
+            })
         }
         "vars" => {
-            arity_range!(prefix, n, sub, 4, 5, "objName ?pattern?");
+            arity_range_check(prefix, sub, n, 4, 5, "objName ?pattern?", false)?;
             let key = resolve_object_arg(interp, args[3].as_str())?;
             Ok(strs_value(&object_vars(
                 interp,
@@ -1009,54 +819,18 @@ fn info_dispatch(
             )))
         }
         "methods" => {
-            if class_mode {
-                arity_min!(prefix, n, sub, 4, "className", raw);
-            } else {
-                arity_min!(prefix, n, sub, 4, "objName");
-            }
+            let usage = if class_mode { "className" } else { "objName" };
+            arity_min_check(prefix, sub, n, 4, usage, class_mode)?;
             let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
-            let flags = parse_method_flags(args)?;
-            if let Some(sc) = flags.scope.as_deref() {
-                return Ok(if class_mode {
-                    class_methods_scope(interp, &key, flags.all, sc)
-                } else {
-                    methods_scope(interp, &key, flags.all, sc)
-                });
-            }
-            Ok(if class_mode {
-                class_methods_listing(interp, &key, flags.all, flags.private, flags.local_private)
-            } else {
-                methods_listing(
-                    interp,
-                    &key,
-                    flags.all,
-                    flags.private || flags.local_private,
-                )
-            })
+            info_methods_value(interp, &key, args, class_mode)
         }
         "mixins" | "filters" => {
             let usage = if class_mode { "className" } else { "objName" };
-            arity_eq!(prefix, n, sub, 4, usage);
-            let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
             let mixins = sub == "mixins";
-            let items = if class_mode {
-                class_fields(interp, &key, |c| {
-                    if mixins {
-                        c.mixins.clone()
-                    } else {
-                        c.filters.clone()
-                    }
-                })
-            } else {
-                object_fields(interp, &key, |o| {
-                    if mixins {
-                        o.mixins().to_vec()
-                    } else {
-                        o.filters().to_vec()
-                    }
-                })
-            };
-            Ok(strs_value(&items))
+            info_typed4!(interp, args, prefix, n, sub, class_mode, usage; key =>
+                info_item_list(interp, &key, class_mode,
+                    |c| if mixins { c.mixins.clone() } else { c.filters.clone() },
+                    |o| if mixins { o.mixins().to_vec() } else { o.filters().to_vec() }))
         }
         "variables" => {
             let usage = if class_mode {
@@ -1064,154 +838,34 @@ fn info_dispatch(
             } else {
                 "objName ?-private?"
             };
-            arity_range!(prefix, n, sub, 4, 5, usage);
+            arity_range_check(prefix, sub, n, 4, 5, usage, false)?;
             let private = private_flag(args)?;
             let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
-            let items = if class_mode {
-                class_fields(interp, &key, |c| {
-                    if private {
-                        c.private_variables.clone()
-                    } else {
-                        (*c.variables).to_vec()
-                    }
-                })
-            } else {
-                object_fields(interp, &key, |o| {
-                    if private {
-                        o.private_variables().to_vec()
-                    } else {
-                        o.variables_opt().map(|v| v.to_vec()).unwrap_or_default()
-                    }
-                })
-            };
-            Ok(strs_value(&items))
+            Ok(info_variable_list(interp, &key, class_mode, private))
         }
-        "properties" => {
-            if class_mode {
-                arity_min!(
-                    prefix,
-                    n,
-                    sub,
-                    4,
-                    "className ?-all|-readable|-writable?",
-                    raw
-                );
-            } else {
-                arity_min!(prefix, n, sub, 4, "objName ?options...?");
-            }
-            let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
-            let (all, writable) = parse_property_flags(&args[4..])?;
-            let out = if all {
-                if class_mode {
-                    all_class_props(interp, &key, writable)
-                } else {
-                    all_object_props(interp, key.as_str(), writable)
-                }
-            } else {
-                sorted_own_props(interp, &key, writable, class_mode)
-            };
-            Ok(strs_value(&out))
-        }
-        "creationid" => {
-            arity_eq!(prefix, n, sub, 4, "objName");
-            let key = resolve_object_arg(interp, args[3].as_str())?;
-            Ok(Value::from_str(&object_epoch(interp, &key).to_string()))
-        }
-        "isa" => {
-            arity_min!(prefix, n, sub, 5, "category objName ?arg ...?", raw);
-            const ISA_CATS: &str = "class metaclass mixin object typeof";
-            let cat = args[3].as_str();
-            let Some(category) = resolve_sub(cat, ISA_CATS) else {
-                let msg = format!(
-                    "bad category \"{cat}\": must be {}",
-                    render_words_oxford(ISA_CATS)
-                );
-                return Err(Error::Msg(msg));
-            };
-            let (min_args, usage) = match category {
-                "mixin" | "typeof" => (6usize, "objName className"),
-                _ => (5usize, "objName"),
-            };
-            if n != min_args {
-                let name = format!("{} {}", usage_of(prefix, sub), category);
-                return Err(wrong_args(name, min_args, n, usage));
-            }
-            let Some(key) = resolve_object_key(interp, args[4].as_str()) else {
-                return Ok(Value::from_str("0"));
-            };
-            let key = key.to_string();
-            let result = match category {
-                "class" => interp.oo.is_class(&key),
-                "object" => interp.oo.obj_contains(key.as_str()),
-                "metaclass" => {
-                    key == "::oo::class"
-                        || interp.oo.is_class(&key)
-                            && linearize(interp, &key).iter().any(|c| c == "::oo::class")
-                }
-                "mixin" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-                    interp
-                        .oo
-                        .obj_get(&key)
-                        .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
-                }),
-                "typeof" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-                    interp.oo.obj_get(&key).is_some_and(|o| {
-                        class_hierarchy_contains(interp, interp.oo.name_of(o.class), t)
-                    })
-                }),
-                _ => false,
-            };
-            Ok(Value::from_bool(result))
-        }
-        "superclasses" => {
-            arity_eq!(prefix, n, sub, 4, "className");
-            let key = resolve_class_arg(interp, args[3].as_str())?;
-            let supers = class_fields(interp, &key, |c| c.superclasses.clone());
-            Ok(strs_value(&supers))
-        }
-        "subclasses" => {
-            arity_range!(prefix, n, sub, 4, 5, "className ?pattern?", raw);
-            let key = resolve_class_arg(interp, args[3].as_str())?;
+        "properties" => info_properties(interp, prefix, n, sub, args, class_mode),
+        "creationid" => info_obj4!(interp, args, prefix, n, sub, "objName"; key =>
+            Value::from_str(&object_epoch(interp, &key).to_string())),
+        "isa" => info_isa(interp, prefix, n, sub, args),
+        "superclasses" => info_class4!(interp, args, prefix, n, sub, "className"; key =>
+            strs_value(&class_fields(interp, &key, |c| c.superclasses.clone()))),
+        "subclasses" => info_class_range!(interp, args, prefix, n, sub, 5, "className ?pattern?";
+        key => strs_value(&creation_names(interp, |kname| {
             let pattern = args.get(4).map(Value::as_str);
-            let out: Vec<String> = interp
-                .oo
-                .creation_order
-                .iter()
-                .filter_map(|&kid| {
-                    let kname = interp.oo.name_of(kid);
-                    if kname == key.as_str()
-                        || pattern.is_some_and(|p| !crate::interp::util::glob_match(p, kname))
-                    {
-                        return None;
-                    }
-                    let c = interp.oo.class_of(kname)?;
-                    (c.superclasses.iter().any(|s| s == &key) || c.mixins.iter().any(|m| m == &key))
-                        .then(|| kname.to_string())
+            kname != key.as_str()
+                && !pattern.is_some_and(|p| !crate::interp::util::glob_match(p, kname))
+                && interp.oo.class_of(kname).is_some_and(|c| {
+                    c.superclasses.iter().any(|s| s == &key) || c.mixins.iter().any(|m| m == &key)
                 })
-                .collect();
-            Ok(strs_value(&out))
-        }
-        "instances" => {
-            raw_arity_eq!(prefix, n, sub, 4, "className");
-            let key = resolve_class_arg(interp, args[3].as_str())?;
+        }))),
+        "instances" => info_class4_raw!(interp, args, prefix, n, sub, "className"; key => {
             let key_id = interp.oo.intern_name(&key);
-            let out: Vec<String> = interp
-                .oo
-                .creation_order
-                .iter()
-                .filter_map(|&kid| {
-                    let kname = interp.oo.name_of(kid);
-                    interp
-                        .oo
-                        .obj_get(kname)
-                        .is_some_and(|o| o.class == key_id || o.mixins().iter().any(|m| *m == key))
-                        .then(|| kname.to_string())
-                })
-                .collect();
-            Ok(strs_value(&out))
-        }
+            strs_value(&creation_names(interp, |kname| {
+                interp.oo.obj_get(kname).is_some_and(|o| o.class == key_id || o.mixins().iter().any(|m| *m == key))
+            }))
+        }),
         "definitionnamespace" => {
-            arity_range!(prefix, n, sub, 4, 5, "className ?kind?");
+            arity_range_check(prefix, sub, n, 4, 5, "className ?kind?", false)?;
             let key = resolve_class_arg(interp, args[3].as_str())?;
             let kind = if n == 5 {
                 resolve_kind_arg(interp, args[4].as_str())?
@@ -1228,39 +882,16 @@ fn info_dispatch(
             Ok(ns.map_or_else(Value::empty, |s| Value::from_str(&s)))
         }
         "constructor" | "destructor" => {
-            arity_eq!(prefix, n, sub, 4, "className");
-            let key = resolve_class_arg(interp, args[3].as_str())?;
-            let cls = interp.oo.class_of(&key);
-            if sub == "destructor" {
-                return Ok(cls
-                    .and_then(|c| c.destructor.as_ref())
-                    .map_or_else(Value::empty, |d| Value::from_str(interp.oo.name_of(d.body))));
-            }
-            Ok(match cls.and_then(|c| c.constructor.as_ref()) {
-                Some(d) => Value::from_list(&[
-                    params_value(&d.params),
-                    Value::from_str(interp.oo.name_of(d.body)),
-                ]),
-                None => Value::from_list(&[]),
-            })
+            info_class4!(interp, args, prefix, n, sub, "className"; key =>
+            info_constructors(interp, &key, sub))
         }
         "call" => {
-            let usage = if class_mode {
-                "className methodName"
-            } else {
-                "objName methodName"
-            };
-            arity_eq!(prefix, n, sub, 5, 3, usage);
+            arity_eq(prefix, sub, n, 5, 3, member_usage(class_mode))?;
             let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
             Ok(call_chain_desc(interp, &key, args[4].as_str(), class_mode))
         }
-        "methodtype" | "definition" => {
-            let usage = if class_mode {
-                "className methodName"
-            } else {
-                "objName methodName"
-            };
-            arity_eq!(prefix, n, sub, 5, usage);
+        "methodtype" | "definition" | "forward" => {
+            arity_eq(prefix, sub, n, 5, 5, member_usage(class_mode))?;
             let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
             let name = args[4].as_str();
             let def = if class_mode {
@@ -1268,23 +899,7 @@ fn info_dispatch(
             } else {
                 object_method_def(interp, &key, name)
             };
-            method_info_result(interp, def, name, sub == "methodtype")
-        }
-        "forward" => {
-            let usage = if class_mode {
-                "className methodName"
-            } else {
-                "objName methodName"
-            };
-            arity_eq!(prefix, n, sub, 5, usage);
-            let key = resolve_typed(interp, args[3].as_str(), class_mode)?;
-            let name = args[4].as_str();
-            let def = if class_mode {
-                own_class_method_def(interp, &key, name)
-            } else {
-                object_method_def(interp, &key, name)
-            };
-            forward_info_result(interp, def, name)
+            method_info_result(interp, def, name, sub)
         }
         _ => Err(unknown_sub_error(word, subs)),
     }

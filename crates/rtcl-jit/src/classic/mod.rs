@@ -8,8 +8,32 @@ use crate::pass::EmitConfig;
 use rtcl_ir::ByteCode;
 use std::rc::Rc;
 
-/// 池 key 三元组（interp 指针, proc 体 Rc 指针, epoch）。
+/// 池 key 四元组（interp 指针, proc 体 Rc 指针, epoch, serial）。
 pub(crate) type PoolKey = (usize, usize, u64, u64);
+
+pub(crate) fn code_key(bc: &Rc<ByteCode>) -> (usize, u64, u64) {
+    (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial)
+}
+
+pub(crate) fn pool_key(interp: &rtcl_core::Interp, bc: &Rc<ByteCode>) -> PoolKey {
+    let (body, epoch, serial) = code_key(bc);
+    (
+        interp as *const rtcl_core::Interp as usize,
+        body,
+        epoch,
+        serial,
+    )
+}
+
+pub(crate) fn take_pooled<T>(
+    pool: &std::cell::RefCell<Vec<T>>,
+    key: PoolKey,
+    key_of: impl Fn(&T) -> PoolKey,
+) -> Option<T> {
+    let mut p = pool.borrow_mut();
+    let pos = p.iter().position(|e| key_of(e) == key)?;
+    Some(p.remove(pos))
+}
 
 thread_local! {
     /// proc 体的发射产物缓存（M4「定义即编译」的雏形）：key =

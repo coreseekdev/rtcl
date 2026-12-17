@@ -7,7 +7,7 @@
 use crate::abi;
 use crate::emit::Unsupported;
 use crate::ir::{Backedge, BodyKind, FailInfo, FailKind, VarSlot, L1, L2};
-use crate::pass::{classify, stack_effect, Flow};
+use crate::pass::{classify, stack_effect_code, Flow};
 use rtcl_ir::bytecode::ByteCode;
 use rtcl_ir::opcode::OpCode;
 use rustc_hash::FxHashMap;
@@ -67,26 +67,26 @@ pub fn rewrite_slots(l1: &mut L1, code: &ByteCode) {
                 OpCode::StoreLocal(s) => rewritten.push(OpCode::StoreVar(pseudo(s))),
                 OpCode::IncrLocal(s, n) => rewritten.push(OpCode::IncrVar(pseudo(s), n)),
                 OpCode::LappendLocal(s) => rewritten.push(OpCode::LappendVar(pseudo(s))),
-                OpCode::AddSlotSlot(a, b) => {
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(b))));
-                    rewritten.push(OpCode::Add);
-                }
-                OpCode::AddSlotImm(a, k) => {
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
-                    rewritten.push(OpCode::PushInt(k));
-                    rewritten.push(OpCode::Add);
-                }
-                OpCode::CmpSlotSlot(a, b, cc) => {
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(b))));
-                    rewritten.push(cmp_op(cc));
-                }
-                OpCode::CmpSlotImm(a, k, cc) => {
-                    rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
-                    rewritten.push(OpCode::PushInt(k));
-                    rewritten.push(cmp_op(cc));
-                }
+                OpCode::AddSlotSlot(a, b) => rewritten.extend([
+                    OpCode::LoadVar(pseudo(u32::from(a))),
+                    OpCode::LoadVar(pseudo(u32::from(b))),
+                    OpCode::Add,
+                ]),
+                OpCode::AddSlotImm(a, k) => rewritten.extend([
+                    OpCode::LoadVar(pseudo(u32::from(a))),
+                    OpCode::PushInt(k),
+                    OpCode::Add,
+                ]),
+                OpCode::CmpSlotSlot(a, b, cc) => rewritten.extend([
+                    OpCode::LoadVar(pseudo(u32::from(a))),
+                    OpCode::LoadVar(pseudo(u32::from(b))),
+                    cmp_op(cc),
+                ]),
+                OpCode::CmpSlotImm(a, k, cc) => rewritten.extend([
+                    OpCode::LoadVar(pseudo(u32::from(a))),
+                    OpCode::PushInt(k),
+                    cmp_op(cc),
+                ]),
                 other => rewritten.push(other),
             }
             // lane 字段随 op 丢弃——重写后的规范窗口由 plan_guards 的
@@ -185,23 +185,22 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
                 .get(from..to)
                 .is_some_and(|sl| sl.iter().any(|(k, _)| *k == 2))
         };
-        let esc: Option<u32> = match loops.last() {
-            Some(&(_, _, blen, _)) if !next_in(blen, bodies.len()) => None,
-            Some(&(_, _, blen, _)) => {
-                let mut upper = blen;
-                let mut target = crate::ir::ESC_UNIT;
-                for &(cont, _brk, eblen, _owner) in loops.iter().rev().skip(1) {
-                    if next_in(eblen, upper.min(bodies.len())) {
-                        upper = eblen;
-                        continue;
-                    }
+        let esc: Option<u32> = loops.last().and_then(|&(_, _, blen, _)| {
+            if !next_in(blen, bodies.len()) {
+                return None;
+            }
+            let mut upper = blen;
+            let mut target = crate::ir::ESC_UNIT;
+            for &(cont, _brk, eblen, _owner) in loops.iter().rev().skip(1) {
+                if next_in(eblen, upper.min(bodies.len())) {
+                    upper = eblen;
+                } else {
                     target = cont;
                     break;
                 }
-                Some(target)
             }
-            None => None,
-        };
+            Some(target)
+        });
         let id = fails.len() as u32;
         fails.push(FailInfo {
             pc: pc as u32,
@@ -217,17 +216,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
     for (pc, a) in l1.ops.iter().enumerate() {
         let op = &a.op;
         depth_at[pc] = depth;
-        let (pops, pushes) = match op {
-            // ngroups 由 info 表决定（stack_effect 无 ByteCode 访问）。
-            OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info)
-                    .map(|f| f.groups.len() as u32)
-                    .unwrap_or(0),
-                0,
-            ),
-            OpCode::ForeachEnd => (0, 1),
-            other => stack_effect(other),
-        };
+        let (pops, pushes) = stack_effect_code(code, op);
         let base = depth.saturating_sub(pops);
 
         // 读写槽。
@@ -307,22 +296,16 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             };
         }
         let (op_idx, _) = rtcl_ir::opspec::decompose(op);
-        let fail = if op_idx == 9 {
-            Some(snap!(true, FailKind::Cold))
-        } else if matches!(op_idx, 10 | 11 | 17) {
-            Some(snap!(false, FailKind::Cold))
-        } else if matches!(op_idx, 29..=30 | 33..=34 | 42..=43 | 45 | 65..=86) {
-            Some(snap!(false, FailKind::Cold))
-        } else if matches!(op_idx, 96 | 98) {
-            Some(snap!(false, FailKind::Call))
-        } else if op_idx == 102 {
-            Some(snap!(true, FailKind::EvalScript))
-        } else if matches!(op_idx, 103 | 141) {
-            Some(snap!(false, FailKind::EvalExpr))
-        } else if matches!(op_idx, 37 | 38) && loops.last().is_none() {
-            Some(snap!(false, FailKind::Cold))
-        } else {
-            None
+        let fail = match op_idx {
+            9 => Some(snap!(true, FailKind::Cold)),
+            10 | 11 | 17 | 29..=30 | 33..=34 | 42..=43 | 45 | 65..=86 => {
+                Some(snap!(false, FailKind::Cold))
+            }
+            96 | 98 => Some(snap!(false, FailKind::Call)),
+            102 => Some(snap!(true, FailKind::EvalScript)),
+            103 | 141 => Some(snap!(false, FailKind::EvalExpr)),
+            37 | 38 if loops.last().is_none() => Some(snap!(false, FailKind::Cold)),
+            _ => None,
         };
         fail_of.push(fail);
 
@@ -460,21 +443,20 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         let after = after_at[pc];
         let is_bc = matches!(l1.ops[pc].op, OpCode::Break | OpCode::Continue);
         for &t in e {
-            let Some(tu) = (t as usize).checked_sub(0).filter(|x| *x < n) else {
+            let tu = t as usize;
+            if tu >= n {
                 continue;
-            };
+            }
             let target_d = depth_at[tu];
             if target_d == after || (is_bc && target_d < after) {
                 continue;
             }
             if target_d > after {
                 let mut absorb = target_d - after;
-                let mut q = tu;
-                while absorb > 0 && q < n {
-                    if matches!(l1.ops[q].op, OpCode::Pop) {
-                        absorb -= 1;
-                        q += 1;
-                    } else {
+                let q = (tu..n).take_while(|&q| matches!(l1.ops[q].op, OpCode::Pop));
+                for _ in q {
+                    absorb = absorb.saturating_sub(1);
+                    if absorb == 0 {
                         break;
                     }
                 }

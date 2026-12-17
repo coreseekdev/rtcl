@@ -1,0 +1,14 @@
+run	menu .m; .m add command -label A
+call	popup_eq	-
+run	tk_popup .m 40 60
+call	popup_eq	.m	40	60
+run	.m unpost
+call	popup_eq	-
+run	.m post 10 20
+call	popup_eq	.m	10	20
+# Bare post drops the menubar cascade and supersedes the point.
+run	.m post
+call	open_menu_eq	.m
+call	popup_eq	-
+run	.m unpost
+call	open_menu_eq	-

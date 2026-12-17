@@ -105,67 +105,51 @@ impl FnFeatures {
         };
 
         let bare_self = proc_name.map(|n| n.trim_start_matches("::"));
-
         for (pc, op) in ops.iter().enumerate() {
             let (op_idx, _) = rtcl_ir::opspec::decompose(op);
             match op_idx {
-                // Metadata / zero-cost structural markers.
                 31 | 32 | 48 | 106..=109 | 135..=140 => continue,
-                // Pure Wasm inline fast-lane ops (including local-slot forms).
                 0..=14 | 17..=20 | 37..=39 | 42..=43 | 65 | 69..=75 | 78..=86 | 143 => {
                     f.total_ops += 1;
                     f.inline_fast_ops += 1;
                 }
-                // Control-flow jumps: detect backward edges (loops).
                 28..=30 => {
                     f.total_ops += 1;
                     f.inline_fast_ops += 1;
                     let target = match op {
                         OpCode::Jump(t) | OpCode::JumpTrue(t) | OpCode::JumpFalse(t) => *t,
-                        _ => unreachable!(),
+                        _ => 0,
                     };
                     if (target as usize) <= pc {
                         f.backedge_count += 1;
                     }
                 }
-                // Static or dynamic command calls: inspect whether target is
-                // self or co-located inside the same Wasm module/app.
                 96 | 98 => {
                     f.total_ops += 1;
                     f.call_ops += 1;
-                    let callee = callee_name_at(ops, pc, &unfused);
-                    let is_self = match (bare_self, callee) {
-                        (Some(s), Some(c)) => c.trim_start_matches("::") == s,
-                        _ => false,
-                    };
+                    let callee =
+                        callee_name_at(ops, pc, &unfused).map(|c| c.trim_start_matches("::"));
+                    let is_self = callee.is_some() && callee == bare_self;
                     if is_self {
                         f.self_recursive = true;
                         f.intra_module_calls += 1;
-                    } else if let Some(c) = callee {
-                        let cb = c.trim_start_matches("::");
-                        if intra_targets
+                    } else if callee.is_some_and(|c| {
+                        intra_targets
                             .iter()
-                            .any(|t| t.trim_start_matches("::") == cb)
-                        {
-                            f.intra_module_calls += 1;
-                        } else {
-                            f.host_fallback_ops += 1;
-                        }
+                            .any(|t| t.trim_start_matches("::") == c)
+                    }) {
+                        f.intra_module_calls += 1;
                     } else {
                         f.host_fallback_ops += 1;
                     }
                 }
-                // Ops that always cross the Wasm→host boundary.
                 _ => {
                     f.total_ops += 1;
                     f.host_fallback_ops += 1;
                 }
             }
         }
-
         f.has_loop = f.backedge_count > 0;
-        // Conservative module size estimate (~480B header/imports + ~28B/op)
-        // when actual emitted byte length is not yet known.
         f.wasm_bytes = actual_wasm_bytes.unwrap_or_else(|| 480 + f.total_ops.saturating_mul(28));
         f
     }
@@ -198,9 +182,7 @@ fn callee_name_at<'a>(ops: &[OpCode], call_pc: usize, code: &'a ByteCode) -> Opt
     // constant/local arguments (covers common `fib [expr {$n - 1}]` and
     // `helper $a $b` patterns).
     let mut depth_needed = argc as i32;
-    let mut i = call_pc;
-    while i > 0 {
-        i -= 1;
+    for i in (0..call_pc).rev() {
         let (pops, pushes) = op_stack_effect(&ops[i]);
         depth_needed -= pushes as i32;
         if depth_needed == 0 {
@@ -329,12 +311,11 @@ impl RuntimeProfile {
         self.host_bounces = self.host_bounces.saturating_add(u64::from(host_bounces));
         if backedges > 0 {
             let sample = u64::from(backedges) << 4;
-            if self.iters_ema_x16 == 0 {
-                self.iters_ema_x16 = sample;
+            self.iters_ema_x16 = if self.iters_ema_x16 == 0 {
+                sample
             } else {
-                // EMA alpha = 1/4: new = (3 * old + sample) / 4
-                self.iters_ema_x16 = (self.iters_ema_x16 * 3 + sample) >> 2;
-            }
+                (self.iters_ema_x16 * 3 + sample) >> 2
+            };
         }
         self.last_tier = Some(ExecTier::CallWasm);
     }
@@ -433,15 +414,14 @@ impl CostOracle {
         };
 
         // 1. Interpreter per-call cost inside rtcl.wasm.
-        let interp_body = est_iters.saturating_mul(
-            u64::from(features.total_ops)
-                .saturating_mul(w.interp_op)
-                .saturating_add(
-                    u64::from(features.host_fallback_ops + features.intra_module_calls)
-                        .saturating_mul(w.interp_host_call),
-                ),
+        let host_ops = u64::from(features.host_fallback_ops + features.intra_module_calls);
+        let interp_cost = w.interp_entry.saturating_add(
+            est_iters.saturating_mul(
+                u64::from(features.total_ops)
+                    .saturating_mul(w.interp_op)
+                    .saturating_add(host_ops.saturating_mul(w.interp_host_call)),
+            ),
         );
-        let interp_cost = w.interp_entry.saturating_add(interp_body);
 
         // 2. Compiled Wasm per-call cost (incorporating observed guard fallbacks).
         let wasm_entry = if features.fast_eligible {
@@ -456,18 +436,16 @@ impl CostOracle {
             .saturating_mul(est_iters)
             .saturating_add(observed_guard_extra);
 
-        let wasm_body = est_iters
-            .saturating_mul(
-                u64::from(features.inline_fast_ops)
-                    .saturating_mul(w.wasm_inline_op)
-                    .saturating_add(
-                        u64::from(features.intra_module_calls).saturating_mul(w.wasm_direct_call),
-                    ),
-            )
+        let inline_cost = u64::from(features.inline_fast_ops)
+            .saturating_mul(w.wasm_inline_op)
+            .saturating_add(
+                u64::from(features.intra_module_calls).saturating_mul(w.wasm_direct_call),
+            );
+        let wasm_cost = wasm_entry
+            .saturating_add(est_iters.saturating_mul(inline_cost))
             .saturating_add(
                 effective_host_ops.saturating_mul(w.wasm_to_host_bounce + w.interp_host_call),
             );
-        let wasm_cost = wasm_entry.saturating_add(wasm_body);
 
         let compile_cost = self.compile_cost(features.wasm_bytes);
         let saving_per_call = (interp_cost as i64).saturating_sub(wasm_cost as i64);

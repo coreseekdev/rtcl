@@ -5,17 +5,16 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
 use crate::value::Value;
 
+use super::fpmath::row_fns;
+
 // ---------- cd ----------
 
 #[cfg(feature = "file")]
 pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let dir = match args.len() {
-        1 => {
-            // cd with no args → go to HOME
-            std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .unwrap_or_else(|_| ".".to_string())
-        }
+        1 => std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".to_string()),
         2 => args[1].as_str().to_string(),
         _ => {
             return Err(Error::wrong_args_with_usage(
@@ -26,8 +25,6 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ))
         }
     };
-    // Virtual zipfs cwd: an explicit //zipfs: path, or any relative path
-    // while cwd is already inside zipfs.
     let zip_target = if dir.starts_with("//zipfs:") {
         Some(crate::zipfs::normalize_zipfs_path(&dir))
     } else if !dir.starts_with('/') {
@@ -71,16 +68,9 @@ pub fn cmd_cd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ---------- pwd ----------
 
-#[cfg(feature = "file")]
-pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // tclCmdAH.c Tcl_PwdObjCmd：WrongNumArgs(..., NULL)——空 usage 词。
-    if args.len() != 1 {
-        return Err(wa(args.len(), "pwd", 1, ""));
-    }
-    if let Some(z) = &interp.zip_cwd {
-        return Ok(Value::from_str(z));
-    }
-    Ok(Value::from_str(&interp.host.host_fs.pwd()))
+row_fns! {
+    #[cfg(feature = "file")]
+    pub fn cmd_pwd(interp: &mut Interp, args: &[Value]) -> Result<Value> { if args.len() != 1 { Err(wa(args.len(), "pwd", 1, "")) } else { Ok(Value::from_str(&interp.zip_cwd.clone().unwrap_or_else(|| interp.host.host_fs.pwd()))) } }
 }
 
 // ---------- sleep ----------
@@ -97,9 +87,6 @@ pub fn cmd_sleep(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if secs < 0.0 {
         bail!("sleep time must be non-negative");
     }
-    // `Duration::from_secs_f64` panics on NaN / Inf / overflow (`sleep
-    // inf`, `sleep 1e30`); no Duration expresses them, so like any other
-    // bad argument they are an error.
     let dur = std::time::Duration::try_from_secs_f64(secs)
         .map_err(|_| err!("sleep time is out of range: \"{}\"", secs_str))?;
     std::thread::sleep(dur);
@@ -110,26 +97,15 @@ pub fn cmd_sleep(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(feature = "file")]
 pub fn cmd_readdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(crate::interp::usage::wrong_args("readdir", 2, args.len()));
-    }
-    let (nocomplain, dir) = if args.len() == 3 {
-        if args[1].as_str() != "-nocomplain" {
-            return Err(crate::interp::usage::wrong_args("readdir", 2, args.len()));
-        }
-        (true, args[2].as_str())
-    } else {
-        (false, args[1].as_str())
+    let (nocomplain, dir) = match args {
+        [_, dir] => (false, dir.as_str()),
+        [_, opt, dir] if opt.as_str() == "-nocomplain" => (true, dir.as_str()),
+        _ => return Err(crate::interp::usage::wrong_args("readdir", 2, args.len())),
     };
-
     let mut names: Vec<Value> = match interp.host.host_fs.list_dir(dir) {
         Ok(rd) => rd.into_iter().map(|s| Value::from_str(&s)).collect(),
-        Err(e) => {
-            if nocomplain {
-                return Ok(Value::from_str(""));
-            }
-            bail!(Io, "couldn't read directory \"{}\": {}", dir, e);
-        }
+        Err(_) if nocomplain => return Ok(Value::from_str("")),
+        Err(e) => bail!(Io, "couldn't read directory \"{}\": {}", dir, e),
     };
     names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     Ok(Value::from_list(&names))
@@ -148,10 +124,9 @@ pub fn cmd_kill(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     kill_process(parse_pid(pid_str)?, signal)
 }
 
-#[cfg(any(feature = "signal", feature = "exec"))]
-fn parse_pid(s: &str) -> Result<u32> {
-    s.parse::<u32>()
-        .map_err(|_| err!("expected integer but got \"{}\"", s))
+row_fns! {
+    #[cfg(any(feature = "signal", feature = "exec"))]
+    fn parse_pid(s: &str) -> Result<u32> { s.parse::<u32>().map_err(|_| err!("expected integer but got \"{}\"", s)) }
 }
 
 #[cfg(all(feature = "signal", unix))]
@@ -164,9 +139,7 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
         "SIGUSR1" | "USR1" | "10" => "10",
         "SIGUSR2" | "USR2" | "12" => "12",
         "0" => "0",
-        other => {
-            bail!("unknown signal \"{}\"", other);
-        }
+        other => bail!("unknown signal \"{}\"", other),
     };
     let output = std::process::Command::new("kill")
         .args([&format!("-{}", sig_num), &pid.to_string()])
@@ -182,33 +155,31 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
 #[cfg(all(feature = "signal", not(unix)))]
 fn kill_process(pid: u32, signal: &str) -> Result<Value> {
     // On Windows, only SIGTERM (TerminateProcess) is meaningful
+    let pid_s = pid.to_string();
+    let io_err = |e: std::io::Error| Error::runtime(format!("kill: {e}"), ErrorCode::Io);
     match signal.to_uppercase().as_str() {
         "SIGTERM" | "TERM" | "15" | "SIGKILL" | "KILL" | "9" => {
-            // Use taskkill on Windows
-            let output = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/F"])
+            let out = std::process::Command::new("taskkill")
+                .args(["/PID", &pid_s, "/F"])
                 .output()
-                .map_err(|e| Error::runtime(format!("kill: {}", e), ErrorCode::Io))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                bail!(Io, "kill: {}", stderr.trim());
+                .map_err(io_err)?;
+            if !out.status.success() {
+                bail!(Io, "kill: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
             Ok(Value::empty())
         }
         "0" => {
-            // Test if process exists
-            let output = std::process::Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/NH"])
                 .output()
-                .map_err(|e| Error::runtime(format!("kill: {}", e), ErrorCode::Io))?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.contains(&pid.to_string()) {
+                .map_err(io_err)?;
+            if String::from_utf8_lossy(&out.stdout).contains(&pid_s) {
                 Ok(Value::empty())
             } else {
                 Err(err!(@s Io, "kill: no such process".to_string()))
             }
         }
-        other => Err(err!("signal \"{}\" not supported on this platform", other)),
+        other => Err(err!("signal \"{other}\" not supported on this platform")),
     }
 }
 
@@ -216,7 +187,6 @@ fn kill_process(pid: u32, signal: &str) -> Result<Value> {
 
 #[cfg(feature = "exec")]
 pub fn cmd_wait(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // wait ?-nohang? ?pid?
     if args.len() > 3 {
         return Err(crate::interp::usage::wrong_args("wait", 1, args.len()));
     }
@@ -238,11 +208,8 @@ pub fn cmd_wait(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 #[cfg(all(feature = "exec", unix))]
 fn report_child(pid: u32, status: std::process::ExitStatus) -> Value {
     super::exec_cmd::process_record_exit(pid, super::exec_cmd::exit_kind(&status));
-    Value::from_str(&format!(
-        "{} CHILDSTATUS {}",
-        pid,
-        super::exec_cmd::raw_status(status)
-    ))
+    let raw = super::exec_cmd::raw_status(status);
+    Value::from_str(&format!("{pid} CHILDSTATUS {raw}"))
 }
 
 /// `wait ?-nohang? pid` on a child this interpreter started (`exec … &`).
@@ -264,12 +231,13 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
         .position(|c| c.id() == pid)
     {
         if nohang {
-            return match interp.background_children[idx].try_wait() {
+            let r = interp.background_children[idx].try_wait();
+            return match r {
                 Ok(Some(status)) => {
                     interp.background_children.remove(idx);
                     Ok(report_child(pid, status))
                 }
-                Ok(None) => Ok(Value::from_str(&format!("{} NONE 0", pid))),
+                Ok(None) => Ok(Value::from_str(&format!("{pid} NONE 0"))),
                 Err(e) => Err(err!(Io, "wait: {}", e)),
             };
         }
@@ -284,17 +252,12 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
         .args(["-0", &pid.to_string()])
         .output()
         .map_err(|e| err!(Io, "wait: {}", e))?;
-    Ok(Value::from_str(&format!("{} NONE 0", pid)))
+    Ok(Value::from_str(&format!("{pid} NONE 0")))
 }
 
-#[cfg(all(feature = "exec", not(unix)))]
-fn wait_process(pid: u32, _nohang: bool) -> Result<Value> {
-    // On Windows, waitpid is not directly available.
-    // Return a stub result — proper implementation would need WaitForSingleObject.
-    Err(err!(
-        "wait is not fully supported on this platform for pid {}",
-        pid
-    ))
+row_fns! {
+    #[cfg(all(feature = "exec", not(unix)))]
+    fn wait_process(pid: u32, _nohang: bool) -> Result<Value> { Err(err!("wait is not fully supported on this platform for pid {pid}")) }
 }
 
 #[cfg(test)]
@@ -305,30 +268,21 @@ mod tests {
 
     const CASES: &str = include_str!("data/os_cases.txt");
     case_tests!(CASES,
-    test_pwd_returns_directory => "test_pwd_returns_directory",
-    test_readdir_current => "test_readdir_current",
-    test_readdir_nocomplain => "test_readdir_nocomplain",
-    test_readdir_error => "test_readdir_error",
-    #[cfg(feature = "exec")]
-    test_wait_no_args => "test_wait_no_args",
-    #[cfg(feature = "exec")]
-    test_wait_nohang_no_args => "test_wait_nohang_no_args",
-    #[cfg(feature = "signal")]
-    test_sleep_zero => "test_sleep_zero",
-    #[cfg(feature = "signal")]
-    test_sleep_fractional => "test_sleep_fractional",
+        test_pwd_returns_directory => "test_pwd_returns_directory", test_readdir_current => "test_readdir_current",
+        test_readdir_nocomplain => "test_readdir_nocomplain", test_readdir_error => "test_readdir_error",
+        #[cfg(feature = "exec")] test_wait_no_args => "test_wait_no_args",
+        #[cfg(feature = "exec")] test_wait_nohang_no_args => "test_wait_nohang_no_args",
+        #[cfg(feature = "signal")] test_sleep_zero => "test_sleep_zero",
+        #[cfg(feature = "signal")] test_sleep_fractional => "test_sleep_fractional",
     );
 
     #[test]
     fn test_cd_pwd_roundtrip() {
         let mut i = Interp::new();
-        let orig = i.eval("pwd").unwrap().as_str().to_string();
         let temp = std::env::temp_dir().to_string_lossy().to_string();
         i.set_var("_tmpdir", Value::from_str(&temp)).unwrap();
-        i.eval("cd $_tmpdir").unwrap();
-        assert!(!i.eval("pwd").unwrap().as_str().is_empty());
-        i.set_var("_origdir", Value::from_str(&orig)).unwrap();
-        i.eval("cd $_origdir").unwrap();
+        let script = "set orig [pwd]; cd $_tmpdir; set ok [expr {[pwd] ne {}}]; cd $orig; set ok";
+        assert_eq!(i.eval(script).unwrap().as_str(), "1");
     }
 
     #[test]

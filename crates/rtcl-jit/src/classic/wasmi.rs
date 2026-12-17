@@ -2,12 +2,11 @@
 //! 池 key 三元组（interp 指针, proc 体 Rc 指针, epoch）——redefine 换
 //! Rc + epoch 变化双重防陈旧命中。
 
-use crate::abi::code;
-use crate::classic::PoolKey;
+use crate::classic::{pool_key as make_key, take_pooled, PoolKey};
 use crate::emit;
 use crate::exec::Host;
 use rtcl_core::value::Value;
-use rtcl_core::{Error, Interp};
+use rtcl_core::Interp;
 use rtcl_ir::ByteCode;
 use std::rc::Rc;
 
@@ -44,46 +43,14 @@ pub(crate) fn teardown_interp(ptr: usize) {
     PROC_POOL.with(|p| p.borrow_mut().retain(|(k, ..)| k.0 != ptr));
 }
 
-/// 池 key 的 epoch 分量（redefine 换 Rc + epoch 变化——双重防陈旧）。
-pub(crate) fn code_epoch_key(bc: &ByteCode) -> u64 {
-    bc.epoch
-}
-
 pub(crate) fn execute_proc_pooled(
     interp: &mut Interp,
     bc: &Rc<ByteCode>,
 ) -> Option<rtcl_core::Result<Value>> {
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(bc) as usize,
-        code_epoch_key(bc),
-        bc.serial,
-    );
-    let pooled = PROC_POOL.with(|p| {
-        let mut p = p.borrow_mut();
-        p.iter()
-            .position(|(k, ..)| *k == pool_key)
-            .map(|pos| p.remove(pos))
-    })?;
-    let (_, mut store, instance, run) = pooled;
-    pool_reset(&mut store);
-    Some(run_and_decode(interp, bc, store, instance, run, pool_key))
-}
-
-/// 池命中重置（裁剪版）。语义依据：
-/// - **fuel 免 set**：fuel 只在回边扣减、耗尽 refuel——剩余预算让下一
-///   调用更晚触发 refuel，语义无害（charge_step 的步数预算才是防线）。
-/// - **epoch 免 set**：池 key 含 epoch 且入口门刚比对过 code.epoch ==
-///   interp.tier1_epoch()——global 里就是同值。
-/// - **caching 必设 1**：cache 区（VALUES/STATE）清零后重新武装。
-/// - **memory 清零裁剪到实际 extent**：只清 [0, 512+vars)（VALUES
-///   槽 + STATE 字节；vars 数 emit 期随池条目存档）——SCRATCH 区
-///   先写后读无跨调用语义。1024B→~513B（fib 1 变量）。
-/// 池命中重置（wasm 序言承担 cache 清零 + caching=1——每 var 2 条
-/// store ~2ns vs 宿主 memory.write ~80ns；fuel/epoch 免 set 依据见
-/// run_and_decode 注释）。宿主侧只剩 host 状态清理。
-fn pool_reset(store: &mut wasmi::Store<Host>) {
+    let pool_key = make_key(interp, bc);
+    let (_, mut store, instance, run) = PROC_POOL.with(|p| take_pooled(p, pool_key, |e| e.0))?;
     store.data_mut().reset_for_reuse();
+    Some(run_and_decode(interp, bc, store, instance, run, pool_key))
 }
 
 /// run + 结果解码 + 还池（池快路径与冷路径共用）。
@@ -121,28 +88,17 @@ fn run_and_decode(
         p.push((pool_key, store, instance, run));
     });
 
-    match rc {
-        code::OK => Ok(result.unwrap_or_else(Value::empty)),
-        code::RETURN => Err(Error::ret(result)),
-        code::BREAK => Err(Error::brk()),
-        code::CONTINUE => Err(Error::cont()),
-        // ④ 中途 bump：从 bump 命令的下一条顶层命令树走查重分派
-        //(proc 语境的帧/命名空间/行号已由 call_proc 就位——上下文
-        // 保持由 eval_commands_from 保证）。非边界 bump 维持错误现状。
-        code::STALE => {
-            let r = stale_site.and_then(|site| interp.jit_redispatch_after(bc, site));
-            match r {
-                Some((true, res)) => res,
-                Some((false, _)) => Ok(result.take().unwrap_or_else(Value::empty)),
-                None => Err(Error::Msg("jit proc: stale epoch at non-boundary".into())),
-            }
-        }
-        code::EXIT => Err(Error::exit(Some(pending_exit.unwrap_or(0)))),
-        _ => match pending {
-            Some(p) => Err(p.err),
-            None => Err(Error::Msg("jit proc: failed without pending error".into())),
-        },
-    }
+    crate::host::decode_proc_rc(
+        interp,
+        bc,
+        rc,
+        result.take(),
+        pending,
+        pending_exit,
+        stale_site,
+        "jit proc: stale epoch at non-boundary",
+        "jit proc: failed without pending error",
+    )
 }
 
 /// 冷路径：建 Store/Host/Instance 入池后执行。
@@ -154,15 +110,7 @@ pub(crate) fn execute_proc(
     use wasmi::{Engine, Module, Store};
 
     let epoch0 = interp.tier1_epoch() as i64;
-    // key 三元组：interp 指针 + **proc 体 Rc 指针** + epoch——只有
-    // epoch 会让不同 proc（同 interp 同 epoch）撞 key（B 的调用命中
-    // A 的 Store/Instance——judge gen_oo/gen_proc 大面积回归的根因）。
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(bc) as usize,
-        code_epoch_key(bc),
-        bc.serial,
-    );
+    let pool_key = make_key(interp, bc);
 
     // Engine 单例 + Module 编译缓存（key 三元组）。
     let engine = WASMI_ENGINE.with(|e| e.get_or_init(Engine::default).clone());
@@ -186,41 +134,22 @@ pub(crate) fn execute_proc(
         m.insert(pool_key, w.clone());
         w
     });
-    // 池条目只在冷路径创建（池快路径未命中）——取走即可（position
-    // 恒 miss，remove 兜底防御重复）。
-    let pooled = PROC_POOL.with(|p| {
-        let mut p = p.borrow_mut();
-        p.iter()
-            .position(|(k, ..)| *k == pool_key)
-            .map(|pos| p.remove(pos))
-    });
-    let (_, mut store, instance, run) = match pooled {
+    let (_, mut store, instance, run) = match PROC_POOL.with(|p| take_pooled(p, pool_key, |e| e.0))
+    {
         Some(entry) => entry,
         None => {
             let mut host = Host::new(interp as *mut Interp, crate::exec::arena_of(bc), bc, module);
             host.proc_ctx = true;
             let mut store = Store::new(&engine, host);
-            let inst = register_and_instantiate(&mut store, epoch0, &wmodule);
+            let inst = crate::exec::wasmi_abi_linker(&mut store, epoch0)
+                .instantiate_and_start(&mut store, &wmodule)
+                .unwrap_or_else(|e| panic!("jit proc: instantiate failed: {e}"));
             let runf = inst
                 .get_typed_func::<(), i32>(&store, "run")
                 .expect("run export");
             (pool_key, store, inst, runf)
         }
     };
-    pool_reset(&mut store);
+    store.data_mut().reset_for_reuse();
     run_and_decode(interp, bc, store, instance, run, pool_key)
 }
-
-/// imports 注册 + 实例化（proc 语境；与 exec.rs 同款宿主闭包）。
-fn register_and_instantiate(
-    store: &mut wasmi::Store<Host>,
-    epoch0: i64,
-    wmodule: &wasmi::Module,
-) -> wasmi::Instance {
-    let linker = crate::exec::wasmi_abi_linker(store, epoch0);
-    linker
-        .instantiate_and_start(store, wmodule)
-        .unwrap_or_else(|e| panic!("jit proc: instantiate failed: {e}"))
-}
-
-// ── wasmtime proc 路径（阶段 3：Cranelift + 池化冲 1×）────────────────

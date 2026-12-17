@@ -31,22 +31,14 @@ fn parse_i32(bytes: Option<&Vec<u8>>, default: i32) -> i32 {
 /// 解析宿主应答帧（与请求同格式）：`[u32 n][u32 len + bytes]...`。
 fn parse_frame(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let rd = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
-    if bytes.len() < 4 {
-        return Err("malformed frame".into());
-    }
-    let n = rd(&bytes[..4]);
+    let n = rd(bytes.get(..4).ok_or("malformed frame")?);
     let mut off = 4usize;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        if off + 4 > bytes.len() {
-            return Err("truncated frame length".into());
-        }
-        let l = rd(&bytes[off..off + 4]);
+        let l = rd(bytes.get(off..off + 4).ok_or("truncated frame length")?);
         off += 4;
-        if off + l > bytes.len() {
-            return Err("truncated frame field".into());
-        }
-        out.push(bytes[off..off + l].to_vec());
+        let field = bytes.get(off..off + l).ok_or("truncated frame field")?;
+        out.push(field.to_vec());
         off += l;
     }
     Ok(out)
@@ -160,14 +152,15 @@ fn pipeline_call(method: &[u8], args: &[Value]) -> TclResult<Value> {
     let stderr_mode = arg(args, 4);
     let stderr_path = arg(args, 5);
     let merges = args.get(6).and_then(|v| v.as_list()).unwrap_or_default();
-    let mut owned: Vec<Vec<u8>> = vec![
+    let mut owned: Vec<Vec<u8>> = [
         method.to_vec(),
         stdin.into_bytes(),
         stdin_file.into_bytes(),
         stderr_mode.into_bytes(),
         stderr_path.into_bytes(),
         stages.len().to_string().into_bytes(),
-    ];
+    ]
+    .to_vec();
     for (idx, st) in stages.iter().enumerate() {
         let words = st
             .as_list()
@@ -175,12 +168,10 @@ fn pipeline_call(method: &[u8], args: &[Value]) -> TclResult<Value> {
         if words.is_empty() {
             return Err(terr("host::exec::pipeline: empty stage"));
         }
-        let merge = merges.get(idx).map(|v| v.as_str() == "1").unwrap_or(false);
+        let merge = merges.get(idx).is_some_and(|v| v.as_str() == "1");
         owned.push(if merge { b"1".to_vec() } else { b"0".to_vec() });
         owned.push(words.len().to_string().into_bytes());
-        for w in words {
-            owned.push(w.as_str().as_bytes().to_vec());
-        }
+        owned.extend(words.iter().map(|w| w.as_str().as_bytes().to_vec()));
     }
     let refs: Vec<&[u8]> = owned.iter().map(|b| b.as_slice()).collect();
     host_call(&refs)
@@ -202,17 +193,23 @@ pub fn cmd_exec_pipeline_read(_i: &mut Interp, args: &[Value]) -> TclResult<Valu
 }
 
 /// `host::exec::pipeline.wait <id>` —— 等所有 stage；设置 code/stderr。
+fn wait_reply(interp: &mut Interp, method: &[u8], id: &str, usage: &str) -> TclResult<Value> {
+    let reply = host_reply(&[method, id.as_bytes()], usage)?;
+    let parts = reply_parts(&reply, usage)?;
+    stash_wait_result(interp, &parts)
+}
+
 pub fn cmd_exec_pipeline_wait(interp: &mut Interp, args: &[Value]) -> TclResult<Value> {
     let id = arg(args, 1);
     if id.is_empty() {
         return Err(terr("host::exec::pipeline.wait <id>"));
     }
-    let reply = host_reply(
-        &[b"exec.pipeline.wait", id.as_bytes()],
+    wait_reply(
+        interp,
+        b"exec.pipeline.wait",
+        &id,
         "host::exec::pipeline.wait",
-    )?;
-    let parts = reply_parts(&reply, "host::exec::pipeline.wait")?;
-    stash_wait_result(interp, &parts)
+    )
 }
 
 /// `host::exec::pipeline.clear-foreground`。
@@ -331,9 +328,7 @@ pub fn cmd_exec_wait(interp: &mut Interp, args: &[Value]) -> TclResult<Value> {
     if id.is_empty() {
         return Err(terr("host::exec::wait <id>"));
     }
-    let reply = host_reply(&[b"exec.wait", id.as_bytes()], "host::exec::wait")?;
-    let parts = reply_parts(&reply, "host::exec::wait")?;
-    stash_wait_result(interp, &parts)
+    wait_reply(interp, b"exec.wait", &id, "host::exec::wait")
 }
 
 macro_rules! simple_host_cmds {
@@ -451,25 +446,22 @@ fn cmd_exec_kill => "exec.kill", "host::exec::kill <id>";
 pub fn register(interp: &mut Interp) {
     register_simple(interp);
     register_exec_ids(interp);
-    for (name, f) in [
-        (
-            "host::exec::pipeline",
-            cmd_exec_pipeline as fn(&mut Interp, &[Value]) -> TclResult<Value>,
-        ),
-        ("host::exec::pipeline.bg", cmd_exec_pipeline_bg),
-        ("host::exec::pipeline.read", cmd_exec_pipeline_read),
-        ("host::exec::pipeline.wait", cmd_exec_pipeline_wait),
-        (
-            "host::exec::pipeline.clear-foreground",
-            cmd_exec_pipeline_clear_foreground,
-        ),
-        ("host::term::readline", cmd_term_readline),
-        ("host::exec::run", cmd_exec_run),
-        ("host::exec::open", cmd_exec_open),
-        ("host::exec::write", cmd_exec_write),
-        ("host::exec::read", cmd_exec_read),
-        ("host::exec::wait", cmd_exec_wait),
-    ] {
-        interp.register_command(name, f);
+    macro_rules! reg {
+        ($($name:literal => $f:ident),* $(,)?) => {
+            $(interp.register_command($name, $f as fn(&mut Interp, &[Value]) -> TclResult<Value>);)*
+        };
     }
+    reg!(
+        "host::exec::pipeline" => cmd_exec_pipeline,
+        "host::exec::pipeline.bg" => cmd_exec_pipeline_bg,
+        "host::exec::pipeline.read" => cmd_exec_pipeline_read,
+        "host::exec::pipeline.wait" => cmd_exec_pipeline_wait,
+        "host::exec::pipeline.clear-foreground" => cmd_exec_pipeline_clear_foreground,
+        "host::term::readline" => cmd_term_readline,
+        "host::exec::run" => cmd_exec_run,
+        "host::exec::open" => cmd_exec_open,
+        "host::exec::write" => cmd_exec_write,
+        "host::exec::read" => cmd_exec_read,
+        "host::exec::wait" => cmd_exec_wait,
+    );
 }

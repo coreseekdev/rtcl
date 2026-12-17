@@ -1,0 +1,5 @@
+run	text .t -width 20 -wrap word
+run	.t insert end {one two three four five six seven}
+call	display_lines_ok
+# Past the content: the virtual end line shows nothing.
+eq	.t dlineinfo 5.0	

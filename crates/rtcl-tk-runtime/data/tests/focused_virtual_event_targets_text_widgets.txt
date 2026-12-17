@@ -1,0 +1,10 @@
+run	set ::e 0; set ::t 0; set ::b 0;             entry .e; bind .e <<Copy>> {set ::e 1};                 text .t; bind .t <<Copy>> {set ::t 1};                 button .b; bind .b <<Copy>> {set ::b 1}
+run	focus .e
+call	focused_virtual	Copy
+eq	set ::e	1
+run	focus .t
+call	focused_virtual	Copy
+eq	set ::t	1
+run	focus .b
+call	focused_virtual	Copy
+eq	set ::b	0

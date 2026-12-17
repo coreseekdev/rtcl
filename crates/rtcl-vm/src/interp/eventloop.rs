@@ -152,11 +152,14 @@ thread_local! {
 /// 任何 after 序，fire_at=0 主序下通道事件自序入批）。
 const CHAN_ID_BASE: u64 = 1u64 << 62;
 
+fn with_loop<R>(f: impl FnOnce(&mut ThreadEventLoop) -> R) -> R {
+    EVENT_LOOP.with(|el| f(&mut el.borrow_mut()))
+}
+
 // ── InterpId 分配（Interp::new 调用；登记表 = interp 树本身）───────
 
 pub(crate) fn alloc_interp_id() -> u64 {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         let id = el.next_interp_id;
         el.next_interp_id += 1;
         id
@@ -212,8 +215,7 @@ fn_block! {
     ///   的序律保持）。
     pub(crate) fn schedule_event(interp: &mut Interp, delay_ms: u64, script: String, is_idle: bool, info_domain: u8, info_abs_us: i64, kind: EventKind,) -> u64 {
         let owner = owner_handle(interp);
-        EVENT_LOOP.with(|el| {
-            let mut el = el.borrow_mut();
+        with_loop(|el| {
             let (id, fire_at_ms) = if matches!(&kind, EventKind::After) {
                 let id = el.next_event_id;
                 el.next_event_id += 1;
@@ -225,14 +227,7 @@ fn_block! {
                 (id, 0)
             };
             el.queue.push(OwnedEvent {
-                id,
-                fire_at_ms,
-                script,
-                is_idle,
-                info_domain,
-                info_abs_us,
-                owner,
-                kind,
+                id, fire_at_ms, script, is_idle, info_domain, info_abs_us, owner, kind,
             });
             id
         })
@@ -242,8 +237,7 @@ fn_block! {
 /// Cancel matching events owned by `interp` (queue + pump batch).
 fn cancel_matching(interp: &Interp, pred: impl Fn(&OwnedEvent) -> bool) -> bool {
     let mine = interp.id;
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         let matching = |ev: &OwnedEvent| ev.owner.id == mine && pred(ev);
         let hit = el.queue.iter().any(|ev| ev.visible() && matching(ev));
         el.queue.retain(|ev| !matching(ev));
@@ -266,8 +260,7 @@ short_ret_methods! {
 /// 在途——快照趟内批中未触发者同列，oracle 8.3/8.4 钉形）。
 pub(crate) fn info_ids(interp: &Interp) -> Vec<u64> {
     let mine = interp.id;
-    EVENT_LOOP.with(|el| {
-        let el = el.borrow();
+    with_loop(|el| {
         el.all()
             .filter(|ev| ev.visible() && ev.owner.id == mine)
             .map(|ev| ev.id)
@@ -279,8 +272,7 @@ pub(crate) fn info_ids(interp: &Interp) -> Vec<u64> {
 /// 他人所有者的情况，oracle assocPtr 视图律）。
 pub(crate) fn info_lookup(interp: &Interp, id: u64) -> Option<(String, bool, u8, i64)> {
     let mine = interp.id;
-    EVENT_LOOP.with(|el| {
-        let el = el.borrow();
+    with_loop(|el| {
         let found = el
             .all()
             .find(|ev| ev.id == id && ev.owner.id == mine && ev.visible());
@@ -298,37 +290,31 @@ pub(crate) fn info_lookup(interp: &Interp, id: u64) -> Option<(String, bool, u8,
 /// 本 interp 登记内是否有在队可见事件（vwait would-wait-forever 判）。
 pub(crate) fn has_visible_events_for(interp: &Interp) -> bool {
     let mine = interp.id;
-    EVENT_LOOP.with(|el| {
-        let el = el.borrow();
-        let found = el.all().any(|ev| ev.visible() && ev.owner.id == mine);
-        found
-    })
+    with_loop(|el| el.all().any(|ev| ev.visible() && ev.owner.id == mine))
 }
 
 short_ret_methods! {
     /// 线程队列里是否有任何 interp 的在队可见事件（跨 interp 编排期
     /// vwait 的等面——oracle 的 notifier 是进程级的：child 的计时器同样
     /// 占睡眠面）。
-    pub(crate) fn has_visible_events_any() -> bool { EVENT_LOOP.with(|el| el.borrow().all().any(|ev| ev.visible())) }
+    pub(crate) fn has_visible_events_any() -> bool { with_loop(|el| el.all().any(|ev| ev.visible())) }
     /// 线程队列里是否有任何 interp 的在队 idle 事件（vwait 无计时器有
     /// socket 面时的 idle 先泵判）。
     #[allow(dead_code)]
-    pub(crate) fn has_idle_events_any() -> bool { EVENT_LOOP.with(|el| el.borrow().all().any(|ev| ev.visible() && ev.is_idle)) }
+    pub(crate) fn has_idle_events_any() -> bool { with_loop(|el| el.all().any(|ev| ev.visible() && ev.is_idle)) }
 }
 
 /// 线程队列里下一到期可见事件的绝对时刻（全部 interp 的计时器一并
 /// 计——oracle notifier 的 maxBlockTime 律）；None = 只有 idle 或无。
 pub(crate) fn next_fire_ms(interp: &Interp) -> Option<u64> {
-    EVENT_LOOP
-        .with(|el| {
-            el.borrow()
-                .queue
-                .iter()
-                .filter(|ev| ev.visible() && !ev.is_idle)
-                .map(|ev| ev.fire_at_ms)
-                .min()
-        })
-        .map(|fire_at| fire_at.saturating_sub(now_ms(interp)))
+    with_loop(|el| {
+        el.queue
+            .iter()
+            .filter(|ev| ev.visible() && !ev.is_idle)
+            .map(|ev| ev.fire_at_ms)
+            .min()
+    })
+    .map(|fire_at| fire_at.saturating_sub(now_ms(interp)))
 }
 
 // ── vwait 停止旗（线程级；旗随队列走）──────────────────────────
@@ -336,8 +322,7 @@ pub(crate) fn next_fire_ms(interp: &Interp) -> Option<u64> {
 /// 进 vwait：生成新旗名（调用序号——嵌套互不误触）、换上新停止旗。
 /// 返回 (旗名, 旧旗, 旧 hit 位)——出 vwait 时 [`stop_restore`] 复原。
 pub(crate) fn stop_push(current: &Interp) -> (String, Option<StopEntry>, bool) {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         let seq = el.vwait_seq;
         el.vwait_seq = seq.wrapping_add(1);
         let saved_hit = el.stop_hit;
@@ -353,8 +338,7 @@ pub(crate) fn stop_push(current: &Interp) -> (String, Option<StopEntry>, bool) {
 
 /// 出 vwait：复原外层旗与 hit 位。
 pub(crate) fn stop_restore(saved: Option<StopEntry>, saved_hit: bool) {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         el.stop = saved;
         el.stop_hit = saved_hit;
     });
@@ -368,8 +352,7 @@ short_ret_methods! {
 }
 
 pub(crate) fn stop_check(owner_id: u64, interp: &Interp) {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         if let Some(s) = el.stop.as_ref() {
             if s.owner_id == owner_id && stop_var_set(interp, s) {
                 el.stop_hit = true;
@@ -380,7 +363,7 @@ pub(crate) fn stop_check(owner_id: u64, interp: &Interp) {
 
 short_ret_methods! {
     /// vwait 循环的停面：hit 位或旗变量已置。
-    pub(crate) fn stop_fired(current: &Interp) -> bool { EVENT_LOOP.with(|el| { let el = el.borrow(); el.stop_hit || matches!(el.stop.as_ref(), Some(s) if s.owner_id == current.id && stop_var_set(current, s)) }) }
+    pub(crate) fn stop_fired(current: &Interp) -> bool { with_loop(|el| el.stop_hit || matches!(el.stop.as_ref(), Some(s) if s.owner_id == current.id && stop_var_set(current, s))) }
 }
 
 /// oracle AfterCleanupProc 对应物：interp 删除时注销其在队事件
@@ -403,48 +386,50 @@ pub(crate) fn purge_owner(owner_id: u64) {
 /// next idle point (Tcl_BackgroundException's Tcl_DoWhenIdle(HandleBgErrors)).
 pub(crate) fn mark_bg_idle_for(interp: &Interp) {
     let h = owner_handle(interp);
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         if !el.bg_idle.iter().any(|x| x.id == h.id) {
             el.bg_idle.push(h);
         }
     });
 }
 
+/// Run `f` on the interpreter at `path` in the current interp's tree.
+///
+/// SAFETY: `current`'s tree root and every node along `path` stay alive for
+/// the duration of this synchronous call (interp_cmd pointer discipline).
+fn with_owner_at_path<R>(
+    current: &mut Interp,
+    path: &[String],
+    f: impl FnOnce(&mut Interp) -> R,
+) -> Option<R> {
+    let cur_ptr = current as *const Interp as *mut Interp;
+    let root = super::commands::interp_cmd::chain_top_ptr(cur_ptr);
+    let root_mut = unsafe { &mut *root };
+    super::commands::interp_cmd::with_child_names(root_mut, path, f).ok()
+}
+
 /// Service pending background-error idle handlers whose owner still lives.
 /// Returns whether any handler ran (or any queued errors were consumed).
 fn drain_bg_idle(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> bool {
-    let handles = EVENT_LOOP.with(|el| std::mem::take(&mut el.borrow_mut().bg_idle));
+    let handles = with_loop(|el| std::mem::take(&mut el.bg_idle));
     if handles.is_empty() {
         return false;
     }
     let mut did = false;
     for h in handles {
         if h.id == interp.id {
-            if super::commands::event::drain_pending_background_errors(
+            did |= super::commands::event::drain_pending_background_errors(
                 interp,
                 errors.as_deref_mut(),
-            ) {
-                did = true;
-            }
-        } else {
-            if resolve_owner(interp, &h).is_none() {
-                continue;
-            }
-            let cur_ptr = interp as *const Interp as *mut Interp;
-            let root = super::commands::interp_cmd::chain_top_ptr(cur_ptr);
-            // SAFETY: same root/tree pointer discipline as the event loop above.
-            let root_mut = unsafe { &mut *root };
-            let mut local_did = false;
-            let _ = super::commands::interp_cmd::with_child_names(root_mut, &h.path, |owner| {
-                if super::commands::event::drain_pending_background_errors(
+            );
+        } else if resolve_owner(interp, &h).is_some() {
+            let local = with_owner_at_path(interp, &h.path, |owner| {
+                super::commands::event::drain_pending_background_errors(
                     owner,
                     errors.as_deref_mut(),
-                ) {
-                    local_did = true;
-                }
+                )
             });
-            did |= local_did;
+            did |= local.unwrap_or(false);
         }
     }
     did
@@ -474,8 +459,7 @@ fn_block! {
 /// （fire_at = 0 先行，与旧「泵送先于计时器」同序；通道事件非 idle
 /// 事件——update idletasks 不泵，既钉形）。
 fn take_due_batch(idle_only: bool, now: u64) {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         let (due, rest): (Vec<OwnedEvent>, Vec<OwnedEvent>) = std::mem::take(&mut el.queue)
             .into_iter()
             .partition(|ev| event_due(ev, idle_only, now));
@@ -496,8 +480,7 @@ fn take_due_batch(idle_only: bool, now: u64) {
 
 /// 快照批收尾：残余与趟内新增归并回队列（fire_at, id 序保持触发序）。
 fn requeue_batch() {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         if let Some(left) = el.batch.take() {
             el.queue.extend(left);
             el.queue
@@ -507,8 +490,7 @@ fn requeue_batch() {
 }
 
 fn batch_pick(idle_only: bool, now: u64) -> Option<OwnedEvent> {
-    EVENT_LOOP.with(|el| {
-        let mut el = el.borrow_mut();
+    with_loop(|el| {
         let b = el.batch.as_mut()?;
         let idx = b
             .iter()
@@ -588,12 +570,11 @@ fn_block! {
                     // Tcl TimerHandlerEventProc drains all timers/idle callbacks
                     // due at the service instant before vwait observes the stop;
                     // only a channel event stops the batch immediately.
-                    let more_after = matches!(ev.kind, EventKind::After)
-                        && EVENT_LOOP.with(|el| {
-                            el.borrow().batch.as_ref().is_some_and(|b| {
-                                b.iter().any(|x| matches!(x.kind, EventKind::After) && event_due(x, idle_only, now))
-                            })
-                        });
+                    let more_after = matches!(ev.kind, EventKind::After) && with_loop(|el| {
+                        el.batch.as_ref().is_some_and(|b| b.iter().any(|x| {
+                            matches!(x.kind, EventKind::After) && event_due(x, idle_only, now)
+                        }))
+                    });
                     if !more_after {
                         break;
                     }
@@ -605,28 +586,21 @@ fn_block! {
             if resolve_owner(interp, &ev.owner).is_none() {
                 continue;
             }
-            let cur_ptr = interp as *const Interp as *mut Interp;
-            let root = super::commands::interp_cmd::chain_top_ptr(cur_ptr);
             let mut exited: Option<i32> = None;
-            // SAFETY: root 是本调用 interp 所属树（或其自身）的树根——
-            // 本调用帧活着则树活着（interp_cmd 指针纪律注）。求值经
-            // with_child 摘出所有者（含 owner == 根时直呼 f——空链），
-            // 求值期不重入其它解释器求值路径（分派单点）。
-            let root_mut = unsafe { &mut *root };
-            let _ = super::commands::interp_cmd::with_child_names(root_mut, &ev.owner.path, |owner| {
-                    // 通道事件在席复核：入队→分派之间通道可能已被关.
-                    if !channel_present(owner, &ev.kind) {
-                        return;
-                    }
-                    fired += 1;
-                    fire_owned(owner, &ev, errors.as_deref_mut());
-                    // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
-                    // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
-                    // 由本泵出场收口）。
-                    if let Some(code) = owner.pending_exit.take() {
-                        exited = Some(code);
-                    }
-                });
+            let _ = with_owner_at_path(interp, &ev.owner.path, |owner| {
+                // 通道事件在席复核：入队→分派之间通道可能已被关.
+                if !channel_present(owner, &ev.kind) {
+                    return;
+                }
+                fired += 1;
+                fire_owned(owner, &ev, errors.as_deref_mut());
+                // X13/io.test：事件处理器内的 `exit` = 终止进程（tclsh
+                // 律）——跨 interp 边界同样上抛（挂 owner 的 pending_exit
+                // 由本泵出场收口）。
+                if let Some(code) = owner.pending_exit.take() {
+                    exited = Some(code);
+                }
+            });
             // with_child 解析在分派前已过句柄合缝（resolve_owner）；此处的
             // Err 只剩重命名竞态面——事件按句柄失效自弃（不计数）。
             if let Some(code) = exited {
@@ -637,7 +611,7 @@ fn_block! {
             }
         }
         requeue_batch();
-        let has_due = EVENT_LOOP.with(|el| el.borrow().queue.iter().any(|ev| event_due(ev, idle_only, now)));
+        let has_due = with_loop(|el| el.queue.iter().any(|ev| event_due(ev, idle_only, now)));
         if !has_due
             && !(stop_on_hit && stop_fired(interp))
             && drain_bg_idle(interp, errors.as_deref_mut())
@@ -662,11 +636,11 @@ mod tests {
     #[test]
     fn ids_are_thread_global_across_interps() {
         let (mut m, mut c) = (Interp::new(), Interp::new());
-        assert_ne!(
+        let (mid, cid) = (
             eval(&mut m, "after 100000 {set a 1}"),
             eval(&mut c, "after 100000 {set b 1}"),
-            "after#id 计数器 = 线程级"
         );
+        assert_ne!(mid, cid, "after#id 计数器 = 线程级");
     }
 
     #[test]

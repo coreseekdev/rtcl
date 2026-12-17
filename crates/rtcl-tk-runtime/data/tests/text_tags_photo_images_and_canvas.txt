@@ -1,0 +1,67 @@
+run	text .t; .t insert 1.0 {hello world}
+run	.t tag configure strong -foreground red; .t tag add strong 1.0 1.5
+eq	.t tag ranges strong	1.0 1.5
+call	text_tags_len	.t	1
+call	text_changed	.t	hello brave world
+call	text_tag0_ranges	.t	0	5
+eq	.t getdoc	
+call	set_rich_doc	.t	{"type":"doc"}
+eq	.t getdoc	{"type":"doc"}
+run	text .r
+run	.r setdoc {{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hello world","marks":[{"type":"textStyle","attrs":{"color":"#ff0000","backgroundColor":"","fontSize":"","fontFamily":""}}]}]}]}}
+eq	.r get 1.0 end	hello world
+call	merge_doc_has	.r	hello brave world	hello brave world	#ff0000
+# Marks project into Tk tags: an existing style tag is reused, and
+# a new style gets an @rich- tag.
+run	text .p; .p tag configure red -foreground #ff0000
+run	.p setdoc {{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hello world","marks":[{"type":"textStyle","attrs":{"color":"#ff0000","backgroundColor":"","fontSize":"","fontFamily":""}}]}]}]}}
+eq	.p tag ranges red	1.0 1.11
+has	.p tag names 1.2	red
+run	.p setdoc {{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hello world","marks":[{"type":"textStyle","attrs":{"color":"#0000ff","backgroundColor":"","fontSize":"","fontFamily":""}}]}]}]}}
+has	.p tag names 1.2	@rich-
+eq	.p tag ranges red	
+eq	.t tag names 1.2	strong
+eq	.t tag names 1.7	
+eq	.t tag cget strong -foreground	red
+run	.t tag remove strong 1.0 1.2
+eq	.t tag ranges strong	1.2 1.5
+run	.t tag delete strong
+eq	.t tag names	
+call	tiny_png
+eq	image create photo img -file $::png -width 10 -height 20	img
+eq	image names	img
+eq	image width img	10
+eq	image type img	photo
+eq_var	img cget -file	::png
+run	image delete img
+eq	image exists img	0
+run	canvas .c -width 100 -height 80
+run	set id [.c create rectangle 0 0 10 20 -fill red -outline blue]
+eq	.c coords $id	0 0 10 20
+eq	.c itemcget $id -fill	red
+run	.c itemconfigure $id -fill green
+eq	.c itemcget $id -fill	green
+run	.c coords $id 1 2 30 40
+eq	.c coords $id	1 2 30 40
+same	.c find	set id
+run	set ::hit 0; .c bind $id <Button-1> {incr ::hit}
+call	canvas_press	.c	5	5
+eq	set ::hit	1
+run	.c move $id 5 5
+eq	.c coords $id	6 7 35 45
+run	.c scale $id 0 0 2 2
+eq	.c coords $id	12 14 70 90
+run	.c delete $id
+eq	.c find	
+run	set group [.c create oval 0 0 5 5 -fill red -tags {g}]
+same	.c find withtag g	set group
+eq	.c find withtag other	
+run	.c delete g
+eq	.c find withtag g	
+run	canvas .sv -width 100 -height 100 -scrollregion {0 0 400 400}; .sv create rectangle 0 0 400 400
+eq	.sv xview	0.0 0.25
+run	.sv xview moveto 1
+eq	lindex [.sv xview] 0	0.75
+eq	.sv yview	0.0 0.25
+run	.sv yview scroll 1 pages
+neq	lindex [.sv yview] 0	0.0

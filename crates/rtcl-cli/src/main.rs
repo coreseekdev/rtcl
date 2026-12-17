@@ -54,6 +54,29 @@ impl std::ops::DerefMut for Session {
     }
 }
 
+fn seed_args(interp: &mut Interp, args: &[String], interactive: bool) {
+    let _ = interp.eval(&format!(
+        "set argc {} ; set argv [list {}] ; set tcl_interactive {}",
+        args.len(),
+        tcl_list_quote(args),
+        u8::from(interactive)
+    ));
+}
+
+fn exit_zero(interp: &mut Session) -> Result<(), TopExit> {
+    match interp.eval("exit 0") {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let e = interp.decode_toplevel_flow(e);
+            if e.is_exit() {
+                Err(TopExit(repl::exit_code_of(&e)))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 fn new_interp() -> Session {
     // 原生栈量规预算按承载线程设定：基准 6MB（OS 默认主线程栈 8MB，
     // 留 2MB 余量）——复合重入链的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
@@ -184,6 +207,11 @@ fn finish_interp(interp: Session, code: i32) -> ! {
     alloc_stats_exit(code)
 }
 
+fn read_fail(interp: Session, path: &str, msg: &str) -> ! {
+    eprintln!("couldn't read file \"{}\": {}", path, msg);
+    finish_interp(interp, 1)
+}
+
 /// 脚本模式（tclMain.c `Tcl_FSEvalFileEx` 语义）：读文件（-encoding 或
 /// 缺省 utf-8，`\x1A` 为文件尾标记）、argv0/argc/argv/tcl_interactive
 /// 种子、不 source tclshrc、错误 = 完整 errorInfo 落 stderr + rc 1、
@@ -196,11 +224,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
     let path_s = path.to_string_lossy().to_string();
     interp.set_script_name(&path_s);
     interp.set_argv0(&path_s);
-    let _ = interp.eval(&format!(
-        "set argc {} ; set argv [list {}] ; set tcl_interactive 0",
-        script_args.len(),
-        tcl_list_quote(script_args)
-    ));
+    seed_args(&mut interp, script_args, false);
 
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -212,17 +236,13 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
                 std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
                 _ => e.to_string(),
             };
-            eprintln!("couldn't read file \"{}\": {}", path_s, msg);
-            finish_interp(interp, 1);
+            read_fail(interp, &path_s, &msg);
         }
     };
     let enc = encoding.unwrap_or("utf-8");
     let script = match decode_script(&bytes, enc) {
         Ok(s) => s,
-        Err(msg) => {
-            eprintln!("couldn't read file \"{}\": {}", path_s, msg);
-            finish_interp(interp, 1);
-        }
+        Err(msg) => read_fail(interp, &path_s, &msg),
     };
     // \x1A（^Z）= 文件结束标记：其后的内容不执行（E5）。
     let script = match script.find('\u{1a}') {
@@ -238,17 +258,8 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
         FlowEnd::Exit(code) => finish_interp(interp, code),
         FlowEnd::Quiet => {
             // 跑完：tclMain.c:608 求值 `exit %d`（重定义的 exit 再被调）。
-            match interp.eval("exit 0") {
-                Ok(_) => {}
-                Err(e) => {
-                    let e = interp.decode_toplevel_flow(e);
-                    let code = if e.is_exit() {
-                        repl::exit_code_of(&e)
-                    } else {
-                        0
-                    };
-                    finish_interp(interp, code);
-                }
+            if let Err(TopExit(code)) = exit_zero(&mut interp) {
+                finish_interp(interp, code);
             }
             alloc_stats_exit(0);
         }
@@ -266,20 +277,12 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
 /// `process::exit` 直落臂上也出 `ALLOC_STATS`（run_script 不回落到
 /// main 尾部的 `print_stats_if_env`——那是主循环路径专属）。零
 /// feature 构建下 cfg 剥离为裸 `exit`，字节面不变。
-#[cfg(all(
-    feature = "alloc-stats",
-    not(all(target_os = "linux", feature = "jemalloc"))
-))]
 fn alloc_stats_exit(code: i32) -> ! {
+    #[cfg(all(
+        feature = "alloc-stats",
+        not(all(target_os = "linux", feature = "jemalloc"))
+    ))]
     alloc_counter::print_stats_if_env("RTCL_ALLOC_STATS");
-    std::process::exit(code)
-}
-
-#[cfg(not(all(
-    feature = "alloc-stats",
-    not(all(target_os = "linux", feature = "jemalloc"))
-)))]
-fn alloc_stats_exit(code: i32) -> ! {
     std::process::exit(code)
 }
 
@@ -302,12 +305,7 @@ fn run_main_loop(
 
     let bin_s = bin_path.to_string();
     interp.set_argv0(&bin_s);
-    let _ = interp.eval(&format!(
-        "set argc {} ; set argv [list {}] ; set tcl_interactive {}",
-        stdin_args.len(),
-        tcl_list_quote(stdin_args),
-        if interactive { 1 } else { 0 }
-    ));
+    seed_args(&mut interp, stdin_args, interactive);
 
     // ~/.tclshrc（tcl_rcFileName）——无脚本时 source（tty 与否都做，
     // tclMain.c:431 Tcl_SourceRCFile）。波浪按 $HOME 展开；错误打印
@@ -600,16 +598,7 @@ fn eval_mainloop_script(interp: &mut Session, script: &str) -> Result<(), TopExi
 /// EOF/exit end of the stdin loop: evaluate `exit 0` (tclMain.c :608;
 /// a redefined exit sees the call).
 fn finish_stdin_exit(interp: &mut Session) -> Result<(), TopExit> {
-    match interp.eval("exit 0") {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let e = interp.decode_toplevel_flow(e);
-            if e.is_exit() {
-                return Err(TopExit(repl::exit_code_of(&e)));
-            }
-            Ok(())
-        }
-    }
+    exit_zero(interp)
 }
 
 enum FlowEnd {

@@ -123,16 +123,7 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
             OpCode::Break | OpCode::Continue => {}
             _ => {}
         }
-        let (pops, pushes) = match op {
-            OpCode::ForeachStart { info, .. } => (
-                code.foreach_info(*info)
-                    .map(|f| f.groups.len() as u32)
-                    .unwrap_or(0),
-                0,
-            ),
-            OpCode::ForeachEnd => (0, 1),
-            other => crate::pass::stack_effect(other),
-        };
+        let (pops, pushes) = crate::pass::stack_effect_code(code, op);
         depth = depth - pops.min(depth) + pushes;
         if depth > MAX_DEPTH {
             return Err(Unsupported(format!("stack depth > {MAX_DEPTH} at pc {pc}")));

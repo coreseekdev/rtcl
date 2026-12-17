@@ -204,19 +204,9 @@ impl MemEpoch {
     fn bump(&mut self, len: usize, align: usize) -> Option<std::ptr::NonNull<u8>> {
         self.assert_owner();
         debug_assert!(align.is_power_of_two() && align <= 8);
-        if len == 0 || len > REGION_MAX_ALLOC {
-            self.stat_fallbacks += 1;
-            return None;
-        }
-        match self.frames.last() {
-            Some(t) if !t.frozen => {}
-            _ => {
-                // Err 在飞冻结帧——后续分配落堆档。
-                self.stat_fallbacks += 1;
-                return None;
-            }
-        }
-        if !self.cur_block_live() {
+        let frame_ok = matches!(self.frames.last(), Some(t) if !t.frozen);
+        if len == 0 || len > REGION_MAX_ALLOC || !frame_ok || !self.cur_block_live() {
+            // 无帧/冻结帧/越限/游标块无效——后续分配落堆档。
             self.stat_fallbacks += 1;
             return None;
         }

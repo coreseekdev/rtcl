@@ -257,18 +257,11 @@ fn drain_both(
 
     let mut out = Vec::new();
     let mut err = Vec::new();
-    let mut fds = [
-        libc::pollfd {
-            fd: stdout.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: stderr.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
+    let mut fds = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let mut buf = [0u8; 65536];
     let mut open = 2usize;
     while open > 0 {
@@ -414,18 +407,30 @@ fn redirect_target(
         .ok_or_else(|| last_word_error(interp, op))
 }
 
-/// Parse leading exec switches; returns (next index, ignore_stderr,
-/// keep_newline, output encoding).
-fn parse_exec_switches(
+struct ExecParsed {
+    ignore_stderr: bool,
+    keep_newline: bool,
+    output_encoding: Option<String>,
+    stages: Vec<Vec<String>>,
+    redirects: Vec<Redirect>,
+    input_redirect: Option<InputRedirect>,
+    output_redirect: Option<OutputRedirect>,
+    stderr_redirect: Option<StderrRedirect>,
+    merge_stderr_in_pipe: bool,
+    background: bool,
+}
+
+fn parse_exec(
     interp: &mut Interp,
     args: &[Value],
     switches: &[&str],
-) -> Result<(usize, bool, bool, Option<String>)> {
+    host_mode: bool,
+) -> Result<ExecParsed> {
     let table: Vec<String> = switches.iter().map(|o| o.to_string()).collect();
     let mut i = 1;
     let mut ignore_stderr = false;
     let mut keep_newline = false;
-    let mut encoding: Option<String> = None;
+    let mut output_encoding: Option<String> = None;
     while i < args.len() {
         let word = args[i].as_str();
         break_if! { !word.starts_with('-') }
@@ -448,7 +453,7 @@ fn parse_exec_switches(
                     }
                 };
                 bail_msg_if! { !crate::encoding::known_for_channel(&name), interp, &ec::lookup_encoding(&name), "unknown encoding \"{}\"", name }
-                encoding = Some(name);
+                output_encoding = Some(name);
             }
             _ => {
                 i += 1;
@@ -457,30 +462,6 @@ fn parse_exec_switches(
         }
         i += 1;
     }
-    Ok((i, ignore_stderr, keep_newline, encoding))
-}
-
-struct ExecParsed {
-    ignore_stderr: bool,
-    keep_newline: bool,
-    output_encoding: Option<String>,
-    stages: Vec<Vec<String>>,
-    redirects: Vec<Redirect>,
-    input_redirect: Option<InputRedirect>,
-    output_redirect: Option<OutputRedirect>,
-    stderr_redirect: Option<StderrRedirect>,
-    merge_stderr_in_pipe: bool,
-    background: bool,
-}
-
-fn parse_exec(
-    interp: &mut Interp,
-    args: &[Value],
-    switches: &[&str],
-    host_mode: bool,
-) -> Result<ExecParsed> {
-    let (mut i, ignore_stderr, keep_newline, output_encoding) =
-        parse_exec_switches(interp, args, switches)?;
     check! { i >= args.len(), Error::wrong_args(args[0].as_str(), 2, args.len()) }
     let mut stages: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
@@ -568,37 +549,40 @@ fn parse_exec(
                 redirects.retain(|r| r.stream != Stream::In);
                 input_redirect = Some(InputRedirect::String(target));
             }
-            ">" => {
-                output_redirect = Some(OutputRedirect::Truncate(target.clone()));
-                redirects.push(file(Stream::Out, false, &target));
+            ">" | ">>" | "2>" | "2>>" => {
+                let append = matches!(op, ">>" | "2>>");
+                if op.starts_with('2') {
+                    stderr_redirect = Some(if append {
+                        StderrRedirect::Append(target.clone())
+                    } else {
+                        StderrRedirect::Truncate(target.clone())
+                    });
+                    redirects.push(file(Stream::Err, append, &target));
+                } else {
+                    output_redirect = Some(if append {
+                        OutputRedirect::Append(target.clone())
+                    } else {
+                        OutputRedirect::Truncate(target.clone())
+                    });
+                    redirects.push(file(Stream::Out, append, &target));
+                }
             }
-            ">>" => {
-                output_redirect = Some(OutputRedirect::Append(target.clone()));
-                redirects.push(file(Stream::Out, true, &target));
-            }
-            ">&" => {
-                output_redirect = Some(OutputRedirect::Truncate(target.clone()));
-                stderr_redirect = Some(StderrRedirect::Truncate(target.clone()));
-                redirects.push(file(Stream::Out, false, &target));
-                let mut err = file(Stream::Err, false, &target);
+            ">&" | ">>&" => {
+                let append = op == ">>&";
+                output_redirect = Some(if append {
+                    OutputRedirect::Append(target.clone())
+                } else {
+                    OutputRedirect::Truncate(target.clone())
+                });
+                stderr_redirect = Some(if append {
+                    StderrRedirect::Append(target.clone())
+                } else {
+                    StderrRedirect::Truncate(target.clone())
+                });
+                redirects.push(file(Stream::Out, append, &target));
+                let mut err = file(Stream::Err, append, &target);
                 err.share_stdout = true;
                 redirects.push(err);
-            }
-            ">>&" => {
-                output_redirect = Some(OutputRedirect::Append(target.clone()));
-                stderr_redirect = Some(StderrRedirect::Append(target.clone()));
-                redirects.push(file(Stream::Out, true, &target));
-                let mut err = file(Stream::Err, true, &target);
-                err.share_stdout = true;
-                redirects.push(err);
-            }
-            "2>" => {
-                stderr_redirect = Some(StderrRedirect::Truncate(target.clone()));
-                redirects.push(file(Stream::Err, false, &target));
-            }
-            "2>>" => {
-                stderr_redirect = Some(StderrRedirect::Append(target.clone()));
-                redirects.push(file(Stream::Err, true, &target));
             }
             _ => unreachable!("every operator is handled or refused above"),
         }
@@ -624,6 +608,28 @@ fn parse_exec(
         merge_stderr_in_pipe,
         background,
     })
+}
+
+/// Finish a completed exec: strip the trailing newline and install the
+/// error code when the command failed.
+fn finish_exec(
+    interp: &mut Interp,
+    mut text: String,
+    keep_newline: bool,
+    failed: bool,
+    error_code: Option<String>,
+) -> Result<Value> {
+    if !keep_newline && text.ends_with('\n') {
+        text.pop();
+    }
+    if failed {
+        match error_code {
+            Some(code) => set_ec(interp, &code),
+            None => set_ec(interp, ec::NONE),
+        }
+        return Err(rts! { Generic, text });
+    }
+    Ok(Value::from_str(&text))
 }
 
 pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -692,13 +698,8 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     let opened = if !writing {
                         std::fs::File::open(path)
-                    } else if r.append {
-                        std::fs::OpenOptions::new()
-                            .append(true)
-                            .create(true)
-                            .open(path)
                     } else {
-                        std::fs::File::create(path)
+                        super::io::open_redirect_file(path, r.append)
                     };
                     match opened {
                         Ok(f) => f,
@@ -963,18 +964,7 @@ pub fn cmd_exec(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else {
         text.push_str(&reason);
     }
-    if !keep_newline && text.ends_with('\n') {
-        text.pop();
-    }
-
-    if failed {
-        match error_code {
-            Some(code) => set_ec(interp, &code),
-            None => set_ec(interp, ec::NONE),
-        }
-        return Err(rts! { Generic, text });
-    }
-    Ok(Value::from_str(&text))
+    finish_exec(interp, text, keep_newline, failed, error_code)
 }
 
 /// Which of a child's streams a redirection names.
@@ -1088,9 +1078,6 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         use std::io::IsTerminal;
         let i = std::io::stdin().is_terminal();
         let o = std::io::stdout().is_terminal();
-        if std::env::var_os("ROGO_JOB_DEBUG").is_some() {
-            eprintln!("exec-host: stdin_tty={i} stdout_tty={o}");
-        }
         i && o
     };
     #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
@@ -1236,10 +1223,6 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             if tty::TSTP.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                if std::env::var_os("ROGO_JOB_DEBUG").is_some() {
-                    // perf-lint:expect(PERF012, reason = "interactive job-control prompt — once per job event, not a compute loop")
-                    eprintln!("exec-host: tstp requested");
-                }
                 for h in &mut handles {
                     let _ = h.stop();
                 }
@@ -1339,18 +1322,7 @@ fn cmd_exec_host(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     } else if abnormal_exit {
         text.push_str("child process exited abnormally");
     }
-    if !keep_newline && text.ends_with('\n') {
-        text.pop();
-    }
-
-    if failed {
-        match error_code {
-            Some(code) => set_ec(interp, &code),
-            None => set_ec(interp, ec::NONE),
-        }
-        return Err(rts! { Generic, text });
-    }
-    Ok(Value::from_str(&text))
+    finish_exec(interp, text, keep_newline, failed, error_code)
 }
 
 fn host_open(fs: Option<&dyn HostFdFs>, path: &str, mode: FdMode) -> Result<Box<dyn HostFd>> {
@@ -1626,8 +1598,8 @@ mod tests {
                 };
             }
             let n = out.len().min(b.data.len());
-            for slot in out[..n].iter_mut() {
-                *slot = b.data.pop_front().unwrap();
+            for (slot, byte) in out.iter_mut().zip(b.data.drain(..n)) {
+                *slot = byte;
             }
             Ok(n)
         }
@@ -1688,7 +1660,7 @@ mod tests {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
         codes: Mutex<VecDeque<i32>>,
-        argvs: Mutex<Vec<Vec<String>>>,
+        argvs: Arc<Mutex<Vec<Vec<String>>>>,
     }
 
     impl TestHost {
@@ -1697,7 +1669,7 @@ mod tests {
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: stderr.as_bytes().to_vec(),
                 codes: Mutex::new(codes.iter().copied().collect()),
-                argvs: Mutex::new(Vec::new()),
+                argvs: Arc::new(Mutex::new(Vec::new())),
             }
         }
     }
@@ -1740,11 +1712,7 @@ mod tests {
     struct DiscardFs;
 
     impl crate::host::HostFdFs for DiscardFs {
-        fn open(
-            &self,
-            _path: &str,
-            _mode: crate::host::FdMode,
-        ) -> std::result::Result<Box<dyn HostFd>, String> {
+        fn open(&self, _: &str, _: crate::host::FdMode) -> Result<Box<dyn HostFd>, String> {
             Ok(Box::new(crate::host::NullFd))
         }
     }
@@ -1759,121 +1727,80 @@ mod tests {
 
     /// `catch`'s triple, with the pid deterministic (mock id 7).
     fn host_catch(interp: &mut Interp, script: &str) -> String {
-        interp
-            .eval(&format!(
-                "set c [catch {{{script}}} r]; list $c $r $::errorCode"
-            ))
-            .unwrap()
-            .as_str()
-            .to_string()
+        let cmd = format!("set c [catch {{{script}}} r]; list $c $r $::errorCode");
+        interp.eval(&cmd).unwrap().as_str().to_string()
     }
 
-    macro_rules! host_test {
-        ($name:ident, $out:expr, $err:expr, $codes:expr, $script:expr, $want:expr) => {
-            #[test]
-            fn $name() {
-                let mut interp = host_interp($out, $err, $codes);
-                assert_eq!(host_catch(&mut interp, $script), $want);
+    const HOST_CASES: &str = include_str!("data/exec_host_cases.txt");
+
+    fn decode_host_field(s: &str) -> String {
+        s.replace("\\n", "\n").replace("\\t", "\t")
+    }
+
+    fn run_host_fixture(tag: &str) {
+        for line in HOST_CASES.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f[0] != tag {
+                continue;
             }
+            let codes: Vec<i32> = f[3]
+                .split(',')
+                .filter(|c| !c.is_empty())
+                .map(|c| c.parse().unwrap())
+                .collect();
+            let mut interp =
+                host_interp(&decode_host_field(f[1]), &decode_host_field(f[2]), &codes);
+            if !f[4].is_empty() {
+                interp.eval(f[4]).unwrap();
+            }
+            let got = host_catch(&mut interp, &decode_host_field(f[5]));
+            assert_eq!(got, decode_host_field(f[6]));
+        }
+    }
+
+    macro_rules! host_fixture_tests {
+        ($($name:ident),* $(,)?) => {
+            $(#[test]
+            fn $name() {
+                run_host_fixture(stringify!($name).strip_prefix("test_").unwrap());
+            })*
         };
     }
-
-    #[test]
-    fn test_host_stderr_fails() {
-        // d19: stderr-fails — the message is stdout then stderr, errorCode NONE.
-        let mut interp = host_interp("OUT\n", "ERR\n", &[0]);
-        assert_eq!(host_catch(&mut interp, "exec mock"), "1 {OUT\nERR} NONE");
-    }
-
-    #[test]
-    fn test_host_stderr_only() {
-        let mut interp = host_interp("", "ERR\n", &[0]);
-        assert_eq!(host_catch(&mut interp, "exec mock"), "1 ERR NONE");
-    }
-
-    host_test! { test_host_stderr_ignorestderr, "OUT\n", "ERR\n", &[0], "exec -ignorestderr mock", "0 OUT NONE" }
-
-    host_test! { test_host_stderr_keepnewline, "OUT\n", "ERR\n", &[0], "exec -keepnewline mock", "1 {OUT\nERR\n} NONE" }
-
-    host_test! { test_host_exit_code, "", "", &[3], "exec mock", "1 {child process exited abnormally} {CHILDSTATUS 7 3}" }
-
-    host_test! { test_host_exit_stdout, "A\n", "", &[3], "exec mock", "1 {A\nchild process exited abnormally} {CHILDSTATUS 7 3}" }
-
-    host_test! { test_host_exit_with_stderr, "A", "B\n", &[3], "exec mock", "1 AB {CHILDSTATUS 7 3}" }
-
-    #[test]
-    fn test_host_success_leaves_errorcode() {
-        // d19: success-untouched — a success leaves ::errorCode alone.
-        let mut interp = host_interp("hi\n", "", &[0]);
-        interp.eval("set ::errorCode SENTINEL").unwrap();
-        assert_eq!(host_catch(&mut interp, "exec mock"), "0 hi SENTINEL");
-    }
-
-    host_test! { test_host_two_failures, "", "", &[1, 2], "exec a | b", "1 {child process exited abnormally} {CHILDSTATUS 7 2}" }
-
-    #[test]
-    fn test_host_bad_switch() {
-        // tclsh's index-lookup refusal (native path's test_exec_bad_switch,
-        // on the host path's scanner now too).
-        let mut interp = host_interp("", "", &[]);
-        assert_eq!(
-            host_catch(&mut interp, "exec -badswitch echo hello"),
-            "1 {bad option \"-badswitch\": must be -ignorestderr, -keepnewline, or --} {TCL LOOKUP INDEX option -badswitch}"
-        );
-    }
-
-    host_test! { test_host_trailing_pipe, "", "", &[], "exec mock |", "1 {illegal use of | or |& in command} {TCL OPERATION EXEC PIPESYNTAX}" }
-
-    #[test]
-    fn test_host_no_command() {
-        // C36's host-path remainder: redirections but no command is the
-        // misplaced-| error (native path's d19: before-spawn).
-        let mut interp = host_interp("", "", &[]);
-        assert_eq!(
-            host_catch(&mut interp, "exec > somewhere"),
-            "1 {illegal use of | or |& in command} {TCL OPERATION EXEC PIPESYNTAX}"
-        );
-    }
-
-    host_test! { test_host_2at1_not_last, "", "", &[], "exec mock 2>@1 | mock", "1 {must specify \"2>@1\" as last word in command} {TCL OPERATION EXEC PIPESYNTAX}" }
-
-    host_test! { test_host_2at1_merged, "1\n2\n", "E1\nE2\n", &[0], "exec mock 2>@1", "0 {1\n2\nE1\nE2} NONE" }
-
-    host_test! { test_host_channel_redirect_refused, "", "", &[], "exec mock >@ stdout", "1 {redirection to a channel is not supported by the host's exec} NONE" }
+    host_fixture_tests!(
+        test_host_stderr_fails,
+        test_host_stderr_only,
+        test_host_stderr_ignorestderr,
+        test_host_stderr_keepnewline,
+        test_host_exit_code,
+        test_host_exit_stdout,
+        test_host_exit_with_stderr,
+        test_host_success_leaves_errorcode,
+        test_host_two_failures,
+        test_host_bad_switch,
+        test_host_trailing_pipe,
+        test_host_no_command,
+        test_host_2at1_not_last,
+        test_host_2at1_merged,
+        test_host_channel_redirect_refused,
+    );
 
     #[test]
     fn test_host_attached_target_not_an_argument() {
         // Attached targets (`>file`) are redirections, not arguments
         // (d19: attached): with a discard fs the command runs and its
         // argv carries only the command words.
-        let host = Arc::new(TestHost::new("", "", &[0]));
+        let host = TestHost::new("", "", &[0]);
+        let argvs = host.argvs.clone();
         let mut interp = Interp::new();
-        interp.set_exec(Box::new(RecordingHost(host.clone())));
+        interp.set_exec(Box::new(host));
         interp.set_fd_fs(Box::new(DiscardFs));
         let _ = interp.eval("set ::errorCode NONE");
         let r = host_catch(&mut interp, "exec echo hi >somewhere");
         assert_eq!(r, "0 {} NONE");
-        let argvs = lock(&host.argvs);
         assert_eq!(
-            argvs.as_slice(),
+            lock(&argvs).as_slice(),
             [vec!["echo".to_string(), "hi".to_string()]]
         );
-    }
-
-    struct RecordingHost(Arc<TestHost>);
-
-    impl HostExec for RecordingHost {
-        fn spawn(
-            &self,
-            cmd: &ExecCommand,
-            fds: Vec<Option<Box<dyn HostFd>>>,
-            env: &[(String, String)],
-        ) -> Result<Box<dyn HostProcess>, String> {
-            self.0.spawn(cmd, fds, env)
-        }
-        fn pipe(&self) -> Result<(Box<dyn HostFd>, Box<dyn HostFd>), String> {
-            self.0.pipe()
-        }
     }
 }
 
@@ -2123,11 +2050,17 @@ fn process_refresh_one(interp: &mut Interp, pid: u32, blocking: bool) -> Option<
         return outcome;
     }
     // Chan 位移：open | 管线的句柄在通道里——WNOHANG/阻塞扫描通道面。
-    let statuses = if blocking {
-        chan_pipe_wait_all(interp)
-    } else {
-        chan_pipe_try_wait_all(interp)
-    };
+    let mut statuses = Vec::new();
+    for id in interp.channels.ids_in_order() {
+        if let Some(mut ch) = interp.channels.get_mut(&id) {
+            let step = if blocking {
+                ch.pipe_wait()
+            } else {
+                ch.pipe_try_wait()
+            };
+            statuses.extend(step);
+        }
+    }
     for (cpid, kind) in statuses {
         process_record_observed(cpid, kind);
     }
@@ -2135,27 +2068,6 @@ fn process_refresh_one(interp: &mut Interp, pid: u32, blocking: bool) -> Option<
         ProcEntry::Done { kind, .. } => Some(*kind),
         _ => None,
     })
-}
-
-fn chan_pipe_wait_all_with(
-    interp: &mut Interp,
-    mut take: impl FnMut(&mut dyn crate::channel::Channel) -> Vec<(u32, ExitKind)>,
-) -> Vec<(u32, ExitKind)> {
-    let mut out = Vec::new();
-    for id in interp.channels.ids_in_order() {
-        if let Some(mut ch) = interp.channels.get_mut(&id) {
-            out.extend(take(&mut *ch));
-        }
-    }
-    out
-}
-
-fn chan_pipe_try_wait_all(interp: &mut Interp) -> Vec<(u32, ExitKind)> {
-    chan_pipe_wait_all_with(interp, |ch| ch.pipe_try_wait())
-}
-
-fn chan_pipe_wait_all(interp: &mut Interp) -> Vec<(u32, ExitKind)> {
-    chan_pipe_wait_all_with(interp, |ch| ch.pipe_wait())
 }
 
 fn process_int_err(interp: &mut Interp, s: &str) -> Error {

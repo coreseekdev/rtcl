@@ -304,6 +304,29 @@ pub(crate) fn wasmi_abi_linker(
     linker
 }
 
+fn store_cache_drain_wasmi(
+    store: &mut wasmi::Store<Host>,
+    instance: &wasmi::Instance,
+    vars: &[crate::ir::VarSlot],
+) {
+    let nvars = vars.len().min(crate::abi::cache::MAX_VARS);
+    if nvars == 0 {
+        return;
+    }
+    let Some(wasmi::Extern::Memory(m)) = instance.get_export(&mut *store, "memory") else {
+        return;
+    };
+    let mut states = vec![0u8; nvars];
+    if m.read(&mut *store, crate::abi::cache::STATE as usize, &mut states)
+        .is_err()
+    {
+        return;
+    }
+    let mut vals = vec![0u8; nvars * 8];
+    let _ = m.read(&mut *store, crate::abi::cache::VALUES as usize, &mut vals);
+    store.data_mut().drain_cache_bytes(vars, &states, &vals);
+}
+
 fn execute(interp: Interp, bc: &ByteCode, module: &emit::Module, file: &str) -> (Interp, JitRun) {
     use wasmi::{Engine, Module, Store, TypedFunc};
 
@@ -363,59 +386,14 @@ fn execute(interp: Interp, bc: &ByteCode, module: &emit::Module, file: &str) -> 
     // towasm 产物消费方、rtcl-wasm 嵌入）读到陈旧值 = 正确性缺口。
     // 逐 var 查 STATE：2=脏 → set_var_raw 回写（O(nvars) 内存读 +
     // 脏项宿主 set）。
-    {
-        let nvars = module.l2.vars.len().min(crate::abi::cache::MAX_VARS);
-        if nvars > 0 {
-            if let Some(wasmi::Extern::Memory(m)) = instance.get_export(&mut store, "memory") {
-                let mut states = vec![0u8; nvars];
-                if m.read(&mut store, crate::abi::cache::STATE as usize, &mut states)
-                    .is_ok()
-                {
-                    let mut vals = vec![0u8; nvars * 8];
-                    let _ = m.read(&mut store, crate::abi::cache::VALUES as usize, &mut vals);
-                    for (k, v) in module.l2.vars.iter().enumerate() {
-                        if states[k] == 2 {
-                            let mut b = [0u8; 8];
-                            b.copy_from_slice(&vals[k * 8..k * 8 + 8]);
-                            let tagged = i64::from_le_bytes(b);
-                            let name_h = crate::abi::const_handle(v.const_idx) as i32;
-                            store.data_mut().set_var_raw(name_h, tagged);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    store_cache_drain_wasmi(&mut store, &instance, &module.l2.vars);
 
     rtcl_vm::interp::set_jit_call_in_flight(false);
 
     // ④ 中途 bump：整单元 STALE → 从 bump 命令的下一条顶层命令树走查
     //（上下文保持；非边界 bump 维持错误报告现状）。重分派后按正常
     // 完成收束（结果 = 重分派结果，或 bump 恰在末条时的暂存结果）。
-    let rc = if rc == code::STALE {
-        let stale = { store.data().stale_site };
-        match stale.and_then(|site| {
-            store
-                .data_mut()
-                .interp_mut()
-                .jit_redispatch_after(&bc, site)
-        }) {
-            Some((true, Ok(v))) => {
-                store.data_mut().result = Some(v);
-                code::OK
-            }
-            // 错误帧已由树走查 harness 追加到 interp 累积器——以 case-a
-            // 进 pending，finish 的 eval_error 路径交 jitsh error_report。
-            Some((true, Err(e))) => {
-                store.data_mut().set_pending(e, true);
-                code::ERROR
-            }
-            Some((false, _)) => code::OK, // 末条 bump：结果已暂存 host.result
-            None => code::STALE,          // 非边界：维持 finish 现状路径
-        }
-    } else {
-        rc
-    };
+    let rc = store.data_mut().redispatch_stale(&bc, rc);
 
     // arena 回收到水位线（§3 纪律）。
     store.data_mut().arena.truncate(watermark);

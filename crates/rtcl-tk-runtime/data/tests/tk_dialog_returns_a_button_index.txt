@@ -1,0 +1,12 @@
+# Without a backend the default button's index is reported.
+eq	tk_dialog .d T M {} 0 Yes No	0
+eq	tk_dialog .d T M {} 1 Yes No	1
+eq	tk_dialog .d T M {} {}	0
+call	dialog_second
+eq	tk_dialog .d Title Text {} 0 Yes No	1
+call	field	dialog	title	Title
+call	field	dialog	message	Text
+call	field	dialog	buttons	Yes|No
+call	field	dialog	default	0
+call	field	dialog	parent	.d
+call	dialog_reset

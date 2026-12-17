@@ -1,0 +1,36 @@
+run	canvas .k -width 100 -height 100
+run	set a [.k create rectangle 10 10 30 40]
+run	set b [.k create rectangle 50 50 90 90]
+eq	.k bbox $a	9 9 31 41
+eq	.k bbox all	9 9 91 91
+same	.k find closest 0 0	set a
+same	.k find closest 95 95	set b
+same	.k find closest 1000 1000	set b
+same	.k find overlapping 25 25 55 55	list $a $b
+eq	.k find overlapping 31 41 49 49	
+# Hidden items keep existing and are still found by tag, but take
+# no part in bbox/closest/overlapping and receive no presses.
+run	set ::pressed 0; .k bind $a <Button-1> {incr ::pressed}
+run	.k itemconfigure $a -state hidden
+eq	.k bbox $a	
+eq	.k bbox all	49 49 91 91
+same	.k find withtag all	list $a $b
+same	.k find closest 0 0	set b
+same	.k find overlapping 0 0 100 100	set b
+call	canvas_press	.k	20	20
+eq	set ::pressed	0
+run	.k itemconfigure $a -state normal
+call	canvas_press	.k	20	20
+eq	set ::pressed	1
+call	tiny_png
+run	image create photo dot -file $::png -width 10 -height 20
+run	set img [.k create image 50 50 -image dot]
+eq	set ::v [.k bbox $img]	45 40 55 60
+run	.k itemconfigure $img -anchor nw
+eq	set ::v [.k bbox $img]	50 50 60 70
+run	set label [.k create text 30 40 -text ab]
+eq	set ::v [.k bbox $label]	21 32 39 48
+run	set arc [.k create arc 0 0 100 50 -start 0 -extent 180 -style arc -outline red]
+eq	set ::v [.k itemcget $arc -style]	arc
+eq	set ::v [.k itemcget $arc -extent]	180
+eq	set ::v [.k bbox $arc]	-1 -1 101 51

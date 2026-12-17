@@ -1,0 +1,34 @@
+eq	spinbox .s -from 0 -to 10 -increment 2	.s
+eq	.s get	0
+call	spinbox_step	.s	1
+eq	.s get	2
+call	spinbox_step	.s	-1
+eq	.s get	0
+run	.s set 9
+call	spinbox_step	.s	1
+eq	.s get	10
+run	.s configure -wrap 1
+call	spinbox_step	.s	1
+eq	.s get	0
+eq	.s index end	1
+# -values cycles through the list; -wrap decides at the ends.
+run	spinbox .v -values {a b c}
+eq	.v get	a
+call	spinbox_step	.v	1
+eq	.v get	b
+run	.v set c
+call	spinbox_step	.v	1
+eq	.v get	c
+run	.v configure -wrap 1
+call	spinbox_step	.v	1
+eq	.v get	a
+call	spinbox_step	.v	-1
+eq	.v get	c
+# -textvariable is written on steps and -command runs.
+run	set ::n 1; spinbox .t -textvariable ::n -from 0 -to 5 -format %.2f -command {set ::ran 1}
+eq	.t get	1
+call	spinbox_step	.t	1
+eq	.t get	2.00
+eq	set ::n	2.00
+eq	set ::ran	1
+eq	spinbox .u -from 0 -to 2 -increment 1; .u insert end 5; .u get	05

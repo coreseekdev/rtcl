@@ -299,7 +299,7 @@ impl CommandTable {
             ens_family_subs, qualify, resolve_command_common, CmdFacet,
         };
         if let Some((key, facet)) = resolve_command_common(interp, name) {
-            let kind = match facet {
+            return Some(match facet {
                 CmdFacet::Proc => "proc",
                 CmdFacet::Alias => "import",
                 CmdFacet::Ensemble => "ensemble",
@@ -328,8 +328,7 @@ impl CommandTable {
                         "native"
                     }
                 }
-            };
-            return Some(kind);
+            });
         }
         let fq = qualify(&interp.current_ns_name(), name);
         interp
@@ -343,22 +342,14 @@ impl CommandTable {
     /// 删后重建 / 跨子表重注册换位（桶头）。与旧账本重放的
     /// dedup-to-last 喂序生成的桶布局逐位一致（单测钉形）。
     pub(crate) fn note_insert(&mut self, key: &str) {
+        let (ns, tail) = split_ns_tail(key);
         if !self.seeded {
             self.reg_seq.push(key.to_string());
-        } else {
-            // X10（INST_CONTINUE_SC 律——见 loopctl_redefined 字注）。
-            // **post-seed 才置闩**：boot 种子序列本身含
-            // continue/break/return（内建 = canonical 本体，非重定义）
-            // ——开机置闩会让一切折叠 continue 永远走分派（workspace
-            // 套件热循环面慢 10x 的根因）。
-            let (_, tail) = split_ns_tail(key);
-            if matches!(tail.as_str(), "continue" | "break" | "return") {
-                self.loopctl_redefined = true;
-            }
+        } else if matches!(tail.as_str(), "continue" | "break" | "return") {
+            // X10（INST_CONTINUE_SC 律）：post-seed 重定义才置闩。
+            self.loopctl_redefined = true;
         }
-        let (ns, tail) = split_ns_tail(key);
-        let table = self.order.entry(ns).or_default();
-        table.insert_find(&tail, ());
+        self.order.entry(ns).or_default().insert_find(&tail, ());
     }
 
     /// 重定义漏斗（`tclBasic.c:Tcl_CreateObjCommand`，ARCH-TODO N4.3）：
@@ -384,10 +375,9 @@ impl CommandTable {
     }
 
     pub(crate) fn order_tails(&self, ns: &str) -> Vec<&str> {
-        match self.order.get(ns) {
-            Some(t) => t.iteration_order_keys(),
-            None => Vec::new(),
-        }
+        self.order
+            .get(ns)
+            .map_or_else(Vec::new, |t| t.iteration_order_keys())
     }
 
     /// 种子：按给定键序列**重建**各 ns 序表（fresh 表逐键 insert_find
@@ -430,46 +420,35 @@ impl CommandTable {
             }
         }
         for ns in affected {
-            let pruned_tails: Vec<String> = pruned.remove(&ns).unwrap_or_default();
+            let pruned_tails = pruned.remove(&ns).unwrap_or_default();
             let seeded = self.seed_ns_seq.get(&ns).cloned().unwrap_or_default();
-            // 现存表里种子外的键（post-seed 注册）按当前桶序尾随；
-            // 摘除键排除在重灌面之外（表残键不因「种子外」回流）。
+            let mut table = TclTableOwned::new();
             let post: Vec<String> = self
                 .order
                 .get(&ns)
+                .map(|t| t.iteration_order_keys())
+                .unwrap_or_default()
                 .into_iter()
-                .flat_map(|t| t.iteration_order_keys())
                 .map(String::from)
                 .filter(|tail| !seeded.contains(tail) && !pruned_tails.contains(tail))
                 .collect();
-            // 输入律与旧枚举同构：账本残序 − 摘除键 → **活性过滤** →
-            // 重放（旧枚举的 live() 过滤在重放前——死键不进重放输入，
-            // 里程碑因此不同）。seed_ns_seq 存尾名；活性按全键双形判。
-            let input: Vec<String> = self
-                .seed_ns_seq
-                .get(&ns)
-                .into_iter()
-                .flatten()
-                .filter(|tail| {
-                    let full = if ns == "::" {
-                        format!("::{}", tail)
-                    } else {
-                        format!("{}::{}", ns, tail)
-                    };
-                    self.is_live(&full)
-                })
-                .cloned()
-                .collect();
-            let table = self.order.entry(ns.clone()).or_default();
-            *table = TclTableOwned::new();
-            for tail in &input {
-                table.insert_find(tail, ());
+            for tail in &self.seed_ns_seq.get(&ns).cloned().unwrap_or_default() {
+                let full = if ns == "::" {
+                    format!("::{tail}")
+                } else {
+                    format!("{ns}::{tail}")
+                };
+                if self.is_live(&full) {
+                    table.insert_find(tail, ());
+                }
             }
             for tail in &post {
                 table.insert_find(tail, ());
             }
+            self.order.insert(ns, table);
         }
     }
+
     short_ret_methods! {
         /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
         #[inline]
@@ -593,13 +572,8 @@ mod tests {
     }
 
     fn sorted_cmds(interp: &mut Interp) -> Vec<String> {
-        interp
-            .eval("lsort [info commands]")
-            .unwrap()
-            .as_str()
-            .split_whitespace()
-            .map(String::from)
-            .collect()
+        let out = interp.eval("lsort [info commands]").unwrap();
+        out.as_str().split_whitespace().map(String::from).collect()
     }
 
     /// 表序枚举的序事实（oracle 钉形——judge/probes/cmd_table_order_churn.tcl
@@ -634,7 +608,7 @@ mod tests {
                 .take(4)
                 .map(String::as_str)
                 .eq(["tell", "socket", "subst", "open"]),
-            ":: 桶序头部 = {:?}（oracle 实测头 tell socket subst open）",
+            ":: 桶序头部 = {:?}",
             &canon[..canon.len().min(8)]
         );
         assert!(canon.iter().any(|s| s == "set"));
@@ -696,16 +670,15 @@ mod tests {
             if let Err(e) = interp.eval(script) {
                 failed.push(format!("{}: {}", label, e));
             }
-            for k in interp.cmd.entries.keys() {
-                assert!(interp.cmd.is_live(k), "[{}] entries 键 {} 失活", label, k);
-            }
+            assert!(
+                interp.cmd.entries.keys().all(|k| interp.cmd.is_live(k)),
+                "[{label}] entries 失活"
+            );
             for t in interp.cmd.order_tails("::") {
-                let full = format!("::{}", t);
+                let full = format!("::{t}");
                 assert!(
                     interp.cmd.is_live(&full) || interp.cmd.is_live(t),
-                    "[{}] 序表项 ::{} 幽灵",
-                    label,
-                    t
+                    "[{label}] 序表幽灵 ::{t}"
                 );
             }
         }

@@ -1,0 +1,11 @@
+string|cat compare equal first index insert is last length map match range repeat replace reverse tolower totitle toupper trim trimleft trimright wordend wordstart
+dict|append create exists filter for get getdef getwithdefault incr info keys lappend map merge remove replace set size unset update values with
+namespace|children code current delete ensemble eval exists export forget import inscope origin parent path qualifiers tail unknown upvar which
+file|atime attributes channels copy delete dirname executable exists extension home isdirectory isfile join link lstat mtime mkdir nativename normalize owned pathtype readable readlink rename rootname separator size split stat system tail tempdir tempfile tildeexpand type volumes writable
+chan|blocked close copy create eof event flush gets isbinary names pending pipe pop postevent push puts read seek tell truncate configure
+clock|add clicks format microseconds milliseconds monotonic scan seconds
+array|anymore default donesearch exists for get names nextelement set size startsearch statistics unset
+binary|format scan encode decode
+encoding|convertfrom convertto dirs names profiles system user
+zlib|adler32 compress crc32 decompress deflate gunzip gzip inflate push stream
+info|

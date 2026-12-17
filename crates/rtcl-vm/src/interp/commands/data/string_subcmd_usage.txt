@@ -1,0 +1,24 @@
+cat|2||?string ...?
+length|3|3|string
+reverse|3|3|string
+compare|4||?-nocase? ?-length int? string1 string2
+equal|4||?-nocase? ?-length int? string1 string2
+first|4|5|needleString haystackString ?startIndex?
+last|4|5|needleString haystackString ?lastIndex?
+insert|5|5|string index insertString
+index|4|4|string charIndex
+is|4|7|class ?-strict? ?-failindex var? str
+map|4|5|?-nocase? charMap string
+match|4|6|?-nocase? pattern string
+range|5|5|string first last
+repeat|4|4|string count
+replace|5|6|string first last ?string?
+tolower|3|5|string ?first? ?last?
+totitle|3|5|string ?first? ?last?
+toupper|3|5|string ?first? ?last?
+trim|3|4|string ?chars?
+trimleft|3|4|string ?chars?
+trimright|3|4|string ?chars?
+wordend|4|4|string index
+wordstart|4|4|string index
+byterange|5|5|string first last

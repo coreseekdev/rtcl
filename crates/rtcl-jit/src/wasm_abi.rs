@@ -24,7 +24,6 @@ use crate::ir::FailInfo;
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
 use rtcl_ir::bytecode::{ByteCode, ForeachInfo, SrcSpan};
-use rtcl_vm::VmContext;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -214,16 +213,7 @@ thread_local! {
 }
 
 fn take_arena_buf() -> Vec<Value> {
-    ARENA_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        match pool.pop() {
-            Some(mut a) => {
-                a.clear();
-                a
-            }
-            None => Vec::new(),
-        }
-    })
+    ARENA_POOL.with(|pool| pool.borrow_mut().pop().unwrap_or_default())
 }
 
 fn release_arena_buf(buf: &mut Vec<Value>) {
@@ -308,6 +298,19 @@ impl WasmSession {
             return None;
         }
         self.fast_slot_names.iter().position(|n| n == name)
+    }
+
+    fn site_word(&self, site: i32) -> Option<String> {
+        self.site_text(site as u32)
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    }
+
+    fn local_slot(&self, name_h: i32) -> (String, Option<usize>) {
+        let name = self.const_name(name_h);
+        let slot = self.frame_local_slot(&name);
+        (name, slot)
     }
 
     /// SAFETY: slot_base 落在共享 JIT 缓冲且 k < 槽容量（16）。
@@ -426,16 +429,16 @@ impl WasmSession {
 
     fn read_words_from_mem(&self, base: i32, count: i32) -> Vec<Value> {
         let n = count.max(0) as usize;
-        let mut out = Vec::with_capacity(n);
         if n == 0 || base == 0 {
-            return out;
+            return Vec::new();
         }
         let ptr = base as usize as *const i64;
-        for i in 0..n {
-            let w = unsafe { core::ptr::read_unaligned(ptr.add(i)) };
-            out.push(self.value_of(w));
-        }
-        out
+        (0..n)
+            .map(|i| {
+                let w = unsafe { core::ptr::read_unaligned(ptr.add(i)) };
+                self.value_of(w)
+            })
+            .collect()
     }
 
     fn binary_op(&mut self, op: i32, a: i64, b: i64) -> Result<Value, Error> {
@@ -479,8 +482,6 @@ impl SessionGuard {
             let mut st = st.borrow_mut();
             let Some(s) = st.last_mut() else { return };
             for (k, &const_idx) in l2_consts.iter().enumerate() {
-                // SAFETY: the shared JIT buffer is 128 KiB at a stable base;
-                // slot k < l2_consts.len() <= cache::MAX_VARS stays in range.
                 #[allow(unsafe_code)]
                 let (state, word) = unsafe {
                     let state = core::ptr::read_unaligned(
@@ -491,13 +492,11 @@ impl SessionGuard {
                     );
                     (state, word)
                 };
-                if state != 2 {
-                    continue;
+                if state == 2 {
+                    let name = s.const_name(crate::abi::const_handle(const_idx) as i32);
+                    let val = s.value_of(word);
+                    let _ = s.irp().set_var(&name, val);
                 }
-                let name_h = crate::abi::const_handle(const_idx) as i32;
-                let name = s.const_name(name_h);
-                let val = s.value_of(word);
-                let _ = s.irp().set_var(&name, val);
             }
         });
     }
@@ -518,26 +517,14 @@ impl SessionGuard {
                 (jit_mem_base() + crate::abi::cache::WORD_MIRROR) as *mut i32,
                 -1,
             );
-        }
-        // SAFETY: SCRATCH 区固定 1 KiB（cache::SCRATCH..1024+1024），np
-        // ≤ abi::cache::MAX_FAST_SLOTS 槽位上限内写入保持有界。
-        #[allow(unsafe_code)]
-        unsafe {
             core::ptr::write_unaligned(base as *mut i64, 0); // argv[0] 占位
         }
         for (i, name) in param_names.iter().take(np as usize).enumerate() {
             let v = self_session(|s| s.irp().jit_read_var_ref(name))?;
-            let word = SESSIONS.with(|st| {
-                let mut st = st.borrow_mut();
-                let Some(s) = st.last_mut() else {
-                    return abi::ERR_SENTINEL;
-                };
-                s.tag_value(&v)
-            });
+            let word = self_session(|s| Ok(s.tag_value(&v))).unwrap_or(abi::ERR_SENTINEL);
             if word == abi::ERR_SENTINEL {
                 return Err(Error::Msg("fast marshal: tag failed".into()));
             }
-            // SAFETY: 同上，i+1 ≤ np ≤ 上限。
             #[allow(unsafe_code)]
             unsafe {
                 core::ptr::write_unaligned((base + (i + 1) * 8) as *mut i64, word);
@@ -627,162 +614,166 @@ fn top_abi<R>(default: R, f: impl FnOnce(&mut WasmSession) -> R) -> R {
 
 // ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
 
+macro_rules! abi_fn {
+    ($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty, $default:expr, |$s:ident| $body:block) => {
+        pub fn $name($($arg: $ty),*) -> $ret {
+            top_abi($default, |$s| $body)
+        }
+    };
+}
+
 pub fn abi_box(v: i64) -> i32 {
     top_abi(abi::EMPTY_HANDLE as i32, |s| s.box_push(Value::from_int(v)))
 }
 
-pub fn abi_box_float(v: f64) -> i32 {
-    top_abi(abi::EMPTY_HANDLE as i32, |s| {
-        s.box_push(Value::from_float(v))
-    })
-}
+abi_fn!(
+    abi_box_float(v: f64) -> i32,
+    abi::EMPTY_HANDLE as i32,
+    |s| { s.box_push(Value::from_float(v)) }
+);
 
-pub fn abi_binary_op(op: i32, a: i64, b: i64) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
+abi_fn!(
+    abi_binary_op(op: i32, a: i64, b: i64) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
         s.bump_guard();
         let r = s.binary_op(op, a, b);
         s.tag_or_fail(r)
-    })
-}
+    }
+);
 
-pub fn abi_get_var(name_h: i32) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
-        let name = s.const_name(name_h);
-        if let Some(k) = s.frame_local_slot(&name) {
-            let w = s.slot_read(k);
-            if w != 0 {
-                return w;
-            }
-            s.pending = Some(Error::runtime(
-                format!("can't read \"{name}\": no such variable"),
-                rtcl_vm::ErrorCode::NotFound,
-            ));
-            return abi::ERR_SENTINEL;
-        }
+abi_fn!(abi_get_var(name_h: i32) -> i64, abi::ERR_SENTINEL, |s| {
+    let (name, slot) = s.local_slot(name_h);
+    let Some(k) = slot else {
         let r = s.irp().jit_read_var_ref(&name);
-        s.tag_or_fail(r)
-    })
-}
+        return s.tag_or_fail(r);
+    };
+    let w = s.slot_read(k);
+    if w != 0 {
+        return w;
+    }
+    s.pending = Some(Error::runtime(
+        format!("can't read \"{name}\": no such variable"),
+        rtcl_vm::ErrorCode::NotFound,
+    ));
+    abi::ERR_SENTINEL
+});
 
-pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
-    top_abi(1, |s| {
-        let name = s.const_name(name_h);
-        // C2b2：直连帧局部名 → 帧槽直写 + 脏位（值不落 interp——本帧
-        // 无 interp 帧，名字写本来就会落错帧）。
-        if let Some(k) = s.frame_local_slot(&name) {
-            let w = if v == abi::ERR_SENTINEL { 0 } else { v };
-            s.slot_write(k, w);
-            return 0;
+abi_fn!(abi_set_var(name_h: i32, v: i64) -> i32, 1, |s| {
+    let (name, slot) = s.local_slot(name_h);
+    // C2b2：直连帧局部名 → 帧槽直写 + 脏位（值不落 interp——本帧
+    // 无 interp 帧，名字写本来就会落错帧）。
+    if let Some(k) = slot {
+        let w = if v == abi::ERR_SENTINEL { 0 } else { v };
+        s.slot_write(k, w);
+        return 0;
+    }
+    let val = s.value_of(v);
+    match s.irp().set_var(&name, val) {
+        Ok(_) => 0,
+        Err(e) => {
+            s.pending = Some(e);
+            1
         }
-        let val = s.value_of(v);
-        match s.irp().set_var(&name, val) {
-            Ok(_) => 0,
-            Err(e) => {
-                s.pending = Some(e);
-                1
-            }
-        }
-    })
-}
+    }
+});
 
 pub fn abi_call(_cmd_id: i32, site: i32, _argc: i32) -> i64 {
     detached_call(
         |s| {
-            s.host_bounces = s.host_bounces.saturating_add(1);
+            s.bump_host();
             Some((s.interp as usize, s.site_text(site as u32).to_string()))
         },
         |irp, text| irp.eval(&text),
     )
 }
 
-pub fn abi_set_result(v: i64) {
-    let _ = top_abi((), |s| {
-        s.result = Some(s.value_of(v));
-    });
-}
+abi_fn!(abi_set_result(v: i64) -> (), (), |s| {
+    s.result = Some(s.value_of(v));
+});
 
-pub fn abi_refuel() -> i64 {
-    top_abi(0, |s| {
-        s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
-        let chunk = s.tpl.refuel_chunk;
-        for _ in 0..chunk {
-            if let Err(e) = VmContext::charge_step(s.irp()) {
-                s.pending = Some(e);
-                return abi::ERR_SENTINEL;
-            }
-        }
+abi_fn!(abi_refuel() -> i64, 0, |s| {
+    s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
+    let chunk = s.tpl.refuel_chunk;
+    if let Err(e) = crate::ops_shared::charge_chunk(s.irp(), chunk) {
+        s.pending = Some(e);
+        return abi::ERR_SENTINEL;
+    }
+    0
+});
+
+abi_fn!(abi_fail(fail_id: i32) -> i32, 0, |s| {
+    let _ = s.tpl.fails.get(fail_id as usize);
+    let Some(e) = s.pending.as_ref() else {
+        return 0;
+    };
+    let k = crate::ops_shared::classify_control(e);
+    if k != 0 {
+        k
+    } else if e.is_return() {
+        5
+    } else if e.is_exit() {
+        6
+    } else {
         0
-    })
-}
+    }
+});
 
-pub fn abi_fail(fail_id: i32) -> i32 {
-    top_abi(0, |s| {
-        let _ = s.tpl.fails.get(fail_id as usize);
-        let Some(e) = s.pending.as_ref() else {
-            return 0;
-        };
-        let k = crate::host::classify_control(e);
-        if k != 0 {
-            k
-        } else if e.is_return() {
-            5
-        } else if e.is_exit() {
-            6
-        } else {
-            0
-        }
-    })
-}
+abi_fn!(abi_bool_test(v: i64) -> i64, abi::ERR_SENTINEL, |s| {
+    s.bump_guard();
+    let val = s.value_of(v);
+    match rtcl_vm::types::expr_funcs::strict_bool(&val) {
+        Ok(b) => abi::tag_imm(i64::from(b)),
+        Err(e) => s.fail_sentinel(e),
+    }
+});
 
-pub fn abi_bool_test(v: i64) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
-        s.bump_guard();
-        let val = s.value_of(v);
-        match rtcl_vm::types::expr_funcs::strict_bool(&val) {
-            Ok(b) => abi::tag_imm(i64::from(b)),
-            Err(e) => s.fail_sentinel(e),
-        }
-    })
-}
-
-pub fn abi_incr_var(name_h: i32, delta: i64) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
+abi_fn!(
+    abi_incr_var(name_h: i32, delta: i64) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
         s.bump_host();
         let name = s.const_name(name_h);
         let r = s.irp().incr_var(&name, abi::untag(delta));
         s.tag_or_fail(r)
-    })
-}
+    }
+);
 
 pub fn abi_push_const(idx: i32) -> i64 {
     abi::const_handle(idx as u32)
 }
 
-pub fn abi_exit(code: i32) {
-    let _ = top_abi((), |s| {
-        s.pending_exit = Some(code);
-        s.pending = Some(Error::exit(Some(code)));
-    });
-}
+abi_fn!(abi_exit(code: i32) -> (), (), |s| {
+    s.pending_exit = Some(code);
+    s.pending = Some(Error::exit(Some(code)));
+});
 
-pub fn abi_concat_n(base: i32, n: i32) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
+abi_fn!(
+    abi_concat_n(base: i32, n: i32) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
         s.bump_host();
         let vals = s.read_words_from_mem(base, n);
-        let mut out = String::new();
-        for v in &vals {
-            out.push_str(v.as_str());
-        }
+        let out: String = vals.iter().map(|v| v.as_str()).collect();
         let res = Value::from_str(&out);
         s.tag_value(&res)
-    })
+    }
+);
+
+fn foreach_info(s: &mut WasmSession, info_idx: i32) -> Option<ForeachInfo> {
+    let info = s.tpl.infos.get(info_idx as usize).cloned();
+    if info.is_none() {
+        s.pending = Some(Error::Msg("jit: bad foreach info".into()));
+    }
+    info
 }
 
-pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
-            s.pending = Some(Error::Msg("jit: bad foreach info".into()));
+abi_fn!(
+    abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
+        s.bump_host();
+        let Some(info) = foreach_info(s, info_idx) else {
             return abi::ERR_SENTINEL;
         };
         let raw_vals = s.read_words_from_mem(base, ngroups);
@@ -800,21 +791,21 @@ pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
                 }
             };
             let nvars = info.groups.get(gi).map(|g| g.len().max(1)).unwrap_or(1);
-            let iters = elems.len().div_ceil(nvars);
-            max_iters = max_iters.max(iters);
+            max_iters = max_iters.max(elems.len().div_ceil(nvars));
             lists.push(elems);
         }
         let collected = info.lmap.then(Vec::new);
         s.foreaches.push(ForeachState { lists, collected });
         abi::tag_imm(max_iters as i64)
-    })
-}
+    }
+);
 
-pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
-            s.pending = Some(Error::Msg("jit: bad foreach info".into()));
+abi_fn!(
+    abi_foreach_bind(info_idx: i32, iter: i32) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
+        s.bump_host();
+        let Some(info) = foreach_info(s, info_idx) else {
             return abi::ERR_SENTINEL;
         };
         let it = iter.max(0) as usize;
@@ -827,24 +818,16 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
                 let nvars = g.len();
                 let list = st.lists.get(gi);
                 for (vi, vspec) in g.iter().enumerate() {
-                    let name = if let Some(slot) = vspec.slot {
-                        s.tpl
-                            .local_names
-                            .get(slot as usize)
-                            .cloned()
-                            .unwrap_or_default()
+                    let names = if let Some(slot) = vspec.slot {
+                        s.tpl.local_names.get(slot as usize)
                     } else {
-                        s.tpl
-                            .consts
-                            .get(vspec.name_idx as usize)
-                            .cloned()
-                            .unwrap_or_default()
+                        s.tpl.consts.get(vspec.name_idx as usize)
                     };
                     let val = list
                         .and_then(|l| l.get(it * nvars + vi))
                         .cloned()
                         .unwrap_or_else(Value::empty);
-                    pairs.push((name, val));
+                    pairs.push((names.cloned().unwrap_or_default(), val));
                 }
             }
             pairs
@@ -863,34 +846,23 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
             }
         }
         abi::tag_imm(0)
-    })
-}
+    }
+);
 
-pub fn abi_foreach_collect(v: i64) {
-    let _ = top_abi((), |s| {
-        let val = s.value_of(v);
-        if let Some(st) = s.foreaches.last_mut() {
-            if let Some(col) = &mut st.collected {
-                col.push(val);
-            }
-        }
-    });
-}
+abi_fn!(abi_foreach_collect(v: i64) -> (), (), |s| {
+    let val = s.value_of(v);
+    if let Some(col) = s.foreaches.last_mut().and_then(|st| st.collected.as_mut()) {
+        col.push(val);
+    }
+});
 
-pub fn abi_foreach_end() -> i64 {
-    top_abi(abi::EMPTY_HANDLE, |s| {
-        let Some(st) = s.foreaches.pop() else {
-            return abi::EMPTY_HANDLE;
-        };
-        match st.collected {
-            Some(items) => {
-                let list = Value::from_list(&items);
-                s.tag_value(&list)
-            }
-            None => abi::EMPTY_HANDLE,
-        }
-    })
-}
+abi_fn!(abi_foreach_end() -> i64, abi::EMPTY_HANDLE, |s| {
+    let Some(items) = s.foreaches.pop().and_then(|st| st.collected) else {
+        return abi::EMPTY_HANDLE;
+    };
+    let list = Value::from_list(&items);
+    s.tag_value(&list)
+});
 
 fn detach_result(r: Result<Value, Error>) -> i64 {
     match r {
@@ -950,23 +922,25 @@ pub fn abi_eval_expr(v: i64) -> i64 {
     eval_detached(v, true)
 }
 
-pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
-    top_abi(abi::ERR_SENTINEL, |s| {
+abi_fn!(
+    abi_lappend_var(name_h: i32, v: i64) -> i64,
+    abi::ERR_SENTINEL,
+    |s| {
         s.bump_host();
         let name = s.const_name(name_h);
         let elem = s.value_of(v);
         let args = [Value::from_str("lappend"), Value::from_str(&name), elem];
         let r = s.irp().dispatch_values(&args);
         s.tag_or_fail(r)
-    })
-}
+    }
+);
 
 pub fn abi_call_argv(base: i32, argc: i32, _site: i32) -> i64 {
     // dispatch_values 同走三段协议——被调方可为任意 Tcl 级代码（proc/
     // namespace eval/trace），嵌套钩子 push 不与本借用冲突。
     detached_call(
         |s| {
-            s.host_bounces = s.host_bounces.saturating_add(1);
+            s.bump_host();
             Some((s.interp as usize, s.read_words_from_mem(base, argc)))
         },
         |irp, words| irp.dispatch_values(&words),
@@ -1020,6 +994,14 @@ fn split_frame_ctx(
     }
 }
 
+fn resolve_frame_ctx(
+    slot: usize,
+    entry_id: i32,
+) -> Option<(Rc<SessionTemplate>, Rc<Vec<String>>, u32)> {
+    let fc = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id).ok()?;
+    Some(split_frame_ctx(fc))
+}
+
 fn read_scratch_vals(s: &WasmSession, scratch: i32, n: usize) -> Vec<Value> {
     (0..n)
         .map(|i| {
@@ -1058,14 +1040,7 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
             }
             v
         };
-        let word = direct
-            .then(|| {
-                s.site_text(site as u32)
-                    .split_whitespace()
-                    .next()
-                    .map(|w| w.to_string())
-            })
-            .flatten();
+        let word = direct.then(|| s.site_word(site)).flatten();
         (s.interp as usize, s.slot, word, vals)
     });
     let Some((addr, slot, word, vals)) = packed else {
@@ -1074,10 +1049,9 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     if slot == usize::MAX {
         return 1;
     }
-    let Ok(fc) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
+    let Some((tpl, fast_slot_names, nparams)) = resolve_frame_ctx(slot, entry_id) else {
         return 1;
     };
-    let (tpl, fast_slot_names, nparams) = split_frame_ctx(fc);
     #[allow(unsafe_code)]
     let mirror = unsafe {
         core::ptr::read_unaligned(
@@ -1119,22 +1093,15 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
             return 1;
         }
         let vals = read_scratch_vals(old, scratch, argc.max(0) as usize);
-        let Ok(fc) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
+        let Some((tpl, fast_slot_names, nparams)) = resolve_frame_ctx(slot, entry_id) else {
             return 1;
         };
-        let (tpl, fast_slot_names, nparams) = split_frame_ctx(fc);
         let mut new_arena = take_arena_buf();
         std::mem::swap(&mut old.arena, &mut new_arena);
         old.tpl = tpl;
         old.fast_slot_names = fast_slot_names;
         old.nparams = nparams;
-        old.word = Some(
-            old.site_text(site as u32)
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-        );
+        old.word = Some(old.site_word(site).unwrap_or_default());
         old.has_interp_frame = false;
         write_scratch_vals(old, scratch, &vals);
         WasmSession::direct_flag_write(1);
@@ -1188,20 +1155,17 @@ pub fn abi_frame_retain_leave(val: i64) -> i64 {
     })
 }
 
-pub fn abi_sync_var(name_h: i32) -> i64 {
-    top_abi(0, |s| {
-        let name = s.const_name(name_h);
-        // C2b2：直连帧局部名 → 槽直读（名字读落错帧的残余路径封死）。
-        if let Some(k) = s.frame_local_slot(&name) {
-            let w = s.slot_read(k);
-            return if w == 0 { 0 } else { w };
-        }
-        match s.irp().jit_read_var_ref(&name) {
-            Ok(v) => s.tag_value(&v),
-            Err(_) => 0,
-        }
-    })
-}
+abi_fn!(abi_sync_var(name_h: i32) -> i64, 0, |s| {
+    let (name, slot) = s.local_slot(name_h);
+    // C2b2：直连帧局部名 → 槽直读（名字读落错帧的残余路径封死）。
+    if let Some(k) = slot {
+        return s.slot_read(k);
+    }
+    match s.irp().jit_read_var_ref(&name) {
+        Ok(v) => s.tag_value(&v),
+        Err(_) => 0,
+    }
+});
 
 /// Generate the bare `#[no_mangle] pub extern "C" fn rtcl_jit_*` exports and
 /// the corresponding `(short, export)` name table used by host binders.

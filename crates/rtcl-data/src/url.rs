@@ -155,24 +155,27 @@ pub fn strip_suffix(key: &str) -> &str {
 
 // ── Command wrappers ───────────────────────────────────────────
 
-/// `url::normalize url` → 规范化形态
-pub fn cmd_url_normalize(_interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
+fn url_cmd(
+    name: &str,
+    args: &[Value],
+    f: fn(&str) -> Result<String>,
+) -> rtcl_core::error::Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args("url::normalize", 2, args.len()));
+        return Err(Error::wrong_args(name, 2, args.len()));
     }
-    normalize_url(args[1].as_str())
+    f(args[1].as_str())
         .map(|s| Value::from_str(&s))
         .map_err(|e| Error::runtime(e.to_string(), ErrorCode::InvalidOp))
 }
 
+/// `url::normalize url` → 规范化形态
+pub fn cmd_url_normalize(_interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
+    url_cmd("url::normalize", args, normalize_url)
+}
+
 /// `url::key url` → `domain--h8`（规范化 + 域名 slug + 8 位指纹）
 pub fn cmd_url_key(_interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<Value> {
-    if args.len() != 2 {
-        return Err(Error::wrong_args("url::key", 2, args.len()));
-    }
-    derive_key(args[1].as_str())
-        .map(|s| Value::from_str(&s))
-        .map_err(|e| Error::runtime(e.to_string(), ErrorCode::InvalidOp))
+    url_cmd("url::key", args, derive_key)
 }
 
 /// `url::pubkey title firstAuthor published` → `pub--h8`

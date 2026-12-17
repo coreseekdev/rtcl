@@ -206,8 +206,8 @@ impl ZlibTransformChannel {
             return Ok(());
         }
         self.zlib_header_checked = true;
-        let [a, b] = [self.zlib_header_first_two[0], self.zlib_header_first_two[1]];
-        let h = (a as u32) << 8 | b as u32;
+        let h = u16::from_be_bytes([self.zlib_header_first_two[0], self.zlib_header_first_two[1]])
+            as u32;
         if h % 31 == 0 {
             Ok(())
         } else {
@@ -250,11 +250,11 @@ impl ZlibTransformChannel {
         let produced = !drained.is_empty();
         if produced {
             if !self.engine.compressing() {
-                self.read_checksum = match self.engine_mode_class() {
-                    ModeClass::Gzip => zlib_crc32(&drained, self.read_checksum),
-                    ModeClass::Zlib => zlib_adler32(&drained, self.read_checksum),
-                    ModeClass::Raw => self.read_checksum,
-                };
+                if self.is_gunzip {
+                    self.read_checksum = zlib_crc32(&drained, self.read_checksum);
+                } else if self.engine.zlib_format() {
+                    self.read_checksum = zlib_adler32(&drained, self.read_checksum);
+                }
             }
             self.out.extend_from_slice(&drained);
         }
@@ -269,43 +269,27 @@ impl ZlibTransformChannel {
         Ok(produced)
     }
 
-    /// 解压侧格式判别（校验和函数选择：gunzip→crc32、decompress→
-    /// adler32、inflate(raw)→不计）。
-    fn engine_mode_class(&self) -> ModeClass {
-        match (self.is_gunzip, self.engine.zlib_format()) {
-            (true, _) => ModeClass::Gzip,
-            (false, true) => ModeClass::Zlib,
-            (false, false) => ModeClass::Raw,
-        }
-    }
-
     /// 保证 out 有可读数据（或到达 EOF/楔死态）。
     fn ensure_data(&mut self) -> io::Result<()> {
         if let Some(msg) = &self.read_error {
             return Err(Self::zlib_read_error(msg));
         }
         self.would_block = false;
-        loop {
-            if self.out_pos < self.out.len() {
-                return Ok(());
-            }
-            if self.stream_done {
-                self.at_eof = true;
-                return Ok(());
-            }
-            if self.inner_eof {
-                return Ok(());
-            }
+        while self.out_pos >= self.out.len() && !self.stream_done && !self.inner_eof {
             match self.pull_once() {
                 Ok(true) => self.at_eof = false,
                 Ok(false) => {}
-                Err(PullError::WouldBlock) => return Ok(()),
+                Err(PullError::WouldBlock) => break,
                 Err(PullError::Fatal(msg)) => {
                     self.read_error = Some(msg.clone());
                     return Err(Self::zlib_read_error(&msg));
                 }
             }
         }
+        if self.out_pos >= self.out.len() && self.stream_done {
+            self.at_eof = true;
+        }
+        Ok(())
     }
 
     fn available(&self) -> &[u8] {
@@ -351,12 +335,6 @@ impl ZlibTransformChannel {
     }
 }
 
-enum ModeClass {
-    Gzip,
-    Zlib,
-    Raw,
-}
-
 impl ZlibTransformChannel {
     /// 变换层 flush 的真实外送（fconfigure -flush 面）：滞留输入喂引擎
     /// （Sync/Full 冲刷位直达 miniz），产出连旧滞留一并写穿内层——
@@ -370,7 +348,8 @@ impl ZlibTransformChannel {
     }
 
     fn transform_flush(&mut self, flush: PutFlush) -> Result<(), (String, &'static str)> {
-        let sentinel = match flush {
+        let err = |e: ZErr| (e.message.to_string(), "NONE");
+        let sentinel = match &flush {
             PutFlush::None => PutFlush::None,
             PutFlush::Sync => PutFlush::Sync,
             PutFlush::Full => PutFlush::Full,
@@ -378,14 +357,10 @@ impl ZlibTransformChannel {
         };
         if !self.in_buf.is_empty() {
             let data = std::mem::take(&mut self.in_buf);
-            self.engine
-                .put(&data, flush)
-                .map_err(|e| (e.message.to_string(), "NONE"))?;
+            self.engine.put(&data, flush).map_err(err)?;
             self.acc.extend_from_slice(&self.engine.take_output());
         }
-        self.engine
-            .flush_only(sentinel)
-            .map_err(|e| (e.message.to_string(), "NONE"))?;
+        self.engine.flush_only(sentinel).map_err(err)?;
         self.acc.extend_from_slice(&self.engine.take_output());
         if !self.acc.is_empty() {
             let offset = self

@@ -102,27 +102,18 @@ fn yaml_encode_from(args: &[Value], start: usize) -> Result<Value> {
 
 /// `yaml::decode ?-null string? yaml-text` — 直挂形态：args[0] = 注册名，
 /// args[1] 起即选项/载荷（start = 1）。
+fn mount_start(args: &[Value]) -> usize {
+    1 + usize::from(args.first().is_some_and(|v| v.as_str() == "yaml"))
+}
+
 pub fn cmd_yaml_decode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    // 本函数历史上也承接 ensemble 形态实参（args[0] == "yaml" 且带子命令词 →
-    // start = 2），该双形态兼容按 args[0] 字面嗅探保留，只服务 Rust 直调方；
-    // 经注册名的 ensemble 路径一律走 cmd_yaml 的显式起点，对 rename 免疫。
-    // 形态识别必须看 args[0]、绝不能看 args[1]（其值恰可为字面 "decode"）。
-    let start = if args.first().is_some_and(|v| v.as_str() == "yaml") {
-        2
-    } else {
-        1
-    };
-    yaml_decode_from(args, start)
+    // 双形态兼容：args[0] == "yaml" 时跳过子命令词（只服务 Rust 直调方）。
+    yaml_decode_from(args, mount_start(args))
 }
 
 /// `yaml::encode value` — 直挂形态；双形态兼容同 [`cmd_yaml_decode`]。
 pub fn cmd_yaml_encode(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let start = if args.first().is_some_and(|v| v.as_str() == "yaml") {
-        2
-    } else {
-        1
-    };
-    yaml_encode_from(args, start)
+    yaml_encode_from(args, mount_start(args))
 }
 
 // ═══════════════════════════════════════════════════════════════

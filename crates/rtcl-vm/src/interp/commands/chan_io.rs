@@ -18,7 +18,8 @@ pub(crate) use super::io::resolve_prefix;
 use super::io::str_table;
 use super::io::{
     bail, bail_if, bail_msg, bail_msg_if, break_if, check, continue_if, let_some_break,
-    let_some_or, msgerr, must_be_list, ok_if, posix, posix_error, rterr, rts, usage_err, wamsg,
+    let_some_or, msgerr, must_be_list, ok_if, open_redirect_file, posix, posix_error, rterr, rts,
+    usage_err, wamsg,
 };
 #[cfg(all(unix, feature = "exec"))]
 use super::io::{last_word_error, pipe_syntax_error};
@@ -73,31 +74,10 @@ fn trans_mut<'a>(interp: &'a mut Interp, id: &str) -> Option<&'a mut ChannelTran
     interp.transforms.get_mut(id)
 }
 
-macro_rules! refl_set {
-    ($interp:expr, $id:expr, |$r:ident| $field:ident = $val:expr) => {
-        if let Some($r) = refl_mut($interp, $id) {
-            $r.$field = $val;
-        }
-    };
-}
-macro_rules! refl_call {
-    ($interp:expr, $id:expr, |$r:ident| $call:expr) => {
-        if let Some($r) = refl_mut($interp, $id) {
-            $call;
-        }
-    };
-}
-macro_rules! trans_set {
-    ($interp:expr, $id:expr, |$t:ident| $field:ident = $val:expr) => {
-        if let Some($t) = trans_mut($interp, $id) {
-            $t.$field = $val;
-        }
-    };
-}
-macro_rules! trans_call {
-    ($interp:expr, $id:expr, |$t:ident| $call:expr) => {
-        if let Some($t) = trans_mut($interp, $id) {
-            $call;
+macro_rules! with_mut {
+    ($getter:path, $interp:expr, $id:expr, |$v:ident| $body:expr) => {
+        if let Some($v) = $getter($interp, $id) {
+            $body;
         }
     };
 }
@@ -336,16 +316,21 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
         set_ec(interp, ec::TCL_OPERATION_EXEC_BADREDIRECT);
         rts! { Generic, msg.to_string() }
     }
-    fn take_word(
+    fn pipe_target(
         interp: &mut Interp,
         elems: &[String],
         i: usize,
         word: &str,
+        rest: &str,
     ) -> Result<(String, usize)> {
-        if i + 1 >= elems.len() {
-            return Err(last_word_error(interp, word));
+        if rest.is_empty() {
+            if i + 1 >= elems.len() {
+                return Err(last_word_error(interp, word));
+            }
+            Ok((elems[i + 1].clone(), 2))
+        } else {
+            Ok((rest.to_string(), 1))
         }
-        Ok((elems[i + 1].clone(), 2))
     }
 
     enum Target {
@@ -374,18 +359,9 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
             *chan = None;
         }
     }
-    fn set_in(word: String, file: &mut Option<String>, chan: &mut Option<String>) {
-        if let Some(ch) = word.strip_prefix('@') {
-            *chan = Some(ch.to_string());
-            *file = None;
-        } else {
-            *file = Some(word);
-            *chan = None;
-        }
-    }
 
     let mut input_literal: Option<String> = None;
-    let mut input_file: Option<String> = None;
+    let mut input_file: Option<(String, bool)> = None;
     let mut input_chan: Option<String> = None;
     let mut output_file: Option<(String, bool)> = None;
     let mut output_chan: Option<String> = None;
@@ -417,23 +393,14 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
             b'<' => {
                 if let Some(rest) = p.strip_prefix('<') {
                     input_file = None;
-                    if rest.is_empty() {
-                        let (w, sk) = take_word(interp, &elems, i, &e)?;
-                        input_literal = Some(w);
-                        skip = sk;
-                    } else {
-                        input_literal = Some(rest.to_string());
-                        skip = 1;
-                    }
+                    let (w, sk) = pipe_target(interp, &elems, i, &e, rest)?;
+                    input_literal = Some(w);
+                    skip = sk;
                 } else {
                     input_literal = None;
-                    let (w, sk) = if p.is_empty() {
-                        take_word(interp, &elems, i, &e)?
-                    } else {
-                        (p.to_string(), 1)
-                    };
+                    let (w, sk) = pipe_target(interp, &elems, i, &e, p)?;
                     skip = sk;
-                    set_in(w, &mut input_file, &mut input_chan);
+                    set_out(w, false, &mut input_file, &mut input_chan);
                 }
             }
             b'>' => {
@@ -447,11 +414,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                 if ejoin {
                     rest = &rest[1..];
                 }
-                let (w, sk) = if rest.is_empty() {
-                    take_word(interp, &elems, i, &e)?
-                } else {
-                    (rest.to_string(), 1)
-                };
+                let (w, sk) = pipe_target(interp, &elems, i, &e, rest)?;
                 skip = sk;
                 set_out(w, append, &mut output_file, &mut output_chan);
                 if ejoin {
@@ -475,11 +438,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                         error_chan = None;
                         error_to_output = true;
                     } else {
-                        let (w, sk) = if rest.is_empty() {
-                            take_word(interp, &elems, i, &e)?
-                        } else {
-                            (rest.to_string(), 1)
-                        };
+                        let (w, sk) = pipe_target(interp, &elems, i, &e, rest)?;
                         skip = sk;
                         error_to_output = false;
                         set_out(w, append, &mut error_file, &mut error_chan);
@@ -557,7 +516,7 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
             None,
             None,
         )
-    } else if let Some(spec) = &input_file {
+    } else if let Some((spec, _)) = &input_file {
         let f = std::fs::File::open(spec)
             .map_err(|err| posix! { interp, &err, "couldn't read file \"{}\"", spec })?;
         (Stdio::from(f), None, None)
@@ -599,11 +558,8 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
     } else if let Some(name) = &error_chan {
         ErrTarget::Target(Target::Chan(channel_fd_for_child(interp, name, true)?))
     } else if error_to_output {
-        if let Some(t) = &output_target {
-            ErrTarget::Target(Target::File(match t {
-                Target::File(f) => f.try_clone().map_err(io_err)?,
-                Target::Chan(_) => unreachable!(),
-            }))
+        if let Some(Target::File(f)) = &output_target {
+            ErrTarget::Target(Target::File(f.try_clone().map_err(io_err)?))
         } else if let Some(w) = &out_write_for_err {
             ErrTarget::Target(Target::Chan(w.try_clone().map_err(io_err)?))
         } else {
@@ -687,16 +643,9 @@ fn open_pipe(interp: &mut Interp, cmd_str: &str, mode: &str) -> Result<Value> {
                 }
             }
         }
-        let mut c = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                let text = super::io::io_error_text(&e, "i/o error");
-                if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
-                    set_ec(interp, &ec::posix(name, &text));
-                }
-                return Err(rterr! { Io, "couldn't execute \"{}\": {}", stage[0], text });
-            }
-        };
+        let mut c = cmd
+            .spawn()
+            .map_err(|e| posix! { interp, &e, "couldn't execute \"{}\"", stage[0] })?;
         let _ = c.stdout.take();
         boundary = next_boundary;
         children.push(c);
@@ -765,22 +714,6 @@ fn dup_parent_stdout_fd() -> OwnedFd {
         } else {
             unsafe { OwnedFd::from_raw_fd(raw) }
         }
-    }
-}
-
-#[allow(dead_code)]
-fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
-    if append {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(spec)
-    } else {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(spec)
     }
 }
 
@@ -1001,7 +934,7 @@ pub fn cmd_read(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             t.eof_pending = false;
             t.eof_raised = false;
         }
-        refl_set! { interp, chan_id, |r| at_eof = false }
+        with_mut!(refl_mut, interp, chan_id, |r| r.at_eof = false);
         if let Some(mut ch) = interp.channels.get_mut(chan_id) {
             ch.clear_at_eof();
         }
@@ -1128,6 +1061,19 @@ fn finish_gets(interp: &mut Interp, args: &[Value], line: Option<&str>) -> Resul
 
 // ---------- seek ----------
 
+fn parse_seek_origin(interp: &mut Interp, arg: &str) -> Result<&'static str> {
+    match resolve_prefix(&["start", "current", "end"], arg) {
+        Ok(name) => Ok(name),
+        Err(()) => {
+            set_ec(
+                interp,
+                &ec::lookup_index_origin(&crate::value::tcl_quote(arg)),
+            );
+            Err(rterr! { InvalidOp, "bad origin \"{}\": must be start, current, or end", arg })
+        }
+    }
+}
+
 pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     check! { args.len() < 3 || args.len() > 4, usage_err! { "seek", 3, args.len(), crate::interp::registry::usage("seek") } }
     let chan_id = args[1].as_str();
@@ -1138,25 +1084,14 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     //（offset + origin 词原样传入；结果整数 ≥ 0 吞掉返空、负 = "Tried
     // to seek before origin"、非整 = expected integer、错误/bad code
     // 原样上抛）；seek 方法未公布 = EINVAL seek 错面。
-    let origin_word = if args.len() == 4 {
-        // Tcl_SeekObjCmd：Tcl_GetIndexFromObj 唯一前缀（`cur`/`s`/`e`
-        // 均合法——io-34.12 的 `seek $f -4 cur`）；坏词 = bad origin。
-        match resolve_prefix(&["start", "current", "end"], args[3].as_str()) {
-            Ok(name) => name.to_string(),
-            Err(()) => {
-                let other = args[3].as_str();
-                set_ec(
-                    interp,
-                    &ec::lookup_index_origin(&crate::value::tcl_quote(other)),
-                );
-                return Err(
-                    rterr! { InvalidOp, "bad origin \"{}\": must be start, current, or end", other },
-                );
-            }
-        }
+    // Tcl_SeekObjCmd：Tcl_GetIndexFromObj 唯一前缀（`cur`/`s`/`e`
+    // 均合法——io-34.12 的 `seek $f -4 cur`）；坏词 = bad origin。
+    let origin_name = if args.len() == 4 {
+        parse_seek_origin(interp, args[3].as_str())?
     } else {
-        "start".to_string()
+        "start"
     };
+    let origin_word = origin_name.to_string();
     if interp.transforms.contains_key(chan_id) {
         let is_tell = origin_word == "current" && args[2].as_str().trim() == "0";
         if !is_tell {
@@ -1185,26 +1120,10 @@ pub fn cmd_seek(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         set_ec(interp, ec::TCL_VALUE_NUMBER);
         rterr! { Generic, "expected integer but got \"{}\"", args[2].as_str() }
     })?;
-    let (origin, negative_start) = if args.len() == 4 {
-        // origin 名 = Tcl_GetIndexFromObj 唯一前缀匹配（io-33.11-13/
-        // 34.12：reflected driver 与测试体用 `seek $chan 0 cur` 缩写）。
-        match resolve_prefix(&["start", "current", "end"], args[3].as_str()) {
-            Ok("start") => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
-            Ok("current") => (std::io::SeekFrom::Current(offset), false),
-            Ok("end") => (std::io::SeekFrom::End(offset), false),
-            Ok(_) | Err(_) => {
-                let other = args[3].as_str();
-                set_ec(
-                    interp,
-                    &ec::lookup_index_origin(&crate::value::tcl_quote(other)),
-                );
-                return Err(
-                    rterr! { InvalidOp, "bad origin \"{}\": must be start, current, or end", other },
-                );
-            }
-        }
-    } else {
-        (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0)
+    let (origin, negative_start) = match origin_name {
+        "start" => (std::io::SeekFrom::Start(offset.max(0) as u64), offset < 0),
+        "current" => (std::io::SeekFrom::Current(offset), false),
+        _ => (std::io::SeekFrom::End(offset), false),
     };
 
     // 文件族半关写死位（CHANNEL_CLOSEDWRITE 粘滞）：Tcl_Seek 先冲
@@ -1579,6 +1498,20 @@ fn sock_bool_value(
     }
 }
 
+fn cfg_encoding_name(enc: &str) -> &str {
+    if enc == "binary" {
+        "iso8859-1"
+    } else {
+        enc
+    }
+}
+
+fn zlib_extra(interp: &Interp, id: &str) -> Option<&'static str> {
+    ch_opt(interp, id)
+        .and_then(|ch| ch.zlib_transform_info())
+        .map(|i| i.set_extra)
+}
+
 fn fconfigure_query_all(
     interp: &mut Interp,
     chan_id: &str,
@@ -1599,17 +1532,12 @@ fn fconfigure_query_all(
     } else {
         eof.as_str()
     };
-    let enc = if cfg.encoding == "binary" {
-        "iso8859-1"
-    } else {
-        &cfg.encoding
-    };
     let mut result = format!(
         "-blocking {} -buffering {} -buffersize {} -encoding {} -eofchar {} -profile {} -translation {}",
         if cfg.blocking { "1" } else { "0" },
         buffering_name(cfg.buffering),
         cfg.buffer_size,
-        enc,
+        cfg_encoding_name(&cfg.encoding),
         eof_field,
         cfg.profile,
         trans_field,
@@ -1637,28 +1565,20 @@ fn fconfigure_query_all(
         }
     }
     if is_socket {
-        let (peer, local, ka, nd);
-        {
-            let mut ch = interp.channels.get_mut(chan_id).unwrap();
-            peer = ch.sock_peer_addr();
-        }
-        if let Some(Ok(a)) = peer {
+        if let Some(Ok(a)) = ch_mut(interp, chan_id).sock_peer_addr() {
             let _ = write!(result, " -peername {{{}}}", sock_addr_value(&a).as_str());
         }
-        local = interp.channels.get(chan_id).unwrap().sock_local_addrs();
-        if let Some(Ok(a)) = local {
+        if let Some(Ok(a)) = ch_get(interp, chan_id).sock_local_addrs() {
             let _ = write!(
                 result,
                 " -sockname {{{}}}",
                 sock_addr_value_multi(&a).as_str()
             );
         }
-        ka = interp.channels.get(chan_id).unwrap().sock_keepalive();
-        if let Some(Ok(b)) = ka {
+        if let Some(Ok(b)) = ch_get(interp, chan_id).sock_keepalive() {
             let _ = write!(result, " -keepalive {}", if b { 1 } else { 0 });
         }
-        nd = interp.channels.get(chan_id).unwrap().sock_nodelay();
-        if let Some(Ok(b)) = nd {
+        if let Some(Ok(b)) = ch_get(interp, chan_id).sock_nodelay() {
             let _ = write!(result, " -nodelay {}", if b { 1 } else { 0 });
         }
     }
@@ -1715,11 +1635,7 @@ fn fconfigure_query_one(
         "-blocking" => Ok(Value::from_str(if cfg.blocking { "1" } else { "0" })),
         "-buffering" => Ok(Value::from_str(buffering_name(cfg.buffering))),
         "-buffersize" => Ok(Value::from_int(cfg.buffer_size as i64)),
-        "-encoding" => Ok(Value::from_str(if cfg.encoding == "binary" {
-            "iso8859-1"
-        } else {
-            &cfg.encoding
-        })),
+        "-encoding" => Ok(Value::from_str(cfg_encoding_name(&cfg.encoding))),
         "-eofchar" => Ok(eofchar_query(cfg.eofchar_in)),
         "-profile" => Ok(Value::from_str(&cfg.profile)),
         "-stat" => Ok(fconfigure_stat(interp, chan_id)),
@@ -1733,13 +1649,13 @@ fn fconfigure_query_one(
             let b = ch_mut(interp, chan_id).sock_connecting().unwrap_or(false);
             Ok(Value::from_str(if b { "1" } else { "0" }))
         }
-        "-keepalive" => {
-            let v = interp.channels.get(chan_id).unwrap().sock_keepalive();
-            sock_bool_value(interp, "keepalive", v)
-        }
-        "-nodelay" => {
-            let v = interp.channels.get(chan_id).unwrap().sock_nodelay();
-            sock_bool_value(interp, "nodelay", v)
+        "-keepalive" | "-nodelay" => {
+            let v = if opt == "-keepalive" {
+                ch_get(interp, chan_id).sock_keepalive()
+            } else {
+                ch_get(interp, chan_id).sock_nodelay()
+            };
+            sock_bool_value(interp, &opt[1..], v)
         }
         "-peername" => {
             let peer = interp.channels.get_mut(chan_id).unwrap().sock_peer_addr();
@@ -1778,10 +1694,7 @@ fn fconfigure_set(
     while zi + 1 < args.len() {
         let raw = args[zi].as_str();
         if matches!(raw, "-flush" | "-dictionary" | "-limit") {
-            let zextra = ch_get(interp, chan_id)
-                .zlib_transform_info()
-                .map(|i| i.set_extra);
-            if let Some(extra) = zextra {
+            if let Some(extra) = zlib_extra(interp, chan_id) {
                 let outcome =
                     ch_mut(interp, chan_id).zlib_transform_set_option(raw, args[zi + 1].as_str());
                 if let Some(outcome) = outcome {
@@ -1810,10 +1723,7 @@ fn fconfigure_set(
         let opt = match resolve_prefix(set_table, args[i].as_str()) {
             Ok(o) => o,
             Err(()) => {
-                let zextra = ch_get(interp, chan_id)
-                    .zlib_transform_info()
-                    .map(|i| i.set_extra);
-                if let Some(extra) = zextra {
+                if let Some(extra) = zlib_extra(interp, chan_id) {
                     bail_msg! { interp, ec::NONE, "bad option \"{}\": should be one of {}, {}", args[i].as_str(), fconfigure_set_options().join(", "), extra }
                 }
                 if let Some(info) = interp.reflected.get(chan_id).cloned() {
@@ -1847,11 +1757,33 @@ fn fconfigure_set(
             None
         };
         bail_msg_if! { opt == "-encoding" && !crate::encoding::known_for_channel(val), interp, &ec::lookup_encoding(&val), "unknown encoding \"{}\"", val }
+        if opt == "-encoding" && val == "binary" {
+            bail_msg! { interp, ec::NONE, "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"" }
+        }
         let blocking_val = if opt == "-blocking" {
             Some(channel_bool(interp, val)?)
         } else {
             None
         };
+        let buffering_val = if opt == "-buffering" {
+            match parse_buffering(val) {
+                Some(b) => Some(b),
+                None => {
+                    bail_msg! { interp, ec::NONE, "bad value for -buffering: must be one of full, line, or none" }
+                }
+            }
+        } else {
+            None
+        };
+        let buffer_size_val = if opt == "-buffersize" {
+            let Ok(size) = val.parse::<i64>() else {
+                bail_msg! { interp, ec::TCL_VALUE_NUMBER, "expected integer but got \"{}\"", val }
+            };
+            Some(size.clamp(1, 1024 * 1024) as usize)
+        } else {
+            None
+        };
+        check! { opt == "-profile" && !matches!(val, "replace" | "strict" | "tcl8"), msgerr! { "bad profile name \"{}\": must be replace, strict, or tcl8", val }, }
         if opt == "-blocking" && interp.reflected.contains_key(chan_id) {
             let info = interp.reflected.get(chan_id).unwrap();
             if info.has("blocking") {
@@ -1884,25 +1816,9 @@ fn fconfigure_set(
             let mut cfg = interp.channels.config_mut(chan_id).unwrap();
             match opt {
                 "-blocking" => cfg.blocking = blocking_val.unwrap(),
-                "-buffering" => {
-                    let Some(b) = parse_buffering(val) else {
-                        drop(cfg);
-                        bail_msg! { interp, ec::NONE, "bad value for -buffering: must be one of full, line, or none" }
-                    };
-                    cfg.buffering = b;
-                }
-                "-buffersize" => {
-                    let Ok(size) = val.parse::<i64>() else {
-                        drop(cfg);
-                        bail_msg! { interp, ec::TCL_VALUE_NUMBER, "expected integer but got \"{}\"", val }
-                    };
-                    cfg.buffer_size = size.clamp(1, 1024 * 1024) as usize;
-                }
+                "-buffering" => cfg.buffering = buffering_val.unwrap(),
+                "-buffersize" => cfg.buffer_size = buffer_size_val.unwrap(),
                 "-encoding" => {
-                    if val == "binary" {
-                        drop(cfg);
-                        bail_msg! { interp, ec::NONE, "unknown encoding \"binary\": No longer supported.\n\tplease use either \"-translation binary\" or \"-encoding iso8859-1\"" }
-                    }
                     cfg.encoding = val.to_string();
                     cfg.dec_state = 0;
                     cfg.enc_started = false;
@@ -1914,10 +1830,7 @@ fn fconfigure_set(
                     }
                     eofchar_changed = true;
                 }
-                "-profile" => {
-                    check! { !matches!(val, "replace" | "strict" | "tcl8"), msgerr! { "bad profile name \"{}\": must be replace, strict, or tcl8", val }, }
-                    cfg.profile = val.to_string();
-                }
+                "-profile" => cfg.profile = val.to_string(),
                 "-translation" => {
                     let (in_mode, out_mode, binary) = trans_pair.unwrap();
                     if !server_chan {
@@ -1989,7 +1902,6 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             args[2].as_str(),
         ),
         _ => {
-            check! { !(args.len() - 2).is_multiple_of(2), usage_err! { "fconfigure", 2, args.len(), "channel ?-option value ...?" } }
             if args.len() > 3 && has_copy_job(interp, chan_id) {
                 return Err(super::list::tcl_err(
                     "unable to set channel options: background copy in progress".to_string(),
@@ -2294,35 +2206,25 @@ pub(crate) fn reflected_event_registered(
     let new_mask = handlers_mask(interp, chan_id);
     let was = old_mask & direction != 0;
     let now = new_mask & direction != 0;
-    let (prefix, handle, has_watch) = {
-        let info = match interp.reflected.get_mut(chan_id) {
-            Some(i) => i,
-            None => return,
-        };
-        match (was, now) {
-            (false, true) => {
-                info.order_seq += 1;
-                if direction == 1 {
-                    info.order_read = info.order_seq;
-                } else {
-                    info.order_write = info.order_seq;
-                }
-            }
-            (true, false) => {
-                if direction == 1 {
-                    info.order_read = 0;
-                } else {
-                    info.order_write = 0;
-                }
-            }
-            _ => {}
-        }
-        info.watch_mask = new_mask;
-        let has = info.has("watch");
-        (info.prefix.clone(), info.handle.clone(), has)
+    let Some(info) = interp.reflected.get_mut(chan_id) else {
+        return;
     };
-    if new_mask != old_mask && has_watch {
-        reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(new_mask));
+    if was != now {
+        let seq = if now {
+            info.order_seq += 1;
+            info.order_seq
+        } else {
+            0
+        };
+        if direction == 1 {
+            info.order_read = seq;
+        } else {
+            info.order_write = seq;
+        }
+    }
+    info.watch_mask = new_mask;
+    if new_mask != old_mask {
+        reflected_watch_mask(interp, chan_id, new_mask);
     }
 }
 
@@ -2390,18 +2292,7 @@ fn reflected_postevent_dispatch(interp: &mut Interp, chan_id: &str, mut pending:
             };
             let new_mask = old_mask & !dir;
             if new_mask != old_mask {
-                if let Some(info) = interp.reflected.get(chan_id) {
-                    if info.has("watch") {
-                        let prefix = info.prefix.clone();
-                        let handle = info.handle.clone();
-                        reflected_watch_invoke(
-                            interp,
-                            &prefix,
-                            &handle,
-                            &reflected_mask_string(new_mask),
-                        );
-                    }
-                }
+                reflected_watch_mask(interp, chan_id, new_mask);
             }
         }
     }
@@ -2429,15 +2320,11 @@ fn chan_postevent(interp: &mut Interp, head: &str, rest: &[Value]) -> Result<Val
             Ok("read") => events |= 1,
             Ok("write") => events |= 2,
             _ => {
-                interp.global_insert(
-                    "errorCode".to_string(),
+                ec_raised(
+                    interp,
                     // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                    Value::from_str(&format!(
-                        "TCL LOOKUP INDEX event {}",
-                        crate::value::tcl_quote(name)
-                    )),
+                    format!("TCL LOOKUP INDEX event {}", crate::value::tcl_quote(name)),
                 );
-                interp.error_state.set_err_code_raised(true);
                 return Err(rterr! { Io, "bad event \"{}\": must be read or write", name });
             }
         }
@@ -2480,15 +2367,11 @@ fn validate_handler_methods(
     for el in elems.iter().rev() {
         let name = el.as_str();
         if !table.contains(&name) {
-            interp.global_insert(
-                "errorCode".to_string(),
+            ec_raised(
+                interp,
                 // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                Value::from_str(&format!(
-                    "TCL LOOKUP INDEX method {}",
-                    crate::value::tcl_quote(name)
-                )),
+                format!("TCL LOOKUP INDEX method {}", crate::value::tcl_quote(name)),
             );
-            interp.error_state.set_err_code_raised(true);
             return Err(
                 rterr! { Io, "chan handler \"{} {}\" returned bad method \"{}\": must be {}", prefix.join(" "), kind, name, must_be_list(table) },
             );
@@ -2502,7 +2385,6 @@ fn validate_handler_methods(
 /// semantics to `chan copy` (tclsh: both share TclCopyChannel; only the
 /// usage text names the entry command).
 pub fn cmd_fcopy(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let _ = args;
     // chan_copy raises `chan copy ...` usage text; retag the few usage
     // paths by pre-validating here with the fcopy text.
     // oracle Tcl_FcopyObjCmd argc 律（tclIOCmd.c 1832）：objc ∈ {3, 5, 7}
@@ -2728,7 +2610,7 @@ pub fn cmd_chan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "close"
         ),
         "configure" => simple!(
-            n == 0 || (n >= 3 && !(n - 1).is_multiple_of(2)),
+            n == 0 || (n >= 3 && n % 2 == 0),
             "chan configure channel ?-option value ...?",
             cmd_fconfigure,
             "fconfigure"
@@ -2868,11 +2750,8 @@ pub(crate) fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let live = interp.channels.channel_names();
     if let Some(p) = pattern {
-        let trivial = !p.contains('*')
-            && !p.contains('?')
-            && !p.contains('[')
-            && !p.contains('\\')
-            && !p.starts_with("std");
+        let trivial =
+            !p.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'\\')) && !p.starts_with("std");
         if trivial {
             let hit = live.iter().any(|n| table_key(n) == p);
             return Ok(if hit {
@@ -2891,7 +2770,7 @@ pub(crate) fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "file2" => "stderr",
             other => other,
         })
-        .filter(|display| pattern.map_or(true, |p| super::super::glob_match(p, display)))
+        .filter(|display| pattern.is_none_or(|p| super::super::glob_match(p, display)))
         .map(Value::from_str)
         .collect();
     Ok(Value::from_list(&names))
@@ -2914,8 +2793,8 @@ fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
     let chan_id = args[1].as_str();
+    need_chan!(interp, chan_id);
     let supported = {
-        need_chan!(interp, chan_id);
         let ch = interp.channels.get_mut(chan_id).unwrap();
         if reading {
             ch.is_readable()
@@ -2932,15 +2811,15 @@ fn chan_pending(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 对 Tcl 仍是「缓冲未消费输入」（tclsh Tcl_InputBuffered 计 filter
     // 链——16.9 的 36/72/108/144 递增钉形），与通道内部余量不相交
     // （汇流自通道消耗）——求和。
-    let held_filter = if reading {
-        cfg_opt(interp, chan_id)
-            .map(|cfg| cfg.read_bytes.len())
-            .unwrap_or(0)
-    } else {
-        cfg_opt(interp, chan_id)
-            .map(|cfg| cfg.out_stage.len())
-            .unwrap_or(0)
-    };
+    let held_filter = cfg_opt(interp, chan_id)
+        .map(|cfg| {
+            if reading {
+                cfg.read_bytes.len()
+            } else {
+                cfg.out_stage.len()
+            }
+        })
+        .unwrap_or(0);
     // 5.9（reflected）：gets 预读留下的 handler 数据（ReflectedChannel
     // ::read_buf）同样计入「缓冲未消费输入」（io-53.17 `chan pending
     // input` = 102 钉形）。
@@ -2969,15 +2848,11 @@ fn chan_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok("read") if !modes.iter().any(|x| x == "read") => modes.push("read".to_string()),
             Ok("write") if !modes.iter().any(|x| x == "write") => modes.push("write".to_string()),
             _ => {
-                interp.global_insert(
-                    "errorCode".to_string(),
+                ec_raised(
+                    interp,
                     // perf-lint:expect(PERF012, reason = "result-list element construction — the per-item allocation IS the output value, not loop waste")
-                    Value::from_str(&format!(
-                        "TCL LOOKUP INDEX mode {}",
-                        crate::value::tcl_quote(name)
-                    )),
+                    format!("TCL LOOKUP INDEX mode {}", crate::value::tcl_quote(name)),
                 );
-                interp.error_state.set_err_code_raised(true);
                 return Err(rterr! { Io, "bad mode \"{}\": must be read or write", name });
             }
         }
@@ -3587,16 +3462,8 @@ fn fire_own_channel_events(interp: &mut Interp, mut errors: Option<&mut Vec<Stri
             }
         }
         let h = interp.channels.handlers_of(&id);
-        let r = if h.read.is_empty() {
-            None
-        } else {
-            Some(h.read)
-        };
-        let w = if h.write.is_empty() {
-            None
-        } else {
-            Some(h.write)
-        };
+        let r = (!h.read.is_empty()).then_some(h.read);
+        let w = (!h.write.is_empty()).then_some(h.write);
         // A 面 svc：非阻塞写溢出队列滞留 = BG_FLUSH_SCHEDULED 观察面
         //（io-53.4 writable 唤醒续传）。
         let svc = {
@@ -3666,15 +3533,6 @@ fn fire_own_channel_events(interp: &mut Interp, mut errors: Option<&mut Vec<Stri
                 }
             }
 
-            if std::env::var_os("RTCL_P17").is_some() {
-                eprintln!(
-                    "PUMP {} readiness={:?} want_r={} want_w={}",
-                    id,
-                    rr,
-                    r.is_some(),
-                    w.is_some() || svc
-                );
-            }
             rr
         };
         let Some(rd) = readiness else { continue };
@@ -3736,9 +3594,6 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
         let outcome = run_copy_job(interp, &mut job);
         match outcome {
             CopyStep::Pending => {
-                if std::env::var_os("RTCL_53DBG").is_some() {
-                    eprintln!("53DBG pump-pending copied={}", job.copied);
-                }
                 // X13/io-53.3（oracle TclCopyChannel 非阻塞律
                 // 2026-12-09）：源现无数据（EAGAIN 面）——job 回队，
                 // 让到下一泵程（readable 到达再续）；本趟不再对它顶旋。
@@ -3758,12 +3613,6 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
                     if let Some(mut ch) = interp.channels.get_mut(&job.to) {
                         let _ = chan::drain_out_queue_for_close(&mut *ch);
                     }
-                }
-                if std::env::var_os("RTCL_53DBG").is_some() {
-                    eprintln!(
-                        "53DBG pump-done total={} job-from={} job-to={}",
-                        total, job.from, job.to
-                    );
                 }
                 fired += 1;
                 let invocation = if let Some(errmsg) = &job.error {
@@ -3839,15 +3688,24 @@ pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<
 
 /// 后台拷贝收束/中止时的源通道阻塞旗还原（[`ChanCopyJob::was_blocking`]
 /// 记账对——oracle TclCopyChannel 完成面同律）。
-fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
-    if let Some(mut cfg) = interp.channels.config_mut(&job.from) {
-        cfg.copy_watch &= !1;
-        if job.was_blocking {
+fn restore_copy_side(
+    interp: &mut Interp,
+    id: &str,
+    watch_bit: u8,
+    was_blocking: bool,
+    to_buffering: Option<chan::Buffering>,
+) {
+    if let Some(mut cfg) = interp.channels.config_mut(id) {
+        cfg.copy_watch &= !watch_bit;
+        if was_blocking {
             cfg.blocking = true;
         }
+        if let Some(b) = to_buffering {
+            cfg.buffering = b;
+        }
     }
-    if job.was_blocking {
-        if let Some(mut ch) = interp.channels.get_mut(&job.from) {
+    if was_blocking {
+        if let Some(mut ch) = interp.channels.get_mut(id) {
             // set_sock_blocking(true) = 还原 BLOCKING（旗语义：enable=
             // BLOCKING）。
             let _ = ch.set_sock_blocking(true);
@@ -3855,21 +3713,20 @@ fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
     }
 }
 
+fn restore_copy_source_blocking(interp: &mut Interp, job: &ChanCopyJob) {
+    restore_copy_side(interp, &job.from, 1, job.was_blocking, None);
+}
+
 /// 后台拷贝收束/中止时的目标通道还原（B 面写侧对称律记账对——oracle
 /// StopCopy：阻塞旗 + 缓冲模式双还原）。
 fn restore_copy_target(interp: &mut Interp, job: &ChanCopyJob) {
-    if let Some(mut cfg) = interp.channels.config_mut(&job.to) {
-        cfg.copy_watch &= !2;
-        if job.to_was_blocking {
-            cfg.blocking = true;
-        }
-        cfg.buffering = job.to_buffering;
-    }
-    if job.to_was_blocking {
-        if let Some(mut ch) = interp.channels.get_mut(&job.to) {
-            let _ = ch.set_sock_blocking(true);
-        }
-    }
+    restore_copy_side(
+        interp,
+        &job.to,
+        2,
+        job.to_was_blocking,
+        Some(job.to_buffering),
+    );
 }
 
 /// 后台拷贝单泵步的步进结果：`Done` = EOF/limit 尽头（回调即发）；
@@ -3903,23 +3760,13 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                 chan::channel_read_translated_bytes_cfg(&mut *ch, &mut *cfg, want)
             };
             match bytes {
-                Ok(b) if b.is_empty() => {
-                    if std::env::var_os("RTCL_53DBG").is_some() {
-                        let st = ch_opt(interp, &job.from)
-                            .map(|c| (c.eof(), c.input_blocked(), c.channel_type().to_string()));
-                        eprintln!("53DBG empty-read state={:?} copied={}", st, job.copied);
-                    }
-                    return copy_source_pending(interp, job);
-                }
+                Ok(b) if b.is_empty() => return copy_source_pending(interp, job),
                 Ok(b) => {
                     let (mut ch, cfg) = interp.channels.channel_ctx_mut(&job.to).unwrap();
                     if let Err(e) = chan::emit_overflowable(&mut *ch, cfg.blocking, &b) {
                         // oracle CopyData writeError 面：错误随回调第二参
                         // 交出（`error writing "<chan>": <text>`）。
                         job.error = Some(copy_err_msg(false, &job.to, &e));
-                        if std::env::var_os("RTCL_53DBG").is_some() {
-                            eprintln!("53DBG write-err: {}", e);
-                        }
                         return CopyStep::Done(job.copied);
                     }
                     job.copied += b.len() as i64;
@@ -3932,9 +3779,6 @@ fn run_copy_job(interp: &mut Interp, job: &mut ChanCopyJob) -> CopyStep {
                 }
                 Err(e) => {
                     job.error = Some(copy_err_msg(true, &job.from, &e));
-                    if std::env::var_os("RTCL_53DBG").is_some() {
-                        eprintln!("53DBG read-err: {} kind={:?}", e, e.kind());
-                    }
                     return CopyStep::Done(job.copied);
                 }
             }
@@ -4056,27 +3900,15 @@ fn chan_pop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Removing a transform layer drops the data buffered through it
         // (Tcl's transform queue); a reflected base channel re-arms its
         // watch interest so a pending readable interest can trigger again.
-        refl_call! { interp, chan_id, |r| r.read_buf.clear() }
-        if interp.reflected.contains_key(chan_id) {
-            let h = interp.channels.handlers_of(chan_id);
-            let mut mask = 0u8;
-            mask |= u8::from(!h.read.is_empty());
-            mask |= u8::from(!h.write.is_empty()) << 1;
-            let watch = interp.reflected.get(chan_id).map(|i| {
-                (
-                    i.prefix.clone(),
-                    i.handle.clone(),
-                    i.has("watch"),
-                    i.watch_mask,
-                )
-            });
-            if let Some((prefix, handle, has_watch, old_mask)) = watch {
-                if has_watch && old_mask != 0 {
-                    if let Some(info) = interp.reflected.get_mut(chan_id) {
-                        info.watch_mask = mask;
-                    }
-                    reflected_watch_invoke(interp, &prefix, &handle, &reflected_mask_string(mask));
+        with_mut!(refl_mut, interp, chan_id, |r| r.read_buf.clear());
+        if let Some(info) = interp.reflected.get(chan_id) {
+            let (has_watch, old_mask) = (info.has("watch"), info.watch_mask);
+            if has_watch && old_mask != 0 {
+                let mask = handlers_mask(interp, chan_id);
+                if let Some(info) = interp.reflected.get_mut(chan_id) {
+                    info.watch_mask = mask;
                 }
+                reflected_watch_mask(interp, chan_id, mask);
             }
         }
         return match close_res {
@@ -4124,6 +3956,19 @@ fn reflected_pull_chunk(
     Ok(s)
 }
 
+/// Pull one chunk; handler EAGAIN means "no data this round" (`Ok(None)`).
+fn reflected_pull_or_eagain(
+    interp: &mut Interp,
+    info: &ReflectedChannel,
+    ask: usize,
+) -> Result<Option<String>> {
+    match reflected_pull_chunk(interp, info, ask) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if handler_errno_signal(&e).is_some() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Read from a reflected channel through its handler (buffered residual
 /// continuation). `Ok(None)` means the channel is not reflected.
 fn reflected_read(
@@ -4146,14 +3991,10 @@ fn reflected_read(
             bail_if! { !interp.reflected.contains_key(chan_id), interp, ec::POSIX_EINVAL_INVALID_ARGUMENT, Io, "error reading \"{}\": invalid argument", chan_id }
             let have = refl(interp, chan_id).map(|r| r.read_buf.len()).unwrap_or(0);
             break_if! { have >= want }
-            let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
-                Ok(c) => c,
-                Err(e) => {
-                    // iocmd-23.10（oracle 钉形）：EAGAIN 信号 = 本轮无数据
-                    // 非 EOF——交出现有缓冲，不置 EOF、不报错。
-                    break_if! { handler_errno_signal(&e).is_some() }
-                    return Err(e);
-                }
+            // iocmd-23.10（oracle 钉形）：EAGAIN 信号 = 本轮无数据
+            // 非 EOF——交出现有缓冲，不置 EOF、不报错。
+            let Some(chunk) = reflected_pull_or_eagain(interp, &info, buf_size)? else {
+                break;
             };
             if chunk.is_empty() {
                 reflected_set_eof(interp, chan_id, true);
@@ -4170,12 +4011,8 @@ fn reflected_read(
     // read channel (read all until EOF)
     loop {
         bail_if! { !interp.reflected.contains_key(chan_id), interp, ec::POSIX_EINVAL_INVALID_ARGUMENT, Io, "error reading \"{}\": invalid argument", chan_id }
-        let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
-            Ok(c) => c,
-            Err(e) => {
-                break_if! { handler_errno_signal(&e).is_some() }
-                return Err(e);
-            }
+        let Some(chunk) = reflected_pull_or_eagain(interp, &info, buf_size)? else {
+            break;
         };
         if chunk.is_empty() {
             reflected_set_eof(interp, chan_id, true);
@@ -4207,13 +4044,9 @@ fn reflected_gets(interp: &mut Interp, chan_id: &str) -> Result<Option<Option<St
         // iocmd-21.23/24（oracle 钉形）：处理器在读中 close 通道 →
         // gets 无行面（单参形 = 空串、双参形 = -1——oracle 实测双参 -1）。
         ok_if! { !interp.reflected.contains_key(chan_id), Some(None) }
-        let chunk = match reflected_pull_chunk(interp, &info, buf_size) {
-            Ok(c) => c,
-            Err(e) => {
-                // EAGAIN：无行可装配 = -1 面（gets 无数据，非 EOF）。
-                ok_if! { handler_errno_signal(&e).is_some(), Some(None) }
-                return Err(e);
-            }
+        // EAGAIN：无行可装配 = -1 面（gets 无数据，非 EOF）。
+        let Some(chunk) = reflected_pull_or_eagain(interp, &info, buf_size)? else {
+            return Ok(Some(None));
         };
         if chunk.is_empty() {
             if let Some(r) = interp.reflected.get_mut(chan_id) {
@@ -4236,13 +4069,6 @@ fn reflected_gets(interp: &mut Interp, chan_id: &str) -> Result<Option<Option<St
     }
 }
 
-/// Invoke a transform method whose result/errors are deliberately ignored
-/// (`clear`): C InvokeTclMethod with resultObjPtr==NULL still saves and
-/// restores the interpreter state around the call.
-fn transform_invoke_ignored(interp: &mut Interp, prefix: &[String], args: &[&str]) {
-    eval_ignored(interp, prefix, args);
-}
-
 /// TransformClear: call `clear` (errors/result ignored) and drop buffered
 /// transformed input.  If the handler replaced the transform, leave the new
 /// transform's state alone.
@@ -4253,7 +4079,7 @@ fn transform_clear_state(interp: &mut Interp, chan_id: &str) {
     if !t.has("clear") {
         return;
     }
-    transform_invoke_ignored(interp, &t.prefix, &["clear", &t.handle]);
+    eval_ignored(interp, &t.prefix, &["clear", &t.handle]);
     let same = trans(interp, chan_id).is_some_and(|c| c.handle == t.handle);
     if same {
         if let Some(c) = interp.transforms.get_mut(chan_id) {
@@ -4425,8 +4251,7 @@ fn transform_close_methods(
     flush_parent: bool,
 ) -> Result<()> {
     if t.has("drain") && !t.read_is_drained {
-        let res = invoke_handler(interp, &t.prefix, &["drain", &t.handle])?;
-        let _ = res;
+        invoke_handler(interp, &t.prefix, &["drain", &t.handle])?;
         // mark drained on current transform if still present
         if let Some(c) = interp.transforms.get_mut(chan_id) {
             if c.handle == t.handle {
@@ -4547,7 +4372,7 @@ pub(crate) fn transform_read_data(
             // the new top transform.
             continue;
         };
-        trans_call! { interp, chan_id, |c| c.read_buf.push_str(&res) }
+        with_mut!(trans_mut, interp, chan_id, |c| c.read_buf.push_str(&res));
     }
     Ok(out)
 }
@@ -4590,7 +4415,7 @@ pub(crate) fn transform_gets_line(interp: &mut Interp, chan_id: &str) -> Result<
         }
         let_some_or!(t = interp.transforms.get(chan_id).cloned(), Ok(Some(String::new())););
         let_some_or!(res = transform_invoke_read(interp, chan_id, &t, &raw)?, Ok(None););
-        trans_call! { interp, chan_id, |c| c.read_buf.push_str(&res) }
+        with_mut!(trans_mut, interp, chan_id, |c| c.read_buf.push_str(&res));
     }
 }
 
@@ -4689,7 +4514,7 @@ fn reflected_write_drained_watch(interp: &mut Interp, chan_id: &str) {
     if !armed {
         return;
     }
-    refl_set! { interp, chan_id, |r| write_watch_armed = false }
+    with_mut!(refl_mut, interp, chan_id, |r| r.write_watch_armed = false);
     reflected_watch_mask(interp, chan_id, handlers_mask(interp, chan_id));
 }
 
@@ -4761,31 +4586,13 @@ pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool
         // 单 watch 钉形：仅 read 在席时撤 read 即到零，write 撤无变化沿）。
         {
             let mut m = handlers_mask(interp, chan_id);
-            if m != 0 {
-                if let Some(info) = interp.reflected.get(chan_id) {
-                    if info.methods.iter().any(|mm| mm == "watch") {
-                        let prefix = info.prefix.clone();
-                        let handle = info.handle.clone();
-                        if m & 1 != 0 {
-                            m &= !1;
-                            reflected_watch_invoke(
-                                interp,
-                                &prefix,
-                                &handle,
-                                &reflected_mask_string(m),
-                            );
-                        }
-                        if m & 2 != 0 {
-                            m &= !2;
-                            reflected_watch_invoke(
-                                interp,
-                                &prefix,
-                                &handle,
-                                &reflected_mask_string(m),
-                            );
-                        }
-                    }
-                }
+            if m & 1 != 0 {
+                m &= !1;
+                reflected_watch_mask(interp, chan_id, m);
+            }
+            if m & 2 != 0 {
+                m &= !2;
+                reflected_watch_mask(interp, chan_id, m);
             }
             interp.channels.handlers_entry_mut(chan_id).clear();
         }

@@ -95,16 +95,14 @@ const CLOCK_ENSEMBLE_WORDS: [&str; 8] = [
 const CLOCK_ENSEMBLE_LIST: &str =
     "add, clicks, format, microseconds, milliseconds, monotonic, scan, or seconds";
 
-/// errorCode 逐元素列表（转发 clock_date 的实现——scan/format 共用）。
-pub(crate) fn set_ec_elems(interp: &mut Interp, elems: &[&str]) {
-    super::clock_date::set_ec_elems(interp, elems);
+fn now_epoch() -> std::time::Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 fn now_secs_i64() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    now_epoch().as_secs() as i64
 }
 
 fn gmt_zone_conflict(interp: &mut Interp) -> Error {
@@ -336,9 +334,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     };
-    let dur = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    let dur = now_epoch();
     if millis {
         Ok(Value::from_int(dur.as_millis() as i64))
     } else {
@@ -347,11 +343,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub(crate) fn clock_microseconds() -> Result<Value> {
-    let us = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros();
-    Ok(Value::from_int(us as i64))
+    Ok(Value::from_int(now_epoch().as_micros() as i64))
 }
 
 /// X13（tclsh 律）：`clock monotonic` = **系统级** CLOCK_MONOTONIC
@@ -375,11 +367,7 @@ pub(crate) fn monotonic_us() -> i64 {
 }
 
 fn clock_milliseconds() -> Result<Value> {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    Ok(Value::from_int(ms as i64))
+    Ok(Value::from_int(now_epoch().as_millis() as i64))
 }
 
 // ── clock format ───────────────────────────────────────────────────────
@@ -390,35 +378,46 @@ const FORMAT_USAGE: &str =
 /// clockval 首参 = now|integer（ClockParseFmtScnArgs 的 "now" 字面）；
 /// 非两者 = `bad seconds "<v>": must be now or integer` + CLOCK
 /// badOption（oracle 钉形 2026-12-09，clock_ensemble_surface now-* 面）。
-fn clockval_arg(interp: &mut Interp, v: &Value) -> Result<i64> {
-    // ClockParseFmtScnArgs 的 clockval 面（CLC_OP_FMT）：now 词形；
-    // Tcl 整数（hex/bignum 同源解析）——bignum / 越 ±0x00F0000000000000
-    // 域 = integer value too large to represent + CLOCK badOption <原形>；
-    // 非整数 = bad seconds <原形>: must be now or integer。
-    if v.as_str() == "now" {
-        return Ok(now_secs_i64());
+fn clock_parse_seconds(
+    interp: &mut Interp,
+    v: &Value,
+    is_now: impl Fn(&str) -> bool,
+) -> Result<Option<i64>> {
+    if is_now(v.as_str()) {
+        return Ok(None);
     }
-    let bad = |interp: &mut Interp, v: &Value| -> Error {
+    let fail = |interp: &mut Interp, v: &Value, msg: String| -> Error {
         super::clock_date::set_ec_elems(interp, &["CLOCK", "badOption", v.as_str()]);
-        Error::Msg(format!(
-            "bad seconds \"{}\": must be now or integer",
-            v.as_str()
-        ))
+        Error::Msg(msg)
     };
-    let ovf = |interp: &mut Interp, v: &Value| -> Error {
-        super::clock_date::set_ec_elems(interp, &["CLOCK", "badOption", v.as_str()]);
-        Error::Msg("integer value too large to represent".to_string())
-    };
+    let ovf = || "integer value too large to represent".to_string();
     match crate::types::bignum::parse_int(v.as_str()) {
         Some(crate::types::bignum::IntRep::I64(i)) => {
             if i < super::clock_date::TCL_MIN_SECONDS || i > super::clock_date::TCL_MAX_SECONDS {
-                return Err(ovf(interp, v));
+                Err(fail(interp, v, ovf()))
+            } else {
+                Ok(Some(i))
             }
-            Ok(i)
         }
-        Some(crate::types::bignum::IntRep::Big(_)) => Err(ovf(interp, v)),
-        None => Err(bad(interp, v)),
+        Some(crate::types::bignum::IntRep::Big(_)) => Err(fail(interp, v, ovf())),
+        None => Err(fail(
+            interp,
+            v,
+            format!("bad seconds \"{}\": must be now or integer", v.as_str()),
+        )),
     }
+}
+
+fn clockval_arg(interp: &mut Interp, v: &Value) -> Result<i64> {
+    match clock_parse_seconds(interp, v, |s| s == "now")? {
+        Some(i) => Ok(i),
+        None => Ok(now_secs_i64()),
+    }
+}
+
+fn bool_arg(val: &str) -> Result<bool> {
+    strict_bool(val)
+        .ok_or_else(|| Error::Msg(format!("expected boolean value but got \"{}\"", val)))
 }
 
 /// `clock format clockval|now ?-format fmt? ?-gmt bool? ?-locale L? ?-timezone Z?`
@@ -544,57 +543,18 @@ fn clock_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Some("CLOCK wrongNumArgs"),
         )?;
         match SCAN_OPTS[oi] {
-            "-gmt" => {
-                use_gmt = strict_bool(val).ok_or_else(|| {
-                    Error::Msg(format!("expected boolean value but got \"{}\"", val))
-                })?;
-            }
+            "-gmt" => use_gmt = bool_arg(val)?,
             "-timezone" => zone = Some(val.to_string()),
             "-format" => format = Some(val.to_string()),
             "-locale" => locale = Some(val.to_string()),
-            // 9.1 CLC_OP_SCN 的 -validate（per-call 覆写全局
-            // defFlags——oracle sc-validate-* 钉形 2026-12-09）。
-            "-validate" => {
-                validate_opt = Some(strict_bool(val).ok_or_else(|| {
-                    Error::Msg(format!("expected boolean value but got \"{}\"", val))
-                })?);
-            }
+            "-validate" => validate_opt = Some(bool_arg(val)?),
             "-base" => {
-                // ClockParseFmtScnArgs 的 base 面（tclClock.c:3474-3498）：
-                // "now"/"-now" 词形 + 坏词 = bad seconds 形 + ec；
-                // bignum/越域 = integer value too large to represent。
-                let b = val.as_bytes();
-                let now_word = (b.len() == 3 && b[0] == b'n') || (b.len() == 4 && b[1] == b'n');
-                if !now_word {
-                    match crate::types::bignum::parse_int(val) {
-                        Some(crate::types::bignum::IntRep::I64(bv)) => {
-                            if bv < super::clock_date::TCL_MIN_SECONDS
-                                || bv > super::clock_date::TCL_MAX_SECONDS
-                            {
-                                set_ec_elems(interp, &["CLOCK", "badOption", val]);
-                                return Err(Error::Msg(
-                                    "integer value too large to represent".to_string(),
-                                ));
-                            }
-                            base = Some(bv);
-                        }
-                        Some(crate::types::bignum::IntRep::Big(_)) => {
-                            set_ec_elems(interp, &["CLOCK", "badOption", val]);
-                            return Err(Error::Msg(
-                                "integer value too large to represent".to_string(),
-                            ));
-                        }
-                        None => {
-                            if val != "now" && val != "-now" {
-                                set_ec_elems(interp, &["CLOCK", "badOption", val]);
-                                return Err(Error::Msg(format!(
-                                    "bad seconds \"{}\": must be now or integer",
-                                    val
-                                )));
-                            }
-                            // baseNow：base 留 None（后取 now 秒）。
-                        }
-                    }
+                let now_word = |s: &str| {
+                    let b = s.as_bytes();
+                    (b.len() == 3 && b[0] == b'n') || (b.len() == 4 && b[1] == b'n')
+                };
+                if let Some(bv) = clock_parse_seconds(interp, &args[i + 1], now_word)? {
+                    base = Some(bv);
                 }
             }
             _ => {}
@@ -728,11 +688,7 @@ fn clock_add(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let val = args[i + 1].as_str();
                 match ADD_OPTS[oi] {
-                    "-gmt" => {
-                        gmt = strict_bool(val).ok_or_else(|| {
-                            Error::Msg(format!("expected boolean value but got \"{}\"", val))
-                        })?;
-                    }
+                    "-gmt" => gmt = bool_arg(val)?,
                     "-timezone" => {
                         zone = Some(val.to_string());
                     }
@@ -942,7 +898,7 @@ fn strict_bool(s: &str) -> Option<bool> {
     hit
 }
 
-fn is_leap(y: i64) -> bool {
+pub(crate) fn is_leap(y: i64) -> bool {
     y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
 
@@ -1233,23 +1189,29 @@ pub(crate) fn tz_table(interp: &mut Interp, name: &str) -> TzRows {
     rows
 }
 
-/// 本地 → UTC（ConvertLocalToUTCUsingTable 直译——offset 收敛环，
-/// 上限 8 同 C；rows 非空由 TzRes::Table 构造保证）。
-fn tz_to_utc(rows: &TzRows, local_seconds: i64) -> i64 {
+/// 本地 → UTC 的 offset 收敛环（上限 8 同 C）；rows 空/无行 = None。
+fn local_to_utc_converge(rows: &TzRows, local_seconds: i64) -> Option<i64> {
+    if rows.is_empty() {
+        return None;
+    }
     let mut have: Vec<i64> = Vec::new();
     let mut seconds = local_seconds;
     loop {
-        let idx = clock_lookup_last_transition(rows, seconds).unwrap_or(0);
+        let idx = clock_lookup_last_transition(rows, seconds)?;
         let offset = rows[idx].1;
         if let Some(prev) = have.iter().find(|o| **o == offset) {
-            return local_seconds - prev;
+            return Some(local_seconds - prev);
         }
         if have.len() == 8 {
-            return local_seconds - offset;
+            return Some(local_seconds - offset);
         }
         have.push(offset);
         seconds = local_seconds - offset;
     }
+}
+
+fn tz_to_utc(rows: &TzRows, local_seconds: i64) -> i64 {
+    local_to_utc_converge(rows, local_seconds).unwrap_or(local_seconds)
 }
 
 // ── locale 面（C6：msgcat 钩子链——EnterLocale/mcget/LocalizeFormat
@@ -1293,9 +1255,7 @@ impl LocaleData {
     /// mcd 字典 → LocaleData（键缺席 = 退默认英文表/无表）。
     fn from_mcd(mcd: &Value) -> LocaleData {
         let get = |k: &str| -> Option<Value> { mcd.as_dict_ref().and_then(|d| d.get(k)).cloned() };
-        let numerals = get("LOCALE_NUMERALS")
-            .and_then(|v| v.as_list())
-            .map(|l| l.iter().map(|i| i.as_str().to_string()).collect::<Vec<_>>());
+        let numerals = Self::list_of(get("LOCALE_NUMERALS"));
         let eras = get("LOCALE_ERAS")
             .and_then(|v| v.as_list())
             .map(|rows| {
@@ -1391,9 +1351,7 @@ fn epoch_to_datetime(epoch: i64) -> DateTime {
         julian_day: jdn,
         ..Default::default()
     };
-    clock_gregorian_era_year_day(&mut f, GREGORIAN_CHANGE_JDN);
-    clock_month_day(&mut f);
-    clock_year_week_day(&mut f, GREGORIAN_CHANGE_JDN);
+    super::clock_date::fill_calendar(&mut f, GREGORIAN_CHANGE_JDN);
 
     // Day of week: 0=Sunday（JDN 连续，切换无关）。
     let wday = ((jdn + 1).rem_euclid(7)) as u32;
@@ -1414,6 +1372,45 @@ fn epoch_to_datetime(epoch: i64) -> DateTime {
     }
 }
 
+fn format_julian_day(eff_epoch: i64, astro: bool) -> String {
+    let offs = if astro { 43200 } else { 0 };
+    let mut int_jd = eff_epoch.div_euclid(86400) + JDN_POSIX_EPOCH;
+    let mut fract = eff_epoch.rem_euclid(86400) - offs;
+    if fract < 0 {
+        int_jd -= 1;
+        fract += 86400;
+    }
+    let mut sign = "";
+    if fract != 0 && int_jd < 0 {
+        int_jd += 1;
+        if int_jd == 0 {
+            sign = "-";
+        }
+        fract = 86400 - fract;
+    }
+    let frac_s = if fract == 0 {
+        ".0".to_string()
+    } else if fract == 43200 {
+        ".5".to_string()
+    } else {
+        let f = ((fract as f64) * 1e8 / 86400.0 + 0.5) as i64;
+        format!(".{}", format!("{:08}", f).trim_end_matches('0'))
+    };
+    format!("{}{}{}", sign, int_jd, frac_s)
+}
+
+fn format_stardate(dt: &DateTime) -> String {
+    let leap = if is_leap(dt.year) { 366i64 } else { 365i64 };
+    let sod = dt.hour as i64 * 3600 + dt.minute as i64 * 60 + dt.second as i64;
+    let tenth = (sod / (SECONDS_PER_DAY / 10)).rem_euclid(10);
+    format!(
+        "Stardate {:02}{:03}.{}",
+        dt.year - 1946,
+        1000 * dt.yday as i64 / leap,
+        tenth
+    )
+}
+
 fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleData>) -> String {
     // tz 面：UTC/表/localtime（裁决 A 退役面——历史 DST 与缩写由
     // TZData 行表承担；:localtime 兜底 = libc localtime（UsingC））。
@@ -1430,6 +1427,8 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
     let full_days = super::clock_date::DAYS_FULL_DEF;
     let short_months = super::clock_date::MONTHS_ABBREV_DEF;
     let full_months = super::clock_date::MONTHS_FULL_DEF;
+    let wday = dt.wday as usize;
+    let mon = dt.month as usize - 1;
 
     while i < chars.len() {
         if chars[i] == '%' && i + 1 < chars.len() {
@@ -1451,26 +1450,26 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
                 'a' => push_name(
                     &mut result,
                     ldata.and_then(|l| l.days_abbrev.as_ref()),
-                    dt.wday as usize,
-                    short_days[dt.wday as usize],
+                    wday,
+                    short_days[wday],
                 ),
                 'A' => push_name(
                     &mut result,
                     ldata.and_then(|l| l.days_full.as_ref()),
-                    dt.wday as usize,
-                    full_days[dt.wday as usize],
+                    wday,
+                    full_days[wday],
                 ),
                 'b' | 'h' => push_name(
                     &mut result,
                     ldata.and_then(|l| l.months_abbrev.as_ref()),
-                    dt.month as usize - 1,
-                    short_months[(dt.month - 1) as usize],
+                    mon,
+                    short_months[mon],
                 ),
                 'B' => push_name(
                     &mut result,
                     ldata.and_then(|l| l.months_full.as_ref()),
-                    dt.month as usize - 1,
-                    full_months[(dt.month - 1) as usize],
+                    mon,
+                    full_months[mon],
                 ),
                 // %E/%O locale 前缀（msgcat 数据——oracle C 引擎同构）。
                 'E' => {
@@ -1508,29 +1507,8 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
                             // 8 位小数（尾零修剪）；.0/.5 特形；负 JD
                             // 的 -0.x 面同 C）。
                             'J' | 'j' => {
-                                let offs = if chars[i] == 'J' { 0 } else { 43200 };
-                                let mut int_jd = eff_epoch.div_euclid(86400) + JDN_POSIX_EPOCH;
-                                let mut fract = eff_epoch.rem_euclid(86400) - offs;
-                                if fract < 0 {
-                                    int_jd -= 1;
-                                    fract += 86400;
-                                }
-                                if fract != 0 && int_jd < 0 {
-                                    int_jd += 1;
-                                    if int_jd == 0 {
-                                        result.push('-');
-                                    }
-                                    fract = 86400 - fract;
-                                }
-                                let frac_s = if fract == 0 {
-                                    ".0".to_string()
-                                } else if fract == 43200 {
-                                    ".5".to_string()
-                                } else {
-                                    let f = ((fract as f64) * 1e8 / 86400.0 + 0.5) as i64;
-                                    format!(".{}", format!("{:08}", f).trim_end_matches('0'))
-                                };
-                                push_fmt(&mut result, format_args!("{}{}", int_jd, frac_s));
+                                let s = format_julian_day(eff_epoch, chars[i] == 'j');
+                                result.push_str(&s);
                             }
                             // %EE = 时代词（ClockFmtToken_LocaleERA_Proc
                             // ——BCE/CE msgcat 键 + b.c.e./c.e./b.c./a.d.
@@ -1612,20 +1590,7 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
                 // %Q = Stardate（ClockFmtToken_StarDate_Proc 直译）：
                 // "Stardate " + (year-RODDENBERRY 宽 2) + fractYear
                 // 宽 3 + '.' + secondOfDay/8640 宽 1。
-                'Q' => {
-                    let leap = if is_leap(dt.year) { 366i64 } else { 365i64 };
-                    let sod = dt.hour as i64 * 3600 + dt.minute as i64 * 60 + dt.second as i64;
-                    let tenth = (sod / (SECONDS_PER_DAY / 10)).rem_euclid(10);
-                    push_fmt(
-                        &mut result,
-                        format_args!(
-                            "Stardate {:02}{:03}.{}",
-                            dt.year - 1946,
-                            1000 * dt.yday as i64 / leap,
-                            tenth
-                        ),
-                    );
-                }
+                'Q' => result.push_str(&format_stardate(&dt)),
                 'n' => result.push('\n'),
                 't' => result.push('\t'),
                 '%' => result.push('%'),
@@ -1636,19 +1601,19 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
                     &mut result,
                     format_args!("{:07}", eff_epoch.div_euclid(86400) + JDN_POSIX_EPOCH),
                 ),
-                'c' => push_fmt(
-                    &mut result,
-                    format_args!(
+                'c' => {
+                    let d = format_args!(
                         "{} {} {:>2} {:02}:{:02}:{:02} {:04}",
-                        short_days[dt.wday as usize],
-                        short_months[(dt.month - 1) as usize],
+                        short_days[wday],
+                        short_months[mon],
                         dt.day,
                         dt.hour,
                         dt.minute,
                         dt.second,
                         dt.year
-                    ),
-                ),
+                    );
+                    push_fmt(&mut result, d);
+                }
                 'D' | 'x' => push_fmt(
                     &mut result,
                     format_args!("{:02}/{:02}/{:04}", dt.month, dt.day, dt.year),
@@ -1682,16 +1647,16 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
 // localSeconds = seconds + tzOffset）+ 儒略日历（changeover 分水岭：
 // jd < changeover → 儒略历重算——tclDate.h 常量）。
 
-const FOUR_CENTURIES: i64 = 146097;
-const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
-const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
-const FOUR_YEARS: i64 = 1461;
-const ONE_YEAR: i64 = 365;
-const ONE_CENTURY_GREGORIAN: i64 = 36524;
-const JDAY_POSIX_EPOCH: i64 = 2440588;
+pub(crate) const FOUR_CENTURIES: i64 = 146097;
+pub(crate) const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
+pub(crate) const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
+pub(crate) const FOUR_YEARS: i64 = 1461;
+pub(crate) const ONE_YEAR: i64 = 365;
+pub(crate) const ONE_CENTURY_GREGORIAN: i64 = 36524;
+pub(crate) const JDAY_POSIX_EPOCH: i64 = 2440588;
 pub(crate) const SECONDS_PER_DAY: i64 = 86400;
 
-static DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
+pub(crate) static DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
     [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
     [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
 ];
@@ -2045,9 +2010,7 @@ fn clock_get_date_fields(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     f.local_seconds = f.seconds + f.tz_offset;
     f.julian_day = f.local_seconds.div_euclid(SECONDS_PER_DAY) + JDAY_POSIX_EPOCH;
-    clock_gregorian_era_year_day(&mut f, changeover);
-    clock_month_day(&mut f);
-    clock_year_week_day(&mut f, changeover);
+    super::clock_date::fill_calendar(&mut f, changeover);
     let pairs: Vec<(Value, Value)> = vec![
         ("localSeconds".into(), Value::from_int(f.local_seconds)),
         ("seconds".into(), Value::from_int(f.seconds)),
@@ -2120,28 +2083,8 @@ fn clock_convert_local_to_utc(interp: &mut Interp, args: &[Value]) -> Result<Val
     // ClockGetTZData → TZData(tz)：缺失 = get_var 原生错形透传（oracle
     // 逐字节同形）。
     let rows = clock_tz_rows(interp, &tz)?;
-    // ConvertLocalToUTCUsingTable（:2007）：初值 localSeconds，二分取
-    // 适用行 offset，seconds = localSeconds - offset 重查；offset 在
-    // have[] 复现 = 收敛（防 spring-forward 死循环，上限 8 同 C
-    // :2032——越限 C 是 Tcl_Panic，rtcl 按收敛面处理，不可达）。
-    let mut have: Vec<(i64, String)> = Vec::new();
-    let mut seconds = local_seconds;
-    let utc = loop {
-        let idx = clock_lookup_last_transition(&rows, seconds).ok_or_else(|| {
-            Error::Msg("key \"localseconds\" not found in dictionary".to_string())
-        })?;
-        let (start, offset, name) = &rows[idx];
-        let _ = start;
-        let offset = *offset;
-        if let Some(i) = have.iter().position(|(o, _)| *o == offset) {
-            break local_seconds - have[i].0;
-        }
-        if have.len() == 8 {
-            break local_seconds - offset;
-        }
-        have.push((offset, name.clone()));
-        seconds = local_seconds - offset;
-    };
+    let utc = local_to_utc_converge(&rows, local_seconds)
+        .ok_or_else(|| Error::Msg("key \"localseconds\" not found in dictionary".to_string()))?;
     // Cmd 体（:1449）：结果 = 输入字典 DictObjPut "seconds"——其余
     // 键原样保留（tzName/tzOffset/julianDay 不回写：oracle 钉形 dst
     // 案例输出 stale tzName EST/tzOffset 0 实证；DictMap::Ordered

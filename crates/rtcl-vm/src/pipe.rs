@@ -236,63 +236,53 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[test]
-    fn eof_after_writer_close() {
+    macro_rules! one {
+        ($name:ident, $($body:tt)*) => {
+            #[test]
+            fn $name() { $($body)* }
+        };
+    }
+
+    one!(eof_after_writer_close,
         let (r, w) = pipe(64);
         w.write_blocking(b"abc").unwrap();
         w.close();
         let mut buf = [0u8; 16];
         assert_eq!(r.read_blocking(&mut buf).unwrap(), 3);
         assert_eq!(&buf[..3], b"abc");
-        assert_eq!(
-            r.read_blocking(&mut buf).unwrap(),
-            0,
-            "empty + writer closed = EOF"
-        );
-    }
-
-    #[test]
-    fn broken_pipe_on_reader_close() {
+        assert_eq!(r.read_blocking(&mut buf).unwrap(), 0, "empty + writer closed = EOF");
+    );
+    one!(broken_pipe_on_reader_close,
         let (r, w) = pipe(64);
         r.close();
         assert_eq!(w.try_write(b"x"), Err(IoError::BrokenPipe));
-    }
-
-    #[test]
-    fn backpressure_reports_would_block() {
+    );
+    one!(backpressure_reports_would_block,
         let (r, w) = pipe(4);
         assert_eq!(w.try_write(b"abcd").unwrap(), 4);
         assert_eq!(w.try_write(b"e"), Err(IoError::WouldBlock));
         let mut buf = [0u8; 2];
         assert_eq!(r.try_read(&mut buf).unwrap(), 2);
         assert_eq!(w.try_write(b"e").unwrap(), 1);
-    }
-
-    #[test]
-    fn blocking_writer_wakes_on_read() {
+    );
+    one!(blocking_writer_wakes_on_read,
         let (r, w) = pipe(4);
         let (tx, rx) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
             w.write_blocking(b"0123456789").unwrap();
             tx.send(()).unwrap();
-            // 线程结束时 drop w → 关闭写端 → 读端见 EOF
         });
         std::thread::sleep(Duration::from_millis(20));
-        assert!(
-            rx.try_recv().is_err(),
-            "writer must be blocked (backpressure)"
-        );
+        assert!(rx.try_recv().is_err(), "writer must be blocked (backpressure)");
         let mut got = Vec::new();
         let mut buf = [0u8; 8];
         loop {
             let n = r.read_blocking(&mut buf).unwrap();
-            if n == 0 {
-                break; // EOF（写端线程结束后关闭）
-            }
+            if n == 0 { break; }
             got.extend_from_slice(&buf[..n]);
         }
         assert_eq!(got, b"0123456789");
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         t.join().unwrap();
-    }
+    );
 }

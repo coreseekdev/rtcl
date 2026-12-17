@@ -213,29 +213,44 @@ fn skip_quoted_raw<S: ScanSrc>(
     depth: usize,
     raw_strings: bool,
 ) -> Result<usize, ScanFail> {
+    skip_delimited(b, open, b'"', &[], "missing \"", depth, raw_strings)
+}
+
+/// Shared `"..."` / array-index scan: stops at `close`, rejects `forbidden`
+/// bytes as hard parse errors, and honors nested `[...]` / `$` references.
+fn skip_delimited<S: ScanSrc>(
+    b: S,
+    open: usize,
+    close: u8,
+    forbidden: &[u8],
+    missing: &'static str,
+    depth: usize,
+    raw_strings: bool,
+) -> Result<usize, ScanFail> {
     let mut i = open + 1;
     while i < b.len() {
-        match b.at(i) {
-            b'"' => return Ok(i + 1),
+        let c = b.at(i);
+        if c == close {
+            return Ok(i + 1);
+        }
+        match c {
             b'\\' => i += 1,
             b'[' => {
                 i = skip_bracket_script_raw(b, i, depth + 1, raw_strings)?;
                 continue;
             }
             b'$' => {
-                // tclParse.c ParseQuote 的左到右 token 律：引号内容里的
-                // `$` 引用在闭合引号之前经 ParseVarName 解析——下标里的
-                // 非法字符（`(`/`"`/`{`/`}`）= 硬解析错，先于「缺引号」
-                // 的 incomplete 判定（oracle `set x [ " $({}$x)\a\t` 的
-                // info complete = 1 钉形 2026-12-09）。
                 i = skip_var_ref_raw(b, i, depth, raw_strings)?;
                 continue;
+            }
+            c if forbidden.contains(&c) => {
+                return Err(fail("invalid character in array index", open, i + 1, false));
             }
             _ => {}
         }
         i += 1;
     }
-    Err(fail("missing \"", open, b.len(), true))
+    Err(fail(missing, open, b.len(), true))
 }
 
 /// Skip a `#` comment starting at `hash` (a command-start position),
@@ -406,32 +421,7 @@ fn skip_var_index_raw<S: ScanSrc>(
     depth: usize,
     raw_strings: bool,
 ) -> Result<usize, ScanFail> {
-    let mut i = paren + 1;
-    while i < b.len() {
-        match b.at(i) {
-            b')' => return Ok(i + 1),
-            b'\\' => i += 1,
-            b'[' => {
-                i = skip_bracket_script_raw(b, i, depth + 1, raw_strings)?;
-                continue;
-            }
-            b'$' => {
-                i = skip_var_ref_raw(b, i, depth, raw_strings)?;
-                continue;
-            }
-            b'(' | b'"' | b'{' | b'}' => {
-                return Err(fail(
-                    "invalid character in array index",
-                    paren,
-                    i + 1,
-                    false,
-                ));
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    Err(fail("missing )", paren, b.len(), true))
+    skip_delimited(b, paren, b')', b"()\"{}", "missing )", depth, raw_strings)
 }
 
 /// Walk one command of a bracket region from `start`, with the full
@@ -715,47 +705,12 @@ pub fn scan_concat_cmd_subs(word_src: &str, word_abs_start: u32) -> Vec<(u32, u3
                 i = after;
             }
             b'$' => {
-                i += 1;
-                if i >= end {
+                // `$[...]` yields an orphan `$` (skip_var_ref returns the
+                // `[` position); the next loop iteration records the bracket.
+                let Ok(after) = skip_var_ref(&bytes[..end], i, 0) else {
                     break;
-                }
-                match bytes[i] {
-                    // `$[...]` emits Literal("$") + CommandSub — let next loop handle `[`.
-                    b'[' => {}
-                    b'{' => {
-                        let Ok(after) = skip_braced(&bytes[..end], i, "") else {
-                            break;
-                        };
-                        i = after;
-                    }
-                    b'(' => {
-                        let Ok(after) = skip_var_index(&bytes[..end], i, 0) else {
-                            break;
-                        };
-                        i = after;
-                    }
-                    _ => {
-                        let is_start = bytes[i].is_ascii_alphanumeric()
-                            || bytes[i] == b'_'
-                            || (bytes[i] == b':' && i + 1 < end && bytes[i + 1] == b':');
-                        if is_start {
-                            while i < end {
-                                if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
-                                    i += 1;
-                                } else if bytes[i] == b':' && i + 1 < end && bytes[i + 1] == b':' {
-                                    i += 2;
-                                } else {
-                                    break;
-                                }
-                            }
-                            if i < end && bytes[i] == b'(' {
-                                if let Ok(after) = skip_var_index(&bytes[..end], i, 0) {
-                                    i = after;
-                                }
-                            }
-                        }
-                    }
-                }
+                };
+                i = after;
             }
             _ => {
                 i += 1;

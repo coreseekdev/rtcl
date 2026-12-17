@@ -1,0 +1,4 @@
+run	set ::later 0; after 0 {set ::later 1}
+call	pump_true
+eq	set ::later	1
+call	always_true

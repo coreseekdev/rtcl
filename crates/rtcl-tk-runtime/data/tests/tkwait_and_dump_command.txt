@@ -1,0 +1,19 @@
+# tkwait variable returns when the variable is written.
+run	set done 0; after 30 {set done 1}; tkwait variable done
+eq	set done	1
+# tkwait window returns when the window is destroyed.
+run	toplevel .w; label .w.l; pack .w.l
+run	after 30 {destroy .w}; tkwait window .w
+eq	winfo exists .w	0
+run	toplevel .v; label .v.l; pack .v.l
+# tkwait visibility returns once packed.
+run	tkwait visibility .v.l
+# tkwait window with a window that never goes away hits the deadline
+# (we don't test that — it would block for 300s).
+# text dump -command invokes the script per element.
+run	text .t; .t insert 1.0 abc; .t tag add t 1.0 1.2
+run	set ::log {}; .t dump -command {lappend ::log} -all 1.0 end
+has	set ::log	tagon t 1.0
+has	set ::log	text ab 1.0
+has	set ::log	tagoff t 1.2
+has	set ::log	mark insert 1.3

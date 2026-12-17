@@ -1,0 +1,17 @@
+eq	tk_getOpenFile	
+eq	tk_getOpenFile -multiple 1	
+call	file_paths
+eq	tk_getOpenFile -title T -initialdir /tmp -initialfile a.txt                 -filetypes {{Text {.txt .md}} {All *}}	/tmp/a.txt
+call	field	file	kind	Open
+call	field	file	title	T
+call	field	file	initial_dir	/tmp
+call	field	file	initial_file	a.txt
+call	field	file	file_types	Text:.txt,.md|All:*
+eq	tk_getOpenFile -multiple 1	/tmp/a.txt /tmp/b.txt
+# Save keeps an existing extension and appends a missing one.
+eq	tk_getSaveFile -defaultextension .tcl	/tmp/a.txt
+call	file_plain
+eq	tk_getSaveFile -defaultextension .tcl	/tmp/name.tcl
+eq	tk_chooseDirectory -title D	/tmp/name
+call	file_reset
+eq	tk_getSaveFile	

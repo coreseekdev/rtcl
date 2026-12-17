@@ -57,38 +57,14 @@ extern "C" {
 pub(crate) fn install_wasm_jit() {
     #[cfg(target_family = "wasm")]
     {
-        fn bridge_caps() -> u32 {
-            rtcl_jit_host_caps()
-        }
-        fn bridge_compile(ptr: *const u8, len: usize, slot: u32, flags: u32) -> i32 {
-            rtcl_jit_host_compile(ptr as usize, len, slot, flags)
-        }
-        fn bridge_free(slot: u32) {
-            rtcl_jit_host_free(slot)
-        }
-        fn bridge_invoke(slot: u32, entry_idx: i32) -> i32 {
-            // SAFETY: `rtcl_jit_host_invoke` is the inline-JS dispatcher — a
-            // pure JS call into the bound compiled entry, no guest state.
-            #[allow(unsafe_code)]
-            unsafe {
-                rtcl_jit_host_invoke(slot, entry_idx)
-            }
-        }
-        rtcl_jit::wasm_host::install(rtcl_jit::wasm_host::HostBridge {
-            caps: bridge_caps,
-            compile: bridge_compile,
-            free: bridge_free,
-        });
-        rtcl_jit::wasm_host::set_trampoline_invoke(bridge_invoke);
-        fn bridge_invoke_fast(entry: i32, slot: i32, argc: i32, argv: i32) -> i64 {
-            // SAFETY: inline-JS dispatcher——调绑定 module_fast_entry 多值
-            // 导出，rc 经 mailbox+4 回传，返回 val BigInt。
-            #[allow(unsafe_code)]
-            unsafe {
-                rtcl_jit_host_invoke_fast(entry, slot, argc, argv)
-            }
-        }
-        rtcl_jit::wasm_abi::set_fast_invoke(bridge_invoke_fast);
+        let bridge = rtcl_jit::wasm_host::HostBridge {
+            caps: rtcl_jit_host_caps,
+            compile: |ptr, len, slot, flags| rtcl_jit_host_compile(ptr as usize, len, slot, flags),
+            free: rtcl_jit_host_free,
+        };
+        rtcl_jit::wasm_host::install(bridge);
+        rtcl_jit::wasm_host::set_trampoline_invoke(rtcl_jit_host_invoke);
+        rtcl_jit::wasm_abi::set_fast_invoke(rtcl_jit_host_invoke_fast);
     }
 }
 

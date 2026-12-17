@@ -137,19 +137,16 @@ static AC_DUMPED: AtomicBool = AtomicBool::new(false);
 fn record_reject_reason(reason: &str) {
     AC_REASONS.with(|r| {
         let mut r = r.borrow_mut();
-        if let Some(e) = r.iter_mut().find(|(s, _)| s == reason) {
+        let key = if r.len() >= 64 && !r.iter().any(|(s, _)| s == reason) {
+            "…(other)"
+        } else {
+            reason
+        };
+        if let Some(e) = r.iter_mut().find(|(s, _)| s == key) {
             e.1 += 1;
-            return;
+        } else {
+            r.push((key.to_string(), 1));
         }
-        if r.len() >= 64 {
-            if let Some(e) = r.iter_mut().find(|(s, _)| s == "…(other)") {
-                e.1 += 1;
-            } else {
-                r.push(("…(other)".to_string(), 1));
-            }
-            return;
-        }
-        r.push((reason.to_string(), 1));
     });
 }
 
@@ -182,12 +179,9 @@ fn autocompile_proc(_interp: &mut Interp, code: &Rc<ByteCode>) {
     let ns = t0.elapsed().as_nanos() as u32;
     #[cfg(target_family = "wasm")]
     let ns = 0u32;
-    if ok {
-        AC_ACCEPTED.fetch_add(1, Ordering::Relaxed);
-    } else {
-        AC_REJECTED.fetch_add(1, Ordering::Relaxed);
-        // 拒绝原因普查：负缓存吞掉了 Unsupported 文本，重新发射一次取
-        // 原因（拒绝是每 proc 一次的路径，μs 级重复发射可忽略）。
+    let counter = if ok { &AC_ACCEPTED } else { &AC_REJECTED };
+    counter.fetch_add(1, Ordering::Relaxed);
+    if !ok {
         let bc = code.unfused();
         if let Err(e) = crate::emit::compile(&bc, &crate::pass::EmitConfig::default()) {
             record_reject_reason(&e.to_string());
@@ -218,11 +212,9 @@ pub fn dump_autocompile_stats() {
     let mut samples = AC_SAMPLES.with(|s| std::mem::take(&mut *s.borrow_mut()));
     samples.sort_unstable();
     let pct = |p: f64| -> u32 {
-        if samples.is_empty() {
-            return 0;
-        }
-        let idx = (((samples.len() as f64) * p).floor() as usize).min(samples.len() - 1);
-        samples[idx].0
+        let idx =
+            (((samples.len() as f64) * p).floor() as usize).min(samples.len().saturating_sub(1));
+        samples.get(idx).map_or(0, |s| s.0)
     };
     let max_ops = samples.last().map(|(_, o)| *o).unwrap_or(0);
     eprintln!(
@@ -238,11 +230,7 @@ pub fn dump_autocompile_stats() {
         max_ops,
     );
     AC_REASONS.with(|r| {
-        let r = r.borrow();
-        if r.is_empty() {
-            return;
-        }
-        let mut rows: Vec<(String, usize)> = r.clone();
+        let mut rows = r.borrow().clone();
         rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (s, n) in &rows {
             eprintln!("[autocompile-reject] {} x{}", s, n);

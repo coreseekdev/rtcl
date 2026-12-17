@@ -1,8 +1,13 @@
 //! Procedure-related commands: proc, eval, uplevel, upvar, global, rename.
 
-use super::compat::{bail, err, fail, fmsg, wa};
+use super::super::vars;
+use super::compat::{bail, eq_arity, err, fail, min_arity, range_arity, ret_if, when};
+use super::io::{check, continue_if, ok_if};
 use crate::error::{Error, Result};
+use crate::interp::eval_site::EvalSite;
+use crate::interp::tip280::CmdFrameKind;
 use crate::interp::{Interp, InvalidationReason, ProcDef, UpvarLink};
+use crate::types::plain_fns;
 use crate::value::Value;
 
 use super::super::Rc;
@@ -12,11 +17,9 @@ use super::list::{set_error_code, strict_list, tcl_get_int};
 use crate::interp::error_code as ec;
 use crate::interp::varmap::FxHashedMap as HashMap;
 
-fn sym_text(interp: &Interp, id: perf_guard::SymId) -> String {
-    interp.syms.borrow().get(id).to_string()
-}
-fn intern_sym(interp: &mut Interp, s: &str) -> perf_guard::SymId {
-    interp.syms.borrow_mut().intern(s)
+plain_fns! {
+    fn sym_text(interp: &Interp, id: perf_guard::SymId) -> String { interp.syms.borrow().get(id).to_string() }
+    fn intern_sym(interp: &mut Interp, s: &str) -> perf_guard::SymId { interp.syms.borrow_mut().intern(s) }
 }
 fn coded_msg(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
     set_error_code(interp, code);
@@ -50,56 +53,44 @@ fn upvar_exists_err(interp: &mut Interp, local: &str) -> Error {
 /// contains `(` → empty (`a::b(1)` reports "not a simple name", not
 /// "array element").
 fn parse_param_specs(params: &[Value]) -> Result<Vec<(String, Option<String>)>> {
-    let mut specs: Vec<(String, Option<String>)> = Vec::new();
+    let mut specs = Vec::new();
     for param in params {
         let parts = param.as_list().unwrap_or_else(|| vec![param.clone()]);
         if parts.len() > 2 {
-            return Err(Error::Msg(format!(
+            let msg = format!(
                 "too many fields in argument specifier \"{}\"",
                 param.as_str()
+            );
+            return Err(Error::Msg(msg));
+        }
+        let Some(first) = parts.first() else {
+            return Err(Error::Msg("argument with no name".to_string()));
+        };
+        let name = first.as_str();
+        if name.contains("::") {
+            return Err(Error::Msg(format!(
+                "formal parameter \"{name}\" is not a simple name"
             )));
         }
-        if !parts.is_empty() {
-            let name = parts[0].as_str();
-            if name.contains("::") {
-                return Err(Error::Msg(format!(
-                    "formal parameter \"{}\" is not a simple name",
-                    name
-                )));
-            }
-            if name.contains('(') {
-                return Err(Error::Msg(format!(
-                    "formal parameter \"{}\" is an array element",
-                    name
-                )));
-            }
+        if name.contains('(') {
+            return Err(Error::Msg(format!(
+                "formal parameter \"{name}\" is an array element"
+            )));
         }
-        if parts.is_empty() {
-            return Err(Error::Msg("argument with no name".to_string()));
-        }
-        if parts.len() == 2 {
-            specs.push((
-                parts[0].as_str().to_string(),
-                Some(parts[1].as_str().to_string()),
-            ));
-        } else {
-            specs.push((parts[0].as_str().to_string(), None));
-        }
+        specs.push((
+            name.to_string(),
+            parts.get(1).map(|v| v.as_str().to_string()),
+        ));
     }
     Ok(specs)
 }
 
-/// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
-/// `\`+`\n`+随缘空白 → 单空格）。
-pub(crate) fn cook_body_value(raw: &str) -> String {
-    cook_braced_bsnl(raw)
-}
-
-/// X15/info-frame（oracle info-30 律 2026-12-08）：braced 词值的
-/// cooking——`\`+`\n`+随缘空白 → 单空格（info body 两侧同 len 钉
-/// 形）。锚定比较前对词切片内容同灶。
-fn cook_braced_bsnl(content: &str) -> String {
-    rtcl_parser::cook_braced_bsnl(content)
+plain_fns! {
+    /// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
+    /// `\`+`\n`+随缘空白 → 单空格）。
+    pub(crate) fn cook_body_value(raw: &str) -> String { cook_braced_bsnl(raw) }
+    /// X15/info-frame（oracle info-30 律）：braced 词值 cooking。
+    fn cook_braced_bsnl(content: &str) -> String { rtcl_parser::cook_braced_bsnl(content) }
 }
 
 /// TIP #280 provenance for `proc` / `apply` body arguments: resolves source
@@ -113,7 +104,7 @@ pub(super) fn body_provenance(
     total_args: usize,
 ) -> (Option<Rc<str>>, usize, bool) {
     if let Some(top) = interp.cmd_frames.last() {
-        if top.kind == crate::interp::tip280::CmdFrameKind::Source && top.saved_cmd_val.is_none() {
+        if top.kind == CmdFrameKind::Source && top.saved_cmd_val.is_none() {
             if let Some((wl, _)) =
                 interp.literal_word_line_and_span(word_idx, body_val.as_str(), total_args)
             {
@@ -123,10 +114,32 @@ pub(super) fn body_provenance(
             }
         }
     }
-    if let Some((file, line)) = interp.get_arg_loc(body_val) {
-        return (Some(file), line, false);
-    }
+    when!(let Some((file, line)) = interp.get_arg_loc(body_val), return (Some(file), line, false));
     (None, 0, false)
+}
+
+fn compile_body_cl(
+    interp: &mut Interp,
+    defaults: &[(String, Option<String>)],
+    body: &str,
+    shadows: &[String],
+    cl: Option<Rc<[u32]>>,
+) -> Option<Rc<rtcl_parser::ByteCode>> {
+    let mathop_folds = interp.mathop_fold_heads();
+    super::super::vm_exec::compile_proc_body_cl(
+        defaults,
+        body,
+        interp.tier1_epoch,
+        shadows,
+        &mathop_folds,
+        !interp.trace.exec_traces.is_empty(),
+        cl,
+        rtcl_parser::CompileDepth {
+            base_levels: interp.num_levels,
+            max_depth: interp.limits.max_call_depth,
+        },
+        interp.raw_strings,
+    )
 }
 
 pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -134,9 +147,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 4-arg form: proc name argList statics body  (jimtcl-compatible
     // extension kept for compatibility; the arity error still quotes
     // tclsh 8.6's standard usage — proc-old-5.1..5.3).
-    if args.len() < 4 || args.len() > 5 {
-        return Err(wa(args.len(), "proc", 4, "name args body"));
-    };
+    range_arity!(args, "proc", 4, 5, "name args body");
 
     let raw_name = args[1].as_str();
     // Qualify the proc name if it names a namespace path or we're inside a
@@ -154,17 +165,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let joined = if raw_name.starts_with("::") {
             raw_name.to_string()
         } else if ns_s == "::" {
-            format!("::{}", raw_name)
+            format!("::{raw_name}")
         } else {
-            format!("{}::{}", ns_s, raw_name)
+            format!("{ns_s}::{raw_name}")
         };
-        let cut = joined.trim_end_matches(':').len();
-        let trailing = joined.len() - cut >= 2;
-        let head = if trailing { &joined[..cut] } else { &joined };
+        let head = joined.trim_end_matches(':');
+        let trailing = joined.len() - head.len() >= 2;
         let mut norm = super::namespace::normalise(head);
-        if trailing && norm != "::" {
-            norm.push_str("::");
-        }
+        when!(trailing && norm != "::", norm.push_str("::"));
         norm
     };
     let param_arg = &args[2];
@@ -186,18 +194,16 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // - 已折叠的外层 braced 体（如 `test -body { proc ... }`）或动态体：取 cooked 文本
     //   并携带 `body_arg.cl_locs()`（由外层 `const_cls` 派生）。
     let body_word_idx = args.len() - 1;
-    let (body, body_braced, body_cl): (String, bool, Option<Rc<[u32]>>) = match interp
+    let mut body = body_arg.as_str().to_string();
+    let mut body_braced = false;
+    let mut body_cl = body_arg.cl_locs();
+    if let Some((span, sl)) = interp
         .cur_cmd_word_srcs
         .get(body_word_idx)
         .map(|span| (*span, span.slice(&interp.cur_source)))
     {
-        Some((span, sl))
-            if sl.len() >= 2
-                && sl.starts_with('{')
-                && sl.ends_with('}')
-                && cook_braced_bsnl(&sl[1..sl.len() - 1]) == body_arg.as_str() =>
-        {
-            let raw_inner = &sl[1..sl.len() - 1];
+        let inner = sl.strip_prefix('{').and_then(|s| s.strip_suffix('}'));
+        if let Some(raw_inner) = inner.filter(|s| cook_braced_bsnl(s) == body_arg.as_str()) {
             let sliced = rtcl_ir::bytecode::slice_cl(
                 interp.cur_cl_locs.as_deref(),
                 span.start + 1,
@@ -205,17 +211,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
             let outer_cl = (!sliced.is_empty()).then(|| Rc::from(sliced));
             if raw_inner != body_arg.as_str() {
-                (raw_inner.to_string(), true, outer_cl)
+                body = raw_inner.to_string();
+                body_braced = true;
+                body_cl = outer_cl;
             } else {
-                (
-                    body_arg.as_str().to_string(),
-                    false,
-                    body_arg.cl_locs().or(outer_cl),
-                )
+                body_cl = body_cl.or(outer_cl);
             }
         }
-        _ => (body_arg.as_str().to_string(), false, body_arg.cl_locs()),
-    };
+    }
 
     // Definition-time parameter errors carry a `(creating proc "name")`
     // frame: pre-seed errorInfo so the harness logs the `proc` command
@@ -258,25 +261,6 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 每定义新建——隔离不变）。门外（用户脚本/任何形状漂移）走常规
     // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
-    let mathop_folds = interp.mathop_fold_heads();
-    let trace_mode = !interp.trace.exec_traces.is_empty();
-    let compile_depth = rtcl_parser::CompileDepth {
-        base_levels: interp.num_levels,
-        max_depth: interp.limits.max_call_depth,
-    };
-    let compile = |cl: Option<Rc<[u32]>>| {
-        super::super::vm_exec::compile_proc_body_cl(
-            &defaults,
-            &body,
-            interp.tier1_epoch,
-            &shadows,
-            &mathop_folds,
-            trace_mode,
-            cl,
-            compile_depth,
-            interp.raw_strings,
-        )
-    };
     let compiled = if body_cl.is_none() && interp.boot_snapshot_eligible() {
         let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
         if let Some(code) =
@@ -284,14 +268,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             Some(code)
         } else {
-            let code = compile(None);
+            let code = compile_body_cl(interp, &defaults, &body, &shadows, None);
             if let Some(code) = &code {
                 super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
             }
             code
         }
     } else {
-        compile(body_cl.clone())
+        compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone())
     };
     if let Some(code) = &compiled {
         interp.const_pool_insert(code);
@@ -403,9 +387,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(Error::wrong_args("eval", 2, args.len()));
-    }
+    check!(args.len() < 2, Error::wrong_args("eval", 2, args.len()));
 
     // TIP #280 pure-list fast path (`TclEvalObjEx` / info-37.0): when given a
     // single canonical list (built by `list`/`lrange`/etc.), dispatch its
@@ -414,9 +396,7 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `eval [list ...]`.
     if args.len() == 2 {
         if let Some(elems) = args[1].canonical_list_elems() {
-            if elems.is_empty() {
-                return Ok(Value::empty());
-            }
+            ok_if!(elems.is_empty(), Value::empty());
             let saved_offset = interp.line_offset;
             interp.line_offset = 0;
             interp.push_pure_list_cmd_frame(args[1].clone());
@@ -430,7 +410,7 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let (kind, file, base_line) = if args.len() == 2 {
         interp.resolve_script_provenance(1, &args[1], args.len())
     } else {
-        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+        (CmdFrameKind::Eval, None, 1)
     };
     let saved_offset = interp.line_offset;
     interp.line_offset = 0;
@@ -501,11 +481,7 @@ fn eval_tagged_cl(
 ) -> Result<Value> {
     // Tcl_EvalEx parses one command at a time; an early command's output
     // survives a later syntax error.
-    let r = interp.eval_site_plain(
-        super::super::eval_site::EvalSite::EvalString,
-        script,
-        cl_locs,
-    );
+    let r = interp.eval_site_plain(EvalSite::EvalString, script, cl_locs);
     if let Err(e) = &r {
         if interp.err_is_error(e) {
             if interp.error_state.info_is_none() {
@@ -530,9 +506,7 @@ fn eval_tagged_cl(
 /// apply lambdaExpr ?arg ...?
 /// lambdaExpr is a two-element list: {params body}
 pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wa(args.len(), "apply", 2, "lambdaExpr ?arg ...?"));
-    };
+    min_arity!(args, "apply", 2, "lambdaExpr ?arg ...?");
 
     let bad_lambda = || {
         err!(
@@ -542,9 +516,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         )
     };
     let lambda = args[1].as_list().ok_or_else(bad_lambda)?;
-    if lambda.len() < 2 || lambda.len() > 3 {
-        return Err(bad_lambda());
-    }
+    check!(lambda.len() < 2 || lambda.len() > 3, bad_lambda());
 
     let param_list = lambda[0].as_list().unwrap_or_default();
     let body = lambda[1].as_str().to_string();
@@ -613,21 +585,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(c) => Some(Rc::clone(c)),
         None => {
             let shadows = interp.shadowed_tier1_folds_any_ns();
-            let mathop_folds = interp.mathop_fold_heads();
-            let c = super::super::vm_exec::compile_proc_body_cl(
-                &defaults,
-                &body,
-                interp.tier1_epoch,
-                &shadows,
-                &mathop_folds,
-                !interp.trace.exec_traces.is_empty(),
-                body_cl.clone(),
-                rtcl_parser::CompileDepth {
-                    base_levels: interp.num_levels,
-                    max_depth: interp.limits.max_call_depth,
-                },
-                interp.raw_strings,
-            );
+            let c = compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone());
             if cacheable {
                 if let Some(code) = &c {
                     // F4 诊断模式：编译即用，不驻 lambda_code_cache。
@@ -767,9 +725,7 @@ fn bad_level(interp: &mut Interp, spec: &str) -> Error {
 }
 
 pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wa(args.len(), "uplevel", 2, "?level? command ?arg ...?"));
-    };
+    min_arity!(args, "uplevel", 2, "?level? command ?arg ...?");
 
     // The level word is present iff args[1] merely LOOKS like a level —
     // shape only, no arity check (`uplevel .2 {}` executes ".2 {}") —
@@ -804,7 +760,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 是本帧别名，无跨帧写风险）。
     if !matches!(&spec, LevelSpec::Rel(0, _)) {
         crate::interp::jit_note_cross_frame();
-    }
+    };
     let script_start = if has_level { 2usize } else { 1usize };
 
     // tclsh counts every varFrame — proc frames AND open `namespace
@@ -833,13 +789,9 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // TclObjGetFrame 整数形 w<0 → 直接 bad level（引**原词**
             // ——`-0xffffffff` 原样、`[expr -0xffffffff]` 的规范十进制
             // "-4294967295"；corpus 4.17/4.19/4.21/4.23）。
-            if *n < 0 {
-                return Err(bad_level(interp, word));
-            }
+            check!(*n < 0, bad_level(interp, word));
             let m = *n as usize;
-            if m > scopes_total {
-                return Err(bad_level(interp, word));
-            }
+            check!(m > scopes_total, bad_level(interp, word));
             let target = scopes_total as isize - m as isize - 1;
             if target < 0 {
                 (interp.frames.len(), 0usize, "::".to_string(), false)
@@ -851,23 +803,20 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // Range resolution precedes the empty-command arity check
     // (`uplevel 9` at global → bad level, not wrong # args).
-    if script_start >= args.len() {
-        return Err(wa(args.len(), "uplevel", 2, "?level? command ?arg ...?"));
-    };
+    min_arity!(args, "uplevel", 2, "?level? command ?arg ...?");
 
-    let pure_elems = if args.len() - script_start == 1 {
-        args[script_start].canonical_list_elems()
-    } else {
-        None
-    };
-    let prov = if pure_elems.is_none() && args.len() - script_start == 1 {
+    let single = args.len() - script_start == 1;
+    let pure_elems = single
+        .then(|| args[script_start].canonical_list_elems())
+        .flatten();
+    let prov = if pure_elems.is_none() && single {
         interp.resolve_script_provenance(script_start, &args[script_start], args.len())
     } else {
-        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+        (CmdFrameKind::Eval, None, 1)
     };
     let (script, script_cl) = if pure_elems.is_some() {
         (String::new(), None)
-    } else if args.len() - script_start == 1 {
+    } else if single {
         (
             args[script_start].as_str().to_string(),
             args[script_start].cl_locs(),
@@ -926,9 +875,7 @@ pub fn cmd_uplevel(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         r
     };
     interp.line_offset = saved_offset;
-    if up_delta > 0 {
-        interp.error_state.stack.pop_uplevel();
-    }
+    when!(up_delta > 0, interp.error_state.stack.pop_uplevel());
     interp.current_namespace = saved_ns;
     interp.ns.ns_level0.extend(saved_l0);
     interp.ns.ns_frame_ids.extend(saved_ns_fids);
@@ -1024,8 +971,8 @@ fn local_link_blocked(
 ) -> bool {
     let f = &interp.frames[frame_idx];
     !f.upvars.contains_key(&local_sym)
-        && (super::super::vars::frame_local_contains(f, local)
-            || super::super::vars::frame_local_is_array(f, local)
+        && (vars::frame_local_contains(f, local)
+            || vars::frame_local_is_array(f, local)
             || f.slot_value(local).is_some())
 }
 
@@ -1038,11 +985,9 @@ fn ensure_global_array(
 ) {
     if interp.is_array_semantic(base) || interp.var_exists(base) {
         return;
-    }
+    };
     interp.global_mark_array(base, mark);
-    if note {
-        interp.note_global_key(base);
-    }
+    when!(note, interp.note_global_key(base));
     if always_insert || !interp.global_has(base) {
         interp.global_insert(base.to_string(), Value::empty());
     }
@@ -1073,15 +1018,28 @@ fn ensure_frame_link_array(
     Ok(())
 }
 
-pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
-        return Err(wa(
-            args.len(),
-            "upvar",
-            3,
-            crate::interp::registry::usage("upvar"),
-        ));
+fn follow_upvar_link(interp: &Interp, mut link: UpvarLink) -> UpvarLink {
+    for _ in 0..=interp.frames.len() {
+        let Some(next) = (match &link {
+            UpvarLink::Frame {
+                frame_index,
+                var_name,
+            } => interp
+                .frames
+                .get(*frame_index)
+                .and_then(|f| f.upvars.get(var_name))
+                .cloned(),
+            _ => None,
+        }) else {
+            break;
+        };
+        link = next;
     }
+    link
+}
+
+pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    min_arity!(args, "upvar", 3, crate::interp::registry::usage("upvar"));
     let has_level = args.len().is_multiple_of(2)
         && (!interp.frames.is_empty()
             || !interp.ns.ns_stack.is_empty()
@@ -1105,14 +1063,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     };
     let start = 1 + usize::from(has_level);
-    if start >= args.len() {
-        return Err(wa(
-            args.len(),
-            "upvar",
-            3,
-            crate::interp::registry::usage("upvar"),
-        ));
-    }
+    min_arity!(args, "upvar", 3, crate::interp::registry::usage("upvar"));
     let scopes_total = interp
         .frames
         .iter()
@@ -1126,9 +1077,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             n => TargetScope::Idx(n - 1),
         },
         LevelSpec::Rel(n, w) => {
-            if *n < 0 || *n as usize > scopes_total {
-                return Err(bad_level(interp, w));
-            }
+            check!(*n < 0 || *n as usize > scopes_total, bad_level(interp, w));
             let m = *n as usize;
             if m == 0 {
                 TargetScope::Current
@@ -1170,9 +1119,6 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             let target_key = interp.link_follow(&target_key).unwrap_or(target_key);
             let alias_key = interp.canonical_global(local_var);
-            if super::super::util::split_array_ref(local_var).is_some() {
-                fail!(interp, ec::TCL_UPVAR_LOCAL_ELEMENT, "bad variable name \"{}\": can't create a scalar variable that looks like an array element", local_var);
-            }
             if let Some(pos) = alias_key.rfind("::") {
                 let parent = format!("::{}", &alias_key[..pos]);
                 if !interp.ns_exists(&parent) {
@@ -1187,9 +1133,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(paren) = target_key.find('(') {
                 ensure_global_array(interp, &target_key[..paren], Some(0), false, false);
             }
-            if target_key == alias_key {
-                return Err(upvar_self_err(interp));
-            }
+            check!(target_key == alias_key, upvar_self_err(interp));
             if interp
                 .var_arena
                 .root()
@@ -1206,9 +1150,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             {
                 return Err(upvar_exists_err(interp, local_var));
             }
-            if target_ns == "::" {
-                interp.note_global_key(&target_key);
-            }
+            when!(target_ns == "::", interp.note_global_key(&target_key));
             let target_sym = intern_sym(interp, &target_key);
             interp.var_arena.root_mut().set_link(&alias_key, target_sym);
             interp.top_flush();
@@ -1233,7 +1175,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for pair in args[start..].chunks_exact(2) {
         let (other_var, local_var) = (pair[0].as_str().to_string(), pair[1].as_str().to_string());
         check_link_local_name(interp, &local_var)?;
-        let mut link = match &target {
+        let link = match &target {
             UpvarTarget::GlobalNs => {
                 let key = other_var.strip_prefix("::").unwrap_or(&other_var);
                 check_parent_ns(interp, key, &other_var)?;
@@ -1286,22 +1228,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         };
-        for _ in 0..=interp.frames.len() {
-            let Some(next) = (match &link {
-                UpvarLink::Frame {
-                    frame_index,
-                    var_name,
-                } => interp
-                    .frames
-                    .get(*frame_index)
-                    .and_then(|f| f.upvars.get(var_name))
-                    .cloned(),
-                _ => None,
-            }) else {
-                break;
-            };
-            link = next;
-        }
+        let link = follow_upvar_link(interp, link);
         if let UpvarLink::Frame {
             frame_index,
             var_name,
@@ -1312,13 +1239,7 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(paren) = vn.find('(') {
                 ensure_frame_link_array(interp, *frame_index, &vn[..paren], &other_var)?;
             }
-        }
-        if let UpvarLink::Frame {
-            frame_index,
-            var_name,
-        } = &link
-        {
-            if *frame_index == current_idx && sym_text(interp, *var_name) == local_var {
+            if *frame_index == current_idx && vn == local_var {
                 return Err(upvar_self_err(interp));
             }
         }
@@ -1341,12 +1262,13 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.frames[current_idx]
             .upvars
             .insert(local_sym, link.clone());
-        match &link {
+        let mirror: Option<Value> = match &link {
             UpvarLink::Global(gname) => {
                 let gs = sym_text(interp, *gname);
                 if let Some(paren) = super::super::util::find_paren(&gs) {
                     ensure_global_array(interp, &gs[..paren], None, true, true);
                 }
+                interp.global_get(&gs).cloned()
             }
             UpvarLink::Frame {
                 frame_index,
@@ -1356,32 +1278,19 @@ pub fn cmd_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if let Some(paren) = super::super::util::find_paren(&vn) {
                     interp.mark_frame_array_base(*frame_index, &vn[..paren]);
                 }
-            }
-            UpvarLink::Dead { .. } => {}
-        }
-        let mirror: Option<Value> = match &link {
-            UpvarLink::Global(gname) => {
-                let gs = sym_text(interp, *gname);
-                interp.global_get(&gs).cloned()
-            }
-            UpvarLink::Frame {
-                frame_index,
-                var_name,
-            } => {
-                let vn = sym_text(interp, *var_name);
                 interp
                     .frames
                     .get(*frame_index)
-                    .and_then(|f| super::super::vars::frame_local_get(f, &vn))
+                    .and_then(|f| vars::frame_local_get(f, &vn))
                     .cloned()
             }
             UpvarLink::Dead { .. } => None,
         };
         if let Some(v) = mirror {
-            super::super::vars::frame_local_insert(&mut interp.frames[current_idx], local_var, v);
+            vars::frame_local_insert(&mut interp.frames[current_idx], local_var, v);
         } else {
-            super::super::vars::frame_local_remove(&mut interp.frames[current_idx], &local_var);
-            super::super::vars::frame_log_link(&mut interp.frames[current_idx], &local_var);
+            vars::frame_local_remove(&mut interp.frames[current_idx], &local_var);
+            vars::frame_log_link(&mut interp.frames[current_idx], &local_var);
         }
     }
     Ok(Value::empty())
@@ -1419,18 +1328,14 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
             let f = &interp.frames[i];
             (f.level_transparent, f.ns_depth)
         };
-        if transparent {
-            continue;
-        }
+        continue_if!(transparent);
         let below = depth.min(ns_len);
         if idx < below {
             let name = interp.ns.ns_stack[idx].clone();
             return UpvarTarget::Ns(intern_sym(interp, &name));
         }
         idx -= below;
-        if idx == 0 {
-            return UpvarTarget::Frame(i);
-        }
+        ret_if!(idx == 0, UpvarTarget::Frame(i));
         idx -= 1;
     }
     if idx < ns_len {
@@ -1465,15 +1370,13 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     // At global level, global is a no-op — inside a `namespace eval`
     // body as well, called from a proc or not.
-    if interp.var_frame_idx().is_none() {
-        return Ok(Value::empty());
-    }
+    ok_if!(interp.var_frame_idx().is_none(), Value::empty());
 
     let current_idx = interp.frames.len() - 1;
     // fast-tier 哨兵：global 链接到全局帧（proc 深度>0 时必跨帧）。
     if interp.frames.len() > 1 {
         crate::interp::jit_note_cross_frame();
-    }
+    };
 
     for arg in &args[1..] {
         let name = arg.as_str();
@@ -1521,14 +1424,10 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match interp.global_get(&target) {
             Some(v) => {
                 let v = v.clone();
-                super::super::vars::frame_local_insert(
-                    &mut interp.frames[current_idx],
-                    local.clone(),
-                    v,
-                );
+                vars::frame_local_insert(&mut interp.frames[current_idx], local.clone(), v);
             }
             None => {
-                super::super::vars::frame_log_link(&mut interp.frames[current_idx], &local);
+                vars::frame_log_link(&mut interp.frames[current_idx], &local);
             }
         }
     }
@@ -1537,14 +1436,7 @@ pub fn cmd_global(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wa(
-            args.len(),
-            "rename",
-            3,
-            crate::interp::registry::usage("rename"),
-        ));
-    };
+    eq_arity!(args, "rename", 3, crate::interp::registry::usage("rename"));
 
     let old_name = args[1].as_str().to_string();
     let new_name = args[2].as_str().to_string();
@@ -1628,9 +1520,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if !new_key.is_empty() {
         interp.fire_cmd_traces(&fire_key, &display_old, &display_new, "rename");
         // 回调已把源命令改名/删除：本次 rename 无事可做（trace-20.9/20.10）。
-        if !interp.cmd.entries.contains_key(&old_key) {
-            return Ok(Value::empty());
-        }
+        ok_if!(!interp.cmd.entries.contains_key(&old_key), Value::empty());
     }
 
     // A rename touching a Tier1-named command — either end — invalidates
@@ -1723,9 +1613,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let display = super::namespace::qualify("::", &old_key);
             interp.fire_cmd_traces(&old_key, &display, "", "delete");
         }
-        if let Err(e) = super::interp_cmd::rename_bound(interp, &old_key, &new_key, func) {
-            return Err(e);
-        }
+        super::interp_cmd::rename_bound(interp, &old_key, &new_key, func)?;
         // Zlib stream commands carry state in `interp.zlib.zlib_streams` keyed by
         // qualified command name — move/delete with `rename` (`info-40.14`).
         let ns_name = sym_text(interp, interp.current_namespace);
@@ -1757,11 +1645,9 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .or_else(|| interp.oo.myclass_commands.remove(&oo_old));
         if my_owner.is_some() || myclass_owner.is_some() {
             interp.oo.has_renamed_my = true;
-        }
+        };
         if new_key.is_empty() {
-            if let Some(owner) = &my_owner {
-                super::oo::cleanup_linked_cmds(interp, owner);
-            }
+            when!(let Some(owner) = &my_owner, super::oo::cleanup_linked_cmds(interp, owner));
         }
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);
@@ -1778,12 +1664,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if let Some(owner) = myclass_owner {
                 interp.oo.myclass_commands.insert(canon_new, owner);
             }
-            if let Some(c) = cat {
-                interp.command_categories.insert(new_key.clone(), c);
-            }
-            if let Some(m) = meta {
-                interp.command_meta.insert(new_key.clone(), m);
-            }
+            when!(let Some(c) = cat, interp.command_categories.insert(new_key.clone(), c));
+            when!(let Some(m) = meta, interp.command_meta.insert(new_key.clone(), m));
         }
         finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
@@ -1819,29 +1701,9 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.cmd_mutate(&old_key, &new_alias_key)?;
             finish_cmd_rename(interp, &old_key, &new_alias_key);
         }
-        if !new_alias_key.is_empty() {
-            // Aliases imported *from* this alias track the origin command,
-            // not its name, so they follow the rename.
-            let moved: Vec<String> = interp
-                .cmd
-                .alias_iter()
-                .filter(|(_, o)| o.as_str() == old_key)
-                .map(|(a, _)| a.clone())
-                .collect();
-            for dep in moved {
-                if interp
-                    .cmd
-                    .alias_insert(dep.clone(), new_alias_key.clone())
-                    .is_none()
-                {
-                    interp.note_new_command(&dep);
-                }
-            }
-        } else {
-            // Deleting the alias deletes its dependent re-imports too
-            // (namespace-old-9.18).
-            move_alias_origins(interp, &old_key, "");
-        }
+        // Aliases imported from this alias follow it; deleting it deletes
+        // its dependent re-imports too (namespace-old-9.18).
+        move_alias_origins(interp, &old_key, &new_alias_key);
         return Ok(Value::empty());
     }
 
@@ -1877,9 +1739,7 @@ fn finish_cmd_rename(interp: &mut Interp, old_key: &str, new_key: &str) {
 /// Import aliases follow renames of their origin (tclsh 48.2: renaming
 /// `foo::bar` keeps the imported `bar` dispatching).
 pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &str) {
-    if old_key == new_key {
-        return;
-    }
+    when!(old_key == new_key, return);
     if new_key.is_empty() {
         // Deleting the origin deletes the imported alias with it (48.2:
         // `rename foo::bar2 {}` → exist spong = 0) — and transitively,
@@ -1887,19 +1747,19 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
         // renaming `test_ns_import::cmd1` {} removes the global `::cmd1`
         // and `test_ns_import_use::cmd1` re-imports of it).
         let mut removed_keys: Vec<String> = vec![old_key.to_string()];
-        loop {
+        let mut at = 0;
+        while at < removed_keys.len() {
+            let origin_key = removed_keys[at].clone();
+            at += 1;
             let doomed: Vec<String> = interp
                 .cmd
                 .alias_iter()
-                .filter(|(_, origin)| removed_keys.iter().any(|k| origin == &k))
+                .filter(|(_, origin)| origin.as_str() == origin_key)
                 .map(|(a, _)| a.clone())
                 .collect();
-            if doomed.is_empty() {
-                break;
-            }
-            for alias in &doomed {
-                interp.cmd.alias_remove(alias);
-                removed_keys.push(alias.clone());
+            for alias in doomed {
+                interp.cmd.alias_remove(&alias);
+                removed_keys.push(alias);
             }
         }
         // 统一表序（§5 step-2）：级联摘除的别名同走注销漏斗。
@@ -1943,23 +1803,24 @@ pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String>
 mod tests {
     use crate::interp::commands::compat::case_tests;
     const CASES: &str = include_str!("data/proc_cases.txt");
-    case_tests!(CASES,
-    test_proc_statics_counter => "test_proc_statics_counter",
-    test_proc_statics_multiple => "test_proc_statics_multiple",
-    test_proc_statics_default_empty => "test_proc_statics_default_empty",
-    test_proc_statics_persists_across_calls => "test_proc_statics_persists_across_calls",
-    test_proc_statics_with_args => "test_proc_statics_with_args",
-    test_proc_no_statics_unchanged => "test_proc_no_statics_unchanged",
-    test_info_statics_shows_values => "test_info_statics_shows_values",
-    test_args_variable_roundtrips_quote_and_brace_words => "test_args_variable_roundtrips_quote_and_brace_words",
-    test_apply_non_lambda_message => "test_apply_non_lambda_message",
-    test_apply_one_element_lambda_message => "test_apply_one_element_lambda_message",
-    test_apply_four_element_lambda_message => "test_apply_four_element_lambda_message",
-    test_apply_runs_in_named_namespace => "test_apply_runs_in_named_namespace",
-    test_apply_ns_resolves_procs_of_that_ns => "test_apply_ns_resolves_procs_of_that_ns",
-    test_apply_ns_must_exist => "test_apply_ns_must_exist",
-    test_rename_qualified_proc => "test_rename_qualified_proc",
-    test_rename_qualified_delete => "test_rename_qualified_delete",
-    test_rename_missing_message => "test_rename_missing_message",
+    case_tests!(
+        CASES,
+        test_proc_statics_counter,
+        test_proc_statics_multiple,
+        test_proc_statics_default_empty,
+        test_proc_statics_persists_across_calls,
+        test_proc_statics_with_args,
+        test_proc_no_statics_unchanged,
+        test_info_statics_shows_values,
+        test_args_variable_roundtrips_quote_and_brace_words,
+        test_apply_non_lambda_message,
+        test_apply_one_element_lambda_message,
+        test_apply_four_element_lambda_message,
+        test_apply_runs_in_named_namespace,
+        test_apply_ns_resolves_procs_of_that_ns,
+        test_apply_ns_must_exist,
+        test_rename_qualified_proc,
+        test_rename_qualified_delete,
+        test_rename_missing_message
     );
 }

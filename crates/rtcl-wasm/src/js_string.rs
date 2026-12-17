@@ -91,16 +91,13 @@ impl JsStringPool {
     /// JS 原生串入池（入池前提：调用方已过 `is_valid_utf16` 校验）。
     fn insert_js(&self, s: JsString) -> u32 {
         let mut slots = self.slots.borrow_mut();
-        let mut free = self.free.borrow_mut();
-        if let Some(idx) = free.pop() {
-            let i = idx as usize;
-            slots[i] = Some(Slot { s, rc: 1 });
-            idx
-        } else {
-            let idx = slots.len() as u32;
+        let idx = self.free.borrow_mut().pop().unwrap_or(slots.len() as u32);
+        if idx as usize == slots.len() {
             slots.push(Some(Slot { s, rc: 1 }));
-            idx
+        } else {
+            slots[idx as usize] = Some(Slot { s, rc: 1 });
         }
+        idx
     }
 
     /// 池中取 JsString（克隆 = JS 引擎引用计数 +1，不触池簿记）。
@@ -155,15 +152,11 @@ impl HostStringBacking for JsStringPool {
     fn release(&self, idx: u32) {
         let mut slots = self.slots.borrow_mut();
         let i = idx as usize;
-        let freed = match slots.get_mut(i) {
-            Some(Some(slot)) => {
-                slot.rc -= 1;
-                slot.rc == 0
-            }
-            _ => false,
+        let Some(Some(slot)) = slots.get_mut(i) else {
+            return;
         };
-        if freed {
-            // 归零回收：槽位清空（JsString 交还 JS 引擎），索引进空闲栈。
+        slot.rc -= 1;
+        if slot.rc == 0 {
             slots[i] = None;
             drop(slots);
             self.free.borrow_mut().push(idx);
@@ -174,13 +167,12 @@ impl HostStringBacking for JsStringPool {
 /// 已确认字符串的 JsValue 落值（校验 → 入池 / 有损兜底）。
 pub fn js_string_to_value(s: &JsString) -> Value {
     if s.is_valid_utf16() {
-        with_pool(|p| p.insert_js(s.clone()))
-            .map(Value::from_host_str)
-            .unwrap_or_else(|| Value::from_str(&String::from(s)))
-    } else {
-        // 孤立代理：立即转码 + U+FFFD 兜底，永不以 HostStr 形态存在。
-        Value::from_str(&String::from(s))
+        if let Some(v) = with_pool(|p| p.insert_js(s.clone())).map(Value::from_host_str) {
+            return v;
+        }
     }
+    // 孤立代理：立即转码 + U+FFFD 兜底，永不以 HostStr 形态存在。
+    Value::from_str(&String::from(s))
 }
 
 /// JS → Tcl 的统一入口（§6 lone surrogate 防线 + 免转码入池），替代

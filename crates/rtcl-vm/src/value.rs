@@ -305,9 +305,6 @@ impl Clone for InternalRep {
 impl Drop for InternalRep {
     fn drop(&mut self) {
         if let InternalRep::HostStr(idx) = self {
-            // 值回收（VPtr 末主 drop_in_place）或 rep 覆写（set_int_rep
-            // 等赋值丢弃旧 rep）都汇到这里——即状态机的 ──mutation──→
-            // NativeOnly 转移，池引用归还。
             crate::host_string::with_backing(|b| b.release(*idx));
         }
     }
@@ -446,21 +443,26 @@ pub enum DictIntoIter {
     Ordered(indexmap::map::IntoIter<String, Value>),
     Unordered(std::collections::hash_map::IntoIter<String, Value>),
 }
-impl Iterator for DictIntoIter {
-    type Item = (String, Value);
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Ordered(i) => i.next(),
-            Self::Unordered(i) => i.next(),
+macro_rules! dict_into_iter_impl {
+    ($name:ident, $item:ty) => {
+        impl Iterator for $name {
+            type Item = $item;
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Self::Ordered(i) => i.next(),
+                    Self::Unordered(i) => i.next(),
+                }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                match self {
+                    Self::Ordered(i) => i.size_hint(),
+                    Self::Unordered(i) => i.size_hint(),
+                }
+            }
         }
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        match self {
-            Self::Ordered(i) => i.size_hint(),
-            Self::Unordered(i) => i.size_hint(),
-        }
-    }
+    };
 }
+dict_into_iter_impl!(DictIntoIter, (String, Value));
 
 pub enum DictKeys<'a> {
     Ordered(indexmap::map::Keys<'a, String, Value>),
@@ -630,6 +632,18 @@ fn heap_str_alloc_pair(a: &[u8], b: &[u8]) -> *mut HeapStrBuf {
         std::ptr::copy_nonoverlapping(a.as_ptr(), dst, a.len());
         std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(a.len()), b.len());
     }
+    h
+}
+
+/// 以 `prefix + extra` 分配堆串（cap 取 next_pow2/32，char_len 由调用方给）。
+unsafe fn heap_str_with_prefix(prefix: &[u8], extra: &[u8], char_len: usize) -> *mut HeapStrBuf {
+    let total = prefix.len() + extra.len();
+    let cap = total.next_power_of_two().max(32);
+    let h = heap_str_alloc_raw(cap);
+    heap_str_init(h, total, cap, char_len);
+    let dst = heap_str_data_ptr(h);
+    std::ptr::copy_nonoverlapping(prefix.as_ptr(), dst, prefix.len());
+    std::ptr::copy_nonoverlapping(extra.as_ptr(), dst.add(prefix.len()), extra.len());
     h
 }
 
@@ -885,26 +899,6 @@ impl fmt::Debug for ValueInner {
 
 impl ValueInner {
     #[inline]
-    fn with_str_data(
-        rep_tag: RepTag,
-        rep_payload: u64,
-        str_data: MaybeUninit<[u8; INLINE_STR_MAX]>,
-        str_tag: u8,
-        inline_cl: u8,
-        flags: u8,
-    ) -> Self {
-        ValueInner {
-            rc: Cell::new(1),
-            rep_tag,
-            str_tag: Cell::new(str_tag),
-            inline_cl: Cell::new(inline_cl),
-            tip280_flags: Cell::new(flags),
-            rep_payload,
-            str_data: UnsafeCell::new(str_data),
-        }
-    }
-
-    #[inline]
     fn new_with_bytes_impl(bytes: &[u8], rep_tag: RepTag, rep_payload: u64, fresh: bool) -> Self {
         let mut data = MaybeUninit::<[u8; INLINE_STR_MAX]>::uninit();
         let mut flags = 0u8;
@@ -954,15 +948,12 @@ impl ValueInner {
         let (p, off, len) = self.view_triple();
         let bytes = &frozen_as_bytes(p)[off as usize..off as usize + len as usize];
         let old_cl = self.inline_cl.get();
-        let cap = bytes.len().next_power_of_two().max(32);
-        let h = heap_str_alloc_raw(cap);
         let cl = if old_cl != INLINE_CL_UNKNOWN {
             old_cl as usize
         } else {
             CHAR_LEN_UNKNOWN
         };
-        heap_str_init(h, bytes.len(), cap, cl);
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), heap_str_data_ptr(h), bytes.len());
+        let h = heap_str_with_prefix(bytes, &[], cl);
         self.set_heap_str_ptr(h);
         self.str_tag.set(STR_TAG_HEAP);
         // inline_cl 复位：其缓存语义是「内联/视图字节」的 char_len——物化
@@ -1109,6 +1100,15 @@ impl ValueInner {
         }
     }
 
+    /// 写回 char_len 缓存（内联字节/堆串头；视图/未物化不缓存）。
+    unsafe fn cache_char_len(&self, n: usize) {
+        match self.str_tag.get() {
+            t if t <= INLINE_STR_MAX as u8 => self.inline_cl.set(n as u8),
+            STR_TAG_HEAP => (*self.heap_str_ptr()).char_len.set(n),
+            _ => {}
+        }
+    }
+
     expr_fns! {
         #[inline] fn drop_rep(&mut self) { unsafe { self.drop_rep_payload() }; self.rep_tag = RepTag::None; self.rep_payload = 0; }
     }
@@ -1141,6 +1141,16 @@ impl ValueInner {
 
 impl ValueInner {
     expr_fns! {
+        #[inline]
+        fn with_str_data(
+            rep_tag: RepTag, rep_payload: u64, str_data: MaybeUninit<[u8; INLINE_STR_MAX]>,
+            str_tag: u8, inline_cl: u8, flags: u8,
+        ) -> Self {
+            ValueInner {
+                rc: Cell::new(1), rep_tag, str_tag: Cell::new(str_tag), inline_cl: Cell::new(inline_cl),
+                tip280_flags: Cell::new(flags), rep_payload, str_data: UnsafeCell::new(str_data),
+            }
+        }
         #[inline] fn tip_clear(&self, bit: u8) { let f = self.tip280_flags.get(); if f & bit != 0 { self.tip280_flags.set(f & !bit); } }
         #[inline] fn tip_has(&self, bit: u8) -> bool { self.tip280_flags.get() & bit != 0 }
         #[inline] fn tip_set(&self, bit: u8) { self.tip280_flags.set(self.tip280_flags.get() | bit) }
@@ -1172,6 +1182,27 @@ impl ValueInner {
 unsafe_expr_fns! {
     #[inline] unsafe fn heap_str_data_ptr(h: *mut HeapStrBuf) -> *mut u8 { h.add(1).cast::<u8>() }
     #[inline] unsafe fn frozen_data_ptr(f: *mut FrozenStrBuf) -> *mut u8 { f.add(1).cast::<u8>() }
+}
+
+/// 冻结父上的字节视图构造（start/end 相对父视图字节；短片段内联拷贝）。
+fn frozen_view(
+    parent: *const FrozenStrBuf,
+    off0: u32,
+    plen: u32,
+    start: usize,
+    end: usize,
+) -> Value {
+    debug_assert!(end <= plen as usize, "视图区间越父界");
+    if start >= end {
+        return Value::from_str("");
+    }
+    if end - start <= INLINE_STR_MAX {
+        let data = unsafe { frozen_as_bytes(parent) };
+        let o = (off0 as usize) + start;
+        let z = (off0 as usize) + end;
+        return Value::from_str(unsafe { core::str::from_utf8_unchecked(&data[o..z]) });
+    }
+    Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
 }
 
 expr_fns! {
@@ -1874,23 +1905,10 @@ impl Value {
                         }
                         len += bytes.len();
                     } else {
-                        let new_len = len + bytes.len();
-                        let cap = new_len.next_power_of_two().max(32);
-                        let h = heap_str_alloc_raw(cap);
-                        heap_str_init(h, new_len, cap, CHAR_LEN_UNKNOWN);
-                        unsafe {
-                            let dst = heap_str_data_ptr(h);
-                            std::ptr::copy_nonoverlapping(
-                                inline.as_mut_ptr().cast::<u8>(),
-                                dst,
-                                len,
-                            );
-                            std::ptr::copy_nonoverlapping(
-                                bytes.as_ptr(),
-                                dst.add(len),
-                                bytes.len(),
-                            );
-                        }
+                        let prefix = unsafe {
+                            std::slice::from_raw_parts(inline.as_ptr().cast::<u8>(), len)
+                        };
+                        let h = unsafe { heap_str_with_prefix(prefix, bytes, CHAR_LEN_UNKNOWN) };
                         heap = Some(HeapStrGuard(h));
                     }
                 }
@@ -2056,41 +2074,31 @@ impl Value {
             n
         };
         let tag = inner.str_tag.get();
-        if tag <= INLINE_STR_MAX as u8 {
-            let cached = inner.inline_cl.get();
-            if cached != INLINE_CL_UNKNOWN {
-                return done(cached as usize);
-            }
-            let s = unsafe {
-                core::str::from_utf8_unchecked(std::slice::from_raw_parts(
-                    inner.str_data.get().cast::<u8>(),
-                    tag as usize,
-                ))
-            };
-            let n = char_len_of(s);
-            inner.inline_cl.set(n as u8);
-            return done(n);
-        }
         if tag == STR_TAG_VIEW {
             return done(unsafe { inner.char_len_view() });
         }
-        if tag == STR_TAG_HEAP {
-            let h = unsafe { inner.heap_str_ptr() };
-            let cached = unsafe { (*h).char_len.get() };
+        if tag <= INLINE_STR_MAX as u8 || tag == STR_TAG_HEAP {
+            let cached = if tag == STR_TAG_HEAP {
+                unsafe { (*inner.heap_str_ptr()).char_len.get() }
+            } else {
+                let c = inner.inline_cl.get();
+                if c == INLINE_CL_UNKNOWN {
+                    CHAR_LEN_UNKNOWN
+                } else {
+                    c as usize
+                }
+            };
             if cached != CHAR_LEN_UNKNOWN {
                 return done(cached);
             }
-            let s = unsafe { core::str::from_utf8_unchecked(heap_str_as_bytes(h)) };
-            let n = char_len_of(s);
-            unsafe { (*h).char_len.set(n) };
+            let n = char_len_of(unsafe {
+                core::str::from_utf8_unchecked(inner.get_str_bytes().unwrap())
+            });
+            unsafe { inner.cache_char_len(n) };
             return done(n);
         }
         let n = char_len_of(self.as_str());
-        match inner.str_tag.get() {
-            t if t <= INLINE_STR_MAX as u8 => inner.inline_cl.set(n as u8),
-            STR_TAG_HEAP => unsafe { (*inner.heap_str_ptr()).char_len.set(n) },
-            _ => {}
-        }
+        unsafe { inner.cache_char_len(n) };
         done(n)
     }
 
@@ -2240,18 +2248,15 @@ impl Value {
                     return true;
                 }
                 let old_cl = inner.inline_cl.get();
-                let cap = new_len.next_power_of_two().max(32);
-                let h = heap_str_alloc_raw(cap);
                 let new_cl = if old_cl != INLINE_CL_UNKNOWN {
                     old_cl as usize + char_len_of(text)
                 } else {
                     CHAR_LEN_UNKNOWN
                 };
-                heap_str_init(h, new_len, cap, new_cl);
                 unsafe {
-                    let dst = heap_str_data_ptr(h);
-                    std::ptr::copy_nonoverlapping(inner.str_data.get().cast::<u8>(), dst, old_len);
-                    std::ptr::copy_nonoverlapping(text.as_ptr(), dst.add(old_len), add);
+                    let prefix =
+                        std::slice::from_raw_parts(inner.str_data.get().cast::<u8>(), old_len);
+                    let h = heap_str_with_prefix(prefix, text.as_bytes(), new_cl);
                     inner.set_heap_str_ptr(h);
                     inner.str_tag.set(STR_TAG_HEAP);
                     inner.inline_cl.set(INLINE_CL_UNKNOWN);
@@ -2356,11 +2361,7 @@ impl Value {
         if self.freeze_str_for_view() {
             let inner = unsafe { self.heap_inner() };
             let (parent, off0, plen) = unsafe { inner.view_triple() };
-            // start/end 相对**父视图字节**（s = as_str = 父视图切片）；
-            // 子绝对偏移 = off0 + start（父不变式 off0 + plen ≤ 缓冲长
-            // 保证组合后仍在界内）。
-            debug_assert!(end <= plen as usize, "视图区间越父界（构造不变式）");
-            Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+            frozen_view(parent, off0, plen, start, end)
         } else {
             Value::from_str(&s[start..end])
         }
@@ -2376,15 +2377,7 @@ impl Value {
         let inner = unsafe { self.heap_inner() };
         debug_assert!(inner.str_tag.get() == STR_TAG_VIEW);
         let (parent, off0, plen) = unsafe { inner.view_triple() };
-        debug_assert!(end <= plen as usize, "视图区间越父界（相对父视图字节）");
-        if start >= end {
-            return Value::from_str("");
-        }
-        if end - start <= INLINE_STR_MAX {
-            let s = self.as_str();
-            return Value::from_str(&s[start..end]);
-        }
-        Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+        frozen_view(parent, off0, plen, start, end)
     }
 
     /// 可共享字节面句柄（多片形——split——的共享前置）：视图/精确堆串
@@ -2436,19 +2429,7 @@ impl Value {
         end: usize,
     ) -> Value {
         let (parent, off0, plen) = parts;
-        debug_assert!(end <= plen as usize, "视图区间越共享面界");
-        if start >= end {
-            return Value::from_str("");
-        }
-        if end - start <= INLINE_STR_MAX {
-            // 内联回落需父字节——共享面可能是不属本箱的冻结拷贝，从
-            // parts 缓冲直读（指针来自 shared_parts，仍存活）。
-            let data = unsafe { frozen_as_bytes(parent) };
-            let o = (off0 + start as u32) as usize;
-            let z = (off0 + end as u32) as usize;
-            return Value::from_str(unsafe { core::str::from_utf8_unchecked(&data[o..z]) });
-        }
-        Value::from_view_triple(parent, off0 + start as u32, (end - start) as u32)
+        frozen_view(parent, off0, plen, start, end)
     }
 
     /// TclParseNumber 成功路径的 int 内部表示缓存（tclObj.c
@@ -2665,21 +2646,19 @@ impl Value {
         Some(f(inner))
     }
 
+    fn dict_from_string(&self) -> Option<DictMap> {
+        dict_from_items(&parse_elements_viewed(self, true).ok()?)
+    }
+
     /// Parse or return a dict as an owned DictMap.
     pub fn as_dict(&self) -> Option<DictMap> {
-        if self.is_imm() {
-            let list = parse_elements_viewed(self, true).ok()?;
-            return dict_from_items(&list);
+        if let Some(d) = self.as_dict_ref() {
+            return Some(d.clone());
         }
-        let inner = unsafe { self.heap_inner() };
-        match inner.rep_tag {
-            RepTag::Dict => Some(unsafe { inner.dict_ref() }.clone()),
-            RepTag::List => dict_from_items(unsafe { inner.list_ref() }),
-            _ => {
-                let list = parse_elements_viewed(self, true).ok()?;
-                dict_from_items(&list)
-            }
+        if let Some(list) = self.as_list_ref() {
+            return dict_from_items(list);
         }
+        self.dict_from_string()
     }
 
     /// Borrow the dict without cloning when the internal rep is already Dict.
@@ -2688,17 +2667,14 @@ impl Value {
         if self.is_imm() {
             return None;
         }
-        let inner = unsafe { self.heap_inner() };
-        match inner.rep_tag {
-            RepTag::Dict => Some(std::borrow::Cow::Borrowed(unsafe { inner.dict_ref() })),
-            RepTag::List => {
-                dict_from_items(unsafe { inner.list_ref() }).map(std::borrow::Cow::Owned)
-            }
-            _ => {
-                let list = parse_elements_viewed(self, true).ok()?;
-                dict_from_items(&list).map(std::borrow::Cow::Owned)
-            }
+        if let Some(d) = self.as_dict_ref() {
+            return Some(std::borrow::Cow::Borrowed(d));
         }
+        let owned = match self.as_list_ref() {
+            Some(list) => dict_from_items(list)?,
+            None => self.dict_from_string()?,
+        };
+        Some(std::borrow::Cow::Owned(owned))
     }
 
     /// Check if the value is empty
@@ -3148,29 +3124,14 @@ pub struct ListParseError {
 
 /// TclMaxListLength（tclUtil.c 421）：列表元素数的上界估计。
 fn max_list_length(s: &str) -> usize {
-    let b = s.as_bytes();
-    if b.is_empty() {
-        return 0;
-    }
-    // 首字符空白前没有元素。
-    let mut count = if is_tcl_space(b[0]) { 0 } else { 1 };
-    let mut i = 0;
-    while i < b.len() {
-        if is_tcl_space(b[i]) {
-            // 每个空白游程是一个潜在分隔符。
+    let mut count = 0;
+    let mut in_space = true;
+    for &b in s.as_bytes() {
+        let space = is_tcl_space(b);
+        if !space && in_space {
             count += 1;
-            while i < b.len() && is_tcl_space(b[i]) {
-                i += 1;
-            }
-            if i >= b.len() {
-                break;
-            }
         }
-        i += 1;
-    }
-    // 尾空白后面没有元素。
-    if is_tcl_space(b[b.len() - 1]) {
-        count -= 1;
+        in_space = space;
     }
     count
 }
@@ -3493,17 +3454,13 @@ fn format_float(n: f64) -> String {
     let (mant, exp_str) = e.split_once('e').unwrap();
     let exp: i32 = exp_str.parse().unwrap_or(0);
     let neg = mant.starts_with('-');
-    let mut digits: String = mant
+    let digits = mant
         .trim_start_matches('-')
         .chars()
         .filter(|c| *c != '.')
-        .collect();
-    while digits.len() > 1 && digits.ends_with('0') {
-        digits.pop();
-    }
-    if digits.is_empty() {
-        digits.push('0');
-    }
+        .collect::<String>();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
     let body = if !(-4..=16).contains(&exp) {
         let frac = if digits.len() > 1 {
             format!(".{}", &digits[1..])
@@ -3517,20 +3474,13 @@ fn format_float(n: f64) -> String {
         if exp >= nd - 1 {
             format!("{}{}.0", digits, "0".repeat((exp - (nd - 1)) as usize))
         } else if exp >= 0 {
-            format!(
-                "{}.{}",
-                &digits[..(exp + 1) as usize],
-                &digits[(exp + 1) as usize..]
-            )
+            let split = (exp + 1) as usize;
+            format!("{}.{}", &digits[..split], &digits[split..])
         } else {
             format!("0.{}{}", "0".repeat((-exp - 1) as usize), digits)
         }
     };
-    if neg {
-        format!("-{body}")
-    } else {
-        body
-    }
+    format!("{}{}", if neg { "-" } else { "" }, body)
 }
 /// Quote a string for safe use as a Tcl word in a command.
 /// Uses braces when the string contains special chars.

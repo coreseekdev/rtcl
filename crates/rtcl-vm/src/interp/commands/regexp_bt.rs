@@ -8,8 +8,10 @@
 //! preference order (matching what the fast engine produces for the
 //! patterns both accept).
 
-use super::compat::ReOpts;
+use super::compat::{ret_if, when, ReOpts};
+use super::io::{break_if, check, ok_if};
 use crate::interp::unicode;
+use crate::types::plain_fns;
 
 /// Character-class predicate.
 #[derive(Clone, Copy)]
@@ -19,25 +21,7 @@ enum Pred {
     Simple(fn(char) -> bool, bool),
 }
 
-#[allow(non_upper_case_globals)]
 impl Pred {
-    const Digit: Self = Self::Simple(unicode::is_digit, false);
-    const NotDigit: Self = Self::Simple(unicode::is_digit, true);
-    const Word: Self = Self::Simple(unicode::is_word, false);
-    const NotWord: Self = Self::Simple(unicode::is_word, true);
-    const Space: Self = Self::Simple(unicode::is_space, false);
-    const NotSpace: Self = Self::Simple(unicode::is_space, true);
-    const Alpha: Self = Self::Simple(unicode::is_alpha, false);
-    const Alnum: Self = Self::Simple(unicode::is_alnum, false);
-    const Upper: Self = Self::Simple(|c| c.is_uppercase(), false);
-    const Lower: Self = Self::Simple(|c| c.is_lowercase(), false);
-    const XDigit: Self = Self::Simple(unicode::is_xdigit, false);
-    const Punct: Self = Self::Simple(unicode::is_punct, false);
-    const Print: Self = Self::Simple(unicode::is_print_re, false);
-    const Graph: Self = Self::Simple(unicode::is_graph, false);
-    const Cntrl: Self = Self::Simple(unicode::is_control, false);
-    const Blank: Self = Self::Simple(unicode::is_blank, false);
-
     fn has(&self, c: char, nocase: bool) -> bool {
         match self {
             Pred::Lit(x) => *x == c || (nocase && lower_eq(*x, c)),
@@ -51,13 +35,30 @@ impl Pred {
     }
 }
 
-fn lower_eq(a: char, b: char) -> bool {
-    a.to_lowercase().eq(b.to_lowercase())
+fn escape_pred(c: char) -> Option<Pred> {
+    Some(match c {
+        'd' => Pred::Simple(unicode::is_digit, false),
+        'D' => Pred::Simple(unicode::is_digit, true),
+        'w' => Pred::Simple(unicode::is_word, false),
+        'W' => Pred::Simple(unicode::is_word, true),
+        's' => Pred::Simple(unicode::is_space, false),
+        'S' => Pred::Simple(unicode::is_space, true),
+        _ => return None,
+    })
 }
 
-/// Lowercased form of `c` if it has one, else `c` itself.
-fn lower_var(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+plain_fns! {
+    fn lower_eq(a: char, b: char) -> bool { a.to_lowercase().eq(b.to_lowercase()) }
+    /// Lowercased form of `c` if it has one, else `c` itself.
+    fn lower_var(c: char) -> char { c.to_lowercase().next().unwrap_or(c) }
+}
+
+fn join_nodes(mut items: Vec<Node>, empty: Node, f: fn(Vec<Node>) -> Node) -> Node {
+    match items.len() {
+        0 => empty,
+        1 => items.pop().unwrap(),
+        _ => f(items),
+    }
 }
 
 enum Node {
@@ -135,7 +136,7 @@ pub(crate) fn bt_compile(pattern: &str, o: ReOpts) -> Result<BtProg, String> {
     let root = p.parse_alt()?;
     if p.i != p.p.len() {
         return Err("unmatched closing parenthesis".to_string());
-    }
+    };
     let root = resolve_digits(root, p.ngroups);
     Ok(BtProg {
         root,
@@ -169,39 +170,34 @@ impl Parser {
             self.i += 1;
             n += 1;
         }
-        if n == 0 {
-            return Err("invalid hex escape".to_string());
-        }
+        check!(n == 0, "invalid hex escape".to_string());
         Ok(rtcl_unicode::surrogate_to_internal(v))
     }
-    /// Read up to `max` decimal digits at `j`, returning the text.
-    fn digits_at(&self, j: &mut usize, max: usize) -> String {
-        let mut out = String::new();
-        while let Some(c) = self
-            .at(*j)
-            .filter(|c| c.is_ascii_digit() && out.len() < max)
-        {
-            out.push(c);
+    /// Read up to `max` decimal digits at `j` as a value.
+    fn digits_at(&self, j: &mut usize, max: usize) -> Option<u32> {
+        let (mut v, mut n) = (0u32, 0);
+        while n < max {
+            let Some(c) = self.at(*j).filter(|c| c.is_ascii_digit()) else {
+                break;
+            };
+            v = v * 10 + (c as u32 - '0' as u32);
             *j += 1;
+            n += 1;
         }
-        out
+        (n > 0).then_some(v)
     }
 
     /// -expanded: whitespace and `#`-to-end-of-line comments are ignored
     /// between tokens.
     fn skip_x(&mut self) {
-        if !self.expanded {
-            return;
-        }
+        when!(!self.expanded, return);
         loop {
             match self.peek() {
                 Some(c) if is_ws(c) => self.i += 1,
                 Some('#') => {
                     while let Some(c) = self.peek() {
                         self.i += 1;
-                        if c == '\n' {
-                            break;
-                        }
+                        break_if!(c == '\n');
                     }
                 }
                 _ => break,
@@ -213,17 +209,11 @@ impl Parser {
         let mut branches = vec![self.parse_cat()?];
         loop {
             self.skip_x();
-            if self.bre || self.peek() != Some('|') {
-                break;
-            }
+            break_if!(self.bre || self.peek() != Some('|'));
             self.i += 1;
             branches.push(self.parse_cat()?);
         }
-        Ok(if branches.len() == 1 {
-            branches.pop().unwrap()
-        } else {
-            Node::Alt(branches)
-        })
+        Ok(join_nodes(branches, Node::Empty, Node::Alt))
     }
 
     fn parse_cat(&mut self) -> Result<Node, String> {
@@ -231,21 +221,13 @@ impl Parser {
         loop {
             self.skip_x();
             let Some(c) = self.peek() else { break };
-            if !self.bre && (c == '|' || c == ')') {
-                break;
-            }
-            if self.bre && c == '\\' && self.at(self.i + 1) == Some(')') {
-                break;
-            }
+            break_if!(!self.bre && (c == '|' || c == ')'));
+            break_if!(self.bre && c == '\\' && self.at(self.i + 1) == Some(')'));
             let atom = self.parse_atom()?;
             let atom = self.parse_quant(atom)?;
             items.push(atom);
         }
-        match items.len() {
-            0 => Ok(Node::Empty),
-            1 => Ok(items.pop().unwrap()),
-            _ => Ok(Node::Cat(items)),
-        }
+        Ok(join_nodes(items, Node::Empty, Node::Cat))
     }
 
     /// Apply a following quantifier (`*`, `+`, `?`, `{m,n}`), if any.
@@ -304,62 +286,29 @@ impl Parser {
     /// returns (min, max, index-after-`}`).
     fn scan_bound(&self, at: usize) -> Option<(u32, Option<u32>, usize)> {
         let mut j = at + 1;
-        let min_s = self.digits_at(&mut j, 9);
-        let comma = match self.at(j) {
-            Some('}') if !min_s.is_empty() => {
-                let m: u32 = min_s.parse().ok()?;
-                return Some((m, Some(m), j + 1));
-            }
-            Some(',') => {
-                j += 1;
-                true
-            }
+        let min = self.digits_at(&mut j, 9);
+        match self.at(j)? {
+            '}' if min.is_some() => return Some((min.unwrap(), min, j + 1)),
+            ',' => j += 1,
             _ => return None,
-        };
-        let mx = self.digits_at(&mut j, 9);
-        if self.at(j) != Some('}') {
-            return None;
         }
-        let m: u32 = (!min_s.is_empty())
-            .then(|| min_s.parse().ok())
-            .flatten()
-            .unwrap_or(0);
-        let n = if !comma {
-            Some(m)
-        } else if mx.is_empty() {
-            None
-        } else {
-            Some(mx.parse().ok()?)
-        };
-        Some((m, n, j + 1))
+        let mx = self.digits_at(&mut j, 9);
+        (self.at(j) == Some('}')).then(|| (min.unwrap_or(0), mx, j + 1))
     }
 
     /// BRE `\{m,n\}` starting at the backslash position.
     fn scan_bre_bound(&self, at: usize) -> Option<(u32, Option<u32>, usize)> {
-        if self.at(at + 1) != Some('{') {
-            return None;
-        }
+        ret_if!(self.at(at + 1) != Some('{'), None);
         let mut j = at + 2;
-        let min_s = self.digits_at(&mut j, 9);
+        let min = self.digits_at(&mut j, 9);
         let comma = self.at(j) == Some(',');
-        if comma {
-            j += 1;
-        }
+        when!(comma, j += 1);
         let mx = self.digits_at(&mut j, 9);
         if self.at(j) != Some('\\') || self.at(j + 1) != Some('}') {
             return None;
-        }
-        let m: u32 = (!min_s.is_empty())
-            .then(|| min_s.parse().ok())
-            .flatten()
-            .unwrap_or(0);
-        let n = if !comma {
-            Some(m)
-        } else if mx.is_empty() {
-            None
-        } else {
-            Some(mx.parse().ok()?)
         };
+        let m = min.unwrap_or(0);
+        let n = if !comma { Some(m) } else { mx };
         Some((m, n, j + 2))
     }
 
@@ -382,24 +331,26 @@ impl Parser {
             }
             return Ok(Node::Empty);
         }
-        let c = match self.peek() {
-            Some(c) => c,
-            None => return Ok(Node::Empty),
+        let Some(c) = self.peek() else {
+            return Ok(Node::Empty);
         };
         match c {
             '(' if !self.bre => self.parse_paren(),
             '[' => self.parse_class(),
             '\\' => self.parse_escape(),
             '*' | '+' | '?' => Err("quantifier with nothing to repeat".to_string()),
-            _ => {
+            '.' | '^' | '$' | '(' => {
                 self.i += 1;
                 Ok(match c {
-                    '(' => Node::Char('('),
                     '.' => Node::Dot,
                     '^' => Node::Bol,
                     '$' => Node::Eol,
                     _ => Node::Char(c),
                 })
+            }
+            _ => {
+                self.i += 1;
+                Ok(Node::Char(c))
             }
         }
     }
@@ -417,8 +368,7 @@ impl Parser {
     /// `(` — embedded flags `(?flags)` / `(?flags:...)`, non-capturing
     /// `(?:...)`, look-around, or a plain capturing group.
     fn parse_paren(&mut self) -> Result<Node, String> {
-        if self.at(self.i + 1) == Some('<') && matches!(self.at(self.i + 2), Some('=') | Some('!'))
-        {
+        if self.at(self.i + 1) == Some('<') && matches!(self.at(self.i + 2), Some('=' | '!')) {
             let neg = self.at(self.i + 2) == Some('!');
             self.i += 3;
             return self.finish_look(neg, true);
@@ -497,7 +447,7 @@ impl Parser {
         if self.bre {
             if c.is_ascii_digit() && c != '0' {
                 return Ok(Node::Backref(c as usize - '0' as usize));
-            }
+            };
             return Ok(Node::Char(unescape_char(c)?));
         }
         if c == 'x' {
@@ -505,25 +455,18 @@ impl Parser {
             return self.hex(2).map(Node::Char);
         }
         if c.is_ascii_digit() {
-            let mut run = String::new();
-            run.push(c);
-            while let Some(d) = self.peek() {
-                if d.is_ascii_digit() && run.len() < 9 {
-                    run.push(d);
-                    self.i += 1;
-                } else {
+            let mut run = c.to_string();
+            while run.len() < 9 {
+                let Some(d) = self.peek().filter(|d| d.is_ascii_digit()) else {
                     break;
-                }
+                };
+                run.push(d);
+                self.i += 1;
             }
             return Ok(Node::Digits(run));
         }
+        when!(let Some(p) = escape_pred(c), return Ok(Self::class(p)));
         Ok(match c {
-            'd' => Self::class(Pred::Digit),
-            'D' => Self::class(Pred::NotDigit),
-            'w' => Self::class(Pred::Word),
-            'W' => Self::class(Pred::NotWord),
-            's' => Self::class(Pred::Space),
-            'S' => Self::class(Pred::NotSpace),
             'm' => Node::WordStart,
             'M' => Node::WordEnd,
             'y' => Node::WordB,
@@ -536,65 +479,53 @@ impl Parser {
 
     fn parse_class(&mut self) -> Result<Node, String> {
         self.i += 1; // consume '['
-        let mut neg = false;
-        if self.peek() == Some('^') {
-            neg = true;
-            self.i += 1;
-        }
+        let neg = self.peek() == Some('^');
+        when!(neg, self.i += 1);
         let mut preds: Vec<Pred> = Vec::new();
         let mut first = true;
         loop {
-            let c = match self.peek() {
-                Some(c) => c,
-                None => return Err("unmatched '['".to_string()),
+            let Some(c) = self.peek() else {
+                return Err("unmatched '['".to_string());
             };
             if c == ']' && !first {
                 self.i += 1;
                 break;
             }
             first = false;
-            // POSIX class [:name:]
             if c == '[' && self.at(self.i + 1) == Some(':') {
                 let mut j = self.i + 2;
                 let negp = self.at(j) == Some('^');
-                if negp {
-                    j += 1;
-                }
+                when!(negp, j += 1);
                 let start = j;
                 while self.at(j).is_some_and(|n| n != ':') {
                     j += 1;
                 }
-                let name: String = self.p[start..j].iter().collect();
                 if self.at(j) == Some(':') && self.at(j + 1) == Some(']') {
+                    let name: String = self.p[start..j].iter().collect();
                     if let Some(pred) = posix_pred(&name) {
                         preds.push(if negp { negate(pred) } else { pred });
                         self.i = j + 2;
                         continue;
                     }
                 }
-                // Not a valid POSIX class: '[' is a literal member.
             }
-            // One member: char, escape-set, or range.
-            let lo = self.class_char()?;
-            match lo {
-                ClassItem::Set(mut ps) => preds.append(&mut ps),
-                ClassItem::One(lo_c) => {
-                    // Range? `a-z` — but `[-a]` and `[a-]` keep '-' literal.
-                    if self.peek() == Some('-')
+            match self.class_char()? {
+                ClassItem::Set(ps) => preds.extend(ps),
+                ClassItem::One(lo) => {
+                    let range = self.peek() == Some('-')
                         && self.at(self.i + 1).is_some()
-                        && self.at(self.i + 1) != Some(']')
-                    {
-                        self.i += 1;
-                        let hi = self.class_char()?;
-                        match hi {
-                            ClassItem::One(hi_c) => preds.push(Pred::Range(lo_c, hi_c)),
-                            ClassItem::Set(mut ps) => {
-                                preds.push(Pred::Range(lo_c, lo_c));
-                                preds.append(&mut ps);
-                            }
+                        && self.at(self.i + 1) != Some(']');
+                    if !range {
+                        preds.push(Pred::Lit(lo));
+                        continue;
+                    }
+                    self.i += 1;
+                    match self.class_char()? {
+                        ClassItem::One(hi) => preds.push(Pred::Range(lo, hi)),
+                        ClassItem::Set(ps) => {
+                            preds.push(Pred::Range(lo, lo));
+                            preds.extend(ps);
                         }
-                    } else {
-                        preds.push(Pred::Lit(lo_c));
                     }
                 }
             }
@@ -609,9 +540,7 @@ impl Parser {
             None => return Err("unmatched '['".to_string()),
         };
         self.i += 1;
-        if c != '\\' {
-            return Ok(ClassItem::One(c));
-        }
+        ok_if!(c != '\\', ClassItem::One(c));
         let e = match self.peek() {
             Some(e) => e,
             None => return Err("trailing backslash".to_string()),
@@ -619,13 +548,10 @@ impl Parser {
         self.i += 1;
         Ok(match e {
             'x' => ClassItem::One(self.hex(2)?),
-            'd' => ClassItem::Set(vec![Pred::Digit]),
-            'D' => ClassItem::Set(vec![Pred::NotDigit]),
-            'w' => ClassItem::Set(vec![Pred::Word]),
-            'W' => ClassItem::Set(vec![Pred::NotWord]),
-            's' => ClassItem::Set(vec![Pred::Space]),
-            'S' => ClassItem::Set(vec![Pred::NotSpace]),
-            _ => ClassItem::One(unescape_char(e)?),
+            _ => match escape_pred(e) {
+                Some(p) => ClassItem::Set(vec![p]),
+                None => ClassItem::One(unescape_char(e)?),
+            },
         })
     }
 }
@@ -635,25 +561,26 @@ enum ClassItem {
     Set(Vec<Pred>),
 }
 
-fn is_ws(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+plain_fns! {
+    fn is_ws(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') }
 }
 
 fn posix_pred(name: &str) -> Option<Pred> {
+    let simple = |f: fn(char) -> bool| Pred::Simple(f, false);
     Some(match name {
-        "alpha" => Pred::Alpha,
-        "digit" => Pred::Digit,
-        "alnum" => Pred::Alnum,
-        "upper" => Pred::Upper,
-        "lower" => Pred::Lower,
-        "xdigit" => Pred::XDigit,
-        "space" => Pred::Space,
-        "blank" => Pred::Blank,
-        "punct" => Pred::Punct,
-        "print" => Pred::Print,
-        "graph" => Pred::Graph,
-        "cntrl" => Pred::Cntrl,
-        "word" => Pred::Word,
+        "alpha" => simple(unicode::is_alpha),
+        "digit" => simple(unicode::is_digit),
+        "alnum" => simple(unicode::is_alnum),
+        "upper" => simple(|c| c.is_uppercase()),
+        "lower" => simple(|c| c.is_lowercase()),
+        "xdigit" => simple(unicode::is_xdigit),
+        "space" => simple(unicode::is_space),
+        "blank" => simple(unicode::is_blank),
+        "punct" => simple(unicode::is_punct),
+        "print" => simple(unicode::is_print_re),
+        "graph" => simple(unicode::is_graph),
+        "cntrl" => simple(unicode::is_control),
+        "word" => simple(unicode::is_word),
         _ => return None,
     })
 }
@@ -703,16 +630,10 @@ fn resolve_digits(n: Node, ngroups: usize) -> Node {
                     .collect::<String>()
                     .parse()
                     .unwrap_or(0);
-                if let Some(c) = char::from_u32(oct) {
-                    items.push(Node::Char(c));
-                }
+                when!(let Some(c) = char::from_u32(oct), items.push(Node::Char(c)));
                 items.extend(chars[oct_take..].iter().map(|c| Node::Char(*c)));
             }
-            match items.len() {
-                0 => Node::Empty,
-                1 => items.pop().unwrap(),
-                _ => Node::Cat(items),
-            }
+            join_nodes(items, Node::Empty, Node::Cat)
         }
         Node::Cat(v) => Node::Cat(v.into_iter().map(|x| resolve_digits(x, ngroups)).collect()),
         Node::Alt(v) => Node::Alt(v.into_iter().map(|x| resolve_digits(x, ngroups)).collect()),
@@ -824,9 +745,7 @@ fn mnd(
         Node::Backref(g) => match caps.get(*g).copied().flatten() {
             Some((s, e)) => {
                 let len = e - s;
-                if pos + len > cx.s.len() {
-                    return false;
-                }
+                ret_if!(pos + len > cx.s.len(), false);
                 for j in 0..len {
                     if cx.s[s + j] != cx.s[pos + j]
                         && !(cx.nocase && lower_eq(cx.s[s + j], cx.s[pos + j]))
@@ -868,9 +787,7 @@ fn mcat(
     caps: &mut Caps,
     k: &mut dyn FnMut(&mut Caps, usize) -> bool,
 ) -> bool {
-    if at == items.len() {
-        return k(caps, pos);
-    }
+    ret_if!(at == items.len(), k(caps, pos));
     mnd(cx, &items[at], pos, caps, &mut |caps, p| {
         mcat(cx, items, at + 1, p, caps, k)
     })
@@ -890,12 +807,8 @@ fn mrep(
 ) -> bool {
     let can_more = max.is_none_or(|mx| done < mx);
     if lazy {
-        if done >= min && k(caps, pos) {
-            return true;
-        }
-        if !can_more {
-            return false;
-        }
+        ret_if!(done >= min && k(caps, pos), true);
+        ret_if!(!can_more, false);
         mnd(cx, sub, pos, caps, &mut |caps, p2| {
             if p2 == pos && done + 1 > min {
                 return false; // zero-width guard
@@ -951,6 +864,6 @@ pub(crate) fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
     None
 }
 
-pub(crate) fn bt_is_match(prog: &BtProg, s: &str) -> bool {
-    bt_caps_at(prog, s).is_some()
+plain_fns! {
+    pub(crate) fn bt_is_match(prog: &BtProg, s: &str) -> bool { bt_caps_at(prog, s).is_some() }
 }

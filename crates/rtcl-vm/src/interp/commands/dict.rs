@@ -11,13 +11,13 @@ use std::borrow::Cow;
 
 use smallvec::SmallVec;
 
+use super::super::eval_site::EvalSite;
 use crate::error::{Error, Result};
 use crate::interp::error_code as ec;
 use crate::interp::{glob_match, Interp};
 use crate::value::{DictMap, Value};
 
-use super::list::{data_words, lookup_prefix, must_be};
-use core::fmt::Write as _;
+use super::list::{data_words, hash_stats_report, lookup_prefix, must_be};
 
 /// Parse a value as a dict, returning an owned DictMap (for mutation).
 /// Apply `dict with` write-back updates at the end of a (possibly nested)
@@ -34,21 +34,12 @@ fn dict_with_writeback(
     if path.is_empty() {
         for k in mapped.keys() {
             match interp.get_var(k) {
-                Ok(v) => {
-                    entries.insert(k.clone(), v.clone());
-                }
-                Err(_) => {
-                    entries.shift_remove(k);
-                }
-            }
+                Ok(v) => entries.insert(k.clone(), v.clone()),
+                Err(_) => entries.shift_remove(k),
+            };
         }
-    } else {
-        // If the body replaced the outer dictionary and removed the key
-        // path, tclsh leaves the variable's current value untouched
-        // instead of recreating the missing path.
-        let Some(child) = entries.get(path[0]).cloned() else {
-            return Ok(Value::from_dict_cached(entries));
-        };
+    } else if let Some(child) = entries.get(path[0]).cloned() {
+        // If the body removed the key path, leave the variable untouched.
         let new_child = dict_with_writeback(interp, &child, &path[1..], mapped)?;
         entries.insert(path[0].to_string(), new_child);
     }
@@ -116,6 +107,24 @@ fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMa
     }
 }
 
+/// Walk `keys` through nested dictionaries; `Err(key)` names the first
+/// missing key, and an outer error is a malformed dictionary.
+fn dict_lookup<'a>(
+    interp: &mut Interp,
+    dict: &Value,
+    keys: &'a [Value],
+) -> Result<std::result::Result<Value, &'a str>> {
+    let mut current = dict.clone();
+    for key_arg in keys {
+        let key = key_arg.as_str();
+        let Some(v) = borrow_dict(interp, &current)?.get(key).cloned() else {
+            return Ok(Err(key));
+        };
+        current = v;
+    }
+    Ok(Ok(current))
+}
+
 /// Read a dict variable for mutation (missing variable starts empty).
 fn dict_var_entries(interp: &mut Interp, var_name: &str) -> Result<DictMap> {
     let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
@@ -173,12 +182,7 @@ fn dict_body_eval(
 ) -> Result<DictBodyStep> {
     interp.set_var(key_var, Value::from_str(k))?;
     interp.set_var(val_var, v.clone())?;
-    match interp.eval_site_arg(
-        super::super::eval_site::EvalSite::DictArg,
-        word,
-        script,
-        total,
-    ) {
+    match interp.eval_site_arg(EvalSite::DictArg, word, script, total) {
         Ok(val) => Ok(DictBodyStep::Done(val)),
         Err(e) if e.is_break() => Ok(DictBodyStep::Break),
         Err(e) if e.is_continue() => Ok(DictBodyStep::Continue),
@@ -188,6 +192,12 @@ fn dict_body_eval(
             }
             Err(e)
         }
+    }
+}
+
+fn dict_put_pairs(entries: &mut DictMap, pairs: &[Value]) {
+    for c in pairs.chunks_exact(2) {
+        entries.insert(c[0].as_str().to_string(), c[1].clone());
     }
 }
 
@@ -257,7 +267,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 raw
             } else {
                 super::list::set_error_code(interp, &ec::lookup_subcommand(raw));
-                return Err(Error::runtime(
+                return Err(crate::error::Error::runtime(
                     format!(
                         "unknown or ambiguous subcommand \"{}\": {}",
                         raw,
@@ -294,18 +304,43 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         };
     }
+    macro_rules! dict_scan {
+        ($entries:expr, $kv:expr, $vv:expr, $script:expr, $word:expr, $frame:expr, |$k:ident, $v:ident, $r:ident| $body:block) => {{
+            let mut broke = false;
+            for ($k, $v) in $entries {
+                interp.charge_step()?;
+                let step = dict_body_eval(
+                    interp,
+                    $kv,
+                    $vv,
+                    $k,
+                    $v,
+                    $script,
+                    adj_word($word),
+                    adj_total(args.len()),
+                    $frame,
+                )?;
+                match step {
+                    DictBodyStep::Done($r) => $body,
+                    DictBodyStep::Break => {
+                        broke = true;
+                        break;
+                    }
+                    DictBodyStep::Continue => {}
+                }
+            }
+            broke
+        }};
+    }
     match subcmd {
         // ── dict create ?key value ...? ──────────────────────────
         // No -ordered/-unordered options: those are Tcl 8.7/jimtcl
         // extensions; 8.6 takes only pairs (a leading "-unordered" is
         // just a key, and an odd count is the standard arity error).
         "create" => {
-            let start = 2;
-            wa!(!(args.len() - start).is_multiple_of(2), 2);
-            let mut entries = DictMap::ordered_with_capacity((args.len() - start) / 2);
-            for c in args[start..].chunks(2) {
-                entries.insert(c[0].as_str().to_string(), c[1].clone());
-            }
+            wa!(!(args.len() - 2).is_multiple_of(2), 2);
+            let mut entries = DictMap::ordered_with_capacity((args.len() - 2) / 2);
+            dict_put_pairs(&mut entries, &args[2..]);
             Ok(Value::from_dict_cached(entries))
         }
 
@@ -318,26 +353,10 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 parse_dict(interp, &args[2])?;
                 return Ok(args[2].clone());
             }
-            // Single-key fast path: zero-copy via borrow
-            if args.len() == 4 {
-                let entries = borrow_dict(interp, &args[2])?;
-                let key = args[3].as_str();
-                return entries
-                    .get(key)
-                    .cloned()
-                    .ok_or_else(|| dict_get_missing(interp, key));
+            match dict_lookup(interp, &args[2], &args[3..])? {
+                Ok(v) => Ok(v),
+                Err(key) => Err(dict_get_missing(interp, key)),
             }
-            // Multi-key: must clone intermediate dicts
-            let mut current = args[2].clone();
-            for key_arg in &args[3..] {
-                let key = key_arg.as_str();
-                let entries = borrow_dict(interp, &current)?;
-                match entries.get(key) {
-                    Some(v) => current = v.clone(),
-                    None => return Err(dict_get_missing(interp, key)),
-                }
-            }
-            Ok(current)
         }
 
         // ── dict getdef|getwithdefault dictionary ?key ...? key default ──
@@ -353,16 +372,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             wa!(args.len() < 5, 4);
             let default = args[args.len() - 1].clone();
             let keys = &args[3..args.len() - 1];
-            let mut current = args[2].clone();
-            for key_arg in keys {
-                let key = key_arg.as_str();
-                let entries = borrow_dict(interp, &current)?;
-                match entries.get(key) {
-                    Some(v) => current = v.clone(),
-                    None => return Ok(default),
-                }
-            }
-            Ok(current)
+            Ok(dict_lookup(interp, &args[2], keys)?.unwrap_or(default))
         }
 
         // ── dict set dictVariable key ?key ...? value ──────────
@@ -421,48 +431,42 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Single-key fast path: zero-copy
             if args.len() == 4 {
                 let entries = borrow_dict(interp, &args[2]);
-                let key = args[3].as_str();
-                return Ok(Value::from_bool(entries.is_ok_and(|e| e.contains_key(key))));
+                return Ok(Value::from_bool(
+                    entries.is_ok_and(|e| e.contains_key(args[3].as_str())),
+                ));
             }
             // Multi-key: walk nested dicts
             let mut current = args[2].clone();
             for key_arg in &args[3..] {
-                let key = key_arg.as_str();
-                match current.as_dict_cow() {
-                    Some(entries) => match entries.get(key) {
-                        Some(v) => current = v.clone(),
-                        None => return Ok(Value::from_bool(false)),
-                    },
-                    None => return Ok(Value::from_bool(false)),
-                }
+                let Some(entries) = current.as_dict_cow() else {
+                    return Ok(Value::from_bool(false));
+                };
+                let Some(v) = entries.get(key_arg.as_str()).cloned() else {
+                    return Ok(Value::from_bool(false));
+                };
+                current = v;
             }
             Ok(Value::from_bool(true))
         }
 
-        // ── dict keys dictionary ?pattern? ─────────────────────
-        "keys" => {
+        // ── dict keys|values dictionary ?pattern? ──────────────
+        "keys" | "values" => {
             wa!(args.len() < 3 || args.len() > 4, 3);
             let entries = borrow_dict(interp, &args[2])?;
-            let pattern = (args.len() == 4).then(|| args[3].as_str());
-            let keys: Vec<Value> = entries
-                .keys()
-                .filter(|k| pattern.is_none() || glob_match(pattern.unwrap(), k))
-                .map(|k| Value::from_str(k))
-                .collect();
-            Ok(Value::from_list_cached(keys))
-        }
-
-        // ── dict values dictionary ?pattern? ───────────────────
-        "values" => {
-            wa!(args.len() < 3 || args.len() > 4, 3);
-            let entries = borrow_dict(interp, &args[2])?;
-            let pattern = (args.len() == 4).then(|| args[3].as_str());
-            let values: Vec<Value> = entries
-                .values()
-                .filter(|v| pattern.is_none() || glob_match(pattern.unwrap(), v.as_str()))
-                .cloned()
-                .collect();
-            Ok(Value::from_list_cached(values))
+            let pattern = args.get(3).map(Value::as_str);
+            let by_key = subcmd == "keys";
+            let mut out = Vec::with_capacity(entries.len());
+            for (k, v) in entries.iter() {
+                let text = if by_key { k.as_str() } else { v.as_str() };
+                if pattern.is_none_or(|p| glob_match(p, text)) {
+                    out.push(if by_key {
+                        Value::from_str(k)
+                    } else {
+                        v.clone()
+                    });
+                }
+            }
+            Ok(Value::from_list_cached(out))
         }
 
         // ── dict size dictionary ───────────────────────────────
@@ -478,26 +482,15 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let (key_var, val_var) = dict_two_vars(interp, &args[2], ec::TCL_SYNTAX_DICT_FOR)?;
             // Clone the dict: body evaluation may modify variables
             let entries = parse_dict(interp, &args[3])?;
-            let body = &args[4];
-            for (k, v) in &entries {
-                interp.charge_step()?;
-                let step = dict_body_eval(
-                    interp,
-                    &key_var,
-                    &val_var,
-                    k,
-                    v,
-                    body,
-                    adj_word(4),
-                    adj_total(args.len()),
-                    "\"dict for\" body",
-                )?;
-                match step {
-                    DictBodyStep::Done(_) => {}
-                    DictBodyStep::Break => break,
-                    DictBodyStep::Continue => continue,
-                }
-            }
+            dict_scan!(
+                &entries,
+                &key_var,
+                &val_var,
+                &args[4],
+                4,
+                "\"dict for\" body",
+                |_k, _v, _r| {}
+            );
             // dict for 恒返回空串（dict-deep 探针：tclsh 不回显体末值）。
             Ok(Value::empty())
         }
@@ -510,19 +503,17 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // later dict inserts anything. Any non-empty later dict — even
             // one whose entries duplicate existing pairs (dict-20.23) —
             // invalidates the string rep and forces a rebuild.
-            let first = if args.len() > 2 {
-                Some(parse_dict(interp, &args[2])?)
-            } else {
-                None
+            let (has_first, mut entries) = match args.get(2) {
+                Some(a) => (true, parse_dict(interp, a)?),
+                None => (false, DictMap::ordered()),
             };
-            let mut entries = first.clone().unwrap_or_else(DictMap::ordered);
             let mut touched = false;
             for arg in args.get(3..).unwrap_or(&[]) {
                 let new_entries = parse_dict(interp, arg)?;
                 touched = touched || !new_entries.is_empty();
                 entries.extend(new_entries);
             }
-            if first.is_some() && !touched {
+            if has_first && !touched {
                 return Ok(args[2].clone());
             }
             Ok(Value::from_dict_cached(entries))
@@ -532,9 +523,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "replace" => {
             wa!(args.len() < 3 || !(args.len() - 3).is_multiple_of(2), 3);
             let mut entries = parse_dict(interp, &args[2])?;
-            for chunk in args[3..].chunks(2) {
-                entries.insert(chunk[0].as_str().to_string(), chunk[1].clone());
-            }
+            dict_put_pairs(&mut entries, &args[3..]);
             Ok(Value::from_dict_cached(entries))
         }
 
@@ -623,21 +612,18 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let var_name = args[2].as_str();
             let body = &args[args.len() - 1];
 
-            let mut current = interp.get_var(var_name)?.clone();
-            let keys: Vec<&str> = args[3..args.len() - 1].iter().map(|a| a.as_str()).collect();
-            for key in &keys {
-                let entries = parse_dict(interp, &current)?;
-                match entries.get(key) {
-                    Some(v) => current = v.clone(),
-                    None => {
-                        return Err(Error::runtime(
-                            format!("key \"{}\" not known in dictionary", key),
-                            crate::error::ErrorCode::Generic,
-                        ));
-                    }
+            let current = interp.get_var(var_name)?.clone();
+            let key_args = &args[3..args.len() - 1];
+            let current = match dict_lookup(interp, &current, key_args)? {
+                Ok(v) => v,
+                Err(key) => {
+                    return Err(crate::error::Error::runtime(
+                        format!("key \"{key}\" not known in dictionary"),
+                        crate::error::ErrorCode::Generic,
+                    ));
                 }
-            }
-
+            };
+            let keys: Vec<&str> = key_args.iter().map(Value::as_str).collect();
             let entries = parse_dict(interp, &current)?;
 
             for (k, v) in &entries {
@@ -645,7 +631,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
 
             let result = interp.eval_site_arg(
-                super::super::eval_site::EvalSite::DictArg,
+                EvalSite::DictArg,
                 adj_word(args.len() - 1),
                 body,
                 adj_total(args.len()),
@@ -706,37 +692,24 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     wa!(args.len() < 6, 6, "filter-script");
                     let (key_var, val_var) =
                         dict_two_vars(interp, &args[4], ec::TCL_SYNTAX_DICT_FILTER)?;
-                    let script = &args[5];
                     let mut filtered = entries.empty_like(0);
-                    for (k, v) in &entries {
-                        let step = dict_body_eval(
-                            interp,
-                            &key_var,
-                            &val_var,
-                            k,
-                            v,
-                            script,
-                            adj_word(5),
-                            adj_total(args.len()),
-                            "\"dict filter\" script",
-                        )?;
-                        match step {
-                            DictBodyStep::Done(r) => {
-                                if crate::types::expr_funcs::strict_bool(&r)? {
-                                    filtered.insert(k.clone(), v.clone());
-                                }
+                    dict_scan!(
+                        &entries,
+                        &key_var,
+                        &val_var,
+                        &args[5],
+                        5,
+                        "\"dict filter\" script",
+                        |k, v, r| {
+                            if crate::types::expr_funcs::strict_bool(&r)? {
+                                filtered.insert(k.clone(), v.clone());
                             }
-                            DictBodyStep::Break => break,
-                            DictBodyStep::Continue => continue,
                         }
-                    }
+                    );
                     Ok(Value::from_dict_cached(filtered))
                 }
-                _ => Err(Error::runtime(
-                    format!(
-                        "bad filterType \"{}\": must be key, script, or value",
-                        filter_type
-                    ),
+                _ => Err(crate::error::Error::runtime(
+                    format!("bad filterType \"{filter_type}\": must be key, script, or value"),
                     crate::error::ErrorCode::InvalidOp,
                 )),
             }
@@ -747,27 +720,20 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             wa!(args.len() != 5, 5);
             let (key_var, val_var) = dict_two_vars(interp, &args[2], ec::TCL_SYNTAX_DICT_MAP)?;
             let entries = parse_dict(interp, &args[3])?;
-            let body = &args[4];
             let mut result_entries = entries.empty_like(entries.len());
-            for (k, v) in &entries {
-                let step = dict_body_eval(
-                    interp,
-                    &key_var,
-                    &val_var,
-                    k,
-                    v,
-                    body,
-                    adj_word(4),
-                    adj_total(args.len()),
-                    "\"dict map\" body",
-                )?;
-                match step {
-                    DictBodyStep::Done(new_v) => {
-                        result_entries.insert(k.clone(), new_v);
-                    }
-                    DictBodyStep::Break => return Ok(Value::empty()),
-                    DictBodyStep::Continue => continue,
+            let broke = dict_scan!(
+                &entries,
+                &key_var,
+                &val_var,
+                &args[4],
+                4,
+                "\"dict map\" body",
+                |k, _v, new_v| {
+                    result_entries.insert(k.clone(), new_v);
                 }
+            );
+            if broke {
+                return Ok(Value::empty());
             }
             Ok(Value::from_dict_cached(result_entries))
         }
@@ -781,60 +747,50 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let entries = borrow_dict(interp, &args[2])?;
             let keys: Vec<String> = entries.iter().map(|(k, _)| k.to_string()).collect();
             let (buckets, hist, avg) = crate::interp::tclhash::tcl_table_stats(&keys);
-            let mut out = format!("{} entries in table, {} buckets\n", entries.len(), buckets);
-            for (i, n) in hist.iter().enumerate() {
-                let label = if i == 10 {
-                    "10 or more".to_string()
-                } else {
-                    i.to_string()
-                };
-                let _ = write!(out, "number of buckets with {label} entries: {n}\n");
-            }
-            let _ = write!(out, "average search distance for entry: {:.1}", avg);
-            Ok(Value::from_str(&out))
+            Ok(Value::from_str(&hash_stats_report(
+                entries.len(),
+                buckets,
+                &hist,
+                avg,
+            )))
         }
 
         // ── dict update dictVariable key varName ?key varName ...? body
         "update" => {
             wa!(args.len() < 5 || (args.len() - 3).is_multiple_of(2), 5);
-            let var_name = args[2].as_str().to_string();
+            let var_name = args[2].as_str();
             let body = &args[args.len() - 1];
-            let pairs: Vec<(String, String)> = args[3..args.len() - 1]
-                .chunks(2)
-                .map(|c| (c[0].as_str().to_string(), c[1].as_str().to_string()))
-                .collect();
+            let pairs = &args[3..args.len() - 1];
 
             // dict update 要求变量已存在（dict-deep 探针：tclsh
             // `can't read "novar": no such variable`、不创建——原
             // unwrap_or_default 静默空字典起跑）。
-            let dict_val = interp.get_var(&var_name)?.clone();
+            let dict_val = interp.get_var(var_name)?.clone();
             let entries = parse_dict(interp, &dict_val)?;
-
-            for (key, local_var) in &pairs {
-                if let Some(v) = entries.get(key.as_str()) {
-                    interp.set_var(local_var, v.clone())?;
+            for p in pairs.chunks_exact(2) {
+                if let Some(v) = entries.get(p[0].as_str()) {
+                    interp.set_var(p[1].as_str(), v.clone())?;
                 }
             }
 
             let result = interp.eval_site_arg(
-                super::super::eval_site::EvalSite::DictArg,
+                EvalSite::DictArg,
                 adj_word(args.len() - 1),
                 body,
                 adj_total(args.len()),
             );
-
-            if let Some(cur_val) = interp.get_var(&var_name).ok().cloned() {
-                let mut new_entries = parse_dict(interp, &cur_val)?;
-                for (key, local_var) in &pairs {
-                    if let Ok(val) = interp.get_var(local_var) {
-                        new_entries.insert(key.clone(), val.clone());
+            if let Some(cur_val) = interp.get_var(var_name).ok().cloned() {
+                let mut entries = parse_dict(interp, &cur_val)?;
+                for p in pairs.chunks_exact(2) {
+                    let key = p[0].as_str();
+                    if let Ok(val) = interp.get_var(p[1].as_str()) {
+                        entries.insert(key.to_string(), val.clone());
                     } else {
-                        new_entries.shift_remove(key.as_str());
+                        entries.shift_remove(key);
                     }
                 }
-                interp.set_var(&var_name, Value::from_dict_cached(new_entries))?;
+                interp.set_var(var_name, Value::from_dict_cached(entries))?;
             }
-
             result
         }
 
@@ -846,8 +802,8 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 new_args.extend_from_slice(&args[2..]);
                 return interp.call_proc(&proc_def, &new_args, &multi_name, None);
             }
-            Err(Error::runtime(
-                format!("unknown dict subcommand: {}", subcmd),
+            Err(crate::error::Error::runtime(
+                format!("unknown dict subcommand: {subcmd}"),
                 crate::error::ErrorCode::InvalidOp,
             ))
         }
@@ -929,24 +885,15 @@ macro_rules! dict_ensemble {
     ($($fn_name:ident => $sub:literal),* $(,)?) => { $(
         pub fn $fn_name(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut full: Vec<Value> = Vec::with_capacity(args.len() + 1);
-            if let Some(first) = args.first() {
-                full.push(first.clone());
-            }
+            full.extend(args.first().cloned());
             full.push(Value::from_str($sub));
             full.extend_from_slice(&args[1..]);
-            // D1 主体（2026-12-06）：拆分形头来源（cmd_dict 的
-            // wrong-args 助手按此判形态——调用名 = args[0] 拆分词）。
-            // P2 目标形态 3：拆分形头语境改块级 RAII 守卫（恢复点 =
-            // 块出口，与原恢复同点）。
-            let out = {
-                let mut head_ctx = crate::interp::ctx_guard::NsSplitHeadGuard::arm(interp);
-                let interp = &mut *head_ctx;
-                if let Some(first) = args.first() {
-                    interp.ns_split_head = Some(first.as_str().to_string());
-                }
-                cmd_dict(interp, &full)
-            };
-            out
+            let mut head_ctx = crate::interp::ctx_guard::NsSplitHeadGuard::arm(interp);
+            let interp = &mut *head_ctx;
+            if let Some(first) = args.first() {
+                interp.ns_split_head = Some(first.as_str().to_string());
+            }
+            cmd_dict(interp, &full)
         }
     )* };
 }
@@ -978,8 +925,8 @@ dict_ensemble! {
 
 /// Tcl's `key "X" not known in dictionary`.
 fn not_known(key: &str) -> Error {
-    Error::runtime(
-        format!("key \"{}\" not known in dictionary", key),
+    crate::error::Error::runtime(
+        format!("key \"{key}\" not known in dictionary"),
         crate::error::ErrorCode::NotFound,
     )
 }
@@ -989,10 +936,9 @@ fn not_known(key: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use crate::interp::commands::list::test_helpers::{
-        check_err_lines, check_ev_lines, check_lines, eq_err_fresh, eq_fresh, eq_test, eq_tests,
-        err_eq_tests,
+        check_err_lines, check_lines, eq_err_fresh, eq_fresh, eq_test, eq_tests, err_eq_tests,
+        file_tests,
     };
-    use crate::interp::Interp;
 
     fn fx(name: &str) -> &'static str {
         let data = include_str!("data/dict_test_fixtures.txt");
@@ -1006,37 +952,23 @@ mod tests {
 
     include!("data/dict_test_cases.txt");
 
-    #[test]
-    fn test_dict_with_nested_key_path() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_nested_path_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_getwithdefault_missing_key_errors() {
-        check_err_lines(include_str!("data/dict_getdef_missing_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_update_basic() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_update_basic_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_parse_junk_errors() {
-        check_err_lines(include_str!("data/dict_parse_junk_errors.txt"));
-    }
-
-    #[test]
-    fn test_dict_unset_missing_path_key() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_unset_cases.txt"));
-    }
+    file_tests!(ev:
+        test_dict_with_nested_key_path => "data/dict_nested_path_cases.txt";
+        test_dict_update_basic => "data/dict_update_basic_cases.txt";
+        test_dict_unset_missing_path_key => "data/dict_unset_cases.txt";
+        test_dict_nested_set_fastpath_repeated_writes => "data/dict_nested_fast_cases.txt";
+        test_dict_nested_set_drill_into_scalar_is_an_error => "data/dict_drill_cases.txt";
+        test_dict_ordered_set_preserves_existing_order => "data/dict_ordered_set_cases.txt";
+    );
+    file_tests!(err:
+        test_dict_getwithdefault_missing_key_errors => "data/dict_getdef_missing_cases.txt";
+        test_dict_parse_junk_errors => "data/dict_parse_junk_errors.txt";
+        test_dict_filter_parses_dict_before_type => "data/dict_filter_error_cases.txt";
+        test_dict_filter_script_varlist_strict => "data/dict_varlist_error_cases.txt";
+    );
 
     #[test]
     fn test_dict_for_varlist_strict() {
-        let _ = include_str!("data/dict_filter_error_cases.txt");
         check_err_lines("dict for \"\\{x\" x x|unmatched open brace in list");
     }
 
@@ -1044,33 +976,5 @@ mod tests {
     fn test_tcl_mathop_plus() {
         check_lines(include_str!("data/dict_mathop_cases.txt"));
         check_err_lines(include_str!("data/dict_mathop_error.txt"));
-    }
-
-    #[test]
-    fn test_dict_filter_parses_dict_before_type() {
-        check_err_lines(include_str!("data/dict_filter_error_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_filter_script_varlist_strict() {
-        check_err_lines(include_str!("data/dict_varlist_error_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_nested_set_fastpath_repeated_writes() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_nested_fast_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_nested_set_drill_into_scalar_is_an_error() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_drill_cases.txt"));
-    }
-
-    #[test]
-    fn test_dict_ordered_set_preserves_existing_order() {
-        let mut i = Interp::new();
-        check_ev_lines(&mut i, include_str!("data/dict_ordered_set_cases.txt"));
     }
 }

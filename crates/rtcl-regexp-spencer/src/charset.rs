@@ -124,35 +124,14 @@ impl CharSet {
             return false;
         }
         let u = c as u32;
-        if u < 128 {
-            let mut hit = self.ascii[(u >> 6) as usize] & (1u64 << (u & 63)) != 0;
-            if !hit && icase {
-                for v in fold_variants(c) {
-                    if v != c
-                        && self.ascii[((v as u32) >> 6) as usize] & (1u64 << ((v as u32) & 63)) != 0
-                    {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-            return if self.neg { !hit } else { hit };
-        }
-        let mut hit = self.items.iter().any(|it| item_matches(it, c));
-        if !hit && icase {
-            // 简单折叠：同时试单字符 lower/upper 形式。
-            for v in fold_variants(c) {
-                if v != c && self.items.iter().any(|it| item_matches(it, v)) {
-                    hit = true;
-                    break;
-                }
-            }
-        }
-        if self.neg {
-            !hit
+        let hit = if u < 128 {
+            let bit = |v: u32| self.ascii[(v >> 6) as usize] & (1u64 << (v & 63)) != 0;
+            bit(u) || (icase && fold_variants(c).any(|v| v != c && bit(v as u32)))
         } else {
-            hit
-        }
+            let matches = |ch: char| self.items.iter().any(|it| item_matches(it, ch));
+            matches(c) || (icase && fold_variants(c).any(|v| v != c && matches(v)))
+        };
+        hit != self.neg
     }
 }
 

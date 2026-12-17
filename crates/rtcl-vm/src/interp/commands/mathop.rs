@@ -13,16 +13,14 @@
 //!   `in`/`ni` exactly `value list`.
 
 use super::compat::err;
+use super::fpmath::row_fns;
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::types::expr_ops;
 use crate::value::Value;
 
-fn check_arity(args: &[Value], cond: bool, sig: &str) -> Result<()> {
-    if cond {
-        return Err(arity_invoked(&args[0], sig));
-    }
-    Ok(())
+row_fns! {
+    fn check_arity(args: &[Value], cond: bool, sig: &str) -> Result<()> { if cond { Err(arity_invoked(&args[0], sig)) } else { Ok(()) } }
 }
 
 pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -61,7 +59,7 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             check_arity(args, rest.len() == 2, "integer shift")?;
             expr_ops::int_shift(&rest[0], &rest[1], op == "<<")
         }
-        "<" | "<=" | ">" | ">=" | "==" => chain(rest, |a, b| {
+        "<" | "<=" | ">" | ">=" | "==" => {
             // cc 编码 = cmp_bool 的超指令序（0=<, 1=>, 2=<=, 3=>=, 4==）——
             // 旧表 <=/1、>/2 与该序换位（mathop-23.2 钉形：`<= a b` 按
             // > 求值、`> a b` 按 <= 求值）。
@@ -72,8 +70,8 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ">=" => 3,
                 _ => 4,
             };
-            Ok(Value::from_bool(expr_ops::cmp_bool(a, b, cc)))
-        }),
+            chain(rest, |a, b| expr_ops::cmp_bool(a, b, cc))
+        }
         // 9.1 钉形（tclBasic.c mathOpCmds）：`!=` 与 `ne` 是
         // TclSingleOpCmd numArgs=2——严格两参，不是排序链；同表的
         // `< <= > >= == eq lt le gt ge` 才是 TclSortingOpCmd nary
@@ -92,15 +90,14 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 数值比较运算符 `<` 系分界。少于两个实参恒真（9.1 手册）。
         "lt" | "le" | "gt" | "ge" => chain(rest, |a, b| {
             let ord = a.as_str().cmp(b.as_str());
-            let ok = match op {
+            match op {
                 "lt" => ord == core::cmp::Ordering::Less,
                 "le" => ord != core::cmp::Ordering::Greater,
                 "gt" => ord == core::cmp::Ordering::Greater,
                 _ => ord != core::cmp::Ordering::Less,
-            };
-            Ok(Value::from_bool(ok))
+            }
         }),
-        "eq" => chain(rest, |a, b| Ok(expr_ops::op_str_eq(a, b))),
+        "eq" => chain(rest, |a, b| expr_ops::op_str_eq(a, b).as_str() != "0"),
         "~" => {
             check_arity(args, rest.len() != 1, "integer")?;
             // expr 同源（op_bitnot = bignum 精确 + 9.1 文案 `cannot use
@@ -122,24 +119,17 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-fn arity_invoked(invoked: &Value, sig: &str) -> Error {
-    // 9.1 钉形：usage 回显调用点的命令字面（tclsh 的 Tcl_WrongNumArgs
-    // 用 objv[0]）——`::tcl::mathop::in` 报 "::tcl::mathop::in value
-    // list"，`tcl::mathop::in` 报 "tcl::mathop::in value list"。
-    Error::wrong_args_msg(format!(
-        "wrong # args: should be \"{} {}\"",
-        invoked.as_str(),
-        sig
-    ))
+row_fns! {
+    fn arity_invoked(invoked: &Value, sig: &str) -> Error { Error::wrong_args_msg(format!("wrong # args: should be \"{} {}\"", invoked.as_str(), sig)) }
+}
+
+row_fns! {
+    fn fold_identity(op: &str) -> i64 { match op { "&" => -1, "*" | "**" => 1, _ => 0 } }
 }
 
 fn fold(op: &str, rest: &[Value]) -> Result<Value> {
     if rest.is_empty() {
-        return Ok(Value::from_int(match op {
-            "&" => -1,
-            "*" | "**" => 1,
-            _ => 0,
-        }));
+        return Ok(Value::from_int(fold_identity(op)));
     }
     let ch = op.chars().next().unwrap();
     if op == "**" {
@@ -161,14 +151,7 @@ fn fold(op: &str, rest: &[Value]) -> Result<Value> {
     // 折叠从第一个操作数起步；单操作数经单位元步仍过数值校验。
     let mut acc = rest[0].clone();
     if rest.len() == 1 {
-        let id = Value::from_int(if op == "&" {
-            -1
-        } else if op == "*" {
-            1
-        } else {
-            0
-        });
-        return step(&acc, &id);
+        return step(&acc, &Value::from_int(fold_identity(op)));
     }
     for v in &rest[1..] {
         acc = step(&acc, v)?;
@@ -176,17 +159,8 @@ fn fold(op: &str, rest: &[Value]) -> Result<Value> {
     Ok(acc)
 }
 
-fn chain(rest: &[Value], f: impl Fn(&Value, &Value) -> Result<Value>) -> Result<Value> {
-    if rest.is_empty() {
-        return Ok(Value::from_int(1));
-    }
-    for w in rest.windows(2) {
-        let ok = f(&w[0], &w[1])?;
-        if ok.as_str() == "0" {
-            return Ok(Value::from_int(0));
-        }
-    }
-    Ok(Value::from_int(1))
+row_fns! {
+    fn chain(rest: &[Value], f: impl Fn(&Value, &Value) -> bool) -> Result<Value> { Ok(Value::from_int(rest.windows(2).all(|w| f(&w[0], &w[1])) as i64)) }
 }
 
 #[cfg(test)]

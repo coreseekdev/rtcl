@@ -15,13 +15,11 @@ type WtPoolEntry = (
     wasmtime::TypedFunc<(), i32>,
 );
 
-use crate::abi::code;
-use crate::classic::wasmi::code_epoch_key;
-use crate::classic::PoolKey;
+use crate::classic::{pool_key as make_key, take_pooled, PoolKey};
 use crate::emit;
 use crate::exec::Host;
 use rtcl_core::value::Value;
-use rtcl_core::{Error, Interp};
+use rtcl_core::Interp;
 use rtcl_ir::ByteCode;
 use std::rc::Rc;
 
@@ -68,29 +66,13 @@ pub(crate) fn execute_proc_wasmtime_pooled(
     interp: &mut Interp,
     bc: &Rc<ByteCode>,
 ) -> Option<rtcl_core::Result<Value>> {
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(bc) as usize,
-        code_epoch_key(bc),
-        bc.serial,
-    );
-    let pooled = WT_POOL.with(|p| {
-        let mut p = p.borrow_mut();
-        p.iter()
-            .position(|(k, ..)| *k == pool_key)
-            .map(|pos| p.remove(pos))
-    })?;
-    let (_, mut store, instance, globals, run) = pooled;
-    pool_reset_wt(&mut store);
+    let pool_key = make_key(interp, bc);
+    let (_, mut store, instance, globals, run) =
+        WT_POOL.with(|p| take_pooled(p, pool_key, |e| e.0))?;
+    store.data_mut().reset_for_reuse();
     Some(run_and_decode_wt(
         interp, bc, store, instance, globals, run, pool_key,
     ))
-}
-
-/// 池命中重置（wasmtime；wasm 序言承担 cache 清零 + caching=1）。
-#[cfg(feature = "jit-native")]
-fn pool_reset_wt(store: &mut wasmtime::Store<Host>) {
-    store.data_mut().reset_for_reuse();
 }
 
 /// run + 结果解码 + 还池（wasmtime；池快路径与冷路径共用）。
@@ -124,28 +106,17 @@ fn run_and_decode_wt(
         p.push((pool_key, store, instance, globals, run));
     });
 
-    match rc {
-        code::OK => Ok(result.unwrap_or_else(Value::empty)),
-        code::RETURN => Err(Error::ret(result)),
-        code::BREAK => Err(Error::brk()),
-        code::CONTINUE => Err(Error::cont()),
-        // ④ 中途 bump 重分派（wasmi proc 路径同款）。
-        code::STALE => {
-            let r = stale_site.and_then(|site| interp.jit_redispatch_after(bc, site));
-            match r {
-                Some((true, res)) => res,
-                Some((false, _)) => Ok(result.take().unwrap_or_else(Value::empty)),
-                None => Err(Error::Msg(
-                    "jit proc wt: stale epoch at non-boundary".into(),
-                )),
-            }
-        }
-        code::EXIT => Err(Error::exit(Some(pending_exit.unwrap_or(0)))),
-        _ => match pending {
-            Some(p) => Err(p.err),
-            None => Err(Error::Msg("jit proc wt: failed without pending".into())),
-        },
-    }
+    crate::host::decode_proc_rc(
+        interp,
+        bc,
+        rc,
+        result.take(),
+        pending,
+        pending_exit,
+        stale_site,
+        "jit proc wt: stale epoch at non-boundary",
+        "jit proc wt: failed without pending",
+    )
 }
 
 /// 冷路径（wasmtime）：建 Store/Host/Instance 入池后执行。
@@ -158,20 +129,15 @@ pub(crate) fn execute_proc_wasmtime(
     use wasmtime::Store;
 
     let epoch0 = interp.tier1_epoch() as i64;
-    let pool_key = (
-        interp as *mut Interp as usize,
-        Rc::as_ptr(bc) as usize,
-        code_epoch_key(bc),
-        bc.serial,
-    );
+    let pool_key = make_key(interp, bc);
     let mut host = Host::new(interp as *mut Interp, crate::exec::arena_of(bc), bc, module);
     host.proc_ctx = true;
+    let engine = crate::exec_wasmtime::wt_engine();
     let wmodule = WT_MODULES.with(|m| {
         let mut m = m.borrow_mut();
         if let Some(w) = m.get(&pool_key) {
             return w.clone();
         }
-        let engine = store_engine();
         let w = wasmtime::Module::new(&engine, &module.bytes[..]).expect("jit proc wt: module");
         if m.len() >= 64 {
             m.clear();
@@ -179,44 +145,12 @@ pub(crate) fn execute_proc_wasmtime(
         m.insert(pool_key, w.clone());
         w
     });
-    let engine = store_engine();
     let mut store = Store::new(&engine, host);
-    let (instance, globals) = register_wasmtime_proc(&mut store, epoch0, &wmodule);
+    let (instance, globals) =
+        crate::exec_wasmtime::register_wasmtime_abi(&mut store, epoch0, &wmodule);
     let run = instance
         .get_typed_func(&mut store, "run")
         .expect("run export");
-    pool_reset_wt(&mut store);
+    store.data_mut().reset_for_reuse();
     run_and_decode_wt(interp, bc, store, instance, globals, run, pool_key)
 }
-
-#[cfg(feature = "jit-native")]
-fn store_engine() -> wasmtime::Engine {
-    crate::exec_wasmtime::wt_engine()
-}
-
-/// wasmtime 的 proc 语境 ABI 注册（与 exec_wasmtime 顶层路径共用同一
-/// 注册体）。
-#[cfg(feature = "jit-native")]
-fn register_wasmtime_proc(
-    store: &mut wasmtime::Store<Host>,
-    epoch0: i64,
-    wmodule: &wasmtime::Module,
-) -> (
-    wasmtime::Instance,
-    (wasmtime::Global, wasmtime::Global, wasmtime::Global),
-) {
-    crate::exec_wasmtime::register_wasmtime_abi(store, epoch0, wmodule)
-}
-
-// ── fast-tier 驱动：共享 Store + funcref 表 + call_indirect 直呼 ──────────
-//
-// MoonBit 式热路径零宿主过渡（adb032c 的 emit 侧契约）：
-// - 全部 fast 实例驻一个共享 Store（funcref 不跨 Store）；共享
-//   memory/table/fuel/epoch/caching/cur_proc/fast_depth，per-instance 仅
-//   site_cache_base（每实例一段 site 槽缓存）
-// - FastHost = per-proc Host 表（复用全部 Host 方法）+ **共享** pending/
-//   stale_site（callee 置 pending 于 cur=callee 时刻，caller 的 fail 在
-//   cur=caller 读——per-host 存储即丢）
-// - epoch 失效协议：impure 闭包（call_argv/resolve）顺带刷新共享 epoch
-//   global；CallSite 的 epoch 门在 wasm 内比对编译期值 → 失配走回落
-//   （内含 ④ STALE 机制）

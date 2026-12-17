@@ -10,7 +10,7 @@
 //   - SPENCER_SETUP_TCL = wrapper proc 全选项面（选项解析、变量写入、
 //     regsub 替换、-about 按 native 输出形组装）。
 //   - setupSpencerMod(handle, opts) = fetch/instantiate →
-//     register_module('spencermod', glue) → load + wrapper 安装；
+//     registerRuntimeModule('spencermod', commands) → load + wrapper 安装；
 //     opts.wasmBytes 供 node 测试链注入字节。失败 → 返回 false
 //     （调用方回退 regexpmod.js 语义子集）。
 
@@ -332,7 +332,11 @@ export async function setupSpencerMod(handle, opts = {}) {
       return s;
     },
   };
-  handle.register_module('spencermod', glue);
+  const commands = {};
+  for (const [key, fn] of Object.entries(glue)) {
+    commands[`::spencermod::${key}`] = fn;
+  }
+  handle.registerRuntimeModule('spencermod', commands);
   try {
     handle.exec('load spencermod');
     handle.exec(SPENCER_SETUP_TCL);

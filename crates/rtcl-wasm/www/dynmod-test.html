@@ -38,7 +38,7 @@
 </head>
 <body>
 <h1>rtcl dynmod 真机 smoke — wasm load/unload 扩展模块</h1>
-<div class="sub">宿主预实例化侧 wasm → register_module → Tcl load/分派/unload 全链路。
+<div class="sub">宿主预实例化侧 wasm → registerRuntimeModule → Tcl load/分派/unload 全链路。
   另附 v2 参数协议数据保真区（ABI-V2.md）与 spencermod（native 同源引擎）
   展示区、协程 / mathop / 哈希序平台抽查。</div>
 
@@ -247,7 +247,7 @@ const CASES = [
     script: 'load json; ::json::decode {{ "x": 1.50 }}',
     want: 'x 1.50' },
   // ── dynmod 全链路 ──────────────────────────────────────────────
-  { id: 'T1', name: 'T1 register_module（宿主预实例化 → 注册表）',
+  { id: 'T1', name: 'T1 registerRuntimeModule（宿主预实例化 → 注册表）',
     script: null, // JS 侧步骤，run() 里按 id 特判
     check: (r) => r.regOk === true },
   { name: 'T2 load myext → myext::add 20 22',
@@ -459,6 +459,14 @@ function mark(el, ok, got) {
   ok ? nPass++ : nFail++;
 }
 
+function registerRuntimeExports(handle, name, exports) {
+  const commands = {};
+  for (const [key, fn] of Object.entries(exports)) {
+    commands[`::${name}::${key}`] = fn;
+  }
+  handle.registerRuntimeModule(name, commands);
+}
+
 async function main() {
   const stRtcl = document.getElementById('st-rtcl');
   const stSide = document.getElementById('st-side');
@@ -474,10 +482,10 @@ async function main() {
     // json 子系统外置：wasm 构建不含 native json（feature 门控），
     // JS jsonmod 提供同面实现（§10quater 首个命令族外置）。
     try {
-      handle.register_module('json', makeJsonMod());
+      registerRuntimeExports(handle, 'json', makeJsonMod());
       logln('[json] jsonmod registered');
     } catch (e) {
-      logln('[json] register_module ERR: ' + e);
+      logln('[json] registerRuntimeModule ERR: ' + e);
     }
     stRtcl.textContent = `ok (${handle.exec('info patchlevel')} + jsfs)`;
     const initial = handle.exec('llength [info commands]');
@@ -582,7 +590,7 @@ async function main() {
   // 基线之前（T9 的"卸载后回落"以此为据；计数面对照 = 剥离前 wasm
   // 内建同名命令）。
   try {
-    handle.register_module('clockpkg', makeClockPkgMod());
+    registerRuntimeExports(handle, 'clockpkg', makeClockPkgMod());
     handle.exec('load clockpkg');
     handle.exec(CLOCKPKG_SETUP_TCL);
     logln('[clockpkg] registered + loaded（::clock/::package JS 面）');
@@ -597,7 +605,7 @@ async function main() {
     logln(`— ${c.name}`);
     try {
       if (c.id === 'T1') {
-        handle.register_module('myext', exportsObj);
+        registerRuntimeExports(handle, 'myext', exportsObj);
         // T1 的观感验证：注册表里有，但命令还没挂（未 load）
         const listed = handle.exec('info commands myext::*');
         mark(el, listed === '', `load 前 info commands myext::* = "${listed}"（应为空）`);

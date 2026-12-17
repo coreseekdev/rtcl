@@ -51,7 +51,7 @@ mod wasi_host;
 #[cfg(not(target_os = "wasi"))]
 use rtcl_core::Interp;
 #[cfg(not(target_os = "wasi"))]
-use rtcl_vm::interp::runtime_modules::HostModuleDef;
+use rtcl_vm::interp::runtime_modules::RuntimeModuleCommands;
 #[cfg(not(target_os = "wasi"))]
 use wasm_bindgen::prelude::*;
 
@@ -96,8 +96,8 @@ mod rtcl_handle {
         out
     }
 
-    /// Register host callbacks as one unified runtime host module.
-    fn register_host_command_module(
+    /// Register JS callbacks as one runtime module (command-table backend).
+    fn register_runtime_module_commands(
         interp: &mut rtcl_core::Interp,
         interp_id: u64,
         module_id: &str,
@@ -118,7 +118,10 @@ mod rtcl_handle {
                 ],
             ));
         }
-        interp.register_host_module(bare, HostModuleDef { commands });
+        interp.register_runtime_module(RuntimeModuleCommands {
+            name: bare.to_string(),
+            commands,
+        });
         Ok(())
     }
     #[cfg(not(target_os = "wasi"))]
@@ -188,55 +191,18 @@ mod rtcl_handle {
             Ok(())
         }
 
-        /// Declare a host-instantiated extension module (the wasm `load`).
-        ///
-        /// The side wasm module is instantiated by the JS host ahead of time
-        /// (web assembly cannot dlopen); `exports` is an object whose
-        /// function-valued properties become the module's commands.  A Tcl
-        /// `load <name>` (or `load <name>.wasm`) then installs
-        /// `::<name>::<export>` commands that dispatch to those functions —
-        /// `unload <name>` removes them.  Function results convert to Tcl
-        /// values via JS String(); arguments arrive as strings.
+        /// Register a runtime module backed by JS callbacks. `commands` maps
+        /// canonical full Tcl command names (`::ns::cmd`) to JS functions.
+        /// Loading (`loadRuntimeModule(name)` or Tcl `load name`) installs
+        /// the wrapper commands; unloading removes them. This is the single
+        /// wasm module-registration entry (world/package modules and JS host
+        /// modules alike).
         #[expect(
             clippy::needless_pass_by_value,
             reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
         )]
-        pub fn register_module(
-            &mut self,
-            name: &str,
-            exports: js_sys::Object,
-        ) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant registration during JIT call is not supported",
-                ));
-            }
-            let bare = name.trim_start_matches("::").trim_end_matches(".wasm");
-            let entries: Vec<(String, js_sys::Function)> = js_object_functions(&exports)
-                .into_iter()
-                .map(|(fname, func)| (format!("::{bare}::{fname}"), func))
-                .collect();
-            if entries.is_empty() {
-                return Err(JsValue::from_str(
-                    "register_module: exports object has no function-valued properties",
-                ));
-            }
-            register_host_command_module(&mut self.interp, self.id, bare, entries)
-        }
-
-        /// Register a host module with explicit full Tcl command names.
-        ///
-        /// This is the unified wasm extension entry: world/packaged wasm
-        /// modules and JS host modules both register here, and Tcl-side
-        /// `load`/`unload`, `::rtcl::module`, package/autoload/service
-        /// metadata all live in the one runtime-module registry.  Commands
-        /// are installed on `loadRuntimeModule(name)` (or Tcl `load name`).
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Object 为必要形态"
-        )]
-        #[wasm_bindgen(js_name = registerHostModule)]
-        pub fn register_host_module(
+        #[wasm_bindgen(js_name = registerRuntimeModule)]
+        pub fn register_runtime_module(
             &mut self,
             name: &str,
             commands: js_sys::Object,
@@ -247,7 +213,7 @@ mod rtcl_handle {
                 ));
             }
             let entries = js_object_functions(&commands);
-            register_host_command_module(&mut self.interp, self.id, name, entries)
+            register_runtime_module_commands(&mut self.interp, self.id, name, entries)
         }
 
         #[wasm_bindgen(js_name = loadRuntimeModule)]
@@ -297,8 +263,9 @@ mod rtcl_handle {
             out
         }
 
-        /// Drop a module declaration (and any commands a `load` installed).
-        pub fn unregister_module(&mut self, name: &str) -> Result<bool, JsValue> {
+        /// Remove a runtime module declaration (unloading it first if loaded).
+        #[wasm_bindgen(js_name = unregisterRuntimeModule)]
+        pub fn unregister_runtime_module(&mut self, name: &str) -> Result<bool, JsValue> {
             let bare = name
                 .trim_start_matches("::")
                 .trim_end_matches(".wasm");
@@ -307,7 +274,7 @@ mod rtcl_handle {
             // already-unloaded) declaration holds its closures in the
             // JS_COMMANDS bucket; only cleaning installed entries left those
             // pinned forever (内存审计 2026-11-20 B5 面).
-            let internals = self.interp.host_module_internal_commands(bare);
+            let internals = self.interp.runtime_module_internal_commands(bare);
             let removed = self.interp.unregister_runtime_module(bare);
             for internal in internals {
                 js_command::unregister_js_command(&mut self.interp, self.id, &internal);
@@ -718,7 +685,7 @@ pub use rtcl_handle::RtclHandle;
 /// 2026-11-20 B5 面）。wasm-bindgen 在 JS GC 回收 wrapper 对象时执行
 /// Rust Drop——桶里的 `js_sys::Function` 不再钉住 JS 侧对象图；长跑
 /// worker 反复建/弃 handle 时桶不再按 id 单调增长。条目级即时清理
-/// 仍由 `unregister_command`/`unregister_module` 提供，两者互补。
+/// 仍由 `unregister_command`/`unregisterRuntimeModule` 提供，两者互补。
 #[cfg(not(target_os = "wasi"))]
 impl Drop for RtclHandle {
     fn drop(&mut self) {

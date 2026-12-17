@@ -18,7 +18,7 @@
 //! oracle，dynmod-test.html V 区据此展示。
 //!
 //! 侧模块无法自注册（与宿主无共享地址空间）——命令面由宿主 JS 胶水
-//! 经 RtclHandle::register_module 声明，`load myext` 挂线。
+//! 经 RtclHandle::registerRuntimeModule 声明，`load myext` 挂线。
 //!
 //! 内存形态：no_std 极简——无堆（无 global_allocator），输入/输出走
 //! 16 KiB 静态定长区（单线程 JS 安全；spencermod 的静态 RES 同思路）。

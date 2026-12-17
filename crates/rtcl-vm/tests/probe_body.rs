@@ -1,17 +1,15 @@
 #[test]
 fn probe_v2_body() {
-    use rtcl_vm::interp::runtime_modules::HostModuleDef;
+    use rtcl_vm::interp::runtime_modules::RuntimeModuleCommands;
     use rtcl_vm::interp::Interp;
     let mut interp = Interp::new();
-    interp.register_host_module(
-        "binmod",
-        HostModuleDef {
-            commands: vec![(
-                "::binmod::echo".into(),
-                vec!["v2_bridge".into(), "binmod".into(), "echo".into()],
-            )],
-        },
-    );
+    interp.register_runtime_module(RuntimeModuleCommands {
+        name: "binmod".into(),
+        commands: vec![(
+            "::binmod::echo".into(),
+            vec!["v2_bridge".into(), "binmod".into(), "echo".into()],
+        )],
+    });
     interp.eval("load binmod").unwrap();
     println!(
         "body=[{}]",

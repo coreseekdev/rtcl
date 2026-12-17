@@ -24,6 +24,16 @@ import { makeClockPkgMod, CLOCKPKG_SETUP_TCL } from './clockpkgmod.js';
 //（单一注册源；dynmod-test.html 同款 import——勿重复注册）。
 import { setupSpencerMod } from './spencermod.js';
 
+// Runtime module command-table registration helper: exports object keys
+// become `::<module>::<key>` full command names.
+function registerRuntimeExports(handle, name, exports) {
+  const commands = {};
+  for (const [key, fn] of Object.entries(exports)) {
+    commands[`::${name}::${key}`] = fn;
+  }
+  handle.registerRuntimeModule(name, commands);
+}
+
 // regexp 外置的语义 wrapper proc（::regexp/::regsub 解包结构化编码并
 // upvar 写变量；native 同面）。
 const REGEXP_SETUP_TCL = `
@@ -549,7 +559,7 @@ if (typeof globalThis.__recv !== 'function') {
       }
       if (!spencerOk) {
         const mod = makeRegexpMod();
-        handle.register_module('regexp', mod);
+        registerRuntimeExports(handle, 'regexp', mod);
         handle.exec('load regexp');
         handle.exec(REGEXP_SETUP_TCL);
       }
@@ -558,7 +568,7 @@ if (typeof globalThis.__recv !== 'function') {
     // ——JS TextDecoder/TextEncoder 数据面（86 名宽表，映射见
     // encodingmod.js；symbol/iso2022 系/ebcdic 如实报 unsupported）。
     if (!handle.exec('namespace which -command ::encoding')) {
-      handle.register_module('encoding', makeEncodingMod());
+      registerRuntimeExports(handle, 'encoding', makeEncodingMod());
       handle.exec('proc ::encoding {args} { ::encoding::encoding {*}[join $args "\u0001"] }');
       handle.exec('load encoding');
     }
@@ -568,7 +578,7 @@ if (typeof globalThis.__recv !== 'function') {
     //（clockpkgmod.js）；时区能力升级：本地时区 + IANA -timezone
     //（wasm UTC-only stub 的功能增益，见 MODULARIZATION.md）。
     if (!handle.exec('namespace which -command ::clock')) {
-      handle.register_module('clockpkg', makeClockPkgMod());
+      registerRuntimeExports(handle, 'clockpkg', makeClockPkgMod());
       handle.exec('load clockpkg');
       handle.exec(CLOCKPKG_SETUP_TCL);
     }

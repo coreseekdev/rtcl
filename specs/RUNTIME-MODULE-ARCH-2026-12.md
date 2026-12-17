@@ -228,14 +228,15 @@ ServiceEntry {
   autoload、子解释器 fork 继承与共享计数器、OO 双面探针）；模块装载器单测覆盖
   依赖拒绝/ABI 不匹配/失败回滚/钩子归属清理/在飞服务注销。
 - **WASM 单一扩展机制（合并）**：删除独立的 `Interp.dyn_modules` 表与
-  `DynModule` 状态；JS/宿主命令模块经 `runtime_modules::HostModuleDef`
-  （完整命令名 + dispatch words，统一列表词协议 `{*}$args`，无 V1 join
-  兼容分支）注册进同一 `RuntimeModuleState`，
+  `DynModule` 状态；JS/宿主命令模块经 `runtime_modules::RuntimeModuleCommands`
+  （完整命令名 + dispatch words，统一列表词协议 `{*}$args`）通过统一的
+  `register_runtime_module` 注册进同一 `RuntimeModuleState`，
   由同一 `load/unload`、`::rtcl::module`、依赖/状态/服务生命周期管理。
-  `RtclHandle.register_module` 保留为 JS exports 便利前端；新增 `registerHostModule` /
-  `loadRuntimeModule` / `unloadRuntimeModule` / `runtimeModules` 作为 JS 宿主
-  统一入口；`RtclWorld` 的 wasm envelope 包命令改为 `registerHostModule` +
-  `loadRuntimeModule`（不再走独立 `register_command` 旁路），world 模块因此
+  JS 宿主统一入口为 `registerRuntimeModule` / `unregisterRuntimeModule` /
+  `loadRuntimeModule` / `unloadRuntimeModule` / `runtimeModules`（原
+  `register_module`/`unregister_module` 兼容前端已删除）；`RtclWorld` 的 wasm
+  envelope 包命令经 `registerRuntimeModule` + `loadRuntimeModule`（不再走独立
+  `register_command` 旁路），world 模块因此
   出现在同一 runtime-module 注册表（`::rtcl::module loaded`）中，同时保留
   `RtclWorld` 自身 epoch/热替换编排。
 - **wasm 面**：默认/`core` wasm 均不编译 `rtcl-oo`（`test-core.js` 断言

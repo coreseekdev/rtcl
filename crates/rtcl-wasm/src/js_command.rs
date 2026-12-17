@@ -186,7 +186,7 @@ pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, nam
 /// 终点清理——长跑 worker 反复建/弃 `RtclHandle` 时桶按 id 单调增长，
 /// 桶里的 `js_sys::Function` 闭包把 JS 侧对象图钉住（GC 不可达回收）。
 /// `RtclHandle::drop` 调用（wasm-bindgen 在 JS GC 回收 wrapper 时执行
-/// Rust Drop）；显式 `unregister_command`/`unregister_module` 仍按条目
+/// Rust Drop）；显式 `unregister_command`/`unregisterRuntimeModule` 仍按条目
 /// 即时清理，两者互补。
 pub fn drop_interp_bucket(interp_id: u64) {
     JS_COMMANDS.with(|cmds| {

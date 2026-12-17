@@ -37,18 +37,39 @@ pub enum AutoloadTrigger {
     InfoSubcommand(String),
 }
 
-/// Host-provided command module: commands are installed as Tcl wrapper procs
-/// that forward their argument list by words (`{*}$args`) to the host bridge
-/// dispatch words. `commands` entries are canonical full command names
-/// (`::ns::cmd`).
+/// Command-table backend of a runtime module (JS callbacks / wasm command
+/// proxies). Each command entry is `(canonical full command name, dispatch
+/// words)`; loading installs Tcl wrapper procs that forward arguments by
+/// words (`{*}$args`), unloading removes them.
 #[derive(Clone, Debug)]
-pub struct HostModuleDef {
+pub struct RuntimeModuleCommands {
+    pub name: String,
     pub commands: Vec<(String, Vec<String>)>,
 }
 
+/// Registration payload accepted by [`Interp::register_runtime_module`]:
+/// either a native module definition with install/uninstall functions or a
+/// command-table backend for host-provided runtime modules.
+pub enum RuntimeModuleRegistration {
+    Def(RuntimeModuleDef),
+    Commands(RuntimeModuleCommands),
+}
+
+impl From<RuntimeModuleDef> for RuntimeModuleRegistration {
+    fn from(def: RuntimeModuleDef) -> Self {
+        Self::Def(def)
+    }
+}
+
+impl From<RuntimeModuleCommands> for RuntimeModuleRegistration {
+    fn from(def: RuntimeModuleCommands) -> Self {
+        Self::Commands(def)
+    }
+}
+
 #[derive(Clone)]
-struct HostModuleEntry {
-    def: HostModuleDef,
+struct CommandModuleEntry {
+    commands: Vec<(String, Vec<String>)>,
     installed: Vec<String>,
 }
 
@@ -87,8 +108,8 @@ pub struct RuntimeModuleState {
     /// Commands registered through `Interp::register_command*` while this
     /// module was loading (auto-removed on unload/rollback).
     module_commands: FxHashedMap<String, Vec<String>>,
-    /// Host-backend command tables (JS/wasm module command proxies).
-    host_modules: FxHashedMap<String, HostModuleEntry>,
+    /// Command-table backend definitions/installed wrappers (JS/wasm modules).
+    command_modules: FxHashedMap<String, CommandModuleEntry>,
 }
 
 impl RuntimeModuleState {
@@ -103,14 +124,14 @@ impl RuntimeModuleState {
             module_hooks: FxHashedMap::default(),
             hook_order: Vec::new(),
             module_commands: FxHashedMap::default(),
-            host_modules: self
-                .host_modules
+            command_modules: self
+                .command_modules
                 .iter()
                 .map(|(k, v)| {
                     (
                         k.clone(),
-                        HostModuleEntry {
-                            def: v.def.clone(),
+                        CommandModuleEntry {
+                            commands: v.commands.clone(),
                             installed: Vec::new(),
                         },
                     )
@@ -127,36 +148,37 @@ impl RuntimeModuleState {
         self.loading.clone().or_else(|| self.unloading.clone())
     }
 
-    fn host_def(&self, name: &str) -> Option<HostModuleDef> {
-        self.host_modules.get(name).map(|e| e.def.clone())
+    fn command_def(&self, name: &str) -> Option<Vec<(String, Vec<String>)>> {
+        self.command_modules
+            .get(name)
+            .map(|e| e.commands.clone())
     }
 
-    fn set_host_installed(&mut self, name: &str, installed: Vec<String>) {
-        if let Some(entry) = self.host_modules.get_mut(name) {
+    fn set_command_installed(&mut self, name: &str, installed: Vec<String>) {
+        if let Some(entry) = self.command_modules.get_mut(name) {
             entry.installed = installed;
         }
     }
 
-    fn take_host_installed(&mut self, name: &str) -> Vec<String> {
-        self.host_modules
+    fn take_command_installed(&mut self, name: &str) -> Vec<String> {
+        self.command_modules
             .get_mut(name)
             .map(|e| std::mem::take(&mut e.installed))
             .unwrap_or_default()
     }
 
-    fn host_installed(&self, name: &str) -> Vec<String> {
-        self.host_modules
+    fn command_installed(&self, name: &str) -> Vec<String> {
+        self.command_modules
             .get(name)
             .map(|e| e.installed.clone())
             .unwrap_or_default()
     }
 
-    fn host_internal_commands(&self, name: &str) -> Vec<String> {
-        self.host_modules
+    fn command_internal_commands(&self, name: &str) -> Vec<String> {
+        self.command_modules
             .get(name)
             .map(|e| {
-                e.def
-                    .commands
+                e.commands
                     .iter()
                     .filter_map(|(_, words)| {
                         words
@@ -168,10 +190,6 @@ impl RuntimeModuleState {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    fn has_host_module(&self, name: &str) -> bool {
-        self.host_modules.contains_key(name)
     }
 
     fn resolve_module_name(&self, arg: &str) -> Option<String> {
@@ -241,7 +259,7 @@ impl RuntimeModuleState {
     fn cleanup_module(&mut self, name: &str) {
         self.loaded.remove(name);
         self.module_commands.remove(name);
-        if let Some(entry) = self.host_modules.get_mut(name) {
+        if let Some(entry) = self.command_modules.get_mut(name) {
             entry.installed.clear();
         }
         let owned_services: Vec<String> = self
@@ -398,15 +416,15 @@ impl RuntimeModuleState {
     }
 }
 
-fn host_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
+fn command_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
     let Some(module) = interp.runtime_modules.loading_module() else {
-        return Err("host module install outside module loading".to_string());
+        return Err("command module install outside module loading".to_string());
     };
-    let Some(def) = interp.runtime_modules.host_def(&module) else {
-        return Err(format!("host module \"{module}\" has no command definition"));
+    let Some(commands) = interp.runtime_modules.command_def(&module) else {
+        return Err(format!("runtime module \"{module}\" has no command table"));
     };
     let mut installed: Vec<String> = Vec::new();
-    for (cmd, words) in &def.commands {
+    for (cmd, words) in &commands {
         let full: String = if cmd.starts_with("::") {
             cmd.clone()
         } else {
@@ -434,15 +452,15 @@ fn host_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
         }
         installed.push(full);
     }
-    interp.runtime_modules.set_host_installed(&module, installed);
+    interp.runtime_modules.set_command_installed(&module, installed);
     Ok(())
 }
 
-fn host_module_uninstall(interp: &mut Interp) {
+fn command_module_uninstall(interp: &mut Interp) {
     let Some(module) = interp.runtime_modules.operating_module() else {
         return;
     };
-    let installed = interp.runtime_modules.take_host_installed(&module);
+    let installed = interp.runtime_modules.take_command_installed(&module);
     for key in installed {
         let _ = interp.eval(&format!("rename {} \"\"", crate::value::tcl_quote(&key)));
     }
@@ -469,25 +487,30 @@ impl Interp {
         self.invalidate(crate::interp::InvalidationReason::TableMutated);
     }
 
-    /// Register (or replace) a runtime module definition. Registration does
-    /// not install commands/hooks/services; call [`Self::load_runtime_module`].
-    pub fn register_runtime_module(&mut self, def: RuntimeModuleDef) {
-        self.runtime_modules.register_module(def);
+    /// Register (or replace) a runtime module. Native modules pass a
+    /// [`RuntimeModuleDef`] (install/uninstall hooks); host-provided modules
+    /// pass [`RuntimeModuleCommands`] (command table backend). Both live in
+    /// the same runtime-module registry and lifecycle.
+    pub fn register_runtime_module<M: Into<RuntimeModuleRegistration>>(&mut self, module: M) {
+        match module.into() {
+            RuntimeModuleRegistration::Def(def) => {
+                self.runtime_modules.register_module(def);
+            }
+            RuntimeModuleRegistration::Commands(def) => {
+                self.register_command_module(def);
+            }
+        }
     }
 
-    /// Register a host-backed command module (JS callbacks / wasm proxies)
-    /// in the same runtime-module registry as native modules. `def.commands`
-    /// carries canonical full Tcl command names; loading installs wrapper
-    /// procs and unloading removes them.
-    pub fn register_host_module(&mut self, name: &str, def: HostModuleDef) {
-        let bare = name.trim_start_matches("::").to_string();
+    fn register_command_module(&mut self, def: RuntimeModuleCommands) {
+        let bare = def.name.trim_start_matches("::").to_string();
         if self.runtime_module_loaded(&bare) {
             let _ = self.unload_runtime_module(&bare);
         }
-        self.runtime_modules.host_modules.insert(
+        self.runtime_modules.command_modules.insert(
             bare.clone(),
-            HostModuleEntry {
-                def,
+            CommandModuleEntry {
+                commands: def.commands,
                 installed: Vec::new(),
             },
         );
@@ -496,27 +519,24 @@ impl Interp {
             packages: Vec::new(),
             requires: Vec::new(),
             autoload: Vec::new(),
-            install: host_module_install,
-            uninstall: Some(host_module_uninstall),
+            install: command_module_install,
+            uninstall: Some(command_module_uninstall),
         });
     }
 
-    /// Remove a module definition (unloading it first if loaded). Host-side
-    /// declarations use this to drop a module and its wrappers.
+    /// Remove a runtime module definition (unloading it first if loaded).
     pub fn unregister_runtime_module(&mut self, name: &str) -> bool {
         let bare = name.trim_start_matches("::").to_string();
         let existed = self.runtime_modules.modules.contains_key(&bare)
-            || self.runtime_modules.has_host_module(&bare);
+            || self.runtime_modules.command_modules.contains_key(&bare);
         if !existed {
             return false;
         }
-        if self.runtime_module_loaded(&bare) {
-            if self.unload_runtime_module(&bare).is_err() {
-                return false;
-            }
+        if self.runtime_module_loaded(&bare) && self.unload_runtime_module(&bare).is_err() {
+            return false;
         }
         self.runtime_modules.modules.remove(&bare);
-        self.runtime_modules.host_modules.remove(&bare);
+        self.runtime_modules.command_modules.remove(&bare);
         true
     }
 
@@ -526,14 +546,14 @@ impl Interp {
         self.runtime_modules.resolve_module_name(arg)
     }
 
-    pub fn host_module_installed_commands(&self, name: &str) -> Vec<String> {
+    pub fn runtime_module_installed_commands(&self, name: &str) -> Vec<String> {
         self.runtime_modules
-            .host_installed(name.trim_start_matches("::"))
+            .command_installed(name.trim_start_matches("::"))
     }
 
-    pub fn host_module_internal_commands(&self, name: &str) -> Vec<String> {
+    pub fn runtime_module_internal_commands(&self, name: &str) -> Vec<String> {
         self.runtime_modules
-            .host_internal_commands(name.trim_start_matches("::"))
+            .command_internal_commands(name.trim_start_matches("::"))
     }
 
     /// Load a registered runtime module on demand. Requirements are checked

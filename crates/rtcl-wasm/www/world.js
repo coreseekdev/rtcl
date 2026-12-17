@@ -825,7 +825,7 @@ export class RtclWorld {
         if (
             !handle ||
             typeof handle.exec !== "function" ||
-            typeof handle.registerHostModule !== "function" ||
+            typeof handle.registerRuntimeModule !== "function" ||
             typeof handle.loadRuntimeModule !== "function"
         ) {
             throw new Error("RtclWorld.create: newHandle did not return an RtclHandle");
@@ -994,7 +994,7 @@ export class RtclWorld {
         // unregister tears down the loaded wrappers and JS callbacks.
         if (slot.commandsLoaded || slot.commands.size > 0) {
             try {
-                this.handle.unregister_module(slot.id);
+                this.handle.unregisterRuntimeModule(slot.id);
             } catch {
                 /* already removed */
             }
@@ -1012,12 +1012,12 @@ export class RtclWorld {
                 return recordsToTcl(fields);
             };
         }
-        this.handle.registerHostModule(slot.id, exports);
+        this.handle.registerRuntimeModule(slot.id, exports);
         try {
             this.handle.loadRuntimeModule(slot.id);
         } catch (e) {
             try {
-                this.handle.unregister_module(slot.id);
+                this.handle.unregisterRuntimeModule(slot.id);
             } catch {
                 /* rollback best-effort */
             }

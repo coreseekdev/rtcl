@@ -44,12 +44,12 @@ use crate::interp::error_code as ec;
 macro_rules! facet_common {
     ($variant:ident, $ty:ty, $contains:ident, $remove:ident, $keys:ident) => {
         #[inline]
-        pub(crate) fn $contains(&self, k: &str) -> bool {
+        pub fn $contains(&self, k: &str) -> bool {
             matches!(self.entries.get(k), Some(CmdEntry::$variant(_)))
         }
 
         #[inline]
-        pub(crate) fn $remove(&mut self, k: &str) -> Option<$ty> {
+        pub fn $remove(&mut self, k: &str) -> Option<$ty> {
             match self.entries.get(k) {
                 Some(CmdEntry::$variant(_)) => match self.entries.remove(k) {
                     Some(CmdEntry::$variant(v)) => Some(v),
@@ -60,7 +60,7 @@ macro_rules! facet_common {
         }
 
         #[inline]
-        pub(crate) fn $keys(&self) -> impl Iterator<Item = &String> {
+        pub fn $keys(&self) -> impl Iterator<Item = &String> {
             self.entries.iter().filter_map(|(k, e)| match e {
                 CmdEntry::$variant(_) => Some(k),
                 _ => None,
@@ -79,7 +79,7 @@ macro_rules! facet_ref_accessors {
         facet_common!($variant, $ty, $contains, $remove, $keys);
 
         #[inline]
-        pub(crate) fn $get(&self, k: &str) -> Option<&$ty> {
+        pub fn $get(&self, k: &str) -> Option<&$ty> {
             match self.entries.get(k) {
                 Some(CmdEntry::$variant(v)) => Some(v),
                 _ => None,
@@ -88,7 +88,7 @@ macro_rules! facet_ref_accessors {
 
         $(
             #[inline]
-            pub(crate) fn $get_mut(&mut self, k: &str) -> Option<&mut $ty> {
+            pub fn $get_mut(&mut self, k: &str) -> Option<&mut $ty> {
                 match self.entries.get_mut(k) {
                     Some(CmdEntry::$variant(v)) => Some(v),
                     _ => None,
@@ -98,7 +98,7 @@ macro_rules! facet_ref_accessors {
 
         /// 整条目替换；回旧载荷。
         #[inline]
-        pub(crate) fn $insert(&mut self, k: impl Into<String>, v: $ty) -> Option<$ty> {
+        pub fn $insert(&mut self, k: impl Into<String>, v: $ty) -> Option<$ty> {
             match self.entries.insert(k.into(), CmdEntry::$variant(v)) {
                 Some(CmdEntry::$variant(old)) => Some(old),
                 _ => None,
@@ -107,7 +107,7 @@ macro_rules! facet_ref_accessors {
 
         $(
             #[inline]
-            pub(crate) fn $iter(&self) -> impl Iterator<Item = (&String, &$ty)> {
+            pub fn $iter(&self) -> impl Iterator<Item = (&String, &$ty)> {
                 self.entries.iter().filter_map(|(k, e)| match e {
                     CmdEntry::$variant(v) => Some((k, v)),
                     _ => None,
@@ -125,7 +125,7 @@ macro_rules! facet_value_accessors {
         facet_common!($variant, $ty, $contains, $remove, $keys);
 
         #[inline]
-        pub(crate) fn $get(&self, k: &str) -> Option<$ty> {
+        pub fn $get(&self, k: &str) -> Option<$ty> {
             match self.entries.get(k) {
                 Some(CmdEntry::$variant(f)) => Some(*f),
                 _ => None,
@@ -133,7 +133,7 @@ macro_rules! facet_value_accessors {
         }
 
         #[inline]
-        pub(crate) fn $insert(&mut self, k: impl Into<String>, v: $ty) -> Option<$ty> {
+        pub fn $insert(&mut self, k: impl Into<String>, v: $ty) -> Option<$ty> {
             match self.entries.insert(k.into(), CmdEntry::$variant(v)) {
                 Some(CmdEntry::$variant(old)) => Some(old),
                 _ => None,
@@ -145,7 +145,7 @@ macro_rules! facet_value_accessors {
 macro_rules! facet_retain {
     ($name:ident, $variant:ident, $ty:ty) => {
         #[inline]
-        pub(crate) fn $name(&mut self, mut f: impl FnMut(&String, &$ty) -> bool) {
+        pub fn $name(&mut self, mut f: impl FnMut(&String, &$ty) -> bool) {
             self.entries.retain(|k, e| match e {
                 CmdEntry::$variant(d) => f(k, d),
                 _ => true,
@@ -159,7 +159,7 @@ macro_rules! facet_retain {
 /// Ensemble > Object > Builtin 由「单条目」构造性保证，不再靠多表
 /// 探查序）。
 #[derive(Clone)]
-pub(crate) enum CmdEntry {
+pub enum CmdEntry {
     Proc(Rc<ProcDef>),
     Builtin(CommandFunc),
     Object(CommandFunc),
@@ -171,7 +171,7 @@ pub(crate) enum CmdEntry {
 macro_rules! cmd_entry_as {
     ($(fn $name:ident() -> Option<&$ty:ty> = $variant:ident;)*) => {
         $(
-            pub(crate) fn $name(&self) -> Option<&$ty> {
+            pub fn $name(&self) -> Option<&$ty> {
                 match self {
                     CmdEntry::$variant(v) => Some(v),
                     _ => None,
@@ -192,7 +192,7 @@ impl CmdEntry {
 /// 键 → (命名空间, 尾名)。全表唯一的拆分律（枚举 split 的单源——
 /// `::n1::b` → ("::n1","b")、裸键 "set" → ("::","set")、裸带 :: 的
 /// 相对形 "e1::p" → ("::e1","p")；命令键不存在第四种形）。
-pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
+pub fn split_ns_tail(key: &str) -> (String, String) {
     let trimmed = key.strip_prefix("::").unwrap_or(key);
     match trimmed.rsplit_once("::") {
         Some((ns, tail)) => (format!("::{ns}"), tail.to_string()),
@@ -202,17 +202,17 @@ pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
 
 /// 统一命令表（见模块注）。
 #[derive(Default, Clone)]
-pub(crate) struct CommandTable {
+pub struct CommandTable {
     /// X4 物理合并的单一值表：键 = 注册原形（proc 全局裸键 / 命名
     /// 空间限定键；builtin 裸键为主；object/alias 键恒全限定；
     /// ensemble 限定键——各 facet 的键形契约不变，仅存储合体）。
-    pub(crate) entries: VarMap<CmdEntry>,
+    pub entries: VarMap<CmdEntry>,
     /// 每命名空间的 Tcl 力学序表（键 = 尾名）。ns 键与
     /// `namespaces` 表的键形一致（"::" / "::n1"）。
-    pub(crate) order: FxHashedMap<String, TclTableOwned>,
+    pub order: FxHashedMap<String, TclTableOwned>,
     /// 表世代：一切解析结果缓存（cmd_cache / CmdSite token）的老化
     /// 代数——任何解析面突变 +1（与旧 `cmd_generation` 同义迁入）。
-    pub(crate) generation: u64,
+    pub generation: u64,
     /// X10（tclsh INST_CONTINUE_SC/BREAK_SC 律，proc-7.3/Bug 729692）：
     /// 循环控制叶（continue/break/return）曾被**任何**注册面（proc
     /// 定义/rename/import/ensemble 注册——note_insert 单漏斗）重定义
@@ -221,7 +221,7 @@ pub(crate) struct CommandTable {
     /// 不可达）。interp 生命周期闩（tclsh 的 per-unit epoch 同不回
     /// 落——语义超集：其他 ns 无重定义时分派仍解析回内建，仅多一次
     /// 解析路径）。
-    pub(crate) loopctl_redefined: bool,
+    pub loopctl_redefined: bool,
     /// 种子灌毕标记（reseed_order 置位）：其后 note_insert 不再入
     /// 账——注册序账是 boot 期一次性输入面。
     seeded: bool,
@@ -243,14 +243,14 @@ pub(crate) struct CommandTable {
 }
 
 impl CommandTable {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// 引擎内权威活性律：键（或其 `::` 双形变体）在表在席。
     /// 与旧枚举的 live() 过滤同一律（键形按注册原形记账，双形探测
     /// 是账本时代的兼容面——序表时代键仍在表，活性判定不变）。
-    pub(crate) fn is_live(&self, key: &str) -> bool {
+    pub fn is_live(&self, key: &str) -> bool {
         let hit = |k: &str| self.entries.contains_key(k);
         hit(key) || (key.starts_with("::") && hit(&key[2..])) || hit(&format!("::{}", key))
     }
@@ -295,7 +295,7 @@ impl CommandTable {
     /// 身份（`proc`/`import`/`ensemble`/`object`/`privateObject`/`alias`/
     /// `interp`/`zlibStream`/`coroutine`/`native`），供 `info cmdtype`
     /// 直接委托，不再在命令层手拼多表探查链。
-    pub(crate) fn resolve_cmd_type(interp: &super::Interp, name: &str) -> Option<&'static str> {
+    pub fn resolve_cmd_type(interp: &super::Interp, name: &str) -> Option<&'static str> {
         use super::commands::namespace::{
             ens_family_subs, qualify, resolve_command_common, CmdFacet,
         };
@@ -332,13 +332,13 @@ impl CommandTable {
             });
         }
         let fq = qualify(&interp.current_ns_name(), name);
-        crate::interp::object_system::has_virtual_my_owner(interp, &fq).then_some("privateObject")
+        crate::interp::extensions::command_type_fallback(interp, &fq)
     }
     /// 注册漏斗：键新入任一子表后调（旧 note_new_command 的序面）。
     /// 尾名 **摘链 + 桶头重插**——在席保位（尾名不在表 = 纯新插）；
     /// 删后重建 / 跨子表重注册换位（桶头）。与旧账本重放的
     /// dedup-to-last 喂序生成的桶布局逐位一致（单测钉形）。
-    pub(crate) fn note_insert(&mut self, key: &str) {
+    pub fn note_insert(&mut self, key: &str) {
         let (ns, tail) = split_ns_tail(key);
         if !self.seeded {
             self.reg_seq.push(key.to_string());
@@ -352,7 +352,7 @@ impl CommandTable {
     /// 重定义漏斗（`tclBasic.c:Tcl_CreateObjCommand`，ARCH-TODO N4.3）：
     /// 同名 proc 重定义在 Tcl 中先删旧哈希条目再于桶头新建，使被重定义
     /// 命令移至同桶首位（`proc a1; proc ii; proc a1` → `a1` 排 `ii` 前）。
-    pub(crate) fn note_reinsert(&mut self, key: &str) {
+    pub fn note_reinsert(&mut self, key: &str) {
         let (ns, tail) = split_ns_tail(key);
         let table = self.order.entry(ns).or_default();
         table.delete(&tail);
@@ -362,7 +362,7 @@ impl CommandTable {
     /// 注销漏斗：键出子表后调。四表全死（含 `::` 双形变体）才摘链
     /// ——影子残留（proc 覆写 builtin 后 proc 被摘、builtin 仍在）
     /// 期间尾名保持可枚举，与旧枚举的活性过滤逐位同律。
-    pub(crate) fn note_delete(&mut self, key: &str) {
+    pub fn note_delete(&mut self, key: &str) {
         if !self.is_live(key) {
             let (ns, tail) = split_ns_tail(key);
             if let Some(table) = self.order.get_mut(&ns) {
@@ -371,7 +371,7 @@ impl CommandTable {
         }
     }
 
-    pub(crate) fn order_tails(&self, ns: &str) -> Vec<&str> {
+    pub fn order_tails(&self, ns: &str) -> Vec<&str> {
         self.order
             .get(ns)
             .map_or_else(Vec::new, |t| t.iteration_order_keys())
@@ -380,7 +380,7 @@ impl CommandTable {
     /// 种子：按给定键序列**重建**各 ns 序表（fresh 表逐键 insert_find
     /// ——与对同序列做 tcl_order 重放生成的桶布局逐位一致；启动期
     /// 一次性，canonical 名的 tclsh 注册序由此灌入）。
-    pub(crate) fn reseed_order<I: IntoIterator<Item = String>>(&mut self, seq: I) {
+    pub fn reseed_order<I: IntoIterator<Item = String>>(&mut self, seq: I) {
         self.order = FxHashedMap::default();
         self.seed_ns_seq = FxHashedMap::default();
         for key in seq {
@@ -405,7 +405,7 @@ impl CommandTable {
     /// ns 的表：输入 = 种子序列 − 摘除键（**不看活性**——活性过滤在
     /// 插入后由枚举律承担——旧重放的输入也是账本残留序）＋ 种子外
     /// 的现存键（post-seed 注册，当前桶序——boot 窗口该集合恒空）。
-    pub(crate) fn prune_order_replay(&mut self, keys: &[String]) {
+    pub fn prune_order_replay(&mut self, keys: &[String]) {
         let mut affected: FxHashedSet<String> = FxHashedSet::default();
         let mut pruned: FxHashedMap<String, Vec<String>> = FxHashedMap::default();
         for key in keys {
@@ -449,18 +449,18 @@ impl CommandTable {
     short_ret_methods! {
         /// 统一条目读取（facet 分岔单源——旧五表探查链的合并面）。
         #[inline]
-        pub(crate) fn entry_get(&self, k: &str) -> Option<&CmdEntry> { self.entries.get(k) }
+        pub fn entry_get(&self, k: &str) -> Option<&CmdEntry> { self.entries.get(k) }
         #[inline]
-        pub(crate) fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> { self.entries.iter().filter_map(|(_, e)| e.as_proc()) }
+        pub fn proc_values(&self) -> impl Iterator<Item = &Rc<ProcDef>> { self.entries.iter().filter_map(|(_, e)| e.as_proc()) }
         /// 表序枚举：某命名空间的活命令尾名，Tcl 迭代序（桶 0..N 链
         /// 头→尾）。ns 无表 = 空序。命名空间注销面（namespace delete）
         /// 经 note_delete 逐键摘链——序表只剩活键，无账本时代的墓碑。
         /// 注册序账的只读借用（种子序重排的输入面——见 reg_seq 字段注）。
         #[allow(dead_code)]
-        pub(crate) fn registration_sequence(&self) -> &[String] { &self.reg_seq }
+        pub fn registration_sequence(&self) -> &[String] { &self.reg_seq }
         /// 种子灌毕后的账面清空（reseed_order 自带；seed 序重排需先只读
         /// 取账再灌，故单独暴露）。
-        pub(crate) fn drain_registration_sequence(&mut self) -> Vec<String> { std::mem::take(&mut self.reg_seq) }
+        pub fn drain_registration_sequence(&mut self) -> Vec<String> { std::mem::take(&mut self.reg_seq) }
     }
 }
 
@@ -476,7 +476,7 @@ impl Interp {
     /// 随后 tier1 失效 + 世代老化 + 序摘链（note_delete_command——
     /// 键全死含 `::` 双形才摘，序表无墓碑律同旧）。键不在表 = None，
     /// 零副作用。
-    pub(crate) fn cmd_take(&mut self, src_key: &str) -> Option<CmdEntry> {
+    pub fn cmd_take(&mut self, src_key: &str) -> Option<CmdEntry> {
         let entry = self.cmd.entries.remove(src_key)?;
         self.invalidate(InvalidationReason::Tier1LeafRenamed { key: src_key });
         self.invalidate(InvalidationReason::TableMutated);
@@ -498,7 +498,7 @@ impl Interp {
         )
     }
 
-    pub(crate) fn cmd_link(&mut self, dst_key: &str, entry: CmdEntry) -> crate::error::Result<()> {
+    pub fn cmd_link(&mut self, dst_key: &str, entry: CmdEntry) -> crate::error::Result<()> {
         if self.cmd.entries.contains_key(dst_key) {
             return Err(self.cmd_exists_error(dst_key));
         }
@@ -519,7 +519,7 @@ impl Interp {
     /// 连带面（alias 级联 move_alias_origins、oo 状态迁移、zlib 流、
     /// categories/meta 平移、rename/delete trace——需用户敲入名形）
     /// 仍属调用方。
-    pub(crate) fn cmd_mutate(&mut self, src_key: &str, dst_key: &str) -> crate::error::Result<()> {
+    pub fn cmd_mutate(&mut self, src_key: &str, dst_key: &str) -> crate::error::Result<()> {
         let Some(mut entry) = self.cmd.entries.remove(src_key) else {
             return Ok(());
         };
@@ -656,10 +656,8 @@ mod tests {
         let groups = probe_groups![
             ("遮蔽面", "probe_dual_facet_0.tcl"),
             ("rename/import/ensemble 面", "probe_dual_facet_1.tcl"),
-            ("oo 面", "probe_dual_facet_2.tcl"),
             ("coroutine 面", "probe_dual_facet_3.tcl"),
             ("interp hide/expose 面", "probe_dual_facet_4.tcl"),
-            ("proc/object 互相覆盖面", "probe_dual_facet_5.tcl"),
         ];
         let mut failed: Vec<String> = Vec::new();
         for (label, script) in &groups {

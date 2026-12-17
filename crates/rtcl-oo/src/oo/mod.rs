@@ -1,0 +1,1438 @@
+use rtcl_vm::command::CommandFunc;
+use rtcl_vm::error::{Error, ErrorCode, Result};
+use rtcl_vm::interp::commands::list::set_error_code;
+use rtcl_vm::interp::commands::misc;
+use rtcl_vm::interp::commands::namespace::{normalise, qualify};
+use rtcl_vm::interp::{Interp, InvalidationReason, ProcDef};
+use std::rc::Rc;
+use rtcl_vm::value::Value;
+use core::cell::RefCell;
+
+use rtcl_vm::interp::varmap::FxHashedMap as HashMap;
+type FxMapK<K, V> = rtcl_vm::interp::varmap::FxHashedMap<K, V>;
+
+use rtcl_vm::interp::varmap::FxHashedSet as HashSet;
+
+macro_rules! oo_fn_table {
+    ($( $(#[$meta:meta])* $vis:vis $(extern $abi:literal)? fn $name:ident ($($arg:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {
+        $( $(#[$meta])* #[inline] $vis $(extern $abi)? fn $name ($($arg)*) $(-> $ret)? { $($body)* } )*
+    };
+}
+
+oo_fn_table! {
+    pub(super) fn wrong_args(name: impl Into<String>, min: usize, got: usize, usage: impl Into<String>) -> Error { Error::wrong_args_with_usage(name, min, got, usage) }
+}
+#[inline]
+pub(super) fn oo_error(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
+    set_error_code(interp, code);
+    Error::Msg(msg.into())
+}
+
+oo_fn_table! {
+    pub(super) fn strs_value(items: &[String]) -> Value { Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()) }
+    pub(super) fn str_list(items: &[&str]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
+    pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) { oo!(interp).slot_words.insert(key.to_string(), word.to_string()); }
+}
+
+pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
+    let caller_id = oo!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
+    core::mem::replace(&mut oo!(interp).define_caller_ns, Some(caller_id))
+}
+
+pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
+    let prev = interp.current_namespace;
+    let mut new_ns = interp.syms.borrow_mut().intern(ns_name);
+    core::mem::swap(&mut interp.current_namespace, &mut new_ns);
+    prev
+}
+
+pub(super) fn push_unique(list: &mut Vec<String>, name: &str) {
+    if !list.iter().any(|x| x == name) {
+        list.push(name.to_string());
+    }
+}
+
+oo_fn_table! {
+    pub(super) fn canonical_name(k: &str) -> String { if k.starts_with("::") { k.to_string() } else { format!("::{k}") } }
+}
+
+macro_rules! oo_fn_table_g {
+    ($( $(#[$meta:meta])* $vis:vis fn $name:ident [ $($gen:tt)* ] ($($arg:tt)*) -> $ret:ty { $($body:tt)* } )*) => {
+        $( $(#[$meta])* #[inline] $vis fn $name <$($gen)*> ($($arg)*) -> $ret { $($body)* } )*
+    };
+}
+
+macro_rules! oo_rows {
+    ($(($($item:expr),+)),* $(,)?) => { [$(($($item),+)),*] };
+    (flat $($item:expr),+ $(,)?) => { [$($item),+] };
+}
+
+macro_rules! oo_bail {
+    ($interp:expr; $code:expr; $msg:expr $(;)?) => {
+        return Err(oo_error($interp, $code, $msg))
+    };
+    (msg $msg:expr $(;)?) => {
+        return Err(Error::Msg($msg))
+    };
+    (wrong $name:expr; $min:expr; $got:expr; $usage:expr $(;)?) => {
+        return Err(wrong_args($name, $min, $got, $usage))
+    };
+    (invalid $cmd:expr $(;)?) => {
+        return Err(Error::invalid_command($cmd))
+    };
+    (raw $err:expr $(;)?) => {
+        return Err($err)
+    };
+}
+
+macro_rules! oo_match {
+    ($scrut:expr; $($pat:pat $(if $guard:expr)? => $body:expr),* $(,)?) => {
+        match $scrut {
+            $($pat $(if $guard)? => $body,)*
+        }
+    };
+}
+
+macro_rules! oo_reg_oo {
+    ($interp:expr; $($key:expr => $usage:expr, $func:expr);* $(;)?) => {
+        $(reg_oo($interp, $key, $usage, $func);)*
+    };
+}
+
+oo_fn_table! {
+    pub(super) fn current_ns_str(interp: &Interp) -> String { interp.syms.borrow().get(interp.current_namespace).to_string() }
+    pub(super) fn class_delegate(interp: &Interp, class_key: &str) -> Option<u32> { oo!(interp).class_of(class_key).and_then(|c| c.delegate) }
+    pub(super) fn class_delegate_key(interp: &Interp, class_key: &str) -> Option<String> { class_delegate(interp, class_key).map(|id| oo!(interp).name_of(id).to_string()) }
+}
+
+macro_rules! does_not_refer {
+    ($interp:expr, $kind_obj:expr, $typed:expr) => {{
+        let typed: &str = $typed;
+        if $kind_obj {
+            set_error_code($interp, &ec::lookup_object(&rtcl_vm::value::tcl_quote(typed)));
+            Error::Msg(format!("{} does not refer to an object", typed))
+        } else {
+            set_error_code($interp, &ec::lookup_class(&rtcl_vm::value::tcl_quote(typed)));
+            Error::Msg(format!("{} does not refer to a class", typed))
+        }
+    }};
+}
+
+#[inline]
+pub(crate) fn state_ptr(interp: &Interp) -> *mut OoState {
+    let p = interp.module_state_ptr::<OoState>("oo");
+    debug_assert!(!p.is_null(), "TclOO runtime module is not loaded");
+    p
+}
+
+mod defwords;
+mod dispatch;
+mod info;
+mod lifecycle;
+mod model;
+mod resolve;
+
+pub(crate) use dispatch::cleanup_linked_cmds;
+pub(crate) use info::cmd_info_entry;
+pub(crate) use lifecycle::{cmd_namespace_entry, oo_rename};
+pub(crate) use model::{
+    cmd_oo_my_fn, cmd_oo_myclass_fn, materialize_virtual_my, materialize_virtual_myclass,
+    oo_ctx_resume, oo_ctx_suspend, oo_frame_keys, oo_frame_keys_at, oo_method_exit_tag,
+    ActiveMethod, OoState,
+};
+pub(crate) use resolve::method_context_live;
+
+use defwords::*;
+use dispatch::*;
+use info::*;
+use lifecycle::*;
+use model::*;
+use resolve::*;
+
+oo_fn_table! {
+    fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef { MethodDef::builtin(interp, name, true) }
+    pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool { oo!(interp).obj_contains(key) }
+    fn method_body_name(interp: &Interp, def: MethodDef) -> String { oo!(interp).name_of(def.body).to_string() }
+    pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> { resolve::resolve_object_key(interp, typed).map(|s| s.to_string()) }
+    pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> { info::resolve_class_arg(interp, typed) }
+    pub(crate) fn bytecode_class_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> { info::class_method_def(interp, key, meth).map(|d| method_body_name(interp, d)) }
+}
+
+pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -> Option<String> {
+    let def = oo!(interp).obj_get(key)
+        .and_then(|o| {
+            o.methods()
+                .iter()
+                .find(|(n, _)| n == meth)
+                .map(|(_, d)| d.clone())
+        })
+        .or_else(|| info::class_method_def(interp, key, meth));
+    def.map(|d| method_body_name(interp, d))
+}
+
+pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
+    let cp = oo!(interp).class_of(key)?;
+    let m = if ctor {
+        cp.constructor.as_ref()
+    } else {
+        cp.destructor.as_ref()
+    }?;
+    Some(oo!(interp).name_of(m.body).to_string())
+}
+
+fn reg_obj(interp: &mut Interp, key: &str, func: CommandFunc) {
+    let key = key.to_string();
+    if interp.cmd.object_insert(key.clone(), func).is_none() {
+        interp.note_new_command(&key);
+    }
+    interp.invalidate(InvalidationReason::TableMutated);
+}
+
+fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc) {
+    let key = key.to_string();
+    if interp.cmd.builtin_insert(key.clone(), func).is_none() {
+        interp.note_new_command(&key);
+    }
+    interp
+        .command_categories
+        .insert(key.clone(), rtcl_vm::command::CommandCategory::Extension);
+    interp.command_meta.insert(
+        key,
+        rtcl_vm::command::CommandMeta {
+            usage,
+            help: "TclOO command",
+            split: None,
+        },
+    );
+    interp.invalidate(InvalidationReason::TableMutated);
+}
+
+fn register_boot_class(
+    interp: &mut Interp,
+    base: usize,
+    offset: usize,
+    key: &str,
+    part: ClassPart,
+) {
+    let ns_str = format!("::oo::Obj{}", base + offset);
+    let (ns, kid, class) = (
+        oo!(interp).intern_name(&ns_str),
+        oo!(interp).intern_name(key),
+        oo!(interp).intern_name("::oo::class"),
+    );
+    oo!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
+    oo!(interp).creation_order.push(kid);
+    oo!(interp).record_ns_insert(&ns_str);
+    oo!(interp).ns_to_owner.insert(ns, kid);
+}
+
+const DEFINE_WORDS: &str = "classmethod constructor definitionnamespace deletemethod destructor export forward initialise initialize method private renamemethod self unexport filter mixin superclass variable";
+const DEFINE_SLOTS: &str = "mixin superclass variable filter";
+const OBJDEFINE_WORDS: &str = "class deletemethod export forward method private renamemethod self unexport filter mixin variable";
+const OBJDEFINE_SLOTS: &str = "filter variable mixin";
+const INFOCLASS_ORDER: &str = "instances mixins subclasses variables definition filters methodtype call forward superclasses constructor destructor methods properties definitionnamespace";
+const INFOOBJECT_ORDER: &str = "mixins definition filters variables methodtype call forward isa namespace methods vars class creationid properties";
+
+pub(crate) fn init(interp: &mut Interp) {
+    interp.ensure_ns_path("::oo");
+    if let Some(info) = interp.ns.namespaces.get_mut("::oo") {
+        info.export_patterns = vec!["[a-z]*".to_string()];
+    }
+    let base = oo!(interp).cur_obj_id();
+    let boot_ns = |offset: usize| format!("::oo::Obj{}", base + offset);
+    for ns in oo_rows! { flat
+        boot_ns(7), boot_ns(6), "::oo::define".to_string(), boot_ns(10), "::oo::Helpers".to_string(),
+        boot_ns(9), boot_ns(2), "::oo::InfoObject".to_string(), "::oo::InfoClass".to_string(), boot_ns(5),
+        boot_ns(1), boot_ns(3), boot_ns(8), "::oo::objdefine".to_string(), boot_ns(4),
+    } {
+        interp.ensure_ns_path(&ns);
+    }
+
+    let _metaclass_id = oo!(interp).intern_name("::oo::class");
+    let root = ClassPart {
+        defns_instance: Some("::oo::objdefine".to_string()),
+        methods: builtin_methods(
+            interp,
+            &oo_rows! {
+                ("<cloned>", false), ("destroy", true), ("eval", false),
+                ("unknown", false), ("variable", false), ("varname", false),
+            },
+        ),
+        ..Default::default()
+    };
+    register_boot_class(interp, base, 1, "::oo::object", root);
+
+    let metaclass = ClassPart {
+        superclasses: vec!["::oo::object".to_string()],
+        defns_class: Some("::oo::define".to_string()),
+        methods: builtin_methods(
+            interp,
+            &oo_rows! {
+                ("<cloned>", false), ("create", true), ("new", true), ("createWithNamespace", false),
+            },
+        ),
+        ..Default::default()
+    };
+    register_boot_class(interp, base, 2, "::oo::class", metaclass);
+
+    let slot_methods = oo_rows! {
+        ("Get", MethodDef::slot(interp, "Get", false)), ("Resolve", MethodDef::slot(interp, "Resolve", false)),
+        ("Set", MethodDef::slot(interp, "Set", false)), ("-append", MethodDef::slot(interp, "-append", true)),
+        ("-appendifnew", MethodDef::slot(interp, "-appendifnew", true)), ("-clear", MethodDef::slot(interp, "-clear", true)),
+        ("-prepend", MethodDef::slot(interp, "-prepend", true)), ("-remove", MethodDef::slot(interp, "-remove", true)),
+        ("-set", MethodDef::slot(interp, "-set", true)), ("unknown", MethodDef::slot(interp, "unknown", false)),
+        ("--default-operation", MethodDef::slot_forward(interp, "-append")),
+    }
+    .into_iter()
+    .map(|(n, d)| (n.to_string(), d))
+    .collect();
+    register_boot_class(
+        interp,
+        base,
+        3,
+        "::oo::Slot",
+        ClassPart {
+            superclasses: vec!["::oo::object".to_string()],
+            methods: slot_methods,
+            hidden: vec!["destroy".to_string()],
+            ..Default::default()
+        },
+    );
+
+    let slots = oo_rows! {
+        ("::oo::define::filter", 4, "filter", false),
+        ("::oo::define::mixin", 5, "mixin", true),
+        ("::oo::define::superclass", 6, "superclass", true),
+        ("::oo::define::variable", 7, "variable", false),
+        ("::oo::objdefine::filter", 8, "filter", false),
+        ("::oo::objdefine::mixin", 9, "mixin", true),
+        ("::oo::objdefine::variable", 10, "variable", false),
+        ("::oo::configuresupport::readableproperties", 11, "readableproperties", false),
+        ("::oo::configuresupport::writableproperties", 12, "writableproperties", false),
+        ("::oo::configuresupport::objreadableproperties", 13, "objreadableproperties", false),
+        ("::oo::configuresupport::objwritableproperties", 14, "objwritableproperties", false),
+    };
+    interp.ensure_ns_path("::oo::configuresupport");
+    let slot_class_id = oo!(interp).intern_name("::oo::Slot");
+    for &(key, offset, word, resolver) in &slots {
+        let ns_str = boot_ns(offset);
+        let nid = oo!(interp).intern_name(&ns_str);
+        let kid = oo!(interp).intern_name(key);
+        let mut obj = OoObject::new(nid, base + offset, slot_class_id);
+        let mut methods = vec![
+            (
+                "Get".to_string(),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_GETTER),
+            ),
+            (
+                "Set".to_string(),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_SETTER),
+            ),
+        ];
+        if resolver {
+            methods.push((
+                "Resolve".to_string(),
+                MethodDef::slot_accessor(interp, kid, word, SLOT_RESOLVER),
+            ));
+            methods.push((
+                "--default-operation".to_string(),
+                MethodDef::slot_forward(interp, "-set"),
+            ));
+        }
+        obj.extra_mut().methods = methods;
+        oo!(interp).obj_insert(key, obj);
+        oo!(interp).ns_to_owner.insert(nid, kid);
+        oo!(interp).creation_order.push(kid);
+        oo!(interp).record_ns_insert(&ns_str);
+        map_slot_word(interp, key, word);
+    }
+
+    for &(key, _, _, _) in &slots[7..] {
+        reg_obj(interp, key, cmd_oo_slot);
+    }
+
+    interp.global_insert("oo::version".to_string(), Value::from_str("1.3"));
+    interp.global_insert("oo::patchlevel".to_string(), Value::from_str("1.3.1"));
+
+    oo_reg_oo! {
+        interp;
+        "::oo::UnknownDefinition" => "?arg ...?", cmd_oo_unknown_definition;
+    }
+    for ns in ["::oo::define", "::oo::objdefine"] {
+        interp
+            .ns
+            .ns_unknown
+            .insert(ns.to_string(), "::oo::UnknownDefinition".to_string());
+    }
+    reg_obj(interp, "::oo::class", cmd_oo_object);
+    oo_reg_oo! {
+        interp;
+        "::oo::objdefine" => "objectName arg ?arg ...?", cmd_oo_objdefine;
+        "::oo::InfoClass" => "subcommand ?arg ...?", cmd_oo_infoclass;
+    }
+    reg_obj(interp, "::oo::Slot", cmd_oo_object);
+    reg_obj(interp, "::oo::object", cmd_oo_object);
+    oo_reg_oo! {
+        interp;
+        "::oo::define" => "className arg ?arg ...?", cmd_oo_define;
+        "::oo::copy" => "sourceName ?targetName? ?targetNamespace?", cmd_oo_copy;
+        "::oo::InfoObject" => "subcommand ?arg ...?", cmd_oo_infoobject;
+        "::oo::DelegateName" => "class", cmd_oo_delegate_name;
+        "::tcl::oo::def" => "word ?arg ...?", cmd_oo_def;
+    }
+
+    init_define_words(interp, "::oo::define", DEFINE_WORDS, DEFINE_SLOTS);
+    init_define_words(interp, "::oo::objdefine", OBJDEFINE_WORDS, OBJDEFINE_SLOTS);
+
+    oo_reg_oo! {
+        interp;
+        "::oo::Helpers::nextto" => "className ?arg ...?", cmd_oo_nextto;
+        "::oo::Helpers::callback" => "cmd ?arg ...?", cmd_oo_callback;
+        "::oo::Helpers::mymethod" => "name ?arg ...?", cmd_oo_mymethod;
+        "::oo::Helpers::link" => "?name...?", cmd_oo_link;
+        "::oo::Helpers::self" => "subcommand ?arg ...?", cmd_oo_self;
+        "::oo::Helpers::next" => "?arg ...?", cmd_oo_next;
+        "::oo::Helpers::classvariable" => "variableName ?arg ...?", cmd_oo_classvariable;
+    }
+
+    init_info_words(
+        interp,
+        "::oo::InfoClass",
+        INFOCLASS_ORDER,
+        cmd_oo_infoclass_sub,
+    );
+    init_info_words(
+        interp,
+        "::oo::InfoObject",
+        INFOOBJECT_ORDER,
+        cmd_oo_infoobject_sub,
+    );
+
+    for (key, offset, superclass) in oo_rows! {
+        ("::oo::singleton", 15, "::oo::class"),
+        ("::oo::SingletonInstance", 16, "::oo::object"),
+        ("::oo::abstract", 17, "::oo::class"),
+        ("::oo::configuresupport::configurable", 18, "::oo::object"),
+        ("::oo::configurable", 19, "::oo::class"),
+    } {
+        let mut cls_part = ClassPart {
+            superclasses: vec![superclass.to_string()],
+            ..Default::default()
+        };
+        if key == "::oo::singleton" {
+            cls_part
+                .methods
+                .push(("new".to_string(), builtin_method(interp, "new")));
+            cls_part
+                .hidden
+                .extend(["create", "createWithNamespace"].map(str::to_string));
+        } else if key == "::oo::SingletonInstance" {
+            cls_part.methods.push((
+                "<cloned>".to_string(),
+                MethodDef::unexported(interp, MethodKind::Builtin("singleton_cloned")),
+            ));
+            cls_part.methods.push((
+                "destroy".to_string(),
+                builtin_method(interp, "singleton_destroy"),
+            ));
+        }
+        register_boot_class(interp, base, offset, key, cls_part);
+        reg_obj(interp, key, cmd_oo_object);
+    }
+
+    oo!(interp).ns_counter.set(base + 19);
+}
+
+oo_fn_table! {
+    fn builtin_methods(interp: &Interp, rows: &[(&'static str, bool)]) -> Vec<(String, MethodDef)> { rows.iter().map(|&(name, exported)| (name.to_string(), MethodDef::builtin(interp, name, exported))).collect() }
+}
+
+fn init_info_words(interp: &mut Interp, prefix: &str, order: &str, func: CommandFunc) {
+    for word in order.split_whitespace() {
+        // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+        let key = format!("{prefix}::{word}");
+        reg_oo(interp, &key, "?arg ...?", func);
+        map_slot_word(interp, &key, word);
+    }
+}
+
+fn init_define_words(interp: &mut Interp, ns: &str, words: &str, slots: &str) {
+    for word in words.split_whitespace().chain(["property"]) {
+        let key = format!("{ns}::{word}");
+        if slots.split_whitespace().any(|s| s == word) {
+            reg_obj(interp, &key, cmd_oo_slot);
+        } else {
+            register_define_word(interp, &key, word);
+        }
+    }
+    // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
+    oo!(interp).oo_hidden_ns_cmds
+        .insert(format!("{ns}::property"));
+}
+
+fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
+    reg_oo(interp, key, "?arg ...?", cmd_oo_define_word);
+    map_slot_word(interp, key, word);
+}
+
+// ── tests ──────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::{is_oo_cmd_key, OoState};
+    use rtcl_vm::interp::Interp;
+
+    const CASES: &str = include_str!("../data/oo_cases.txt");
+
+    fn new_interp() -> Interp {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).expect("install oo module");
+        interp
+    }
+
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(o) => {
+                    out.push('\\');
+                    out.push(o);
+                }
+                None => out.push('\\'),
+            }
+        }
+        out
+    }
+
+    fn run_cases(data: &str, tag: &str) {
+        let mut interp = Interp::new();
+        for line in data.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.splitn(4, '\t');
+            if parts.next() != Some(tag) {
+                continue;
+            }
+            let op = parts.next().unwrap();
+            let script = unescape(parts.next().unwrap());
+            let want = unescape(parts.next().unwrap_or(""));
+            match op {
+                "e" | "r" | "x" | "n" | "c" | "m" | "q" | "i" | "ip" => {
+                    interp = new_interp();
+                    if matches!(op, "i" | "ip") {
+                        let _ = interp.eval("namespace import ::rtcl::*; namespace import ::rtcl::*");
+                    }
+                }
+                _ => {}
+            }
+            match op {
+                "e" | "s" | "i" => assert_eq!(
+                    interp.eval(&script).unwrap().as_str(),
+                    want,
+                    "case: {script}"
+                ),
+                "p" | "q" | "ip" => {
+                    let _ = interp.eval(&script).unwrap();
+                }
+                "r" | "E" => assert_eq!(
+                    interp.eval(&script).unwrap_err().to_string(),
+                    want,
+                    "case: {script}"
+                ),
+                "x" | "X" => assert!(interp.eval(&script).is_err(), "case: {script}"),
+                "n" => assert!(
+                    !interp.eval(&script).unwrap().as_str().is_empty(),
+                    "case: {script}"
+                ),
+                "c" => assert!(
+                    interp.eval(&script).unwrap().as_str().contains(&want),
+                    "case: {script}"
+                ),
+                "m" => {
+                    let e = interp.eval(&script).unwrap_err().to_string();
+                    assert!(e.contains(&want), "case: {script}: {e}");
+                }
+                other => panic!("bad case op {other}"),
+            }
+        }
+    }
+
+    macro_rules! case_tests {
+        ($data:expr, $( $(#[$m:meta])* $name:ident => $tag:literal ),* $(,)?) => {
+            $( $(#[$m])* #[test] fn $name() { run_cases($data, $tag); } )*
+        };
+    }
+
+    case_tests!(CASES,
+        test_oo_object_create_destroy => "test_oo_object_create_destroy",
+        test_oo_9_1_bootstrap_objects => "test_oo_9_1_bootstrap_objects",
+        test_oo_9_1_classvariable => "test_oo_9_1_classvariable", test_oo_9_1_properties => "test_oo_9_1_properties",
+        test_oo_class_methods_and_inheritance => "test_oo_class_methods_and_inheritance",
+        test_oo_inheritance_and_mixin => "test_oo_inheritance_and_mixin",
+        test_oo_next_and_self => "test_oo_next_and_self",
+        test_oo_copy_and_destroy_cascade => "test_oo_copy_and_destroy_cascade",
+        test_oo_variable_linking => "test_oo_variable_linking",
+    );
+
+    #[test]
+    fn test_oo_define_script_frames() {
+        let mut interp = new_interp();
+        let out = interp
+            .eval("catch {oo::define oo::object {error foo}} msg; set errorInfo")
+            .unwrap();
+        let out = out.as_str();
+        assert!(
+            out.contains("(in definition script for class \"::oo::object\" line 1)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("invoked from within\n\"oo::define oo::object {error foo}\""),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn module_install_loads_via_runtime_registry_and_unloads() {
+        let mut interp = Interp::new();
+        assert!(!interp.runtime_module_loaded("oo"));
+        crate::register(&mut interp);
+        assert!(interp.load_runtime_module("oo").unwrap());
+        assert!(interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp.eval("package require TclOO").unwrap().as_str(),
+            "1.3.1"
+        );
+        assert_eq!(
+            interp.eval("set o [oo::object new]; info object creationid $o").unwrap().as_str(),
+            "20"
+        );
+        assert!(interp.load_runtime_module("oo").unwrap());
+        assert!(interp.call_dynamic_service("oo.info", &[]).is_ok());
+    }
+
+    #[test]
+    fn package_require_autoloads_registered_module() {
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        assert_eq!(
+            interp.eval("package require TclOO").unwrap().as_str(),
+            "1.3.1"
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+        let amb = interp.eval("info com").unwrap_err().to_string();
+        assert!(amb.contains("class") && amb.contains("object"), "{amb}");
+    }
+
+    #[test]
+    fn core_invalidation_rows_for_oo_behaviour() {
+        for (setup, scenario, want_epoch, want_gen) in [
+            (&[][..], "oo::object create ob1", 0u64, 1u64),
+            (&["rename set set_orig"][..], "oo::object create set", 1, 1),
+            (&["oo::object create ob2"][..], "ob2 destroy", 0, 1),
+        ] {
+            let mut interp = new_interp();
+            for s in setup {
+                interp.eval(s).unwrap();
+            }
+            let e0 = interp.tier1_epoch;
+            let g0 = interp.cmd.generation;
+            interp.eval(scenario).unwrap();
+            assert_eq!(interp.tier1_epoch - e0, want_epoch, "{scenario}");
+            assert_eq!(interp.cmd.generation - g0, want_gen, "{scenario}");
+        }
+    }
+
+    #[test]
+    fn dual_facet_groups_with_oo() {
+        for script in [
+            include_str!("../data/probe_dual_facet_2.tcl"),
+            include_str!("../data/probe_dual_facet_5.tcl"),
+        ] {
+            let mut interp = new_interp();
+            interp.eval(script).expect("oo facet probe");
+            assert!(interp.cmd.entries.keys().all(|k| interp.cmd.is_live(k)));
+            for t in interp.cmd.order_tails("::") {
+                let full = format!("::{t}");
+                assert!(interp.cmd.is_live(&full) || interp.cmd.is_live(t));
+            }
+        }
+    }
+
+    #[test]
+    fn module_unload_removes_extension_hooks_and_state() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        assert!(interp.extension_hooks().namespace_virtual.is_some());
+        assert!(interp.unload_runtime_module("oo").unwrap());
+        assert!(interp.extension_hooks().namespace_virtual.is_none());
+        assert!(interp.module_state::<OoState>("oo").is_none());
+    }
+
+    #[test]
+    fn core_without_oo_module_has_no_oo_surface() {
+        let mut interp = Interp::new();
+        assert!(interp.extension_hooks().is_empty());
+        assert!(interp.loaded_runtime_modules().is_empty());
+        assert!(interp.runtime_module_names().is_empty());
+        assert!(interp.eval("oo::class create X {}").is_err());
+        assert!(interp.eval("info class superclasses ::oo::object").is_err());
+        assert!(interp.eval("package require TclOO").is_err());
+        assert_eq!(
+            interp.eval("namespace exists ::oo").unwrap().as_str(),
+            "0"
+        );
+        assert_eq!(
+            interp.eval("info commands ::oo::*").unwrap().as_str(),
+            ""
+        );
+    }
+
+    #[test]
+    fn module_unload_removes_all_oo_surface_and_reinstalls() {
+        let mut interp = Interp::new();
+        crate::register_and_load(&mut interp).unwrap();
+        interp
+            .eval(
+                "oo::class create Widget { variable n 3; method get {} { return $n } }\
+                 ; set w [Widget new]\
+                 ; namespace eval ::oo { set marker 1 }\
+                 ; package require TclOO",
+            )
+            .unwrap();
+        let wns = interp
+            .eval("info object namespace $w")
+            .unwrap()
+            .as_str()
+            .to_string();
+        interp.eval(&format!("set {}::secret 9", wns)).unwrap();
+        assert!(interp.cmd.object_keys().next().is_some());
+        assert!(interp.cmd.builtin_keys().any(|k| is_oo_cmd_key(k)));
+
+        assert!(interp.unload_runtime_module("oo").unwrap());
+        assert!(!interp.runtime_module_loaded("oo"));
+        assert!(interp.pkg.packages.get("TclOO").is_none());
+        assert!(interp.pkg.packages.get("oo").is_none());
+        assert!(interp.extension_hooks().is_empty());
+        assert!(interp.module_state::<OoState>("oo").is_none());
+        assert!(interp.cmd.object_keys().next().is_none());
+        assert!(interp
+            .cmd
+            .entries
+            .keys()
+            .all(|k| !is_oo_cmd_key(k)));
+        assert_eq!(
+            interp.eval("info commands ::oo::*").unwrap().as_str(),
+            ""
+        );
+        assert_eq!(
+            interp.eval("namespace exists ::oo").unwrap().as_str(),
+            "0"
+        );
+        assert_eq!(
+            interp.eval("info exists ::oo::marker").unwrap().as_str(),
+            "0"
+        );
+        assert_eq!(
+            interp.eval("info exists ::oo::version").unwrap().as_str(),
+            "0"
+        );
+        assert_eq!(
+            interp
+                .eval(&format!("info exists {}::secret", wns))
+                .unwrap()
+                .as_str(),
+            "0"
+        );
+        assert!(interp.eval("Widget new").is_err());
+        let children = interp.eval("namespace children ::").unwrap();
+        let children_s = children.as_str().to_string();
+        assert!(
+            !children_s.split_whitespace().any(|n| n == "::oo"),
+            "children={children_s:?} namespaces={:?} order={:?}",
+            interp.ns.namespaces.keys().collect::<Vec<_>>(),
+            interp.ns.ns_order
+        );
+
+        // `package require` triggers reinstall even after a full unload.
+        assert_eq!(
+            interp.eval("package require TclOO").unwrap().as_str(),
+            "1.3.1"
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp
+                .eval("oo::class create K { method m {} { return ok } }; [K new] m")
+                .unwrap()
+                .as_str(),
+            "ok"
+        );
+
+        // Explicit `load oo` reloads too.
+        assert!(interp.unload_runtime_module("oo").unwrap());
+        interp.eval("load oo").unwrap();
+        assert!(interp.runtime_module_loaded("oo"));
+        assert!(interp.eval("oo::object new").unwrap().as_str().starts_with("::oo::Obj"));
+    }
+
+    #[test]
+    fn package_require_oo_and_autoload_triggers() {
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        assert_eq!(interp.eval("package require oo").unwrap().as_str(), "1.3.1");
+        assert!(interp.runtime_module_loaded("oo"));
+        assert!(!interp
+            .eval("package names")
+            .unwrap()
+            .as_str()
+            .split_whitespace()
+            .any(|n| n == "oo"));
+
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        assert_eq!(
+            interp
+                .eval("info class superclasses ::oo::class")
+                .unwrap()
+                .as_str()
+                .contains("::oo::object"),
+            true
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        assert_eq!(
+            interp
+                .eval("oo::class create Lazy { method m {} { return lazy } }; [Lazy new] m")
+                .unwrap()
+                .as_str(),
+            "lazy"
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+    }
+
+    #[test]
+    fn rtcl_module_command_drives_registry() {
+        let mut interp = Interp::new();
+        crate::register(&mut interp);
+        assert_eq!(
+            interp.eval("::rtcl::module list").unwrap().as_str(),
+            "oo"
+        );
+        assert_eq!(
+            interp.eval("::rtcl::module loaded").unwrap().as_str(),
+            ""
+        );
+        interp.eval("::rtcl::module load oo").unwrap();
+        assert!(interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp.eval("::rtcl::module loaded").unwrap().as_str(),
+            "oo"
+        );
+        assert!(interp
+            .eval("::rtcl::module services")
+            .unwrap()
+            .as_str()
+            .contains("oo.info"));
+        interp.eval("::rtcl::module unload oo").unwrap();
+        assert!(!interp.runtime_module_loaded("oo"));
+        assert!(interp.eval("::rtcl::module bogus").is_err());
+    }
+
+    #[test]
+    fn fork_child_reloads_oo_with_shared_counter() {
+        let mut parent = Interp::new();
+        crate::register_and_load(&mut parent).unwrap();
+        let p_id = parent
+            .eval("oo::class create P { method m {} { return p } }; info object creationid [P new]")
+            .unwrap()
+            .as_str()
+            .to_string();
+        let mut child = Interp::fork_child(&parent);
+        assert!(child.runtime_module_loaded("oo"));
+        assert!(child.extension_hooks().namespace_virtual.is_some());
+        assert!(child.module_state::<OoState>("oo").is_some());
+        assert_eq!(
+            child.eval("info commands ::P").unwrap().as_str(),
+            ""
+        );
+        let c_id = child
+            .eval("oo::class create C { method m {} { return c } }; info object creationid [C new]")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_ne!(p_id, c_id);
+        let p_id2 = parent
+            .eval("info object creationid [P new]")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_ne!(p_id, p_id2);
+        assert_ne!(c_id, p_id2);
+    }
+}
+
+// ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
+
+fn h_namespace_children_override(
+    interp: &Interp,
+    ns: &str,
+    normal: &[String],
+) -> Option<Vec<String>> {
+    if ns == "::oo" {
+        return Some(
+            oo!(interp).oo_ns_table
+                .iteration_order_keys()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
+    }
+    if oo!(interp).ns_has_delegate_child(ns) {
+        let mut v = normal.to_vec();
+        if !v.iter().any(|x| x == " oo ") {
+            v.push(" oo ".to_string());
+        }
+        return Some(
+            rtcl_vm::interp::tclhash::tcl_order(v.iter().map(|s| s.as_str()))
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
+    }
+    None
+}
+
+fn h_local_virtual_command(
+    interp: &Interp,
+    cur_ns: &str,
+    cmd_name: &str,
+) -> Option<rtcl_vm::command::CommandFunc> {
+    if !matches!(
+        cmd_name,
+        "my" | "myclass" | "self" | "next" | "nextto" | "classvariable"
+    ) || !oo!(interp).is_object_ns(cur_ns)
+    {
+        return None;
+    }
+    match cmd_name {
+        "my" => oo!(interp).has_virtual_my(cur_ns).then(|| cmd_oo_my_fn()),
+        "myclass" => Some(cmd_oo_myclass_fn()),
+        "self" => interp.cmd.builtin_get("::oo::Helpers::self"),
+        "next" => interp.cmd.builtin_get("::oo::Helpers::next"),
+        "nextto" => interp.cmd.builtin_get("::oo::Helpers::nextto"),
+        _ => interp.cmd.builtin_get("::oo::Helpers::classvariable"),
+    }
+}
+
+fn h_qualified_virtual_command(
+    interp: &Interp,
+    cmd_name: &str,
+) -> Option<rtcl_vm::command::CommandFunc> {
+    if !(cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass")) {
+        return None;
+    }
+    let norm = if cmd_name.starts_with("::") {
+        normalise(cmd_name)
+    } else {
+        let q = qualify(&interp.current_ns_name(), cmd_name);
+        if oo!(interp).resolve_virtual_my_owner(&q).is_some()
+            || oo!(interp).resolve_virtual_myclass_owner(&q).is_some()
+        {
+            q
+        } else {
+            normalise(&format!("::{}", cmd_name))
+        }
+    };
+    if oo!(interp).resolve_virtual_my_owner(&norm).is_some() {
+        Some(cmd_oo_my_fn())
+    } else if oo!(interp).resolve_virtual_myclass_owner(&norm).is_some() {
+        Some(cmd_oo_myclass_fn())
+    } else {
+        None
+    }
+}
+
+fn h_fallback_command(
+    interp: &Interp,
+    _cur_ns: &str,
+    cmd_name: &str,
+) -> Option<rtcl_vm::command::CommandFunc> {
+    if rtcl_vm::interp::util::has_double_colon(cmd_name)
+        || !matches!(
+            cmd_name,
+            "callback" | "classvariable" | "link" | "mymethod" | "next" | "nextto" | "self"
+        )
+        || !method_context_live(interp)
+    {
+        return None;
+    }
+    let helper = format!("::oo::Helpers::{}", cmd_name);
+    interp.cmd.builtin_get(&helper)
+}
+
+fn h_helper_command_name(interp: &Interp, cur_ns: &str, name: &str) -> Option<String> {
+    if name.contains("::")
+        || !matches!(name, "self" | "next" | "nextto" | "classvariable")
+        || !oo!(interp).is_object_ns(cur_ns)
+    {
+        return None;
+    }
+    let helper = format!("::oo::Helpers::{}", name);
+    (interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper)).then_some(helper)
+}
+
+fn h_command_type_fallback(interp: &Interp, fq: &str) -> Option<&'static str> {
+    oo!(interp).resolve_virtual_my_owner(fq)
+        .is_some()
+        .then_some("privateObject")
+}
+
+fn h_command_usage_fallback(interp: &Interp, name: &str) -> Option<String> {
+    is_object_command_key(interp, name).then(|| "methodName ?arg ...?".to_string())
+}
+fn h_command_help_fallback(interp: &Interp, name: &str) -> Option<String> {
+    is_object_command_key(interp, name).then(|| "Object command".to_string())
+}
+fn h_command_category_fallback(
+    interp: &Interp,
+    name: &str,
+) -> Option<rtcl_vm::command::CommandCategory> {
+    is_object_command_key(interp, name).then_some(rtcl_vm::command::CommandCategory::Extension)
+}
+fn h_command_hidden(interp: &Interp, key: &str) -> bool {
+    oo!(interp).oo_hidden_ns_cmds.contains(key)
+}
+fn h_command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if oo!(interp).has_virtual_my(ns) {
+        out.push("my".to_string());
+    }
+    if oo!(interp).is_object_ns(ns) {
+        out.push("myclass".to_string());
+    }
+    out
+}
+fn h_family_target_override(fam: &str, sub: &str) -> Option<String> {
+    match (fam, sub) {
+        ("info", "object") => Some("::oo::InfoObject".to_string()),
+        ("info", "class") => Some("::oo::InfoClass".to_string()),
+        _ => None,
+    }
+}
+fn h_rename_prepare(interp: &mut Interp, old_name: &str) {
+    materialize_virtual_my(interp, old_name);
+    materialize_virtual_myclass(interp, old_name);
+}
+fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<bool> {
+    let alt = qualify("::", old_key);
+    if oo!(interp).obj_contains(alt.as_str()) {
+        oo_rename(interp, old_key, new_key)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+type RenameAux = (Option<String>, Option<String>);
+fn h_rename_detach_aux(
+    interp: &mut Interp,
+    old_key: &str,
+    alt_key: &str,
+    deleting: bool,
+) -> Option<Box<dyn std::any::Any>> {
+    let my_owner = oo!(interp).my_commands
+        .remove(old_key)
+        .or_else(|| oo!(interp).my_commands.remove(alt_key));
+    let myclass_owner = oo!(interp).myclass_commands
+        .remove(old_key)
+        .or_else(|| oo!(interp).myclass_commands.remove(alt_key));
+    if my_owner.is_some() || myclass_owner.is_some() {
+        oo!(interp).has_renamed_my = true;
+    }
+    if deleting {
+        if let Some(owner) = &my_owner {
+            cleanup_linked_cmds(interp, owner);
+        }
+        None
+    } else if my_owner.is_some() || myclass_owner.is_some() {
+        Some(Box::new((my_owner, myclass_owner)))
+    } else {
+        None
+    }
+}
+fn h_rename_attach_aux(
+    interp: &mut Interp,
+    canon_new: &str,
+    aux: Option<Box<dyn std::any::Any>>,
+) {
+    let Some(aux) = aux else { return };
+    let Ok(aux) = aux.downcast::<RenameAux>() else {
+        return;
+    };
+    let (my_owner, myclass_owner) = *aux;
+    if let Some(owner) = my_owner {
+        oo!(interp).my_commands.insert(canon_new.to_string(), owner);
+    }
+    if let Some(owner) = myclass_owner {
+        oo!(interp).myclass_commands
+            .insert(canon_new.to_string(), owner);
+    }
+}
+fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
+    if oo!(interp).obj_contains(qualified) {
+        oo_rename(interp, qualified, "")?;
+    }
+    Ok(())
+}
+fn h_frame_metadata(
+    interp: &Interp,
+    frame_idx: Option<usize>,
+) -> Option<(String, &'static str, String)> {
+    match frame_idx {
+        None => oo_frame_keys(interp),
+        Some(idx) => oo_frame_keys_at(interp, idx),
+    }
+}
+fn h_error_frame_label(interp: &Interp) -> Option<String> {
+    oo_method_exit_tag(interp)
+}
+fn h_define_body_active(interp: &Interp, frame_len: usize) -> bool {
+    !oo!(interp).define_frame_depths.is_empty()
+        && oo!(interp).define_frame_depths.last() == Some(&frame_len)
+}
+fn h_define_prefix_active(interp: &Interp) -> bool {
+    oo!(interp).define_cmd_prefix.is_some()
+}
+fn h_suspended_busy(interp: &Interp) -> bool {
+    oo!(interp).prop_cfg_busy
+}
+fn h_next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
+    oo!(interp).active
+        .last()
+        .map(|a| a.frame_depth == frame_depth)
+        .unwrap_or(false)
+}
+fn h_prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
+    oo!(interp).name_of(ns_id).to_string()
+}
+fn h_bytecode_resolve_type(
+    interp: &mut Interp,
+    typed: &str,
+    on_object: bool,
+) -> Result<String> {
+    if on_object {
+        bytecode_lookup_object(interp, typed)
+            .ok_or_else(|| Error::Msg(format!("{typed} does not refer to an object")))
+    } else {
+        bytecode_lookup_class(interp, typed)
+    }
+}
+fn h_bytecode_member_body(
+    interp: &Interp,
+    key: &str,
+    meth: &str,
+    on_object: bool,
+) -> Option<String> {
+    if on_object {
+        bytecode_obj_method_body(interp, key, meth)
+    } else {
+        bytecode_class_method_body(interp, key, meth)
+    }
+}
+fn h_bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
+    bytecode_ctor_dtor_body(interp, key, ctor)
+}
+fn h_info_subcommands(_interp: &Interp) -> Vec<&'static str> {
+    vec!["object", "class"]
+}
+fn h_info_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "object" | "o" | "ob" | "obj" | "obje" | "objec" | "class" => {
+                return Some(cmd_info_entry(interp, args));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
+    Some(cmd_namespace_entry(interp, args))
+}
+fn h_coro_take(interp: &mut Interp) -> Option<Box<dyn std::any::Any>> {
+    Some(Box::new(std::mem::take(&mut oo!(interp).active)))
+}
+fn h_coro_restore(interp: &mut Interp, state: Option<Box<dyn std::any::Any>>) {
+    if let Some(b) = state {
+        if let Ok(v) = b.downcast::<Vec<ActiveMethod>>() {
+            oo!(interp).active = *v;
+        }
+    }
+}
+fn h_coro_suspend(
+    interp: &mut Interp,
+    frames_base: usize,
+) -> Option<Box<dyn std::any::Any>> {
+    Some(Box::new(oo_ctx_suspend(interp, frames_base)))
+}
+fn h_coro_resume(
+    interp: &mut Interp,
+    frames_base: usize,
+    state: Option<Box<dyn std::any::Any>>,
+) {
+    if let Some(b) = state {
+        if let Ok(v) = b.downcast::<Vec<ActiveMethod>>() {
+            oo_ctx_resume(interp, frames_base, *v);
+        }
+    }
+}
+
+pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
+    rtcl_vm::interp::extensions::ExtensionHooks {
+        namespace_virtual: Some(|i, ns| oo!(i).is_object_ns(ns)),
+        namespace_alias_parent: Some(|i, ns| oo!(i).is_delegate_parent_ns(ns)),
+        namespace_alias_child: Some(|i, ns| oo!(i).ns_has_delegate_child(ns)),
+        namespace_inserted: Some(|i, ns| oo!(i).record_ns_insert(ns)),
+        namespace_deleted: Some(|i, ns| oo!(i).record_ns_delete(ns)),
+        namespace_children_override: Some(h_namespace_children_override),
+        local_virtual_command: Some(h_local_virtual_command),
+        qualified_virtual_command: Some(h_qualified_virtual_command),
+        fallback_command: Some(h_fallback_command),
+        helper_command_name: Some(h_helper_command_name),
+        command_type_fallback: Some(h_command_type_fallback),
+        command_usage_fallback: Some(h_command_usage_fallback),
+        command_help_fallback: Some(h_command_help_fallback),
+        command_category_fallback: Some(h_command_category_fallback),
+        command_hidden: Some(h_command_hidden),
+        command_name_augment: Some(h_command_name_augment),
+        family_target_override: Some(h_family_target_override),
+        rename_prepare: Some(h_rename_prepare),
+        rename_claim: Some(h_rename_claim),
+        rename_detach_aux: Some(h_rename_detach_aux),
+        rename_attach_aux: Some(h_rename_attach_aux),
+        command_replaced: Some(h_command_replaced),
+        frame_metadata: Some(h_frame_metadata),
+        error_frame_label: Some(h_error_frame_label),
+        define_body_active: Some(h_define_body_active),
+        define_prefix_active: Some(h_define_prefix_active),
+        suspended_busy: Some(h_suspended_busy),
+        next_frame_active: Some(h_next_frame_active),
+        prelink_ns_name: Some(h_prelink_ns_name),
+        bytecode_resolve_type: Some(h_bytecode_resolve_type),
+        bytecode_member_body: Some(h_bytecode_member_body),
+        bytecode_ctor_dtor_body: Some(h_bytecode_ctor_dtor_body),
+        info_entry: Some(h_info_entry),
+        info_subcommands: Some(h_info_subcommands),
+        namespace_entry: Some(h_namespace_entry),
+        coro_take: Some(h_coro_take),
+        coro_restore: Some(h_coro_restore),
+        coro_suspend: Some(h_coro_suspend),
+        coro_resume: Some(h_coro_resume),
+    }
+}
+
+
+/// Install TclOO state, commands, namespaces and extension hooks.
+pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
+    if interp.module_state::<OoState>("oo").is_some() {
+        return Ok(());
+    }
+    let counter = interp.shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || {
+        std::cell::Cell::new(0)
+    });
+    interp.set_module_state("oo", OoState::new_with_counter(counter));
+    // Hooks must be live during init so boot subnamespaces (::oo::define,
+    // ::oo::Helpers, ...) are recorded in the ::oo child table.
+    interp.install_extension_hooks(extension_hooks());
+    init(interp);
+    for name in ["TclOO", "tcl::oo"] {
+        interp.pkg.packages.insert(name.to_string(), "1.3.1".to_string());
+        interp.pkg.packages_ifneeded.entry(name.to_string()).or_default().push((
+            "1.3.1".to_string(),
+            "# Already present, OK?".to_string(),
+            None,
+        ));
+    }
+    // `package require oo` is a non-enumerated alias trigger for the module
+    // (oracle `package names` stays TclOO/tcl::oo only).
+    interp
+        .pkg
+        .package_aliases
+        .insert("oo".to_string(), "TclOO".to_string());
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "oo.info".to_string(),
+            abi_version: 1,
+            capabilities: vec!["module".to_string(), "version".to_string()],
+        },
+        std::rc::Rc::new(|_interp, _args| {
+            Ok(Value::from_list(&[
+                Value::from_str("TclOO"),
+                Value::from_str("1.3.1"),
+            ]))
+        }),
+    );
+    Ok(())
+}
+
+fn is_oo_cmd_key(key: &str) -> bool {
+    let trimmed = key.trim_start_matches("::");
+    trimmed == "oo"
+        || trimmed.starts_with("oo::")
+        || trimmed == "tcl::oo"
+        || trimmed.starts_with("tcl::oo::")
+}
+
+fn is_oo_namespace(ns: &str) -> bool {
+    ns == "::oo"
+        || ns.starts_with("::oo::")
+        || ns == "::tcl::oo"
+        || ns.starts_with("::tcl::oo::")
+}
+
+/// Unload TclOO completely: commands, namespaces, variables, packages,
+/// dynamic services, hooks (removed by the runtime loader from this
+/// module's hook set) and module-owned state.
+pub(crate) fn uninstall(interp: &mut Interp) {
+    use std::collections::BTreeSet;
+
+    // 1. Remove method-link aliases owned by active/current objects.
+    let owners: Vec<String> = oo!(interp).linked_cmds.keys().cloned().collect();
+    for owner in owners {
+        cleanup_linked_cmds(interp, &owner);
+    }
+
+    // 2. Collect every command entry owned by the OO module:
+    //    - all Object-facet commands (TclOO objects/classes/boot classes),
+    //    - builtins under ::oo:: / ::tcl::oo:: (define/info word tables),
+    //    - materialized virtual `my`/`myclass` commands,
+    //    - aliases whose key or origin points into the OO command tree.
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    let mut alias_keys: BTreeSet<String> = BTreeSet::new();
+    for k in interp.cmd.object_keys() {
+        keys.insert(k.clone());
+    }
+    for k in interp.cmd.builtin_keys() {
+        if is_oo_cmd_key(k) {
+            keys.insert(k.clone());
+        }
+    }
+    for k in interp.cmd.proc_keys() {
+        if is_oo_cmd_key(k) {
+            keys.insert(k.clone());
+        }
+    }
+    for k in interp.cmd.ensemble_keys() {
+        if is_oo_cmd_key(k) {
+            keys.insert(k.clone());
+        }
+    }
+    let aliases: Vec<(String, String)> = interp
+        .cmd
+        .alias_iter()
+        .map(|(a, o)| (a.clone(), o.clone()))
+        .collect();
+    for (a, o) in aliases {
+        if is_oo_cmd_key(&a) || is_oo_cmd_key(&o) {
+            keys.insert(a.clone());
+            alias_keys.insert(a);
+        }
+    }
+    {
+        let state = oo!(interp);
+        for k in state.my_commands.keys() {
+            keys.insert(k.clone());
+        }
+        for k in state.myclass_commands.keys() {
+            keys.insert(k.clone());
+        }
+        for k in state.oo_hidden_ns_cmds.iter() {
+            keys.insert(k.clone());
+        }
+    }
+    let dead_aliases: Vec<String> = interp
+        .aliases
+        .iter()
+        .filter(|(k, info)| is_oo_cmd_key(k) || is_oo_cmd_key(&info.target))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &dead_aliases {
+        alias_keys.insert(k.clone());
+        keys.insert(k.clone());
+    }
+    for k in &keys {
+        let _ = interp.cmd_mutate(k, "");
+        interp.command_categories.remove(k);
+        interp.command_meta.remove(k);
+        if alias_keys.contains(k) {
+            interp.aliases.remove(k);
+        }
+    }
+    if !alias_keys.is_empty() {
+        interp
+            .sub
+            .alias_tokens
+            .retain(|_, target| !alias_keys.contains(target) && !keys.contains(target));
+    }
+
+    // 3. Drop all ::oo::* namespaces and any metadata/path entries that
+    //    point at them.  TclOO creates all object namespaces beneath ::oo.
+    let ns_keys: Vec<String> = interp
+        .ns
+        .namespaces
+        .keys()
+        .filter(|k| is_oo_namespace(k))
+        .cloned()
+        .collect();
+    for ns in &ns_keys {
+        interp.bump_ns_epoch(ns);
+        interp.ns.namespaces.remove(ns);
+        interp.ns.ns_dying.remove(ns);
+        interp.ns.ns_deferred_delete.retain(|n| n != ns);
+        interp.ns.ns_deferred_inside.remove(ns);
+        interp.ns.ns_unknown.remove(ns);
+        interp.ns.ns_command_path.remove(ns);
+        interp.ns.ns_epochs.remove(ns);
+        interp.cmd.order.remove(ns);
+    }
+    interp.ns.ns_order.retain(|n| !is_oo_namespace(n));
+    interp.ns.ns_unknown.retain(|k, _| !is_oo_namespace(k));
+    interp.ns.ns_command_path.retain(|k, _| !is_oo_namespace(k));
+    for path in interp.ns.ns_command_path.values_mut() {
+        path.retain(|n| !is_oo_namespace(n));
+    }
+    interp.ns.ns_eval_keep.retain(|k| {
+        let ns = k.split("::").next().unwrap_or("");
+        !(ns == "oo" || ns.starts_with("oo::"))
+    });
+
+    // 4. Remove global variables in ::oo::* (oo::version/patchlevel and
+    //    all object-namespace variables).
+    interp.global_purge_prefix("oo::");
+    interp.global_purge_prefix("::oo::");
+
+    // 5. Package entries, dynamic service, and module state.
+    interp.unregister_dynamic_service("oo.info");
+    for name in ["TclOO", "tcl::oo"] {
+        if interp.pkg.packages.get(name).map(String::as_str) == Some("1.3.1") {
+            interp.pkg.packages.remove(name);
+        }
+        interp.pkg.packages_ifneeded.remove(name);
+    }
+    interp.pkg.package_aliases.remove("oo");
+    let _ = interp.take_module_state::<OoState>("oo");
+
+    interp.invalidate(InvalidationReason::TableMutated);
+    interp.invalidate(InvalidationReason::Sweep);
+    interp.clear_compile_caches();
+}

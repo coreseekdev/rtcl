@@ -78,7 +78,7 @@ fn flush_io_err(interp: &mut Interp, id: &str, e: &std::io::Error) -> Error {
 /// 全量——这些操作在 tclIO.c 里先 FlushChannel 再动作。stage 空 =
 /// no-op（读侧只读通道常态）。
 #[cfg(feature = "io")]
-pub(crate) fn flush_out_stage_pre(interp: &mut Interp, id: &str) -> Result<()> {
+pub fn flush_out_stage_pre(interp: &mut Interp, id: &str) -> Result<()> {
     let staged = interp
         .channels
         .config(id)
@@ -134,7 +134,7 @@ pub(crate) use super::chan_not_found;
 
 /// Tcl's direction mismatch failure: the channel exists but is not open
 /// for the requested access. No ::errorCode (tclsh leaves it at NONE).
-pub(crate) fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
+pub fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error {
     super::list::set_error_code(interp, ec::NONE);
     Error::runtime(
         format!(
@@ -149,7 +149,7 @@ pub(crate) fn not_opened(interp: &mut Interp, id: &str, reading: bool) -> Error 
 /// Resolve an option/method/subcommand name against `table` using Tcl's
 /// unique-prefix matching (exact matches win). `Err(())` = unknown or
 /// ambiguous.
-pub(crate) fn resolve_prefix(
+pub fn resolve_prefix(
     table: &[&'static str],
     s: &str,
 ) -> std::result::Result<&'static str, ()> {
@@ -2842,7 +2842,7 @@ impl ChannelTransform {
 /// `update`/`vwait` 泵送；回调收**累计**计数（同编码按字节、跨编码按
 /// 字符——与同步返回值同单位）。泵送期间两端 busy。
 #[derive(Debug, Clone)]
-pub(crate) struct ChanCopyJob {
+pub struct ChanCopyJob {
     pub from: String,
     pub to: String,
     /// `-size` 原值（负数 = 无限）。
@@ -2966,7 +2966,7 @@ fn handler_errno_signal(e: &Error) -> Option<i32> {
 /// interest 掩码快照（fileevent/chan event 变更前调用；非 reflected 通
 /// 道恒 0——热路径零额外账务）。
 #[cfg(feature = "io")]
-pub(crate) fn reflected_interest_mask(interp: &Interp, chan_id: &str) -> u8 {
+pub fn reflected_interest_mask(interp: &Interp, chan_id: &str) -> u8 {
     interp
         .reflected
         .get(chan_id)
@@ -3018,7 +3018,7 @@ fn reflected_watch_invoke(interp: &mut Interp, prefix: &[String], handle: &str, 
 /// →非空 = 同向替换（保位、无 watch）。掩码变化即回灌 `watch`。
 /// `old_mask` = 变更前快照（[`reflected_interest_mask`]）。
 #[cfg(feature = "io")]
-pub(crate) fn reflected_event_registered(
+pub fn reflected_event_registered(
     interp: &mut Interp,
     chan_id: &str,
     direction: u8,
@@ -3361,7 +3361,7 @@ pub fn cmd_socket(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Err(()) => {
                 super::list::set_error_code(
                     interp,
-                    &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(o)),
+                    &crate::interp::error_code::lookup_index_option(&crate::value::tcl_quote(o)),
                 );
                 return Err(Error::runtime(
                     format!("bad option \"{}\": must be {}", o, must_be_list(OPTIONS)),
@@ -3911,7 +3911,7 @@ fn chan_not_found_reflected(interp: &mut Interp, id: &str) -> Error {
 }
 
 /// `chan names ?pattern?` — live channels in creation order.
-pub(crate) fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn chan_names(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 1 {
         return Err(Error::wrong_args_msg(
             "wrong # args: should be \"chan names ?pattern?\"".to_string(),
@@ -4856,24 +4856,24 @@ fn sync_copy_restore(
 // ---------- 后台拷贝（chan copy -command） ----------
 
 /// 通道是否被后台拷贝占用（任一端）。
-pub(crate) fn has_copy_job(interp: &Interp, id: &str) -> bool {
+pub fn has_copy_job(interp: &Interp, id: &str) -> bool {
     interp.copy_jobs.iter().any(|j| j.from == id || j.to == id)
 }
 
 /// 通道是否为后台拷贝的**读源**（tclIO.c `statePtr->csPtrR`）。
 /// 读/gets/copy 读端只与读占用冲突；同一通道可同时做另一路拷贝的
 /// 写目标（io-53.10 多向 fcopy 的 BUSY_STATE 方向律）。
-pub(crate) fn is_copy_source(interp: &Interp, id: &str) -> bool {
+pub fn is_copy_source(interp: &Interp, id: &str) -> bool {
     interp.copy_jobs.iter().any(|j| j.from == id)
 }
 
 /// 通道是否为后台拷贝的**写目标**（tclIO.c `statePtr->csPtrW`）。
-pub(crate) fn is_copy_target(interp: &Interp, id: &str) -> bool {
+pub fn is_copy_target(interp: &Interp, id: &str) -> bool {
     interp.copy_jobs.iter().any(|j| j.to == id)
 }
 
 /// 撤掉涉及 `id` 的后台拷贝（close 静默中止：无回调、无错误）。
-pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
+pub fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
     // oracle CloseChannel 中止拷贝面：StopCopy 对两端记账还原（阻塞旗
     // + 缓冲模式）——被关通道本身消失即 no-op，对端照还原。
     let cancelled: Vec<ChanCopyJob> = interp
@@ -4893,7 +4893,7 @@ pub(crate) fn cancel_copy_jobs(interp: &mut Interp, id: &str) {
 /// copy 错误消息（oracle CopyData 回调第二参形）：`error
 /// reading/writing "<chan>": <errno 文案>`——io_error_text 去
 /// (os error N) 尾注 + errno_text 小写首字（EILSEQ 族 io-52.20-23）。
-pub(crate) fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> String {
+pub fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> String {
     let text = super::io::io_error_text(e, "i/o error");
     format!(
         "{} \"{}\": {}",
@@ -4907,7 +4907,7 @@ pub(crate) fn copy_err_msg(reading: bool, id: &str, e: &std::io::Error) -> Strin
     )
 }
 
-pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
+pub fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> Error {
     super::list::set_error_code(interp, ec::POSIX_EBUSY_FILE_BUSY);
     Error::runtime(
         format!(
@@ -4964,7 +4964,7 @@ pub(crate) fn copy_busy_error(interp: &mut Interp, id: &str, reading: bool) -> E
 /// 处理器）即静默跳过；入队→分派间隙的关闭由分派单点复核（在席
 /// 检查）。
 #[cfg(feature = "net")]
-pub(crate) fn pump_channel_events(
+pub fn pump_channel_events(
     interp: &mut Interp,
     mut errors: Option<&mut Vec<String>>,
 ) -> usize {
@@ -5156,7 +5156,7 @@ fn fire_own_channel_events(interp: &mut Interp, mut errors: Option<&mut Vec<Stri
 /// 拷贝都在等各自源数据时后入队者恒顶在前面——先入队那路永远轮不到
 /// （AB/BA 双向穿过同一对 socket 时 100% 挂死，泵程在可读 fd 上热旋）。
 /// oracle 的等价物是 per-源 fd 事件，单趟应把每个可推进的任务都走一步。
-pub(crate) fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> usize {
+pub fn pump_chan_copies(interp: &mut Interp, mut errors: Option<&mut Vec<String>>) -> usize {
     let mut fired = 0;
     let jobs = std::mem::take(&mut interp.copy_jobs);
     let mut pending: Vec<ChanCopyJob> = Vec::new();
@@ -5971,7 +5971,7 @@ fn transform_flush_pending_write(interp: &mut Interp, chan_id: &str) -> Result<(
 /// Buffer output for a transform channel (`puts`).  Mirrors the top
 /// channel's output buffer; flushing happens on buffer-full / explicit
 /// flush / close / seek.  Returns false when there is no transform.
-pub(crate) fn transform_buffer_write(
+pub fn transform_buffer_write(
     interp: &mut Interp,
     chan_id: &str,
     text: &str,
@@ -6057,7 +6057,7 @@ fn transform_close_methods(
 
 /// Transform `read channel ?count?`.  Implements the tclIORTrans
 /// ReflectInput result-buffer/drain/limit? loop at the command layer.
-pub(crate) fn transform_read_data(
+pub fn transform_read_data(
     interp: &mut Interp,
     chan_id: &str,
     count: Option<usize>,
@@ -6202,7 +6202,7 @@ pub(crate) fn transform_read_data(
 }
 
 /// Transform `gets channel`: assemble one line from the transformed input.
-pub(crate) fn transform_gets_line(interp: &mut Interp, chan_id: &str) -> Result<Option<String>> {
+pub fn transform_gets_line(interp: &mut Interp, chan_id: &str) -> Result<Option<String>> {
     let Some(t0) = interp.transforms.get(chan_id).cloned() else {
         return Ok(None);
     };
@@ -6299,7 +6299,7 @@ pub(crate) fn transform_gets_line(interp: &mut Interp, chan_id: &str) -> Result<
 
 /// Transform seek prelude: discard input queue (clear) and flush write
 /// buffer with the handler's `flush` result discarded.
-pub(crate) fn transform_seek_prelude(interp: &mut Interp, chan_id: &str) -> Result<()> {
+pub fn transform_seek_prelude(interp: &mut Interp, chan_id: &str) -> Result<()> {
     let Some(t) = interp.transforms.get(chan_id).cloned() else {
         return Ok(());
     };
@@ -6316,7 +6316,7 @@ pub(crate) fn transform_seek_prelude(interp: &mut Interp, chan_id: &str) -> Resu
 }
 
 /// Flush buffered write data of a reflected channel through its `write` handler.
-pub(crate) fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Result<()> {
+pub fn reflected_flush_write(interp: &mut Interp, chan_id: &str) -> Result<()> {
     let Some(info) = interp.reflected.get(chan_id).cloned() else {
         return Ok(());
     };
@@ -6473,7 +6473,7 @@ fn reflected_write_drained_watch(interp: &mut Interp, chan_id: &str) {
 /// Write to a reflected channel through its handler (buffered according to
 /// `-buffering`: full/line/none). `Ok(false)` means the channel is not
 /// reflected (plain write should proceed).
-pub(crate) fn reflected_write(
+pub fn reflected_write(
     interp: &mut Interp,
     chan_id: &str,
     data: &str,
@@ -6542,7 +6542,7 @@ pub(crate) fn reflected_write(
 
 /// Write through a channel transform's `write` handler, if it has one.
 #[allow(dead_code)]
-pub(crate) fn transform_write(
+pub fn transform_write(
     interp: &mut Interp,
     chan_id: &str,
     data: &str,
@@ -6559,7 +6559,7 @@ pub(crate) fn transform_write(
 
 /// Close out reflected/transform state for `close channel`; returns true
 /// when the channel was a reflected one (its handler has been finalized).
-pub(crate) fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
+pub fn close_reflected(interp: &mut Interp, chan_id: &str) -> Result<bool> {
     if interp.reflected.contains_key(chan_id) {
         // iocmd-30.4（oracle 钉形）：close 的兴趣注销**逐向、变化沿**——
         // read 位先撤（掩码变 → watch(余掩码)），write 位再撤（掩码变 →

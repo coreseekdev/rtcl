@@ -11,10 +11,9 @@
 //! test failure.
 
 /// Alphabetical `info` subcommands (tclsh 9.1 unknown/ambiguous order).
-pub(crate) const INFO_CANONICAL: &[&str] = &[
+pub const INFO_CANONICAL: &[&str] = &[
     "args",
     "body",
-    "class",
     "cmdcount",
     "cmdtype",
     "commands",
@@ -34,7 +33,6 @@ pub(crate) const INFO_CANONICAL: &[&str] = &[
     "loaded",
     "locals",
     "nameofexecutable",
-    "object",
     "patchlevel",
     "procs",
     "script",
@@ -45,7 +43,7 @@ pub(crate) const INFO_CANONICAL: &[&str] = &[
 
 /// `info` ensemble dispatch order (registration order; class/object are
 /// rtcl's 9.x additions and stay at the tail for compatibility).
-pub(crate) const INFO_ENSEMBLE: &[&str] = &[
+pub const INFO_ENSEMBLE: &[&str] = &[
     "args",
     "body",
     "cmdcount",
@@ -73,8 +71,6 @@ pub(crate) const INFO_ENSEMBLE: &[&str] = &[
     "sharedlibextension",
     "tclversion",
     "vars",
-    "object",
-    "class",
 ];
 
 #[cfg(test)]
@@ -105,8 +101,6 @@ mod tests {
             .map(|(_, subs)| *subs)
             .expect("info split family");
         let mut from_registry: Vec<String> = info.iter().map(|s| s.to_string()).collect();
-        from_registry.push("class".to_string());
-        from_registry.push("object".to_string());
         from_registry.sort();
         from_registry.dedup();
         assert_eq!(from_registry, set(INFO_CANONICAL));

@@ -22,19 +22,19 @@ use super::Interp;
 use crate::types::{mut_methods, plain_fns, ref_methods};
 use std::ops::{Deref, DerefMut};
 
-pub(crate) trait GuardKind {
+pub trait GuardKind {
     type Saved;
     fn arm(interp: &mut Interp) -> Self::Saved;
     fn restore(interp: &mut Interp, saved: &mut Self::Saved);
 }
 
-pub(crate) struct CtxGuard<'a, K: GuardKind> {
+pub struct CtxGuard<'a, K: GuardKind> {
     interp: &'a mut Interp,
     saved: K::Saved,
 }
 
 impl<'a, K: GuardKind> CtxGuard<'a, K> {
-    pub(crate) fn arm(interp: &'a mut Interp) -> Self {
+    pub fn arm(interp: &'a mut Interp) -> Self {
         let saved = K::arm(interp);
         Self { interp, saved }
     }
@@ -61,8 +61,8 @@ impl<K: GuardKind> Drop for CtxGuard<'_, K> {
     }
 }
 
-pub(crate) struct UnitCtx;
-pub(crate) struct UnitSaved(bool, bool, bool);
+pub struct UnitCtx;
+pub struct UnitSaved(bool, bool, bool);
 impl GuardKind for UnitCtx {
     type Saved = UnitSaved;
     plain_fns! {
@@ -71,8 +71,8 @@ impl GuardKind for UnitCtx {
     }
 }
 
-pub(crate) struct CatchBody;
-pub(crate) struct CatchSaved(bool);
+pub struct CatchBody;
+pub struct CatchSaved(bool);
 impl GuardKind for CatchBody {
     type Saved = CatchSaved;
     plain_fns! {
@@ -81,8 +81,8 @@ impl GuardKind for CatchBody {
     }
 }
 
-pub(crate) struct ProcBody;
-pub(crate) struct ProcSaved(usize, bool, Option<crate::error::EnsRewrite>);
+pub struct ProcBody;
+pub struct ProcSaved(usize, bool, Option<crate::error::EnsRewrite>);
 impl GuardKind for ProcBody {
     type Saved = ProcSaved;
     plain_fns! {
@@ -91,8 +91,8 @@ impl GuardKind for ProcBody {
     }
 }
 
-pub(crate) struct EnsRewrite;
-pub(crate) struct EnsSaved(Option<crate::error::EnsRewrite>);
+pub struct EnsRewrite;
+pub struct EnsSaved(Option<crate::error::EnsRewrite>);
 impl GuardKind for EnsRewrite {
     type Saved = EnsSaved;
     plain_fns! {
@@ -101,8 +101,8 @@ impl GuardKind for EnsRewrite {
     }
 }
 
-pub(crate) struct NsSplitHead;
-pub(crate) struct NsSaved(Option<String>);
+pub struct NsSplitHead;
+pub struct NsSaved(Option<String>);
 impl GuardKind for NsSplitHead {
     type Saved = NsSaved;
     plain_fns! {
@@ -111,8 +111,8 @@ impl GuardKind for NsSplitHead {
     }
 }
 
-pub(crate) type UnitCtxGuard<'a> = CtxGuard<'a, UnitCtx>;
-pub(crate) type CatchBodyGuard<'a> = CtxGuard<'a, CatchBody>;
-pub(crate) type ProcBodyGuard<'a> = CtxGuard<'a, ProcBody>;
-pub(crate) type EnsRewriteGuard<'a> = CtxGuard<'a, EnsRewrite>;
-pub(crate) type NsSplitHeadGuard<'a> = CtxGuard<'a, NsSplitHead>;
+pub type UnitCtxGuard<'a> = CtxGuard<'a, UnitCtx>;
+pub type CatchBodyGuard<'a> = CtxGuard<'a, CatchBody>;
+pub type ProcBodyGuard<'a> = CtxGuard<'a, ProcBody>;
+pub type EnsRewriteGuard<'a> = CtxGuard<'a, EnsRewrite>;
+pub type NsSplitHeadGuard<'a> = CtxGuard<'a, NsSplitHead>;

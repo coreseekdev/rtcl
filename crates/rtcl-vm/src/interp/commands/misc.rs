@@ -14,7 +14,7 @@ use crate::interp::util::glob_match;
 // them as plain functions/macros means rustfmt still formats the ordinary
 // Rust around the call sites while the boilerplate itself stays one line.
 #[inline]
-pub(crate) fn wa(
+pub fn wa(
     cmd: impl Into<String>,
     expected: usize,
     args: &[Value],
@@ -24,17 +24,17 @@ pub(crate) fn wa(
 }
 
 #[inline]
-pub(crate) fn ge(msg: impl Into<String>) -> Error {
+pub fn ge(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::Generic)
 }
 
 #[inline]
-pub(crate) fn nf(msg: impl Into<String>) -> Error {
+pub fn nf(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::NotFound)
 }
 
 #[inline]
-pub(crate) fn iv(msg: impl Into<String>) -> Error {
+pub fn iv(msg: impl Into<String>) -> Error {
     Error::runtime(msg, ErrorCode::InvalidOp)
 }
 
@@ -45,13 +45,13 @@ fn ioe(msg: impl Into<String>) -> Error {
 
 /// Install an explicit `-errorcode` and return the command's error.
 #[inline]
-pub(crate) fn coded(interp: &mut Interp, code: &str, err: Error) -> Error {
+pub fn coded(interp: &mut Interp, code: &str, err: Error) -> Error {
     set_error_code(interp, code);
     err
 }
 
 /// Split whitespace-separated static data into a command/option table.
-pub(crate) fn data_words(data: &'static str) -> Vec<&'static str> {
+pub fn data_words(data: &'static str) -> Vec<&'static str> {
     data.split_whitespace().collect()
 }
 
@@ -62,7 +62,7 @@ fn opt_arg<'a>(args: &'a [Value], i: usize) -> Option<&'a str> {
 
 /// Build a Tcl list from string-like items.
 #[inline]
-pub(crate) fn strs_value<I, S>(items: I) -> Value
+pub fn strs_value<I, S>(items: I) -> Value
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -194,7 +194,7 @@ fn hostname_get() -> String {
 /// dispatch lookup (as-typed, current namespace, `::`-qualify, global
 /// fallback, `::`-bare).  `info body`/`args`/`statics` accept relative
 /// names like `test_ns_simple::test` (namespace-old-2.9).
-pub(crate) fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
+pub fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
     let mut cur_name = name.to_string();
     for _ in 0..16 {
         if let Some(k) = resolve_proc_key_direct(interp, &cur_name) {
@@ -1657,7 +1657,7 @@ fn list_commands_in(
                         // X5：对象/类命令面（oracle V2 钉形——`info
                         // commands` 列对象命令，`info procs` 不列）。
                         || interp.cmd.object_contains(k))))
-                && !crate::interp::object_system::is_hidden_ns_cmd(interp, k)
+                && !crate::interp::extensions::command_hidden(interp, k)
         };
         hit(full) || (full.starts_with("::") && hit(&full[2..]))
     };
@@ -1704,19 +1704,14 @@ fn list_commands_in(
     // 同一力学位（纯合成面 = tcl_order([my, myclass]) = `myclass my`
     // 逐位）。
     let mut synthetic = false;
-    if builtins
-        && crate::interp::object_system::has_virtual_my(interp, &eff)
-        && !eff_keys.iter().any(|(_, t)| t == "my")
-    {
-        eff_keys.push((format!("{}::my", eff), "my".to_string()));
-        synthetic = true;
-    }
-    if builtins
-        && crate::interp::object_system::is_object_ns(interp, &eff)
-        && !eff_keys.iter().any(|(_, t)| t == "myclass")
-    {
-        eff_keys.push((format!("{}::myclass", eff), "myclass".to_string()));
-        synthetic = true;
+    if builtins {
+        for tail in crate::interp::extensions::command_name_augment(interp, &eff) {
+            if !eff_keys.iter().any(|(_, t)| t == &tail) {
+                // perf-lint:expect(PERF012, reason = "synthetic command-name entry once per info commands call")
+                eff_keys.push((format!("{}::{}", eff, tail), tail));
+                synthetic = true;
+            }
+        }
     }
     if synthetic {
         let ordered: Vec<String> =
@@ -1797,7 +1792,7 @@ fn list_commands_in(
 /// jimtflavored extras rtcl supports), otherwise a unique prefix of
 /// tclsh's canonical set resolves; anything else is tclsh's
 /// unknown-or-ambiguous error.
-fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
+fn resolve_info_subcmd(interp: &Interp, sub_raw: &str) -> Result<String> {
     const EXACT_KNOWN: &[&str] = &[
         "args",
         "body",
@@ -1836,19 +1831,27 @@ fn resolve_info_subcmd(sub_raw: &str) -> Result<String> {
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
     }
-    let matches: Vec<&str> = crate::interp::cmd_meta::INFO_CANONICAL
+    let mut candidates: Vec<&str> = crate::interp::cmd_meta::INFO_CANONICAL.to_vec();
+    if let Some(extra) = crate::interp::extensions::info_subcommands(interp) {
+        for word in extra {
+            if !candidates.contains(&word) {
+                candidates.push(word);
+            }
+        }
+        candidates.sort_unstable();
+    }
+    let matches: Vec<&str> = candidates
         .iter()
         .copied()
         .filter(|s| s.starts_with(sub_raw))
         .collect();
+    if let Some(exact) = candidates.iter().copied().find(|s| *s == sub_raw) {
+        return Ok(exact.to_string());
+    }
     match matches.as_slice() {
         [one] => Ok((*one).to_string()),
         _ => {
-            let list = crate::interp::cmd_meta::INFO_CANONICAL.join(", ").replacen(
-                ", vars",
-                ", or vars",
-                1,
-            );
+            let list = candidates.join(", ").replacen(", vars", ", or vars", 1);
             Err(Error::runtime(
                 format!(
                     "unknown or ambiguous subcommand \"{}\": must be {}",
@@ -1865,7 +1868,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args("info", 2, args.len()));
     }
 
-    let subcmd = resolve_info_subcmd(args[1].as_str())?;
+    let subcmd = resolve_info_subcmd(interp, args[1].as_str())?;
     if let Some(r) = super::debug::info::try_dispatch(interp, args, subcmd.as_str()) {
         return r;
     }
@@ -2978,7 +2981,7 @@ struct SubstLocCtx<'a> {
 /// the template/index/bracket scan loops are explicit frames so a
 /// suspended bracket eval can be replayed and fed its completion value.
 #[derive(Debug)]
-pub(crate) struct SubstResume {
+pub struct SubstResume {
     frames: Vec<SubstFrame>,
 }
 
@@ -5561,7 +5564,7 @@ fn prefix_longest(interp: &mut Interp, invoked: &str, args: &[Value]) -> Result<
 /// empty table) — with the errorCode that goes with it
 /// (`TCL LOOKUP INDEX <message> <word>`); the caller decides whether to
 /// install that code.
-pub(crate) fn index_in_table(
+pub fn index_in_table(
     word: &str,
     table: &[String],
     message: &str,

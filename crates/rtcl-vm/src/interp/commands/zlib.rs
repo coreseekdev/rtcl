@@ -167,7 +167,7 @@ fn wide_of(v: &Value) -> std::result::Result<i64, Error> {
 
 // ── checksums ──────────────────────────────────────────────────────
 
-pub(crate) fn crc32(data: &[u8], seed: u32) -> u32 {
+pub fn crc32(data: &[u8], seed: u32) -> u32 {
     let mut crc = !seed;
     for &b in data {
         crc ^= b as u32;
@@ -179,7 +179,7 @@ pub(crate) fn crc32(data: &[u8], seed: u32) -> u32 {
     !crc
 }
 
-pub(crate) fn adler32(data: &[u8], seed: u32) -> u32 {
+pub fn adler32(data: &[u8], seed: u32) -> u32 {
     // zlib semantics: a startValue of 0 means "fresh" — s1 begins at 1.
     let (mut a, mut b) = if seed == 0 {
         (1u32, 0u32)
@@ -229,9 +229,9 @@ fn compress_feed(
 
 /// A zlib failure with its oracle message + errorCode.  pub(crate)：
 /// channel_zlib 的活通道变换包装按 oracle 文案重新分类（读侧裸消息）。
-pub(crate) struct ZErr {
-    pub(crate) message: &'static str,
-    pub(crate) code: std::borrow::Cow<'static, str>,
+pub struct ZErr {
+    pub message: &'static str,
+    pub code: std::borrow::Cow<'static, str>,
 }
 
 fn zdata() -> ZErr {
@@ -394,7 +394,7 @@ fn inflate_format(fmt: ZFmt) -> DataFormat {
 
 /// Raw DEFLATE helper for zipfs (`zipfs mkzip`/`mkimg` use zlib level 9
 /// with a raw -15 window, matching tclZipfs.c).
-pub(crate) fn deflate_raw(data: &[u8], level: u8) -> Vec<u8> {
+pub fn deflate_raw(data: &[u8], level: u8) -> Vec<u8> {
     let mut c = CompressorOxide::new(comp_flags(level as i32, -15));
     let mut out = Vec::new();
     let _ = compress_feed(&mut c, data, &mut out, TDEFLFlush::Finish);
@@ -532,7 +532,7 @@ fn inflate_all(
 // ── gzip container ─────────────────────────────────────────────────
 
 #[derive(Clone, Default)]
-pub(crate) struct GzHeaderOpts {
+pub struct GzHeaderOpts {
     comment: Option<Vec<u8>>,
     filename: Option<Vec<u8>>,
     hcrc: bool,
@@ -997,7 +997,7 @@ fn push_cmd(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Stream mode (the six `zlib stream` modes).  pub(crate)：channel_zlib
 /// 的活通道变换包装复用同一引擎。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ZMode {
+pub enum ZMode {
     CompZlib, // compress
     DecZlib,  // decompress
     CompRaw,  // deflate
@@ -1007,7 +1007,7 @@ pub(crate) enum ZMode {
 }
 
 impl ZMode {
-    pub(crate) fn compressing(self) -> bool {
+    pub fn compressing(self) -> bool {
         matches!(self, ZMode::CompZlib | ZMode::CompRaw | ZMode::CompGzip)
     }
     fn format(self) -> Option<DataFormat> {
@@ -1019,13 +1019,13 @@ impl ZMode {
             _ => None,
         }
     }
-    pub(crate) fn uses_crc(self) -> bool {
+    pub fn uses_crc(self) -> bool {
         self == ZMode::CompGzip || self == ZMode::DecGzip
     }
 }
 
 #[derive(PartialEq)]
-pub(crate) enum PutFlush {
+pub enum PutFlush {
     None,
     Sync,
     Full,
@@ -1086,7 +1086,7 @@ pub struct ZStreamState {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-pub(crate) enum GzPhase {
+pub enum GzPhase {
     NeedHeader,
     Body,
     Footer,
@@ -1095,19 +1095,19 @@ pub(crate) enum GzPhase {
 
 /// gunzip 尾部校验失败面。
 #[derive(PartialEq, Clone, Copy, Debug)]
-pub(crate) enum GzFooterFail {
+pub enum GzFooterFail {
     Crc,
     Length,
 }
 
 macro_rules! zget {
     ($($(#[$m:meta])* $name:ident($s:ident) -> $ret:ty { $($body:tt)* })*) => {
-        $($(#[$m])* pub(crate) fn $name(&self) -> $ret { let $s = self; $($body)* })*
+        $($(#[$m])* pub fn $name(&self) -> $ret { let $s = self; $($body)* })*
     };
 }
 macro_rules! zmut {
     ($($(#[$m:meta])* $name:ident($s:ident) -> $ret:ty { $($body:tt)* })*) => {
-        $($(#[$m])* pub(crate) fn $name(&mut self) -> $ret { let $s = self; $($body)* })*
+        $($(#[$m])* pub fn $name(&mut self) -> $ret { let $s = self; $($body)* })*
     };
 }
 
@@ -1157,7 +1157,7 @@ impl ZStreamState {
         }
     }
 
-    pub(crate) fn new(
+    pub fn new(
         mode: ZMode,
         level: u8,
         gz_header: Option<GzHeaderOpts>,
@@ -1174,7 +1174,7 @@ impl ZStreamState {
 
     /// put -dictionary / fconfigure -dictionary：设定预设字典并装入引擎
     /// （压缩侧 = LZ 历史；解压侧 = 窗口预置；均为 fork 新增面）。
-    pub(crate) fn set_dictionary(&mut self, dict: Vec<u8>) {
+    pub fn set_dictionary(&mut self, dict: Vec<u8>) {
         if let Some(c) = self.compressor.as_mut() {
             when!(!self.gz_header_emitted, c.set_dictionary(&dict));
         }
@@ -1189,7 +1189,7 @@ impl ZStreamState {
     /// 语义）：滞留块补哨兵使已喂数据立即可解。绕过 [`Self::put`] 的
     /// 空输入早退（流命令 `$s flush` 的 no-op 契约不变——oracle
     /// tclZlib.c 1284 空输入非 Finish 直接放行）。
-    pub(crate) fn flush_only(&mut self, flush: PutFlush) -> std::result::Result<(), ZErr> {
+    pub fn flush_only(&mut self, flush: PutFlush) -> std::result::Result<(), ZErr> {
         ok_if!(!self.mode.compressing() || self.finalized, ());
         let mflush = flush.tdefl();
         compress_feed(
@@ -1204,7 +1204,7 @@ impl ZStreamState {
     /// gunzip 的 `-header` 字典渲染：引擎未跑到 = memset-0 常量视图，
     /// 跑到 = parse_gzip_header 的字典（与 `$s header` 两态同源——
     /// fconfigure -header 全查询/单键查询的值面）。
-    pub(crate) fn gz_header_view(&self) -> String {
+    pub fn gz_header_view(&self) -> String {
         match &self.gz_header_dict {
             Some(dict) => {
                 let v: Vec<Value> = dict
@@ -1217,7 +1217,7 @@ impl ZStreamState {
         }
     }
 
-    pub(crate) fn eof(&self) -> bool {
+    pub fn eof(&self) -> bool {
         if self.mode.compressing() {
             false
         } else {
@@ -1236,7 +1236,7 @@ impl ZStreamState {
 
     /// `put ?-flush-opt? data`: feed input (compress) or buffer it
     /// (decompress; the work happens at get time).
-    pub(crate) fn put(&mut self, data: &[u8], flush: PutFlush) -> std::result::Result<(), ZErr> {
+    pub fn put(&mut self, data: &[u8], flush: PutFlush) -> std::result::Result<(), ZErr> {
         if !self.mode.compressing() {
             self.pending.extend_from_slice(data);
             return self.preprocess_zlib_dec_header();
@@ -1320,7 +1320,7 @@ impl ZStreamState {
 
     /// `get ?count?`: drive the decompressor over pending input, then
     /// drain up to count bytes (count < 0 → all).
-    pub(crate) fn get(&mut self, count: i64) -> std::result::Result<Vec<u8>, ZErr> {
+    pub fn get(&mut self, count: i64) -> std::result::Result<Vec<u8>, ZErr> {
         when!(!self.mode.compressing(), self.process_pending()?);
         let n = if count < 0 {
             self.out_buf.len()

@@ -3536,7 +3536,7 @@ impl Value {
         /// TIP #280 (`TclContinuationsGet`): fetch continuation-line offsets for
         /// this value. Fast path (99.99% of values): 1-byte flag check, no map lookup.
         #[inline]
-        pub(crate) fn cl_locs(&self) -> Option<Rc<[u32]>> { if self.is_imm() || self.is_unset() { return None; } let p = self.heap_ptr(); unsafe { if ((*p).tip280_flags.get() & TIP280_HAS_CL) == 0 { return None; } } cl_map_get(p as usize) }
+        pub fn cl_locs(&self) -> Option<Rc<[u32]>> { if self.is_imm() || self.is_unset() { return None; } let p = self.heap_ptr(); unsafe { if ((*p).tip280_flags.get() & TIP280_HAS_CL) == 0 { return None; } } cl_map_get(p as usize) }
         /// TIP #280: mark/query/clear literal-argument provenance flag (`lineLAPtr`).
         #[inline]
         pub(crate) fn mark_la(&self) { if let Some(id) = self.obj_id() { let p = id as *const ValueInner; unsafe { (&*p).tip_set(TIP280_HAS_LA) }; } }

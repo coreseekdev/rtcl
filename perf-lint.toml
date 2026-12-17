@@ -28,6 +28,9 @@ relaxed = [
 excluded = [
     # wasm world 主机侧工具/快照/包格式 crate（冷路径、非解释器热路径）。
     "crates/rtcl-world",
+    # 可选运行时 TclOO 扩展模块（自 rtcl-vm 外迁；独立模块 tier 迁移暂豁
+    # 免，避免核心引擎 lint 面随扩展 crate 扩大——后续单独评审收紧）。
+    "crates/rtcl-oo",
     # crates/rtcl-wasi 已并入 rtcl-wasm（feat/wasm-jit 合并），不再是 member
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",

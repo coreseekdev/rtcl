@@ -107,7 +107,7 @@ row_fns! {
     fn version_sep(c: u8) -> i64 { if c == b'.' { 0 } else if c == b'a' { -2 } else { -1 } }
 }
 
-pub(crate) fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
+pub fn check_version(s: &str) -> Option<(Vec<i64>, bool)> {
     let b = s.as_bytes();
     let first = *b.first().filter(|c| c.is_ascii_digit())?;
     let (mut segs, mut unstable) = (Vec::new(), false);
@@ -176,7 +176,7 @@ fn req_check(interp: &mut Interp, req: &str) -> Result<()> {
         return ver_check(interp, req).map(|_| ());
     };
     if req[d + 1..].contains('-') {
-        set_error_code(interp, "TCL VALUE VERSIONRANGE");
+        set_error_code(interp, ec::TCL_VALUE_VERSIONRANGE);
         return Err(Error::runtime(
             format!("expected versionMin-versionMax but got \"{req}\""),
             ErrorCode::Generic,
@@ -315,7 +315,19 @@ fn synthetic_error(interp: &mut Interp, msg: String, code: &str, frame: &str) ->
 
 // PkgRequireCore：provided 在册 → Final；否则 SelectPackage。
 row_fns! {
-    fn pkg_require_core(interp: &mut Interp, name: &str, reqs: &[String], allow_unknown: bool, call_args: &[Value]) -> Result<Value> { match interp.pkg.packages.get(name).cloned() { Some(have) => pkg_require_core_final(interp, name, Some(&have), reqs), None => select_package(interp, name, reqs, allow_unknown, call_args) } }
+    fn pkg_require_core(interp: &mut Interp, name: &str, reqs: &[String], allow_unknown: bool, call_args: &[Value]) -> Result<Value> {
+        let mut effective = interp.pkg.package_aliases.get(name).cloned().unwrap_or_else(|| name.to_string());
+        if !interp.pkg.packages.contains_key(&effective) {
+            if let Err(e) = interp.ensure_package_module(name) {
+                return pkg_fail(interp, ec::TCL_PACKAGE_UNFOUND, format!("can't find package {name}: {e}"), ErrorCode::NotFound);
+            }
+            effective = interp.pkg.package_aliases.get(name).cloned().unwrap_or_else(|| name.to_string());
+        }
+        match interp.pkg.packages.get(&effective).cloned() {
+            Some(have) => pkg_require_core_final(interp, name, Some(&have), reqs),
+            None => select_package(interp, name, reqs, allow_unknown, call_args),
+        }
+    }
 }
 
 /// PkgRequireCoreFinal：can't find（附 requirement 尾，TCL PACKAGE

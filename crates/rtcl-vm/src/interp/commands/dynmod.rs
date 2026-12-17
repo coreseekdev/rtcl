@@ -29,7 +29,7 @@
 
 use super::compat::{bail, err, fail, wa};
 use super::fpmath::row_fns;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
 use crate::value::Value;
@@ -38,7 +38,7 @@ use crate::value::Value;
 // c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
 // FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
 row_fns! {
-    pub(crate) fn native_dlopen_available() -> bool { cfg!(all(unix, not(target_arch = "wasm32"))) }
+    pub fn native_dlopen_available() -> bool { cfg!(all(unix, not(target_arch = "wasm32"))) }
 }
 
 /// path 形装载的统一后端（`load /x.so` 错误臂单源）：native dlopen
@@ -97,7 +97,7 @@ row_fns! {
     fn with_child_or(interp: &mut Interp, path: Option<&str>, f: impl FnOnce(&mut Interp) -> Result<Value>) -> Result<Value> { match path { Some(path) => match super::interp_cmd::with_child(interp, path, f) { Ok(inner) => inner, Err(e) => Err(e.raise(interp)) }, None => f(interp) } }
 }
 
-pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let i = load_option_window(interp, args)?;
     let file = args[i].as_str();
     // tclLoad.c C:354-393：prefix 猜测先于平台装载——末元素剥 lib/tcl9
@@ -127,7 +127,7 @@ pub(crate) fn path_load_unavailable(interp: &mut Interp, args: &[Value]) -> Resu
 /// （探针钉形 2026-12-15：文案 + errorCode =
 /// `TCL OPERATION UNLOAD NEVERLOADED`）。选项窗重扫（cmd_unload 前窗
 /// 已扫过——重扫幂等：`unload -- x.so` 的 fileName 在 i=2）。
-pub(crate) fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn path_unload_unavailable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let (i, _) = unload_option_window(interp, args)?;
     // rtcl's dlopen form tracks no loaded files, so every unload target
     // is "never loaded" — tclsh's exact message for that case.
@@ -230,7 +230,7 @@ impl Interp {
 /// 静态库注册表条目（tclLoad.c Tcl_StaticLibrary 的 LoadedLibrary
 /// 对应物：`load {} <prefix>` 的查找面；per-interp 已载在册 =
 /// [`Interp::static_loaded`]）。
-pub(crate) struct StaticLibrary {
+pub struct StaticLibrary {
     pub prefix: &'static str,
     pub init: fn(&mut Interp) -> Result<()>,
     /// safe interp 臂（oracle Tcl_LoadObjCmd C:452-460：NULL → UNSAFE
@@ -245,7 +245,7 @@ pub(crate) struct StaticLibrary {
 /// init）；rtcl test-support 构建同形。其余构建空表 → NOTSTATIC 同
 /// 文案（inst tclsh9.1 探针字节钉形：`load {} Tcltest` → `no library
 /// with prefix "Tcltest" is loaded statically`）。
-pub(crate) fn static_libraries() -> &'static [StaticLibrary] {
+pub fn static_libraries() -> &'static [StaticLibrary] {
     #[cfg(all(feature = "test-support", feature = "package"))]
     {
         &[StaticLibrary {
@@ -292,6 +292,89 @@ fn load_static_into(target: &mut Interp, prefix: &str) -> Result<()> {
     Ok(())
 }
 
+/// `::rtcl::module load <name>` / `unload <name>` / `list` / `loaded`
+/// / `services` — generic runtime-module registry shell command.
+pub fn cmd_rtcl_module(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let usage = "subcommand ?arg ...?";
+    if args.len() < 2 {
+        return Err(Error::wrong_args_with_usage(
+            "::rtcl::module",
+            2,
+            args.len(),
+            usage,
+        ));
+    }
+    match args[1].as_str() {
+        "load" => {
+            if args.len() != 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "::rtcl::module load",
+                    2,
+                    args.len(),
+                    "moduleName",
+                ));
+            }
+            interp
+                .load_runtime_module(args[2].as_str())
+                .map(|_| Value::empty())
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Generic))
+        }
+        "unload" => {
+            if args.len() != 3 {
+                return Err(Error::wrong_args_with_usage(
+                    "::rtcl::module unload",
+                    2,
+                    args.len(),
+                    "moduleName",
+                ));
+            }
+            interp
+                .unload_runtime_module(args[2].as_str())
+                .map(|_| Value::empty())
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Generic))
+        }
+        "list" => {
+            let mut names = interp.runtime_module_names();
+            names.sort();
+            Ok(Value::from_list(
+                &names.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
+            ))
+        }
+        "loaded" => {
+            let mut names = interp.loaded_runtime_modules();
+            names.sort();
+            Ok(Value::from_list(
+                &names.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
+            ))
+        }
+        "services" => {
+            let mut out: Vec<Value> = Vec::new();
+            let mut descs = interp.dynamic_service_descriptors();
+            descs.sort_by(|a, b| a.name.cmp(&b.name));
+            for d in descs {
+                let caps = Value::from_list(
+                    &d.capabilities
+                        .iter()
+                        .map(|c| Value::from_str(c))
+                        .collect::<Vec<_>>(),
+                );
+                out.push(Value::from_list(&[
+                    Value::from_str(&d.name),
+                    Value::from_int(d.abi_version as i64),
+                    caps,
+                ]));
+            }
+            Ok(Value::from_list(&out))
+        }
+        other => Err(Error::runtime(
+            format!(
+                "unknown subcommand \"{other}\": must be load, unload, list, loaded, or services"
+            ),
+            crate::error::ErrorCode::InvalidOp,
+        )),
+    }
+}
+
 /// `load ?-global? ?-lazy? ?--? fileName ?prefix? ?interp?` —
 /// registry form first, tclsh's dlopen form as the fallback.
 pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -308,6 +391,17 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
         return with_child_or(interp, path, |target| {
             load_static_into(target, &prefix).map(|()| Value::empty())
+        });
+    }
+    let bare_mod = file.trim_end_matches(".wasm").trim_start_matches("::");
+    if interp.runtime_module_names().iter().any(|n| n == bare_mod) {
+        return with_child_or(interp, path, |target| {
+            target
+                .load_runtime_module(bare_mod)
+                .map(|_| Value::empty())
+                .map_err(|e| {
+                    Error::runtime(e, crate::error::ErrorCode::Io)
+                })
         });
     }
     if let Some(key) = interp.dyn_module_lookup(file) {
@@ -370,6 +464,22 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Ok(Value::empty());
         }
         bail!(@s Generic, "library with prefix \"Unknown\" is loaded statically and cannot be unloaded");
+    }
+    let path = nonempty_arg(args, i + 2);
+    let bare_mod = file.trim_end_matches(".wasm").trim_start_matches("::");
+    if interp.runtime_module_names().iter().any(|n| n == bare_mod) {
+        if !interp.runtime_module_loaded(bare_mod) {
+            if nocomplain {
+                return Ok(Value::empty());
+            }
+            bail!("file \"{}\" has never been loaded", file);
+        }
+        return with_child_or(interp, path, |target| {
+            target
+                .unload_runtime_module(bare_mod)
+                .map(|_| Value::empty())
+                .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))
+        });
     }
     if let Some(key) = interp.dyn_module_lookup(file) {
         let installed = interp.dyn_module_installed_commands(&key);

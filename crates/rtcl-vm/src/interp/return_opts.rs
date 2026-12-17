@@ -21,7 +21,7 @@ const KEYS_RETURN_WITH_EC: &str = "-errorcode -code -level";
 const KEYS_RETURN_ERROR_NO_EC: &str = "-code -level -errorcode";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OptionsLayout {
+pub enum OptionsLayout {
     /// `-code C -level L` (optionally followed by `-data`/`-during`).
     Plain,
     /// Error, raise-site form: `-code -level -errorstack -errorcode
@@ -42,7 +42,7 @@ pub(crate) enum OptionsLayout {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ReturnOptions {
+pub struct ReturnOptions {
     code: i64,
     level: i64,
     error_code: Option<String>,
@@ -67,7 +67,7 @@ impl ReturnOptions {
     }
 
     plain_fns! {
-        pub(crate) fn plain(code: i64, level: i64) -> Self { Self::base(code, level, None, OptionsLayout::Plain) }
+        pub fn plain(code: i64, level: i64) -> Self { Self::base(code, level, None, OptionsLayout::Plain) }
     }
 
     // Error completion options.  `payload` selects the raise-site key
@@ -77,7 +77,7 @@ impl ReturnOptions {
         /// Error completion options.  `payload` selects the raise-site key
         /// order (an error whose object carries a return-style `-errorcode`),
         /// `parse_arith` the parse/ARITH tail-stack order.
-        pub(crate) fn error(code: i64, level: i64, error_code: String, error_info: String, error_stack: String, error_line: usize, payload: bool, parse_arith: bool) -> Self {
+        pub fn error(code: i64, level: i64, error_code: String, error_info: String, error_stack: String, error_line: usize, payload: bool, parse_arith: bool) -> Self {
             let layout = if payload { OptionsLayout::ErrorPayloadFirst } else if parse_arith { OptionsLayout::ErrorParseStackLast } else { OptionsLayout::ErrorRaise };
             let mut o = Self::base(code, level, Some(error_code), layout);
             o.error_info = Some(error_info); o.error_stack = Some(error_stack); o.error_line = error_line; o
@@ -89,7 +89,7 @@ impl ReturnOptions {
     plain_fns! {
         /// Error completion: key-order policy (raise-site vs return-payload
         /// vs parse/ARITH) is decided here, not by callers.
-        pub(crate) fn from_error(err: &Error, code: i64, level: i64, error_info: String, error_stack: String, error_line: usize) -> Self {
+        pub fn from_error(err: &Error, code: i64, level: i64, error_info: String, error_stack: String, error_line: usize) -> Self {
             let error_code = err.tcl_error_code();
             let payload = matches!(err, Error::InvalidCommand { .. } | Error::ControlFlow { error_code: Some(_), .. });
             let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
@@ -102,19 +102,19 @@ impl ReturnOptions {
     plain_fns! {
         /// A `return`-style completion (`catch`'s option variable): the raw
         /// pending level/ret_code as tclsh reports them.
-        pub(crate) fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
+        pub fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
             let layout = if level == 0 { OptionsLayout::Plain } else if error_code.is_some() { OptionsLayout::ReturnWithEc } else if code == 1 { OptionsLayout::ReturnErrorNoEc } else { OptionsLayout::Plain };
             Self::base(code, level, error_code, layout)
         }
     }
 
     /// `return` 的剩余选项（returnOpts）——渲染前置面。
-    pub(crate) fn with_extra(mut self, extra: Vec<(String, Value)>) -> Self {
+    pub fn with_extra(mut self, extra: Vec<(String, Value)>) -> Self {
         self.extra = extra;
         self
     }
 
     fn_rows! {
-        pub(crate) fn render(&self) -> Value { let q = |s: &str| tcl_quote(s); let ec = self.error_code.as_deref().unwrap_or("NONE"); let ei = self.error_info.as_deref().unwrap_or(""); let es = self.error_stack.as_deref().unwrap_or(""); let keys = match self.layout { OptionsLayout::Plain => KEYS_PLAIN, OptionsLayout::ErrorRaise => KEYS_RAISE, OptionsLayout::ErrorPayloadFirst => KEYS_PAYLOAD_FIRST, OptionsLayout::ErrorParseStackLast => KEYS_PARSE_STACK_LAST, OptionsLayout::ReturnWithEc => KEYS_RETURN_WITH_EC, OptionsLayout::ReturnErrorNoEc => KEYS_RETURN_ERROR_NO_EC, }; let val = |k: &str| -> String { match k { "-code" => self.code.to_string(), "-level" => self.level.to_string(), "-errorstack" => q(es), "-errorcode" => q(ec), "-errorinfo" => q(ei), _ => self.error_line.to_string(), } }; let pairs: Vec<(String, String)> = keys.split(' ').map(|k| (k.to_string(), val(k))).collect();               let mut out_pairs: Vec<(String, String)> = self .extra .iter() .map(|(k, v)| (k.clone(), q(v.as_str()))) .collect(); for (k, v) in pairs { if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) { slot.1 = v; } else { out_pairs.push((k, v)); } } let mut out = out_pairs .into_iter() .map(|(k, v)| format!("{k} {v}")) .collect::<Vec<_>>() .join(" "); for (tag, val) in [("-data", &self.data), ("-during", &self.during)] { if let Some(d) = val { out.push_str(&format!(" {tag} {}", q(d))); } } Value::from_str(&out) }
+        pub fn render(&self) -> Value { let q = |s: &str| tcl_quote(s); let ec = self.error_code.as_deref().unwrap_or("NONE"); let ei = self.error_info.as_deref().unwrap_or(""); let es = self.error_stack.as_deref().unwrap_or(""); let keys = match self.layout { OptionsLayout::Plain => KEYS_PLAIN, OptionsLayout::ErrorRaise => KEYS_RAISE, OptionsLayout::ErrorPayloadFirst => KEYS_PAYLOAD_FIRST, OptionsLayout::ErrorParseStackLast => KEYS_PARSE_STACK_LAST, OptionsLayout::ReturnWithEc => KEYS_RETURN_WITH_EC, OptionsLayout::ReturnErrorNoEc => KEYS_RETURN_ERROR_NO_EC, }; let val = |k: &str| -> String { match k { "-code" => self.code.to_string(), "-level" => self.level.to_string(), "-errorstack" => q(es), "-errorcode" => q(ec), "-errorinfo" => q(ei), _ => self.error_line.to_string(), } }; let pairs: Vec<(String, String)> = keys.split(' ').map(|k| (k.to_string(), val(k))).collect();               let mut out_pairs: Vec<(String, String)> = self .extra .iter() .map(|(k, v)| (k.clone(), q(v.as_str()))) .collect(); for (k, v) in pairs { if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) { slot.1 = v; } else { out_pairs.push((k, v)); } } let mut out = out_pairs .into_iter() .map(|(k, v)| format!("{k} {v}")) .collect::<Vec<_>>() .join(" "); for (tag, val) in [("-data", &self.data), ("-during", &self.during)] { if let Some(d) = val { out.push_str(&format!(" {tag} {}", q(d))); } } Value::from_str(&out) }
     }
 }

@@ -14,7 +14,7 @@ use crate::value::Value;
 /// 的 set/restore 由作用域出口统一 restore；`Display` 不再有副作用
 /// （wrong-args 在构造点经 [`Interp`] 即席渲染，take 消费已删）。
 #[derive(Debug, Clone)]
-pub(crate) struct EnsRewrite {
+pub struct EnsRewrite {
     /// 根 ensemble 的调用词（ens 名 + 子命令词 + parameters）。
     pub source: Vec<String>,
     /// 消息头词数（oracle numRemovedObjs = 2 + numParameters）。

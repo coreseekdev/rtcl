@@ -95,7 +95,7 @@ fn has_cmd_key(interp: &Interp, k: &str) -> bool {
 /// A command `interp hide` took out of an interpreter, kept for
 /// `interp expose` and `interp invokehidden`.
 #[derive(Clone)]
-pub(crate) enum HiddenCmd {
+pub enum HiddenCmd {
     /// A built-in, with the name it went by — its arity errors name it.
     Builtin {
         func: CommandFunc,
@@ -115,7 +115,7 @@ pub(crate) enum HiddenCmd {
 /// where that interpreter is, seen from the one the alias lives in, and
 /// the words — the target command, then its fixed arguments.
 #[derive(Clone)]
-pub(crate) struct CrossAlias {
+pub struct CrossAlias {
     /// How many interpreters up the words run in (0: the same one), then
     /// the names down from there.
     pub up: usize,
@@ -305,12 +305,12 @@ use crate::interp::error_code as ec;
 /// below run with the child in hand and raise on the parent, so the code
 /// travels with the message and is installed when it gets there.
 #[derive(Debug)]
-pub(crate) struct Failure {
+pub struct Failure {
     msg: String,
     code: Option<String>,
 }
 
-pub(crate) type Fallible<T> = std::result::Result<T, Failure>;
+pub type Fallible<T> = std::result::Result<T, Failure>;
 
 impl Failure {
     fn new(msg: impl Into<String>, code: &str) -> Self {
@@ -320,7 +320,7 @@ impl Failure {
         }
     }
 
-    pub(crate) fn raise(self, interp: &mut Interp) -> Error {
+    pub fn raise(self, interp: &mut Interp) -> Error {
         if let Some(code) = self.code {
             super::list::set_error_code(interp, &code);
         }
@@ -413,7 +413,7 @@ fn child_names(x: *mut Interp) -> Vec<String> {
 
 /// The interpreter a path names as seen from `origin`: no names is `origin`
 /// itself, each name a child's on the way down.
-pub(crate) fn locate(origin: *mut Interp, names: &[String]) -> Option<*mut Interp> {
+pub fn locate(origin: *mut Interp, names: &[String]) -> Option<*mut Interp> {
     let mut cur = origin;
     for name in names {
         cur = child_of(cur, name)?;
@@ -447,7 +447,7 @@ fn chain_top(interp: &mut Interp) -> *mut Interp {
 /// [`chain_top`] from a raw pointer (the event loop's dispatch point
 /// walks the owner chain under the same discipline/SAFY note as every
 /// pointer this module forms).
-pub(crate) fn chain_top_ptr(interp: *mut Interp) -> *mut Interp {
+pub fn chain_top_ptr(interp: *mut Interp) -> *mut Interp {
     let mut cur = interp;
     while let Some(owner) = owner_of(cur) {
         cur = owner;
@@ -483,7 +483,7 @@ fn walk(
 
 /// The names from `origin` down to `to`: none when it is `origin` itself;
 /// `None` when `to` is neither `origin` nor below it.
-pub(crate) fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<String>> {
+pub fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<String>> {
     if origin == to {
         return Some(Vec::new());
     }
@@ -505,7 +505,7 @@ pub(crate) fn path_down(origin: *mut Interp, to: *mut Interp) -> Option<Vec<Stri
 /// interpreters.  A child that is already being evaluated (an alias in it
 /// ran `interp eval` on it again) is reached where its evaluating frame
 /// holds it.
-pub(crate) fn with_child<R>(
+pub fn with_child<R>(
     interp: &mut Interp,
     path: &str,
     f: impl FnOnce(&mut Interp) -> R,
@@ -516,7 +516,7 @@ pub(crate) fn with_child<R>(
 
 /// [`with_child`] with the path already split into names — the event
 /// loop's dispatch point dispatches owner handles as name chains.
-pub(crate) fn with_child_names<R>(
+pub fn with_child_names<R>(
     interp: &mut Interp,
     names: &[String],
     f: impl FnOnce(&mut Interp) -> R,
@@ -849,7 +849,7 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
 
 /// 目标调用词头是否解析为 proc（9.1 的改写只对 proc 目标）。全局裸名 /
 /// `::` 限定 / 当前 ns 限定三形。
-pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
+pub fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
     if head.is_empty() {
         return false;
     }
@@ -864,7 +864,7 @@ pub(crate) fn alias_target_head_is_proc(interp: &Interp, head: &str) -> bool {
 /// WrongArgsMsg/WrongNumArgs 的 -errorcode TCL WRONGARGS 不变）。
 /// `name_only=true`（带前缀实参的别名）消息到名字为止；
 /// `name_only=false` 同时改写多子句形（`" or "`，如 read/socket）。
-pub(crate) fn rename_wrong_args(e: &Error, name: &str, name_only: bool) -> Error {
+pub fn rename_wrong_args(e: &Error, name: &str, name_only: bool) -> Error {
     const P: &str = "wrong # args: should be \"";
     let msg = e.message_text();
     let Some(rest) = msg.strip_prefix(P) else {
@@ -1322,7 +1322,7 @@ impl Interp {
     /// `commands`, `procs` and `ensembles` — nothing an invocation resolves
     /// through keeps it — and is kept under `token` for `interp expose`
     /// and `interp invokehidden`.
-    pub(crate) fn hide_command_truly(&mut self, name: &str, token: &str) -> Fallible<()> {
+    pub fn hide_command_truly(&mut self, name: &str, token: &str) -> Fallible<()> {
         if token.contains("::") {
             bailf!("cannot use namespace qualifiers in hidden command token (rename)" => "TCL VALUE HIDDENTOKEN");
         }
@@ -1332,7 +1332,7 @@ impl Interp {
             .ok_or_else(|| {
                 Failure::new(
                     format!("unknown command \"{}\"", name),
-                    &format!("TCL LOOKUP COMMAND {}", tcl_quote(name)),
+                    &ec::lookup_command(&tcl_quote(name)),
                 )
             })?;
         if key.trim_start_matches(':').contains("::") {
@@ -1369,7 +1369,7 @@ impl Interp {
     }
 
     /// `interp expose`: the hidden command `token` goes back, as `name`.
-    pub(crate) fn expose_command_truly(&mut self, token: &str, name: &str) -> Fallible<()> {
+    pub fn expose_command_truly(&mut self, token: &str, name: &str) -> Fallible<()> {
         if name.contains("::") {
             bailf!("cannot expose to a namespace (use expose to toplevel, then rename)" => "TCL EXPOSE NON_GLOBAL");
         }
@@ -1574,7 +1574,7 @@ fn invoke_hidden(interp: &mut Interp, args: &[Value], ns_ctx: Option<String>) ->
 
 /// Invoke hidden command `name` (used by the safe-interpreter default
 /// background error handler fallback for a hidden `bgerror`).
-pub(crate) fn invoke_hidden_name(interp: &mut Interp, name: &str, args: &[Value]) -> Result<Value> {
+pub fn invoke_hidden_name(interp: &mut Interp, name: &str, args: &[Value]) -> Result<Value> {
     let mut full = Vec::with_capacity(args.len());
     full.push(Value::from_str(name));
     if args.len() > 1 {
@@ -1665,7 +1665,7 @@ fn insert_alias_record(
 /// name (tclsh binds an interpreter's command and an alias's record to the
 /// command): those move with it.  An alias whose rename would close a loop
 /// of aliases stays where it was, and the error says so.
-pub(crate) fn rename_bound(
+pub fn rename_bound(
     interp: &mut Interp,
     old_key: &str,
     new_key: &str,
@@ -1759,7 +1759,7 @@ fn alias_loop(name: &str) -> Failure {
 // ── interp limit（oracle tclInterp.c 的 Interp.limit 律，γ2 批）────────
 
 /// epoch 毫秒现值（`clock milliseconds` 同源——时限域的 now）。
-pub(crate) fn now_epoch_ms() -> u64 {
+pub fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1777,7 +1777,7 @@ fn owner_alive(top: *mut Interp, owner: *mut Interp) -> bool {
 /// 求值（TCL_EVAL_GLOBAL）；设置方已亡/已删即跳过；错误走后台异常
 /// （bgerror 分发面），不打断本检查。owner 在检查窗内保活
 ///（Tcl_Preserve 对偶——PreserveGuard）。
-pub(crate) fn run_limit_handlers(interp: &mut Interp, which: u8) {
+pub fn run_limit_handlers(interp: &mut Interp, which: u8) {
     let top = chain_top(interp);
     let handlers = if which == 1 {
         interp.resource_limits.cmd_handlers.clone()

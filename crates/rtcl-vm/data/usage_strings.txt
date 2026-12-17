@@ -1,4 +1,3 @@
-::tcl::oo::def	word ?arg ...?
 alias	newname cmd ?arg ...?
 break	
 continue	

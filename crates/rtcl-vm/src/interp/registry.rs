@@ -65,7 +65,7 @@ macro_rules! row {
 /// 内建名 → 内建 fn 的合并底表（[`Interp::canonical_builtins` 的值类型]）：
 /// 全命令表一次性合并，键为表内 `&'static str`。embedded（no_std）轨
 /// 保序对数探针，语义同。
-pub(crate) type CanonMap = crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
+pub type CanonMap = crate::interp::varmap::FxHashedMap<&'static str, CommandFunc>;
 
 include!("../../data/command_tables.inc");
 
@@ -203,8 +203,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match fam {
         "array" => array::cmd_array(interp, &a),
         "binary" => binary::cmd_binary(interp, &a),
-        "info" => crate::interp::object_system::cmd_info_entry(interp, &a),
-        "namespace" => crate::interp::object_system::cmd_namespace_entry(interp, &a),
+        "info" => crate::interp::extensions::cmd_info_entry(interp, &a),
+        "namespace" => crate::interp::extensions::cmd_namespace_entry(interp, &a),
         "string" => string_cmds::cmd_string(interp, &a),
         "unicode" => misc::cmd_unicode(interp, &a),
         "zipfs" => misc::cmd_zipfs(interp, &a),
@@ -270,16 +270,20 @@ fn normalize_split_error(e: Error, fam: &str, sub: &str, invoked: &str) -> Error
         }
         Error::WrongArgsMsg(m) => {
             const PREFIX: &str = "wrong # args: should be \"";
-            let tail = m
+            let quoted = crate::value::tcl_quote(invoked);
+            match m
                 .strip_prefix(PREFIX)
                 .and_then(|s| s.strip_suffix('"'))
-                .and_then(|inner| strip_usage_tail(inner, &fam_sub));
-            match tail {
-                Some(tail) => {
-                    let sep = if tail.is_empty() { "" } else { " " };
-                    let quoted = crate::value::tcl_quote(invoked);
-                    Error::WrongArgsMsg(format!("{PREFIX}{quoted}{sep}{tail}\""))
+            {
+                Some(inner) if inner == fam_sub => {
+                    Error::WrongArgsMsg(format!("{PREFIX}{quoted}\""))
                 }
+                Some(inner) => match inner.strip_prefix(&fam_sub).and_then(|r| r.strip_prefix(' ')) {
+                    Some(tail) => {
+                        Error::WrongArgsMsg(format!("{PREFIX}{quoted} {tail}\""))
+                    }
+                    None => Error::WrongArgsMsg(m),
+                },
                 None => Error::WrongArgsMsg(m),
             }
         }
@@ -291,11 +295,11 @@ fn normalize_split_error(e: Error, fam: &str, sub: &str, invoked: &str) -> Error
 /// `data/ns_split_families.txt`; `iter` yields the pieces on demand).
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
-pub(crate) struct NsSplitSubs(&'static str);
+pub struct NsSplitSubs(&'static str);
 
 #[allow(dead_code)]
 impl NsSplitSubs {
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &'static str> {
+    pub fn iter(&self) -> impl Iterator<Item = &'static str> {
         let s = self.0;
         s.split(',').map(str::trim).filter(|t| !t.is_empty())
     }
@@ -377,7 +381,7 @@ fn ns_split_entries() -> &'static [CmdEntry] {
 /// Test/metadata view of the un-gated namespace-split roster (single
 /// source check).
 #[allow(dead_code)]
-pub(crate) fn ns_split_families() -> &'static [(&'static str, NsSplitSubs)] {
+pub fn ns_split_families() -> &'static [(&'static str, NsSplitSubs)] {
     static BASE: std::sync::OnceLock<Vec<(&'static str, NsSplitSubs)>> = std::sync::OnceLock::new();
     cached_table(&BASE, || {
         ns_split_specs()
@@ -450,7 +454,7 @@ impl Interp {
     /// TcltestStaticInit 后置回调「所有 interp」面，rtcl 静态二进制
     /// 同形）② `load {} Tcltest`（dynmod::static_libraries 的
     /// Tcltest_Init，oracle 共享构建 tclAppInit 面）。
-    pub(crate) fn register_test_support(&mut self) {
+    pub fn register_test_support(&mut self) {
         #[cfg(feature = "test-support")]
         self.register_table(CMD_TABLE_TEST_SUPPORT);
         #[cfg(all(feature = "test-support", feature = "package"))]
@@ -497,7 +501,7 @@ impl Interp {
     }
 
     /// Register all built-in commands from the master table.
-    pub(super) fn register_builtins(&mut self) {
+    pub fn register_builtins(&mut self) {
         // ::rtcl 命名空间（ARCH-TODO A1，2026-12-06 用户裁定 = 必须
         // import）：rtcl 专属命令面（原 :: 顶层白名单隐藏面）的家。
         // 命名空间在席（info commands 的 pattern 解析按 ns 走查）+
@@ -600,7 +604,7 @@ impl Interp {
     /// ~600 名 × 10 表，每未中键数千次字节比对。OO 每实例一条命令键
     /// 的场景下，每次编译缝的遮蔽扫描对全表做 n 遍——task/ooperf 剖析
     /// 75% 周期聚在此，O(存活对象数) 分派退化的第二元。
-    pub(crate) fn canonical_builtin_fn(&self, name: &str) -> Option<CommandFunc> {
+    pub fn canonical_builtin_fn(&self, name: &str) -> Option<CommandFunc> {
         if let Some(map) = self.canonical_builtins.borrow().as_ref() {
             return map.get(name).copied();
         }
@@ -641,7 +645,7 @@ impl Interp {
     /// Seed the command iteration order from [`tcl_init_cmd_order()`]
     /// (present builtins in tclsh sequence), then append rtcl's superset
     /// commands and hide them from `info commands`.
-    pub(crate) fn seed_command_order(&mut self) {
+    pub fn seed_command_order(&mut self) {
         // 种子序（ARCH-TODO §5 step-2 / B1-a）：目标序列 = canonical
         // 名按 tclsh 注册序（TCL_INIT_CMD_ORDER——保留**序**职责，白
         // 名单职责已随 A1 退役）先行，其余注册序条目随后（::tcl::
@@ -709,6 +713,7 @@ impl Interp {
     }
 
     fn register_external(&mut self, name: &str, func: CommandFunc, meta: Option<CommandMeta>) {
+        self.runtime_modules.note_command(name);
         if self.cmd.builtin_insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
@@ -755,8 +760,8 @@ impl Interp {
         }
         // OO object commands omit per-instance command_meta entries to
         // avoid O(instances) metadata memory overhead.
-        if crate::interp::object_system::is_object_command_key(self, name) {
-            return Some("methodName ?arg ...?".to_string());
+        if let Some(extra) = crate::interp::extensions::command_usage_fallback(self, name) {
+            return Some(extra);
         }
         // Command exists but has no metadata
         if self.cmd.builtin_contains(name) {
@@ -772,8 +777,8 @@ impl Interp {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.help.to_string());
         }
-        if crate::interp::object_system::is_object_command_key(self, name) {
-            return Some("Object command".to_string());
+        if let Some(extra) = crate::interp::extensions::command_help_fallback(self, name) {
+            return Some(extra);
         }
         (self.cmd.builtin_contains(name) || self.cmd.proc_contains(name)).then(|| String::new())
     }
@@ -782,7 +787,7 @@ impl Interp {
 
     /// Map a `CmdId` (u16) to the corresponding command function.
     /// Derived from the same master table as `register_builtins()`.
-    pub(crate) fn resolve_cmd(&self, cmd_id: u16) -> Option<CommandFunc> {
+    pub fn resolve_cmd(&self, cmd_id: u16) -> Option<CommandFunc> {
         for &table in resolve_cmd_tables!() {
             if let Some(entry) = table.iter().find(|e| e.cmd_id == Some(cmd_id)) {
                 return Some(entry.func);
@@ -798,8 +803,8 @@ impl Interp {
         }
         // OO object commands omit per-instance command_categories entries
         // (task/oomem) — they are TclOO Extension commands.
-        if crate::interp::object_system::is_object_command_key(self, name) {
-            return Some(crate::command::CommandCategory::Extension);
+        if let Some(cat) = crate::interp::extensions::command_category_fallback(self, name) {
+            return Some(cat);
         }
         None
     }
@@ -809,7 +814,7 @@ impl Interp {
 }
 
 /// Usage string of a registered command (single source: CmdEntry).
-pub(crate) fn usage(name: &str) -> &'static str {
+pub fn usage(name: &str) -> &'static str {
     let tables = core_cmd_tables!()
         .iter()
         .copied()

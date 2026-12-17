@@ -88,7 +88,7 @@ fn parse_param_specs(params: &[Value]) -> Result<Vec<(String, Option<String>)>> 
 plain_fns! {
     /// X15/info-30：info body 的 cooked 渲染（body_braced 帧调用——
     /// `\`+`\n`+随缘空白 → 单空格）。
-    pub(crate) fn cook_body_value(raw: &str) -> String { cook_braced_bsnl(raw) }
+    pub fn cook_body_value(raw: &str) -> String { cook_braced_bsnl(raw) }
     /// X15/info-frame（oracle info-30 律）：braced 词值 cooking。
     fn cook_braced_bsnl(content: &str) -> String { rtcl_parser::cook_braced_bsnl(content) }
 }
@@ -97,7 +97,7 @@ plain_fns! {
 /// `(file, abs_line)` from the active `Source` `CmdFrame` + literal word span
 /// (including `{*}` literal expansion), falling back to `lineLAPtr` if the
 /// literal was forwarded through wrapper procs.
-pub(super) fn body_provenance(
+pub fn body_provenance(
     interp: &Interp,
     word_idx: usize,
     body_val: &Value,
@@ -352,9 +352,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 对象连带销毁（类毁 → 实例级联、`namespace which obj1` 归空）——
     // tclsh 命令条目释放触发对象 deleteProc，对象命令不是特权条目。
     // 析构器错误随覆写传播（rtcl oo_rename 的 delete 语义同形）。
-    if crate::interp::object_system::obj_contains(interp, qname.as_ref()) {
-        crate::interp::object_system::oo_rename(interp, qname.as_ref(), "")?;
-    }
+    crate::interp::extensions::command_replaced(interp, qname.as_ref())?;
     // A delete trace fired by replacing the old command may have deleted
     // the parent namespace; the replacement proc's registration recreates
     // it (basic-15.2 / Tcl_CreateObjCommand ordering).
@@ -1358,7 +1356,7 @@ fn upvar_target(interp: &mut Interp, target: usize) -> UpvarTarget {
 /// scalar variable that looks like an array element`（TCL UPVAR
 /// LOCAL_ELEMENT）。`variable` 命令自带定义面检查（Tcl_VariableObjCmd
 /// "can't define"形——namespace.rs）不入本咽喉。
-pub(crate) fn check_link_local_name(interp: &mut Interp, local: &str) -> Result<()> {
+pub fn check_link_local_name(interp: &mut Interp, local: &str) -> Result<()> {
     if local.contains('(') && local.ends_with(')') {
         crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
         bail!("bad variable name \"{local}\": can't create a scalar variable that looks like an array element");
@@ -1448,8 +1446,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Materialise a virtual lazy `::oo::ObjN::my` before command lookup so
     // `rename [info object namespace o]::my newname` (oo-1.20) works
     // identically to eager registration.
-    crate::interp::object_system::materialize_virtual_my(interp, &old_name);
-    crate::interp::object_system::materialize_virtual_myclass(interp, &old_name);
+    crate::interp::extensions::rename_prepare(interp, &old_name);
 
     // Command names resolve through the same fallback chain dispatch uses:
     // exact, namespace-qualified, then `::`-prefixed (tclsh: `rename
@@ -1541,9 +1538,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // OO objects/classes（D-42①②）：命令注册在 builtins 表，但 oo 侧
     // 状态（objects/classes/creation_order/引用边）必须随键迁移——空
     // 新名 = destroy（析构器照跑）。必须在 builtins 通用路径之前拦截。
-    let oo_old = super::namespace::qualify("::", &old_key);
-    if crate::interp::object_system::obj_contains(interp, oo_old.as_str()) {
-        crate::interp::object_system::oo_rename(interp, &old_key, &new_key)?;
+    if crate::interp::extensions::rename_claim(interp, &old_key, &new_key)? {
         finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());
     }
@@ -1637,11 +1632,13 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
-        let (my_owner, myclass_owner) =
-            crate::interp::object_system::take_renamed_my_commands(interp, &old_key, &oo_old);
-        if new_key.is_empty() {
-            when!(let Some(owner) = &my_owner, crate::interp::object_system::cleanup_linked_cmds(interp, owner));
-        }
+        let aux_old = super::namespace::qualify("::", &old_key);
+        let rename_aux = crate::interp::extensions::rename_detach_aux(
+            interp,
+            &old_key,
+            &aux_old,
+            new_key.is_empty(),
+        );
         let cat = interp.command_categories.remove(&old_key);
         let meta = interp.command_meta.remove(&old_key);
         interp.cmd_mutate(&old_key, &new_key)?;
@@ -1651,12 +1648,7 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             } else {
                 format!("::{}", new_key)
             };
-            crate::interp::object_system::restore_renamed_my_commands(
-                interp,
-                &canon_new,
-                my_owner,
-                myclass_owner,
-            );
+            crate::interp::extensions::rename_attach_aux(interp, &canon_new, rename_aux);
             when!(let Some(c) = cat, interp.command_categories.insert(new_key.clone(), c));
             when!(let Some(m) = meta, interp.command_meta.insert(new_key.clone(), m));
         }
@@ -1731,7 +1723,7 @@ fn finish_cmd_rename(interp: &mut Interp, old_key: &str, new_key: &str) {
 
 /// Import aliases follow renames of their origin (tclsh 48.2: renaming
 /// `foo::bar` keeps the imported `bar` dispatching).
-pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &str) {
+pub fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &str) {
     when!(old_key == new_key, return);
     if new_key.is_empty() {
         // Deleting the origin deletes the imported alias with it (48.2:
@@ -1782,7 +1774,7 @@ pub(crate) fn move_alias_origins(interp: &mut Interp, old_key: &str, new_key: &s
 
 /// Resolve a command name to its registered key, mirroring dispatch's
 /// fallback chain (namespace-qualified → exact → `::`-prefixed).
-pub(crate) fn resolve_command_key(interp: &Interp, name: &str) -> Option<String> {
+pub fn resolve_command_key(interp: &Interp, name: &str) -> Option<String> {
     // §5 step-1（2026-12-06）：委托公共核（臂序单源——原形含独立
     // 的 qualified/bare/path/::foo/colon-runs/::pp/ensembles/alias
     // 八臂，其中 path 臂曾插位 bare 之后——双存在案 oracle 钉形

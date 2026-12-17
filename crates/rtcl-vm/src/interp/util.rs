@@ -4,20 +4,20 @@ use crate::types::{plain_fns, ref_methods};
 
 plain_fns! {
     /// Split `name(index)` into `(name, index)`.
-    pub(crate) fn split_array_ref(name: &str) -> Option<(&str, &str)> { let p = find_paren(name)?; let e = name.rfind(')')?; (e > p).then(|| (&name[..p], &name[p + 1..e])) }
+    pub fn split_array_ref(name: &str) -> Option<(&str, &str)> { let p = find_paren(name)?; let e = name.rfind(')')?; (e > p).then(|| (&name[..p], &name[p + 1..e])) }
     /// Byte offset of the first `(` in `name`.
     #[inline]
-    pub(crate) fn find_paren(name: &str) -> Option<usize> { let b = name.as_bytes(); if b.len() <= 16 { b.iter().position(|&c| c == b'(') } else { name.find('(') } }
+    pub fn find_paren(name: &str) -> Option<usize> { let b = name.as_bytes(); if b.len() <= 16 { b.iter().position(|&c| c == b'(') } else { name.find('(') } }
     /// `name` without its array-element suffix (`a(x)` → `a`).
     #[inline]
-    pub(crate) fn strip_paren(name: &str) -> &str { find_paren(name).map_or(name, |i| &name[..i]) }
+    pub fn strip_paren(name: &str) -> &str { find_paren(name).map_or(name, |i| &name[..i]) }
 }
 
 /// Stack-buffered two-part `&str` concatenation for zero-allocation map/set lookups.
 /// Uses a 64-byte stack buffer for common short keys and falls back to `String` only
 /// when `a.len() + b.len() > 64`.
 #[inline]
-pub(crate) fn with_joined_str<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
+pub fn with_joined_str<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) -> R {
     let total = a.len() + b.len();
     if total <= 64 {
         let mut buf = [0u8; 64];
@@ -36,15 +36,15 @@ pub(crate) fn with_joined_str<R>(a: &str, b: &str, f: impl FnOnce(&str) -> R) ->
 
 plain_fns! {
     /// Variable enumeration lists variable names, not array elements.
-    pub(crate) fn is_array_element_name(name: &str) -> bool { name.rsplit("::").next().is_some_and(|last| last.contains('(')) }
+    pub fn is_array_element_name(name: &str) -> bool { name.rsplit("::").next().is_some_and(|last| last.contains('(')) }
     /// Does `name` contain a `::` namespace separator?
     #[inline]
-    pub(crate) fn has_ns_sep(name: &str) -> bool { strip_paren(name).as_bytes().windows(2).any(|w| w == b"::") }
+    pub fn has_ns_sep(name: &str) -> bool { strip_paren(name).as_bytes().windows(2).any(|w| w == b"::") }
     /// Leaf name after the last `::` separator.  Byte scan instead of
 /// `rsplit("::")`: the builtin ensemble count hook runs on every
 /// `dict`/`string`/`info` subcommand dispatch (short unqualified names).
 #[inline]
-pub(crate) fn ns_leaf(name: &str) -> &str {
+pub fn ns_leaf(name: &str) -> &str {
     let b = name.as_bytes();
     let mut i = b.len();
     while i >= 2 {
@@ -58,10 +58,10 @@ pub(crate) fn ns_leaf(name: &str) -> &str {
 
 /// Full-name `::` probe for command names.
     #[inline]
-    pub(crate) fn has_double_colon(name: &str) -> bool { name.as_bytes().windows(2).any(|w| w == b"::") }
+    pub fn has_double_colon(name: &str) -> bool { name.as_bytes().windows(2).any(|w| w == b"::") }
     /// Byte offset of the LAST `::` in `name`.
     #[inline]
-    pub(crate) fn rfind_ns_sep(name: &str) -> Option<usize> { name.as_bytes().windows(2).rposition(|w| w == b"::") }
+    pub fn rfind_ns_sep(name: &str) -> Option<usize> { name.as_bytes().windows(2).rposition(|w| w == b"::") }
 }
 
 /// Glob pattern matching, a faithful port of tclsh's `TclUniCharMatch`
@@ -151,7 +151,7 @@ plain_fns! {
     /// (tclUtf.c): `*`, `?`, `\` escapes outside brackets, and `[...]` classes
     /// where `]` at any member position fails, `-` always starts a range, ranges
     /// match symmetrically, and backslash is not special inside classes.
-    pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    pub fn glob_match(pattern: &str, text: &str) -> bool {
         if !pattern.bytes().any(|c| matches!(c, b'*' | b'?' | b'[' | b'\\')) { return pattern == text; }
         if pattern.is_ascii() && text.is_ascii() { return glob_match_bytes(pattern.as_bytes(), text.as_bytes()); }
         let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
@@ -185,7 +185,7 @@ plain_fns! {
 /// pair may outlive the owner as a stale value but must never be read
 /// then (every read site sits in an active command's evaluation).
 #[derive(Clone, Copy)]
-pub(crate) struct WordSrcs {
+pub struct WordSrcs {
     ptr: *const rtcl_parser::SrcSpan,
     len: usize,
 }
@@ -194,11 +194,11 @@ impl WordSrcs {
     plain_fns! {
         /// The empty slice (no owner) — the value every unit entry swaps in.
         #[inline]
-        pub(crate) fn empty() -> Self { Self::from_slice(&[]) }
+        pub fn empty() -> Self { Self::from_slice(&[]) }
         /// Borrow `spans`; the caller guarantees the backing allocation outlives
         /// every read of the result (see the type's contract).
         #[inline]
-        pub(crate) fn from_slice(spans: &[rtcl_parser::SrcSpan]) -> Self { Self { ptr: spans.as_ptr(), len: spans.len() } }
+        pub fn from_slice(spans: &[rtcl_parser::SrcSpan]) -> Self { Self { ptr: spans.as_ptr(), len: spans.len() } }
     }
     ref_methods! {
         /// 词序切片：跳过前 `skip` 个词（借种契约同 [`Self::from_slice`]——
@@ -206,7 +206,7 @@ impl WordSrcs {
         /// tclOODefineCmds.c MagicDefinitionInvoke 的 TclInitRewriteEnsemble
         /// 词位携带律——def 词保持**外层命令**的字面量词位）。
         #[inline]
-        pub(crate) fn offset_skip(s, skip: usize) -> Self { if skip == 0 { return *s; } if skip >= s.len { return Self::empty(); } Self { ptr: unsafe { s.ptr.add(skip) }, len: s.len - skip } }
+        pub fn offset_skip(s, skip: usize) -> Self { if skip == 0 { return *s; } if skip >= s.len { return Self::empty(); } Self { ptr: unsafe { s.ptr.add(skip) }, len: s.len - skip } }
     }
 }
 

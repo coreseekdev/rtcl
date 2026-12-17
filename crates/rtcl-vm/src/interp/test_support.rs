@@ -101,5 +101,5 @@ plain_fns! {
 // SafeInit 同面（tclTest.c:833-839 SafeInit 同走 TestCommonInit）。
 #[cfg(all(feature = "test-support", feature = "package"))]
 plain_fns! {
-    pub(crate) fn tcltest_init(interp: &mut Interp) -> Result<()> { interp.pkg.packages.insert("tcl::test".to_string(), "9.1.0".to_string()); interp.register_test_support(); Ok(()) }
+    pub fn tcltest_init(interp: &mut Interp) -> Result<()> { interp.pkg.packages.insert("tcl::test".to_string(), "9.1.0".to_string()); interp.register_test_support(); Ok(()) }
 }

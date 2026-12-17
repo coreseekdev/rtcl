@@ -21,7 +21,7 @@ use crate::value::Value;
 
 /// Regex compilation options shared by regexp_bt/cmds helpers.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct ReOpts {
+pub struct ReOpts {
     pub nocase: bool,
     pub expanded: bool,
     pub lineanchor: bool,
@@ -74,7 +74,7 @@ macro_rules! fmsg {
         return Err($crate::error::Error::Msg(format!($($t)*)));
     }};
 }
-pub(crate) fn wa(actual: usize, name: &str, min: usize, usage: &str) -> Error {
+pub fn wa(actual: usize, name: &str, min: usize, usage: &str) -> Error {
     Error::wrong_args_with_usage(name, min, actual, usage)
 }
 macro_rules! arity_if {
@@ -213,7 +213,7 @@ macro_rules! wrong_args {
     };
 }
 /// Exact match or unique prefix; returns `(hit, match_count)`.
-pub(crate) fn prefix_hit<'a>(table: &[&'a str], s: &str) -> (Option<&'a str>, usize) {
+pub fn prefix_hit<'a>(table: &[&'a str], s: &str) -> (Option<&'a str>, usize) {
     let mut hit: Option<&'a str> = None;
     let mut count = 0;
     for t in table {
@@ -233,7 +233,7 @@ pub(crate) fn prefix_hit<'a>(table: &[&'a str], s: &str) -> (Option<&'a str>, us
 /// Tcl's generic choice-list rendering (`a`, `a or b`, `a, b, or c`).
 /// Ensemble commands use [`super::namespace::render_ensemble_choices`]
 /// instead, which keeps the comma before `or` for two choices.
-pub(crate) fn render_choices(table: &[&str]) -> String {
+pub fn render_choices(table: &[&str]) -> String {
     match table.len() {
         0 => String::new(),
         1 => table[0].to_string(),
@@ -264,7 +264,7 @@ macro_rules! case_tests {
 pub(crate) use case_tests;
 
 #[cfg(test)]
-pub(crate) mod cases {
+pub mod cases {
     use super::super::io::continue_if;
     use crate::interp::Interp;
 
@@ -291,12 +291,12 @@ pub(crate) mod cases {
         out
     }
 
-    pub(crate) fn eval(script: &str) -> String {
+    pub fn eval(script: &str) -> String {
         Interp::new().eval(script).unwrap().as_str().to_string()
     }
 
     /// A fresh interpreter with the `::rtcl::*` extensions imported.
-    pub(crate) fn ext() -> Interp {
+    pub fn ext() -> Interp {
         let mut i = Interp::new();
         let _ = i.eval("namespace import ::rtcl::*; namespace import ::rtcl::*");
         i
@@ -307,7 +307,7 @@ pub(crate) mod cases {
     /// eval==, p/q prepare same/new, r new err==, x new err any, n new eval
     /// non-empty, c new eval contains, m new err contains, i new+import
     /// eval==, ip new+import prepare, E same err==, X same err any.
-    pub(crate) fn run(data: &str, tag: &str) {
+    pub fn run(data: &str, tag: &str) {
         let mut interp = Interp::new();
         for line in data.lines() {
             continue_if!(line.is_empty() || line.starts_with('#'));

@@ -11,31 +11,31 @@ use crate::interp::{trace_invoke, ExecStepCtx, ExecTrace, Interp};
 use crate::value::Value;
 
 /// 内核调试寄存器状态（trace 注册表 + 触发守卫 + xtrace 回调）。
-pub(crate) struct DebugState {
+pub struct DebugState {
     /// 持有 trace 集（`Var.traces: Option<Box<TraceSet>>` 在席）的宿主
     /// Var 数——「任意变量 trace 在册」的 O(1) 真源（D1 步骤 4）。
     /// 计数形与旧字符串表的「键 linger」守卫语义逐字同：注册建集 +1；
     /// `trace remove` 只摘记录（空集**留存**——lingering 键形，基线钉
     /// 形：摘净后 upvar-8.7 仍拦）；宿主整体消亡时 −1。
-    pub(crate) n_trace_hosts: usize,
+    pub n_trace_hosts: usize,
     /// Currently-firing trace targets (tclsh's VAR_TRACE_ACTIVE, D-36):
     /// a fire on an active target is skipped, so a callback reading/
     /// writing its own traced variable cannot recurse.
-    pub(crate) trace_guards: trace_invoke::TraceGuards,
+    pub trace_guards: trace_invoke::TraceGuards,
     /// `trace add command` registrations (stored; rename/delete traces).
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
+    pub cmd_traces: HashMap<String, Vec<(Vec<String>, String, String)>>,
     /// `trace add execution` registrations (stored; enter/leave/step traces).
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub(crate) exec_traces: HashMap<String, Vec<ExecTrace>>,
+    pub exec_traces: HashMap<String, Vec<ExecTrace>>,
     /// Identity counter for `ExecTrace` records.
-    pub(crate) exec_trace_ids: u64,
+    pub exec_trace_ids: u64,
     /// X7（upvar-5.4-5.6/N6.1 域）：元素别名访问的 trace **name1 覆盖**
     /// ——链接写/读/unset 的重入/换道面在入径时置位（= 调用词
     /// `x1`），fire_traces 取用即清（take-on-use）。
-    pub(crate) trace_name1: Option<String>,
+    pub trace_name1: Option<String>,
     /// Execution trace callback script (xtrace). Empty = disabled.
-    pub(crate) xtrace_callback: String,
+    pub xtrace_callback: String,
 }
 
 impl Default for DebugState {
@@ -54,7 +54,7 @@ impl Default for DebugState {
 
 impl DebugState {
     /// 注册命令 trace 记录（命令视图层唯一写入口）。
-    pub(crate) fn register_command_trace(
+    pub fn register_command_trace(
         &mut self,
         key: String,
         ops: Vec<String>,
@@ -68,7 +68,7 @@ impl DebugState {
     }
 
     /// 移除一条精确匹配的命令 trace（返回是否删除）。
-    pub(crate) fn unregister_command_trace(
+    pub fn unregister_command_trace(
         &mut self,
         key: &str,
         ops: &[String],
@@ -91,7 +91,7 @@ impl DebugState {
     }
 
     /// 只读查询命令 trace 注册项（ops, script）。
-    pub(crate) fn command_traces(&self, key: &str) -> Vec<(Vec<String>, String)> {
+    pub fn command_traces(&self, key: &str) -> Vec<(Vec<String>, String)> {
         self.cmd_traces
             .get(key)
             .map(|v| {
@@ -103,7 +103,7 @@ impl DebugState {
     }
 
     /// 注册执行 trace 记录，分配稳定记录 id。
-    pub(crate) fn register_exec_trace(
+    pub fn register_exec_trace(
         &mut self,
         key: String,
         ops: Vec<String>,
@@ -119,7 +119,7 @@ impl DebugState {
     }
 
     /// 移除一条精确匹配的执行 trace（返回是否删除）。
-    pub(crate) fn unregister_exec_trace(
+    pub fn unregister_exec_trace(
         &mut self,
         key: &str,
         ops: &[String],
@@ -142,7 +142,7 @@ impl DebugState {
     }
 
     /// 只读查询执行 trace 注册项（注册序，供 info 视图逆序渲染）。
-    pub(crate) fn exec_traces(&self, key: &str) -> Vec<(Vec<String>, String)> {
+    pub fn exec_traces(&self, key: &str) -> Vec<(Vec<String>, String)> {
         self.exec_traces
             .get(key)
             .map(|v| {
@@ -153,11 +153,11 @@ impl DebugState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn command_trace_count(&self) -> usize {
+    pub fn command_trace_count(&self) -> usize {
         self.cmd_traces.values().map(Vec::len).sum()
     }
 
-    pub(crate) fn exec_trace_count(&self) -> usize {
+    pub fn exec_trace_count(&self) -> usize {
         self.exec_traces.values().map(Vec::len).sum()
     }
 }
@@ -203,12 +203,12 @@ pub struct DebugSnapshot {
 }
 
 /// 解释器调试寄存器的只读视图。
-pub(crate) struct DebugView<'a> {
+pub struct DebugView<'a> {
     interp: &'a Interp,
 }
 
 impl Interp {
-    pub(crate) fn debug_view(&self) -> DebugView<'_> {
+    pub fn debug_view(&self) -> DebugView<'_> {
         DebugView { interp: self }
     }
 
@@ -220,11 +220,11 @@ impl Interp {
 }
 
 impl<'a> DebugView<'a> {
-    pub(crate) fn cmd_count(&self) -> u64 {
+    pub fn cmd_count(&self) -> u64 {
         self.interp.cmd_count
     }
 
-    pub(crate) fn trace_registers(&self) -> TraceRegisters {
+    pub fn trace_registers(&self) -> TraceRegisters {
         let debug = &self.interp.debug;
         TraceRegisters {
             var_trace_hosts: debug.n_trace_hosts,
@@ -235,11 +235,11 @@ impl<'a> DebugView<'a> {
         }
     }
 
-    pub(crate) fn error_stack(&self) -> String {
+    pub fn error_stack(&self) -> String {
         self.interp.error_stack_render()
     }
 
-    pub(crate) fn error_info(&self) -> Option<String> {
+    pub fn error_info(&self) -> Option<String> {
         self.interp.error_state.info_clone().or_else(|| {
             self.interp
                 .get_var("::errorInfo")
@@ -248,7 +248,7 @@ impl<'a> DebugView<'a> {
         })
     }
 
-    pub(crate) fn error_code(&self) -> Option<String> {
+    pub fn error_code(&self) -> Option<String> {
         self.interp
             .get_var("::errorCode")
             .ok()
@@ -256,13 +256,13 @@ impl<'a> DebugView<'a> {
     }
 
     /// `info frame` 层数（裸形计数；无命令帧时按 1 = 顶层伪帧）。
-    pub(crate) fn frame_count(&self) -> usize {
+    pub fn frame_count(&self) -> usize {
         self.interp.cmd_frames.len().max(1)
     }
 
     /// 第 `pos`（1-based）条命令帧的只读寄存器；无活动命令帧时返回 None
     /// （命令视图报 `type precompiled`）。
-    pub(crate) fn frame(&self, pos: usize) -> Option<DebugFrameRegister> {
+    pub fn frame(&self, pos: usize) -> Option<DebugFrameRegister> {
         let top_level = self.frame_count();
         let cf_ref = self.interp.cmd_frames.get(pos - 1)?;
         let (rel_line, cmd_text) = if pos == top_level {
@@ -330,14 +330,14 @@ impl<'a> DebugView<'a> {
         })
     }
 
-    pub(crate) fn frames(&self) -> Vec<DebugFrameRegister> {
+    pub fn frames(&self) -> Vec<DebugFrameRegister> {
         (1..=self.frame_count())
             .filter_map(|pos| self.frame(pos))
             .collect()
     }
 
     /// `info level` 的栈深（proc 帧 + 命名空间 eval 层）。
-    pub(crate) fn level_depth(&self) -> usize {
+    pub fn level_depth(&self) -> usize {
         self.interp
             .frames
             .iter()
@@ -347,7 +347,7 @@ impl<'a> DebugView<'a> {
     }
 
     /// `info level 0` 的当前帧文本（含命名空间 eval 交错）。
-    pub(crate) fn level0_current(&self) -> Option<String> {
+    pub fn level0_current(&self) -> Option<String> {
         let frame_ns_depth = self.interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
         if self.interp.ns.ns_stack.len() > frame_ns_depth {
             if let Some(s) = self.interp.ns.ns_level0.last() {
@@ -363,7 +363,7 @@ impl<'a> DebugView<'a> {
     }
 
     /// 完整的 `info level` 条目栈（1-based 顺序；proc 帧与 ns eval 交错）。
-    pub(crate) fn level_entries(&self) -> Vec<String> {
+    pub fn level_entries(&self) -> Vec<String> {
         let depth = self.level_depth();
         let mut entries: Vec<String> = Vec::with_capacity(depth);
         let mut consumed = 0usize;
@@ -384,7 +384,7 @@ impl<'a> DebugView<'a> {
         entries
     }
 
-    pub(crate) fn snapshot(&self) -> DebugSnapshot {
+    pub fn snapshot(&self) -> DebugSnapshot {
         DebugSnapshot {
             cmd_count: self.interp.cmd_count,
             call_frame_depth: self.interp.frames.len(),
@@ -403,7 +403,7 @@ impl Interp {
     /// Move command traces when their command is renamed; an empty
     /// `new_key` (delete) drops them.  Execution traces follow the same
     /// rename.
-    pub(crate) fn rekey_cmd_traces(&mut self, old_key: &str, new_key: &str) {
+    pub fn rekey_cmd_traces(&mut self, old_key: &str, new_key: &str) {
         if let Some(v) = self.debug.cmd_traces.remove(old_key) {
             if !new_key.is_empty() {
                 self.debug
@@ -426,7 +426,7 @@ impl Interp {
 
     /// `proc` redefinition silently drops the old command's stored
     /// traces (tclsh: delete+create, no rename trace fires).
-    pub(crate) fn wipe_cmd_exec_traces(&mut self, key: &str) {
+    pub fn wipe_cmd_exec_traces(&mut self, key: &str) {
         self.debug.cmd_traces.remove(key);
         self.debug.exec_traces.remove(key);
     }
@@ -595,7 +595,7 @@ impl Interp {
     /// Fire the `enter` execution traces for `key`; the callback's error
     /// replaces the command's own invocation (trace-40.1).  `frame_text`：
     /// 专帧文本（None = 命令源码片段）。
-    pub(crate) fn exec_fire_enter(
+    pub fn exec_fire_enter(
         &mut self,
         key: &str,
         cmdtext: &str,
@@ -614,7 +614,7 @@ impl Interp {
 
     /// Fire the `leave` execution traces for `key`; a handler error
     /// propagates and becomes the command's outcome (D-39③).
-    pub(crate) fn exec_fire_leave(
+    pub fn exec_fire_leave(
         &mut self,
         key: &str,
         cmdtext: &str,
@@ -642,7 +642,7 @@ impl Interp {
     /// too, D-39④) and fire enterstep.  Handler errors propagate and
     /// replace the command (D-39③).  `None` when nothing can fire — no
     /// step bookkeeping needed.
-    pub(crate) fn exec_step_begin(
+    pub fn exec_step_begin(
         &mut self,
         args: &[Value],
         frame_text: Option<&str>,
@@ -711,7 +711,7 @@ impl Interp {
     /// whole per-command sequence.  Each command's sequence starts fresh
     /// from that command's own result; the command's outcome itself is
     /// not replaced.
-    pub(crate) fn exec_step_end(
+    pub fn exec_step_end(
         &mut self,
         ctx: &ExecStepCtx,
         code: &str,
@@ -740,7 +740,7 @@ impl Interp {
     /// names (tclsh: `lappend got` sees `::foo ::bar rename`); errors are
     /// background errors and discarded. Delete traces die with the
     /// command.
-    pub(crate) fn fire_cmd_traces(&mut self, key: &str, old: &str, new: &str, op: &str) {
+    pub fn fire_cmd_traces(&mut self, key: &str, old: &str, new: &str, op: &str) {
         // tclsh 的 CommandTrace 活动位：rename 回调里再 rename 同一
         // 命令（trace-20.10）不得递归重入本 (key,op)。
         let guard = crate::interp::trace_invoke::GuardKey::new(b'C', key, None, Some(op));
@@ -776,7 +776,7 @@ impl Interp {
     /// Fire previously-extracted trace scripts (the [`Self::fire_cmd_traces`]
     /// body) — used by `namespace delete` which must consume the registration
     /// itself, before the callback runs.
-    pub(crate) fn fire_cmd_traces_scripts(
+    pub fn fire_cmd_traces_scripts(
         &mut self,
         key: &str,
         old: &str,

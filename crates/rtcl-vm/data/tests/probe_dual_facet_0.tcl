@@ -1,3 +1,4 @@
+namespace eval ::shadowface {}
 proc set {a b} { return "shadowed $a $b" }
                 proc ::unset {x} { return "u $x" }
                 proc unknown {args} { return "u" }
@@ -7,4 +8,4 @@ proc set {a b} { return "shadowed $a $b" }
                 proc dup {a} { return $a }
                 proc objname {} {}
                 rename objname {}
-                proc ::oo::ObjShadow {} { return x }
+                proc ::shadowface::ShadowCmd {} { return x }

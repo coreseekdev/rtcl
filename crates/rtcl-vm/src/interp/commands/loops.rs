@@ -16,14 +16,14 @@ use core::fmt::Write as _;
 
 /// Foreach/lmap/lfilter source: an ordinary list slice, a lazy `lseq`
 /// series, or a lazy concat (linsert/lreplace result).
-pub(crate) enum ListData<'a> {
+pub enum ListData<'a> {
     Slice(Cow<'a, [Value]>),
     Series(SeriesRep),
     Concat(&'a ConcatRep),
 }
 
 impl ListData<'_> {
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         match self {
             ListData::Slice(s) => s.len(),
             ListData::Series(s) => usize::try_from(s.len.max(0)).unwrap_or(usize::MAX),
@@ -31,7 +31,7 @@ impl ListData<'_> {
         }
     }
 
-    pub(crate) fn get(&self, i: usize) -> Option<Value> {
+    pub fn get(&self, i: usize) -> Option<Value> {
         match self {
             ListData::Slice(s) => s.get(i).cloned(),
             ListData::Series(s) => {
@@ -47,7 +47,7 @@ impl ListData<'_> {
     }
 }
 
-pub(crate) fn list_data<'a>(interp: &mut Interp, v: &'a Value) -> Result<ListData<'a>> {
+pub fn list_data<'a>(interp: &mut Interp, v: &'a Value) -> Result<ListData<'a>> {
     if let Some(s) = v.series() {
         Ok(ListData::Series(s))
     } else if let Some(c) = v.concat_rep() {
@@ -582,7 +582,7 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// varlist word a plain literal passing `split_varlist_simple` with at
 /// least one name, and an inlinable body word.  Shared by `foreach` and
 /// `lmap` (identical gates, `collect` the only difference).
-pub(crate) fn foreach_inline_shape(interp: &Interp, args: &[Value]) -> bool {
+pub fn foreach_inline_shape(interp: &Interp, args: &[Value]) -> bool {
     let n = args.len();
     if n < 4 || !n.is_multiple_of(2) || interp.cur_cmd_word_srcs.len() != n {
         return false;
@@ -606,7 +606,7 @@ pub(crate) fn foreach_inline_shape(interp: &Interp, args: &[Value]) -> bool {
 /// (TIP 735: collect the first variable's value when the body result is
 /// a true boolean; 9.1's tclCmdAH.c `TCL_EACH_FILTER`).
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum LoopKind {
+pub enum LoopKind {
     Foreach,
     Lmap,
     Lfilter,
@@ -622,7 +622,7 @@ pub(crate) enum LoopKind {
 /// selects the collection mode: lmap accumulates body results (surviving
 /// a `break`, a `continue` skips), lfilter accumulates the first
 /// variable's value while the body result is a true boolean.
-pub(crate) fn foreach_lexical(
+pub fn foreach_lexical(
     interp: &mut Interp,
     args: &[Value],
     kind: LoopKind,

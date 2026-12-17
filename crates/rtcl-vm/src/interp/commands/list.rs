@@ -13,34 +13,34 @@ use core::fmt::Write as _;
 /// Build an error whose message survives `catch` verbatim (the interp
 /// stores `e.to_string()` into the result variable, and `Error::Msg`
 /// displays as exactly the payload).
-pub(crate) fn tcl_err(msg: impl Into<String>) -> Error {
+pub fn tcl_err(msg: impl Into<String>) -> Error {
     Error::Msg(msg.into())
 }
 
 /// Tcl's wrong-#-args error (`WrongNumArgs` so `fill_wrong_args` and
 /// `render_ens_wrong_args` substitute the invoked argv0 / ensemble head).
-pub(crate) fn wrong_args(name: &str, usage: &str) -> Error {
+pub fn wrong_args(name: &str, usage: &str) -> Error {
     Error::wrong_args_with_usage(name, 1, 0, usage)
 }
 
 /// [`wrong_args`] with the `::errorCode` set to `TCL WRONGARGS`.
-pub(crate) fn wrong_args_e(interp: &mut Interp, name: &str, usage: &str) -> Error {
+pub fn wrong_args_e(interp: &mut Interp, name: &str, usage: &str) -> Error {
     set_error_code(interp, ec::TCL_WRONGARGS);
     wrong_args(name, usage)
 }
 
 /// Resolve a Tcl index argument or raise the standard bad-index error.
-pub(crate) fn require_index(interp: &mut Interp, idx: &str, len: usize) -> Result<i64> {
+pub fn require_index(interp: &mut Interp, idx: &str, len: usize) -> Result<i64> {
     parse_tcl_index(idx, len).ok_or_else(|| bad_index(interp, idx))
 }
 
 /// Generic runtime error (the shape most command errors use here).
-pub(crate) fn generic_err(msg: impl Into<String>) -> Error {
+pub fn generic_err(msg: impl Into<String>) -> Error {
     Error::runtime(msg, crate::error::ErrorCode::Generic)
 }
 
 /// Set `::errorCode` and build a Tcl-level error message.
-pub(crate) fn code_err(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
+pub fn code_err(interp: &mut Interp, code: &str, msg: impl Into<String>) -> Error {
     set_error_code(interp, code);
     tcl_err(msg)
 }
@@ -90,13 +90,13 @@ macro_rules! bail_runtime {
 }
 
 /// Split whitespace-separated static data into a command/option table.
-pub(crate) fn data_words(data: &'static str) -> Vec<&'static str> {
+pub fn data_words(data: &'static str) -> Vec<&'static str> {
     data.split_whitespace().collect()
 }
 
 /// Exact match wins, otherwise a unique prefix resolves. Returns
 /// `(hit, ambiguous)`.
-pub(crate) fn lookup_prefix<'a>(table: &[&'a str], raw: &str) -> (Option<&'a str>, bool) {
+pub fn lookup_prefix<'a>(table: &[&'a str], raw: &str) -> (Option<&'a str>, bool) {
     if let Some(&exact) = table.iter().find(|s| **s == raw) {
         return (Some(exact), false);
     }
@@ -113,7 +113,7 @@ pub(crate) fn lookup_prefix<'a>(table: &[&'a str], raw: &str) -> (Option<&'a str
 }
 
 /// "must be a, b, or c" option list text.
-pub(crate) fn must_be<'a>(opts: impl Iterator<Item = &'a str>) -> String {
+pub fn must_be<'a>(opts: impl Iterator<Item = &'a str>) -> String {
     let listed: Vec<&str> = opts.collect();
     let body: String = listed
         .iter()
@@ -146,7 +146,7 @@ pub(crate) use idx_or_bad;
 /// msg 去首词（oracle 钉形：体无子命令段——`::tcl::array::get
 /// arrayName ?pattern?"`）；顶层形头 = 族名 + msg 全文（`array get
 /// arrayName ?pattern?"`）。
-pub(crate) fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
+pub fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
     match &interp.ns_split_head {
         Some(head) => {
             let rest = msg.split_once(' ').map(|(_, r)| r).unwrap_or("");
@@ -161,7 +161,7 @@ pub(crate) fn wrong_args_f(interp: &Interp, fam: &str, msg: &str) -> Error {
 }
 
 /// Mirror Tcl setting `::errorCode` at the point an error is raised.
-pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
+pub fn set_error_code(interp: &mut Interp, code: &str) {
     interp.global_insert("errorCode".to_string(), Value::from_str(code));
     interp.error_state.set_err_code_raised(true);
 }
@@ -169,14 +169,14 @@ pub(crate) fn set_error_code(interp: &mut Interp, code: &str) {
 /// `::errorCode` 抬升为**多元素列表**（oracle 的 Tcl_SetErrorCode(interp,
 /// "ARITH", "DOMAIN", msg, NULL) 形——第三元带空格，canonical 渲染括起）。
 /// 平串形经 `dict getd $opts -errorcode` 读回时丢括号（lseq-4.21.4 钉形）。
-pub(crate) fn set_error_code_list(interp: &mut Interp, elems: &[&str]) {
+pub fn set_error_code_list(interp: &mut Interp, elems: &[&str]) {
     let items: Vec<Value> = elems.iter().map(|s| Value::from_str(s)).collect();
     interp.global_insert("errorCode".to_string(), Value::from_list(&items));
     interp.error_state.set_err_code_raised(true);
 }
 
 /// Render Tcl_HashStats output (dict/array `info`/`statistics`).
-pub(crate) fn hash_stats_report(
+pub fn hash_stats_report(
     entries: usize,
     buckets: u64,
     hist: &[u64; 11],
@@ -197,7 +197,7 @@ pub(crate) fn hash_stats_report(
 
 /// Split a command argument as a list; malformed lists raise Tcl's error
 /// (`unmatched open brace in list` etc.) with the matching `::errorCode`.
-pub(crate) fn strict_list(interp: &mut Interp, v: &Value) -> Result<Vec<Value>> {
+pub fn strict_list(interp: &mut Interp, v: &Value) -> Result<Vec<Value>> {
     v.as_list_strict()
         .map_err(|e| code_err(interp, e.code, e.message))
 }
@@ -207,7 +207,7 @@ pub(crate) fn strict_list(interp: &mut Interp, v: &Value) -> Result<Vec<Value>> 
 /// `TclListObjGetElements` hands out pointers the same way); only
 /// string/dict reps materialise a `Vec`.  Hot read paths (foreach,
 /// lindex, llength) go through this.
-pub(crate) fn strict_list_cow<'a>(interp: &mut Interp, v: &'a Value) -> Result<Cow<'a, [Value]>> {
+pub fn strict_list_cow<'a>(interp: &mut Interp, v: &'a Value) -> Result<Cow<'a, [Value]>> {
     match v.as_list_ref() {
         Some(items) => Ok(Cow::Borrowed(items)),
         None => strict_list(interp, v).map(Cow::Owned),
@@ -217,7 +217,7 @@ pub(crate) fn strict_list_cow<'a>(interp: &mut Interp, v: &'a Value) -> Result<C
 /// Tcl's bad-index error (`TCL VALUE INDEX`). 9.1 dropped the
 /// "(looks like invalid octal number)" hint (TclCheckBadOctal) — oracle:
 /// `string index abc 0o8` is the plain message.
-pub(crate) fn bad_index(interp: &mut Interp, idx: &str) -> Error {
+pub fn bad_index(interp: &mut Interp, idx: &str) -> Error {
     code_err(
         interp,
         ec::TCL_VALUE_INDEX,
@@ -226,7 +226,7 @@ pub(crate) fn bad_index(interp: &mut Interp, idx: &str) -> Error {
 }
 
 /// Tcl's whitespace set (also the list element separators).
-pub(crate) fn trim_tcl_space(s: &str) -> &str {
+pub fn trim_tcl_space(s: &str) -> &str {
     s.trim_matches(|c: char| is_tcl_space(c as u8))
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn trim_tcl_space(s: &str) -> &str {
 /// leading `0` is DECIMAL — legacy octal is gone; `_` separators between
 /// digits). Returns (value, bytes consumed) for prefix positions such as
 /// index terms; a partial scan yields the accepted prefix.
-pub(crate) fn scan_tcl_int(s: &str) -> Option<(i64, usize)> {
+pub fn scan_tcl_int(s: &str) -> Option<(i64, usize)> {
     let (neg, radix, digits, stop) = scan_int_parts(s)?;
     let mag = crate::types::bignum::accumulate_mag(digits.as_bytes(), radix)?;
     if mag > i64::MAX as u64 {
@@ -258,7 +258,7 @@ fn scan_int_parts(s: &str) -> Option<(bool, u32, &str, usize)> {
 }
 
 /// Tcl_GetInt semantics: the whole (whitespace-trimmed) string is an integer.
-pub(crate) fn tcl_get_int(s: &str) -> Option<i64> {
+pub fn tcl_get_int(s: &str) -> Option<i64> {
     let t = trim_tcl_space(s);
     let (v, used) = scan_tcl_int(t)?;
     if used == t.len() {
@@ -280,25 +280,25 @@ pub(crate) fn tcl_get_int(s: &str) -> Option<i64> {
 /// 分配）、对巨 string repeat 真去 alloc；rtcl 一律急切物化，超过预算
 /// 的按 9.1 的错误形状拒绝（形状逐字节可比，数字是预算本身），绝不
 /// 进入不可捕获的分配中止。
-pub(crate) const MAX_VALUE_BYTES: usize = i32::MAX as usize;
-pub(crate) const MAX_LIST_ELEMENTS: usize = 536870909;
+pub const MAX_VALUE_BYTES: usize = i32::MAX as usize;
+pub const MAX_LIST_ELEMENTS: usize = 536870909;
 
 /// Small series windows/results keep the eager (materialized) path; only
 /// larger results stay lazy.  This gives both implementations and keeps
 /// ordinary-sized results indistinguishable from a normal list.
-pub(crate) const SERIES_EAGER_MAX: i64 = 4096;
+pub const SERIES_EAGER_MAX: i64 = 4096;
 /// tclsh 9.1.0（x86-64）的 `LIST_MAX`：tclInt.h 的
 /// `(TCL_SIZE_MAX - offsetof(ListStore, slots)) / sizeof(Tcl_Obj *)`，
 /// 实测 `lrepeat 9223372036854775807 x` 报
 /// `max length (1152921504606846970) of a Tcl list exceeded`。
-pub(crate) const TCL91_LIST_MAX: u64 = 1152921504606846970;
+pub const TCL91_LIST_MAX: u64 = 1152921504606846970;
 
 /// A repeat/element count in Tcl 9's range（`Tcl_Size`，64 位有符号——
 /// 8.6 的 C `int` 上限已随 TIP 626 移除，`4294967296` 是合法 count）：
 /// 有效整数但超出 i64（bignum）报 `integer value too large to
 /// represent`（ARITH IOVERFLOW），不是数字报 `expected integer but
 /// got "…"`（TCL VALUE NUMBER）——都在分配之前（实测钉形）。
-pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
+pub fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
     match v.as_int() {
         Some(n) => Ok(n),
         None => match crate::types::bignum::parse_int(v.as_str().trim()) {
@@ -323,7 +323,7 @@ pub(crate) fn tcl_count(interp: &mut Interp, v: &Value) -> Result<i64> {
 /// A fallible allocation that ran out of room (Rust's default handler
 /// aborts the process on a failed allocation, which Tcl `catch` cannot
 /// intercept).
-pub(crate) fn out_of_memory(interp: &mut Interp, bytes: usize) -> Error {
+pub fn out_of_memory(interp: &mut Interp, bytes: usize) -> Error {
     set_error_code(interp, ec::TCL_MEMORY);
     tcl_err(format!("not enough memory to allocate {} bytes", bytes))
 }
@@ -340,13 +340,13 @@ pub(crate) fn out_of_memory(interp: &mut Interp, bytes: usize) -> Error {
 /// 空串而非 bad index；8.6 的 2^32-1 项界与 C int 回绕（wrap_i32）随
 /// 之废除（`-4294967295` 不再回绕成 1）。仅真正解析不出（`0x`、
 /// `1.5`、`1+1+1`、`1 + 1`、多元素列表）才 None → bad index。
-pub(crate) fn parse_tcl_index(s: &str, len: usize) -> Option<i64> {
+pub fn parse_tcl_index(s: &str, len: usize) -> Option<i64> {
     parse_tcl_index_end(s, len as i64 - 1)
 }
 
 /// [`parse_tcl_index`] with tclsh's explicit `endValue` (TclGetIntForIndexM
 /// callers differ: most pass `length-1`, `string insert` passes `length`).
-pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
+pub fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
     use crate::types::bignum::{parse_int, IntRep};
     use num_traits::{Signed, ToPrimitive};
     // 'e' 分流在原始串上（end 臂无首部空白容许）；数字臂自吃首尾空白。
@@ -421,7 +421,7 @@ pub(crate) fn parse_tcl_index_end(s: &str, end_value: i64) -> Option<i64> {
 
 /// Whether a Tcl index is spelled from `end` — the one form whose value
 /// depends on the length it is resolved against.
-pub(crate) fn index_is_from_end(s: &str) -> bool {
+pub fn index_is_from_end(s: &str) -> bool {
     trim_tcl_space(s).starts_with("end")
 }
 
@@ -1732,7 +1732,7 @@ pub fn cmd_lsubst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 #[cfg(test)]
-pub(crate) mod test_helpers {
+pub mod test_helpers {
     use crate::interp::Interp;
 
     fn each_line(data: &str, mut f: impl FnMut(&str, &str)) {

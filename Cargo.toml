@@ -6,6 +6,7 @@ members = [
     "crates/rtcl-unicode",
     "crates/rtcl-regexp-spencer",
     "crates/rtcl-vm",
+    "crates/rtcl-oo",
     "crates/rtcl-core",
     "crates/rtcl-world",
     "crates/rtcl-cli",

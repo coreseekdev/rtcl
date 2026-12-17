@@ -32,8 +32,8 @@ pub(crate) struct ProcMemoEntry {
     pub(super) private: Option<Rc<[(String, usize)]>>,
     pub(super) method: u32,
     pub(super) def: Rc<ProcDef>,
-    pub(super) var_specs: Rc<[crate::interp::MethodVarSpec]>,
-    pub(super) hot_links: std::collections::VecDeque<(u32, Rc<[crate::interp::PrelinkEntry]>)>,
+    pub(super) var_specs: Rc<[rtcl_vm::interp::MethodVarSpec]>,
+    pub(super) hot_links: std::collections::VecDeque<(u32, Rc<[rtcl_vm::interp::PrelinkEntry]>)>,
     pub(super) last_miss_ns: Option<u32>,
 }
 
@@ -62,11 +62,11 @@ pub(crate) struct MethodDef {
 impl MethodDef {
     oo_fn_table! {
         pub(super) fn new(params: Rc<[(String, Option<String>)]>, body: u32, exported: bool, private: bool, kind: MethodKind, src: Option<(Rc<str>, usize)>) -> Self { Self { params, body, exported, private, kind, src, proc_memo: Rc::new(RefCell::new(std::collections::VecDeque::new())), head_cache: RefCell::new(None) } }
-        pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self { Self::new(Vec::new().into(), interp.oo.empty_id, false, false, kind, None) }
-        pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), interp.oo.empty_id, exported, false, MethodKind::Builtin(name), None) }
+        pub(super) fn unexported(interp: &Interp, kind: MethodKind) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, false, false, kind, None) }
+        pub(super) fn builtin(interp: &Interp, name: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, false, MethodKind::Builtin(name), None) }
         pub(super) fn tcl(params: Vec<(String, Option<String>)>, body: u32, exported: bool, private: bool) -> Self { Self::new(params.into(), body, exported, private, MethodKind::Tcl, None) }
-        pub(super) fn forward(interp: &Interp, cmd: String, prefix: Vec<String>, exported: bool, private: bool) -> Self { Self::new(Vec::new().into(), interp.oo.empty_id, exported, private, MethodKind::Forward { cmd, prefix }, None) }
-        pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), interp.oo.empty_id, exported, false, MethodKind::Slot(n), None) }
+        pub(super) fn forward(interp: &Interp, cmd: String, prefix: Vec<String>, exported: bool, private: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, private, MethodKind::Forward { cmd, prefix }, None) }
+        pub(super) fn slot(interp: &Interp, n: &'static str, exported: bool) -> Self { Self::new(Vec::new().into(), oo!(interp).empty_id, exported, false, MethodKind::Slot(n), None) }
         pub(super) fn slot_accessor(interp: &Interp, slot: u32, word: &'static str, which: u8) -> Self { Self::unexported(interp, MethodKind::SlotAccessor { slot, word, which }) }
         pub(super) fn slot_forward(interp: &Interp, target: &'static str) -> Self { Self::forward(interp, "my".to_string(), vec![target.to_string()], false, false) }
     }
@@ -78,7 +78,7 @@ oo_fn_table_g! {
 }
 
 oo_fn_table! {
-    pub(super) fn new_memo_entry(vars: Option<Rc<[String]>>, private: Option<Rc<[(String, usize)]>>, method: u32, def: Rc<ProcDef>, var_specs: Rc<[crate::interp::MethodVarSpec]>, last_miss_ns: Option<u32>) -> ProcMemoEntry { ProcMemoEntry { vars, private, method, def, var_specs, hot_links: std::collections::VecDeque::new(), last_miss_ns } }
+    pub(super) fn new_memo_entry(vars: Option<Rc<[String]>>, private: Option<Rc<[(String, usize)]>>, method: u32, def: Rc<ProcDef>, var_specs: Rc<[rtcl_vm::interp::MethodVarSpec]>, last_miss_ns: Option<u32>) -> ProcMemoEntry { ProcMemoEntry { vars, private, method, def, var_specs, hot_links: std::collections::VecDeque::new(), last_miss_ns } }
 }
 
 // First-occurrence-order deduplication of strings.
@@ -97,11 +97,11 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
     if !oo_method_frame(interp) {
         return None;
     }
-    let a = interp.oo.active.last()?;
-    let method = interp.oo.name_of(a.method);
+    let a = oo!(interp).active.last()?;
+    let method = oo!(interp).name_of(a.method);
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => {
-            let c = interp.oo.name_of(cid);
+            let c = oo!(interp).name_of(cid);
             Some(match method {
                 "destructor" => format!("class \"{c}\" destructor"),
                 "constructor" => format!("class \"{c}\" constructor"),
@@ -110,27 +110,25 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
         }
         Owner::Object => Some(format!(
             "object \"{}\" method \"{method}\"",
-            interp.oo.name_of(a.obj)
+            oo!(interp).name_of(a.obj)
         )),
     }
 }
 
 oo_fn_table! {
-    fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> { match a.chain.get(a.index)?.owner { Owner::Class(cid) => Some((interp.oo.name_of(a.method).to_string(), "class", interp.oo.name_of(cid).to_string())), Owner::Object => Some((interp.oo.name_of(a.method).to_string(), "object", interp.oo.name_of(a.obj).to_string())) } }
-    pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> { interp.oo.define_stack.is_empty().then(|| interp.oo.active.last()).flatten().filter(|a| a.frame_depth + 1 == interp.frames.len()).and_then(|a| frame_keys_for(interp, a)) }
-    pub(crate) fn oo_frame_keys_at(interp: &Interp, frames_idx: usize) -> Option<(String, &'static str, String)> { interp.oo.active.iter().rev().find(|a| a.frame_depth == frames_idx).and_then(|a| frame_keys_for(interp, a)) }
-    pub(crate) fn oo_method_frame(interp: &Interp) -> bool { interp.oo.active.last().map_or(false, |a| a.frame_depth + 1 == interp.frames.len()) }
+    fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> { match a.chain.get(a.index)?.owner { Owner::Class(cid) => Some((oo!(interp).name_of(a.method).to_string(), "class", oo!(interp).name_of(cid).to_string())), Owner::Object => Some((oo!(interp).name_of(a.method).to_string(), "object", oo!(interp).name_of(a.obj).to_string())) } }
+    pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> { oo!(interp).define_stack.is_empty().then(|| oo!(interp).active.last()).flatten().filter(|a| a.frame_depth + 1 == interp.frames.len()).and_then(|a| frame_keys_for(interp, a)) }
+    pub(crate) fn oo_frame_keys_at(interp: &Interp, frames_idx: usize) -> Option<(String, &'static str, String)> { oo!(interp).active.iter().rev().find(|a| a.frame_depth == frames_idx).and_then(|a| frame_keys_for(interp, a)) }
+    pub(crate) fn oo_method_frame(interp: &Interp) -> bool { oo!(interp).active.last().map_or(false, |a| a.frame_depth + 1 == interp.frames.len()) }
 }
 
 /// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
 pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<ActiveMethod> {
-    let idx = interp
-        .oo
-        .active
+    let idx = oo!(interp).active
         .iter()
         .rposition(|a| a.frame_depth < frames_base)
         .map_or(0, |i| i + 1);
-    let mut moved = interp.oo.active.split_off(idx);
+    let mut moved = oo!(interp).active.split_off(idx);
     for a in &mut moved {
         a.frame_depth -= frames_base;
     }
@@ -140,7 +138,7 @@ pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<Act
 
 /// 回放冻结的方法语境（恢复边界）：frame_depth 平移回栈坐标后按原栈序 压回。与 [`Self::oo_ctx_suspend`] 严格成对（终态路径的条目由 coro.rs 以同函数摘出后丢弃）。
 pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Vec<ActiveMethod>) {
-    interp.oo.active.extend(entries.into_iter().map(|mut a| {
+    oo!(interp).active.extend(entries.into_iter().map(|mut a| {
         a.frame_depth += frames_base;
         a
     }));
@@ -255,7 +253,7 @@ pub(super) fn with_oo_name<R>(
     id: u32,
     f: impl FnOnce(&mut Interp, &str) -> R,
 ) -> R {
-    let s = interp.oo.name_of(id);
+    let s = oo!(interp).name_of(id);
     if s.len() <= 64 {
         let mut buf = [0u8; 64];
         buf[..s.len()].copy_from_slice(s.as_bytes());
@@ -439,19 +437,19 @@ pub(crate) struct OoState {
     pub empty_id: u32,
     pub define_private: bool,
     pub define_caller_ns: Option<u32>,
-    pub destroying: crate::interp::varmap::FxHashedSet<String>,
-    pub constructing: crate::interp::varmap::FxHashedSet<String>,
-    pub torn_down: crate::interp::varmap::FxHashedSet<String>,
-    pub stillborn: crate::interp::varmap::FxHashedSet<String>,
-    pub oo_hidden_ns_cmds: crate::interp::varmap::FxHashedSet<String>,
+    pub destroying: rtcl_vm::interp::varmap::FxHashedSet<String>,
+    pub constructing: rtcl_vm::interp::varmap::FxHashedSet<String>,
+    pub torn_down: rtcl_vm::interp::varmap::FxHashedSet<String>,
+    pub stillborn: rtcl_vm::interp::varmap::FxHashedSet<String>,
+    pub oo_hidden_ns_cmds: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub objects: FxMapK<u32, OoObject>,
     pub creation_order: Vec<u32>,
-    pub oo_ns_table: crate::interp::tclhash::TclTableOwned,
+    pub oo_ns_table: rtcl_vm::interp::tclhash::TclTableOwned,
     pub active: Vec<ActiveMethod>,
     pub linked_cmds: std::collections::HashMap<String, Vec<String>>,
     pub args_pool: Vec<Vec<Value>>,
     pub define_stack: Vec<DefineTarget>,
-    pub define_deleted: Vec<crate::interp::varmap::FxHashedSet<String>>,
+    pub define_deleted: Vec<rtcl_vm::interp::varmap::FxHashedSet<String>>,
     pub define_frame_depths: Vec<usize>,
     pub define_cmd_prefix: Option<String>,
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
@@ -519,8 +517,8 @@ impl OoState {
 }
 
 oo_fn_table! {
-    pub(crate) fn cmd_oo_my_fn() -> crate::command::CommandFunc { cmd_oo_my }
-    pub(crate) fn cmd_oo_myclass_fn() -> crate::command::CommandFunc { cmd_oo_myclass }
+    pub(crate) fn cmd_oo_my_fn() -> rtcl_vm::command::CommandFunc { cmd_oo_my }
+    pub(crate) fn cmd_oo_myclass_fn() -> rtcl_vm::command::CommandFunc { cmd_oo_myclass }
 }
 
 fn materialize_virtual(
@@ -532,9 +530,9 @@ fn materialize_virtual(
 ) {
     let resolve = |interp: &Interp, cmd: &str| -> Option<String> {
         (if myclass {
-            interp.oo.resolve_virtual_myclass_owner(cmd)
+            oo!(interp).resolve_virtual_myclass_owner(cmd)
         } else {
-            interp.oo.resolve_virtual_my_owner(cmd)
+            oo!(interp).resolve_virtual_my_owner(cmd)
         })
         .map(str::to_string)
     };
@@ -561,17 +559,17 @@ fn materialize_virtual(
     if interp.cmd.builtin_contains(&cand) || interp.cmd.proc_contains(&cand) {
         return;
     }
-    let ns_id = interp.oo.intern_name(ns);
+    let ns_id = oo!(interp).intern_name(ns);
     if myclass {
-        interp.oo.myclass_detached.insert(ns_id, ());
+        oo!(interp).myclass_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
-        interp.oo.myclass_commands.insert(cand, owner);
+        oo!(interp).myclass_commands.insert(cand, owner);
     } else {
-        interp.oo.my_detached.insert(ns_id, ());
+        oo!(interp).my_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
-        interp.oo.my_commands.insert(cand, owner);
+        oo!(interp).my_commands.insert(cand, owner);
     }
-    interp.oo.has_renamed_my = true;
+    oo!(interp).has_renamed_my = true;
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.

@@ -39,7 +39,7 @@ pub mod package;
 
 /// Tcl's `can not find channel named "x"` failure (feature-free home:
 /// event.rs needs it without the io feature; chan_io re-exports).
-pub(crate) fn chan_not_found(interp: &mut super::Interp, id: &str) -> crate::error::Error {
+pub fn chan_not_found(interp: &mut super::Interp, id: &str) -> crate::error::Error {
     list::set_error_code(interp, &ec::lookup_channel(&crate::value::tcl_quote(id)));
     crate::error::Error::runtime(
         format!("can not find channel named \"{}\"", id),
@@ -57,8 +57,6 @@ pub mod introspect;
 #[cfg(feature = "json")]
 pub mod json;
 pub mod namespace;
-#[cfg(feature = "oo")]
-pub mod oo;
 #[cfg(any(feature = "file", feature = "signal", feature = "exec"))]
 pub mod os;
 pub use debug::trace;

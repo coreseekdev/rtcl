@@ -4549,6 +4549,7 @@ dependencies = [
  "rtcl-core",
  "rtcl-expect",
  "rtcl-native",
+ "rtcl-oo",
  "rtcl-parser",
  "rtcl-tk-runtime",
  "rustyline",
@@ -4611,6 +4612,15 @@ version = "0.1.0"
 dependencies = [
  "reqwest",
  "rtcl-core",
+]
+
+[[package]]
+name = "rtcl-oo"
+version = "0.1.0"
+dependencies = [
+ "perf-guard",
+ "rtcl-parser",
+ "rtcl-vm",
 ]
 
 [[package]]

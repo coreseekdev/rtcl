@@ -342,7 +342,7 @@ fn clock_clicks(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-pub(crate) fn clock_microseconds() -> Result<Value> {
+pub fn clock_microseconds() -> Result<Value> {
     Ok(Value::from_int(now_epoch().as_micros() as i64))
 }
 
@@ -350,7 +350,7 @@ pub(crate) fn clock_microseconds() -> Result<Value> {
 ///（自启动微秒——oracle 2201951943µs = 系统 uptime；非进程 Instant）。
 /// timer 溢出界（12.8/12.9/15.5）的比较钟源同此（12.9 注：内部比较
 /// 只到秒级——µs 域基 = 单调钟）。
-pub(crate) fn monotonic_us() -> i64 {
+pub fn monotonic_us() -> i64 {
     #[cfg(unix)]
     {
         let mut ts = libc::timespec {
@@ -898,7 +898,7 @@ fn strict_bool(s: &str) -> Option<bool> {
     hit
 }
 
-pub(crate) fn is_leap(y: i64) -> bool {
+pub fn is_leap(y: i64) -> bool {
     y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
 
@@ -956,9 +956,9 @@ fn clock_civil(epoch: i64, tzr: &TzRes) -> Option<(i64, i64, i64, i64, i64, i64)
 }
 
 /// JDN of the Posix epoch day (1970-01-01).
-pub(crate) const JDN_POSIX_EPOCH: i64 = 2440588;
+pub const JDN_POSIX_EPOCH: i64 = 2440588;
 /// 儒略/格里历分水岭（tclDate.h GREGORIAN_CHANGE_DATE = 2361222）。
-pub(crate) const GREGORIAN_CHANGE_JDN: i64 = 2361222;
+pub const GREGORIAN_CHANGE_JDN: i64 = 2361222;
 
 /// 日历字段 → epoch（表/localtime/UTC 三态；DST 由 libc 消解）。
 fn clock_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, tzr: &TzRes) -> i64 {
@@ -973,7 +973,7 @@ fn clock_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, tzr: &TzRes) ->
 /// 历法分解 → epoch（调用方已设时区；tm_isdst=-1 让 libc 自行消解
 /// DST 间隙——tclsh 实测 02:30 春季跳变 +1d → 03:30）。
 #[cfg(unix)]
-pub(crate) fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
+pub fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
     tzset_if_necessary();
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = (y - 1900) as libc::c_int;
@@ -987,7 +987,7 @@ pub(crate) fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64)
 }
 
 #[cfg(not(unix))]
-pub(crate) fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
+pub fn local_from_civil(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> i64 {
     epoch_from_jdn(jdn_from_civil(y, mo, d), h, mi, s)
 }
 
@@ -1011,7 +1011,7 @@ struct DateTime {
 
 /// env(TZ) 变更序号（tzset_if_necessary 的游走面——缓存失效键）。
 #[cfg(unix)]
-pub(crate) static TZ_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TZ_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// TzsetIfNecessary 对位：env(TZ) 变更后调 libc tzset（libc 缓存
 /// TZ 解析——42.1/38.x 的 :localtime env 切换面依赖此刷新）。
@@ -1041,21 +1041,21 @@ fn tzset_if_necessary() {}
 
 /// env(TZ) 变更序号（tzset_if_necessary 的游走面——缓存失效键）。
 #[cfg(unix)]
-pub(crate) fn tz_env_seq() -> u64 {
+pub fn tz_env_seq() -> u64 {
     tzset_if_necessary();
     TZ_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// env(TZ) 变更序号（非 unix 桩）。
 #[cfg(not(unix))]
-pub(crate) fn tz_env_seq() -> u64 {
+pub fn tz_env_seq() -> u64 {
     0
 }
 
 /// D-24：本地时区（unix = libc localtime_r：/etc/localtime + TZ 环境变
 /// 量 + DST/历史转换全部由 C 库承担）。返回 (偏移秒, 缩写)。
 #[cfg(unix)]
-pub(crate) fn local_offset_name(epoch: i64) -> Option<(i32, String)> {
+pub fn local_offset_name(epoch: i64) -> Option<(i32, String)> {
     tzset_if_necessary();
     let t = epoch as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -1075,7 +1075,7 @@ pub(crate) fn local_offset_name(epoch: i64) -> Option<(i32, String)> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn local_offset_name(_epoch: i64) -> Option<(i32, String)> {
+pub fn local_offset_name(_epoch: i64) -> Option<(i32, String)> {
     None
 }
 
@@ -1084,11 +1084,11 @@ pub(crate) fn local_offset_name(_epoch: i64) -> Option<(i32, String)> {
 // TZData 装载），C 引擎只做表算术（ConvertLocalToUTCUsingTable/
 // UsingC 对应物）；2026-12-09 C5）──
 
-pub(crate) type TzRows = Vec<(i64, i64, String)>;
+pub type TzRows = Vec<(i64, i64, String)>;
 
 /// 已解析时区（format/scan/add 的 tz 面单源）。
 #[derive(Clone, Debug)]
-pub(crate) enum TzRes {
+pub enum TzRes {
     /// -gmt → 纯 UTC。
     Utc,
     /// TZData 表（clock.tcl SetupTimeZone 装载——tzdata 目录/zoneinfo/
@@ -1173,7 +1173,7 @@ fn tz_resolve(interp: &mut Interp, gmt: bool, zone: Option<&str>) -> Result<(TzR
 
 /// TZData(name) 阵列读取（clock_cfg 缓存；缺失/解析败 = 空表——
 /// :localtime 语义）。
-pub(crate) fn tz_table(interp: &mut Interp, name: &str) -> TzRows {
+pub fn tz_table(interp: &mut Interp, name: &str) -> TzRows {
     if let Some(rows) = interp.clock_cfg.tz_cache.get(name) {
         return rows.clone();
     }
@@ -1220,7 +1220,7 @@ fn tz_to_utc(rows: &TzRows, local_seconds: i64) -> i64 {
 /// 合并 locale 字典的 Rust 读取面（LOCALE_NUMERALS = 序表——C 侧
 /// lindex 语义（值作下标）；LOCALE_ERAS = {start era} 时代行表）。
 #[derive(Default, Clone)]
-pub(crate) struct LocaleData {
+pub struct LocaleData {
     pub numerals: Option<Vec<String>>,
     /// LOCALE_ERAS 行表 {start name startYear}（%Ey = year - startYear；
     /// startYear 缺席 = 0——clock.test roman 两/三列同面）。
@@ -1647,22 +1647,22 @@ fn format_timestamp(epoch: i64, fmt: &str, tzr: &TzRes, ldata: Option<&LocaleDat
 // localSeconds = seconds + tzOffset）+ 儒略日历（changeover 分水岭：
 // jd < changeover → 儒略历重算——tclDate.h 常量）。
 
-pub(crate) const FOUR_CENTURIES: i64 = 146097;
-pub(crate) const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
-pub(crate) const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
-pub(crate) const FOUR_YEARS: i64 = 1461;
-pub(crate) const ONE_YEAR: i64 = 365;
-pub(crate) const ONE_CENTURY_GREGORIAN: i64 = 36524;
-pub(crate) const JDAY_POSIX_EPOCH: i64 = 2440588;
-pub(crate) const SECONDS_PER_DAY: i64 = 86400;
+pub const FOUR_CENTURIES: i64 = 146097;
+pub const JDAY_1_JAN_1_CE_JULIAN: i64 = 1721424;
+pub const JDAY_1_JAN_1_CE_GREGORIAN: i64 = 1721426;
+pub const FOUR_YEARS: i64 = 1461;
+pub const ONE_YEAR: i64 = 365;
+pub const ONE_CENTURY_GREGORIAN: i64 = 36524;
+pub const JDAY_POSIX_EPOCH: i64 = 2440588;
+pub const SECONDS_PER_DAY: i64 = 86400;
 
-pub(crate) static DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
+pub static DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
     [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365],
     [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366],
 ];
 
 #[derive(Default, Clone, Debug)]
-pub(crate) struct ClockDateFields {
+pub struct ClockDateFields {
     pub local_seconds: i64,
     pub seconds: i64,
     pub tz_name: String,
@@ -1687,7 +1687,7 @@ pub(crate) struct ClockDateFields {
 }
 
 /// TclIsGregorianLeapYear（tclClock.c:2943-2971）。
-pub(crate) fn clock_is_greg_leap(f: &ClockDateFields) -> bool {
+pub fn clock_is_greg_leap(f: &ClockDateFields) -> bool {
     let year = if f.bce { 1 - f.year } else { f.year };
     if year % 4 != 0 {
         false
@@ -1703,7 +1703,7 @@ pub(crate) fn clock_is_greg_leap(f: &ClockDateFields) -> bool {
 /// GetJulianDayFromEraYearMonthDay（tclClock.c:2776-2881）：公历式直算
 ///（JD_GREG-1 + day + dipm + 365·ym1 + ym1o4 - ym1o100 + ym1o400）；
 /// jd < changeover → 儒略历重算（JD_JUL-1 + … + ym1o4）。
-pub(crate) fn clock_jd_from_monthday(f: &mut ClockDateFields, changeover: i64) {
+pub fn clock_jd_from_monthday(f: &mut ClockDateFields, changeover: i64) {
     let mut year = if f.bce { 1 - f.year } else { f.year };
     let mm1 = f.month - 1;
     let mut q = mm1 / 12;
@@ -1745,7 +1745,7 @@ pub(crate) fn clock_jd_from_monthday(f: &mut ClockDateFields, changeover: i64) {
 
 /// GetGregorianEraYearDay（tclClock.c:2585-2665 逐行直译）：jd → 公历
 /// 400/100/4/1 年分解 + dayOfYear + era（C 截断除法 + 显式负日修正）。
-pub(crate) fn clock_gregorian_era_year_day(f: &mut ClockDateFields, changeover: i64) {
+pub fn clock_gregorian_era_year_day(f: &mut ClockDateFields, changeover: i64) {
     let mut day;
     let mut year = 1i64;
     if f.julian_day >= changeover {
@@ -1795,7 +1795,7 @@ pub(crate) fn clock_gregorian_era_year_day(f: &mut ClockDateFields, changeover: 
 
 /// GetMonthDay（tclClock.c:2680-2715）：dayOfYear → month/dayOfMonth
 ///（估月 + 前后校正，dipm 按闰年表）。
-pub(crate) fn clock_month_day(f: &mut ClockDateFields) {
+pub fn clock_month_day(f: &mut ClockDateFields) {
     let mut day = f.day_of_year;
     let dipm = &DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(f) as usize];
     let mut month = (day * 12) / dipm[12];
@@ -1822,7 +1822,7 @@ pub(crate) fn clock_month_day(f: &mut ClockDateFields) {
 
 /// WeekdayOnOrBefore（tclClock.c:2989-3003）：dow（Sun==0/7）该日或
 /// 其前的最近日期。
-pub(crate) fn clock_weekday_on_or_before(day_of_week: i64, julian_day: i64) -> i64 {
+pub fn clock_weekday_on_or_before(day_of_week: i64, julian_day: i64) -> i64 {
     let mut k = (day_of_week + 6) % 7;
     if k < 0 {
         k += 7;
@@ -1833,7 +1833,7 @@ pub(crate) fn clock_weekday_on_or_before(day_of_week: i64, julian_day: i64) -> i
 /// GetJulianDayFromEraYearWeekDay（tclClock.c:2930-2965）：iso 年 1 月
 /// 4 日 → WeekdayOnOrBefore(1, jd) = 第 1 周周一；jd = 一 + 7·(week-1)
 /// + dow-1。
-pub(crate) fn clock_jd_from_weekday(f: &mut ClockDateFields, changeover: i64) {
+pub fn clock_jd_from_weekday(f: &mut ClockDateFields, changeover: i64) {
     let mut first_week = ClockDateFields {
         bce: f.bce,
         year: f.iso8601_year,
@@ -1853,7 +1853,7 @@ pub(crate) fn clock_jd_from_weekday(f: &mut ClockDateFields, changeover: i64) {
 
 /// GetYearWeekDay（tclClock.c:2493-2560）：julianDay-3 的参照年定
 /// iso 年（±1 修正），week/dow 由周一分界推出（Mon..Sun = 1..7）。
-pub(crate) fn clock_year_week_day(f: &mut ClockDateFields, changeover: i64) {
+pub fn clock_year_week_day(f: &mut ClockDateFields, changeover: i64) {
     let mut temp = ClockDateFields {
         julian_day: f.julian_day - 3,
         ..Default::default()
@@ -1886,7 +1886,7 @@ pub(crate) fn clock_year_week_day(f: &mut ClockDateFields, changeover: i64) {
 
 /// TclClockLookupLastTransition（tclClock.c:2400-2445）：TZData 行表
 /// 二分取 start ≤ tick 的最后一行。
-pub(crate) fn clock_lookup_last_transition<T>(rows: &[T], tick: i64) -> Option<usize>
+pub fn clock_lookup_last_transition<T>(rows: &[T], tick: i64) -> Option<usize>
 where
     T: FirstCell,
 {
@@ -1911,7 +1911,7 @@ where
 /// 整数化；name 保留字符串）。行不足 4 格 = 解析失败面（oracle 钉形：
 /// ConvertLocalToUTC 对 3 格表仍报 localseconds-not-found——表协议不
 /// 完整即走错误路）。
-pub(crate) trait FirstCell {
+pub trait FirstCell {
     fn first_cell(&self) -> Option<i64>;
 }
 impl FirstCell for Vec<i64> {
@@ -2216,7 +2216,7 @@ fn clock_helper_head(args: &[Value]) -> String {
 /// per-Interp clock 配置（tclClock.c ClockClientData 的脚本可见子集）。
 /// 初始值 = ClockInitClientData（tclClock.c:225-268）逐项对齐。
 #[derive(Debug, Clone)]
-pub(crate) struct ClockConfig {
+pub struct ClockConfig {
     /// defFlags & CLF_VALIDATE——oracle 初始 = **开**（tclClock.c:268
     /// `data->defFlags = CLF_VALIDATE`；oracle 实测 GET 初始 = 1）。
     pub validate: bool,
@@ -2247,14 +2247,14 @@ pub(crate) struct ClockConfig {
 /// 扫描侧换算缓存束（两槽 lastTZOffsCache + lastBase）——
 /// 扫描期间 mem::take/put。
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TzState {
+pub struct TzState {
     pub slots: [TzCacheSlot; 2],
     pub last_base: Option<super::clock_date::TzStateLastBase>,
 }
 
 /// ClockLastTZOffs 对位（tclDate.h:302-313）。
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TzCacheSlot {
+pub struct TzCacheSlot {
     pub tz_key: Option<String>,
     pub changeover: i64,
     pub local_seconds: i64,

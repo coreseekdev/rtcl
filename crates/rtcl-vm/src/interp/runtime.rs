@@ -5,7 +5,6 @@
 //! 构造骨架后直接套用蓝图（命令表/ProcDef/ByteCode 以 `Rc` 共享、命名空间
 //! 元数据/包表/变量表按本解释器隔离复制），跳过标准库脚本重放。
 
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -15,41 +14,62 @@ use crate::interp::commands::namespace::NamespaceInfo;
 use crate::interp::vararena::VarArena;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
+use std::any::Any;
 
 /// 同一解释器树共享的运行时资源。
-pub(crate) struct RuntimeShared {
-    /// 跨子树共享的 `::oo::ObjN` / `creationid` 分配器。
-    pub(crate) oo_counter: Rc<Cell<usize>>,
+pub struct RuntimeShared {
     /// 根解释器启动完成后的标准库蓝图（只读、所有子解释器共享模板）。
     boot: RefCell<Option<Rc<BootBlueprint>>>,
+    /// 模块共享的不透明数据（计数器/只读模板；模块自解释）。
+    // perf-lint:expect(PERF006, reason = "cold administrative state — shared module data lookup per module op")
+    data: RefCell<FxHashedMap<String, Rc<dyn Any>>>,
 }
 
 impl RuntimeShared {
-    pub(crate) fn new(oo_counter: Rc<Cell<usize>>) -> Self {
+    pub fn new() -> Self {
         Self {
-            oo_counter,
             boot: RefCell::new(None),
+            data: RefCell::new(FxHashedMap::default()),
         }
     }
 
-    pub(crate) fn set_boot(&self, blueprint: Rc<BootBlueprint>) {
+    pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
+        self.data.borrow().get(key)?.clone().downcast::<T>().ok()
+    }
+
+    pub fn shared_data_or_init<T: 'static>(
+        &self,
+        key: &str,
+        init: impl FnOnce() -> T,
+    ) -> Rc<T> {
+        if let Some(v) = self.shared_data::<T>(key) {
+            return v;
+        }
+        let value = Rc::new(init());
+        self.data
+            .borrow_mut()
+            .insert(key.to_string(), value.clone() as Rc<dyn Any>);
+        value
+    }
+
+    pub fn set_boot(&self, blueprint: Rc<BootBlueprint>) {
         *self.boot.borrow_mut() = Some(blueprint);
     }
 
-    pub(crate) fn boot(&self) -> Option<Rc<BootBlueprint>> {
+    pub fn boot(&self) -> Option<Rc<BootBlueprint>> {
         self.boot.borrow().as_ref().map(Rc::clone)
     }
 }
 
 /// 启动脚本求值前的状态摘要（用于计算标准库增量）。
-pub(crate) struct BootPre {
+pub struct BootPre {
     ns_order: Vec<String>,
     ns_unknown: FxHashedMap<String, String>,
     ns_command_path: FxHashedMap<String, Vec<String>>,
 }
 
 impl BootPre {
-    pub(crate) fn capture(interp: &Interp) -> Self {
+    pub fn capture(interp: &Interp) -> Self {
         Self {
             ns_order: interp.ns.ns_order.clone(),
             ns_unknown: interp.ns.ns_unknown.clone(),
@@ -61,7 +81,7 @@ impl BootPre {
 /// 标准库启动完成的不可变模板。`CommandTable` 克隆共享 `Rc<ProcDef>` /
 /// `Rc<EnsembleDef>` / `Rc<ByteCode>`；命名空间表与变量表按子解释器复制
 /// （保留各自解释器隔离，并避开随 `oo_counter` 变化的 ::oo::ObjN 命名）。
-pub(crate) struct BootBlueprint {
+pub struct BootBlueprint {
     cmd: CommandTable,
     ns_namespaces: Vec<(String, NamespaceInfo)>,
     ns_new_order: Vec<String>,
@@ -80,24 +100,21 @@ pub(crate) struct BootBlueprint {
 }
 
 impl BootBlueprint {
-    pub(crate) fn capture(pre: BootPre, interp: &Interp) -> Option<Self> {
+    pub fn capture(pre: BootPre, interp: &Interp) -> Option<Self> {
         if interp.stdlib_load_error.is_some() {
             return None;
         }
-        // Non-OO namespaces are base-independent; ::oo::ObjN names depend on
-        // the shared oo_counter and are rebuilt by each child's oo::init.
         let ns_namespaces = interp
             .ns
             .namespaces
             .iter()
-            .filter(|(name, _)| !name.starts_with("::oo"))
             .map(|(name, info)| (name.clone(), info.clone()))
             .collect();
         let ns_new_order = interp
             .ns
             .ns_order
             .iter()
-            .filter(|name| !name.starts_with("::oo") && !pre.ns_order.contains(name))
+            .filter(|name| !pre.ns_order.contains(name))
             .cloned()
             .collect();
         let ns_unknown_delta = interp
@@ -134,7 +151,7 @@ impl BootBlueprint {
     }
 
     /// Apply this startup blueprint onto a bare `Interp` skeleton.
-    pub(crate) fn apply(&self, interp: &mut Interp) {
+    pub fn apply(&self, interp: &mut Interp) {
         interp.cmd = self.cmd.clone();
         interp.cmd_cache.clear();
         interp.cmd_cache_root.clear();
@@ -142,8 +159,7 @@ impl BootBlueprint {
         interp.tier1_epoch = self.tier1_epoch;
         interp.debug.cmd_traces = self.cmd_traces.clone();
 
-        // Merge non-OO namespace metadata/order into the child's fresh
-        // skeleton (which already owns its base-dependent ::oo::ObjN names).
+        // Merge startup namespace metadata/order into the child's fresh skeleton.
         for (name, info) in &self.ns_namespaces {
             interp.ns.namespaces.insert(name.clone(), info.clone());
         }
@@ -193,6 +209,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "tcl-stdlib")]
     fn fork_child_shares_blueprint_and_isolates_state() {
         let mut parent = Interp::new();
         parent
@@ -241,13 +258,5 @@ mod tests {
                 .unwrap(),
         );
         assert!(Rc::ptr_eq(&parent_unknown, &parent_unknown2));
-        // OO creation ids continue the shared counter sequence.
-        let a = child
-            .eval("oo::class create K {}; set o [K new]; info object creationid $o")
-            .unwrap();
-        let b = parent
-            .eval("oo::class create P {}; set o [P new]; info object creationid $o")
-            .unwrap();
-        assert_ne!(a.as_str(), b.as_str());
     }
 }

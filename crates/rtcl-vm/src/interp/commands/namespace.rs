@@ -43,7 +43,7 @@ fn take_matching<T>(v: &mut Vec<T>, mut pred: impl FnMut(&T) -> bool) -> Vec<T> 
 
 /// Metadata for a single namespace.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct NamespaceInfo {
+pub struct NamespaceInfo {
     pub export_patterns: Vec<String>,
     /// Variables declared in this namespace (canonical flat keys, no
     /// leading `::`).  A bare `variable x` registers the name without
@@ -63,7 +63,7 @@ const NS_SUBCOMMANDS: &str = include_str!("data/namespace_subcommands.txt");
 
 /// Ensemble/no-match error choice rendering: Tcl 9 ensembles keep the
 /// comma before `or` even when there are only two choices (`x1, or x2`).
-pub(crate) fn render_ensemble_choices(items: &[&str]) -> String {
+pub fn render_ensemble_choices(items: &[&str]) -> String {
     match items.len() {
         0 => String::new(),
         1 => items[0].to_string(),
@@ -144,7 +144,7 @@ fn var_key(qualified: &str) -> String {
 /// The local alias `variable`/`global` creates: everything after the last
 /// run of two or more colons (`a::b:c` → `b:c`, `ns::` → the empty name).
 /// Single colons are name characters.
-pub(crate) fn split_var_tail(name: &str) -> &str {
+pub fn split_var_tail(name: &str) -> &str {
     match name.rfind("::") {
         None => name,
         Some(i) => &name[i + 2..],
@@ -153,7 +153,7 @@ pub(crate) fn split_var_tail(name: &str) -> &str {
 
 /// Current namespace's fully-qualified name as an owned string.
 #[inline]
-pub(crate) fn current_ns(interp: &Interp) -> String {
+pub fn current_ns(interp: &Interp) -> String {
     interp
         .syms
         .borrow()
@@ -204,7 +204,7 @@ fn var_link_parts(ns: &str, raw_name: &str) -> (String, String) {
 /// method prelink (which installs the same link without dispatching the
 /// command per call).
 // perf-lint:expect(PERF001, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-pub(crate) fn resolve_var_link(
+pub fn resolve_var_link(
     interp: &mut Interp,
     ns: &str,
     raw_name: &str,
@@ -638,7 +638,7 @@ fn in_ns_body_scope(
 /// unqualified variables in the namespace table, and lets `upvar 0`
 /// aliases persist there past the body's exit.  Shared by `namespace
 /// eval` and the OO `eval` method (oo-3.5a).
-pub(crate) fn eval_namespace_body(
+pub fn eval_namespace_body(
     interp: &mut Interp,
     qualified: &str,
     body: &str,
@@ -664,7 +664,7 @@ pub(crate) fn eval_namespace_body(
 /// definition-word dispatch): the definition words get a real Tcl level
 /// whose namespace is `qualified`, so `uplevel 1` from a word's proc body
 /// returns to the definition context (oo-28.1/36.9).
-pub(crate) fn dispatch_in_namespace_body(
+pub fn dispatch_in_namespace_body(
     interp: &mut Interp,
     qualified: &str,
     words: &[Value],
@@ -805,7 +805,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 只有 detach_object 漏斗——`namespace delete ::oo::tmp` 后
         // tmp 残留 children 列表，oracle 当场证伪 2026-12-05）。子 ns
         // 的删除不连锁（::oo::X::Y 不是 ::oo 的直接子表成员）。
-        crate::interp::object_system::record_ns_delete(interp, &qualified);
+        crate::interp::extensions::namespace_deleted(interp, &qualified);
         // 本命名空间自己的 path 随其消亡；**其他**命名空间引用本树的
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。
@@ -1157,7 +1157,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// re-created a vanished command name while the namespace was in its
 /// deferred-delete window; perform the queued teardown now (inside-delete
 /// semantics) so `ensure_namespace` can create the fresh empty namespace.
-pub(crate) fn resurrect_deferred_namespace(interp: &mut Interp, qualified: &str) {
+pub fn resurrect_deferred_namespace(interp: &mut Interp, qualified: &str) {
     interp.ns.ns_dying.remove(qualified);
     interp.ns.ns_deferred_delete.retain(|n| n != qualified);
     let was_inside = interp.ns.ns_deferred_inside.remove(qualified);
@@ -1183,7 +1183,7 @@ pub(crate) fn resurrect_deferred_namespace(interp: &mut Interp, qualified: &str)
 
 /// Re-run the normal delete path for a deferred namespace whose active
 /// frames have exited (callback from Interp::finish_deferred_ns_deletes).
-pub(crate) fn finish_deferred_ns_delete(interp: &mut Interp, cmd: &[Value]) -> Result<Value> {
+pub fn finish_deferred_ns_delete(interp: &mut Interp, cmd: &[Value]) -> Result<Value> {
     ns_delete(interp, cmd)
 }
 
@@ -1287,28 +1287,20 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         .map(|k| k.strip_prefix(prefix.as_str()).unwrap_or(k))
         .collect();
     tails.reverse();
-    if ns == "::oo" {
-        // ::oo 子表本体（ARCH-TODO B1 止血：原事件史重放——单日志
-        // 插删交错 + 原位摘链语义，由增量维护的 TclTableOwned 直接
-        // 承载；dd1 destroy 快照/oo4 x2 钉形由 tclhash 机制共享兜底）。
-        // 表迭代即真实表，无前缀拼排。
-        let ordered = crate::interp::object_system::oo_namespace_children_keys(interp);
-        let children: Vec<Value> = ordered
+    let normal: Vec<String> = tails.iter().map(|s| (*s).to_string()).collect();
+    let ordered: Vec<String> = match crate::interp::extensions::namespace_children_override(
+        interp, &ns, &normal,
+    ) {
+        Some(custom) => custom,
+        None => crate::interp::tclhash::tcl_order(normal.iter().map(|s| s.as_str()))
             .into_iter()
-            .filter(|tail| matches(&child_name(tail), tail))
-            .map(|tail| Value::from_str(&child_name(&tail)))
-            .collect();
-        return Ok(Value::from_list(&children));
-    } else if crate::interp::object_system::ns_has_delegate_child(interp, &ns) {
-        let del_parent = format!("{}:: oo ", ns);
-        if !seen.contains(del_parent.as_str()) {
-            tails.push(" oo ");
-        }
-    }
-    let children: Vec<Value> = crate::interp::tclhash::tcl_order(tails.iter().copied())
+            .map(String::from)
+            .collect(),
+    };
+    let children: Vec<Value> = ordered
         .into_iter()
         .filter(|tail| matches(&child_name(tail), tail))
-        .map(|tail| Value::from_str(&child_name(tail)))
+        .map(|tail| Value::from_str(&child_name(&tail)))
         .collect();
     Ok(Value::from_list(&children))
 }
@@ -1376,16 +1368,12 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
             if let Some(key) = lookup_command_key(interp, name) {
                 return Ok(Value::from_str(&key));
             }
-            if crate::interp::object_system::has_virtual_my_owner(interp, &qualified)
-                || crate::interp::object_system::has_virtual_myclass_owner(interp, &qualified)
-            {
+            if crate::interp::extensions::qualified_virtual_command(interp, &qualified).is_some() {
                 return Ok(Value::from_str(&qualified));
             }
-            if !name.contains("::")
-                && matches!(name, "self" | "next" | "nextto" | "classvariable")
-                && crate::interp::object_system::is_object_ns(interp, &cur)
+            if let Some(helper) =
+                crate::interp::extensions::helper_command_name(interp, &cur, name)
             {
-                let helper = format!("::oo::Helpers::{}", name);
                 if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
                     return Ok(Value::from_str(&helper));
                 }
@@ -2133,7 +2121,7 @@ fn ens_matched_name(def: &crate::interp::EnsembleDef, sub: &str) -> String {
 /// 双形 → 相对限定 → abs-simple 的 Ensemble/Alias facet）+ alias 链跟
 /// 进。旧手拼八臂（as-typed 先于 qualified 的次序倒置随之归一——oracle
 /// 解析律 = 当前 ns 限定先行）。
-pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
+pub fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
     match resolve_command_common(interp, name) {
         Some((key, CmdFacet::Ensemble)) => Some(key),
         Some((key, CmdFacet::Alias)) => {
@@ -2324,11 +2312,12 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
 /// `byterange` 不在表内——oracle 对其报 unknown subcommand，不发改写对。
 /// std 族改写目标通式 `::tcl::<family>::<sub>` 的例外（configure 实测钉
 /// 形）：chan configure → ::fconfigure；info object/class → ::oo:: 组。
-fn ens_family_target(fam: &str, sub: &str) -> String {
+fn ens_family_target(interp: &Interp, fam: &str, sub: &str) -> String {
+    if let Some(over) = crate::interp::extensions::family_target_override_interp(interp, fam, sub) {
+        return over;
+    }
     match (fam, sub) {
         ("chan", "configure") => "::fconfigure".to_string(),
-        ("info", "object") => "::oo::InfoObject".to_string(),
-        ("info", "class") => "::oo::InfoClass".to_string(),
         _ => format!("::tcl::{}::{}", fam, sub),
     }
 }
@@ -2337,7 +2326,7 @@ fn ens_family_target(fam: &str, sub: &str) -> String {
 /// whitespace-separated word list of one family's -map; `info` uses
 /// [`crate::interp::cmd_meta::INFO_ENSEMBLE`] and resolves it through its
 /// dedicated arm in the callers below.
-pub(crate) fn ens_family_subs(fam: &str) -> Option<(&'static str, bool)> {
+pub fn ens_family_subs(fam: &str) -> Option<(&'static str, bool)> {
     include_str!("data/ens_family_subs.txt")
         .lines()
         .find_map(|line| {
@@ -2376,7 +2365,19 @@ const ENS_BINARY_ENCDEC_SUBS: &str = "hex uuencode base64";
 /// std 族 builtin 分派的改写形（步事件 cmdtext 的词向量）。`None` = 子命
 /// 令不解析（oracle 只发原词形对）或非 ensemble 族命令。binary
 /// encode/decode 返回两级改写（级联，i_rewritten 钉形）。
-pub(crate) fn ens_step_rewrites(cmd_name: &str, args: &[Value]) -> Option<Vec<Vec<Value>>> {
+fn info_ensemble_words(interp: &Interp) -> Vec<&'static str> {
+    let mut words: Vec<&'static str> = crate::interp::cmd_meta::INFO_ENSEMBLE.to_vec();
+    if let Some(extra) = crate::interp::extensions::info_subcommands(interp) {
+        for word in extra {
+            if !words.contains(&word) {
+                words.push(word);
+            }
+        }
+    }
+    words
+}
+
+pub fn ens_step_rewrites(interp: &Interp, cmd_name: &str, args: &[Value]) -> Option<Vec<Vec<Value>>> {
     if args.len() < 2 {
         return None;
     }
@@ -2384,15 +2385,12 @@ pub(crate) fn ens_step_rewrites(cmd_name: &str, args: &[Value]) -> Option<Vec<Ve
     let fam = cmd_name.rsplit("::").next()?;
     let (subs, prefixes) = ens_family_subs(fam)?;
     let sub = if fam == "info" {
-        ens_resolve_table_sub(
-            crate::interp::cmd_meta::INFO_ENSEMBLE.iter().copied(),
-            args[1].as_str(),
-            prefixes,
-        )?
+        let words = info_ensemble_words(interp);
+        ens_resolve_table_sub(words.iter().copied(), args[1].as_str(), prefixes)?
     } else {
         ens_resolve_table_sub(subs.split_whitespace(), args[1].as_str(), prefixes)?
     };
-    let mut rw1: Vec<Value> = vec![Value::from_str(&ens_family_target(fam, sub))];
+    let mut rw1: Vec<Value> = vec![Value::from_str(&ens_family_target(interp, fam, sub))];
     rw1.extend(args[2..].iter().cloned());
     let mut out = vec![rw1];
     if fam == "binary" && (sub == "encode" || sub == "decode") {
@@ -2435,7 +2433,7 @@ fn ens_tag_handler_error(interp: &mut Interp, msg: &str, call_text: &str) {
 /// 改写步 + 目标 proc 体命令皆以本键发）。invoke_builtin_traced 的
 /// ensemble 对应面；无 trace 会话一个判空即走。
 #[inline]
-pub(crate) fn dispatch_ensemble(
+pub fn dispatch_ensemble(
     interp: &mut Interp,
     ens_key: &str,
     def: Rc<crate::interp::EnsembleDef>,
@@ -2920,7 +2918,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
     let ns = format!("::tcl::{}", fam);
     let mk = |s: &str| (s.to_string(), vec![format!("{}::{}", ns, s)]);
     let map: Vec<(String, Vec<String>)> = if fam == "info" {
-        crate::interp::cmd_meta::INFO_ENSEMBLE
+        info_ensemble_words(interp)
             .iter()
             .map(|s| mk(s))
             .collect()
@@ -3055,7 +3053,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Qualify a name relative to a namespace and normalise the result
 /// (collapsing runs of `:` and ensuring the leading `::`).
-pub(crate) fn qualify(ns: &str, name: &str) -> String {
+pub fn qualify(ns: &str, name: &str) -> String {
     let joined = if name.starts_with("::") {
         name.to_string()
     } else if ns == "::" {
@@ -3069,7 +3067,7 @@ pub(crate) fn qualify(ns: &str, name: &str) -> String {
 /// Normalise a fully-qualified name — collapse runs of two or more colons
 /// into a single `::` separator and ensure the result starts with `::`.
 /// Single colons are ordinary name characters (`a:b` stays one component).
-pub(crate) fn normalise(name: &str) -> String {
+pub fn normalise(name: &str) -> String {
     let bytes = name.as_bytes();
     let mut parts: Vec<&str> = Vec::new();
     let mut start = 0usize;
@@ -3103,7 +3101,7 @@ pub(crate) fn normalise(name: &str) -> String {
 
 /// Parent namespace of a `::`-qualified name (`::a::b` → `::a`,
 /// `::a` → `::`).
-pub(crate) fn parent_of(ns: &str) -> String {
+pub fn parent_of(ns: &str) -> String {
     match ns.rfind("::") {
         Some(0) => "::".to_string(),
         Some(i) => ns[..i].to_string(),
@@ -3192,7 +3190,7 @@ fn note_phantom(interp: &mut Interp, qualified: perf_guard::SymId) {
 /// 列表里的 `{}` 条目）。与命令层 `split_colon_pair`（8917651）同一
 /// 冒号串规则、不同消费形：本函数保留空尾段，供变量键 `ns::`+尾段
 /// 结构拼接（trv_p11 ①②）。
-pub(crate) fn split_ns_tail(rest: &str) -> (&str, &str) {
+pub fn split_ns_tail(rest: &str) -> (&str, &str) {
     let b = rest.as_bytes();
     let mut i = 0usize;
     let mut run_start: Option<usize> = None;
@@ -3231,7 +3229,7 @@ pub(crate) fn split_ns_tail(rest: &str) -> (&str, &str) {
 /// `(quals, tail)` → 全局变量表键：quals 归一化为 ns 路径（内部冒号
 /// 串收敛、无尾段可吞），全局 ns 的键 = 名字本身（无 `::` 前缀），
 /// 其余 = `ns 路径::` + tail **逐字**（tail 含单冒号/为空串都原样）。
-pub(crate) fn join_var_key(quals: &str, tail: &str) -> String {
+pub fn join_var_key(quals: &str, tail: &str) -> String {
     let n = normalise(quals);
     let s = n.strip_prefix("::").unwrap_or(&n);
     if s.is_empty() {
@@ -3246,7 +3244,7 @@ pub(crate) fn join_var_key(quals: &str, tail: &str) -> String {
 /// TclGetNamespaceForQualName 对元素部分不做 ns 限定解析——
 /// `::tcl::OptDesc(::safe::interpIC)` 读侧钉形，safe-Opt 链 N1
 /// 2026-12-14）。非元素形同 [`join_var_key`] 组合 [`split_ns_tail`]。
-pub(crate) fn split_ns_tail_elem(name: &str) -> String {
+pub fn split_ns_tail_elem(name: &str) -> String {
     match util::split_array_ref(name) {
         Some((base, elem)) => {
             let (quals, tail) = split_ns_tail(base);
@@ -3277,7 +3275,7 @@ fn split_colon_run(name: &str) -> (&str, &str) {
 }
 
 /// Return the parent namespace of a fully-qualified namespace.
-pub(crate) fn parent_ns(ns: &str) -> String {
+pub fn parent_ns(ns: &str) -> String {
     let q = split_colon_run(ns).0;
     if q.is_empty() {
         "::".to_string()
@@ -3292,7 +3290,7 @@ pub(crate) fn parent_ns(ns: &str) -> String {
 /// gets too complicated"——ens3-C 钉形：-parameters ensemble 的 0 参
 /// proc 回原名；状态留待作用域出口 restore）；其余 wrong-args 形常
 /// 规渲染，非 wrong-args 原样返回。
-pub(crate) fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
+pub fn render_ens_wrong_args(interp: &Interp, e: Error) -> Error {
     let is_wrong_args = match &e {
         Error::WrongNumArgs { .. } => true,
         Error::WrongArgsMsg(m) => m.starts_with("wrong # args: should be \""),
@@ -3411,7 +3409,7 @@ fn rewrite_wrong_args_clause(body: &str, rw: &crate::error::EnsRewrite, head: &s
 /// 形）。dispatch 热路径链（eval.rs）臂序已与本序对齐（A2 止血），
 /// §5-step-2 统一表落地后同源化。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CmdFacet {
+pub enum CmdFacet {
     Proc,
     Alias,
     Ensemble,
@@ -3420,7 +3418,7 @@ pub(crate) enum CmdFacet {
     Builtin,
 }
 
-pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
+pub fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
     // X4 物理合并：单条目 facet 即身份（原五表探查链随合并退役——
     // 探查序 Proc>Alias>Ensemble>Object>Builtin 由单条目构造性保证）。
     match interp.cmd.entry_get(key) {
@@ -3433,7 +3431,7 @@ pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
     }
 }
 
-pub(crate) fn resolve_command_common(interp: &Interp, name: &str) -> Option<(String, CmdFacet)> {
+pub fn resolve_command_common(interp: &Interp, name: &str) -> Option<(String, CmdFacet)> {
     let probe = |key: &str| command_facet_of(interp, key).map(|f| (key.to_string(), f));
     let cur = current_ns(interp);
     let cur_is_global = cur == "::";
@@ -3507,7 +3505,7 @@ pub(crate) fn resolve_command_common(interp: &Interp, name: &str) -> Option<(Str
 /// 契约（§5 step-1）：恒回 **::-限定键**（显示面）——公共核的裸键解
 /// （abs-simple/全局裸键）在此回 `::` 形；alias 键交
 /// [`origin_of`] 跟链。
-pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> {
+pub fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> {
     let (key, _facet) = resolve_command_common(interp, name)?;
     if key.starts_with("::") {
         Some(key)
@@ -3518,7 +3516,7 @@ pub(crate) fn lookup_command_key(interp: &Interp, name: &str) -> Option<String> 
 
 /// Follow the import-alias chain from a command name to the fully
 /// qualified name of the original command.
-pub(crate) fn origin_of(interp: &Interp, name: &str) -> Option<String> {
+pub fn origin_of(interp: &Interp, name: &str) -> Option<String> {
     let mut key = lookup_command_key(interp, name)?;
     while let Some(next) = interp.cmd.alias_get(&key) {
         key = next.clone();
@@ -3536,7 +3534,7 @@ pub(crate) fn origin_of(interp: &Interp, name: &str) -> Option<String> {
 /// Ensure that a namespace and all its ancestors exist in the namespace
 /// table (delegates to [`Interp::ensure_ns_path`], which also logs the
 /// creation order for the `namespace children` replay).
-pub(crate) fn ensure_namespace(interp: &mut Interp, qualified: &str) {
+pub fn ensure_namespace(interp: &mut Interp, qualified: &str) {
     interp.ensure_ns_path(qualified);
 }
 

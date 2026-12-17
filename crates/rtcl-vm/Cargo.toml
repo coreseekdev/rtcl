@@ -49,7 +49,7 @@ test-support = []
 # OS-level platform features (time, hostname, channels, filesystem)
 std = []
 # Tcl standard library — all extensions combined
-rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext", "embed-stdlib", "tcl-stdlib", "oo"]
+rtcl_std = ["file", "io", "exec", "clock", "regexp", "regexp-spencer", "env", "signal", "package", "net", "load-cmd", "dynmod", "json", "encoding", "ext", "embed-stdlib", "tcl-stdlib"]
 # 内嵌脚本库作为数据（embed-stdlib）：::tcl_library 报虚拟挂载布局
 # //zipfs:/app/tcl_library（9.1 oracle 同形），数据源 = build.rs 经
 # OUT_DIR 剥注释的 6 份 .tcl（与预置 eval 同源）；file exists 对
@@ -118,9 +118,7 @@ iconv = []
 # encoding/package + the std-only extension lines) WITHOUT the process-
 # control / network / dynamic-loading escape hatches (exec/signal/net/
 # load-cmd/dynmod) — an embedder opts into those explicitly per-feature.
-embedded = ["file", "io", "clock", "regexp", "regexp-spencer", "env", "package", "json", "encoding", "ext", "oo"]
-# TclOO object system (default on; off strips the 11.9k-line OO subsystem)
-oo = []
+embedded = ["file", "io", "clock", "regexp", "regexp-spencer", "env", "package", "json", "encoding", "ext"]
 # Enable extra diagnostics
 debug = []
 

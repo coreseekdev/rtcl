@@ -1,0 +1,14 @@
+[package]
+name = "rtcl-oo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runtime-loadable TclOO extension module for rtcl"
+keywords = ["tcl", "tcloo", "runtime-module"]
+
+[dependencies]
+# Stay wasm-friendly: no OS/net/env/exec features; package provides the
+# package registry + file/std strata TclOO's `interp.pkg` and host seam use.
+rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "io", "file", "package", "dynmod"] }
+perf-guard.workspace = true
+rtcl-parser.workspace = true

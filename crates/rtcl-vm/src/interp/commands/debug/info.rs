@@ -10,7 +10,7 @@ use crate::interp::Interp;
 use crate::value::Value;
 
 /// Dispatch the debug-state backed `info` subcommands; `None` = not ours.
-pub(crate) fn try_dispatch(
+pub fn try_dispatch(
     interp: &mut Interp,
     args: &[Value],
     subcmd: &str,
@@ -162,13 +162,13 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // OO method-frame metadata is supplied by the OO layer; the view stays
     // responsible for text layout.
     let oo_keys = if pos == top_level {
-        crate::interp::object_system::frame_keys(interp)
+        crate::interp::extensions::frame_metadata(interp, None)
     } else if pos >= 2 {
         interp
             .frames
             .iter()
             .rposition(|f| f.frame_id == info.call_frame_id)
-            .and_then(|idx| crate::interp::object_system::frame_keys_at(interp, idx))
+            .and_then(|idx| crate::interp::extensions::frame_metadata(interp, Some(idx)))
     } else {
         None
     };
@@ -176,7 +176,7 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
     } else if let Some(pn) = &info.proc_name {
         let in_define_body =
-            crate::interp::object_system::in_define_body_at(interp, interp.frames.len());
+            crate::interp::extensions::define_body_active(interp, interp.frames.len());
         if oo_keys.is_none() && !in_define_body {
             out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
         }

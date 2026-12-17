@@ -131,6 +131,11 @@ unsafe fn dlopen_lib(name: &str) -> Option<*mut c_void> {
 
 /// IcuFindSymbol 的裸名→`名+后缀` 粘性律（tclIcu.c:1258）：先试裸名
 /// （无后缀构建），miss 再试 `名+NN`；粘性记忆省重试。
+#[cfg(any(not(unix), target_arch = "wasm32"))]
+fn find_symbol(_handle: *mut c_void, _name: &str, _suffix: &str) -> Option<*mut c_void> {
+    None
+}
+
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn find_symbol(handle: *mut c_void, name: &str, suffix: &str) -> Option<*mut c_void> {
     use std::sync::atomic::{AtomicI8, Ordering};
@@ -380,20 +385,17 @@ unsafe fn match_name(s: &Syms, m: *const UCharsetMatch) -> String {
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 struct Detector {
     syms: &'static Syms,
     ptr: *mut UCharsetDetector,
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 impl Drop for Detector {
     fn drop(&mut self) {
         unsafe { (self.syms.ucsdet_close)(self.ptr) };
     }
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe fn open_detector(interp: &mut Interp, s: &'static Syms) -> Result<Detector> {
     let mut status: UErrorCode = 0;
     let ptr = (s.ucsdet_open)(&mut status);

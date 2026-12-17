@@ -252,7 +252,7 @@ plain_fns! {
 /// these.  Only the six rejection classes are detected; everything else
 /// keeps the engines' own behavior.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
+pub fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
     const POSIX_CLASSES: &[&str] = &[
         "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
         "upper", "word", "xdigit", "<", ">",
@@ -431,7 +431,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
 /// regular expression pattern: ...") and a `REGEXP REG_* {...}`
 /// errorCode.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn compile_engine_tc(
+pub fn compile_engine_tc(
     interp: &mut Interp,
     pattern: &str,
     o: ReOpts,
@@ -561,7 +561,7 @@ const ENGINE_CACHE_SIZE: usize = 16;
 /// another pattern's.  Numbers are never reused, so a matcher that
 /// outlived its engine in the pool matches no later engine.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) struct CachedEngine {
+pub struct CachedEngine {
     serial: u64,
     engine: Engine,
 }
@@ -665,7 +665,7 @@ fn scan_setup(
 /// [`compile_engine_tc`] through the cache: the same errors, and on
 /// success a program that is reused while the pattern stays in use.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn compile_engine_cached(
+pub fn compile_engine_cached(
     interp: &mut Interp,
     pattern: &str,
     nocase: bool,
@@ -686,7 +686,7 @@ pub(crate) fn compile_engine_cached(
 }
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn compile_cached(
+pub fn compile_cached(
     interp: &mut Interp,
     pattern: &str,
     o: ReOpts,
@@ -779,7 +779,7 @@ fn spencer_options(o: ReOpts) -> super::regexp_spencer::Options {
 /// `-lineanchor`/`-line` make `^`/`$` match at line boundaries (`(?m)`).
 /// A leading `***=` makes the rest of the pattern a literal string.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn build_pattern(pattern: &str, o: ReOpts) -> String {
+pub fn build_pattern(pattern: &str, o: ReOpts) -> String {
     let pattern = match pattern.strip_prefix("***=") {
         Some(rest) => regex_escape(rest),
         None => pattern.to_string(),
@@ -797,7 +797,7 @@ pub(crate) fn build_pattern(pattern: &str, o: ReOpts) -> String {
 /// literal braces) fall back to the hand-rolled backtracking engine in
 /// [`super::regexp_bt`], which implements Tcl ARE semantics.
 #[cfg(feature = "regexp")]
-pub(crate) enum Engine {
+pub enum Engine {
     Fast {
         re: regex::Regex,
         anch: Option<regex::Regex>,
@@ -818,7 +818,7 @@ pub(crate) enum Engine {
 
 /// See [`Engine::Literal`].
 #[cfg(feature = "regexp")]
-pub(crate) struct LiteralPat {
+pub struct LiteralPat {
     text: String,
     icase: bool,
     fallback: Box<Engine>,
@@ -867,7 +867,7 @@ fn uses_tcl_unicode_classes(pat: &str) -> bool {
 /// `-all` 扫描期间复用的字符/字节偏移与 Matcher（DFA 缓存）缓存。
 /// 避免每个起点都从 UTF-8 重建 Vec<char>、重建 DFA 缓存。
 #[cfg(all(feature = "regexp-spencer", feature = "regexp"))]
-pub(crate) struct CharCache {
+pub struct CharCache {
     text: Option<(Vec<char>, Vec<usize>)>,
     matcher: Option<super::regexp_spencer::matcher::Matcher>,
     /// 全串是否 ASCII（必需字符预过滤可用字节 memchr 快路径）。
@@ -886,7 +886,7 @@ const PREFIX_CHARS: usize = 1024;
 
 #[cfg(all(feature = "regexp-spencer", feature = "regexp"))]
 impl CharCache {
-    pub(crate) fn new() -> CharCache {
+    pub fn new() -> CharCache {
         CharCache {
             text: None,
             matcher: None,
@@ -930,7 +930,7 @@ impl CharCache {
 
     /// A cache for one call on `engine`: its matcher comes from the pool
     /// and goes back there when the call is over.
-    pub(crate) fn for_engine(engine: &CachedEngine) -> CharCache {
+    pub fn for_engine(engine: &CachedEngine) -> CharCache {
         let mut cache = CharCache::new();
         cache.serial = Some(engine.serial);
         cache
@@ -945,17 +945,17 @@ impl Drop for CharCache {
 }
 
 #[cfg(not(all(feature = "regexp-spencer", feature = "regexp")))]
-pub(crate) struct CharCache;
+pub struct CharCache;
 
 #[cfg(not(all(feature = "regexp-spencer", feature = "regexp")))]
 impl CharCache {
-    pub(crate) fn new() -> CharCache {
+    pub fn new() -> CharCache {
         CharCache
     }
 
     /// No matcher to pool here: the cache is a placeholder.
     #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-    pub(crate) fn for_engine(_engine: &CachedEngine) -> CharCache {
+    pub fn for_engine(_engine: &CachedEngine) -> CharCache {
         CharCache
     }
 }
@@ -1040,7 +1040,7 @@ fn spencer_attempt(
 /// the `-start` char offset: `\A` binds it (Spencer Bot assertion), while
 /// `^` stays anchored to absolute position 0.
 #[cfg(feature = "regexp")]
-pub(crate) fn engine_attempt(
+pub fn engine_attempt(
     eng: &Engine,
     full_string: &str,
     p: usize,
@@ -1101,7 +1101,7 @@ pub(crate) fn engine_attempt(
 }
 
 #[cfg(feature = "regexp")]
-pub(crate) fn engine_is_match(eng: &Engine, s: &str) -> bool {
+pub fn engine_is_match(eng: &Engine, s: &str) -> bool {
     match eng {
         Engine::Fast { re, .. } => re.is_match(s),
         Engine::Full(p) => super::regexp_bt::bt_is_match(p, s),
@@ -1116,7 +1116,7 @@ pub(crate) fn engine_is_match(eng: &Engine, s: &str) -> bool {
 }
 
 #[cfg(feature = "regexp")]
-pub(crate) fn engine_group_count(eng: &Engine, pattern: &str) -> usize {
+pub fn engine_group_count(eng: &Engine, pattern: &str) -> usize {
     match eng {
         Engine::Fast { .. } => count_groups(pattern),
         Engine::Full(p) => p.ngroups,
@@ -1130,7 +1130,7 @@ pub(crate) fn engine_group_count(eng: &Engine, pattern: &str) -> usize {
 /// backtracking fallback — a pattern regex_lite refuses is a compile
 /// error, mirroring the pre-dual-engine lite behavior.
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
-pub(crate) struct Engine {
+pub struct Engine {
     re: regex_lite::Regex,
     anch: Option<regex_lite::Regex>,
 }
@@ -1159,7 +1159,7 @@ fn check_match_finished(interp: &mut Interp) -> Result<()> {
 /// Attempt one match at char index `p` of `full_string`; returns capture
 /// ranges in full-string byte offsets, group 0 first.
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
-pub(crate) fn engine_attempt(
+pub fn engine_attempt(
     eng: &Engine,
     full_string: &str,
     p: usize,
@@ -1173,7 +1173,7 @@ pub(crate) fn engine_attempt(
 }
 
 #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
-pub(crate) fn engine_group_count(_eng: &Engine, pattern: &str) -> usize {
+pub fn engine_group_count(_eng: &Engine, pattern: &str) -> usize {
     count_groups(pattern)
 }
 
@@ -1300,7 +1300,7 @@ fn char_len(s: &str) -> usize {
 /// What a match's groups read as: the texts, or (with `indices`) one
 /// `{start end}` pair of character indices per group, the end inclusive.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn group_values(s: &str, groups: &GroupRanges, indices: bool) -> Vec<Value> {
+pub fn group_values(s: &str, groups: &GroupRanges, indices: bool) -> Vec<Value> {
     groups
         .iter()
         .map(|g| match g {
@@ -1321,7 +1321,7 @@ impl CachedEngine {
     /// Whether `engine` matches anywhere in `s` — through the pool, so
     /// that a caller matching it item by item (`lsort -regexp`) does not
     /// rebuild a matcher each time.
-    pub(crate) fn is_match(&self, s: &str) -> bool {
+    pub fn is_match(&self, s: &str) -> bool {
         #[cfg(all(feature = "regexp", feature = "regexp-spencer"))]
         if let Engine::Spencer(prog) = &self.engine {
             let mut matcher = matcher_take(Some(self.serial))
@@ -1345,7 +1345,7 @@ impl CachedEngine {
     /// The groups of the first match in `s`, as byte ranges into `s` —
     /// for the callers outside the `regexp` command (`switch -regexp`),
     /// so that they match by the same engine it does.
-    pub(crate) fn first_match(&self, s: &str) -> Option<GroupRanges> {
+    pub fn first_match(&self, s: &str) -> Option<GroupRanges> {
         #[cfg(all(feature = "regexp-spencer", feature = "regexp"))]
         let mut cache = CharCache::for_engine(self);
         #[cfg(not(all(feature = "regexp-spencer", feature = "regexp")))]

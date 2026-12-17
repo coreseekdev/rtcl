@@ -170,7 +170,7 @@ pub(crate) use {
 /// Declarative table from one item per line in a data file.
 macro_rules! str_table {
     ($name:ident, $file:literal) => {
-        pub(crate) fn $name() -> &'static [&'static str] {
+        pub fn $name() -> &'static [&'static str] {
             static CACHE: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
             CACHE
                 .get_or_init(|| {
@@ -187,20 +187,20 @@ pub(crate) use str_table;
 
 /// `exec`/`open |` pipeline syntax error with the tclsh errorCode.
 #[cfg(feature = "exec")]
-pub(crate) fn pipe_syntax_error(interp: &mut Interp) -> Error {
+pub fn pipe_syntax_error(interp: &mut Interp) -> Error {
     set_ec(interp, ec::TCL_OPERATION_EXEC_PIPESYNTAX);
     rts! { Generic, "illegal use of | or |& in command" }
 }
 
 /// `exec`/`open |` missing redirection target error.
 #[cfg(feature = "exec")]
-pub(crate) fn last_word_error(interp: &mut Interp, op: &str) -> Error {
+pub fn last_word_error(interp: &mut Interp, op: &str) -> Error {
     set_ec(interp, ec::TCL_OPERATION_EXEC_SYNTAX);
     rterr! { Generic, "can't specify \"{}\" as last word in command", op }
 }
 
 /// Tcl's "must be a, b, or c" rendering of an option table.
-pub(crate) fn must_be_list(table: &[&str]) -> String {
+pub fn must_be_list(table: &[&str]) -> String {
     match table.len() {
         0 => String::new(),
         1 => table[0].to_string(),
@@ -210,7 +210,7 @@ pub(crate) fn must_be_list(table: &[&str]) -> String {
 
 /// unique-prefix matching (exact matches win). `Err(())` = unknown or
 /// ambiguous.
-pub(crate) fn resolve_prefix(
+pub fn resolve_prefix(
     table: &[&'static str],
     s: &str,
 ) -> std::result::Result<&'static str, ()> {
@@ -229,7 +229,7 @@ pub(crate) fn resolve_prefix(
 
 /// Open a redirection target file (`>` truncates, `>>` appends).
 #[cfg(feature = "std")]
-pub(crate) fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
+pub fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<std::fs::File> {
     if append {
         std::fs::OpenOptions::new()
             .create(true)
@@ -248,7 +248,7 @@ pub(crate) fn open_redirect_file(spec: &str, append: bool) -> std::io::Result<st
 
 /// errno → (Tcl 小写 strerror 文本, 错误码名)。
 #[cfg(feature = "std")]
-pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
+pub fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
     Some(match code {
         1 => ("operation not permitted", "EPERM"),
         2 => ("no such file or directory", "ENOENT"),
@@ -292,7 +292,7 @@ pub(crate) fn errno_text(code: i32) -> Option<(&'static str, &'static str)> {
 
 /// io::Error → Tcl/POSIX 文本（去 Rust 的 "(os error N)" 后缀并小写首字母）。
 #[cfg(feature = "std")]
-pub(crate) fn io_error_text(e: &std::io::Error, fallback: &str) -> String {
+pub fn io_error_text(e: &std::io::Error, fallback: &str) -> String {
     if let Some((text, _)) = e.raw_os_error().and_then(errno_text) {
         return text.to_string();
     }
@@ -318,7 +318,7 @@ pub(crate) fn io_error_text(e: &std::io::Error, fallback: &str) -> String {
 
 /// 构造 POSIX 错误（消息 = `<prefix>: <text>`，并装 `POSIX <NAME> {text}`）。
 #[cfg(feature = "std")]
-pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Error) -> Error {
+pub fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Error) -> Error {
     let text = io_error_text(e, "i/o error");
     if let Some((_, name)) = e.raw_os_error().and_then(errno_text) {
         super::list::set_error_code(interp, &ec::posix(name, &text));
@@ -329,7 +329,7 @@ pub(crate) fn posix_error(interp: &mut Interp, prefix: String, e: &std::io::Erro
 /// seek 失败形：非 seekable（ESPIPE/Unsupported）→ `invalid seek`；
 /// 其余按 POSIX 文本。
 #[cfg(feature = "std")]
-pub(crate) fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) -> Error {
+pub fn seek_error(interp: &mut Interp, chan: &str, e: &std::io::Error) -> Error {
     // tclIO.c 分层：通道**无 SeekProc**（PipeChannel/reflected 等）→
     // Tcl_Seek 归一 EINVAL/“invalid argument”（io-34.8 钉形）；
     // 有 SeekProc 的 stdio/file 走真实 lseek —— ESPIPE 原样上报
@@ -884,7 +884,6 @@ fn path_has_nul(p: &str) -> bool {
 /// splice（绝对目标直替前缀、相对目标拼当前前缀）；末分量不解析
 /// （`file normalize dir.link` 保留链名——1.1 钉形）。无链接命中 =
 /// None（调用方收束）。
-#[cfg(feature = "file")]
 fn resolve_links_once(host: &dyn crate::host::HostFs, norm: &str) -> Option<String> {
     let absolute = norm.starts_with('/');
     let comps: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
@@ -1437,7 +1436,7 @@ fn tcl_extension_offset(path: &str, win: bool) -> Option<usize> {
 }
 
 /// File extension/metadata helpers using the virtual platform switch.
-pub(crate) fn tcl_file_dirname(path: &str, win: bool) -> String {
+pub fn tcl_file_dirname(path: &str, win: bool) -> String {
     let parts = tcl_split_path(path, win);
     let (ptype, _, _) = tcl_path_type_root(path, win);
     if parts.len() > 1 {
@@ -1462,7 +1461,7 @@ fn tcl_file_tail(path: &str, win: bool) -> String {
 /// Resolve `path` to a canonical zipfs path if it names a zipfs location:
 /// either an explicit `//zipfs:...` path or a relative path while the
 /// interpreter's virtual cwd is inside zipfs.  Returns None for native paths.
-pub(crate) fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
+pub fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
     if path.starts_with("//zipfs:") {
         return Some(crate::zipfs::normalize_zipfs_path(path));
     }
@@ -1481,7 +1480,7 @@ pub(crate) fn zipfs_path_of(interp: &Interp, path: &str) -> Option<String> {
 
 /// Effective current directory (virtual zipfs cwd if set, else native).
 #[allow(dead_code)]
-pub(crate) fn effective_cwd(interp: &Interp) -> String {
+pub fn effective_cwd(interp: &Interp) -> String {
     interp
         .zip_cwd
         .clone()
@@ -1726,7 +1725,7 @@ fn zipfs_copy_into(
 }
 
 /// Shared file-path normalization (file normalize / zipfs mount source).
-pub(crate) fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
+pub fn normalize_file_path(interp: &mut Interp, path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
@@ -3427,7 +3426,6 @@ fn random_suffix() -> String {
 /// normalizes too.  A leading `~` stays the literal component it is
 /// (Tcl 9 no longer interprets `~` in pathnames; expansion is
 /// `file tildeexpand`'s job).
-#[cfg(feature = "file")]
 fn file_normalize(cwd: &str, path: &str) -> Result<Value> {
     if path.is_empty() {
         return Ok(Value::empty());
@@ -3519,11 +3517,11 @@ mod pw {
     }
 
     /// NUL 结尾的 Rust 串 → C 串的临时视图（查询函数不保存指针）。
-    pub(crate) fn cstr(s: &str) -> std::ffi::CString {
+    pub fn cstr(s: &str) -> std::ffi::CString {
         std::ffi::CString::new(s).unwrap_or_default()
     }
 
-    pub(crate) fn ptr_str(p: *const c_char) -> Option<String> {
+    pub fn ptr_str(p: *const c_char) -> Option<String> {
         if p.is_null() {
             return None;
         }
@@ -4155,7 +4153,7 @@ fn libc_enoent() -> i32 {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AccessCheck {
+pub enum AccessCheck {
     Read,
     Write,
     Exec,
@@ -4165,7 +4163,7 @@ pub(crate) enum AccessCheck {
 // 探测走这里——覆盖完整宿主（file）、wasm Core Profile（io 无 file）以及
 // rtcl-wasi guest（std 无 io/file）全部组合。实现纯 std。
 #[cfg(any(feature = "std", feature = "file", feature = "io"))]
-pub(crate) fn fs_access(path: &str, check: AccessCheck) -> bool {
+pub fn fs_access(path: &str, check: AccessCheck) -> bool {
     let p = std::path::Path::new(path);
     if !p.exists() {
         return false;
@@ -6892,7 +6890,7 @@ fn bytes_to_byte_str(bytes: &[u8]) -> String {
 /// Tcl path string -> host filesystem UTF-8 path string under the current
 /// system encoding (`encoding system`). Tcl converts the string rep to
 /// native bytes via the system encoding; on UTF-8 systems that is identity.
-pub(crate) fn path_to_host_enc(path: &str, enc: &str) -> String {
+pub fn path_to_host_enc(path: &str, enc: &str) -> String {
     let e = enc.trim();
     if e.eq_ignore_ascii_case("utf-8")
         || e.eq_ignore_ascii_case("identity")
@@ -6911,7 +6909,7 @@ pub(crate) fn path_to_host_enc(path: &str, enc: &str) -> String {
 
 /// Host filesystem path string -> Tcl path string decoded under the current
 /// system encoding (directory entry names / glob results).
-pub(crate) fn host_to_tcl_enc(host: &str, enc: &str) -> String {
+pub fn host_to_tcl_enc(host: &str, enc: &str) -> String {
     let e = enc.trim();
     if e.eq_ignore_ascii_case("utf-8")
         || e.eq_ignore_ascii_case("identity")
@@ -7282,7 +7280,7 @@ mod test_support {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    pub(crate) fn run_fixture(data: &str, tag: &str) {
+    pub fn run_fixture(data: &str, tag: &str) {
         for line in data.lines() {
             let mut parts = line.splitn(4, '\t');
             if parts.next() != Some(tag) {

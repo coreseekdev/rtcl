@@ -111,7 +111,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 /// Alias dispatch function — looks up the alias definition and calls the target.
-pub(crate) fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
     // 限定源优先 cmd_lookup_in，无覆盖回落当前 ns；注册键可带/不带前导 ::。
     let ns = interp.cmd_lookup_in.unwrap_or(interp.current_namespace);
@@ -492,7 +492,7 @@ row_fns! {
 }
 
 row_fns! {
-    pub(crate) fn merge_ens_rewrite(prev: Option<crate::error::EnsRewrite>, source: Vec<String>, removed: usize, inserted: usize) -> crate::error::EnsRewrite {
+    pub fn merge_ens_rewrite(prev: Option<crate::error::EnsRewrite>, source: Vec<String>, removed: usize, inserted: usize) -> crate::error::EnsRewrite {
         match prev {
             None => crate::error::EnsRewrite { source, removed, inserted, arg_positions: Vec::new() },
             Some(rw) => crate::error::EnsRewrite {
@@ -653,7 +653,7 @@ pub struct RefInfo {
 /// Saved command for upcall support.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
-pub(crate) enum SavedCommand {
+pub enum SavedCommand {
     Proc(super::super::ProcDef),
     Builtin(crate::command::CommandFunc),
 }

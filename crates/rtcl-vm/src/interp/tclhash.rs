@@ -22,7 +22,7 @@ use crate::types::{mut_methods, plain_fns, ref_methods};
 // `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
 plain_fns! {
     /// `TclHashStringKey` — multiply by 9, add byte, over UTF-8 bytes.
-    pub(crate) fn tcl_hash(key: &str) -> u64 {
+    pub fn tcl_hash(key: &str) -> u64 {
         let bytes = key.as_bytes();
         let mut result = 0u64;
         for &b in bytes { result = result.wrapping_add(result.wrapping_shl(3).wrapping_add(b as u64)); }
@@ -47,7 +47,7 @@ plain_fns! {
 /// `free`（删除摘链后槽位回收，churn 面内存有界——B1 的
 /// oo_ns_events 事件史泄漏根因）。
 #[derive(Clone)]
-pub(crate) struct TclTable<'a, K: Copy = &'a str, S: AsRef<str> + PartialEq = &'a str> {
+pub struct TclTable<'a, K: Copy = &'a str, S: AsRef<str> + PartialEq = &'a str> {
     /// 桶头：条目下标 + 1（0 = 空桶）。
     buckets: Vec<u32>,
     /// 条目表（追加式——`next` 链接承载桶内序；下标即身份）。载荷
@@ -74,7 +74,7 @@ struct TclEntry<'a, K: Copy, S: AsRef<str> + PartialEq> {
 
 impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
     plain_fns! {
-        pub(crate) fn new() -> Self { Self { buckets: vec![0; 4], entries: Vec::new(), rebuild: 12, count: 0, free: Vec::new() } }
+        pub fn new() -> Self { Self { buckets: vec![0; 4], entries: Vec::new(), rebuild: 12, count: 0, free: Vec::new() } }
     }
 
     /// Insert in insertion order.  A key the table already holds is one
@@ -90,7 +90,7 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
     /// 真实表语义的查找或插入（增量漏斗用，B1 止血）：在席键 = 保位
     /// 不重挂（tclsh Tcl_FindHashEntry 找到即返回，迭代序不变）；
     /// 缺席 = 头插 + 里程碑检查。
-    pub(crate) fn insert_find(&mut self, key: &str, payload: K)
+    pub fn insert_find(&mut self, key: &str, payload: K)
     where
         S: for<'b> From<&'b str>,
     {
@@ -194,7 +194,7 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
         /// tclHash.c Tcl_DeleteHashEntry：摘链 + 计数回落。条目槽仍在
         /// `entries`（追加式）但不可达——迭代与 rebuild 只走链，死键不再
         /// 参与后续 rebuild 的重挂链，而它存活期间的计数曾推过里程碑。
-        pub(crate) fn delete(s, key: &str) -> () {
+        pub fn delete(s, key: &str) -> () {
             let size = s.buckets.len();
             let idx = (tcl_hash(key) & (size as u64 - 1)) as usize;
             let mut cur = s.buckets[idx];
@@ -216,7 +216,7 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
     // 迭代序（owned 面：键借用形——消费方在借用域内过滤/克隆）。
     ref_methods! {
         /// 迭代序（owned 面：键借用形——消费方在借用域内过滤/克隆）。
-        pub(crate) fn iteration_order_keys(s) -> Vec<&str> { let mut out = Vec::with_capacity(s.count as usize); s.each_entry(|key, _| out.push(key.as_ref())); out }
+        pub fn iteration_order_keys(s) -> Vec<&str> { let mut out = Vec::with_capacity(s.count as usize); s.each_entry(|key, _| out.push(key.as_ref())); out }
     }
 }
 
@@ -225,7 +225,7 @@ impl<'a, K: Copy, S: AsRef<str> + PartialEq> TclTable<'a, K, S> {
 /// be live (callers filter deleted entries first), each once per
 /// (re)creation: a key that appears again was deleted in between, and
 /// takes a new place.
-pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+pub fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let items: Vec<&'a str> = keys.into_iter().collect();
     tcl_order_payload(&items, |k| *k)
 }
@@ -233,7 +233,7 @@ pub(crate) fn tcl_order<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<&'a 
 /// arr-list 批：同 [`tcl_order`] 的重放，但载荷 `K` 随键重排（调用方
 /// 免去重排后的二次查找/重探测——array get 批径把 (键, 值格) 对整列
 /// 直排）。
-pub(crate) fn tcl_order_payload<'a, K: Copy>(
+pub fn tcl_order_payload<'a, K: Copy>(
     items: &[K],
     key_of: impl Fn(&K) -> &'a str,
 ) -> Vec<K> {
@@ -261,10 +261,10 @@ impl std::fmt::Debug for TclTableOwned {
 /// ——`::oo` 子表（OoState::oo_ns_table）的存储本体。插入用
 /// [`TclTable::insert_find`]（真实表语义：在席键保位）、删除回收槽位
 /// ——内存以「峰值活键 + 槽位下标」为界（churn 面零增长）。
-pub(crate) type TclTableOwned = TclTable<'static, (), String>;
+pub type TclTableOwned = TclTable<'static, (), String>;
 
 plain_fns! {
-    pub(crate) fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
+    pub fn tcl_table_stats(keys: &[String]) -> (u64, [u64; 11], f64) {
         let mut table = TclTable::<'_, &str, &str>::new();
         for key in keys { table.insert(key.as_str(), key.as_str()); }
         let (mut hist, mut entries, mut distance) = ([0u64; 11], 0u64, 0u64);

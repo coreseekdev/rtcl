@@ -1,0 +1,750 @@
+//! 通用运行时模块装载器与动态服务注册表。
+//!
+//! 模块定义只是函数指针表（无核心侧子系统类型）；模块自己的状态由模块
+//! 放在解释器的通用 `module_states` 槽位中，核心不解释其内容。
+//! 命名服务供模块与宿主在运行时动态协商能力，不预置固定服务清单。
+
+use crate::error::{Error, ErrorCode, Result};
+use crate::interp::extensions::ExtensionHooks;
+use crate::interp::varmap::FxHashedMap;
+use crate::interp::Interp;
+use crate::value::Value;
+use std::rc::Rc;
+
+pub type ServiceHandler = Rc<dyn Fn(&mut Interp, &[Value]) -> Result<Value>>;
+
+#[derive(Clone, Debug)]
+pub struct ServiceRequirement {
+    pub name: String,
+    pub min_abi: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServiceDescriptor {
+    pub name: String,
+    pub abi_version: u32,
+    pub capabilities: Vec<String>,
+}
+
+/// Generic lazy-load triggers declared by a module definition. Core only
+/// matches names/prefixes; it never interprets module-specific semantics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoloadTrigger {
+    /// Load when a command whose canonical name starts with this prefix is
+    /// dispatched without an existing binding (e.g. `"::oo::"`).
+    CommandPrefix(String),
+    /// Load when `info <subcommand>` reaches an unrecognized subcommand.
+    InfoSubcommand(String),
+}
+
+#[derive(Clone)]
+pub struct RuntimeModuleDef {
+    pub name: String,
+    /// Tcl package names this module provides (for `package require` lazy load).
+    pub packages: Vec<String>,
+    pub requires: Vec<ServiceRequirement>,
+    /// Generic lazy-load triggers (host policy may also keep them empty).
+    pub autoload: Vec<AutoloadTrigger>,
+    pub install: fn(&mut Interp) -> std::result::Result<(), String>,
+    pub uninstall: Option<fn(&mut Interp)>,
+}
+
+#[derive(Clone)]
+struct ServiceEntry {
+    descriptor: ServiceDescriptor,
+    handler: ServiceHandler,
+    /// Module that registered this service while loading (`None` = host).
+    owner: Option<String>,
+}
+
+#[derive(Default)]
+pub struct RuntimeModuleState {
+    modules: FxHashedMap<String, RuntimeModuleDef>,
+    loaded: FxHashedMap<String, ()>,
+    services: FxHashedMap<String, ServiceEntry>,
+    /// Module currently executing `install` (assigns hook/service ownership).
+    loading: Option<String>,
+    base_hooks: ExtensionHooks,
+    module_hooks: FxHashedMap<String, ExtensionHooks>,
+    hook_order: Vec<String>,
+    /// Commands registered through `Interp::register_command*` while this
+    /// module was loading (auto-removed on unload/rollback).
+    module_commands: FxHashedMap<String, Vec<String>>,
+}
+
+impl RuntimeModuleState {
+    pub(crate) fn clone_for_child(&self) -> Self {
+        Self {
+            modules: self.modules.clone(),
+            loaded: FxHashedMap::default(),
+            services: self.services.clone(),
+            loading: None,
+            base_hooks: self.base_hooks.clone(),
+            module_hooks: FxHashedMap::default(),
+            hook_order: Vec::new(),
+            module_commands: FxHashedMap::default(),
+        }
+    }
+
+    pub(crate) fn loading_module(&self) -> Option<String> {
+        self.loading.clone()
+    }
+
+    pub(crate) fn set_hooks(
+        &mut self,
+        module: Option<String>,
+        hooks: ExtensionHooks,
+    ) -> ExtensionHooks {
+        match module {
+            Some(name) => {
+                self.module_hooks.insert(name.clone(), hooks);
+                if !self.hook_order.iter().any(|n| n == &name) {
+                    self.hook_order.push(name);
+                }
+            }
+            None => self.base_hooks = hooks,
+        }
+        self.merged_hooks()
+    }
+
+    pub(crate) fn clear_all_hooks(&mut self) -> ExtensionHooks {
+        let previous = self.merged_hooks();
+        self.base_hooks = ExtensionHooks::default();
+        self.module_hooks.clear();
+        self.hook_order.clear();
+        previous
+    }
+
+    pub(crate) fn merged_hooks(&self) -> ExtensionHooks {
+        let mut merged = self.base_hooks.clone();
+        for name in &self.hook_order {
+            if let Some(hooks) = self.module_hooks.get(name) {
+                merged.overlay_from(hooks);
+            }
+        }
+        merged
+    }
+
+    /// Record a command registered via the public external-command API while
+    /// a runtime module is loading.
+    pub fn note_command(&mut self, name: &str) {
+        if let Some(module) = self.loading.clone() {
+            let list = self.module_commands.entry(module).or_default();
+            if !list.iter().any(|k| k == name) {
+                list.push(name.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn take_commands(&mut self, name: &str) -> Vec<String> {
+        self.module_commands.remove(name).unwrap_or_default()
+    }
+
+    fn cleanup_module(&mut self, name: &str) {
+        self.loaded.remove(name);
+        self.module_commands.remove(name);
+        let owned_services: Vec<String> = self
+            .services
+            .iter()
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for svc in owned_services {
+            self.services.remove(&svc);
+        }
+        self.module_hooks.remove(name);
+        self.hook_order.retain(|n| n != name);
+        if self.loading.as_deref() == Some(name) {
+            self.loading = None;
+        }
+    }
+
+    fn dependent_on(&self, module: &str) -> Option<(String, String)> {
+        for dep in self.loaded.keys() {
+            if dep == module {
+                continue;
+            }
+            let Some(def) = self.modules.get(dep) else {
+                continue;
+            };
+            for req in &def.requires {
+                if self
+                    .services
+                    .get(&req.name)
+                    .is_some_and(|e| e.owner.as_deref() == Some(module))
+                {
+                    return Some((dep.clone(), req.name.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn register_module(&mut self, def: RuntimeModuleDef) {
+        self.modules.insert(def.name.clone(), def);
+    }
+
+    pub fn module_defs(&self) -> Vec<RuntimeModuleDef> {
+        self.modules.values().cloned().collect()
+    }
+
+    pub fn loaded_names(&self) -> Vec<String> {
+        self.loaded.keys().cloned().collect()
+    }
+
+    pub fn is_loaded(&self, name: &str) -> bool {
+        self.loaded.contains_key(name)
+    }
+
+    pub fn register_service(&mut self, desc: ServiceDescriptor, handler: ServiceHandler) {
+        self.services.insert(
+            desc.name.clone(),
+            ServiceEntry {
+                descriptor: desc,
+                handler,
+                owner: self.loading.clone(),
+            },
+        );
+    }
+
+    pub fn unregister_service(&mut self, name: &str) -> bool {
+        self.services.remove(name).is_some()
+    }
+
+    pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {
+        self.services
+            .values()
+            .map(|e| e.descriptor.clone())
+            .collect()
+    }
+
+    pub fn check_requirement(&self, req: &ServiceRequirement) -> std::result::Result<(), String> {
+        let Some(entry) = self.services.get(&req.name) else {
+            return Err(format!(
+                "required dynamic service \"{}\" is not registered",
+                req.name
+            ));
+        };
+        if entry.descriptor.abi_version < req.min_abi {
+            return Err(format!(
+                "dynamic service \"{}\" ABI {} < required {}",
+                req.name, entry.descriptor.abi_version, req.min_abi
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn service_handler(&self, name: &str) -> Option<ServiceHandler> {
+        self.services.get(name).map(|e| Rc::clone(&e.handler))
+    }
+
+    /// Find an unloaded runtime module that declares `pkg` in its package list.
+    pub fn package_provider(&self, pkg: &str) -> Option<String> {
+        self.modules
+            .values()
+            .find(|d| {
+                !self.loaded.contains_key(&d.name)
+                    && (d.name == pkg || d.packages.iter().any(|p| p == pkg))
+            })
+            .map(|d| d.name.clone())
+    }
+
+    pub fn command_autoload_target(&self, name: &str) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        let canonical = name.trim_start_matches("::");
+        for (module, def) in &self.modules {
+            if self.loaded.contains_key(module) {
+                continue;
+            }
+            for trigger in &def.autoload {
+                if let AutoloadTrigger::CommandPrefix(prefix) = trigger {
+                    let p = prefix.trim_start_matches("::");
+                    if !p.is_empty() && canonical.starts_with(p) {
+                        return Some(module.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn info_autoload_target(&self, subcommand: &str) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        for (module, def) in &self.modules {
+            if self.loaded.contains_key(module) {
+                continue;
+            }
+            if def.autoload.iter().any(|trigger| {
+                matches!(trigger, AutoloadTrigger::InfoSubcommand(s) if s == subcommand)
+            }) {
+                return Some(module.clone());
+            }
+        }
+        None
+    }
+
+    pub fn service_capabilities(&self, name: &str) -> Option<Vec<String>> {
+        self.services
+            .get(name)
+            .map(|e| e.descriptor.capabilities.clone())
+    }
+}
+
+impl Interp {
+    fn remove_tracked_module_commands(&mut self, name: &str) {
+        let commands = self.runtime_modules.take_commands(name);
+        if commands.is_empty() {
+            return;
+        }
+        for key in commands {
+            let removed = self.cmd.builtin_remove(&key).is_some()
+                || self.cmd.object_remove(&key).is_some()
+                || self.cmd.proc_remove(&key).is_some()
+                || self.cmd.ensemble_remove(&key).is_some()
+                || self.cmd.alias_remove(&key).is_some();
+            self.command_categories.remove(&key);
+            self.command_meta.remove(&key);
+            if removed {
+                self.note_delete_command(&key);
+            }
+        }
+        self.invalidate(crate::interp::InvalidationReason::TableMutated);
+    }
+
+    /// Register (or replace) a runtime module definition. Registration does
+    /// not install commands/hooks/services; call [`Self::load_runtime_module`].
+    pub fn register_runtime_module(&mut self, def: RuntimeModuleDef) {
+        self.runtime_modules.register_module(def);
+    }
+
+    /// Load a registered runtime module on demand. Requirements are checked
+    /// first; install failure rolls back via `uninstall` if provided and
+    /// removes any hooks/services/state the module registered during install.
+    pub fn load_runtime_module(&mut self, name: &str) -> std::result::Result<bool, String> {
+        let bare = name.trim_start_matches("::");
+        if self.runtime_modules.is_loaded(bare) {
+            return Ok(true);
+        }
+        if let Some(active) = &self.runtime_modules.loading {
+            return Err(format!(
+                "cannot load runtime module \"{bare}\" while \"{active}\" is loading"
+            ));
+        }
+        let Some(def) = self.runtime_modules.modules.get(bare).cloned() else {
+            return Err(format!("runtime module \"{}\" is not registered", name));
+        };
+        for req in &def.requires {
+            self.runtime_modules.check_requirement(req)?;
+        }
+        self.runtime_modules.loading = Some(bare.to_string());
+        let result = (def.install)(self);
+        if self.runtime_modules.loading.as_deref() == Some(bare) {
+            self.runtime_modules.loading = None;
+        }
+        if let Err(e) = result {
+            if let Some(un) = def.uninstall {
+                un(self);
+            }
+            self.remove_tracked_module_commands(bare);
+            self.runtime_modules.cleanup_module(bare);
+            self.module_states.remove(bare);
+            let merged = self.runtime_modules.merged_hooks();
+            self.extensions = merged;
+            return Err(e);
+        }
+        self.runtime_modules.loaded.insert(bare.to_string(), ());
+        Ok(true)
+    }
+
+    /// Unload a loaded runtime module after checking that no other loaded
+    /// module still requires a dynamic service it owns.
+    pub fn unload_runtime_module(&mut self, name: &str) -> std::result::Result<bool, String> {
+        let bare = name.trim_start_matches("::");
+        if !self.runtime_modules.is_loaded(bare) {
+            return Ok(false);
+        }
+        if let Some((dependent, service)) = self.runtime_modules.dependent_on(bare) {
+            return Err(format!(
+                "runtime module \"{bare}\" is required by loaded module \"{dependent}\" (service \"{service}\")"
+            ));
+        }
+        if let Some(un) = self.runtime_modules.modules.get(bare).and_then(|d| d.uninstall) {
+            un(self);
+        }
+        self.remove_tracked_module_commands(bare);
+        self.runtime_modules.cleanup_module(bare);
+        self.module_states.remove(bare);
+        let merged = self.runtime_modules.merged_hooks();
+        self.extensions = merged;
+        Ok(true)
+    }
+
+    /// Load a module whose generic lazy trigger matches `name` (if any).
+    pub fn try_autoload_command(&mut self, name: &str) -> std::result::Result<bool, String> {
+        let Some(module) = self.runtime_modules.command_autoload_target(name) else {
+            return Ok(false);
+        };
+        self.load_runtime_module(&module)
+    }
+
+    /// Load a module whose generic lazy trigger matches an info subcommand.
+    pub fn try_autoload_info_subcommand(
+        &mut self,
+        subcommand: &str,
+    ) -> std::result::Result<bool, String> {
+        let Some(module) = self.runtime_modules.info_autoload_target(subcommand) else {
+            return Ok(false);
+        };
+        self.load_runtime_module(&module)
+    }
+
+    pub fn runtime_module_loaded(&self, name: &str) -> bool {
+        self.runtime_modules
+            .is_loaded(name.trim_start_matches("::"))
+    }
+
+    /// Generic helper for package system: load a registered module that
+    /// declares `pkg` in its `packages` list, if not loaded yet.
+    pub fn ensure_package_module(&mut self, pkg: &str) -> std::result::Result<bool, String> {
+        let Some(module) = self.runtime_modules.package_provider(pkg) else {
+            return Ok(false);
+        };
+        self.load_runtime_module(&module)
+    }
+
+    pub fn runtime_module_names(&self) -> Vec<String> {
+        self.runtime_modules
+            .modules
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub fn loaded_runtime_modules(&self) -> Vec<String> {
+        self.runtime_modules.loaded_names()
+    }
+
+    pub fn register_dynamic_service(
+        &mut self,
+        descriptor: ServiceDescriptor,
+        handler: ServiceHandler,
+    ) {
+        self.runtime_modules.register_service(descriptor, handler);
+    }
+
+    pub fn unregister_dynamic_service(&mut self, name: &str) -> bool {
+        self.runtime_modules.unregister_service(name)
+    }
+
+    pub fn dynamic_service_descriptors(&self) -> Vec<ServiceDescriptor> {
+        self.runtime_modules.service_descriptors()
+    }
+
+    pub fn dynamic_service_capabilities(&self, name: &str) -> Option<Vec<String>> {
+        self.runtime_modules.service_capabilities(name)
+    }
+
+    pub fn call_dynamic_service(&mut self, name: &str, args: &[Value]) -> Result<Value> {
+        let Some(handler) = self.runtime_modules.service_handler(name) else {
+            return Err(Error::runtime(
+                format!("dynamic service \"{}\" is not registered", name),
+                ErrorCode::Generic,
+            ));
+        };
+        handler(self, args)
+    }
+
+    /// Store opaque module-owned state in this interpreter.
+    pub fn set_module_state<T: 'static>(&mut self, name: &str, state: T) {
+        self.module_states.insert(name.to_string(), Box::new(state));
+    }
+
+    pub fn module_state<T: 'static>(&self, name: &str) -> Option<&T> {
+        self.module_states.get(name)?.downcast_ref::<T>()
+    }
+
+    pub fn module_state_mut<T: 'static>(&mut self, name: &str) -> Option<&mut T> {
+        self.module_states.get_mut(name)?.downcast_mut::<T>()
+    }
+
+    /// Raw mutable pointer to module-owned state for single-threaded hook
+    /// callbacks (the caller must not alias across re-entrant mutations).
+    pub fn module_state_ptr<T: 'static>(&self, name: &str) -> *mut T {
+        self.module_states
+            .get(name)
+            .and_then(|b| b.downcast_ref::<T>())
+            .map_or(std::ptr::null_mut(), |r| r as *const T as *mut T)
+    }
+
+    pub fn take_module_state<T: 'static>(&mut self, name: &str) -> Option<T> {
+        let boxed = self.module_states.remove(name)?;
+        boxed.downcast::<T>().ok().map(|b| *b)
+    }
+
+    /// Shared per interpreter-tree module data (e.g. counters/blueprints).
+    pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
+        self.shared.shared_data(key)
+    }
+
+    pub fn shared_data_or_init<T: 'static>(
+        &self,
+        key: &str,
+        init: impl FnOnce() -> T,
+    ) -> Rc<T> {
+        self.shared.shared_data_or_init(key, init)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install_demo(interp: &mut Interp) -> std::result::Result<(), String> {
+        interp.set_module_state("demo", 7u32);
+        Ok(())
+    }
+    fn uninstall_demo(interp: &mut Interp) {
+        let _ = interp.take_module_state::<u32>("demo");
+    }
+
+    #[test]
+    fn runtime_module_loads_on_demand_and_services_dispatch() {
+        let mut interp = Interp::new();
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "demo".into(),
+            packages: Vec::new(),
+            autoload: Vec::new(),
+            requires: vec![ServiceRequirement {
+                name: "demo.echo".into(),
+                min_abi: 1,
+            }],
+            install: install_demo,
+            uninstall: Some(uninstall_demo),
+        });
+        assert!(!interp.runtime_module_loaded("demo"));
+        let handler: ServiceHandler = Rc::new(|_interp, args| {
+            Ok(Value::from_str(&format!(
+                "svc:{}",
+                args.first().map(|v| v.as_str()).unwrap_or("")
+            )))
+        });
+        assert!(interp.load_runtime_module("demo").is_err());
+        assert!(!interp.runtime_module_loaded("demo"));
+        interp.register_dynamic_service(
+            ServiceDescriptor {
+                name: "demo.echo".into(),
+                abi_version: 1,
+                capabilities: vec!["echo".into()],
+            },
+            handler,
+        );
+        assert!(interp
+            .call_dynamic_service("demo.echo", &[Value::from_str("hi")])
+            .is_ok());
+        assert!(interp.load_runtime_module("demo").unwrap());
+        assert_eq!(interp.module_state::<u32>("demo"), Some(&7));
+        assert!(interp.unload_runtime_module("demo").unwrap());
+        assert!(interp.module_state::<u32>("demo").is_none());
+        assert!(interp.call_dynamic_service("missing", &[]).is_err());
+    }
+
+    fn install_ok(interp: &mut Interp) -> std::result::Result<(), String> {
+        interp.set_module_state("ok", 1u8);
+        interp.register_dynamic_service(
+            ServiceDescriptor {
+                name: "ok.svc".into(),
+                abi_version: 2,
+                capabilities: vec!["cap".into()],
+            },
+            Rc::new(|_interp, _args| Ok(Value::from_str("ok"))),
+        );
+        interp.install_extension_hooks(ExtensionHooks {
+            namespace_virtual: Some(|_interp, ns| ns == "::virt"),
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    fn uninstall_ok(interp: &mut Interp) {
+        interp.take_module_state::<u8>("ok");
+    }
+
+    fn demo_cmd(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
+        Ok(Value::from_str("demo-cmd"))
+    }
+
+    fn install_cmdmod(interp: &mut Interp) -> std::result::Result<(), String> {
+        interp.register_command("::demo::cmd", demo_cmd);
+        Ok(())
+    }
+
+    fn install_cmdfail(interp: &mut Interp) -> std::result::Result<(), String> {
+        interp.register_command("::demo::failcmd", demo_cmd);
+        Err("fail after command registration".into())
+    }
+
+    fn install_fail(interp: &mut Interp) -> std::result::Result<(), String> {
+        interp.set_module_state("fail", 2u8);
+        interp.register_dynamic_service(
+            ServiceDescriptor {
+                name: "fail.svc".into(),
+                abi_version: 1,
+                capabilities: Vec::new(),
+            },
+            Rc::new(|_interp, _args| Ok(Value::empty())),
+        );
+        interp.install_extension_hooks(ExtensionHooks {
+            command_hidden: Some(|_interp, _key| true),
+            ..Default::default()
+        });
+        Err("boom".into())
+    }
+
+    fn uninstall_fail(interp: &mut Interp) {
+        interp.take_module_state::<u8>("fail");
+    }
+
+    #[test]
+    fn rollback_and_dependency_cleanup() {
+        let mut interp = Interp::new();
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "fail".into(),
+            packages: Vec::new(),
+            requires: Vec::new(),
+            autoload: Vec::new(),
+            install: install_fail,
+            uninstall: Some(uninstall_fail),
+        });
+        assert!(interp.load_runtime_module("fail").is_err());
+        assert!(!interp.runtime_module_loaded("fail"));
+        assert!(interp.module_state::<u8>("fail").is_none());
+        assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
+        assert!(!crate::interp::extensions::command_hidden(&interp, "x"));
+        assert!(interp.extension_hooks().command_hidden.is_none());
+
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "base".into(),
+            packages: vec!["BasePkg".into()],
+            requires: Vec::new(),
+            autoload: Vec::new(),
+            install: install_ok,
+            uninstall: Some(uninstall_ok),
+        });
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "dep".into(),
+            packages: Vec::new(),
+            requires: vec![ServiceRequirement {
+                name: "ok.svc".into(),
+                min_abi: 2,
+            }],
+            autoload: vec![AutoloadTrigger::CommandPrefix("::demo::".into())],
+            install: |interp| {
+                interp.set_module_state("dep", 3u8);
+                Ok(())
+            },
+            uninstall: Some(|interp| {
+                let _ = interp.take_module_state::<u8>("dep");
+            }),
+        });
+        assert!(interp.load_runtime_module("base").unwrap());
+        assert_eq!(
+            interp.dynamic_service_capabilities("ok.svc"),
+            Some(vec!["cap".to_string()])
+        );
+        assert!(interp.try_autoload_command("::demo::x").unwrap());
+        assert!(interp.runtime_module_loaded("dep"));
+        assert!(
+            interp
+                .unload_runtime_module("base")
+                .unwrap_err()
+                .contains("required by loaded module \"dep\"")
+        );
+        assert!(interp.unload_runtime_module("dep").unwrap());
+        assert!(interp.unload_runtime_module("base").unwrap());
+        assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
+        assert!(interp.extension_hooks().namespace_virtual.is_none());
+        assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
+
+        // Version negotiation rejects a too-new ABI requirement.
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "abanew".into(),
+            packages: Vec::new(),
+            requires: vec![ServiceRequirement {
+                name: "ok.svc".into(),
+                min_abi: 3,
+            }],
+            autoload: Vec::new(),
+            install: install_ok,
+            uninstall: Some(uninstall_ok),
+        });
+        let err = interp.load_runtime_module("base").unwrap();
+        assert!(err);
+        assert!(
+            interp
+                .load_runtime_module("abanew")
+                .unwrap_err()
+                .contains("ABI 2 < required 3")
+        );
+        assert!(!interp.runtime_module_loaded("abanew"));
+        assert!(interp.unload_runtime_module("base").unwrap());
+
+        // In-flight service call keeps its cloned handler across unregister.
+        interp.register_dynamic_service(
+            ServiceDescriptor {
+                name: "self.svc".into(),
+                abi_version: 1,
+                capabilities: vec!["self".into()],
+            },
+            Rc::new(|interp, _args| {
+                let removed = interp.unregister_dynamic_service("self.svc");
+                Ok(Value::from_bool(removed))
+            }),
+        );
+        assert_eq!(
+            interp
+                .call_dynamic_service("self.svc", &[])
+                .unwrap()
+                .as_str(),
+            "1"
+        );
+        assert!(interp
+            .call_dynamic_service("self.svc", &[])
+            .unwrap_err()
+            .to_string()
+            .contains("not registered"));
+
+        // Commands registered through the public API during install are
+        // removed automatically on unload and on failed-install rollback.
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "cmdmod".into(),
+            packages: Vec::new(),
+            requires: Vec::new(),
+            autoload: Vec::new(),
+            install: install_cmdmod,
+            uninstall: None,
+        });
+        assert!(interp.load_runtime_module("cmdmod").unwrap());
+        assert_eq!(
+            interp.eval("::demo::cmd").unwrap().as_str(),
+            "demo-cmd"
+        );
+        assert!(interp.unload_runtime_module("cmdmod").unwrap());
+        assert!(!interp.cmd.builtin_contains("::demo::cmd"));
+        assert!(interp.eval("::demo::cmd").is_err());
+
+        interp.register_runtime_module(RuntimeModuleDef {
+            name: "cmdfail".into(),
+            packages: Vec::new(),
+            requires: Vec::new(),
+            autoload: Vec::new(),
+            install: install_cmdfail,
+            uninstall: None,
+        });
+        assert!(interp.load_runtime_module("cmdfail").is_err());
+        assert!(!interp.cmd.builtin_contains("::demo::failcmd"));
+    }
+}

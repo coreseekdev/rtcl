@@ -23,11 +23,11 @@ thread_local! {
 
 short_ret_methods! {
     /// 快照并清零穿越标记（边界窗开）。
-    pub(crate) fn proc_pierced_take() -> bool { PROC_PIERCED_PENDING.with(|c| c.replace(false)) }
+    pub fn proc_pierced_take() -> bool { PROC_PIERCED_PENDING.with(|c| c.replace(false)) }
 }
 short_unit_methods! {
     /// 复原穿越标记（边界窗关）。
-    pub(crate) fn proc_pierced_restore(v: bool) { PROC_PIERCED_PENDING.with(|c| c.set(v)); }
+    pub fn proc_pierced_restore(v: bool) { PROC_PIERCED_PENDING.with(|c| c.set(v)); }
 }
 
 impl Interp {
@@ -36,7 +36,7 @@ impl Interp {
         ///
         /// `ns_override` pins the frame's namespace for `apply {p b ::ns}`
         /// (the lambda runs in `::ns` regardless of its synthetic name).
-    pub(crate) fn call_proc(&mut self, proc_def: &ProcDef, args: &[Value], proc_name: &str, ns_override: Option<&str>) -> Result<Value> {
+    pub fn call_proc(&mut self, proc_def: &ProcDef, args: &[Value], proc_name: &str, ns_override: Option<&str>) -> Result<Value> {
             // Apply's one-shot `info level 0` word (consumed even when the
             // arity check fails, so it can't leak into a later call).
             // Same guard as the tailcall marker: `take()` on the (24-byte)
@@ -77,7 +77,7 @@ impl Interp {
             // （tclsh：`wrong # args: should be "next x"`）。只认 OO 方法帧
             // （Forward 等中转的 proc 调用不吃这个旗标）。
             let want_next = std::mem::take(&mut self.frame_next_call);
-            let next_frame = want_next && crate::interp::object_system::next_frame_active_at(self, self.frames.len());
+            let next_frame = want_next && crate::interp::extensions::next_frame_active(self, self.frames.len());
             // 本帧体是否已开始执行——`next` 用它区分"目标方法体出错"
             // （正常 INNER）与"next 自身分派失败"（INNER=tclooNext）。
             let mut body_entered = false;
@@ -415,7 +415,7 @@ impl Interp {
                             }
                         }
                         Some(crate::interp::FramePrelink::Direct { ns_id, specs }) => {
-                            let ns_owned = crate::interp::object_system::prelink_ns_name(self, *ns_id);
+                            let ns_owned = crate::interp::extensions::prelink_ns_name(self, *ns_id);
                             let ns = ns_owned.as_str();
                             let ns_stripped = ns.strip_prefix("::").unwrap_or(ns);
                             let ns_sym = self.syms.borrow_mut().intern(ns);
@@ -685,7 +685,7 @@ impl Interp {
                     // 调用报 show（namespace_uplevel 钉形）；rtcl 的注册键是
                     // 规范全名，帧上 level0[0] 才是调用词。lambda 帧的
                     // (lambda term …) 标签由 cmd_apply 出。
-                    let tag = super::object_system::oo_method_exit_tag(self).unwrap_or_else(|| {
+                    let tag = super::extensions::error_frame_label(self).unwrap_or_else(|| {
                         let invoked = self
                             .frames
                             .last()
@@ -1318,7 +1318,7 @@ impl Interp {
     /// including negative codes like `-5` and large codes like `100`) when
     /// `level` reaches `1 → 0`. Already-materialized completions (`level == 0`)
     /// pass through untouched.
-    pub(crate) fn decode_proc_return(&mut self, e: Error) -> Result<Value> {
+    pub fn decode_proc_return(&mut self, e: Error) -> Result<Value> {
         let Error::ControlFlow {
             kind: crate::error::ControlFlow::Return,
             value,

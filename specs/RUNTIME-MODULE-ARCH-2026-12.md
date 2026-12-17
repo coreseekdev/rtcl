@@ -1,8 +1,10 @@
 # 运行时扩展模块与动态服务架构（设计记录，待架构合并后实施）
 
-> 状态：**设计记录，暂不实施**。当前分支已有 Phase 4 原型（`6dfa64bc`：
-> `ObjectSystem` 钩子 + `oo` feature），它是过渡探索，不是最终方案；
-> 后续与另一 agent 的架构重构合并后，再按本文替换实施。
+> 状态：**已实施（native 后端与核心动态服务/模块装载器）；wasm 外部包第二阶段**。
+> Phase 4 过渡原型（`6dfa64bc` 的 `ObjectSystem` 钩子 + `oo` feature）已在合并后
+> 的 master 上按本文替换为 `runtime_modules` + `extensions::ExtensionHooks` +
+> 动态服务注册表 + 独立 `crates/rtcl-oo`；CLI 宿主注册并按需装载 `oo`。
+> 实施记录见文末「7. 实施结果」。
 
 ## 1. 目标与不变量
 
@@ -194,3 +196,57 @@ ServiceEntry {
   通用扩展点 + 外部模块替代。
 - 基础装载器/动态服务若与合并后架构冲突，优先服从合并后的运行时服务
   层设计；现有 Phase 4 的 OO 行为测试作为迁移回归基线。
+
+
+## 7. 实施结果（2026-12 实施）
+
+- **核心无 OO**：删除 `interp/object_system.rs`、`commands/oo/`、`oo` Cargo feature、
+  `Interp.oo` 字段与 TclOO 内建包条目；核心默认全部扩展钩子为 `None`，`info`
+  词表不含 `class`/`object`，`::oo` 命名空间与对象/类命令均由模块装载后创建。
+- **通用模块装载器**：`interp/runtime_modules.rs` 提供 `RuntimeModuleDef`、
+  `RuntimeModuleState`、`register/load/unload_runtime_module`、`module_states`
+  不透明槽、`shared_data` 树共享数据、`package_provider`/`ensure_package_module`
+  （`package require TclOO|tcl::oo` 触发，`oo` 为非枚举包别名）、
+  `::rtcl::module load|unload|list|loaded|services` 命令、通用 `AutoloadTrigger`
+  （`CommandPrefix`/`InfoSubcommand`）首次访问自动装载，以及安装期经
+  `register_command*` 注册命令的模块归属追踪（卸载/失败回滚自动摘除）。
+- **动态服务注册表**：`ServiceDescriptor`/`ServiceRequirement`/`ServiceHandler`，
+  支持 `register/unregister/call/list/capabilities`、ABI 版本协商、提供者归属
+  检查（卸载仍被依赖的模块被拒绝）、安装失败回滚、在飞调用持有克隆 handler。
+- **通用扩展点**：`interp/extensions.rs` 的 `ExtensionHooks` 覆盖 namespace /
+  command / rename / frame / error / info（含 `info_subcommands` 词表补充，
+  装载 OO 后 `info com` 歧义清单恢复 class/object）/ coroutine / bytecode
+  全部原 OO 耦合点；钩子按模块归属叠加（`overlay_from`），卸载只撤销该模块槽位。
+- **TclOO 外置模块**：`crates/rtcl-oo` 拥有全部 OoState、模型、命令与钩子实现；
+  `install` 先挂钩子再建状态/命名空间/命令（启动期 `::oo::*` 子命名空间全部
+  入册）、注册 `oo.info` 动态服务与 `TclOO`/`tcl::oo` 包（另登记非枚举别名
+  `oo → TclOO`）；`uninstall` 撤销全部命令（Object facet + `::oo::*`/`::tcl::oo::*` 内建 +
+  materialized 虚拟命令 + link 别名）、`::oo::*` 命名空间树、全局变量、包条目、
+  服务、模块状态；卸载后可经 `load oo` 或 `package require TclOO` 重装。
+- **回归测试**：`rtcl-vm` 949 lib 用例（无 OO 核心默认面）+ `rtcl-oo` 20 用例
+  （原 10 项 OO 语料 + 模块安装/卸载/重装、`package require`、`load oo`、
+  autoload、子解释器 fork 继承与共享计数器、OO 双面探针）；模块装载器单测覆盖
+  依赖拒绝/ABI 不匹配/失败回滚/钩子归属清理/在飞服务注销。
+- **wasm 面**：默认/`core` wasm 均不编译 `rtcl-oo`（`test-core.js` 断言
+  `oo::class`/`info class`/`::oo` 不存在）；`RtclHandle` 暴露通用动态服务桥
+  `registerDynamicService`/`unregisterDynamicService`/`dynamicServices`/
+  `callDynamicService` 供 JS 宿主做服务协商与 `host_call` 转发；`crates/rtcl-oo`
+  以最小特性集（`std,io,file,package,dynmod`，`default-features=false`）可独立
+  编译到 `wasm32-unknown-unknown`，供自定义 wasm 宿主按 `register`/`load` 按需
+  装载。独立 `rtcl-package` wasm envelope 形态的 `oo` 包（需完整解释器服务
+  `host_call` ABI 才能跨 wasm 实例驱动 TclOO）尚未构建，保留为第二阶段交付项；
+  native 后端（CLI/宿主内嵌 `rtcl-oo`）已完整可用。
+
+## 8. 体积记录（2026-12-17，同管线 wasm32 release + wasm-bindgen + wasm-opt -Oz）
+
+| 产物 | raw wasm | wasm-opt -Oz | gzip | OO 字符串 |
+|---|---:|---:|---:|---:|
+| `rtcl_wasm_bg.wasm`（std-track，无 OO） | 3,973,089 B | 3,083,462 B | 1,233,365 B | 0 |
+| `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,159,230 B | 2,375,911 B | 992,673 B | 0 |
+
+对照外置前旧产物 `rtcl-wasm-world/pkg/rtcl_wasm_bg.wasm`（含 OO，
+3,619,566 B，21 处 OO 字符串）：去 OO 后 std-track 产物减少
+536,104 B（约 −14.8%）。独立 wasm envelope `rtcl_oo` 包尚未构建，
+因此「加载 oo 包后的增量」暂无法按同管线记录；`crates/rtcl-oo`
+本身已可独立 `cargo check --target wasm32-unknown-unknown`（最小
+特性集 `std,io,file,package,dynmod`）。

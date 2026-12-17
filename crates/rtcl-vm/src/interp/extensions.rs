@@ -1,0 +1,487 @@
+//! 通用运行时扩展点表（核心不认识任何具体扩展子系统）。
+//!
+//! 模块可在装载时通过 `Interp::install_extension_hooks` 安装处理器，在
+//! 卸载时取回/清空。未装载时全部槽位为 `None`，核心调用点退化为原有的
+//! 无扩展行为（只付一次 Option 判空）。
+
+use crate::command::{CommandCategory, CommandFunc};
+use crate::error::Result;
+use crate::interp::Interp;
+use crate::value::Value;
+
+/// 模块动态注册的扩展点处理器表（全部可缺省）。
+#[derive(Clone, Default)]
+pub struct ExtensionHooks {
+    /// namespace 分类：虚拟/惰性命名空间。
+    pub namespace_virtual: Option<fn(&Interp, &str) -> bool>,
+    /// namespace 分类：委托父命名空间。
+    pub namespace_alias_parent: Option<fn(&Interp, &str) -> bool>,
+    /// namespace 分类：是否存在委托子节点。
+    pub namespace_alias_child: Option<fn(&Interp, &str) -> bool>,
+    /// namespace 物化/删除通知。
+    pub namespace_inserted: Option<fn(&mut Interp, &str)>,
+    pub namespace_deleted: Option<fn(&mut Interp, &str)>,
+    /// 覆盖/增强 `namespace children` 的尾名列表（None = 用核心列表）。
+    pub namespace_children_override:
+        Option<fn(&Interp, &str, &[String]) -> Option<Vec<String>>>,
+
+    /// 当前命名空间内的虚拟/词法命令解析（核心完成本地 proc/builtin 优先检查后调用）。
+    pub local_virtual_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
+    /// 限定名虚拟命令解析（`...::my` / `...::myclass` 等）。
+    pub qualified_virtual_command: Option<fn(&Interp, &str) -> Option<CommandFunc>>,
+    /// 公共解析失败后的扩展兜底命令解析（cur_ns, cmd_name）。
+    pub fallback_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
+    /// `namespace which` 的扩展辅助命令全名（cur_ns, name）。
+    pub helper_command_name: Option<fn(&Interp, &str, &str) -> Option<String>>,
+
+    /// 命令类型扩展（`info cmdtype` 等）。
+    pub command_type_fallback: Option<fn(&Interp, &str) -> Option<&'static str>>,
+    pub command_usage_fallback: Option<fn(&Interp, &str) -> Option<String>>,
+    pub command_help_fallback: Option<fn(&Interp, &str) -> Option<String>>,
+    pub command_category_fallback: Option<fn(&Interp, &str) -> Option<CommandCategory>>,
+    /// 列表过滤：隐藏命令。
+    pub command_hidden: Option<fn(&Interp, &str) -> bool>,
+    /// `info commands` 在每个命名空间追加的虚拟尾名（按返回序插入）。
+    pub command_name_augment: Option<fn(&Interp, &str) -> Vec<String>>,
+    /// 标准 ensemble 子命令改写的目标覆盖（`info object` 等）。
+    pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
+
+    /// 命令 rename 生命周期钩子。
+    pub rename_prepare: Option<fn(&mut Interp, &str)>,
+    /// 模块是否接管本次 rename（返回 true 时调用方负责收尾）。
+    pub rename_claim: Option<fn(&mut Interp, &str, &str) -> Result<bool>>,
+    /// 通用 rename 辅表摘除（返回不透明恢复令牌；deleting = 新名为空）。
+    pub rename_detach_aux:
+        Option<fn(&mut Interp, &str, &str, bool) -> Option<Box<dyn std::any::Any>>>,
+    pub rename_attach_aux: Option<fn(&mut Interp, &str, Option<Box<dyn std::any::Any>>)>,
+    /// proc 定义覆写已有命令时的通知钩子。
+    pub command_replaced: Option<fn(&mut Interp, &str) -> Result<()>>,
+
+    /// 帧元数据扩展：None = 顶层方法帧查询，Some(idx) = 指定 CallFrame 下标。
+    pub frame_metadata: Option<fn(&Interp, Option<usize>) -> Option<(String, &'static str, String)>>,
+    /// 错误出口帧标签扩展。
+    pub error_frame_label: Option<fn(&Interp) -> Option<String>>,
+    /// define 脚本体帧判定。
+    pub define_body_active: Option<fn(&Interp, usize) -> bool>,
+    /// 错误文案中 define 前缀保留判定。
+    pub define_prefix_active: Option<fn(&Interp) -> bool>,
+    /// 协程挂起禁用判定（宿主/扩展忙）。
+    pub suspended_busy: Option<fn(&Interp) -> bool>,
+    /// 帧是否为扩展活跃方法帧。
+    pub next_frame_active: Option<fn(&Interp, usize) -> bool>,
+    /// 预链接 Direct 帧的命名空间名。
+    pub prelink_ns_name: Option<fn(&Interp, u32) -> String>,
+
+    /// 字节码/反汇编扩展查询。
+    pub bytecode_resolve_type: Option<fn(&mut Interp, &str, bool) -> Result<String>>,
+    pub bytecode_member_body: Option<fn(&Interp, &str, &str, bool) -> Option<String>>,
+    pub bytecode_ctor_dtor_body: Option<fn(&Interp, &str, bool) -> Option<String>>,
+
+    /// 命令入口拦截：info / namespace（None = 核心默认实现）。
+    pub info_entry: Option<fn(&mut Interp, &[Value]) -> Option<Result<Value>>>,
+    /// 模块向核心 `info` 子命令词表补充的词（如 class/object）；核心只做
+    /// 通用合并/排序/歧义渲染，不解释其语义。
+    pub info_subcommands: Option<fn(&Interp) -> Vec<&'static str>>,
+    pub namespace_entry: Option<fn(&mut Interp, &[Value]) -> Option<Result<Value>>>,
+
+    /// 协程扩展上下文快照（随帧链冻结/恢复，不透明）：
+    /// take/restore 用于切换协程环境，suspend/resume 用于帧栈边界裁剪。
+    pub coro_take: Option<fn(&mut Interp) -> Option<Box<dyn std::any::Any>>>,
+    pub coro_restore: Option<fn(&mut Interp, Option<Box<dyn std::any::Any>>)>,
+    pub coro_suspend: Option<fn(&mut Interp, usize) -> Option<Box<dyn std::any::Any>>>,
+    pub coro_resume:
+        Option<fn(&mut Interp, usize, Option<Box<dyn std::any::Any>>)>,
+}
+
+impl ExtensionHooks {
+    /// Overlay non-`None` slots from an earlier/lower-precedence table.
+    pub fn overlay_from(&mut self, other: &ExtensionHooks) {
+        macro_rules! overlay {
+            ($($field:ident),* $(,)?) => {
+                $(if other.$field.is_some() { self.$field = other.$field; })*
+            };
+        }
+        overlay!(
+            namespace_virtual,
+            namespace_alias_parent,
+            namespace_alias_child,
+            namespace_inserted,
+            namespace_deleted,
+            namespace_children_override,
+            local_virtual_command,
+            qualified_virtual_command,
+            fallback_command,
+            helper_command_name,
+            command_type_fallback,
+            command_usage_fallback,
+            command_help_fallback,
+            command_category_fallback,
+            command_hidden,
+            command_name_augment,
+            family_target_override,
+            rename_prepare,
+            rename_claim,
+            rename_detach_aux,
+            rename_attach_aux,
+            command_replaced,
+            frame_metadata,
+            error_frame_label,
+            define_body_active,
+            define_prefix_active,
+            suspended_busy,
+            next_frame_active,
+            prelink_ns_name,
+            bytecode_resolve_type,
+            bytecode_member_body,
+            bytecode_ctor_dtor_body,
+            info_entry,
+            info_subcommands,
+            namespace_entry,
+            coro_take,
+            coro_restore,
+            coro_suspend,
+            coro_resume,
+        );
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.namespace_virtual.is_none()
+            && self.namespace_alias_parent.is_none()
+            && self.namespace_alias_child.is_none()
+            && self.namespace_inserted.is_none()
+            && self.namespace_deleted.is_none()
+            && self.namespace_children_override.is_none()
+            && self.local_virtual_command.is_none()
+            && self.qualified_virtual_command.is_none()
+            && self.fallback_command.is_none()
+            && self.helper_command_name.is_none()
+            && self.command_type_fallback.is_none()
+            && self.command_usage_fallback.is_none()
+            && self.command_help_fallback.is_none()
+            && self.command_category_fallback.is_none()
+            && self.command_hidden.is_none()
+            && self.command_name_augment.is_none()
+            && self.family_target_override.is_none()
+            && self.rename_prepare.is_none()
+            && self.rename_claim.is_none()
+            && self.rename_detach_aux.is_none()
+            && self.rename_attach_aux.is_none()
+            && self.command_replaced.is_none()
+            && self.frame_metadata.is_none()
+            && self.error_frame_label.is_none()
+            && self.define_body_active.is_none()
+            && self.define_prefix_active.is_none()
+            && self.suspended_busy.is_none()
+            && self.next_frame_active.is_none()
+            && self.prelink_ns_name.is_none()
+            && self.bytecode_resolve_type.is_none()
+            && self.bytecode_member_body.is_none()
+            && self.bytecode_ctor_dtor_body.is_none()
+            && self.info_entry.is_none()
+            && self.info_subcommands.is_none()
+            && self.namespace_entry.is_none()
+            && self.coro_take.is_none()
+            && self.coro_restore.is_none()
+            && self.coro_suspend.is_none()
+            && self.coro_resume.is_none()
+    }
+}
+
+fn invoke<'a, T, R>(
+    interp: &'a Interp,
+    pick: impl FnOnce(&ExtensionHooks) -> Option<fn(&Interp, T) -> R>,
+    arg: T,
+) -> Option<R> {
+    pick(&interp.extensions).map(|f| f(interp, arg))
+}
+
+pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
+    invoke(interp, |h| h.namespace_virtual, ns).unwrap_or(false)
+}
+pub fn namespace_alias_parent(interp: &Interp, ns: &str) -> bool {
+    invoke(interp, |h| h.namespace_alias_parent, ns).unwrap_or(false)
+}
+pub fn namespace_alias_child(interp: &Interp, ns: &str) -> bool {
+    invoke(interp, |h| h.namespace_alias_child, ns).unwrap_or(false)
+}
+pub fn namespace_inserted(interp: &mut Interp, ns: &str) {
+    if let Some(f) = interp.extensions.namespace_inserted {
+        f(interp, ns);
+    }
+}
+pub fn namespace_deleted(interp: &mut Interp, ns: &str) {
+    if let Some(f) = interp.extensions.namespace_deleted {
+        f(interp, ns);
+    }
+}
+pub fn namespace_children_override(
+    interp: &Interp,
+    ns: &str,
+    normal: &[String],
+) -> Option<Vec<String>> {
+    let f = interp.extensions.namespace_children_override?;
+    f(interp, ns, normal)
+}
+
+pub fn local_virtual_command(
+    interp: &Interp,
+    cur_ns: &str,
+    cmd_name: &str,
+) -> Option<CommandFunc> {
+    let f = interp.extensions.local_virtual_command?;
+    f(interp, cur_ns, cmd_name)
+}
+pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<CommandFunc> {
+    let f = interp.extensions.qualified_virtual_command?;
+    f(interp, cmd_name)
+}
+pub fn fallback_command(
+    interp: &Interp,
+    cur_ns: &str,
+    cmd_name: &str,
+) -> Option<CommandFunc> {
+    let f = interp.extensions.fallback_command?;
+    f(interp, cur_ns, cmd_name)
+}
+pub fn helper_command_name(
+    interp: &Interp,
+    cur_ns: &str,
+    name: &str,
+) -> Option<String> {
+    let f = interp.extensions.helper_command_name?;
+    f(interp, cur_ns, name)
+}
+pub fn command_type_fallback(interp: &Interp, name: &str) -> Option<&'static str> {
+    let f = interp.extensions.command_type_fallback?;
+    f(interp, name)
+}
+pub fn command_usage_fallback(interp: &Interp, name: &str) -> Option<String> {
+    let f = interp.extensions.command_usage_fallback?;
+    f(interp, name)
+}
+pub fn command_help_fallback(interp: &Interp, name: &str) -> Option<String> {
+    let f = interp.extensions.command_help_fallback?;
+    f(interp, name)
+}
+pub fn command_category_fallback(
+    interp: &Interp,
+    name: &str,
+) -> Option<CommandCategory> {
+    let f = interp.extensions.command_category_fallback?;
+    f(interp, name)
+}
+pub fn command_hidden(interp: &Interp, key: &str) -> bool {
+    invoke(interp, |h| h.command_hidden, key).unwrap_or(false)
+}
+pub fn command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
+    interp
+        .extensions
+        .command_name_augment
+        .map(|f| f(interp, ns))
+        .unwrap_or_default()
+}
+pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
+    // family rewrite has no &Interp at the pure formatting helper; see
+    // `family_target_override_interp` for the dispatch-site form.
+    let _ = (fam, sub);
+    None
+}
+pub fn family_target_override_interp(
+    interp: &Interp,
+    fam: &str,
+    sub: &str,
+) -> Option<String> {
+    let f = interp.extensions.family_target_override?;
+    f(fam, sub)
+}
+
+pub fn rename_prepare(interp: &mut Interp, old_name: &str) {
+    if let Some(f) = interp.extensions.rename_prepare {
+        f(interp, old_name);
+    }
+}
+pub fn rename_claim(
+    interp: &mut Interp,
+    old_key: &str,
+    new_key: &str,
+) -> Result<bool> {
+    match interp.extensions.rename_claim {
+        Some(f) => f(interp, old_key, new_key),
+        None => Ok(false),
+    }
+}
+pub fn rename_detach_aux(
+    interp: &mut Interp,
+    old_key: &str,
+    alt_key: &str,
+    deleting: bool,
+) -> Option<Box<dyn std::any::Any>> {
+    interp
+        .extensions
+        .rename_detach_aux
+        .and_then(|f| f(interp, old_key, alt_key, deleting))
+}
+pub fn rename_attach_aux(
+    interp: &mut Interp,
+    canon_new: &str,
+    aux: Option<Box<dyn std::any::Any>>,
+) {
+    if let Some(f) = interp.extensions.rename_attach_aux {
+        f(interp, canon_new, aux);
+    }
+}
+pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
+    match interp.extensions.command_replaced {
+        Some(f) => f(interp, qualified),
+        None => Ok(()),
+    }
+}
+
+pub fn frame_metadata(
+    interp: &Interp,
+    frame_idx: Option<usize>,
+) -> Option<(String, &'static str, String)> {
+    let f = interp.extensions.frame_metadata?;
+    f(interp, frame_idx)
+}
+pub fn error_frame_label(interp: &Interp) -> Option<String> {
+    let f = interp.extensions.error_frame_label?;
+    f(interp)
+}
+pub fn define_body_active(interp: &Interp, frame_len: usize) -> bool {
+    interp
+        .extensions
+        .define_body_active
+        .map(|f| f(interp, frame_len))
+        .unwrap_or(false)
+}
+pub fn define_prefix_active(interp: &Interp) -> bool {
+    interp
+        .extensions
+        .define_prefix_active
+        .map(|f| f(interp))
+        .unwrap_or(false)
+}
+pub fn suspended_busy(interp: &Interp) -> bool {
+    interp
+        .extensions
+        .suspended_busy
+        .map(|f| f(interp))
+        .unwrap_or(false)
+}
+pub fn next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
+    interp
+        .extensions
+        .next_frame_active
+        .map(|f| f(interp, frame_depth))
+        .unwrap_or(false)
+}
+pub fn prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
+    interp
+        .extensions
+        .prelink_ns_name
+        .map(|f| f(interp, ns_id))
+        .unwrap_or_default()
+}
+
+pub fn bytecode_resolve_type(
+    interp: &mut Interp,
+    typed: &str,
+    on_object: bool,
+) -> Result<String> {
+    if let Some(f) = interp.extensions.bytecode_resolve_type {
+        return f(interp, typed, on_object);
+    }
+    Err(if on_object {
+        crate::error::Error::Msg(format!("{typed} does not refer to an object"))
+    } else {
+        crate::error::Error::runtime(
+            format!("{typed} does not refer to a class"),
+            crate::error::ErrorCode::NotFound,
+        )
+    })
+}
+pub fn bytecode_member_body(
+    interp: &Interp,
+    key: &str,
+    method: &str,
+    on_object: bool,
+) -> Option<String> {
+    let f = interp.extensions.bytecode_member_body?;
+    f(interp, key, method, on_object)
+}
+pub fn bytecode_ctor_dtor_body(
+    interp: &Interp,
+    key: &str,
+    ctor: bool,
+) -> Option<String> {
+    let f = interp.extensions.bytecode_ctor_dtor_body?;
+    f(interp, key, ctor)
+}
+
+pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if let Some(f) = interp.extensions.info_entry {
+        if let Some(r) = f(interp, args) {
+            return r;
+        }
+    }
+    if args.len() >= 2 {
+        match interp.try_autoload_info_subcommand(args[1].as_str()) {
+            Ok(true) => {
+                if let Some(f) = interp.extensions.info_entry {
+                    if let Some(r) = f(interp, args) {
+                        return r;
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                return Err(crate::error::Error::runtime(
+                    e,
+                    crate::error::ErrorCode::Generic,
+                ))
+            }
+        }
+    }
+    crate::interp::commands::misc::cmd_info(interp, args)
+}
+pub fn info_subcommands(interp: &Interp) -> Option<Vec<&'static str>> {
+    let f = interp.extensions.info_subcommands?;
+    Some(f(interp))
+}
+
+pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    if let Some(f) = interp.extensions.namespace_entry {
+        if let Some(r) = f(interp, args) {
+            return r;
+        }
+    }
+    crate::interp::commands::namespace::cmd_namespace(interp, args)
+}
+
+pub fn coro_take(interp: &mut Interp) -> Option<Box<dyn std::any::Any>> {
+    interp.extensions.coro_take.and_then(|f| f(interp))
+}
+pub fn coro_restore(interp: &mut Interp, state: Option<Box<dyn std::any::Any>>) {
+    if let Some(f) = interp.extensions.coro_restore {
+        f(interp, state);
+    }
+}
+pub fn coro_suspend(
+    interp: &mut Interp,
+    frames_base: usize,
+) -> Option<Box<dyn std::any::Any>> {
+    interp
+        .extensions
+        .coro_suspend
+        .and_then(|f| f(interp, frames_base))
+}
+pub fn coro_resume(
+    interp: &mut Interp,
+    frames_base: usize,
+    state: Option<Box<dyn std::any::Any>>,
+) {
+    if let Some(f) = interp.extensions.coro_resume {
+        f(interp, frames_base, state);
+    }
+}

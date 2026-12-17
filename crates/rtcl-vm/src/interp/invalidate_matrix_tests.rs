@@ -253,29 +253,6 @@ fn invalidation_matrix_eval_driven() {
             epoch_delta: 1,
             gen_delta: 1,
         },
-        // oo 对象（attach_object / detach_identity）
-        Row {
-            name: "oo_create_plain",
-            setup: &[],
-            scenario: "oo::object create ob1",
-            epoch_delta: 0,
-            gen_delta: 1,
-        },
-        Row {
-            name: "oo_create_tier1",
-            // 对象命令不得撞既有名——先腾名再建（attach_object Tier1 臂）
-            setup: &["rename set set_orig"],
-            scenario: "oo::object create set",
-            epoch_delta: 1,
-            gen_delta: 1,
-        },
-        Row {
-            name: "oo_destroy_plain",
-            setup: &["oo::object create ob2"],
-            scenario: "ob2 destroy",
-            epoch_delta: 0,
-            gen_delta: 1,
-        },
         // trace：execution add/remove = 仅 epoch（世界切换 sweep），
         // command trace = 零 bump（护栏行：防意外扩散）
         Row {

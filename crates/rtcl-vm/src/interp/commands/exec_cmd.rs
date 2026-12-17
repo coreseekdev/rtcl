@@ -124,7 +124,7 @@ fn exit_code_kind(status: &std::process::ExitStatus) -> ExitKind {
 }
 
 #[cfg(unix)]
-pub(crate) fn exit_kind(status: &std::process::ExitStatus) -> ExitKind {
+pub fn exit_kind(status: &std::process::ExitStatus) -> ExitKind {
     use std::os::unix::process::ExitStatusExt;
     status
         .signal()
@@ -132,7 +132,7 @@ pub(crate) fn exit_kind(status: &std::process::ExitStatus) -> ExitKind {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn exit_kind(status: &std::process::ExitStatus) -> ExitKind {
+pub fn exit_kind(status: &std::process::ExitStatus) -> ExitKind {
     exit_code_kind(status)
 }
 
@@ -188,7 +188,7 @@ fn tcl_output_text(bytes: Vec<u8>) -> String {
 /// the description (Tcl_SignalId / Tcl_SignalMsg, as 8.6.17 gives them on
 /// Linux; the signals it does not know are `unknown signal`).
 #[cfg(unix)]
-pub(crate) fn signal_text(sig: i32) -> (&'static str, &'static str) {
+pub fn signal_text(sig: i32) -> (&'static str, &'static str) {
     static TABLE: std::sync::OnceLock<Vec<(i32, &'static str, &'static str)>> =
         std::sync::OnceLock::new();
     let rows = TABLE.get_or_init(|| {
@@ -361,13 +361,13 @@ fn exec_output_text(bytes: Vec<u8>, output_encoding: Option<&str>) -> String {
 impl Interp {
     /// Reap finished background `exec &` children without blocking.
     /// （tcl::process 表同步：终态观察 → purge=1 / autopurge 即摘。）
-    pub(crate) fn reap_background_children(&mut self) {
+    pub fn reap_background_children(&mut self) {
         process_reap_background_with(self, &mut |_, _| {});
     }
 
     /// Remember a background child's exit status for a later `wait` —
     /// the handle is dropped on reap, the status need not be.
-    pub(crate) fn note_child_status(&mut self, pid: u32, status: std::process::ExitStatus) {
+    pub fn note_child_status(&mut self, pid: u32, status: std::process::ExitStatus) {
         if self.child_status.len() >= 4096 {
             self.child_status.clear();
         }
@@ -379,7 +379,7 @@ impl Interp {
 /// when a signal ended it (the raw wait status would be the code in bits
 /// 8–15 — 768 for an exit of 3).
 #[cfg(unix)]
-pub(crate) fn raw_status(status: std::process::ExitStatus) -> i32 {
+pub fn raw_status(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()
@@ -388,7 +388,7 @@ pub(crate) fn raw_status(status: std::process::ExitStatus) -> i32 {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn raw_status(status: std::process::ExitStatus) -> i32 {
+pub fn raw_status(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(0)
 }
 
@@ -1855,19 +1855,19 @@ fn process_register_kind(pid: u32, chan: bool) {
     t.entry(pid).or_insert(ProcEntry::Running { chan });
 }
 
-pub(crate) fn process_register(pid: u32) {
+pub fn process_register(pid: u32) {
     process_register_kind(pid, false);
 }
 
 /// open | 管线的登记（chan 归属——reap 通道不扫；摘除走通道 close 的
 /// detach 面）。
-pub(crate) fn process_register_chan(pid: u32) {
+pub fn process_register_chan(pid: u32) {
     process_register_kind(pid, true);
 }
 
 /// TclProcessWait 形的终态观察（exec 收尾/收割通道/`wait`/管线 close）：
 /// 终态即 purge=1；autopurge 开 → 即刻摘表。
-pub(crate) fn process_record_exit(pid: u32, kind: ExitKind) {
+pub fn process_record_exit(pid: u32, kind: ExitKind) {
     let mut t = process_table();
     let purge_now = process_autopurge();
     match t.get_mut(&pid) {
@@ -1914,7 +1914,7 @@ fn process_record_observed(pid: u32, kind: ExitKind) {
 /// detach 面（ClosePipeline 的 Tcl_DetachPids 通道态翻面）：终态在案
 /// 而 purge 未置的条目翻 purge=1（autopurge 开 → 即摘）。close 时句柄
 /// 已被 status -wait 消费、终态无法再观察的挂起条目由此收口。
-pub(crate) fn process_detach_mark(pid: u32) {
+pub fn process_detach_mark(pid: u32) {
     let mut t = process_table();
     let purge_now = process_autopurge();
     if let Some(ProcEntry::Done { purge, .. }) = t.get_mut(&pid) {

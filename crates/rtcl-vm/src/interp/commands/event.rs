@@ -46,7 +46,7 @@ fn monotonic_base_us() -> i64 {
 
 /// epoch 毫秒现值（`clock milliseconds` 同源——interp limit 时限域的
 /// now；γ2 批）。
-pub(crate) fn now_epoch_ms_pub() -> u64 {
+pub fn now_epoch_ms_pub() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -757,7 +757,7 @@ fn process_events(
 /// Execute a background event callback (`after`, `fileevent`, `chan copy`)
 /// isolating the caller's error state and reporting uncaught errors to stderr
 /// (or `errors` sink when hosted).
-pub(crate) fn fire_event_script(
+pub fn fire_event_script(
     interp: &mut Interp,
     script: &str,
     suffix: Option<&str>,
@@ -850,7 +850,7 @@ fn background_error_options(interp: &Interp, dump: &str) -> Value {
 /// options dict)；handler 自身错误回落 stderr。缺省处理器经在席
 /// `bgerror` proc（`::tcl::Bgerror msg options`）；两者皆无 = 原始链 →
 /// stderr、脚本继续。事件回调与 OO 隐式销毁析构器错误共用此入口。
-pub(crate) fn dispatch_background_error(
+pub fn dispatch_background_error(
     interp: &mut Interp,
     msg: &str,
     dump: &str,
@@ -896,13 +896,13 @@ pub(crate) fn dispatch_background_error(
 
 /// `Tcl_BackgroundException(interp, code)`: 捕获当前错误为后台错误并排入
 /// 空闲队列（下一次事件循环进场才分发；脚本不经事件循环结束则静默）。
-pub(crate) fn queue_background_error(interp: &mut Interp, e: &Error) {
+pub fn queue_background_error(interp: &mut Interp, e: &Error) {
     queue_background_error_with(interp, e, None);
 }
 
 /// As [`queue_background_error`], appending the event-context suffix
 /// (`("after" script)`) to the -errorinfo text.
-pub(crate) fn queue_background_error_with(interp: &mut Interp, e: &Error, suffix: Option<&str>) {
+pub fn queue_background_error_with(interp: &mut Interp, e: &Error, suffix: Option<&str>) {
     let msg = e.to_string();
     let mut dump = interp
         .error_state
@@ -918,7 +918,7 @@ pub(crate) fn queue_background_error_with(interp: &mut Interp, e: &Error, suffix
 
 /// Service the interpreter's pending background errors (the idle
 /// HandleBgErrors loop). Returns whether any error was processed.
-pub(crate) fn drain_pending_background_errors(
+pub fn drain_pending_background_errors(
     interp: &mut Interp,
     mut errors: Option<&mut Vec<String>>,
 ) -> bool {

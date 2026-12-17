@@ -235,6 +235,124 @@ mod rtcl_handle {
             Ok(())
         }
 
+        /// Register a host-provided dynamic service (`RTCL runtime service
+        /// registry`). The callback receives the call arguments as JS values
+        /// and returns a Tcl-convertible value.
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Array 为必要形态"
+        )]
+        #[expect(
+            clippy::result_large_err,
+            reason = "rtcl_core::Error 是全解释器统一错误通道——wasm-bindgen 边界直传，不改签名"
+        )]
+        #[wasm_bindgen(js_name = registerDynamicService)]
+        pub fn register_dynamic_service(
+            &mut self,
+            name: &str,
+            abi_version: u32,
+            capabilities: js_sys::Array,
+            callback: js_sys::Function,
+        ) -> Result<(), JsValue> {
+            if name.is_empty() {
+                return Err(JsValue::from_str("registerDynamicService: empty name"));
+            }
+            let mut caps = Vec::new();
+            for i in 0..capabilities.length() {
+                if let Some(s) = capabilities.get(i).as_string() {
+                    caps.push(s);
+                }
+            }
+            let owner_name = name.to_string();
+            let handler: rtcl_vm::interp::runtime_modules::ServiceHandler =
+                std::rc::Rc::new(move |_interp, args| {
+                    let js_args = js_sys::Array::new();
+                    for arg in args {
+                        js_args.push(&js_string::value_to_js(arg));
+                    }
+                    let result = callback
+                        .apply(&JsValue::NULL, &js_args)
+                        .map_err(|e| {
+                            rtcl_core::error::Error::runtime(
+                                format!(
+                                    "JS dynamic service '{}' error: {}",
+                                    owner_name,
+                                    js_command::js_error_message(&e)
+                                ),
+                                rtcl_core::error::ErrorCode::Generic,
+                            )
+                        })?;
+                    js_string::value_from_js(&owner_name, result)
+                });
+            self.interp.register_dynamic_service(
+                rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+                    name: name.to_string(),
+                    abi_version,
+                    capabilities: caps,
+                },
+                handler,
+            );
+            Ok(())
+        }
+
+        #[wasm_bindgen(js_name = unregisterDynamicService)]
+        pub fn unregister_dynamic_service(&mut self, name: &str) -> bool {
+            self.interp.unregister_dynamic_service(name)
+        }
+
+        #[wasm_bindgen(js_name = dynamicServices)]
+        pub fn dynamic_services(&self) -> js_sys::Array {
+            let out = js_sys::Array::new();
+            for d in self.interp.dynamic_service_descriptors() {
+                let obj = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(
+                    &obj,
+                    &JsValue::from_str("name"),
+                    &JsValue::from_str(&d.name),
+                );
+                let _ = js_sys::Reflect::set(
+                    &obj,
+                    &JsValue::from_str("abiVersion"),
+                    &JsValue::from_f64(d.abi_version as f64),
+                );
+                let caps = js_sys::Array::new();
+                for c in &d.capabilities {
+                    caps.push(&JsValue::from_str(c));
+                }
+                let _ = js_sys::Reflect::set(
+                    &obj,
+                    &JsValue::from_str("capabilities"),
+                    &caps,
+                );
+                out.push(&obj);
+            }
+            out
+        }
+
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "JS ABI 面：wasm-bindgen 生成签名即 JS 契约，owned Array 为必要形态"
+        )]
+        #[wasm_bindgen(js_name = callDynamicService)]
+        pub fn call_dynamic_service(
+            &mut self,
+            name: &str,
+            args: js_sys::Array,
+        ) -> Result<JsValue, JsValue> {
+            let mut vals = Vec::with_capacity(args.length() as usize);
+            for i in 0..args.length() {
+                vals.push(
+                    js_string::value_from_js(name, args.get(i))
+                        .map_err(|e| JsValue::from_str(&e.to_string()))?,
+                );
+            }
+            let result = self
+                .interp
+                .call_dynamic_service(name, &vals)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(js_string::value_to_js(&result))
+        }
+
         /// Remove a JS-registered command.
         pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
             if rtcl_vm::interp::jit_call_in_flight() {
@@ -419,6 +537,7 @@ mod rtcl_handle {
         // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
         // 默认 on 的开关即此注册。
         js_string::ensure_backing();
+        let _ = load_layers;
         let interp = match host_fs {
             Some(obj) => {
                 let jsfs = fs_bridge::JsFs::register(obj);

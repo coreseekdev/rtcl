@@ -936,7 +936,7 @@ pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `numLevels`.  At global level only the varless form compiles; inside
 /// a proc unit any form whose result/opts words are simple local scalar
 /// names does (the unit has a local variable table).
-pub(crate) fn catch_inlines(args: &[Value], in_proc_frame: bool) -> bool {
+pub fn catch_inlines(args: &[Value], in_proc_frame: bool) -> bool {
     ret_if!(args.len() < 2 || args.len() > 4, false);
     ret_if!(!in_proc_frame, args.len() == 2);
     args.iter().skip(2).all(|v| {
@@ -951,7 +951,7 @@ pub(crate) fn catch_inlines(args: &[Value], in_proc_frame: bool) -> bool {
 /// body)* [finally body]`, all clause words simple at compile time, last
 /// non-finally body not "-".  The caller also requires the command word to
 /// be a literal `try` (computed `$z` names never compile as try).
-pub(crate) fn try_inlines(args: &[Value]) -> bool {
+pub fn try_inlines(args: &[Value]) -> bool {
     let n = args.len();
     when!(n < 2, return false);
     let tail = n - 2;

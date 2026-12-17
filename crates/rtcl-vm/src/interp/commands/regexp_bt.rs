@@ -101,9 +101,9 @@ enum Node {
     },
 }
 
-pub(crate) struct BtProg {
+pub struct BtProg {
     root: Node,
-    pub(crate) ngroups: usize,
+    pub ngroups: usize,
     nocase: bool,
     lineanchor: bool,
     linestop: bool,
@@ -121,7 +121,7 @@ struct Parser {
     linestop: bool,
 }
 
-pub(crate) fn bt_compile(pattern: &str, o: ReOpts) -> Result<BtProg, String> {
+pub fn bt_compile(pattern: &str, o: ReOpts) -> Result<BtProg, String> {
     let mut p = Parser {
         p: pattern.chars().collect(),
         i: 0,
@@ -836,7 +836,7 @@ fn mrep(
 
 /// Find the leftmost match in `slice` (independent of any larger string);
 /// returns capture ranges in slice-BYTE offsets, group 0 first.
-pub(crate) fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
+pub fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
     let chars: Vec<char> = slice.chars().collect();
     let cx = Cx {
         s: &chars,
@@ -865,5 +865,5 @@ pub(crate) fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
 }
 
 plain_fns! {
-    pub(crate) fn bt_is_match(prog: &BtProg, s: &str) -> bool { bt_caps_at(prog, s).is_some() }
+    pub fn bt_is_match(prog: &BtProg, s: &str) -> bool { bt_caps_at(prog, s).is_some() }
 }

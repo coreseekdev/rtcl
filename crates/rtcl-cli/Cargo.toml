@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 rtcl-core.workspace = true
+rtcl-oo = { path = "../rtcl-oo" }
 rtcl-parser.workspace = true
 clap.workspace = true
 rustyline.workspace = true

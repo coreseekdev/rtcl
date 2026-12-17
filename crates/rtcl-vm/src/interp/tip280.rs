@@ -14,7 +14,7 @@ use crate::value::Value;
 
 /// Origin kind of an executing [`CmdFrame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CmdFrameKind {
+pub enum CmdFrameKind {
     /// Sourced script file or literal script/body anchored to a source file.
     Source,
     /// Dynamic script (`eval`, `uplevel`, `namespace eval`, `if`, `switch`, …).
@@ -25,7 +25,7 @@ pub(crate) enum CmdFrameKind {
 
 /// One active script-execution frame on [`Interp::cmd_frames`].
 #[derive(Debug, Clone)]
-pub(crate) struct CmdFrame {
+pub struct CmdFrame {
     pub kind: CmdFrameKind,
     /// Source file path (`Some` iff `kind == CmdFrameKind::Source`).
     pub file: Option<Rc<str>>,
@@ -53,7 +53,7 @@ pub(crate) struct CmdFrame {
 
 /// Entry in [`Interp::line_la`] (`lineLAPtr` in `tclBasic.c`).
 #[derive(Debug, Clone)]
-pub(crate) struct LiteralArgLoc {
+pub struct LiteralArgLoc {
     pub file: Rc<str>,
     pub line: usize,
     pub ref_count: u32,
@@ -61,7 +61,7 @@ pub(crate) struct LiteralArgLoc {
 
 /// Stack-backed handle of object IDs registered by [`Interp::enter_arg_locs`]
 /// — zero heap allocation for the overwhelming case (0..=4 literal args).
-pub(crate) struct EnteredArgLocs {
+pub struct EnteredArgLocs {
     len: u8,
     inline: [usize; 4],
     spill: Vec<usize>,
@@ -69,7 +69,7 @@ pub(crate) struct EnteredArgLocs {
 
 impl EnteredArgLocs {
     #[inline]
-    pub(crate) const fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
             len: 0,
             inline: [0; 4],
@@ -79,7 +79,7 @@ impl EnteredArgLocs {
 
     ref_methods! {
         #[inline]
-        pub(crate) fn is_empty(s) -> bool { s.len == 0 && s.spill.is_empty() }
+        pub fn is_empty(s) -> bool { s.len == 0 && s.spill.is_empty() }
     }
     mut_methods! {
         #[inline]
@@ -91,7 +91,7 @@ impl Interp {
     mut_methods! {
         /// Allocate a fresh non-zero `CallFrame` / `ns_eval` frame identity.
         #[inline]
-        pub(crate) fn alloc_frame_id(s) -> u64 { let id = s.next_frame_id; s.next_frame_id = s.next_frame_id.wrapping_add(1).max(1); id }
+        pub fn alloc_frame_id(s) -> u64 { let id = s.next_frame_id; s.next_frame_id = s.next_frame_id.wrapping_add(1).max(1); id }
     }
 
     mut_methods! {
@@ -106,13 +106,13 @@ impl Interp {
 
     mut_methods! {
         #[inline]
-        pub(crate) fn push_cmd_frame(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize) -> () { s.push_cmd_frame_with(kind, file, base_line, None); }
+        pub fn push_cmd_frame(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize) -> () { s.push_cmd_frame_with(kind, file, base_line, None); }
         #[inline]
-        pub(crate) fn push_pure_list_cmd_frame(s, list_val: Value) -> () { s.push_cmd_frame_with(CmdFrameKind::Eval, None, 1, Some(list_val)); }
+        pub fn push_pure_list_cmd_frame(s, list_val: Value) -> () { s.push_cmd_frame_with(CmdFrameKind::Eval, None, 1, Some(list_val)); }
         #[inline]
-        pub(crate) fn pop_inline_body_frame(s) -> () { if s.file_body_depth > 0 { s.file_body_depth -= 1; } s.pop_cmd_frame(); }
+        pub fn pop_inline_body_frame(s) -> () { if s.file_body_depth > 0 { s.file_body_depth -= 1; } s.pop_cmd_frame(); }
         #[inline]
-        pub(crate) fn pop_cmd_frame(s) -> () { if let Some(park) = s.coro.coro_suspend_park.as_mut() { if let Some(f) = s.cmd_frames.pop() { park.push(f); } } else { s.cmd_frames.pop(); } }
+        pub fn pop_cmd_frame(s) -> () { if let Some(park) = s.coro.coro_suspend_park.as_mut() { if let Some(f) = s.cmd_frames.pop() { park.push(f); } } else { s.cmd_frames.pop(); } }
     }
 
     // Push the CmdFrame of an *inlined* body script in the file-execution
@@ -131,7 +131,7 @@ impl Interp {
         /// region.  Proc/eval units compile bodies inline in tclsh too and must
         /// NOT gain a level — `in_file_script` is exactly that discriminator.
         #[inline]
-        pub(crate) fn push_inline_body_frame(s) -> bool { if !s.in_file_script || s.file_body_depth != 0 { return false; } let Some(top) = s.cmd_frames.last() else { return false; }; let (kind, file) = (top.kind, top.file.clone()); s.push_cmd_frame(kind, file, 1); s.file_body_depth += 1; true }
+        pub fn push_inline_body_frame(s) -> bool { if !s.in_file_script || s.file_body_depth != 0 { return false; } let Some(top) = s.cmd_frames.last() else { return false; }; let (kind, file) = (top.kind, top.file.clone()); s.push_cmd_frame(kind, file, 1); s.file_body_depth += 1; true }
     }
 
     // Push a pure-list `eval`/`uplevel` frame (line 1, `type eval`, lazily
@@ -140,7 +140,7 @@ impl Interp {
     // Update the innermost [`CmdFrame`] when `tailcall` rebinds the current
     // `CallFrame` to a new proc definition.
     mut_methods! {
-        pub(crate) fn rebind_top_cmd_frame(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize, proc_name: Option<Rc<str>>, lambda_term: Option<Rc<str>>) -> () {
+        pub fn rebind_top_cmd_frame(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize, proc_name: Option<Rc<str>>, lambda_term: Option<Rc<str>>) -> () {
             s.phys_call_frame.1 = proc_name.clone();
             s.phys_call_frame.2 = lambda_term.clone();
             if let Some(top) = s.cmd_frames.last_mut() { top.kind = kind; top.file = file; top.base_line = base_line.max(1); top.proc_name = proc_name; top.lambda_term = lambda_term; }
@@ -153,7 +153,7 @@ impl Interp {
         /// Unit-relative 1-based line of byte offset `pos` in `self.cur_source`
         /// (counting both physical `\n` and TIP #280 `self.cur_cl_locs`).
         #[inline]
-        pub(crate) fn unit_line_at(s, pos: usize) -> usize { let pos = pos.min(s.cur_source.len()); let bp = s.cur_cmd_base_pos; let locs = s.cur_cl_locs.as_deref(); if pos >= bp && bp <= s.cur_source.len() { s.cur_cmd_base_line + count_lines_with_cl(&s.cur_source, locs, bp, pos) } else { 1 + count_lines_with_cl(&s.cur_source, locs, 0, pos) } }
+        pub fn unit_line_at(s, pos: usize) -> usize { let pos = pos.min(s.cur_source.len()); let bp = s.cur_cmd_base_pos; let locs = s.cur_cl_locs.as_deref(); if pos >= bp && bp <= s.cur_source.len() { s.cur_cmd_base_line + count_lines_with_cl(&s.cur_source, locs, bp, pos) } else { 1 + count_lines_with_cl(&s.cur_source, locs, 0, pos) } }
     }
 
     ref_methods! {
@@ -176,7 +176,7 @@ impl Interp {
         /// inner_end)` byte span in `self.cur_source`) of argument `word_idx` if
         /// it was written as a literal word (braced, simple quoted, bare, or
         /// expanded from a `{*}` literal word) of the currently executing command.
-        pub(crate) fn literal_word_line_and_span(s, word_idx: usize, val_str: &str, total_args: usize) -> Option<(usize, Option<(u32, u32)>)> {
+        pub fn literal_word_line_and_span(s, word_idx: usize, val_str: &str, total_args: usize) -> Option<(usize, Option<(u32, u32)>)> {
             if s.cur_cmd_word_srcs.is_empty() || s.cur_source.is_empty() { return None; }
             if s.cur_cmd_word_srcs.len() == total_args {
                 let span = *s.cur_cmd_word_srcs.get(word_idx)?;
@@ -205,7 +205,7 @@ impl Interp {
         /// Fast path: zero allocations when `args.len() <= 1`, all args are
         /// immediate ints, or no literal/tracked args are present.
         #[inline]
-        pub(crate) fn enter_arg_locs(&mut self, args: &[Value]) -> EnteredArgLocs { if args.len() <= 1 || args[1..].iter().all(|a| a.is_imm() || a.is_unset()) { return EnteredArgLocs::empty(); } self.enter_arg_locs_slow(args) }
+        pub fn enter_arg_locs(&mut self, args: &[Value]) -> EnteredArgLocs { if args.len() <= 1 || args[1..].iter().all(|a| a.is_imm() || a.is_unset()) { return EnteredArgLocs::empty(); } self.enter_arg_locs_slow(args) }
     }
 
     fn_rows! {
@@ -217,7 +217,7 @@ impl Interp {
     // registered by the matching [`Interp::enter_arg_locs`] call.
     mut_methods! {
         #[inline]
-        pub(crate) fn release_arg_locs(s, entered: EnteredArgLocs) -> () { if !entered.is_empty() { s.release_arg_locs_slow(entered); } }
+        pub fn release_arg_locs(s, entered: EnteredArgLocs) -> () { if !entered.is_empty() { s.release_arg_locs_slow(entered); } }
     }
 
     mut_methods! {
@@ -230,7 +230,7 @@ impl Interp {
     ref_methods! {
         /// TIP #280 (`TclArgumentGet`): look up source provenance `(file, line)`
         /// for a `Value` passed through wrapper procs (e.g. `uplevel 1 $script`).
-        pub(crate) fn get_arg_loc(s, val: &Value) -> Option<(Rc<str>, usize)> { if !val.has_la() || !val.has_str_rep() || val.is_canonical_list() { return None; } let entry = s.line_la.get(&val.obj_id()?)?; Some((Rc::clone(&entry.file), entry.line)) }
+        pub fn get_arg_loc(s, val: &Value) -> Option<(Rc<str>, usize)> { if !val.has_la() || !val.has_str_rep() || val.is_canonical_list() { return None; } let entry = s.line_la.get(&val.obj_id()?)?; Some((Rc::clone(&entry.file), entry.line)) }
     }
 
     // Resolve the `(CmdFrameKind, file, base_line)` provenance for a script
@@ -238,7 +238,7 @@ impl Interp {
     // `uplevel`, `namespace eval`, `catch`, `if`, `while`, `for`, `foreach`,
     // `switch`, `interp eval`, etc.
     ref_methods! {
-        pub(crate) fn resolve_script_provenance(s, word_idx: usize, val: &Value, total_args: usize) -> (CmdFrameKind, Option<Rc<str>>, usize) {
+        pub fn resolve_script_provenance(s, word_idx: usize, val: &Value, total_args: usize) -> (CmdFrameKind, Option<Rc<str>>, usize) {
             if let Some(top) = s.cmd_frames.last().filter(|t| t.kind == CmdFrameKind::Source && t.saved_cmd_val.is_none()) {
                 if let Some((wl, _)) = s.literal_word_line_and_span(word_idx, val.as_str(), total_args) { return (CmdFrameKind::Source, top.file.clone(), top.base_line + wl.max(1) - 1); }
             }
@@ -251,7 +251,7 @@ impl Interp {
     // `cur_cmd_line_abs` temporarily shifted to the literal/expanded word's
     // line so `[...]` inside `{*}` condition words reports the right line.
     mut_methods! {
-        pub(crate) fn eval_expr_cond_arg(s, word_idx: usize, expr_val: &Value, total_args: usize) -> crate::error::Result<Value> {
+        pub fn eval_expr_cond_arg(s, word_idx: usize, expr_val: &Value, total_args: usize) -> crate::error::Result<Value> {
             let (saved_abs, saved_line) = (s.cur_cmd_line_abs, s.cur_cmd_line);
             if let Some((wl, _)) = s.literal_word_line_and_span(word_idx, expr_val.as_str(), total_args) { s.cur_cmd_line_abs = wl; s.cur_cmd_line = wl; }
             let r = s.eval_expr_cond(expr_val.as_str());
@@ -265,6 +265,6 @@ impl Interp {
     // and open `namespace eval` scopes), matching Tcl 9.1's `varFramePtr`
     // chain (`tclCmdIL.c:1409-1423`).
     ref_methods! {
-        pub(crate) fn visible_var_frame_ids(s) -> Vec<u64> { let mut out = Vec::with_capacity(1 + s.frames.len() + s.ns.ns_frame_ids.len()); out.push(0u64); let mut ni = 0usize; for f in s.frames.iter().filter(|f| !f.is_ns_frame) { let target_ns = f.ns_depth.min(s.ns.ns_frame_ids.len()); if target_ns > ni { out.extend_from_slice(&s.ns.ns_frame_ids[ni..target_ns]); ni = target_ns; } out.push(f.frame_id); } out.extend_from_slice(&s.ns.ns_frame_ids[ni..]); out }
+        pub fn visible_var_frame_ids(s) -> Vec<u64> { let mut out = Vec::with_capacity(1 + s.frames.len() + s.ns.ns_frame_ids.len()); out.push(0u64); let mut ni = 0usize; for f in s.frames.iter().filter(|f| !f.is_ns_frame) { let target_ns = f.ns_depth.min(s.ns.ns_frame_ids.len()); if target_ns > ni { out.extend_from_slice(&s.ns.ns_frame_ids[ni..target_ns]); ni = target_ns; } out.push(f.frame_id); } out.extend_from_slice(&s.ns.ns_frame_ids[ni..]); out }
     }
 }

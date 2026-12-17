@@ -36,31 +36,31 @@ const HATH: [[i64; 12]; 2] = [
     [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31],
 ];
 
-pub(crate) const TCL_MIN_SECONDS: i64 = -0x00F0000000000000;
-pub(crate) const TCL_MAX_SECONDS: i64 = 0x00F0000000000000;
+pub const TCL_MIN_SECONDS: i64 = -0x00F0000000000000;
+pub const TCL_MAX_SECONDS: i64 = 0x00F0000000000000;
 /// TCL_INV_SECONDS——DST-hole 失效标记（localSeconds）。
-pub(crate) const TCL_INV_SECONDS: i64 = TCL_MIN_SECONDS - 1;
+pub const TCL_INV_SECONDS: i64 = TCL_MIN_SECONDS - 1;
 const JULIAN_SEC_POSIX_EPOCH: i64 = 210866803200; // JDAY_POSIX_EPOCH * 86400
 
 /// CLF_* 位（DateInfo.flags/errFlags——tclDate.h enum DateInfoFlags）。
-pub(crate) const CLF_OPTIONAL: i32 = 1 << 0;
-pub(crate) const CLF_POSIXSEC: i32 = 1 << 1;
-pub(crate) const CLF_LOCALSEC: i32 = 1 << 2;
-pub(crate) const CLF_JULIANDAY: i32 = 1 << 3;
-pub(crate) const CLF_TIME: i32 = 1 << 4;
-pub(crate) const CLF_ZONE: i32 = 1 << 5;
-pub(crate) const CLF_CENTURY: i32 = 1 << 6;
-pub(crate) const CLF_DAYOFMONTH: i32 = 1 << 7;
-pub(crate) const CLF_DAYOFYEAR: i32 = 1 << 8;
-pub(crate) const CLF_MONTH: i32 = 1 << 9;
-pub(crate) const CLF_YEAR: i32 = 1 << 10;
-pub(crate) const CLF_DAYOFWEEK: i32 = 1 << 11;
-pub(crate) const CLF_ISO8601YEAR: i32 = 1 << 12;
-pub(crate) const CLF_ISO8601WEEK: i32 = 1 << 13;
-pub(crate) const CLF_ISO8601CENTURY: i32 = 1 << 14;
-pub(crate) const CLF_SIGNED: i32 = 1 << 15;
-pub(crate) const CLF_HAVEDATE: i32 = CLF_DAYOFMONTH | CLF_MONTH | CLF_YEAR;
-pub(crate) const CLF_DATE: i32 = CLF_JULIANDAY
+pub const CLF_OPTIONAL: i32 = 1 << 0;
+pub const CLF_POSIXSEC: i32 = 1 << 1;
+pub const CLF_LOCALSEC: i32 = 1 << 2;
+pub const CLF_JULIANDAY: i32 = 1 << 3;
+pub const CLF_TIME: i32 = 1 << 4;
+pub const CLF_ZONE: i32 = 1 << 5;
+pub const CLF_CENTURY: i32 = 1 << 6;
+pub const CLF_DAYOFMONTH: i32 = 1 << 7;
+pub const CLF_DAYOFYEAR: i32 = 1 << 8;
+pub const CLF_MONTH: i32 = 1 << 9;
+pub const CLF_YEAR: i32 = 1 << 10;
+pub const CLF_DAYOFWEEK: i32 = 1 << 11;
+pub const CLF_ISO8601YEAR: i32 = 1 << 12;
+pub const CLF_ISO8601WEEK: i32 = 1 << 13;
+pub const CLF_ISO8601CENTURY: i32 = 1 << 14;
+pub const CLF_SIGNED: i32 = 1 << 15;
+pub const CLF_HAVEDATE: i32 = CLF_DAYOFMONTH | CLF_MONTH | CLF_YEAR;
+pub const CLF_DATE: i32 = CLF_JULIANDAY
     | CLF_DAYOFMONTH
     | CLF_DAYOFYEAR
     | CLF_MONTH
@@ -68,12 +68,12 @@ pub(crate) const CLF_DATE: i32 = CLF_JULIANDAY
     | CLF_ISO8601YEAR
     | CLF_DAYOFWEEK
     | CLF_ISO8601WEEK;
-pub(crate) const CLF_RELCONV: i32 = 1 << 17;
-pub(crate) const CLF_ORDINALMONTH: i32 = 1 << 18;
-pub(crate) const CLF_TREK: i32 = 1 << 19;
-pub(crate) const CLF_ASSEMBLE_DATE: i32 = 1 << 28;
-pub(crate) const CLF_ASSEMBLE_JULIANDAY: i32 = 1 << 29;
-pub(crate) const CLF_ASSEMBLE_SECONDS: i32 = 1 << 30;
+pub const CLF_RELCONV: i32 = 1 << 17;
+pub const CLF_ORDINALMONTH: i32 = 1 << 18;
+pub const CLF_TREK: i32 = 1 << 19;
+pub const CLF_ASSEMBLE_DATE: i32 = 1 << 28;
+pub const CLF_ASSEMBLE_JULIANDAY: i32 = 1 << 29;
+pub const CLF_ASSEMBLE_SECONDS: i32 = 1 << 30;
 
 /// DateInfo.date.flags 位（TclDateFieldsFlags）。
 const CLF_BCE: i32 = 1 << 1;
@@ -81,10 +81,10 @@ const CLF_BCE: i32 = 1 << 1;
 /// opts->flags 位（ClockFmtScnCmdArgsFlags）。
 const CLF_VALIDATE_S1: i32 = 1 << 0;
 const CLF_VALIDATE_S2: i32 = 1 << 1;
-pub(crate) const CLF_VALIDATE: i32 = CLF_VALIDATE_S1 | CLF_VALIDATE_S2;
+pub const CLF_VALIDATE: i32 = CLF_VALIDATE_S1 | CLF_VALIDATE_S2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum Meridian {
+pub enum Meridian {
     Am = 0,
     Pm = 1,
     #[default]
@@ -92,7 +92,7 @@ pub(crate) enum Meridian {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum DstMode {
+pub enum DstMode {
     On = 0,
     Off = 1,
     #[default]
@@ -100,7 +100,7 @@ pub(crate) enum DstMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum RelPtr {
+pub enum RelPtr {
     #[default]
     Seconds,
     Day,
@@ -110,7 +110,7 @@ pub(crate) enum RelPtr {
 // ── DateInfo（tclDate.h DateInfo 对位）───────────────────────
 
 #[derive(Default)]
-pub(crate) struct DateInfo {
+pub struct DateInfo {
     /// 字节偏移（C 的 dateStart/dateInput/dateEnd——消息列号 = 字节位）。
     pub date_start: usize,
     pub date_input: usize,
@@ -892,7 +892,7 @@ fn tcl_to_seconds(hours: i32, minutes: i32, seconds: i64, meridian: Meridian) ->
 /// lastBase 条目（tclClock.c dataPtr->lastBase 对位——同 tz 同秒免重
 /// 查；免查即不触碰两槽缓存——DST 歧义序列的字节级关键）。
 #[derive(Debug, Clone)]
-pub(crate) struct TzStateLastBase {
+pub struct TzStateLastBase {
     pub tz_key: String,
     pub seconds: i64,
     pub fields: ClockDateFields,
@@ -942,7 +942,7 @@ fn store_slot(
 
 /// TclConvertUTCToLocal 对位（UTC→local，两槽缓存读+写——结果与裸
 /// 查表同值，缓存只影响 local→UTC 方向的槽内容）。
-pub(crate) fn c_utc_to_local(
+pub fn c_utc_to_local(
     seconds: i64,
     tz_key: &str,
     tzr: &TzRes,
@@ -981,14 +981,14 @@ pub(crate) fn c_utc_to_local(
     (offset, name)
 }
 
-pub(crate) fn fill_calendar(f: &mut ClockDateFields, changeover: i64) {
+pub fn fill_calendar(f: &mut ClockDateFields, changeover: i64) {
     clock_gregorian_era_year_day(f, changeover);
     clock_month_day(f);
     clock_year_week_day(f, changeover);
 }
 
 /// ClockGetDateFields 内核（tclClock.c:1540+）：seconds → 全字段。
-pub(crate) fn c_get_date_fields(
+pub fn c_get_date_fields(
     seconds: i64,
     tz_key: &str,
     tzr: &TzRes,
@@ -1044,7 +1044,7 @@ fn local_to_utc_table(rows: &TzRows, local_seconds: i64) -> (i64, String, (i64, 
     (off, name, ranges)
 }
 
-pub(crate) fn c_convert_local_to_utc(
+pub fn c_convert_local_to_utc(
     fields: &mut ClockDateFields,
     tz_key: &str,
     tzr: &TzRes,
@@ -1120,7 +1120,7 @@ pub(crate) fn c_convert_local_to_utc(
 }
 
 /// ClockFormatNumericTimeZone（tclClock.c:4157-4180）：+hhmm(ss)。
-pub(crate) fn format_numeric_tz(mut z: i64) -> String {
+pub fn format_numeric_tz(mut z: i64) -> String {
     let sign = if z < 0 {
         z = -z;
         '-'
@@ -1140,8 +1140,8 @@ pub(crate) fn format_numeric_tz(mut z: i64) -> String {
 
 // ── ClockValidDate（tclClock.c:4186-4367 直译——两阶段校验）──
 
-pub(crate) const VALIDATE_S1: i32 = CLF_VALIDATE_S1;
-pub(crate) const VALIDATE_S2: i32 = CLF_VALIDATE_S2;
+pub const VALIDATE_S1: i32 = CLF_VALIDATE_S1;
+pub const VALIDATE_S2: i32 = CLF_VALIDATE_S2;
 
 struct ValidErr {
     msg: &'static str,
@@ -1324,13 +1324,13 @@ fn clock_assemble_julian_day(info: &mut DateInfo) {
 
 // ── 扫描参数面（ClockFmtScnCmdArgs 对位）─────────────────────
 
-pub(crate) struct ScanOpts {
+pub struct ScanOpts {
     pub base_val: i64,
     pub flags: i32,
 }
 
 /// 扫描引擎结果面。
-pub(crate) enum ScanEngineFail {
+pub enum ScanEngineFail {
     Mismatch,
     TooLarge,
     Propagate(Error),
@@ -1524,7 +1524,7 @@ fn clock_calc_rel_time(
 
 /// errorCode 逐元素列表面（oracle Tcl_SetErrorCode 的列表语义——词含
 /// 空格时 list 渲染自动加花括号，字节级对齐）。
-pub(crate) fn set_ec_elems(interp: &mut Interp, elems: &[&str]) {
+pub fn set_ec_elems(interp: &mut Interp, elems: &[&str]) {
     let vs: Vec<Value> = elems.iter().map(|e| Value::from_str(e)).collect();
     interp.global_insert("errorCode".to_string(), Value::from_list(&vs));
     interp.error_state.set_err_code_raised(true);
@@ -1586,7 +1586,7 @@ fn adjust_year_century(year: &mut i64, century: Option<i64>, cfg: &ClockConfig) 
 
 /// 自由格式扫描总入口。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn engine_free_scan(
+pub fn engine_free_scan(
     interp: &mut Interp,
     input: &str,
     opts: &ScanOpts,
@@ -2474,7 +2474,7 @@ fn set_number_field(info: &mut DateInfo, tok: &ScnTok, seg: &[u8], sign: i32) ->
 // ── 格式化扫描总入口（TclClockScan + parser procs）───────────
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn engine_fmt_scan(
+pub fn engine_fmt_scan(
     interp: &mut Interp,
     input: &str,
     fmt: &str,
@@ -2772,7 +2772,7 @@ enum ParseRet {
     Error(ScanEngineFail),
 }
 
-pub(crate) const MONTHS_FULL_DEF: [&str; 12] = [
+pub const MONTHS_FULL_DEF: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -2786,11 +2786,11 @@ pub(crate) const MONTHS_FULL_DEF: [&str; 12] = [
     "November",
     "December",
 ];
-pub(crate) const MONTHS_ABBREV_DEF: [&str; 12] = [
+pub const MONTHS_ABBREV_DEF: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-pub(crate) const DAYS_ABBREV_DEF: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-pub(crate) const DAYS_FULL_DEF: [&str; 7] = [
+pub const DAYS_ABBREV_DEF: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+pub const DAYS_FULL_DEF: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",

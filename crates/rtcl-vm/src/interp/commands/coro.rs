@@ -25,7 +25,7 @@ use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
 /// What the suspended `yield`/`yieldto` handed across the boundary.
-pub(crate) enum Pending {
+pub enum Pending {
     /// `yield ?value?` — the resume command's result.
     Yield(Value),
     /// `yieldto command ?arg ...?` — on suspend, `command` runs in the
@@ -40,7 +40,7 @@ pub(crate) enum Pending {
 /// argument (`wrong # args` past two words — coroutine-6.3); a `yieldto`
 /// takes any count (they become the yieldto's return list — 7.2).
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum ResumeArity {
+pub enum ResumeArity {
     SingleOptional,
     Arbitrary,
 }
@@ -53,7 +53,7 @@ pub(crate) enum ResumeArity {
 /// below the frozen bytecode state keeps its Rust-side iteration state
 /// (tclsh's NRE replay keeps the whole C continuation; rtcl's freeze
 /// per bytecode level needs this explicit counterpart).
-pub(crate) struct RustLoopResume {
+pub struct RustLoopResume {
     /// Where inside the loop command the suspension happened, and what
     /// the command does with the replay's feed (the innermost level's
     /// completion result).
@@ -69,7 +69,7 @@ pub(crate) struct RustLoopResume {
 
 /// Resume positions per loop command.
 #[allow(dead_code)]
-pub(crate) enum RustLoopKind {
+pub enum RustLoopKind {
     /// `while`: the condition's eval suspended mid-command — the feed is
     /// the condition's value.
     WhileCondPending,
@@ -115,7 +115,7 @@ pub(crate) enum RustLoopKind {
 
 /// Arm the in-flight loop resume (called by the loop command right
 /// before propagating a Suspend that escaped its condition/body).
-pub(crate) fn arm_rust_loop_resume(interp: &mut Interp, kind: RustLoopKind, args: &[Value]) {
+pub fn arm_rust_loop_resume(interp: &mut Interp, kind: RustLoopKind, args: &[Value]) {
     interp.coro.rust_resume = Some(RustLoopResume {
         kind,
         args: args.to_vec(),
@@ -126,7 +126,7 @@ pub(crate) fn arm_rust_loop_resume(interp: &mut Interp, kind: RustLoopKind, args
 /// Take an in-flight loop resume that MATCHES this invocation shape
 /// (kind + same arg words).  A stale entry from a dead loop is dropped
 /// here — the signal can never leak across unrelated dispatches.
-pub(crate) fn take_rust_loop_resume(
+pub fn take_rust_loop_resume(
     interp: &mut Interp,
     is_kind: impl Fn(&RustLoopKind) -> bool,
     args: &[Value],
@@ -138,7 +138,7 @@ pub(crate) fn take_rust_loop_resume(
 }
 
 /// Context of the coroutine currently running on the interpreter.
-pub(crate) struct CoroCtx {
+pub struct CoroCtx {
     #[allow(dead_code)]
     pub name: String,
     /// `interp.cmd_frames.len()` at the same boundary — the coroutine's
@@ -155,7 +155,7 @@ pub(crate) struct CoroCtx {
 /// spliced onto the stack (its result becomes the next entry's resume
 /// feed; it may itself yield and freeze new levels above the remaining
 /// stack).
-pub(crate) enum LevelEntry {
+pub enum LevelEntry {
     Code(
         Rc<rtcl_parser::ByteCode>,
         crate::interp::vm_exec::SuspendedState,
@@ -167,7 +167,7 @@ pub(crate) enum LevelEntry {
 }
 
 /// One suspended coroutine.
-pub(crate) struct Coroutine {
+pub struct Coroutine {
     /// Frames above the entry base, moved out at suspension and pushed
     /// back on resume (empty while running).
     // perf-lint:expect(PERF004, reason = "coroutine suspend/resume moves frame lists by 8B pointer — deliberate Box (clippy vec_box whitelisted)")
@@ -197,7 +197,7 @@ pub(crate) struct Coroutine {
     /// 机制映射：tclOOMethod.c 的 procPtr->cmdPtr（ExtraFrameInfo）随
     /// 协程帧走——resume 回放时 `my`/`next` 私有语境与 info frame 的
     /// method/class 键照常可见。
-    pub oo_active: Vec<crate::interp::object_system::ObjectActiveMethod>,
+    pub oo_active: Option<Box<dyn std::any::Any>>,
     /// 协程帧链的 CmdFrame（tip280，底→顶序）。挂起展开经各边界弹出时
     /// 由 coro_suspend_park 改道收集——tclsh 的 CmdFrame 随 ExecEnv 冻结
     /// 同构：resume 回放压回 cmd_frames，info frame 的 type/file/line 面
@@ -237,7 +237,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             on_stack: false,
             injections: Vec::new(),
             suspend_cmd: String::new(),
-            oo_active: Vec::new(),
+            oo_active: None,
             cmd_frames_frozen: Vec::new(),
             body_ns: interp.current_namespace,
             resume_arity: ResumeArity::SingleOptional,
@@ -291,7 +291,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// variable resolution and `upvar 1` inside the coroutine see only the
 /// coroutine's own chain; the resumer's frames/ns-eval scopes/depth
 /// units come back at every exit (coroutine-3.1/4.6/4.7/7.12).
-pub(crate) struct CoroFloor {
+pub struct CoroFloor {
     frames: Vec<Box<crate::interp::CallFrame>>,
     ns_stack: Vec<String>,
     ns_frame_ids: Vec<u64>,
@@ -299,7 +299,7 @@ pub(crate) struct CoroFloor {
     depth: usize,
     /// Resumer's active OO method contexts — hidden while the coroutine
     /// runs (they belong to the outer frame chain) and restored on exit.
-    oo_active: Vec<crate::interp::object_system::ObjectActiveMethod>,
+    oo_active: Option<Box<dyn std::any::Any>>,
     /// Resumer's physical proc-frame identity.
     phys: (u64, Option<Rc<str>>, Option<Rc<str>>),
 }
@@ -311,7 +311,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
         ns_frame_ids: std::mem::take(&mut interp.ns.ns_frame_ids),
         ns_level0: std::mem::take(&mut interp.ns.ns_level0),
         depth: std::mem::take(&mut interp.limits.call_depth),
-        oo_active: crate::interp::object_system::take_active_methods(interp),
+        oo_active: crate::interp::extensions::coro_take(interp),
         phys: std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
     }
 }
@@ -322,7 +322,7 @@ fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.ns.ns_frame_ids = floor.ns_frame_ids;
     interp.ns.ns_level0 = floor.ns_level0;
     interp.limits.call_depth = floor.depth;
-    crate::interp::object_system::restore_active_methods(interp, floor.oo_active);
+    crate::interp::extensions::coro_restore(interp, floor.oo_active);
     interp.phys_call_frame = floor.phys;
 }
 
@@ -393,8 +393,8 @@ fn boundary_ctx(
     interp: &mut Interp,
     frames_base: usize,
     resumer_ns: perf_guard::SymId,
-) -> Vec<crate::interp::object_system::ObjectActiveMethod> {
-    let moved = crate::interp::object_system::ctx_suspend(interp, frames_base);
+) -> Option<Box<dyn std::any::Any>> {
+    let moved = crate::interp::extensions::coro_suspend(interp, frames_base);
     interp.current_namespace = resumer_ns;
     moved
 }
@@ -639,7 +639,7 @@ fn destroy_coro_frames(interp: &mut Interp, frames: Vec<Box<crate::interp::CallF
 }
 
 /// Delete the coroutine record and its resume command.
-pub(crate) fn destroy_record(interp: &mut Interp, name: &str) {
+pub fn destroy_record(interp: &mut Interp, name: &str) {
     if let Some(mut rec) = interp.coro.coroutines.remove(name) {
         // Resume replay pops frames without the call_proc epilogue's
         // depth decrement, so the outstanding units come back here —
@@ -801,7 +801,7 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             rec.body_ns,
         )
     };
-    crate::interp::object_system::ctx_resume(interp, frames_base, oo_moved);
+    crate::interp::extensions::coro_resume(interp, frames_base, oo_moved);
     let cmd_base = interp.cmd_frames.len();
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
@@ -1066,7 +1066,7 @@ fn finish_coro_error(interp: &mut Interp, name: &str, floor: CoroFloor, e: Error
 /// Arm the pending yield/yieldto suspension: reject non-yieldable C
 /// contexts, record the pending value, and start parking CmdFrames.
 fn yield_suspend(interp: &mut Interp, name: &str, pending: Pending) -> Result<Value> {
-    let oo_busy = crate::interp::object_system::prop_cfg_busy(interp);
+    let oo_busy = crate::interp::extensions::suspended_busy(interp);
     let c_busy = interp.coro.c_stack_busy > 0;
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
@@ -1190,7 +1190,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
         f.bind_var_table(i);
     }
-    crate::interp::object_system::ctx_resume(interp, frames_base, oo_moved);
+    crate::interp::extensions::coro_resume(interp, frames_base, oo_moved);
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
     }
@@ -1209,7 +1209,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 失帧，后续 probe/resume 全空）/深度/名字空间/OO 语境（frame_depth
     // 平移回记录坐标）/CmdFrame（本语境压回的帧弹出）/coro_ctx 摘除
     // /resumer 栈面（floor）归还。
-    let oo_back = crate::interp::object_system::ctx_suspend(interp, frames_base);
+    let oo_back = crate::interp::extensions::coro_suspend(interp, frames_base);
     let cf_back = drain_cmd_above(interp, 0);
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
     interp.coro.coro_ctx = None;

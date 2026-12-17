@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 fn_block! {
     /// TIP #280 variant of proc-body compilation accepting invisible
     /// continuation-line offsets `cl_locs`.
-    pub(crate) fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool,) -> Option<Rc<ByteCode>> {
+    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool,) -> Option<Rc<ByteCode>> {
         let unit = rtcl_parser::ScriptUnit::parse_with_options(
             body,
             rtcl_parser::ParseOptions { raw_strings },
@@ -86,7 +86,7 @@ fn_block! {
     /// `None` = 同文本重解析失败（理论不达：原编译成功过，parse 是文本的
     /// 纯函数）；调用方落树 = 旧行为兜底。**绝不把 stale 体交回执行**——
     /// 它的折叠面可能对当前世界是错的（失效的原因）。
-    pub(crate) fn recompile_stale_body(interp: &mut Interp, stale: &Rc<ByteCode>, params: &[(String, Option<String>)], body: &str,) -> Option<Rc<ByteCode>> {
+    pub fn recompile_stale_body(interp: &mut Interp, stale: &Rc<ByteCode>, params: &[(String, Option<String>)], body: &str,) -> Option<Rc<ByteCode>> {
         const STALE_RECOMPILE_MAX: usize = 32;
         let cached = interp.cc.stale_recompiles.iter().find(|(s, _)| Rc::ptr_eq(s, stale));
         if let Some((_, fresh)) = cached {
@@ -146,7 +146,7 @@ static BYTECODE_FORCED_OFF: core::sync::atomic::AtomicBool =
 /// （编译产物 `unfused()` 展开回规范窗口）+ JIT 关（预编译钩子与
 /// Site A 执行器探针拒绝）。诊断用途保留：sweep 的差分轴从
 /// 「树 vs 字节码」变为「VM 默认 vs VM 诊断」（缓存/融合失效面）。
-pub(crate) fn vm_diag_mode() -> bool {
+pub fn vm_diag_mode() -> bool {
     if BYTECODE_FORCED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
         return true;
     }
@@ -159,7 +159,7 @@ expr_fns! {
     /// 派括号 call_depth +1 与其**脚本**的 eval_depth +1 对同一逻辑层双
     /// 重计数（3/层 → c39 eval-form 333 ≠ oracle 499 = 2/层）。豁免后
     /// 该面的栈防线由原生栈量规承担（56MB 预算，重面前先于 64MB 溢出）。
-    pub(crate) fn dispatch_counts_level(name: &str) -> bool =
+    pub fn dispatch_counts_level(name: &str) -> bool =
         !matches!(name, "eval" | "uplevel");
 }
 
@@ -173,7 +173,7 @@ expr_fns! {
     /// 断不再是钉回面（`vm_diag_mode` 承接为 no-cache/no-fusion 运行方
     /// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
     /// 名单与 epoch 失配由各消费门自理）。
-    pub(crate) fn bytecode_applicable(_interp: &Interp) -> bool = true;
+    pub fn bytecode_applicable(_interp: &Interp) -> bool = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -285,7 +285,7 @@ impl ForeachList {
 /// expression-owning command **append** its harness frame instead of
 /// deferring.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Region {
+pub enum Region {
     Body(usize),
     /// A foreach body region in a FRAMED unit (compiled outside a proc
     /// body): body errors crossing it gain the `("foreach" body line N)`
@@ -303,7 +303,7 @@ pub(crate) enum Region {
 }
 
 impl Region {
-    pub(crate) fn site(self) -> usize {
+    pub fn site(self) -> usize {
         match self {
             Region::Body(s)
             | Region::BodyFramed(s, _)
@@ -346,7 +346,7 @@ fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: R
 
 /// Close the innermost region (and its body CmdFrame, if it opened one).
 #[inline]
-pub(crate) fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region> {
+pub fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region> {
     debug_assert_eq!(st.bodies.len(), st.region_frames.len());
     let owns = st.region_frames.pop().unwrap_or(false);
     let region = st.bodies.pop();
@@ -448,7 +448,7 @@ fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
 // ── D-3 残差：INNER 的 bytecode 操作码形（vm 路径）─────────────────
 
 /// 命令词的源码是否编译期已知字面（tclsh TclWordKnownAtCompileTime 近似）。
-pub(crate) fn src_word_is_literal(src: &str) -> bool {
+pub fn src_word_is_literal(src: &str) -> bool {
     if src.len() >= 2 && src.starts_with('{') && src.ends_with('}') {
         return true;
     }
@@ -917,7 +917,7 @@ expr_fns! {
         hook.into_iter().for_each(add_interp_teardown_hook);
 }
 
-pub(crate) fn run_interp_teardown_hook(interp: *mut Interp) {
+pub fn run_interp_teardown_hook(interp: *mut Interp) {
     drop(INTERP_TEARDOWN_HOOKS.get().map(|hooks| {
         hooks
             .lock()
@@ -940,7 +940,7 @@ expr_fns! {
 }
 
 expr_fns! {
-    pub(crate) fn run_bytecode_retire_hook(code: *const ByteCode) -> () =
+    pub fn run_bytecode_retire_hook(code: *const ByteCode) -> () =
         BYTECODE_RETIRE_HOOK.get().and_then(|h| *h).map(|f| f(code)).unwrap_or(());
 }
 
@@ -968,12 +968,12 @@ expr_fns! {
     /// JIT 定义点钩子在席？（wasm 面——native 恒否。）进程级编译快照
     /// （boot_snapshot）以它为整层旁路门：共享单元的 `serial`/`jit_skip`
     /// 位是单元身份态，JIT 在席时预置层不做跨 Interp 共享。
-    pub(crate) fn proc_precompile_hook_registered() -> bool =
+    pub fn proc_precompile_hook_registered() -> bool =
         cfg!(target_family = "wasm") && matches!(PROC_PRECOMPILE_HOOK.get(), Some(Some(_)));
 }
 
 // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT precompile hook")
-pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
+pub fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
     if !cfg!(target_family = "wasm") {
         let _ = (interp, code);
         return;
@@ -1000,7 +1000,7 @@ fn_block! {
     /// installed on a Wasm target (wasm32/wasm64) and it accepts this body;
     /// always `None` on native builds (native is the failsafe interpreter branch).
     #[inline]
-    pub(crate) fn proc_body_executor(interp: &mut Interp, code: &Rc<ByteCode>,) -> Option<crate::error::Result<Value>> {
+    pub fn proc_body_executor(interp: &mut Interp, code: &Rc<ByteCode>,) -> Option<crate::error::Result<Value>> {
         if !cfg!(target_family = "wasm") {
             let _ = (interp, code);
             return None;
@@ -1024,7 +1024,7 @@ fn_block! {
 /// executor state (pc mid-loop, operand stack, loop/foreach frames).
 /// Opaque outside this module; the coroutine machinery moves these
 /// between the suspend chain and the coroutine record.
-pub(crate) struct SuspendedState {
+pub struct SuspendedState {
     inner: Box<VmState>,
 }
 
@@ -1032,7 +1032,7 @@ impl SuspendedState {
     /// mem_epoch park 守卫（census R5/§4.1 族 5）：协程挂起冻结的执行
     /// 状态（操作数栈 + scratch）寿命任意长——批量判别提升（幂等；
     /// consts = 池驻 Rc，恒堆不触）。
-    pub(crate) fn promote_region_values(&mut self) {
+    pub fn promote_region_values(&mut self) {
         for v in self
             .inner
             .stack
@@ -1045,7 +1045,7 @@ impl SuspendedState {
 
     /// Route the resume feed into the loop resume (the innermost level's
     /// completion value the loop command consumes on re-entry).
-    pub(crate) fn set_resume_feed(&mut self, v: crate::value::Value) {
+    pub fn set_resume_feed(&mut self, v: crate::value::Value) {
         if let Some(rr) = self.inner.rust_resume.as_mut() {
             rr.feed = v;
         }
@@ -1053,18 +1053,18 @@ impl SuspendedState {
     short_unit_methods! {
         /// Push the resumed value onto the frozen operand stack — it becomes
         /// the suspended command's return value (yield's resume result).
-        pub(crate) fn stack_push(&mut self, v: crate::value::Value) { self.inner.stack.push(v); }
+        pub fn stack_push(&mut self, v: crate::value::Value) { self.inner.stack.push(v); }
     }
     short_ret_methods! {
         fn take(self) -> Box<VmState> { self.inner }
         /// Whether this frozen level owns the CallFrame above its base (a
         /// proc body level): the resume replay pops the level's frame on
         /// completion only when this is true.
-        pub(crate) fn owns_frame(&self) -> bool { self.inner.owns_frame }
+        pub fn owns_frame(&self) -> bool { self.inner.owns_frame }
         /// Whether this level froze at a dispatched-Rust-loop op (pc points
         /// AT the op; the replay re-runs it): the resume feed is routed into
         /// the loop resume, not the operand stack.
-        pub(crate) fn is_rust_resume(&self) -> bool { self.inner.rust_resume.is_some() }
+        pub fn is_rust_resume(&self) -> bool { self.inner.rust_resume.is_some() }
     }
 }
 
@@ -1072,12 +1072,12 @@ fn_block! {
     /// Run `code`, adopting a previously frozen state instead of a pooled
     /// fresh one (coroutine resume).  On [`Error::Suspend`] the state freezes
     /// into [`Interp::coro_chain`] instead of returning to the pool.
-    pub(crate) fn exec_bytecode(interp: &mut Interp, code: &Rc<ByteCode>,) -> Result<Value> {
+    pub fn exec_bytecode(interp: &mut Interp, code: &Rc<ByteCode>,) -> Result<Value> {
         crate::interp::dbgtrace::event("unit", "");
         exec_bytecode_with(interp, code, None, None)
     }
 
-    pub(crate) fn exec_bytecode_adopt(interp: &mut Interp, code: &Rc<ByteCode>, state: SuspendedState,) -> Result<Value> {
+    pub fn exec_bytecode_adopt(interp: &mut Interp, code: &Rc<ByteCode>, state: SuspendedState,) -> Result<Value> {
         exec_bytecode_with(interp, code, Some(state.take()), None)
     }
 
@@ -1086,7 +1086,7 @@ fn_block! {
     /// identity preserved — and the unit's `DynCall` dispatches them.  A
     /// mid-command suspend freezes THIS unit (frameless level: the entry
     /// command may itself be a `yield` — coroutine-1.5/1.6).
-    pub(crate) fn exec_bytecode_seeded(interp: &mut Interp, code: &Rc<ByteCode>, words: &[Value],) -> Result<Value> {
+    pub fn exec_bytecode_seeded(interp: &mut Interp, code: &Rc<ByteCode>, words: &[Value],) -> Result<Value> {
         exec_bytecode_with(interp, code, None, Some(words))
     }
 
@@ -1668,8 +1668,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
 }
 
 #[derive(Default)]
-pub(crate) struct VmState {
-    pub(crate) stack: Vec<Value>,
+pub struct VmState {
+    pub stack: Vec<Value>,
     /// Whether the unit that owns this state was entered with a
     /// [`CallFrame`] pushed for it (a proc/lambda/method body via
     /// `call_proc`).  A coroutine suspension freezes the outstanding
@@ -1691,7 +1691,7 @@ pub(crate) struct VmState {
     /// the construct that owns each (`if` arm / `while` body / `for` next
     /// script).  Pushed by not-taken condition jumps and the region marks,
     /// popped by the plain `Jump` that ends every body.
-    pub(crate) bodies: Vec<Region>,
+    pub bodies: Vec<Region>,
     /// Parallel to [`Self::bodies`]: whether that region pushed a TIP #280
     /// body CmdFrame (file-script inline bodies only).  Pop/truncate must
     /// retire exactly the frames the matching push created.
@@ -1727,7 +1727,7 @@ pub(crate) struct VmState {
     /// `{*}` expansion (ExpandMark/ExpandList inside an inlined `[...]`).
     expand_base_stack: Vec<usize>,
     /// Site index of the `BeginCmd` most recently executed.
-    pub(crate) cur_site: usize,
+    pub cur_site: usize,
     /// Site index recorded by lazy `op_begin_cmd` but not yet flushed to
     /// `interp.cur_cmd_*` (`usize::MAX` = already synced).
     pending_site: usize,
@@ -1774,7 +1774,7 @@ impl VmState {
 /// allocates one.  The type is opaque outside this module (the pool
 /// methods are the only API); spare depth is capped — deeper recursion
 /// churn simply drops the excess states.
-pub(crate) struct VmPool {
+pub struct VmPool {
     // Deliberate Box (see struct doc): pool pop/push must move an
     // 8-byte pointer, not the ~168-byte state.
     #[allow(clippy::vec_box)]
@@ -1819,7 +1819,7 @@ impl VmPool {
         }
     }
     short_ret_methods! {
-        pub(crate) fn new() -> Self { VmPool { spare: Vec::new() } }
+        pub fn new() -> Self { VmPool { spare: Vec::new() } }
     }
 }
 
@@ -1865,7 +1865,7 @@ expr_fns! {
 /// 常量池取值的单源：字节常量 → `Value::from_bytes`（串表示逐字节
 /// Latin-1），其余 → 普通字符串。
 #[inline]
-pub(crate) fn const_value(code: &ByteCode, idx: u32, s: &str) -> Value {
+pub fn const_value(code: &ByteCode, idx: u32, s: &str) -> Value {
     if code.is_byte_const(idx) {
         Value::from_bytes(s.chars().map(|c| c as u32 as u8).collect())
     } else {
@@ -3268,7 +3268,7 @@ fn limit_post_dispatch(interp: &mut Interp, r: Result<Value>) -> Result<Value> {
 
 /// Run a dispatched body under the common depth/region/limit brackets.
 #[inline]
-pub(crate) fn bracket_command(
+pub fn bracket_command(
     interp: &mut Interp,
     skip_level: bool,
     f: impl FnOnce(&mut Interp) -> Result<Value>,
@@ -3455,7 +3455,7 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Full dispatch — `dispatch_values` with the execution-step trace
 /// bracketing `eval_command` provides.  D-39① ensstep 批起 ensemble 分派
 /// 面共用（用户 ensemble 的改写形步事件括号 = 本函数）。
-pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+pub fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // errframe 批：改写形窗（ens_step_dispatch 置位）只属**本次**分派
     // 的专帧——入口即取、不回填：被派发命令动态范围内的更深分派
     // （proc 体命令等）各自取自己的源码片段（oracle f2g B 臂钉形：
@@ -3567,13 +3567,13 @@ fn shift(st: &mut VmState, shl: bool) -> Result<()> {
 mod test_util {
     use crate::interp::Interp;
 
-    pub(super) fn ev_file(script: &str) -> String {
+    pub fn ev_file(script: &str) -> String {
         let mut interp = Interp::new();
         interp.arm_file_script();
         interp.eval(script).unwrap().as_str().to_string()
     }
 
-    pub(super) fn err_state(script: &str) -> (String, String, Option<String>) {
+    pub fn err_state(script: &str) -> (String, String, Option<String>) {
         let mut interp = Interp::new();
         let msg = interp.eval(script).unwrap_err().message_text();
         let info = interp.error_state.take_info().unwrap_or_default();
@@ -3581,12 +3581,12 @@ mod test_util {
         (msg, info, pending)
     }
 
-    pub(super) fn assert_pending(script: &str, want: &str) {
+    pub fn assert_pending(script: &str, want: &str) {
         let (_, _, pending) = err_state(script);
         assert_eq!(pending.as_deref(), Some(want), "{script}");
     }
 
-    pub(super) fn ast_fixture(name: &str) {
+    pub fn ast_fixture(name: &str) {
         let all = include_str!("../../data/tests/vm_exec_fixtures.tcl");
         let (prelude, sections) = all.split_once("\n#@ ").expect("fixture prelude");
         let body = sections
@@ -3826,7 +3826,7 @@ impl Interp {
     /// 体恒以定义命名空间运行（call_proc 设 def_ns），定义时点的
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
-    pub(crate) fn shadowed_tier1_folds(&self) -> Vec<String> {
+    pub fn shadowed_tier1_folds(&self) -> Vec<String> {
         self.shadowed_tier1_folds_in(Some(self.syms.borrow().get(self.current_namespace)))
     }
 
@@ -3836,7 +3836,7 @@ impl Interp {
     /// （proc.rs ns_override 臂）——定义时点无法钉住运行语境，按
     /// any-ns 收窄折叠。保守正确（少折叠 = 多分派，语义不缺）。
     #[allow(dead_code)]
-    pub(crate) fn shadowed_tier1_folds_any_ns(&self) -> Vec<String> {
+    pub fn shadowed_tier1_folds_any_ns(&self) -> Vec<String> {
         self.shadowed_tier1_folds_in(None)
     }
 
@@ -3854,7 +3854,7 @@ impl Interp {
     /// 是键文本的纯函数，跨 Interp 复用按构造正确；快照条目自身恒带
     /// epoch 0 戳，任何世界漂移（用户遮蔽/trace/引擎切换）先 bump 本
     /// Interp 的 epoch 或退出预置窗口 → 门关 → 走常规编译。
-    pub(crate) fn boot_snapshot_eligible(&self) -> bool {
+    pub fn boot_snapshot_eligible(&self) -> bool {
         self.in_rt_prelude
             && !self.raw_strings
             && !vm_diag_mode()

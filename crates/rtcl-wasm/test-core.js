@@ -4,10 +4,11 @@
 // Exit code 0 = all assertions passed.
 //
 // 覆盖面（specs/ARCH-DESIGN-20261126.md D6）：
-//   核心面   — set/expr（含 bignum）/list/dict/string/proc/OO/控制流/
+//   核心面   — set/expr（含 bignum）/list/dict/string/proc/控制流/
 //              namespace/apply + core-in 扩展（lambda/curry/function/
 //              ref 家族/alias）/channel 内存面（chan 协议面 + puts 路由）
-//   关闭面   — file/json/clock/package/exec/env/encoding（feature 关）+
+//   关闭面   — TclOO 为独立运行时模块（核心 wasm 不含），file/json/
+//              clock/package/exec/env/encoding（feature 关）+
 //              36 项扩展 std-only 部分（ext 关）→ 一律 invalid command
 //              name（探针钉形），探后实例仍可用。
 const { readFileSync } = require("node:fs");
@@ -96,17 +97,11 @@ async function test() {
     assertEq(tcl.exec("join {1 2 3} -"), "1-2-3", "string: join");
     assertEq(tcl.exec("string match {[a-c]*t} bat"), "1", "string: match");
 
-    // ── OO（core 面）────────────────────────────────────────────────────
-    assertEq(tcl.exec(
-        "oo::class create Counter { variable n 0; method incr9 {} { incr n }; method value {} { return $n } }; " +
-        "Counter create mk; mk incr9; mk incr9; mk value"), "2", "oo: class/method/variable");
-    assertEq(tcl.exec(
-        "oo::class create Base { method m {} { return base } }; " +
-        "oo::class create Sub { superclass Base; method m {} { return [next]-sub } }; " +
-        "Sub create s2; s2 m"), "base-sub", "oo: inheritance + next");
-    assertEq(tcl.exec(
-        "oo::class create P9 { method go {x} { return [expr {$x * 3}] } }; " +
-        "P9 create p9; p9 go 14"), "42", "oo: method args");
+    // ── OO 外置运行时模块：核心 wasm 不携带/不内置 TclOO ────────────────
+    assertUnknown(tcl, "oo::class", "oo: TclOO unavailable in core wasm without module");
+    assertEq(tcl.exec("catch {info class superclasses ::oo::class}"), "1",
+        "oo: info class unavailable without module");
+    assertEq(tcl.exec("namespace exists ::oo"), "0", "oo: ::oo namespace absent");
 
     // ── channel 内存面（协议面 native；数据面宿主服务）──────────────────
     assertEq(tcl.exec("llength [chan names]"), "3", "chan: stdin/stdout/stderr present");

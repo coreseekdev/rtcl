@@ -1,0 +1,2 @@
+run	wm attributes .a -fullscreen 1
+run	wm attributes .a -fullscreen 1

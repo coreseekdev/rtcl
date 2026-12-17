@@ -1,0 +1,7 @@
+run	set ::on 0; checkbutton .c -variable ::on -onvalue 1 -offvalue 0 -command {incr ::hits}; .c invoke
+eq	set ::on	1
+run	.c invoke
+eq	set ::on	0
+eq	set ::hits	2
+run	set ::choice a; radiobutton .r -variable ::choice -value a; radiobutton .r2 -variable ::choice -value b; .r2 invoke
+eq	set ::choice	b

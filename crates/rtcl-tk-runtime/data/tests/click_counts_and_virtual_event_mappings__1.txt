@@ -1,0 +1,5 @@
+eq	set ::log	b1 b1 b2 b1 b3
+run	set ::log {}; event add <<MyClick>> <Button-1>;\n             bind .b <<MyClick>> {lappend ::log virtual}
+run	event generate .b <Button-1>
+eq	set ::log	b1 virtual
+eq	event info <<MyClick>>	<Button-1>

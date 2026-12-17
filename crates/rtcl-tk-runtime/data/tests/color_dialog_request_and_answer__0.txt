@@ -1,0 +1,2 @@
+eq	tk_chooseColor	
+eq	tk_chooseColor -initialcolor red	red

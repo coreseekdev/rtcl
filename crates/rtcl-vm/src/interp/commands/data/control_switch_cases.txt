@@ -1,0 +1,33 @@
+test_switch_nocase	e	switch -nocase b a {subst 1} b {subst 2} c {subst 3} default {subst 4}	2
+test_switch_nocase	e	switch -nocase B a {subst 1} b {subst 2} c {subst 3} default {subst 4}	2
+test_switch_nocase	e	switch -nocase b a {subst 1} B {subst 2} c {subst 3} default {subst 4}	2
+test_switch_default_last_wins_after_all_patterns	e	switch x a {subst 1} default {subst 2} c {subst 3} default {subst 4}	4
+test_switch_default_last_wins_after_all_patterns	e	switch c a {subst 1} default {subst 2} c {subst 3} default {subst 4}	3
+test_switch_default_last_wins_after_all_patterns	e	switch z a {subst 1} default {subst 2}	2
+test_switch_nocase_glob	e	switch -nocase -glob hello HE* {set r one} Hell* {set r two} default {set r three}	one
+test_switch_default_mode_is_exact	e	switch abc a* {subst glob} abc {subst exact}	exact
+test_switch_default_mode_is_exact	e	switch aaaab {^a*b$} {subst regexp} *b {subst glob} \\\n aaaab {subst exact} default {subst none}	exact
+test_switch_default_pattern_literal_match	e	switch default a {subst 1} default {subst 2} c {subst 3} default {subst 4}	2
+test_switch_default_pattern_literal_match	e	switch -nocase default DEFAULT {subst lit} fallback {subst 2}	lit
+test_switch_default_pattern_literal_match	e	switch -glob x default {subst 1}	1
+test_switch_dash_body_fallthrough	e	switch a {a - b {subst 2}}	2
+test_switch_dash_body_fallthrough	e	switch a {a - b - c {subst 9}}	9
+test_switch_dash_body_fallthrough	e	switch a {a - default {subst 7}}	7
+test_switch_dash_body_fallthrough	e	switch a {a - z {subst 1}}	1
+test_switch_dash_body_fallthrough	e	switch b {a {subst 1} a - b {subst 2}}	2
+test_switch_dash_body_fallthrough	e	catch {switch a {a - b -}} m; set m	no body specified for pattern "b"
+test_switch_arg_count_errors	e	catch {switch -- x} m; set m	extra switch pattern with no body
+test_switch_arg_count_errors	e	catch {switch x a} m; set m	extra switch pattern with no body
+test_switch_arg_count_errors	e	catch {switch x} m; set m	wrong # args: should be "switch ?-option ...? string ?pattern body ...? ?default body?"
+test_switch_arg_count_errors	e	catch {switch -exact x} m; set m	extra switch pattern with no body
+test_switch_option_prefixes_and_restrictions	e	switch -exa Foo Foo {set result OK}	OK
+test_switch_option_prefixes_and_restrictions	e	catch {switch -exact -glob x a {b}} m; set m	bad option "-glob": -exact option already found
+test_switch_option_prefixes_and_restrictions	e	catch {switch -matchvar v x a {b}} m; set m	-matchvar option requires -regexp option
+test_switch_comment_heuristic_in_list_form	e	catch {switch x {a {} # comment b}} m; set m	extra switch pattern with no body, this may be due to a comment incorrectly placed outside of a switch body - see the "switch" documentation
+test_switch_comment_heuristic_in_list_form	e	catch {switch x {a {} b # comment}} m; set m	extra switch pattern with no body
+test_switch_default_zeroes_match_vars	e	set x BAD\nswitch -regexp -matchvar x -- "a b c" {\n    bc {list $x YES}\n    default {set x}\n}	
+test_switch_default_zeroes_match_vars	e	set x -; set y -\nswitch -regexp -indexvar x -matchvar y abc {\n    (.)(.)(.). -\n    default {list $x $y}\n}	{} {}
+test_switch_default_zeroes_match_vars	e	switch a {a - default {subst 7} z {subst 8}}	7
+test_switch_matchvar_indexvar	e	switch -regexp -matchvar x -- abc {.(.). {set x}}	abc b
+test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -- abc {.(.). {set x}}	{0 2} {1 1}
+test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -matchvar y abc {. {list $x $y}}	{{0 0}} a

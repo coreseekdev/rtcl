@@ -37,8 +37,27 @@ use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
 use nsh_core::element::desktop;
 use nsh_core::geometry::{Axis, Point, Radians, Size};
 use nsh_core::prelude::*;
+use nsh_core::{Color as NshColor, PropertyValue, StyleDecl, StyleKey};
 use rtcl_tk_core::{Fill, PackSide, TkTree, WidgetKind};
 use serde_json::json;
+
+const FG: AdaptiveColor = AdaptiveColor::rgb(0x111827, 0xf3f4f6);
+const BORDER: AdaptiveColor = AdaptiveColor::rgb(0xd1d5db, 0x4b5563);
+const TRACK: AdaptiveColor = AdaptiveColor::rgb(0xe5e7eb, 0x374151);
+const ACCENT: AdaptiveColor = AdaptiveColor::rgb(0x2563eb, 0x3b82f6);
+const WHITE_BG: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x111827);
+const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x9ca3af, 0x6b7280);
+const MENU_BG: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x1f2937);
+const INDICATOR: AdaptiveColor = AdaptiveColor::rgb(0x6b7280, 0x9ca3af);
+const SUBTLE: AdaptiveColor = AdaptiveColor::rgb(0x4b5563, 0xd1d5db);
+const BTN_BG: AdaptiveColor = AdaptiveColor::rgb(0xf3f4f6, 0x374151);
+const LINK: AdaptiveColor = AdaptiveColor::rgb(0x2563eb, 0x60a5fa);
+const BUTTON_FG: AdaptiveColor = AdaptiveColor::rgb(0x111827, 0xf9fafb);
+const SPIN_FG: AdaptiveColor = AdaptiveColor::rgb(0x374151, 0xd1d5db);
+const SELECT_BG: AdaptiveColor = AdaptiveColor::rgb(0xdbeafe, 0x1e3a8a);
+const LIGHT_BG: AdaptiveColor = AdaptiveColor::rgb(0xf9fafb, 0x1f2937);
+const ROW_BG: AdaptiveColor = AdaptiveColor::rgb(0xf3f4f6, 0x1f2937);
+const ON_ACCENT: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xffffff);
 
 /// Tk's system services on Windows (dialogs, clipboard, screen, bell,
 /// event pump): the Win32 calls Tk itself makes.
@@ -419,11 +438,17 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
             dialog.set_default_filter(Some(&first));
         }
     }
-    let picked: std::rc::Rc<std::cell::RefCell<Option<Vec<String>>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let picked: Rc<RefCell<Option<Vec<String>>>> = Rc::new(RefCell::new(None));
     let parent = gtk_parent_window();
-    let path_of =
-        |file: gtk4::gio::File| file.path().map(|path| path.to_string_lossy().to_string());
+    let finish = |done: Rc<RefCell<Option<Vec<String>>>>| {
+        move |result: Result<gtk4::gio::File, gtk4::glib::Error>| {
+            let path = result
+                .ok()
+                .and_then(|file| file.path())
+                .map(|path| path.to_string_lossy().to_string());
+            *done.borrow_mut() = Some(path.into_iter().collect());
+        }
+    };
     match request.kind {
         FileDialogKind::Open if request.multiple => {
             let done = picked.clone();
@@ -451,33 +476,24 @@ fn file_dialog_gtk(request: &rtcl_tk_runtime::FileDialogRequest) -> Option<Vec<S
             );
         }
         FileDialogKind::Open => {
-            let done = picked.clone();
             dialog.open(
                 parent.as_ref(),
                 None::<&gtk4::gio::Cancellable>,
-                move |result| {
-                    *done.borrow_mut() = Some(result.ok().and_then(path_of).into_iter().collect());
-                },
+                finish(picked.clone()),
             );
         }
         FileDialogKind::Save => {
-            let done = picked.clone();
             dialog.save(
                 parent.as_ref(),
                 None::<&gtk4::gio::Cancellable>,
-                move |result| {
-                    *done.borrow_mut() = Some(result.ok().and_then(path_of).into_iter().collect());
-                },
+                finish(picked.clone()),
             );
         }
         FileDialogKind::Directory => {
-            let done = picked.clone();
             dialog.select_folder(
                 parent.as_ref(),
                 None::<&gtk4::gio::Cancellable>,
-                move |result| {
-                    *done.borrow_mut() = Some(result.ok().and_then(path_of).into_iter().collect());
-                },
+                finish(picked.clone()),
             );
         }
     }
@@ -796,36 +812,141 @@ fn tk_button(button: Option<nsh_core::MouseButton>) -> Option<u8> {
     }
 }
 
+fn press_handler(path: String, f: fn(&str, &PressEvent)) -> impl Fn(&PressEvent) {
+    move |e| f(&path, e)
+}
+
+fn mouse_handler(path: String, f: fn(&str, &MouseEvent)) -> impl Fn(&MouseEvent) {
+    move |e| f(&path, e)
+}
+
+fn wheel_handler(path: String, f: fn(&str, &WheelEvent)) -> impl Fn(&WheelEvent) {
+    move |e| f(&path, e)
+}
+
+fn enter_xy(path: &str, e: &MouseEvent) {
+    rtcl_tk_runtime::enter_event(path, e.position.x.0 as f64, e.position.y.0 as f64);
+}
+
+fn leave_xy(path: &str, e: &MouseEvent) {
+    rtcl_tk_runtime::leave_event(path, e.position.x.0 as f64, e.position.y.0 as f64);
+}
+
+fn motion_xy(path: &str, e: &MouseEvent) {
+    rtcl_tk_runtime::motion_event(
+        path,
+        e.position.x.0 as f64,
+        e.position.y.0 as f64,
+        tk_button(e.pressed_button),
+        tk_state(&e.modifiers),
+    );
+}
+
+fn canvas_press_xy(path: &str, e: &PressEvent) {
+    rtcl_tk_runtime::canvas_press(path, e.position.x.0 as f64, e.position.y.0 as f64);
+}
+
+fn canvas_wheel(path: &str, e: &WheelEvent) {
+    rtcl_tk_runtime::wheel_event(
+        path,
+        -(e.delta.x.0 as f64),
+        -(e.delta.y.0 as f64),
+        tk_state(&e.modifiers),
+    );
+}
+
+fn canvas_move_xy(path: &str, e: &MouseEvent) {
+    if TOUCH_ACTIVE.with(|active| active.borrow().contains(path)) {
+        rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "move");
+    } else {
+        motion_xy(path, e);
+    }
+}
+
+fn touch_down(path: &str, e: &PressEvent) {
+    TOUCH_ACTIVE.with(|active| {
+        active.borrow_mut().insert(path.to_string());
+    });
+    rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "start");
+}
+
+fn touch_up(path: &str, e: &PressEvent) {
+    TOUCH_ACTIVE.with(|active| {
+        active.borrow_mut().remove(path);
+    });
+    rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "end");
+}
+
+fn long_press_xy(path: &str, e: &PressEvent) {
+    rtcl_tk_runtime::long_press_event(path, e.position.x.0 as f64, e.position.y.0 as f64);
+}
+
 /// Attach Tk `<Enter>/<Leave>/<Motion>` to a widget's own element.  Works
 /// for plain views and for nsh-base components that emit the same events.
 macro_rules! pointer_events {
     ($element:expr, $path:expr) => {{
-        let enter_path = $path.to_string();
-        let leave_path = $path.to_string();
-        let motion_path = $path.to_string();
+        let path = $path.to_string();
         $element
-            .on_mouse_enter(move |e: &MouseEvent| {
-                rtcl_tk_runtime::enter_event(
-                    &enter_path,
-                    e.position.x.0 as f64,
-                    e.position.y.0 as f64,
-                )
+            .on_mouse_enter(mouse_handler(path.clone(), enter_xy))
+            .on_mouse_leave(mouse_handler(path.clone(), leave_xy))
+            .on_mouse_move(mouse_handler(path, motion_xy))
+    }};
+}
+
+/// Report a widget's laid-out size back to the runtime.
+macro_rules! layout_hook {
+    ($element:expr, $path:expr) => {{
+        let layout_path = $path.to_string();
+        $element.on_layout(move |b: &Bounds<Points>| {
+            rtcl_tk_runtime::configure_event(
+                &layout_path,
+                b.size.width.0 as f64,
+                b.size.height.0 as f64,
+            );
+        })
+    }};
+}
+
+/// Report a mouse press on a widget back to the runtime.
+macro_rules! press_event {
+    ($element:expr, $path:expr) => {{
+        let press_path = $path.to_string();
+        $element.on_press(move |e: &PressEvent| {
+            rtcl_tk_runtime::widget_press(
+                &press_path,
+                e.position.x.0 as f64,
+                e.position.y.0 as f64,
+                e.clicks,
+            );
+        })
+    }};
+}
+
+/// Pointer enter/leave/motion plus the layout hook.
+macro_rules! layout_events {
+    ($element:expr, $path:expr) => {
+        layout_hook!(pointer_events!($element, $path), $path)
+    };
+}
+
+/// Pointer events, layout configuration and mouse press.
+macro_rules! widget_events {
+    ($element:expr, $path:expr) => {
+        press_event!(layout_events!($element, $path), $path)
+    };
+}
+
+/// Wire the start and end handlers of a gesture to the same runtime call.
+macro_rules! gesture_pair {
+    ($element:expr, $path:expr, $start:ident, $end:ident, $ty:ty, $p:ident, $event:ident => $call:expr) => {{
+        $element
+            .$start({
+                let $p = $path.clone();
+                move |$event: &$ty| $call
             })
-            .on_mouse_leave(move |e: &MouseEvent| {
-                rtcl_tk_runtime::leave_event(
-                    &leave_path,
-                    e.position.x.0 as f64,
-                    e.position.y.0 as f64,
-                )
-            })
-            .on_mouse_move(move |e: &MouseEvent| {
-                rtcl_tk_runtime::motion_event(
-                    &motion_path,
-                    e.position.x.0 as f64,
-                    e.position.y.0 as f64,
-                    tk_button(e.pressed_button),
-                    tk_state(&e.modifiers),
-                )
+            .$end({
+                let $p = $path.clone();
+                move |$event: &$ty| $call
             })
     }};
 }
@@ -1012,6 +1133,30 @@ fn parse_color(value: &str) -> Option<AdaptiveColor> {
     Some(AdaptiveColor::from(rgb(hex)))
 }
 
+fn style_decl(key: StyleKey, value: PropertyValue) -> nsh_core::element::Style {
+    nsh_core::element::Style::from_decls([StyleDecl::Set(key, value)])
+}
+
+fn color_style(color: AdaptiveColor, background: bool) -> nsh_core::element::Style {
+    let key = if background {
+        StyleKey::BackgroundColor
+    } else {
+        StyleKey::Color
+    };
+    style_decl(key, PropertyValue::Color(Some(NshColor::from(color.light))))
+}
+
+fn font_size_style(points: f32) -> nsh_core::element::Style {
+    style_decl(
+        StyleKey::FontSize,
+        PropertyValue::OptPoints(Some(Points(points))),
+    )
+}
+
+fn bold_style() -> nsh_core::element::Style {
+    style_decl(StyleKey::FontWeight, PropertyValue::FontWeight(Some(700)))
+}
+
 fn option_color(tree: &TkTree, path: &str, name: &str) -> Option<AdaptiveColor> {
     let value = option(tree, path, name);
     if !value.is_empty() {
@@ -1086,14 +1231,6 @@ fn wysiwyg_mark_attrs(
 /// Replace U+FFFC placeholder characters in the doc's text nodes with
 /// inline image nodes pointing at the photo files (Tk's embedded images).
 fn splice_doc_images(doc: &mut serde_json::Value, images: &[(usize, String, i64, i64)]) {
-    eprintln!(
-        "DBG splice p2={}",
-        doc.get("content")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.get(1))
-            .map(|p| p.to_string())
-            .unwrap_or_default()
-    );
     let Some(paragraphs) = doc.get_mut("content").and_then(|v| v.as_array_mut()) else {
         return;
     };
@@ -1224,14 +1361,6 @@ fn wysiwyg_doc(
     }
     let mut doc = json!({"type": "doc", "content": paragraphs});
     splice_doc_images(&mut doc, images);
-    eprintln!(
-        "DBG splice after p2={}",
-        doc.get("content")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.get(1))
-            .map(|p| p.to_string())
-            .unwrap_or_default()
-    );
     doc
 }
 
@@ -1337,79 +1466,59 @@ fn collect_doc_marks(
     value: &serde_json::Value,
     marks: &mut BTreeMap<String, nsh_core::element::Style>,
 ) {
-    if let Some(items) = value.get("content").and_then(|v| v.as_array()) {
-        for item in items {
-            if item.get("type").and_then(|v| v.as_str()) == Some("text") {
-                if let Some(list) = item.get("marks").and_then(|v| v.as_array()) {
-                    for mark in list {
-                        let kind = mark.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        if kind == "bold" {
-                            let style =
-                                nsh_core::element::Style::from_decls([nsh_core::StyleDecl::Set(
-                                    nsh_core::StyleKey::FontWeight,
-                                    nsh_core::PropertyValue::FontWeight(Some(700)),
-                                )]);
-                            marks.insert("bold".to_string(), style);
+    let Some(items) = value.get("content").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for item in items {
+        if item.get("type").and_then(|v| v.as_str()) == Some("text") {
+            if let Some(list) = item.get("marks").and_then(|v| v.as_array()) {
+                for mark in list {
+                    let kind = mark.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if kind == "bold" {
+                        marks.insert("bold".to_string(), bold_style());
+                    }
+                    if kind == "textStyle" {
+                        let attrs = mark.get("attrs").and_then(|v| v.as_object());
+                        let Some(attrs) = attrs else { continue };
+                        if let Some(color) = attrs
+                            .get("color")
+                            .and_then(|v| v.as_str())
+                            .filter(|c| !c.is_empty())
+                        {
+                            if let Some(parsed) = parse_color(color) {
+                                marks.insert(
+                                    format!("textStyle[color={color}]"),
+                                    color_style(parsed, false),
+                                );
+                            }
                         }
-                        if kind == "textStyle" {
-                            let attrs = mark.get("attrs").and_then(|v| v.as_object());
-                            let Some(attrs) = attrs else { continue };
-                            if let Some(color) = attrs.get("color").and_then(|v| v.as_str()) {
-                                if !color.is_empty() {
-                                    if let Some(parsed) = parse_color(color) {
-                                        let style = nsh_core::element::Style::from_decls([
-                                            nsh_core::StyleDecl::Set(
-                                                nsh_core::StyleKey::Color,
-                                                nsh_core::PropertyValue::Color(Some(
-                                                    nsh_core::Color::from(parsed.light),
-                                                )),
-                                            ),
-                                        ]);
-                                        marks.insert(format!("textStyle[color={color}]"), style);
-                                    }
-                                }
+                        if let Some(color) = attrs
+                            .get("backgroundColor")
+                            .and_then(|v| v.as_str())
+                            .filter(|c| !c.is_empty())
+                        {
+                            if let Some(parsed) = parse_color(color) {
+                                marks.insert(
+                                    format!("textStyle[backgroundColor={color}]"),
+                                    color_style(parsed, true),
+                                );
                             }
-                            if let Some(color) =
-                                attrs.get("backgroundColor").and_then(|v| v.as_str())
+                        }
+                        if let Some(size) = attrs.get("fontSize").and_then(|v| v.as_str()) {
+                            if let Some(points) =
+                                size.strip_suffix("px").and_then(|v| v.parse::<f32>().ok())
                             {
-                                if !color.is_empty() {
-                                    if let Some(parsed) = parse_color(color) {
-                                        let style = nsh_core::element::Style::from_decls([
-                                            nsh_core::StyleDecl::Set(
-                                                nsh_core::StyleKey::BackgroundColor,
-                                                nsh_core::PropertyValue::Color(Some(
-                                                    nsh_core::Color::from(parsed.light),
-                                                )),
-                                            ),
-                                        ]);
-                                        marks.insert(
-                                            format!("textStyle[backgroundColor={color}]"),
-                                            style,
-                                        );
-                                    }
-                                }
-                            }
-                            if let Some(size) = attrs.get("fontSize").and_then(|v| v.as_str()) {
-                                if let Some(points) =
-                                    size.strip_suffix("px").and_then(|v| v.parse::<f32>().ok())
-                                {
-                                    let style = nsh_core::element::Style::from_decls([
-                                        nsh_core::StyleDecl::Set(
-                                            nsh_core::StyleKey::FontSize,
-                                            nsh_core::PropertyValue::OptPoints(Some(Points(
-                                                points,
-                                            ))),
-                                        ),
-                                    ]);
-                                    marks.insert(format!("textStyle[fontSize={size}]"), style);
-                                }
+                                marks.insert(
+                                    format!("textStyle[fontSize={size}]"),
+                                    font_size_style(points),
+                                );
                             }
                         }
                     }
                 }
             }
-            collect_doc_marks(item, marks);
         }
+        collect_doc_marks(item, marks);
     }
 }
 
@@ -1428,35 +1537,28 @@ fn wysiwyg_styles(tags: &[rtcl_tk_runtime::TextTagView]) -> RichEditorStyles {
     for tag in tags {
         if let Some(value) = tag.options.get("-foreground") {
             if let Some(color) = parse_color(value) {
-                let style = nsh_core::element::Style::from_decls([nsh_core::StyleDecl::Set(
-                    nsh_core::StyleKey::Color,
-                    nsh_core::PropertyValue::Color(Some(nsh_core::Color::from(color.light))),
-                )]);
-                marks.insert(format!("textStyle[color={value}]"), style);
+                marks.insert(
+                    format!("textStyle[color={value}]"),
+                    color_style(color, false),
+                );
             }
         }
         if let Some(value) = tag.options.get("-background") {
             if let Some(color) = parse_color(value) {
-                let style = nsh_core::element::Style::from_decls([nsh_core::StyleDecl::Set(
-                    nsh_core::StyleKey::BackgroundColor,
-                    nsh_core::PropertyValue::Color(Some(nsh_core::Color::from(color.light))),
-                )]);
-                marks.insert(format!("textStyle[backgroundColor={value}]"), style);
+                marks.insert(
+                    format!("textStyle[backgroundColor={value}]"),
+                    color_style(color, true),
+                );
             }
         }
         if let Some(value) = tag.options.get("-font") {
             if let Some((_family, size, bold)) = rtcl_tk_runtime::resolve_font(value) {
-                let style = nsh_core::element::Style::from_decls([nsh_core::StyleDecl::Set(
-                    nsh_core::StyleKey::FontSize,
-                    nsh_core::PropertyValue::OptPoints(Some(Points((size * 1.3333) as f32))),
-                )]);
-                marks.insert(format!("textStyle[fontSize={size}px]"), style);
+                marks.insert(
+                    format!("textStyle[fontSize={size}px]"),
+                    font_size_style((size * 1.3333) as f32),
+                );
                 if bold {
-                    let style = nsh_core::element::Style::from_decls([nsh_core::StyleDecl::Set(
-                        nsh_core::StyleKey::FontWeight,
-                        nsh_core::PropertyValue::FontWeight(Some(700)),
-                    )]);
-                    marks.insert("bold".to_string(), style);
+                    marks.insert("bold".to_string(), bold_style());
                 }
             }
         }
@@ -1634,8 +1736,7 @@ fn render_rich_text(
     bounds.sort_unstable();
     bounds.dedup();
     let base_size = 14.0f32;
-    let default_color =
-        option_color(tree, path, "-foreground").unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
+    let default_color = option_color(tree, path, "-foreground").unwrap_or(FG);
     let mut block = text("").text_size(px(base_size));
     for pair in bounds.windows(2) {
         let (start, end) = (pair[0], pair[1]);
@@ -1743,6 +1844,60 @@ fn canvas_item_font(spec: &str) -> Option<String> {
     Some(css)
 }
 
+fn canvas_points(coords: &[f64]) -> Vec<(f32, f32)> {
+    coords
+        .chunks(2)
+        .filter(|p| p.len() == 2)
+        .map(|p| (p[0] as f32, p[1] as f32))
+        .collect()
+}
+
+fn canvas_text_anchor(anchor: &str) -> (CanvasTextAlign, CanvasTextBaseline) {
+    match anchor {
+        "n" => (CanvasTextAlign::Center, CanvasTextBaseline::Top),
+        "ne" => (CanvasTextAlign::Right, CanvasTextBaseline::Top),
+        "e" => (CanvasTextAlign::Right, CanvasTextBaseline::Middle),
+        "se" => (CanvasTextAlign::Right, CanvasTextBaseline::Bottom),
+        "s" => (CanvasTextAlign::Center, CanvasTextBaseline::Bottom),
+        "sw" => (CanvasTextAlign::Left, CanvasTextBaseline::Bottom),
+        "w" => (CanvasTextAlign::Left, CanvasTextBaseline::Middle),
+        "nw" => (CanvasTextAlign::Left, CanvasTextBaseline::Top),
+        _ => (CanvasTextAlign::Center, CanvasTextBaseline::Middle),
+    }
+}
+
+fn canvas_image_anchor(anchor: &str, width: f32, height: f32) -> (f32, f32) {
+    let (x, y) = match anchor {
+        "n" => (0.5, 0.0),
+        "ne" => (1.0, 0.0),
+        "e" => (1.0, 0.5),
+        "se" => (1.0, 1.0),
+        "s" => (0.5, 1.0),
+        "sw" => (0.0, 1.0),
+        "w" => (0.0, 0.5),
+        "nw" => (0.0, 0.0),
+        _ => (0.5, 0.5),
+    };
+    (width * x, height * y)
+}
+
+fn pan_gesture(path: &str, e: &PanEvent) {
+    rtcl_tk_runtime::pan_event(
+        path,
+        e.translation.x.0 as f64,
+        e.translation.y.0 as f64,
+        e.cancelled,
+    );
+}
+
+fn pinch_gesture(path: &str, e: &GestureEvent) {
+    rtcl_tk_runtime::pinch_event(path, f64::from(e.value));
+}
+
+fn rotation_gesture(path: &str, e: &GestureEvent<Radians>) {
+    rtcl_tk_runtime::rotation_event(path, f64::from(e.value.0.to_degrees()));
+}
+
 fn font_of(tree: &TkTree, path: &str) -> (Option<SharedString>, f32, bool) {
     let mut spec = option(tree, path, "-font").to_string();
     if spec.is_empty() {
@@ -1758,6 +1913,26 @@ fn font_of(tree: &TkTree, path: &str) -> (Option<SharedString>, f32, bool) {
             bold,
         ),
         None => (None, 14.0, false),
+    }
+}
+
+fn text_style(content: impl IntoReactive<SharedString>, size: f32, color: AdaptiveColor) -> Text {
+    text(content).text_size(px(size)).text_color(color)
+}
+
+fn field_box() -> View {
+    view()
+        .w_full()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(BORDER)
+        .bg(WHITE_BG)
+}
+
+fn view_bg(v: View, bg: Option<AdaptiveColor>) -> View {
+    match bg {
+        Some(bg) => v.bg(bg),
+        None => v,
     }
 }
 
@@ -1817,7 +1992,7 @@ fn render_menu_bar(menu_path: &str) -> AnyElement {
         .gap_1()
         .pb(px(2.0))
         .border_b(px(1.0))
-        .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563));
+        .border_color(BORDER);
     for (i, item) in menu.items.iter().enumerate() {
         if item.kind == "separator" {
             continue;
@@ -1834,11 +2009,7 @@ fn render_menu_bar(menu_path: &str) -> AnyElement {
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(4.0))
-                .child(
-                    text(label)
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                )
+                .child(text_style(label, 13.0, FG))
                 .on_press(move |_: &()| match &submenu {
                     Some(sub) if !sub.is_empty() => rtcl_tk_runtime::toggle_menu(sub),
                     _ => rtcl_tk_runtime::press_menu_item(&path, i),
@@ -1885,16 +2056,11 @@ fn render_menu_dropdown(menu_path: &str) -> AnyElement {
         .gap_1()
         .rounded(px(6.0))
         .border_1()
-        .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-        .bg(AdaptiveColor::rgb(0xffffff, 0x1f2937));
+        .border_color(BORDER)
+        .bg(MENU_BG);
     for (i, item) in menu.items.iter().enumerate() {
         if item.kind == "separator" {
-            panel = panel.child(
-                view()
-                    .w_full()
-                    .h(px(1.0))
-                    .bg(AdaptiveColor::rgb(0xe5e7eb, 0x374151)),
-            );
+            panel = panel.child(view().w_full().h(px(1.0)).bg(TRACK));
             continue;
         }
         let label = item.options.get("-label").cloned().unwrap_or_default();
@@ -1939,7 +2105,7 @@ fn render_menu_dropdown(menu_path: &str) -> AnyElement {
             panel = panel.child(
                 text(format!("{mark}{label}{suffix}"))
                     .text_size(px(13.0))
-                    .text_color(AdaptiveColor::rgb(0x9ca3af, 0x6b7280)),
+                    .text_color(MUTED),
             );
             continue;
         }
@@ -1952,25 +2118,17 @@ fn render_menu_dropdown(menu_path: &str) -> AnyElement {
             .child(
                 text(format!("{mark}{label}{suffix}"))
                     .text_size(px(13.0))
-                    .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
+                    .text_color(FG),
             )
             .on_press(move |_: &()| {
                 rtcl_tk_runtime::press_menu_item(&path, i);
             });
         if focused {
-            entry = entry.bg(AdaptiveColor::rgb(0xe5e7eb, 0x374151));
+            entry = entry.bg(TRACK);
         }
         panel = panel.child(entry);
     }
-    let layout_path = menu_path.to_string();
-    panel = panel.on_layout(move |b: &Bounds<Points>| {
-        rtcl_tk_runtime::configure_event(
-            &layout_path,
-            b.size.width.0 as f64,
-            b.size.height.0 as f64,
-        );
-    });
-    panel.into_element()
+    layout_hook!(panel, menu_path).into_element()
 }
 
 fn render_children(tree: &TkTree, path: &str) -> AnyElement {
@@ -2197,12 +2355,8 @@ fn render_entry_input(tree: &TkTree, path: &str, spinbox: bool) -> AnyElement {
     let press_path = path.clone();
     let focus_path = path.clone();
     let focus_in_path = path.clone();
-    let enter_path = path.clone();
-    let leave_path = path.clone();
-    let move_path = path.clone();
-    let layout_path = path.clone();
     let wheel_path = path.clone();
-    nsh_base::input()
+    let input = nsh_base::input()
         .value(rtcl_tk_runtime::entry_value(&path))
         .auto_focus(rtcl_tk_runtime::focused(&path))
         .masked(!show.is_empty())
@@ -2238,28 +2392,6 @@ fn render_entry_input(tree: &TkTree, path: &str, spinbox: bool) -> AnyElement {
         .on_focus(move |_: &()| {
             rtcl_tk_runtime::focus_widget(&focus_in_path);
         })
-        .on_mouse_enter(move |e: &MouseEvent| {
-            rtcl_tk_runtime::enter_event(&enter_path, e.position.x.0 as f64, e.position.y.0 as f64);
-        })
-        .on_mouse_leave(move |e: &MouseEvent| {
-            rtcl_tk_runtime::leave_event(&leave_path, e.position.x.0 as f64, e.position.y.0 as f64);
-        })
-        .on_mouse_move(move |e: &MouseEvent| {
-            rtcl_tk_runtime::motion_event(
-                &move_path,
-                e.position.x.0 as f64,
-                e.position.y.0 as f64,
-                tk_button(e.pressed_button),
-                tk_state(&e.modifiers),
-            );
-        })
-        .on_layout(move |b: &Bounds<Points>| {
-            rtcl_tk_runtime::configure_event(
-                &layout_path,
-                b.size.width.0 as f64,
-                b.size.height.0 as f64,
-            );
-        })
         .on_wheel(move |e: &WheelEvent| {
             rtcl_tk_runtime::wheel_event(
                 &wheel_path,
@@ -2267,8 +2399,8 @@ fn render_entry_input(tree: &TkTree, path: &str, spinbox: bool) -> AnyElement {
                 -(e.delta.y.0 as f64),
                 tk_state(&e.modifiers),
             );
-        })
-        .into_element()
+        });
+    layout_events!(input, path).into_element()
 }
 
 /// The items of a Tk menu as nsh menu items (for `menubutton`).
@@ -2289,11 +2421,7 @@ fn menubutton_menu_items(menu_path: &str) -> Vec<AnyElement> {
             }
             "cascade" => {
                 let sub_path = item.options.get("-menu").cloned().unwrap_or_default();
-                let mut sub = submenu().trigger(
-                    text(label)
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                );
+                let mut sub = submenu().trigger(text_style(label, 13.0, FG));
                 if !sub_path.is_empty() {
                     for child in menubutton_menu_items(&sub_path) {
                         sub = sub.child(child);
@@ -2302,11 +2430,9 @@ fn menubutton_menu_items(menu_path: &str) -> Vec<AnyElement> {
                 items.push(sub.into_element());
             }
             kind => {
-                let mut entry = menu_item().disabled(disabled).child(
-                    text(label)
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                );
+                let mut entry = menu_item()
+                    .disabled(disabled)
+                    .child(text_style(label, 13.0, FG));
                 if matches!(kind, "checkbutton" | "radiobutton") {
                     entry =
                         entry.checked(Some(rtcl_tk_runtime::menu_item_checked(menu_path, index)));
@@ -2338,9 +2464,9 @@ fn render_panedwindow(tree: &TkTree, path: &str) -> AnyElement {
     };
     group = group.handle_style(move |s| {
         if horizontal {
-            s.w(px(4.0)).bg(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
+            s.w(px(4.0)).bg(BORDER)
         } else {
-            s.h(px(4.0)).bg(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
+            s.h(px(4.0)).bg(BORDER)
         }
     });
     let panes = rtcl_tk_runtime::paned_panes(path).unwrap_or_default();
@@ -2416,24 +2542,16 @@ fn render_menubutton(tree: &TkTree, path: &str) -> AnyElement {
         .py(px(3.0))
         .rounded(px(4.0))
         .border_1()
-        .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-        .bg(AdaptiveColor::rgb(0xf9fafb, 0x1f2937))
+        .border_color(BORDER)
+        .bg(LIGHT_BG)
         .disabled(disabled)
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(
-                    text(label)
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                )
-                .child(
-                    text("\u{25be}")
-                        .text_size(px(8.0))
-                        .text_color(AdaptiveColor::rgb(0x6b7280, 0x9ca3af)),
-                ),
+                .child(text_style(label, 13.0, FG))
+                .child(text("\u{25be}").text_size(px(8.0)).text_color(INDICATOR)),
         )
         .on_press(move |_: &()| {
             rtcl_tk_runtime::widget_press(&press_path, 0.0, 0.0, 1);
@@ -2504,8 +2622,8 @@ fn render_toplevel_window(
         .overflow_hidden()
         .rounded(px(6.0))
         .border_1()
-        .border_color(AdaptiveColor::rgb(0x9ca3af, 0x6b7280))
-        .bg(AdaptiveColor::rgb(0xffffff, 0x111827))
+        .border_color(MUTED)
+        .bg(WHITE_BG)
         .child(
             view()
                 .flex_row()
@@ -2514,9 +2632,9 @@ fn render_toplevel_window(
                 .w_full()
                 .px(px(8.0))
                 .py(px(4.0))
-                .bg(AdaptiveColor::rgb(0xf3f4f6, 0x1f2937))
+                .bg(ROW_BG)
                 .border_b(px(1.0))
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
+                .border_color(BORDER)
                 .cursor(Cursor::Move)
                 .on(EventKind::PressDown, {
                     let drag_path = window.path.clone();
@@ -2564,22 +2682,14 @@ fn render_toplevel_window(
                         );
                     }
                 })
-                .child(
-                    text(window.title.clone())
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                )
+                .child(text_style(window.title.clone(), 13.0, FG))
                 .child(
                     nsh_base::button()
                         .px(px(6.0))
                         .py(px(1.0))
                         .rounded(px(3.0))
                         .accessibility_label("Close window")
-                        .child(
-                            text("\u{2715}")
-                                .text_size(px(11.0))
-                                .text_color(AdaptiveColor::rgb(0x6b7280, 0x9ca3af)),
-                        )
+                        .child(text("\u{2715}").text_size(px(11.0)).text_color(INDICATOR))
                         .on_press(move |_: &()| {
                             rtcl_tk_runtime::close_window(&close_path);
                         }),
@@ -2602,89 +2712,50 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
     };
     match node.kind {
         WidgetKind::Toplevel | WidgetKind::Frame => {
-            let mut frame = view().flex_col().gap_2();
-            if let Some(bg) = option_color(tree, path, "-background") {
-                frame = frame.bg(bg);
-            }
+            let mut frame = view_bg(
+                view().flex_col().gap_2(),
+                option_color(tree, path, "-background"),
+            );
             if node.kind == WidgetKind::Frame {
                 frame = frame.p(px(4.0));
             }
-            let press_path = path.to_string();
-            let layout_path = path.to_string();
-            frame = frame.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
-            frame = pointer_events!(frame, path);
-            frame
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::widget_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        e.clicks,
-                    );
-                })
+            widget_events!(frame, path)
                 .child(render_children(tree, path))
                 .into_element()
         }
         WidgetKind::Labelframe => {
             let label = option(tree, path, "-text").to_string();
-            let mut frame = view()
-                .flex_col()
-                .items_start()
-                .w_full()
-                .gap_2()
-                .p(px(6.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563));
-            if let Some(bg) = option_color(tree, path, "-background") {
-                frame = frame.bg(bg);
-            }
+            let mut frame = view_bg(
+                view()
+                    .flex_col()
+                    .items_start()
+                    .w_full()
+                    .gap_2()
+                    .p(px(6.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(BORDER),
+                option_color(tree, path, "-background"),
+            );
             if !label.is_empty() {
-                frame = frame.child(
-                    text(label)
-                        .text_size(px(12.0))
-                        .text_color(AdaptiveColor::rgb(0x4b5563, 0xd1d5db)),
-                );
+                frame = frame.child(text_style(label, 12.0, SUBTLE));
             }
             frame = pointer_events!(frame, path);
             frame.child(render_children(tree, path)).into_element()
         }
-        WidgetKind::Label => {
-            if let Some(file) = image_file_of(tree, path) {
-                return sized_image(file, option(tree, path, "-image"));
+        WidgetKind::Label | WidgetKind::Message => {
+            if node.kind == WidgetKind::Label {
+                if let Some(file) = image_file_of(tree, path) {
+                    return sized_image(file, option(tree, path, "-image"));
+                }
             }
             let font = font_of(tree, path);
-            let mut container = view().w_full().items_start();
-            if let Some(bg) = option_color(tree, path, "-background") {
-                container = container.bg(bg);
-            }
-            let color = option_color(tree, path, "-foreground")
-                .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
-            let press_path = path.to_string();
-            let layout_path = path.to_string();
-            container = pointer_events!(container, path);
-            container
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::widget_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        e.clicks,
-                    );
-                })
+            let container = view_bg(
+                view().w_full().items_start(),
+                option_color(tree, path, "-background"),
+            );
+            let color = option_color(tree, path, "-foreground").unwrap_or(FG);
+            widget_events!(container, path)
                 .child(styled_text(
                     rtcl_tk_runtime::display_text(path),
                     &font,
@@ -2711,9 +2782,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .py(px(6.0))
                 .rounded(px(6.0))
                 .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                .bg(option_color(tree, path.as_str(), "-background")
-                    .unwrap_or(AdaptiveColor::rgb(0xf3f4f6, 0x374151)))
+                .border_color(BORDER)
+                .bg(option_color(tree, path.as_str(), "-background").unwrap_or(BTN_BG))
                 .disabled(disabled)
                 // Tk centers a button's label in the widget.
                 .items_center();
@@ -2726,8 +2796,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 button.child(styled_text(
                     rtcl_tk_runtime::display_text(&path),
                     &font_of(tree, path.as_str()),
-                    option_color(tree, path.as_str(), "-foreground")
-                        .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf9fafb)),
+                    option_color(tree, path.as_str(), "-foreground").unwrap_or(BUTTON_FG),
                 ))
             };
             if !disabled {
@@ -2736,26 +2805,12 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     rtcl_tk_runtime::press_button(&press_path);
                 });
             }
-            let layout_path = path.clone();
-            button = button.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
+            button = layout_hook!(button, path);
             button = pointer_events!(button, path);
             button.into_element()
         }
         WidgetKind::Entry => {
-            let mut entry = view()
-                .w_full()
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                .bg(AdaptiveColor::rgb(0xffffff, 0x111827))
-                .px(px(4.0))
-                .py(px(2.0));
+            let mut entry = field_box().px(px(4.0)).py(px(2.0));
             // A pack without -fill shrink-wraps the tree, where w_full
             // collapses to the input's intrinsic width; the Tk width keeps
             // a floor (the entry may still stretch with -fill x).
@@ -2777,8 +2832,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .flex_1()
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                .bg(AdaptiveColor::rgb(0xffffff, 0x111827))
+                .border_color(BORDER)
+                .bg(WHITE_BG)
                 .px(px(4.0))
                 .py(px(2.0));
             if let Some(width) = char_width_px(tree, path) {
@@ -2791,17 +2846,13 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .h(px(11.0))
                     .rounded(px(3.0))
                     .border_1()
-                    .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                    .bg(AdaptiveColor::rgb(0xf3f4f6, 0x374151))
+                    .border_color(BORDER)
+                    .bg(BTN_BG)
                     .disabled(disabled)
             };
             let up = step_style(nsh_base::button())
                 .accessibility_label("Increment")
-                .child(
-                    text("\u{25b4}")
-                        .text_size(px(9.0))
-                        .text_color(AdaptiveColor::rgb(0x374151, 0xd1d5db)),
-                )
+                .child(text("\u{25b4}").text_size(px(9.0)).text_color(SPIN_FG))
                 .on_press(move |_: &()| {
                     rtcl_tk_runtime::widget_press(&press_path, 0.0, 0.0, 1);
                     rtcl_tk_runtime::spinbox_step(&up_path, 1);
@@ -2809,11 +2860,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 });
             let down = step_style(nsh_base::button())
                 .accessibility_label("Decrement")
-                .child(
-                    text("\u{25be}")
-                        .text_size(px(9.0))
-                        .text_color(AdaptiveColor::rgb(0x374151, 0xd1d5db)),
-                )
+                .child(text("\u{25be}").text_size(px(9.0)).text_color(SPIN_FG))
                 .on_press(move |_: &()| {
                     rtcl_tk_runtime::spinbox_step(&down_path, -1);
                     rtcl_tk_runtime::focus_widget(&focus_down);
@@ -2834,11 +2881,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             .h(px(14.0))
             .items_center()
             .justify_center()
-            .child(
-                text("\u{25e2}")
-                    .text_size(px(11.0))
-                    .text_color(AdaptiveColor::rgb(0x9ca3af, 0x6b7280)),
-            )
+            .child(text("\u{25e2}").text_size(px(11.0)).text_color(MUTED))
             .into_element(),
         WidgetKind::Checkbutton => {
             let path = path.to_string();
@@ -2857,31 +2900,20 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         .size(px(16.0))
                         .rounded(px(3.0))
                         .border_1()
-                        .border_color(AdaptiveColor::rgb(0x6b7280, 0x9ca3af));
+                        .border_color(INDICATOR);
                     if checked {
-                        box_style.bg(AdaptiveColor::rgb(0x2563eb, 0x3b82f6))
+                        box_style.bg(ACCENT)
                     } else {
-                        box_style.bg(AdaptiveColor::rgb(0xffffff, 0x1f2937))
+                        box_style.bg(MENU_BG)
                     }
                 })
-                .child(styled_text(
-                    label,
-                    &font_of(tree, path.as_str()),
-                    AdaptiveColor::rgb(0x111827, 0xf3f4f6),
-                ));
+                .child(styled_text(label, &font_of(tree, path.as_str()), FG));
             if !disabled {
                 control = control.on_change(move |_: &bool| {
                     rtcl_tk_runtime::press_button(&press_path);
                 });
             }
-            let layout_path = path.clone();
-            control = control.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
+            control = layout_hook!(control, path);
             control = pointer_events!(control, path);
             control.into_element()
         }
@@ -2896,16 +2928,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(
-                    text(mark.to_string())
-                        .text_size(px(16.0))
-                        .text_color(AdaptiveColor::rgb(0x2563eb, 0x60a5fa)),
-                )
-                .child(styled_text(
-                    label,
-                    &font_of(tree, path.as_str()),
-                    AdaptiveColor::rgb(0x111827, 0xf3f4f6),
-                ));
+                .child(text_style(mark.to_string(), 16.0, LINK))
+                .child(styled_text(label, &font_of(tree, path.as_str()), FG));
             let mut control = nsh_base::radio()
                 .checked(checked)
                 .disabled(disabled)
@@ -2918,14 +2942,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     rtcl_tk_runtime::press_button(&press_path);
                 });
             }
-            let layout_path = path.clone();
-            control = control.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
+            control = layout_hook!(control, path);
             control = pointer_events!(control, path);
             control.into_element()
         }
@@ -2957,13 +2974,9 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .axis(Axis::Horizontal)
                 .disabled(disabled)
                 .track_style(|s| s.w(px(180.0)).h(px(24.0)).justify_center())
-                .indicator_style(|s| s.h(px(4.0)).bg(AdaptiveColor::rgb(0xd1d5db, 0x4b5563)))
-                .range_style(|s| s.h(px(4.0)).bg(AdaptiveColor::rgb(0x2563eb, 0x3b82f6)))
-                .thumb_style(|s| {
-                    s.size(px(14.0))
-                        .rounded_full()
-                        .bg(AdaptiveColor::rgb(0x2563eb, 0x3b82f6))
-                })
+                .indicator_style(|s| s.h(px(4.0)).bg(BORDER))
+                .range_style(|s| s.h(px(4.0)).bg(ACCENT))
+                .thumb_style(|s| s.size(px(14.0)).rounded_full().bg(ACCENT))
                 .on_layout(move |b: &Bounds<Points>| {
                     rtcl_tk_runtime::configure_event(
                         &layout_path,
@@ -2992,9 +3005,6 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             let press_path = path.clone();
             let focus_path = path.clone();
             let wheel_path = path.clone();
-            let enter_path = path.clone();
-            let leave_path = path.clone();
-            let move_path = path.clone();
             // `text see index` scrolls the native multiline input to the
             // line (element ref's ScrollTo, delivered next frame after
             // the view mounts).
@@ -3015,7 +3025,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             // The widget's own width: Tk text wraps at its requested
             // pixel width (-width characters measured), not the window's.
             let (req_w, req_h) = rtcl_tk_runtime::text_request_pixels(path.as_str());
-            nsh_base::input()
+            let input = nsh_base::input()
                 .multiline(true)
                 .w(px(req_w.max(40) as f32))
                 .h(px(req_h.max(24) as f32))
@@ -3042,31 +3052,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         tk_state(&e.modifiers),
                     );
                 })
-                .on_mouse_enter(move |e: &MouseEvent| {
-                    rtcl_tk_runtime::enter_event(
-                        &enter_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .on_mouse_leave(move |e: &MouseEvent| {
-                    rtcl_tk_runtime::leave_event(
-                        &leave_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .element_ref(&input_ref)
-                .on_mouse_move(move |e: &MouseEvent| {
-                    rtcl_tk_runtime::motion_event(
-                        &move_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        tk_button(e.pressed_button),
-                        tk_state(&e.modifiers),
-                    );
-                })
-                .into_element()
+                .element_ref(&input_ref);
+            pointer_events!(input, path).into_element()
         }
         WidgetKind::Listbox => {
             let (items, selected) = rtcl_tk_runtime::list_items(path);
@@ -3089,12 +3076,9 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .gap_1()
                 .p(px(3.0))
                 .h(px(content_height));
-            let text_color = option_color(tree, path, "-foreground")
-                .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
-            let select_bg = option_color(tree, path, "-selectbackground")
-                .unwrap_or(AdaptiveColor::rgb(0xdbeafe, 0x1e3a8a));
-            let select_fg = option_color(tree, path, "-selectforeground")
-                .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
+            let text_color = option_color(tree, path, "-foreground").unwrap_or(FG);
+            let select_bg = option_color(tree, path, "-selectbackground").unwrap_or(SELECT_BG);
+            let select_fg = option_color(tree, path, "-selectforeground").unwrap_or(FG);
             for (i, item) in items.iter().enumerate().skip(start).take(rows) {
                 let selected = selected.contains(&i);
                 let prefix = if selected { "▶ " } else { "   " };
@@ -3120,19 +3104,14 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                             item_select_bg.unwrap_or(select_bg)
                         } else {
                             item_bg.unwrap_or_else(|| {
-                                option_color(tree, path, "-background")
-                                    .unwrap_or(AdaptiveColor::rgb(0xffffff, 0x111827))
+                                option_color(tree, path, "-background").unwrap_or(WHITE_BG)
                             })
                         })
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .child(
-                                    text(prefix)
-                                        .text_size(px(14.0))
-                                        .text_color(AdaptiveColor::rgb(0x2563eb, 0x60a5fa)),
-                                )
+                                .child(text_style(prefix, 14.0, LINK))
                                 .child(text(item.clone()).text_size(px(14.0)).text_color(
                                     if selected {
                                         item_select_fg.unwrap_or(select_fg)
@@ -3151,24 +3130,15 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             // scroll view's own offset is reset on every event.
             let scroll_ref = element_ref();
             let scroll_path = path.to_string();
-            let layout_path = path.to_string();
             let scroller = nsh_core::element::scroll()
                 .w_full()
                 .h(px(viewport_height))
                 .scrollbar(false)
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                .bg(option_color(tree, path, "-background")
-                    .unwrap_or(AdaptiveColor::rgb(0xffffff, 0x111827)))
+                .border_color(BORDER)
+                .bg(option_color(tree, path, "-background").unwrap_or(WHITE_BG))
                 .element_ref(&scroll_ref)
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
                 .on_scroll(move |e: &ScrollEvent| {
                     let dy = e.offset.y.0 as f64;
                     if dy != 0.0 {
@@ -3177,161 +3147,75 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     }
                 })
                 .child(list);
-            let scroller = pointer_events!(scroller, path);
-            scroller.into_element()
-        }
-        WidgetKind::Message => {
-            let font = font_of(tree, path);
-            let mut container = view().w_full().items_start();
-            if let Some(bg) = option_color(tree, path, "-background") {
-                container = container.bg(bg);
-            }
-            let color = option_color(tree, path, "-foreground")
-                .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
-            let press_path = path.to_string();
-            let layout_path = path.to_string();
-            container = pointer_events!(container, path);
-            container
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::widget_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        e.clicks,
-                    );
-                })
-                .child(styled_text(
-                    rtcl_tk_runtime::display_text(path),
-                    &font,
-                    color,
-                ))
-                .into_element()
+            layout_events!(scroller, path).into_element()
         }
         WidgetKind::Scrollbar => {
             let horizontal = option(tree, path, "-orient") == "horizontal";
             let (first, last) = rtcl_tk_runtime::scrollbar_fraction(path);
-            let first = first as f32;
-            let span = (last - first as f64).max(0.08) as f32;
-            let thumb_color = AdaptiveColor::rgb(0x9ca3af, 0x6b7280);
-            let track_color = AdaptiveColor::rgb(0xe5e7eb, 0x374151);
-            let arrow = |label: &str, step: i64, path: String| {
-                let press_path = path.clone();
+            let (first, span) = (first as f32, (last - first).max(0.08) as f32);
+            let arrow = |label: &str, step: i64| {
+                let target = path.to_string();
                 nsh_base::button()
                     .px(px(2.0))
                     .py(px(1.0))
                     .child(text(label.to_string()).text_size(px(10.0)))
                     .on_press(move |_: &()| {
-                        rtcl_tk_runtime::widget_press(&press_path, 0.0, 0.0, 1);
-                        rtcl_tk_runtime::scrollbar_step(&path, step, false);
+                        rtcl_tk_runtime::widget_press(&target, 0.0, 0.0, 1);
+                        rtcl_tk_runtime::scrollbar_step(&target, step, false);
                     })
                     .into_element()
             };
-            let mut bar = if horizontal {
-                let width = 160.0f32;
-                let left = arrow("←", -1, path.to_string());
-                let right = arrow("→", 1, path.to_string());
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(left)
-                    .child(
-                        view()
-                            .w(px(width))
-                            .h(px(14.0))
-                            .rounded_full()
-                            .bg(track_color)
-                            .child(
-                                view()
-                                    .absolute()
-                                    .left(px(first * width))
-                                    .top(px(2.0))
-                                    .w(px(span * width))
-                                    .h(px(10.0))
-                                    .rounded_full()
-                                    .bg(thumb_color),
-                            ),
-                    )
-                    .child(right)
+            let (length, track, thumb) = if horizontal {
+                (
+                    160.0f32,
+                    (160.0, 14.0),
+                    (first * 160.0, 2.0, span * 160.0, 10.0),
+                )
             } else {
-                let height = 100.0f32;
-                let up = arrow("↑", -1, path.to_string());
-                let down = arrow("↓", 1, path.to_string());
-                view()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(up)
-                    .child(
-                        view()
-                            .w(px(14.0))
-                            .h(px(height))
-                            .rounded_full()
-                            .bg(track_color)
-                            .child(
-                                view()
-                                    .absolute()
-                                    .top(px(first * height))
-                                    .left(px(2.0))
-                                    .h(px(span * height))
-                                    .w(px(10.0))
-                                    .rounded_full()
-                                    .bg(thumb_color),
-                            ),
-                    )
-                    .child(down)
+                (
+                    100.0f32,
+                    (14.0, 100.0),
+                    (2.0, first * 100.0, 10.0, span * 100.0),
+                )
             };
-            let layout_path = path.to_string();
-            bar = pointer_events!(bar, path);
-            bar = bar.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
+            let _ = length;
+            let (thumb_x, thumb_y, thumb_w, thumb_h) = thumb;
+            let track = view()
+                .w(px(track.0))
+                .h(px(track.1))
+                .rounded_full()
+                .bg(TRACK)
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(thumb_x))
+                        .top(px(thumb_y))
+                        .w(px(thumb_w))
+                        .h(px(thumb_h))
+                        .rounded_full()
+                        .bg(MUTED),
                 );
-            });
-            bar.into_element()
+            let mut bar = if horizontal {
+                view().flex_row().items_center().gap_1()
+            } else {
+                view().flex_col().items_center().gap_1()
+            };
+            let (first_arrow, second_arrow) = if horizontal {
+                (arrow("←", -1), arrow("→", 1))
+            } else {
+                (arrow("↑", -1), arrow("↓", 1))
+            };
+            bar = bar.child(first_arrow).child(track).child(second_arrow);
+            layout_events!(bar, path).into_element()
         }
         WidgetKind::Separator => {
-            let press_path = path.to_string();
-            let press = move |e: &PressEvent| {
-                rtcl_tk_runtime::widget_press(
-                    &press_path,
-                    e.position.x.0 as f64,
-                    e.position.y.0 as f64,
-                    e.clicks,
-                );
-            };
-            if option(tree, path, "-orient") == "horizontal" {
-                view()
-                    .w_full()
-                    .h(px(1.0))
-                    .bg(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                    .on_press(press)
-                    .into_element()
+            let horizontal = option(tree, path, "-orient") == "horizontal";
+            let base = if horizontal {
+                view().w_full().h(px(1.0))
             } else {
-                let press_path = path.to_string();
-                view()
-                    .w(px(1.0))
-                    .h(px(24.0))
-                    .bg(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                    .on_press(move |e: &PressEvent| {
-                        rtcl_tk_runtime::widget_press(
-                            &press_path,
-                            e.position.x.0 as f64,
-                            e.position.y.0 as f64,
-                            e.clicks,
-                        );
-                    })
-                    .into_element()
-            }
+                view().w(px(1.0)).h(px(24.0))
+            };
+            press_event!(base.bg(BORDER), path).into_element()
         }
         WidgetKind::Progressbar => {
             let (value, max) = rtcl_tk_runtime::progressbar_value(path);
@@ -3340,61 +3224,22 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             } else {
                 0.0
             };
-            // Tk's progressbar is horizontal unless -orient says otherwise.
             let horizontal = effective(tree, path, "-orient") == "horizontal";
-            let mut track = if horizontal {
-                view()
-                    .w_full()
-                    .h(px(8.0))
-                    .rounded_full()
-                    .bg(AdaptiveColor::rgb(0xe5e7eb, 0x374151))
+            let track = if horizontal {
+                view().w_full().h(px(8.0))
             } else {
-                view()
-                    .w(px(8.0))
-                    .h(px(100.0))
-                    .rounded_full()
-                    .bg(AdaptiveColor::rgb(0xe5e7eb, 0x374151))
-            };
-            // The indicator is the value's share of the track, not a
-            // fixed pixel width (a full-width track renders -value 60 as
-            // 60 px, a tenth of Tk's bar).
-            track = if horizontal {
-                track.child(
-                    view()
-                        .h_full()
-                        .w(relative(fraction))
-                        .rounded_full()
-                        .bg(AdaptiveColor::rgb(0x2563eb, 0x3b82f6)),
-                )
+                view().w(px(8.0)).h(px(100.0))
+            }
+            .rounded_full()
+            .bg(TRACK);
+            let indicator = if horizontal {
+                view().h_full().w(relative(fraction))
             } else {
-                track.child(
-                    view()
-                        .w_full()
-                        .h(relative(fraction))
-                        .rounded_full()
-                        .bg(AdaptiveColor::rgb(0x2563eb, 0x3b82f6)),
-                )
-            };
-            let press_path = path.to_string();
-            let layout_path = path.to_string();
-            track = pointer_events!(track, path);
-            track
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::widget_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        e.clicks,
-                    );
-                })
-                .into_element()
+                view().w_full().h(relative(fraction))
+            }
+            .rounded_full()
+            .bg(ACCENT);
+            widget_events!(track.child(indicator), path).into_element()
         }
         WidgetKind::Notebook => {
             let pages = node.children.clone();
@@ -3412,19 +3257,11 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
-                        .bg(if i == selected {
-                            AdaptiveColor::rgb(0x2563eb, 0x3b82f6)
-                        } else {
-                            AdaptiveColor::rgb(0xe5e7eb, 0x374151)
-                        })
+                        .bg(if i == selected { ACCENT } else { TRACK })
                         .child(
                             text(label)
                                 .text_size(px(13.0))
-                                .text_color(if i == selected {
-                                    AdaptiveColor::rgb(0xffffff, 0xffffff)
-                                } else {
-                                    AdaptiveColor::rgb(0x111827, 0xf3f4f6)
-                                }),
+                                .text_color(if i == selected { ON_ACCENT } else { FG }),
                         )
                         .on_press(move |_: &()| {
                             // The tab button does not report where; %x/%y are
@@ -3445,16 +3282,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .child(render_node(tree, page));
                 column = column.child(if i == selected { body } else { body.hidden() });
             }
-            let layout_path = path.to_string();
-            column = column.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
-            column = pointer_events!(column, path);
-            column.into_element()
+            layout_events!(column, path).into_element()
         }
         WidgetKind::Combobox => {
             let path = path.to_string();
@@ -3465,7 +3293,6 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             let change_path = path.clone();
             let toggle_path = path.clone();
             let press_path = path.clone();
-            let layout_path = path.clone();
             let row = view()
                 .flex_row()
                 .justify_start()
@@ -3488,14 +3315,10 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .border_1()
-                        .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                        .bg(AdaptiveColor::rgb(0xf3f4f6, 0x374151))
+                        .border_color(BORDER)
+                        .bg(BTN_BG)
                         .disabled(disabled)
-                        .child(
-                            text("▼")
-                                .text_size(px(13.0))
-                                .text_color(AdaptiveColor::rgb(0x111827, 0xf9fafb)),
-                        )
+                        .child(text_style("▼", 13.0, BUTTON_FG))
                         .on_press(move |_: &()| {
                             rtcl_tk_runtime::widget_press(&press_path, 0.0, 0.0, 1);
                             rtcl_tk_runtime::toggle_combobox(&toggle_path);
@@ -3511,8 +3334,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .gap_1()
                     .rounded(px(5.0))
                     .border_1()
-                    .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                    .bg(AdaptiveColor::rgb(0xffffff, 0x1f2937));
+                    .border_color(BORDER)
+                    .bg(MENU_BG);
                 for (i, value) in values.iter().enumerate() {
                     let value_path = path.clone();
                     list = list.child(
@@ -3522,11 +3345,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                             .px(px(6.0))
                             .py(px(3.0))
                             .rounded(px(4.0))
-                            .child(
-                                text(value.clone())
-                                    .text_size(px(13.0))
-                                    .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                            )
+                            .child(text_style(value.clone(), 13.0, FG))
                             .on_press(move |_: &()| {
                                 rtcl_tk_runtime::press_combobox_item(&value_path, i);
                             }),
@@ -3534,14 +3353,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 }
                 column = column.child(list);
             }
-            column = column.on_layout(move |b: &Bounds<Points>| {
-                rtcl_tk_runtime::configure_event(
-                    &layout_path,
-                    b.size.width.0 as f64,
-                    b.size.height.0 as f64,
-                );
-            });
-            column.into_element()
+            layout_hook!(column, path).into_element()
         }
         WidgetKind::Canvas => {
             let width = option(tree, path, "-width")
@@ -3590,6 +3402,12 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let widget_font = option(tree, path, "-font").to_string();
                 let option =
                     |name: &str| item.options.get(name).and_then(|value| parse_color(value));
+                let num = |name: &str, default: f32| {
+                    item.options
+                        .get(name)
+                        .and_then(|value| value.parse::<f32>().ok())
+                        .unwrap_or(default)
+                };
                 let center = match item.kind.as_str() {
                     "rectangle" | "oval" if coords.len() >= 4 => (
                         (coords[0] + coords[2]) as f32 / 2.0,
@@ -3611,12 +3429,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     _ if coords.len() >= 2 => (coords[0] as f32, coords[1] as f32),
                     _ => (0.0, 0.0),
                 };
-                let angle = item
-                    .options
-                    .get("-angle")
-                    .and_then(|value| value.parse::<f32>().ok())
-                    .unwrap_or(0.0)
-                    .to_radians();
+                let angle = num("-angle", 0.0).to_radians();
                 let rotated = angle != 0.0;
                 if rotated {
                     painter = painter
@@ -3649,20 +3462,10 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         }
                     }
                     "line" if coords.len() >= 4 => {
-                        let color = option("-fill")
-                            .or_else(|| option("-outline"))
-                            .unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
-                        let line_width = item
-                            .options
-                            .get("-width")
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .unwrap_or(1.0);
+                        let color = option("-fill").or_else(|| option("-outline")).unwrap_or(FG);
+                        let line_width = num("-width", 1.0);
                         let smooth = item.options.get("-smooth").cloned().unwrap_or_default();
-                        let points = coords
-                            .chunks(2)
-                            .filter(|p| p.len() == 2)
-                            .map(|p| (p[0] as f32, p[1] as f32))
-                            .collect::<Vec<_>>();
+                        let points = canvas_points(coords);
                         painter = painter
                             .stroke_color(color.light)
                             .line_width(line_width)
@@ -3718,12 +3521,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                                 painter = painter.line_dash(&segments);
                             }
                         }
-                        if let Some(offset) = item
-                            .options
-                            .get("-dashoffset")
-                            .and_then(|v| v.parse::<f32>().ok())
-                        {
-                            painter = painter.line_dash_offset(offset);
+                        if item.options.contains_key("-dashoffset") {
+                            painter = painter.line_dash_offset(num("-dashoffset", 0.0));
                         }
                         painter = painter.stroke();
                         let arrow = item.options.get("-arrow").cloned().unwrap_or_default();
@@ -3742,29 +3541,20 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         }
                     }
                     "polygon" if coords.len() >= 4 => {
-                        let points = coords
-                            .chunks(2)
-                            .filter(|p| p.len() == 2)
-                            .map(|p| (p[0] as f32, p[1] as f32))
-                            .collect::<Vec<_>>();
-                        if let Some(fill) = option("-fill") {
-                            painter = painter.fill_color(fill.light).begin_path();
-                            painter = painter.move_to(points[0].0, points[0].1);
+                        let points = canvas_points(coords);
+                        let path = |mut p: Painter| {
+                            p = p.begin_path().move_to(points[0].0, points[0].1);
                             for (x, y) in &points[1..] {
-                                painter = painter.line_to(*x, *y);
+                                p = p.line_to(*x, *y);
                             }
-                            painter = painter.close_path().fill();
+                            p.close_path()
+                        };
+                        if let Some(fill) = option("-fill") {
+                            painter = path(painter.fill_color(fill.light)).fill();
                         }
                         if let Some(outline) = option("-outline") {
-                            painter = painter
-                                .stroke_color(outline.light)
-                                .line_width(1.0f32)
-                                .begin_path();
-                            painter = painter.move_to(points[0].0, points[0].1);
-                            for (x, y) in &points[1..] {
-                                painter = painter.line_to(*x, *y);
-                            }
-                            painter = painter.close_path().stroke();
+                            painter = path(painter.stroke_color(outline.light).line_width(1.0f32))
+                                .stroke();
                         }
                     }
                     "arc" if coords.len() >= 4 => {
@@ -3772,18 +3562,8 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                         let cy = ((coords[1] + coords[3]) / 2.0) as f32;
                         let rx = ((coords[2] - coords[0]) / 2.0).abs() as f32;
                         let ry = ((coords[3] - coords[1]) / 2.0).abs() as f32;
-                        let start = item
-                            .options
-                            .get("-start")
-                            .and_then(|value| value.parse::<f32>().ok())
-                            .unwrap_or(0.0)
-                            .to_radians();
-                        let extent = item
-                            .options
-                            .get("-extent")
-                            .and_then(|value| value.parse::<f32>().ok())
-                            .unwrap_or(90.0)
-                            .to_radians();
+                        let start = num("-start", 0.0).to_radians();
+                        let extent = num("-extent", 90.0).to_radians();
                         let style = item
                             .options
                             .get("-style")
@@ -3803,11 +3583,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                                 extent > 0.0,
                             )
                         };
-                        let width = item
-                            .options
-                            .get("-width")
-                            .and_then(|value| value.parse::<f32>().ok())
-                            .unwrap_or(1.0);
+                        let width = num("-width", 1.0);
                         match style {
                             "arc" => {
                                 if let Some(outline) = option("-outline") {
@@ -3869,8 +3645,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     "text" if coords.len() >= 2 => {
                         let text = item.options.get("-text").cloned().unwrap_or_default();
                         if !text.is_empty() {
-                            let color =
-                                option("-fill").unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
+                            let color = option("-fill").unwrap_or(FG);
                             let anchor =
                                 item.options.get("-anchor").map_or("center", String::as_str);
                             // Tk's canvas default (Helvetica 12) when neither
@@ -3893,17 +3668,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                             if let Some(css) = css_font {
                                 painter = painter.font(&css);
                             }
-                            let (align, baseline) = match anchor {
-                                "n" => (CanvasTextAlign::Center, CanvasTextBaseline::Top),
-                                "ne" => (CanvasTextAlign::Right, CanvasTextBaseline::Top),
-                                "e" => (CanvasTextAlign::Right, CanvasTextBaseline::Middle),
-                                "se" => (CanvasTextAlign::Right, CanvasTextBaseline::Bottom),
-                                "s" => (CanvasTextAlign::Center, CanvasTextBaseline::Bottom),
-                                "sw" => (CanvasTextAlign::Left, CanvasTextBaseline::Bottom),
-                                "w" => (CanvasTextAlign::Left, CanvasTextBaseline::Middle),
-                                "nw" => (CanvasTextAlign::Left, CanvasTextBaseline::Top),
-                                _ => (CanvasTextAlign::Center, CanvasTextBaseline::Middle),
-                            };
+                            let (align, baseline) = canvas_text_anchor(anchor);
                             painter = painter
                                 .text_align(align)
                                 .text_baseline(baseline)
@@ -3918,17 +3683,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                                     rtcl_tk_runtime::image_dimensions(name).unwrap_or((80, 80));
                                 let anchor =
                                     item.options.get("-anchor").map_or("center", String::as_str);
-                                let (dx, dy) = match anchor {
-                                    "n" => (iw as f32 / 2.0, 0.0),
-                                    "ne" => (iw as f32, 0.0),
-                                    "e" => (iw as f32, ih as f32 / 2.0),
-                                    "se" => (iw as f32, ih as f32),
-                                    "s" => (iw as f32 / 2.0, ih as f32),
-                                    "sw" => (0.0, ih as f32),
-                                    "w" => (0.0, ih as f32 / 2.0),
-                                    "nw" => (0.0, 0.0),
-                                    _ => (iw as f32 / 2.0, ih as f32 / 2.0),
-                                };
+                                let (dx, dy) = canvas_image_anchor(anchor, iw as f32, ih as f32);
                                 painter = painter.draw_image(
                                     &file,
                                     nsh_core::geometry::Bounds::new(
@@ -3952,156 +3707,46 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             if let Some(bg) = option_color(tree, path, "-background") {
                 container = container.bg(bg);
             }
-            let press_path = path.to_string();
-            let layout_path = path.to_string();
-            let wheel_path = path.to_string();
-            let enter_path = path.to_string();
-            let leave_path = path.to_string();
-            let move_path = path.to_string();
-            let down_path = path.to_string();
-            let up_path = path.to_string();
-            let long_path = path.to_string();
-            let pan_path = path.to_string();
-            let pinch_path = path.to_string();
-            let rotation_path = path.to_string();
             let canvas = nsh_core::element::canvas(painter)
                 .w(px(width))
                 .h(px(height))
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::canvas_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .on_wheel(move |e: &WheelEvent| {
-                    rtcl_tk_runtime::wheel_event(
-                        &wheel_path,
-                        -(e.delta.x.0 as f64),
-                        -(e.delta.y.0 as f64),
-                        tk_state(&e.modifiers),
-                    );
-                })
-                .on_mouse_enter(move |e: &MouseEvent| {
-                    rtcl_tk_runtime::enter_event(
-                        &enter_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .on_mouse_leave(move |e: &MouseEvent| {
-                    rtcl_tk_runtime::leave_event(
-                        &leave_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .on_mouse_move(move |e: &MouseEvent| {
-                    let (x, y) = (e.position.x.0 as f64, e.position.y.0 as f64);
-                    let touch = TOUCH_ACTIVE.with(|active| active.borrow().contains(&move_path));
-                    if touch {
-                        rtcl_tk_runtime::touch_event(&move_path, x, y, "move");
-                    } else {
-                        rtcl_tk_runtime::motion_event(
-                            &move_path,
-                            x,
-                            y,
-                            tk_button(e.pressed_button),
-                            tk_state(&e.modifiers),
-                        );
-                    }
-                })
-                .on_press_down(move |e: &PressEvent| {
-                    TOUCH_ACTIVE.with(|active| {
-                        active.borrow_mut().insert(down_path.clone());
-                    });
-                    rtcl_tk_runtime::touch_event(
-                        &down_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        "start",
-                    );
-                })
-                .on_press_up(move |e: &PressEvent| {
-                    TOUCH_ACTIVE.with(|active| {
-                        active.borrow_mut().remove(&up_path);
-                    });
-                    rtcl_tk_runtime::touch_event(
-                        &up_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        "end",
-                    );
-                })
-                .on_long_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::long_press_event(
-                        &long_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                    );
-                })
-                .on_pan_start({
-                    let pan_start_path = pan_path.clone();
-                    move |e: &PanEvent| {
-                        rtcl_tk_runtime::pan_event(
-                            &pan_start_path,
-                            e.translation.x.0 as f64,
-                            e.translation.y.0 as f64,
-                            e.cancelled,
-                        );
-                    }
-                })
-                .on_pan_end({
-                    let pan_end_path = pan_path.clone();
-                    move |e: &PanEvent| {
-                        rtcl_tk_runtime::pan_event(
-                            &pan_end_path,
-                            e.translation.x.0 as f64,
-                            e.translation.y.0 as f64,
-                            e.cancelled,
-                        );
-                    }
-                })
-                .on_pinch_start({
-                    let pinch_start_path = pinch_path.clone();
-                    move |e: &GestureEvent| {
-                        rtcl_tk_runtime::pinch_event(&pinch_start_path, f64::from(e.value));
-                    }
-                })
-                .on_pinch_end({
-                    let pinch_end_path = pinch_path.clone();
-                    move |e: &GestureEvent| {
-                        rtcl_tk_runtime::pinch_event(&pinch_end_path, f64::from(e.value));
-                    }
-                })
-                .on_rotation_start({
-                    let rotation_start_path = rotation_path.clone();
-                    move |e: &GestureEvent<Radians>| {
-                        rtcl_tk_runtime::rotation_event(
-                            &rotation_start_path,
-                            f64::from(e.value.0.to_degrees()),
-                        );
-                    }
-                })
-                .on_rotation_end({
-                    let rotation_end_path = rotation_path.clone();
-                    move |e: &GestureEvent<Radians>| {
-                        rtcl_tk_runtime::rotation_event(
-                            &rotation_end_path,
-                            f64::from(e.value.0.to_degrees()),
-                        );
-                    }
-                });
-            container
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                })
-                .child(canvas)
-                .into_element()
+                .on_press(press_handler(path.to_string(), canvas_press_xy))
+                .on_wheel(wheel_handler(path.to_string(), canvas_wheel))
+                .on_mouse_enter(mouse_handler(path.to_string(), enter_xy))
+                .on_mouse_leave(mouse_handler(path.to_string(), leave_xy))
+                .on_mouse_move(mouse_handler(path.to_string(), canvas_move_xy))
+                .on_press_down(press_handler(path.to_string(), touch_down))
+                .on_press_up(press_handler(path.to_string(), touch_up))
+                .on_long_press(press_handler(path.to_string(), long_press_xy));
+            let path = path.to_string();
+            let canvas = gesture_pair!(
+                canvas,
+                path,
+                on_pan_start,
+                on_pan_end,
+                PanEvent,
+                p,
+                e => pan_gesture(&p, e)
+            );
+            let canvas = gesture_pair!(
+                canvas,
+                path,
+                on_pinch_start,
+                on_pinch_end,
+                GestureEvent,
+                p,
+                e => pinch_gesture(&p, e)
+            );
+            let canvas = gesture_pair!(
+                canvas,
+                path,
+                on_rotation_start,
+                on_rotation_end,
+                GestureEvent<Radians>,
+                p,
+                e => rotation_gesture(&p, e)
+            );
+            layout_hook!(container, path).child(canvas).into_element()
         }
         WidgetKind::Chart => {
             let width = option(tree, path, "-width")
@@ -4131,7 +3776,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             let max = values.iter().copied().fold(0.0f64, f64::max).max(1.0);
             let count = values.len().max(1) as f32;
             let bar_width = ((width - 8.0 - (count - 1.0) * 6.0) / count).max(4.0);
-            let accent = AdaptiveColor::rgb(0x2563eb, 0x3b82f6);
+            let accent = ACCENT;
             let mut bars = view()
                 .flex_row()
                 .items_end()
@@ -4155,11 +3800,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                                 .rounded_t(px(3.0))
                                 .bg(accent),
                         )
-                        .child(
-                            text(label)
-                                .text_size(px(11.0))
-                                .text_color(AdaptiveColor::rgb(0x4b5563, 0xd1d5db)),
-                        ),
+                        .child(text_style(label, 11.0, SUBTLE)),
                 );
             }
             let mut chart = view().flex_col().items_start().gap_2();
@@ -4168,23 +3809,9 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
             }
             let title = option(tree, path, "-title");
             if !title.is_empty() {
-                chart = chart.child(
-                    text(title.to_string())
-                        .text_size(px(13.0))
-                        .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                );
+                chart = chart.child(text_style(title.to_string(), 13.0, FG));
             }
-            let press_path = path.to_string();
-            chart = pointer_events!(chart, path);
-            chart
-                .on_press(move |e: &PressEvent| {
-                    rtcl_tk_runtime::widget_press(
-                        &press_path,
-                        e.position.x.0 as f64,
-                        e.position.y.0 as f64,
-                        e.clicks,
-                    );
-                })
+            press_event!(pointer_events!(chart, path), path)
                 .child(bars)
                 .into_element()
         }
@@ -4212,7 +3839,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .gap_2()
                 .px(px(6.0))
                 .py(px(3.0))
-                .bg(AdaptiveColor::rgb(0xe5e7eb, 0x374151))
+                .bg(TRACK)
                 .on_press(move |e: &PressEvent| {
                     rtcl_tk_runtime::widget_press(
                         &header_path,
@@ -4259,11 +3886,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .on_layout(move |b: &Bounds<Points>| {
                         track.set(b.origin.x.0);
                     })
-                    .child(
-                        text(heading(&column, fallback))
-                            .text_size(px(13.0))
-                            .text_color(AdaptiveColor::rgb(0x111827, 0xf3f4f6)),
-                    );
+                    .child(text_style(heading(&column, fallback), 13.0, FG));
                 let grab = drag.clone();
                 let grab_x = cell_x.clone();
                 let grab_column = column.clone();
@@ -4328,7 +3951,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 let select_path = path.clone();
                 let select_id = id.clone();
                 let mut cells = view().flex_row().w_full().items_center().gap_1();
-                let text_color = row_fg.unwrap_or(AdaptiveColor::rgb(0x111827, 0xf3f4f6));
+                let text_color = row_fg.unwrap_or(FG);
                 let mut first_cell = view()
                     .w(px(width_of("#0")))
                     .flex_row()
@@ -4338,11 +3961,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     first_cell = first_cell.child(view().w(px(16.0 * *depth as f32)));
                 }
                 first_cell = first_cell
-                    .child(
-                        text(mark.to_string())
-                            .text_size(px(12.0))
-                            .text_color(AdaptiveColor::rgb(0x2563eb, 0x60a5fa)),
-                    )
+                    .child(text_style(mark.to_string(), 12.0, LINK))
                     .child(
                         text(item.text.clone())
                             .text_size(px(13.0))
@@ -4350,7 +3969,7 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     );
                 cells = cells.child(first_cell);
                 for (i, value) in item.values.iter().take(tv.columns.len()).enumerate() {
-                    let value_color = row_fg.unwrap_or(AdaptiveColor::rgb(0x4b5563, 0xd1d5db));
+                    let value_color = row_fg.unwrap_or(SUBTLE);
                     let column = tv.columns.get(i).map_or("#0", String::as_str);
                     cells = cells.child(
                         view().w(px(width_of(column))).child(
@@ -4367,9 +3986,9 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                     .py(px(2.0))
                     .rounded(px(4.0))
                     .bg(if selected {
-                        AdaptiveColor::rgb(0xdbeafe, 0x1e3a8a)
+                        SELECT_BG
                     } else {
-                        row_bg.unwrap_or(AdaptiveColor::rgb(0xffffff, 0x111827))
+                        row_bg.unwrap_or(WHITE_BG)
                     })
                     .child(cells);
                 row = row.child(button.on_press(move |_: &()| {
@@ -4393,33 +4012,22 @@ fn render_node(tree: &TkTree, path: &str) -> AnyElement {
                 .element_ref(&scroll_ref)
                 .on_scroll(move |e: &ScrollEvent| {
                     let dy = e.offset.y.0 as f64;
-                    eprintln!(
-                        "TV SCROLL dy={dy} content={:?} size={:?}",
-                        e.content_size, e.size
-                    );
                     if dy != 0.0 {
                         rtcl_tk_runtime::native_wheel(&scroll_path, dy, 22.0);
                         scroll_ref.scroll_to(Point::new(Points(0.0), Points(0.0)), false);
                     }
                 })
                 .child(body);
-            let layout_path = path.to_string();
-            let mut tree = view()
+            let tree = view()
                 .flex_col()
                 .w_full()
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(AdaptiveColor::rgb(0xd1d5db, 0x4b5563))
-                .on_layout(move |b: &Bounds<Points>| {
-                    rtcl_tk_runtime::configure_event(
-                        &layout_path,
-                        b.size.width.0 as f64,
-                        b.size.height.0 as f64,
-                    );
-                });
-            tree = tree.child(header).child(scroller);
-            tree = pointer_events!(tree, path);
-            tree.into_element()
+                .border_color(BORDER);
+            layout_events!(tree, path)
+                .child(header)
+                .child(scroller)
+                .into_element()
         }
     }
 }

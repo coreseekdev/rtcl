@@ -250,6 +250,21 @@ pub enum NodeKind {
 }
 
 impl Node {
+    pub(crate) fn for_each_child(&self, mut f: impl FnMut(&Node)) {
+        match &self.kind {
+            NodeKind::Concat(v) | NodeKind::Alt(v) => {
+                for child in v {
+                    f(child);
+                }
+            }
+            NodeKind::Repeat { node, .. }
+            | NodeKind::Capture { node, .. }
+            | NodeKind::NoRecord(node)
+            | NodeKind::Look { node, .. } => f(node),
+            _ => {}
+        }
+    }
+
     pub fn new(kind: NodeKind, flags: Flags) -> Node {
         Node {
             flags,
@@ -369,19 +384,22 @@ impl Node {
 /// 引用组是否可空（`(a*)\1` 可空，`(a)\1` 不可空）。
 pub fn nullable(tree: &Node) -> bool {
     let mut groups: Vec<Option<bool>> = Vec::new();
-    nullable_node(tree, &mut groups)
+    nullable_walk(tree, &mut groups, false)
 }
 
-fn nullable_node(n: &Node, groups: &mut Vec<Option<bool>>) -> bool {
+fn nullable_walk(n: &Node, groups: &mut Vec<Option<bool>>, matchable: bool) -> bool {
+    if matchable && impossible_ctx(n, false) {
+        return false;
+    }
     match &n.kind {
         NodeKind::Empty | NodeKind::Assert(_) => true,
         NodeKind::Char(_) | NodeKind::Class(_) => false,
         // lookahead 是约束，但 tclsh 的 UEMPTYMATCH 不把它算作
         // 空匹配来源。
         NodeKind::Look { .. } => false,
-        NodeKind::NoRecord(inner) => nullable_node(inner, groups),
+        NodeKind::NoRecord(inner) => nullable_walk(inner, groups, matchable),
         NodeKind::Capture { subno, node } => {
-            let v = nullable_node(node, groups);
+            let v = nullable_walk(node, groups, matchable);
             if groups.len() <= *subno {
                 groups.resize(subno + 1, None);
             }
@@ -392,17 +410,31 @@ fn nullable_node(n: &Node, groups: &mut Vec<Option<bool>>) -> bool {
         NodeKind::Backref { subno, min, .. } => {
             *min == 0 || groups.get(*subno).copied().flatten().unwrap_or(false)
         }
-        NodeKind::Concat(v) => v.iter().all(|n| nullable_node(n, groups)),
+        NodeKind::Concat(v) => {
+            let all = v.iter().all(|p| nullable_walk(p, groups, matchable));
+            if matchable && all {
+                if !nullable_path_constraints_feasible(v) {
+                    return false;
+                }
+                if concat_has_abs_start_and_eos(v)
+                    && !v.iter().any(necessarily_consumes)
+                    && v.iter().any(mandatory_empty_word_fails)
+                {
+                    return false;
+                }
+            }
+            all
+        }
         NodeKind::Alt(v) => {
             let mut any = false;
             for b in v {
-                if nullable_node(b, groups) {
+                if nullable_walk(b, groups, matchable) {
                     any = true;
                 }
             }
             any
         }
-        NodeKind::Repeat { node, min, .. } => *min == 0 || nullable_node(node, groups),
+        NodeKind::Repeat { node, min, .. } => *min == 0 || nullable_walk(node, groups, matchable),
     }
 }
 
@@ -498,55 +530,42 @@ fn word_mask(k: WordKind) -> u8 {
 
 /// 该节点一旦消耗字符，**最后一个**字符的词性集合。
 pub(crate) fn last_wordness_if_consumes(n: &Node) -> u8 {
-    match &n.kind {
-        NodeKind::Char(_) | NodeKind::Class(_) => word_mask(wordness(n)),
-        NodeKind::Backref { last_word, .. } => *last_word,
-        NodeKind::NoRecord(inner) | NodeKind::Capture { node: inner, .. } => {
-            last_wordness_if_consumes(inner)
-        }
-        NodeKind::Concat(v) => {
-            let mut acc = 0u8;
-            for p in v.iter().rev() {
-                if !can_consume(p) {
-                    continue;
-                }
-                acc |= last_wordness_if_consumes(p);
-                if necessarily_consumes(p) {
-                    return acc;
-                }
-            }
-            acc
-        }
-        NodeKind::Alt(v) => v
-            .iter()
-            .map(last_wordness_if_consumes)
-            .fold(0, |a, b| a | b),
-        NodeKind::Repeat { node, max, .. } => {
-            if *max > 0 {
-                last_wordness_if_consumes(node)
-            } else {
-                0
-            }
-        }
-        _ => 0,
-    }
+    wordness_edge(n, true)
 }
 
 /// 该节点一旦消耗字符，**第一个**字符的词性集合。
 pub(crate) fn first_wordness_if_consumes(n: &Node) -> u8 {
+    wordness_edge(n, false)
+}
+
+/// Shared edge walk for first/last consumed-character wordness: `from_end`
+/// selects the trailing edge (reverse concat walk, `last_word`) or the
+/// leading edge (forward walk, `first_word`).
+fn wordness_edge(n: &Node, from_end: bool) -> u8 {
     match &n.kind {
         NodeKind::Char(_) | NodeKind::Class(_) => word_mask(wordness(n)),
-        NodeKind::Backref { first_word, .. } => *first_word,
+        NodeKind::Backref {
+            first_word,
+            last_word,
+            ..
+        } => {
+            if from_end {
+                *last_word
+            } else {
+                *first_word
+            }
+        }
         NodeKind::NoRecord(inner) | NodeKind::Capture { node: inner, .. } => {
-            first_wordness_if_consumes(inner)
+            wordness_edge(inner, from_end)
         }
         NodeKind::Concat(v) => {
             let mut acc = 0u8;
-            for p in v {
+            for k in 0..v.len() {
+                let p = &v[if from_end { v.len() - 1 - k } else { k }];
                 if !can_consume(p) {
                     continue;
                 }
-                acc |= first_wordness_if_consumes(p);
+                acc |= wordness_edge(p, from_end);
                 if necessarily_consumes(p) {
                     return acc;
                 }
@@ -555,11 +574,11 @@ pub(crate) fn first_wordness_if_consumes(n: &Node) -> u8 {
         }
         NodeKind::Alt(v) => v
             .iter()
-            .map(first_wordness_if_consumes)
+            .map(|p| wordness_edge(p, from_end))
             .fold(0, |a, b| a | b),
         NodeKind::Repeat { node, max, .. } => {
             if *max > 0 {
-                first_wordness_if_consumes(node)
+                wordness_edge(node, from_end)
             } else {
                 0
             }
@@ -675,40 +694,34 @@ fn can_consume(n: &Node) -> bool {
 
 /// 节点是否必定以串/行首约束开始（穿透空节点与分组）。
 fn starts_with_start_anchor(n: &Node) -> bool {
-    match &n.kind {
-        NodeKind::Assert(k) => is_start_anchor(*k),
-        NodeKind::Empty => false,
-        NodeKind::NoRecord(inner) | NodeKind::Capture { node: inner, .. } => {
-            starts_with_start_anchor(inner)
-        }
-        NodeKind::Concat(v) => {
-            for part in v {
-                if starts_with_start_anchor(part) {
-                    return true;
-                }
-                if necessarily_consumes(part) || !nullable(part) {
-                    return false;
-                }
-            }
-            false
-        }
-        NodeKind::Alt(v) => !v.is_empty() && v.iter().all(starts_with_start_anchor),
-        NodeKind::Repeat { node, min, .. } => *min > 0 && starts_with_start_anchor(node),
-        _ => false,
-    }
+    anchor_edge(n, true)
 }
 
 /// 节点是否必定以串/行尾约束结束。
 fn ends_with_end_anchor(n: &Node) -> bool {
+    anchor_edge(n, false)
+}
+
+/// Shared edge-anchor walk: `at_start` selects the leading edge (start
+/// anchors, forward concat walk) or the trailing edge (end anchors,
+/// reverse concat walk).
+fn anchor_edge(n: &Node, at_start: bool) -> bool {
     match &n.kind {
-        NodeKind::Assert(k) => is_end_anchor(*k),
+        NodeKind::Assert(k) => {
+            if at_start {
+                is_start_anchor(*k)
+            } else {
+                is_end_anchor(*k)
+            }
+        }
         NodeKind::Empty => false,
         NodeKind::NoRecord(inner) | NodeKind::Capture { node: inner, .. } => {
-            ends_with_end_anchor(inner)
+            anchor_edge(inner, at_start)
         }
         NodeKind::Concat(v) => {
-            for part in v.iter().rev() {
-                if ends_with_end_anchor(part) {
+            for k in 0..v.len() {
+                let part = &v[if at_start { k } else { v.len() - 1 - k }];
+                if anchor_edge(part, at_start) {
                     return true;
                 }
                 if necessarily_consumes(part) || !nullable(part) {
@@ -717,8 +730,8 @@ fn ends_with_end_anchor(n: &Node) -> bool {
             }
             false
         }
-        NodeKind::Alt(v) => !v.is_empty() && v.iter().all(ends_with_end_anchor),
-        NodeKind::Repeat { node, min, .. } => *min > 0 && ends_with_end_anchor(node),
+        NodeKind::Alt(v) => !v.is_empty() && v.iter().all(|p| anchor_edge(p, at_start)),
+        NodeKind::Repeat { node, min, .. } => *min > 0 && anchor_edge(node, at_start),
         _ => false,
     }
 }
@@ -859,7 +872,7 @@ pub fn nullable_matchable(tree: &Node) -> bool {
         return false;
     }
     let mut groups: Vec<Option<bool>> = Vec::new();
-    nullable_m(tree, &mut groups)
+    nullable_walk(tree, &mut groups, true)
 }
 
 /// 空路径上必然经过、且在空串处必然失败的词约束。
@@ -883,72 +896,39 @@ fn concat_has_abs_start_and_eos(v: &[Node]) -> bool {
             .any(|n| matches!(&n.kind, NodeKind::Assert(AssertKind::Eos)))
 }
 
-fn nullable_m(n: &Node, groups: &mut Vec<Option<bool>>) -> bool {
-    if impossible_ctx(n, false) {
-        return false;
-    }
-    match &n.kind {
-        NodeKind::Empty | NodeKind::Assert(_) => true,
-        NodeKind::Char(_) | NodeKind::Class(_) => false,
-        NodeKind::Look { .. } => false,
-        NodeKind::NoRecord(inner) => nullable_m(inner, groups),
-        NodeKind::Capture { subno, node } => {
-            let v = nullable_m(node, groups);
-            if groups.len() <= *subno {
-                groups.resize(subno + 1, None);
-            }
-            let slot = &mut groups[*subno];
-            *slot = Some(slot.unwrap_or(false) || v);
-            v
-        }
-        NodeKind::Backref { subno, min, .. } => {
-            *min == 0 || groups.get(*subno).copied().flatten().unwrap_or(false)
-        }
-        NodeKind::Concat(v) => {
-            let all = v.iter().all(|p| nullable_m(p, groups));
-            if all && !nullable_path_constraints_feasible(v) {
-                return false;
-            }
-            if all
-                && concat_has_abs_start_and_eos(v)
-                && !v.iter().any(necessarily_consumes)
-                && v.iter().any(mandatory_empty_word_fails)
-            {
-                return false;
-            }
-            all
-        }
-        NodeKind::Alt(v) => {
-            let mut any = false;
-            for b in v {
-                if nullable_m(b, groups) {
-                    any = true;
-                }
-            }
-            any
-        }
-        NodeKind::Repeat { node, min, .. } => *min == 0 || nullable_m(node, groups),
-    }
-}
-
 /// `regexp -about` 的 REG_UUNPORT：字符类里存在真正的范围
 /// （`[a-c]`；`[ab]`/`[a\-c]` 不算，后者由方言决定）。
 pub fn has_bracket_range(n: &Node) -> bool {
-    match &n.kind {
+    any_node(n, &|node| match &node.kind {
         NodeKind::Class(set) => {
-            n.flags.bracket
+            node.flags.bracket
                 && set.items.iter().any(|it| match it {
                     super::charset::Item::Range(lo, hi) => lo < hi,
                     _ => false,
                 })
         }
-        NodeKind::Concat(v) | NodeKind::Alt(v) => v.iter().any(has_bracket_range),
-        NodeKind::Repeat { node, .. }
-        | NodeKind::NoRecord(node)
-        | NodeKind::Capture { node, .. }
-        | NodeKind::Look { node, .. } => has_bracket_range(node),
         _ => false,
+    })
+}
+
+/// Test `pred` over `n` and every descendant.
+pub(crate) fn any_node(n: &Node, pred: &impl Fn(&Node) -> bool) -> bool {
+    if pred(n) {
+        return true;
     }
+    let mut found = false;
+    n.for_each_child(|child| {
+        if !found {
+            found = any_node(child, pred);
+        }
+    });
+    found
+}
+
+/// Visit `n` and every descendant pre-order.
+pub(crate) fn visit_nodes(n: &Node, f: &mut impl FnMut(&Node)) {
+    f(n);
+    n.for_each_child(|child| visit_nodes(child, f));
 }
 
 // ── 词性序列可满足性（-about REG_UIMPOSSIBLE 的补充证明）───────────
@@ -1249,24 +1229,11 @@ fn word_solver_says_impossible(tree: &Node) -> bool {
 /// Count distinct literal characters in an AST (`MAX_COLOR` backing: Tcl's
 /// colormap allocates a color per distinct literal-class character).
 pub fn distinct_char_literals(n: &Node) -> usize {
-    fn walk(n: &Node, set: &mut std::collections::HashSet<u32>) {
-        use NodeKind::*;
-        match &n.kind {
-            Char(c) => {
-                set.insert(*c);
-            }
-            Concat(parts) | Alt(parts) => {
-                for p in parts {
-                    walk(p, set);
-                }
-            }
-            Repeat { node, .. } | Capture { node, .. } | NoRecord(node) | Look { node, .. } => {
-                walk(node, set)
-            }
-            Empty | Class(_) | Assert(_) | Backref { .. } => {}
-        }
-    }
     let mut set = std::collections::HashSet::new();
-    walk(n, &mut set);
+    visit_nodes(n, &mut |node| {
+        if let NodeKind::Char(c) = node.kind {
+            set.insert(c);
+        }
+    });
     set.len()
 }

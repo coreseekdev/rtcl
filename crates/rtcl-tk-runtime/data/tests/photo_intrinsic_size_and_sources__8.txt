@@ -1,0 +1,2 @@
+err	t configure -file /nonexistent/rtcl.png
+eq	t cget -file	

@@ -1,5 +1,6 @@
 //! Interpreter introspection commands: exists, alias, local, upcall, unknown, ref/getref/setref/finalize, stacktrace.
 
+use super::compat::{bail, err, fail, wa};
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
@@ -12,13 +13,13 @@ use crate::interp::varmap::FxHashedSet as HashSet;
 /// exists ?-var|-proc|-command|-alias? name
 pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "exists",
             2,
-            args.len(),
             "?-var|-proc|-command|-alias? name",
         ));
-    }
+    };
 
     if args.len() == 2 {
         // No qualifier — check in order: command > proc > variable
@@ -61,12 +62,9 @@ pub fn cmd_exists(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         #[cfg(feature = "std")]
         "-channel" => Ok(Value::from_bool(interp.channels.contains(name))),
-        _ => Err(Error::runtime(
-            format!(
-                "bad option \"{}\": must be -var, -proc, -command, -alias, or -channel",
-                qualifier
-            ),
-            ErrorCode::Generic,
+        _ => Err(err!(
+            "bad option \"{}\": must be -var, -proc, -command, -alias, or -channel",
+            qualifier
         )),
     }
 }
@@ -92,14 +90,12 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut t = target_cmd.clone();
         for _ in 0..10_000 {
             if t == new_name {
-                super::list::set_error_code(interp, ec::TCL_OPERATION_INTERP_ALIASLOOP);
-                return Err(Error::runtime(
-                    format!(
-                        "cannot define or rename alias \"{}\": would create a loop",
-                        new_name
-                    ),
-                    ErrorCode::Generic,
-                ));
+                fail!(
+                    interp,
+                    ec::TCL_OPERATION_INTERP_ALIASLOOP,
+                    "cannot define or rename alias \"{}\": would create a loop",
+                    new_name
+                );
             }
             match interp.aliases.get(&t) {
                 Some(info) => t = info.target.clone(),
@@ -371,9 +367,10 @@ pub fn cmd_upcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     match saved {
         Some(SavedCommand::Proc(proc_def)) => interp.call_proc(&proc_def, args, name, None),
         Some(SavedCommand::Builtin(f)) => f(interp, args),
-        None => Err(Error::runtime(
-            format!("no previous command definition for \"{}\"", name),
-            ErrorCode::NotFound,
+        None => Err(err!(
+            NotFound,
+            "no previous command definition for \"{}\"",
+            name
         )),
     }
 }
@@ -387,13 +384,13 @@ pub fn cmd_upcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 pub fn cmd_unknown(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Default unknown handler: just error
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "unknown",
             2,
-            args.len(),
             crate::interp::registry::usage("unknown"),
         ));
-    }
+    };
     Err(Error::invalid_command(args[1].as_str()))
 }
 
@@ -453,12 +450,10 @@ pub fn cmd_getref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(crate::interp::usage::wrong_args("getref", 2, args.len()));
     }
     let handle = args[1].as_str();
-    let info = interp.references.get(handle).ok_or_else(|| {
-        Error::runtime(
-            format!("invalid reference \"{}\"", handle),
-            ErrorCode::NotFound,
-        )
-    })?;
+    let info = interp
+        .references
+        .get(handle)
+        .ok_or_else(|| invalid_ref(handle))?;
     Ok(info.value.clone())
 }
 
@@ -469,12 +464,10 @@ pub fn cmd_setref(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let handle = args[1].as_str().to_string();
     let new_value = args[2].clone();
-    let info = interp.references.get_mut(&handle).ok_or_else(|| {
-        Error::runtime(
-            format!("invalid reference \"{}\"", handle),
-            ErrorCode::NotFound,
-        )
-    })?;
+    let info = interp
+        .references
+        .get_mut(&handle)
+        .ok_or_else(|| invalid_ref(&handle))?;
     let old_value = std::mem::replace(&mut info.value, new_value);
     Ok(old_value)
 }
@@ -618,12 +611,10 @@ pub fn cmd_finalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(crate::interp::usage::wrong_args("finalize", 2, args.len()));
     }
     let handle = args[1].as_str().to_string();
-    let info = interp.references.get_mut(&handle).ok_or_else(|| {
-        Error::runtime(
-            format!("invalid reference \"{}\"", handle),
-            ErrorCode::NotFound,
-        )
-    })?;
+    let info = interp
+        .references
+        .get_mut(&handle)
+        .ok_or_else(|| invalid_ref(&handle))?;
     if args.len() == 3 {
         // Set new finalizer
         info.finalizer = Some(args[2].as_str().to_string());
@@ -643,16 +634,48 @@ pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Err(Error::wrong_args("stacktrace", 1, args.len()));
     }
     // Build a list of stack entries
-    let depth = interp.frames.len();
-    let mut entries = Vec::new();
-    for i in (0..depth).rev() {
+    let entries: Vec<Value> = (0..interp.frames.len())
+        .rev()
         // perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
-        let frame_info = format!("frame{}", i);
-        entries.push(Value::from_str(&frame_info));
-        entries.push(Value::from_str("")); // file (not tracked yet)
-        entries.push(Value::from_int(0)); // line (not tracked yet)
-    }
+        .flat_map(|i| {
+            [
+                Value::from_str(&format!("frame{i}")),
+                Value::from_str(""),
+                Value::from_int(0),
+            ]
+        })
+        .collect();
     Ok(Value::from_list(&entries))
+}
+
+/// tclsh's invalid-reference error (`TCL LOOKUP`/NotFound).
+fn invalid_ref(handle: &str) -> Error {
+    Error::runtime(
+        format!("invalid reference \"{}\"", handle),
+        ErrorCode::NotFound,
+    )
+}
+
+/// `expected integer but got "…"` for pack/unpack arguments.
+fn int_arg(v: &Value) -> Result<i64> {
+    v.as_int().ok_or_else(|| {
+        Error::runtime(
+            format!("expected integer but got \"{}\"", v.as_str()),
+            ErrorCode::Generic,
+        )
+    })
+}
+
+/// `le`/`be` (and long spellings, empty = le) → big-endian flag.
+fn endian_arg(type_name: &str) -> Result<bool> {
+    match type_name {
+        "be" | "bigendian" => Ok(true),
+        "le" | "littleendian" | "" => Ok(false),
+        _ => Err(err!(
+            "unknown type \"{}\": must be le, be, littleendian, or bigendian",
+            type_name
+        )),
+    }
 }
 
 // ---------- pack / unpack ----------
@@ -660,46 +683,29 @@ pub fn cmd_stacktrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// pack varName value type bitwidth ?bitoffset?
 pub fn cmd_pack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 5 || args.len() > 6 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "pack",
             5,
-            args.len(),
             "varName value type bitwidth ?bitoffset?",
         ));
-    }
-    let var_name = args[1].as_str();
-    let value = args[2].as_int().ok_or_else(|| {
-        Error::runtime(
-            format!("expected integer but got \"{}\"", args[2].as_str()),
-            ErrorCode::Generic,
-        )
-    })?;
-    let type_name = args[3].as_str();
-    let bad_int = |v: &Value| {
-        Error::runtime(
-            format!("expected integer but got \"{}\"", v.as_str()),
-            ErrorCode::Generic,
-        )
     };
-    let bit_width = args[4].as_int().ok_or_else(|| bad_int(&args[4]))?;
+    let var_name = args[1].as_str();
+    let value = int_arg(&args[2])?;
+    let type_name = args[3].as_str();
+    let bit_width = int_arg(&args[4])?;
     let bit_offset = match args.len() {
-        6 => args[5].as_int().ok_or_else(|| bad_int(&args[5]))?,
+        6 => int_arg(&args[5])?,
         _ => 0,
     };
     // Widths and offsets are validated before they reach a size: the
     // unchecked `as usize` turned `pack v 1 le 0 -1` into a 2^61-byte
     // resize (an aborting allocation).
     if !(1..=64).contains(&bit_width) {
-        return Err(Error::runtime(
-            format!("bad bitwidth \"{}\": must be 1..64", args[4].as_str()),
-            ErrorCode::Generic,
-        ));
+        bail!("bad bitwidth \"{}\": must be 1..64", args[4].as_str());
     }
     if bit_offset < 0 {
-        return Err(Error::runtime(
-            format!("bad bitoffset \"{}\": must be >= 0", args[5].as_str()),
-            ErrorCode::Generic,
-        ));
+        bail!("bad bitoffset \"{}\": must be >= 0", args[5].as_str());
     }
     let (bit_width, bit_offset) = (bit_width as usize, bit_offset as usize);
 
@@ -727,19 +733,7 @@ pub fn cmd_pack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         data.resize(total_bytes, 0);
     }
 
-    let is_big_endian = match type_name {
-        "be" | "bigendian" => true,
-        "le" | "littleendian" | "" => false,
-        _ => {
-            return Err(Error::runtime(
-                format!(
-                    "unknown type \"{}\": must be le, be, littleendian, or bigendian",
-                    type_name
-                ),
-                ErrorCode::Generic,
-            ));
-        }
-    };
+    let is_big_endian = endian_arg(type_name)?;
 
     // Pack the value into the byte array
     pack_int(&mut data, value, bit_width, bit_offset, is_big_endian);
@@ -753,41 +747,13 @@ pub fn cmd_pack(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// unpack binValue type bitpos bitwidth
 pub fn cmd_unpack(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 5 {
-        return Err(Error::wrong_args_with_usage(
-            "unpack",
-            5,
-            args.len(),
-            "binValue type bitpos bitwidth",
-        ));
-    }
+        return Err(wa(args.len(), "unpack", 5, "binValue type bitpos bitwidth"));
+    };
     let bin_data = args[1].as_str().as_bytes();
     let type_name = args[2].as_str();
-    let bit_pos = args[3].as_int().ok_or_else(|| {
-        Error::runtime(
-            format!("expected integer but got \"{}\"", args[3].as_str()),
-            ErrorCode::Generic,
-        )
-    })? as usize;
-    let bit_width = args[4].as_int().ok_or_else(|| {
-        Error::runtime(
-            format!("expected integer but got \"{}\"", args[4].as_str()),
-            ErrorCode::Generic,
-        )
-    })? as usize;
-
-    let is_big_endian = match type_name {
-        "be" | "bigendian" => true,
-        "le" | "littleendian" | "" => false,
-        _ => {
-            return Err(Error::runtime(
-                format!(
-                    "unknown type \"{}\": must be le, be, littleendian, or bigendian",
-                    type_name
-                ),
-                ErrorCode::Generic,
-            ));
-        }
-    };
+    let bit_pos = int_arg(&args[3])? as usize;
+    let bit_width = int_arg(&args[4])? as usize;
+    let is_big_endian = endian_arg(type_name)?;
 
     let value = unpack_int(bin_data, bit_width, bit_pos, is_big_endian);
     Ok(Value::from_int(value))
@@ -814,19 +780,10 @@ fn pack_int(data: &mut [u8], value: i64, bit_width: usize, bit_offset: usize, bi
         } else {
             val.to_le_bytes()
         };
-        if big_endian {
-            let start = 8 - num_bytes;
-            for i in 0..num_bytes {
-                if byte_offset + i < data.len() {
-                    data[byte_offset + i] = bytes[start + i];
-                }
-            }
-        } else {
-            for i in 0..num_bytes {
-                if byte_offset + i < data.len() {
-                    data[byte_offset + i] = bytes[i];
-                }
-            }
+        let start = if big_endian { 8 - num_bytes } else { 0 };
+        if byte_offset + num_bytes <= data.len() {
+            data[byte_offset..byte_offset + num_bytes]
+                .copy_from_slice(&bytes[start..start + num_bytes]);
         }
     } else {
         // Slow path: bit-by-bit
@@ -861,20 +818,12 @@ fn unpack_int(data: &[u8], bit_width: usize, bit_offset: usize, big_endian: bool
         let byte_offset = bit_offset / 8;
         let num_bytes = bit_width / 8;
         let mut bytes = [0u8; 8];
+        let start = if big_endian { 8 - num_bytes } else { 0 };
+        let avail = data.len().saturating_sub(byte_offset).min(num_bytes);
+        bytes[start..start + avail].copy_from_slice(&data[byte_offset..byte_offset + avail]);
         if big_endian {
-            let start = 8 - num_bytes;
-            for i in 0..num_bytes {
-                if byte_offset + i < data.len() {
-                    bytes[start + i] = data[byte_offset + i];
-                }
-            }
             i64::from_be_bytes(bytes)
         } else {
-            for i in 0..num_bytes {
-                if byte_offset + i < data.len() {
-                    bytes[i] = data[byte_offset + i];
-                }
-            }
             i64::from_le_bytes(bytes)
         }
     } else {
@@ -947,187 +896,41 @@ pub fn cmd_untaint(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use crate::interp::Interp;
-
+    use crate::interp::commands::compat::{case_tests, cases};
+    const CASES: &str = include_str!("data/introspect_cases.txt");
+    case_tests!(CASES,
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_exists_variable() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("set x 42").unwrap();
-        assert_eq!(interp.eval("exists -var x").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("exists -var y").unwrap().as_str(), "0");
-    }
-
+    test_exists_variable => "test_exists_variable",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_exists_command() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        assert_eq!(interp.eval("exists -command set").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("exists -command nope").unwrap().as_str(), "0");
-    }
-
+    test_exists_command => "test_exists_command",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_exists_proc() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("proc foo {} { return 1 }").unwrap();
-        assert_eq!(interp.eval("exists -proc foo").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("exists -proc bar").unwrap().as_str(), "0");
-    }
-
+    test_exists_proc => "test_exists_proc",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_exists_no_qualifier() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        assert_eq!(interp.eval("exists set").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("exists nope").unwrap().as_str(), "0");
-    }
-
-    #[test]
-    fn test_alias_basic() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("alias mylist list").unwrap();
-        let result = interp.eval("mylist a b c").unwrap();
-        assert_eq!(result.as_str(), "a b c");
-    }
-
+    test_exists_no_qualifier => "test_exists_no_qualifier",
+    test_alias_basic => "test_alias_basic",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_alias_with_prefix() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("alias hello puts -nonewline").unwrap();
-        // Just test alias exists
-        assert_eq!(interp.eval("exists -alias hello").unwrap().as_str(), "1");
-    }
-
-    #[test]
-    fn test_ref_getref_setref() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let handle = interp.eval("ref hello mytag").unwrap();
-        let handle_str = handle.as_str().to_string();
-        assert!(handle_str.starts_with("<reference.mytag."));
-
-        let val = interp.eval(&format!("getref {}", handle_str)).unwrap();
-        assert_eq!(val.as_str(), "hello");
-
-        interp
-            .eval(&format!("setref {} world", handle_str))
-            .unwrap();
-        let val2 = interp.eval(&format!("getref {}", handle_str)).unwrap();
-        assert_eq!(val2.as_str(), "world");
-    }
-
-    #[test]
-    fn test_finalize() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let handle = interp.eval("ref myval tag {puts destroyed}").unwrap();
-        let h = handle.as_str().to_string();
-        let fin = interp.eval(&format!("finalize {}", h)).unwrap();
-        assert_eq!(fin.as_str(), "puts destroyed");
-    }
-
+    test_alias_with_prefix => "test_alias_with_prefix",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_stacktrace() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval("stacktrace").unwrap();
-        // At global level, stack is empty
-        assert_eq!(result.as_str(), "");
-    }
-
+    test_stacktrace => "test_stacktrace",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_pack_unpack_le() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("pack buf 0x1234 le 16").unwrap();
-        let val = interp.eval("unpack [set buf] le 0 16").unwrap();
-        assert_eq!(val.as_int(), Some(0x1234));
-    }
-
-    #[test]
-    fn test_collect() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let result = interp.eval("collect").unwrap();
-        assert_eq!(result.as_str(), "0");
-    }
-
+    test_pack_unpack_le => "test_pack_unpack_le",
+    test_collect => "test_collect",
+    test_taint_nonexistent_var => "test_taint_nonexistent_var",
     #[cfg(feature = "ext")]
-    // ── taint / untaint tests ────────────────────────────────────
+    test_untaint_not_tainted => "test_untaint_not_tainted",
+    test_taint_wrong_args => "test_taint_wrong_args",
+    #[cfg(feature = "ext")]
+    test_debug_tainted_integration => "test_debug_tainted_integration",
+    test_ref_getref_setref => "test_ref_getref_setref",
+    test_finalize => "test_finalize",
+    );
+
     #[test]
     fn test_taint_untaint() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("set x hello").unwrap();
-        interp.eval("taint x").unwrap();
-        assert!(interp.tainted_vars.contains_key("x"));
-        interp.eval("untaint x").unwrap();
-        assert!(!interp.tainted_vars.contains_key("x"));
-    }
-
-    #[test]
-    fn test_taint_nonexistent_var() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        assert!(interp.eval("taint nonexistent").is_err());
-    }
-
-    #[cfg(feature = "ext")]
-    #[test]
-    fn test_untaint_not_tainted() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        // untaint on a non-tainted var is a no-op, not an error
-        interp.eval("untaint whatever").unwrap();
-    }
-
-    #[test]
-    fn test_taint_wrong_args() {
-        let mut interp = Interp::new();
-        assert!(interp.eval("taint").is_err());
-        assert!(interp.eval("taint a b").is_err());
-        assert!(interp.eval("untaint").is_err());
-        assert!(interp.eval("untaint a b").is_err());
-    }
-
-    #[cfg(feature = "ext")]
-    #[test]
-    fn test_debug_tainted_integration() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        interp.eval("set a 1").unwrap();
-        interp.eval("set b 2").unwrap();
-        interp.eval("taint a").unwrap();
-        interp.eval("taint b").unwrap();
-        let r = interp.eval("::rtcl::debug tainted").unwrap();
-        assert_eq!(r.as_str(), "a b");
-        interp.eval("untaint a").unwrap();
-        let r2 = interp.eval("::rtcl::debug tainted").unwrap();
-        assert_eq!(r2.as_str(), "b");
+        let mut i = cases::ext();
+        i.eval("set x hello; taint x").unwrap();
+        assert!(i.tainted_vars.contains_key("x"));
+        i.eval("untaint x").unwrap();
+        assert!(!i.tainted_vars.contains_key("x"));
     }
 }

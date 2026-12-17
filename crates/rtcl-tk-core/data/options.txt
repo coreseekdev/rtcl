@@ -1,0 +1,24 @@
+-background -borderwidth -class -colormap -container -cursor -height -highlightbackground -highlightcolor -highlightthickness -menu -padx -pady -relief -screen -takefocus -use -visual -width -title -geometry -resizable -minsize -maxsize -state -withdrawn -iconify -protocol
+-background -borderwidth -class -colormap -container -cursor -height -highlightbackground -highlightcolor -highlightthickness -padx -pady -padding -relief -state -style -takefocus -text -visual -width
+-anchor -background -bitmap -borderwidth -compound -cursor -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -image -justify -padx -pady -relief -state -takefocus -text -textvariable -underline -width -wraplength
+-anchor -background -bitmap -borderwidth -command -compound -cursor -default -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -image -justify -overrelief -padx -pady -relief -state -takefocus -text -textvariable -underline -width -wraplength
+-anchor -background -bitmap -borderwidth -cursor -direction -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -image -indicatoron -justify -menu -padx -pady -relief -state -takefocus -text -textvariable -underline -width -wraplength
+-background -borderwidth -cursor -exportselection -font -foreground -highlightbackground -highlightcolor -highlightthickness -invalidcommand -justify -padx -pady -relief -show -state -takefocus -textvariable -validate -validatecommand -width -xscrollcommand
+-background -borderwidth -buttonbackground -cursor -exportselection -font -foreground -format -from -highlightbackground -highlightcolor -highlightthickness -increment -invalidcommand -justify -padx -pady -relief -selectbackground -selectforeground -show -state -takefocus -textvariable -to -validate -validatecommand -values -width -wrap -xscrollcommand -command
+-anchor -background -bitmap -borderwidth -command -compound -cursor -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -image -indicatoron -justify -offvalue -onvalue -padx -pady -relief -selectcolor -selectimage -state -takefocus -text -textvariable -underline -variable -width -wraplength
+-anchor -background -bitmap -borderwidth -command -compound -cursor -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -image -indicatoron -justify -padx -pady -relief -selectcolor -selectimage -state -takefocus -text -textvariable -underline -value -variable -width -wraplength
+-activebackground -background -bigincrement -borderwidth -command -cursor -digits -font -foreground -from -highlightbackground -highlightcolor -highlightthickness -label -length -orient -relief -resolution -showvalue -sliderlength -sliderrelief -state -takefocus -tickinterval -to -troughcolor -variable -width -value
+-autoseparators -background -borderwidth -cursor -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -insertbackground -maxundo -padx -pady -relief -selectbackground -spacing1 -spacing2 -spacing3 -state -tabs -takefocus -undo -width -wrap -xscrollcommand -yscrollcommand
+-activestyle -background -borderwidth -cursor -exportselection -font -foreground -height -highlightbackground -highlightcolor -highlightthickness -listvariable -relief -selectbackground -selectborderwidth -selectforeground -selectmode -setgrid -state -takefocus -width -xscrollcommand -yscrollcommand
+-anchor -aspect -background -borderwidth -cursor -font -foreground -highlightbackground -highlightcolor -highlightthickness -justify -padx -pady -relief -takefocus -text -textvariable -width
+-activebackground -activerelief -background -borderwidth -command -cursor -elementborderwidth -highlightbackground -highlightcolor -highlightthickness -jump -orient -relief -repeatdelay -repeatinterval -takefocus -troughcolor -width
+-cursor -orient -takefocus
+-cursor -length -maximum -mode -orient -phase -takefocus -value -variable
+-cursor -height -padding -style -takefocus -width
+-background -cursor -exportselection -font -foreground -height -invalidcommand -justify -postcommand -state -style -takefocus -textvariable -validate -validatecommand -values -width
+-columns -cursor -displaycolumns -height -padding -selectmode -show -style -takefocus -xscrollcommand -yscrollcommand
+-background -borderwidth -class -cursor -height -labelanchor -padding -relief -style -takefocus -text -underline -width
+-background -cursor -font -foreground -height -labels -title -type -values -width
+-background -borderwidth -closeenough -cursor -height -highlightbackground -highlightcolor -highlightthickness -relief -scrollregion -takefocus -width -xscrollcommand -yscrollcommand
+-cursor -style -takefocus
+-background -borderwidth -cursor -handlepad -handlesize -height -opaqueresize -orient -proxybackground -proxyborderwidth -proxyrelief -relief -sashrelief -sashwidth -showhandle -style -width

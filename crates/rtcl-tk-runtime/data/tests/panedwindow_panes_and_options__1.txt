@@ -1,0 +1,5 @@
+eq	.p panes	.p.c .p.b
+err	label .other -text X; .p add .other
+run	panedwindow .q; label .q.a -text A; .q add .q.a
+eq	winfo class .q	Panedwindow
+eq	.q panes	.q.a

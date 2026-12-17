@@ -1,0 +1,31 @@
+test_exists_variable	ip	set x 42	
+test_exists_variable	s	exists -var x	1
+test_exists_variable	s	exists -var y	0
+test_exists_command	i	exists -command set	1
+test_exists_command	i	exists -command nope	0
+test_exists_proc	ip	proc foo {} { return 1 }	
+test_exists_proc	s	exists -proc foo	1
+test_exists_proc	s	exists -proc bar	0
+test_exists_no_qualifier	i	exists set	1
+test_exists_no_qualifier	i	exists nope	0
+test_alias_basic	ip	alias mylist list	
+test_alias_basic	s	mylist a b c	a b c
+test_alias_with_prefix	ip	alias hello puts -nonewline	
+test_alias_with_prefix	s	exists -alias hello	1
+test_stacktrace	i	stacktrace	
+test_pack_unpack_le	ip	pack buf 0x1234 le 16	
+test_pack_unpack_le	s	unpack [set buf] le 0 16	4660
+test_collect	i	collect	0
+test_taint_nonexistent_var	x	namespace import ::rtcl::*; taint nonexistent	
+test_untaint_not_tainted	ip	untaint whatever	
+test_untaint_not_tainted	s	untaint whatever	
+test_taint_wrong_args	x	taint	
+test_taint_wrong_args	x	taint a b	
+test_taint_wrong_args	x	untaint	
+test_taint_wrong_args	x	untaint a b	
+test_debug_tainted_integration	ip	set a 1; set b 2; taint a; taint b	
+test_debug_tainted_integration	s	::rtcl::debug tainted	a b
+test_debug_tainted_integration	p	untaint a	
+test_debug_tainted_integration	s	::rtcl::debug tainted	b
+test_ref_getref_setref	i	set h [ref hello mytag]; set ok [expr {[string first <reference.mytag. $h] == 0}]; setref $h world; list $ok [getref $h]	1 world
+test_finalize	i	set h [ref myval tag {puts destroyed}]; finalize $h	puts destroyed

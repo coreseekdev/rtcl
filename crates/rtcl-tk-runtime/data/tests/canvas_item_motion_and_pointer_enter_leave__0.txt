@@ -1,0 +1,1 @@
+run	.c bind $id <B1-Motion> {set ::drag "%x,%y"};\n             .c bind $id <Motion> {set ::move "%x,%y"};\n             bind .c <Enter> {set ::enter "%x,%y"};\n             bind .c <Leave> {set ::leave 1}

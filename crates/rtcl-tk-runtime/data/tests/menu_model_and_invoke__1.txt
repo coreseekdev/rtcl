@@ -1,0 +1,6 @@
+eq	.file entrycget 0 -label	Open
+run	.file invoke 0
+eq	set ::hits	1
+run	.file invoke 1
+eq	set ::checked	1
+run	.menubar invoke 0

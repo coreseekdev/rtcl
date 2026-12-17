@@ -1,0 +1,1 @@
+run	menu .m; .m add command -label A

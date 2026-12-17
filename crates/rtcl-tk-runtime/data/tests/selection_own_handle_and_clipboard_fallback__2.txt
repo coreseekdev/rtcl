@@ -1,0 +1,5 @@
+run	selection own .
+eq	selection get	hello there
+eq	selection get -type UTF8_STRING	hello there
+eq	selection get -type TARGETS	STRING UTF8_STRING
+run	selection clear

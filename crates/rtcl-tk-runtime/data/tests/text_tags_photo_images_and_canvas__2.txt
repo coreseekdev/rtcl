@@ -1,0 +1,2 @@
+eq	.t getdoc	{"type":"doc"}
+run	text .r

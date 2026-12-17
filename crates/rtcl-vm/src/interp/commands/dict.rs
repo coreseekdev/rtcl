@@ -15,6 +15,8 @@ use crate::error::{Error, Result};
 use crate::interp::error_code as ec;
 use crate::interp::{glob_match, Interp};
 use crate::value::{DictMap, Value};
+
+use super::list::{data_words, lookup_prefix, must_be};
 use core::fmt::Write as _;
 
 /// Parse a value as a dict, returning an owned DictMap (for mutation).
@@ -114,6 +116,105 @@ fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMa
     }
 }
 
+/// Read a dict variable for mutation (missing variable starts empty).
+fn dict_var_entries(interp: &mut Interp, var_name: &str) -> Result<DictMap> {
+    let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
+    parse_dict(interp, &dict_val)
+}
+
+fn store_dict_var(interp: &mut Interp, var_name: &str, entries: DictMap) -> Result<Value> {
+    interp.set_var(var_name, Value::from_dict_cached(entries))
+}
+
+/// Missing-key error for `dict get` (including errorCode and inner frame).
+fn dict_get_missing(interp: &mut Interp, key: &str) -> Error {
+    // tclsh：缺键 errorCode = TCL LOOKUP DICT <key>（dict-deep 探针）；
+    // INNER = `dictGet`（编译的 INST_DICT_GET 指令名，eval 形同）。
+    super::list::set_error_code(interp, &ec::lookup_dict(&crate::value::tcl_quote(key)));
+    interp
+        .error_state
+        .stack
+        .set_pending_inner(Some("dictGet".to_string()));
+    not_known(key)
+}
+
+/// The two-variable-name list shared by `dict for/map/filter script`.
+fn dict_two_vars(interp: &mut Interp, v: &Value, syntax_code: &str) -> Result<(String, String)> {
+    let var_list = super::list::strict_list(interp, v)?;
+    if var_list.len() != 2 {
+        super::list::set_error_code(interp, syntax_code);
+        return Err(Error::Msg(
+            "must have exactly two variable names".to_string(),
+        ));
+    }
+    Ok((
+        var_list[0].as_str().to_string(),
+        var_list[1].as_str().to_string(),
+    ))
+}
+
+enum DictBodyStep {
+    Done(Value),
+    Break,
+    Continue,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dict_body_eval(
+    interp: &mut Interp,
+    key_var: &str,
+    val_var: &str,
+    k: &str,
+    v: &Value,
+    script: &Value,
+    word: usize,
+    total: usize,
+    frame: &str,
+) -> Result<DictBodyStep> {
+    interp.set_var(key_var, Value::from_str(k))?;
+    interp.set_var(val_var, v.clone())?;
+    match interp.eval_site_arg(
+        super::super::eval_site::EvalSite::DictArg,
+        word,
+        script,
+        total,
+    ) {
+        Ok(val) => Ok(DictBodyStep::Done(val)),
+        Err(e) if e.is_break() => Ok(DictBodyStep::Break),
+        Err(e) if e.is_continue() => Ok(DictBodyStep::Continue),
+        Err(e) => {
+            if interp.err_is_error(&e) {
+                interp.err_exit_frame(frame);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn dict_int_err(interp: &mut Interp, v: &Value) -> Error {
+    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
+    super::list::generic_err(crate::value::expected_report("integer", v))
+}
+
+/// tclsh 9.1.0's `dict` subcommand list (`getdef`/`getwithdefault`
+/// are the TIP 342 additions).
+static DICT_SUBCMDS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| data_words(include_str!("data/dict_subcmds.txt")));
+
+fn dict_usage(key: &str) -> &'static str {
+    static USAGES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> =
+        std::sync::LazyLock::new(|| {
+            include_str!("data/dict_usages.txt")
+                .lines()
+                .filter_map(|l| l.split_once('|'))
+                .collect()
+        });
+    USAGES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, u)| *u)
+}
+
 pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -127,64 +228,16 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 子命令解析：全名 → 唯一前缀缩写（dict-deep 探针：`dict cr a 1`
     // → create）；歧义/无匹配 → tclsh 同文错误。ensemble proc 回落
     // （`dict <name>` proc）仅对未解析名保留原行为。
-    /// tclsh 9.1.0's `dict` subcommand list (`getdef`/`getwithdefault`
-    /// are the TIP 342 additions).
-    const DICT_SUBCMDS: &[&str] = &[
-        "append",
-        "create",
-        "exists",
-        "filter",
-        "for",
-        "get",
-        "getdef",
-        "getwithdefault",
-        "incr",
-        "info",
-        "keys",
-        "lappend",
-        "map",
-        "merge",
-        "remove",
-        "replace",
-        "set",
-        "size",
-        "unset",
-        "update",
-        "values",
-        "with",
-    ];
     let raw = args[1].as_str();
     // Tcl_GetIndexFromObj: an EXACT match wins over prefix ambiguity
     // (`dict get` stays exact even with getdef/getwithdefault in the
     // table — 9.1 pinned).  Borrow the table entry instead of building a
     // per-call match vector/String — this runs on every `dict` command.
-    let (lookup, ambiguous) = if DICT_SUBCMDS.contains(&raw) {
-        (Some(raw), false)
-    } else {
-        let mut hit = None;
-        let mut ambiguous = false;
-        for &cand in DICT_SUBCMDS {
-            if cand.starts_with(raw) {
-                if hit.is_some() {
-                    hit = None;
-                    ambiguous = true;
-                    break;
-                }
-                hit = Some(cand);
-            }
-        }
-        (hit, ambiguous)
-    };
+    let (lookup, ambiguous) = lookup_prefix(DICT_SUBCMDS.as_slice(), raw);
     // D1 主体（2026-12-06）：形态感知 wrong-args——拆分形头 = 调用
     // 名（ns_split_head，dict_ensemble! 宏设）+ usage 体（无子命令
     // 段，oracle 钉形）；顶层形头 = 「dict <sub>」+ 体。
-    fn dict_wrong_usage(
-        interp: &Interp,
-        sub: &str,
-        min: usize,
-        actual: usize,
-        body: &str,
-    ) -> Error {
+    fn dict_bad(interp: &Interp, sub: &str, min: usize, actual: usize, body: &str) -> Error {
         match &interp.ns_split_head {
             Some(head) => {
                 Error::wrong_args_msg(format!("wrong # args: should be \"{head} {body}\""))
@@ -193,7 +246,6 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    const DICT_SUBCMD_LIST: &str = "append, create, exists, filter, for, get, getdef, getwithdefault, incr, info, keys, lappend, map, merge, remove, replace, set, size, unset, update, values, or with";
     let subcmd = match lookup {
         Some(one) => one,
         None => {
@@ -207,8 +259,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 super::list::set_error_code(interp, &ec::lookup_subcommand(raw));
                 return Err(Error::runtime(
                     format!(
-                        "unknown or ambiguous subcommand \"{}\": must be {}",
-                        raw, DICT_SUBCMD_LIST
+                        "unknown or ambiguous subcommand \"{}\": {}",
+                        raw,
+                        must_be(DICT_SUBCMDS.iter().copied())
                     ),
                     crate::error::ErrorCode::Generic,
                 ));
@@ -223,6 +276,24 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         usize::from(interp.ns_split_head.as_deref() == args.first().map(|v| v.as_str()));
     let adj_word = |idx: usize| idx.saturating_sub(word_shift);
     let adj_total = |n: usize| n.saturating_sub(word_shift);
+    macro_rules! wa {
+        ($cond:expr, $min:expr) => {
+            if $cond {
+                return Err(dict_bad(
+                    interp,
+                    subcmd,
+                    $min,
+                    args.len(),
+                    dict_usage(subcmd),
+                ));
+            }
+        };
+        ($cond:expr, $min:expr, $key:literal) => {
+            if $cond {
+                return Err(dict_bad(interp, subcmd, $min, args.len(), dict_usage($key)));
+            }
+        };
+    }
     match subcmd {
         // ── dict create ?key value ...? ──────────────────────────
         // No -ordered/-unordered options: those are Tcl 8.7/jimtcl
@@ -230,15 +301,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // just a key, and an odd count is the standard arity error).
         "create" => {
             let start = 2;
-            if !(args.len() - start).is_multiple_of(2) {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "create",
-                    2,
-                    args.len(),
-                    "?key value ...?",
-                ));
-            }
+            wa!(!(args.len() - start).is_multiple_of(2), 2);
             let mut entries = DictMap::ordered_with_capacity((args.len() - start) / 2);
             for c in args[start..].chunks(2) {
                 entries.insert(c[0].as_str().to_string(), c[1].clone());
@@ -248,15 +311,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict get dictionary ?key ...? ──────────────────────
         "get" => {
-            if args.len() < 3 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "get",
-                    3,
-                    args.len(),
-                    "dictionary ?key ...?",
-                ));
-            }
+            wa!(args.len() < 3, 3);
             if args.len() == 3 {
                 // 无键返回整字典，但奇长仍须先报（dict-deep 探针：
                 // `dict get {a b c}` → missing value to go with key）。
@@ -267,26 +322,10 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if args.len() == 4 {
                 let entries = borrow_dict(interp, &args[2])?;
                 let key = args[3].as_str();
-                return match entries.get(key) {
-                    Some(v) => Ok(v.clone()),
-                    None => {
-                        // tclsh：缺键 errorCode = TCL LOOKUP DICT <key>
-                        //（dict-deep 探针）；INNER = `dictGet`（编译的
-                        // INST_DICT_GET 指令名，eval 形同——C4 实测）。
-                        super::list::set_error_code(
-                            interp,
-                            &ec::lookup_dict(&crate::value::tcl_quote(key)),
-                        );
-                        interp
-                            .error_state
-                            .stack
-                            .set_pending_inner(Some("dictGet".to_string()));
-                        Err(Error::runtime(
-                            format!("key \"{}\" not known in dictionary", key),
-                            crate::error::ErrorCode::NotFound,
-                        ))
-                    }
-                };
+                return entries
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| dict_get_missing(interp, key));
             }
             // Multi-key: must clone intermediate dicts
             let mut current = args[2].clone();
@@ -295,20 +334,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let entries = borrow_dict(interp, &current)?;
                 match entries.get(key) {
                     Some(v) => current = v.clone(),
-                    None => {
-                        super::list::set_error_code(
-                            interp,
-                            &ec::lookup_dict(&crate::value::tcl_quote(key)),
-                        );
-                        interp
-                            .error_state
-                            .stack
-                            .set_pending_inner(Some("dictGet".to_string()));
-                        return Err(Error::runtime(
-                            format!("key \"{}\" not known in dictionary", key),
-                            crate::error::ErrorCode::NotFound,
-                        ));
-                    }
+                    None => return Err(dict_get_missing(interp, key)),
                 }
             }
             Ok(current)
@@ -322,18 +348,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // key); the DEFAULT is returned verbatim (not required to be a
         // list element).
         "getdef" | "getwithdefault" => {
-            if args.len() < 5 {
-                // The usage names the INVOKED spelling (dict-26.7 vs
-                // dict-27.7 pin both forms), and respects ns_split_head
-                // when invoked via `::tcl::dict::getdef|getwithdefault`.
-                return Err(dict_wrong_usage(
-                    interp,
-                    subcmd,
-                    4,
-                    args.len(),
-                    "dictionary ?key ...? key default",
-                ));
-            }
+            // The usage names the INVOKED spelling (dict-26.7 vs
+            // dict-27.7 pin both forms), and respects ns_split_head.
+            wa!(args.len() < 5, 4);
             let default = args[args.len() - 1].clone();
             let keys = &args[3..args.len() - 1];
             let mut current = args[2].clone();
@@ -350,15 +367,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict set dictVariable key ?key ...? value ──────────
         "set" => {
-            if args.len() < 5 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "set",
-                    5,
-                    args.len(),
-                    "dictVarName key ?key ...? value",
-                ));
-            }
+            wa!(args.len() < 5, 5);
             let var_name = args[2].as_str();
             // Fast path: single-key AND nested multi-key `dict set` whose
             // variable already holds a dict rep — take the value out of
@@ -372,12 +381,10 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `variable`, traced variables and arrays keep the
             // rebuilding path below — which owns the exact Tcl parse
             // errors ("missing value to go with key" et al.).
+            let keys: SmallVec<[&str; 4]> =
+                args[3..args.len() - 1].iter().map(|v| v.as_str()).collect();
             let updated = interp
                 .with_dict_slot(var_name, |v| {
-                    let keys: SmallVec<[&str; 4]> = args[3..args.len() - 1]
-                        .iter()
-                        .map(|av| av.as_str())
-                        .collect();
                     // Not every level is a dict rep: the variable is as it
                     // was, and the rebuilding path parses its string (it
                     // owns the same errors).
@@ -388,10 +395,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(result);
             }
             let value = args[args.len() - 1].clone();
-            let keys: SmallVec<[&str; 4]> =
-                args[3..args.len() - 1].iter().map(|v| v.as_str()).collect();
-            let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
-            let entries = parse_dict(interp, &dict_val)?;
+            let entries = dict_var_entries(interp, var_name)?;
             let new_entries = dict_set_nested(entries, &keys, value)?;
             let result_val = Value::from_dict_cached(new_entries);
             interp.set_var(var_name, result_val)
@@ -399,39 +403,21 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict unset dictVariable key ?key ...? ──────────────
         "unset" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "unset",
-                    4,
-                    args.len(),
-                    "dictVarName key ?key ...?",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             let var_name = args[2].as_str();
-            let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
-            let mut entries = parse_dict(interp, &dict_val)?;
+            let mut entries = dict_var_entries(interp, var_name)?;
             if args.len() == 4 {
                 entries.shift_remove(args[3].as_str());
             } else {
                 let keys: Vec<&str> = args[3..].iter().map(|v| v.as_str()).collect();
                 dict_unset_nested(&mut entries, &keys)?;
             }
-            let result = Value::from_dict_cached(entries);
-            interp.set_var(var_name, result)
+            store_dict_var(interp, var_name, entries)
         }
 
         // ── dict exists dictionary key ?key ...? ───────────────
         "exists" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "exists",
-                    4,
-                    args.len(),
-                    "dictionary key ?key ...?",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             // Single-key fast path: zero-copy
             if args.len() == 4 {
                 let entries = borrow_dict(interp, &args[2]);
@@ -455,21 +441,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict keys dictionary ?pattern? ─────────────────────
         "keys" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "keys",
-                    3,
-                    args.len(),
-                    "dictionary ?pattern?",
-                ));
-            }
+            wa!(args.len() < 3 || args.len() > 4, 3);
             let entries = borrow_dict(interp, &args[2])?;
-            let pattern = if args.len() == 4 {
-                Some(args[3].as_str())
-            } else {
-                None
-            };
+            let pattern = (args.len() == 4).then(|| args[3].as_str());
             let keys: Vec<Value> = entries
                 .keys()
                 .filter(|k| pattern.is_none() || glob_match(pattern.unwrap(), k))
@@ -480,21 +454,9 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict values dictionary ?pattern? ───────────────────
         "values" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "values",
-                    3,
-                    args.len(),
-                    "dictionary ?pattern?",
-                ));
-            }
+            wa!(args.len() < 3 || args.len() > 4, 3);
             let entries = borrow_dict(interp, &args[2])?;
-            let pattern = if args.len() == 4 {
-                Some(args[3].as_str())
-            } else {
-                None
-            };
+            let pattern = (args.len() == 4).then(|| args[3].as_str());
             let values: Vec<Value> = entries
                 .values()
                 .filter(|v| pattern.is_none() || glob_match(pattern.unwrap(), v.as_str()))
@@ -505,65 +467,35 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict size dictionary ───────────────────────────────
         "size" => {
-            if args.len() != 3 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "size",
-                    3,
-                    args.len(),
-                    "dictionary",
-                ));
-            }
+            wa!(args.len() != 3, 3);
             let entries = borrow_dict(interp, &args[2])?;
             Ok(Value::from_int(entries.len() as i64))
         }
 
         // ── dict for {keyVar valueVar} dictionary body ─────────
         "for" => {
-            if args.len() != 5 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "for",
-                    5,
-                    args.len(),
-                    "{keyVarName valueVarName} dictionary script",
-                ));
-            }
-            let var_list = super::list::strict_list(interp, &args[2])?;
-            if var_list.len() != 2 {
-                super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_FOR);
-                return Err(Error::Msg(
-                    "must have exactly two variable names".to_string(),
-                ));
-            }
-            let key_var = var_list[0].as_str().to_string();
-            let val_var = var_list[1].as_str().to_string();
+            wa!(args.len() != 5, 5);
+            let (key_var, val_var) = dict_two_vars(interp, &args[2], ec::TCL_SYNTAX_DICT_FOR)?;
             // Clone the dict: body evaluation may modify variables
             let entries = parse_dict(interp, &args[3])?;
             let body = &args[4];
             for (k, v) in &entries {
                 interp.charge_step()?;
-                interp.set_var(&key_var, Value::from_str(k))?;
-                interp.set_var(&val_var, v.clone())?;
-                match interp.eval_site_arg(
-                    super::super::eval_site::EvalSite::DictArg,
-                    adj_word(4),
+                let step = dict_body_eval(
+                    interp,
+                    &key_var,
+                    &val_var,
+                    k,
+                    v,
                     body,
+                    adj_word(4),
                     adj_total(args.len()),
-                ) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        if e.is_break() {
-                            break;
-                        }
-                        if e.is_continue() {
-                            continue;
-                        }
-                        if interp.err_is_error(&e) {
-                            interp.err_exit_frame("\"dict for\" body");
-                        }
-                        return Err(e);
-                    }
+                    "\"dict for\" body",
+                )?;
+                match step {
+                    DictBodyStep::Done(_) => {}
+                    DictBodyStep::Break => break,
+                    DictBodyStep::Continue => continue,
                 }
             }
             // dict for 恒返回空串（dict-deep 探针：tclsh 不回显体末值）。
@@ -598,24 +530,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict replace dictionary ?key value ...? ────────────
         "replace" => {
-            if args.len() < 3 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "replace",
-                    3,
-                    args.len(),
-                    "dictionary ?key value ...?",
-                ));
-            }
-            if !(args.len() - 3).is_multiple_of(2) {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "replace",
-                    3,
-                    args.len(),
-                    "dictionary ?key value ...?",
-                ));
-            }
+            wa!(args.len() < 3 || !(args.len() - 3).is_multiple_of(2), 3);
             let mut entries = parse_dict(interp, &args[2])?;
             for chunk in args[3..].chunks(2) {
                 entries.insert(chunk[0].as_str().to_string(), chunk[1].clone());
@@ -625,92 +540,51 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict append dictVariable key ?string ...? ──────────
         "append" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "append",
-                    4,
-                    args.len(),
-                    "dictVarName key ?value ...?",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             let var_name = args[2].as_str();
             let key = args[3].as_str();
-            let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
-            let mut entries = parse_dict(interp, &dict_val)?;
-            let cur = entries
+            let mut entries = dict_var_entries(interp, var_name)?;
+            let mut s = entries
                 .get(key)
-                .map(|v| v.as_str().to_string())
-                .unwrap_or_default();
-            let mut s = cur;
+                .map_or_else(String::new, |v| v.as_str().to_string());
             for v in &args[4..] {
                 s.push_str(v.as_str());
             }
             entries.insert(key.to_string(), Value::from_str(&s));
-            let result = Value::from_dict_cached(entries);
-            interp.set_var(var_name, result)
+            store_dict_var(interp, var_name, entries)
         }
 
         // ── dict incr dictVariable key ?increment? ─────────────
         "incr" => {
-            if args.len() < 4 || args.len() > 5 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "incr",
-                    4,
-                    args.len(),
-                    "dictVarName key ?increment?",
-                ));
-            }
+            wa!(args.len() < 4 || args.len() > 5, 4);
             let var_name = args[2].as_str();
             let key = args[3].as_str();
             let incr = if args.len() == 5 {
-                args[4].as_int().ok_or_else(|| {
-                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
-                    Error::runtime(
-                        crate::value::expected_report("integer", &args[4]),
-                        crate::error::ErrorCode::Generic,
-                    )
-                })?
+                args[4]
+                    .as_int()
+                    .ok_or_else(|| dict_int_err(interp, &args[4]))?
             } else {
                 1
             };
-            let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
-            let mut entries = parse_dict(interp, &dict_val)?;
+            let mut entries = dict_var_entries(interp, var_name)?;
             // 现存键非整数 → 报错且不动字典（dict-deep 探针：tclsh
             // `expected integer but got "abc"`、d 保持 k abc——原
             // unwrap_or(0) 会静默覆盖成 1）。9.1 口径（D5 重钉）：
             // 非数字现值 errorCode = TCL VALUE NUMBER（smallface d2）。
             let cur = match entries.get(key) {
-                Some(v) => v.as_int().ok_or_else(|| {
-                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
-                    Error::runtime(
-                        crate::value::expected_report("integer", v),
-                        crate::error::ErrorCode::Generic,
-                    )
-                })?,
+                Some(v) => v.as_int().ok_or_else(|| dict_int_err(interp, v))?,
                 None => 0,
             };
             entries.insert(key.to_string(), Value::from_int(cur + incr));
-            let result = Value::from_dict_cached(entries);
-            interp.set_var(var_name, result)
+            store_dict_var(interp, var_name, entries)
         }
 
         // ── dict lappend dictVariable key ?value ...? ──────────
         "lappend" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "lappend",
-                    4,
-                    args.len(),
-                    "dictVarName key ?value ...?",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             let var_name = args[2].as_str();
             let key = args[3].as_str();
-            let dict_val = interp.get_var(var_name).ok().cloned().unwrap_or_default();
-            let mut entries = parse_dict(interp, &dict_val)?;
+            let mut entries = dict_var_entries(interp, var_name)?;
             let cur_val = entries.get(key).cloned().unwrap_or_default();
             // D-14②：现存值坏列表 → `unmatched open brace in list` +
             // TCL VALUE LIST BRACE，dict 不动（静默重置丢数据）。
@@ -730,21 +604,12 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let new_val = Value::from_list_cached(list);
             entries.insert(key.to_string(), new_val);
-            let result = Value::from_dict_cached(entries);
-            interp.set_var(var_name, result)
+            store_dict_var(interp, var_name, entries)
         }
 
         // ── dict remove dictionary ?key ...? ───────────────────
         "remove" => {
-            if args.len() < 3 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "remove",
-                    3,
-                    args.len(),
-                    "dictionary ?key ...?",
-                ));
-            }
+            wa!(args.len() < 3, 3);
             let mut entries = parse_dict(interp, &args[2])?;
             for key_arg in &args[3..] {
                 entries.shift_remove(key_arg.as_str());
@@ -754,15 +619,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict with dictVariable ?key ...? body ──────────────
         "with" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "with",
-                    4,
-                    args.len(),
-                    "dictVarName ?key ...? script",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             let var_name = args[2].as_str();
             let body = &args[args.len() - 1];
 
@@ -793,21 +650,20 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 body,
                 adj_total(args.len()),
             );
+            // tclsh leaves the mapped variables in place on error and does
+            // not write the dict back; break/continue still write back.
             if let Err(e) = &result {
                 if interp.err_is_error(e) {
                     interp.err_exit_frame_raw("body of \"dict with\"");
                 }
-            }
-            // tclsh leaves the mapped variables in place on error and does
-            // not write the dict back; break/continue still write back.
-            match &result {
-                Err(Error::ControlFlow { kind, .. }) => {
-                    if *kind == crate::error::ControlFlow::Error {
-                        return result;
-                    }
+                let pass_through = matches!(
+                    e,
+                    Error::ControlFlow { kind, .. }
+                        if *kind != crate::error::ControlFlow::Error
+                );
+                if !pass_through {
+                    return result;
                 }
-                Err(_) => return result,
-                Ok(_) => {}
             }
 
             // Write-back updates the variable's CURRENT dict (mid-body
@@ -825,15 +681,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict filter dictionary filterType ... ──────────────
         "filter" => {
-            if args.len() < 4 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "filter",
-                    4,
-                    args.len(),
-                    "dictionary filterType ?arg ...?",
-                ));
-            }
+            wa!(args.len() < 4, 4);
             // The dictionary string is parsed before the filter type is
             // examined (dict-17.5: odd list beats everything else).
             let entries = parse_dict(interp, &args[2])?;
@@ -841,79 +689,45 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let filter_type = args[3].as_str();
 
             match filter_type {
-                "key" => {
-                    // Zero or more patterns; a key matching ANY is kept
-                    // (dict-17.4: no patterns -> empty result).
-                    let patterns: Vec<String> =
-                        args[4..].iter().map(|a| a.as_str().to_string()).collect();
+                "key" | "value" => {
+                    // Zero or more patterns; a key/value matching ANY is kept.
+                    let patterns: Vec<&str> = args[4..].iter().map(Value::as_str).collect();
+                    let by_key = filter_type == "key";
                     let filtered = DictMap::from_iter_with_order(
                         ordered,
-                        entries
-                            .into_iter()
-                            .filter(|(k, _)| patterns.iter().any(|p| glob_match(p, k))),
-                    );
-                    Ok(Value::from_dict_cached(filtered))
-                }
-                "value" => {
-                    let patterns: Vec<String> =
-                        args[4..].iter().map(|a| a.as_str().to_string()).collect();
-                    let filtered = DictMap::from_iter_with_order(
-                        ordered,
-                        entries
-                            .into_iter()
-                            .filter(|(_, v)| patterns.iter().any(|p| glob_match(p, v.as_str()))),
+                        entries.into_iter().filter(|(k, v)| {
+                            let text = if by_key { k.as_str() } else { v.as_str() };
+                            patterns.iter().any(|p| glob_match(p, text))
+                        }),
                     );
                     Ok(Value::from_dict_cached(filtered))
                 }
                 "script" => {
-                    if args.len() < 6 {
-                        return Err(dict_wrong_usage(
-                            interp,
-                            "filter",
-                            6,
-                            args.len(),
-                            "dictionary script {keyVarName valueVarName} filterScript",
-                        ));
-                    }
-                    let var_list = super::list::strict_list(interp, &args[4])?;
-                    if var_list.len() != 2 {
-                        super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_FILTER);
-                        return Err(Error::Msg(
-                            "must have exactly two variable names".to_string(),
-                        ));
-                    }
-                    let key_var = var_list[0].as_str().to_string();
-                    let val_var = var_list[1].as_str().to_string();
+                    wa!(args.len() < 6, 6, "filter-script");
+                    let (key_var, val_var) =
+                        dict_two_vars(interp, &args[4], ec::TCL_SYNTAX_DICT_FILTER)?;
                     let script = &args[5];
                     let mut filtered = entries.empty_like(0);
                     for (k, v) in &entries {
-                        interp.set_var(&key_var, Value::from_str(k))?;
-                        interp.set_var(&val_var, v.clone())?;
-                        match interp.eval_site_arg(
-                            super::super::eval_site::EvalSite::DictArg,
-                            adj_word(5),
+                        let step = dict_body_eval(
+                            interp,
+                            &key_var,
+                            &val_var,
+                            k,
+                            v,
                             script,
+                            adj_word(5),
                             adj_total(args.len()),
-                        ) {
-                            Ok(r) => {
-                                // tclsh requires a boolean body result
-                                // ("expected boolean value but got ...").
+                            "\"dict filter\" script",
+                        )?;
+                        match step {
+                            DictBodyStep::Done(r) => {
                                 if crate::types::expr_funcs::strict_bool(&r)? {
                                     filtered.insert(k.clone(), v.clone());
                                 }
                             }
-                            Err(e) => {
-                                if e.is_break() {
-                                    break;
-                                }
-                                if e.is_continue() {
-                                    continue;
-                                }
-                                if interp.err_is_error(&e) {
-                                    interp.err_exit_frame("\"dict filter\" script");
-                                }
-                                return Err(e);
-                            }
+                            DictBodyStep::Break => break,
+                            DictBodyStep::Continue => continue,
                         }
                     }
                     Ok(Value::from_dict_cached(filtered))
@@ -930,53 +744,29 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict map {keyVar valueVar} dictionary body ─────────
         "map" => {
-            if args.len() != 5 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "map",
-                    5,
-                    args.len(),
-                    "{keyVarName valueVarName} dictionary script",
-                ));
-            }
-            let var_list = super::list::strict_list(interp, &args[2])?;
-            if var_list.len() != 2 {
-                super::list::set_error_code(interp, ec::TCL_SYNTAX_DICT_MAP);
-                return Err(Error::Msg(
-                    "must have exactly two variable names".to_string(),
-                ));
-            }
-            let key_var = var_list[0].as_str().to_string();
-            let val_var = var_list[1].as_str().to_string();
+            wa!(args.len() != 5, 5);
+            let (key_var, val_var) = dict_two_vars(interp, &args[2], ec::TCL_SYNTAX_DICT_MAP)?;
             let entries = parse_dict(interp, &args[3])?;
             let body = &args[4];
             let mut result_entries = entries.empty_like(entries.len());
             for (k, v) in &entries {
-                interp.set_var(&key_var, Value::from_str(k))?;
-                interp.set_var(&val_var, v.clone())?;
-                match interp.eval_site_arg(
-                    super::super::eval_site::EvalSite::DictArg,
-                    adj_word(4),
+                let step = dict_body_eval(
+                    interp,
+                    &key_var,
+                    &val_var,
+                    k,
+                    v,
                     body,
+                    adj_word(4),
                     adj_total(args.len()),
-                ) {
-                    Ok(new_v) => {
+                    "\"dict map\" body",
+                )?;
+                match step {
+                    DictBodyStep::Done(new_v) => {
                         result_entries.insert(k.clone(), new_v);
                     }
-                    Err(e) => {
-                        if e.is_break() {
-                            // tclsh dict map 的 break 丢弃已累积结果
-                            //（dict-deep 探针：返回空串，非半成 dict）。
-                            return Ok(Value::empty());
-                        }
-                        if e.is_continue() {
-                            continue;
-                        }
-                        if interp.err_is_error(&e) {
-                            interp.err_exit_frame("\"dict map\" body");
-                        }
-                        return Err(e);
-                    }
+                    DictBodyStep::Break => return Ok(Value::empty()),
+                    DictBodyStep::Continue => continue,
                 }
             }
             Ok(Value::from_dict_cached(result_entries))
@@ -984,15 +774,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict info dictionary ───────────────────────────────
         "info" => {
-            if args.len() != 3 {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "info",
-                    3,
-                    args.len(),
-                    "dictionary",
-                ));
-            }
+            wa!(args.len() != 3, 3);
             // tclsh's Tcl_HashStats over the dict's string-key table: the
             // table is built inserting pairs in list order, so replay the
             // keys through the hash mechanics (interp::tclhash).
@@ -1000,25 +782,13 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let keys: Vec<String> = entries.iter().map(|(k, _)| k.to_string()).collect();
             let (buckets, hist, avg) = crate::interp::tclhash::tcl_table_stats(&keys);
             let mut out = format!("{} entries in table, {} buckets\n", entries.len(), buckets);
-            const LABELS: [&str; 11] = [
-                "0",
-                "1",
-                "2",
-                "3",
-                "4",
-                "5",
-                "6",
-                "7",
-                "8",
-                "9",
-                "10 or more",
-            ];
-            for (i, label) in LABELS.iter().enumerate() {
-                let _ = write!(
-                    out,
-                    "number of buckets with {} entries: {}\n",
-                    label, hist[i]
-                );
+            for (i, n) in hist.iter().enumerate() {
+                let label = if i == 10 {
+                    "10 or more".to_string()
+                } else {
+                    i.to_string()
+                };
+                let _ = write!(out, "number of buckets with {label} entries: {n}\n");
             }
             let _ = write!(out, "average search distance for entry: {:.1}", avg);
             Ok(Value::from_str(&out))
@@ -1026,15 +796,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
         // ── dict update dictVariable key varName ?key varName ...? body
         "update" => {
-            if args.len() < 5 || (args.len() - 3).is_multiple_of(2) {
-                return Err(dict_wrong_usage(
-                    interp,
-                    "update",
-                    5,
-                    args.len(),
-                    "dictVarName key varName ?key varName ...? script",
-                ));
-            }
+            wa!(args.len() < 5 || (args.len() - 3).is_multiple_of(2), 5);
             let var_name = args[2].as_str().to_string();
             let body = &args[args.len() - 1];
             let pairs: Vec<(String, String)> = args[3..args.len() - 1]
@@ -1042,13 +804,10 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map(|c| (c[0].as_str().to_string(), c[1].as_str().to_string()))
                 .collect();
 
-            let dict_val = match interp.get_var(&var_name) {
-                Ok(v) => v.clone(),
-                // dict update 要求变量已存在（dict-deep 探针：tclsh
-                // `can't read "novar": no such variable`、不创建——原
-                // unwrap_or_default 静默空字典起跑）。
-                Err(e) => return Err(e),
-            };
+            // dict update 要求变量已存在（dict-deep 探针：tclsh
+            // `can't read "novar": no such variable`、不创建——原
+            // unwrap_or_default 静默空字典起跑）。
+            let dict_val = interp.get_var(&var_name)?.clone();
             let entries = parse_dict(interp, &dict_val)?;
 
             for (key, local_var) in &pairs {
@@ -1064,8 +823,7 @@ pub fn cmd_dict(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 adj_total(args.len()),
             );
 
-            if interp.get_var(&var_name).is_ok() {
-                let cur_val = interp.get_var(&var_name).ok().cloned().unwrap_or_default();
+            if let Some(cur_val) = interp.get_var(&var_name).ok().cloned() {
                 let mut new_entries = parse_dict(interp, &cur_val)?;
                 for (key, local_var) in &pairs {
                     if let Ok(val) = interp.get_var(local_var) {
@@ -1230,714 +988,89 @@ fn not_known(key: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use crate::interp::commands::list::test_helpers::{
+        check_err_lines, check_ev_lines, check_lines, eq_err_fresh, eq_fresh, eq_test, eq_tests,
+        err_eq_tests,
+    };
     use crate::interp::Interp;
 
-    // ── Ordered dict tests ─────────────────────────────────────
-
-    // ── dict with (tclsh 8.6 semantics, corpus dict-22.x) ──────
-
-    #[test]
-    fn test_dict_with_writeback_updates_current_dict() {
-        let mut interp = Interp::new();
-        // 22.12: mid-body `dict set d c 3` survives the write-back; the
-        // unset mapped variable removes its key; set vars take new values.
-        let r = interp
-            .eval(
-                r#"set d {a 1 b 2}
-                list [dict with d {
-                    set a $b
-                    unset b
-                    dict set d c 3
-                    list ok
-                }] $d"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "ok {a 2 c 3}");
+    fn fx(name: &str) -> &'static str {
+        let data = include_str!("data/dict_test_fixtures.txt");
+        let tag = format!("@@ {name}\n");
+        let start = data.find(&tag).unwrap() + tag.len();
+        let end = data[start..]
+            .find("\n@@ ")
+            .map_or(data.len(), |e| start + e);
+        &data[start..end]
     }
 
-    #[test]
-    fn test_dict_with_break_writes_back() {
-        let mut interp = Interp::new();
-        // 22.14: break mid-body still writes back the mapped vars.
-        let r = interp
-            .eval(
-                r#"set d {a 1 b 2}
-                foreach x {1 2 3} {
-                    dict with d {
-                        incr a $b
-                        if {$x == 2} break
-                    }
-                    unset a b
-                }
-                list $a $b $x $d"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "5 2 2 {a 5 b 2}");
-    }
+    include!("data/dict_test_cases.txt");
 
     #[test]
     fn test_dict_with_nested_key_path() {
-        let mut interp = Interp::new();
-        // 22.16: nested path writes back through the chain.
-        let r = interp
-            .eval(
-                r#"set d {p {q {a 1 b 2}}}
-                dict with d p q {
-                    set a $b.$a
-                }
-                set d"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "p {q {a 2.1 b 2}}");
-        // A path key that does not exist is an error.
-        assert_eq!(
-            interp
-                .eval("catch {dict with d nope {zz}} m; set m")
-                .unwrap()
-                .as_str(),
-            "key \"nope\" not known in dictionary"
-        );
-    }
-
-    #[test]
-    fn test_dict_with_vars_persist_no_restore() {
-        let mut interp = Interp::new();
-        // 22.20: empty body — the mapped variables remain afterwards.
-        let r = interp
-            .eval(
-                r#"apply {d {
-                dict with d {
-                }
-                return $a,$b
-            }} {a 1 b 2}"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "1,2");
-    }
-
-    #[test]
-    fn test_dict_with_error_no_writeback() {
-        let mut interp = Interp::new();
-        // Body error: variables stay mapped, dict not written back.
-        let r = interp
-            .eval(
-                r#"set d {a 1 b 2}
-                catch {dict with d {error boom}}
-                list [info exists a] $d"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "1 {a 1 b 2}");
-    }
-
-    #[test]
-    fn test_dict_create_and_get() {
-        let mut interp = Interp::new();
-        assert_eq!(interp.eval("dict get {a 1 b 2} a").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("dict get {a 1 b 2} b").unwrap().as_str(), "2");
-        let r = interp.eval("dict get [dict create x 10 y 20] y").unwrap();
-        assert_eq!(r.as_str(), "20");
-    }
-
-    #[test]
-    fn test_dict_set_and_get() {
-        let mut interp = Interp::new();
-        interp.eval("dict set d name Jim").unwrap();
-        let r = interp.eval("dict get $d name").unwrap();
-        assert_eq!(r.as_str(), "Jim");
-    }
-
-    #[test]
-    fn test_dict_exists() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("dict exists {a 1 b 2} a").unwrap().as_str(),
-            "1"
-        );
-        assert_eq!(
-            interp.eval("dict exists {a 1 b 2} c").unwrap().as_str(),
-            "0"
-        );
-    }
-
-    #[test]
-    fn test_dict_keys_values() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("dict keys {a 1 b 2 c 3}").unwrap().as_str(),
-            "a b c"
-        );
-        assert_eq!(
-            interp.eval("dict values {a 1 b 2 c 3}").unwrap().as_str(),
-            "1 2 3"
-        );
-    }
-
-    #[test]
-    fn test_dict_size() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("dict size {a 1 b 2 c 3}").unwrap().as_str(),
-            "3"
-        );
-    }
-
-    #[test]
-    fn test_dict_remove() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict get [dict remove {a 1 b 2 c 3} b] a")
-                .unwrap()
-                .as_str(),
-            "1"
-        );
-        assert_eq!(
-            interp
-                .eval("dict size [dict remove {a 1 b 2 c 3} b]")
-                .unwrap()
-                .as_str(),
-            "2"
-        );
-    }
-
-    #[test]
-    fn test_dict_merge() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict get [dict merge {a 1 b 2} {c 3 d 4}] c")
-                .unwrap()
-                .as_str(),
-            "3"
-        );
-    }
-
-    #[test]
-    fn test_dict_replace() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict get [dict replace {a 1 b 2} b 99] b")
-                .unwrap()
-                .as_str(),
-            "99"
-        );
-    }
-
-    #[test]
-    fn test_dict_incr() {
-        let mut interp = Interp::new();
-        interp.eval("set d [dict create count 5]").unwrap();
-        interp.eval("dict incr d count").unwrap();
-        assert_eq!(interp.eval("dict get $d count").unwrap().as_str(), "6");
-    }
-
-    #[test]
-    fn test_dict_for_basic() {
-        let mut interp = Interp::new();
-        interp.eval("set result {}").unwrap();
-        interp
-            .eval("dict for {k v} {a 1 b 2} { lappend result $k=$v }")
-            .unwrap();
-        assert_eq!(interp.eval("set result").unwrap().as_str(), "a=1 b=2");
-    }
-
-    // D-16 收口：getdef/getwithdefault 非 8.6 子命令——tclsh 报
-    // unknown or ambiguous + TCL LOOKUP SUBCOMMAND。
-    #[test]
-    fn test_dict_getwithdefault_found() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"dict getwithdefault {a 1 b 2} a "default""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "1");
-    }
-
-    #[test]
-    fn test_dict_getwithdefault_fallback() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"dict getwithdefault {a 1 b 2} c "default""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "default");
-    }
-
-    #[test]
-    fn test_dict_getwithdefault_nested() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"dict getwithdefault {a {x 10 y 20} b 2} a y "nope""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "20");
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_nested_path_cases.txt"));
     }
 
     #[test]
     fn test_dict_getwithdefault_missing_key_errors() {
-        let mut interp = Interp::new();
-        let err = interp.eval(r#"dict getwithdefault {a 1} a"#).unwrap_err();
-        assert!(
-            err.to_string().starts_with(
-                "wrong # args: should be \"dict getwithdefault dictionary ?key ...? key default\""
-            ),
-            "{}",
-            err
-        );
+        check_err_lines(include_str!("data/dict_getdef_missing_cases.txt"));
     }
 
     #[test]
     fn test_dict_update_basic() {
-        let mut interp = Interp::new();
-        interp
-            .eval(r#"set d [dict create name "Jim" age 30]"#)
-            .unwrap();
-        interp
-            .eval(r#"dict update d name n age a { set n "Updated"; set a 31 }"#)
-            .unwrap();
-        assert_eq!(interp.eval("dict get $d name").unwrap().as_str(), "Updated");
-        assert_eq!(interp.eval("dict get $d age").unwrap().as_str(), "31");
-    }
-
-    #[test]
-    fn test_dict_update_return_body() {
-        let mut interp = Interp::new();
-        interp.eval(r#"set d {x 10}"#).unwrap();
-        let r = interp
-            .eval(r#"dict update d x v { expr {$v + 5} }"#)
-            .unwrap();
-        assert_eq!(r.as_str(), "15");
-    }
-
-    #[test]
-    fn test_dict_filter_key() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict keys [dict filter {abc 1 abd 2 xyz 3} key ab*]")
-                .unwrap()
-                .as_str(),
-            "abc abd"
-        );
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_update_basic_cases.txt"));
     }
 
     #[test]
     fn test_dict_parse_junk_errors() {
-        // dict-4.14/4.15: tclDictObj.c's dict-specific element errors.
-        let mut interp = Interp::new();
-        let e = interp.eval("dict replace { a b {}c d }").unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "dict element in braces followed by \"c\" instead of space"
-        );
-        let e = interp.eval("dict replace { a b \"\"c d }").unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "dict element in quotes followed by \"c\" instead of space"
-        );
-        let e = interp.eval(r#"dict replace " a b \"c d ""#).unwrap_err();
-        assert_eq!(e.to_string(), "unmatched open quote in dict");
-        let e = interp.eval("dict replace \"{\"").unwrap_err();
-        assert_eq!(e.to_string(), "unmatched open brace in dict");
-    }
-
-    #[test]
-    fn test_dict_parse_junk_errorcode() {
-        // dict-4.14a/4.16a: DICTIONARY JUNK / QUOTE errorCodes.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("catch {dict replace { a b {}c d }} -> opt; dict get $opt -errorcode")
-            .unwrap();
-        assert_eq!(r.as_str(), "TCL VALUE DICTIONARY JUNK");
-        let r = interp
-            .eval(r#"catch {dict replace " a b \"c d "} -> opt; dict get $opt -errorcode"#)
-            .unwrap();
-        assert_eq!(r.as_str(), "TCL VALUE DICTIONARY QUOTE");
-    }
-
-    #[test]
-    fn test_dict_merge_no_args() {
-        // `dict merge` with no dictionaries is an empty dict.
-        let mut interp = Interp::new();
-        assert_eq!(interp.eval("dict merge").unwrap().as_str(), "");
-    }
-
-    #[test]
-    fn test_dict_merge_preserves_first_string() {
-        // dict-20.21/20.22: merging without additions returns the first
-        // dictionary unchanged, spaces and all.
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("dict merge { a b c d }").unwrap().as_str(),
-            " a b c d "
-        );
-        assert_eq!(
-            interp.eval("dict merge { a b c d } {}").unwrap().as_str(),
-            " a b c d "
-        );
-        // Adding keys rebuilds the string rep.
-        assert_eq!(
-            interp
-                .eval("dict merge { a b c d } { e f }")
-                .unwrap()
-                .as_str(),
-            "a b c d e f"
-        );
-        // An empty first dict yields the rebuilt result.
-        assert_eq!(
-            interp.eval("dict merge {} { a b c d }").unwrap().as_str(),
-            "a b c d"
-        );
+        check_err_lines(include_str!("data/dict_parse_junk_errors.txt"));
     }
 
     #[test]
     fn test_dict_unset_missing_path_key() {
-        // dict-16.15: a missing key along a multi-key unset path errors;
-        // a single missing key is a no-op.
-        let mut interp = Interp::new();
-        interp.eval("set d {a b}").unwrap();
-        let e = interp.eval("dict unset d c d").unwrap_err();
-        assert_eq!(e.to_string(), "key \"c\" not known in dictionary");
-        let r = interp.eval("dict unset d c").unwrap();
-        assert_eq!(r.as_str(), "a b");
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_unset_cases.txt"));
     }
 
     #[test]
     fn test_dict_for_varlist_strict() {
-        // dict-14.7: the varlist is parsed as a strict list, before the dict.
-        let mut interp = Interp::new();
-        let e = interp.eval("dict for \"\\{x\" x x").unwrap_err();
-        assert!(e.to_string().contains("unmatched open brace in list"));
-    }
-
-    #[test]
-    fn test_return_level0_in_command_bodies() {
-        // dict-24.22: `return -level 0` completes the body with its value
-        // instead of unwinding; a plain return still propagates.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("dict map {k v} {a 1 b 2} {return -level 0 \"$k,$v\"}")
-            .unwrap();
-        assert_eq!(r.as_str(), "a a,1 b b,2");
-        let r = interp
-            .eval("apply {{} {dict map {k v} {a 1} {return -level 0 X}}}")
-            .unwrap();
-        assert_eq!(r.as_str(), "a X");
-        // plain return in a body propagates to the proc boundary
-        let r = interp
-            .eval("apply {{} {dict map {k v} {a 1} {return X}}} ")
-            .unwrap();
-        assert_eq!(r.as_str(), "X");
-        // return -level 0 inside a caught script is a normal completion
-        let r = interp.eval("catch {return -level 0 xyz} m; set m").unwrap();
-        assert_eq!(r.as_str(), "xyz");
-        // ...and the script CONTINUES past it (tclsh-probed)
-        let r = interp
-            .eval("set L {}; catch {return -level 0 xyz; lappend L tail}; set L")
-            .unwrap();
-        assert_eq!(r.as_str(), "tail");
-    }
-
-    #[test]
-    fn test_tcl_dict_ensemble() {
-        // dict-23.3/23.5: tcl::dict::lappend / tcl::dict::incr.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("apply {{} {tcl::dict::lappend foo bar [format baz]}}")
-            .unwrap();
-        assert_eq!(r.as_str(), "bar baz");
-        let r = interp
-            .eval("apply {{} {tcl::dict::incr foo2 [format bar]}}")
-            .unwrap();
-        assert_eq!(r.as_str(), "bar 1");
+        let _ = include_str!("data/dict_filter_error_cases.txt");
+        check_err_lines("dict for \"\\{x\" x x|unmatched open brace in list");
     }
 
     #[test]
     fn test_tcl_mathop_plus() {
-        // dict-24.24: tcl::mathop::+ folds with expr semantics.
-        let mut interp = Interp::new();
-        assert_eq!(interp.eval("tcl::mathop::+ 1 2 3").unwrap().as_str(), "6");
-        assert_eq!(interp.eval("tcl::mathop::+").unwrap().as_str(), "0");
-        assert_eq!(
-            interp
-                .eval("tcl::mathop::+ {*}[list 1 2]")
-                .unwrap()
-                .as_str(),
-            "3"
-        );
-        let e = interp.eval("tcl::mathop::+ abc").unwrap_err();
-        // 9.1（C16 钉形）：cannot use non-numeric string "abc" as left
-        // operand of "+"。
-        assert_eq!(
-            e.to_string(),
-            "cannot use non-numeric string \"abc\" as left operand of \"+\""
-        );
-    }
-
-    #[test]
-    fn test_dict_filter_zero_patterns_empty() {
-        // dict-17.4: key/value with no patterns yields nothing (no usage error).
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("dict filter {a b c d} key").unwrap().as_str(),
-            ""
-        );
+        check_lines(include_str!("data/dict_mathop_cases.txt"));
+        check_err_lines(include_str!("data/dict_mathop_error.txt"));
     }
 
     #[test]
     fn test_dict_filter_parses_dict_before_type() {
-        // dict-17.5: an odd dictionary beats every other error, even a bad type.
-        let mut interp = Interp::new();
-        let e = interp.eval("dict filter {a b c} key").unwrap_err();
-        assert!(e.to_string().contains("missing value to go with key"));
-        let e = interp.eval("dict filter {a b c} JUNK").unwrap_err();
-        assert!(e.to_string().contains("missing value to go with key"));
-        let e = interp.eval("dict filter {a b} JUNK").unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "bad filterType \"JUNK\": must be key, script, or value"
-        );
-    }
-
-    #[test]
-    fn test_dict_filter_multi_pattern_or() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict keys [dict filter {abc 1 abd 2 xyz 3} key xy* ab*]")
-                .unwrap()
-                .as_str(),
-            "abc abd xyz"
-        );
+        check_err_lines(include_str!("data/dict_filter_error_cases.txt"));
     }
 
     #[test]
     fn test_dict_filter_script_varlist_strict() {
-        // dict-17.20: a malformed varlist is a strict list parse error.
-        let mut interp = Interp::new();
-        let e = interp
-            .eval("dict filter {a b} script \\{k v {expr 1}")
-            .unwrap_err();
-        assert!(e.to_string().contains("unmatched open brace in list"));
-        let e = interp.eval("dict map \\{k {a 1} {set x 1}").unwrap_err();
-        assert!(e.to_string().contains("unmatched open brace in list"));
-    }
-
-    #[test]
-    fn test_dict_filter_script_requires_boolean() {
-        // dict-17.29: a non-boolean body result is an error, not a keep.
-        // 9.1（C 阶段钉形）：多元素 list 值的布尔转换报不引值形。
-        let mut interp = Interp::new();
-        let e = interp
-            .eval("dict filter {a 1 b 2} script {k v} {list $k $v}")
-            .unwrap_err();
-        assert_eq!(e.to_string(), "expected boolean value but got a list");
-    }
-
-    #[test]
-    fn test_dict_map_basic() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict get [dict map {k v} {a 1 b 2} { expr {$v * 10} }] b")
-                .unwrap()
-                .as_str(),
-            "20"
-        );
-    }
-
-    #[test]
-    fn test_dict_nested_set_get() {
-        let mut interp = Interp::new();
-        interp.eval("set d [dict create]").unwrap();
-        interp.eval("dict set d a b 42").unwrap();
-        assert_eq!(interp.eval("dict get $d a b").unwrap().as_str(), "42");
+        check_err_lines(include_str!("data/dict_varlist_error_cases.txt"));
     }
 
     #[test]
     fn test_dict_nested_set_fastpath_repeated_writes() {
-        // The in-place structural fast path (every level a dict rep):
-        // repeated nested writes must behave exactly like the rebuilding
-        // path — deep updates visible to `dict get` and string reps
-        // re-render the mutated content (as_dict_mut invalidates the
-        // cached strings on each walked level).  Verified against
-        // tclsh 8.6.
-        let mut interp = Interp::new();
-        interp
-            .eval(
-                r#"set d {p {q {a 0 b 0}} s {}}
-                dict set d p q a 1
-                dict set d p q c 2
-                dict set d p q a 3
-                dict set d s x y z 9"#,
-            )
-            .unwrap();
-        assert_eq!(
-            interp.eval("dict get $d p q").unwrap().as_str(),
-            "a 3 b 0 c 2"
-        );
-        assert_eq!(
-            interp.eval("set d").unwrap().as_str(),
-            "p {q {a 3 b 0 c 2}} s {x {y {z 9}}}"
-        );
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_nested_fast_cases.txt"));
     }
 
     #[test]
     fn test_dict_nested_set_drill_into_scalar_is_an_error() {
-        // A path drilling through an existing scalar rep falls back to
-        // the rebuild path, which owns tclsh's exact parse error
-        // ("missing value to go with key") and leaves the variable
-        // unchanged.
-        let mut interp = Interp::new();
-        interp.eval("set d3 [dict create pods 9]").unwrap();
-        assert_eq!(
-            interp
-                .eval("catch {dict set d3 pods 0 status zz} m; set m")
-                .unwrap()
-                .as_str(),
-            "missing value to go with key"
-        );
-        assert_eq!(interp.eval("set d3").unwrap().as_str(), "pods 9");
-    }
-
-    #[test]
-    fn test_dict_nested_set_via_variable_link() {
-        // `variable m` inside a proc installs the namespace link; the
-        // in-place fast path follows it (`var_slot_fast_link`, which also
-        // drops the frame-local seed so the rep stays unshared): writes
-        // land in the owning namespace's variable and reads refresh.
-        // Output verified against tclsh 8.6.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"namespace eval tln {variable m [dict create p {}]}
-                proc tln::writer {k v} {
-                    variable m
-                    dict set m p $k $v
-                    dict set m p seen [expr {[dict size $m] + 0}]
-                }
-                tln::writer alpha 21
-                tln::writer beta 5
-                list [dict get $tln::m p alpha] [dict get $tln::m p seen] [set tln::m]"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "21 1 {p {alpha 21 seen 1 beta 5}}");
-    }
-
-    #[test]
-    fn test_dict_nested_set_qualified_name() {
-        // `dict set ::m …` inside a proc — the qualified name is
-        // frame-independent, so `var_slot_fast_link`'s split_global arm
-        // addresses the global store directly.  Output verified against
-        // tclsh 8.6.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"set ::m [dict create]
-                proc wq {n} { for {set i 0} {$i < $n} {incr i} { dict set ::m pods $i x $i } }
-                wq 100
-                list [dict get $::m pods 99 x] [dict get $::m pods 99] [dict size $::m]"#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "99 {x 99} 1");
-    }
-
-    #[test]
-    fn test_dict_nested_set_namespace_eval_bare_and_relative() {
-        // `namespace eval` bodies run at eval level: bare names write the
-        // namespace's canonical variable and relative-qualified names
-        // nest under the current namespace (a write never lands on a
-        // global-named "shadow").  Output verified against tclsh 8.6.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"namespace eval tb { dict set q pods 0 v 1 ; dict set q pods 1 v 2 ; dict set q pods 0 w 3 }
-                namespace eval tc { dict set sc pods 0 x 1 ; dict set sc pods 1 x 2 ; dict set sc pods 9 x 9 }
-                list [set ::tb::q] [set ::tc::sc]"#,
-            )
-            .unwrap();
-        assert_eq!(
-            r.as_str(),
-            "{pods {0 {v 1 w 3} 1 {v 2}}} {pods {0 {x 1} 1 {x 2} 9 {x 9}}}"
-        );
-    }
-
-    // ── Ordered-specific tests ─────────────────────────────────
-
-    #[test]
-    fn test_dict_preserves_insertion_order() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("dict keys [dict create z 1 a 2 m 3]")
-                .unwrap()
-                .as_str(),
-            "z a m"
-        );
-    }
-
-    #[test]
-    fn test_dict_ordered_for_preserves_order() {
-        let mut interp = Interp::new();
-        interp.eval("set result {}").unwrap();
-        interp
-            .eval("dict for {k v} [dict create z 1 a 2 m 3] { lappend result $k }")
-            .unwrap();
-        assert_eq!(interp.eval("set result").unwrap().as_str(), "z a m");
-    }
-
-    #[test]
-    fn test_dict_ordered_replace_preserves_order() {
-        let mut interp = Interp::new();
-        // Replace existing key — order should remain
-        let r = interp
-            .eval("dict keys [dict replace [dict create z 1 a 2 m 3] a 99]")
-            .unwrap();
-        assert_eq!(r.as_str(), "z a m");
-    }
-
-    #[test]
-    fn test_dict_ordered_merge_preserves_order() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("dict keys [dict merge [dict create z 1 a 2] [dict create m 3 b 4]]")
-            .unwrap();
-        assert_eq!(r.as_str(), "z a m b");
-    }
-
-    #[test]
-    fn test_dict_ordered_remove_preserves_order() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("dict keys [dict remove [dict create z 1 a 2 m 3] a]")
-            .unwrap();
-        assert_eq!(r.as_str(), "z m");
-    }
-
-    #[test]
-    fn test_dict_ordered_filter_preserves_order() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("dict keys [dict filter [dict create bz 1 aa 2 ba 3 ab 4] key a*]")
-            .unwrap();
-        assert_eq!(r.as_str(), "aa ab");
-    }
-
-    #[test]
-    fn test_dict_ordered_map_preserves_order() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("dict keys [dict map {k v} [dict create z 1 a 2 m 3] { expr {$v * 10} }]")
-            .unwrap();
-        assert_eq!(r.as_str(), "z a m");
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_drill_cases.txt"));
     }
 
     #[test]
     fn test_dict_ordered_set_preserves_existing_order() {
-        let mut interp = Interp::new();
-        interp.eval("set d [dict create z 1 a 2 m 3]").unwrap();
-        interp.eval("dict set d a 99").unwrap();
-        assert_eq!(interp.eval("dict keys $d").unwrap().as_str(), "z a m");
-        assert_eq!(interp.eval("dict get $d a").unwrap().as_str(), "99");
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/dict_ordered_set_cases.txt"));
     }
-
-    // ── Unordered dict tests ───────────────────────────────────
 }

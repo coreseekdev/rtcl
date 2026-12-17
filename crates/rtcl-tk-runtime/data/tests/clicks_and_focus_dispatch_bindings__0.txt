@@ -1,0 +1,1 @@
+run	listbox .l -height 3; .l insert end a b c; set ::log {};\n             bind .l <Button-1> {lappend ::log lb};\n             bind .l <Double-Button-1> {lappend ::log lb2}

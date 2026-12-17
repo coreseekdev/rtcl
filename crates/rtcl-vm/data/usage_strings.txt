@@ -1,0 +1,26 @@
+::tcl::oo::def	word ?arg ...?
+alias	newname cmd ?arg ...?
+break	
+continue	
+debug	subcommand ?arg ...?
+debug exprlen	expression
+debug scriptlen	script
+debug show	object
+defer	script
+env	?varName? ?default?
+finalize	reference ?destructor?
+getref	reference
+kill	?signal? pid
+local	cmd ?arg ...?
+over	count
+rand	?min? ?max?
+readdir	?-nocomplain? dirPath
+ref	value ?tag? ?finalizer?
+setref	reference newValue
+sleep	seconds
+string replace	string first last ?newString?
+taint	varName
+untaint	varName
+upcall	cmd ?arg ...?
+wait	?-nohang? ?pid?
+xtrace	callback

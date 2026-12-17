@@ -453,12 +453,16 @@ pub fn compile_bundle(
     let mut fast_indices: Vec<Option<u32>> = Vec::with_capacity(lowered_members.len());
     let mut entries: Vec<CompiledEntry> = Vec::with_capacity(lowered_members.len());
     let mut used_export_names = rustc_hash::FxHashSet::default();
-    used_export_names.insert("run".to_string());
-    used_export_names.insert("proc_main".to_string());
-    used_export_names.insert("module_entry".to_string());
-    used_export_names.insert("module_fast_entry".to_string());
-    used_export_names.insert("rtcl_abi_version".to_string());
-    used_export_names.insert("rtcl_jit_warm".to_string());
+    for name in [
+        "run",
+        "proc_main",
+        "module_entry",
+        "module_fast_entry",
+        "rtcl_abi_version",
+        "rtcl_jit_warm",
+    ] {
+        used_export_names.insert(name.to_string());
+    }
 
     // 索引预分配 + 自递归直连站点检测：直连 `call <wrapper>` 需要在发射
     // 调用方 fast 体**之前**知道被调方 wrapper 的函数段下标——先按确定性
@@ -473,26 +477,21 @@ pub fn compile_bundle(
     let mut layout: Vec<(u32, u32, u32, assemble::DirectSpec)> =
         Vec::with_capacity(lowered_members.len());
     {
-        let mut next = next_func_idx;
         let mut wrap_of: Vec<u32> = vec![0; lowered_members.len()];
+        let mut idxs: Vec<(u32, u32)> = Vec::with_capacity(lowered_members.len());
+        let mut next = next_func_idx;
         for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
+            let run_idx = next;
             next += 1;
             let impl_idx = next;
-            let mut wrap_idx = 0u32;
             if *fast_ok {
+                wrap_of[mi] = impl_idx + 1;
                 next += 2;
-                wrap_idx = impl_idx + 1;
             }
-            wrap_of[mi] = wrap_idx;
+            idxs.push((run_idx, impl_idx));
         }
-        let mut next2 = next_func_idx;
         for (mi, (_m_name, _unfused, _l2, _l3, fast_ok)) in lowered_members.iter().enumerate() {
-            let run_idx = next2;
-            next2 += 1;
-            let impl_idx = next2;
-            if *fast_ok {
-                next2 += 2;
-            }
+            let (run_idx, impl_idx) = idxs[mi];
             let mut spec = assemble::DirectSpec::default();
             spec.self_entry_id = mi as i32;
             if *fast_ok {
@@ -637,18 +636,12 @@ pub fn compile_bundle(
     let ver_idx = next_func_idx;
     next_func_idx += 1;
     funcs.function(ty::RUN);
-    let mut ver_body = Function::new(vec![]);
-    ver_body.instruction(&Instruction::I32Const(abi::ABI_VERSION));
-    ver_body.instruction(&Instruction::End);
-    code_section.function(&ver_body);
+    code_section.function(&const_i32_fn(abi::ABI_VERSION));
     exports.export("rtcl_abi_version", ExportKind::Func, ver_idx);
 
     let warm_idx = next_func_idx;
     funcs.function(ty::RUN);
-    let mut warm_body = Function::new(vec![]);
-    warm_body.instruction(&Instruction::I32Const(0));
-    warm_body.instruction(&Instruction::End);
-    code_section.function(&warm_body);
+    code_section.function(&const_i32_fn(0));
     exports.export("rtcl_jit_warm", ExportKind::Func, warm_idx);
 
     // 6. Globals, Memory, and remaining Exports.
@@ -717,6 +710,14 @@ pub fn compile_bundle(
         unified,
         manifest,
     })
+}
+
+/// 常量 i32 函数体（`rtcl_abi_version` / `rtcl_jit_warm` / standalone run）。
+fn const_i32_fn(v: i32) -> Function {
+    let mut f = Function::new(vec![]);
+    f.instruction(&Instruction::I32Const(v));
+    f.instruction(&Instruction::End);
+    f
 }
 
 /// Emit `module_entry(entry_idx: i32) -> i32` as an $O(1)$ `br_table`.
@@ -813,19 +814,11 @@ fn build_manifest_text(
 ) -> String {
     let mut out = String::new();
     out.push_str("# rtcl.manifest v1\n");
-    out.push_str("unit=");
-    out.push_str(kind.as_str());
-    out.push('\n');
-    out.push_str("name=");
-    out.push_str(name);
-    out.push('\n');
+    let _ = writeln!(out, "unit={}", kind.as_str());
+    let _ = writeln!(out, "name={name}");
     let _ = writeln!(out, "abi=0x{:08x}", abi::ABI_VERSION);
-    out.push_str("has_run=");
-    out.push_str(if has_top_run { "1" } else { "0" });
-    out.push('\n');
-    out.push_str("has_fast=");
-    out.push_str(if has_fast { "1" } else { "0" });
-    out.push('\n');
+    let _ = writeln!(out, "has_run={}", u8::from(has_top_run));
+    let _ = writeln!(out, "has_fast={}", u8::from(has_fast));
     for e in entries {
         let tier = match e.cost.recommended_tier {
             ExecTier::CallWasm => "wasm",
@@ -860,6 +853,29 @@ mod tests {
         Compiler::compile_unit_locals(Rc::clone(&unit.source), &unit.commands, params)
     }
 
+    fn validate(bytes: &[u8]) {
+        let engine = wasmi::Engine::default();
+        wasmi::Module::new(&engine, bytes).expect("wasmi validates bundle wasm");
+    }
+
+    fn op_debug(bytes: &[u8]) -> Vec<(u64, String)> {
+        use wasmparser::{Parser, Payload};
+        let mut out = Vec::new();
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
+                let Ok(rd) = body.get_operators_reader() else {
+                    continue;
+                };
+                for item in rd.into_iter_with_offsets() {
+                    let Ok((op, off)) = item else { break };
+                    let text = format!("{op:?}");
+                    out.push((off, text));
+                }
+            }
+        }
+        out
+    }
+
     #[test]
     #[cfg(feature = "wasm-host")]
     fn probe_lin_direct_frame_validation() {
@@ -876,42 +892,9 @@ mod tests {
             ..EmitConfig::default()
         };
         let b = compile_fn("lin", &bc, &cfg).expect("compile fn lin");
-        let engine = wasmi::Engine::default();
-        match wasmi::Module::new(&engine, &b.bytes) {
-            Ok(_) => eprintln!("lin module validates OK"),
-            Err(e) => eprintln!("lin module VALIDATION FAIL: {e}"),
-        }
+        validate(&b.bytes);
         std::fs::write("/tmp/lin-ht.wasm", &b.bytes).expect("dump module");
-        // 指令级 dump：impl 体（code section 第 2 个 body = 函数 #28）
-        // 0xa40..0xb20 区间的操作符 + 偏移。
-        use wasmparser::{Operator, Parser, Payload};
-        let mut body_idx = -1i64;
-        for payload in Parser::new(0).parse_all(&b.bytes) {
-            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
-                body_idx += 1;
-                let rd = match body.get_operators_reader() {
-                    Ok(rd) => rd,
-                    Err(_) => continue,
-                };
-                let mut ops: Vec<(u64, String)> = Vec::new();
-                for item in rd.into_iter_with_offsets() {
-                    let (op, o) = match item {
-                        Ok(pair) => pair,
-                        Err(e) => {
-                            eprintln!("  READ ERR: {e}");
-                            break;
-                        }
-                    };
-                    ops.push((o, format!("{op:?}")));
-                    if matches!(op, Operator::End) {
-                        break;
-                    }
-                }
-                let base = ops.first().map(|x| x.0).unwrap_or(0);
-                let opn = ops.len();
-                let _ = (opn, base);
-            }
-        }
+        let _ = op_debug(&b.bytes);
         // C2d：尾调用发射 + wasmi 校验（RTCL_JIT_TAIL/jit_tail_set →
         // return_call）。
         std::env::set_var("RTCL_JIT_TAIL", "1");
@@ -929,27 +912,12 @@ mod tests {
             let l3 = &e0.l3;
             println!("=== tsum L3 ===\n{l3:?}");
         }
-        let mut found = 0usize;
-        for payload in Parser::new(0).parse_all(&b2.bytes) {
-            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
-                let rd = match body.get_operators_reader() {
-                    Ok(rd) => rd,
-                    Err(_) => continue,
-                };
-                for item in rd.into_iter_with_offsets() {
-                    let (op, _) = match item {
-                        Ok(pair) => pair,
-                        Err(_) => break,
-                    };
-                    if matches!(op, wasmparser::Operator::ReturnCall { .. }) {
-                        found += 1;
-                    }
-                }
-            }
-        }
+        let found = op_debug(&b2.bytes)
+            .iter()
+            .filter(|(_, t)| t.starts_with("ReturnCall"))
+            .count();
         assert!(found >= 1, "tail emission expected (return_call)");
-        let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b2.bytes).expect("wasmi validates tsum (return_call 尾调用)");
+        validate(&b2.bytes);
     }
 
     #[test]
@@ -999,8 +967,7 @@ mod tests {
         assert!(b.manifest.contains("name=sum_to"));
         assert_eq!(b.entries[0].cost.recommended_tier, ExecTier::CallWasm);
         // Validate via wasmi parser/validator (dev-dependency).
-        let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates fn wasm");
+        validate(&b.bytes);
     }
 
     #[test]
@@ -1023,8 +990,7 @@ mod tests {
         assert!(b.manifest.contains("unit=module"));
         assert!(b.manifest.contains("name=::math::square"));
         assert!(b.manifest.contains("name=::math::sum_sq"));
-        let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates module wasm");
+        validate(&b.bytes);
     }
 
     #[test]
@@ -1042,8 +1008,7 @@ mod tests {
         assert!(b.has_top_run);
         assert_eq!(b.entries.len(), 1);
         assert!(b.manifest.contains("unit=app"));
-        let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates app wasm");
+        validate(&b.bytes);
     }
 
     #[test]
@@ -1059,7 +1024,6 @@ mod tests {
         assert!(b.has_top_run);
         assert!(b.entries.is_empty());
         assert!(b.unified.is_none(), "无成员即无直连边 → 无统一表");
-        let engine = wasmi::Engine::default();
-        wasmi::Module::new(&engine, &b.bytes).expect("wasmi validates zero-member app wasm");
+        validate(&b.bytes);
     }
 }

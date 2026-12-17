@@ -1,0 +1,5 @@
+eq	set ::double	1
+run	.b tag bind link <Button-1> {}
+eq	.b tag bind link <Button-1>	
+# Crossing and motion bindings use the same tag ranges.
+run	set ::leave 0

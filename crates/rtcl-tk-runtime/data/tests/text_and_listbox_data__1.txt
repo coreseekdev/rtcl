@@ -1,0 +1,9 @@
+run	.ls yview moveto 1
+eq	lindex [.ls yview] 0	0.7
+# -listvariable is read at creation and written after edits.
+run	set ::items {x y}; listbox .lv -listvariable ::items
+eq	.lv size	2
+run	.lv insert end z
+eq	set ::items	x y z
+run	.lv delete 0
+eq	set ::items	y z

@@ -1,0 +1,4 @@
+run	frame .f; button .f.b -text X; pack .f -side left -expand 1
+eq	winfo children .	.f
+eq	winfo children .f	.f.b
+run	grid .f.b -row 2 -column 3 -sticky nsew

@@ -150,6 +150,9 @@ pub mod wasm_abi;
 #[allow(unsafe_code)]
 pub mod wasm_host;
 
+#[cfg(any(feature = "jit-exec", feature = "wasm-host"))]
+mod ops_shared;
+
 #[cfg(feature = "jit-exec")]
 pub mod exec;
 #[cfg(feature = "jit-exec")]

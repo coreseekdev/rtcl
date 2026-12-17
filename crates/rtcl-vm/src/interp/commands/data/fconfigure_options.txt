@@ -1,0 +1,8 @@
+-blocking
+-buffering
+-buffersize
+-encoding
+-eofchar
+-profile
+-translation
+-stat

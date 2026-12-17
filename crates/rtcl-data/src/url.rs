@@ -191,43 +191,55 @@ pub fn cmd_url_pubkey(_interp: &mut Interp, args: &[Value]) -> rtcl_core::error:
 mod tests {
     use super::*;
 
+    fn norm(s: &str) -> String {
+        normalize_url(s).unwrap()
+    }
+    fn vals(a: &[&str]) -> Vec<Value> {
+        a.iter().map(|s| Value::from_str(s)).collect()
+    }
+
     #[test]
     fn normalizes_case_www_fragment_tracking() {
-        let n = normalize_url("HTTPS://WWW.Example.com/A/B/?utm_source=x&id=2#frag").unwrap();
-        assert_eq!(n, "https://example.com/A/B?id=2");
+        assert_eq!(
+            norm("HTTPS://WWW.Example.com/A/B/?utm_source=x&id=2#frag"),
+            "https://example.com/A/B?id=2"
+        );
     }
 
     #[test]
     fn sorts_query_and_strips_trailing_slash_and_default_port() {
-        let n = normalize_url("https://example.com/path/?b=2&a=1").unwrap();
-        assert_eq!(n, "https://example.com/path?a=1&b=2");
-        let p = normalize_url("http://example.com:80/x").unwrap();
-        assert_eq!(p, "http://example.com/x");
-        let s = normalize_url("https://example.com:443/").unwrap();
-        assert_eq!(s, "https://example.com");
+        assert_eq!(
+            norm("https://example.com/path/?b=2&a=1"),
+            "https://example.com/path?a=1&b=2"
+        );
+        assert_eq!(norm("http://example.com:80/x"), "http://example.com/x");
+        assert_eq!(norm("https://example.com:443/"), "https://example.com");
     }
 
     #[test]
     fn strips_userinfo_and_adds_default_scheme() {
-        let n = normalize_url("https://user:pw@example.com/doc").unwrap();
-        assert_eq!(n, "https://example.com/doc");
-        let m = normalize_url("example.com/doc").unwrap();
-        assert_eq!(m, "https://example.com/doc");
+        assert_eq!(
+            norm("https://user:pw@example.com/doc"),
+            "https://example.com/doc"
+        );
+        assert_eq!(norm("example.com/doc"), "https://example.com/doc");
     }
 
     #[test]
     fn removes_tracking_params_only() {
-        let n = normalize_url("https://example.com/p?fbclid=zz&keep=1&gclid=yy&utm_campaign=a")
-            .unwrap();
-        assert_eq!(n, "https://example.com/p?keep=1");
+        assert_eq!(
+            norm("https://example.com/p?fbclid=zz&keep=1&gclid=yy&utm_campaign=a"),
+            "https://example.com/p?keep=1"
+        );
     }
 
     #[test]
     fn keeps_explicit_non_default_port() {
-        let n = normalize_url("https://example.com:8080/x").unwrap();
-        assert_eq!(n, "https://example.com:8080/x");
-        let s = normalize_url("https://example.com:443/x").unwrap();
-        assert_eq!(s, "https://example.com/x");
+        assert_eq!(
+            norm("https://example.com:8080/x"),
+            "https://example.com:8080/x"
+        );
+        assert_eq!(norm("https://example.com:443/x"), "https://example.com/x");
     }
 
     #[test]
@@ -235,7 +247,7 @@ mod tests {
         let k1 = derive_key("https://a2a-protocol.org/A2A/latest/specification/").unwrap();
         let k2 = derive_key("HTTPS://A2A-PROTOCOL.ORG/A2A/latest/specification#x").unwrap();
         assert_eq!(k1, k2, "规范化后同源必同 key");
-        assert_eq!(k1, "a2a-protocol-org--cf95d4df"); // M1-followups 字面钉
+        assert_eq!(k1, "a2a-protocol-org--cf95d4df");
     }
 
     #[test]
@@ -243,8 +255,7 @@ mod tests {
         let k = derive_pub_key("Some Title", "Alice", "2026-05-07");
         assert!(k.starts_with("pub--"));
         assert_eq!(k.len(), 5 + 8);
-        let k2 = derive_pub_key("T", "", "");
-        assert!(k2.starts_with("pub--"));
+        assert!(derive_pub_key("T", "", "").starts_with("pub--"));
     }
 
     #[test]
@@ -270,19 +281,19 @@ mod tests {
         let mut i = rtcl_core::interp::Interp::new();
         let n = cmd_url_normalize(
             &mut i,
-            &[
-                Value::from_str("url::normalize"),
-                Value::from_str("HTTPS://WWW.Example.com/A/B/?utm_source=x&id=2#frag"),
-            ],
+            &vals(&[
+                "url::normalize",
+                "HTTPS://WWW.Example.com/A/B/?utm_source=x&id=2#frag",
+            ]),
         )
         .unwrap();
         assert_eq!(n.as_str(), "https://example.com/A/B?id=2");
         let k = cmd_url_key(
             &mut i,
-            &[
-                Value::from_str("url::key"),
-                Value::from_str("https://a2a-protocol.org/A2A/latest/specification/"),
-            ],
+            &vals(&[
+                "url::key",
+                "https://a2a-protocol.org/A2A/latest/specification/",
+            ]),
         )
         .unwrap();
         assert_eq!(k.as_str(), "a2a-protocol-org--cf95d4df");
@@ -293,12 +304,7 @@ mod tests {
         let mut i = rtcl_core::interp::Interp::new();
         let k = cmd_url_pubkey(
             &mut i,
-            &[
-                Value::from_str("url::pubkey"),
-                Value::from_str("Some Title"),
-                Value::from_str("Alice"),
-                Value::from_str("2026-05-07"),
-            ],
+            &vals(&["url::pubkey", "Some Title", "Alice", "2026-05-07"]),
         )
         .unwrap();
         assert_eq!(
@@ -311,37 +317,14 @@ mod tests {
     #[test]
     fn cmd_url_arity_errors() {
         let mut i = rtcl_core::interp::Interp::new();
-        assert!(cmd_url_normalize(&mut i, &[Value::from_str("url::normalize")]).is_err());
-        assert!(cmd_url_key(
-            &mut i,
-            &[
-                Value::from_str("url::key"),
-                Value::from_str("https://a.com"),
-                Value::from_str("extra"),
-            ]
-        )
-        .is_err());
-        assert!(cmd_url_pubkey(
-            &mut i,
-            &[
-                Value::from_str("url::pubkey"),
-                Value::from_str("t"),
-                Value::from_str("a"),
-            ]
-        )
-        .is_err());
+        assert!(cmd_url_normalize(&mut i, &vals(&["url::normalize"])).is_err());
+        assert!(cmd_url_key(&mut i, &vals(&["url::key", "https://a.com", "extra"])).is_err());
+        assert!(cmd_url_pubkey(&mut i, &vals(&["url::pubkey", "t", "a"])).is_err());
     }
 
     #[test]
     fn cmd_url_normalize_bad_url_is_runtime_error() {
         let mut i = rtcl_core::interp::Interp::new();
-        let r = cmd_url_normalize(
-            &mut i,
-            &[
-                Value::from_str("url::normalize"),
-                Value::from_str("::bad::"),
-            ],
-        );
-        assert!(r.is_err());
+        assert!(cmd_url_normalize(&mut i, &vals(&["url::normalize", "::bad::"])).is_err());
     }
 }

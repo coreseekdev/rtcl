@@ -1,0 +1,11 @@
+catch {array} m; set m|wrong # args: should be "array subcommand ?arg ...?"
+catch {array get} m; set m|wrong # args: should be "array get arrayName ?pattern?"
+catch {array get a b c} m; set m|wrong # args: should be "array get arrayName ?pattern?"
+catch {array exists a b} m; set m|wrong # args: should be "array exists arrayName"
+catch {array names a 4 5} m; set m|bad option "4": must be -exact, -glob, or -regexp
+catch {array names a b c d} m; set m|wrong # args: should be "array names arrayName ?mode? ?pattern?"
+catch {array start a b} m; set m|wrong # args: should be "array startsearch arrayName"
+catch {array start} m; set m|wrong # args: should be "array startsearch arrayName"
+catch {array donesearch} m; set m|wrong # args: should be "array donesearch arrayName searchId"
+catch {array e a b} m; set m|wrong # args: should be "array exists arrayName"
+catch {array u a b c} m; set m|wrong # args: should be "array unset arrayName ?pattern?"

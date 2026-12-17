@@ -1,0 +1,2 @@
+catch {array sta a} m; set m|unknown or ambiguous subcommand "sta": must be anymore, default, donesearch, exists, for, get, names, nextelement, set, size, startsearch, statistics, or unset
+catch {array for a} m; set m|wrong # args: should be "array for {key value} arrayName script"

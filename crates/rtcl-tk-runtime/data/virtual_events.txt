@@ -1,0 +1,32 @@
+ContextMenu <Button-3>
+Copy <Control-Key-c> <Key-F16> <Control-Lock-Key-C> <Meta-Key-w> <Lock-Meta-Key-W> <Control-Key-Insert>
+Cut <Control-Key-x> <Key-F20> <Control-Lock-Key-X> <Control-Key-w> <Control-Lock-Key-W> <Shift-Key-Delete>
+LineEnd <Key-End> <Control-Key-e> <Control-Lock-Key-E>
+LineStart <Key-Home> <Control-Key-a> <Control-Lock-Key-A>
+NextChar <Key-Right> <Control-Key-f> <Control-Lock-Key-F>
+NextLine <Key-Down> <Control-Key-n> <Control-Lock-Key-N>
+NextPara <Control-Key-Down>
+NextWindow <Key-Tab>
+NextWord <Control-Key-Right>
+Paste <Control-Key-v> <Key-F18> <Control-Lock-Key-V> <Control-Key-y> <Control-Lock-Key-Y> <Shift-Key-Insert>
+PasteSelection <ButtonRelease-2>
+PrevChar <Key-Left> <Control-Key-b> <Control-Lock-Key-B>
+PrevLine <Key-Up> <Control-Key-p> <Control-Lock-Key-P>
+PrevPara <Control-Key-Up>
+PrevWindow <Key-ISO_Left_Tab> <Key-hpBackTab> <Shift-Key-Tab>
+PrevWord <Control-Key-Left>
+Redo <Control-Key-Z> <Control-Lock-Key-z>
+SelectAll <Control-Key-slash>
+SelectLineEnd <Shift-Key-End> <Control-Key-E> <Control-Lock-Key-e>
+SelectLineStart <Shift-Key-Home> <Control-Key-A> <Control-Lock-Key-a>
+SelectNextChar <Shift-Key-Right> <Control-Key-F> <Control-Lock-Key-f>
+SelectNextLine <Shift-Key-Down> <Control-Key-N> <Control-Lock-Key-n>
+SelectNextPara <Control-Shift-Key-Down>
+SelectNextWord <Control-Shift-Key-Right>
+SelectNone <Control-Key-backslash>
+SelectPrevChar <Shift-Key-Left> <Control-Key-B> <Control-Lock-Key-b>
+SelectPrevLine <Shift-Key-Up> <Control-Key-P> <Control-Lock-Key-p>
+SelectPrevPara <Control-Shift-Key-Up>
+SelectPrevWord <Control-Shift-Key-Left>
+ToggleSelection <Control-Button-1>
+Undo <Control-Key-z> <Control-Lock-Key-Z>

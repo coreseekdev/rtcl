@@ -1,0 +1,12 @@
+-ascii
+-command
+-decreasing
+-dictionary
+-increasing
+-index
+-indices
+-integer
+-nocase
+-real
+-stride
+-unique

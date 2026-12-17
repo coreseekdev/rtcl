@@ -1,0 +1,18 @@
+exec_echo_unix	e	string trim [exec echo hello]	hello
+exec_echo_win	e	string trim [exec cmd /c echo hello]	hello
+exec_stderr_to_stdout	c	set r [exec sh -c {echo out; echo err >&2} 2>@1]	out
+exec_stderr_to_stdout	c	set r [exec sh -c {echo out; echo err >&2} 2>@1]	err
+exec_errorcode_on_success	e	set ::errorCode SENTINEL; exec true; set ::errorCode	SENTINEL
+exec_errorcode_on_failure	e	catch {exec false}; set ec $::errorCode; expr {[string match CHILDSTATUS* $ec] && [string match *1 $ec]}	1
+exec_keepnewline	e	expr {[string index [exec -keepnewline echo hello] end] eq "\n"}	1
+exec_no_keepnewline	e	expr {[string index [exec echo hello] end] ne "\n"}	1
+exec_ignorestderr	e	string trim [exec -ignorestderr sh -c {echo out; echo err >&2}]	out
+exec_double_dash	e	string trim [exec -- echo hello]	hello
+exec_bad_switch	e	catch {exec -badswitch echo hello} m; list $m $::errorCode	{bad option "-badswitch": must be -ignorestderr, -keepnewline, -encoding, or --} {TCL LOOKUP INDEX option -badswitch}
+exec_pipe	e	string trim [exec echo {hello world} | tr a-z A-Z]	HELLO WORLD
+exec_input_string	e	exec cat << {hello from string}	hello from string
+exec_output_redirect_file	e	set p "/tmp/rtcl_exec_redir_[pid]"; exec echo {redirected output} > $p; set r [expr {[string first "redirected output" [exec cat $p]] >= 0}]; file delete -force $p; set r	1
+exec_stderr_redirect_file	e	set p "/tmp/rtcl_exec_stderr_[pid]"; exec sh -c {echo err >&2} 2> $p; set r [expr {[string first err [exec cat $p]] >= 0}]; file delete -force $p; set r	1
+exec_errorcode_has_pid	e	catch {exec sh -c {exit 42}}; set p [split $::errorCode]; expr {[llength $p] == 3 && [lindex $p 0] eq "CHILDSTATUS" && [string is integer -strict [lindex $p 1]] && [lindex $p 1] > 0 && [lindex $p 2] eq "42"}	1
+exec_no_args	x	exec	
+exec_nonexistent_command	x	exec this_command_does_not_exist_xyz123	

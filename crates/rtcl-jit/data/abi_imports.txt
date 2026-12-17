@@ -1,0 +1,48 @@
+# ABI v2 rtcl import table.
+# Row syntax:
+#   global <name> <valtype>
+#   func   <name> <type-index>
+#   memory
+#   table
+[base]
+global fuel i64
+global epoch i64
+global caching i32
+func unbox_int 10
+func unbox_float 11
+func box 1
+func box_float 2
+func binary_op 3
+func get_var 4
+func set_var 5
+func call 6
+func set_result 7
+func refuel 8
+func fail 9
+func bool_test 14
+func incr_var 12
+func push_const 4
+func exit 13
+func concat_n 15
+func foreach_start 16
+func foreach_bind 17
+func foreach_collect 18
+func foreach_end 19
+func eval_script 20
+func eval_expr 20
+func lappend_var 12
+func call_argv 6
+func resolve_proc 6
+func proc_exit_frame 13
+func sync_var 4
+[handler_table]
+table
+[fast]
+memory
+table
+global cur_proc i32
+global site_cache_base i32
+global fast_depth i32
+global dirty i32
+[memory]
+memory

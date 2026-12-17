@@ -74,14 +74,17 @@ pub extern "C" fn spencer_abi() -> i32 {
     1
 }
 
-#[no_mangle]
-pub extern "C" fn exec(in_ptr: *const u8, in_len: u32) -> i32 {
-    let input = if in_ptr.is_null() {
-        &[][..]
+fn input_slice(in_ptr: *const u8, in_len: u32) -> &'static [u8] {
+    if in_ptr.is_null() {
+        &[]
     } else {
         unsafe { std::slice::from_raw_parts(in_ptr, in_len as usize) }
-    };
-    let out = run(input);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn exec(in_ptr: *const u8, in_len: u32) -> i32 {
+    let out = run(input_slice(in_ptr, in_len));
     unsafe { RES = Some(out) };
     0
 }
@@ -141,7 +144,8 @@ fn read_records(input: &[u8], nargs: u32) -> Result<Vec<&[u8]>, ()> {
         if pos + 4 > input.len() {
             return Err(());
         }
-        let n = u32::from_le_bytes(input[pos..pos + 4].try_into().ok().ok_or(())?) as usize;
+        let n = u32::from_le_bytes([input[pos], input[pos + 1], input[pos + 2], input[pos + 3]])
+            as usize;
         pos += 4;
         if pos + n > input.len() {
             return Err(());
@@ -152,38 +156,40 @@ fn read_records(input: &[u8], nargs: u32) -> Result<Vec<&[u8]>, ()> {
     Ok(out)
 }
 
-fn run(input: &[u8]) -> Vec<u8> {
-    let recs = match read_records(input, 5) {
-        Ok(r) => r,
-        Err(_) => return fatal("malformed request envelope"),
-    };
-    let pattern = match std::str::from_utf8(recs[0]) {
-        Ok(s) => s,
-        Err(_) => return fatal("pattern is not valid UTF-8"),
-    };
-    let subject = match std::str::from_utf8(recs[1]) {
-        Ok(s) => s.to_string(),
-        Err(_) => return fatal("subject is not valid UTF-8"),
-    };
-    let num = |b: &[u8]| -> u32 {
-        std::str::from_utf8(b)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0)
-    };
-    let flags = num(recs[2]);
-    let start = num(recs[3]) as usize;
-    let all = num(recs[4]) != 0;
-    let include_end = flags & 16 != 0;
+fn num(b: &[u8]) -> u32 {
+    std::str::from_utf8(b)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
 
-    let opts = Options {
+fn opts_from_flags(flags: u32) -> Options {
+    Options {
         icase: flags & 1 != 0,
         nlstop: flags & 2 != 0,
         nlanch: flags & 4 != 0,
         expanded: flags & 8 != 0,
         ..Default::default()
+    }
+}
+
+fn run(input: &[u8]) -> Vec<u8> {
+    let Ok(recs) = read_records(input, 5) else {
+        return fatal("malformed request envelope");
     };
-    let prog = match compile(pattern, opts) {
+    let Ok(pattern) = std::str::from_utf8(recs[0]) else {
+        return fatal("pattern is not valid UTF-8");
+    };
+    let Ok(subject) = std::str::from_utf8(recs[1]) else {
+        return fatal("subject is not valid UTF-8");
+    };
+    let subject = subject.to_string();
+    let flags = num(recs[2]);
+    let start = num(recs[3]) as usize;
+    let all = num(recs[4]) != 0;
+    let include_end = flags & 16 != 0;
+
+    let prog = match compile(pattern, opts_from_flags(flags)) {
         Ok(p) => p,
         Err(e) => return err_of(&e),
     };
@@ -251,16 +257,12 @@ fn run(input: &[u8]) -> Vec<u8> {
 
 fn push_match(out: &mut Vec<u8>, c: &captures::Captures) {
     for span in &c.spans {
-        match span {
-            Some((s, e)) => {
-                put_i32(out, *s as i32);
-                put_i32(out, *e as i32);
-            }
-            None => {
-                put_i32(out, -1);
-                put_i32(out, -1);
-            }
-        }
+        let (s, e) = match span {
+            Some((s, e)) => (*s as i32, *e as i32),
+            None => (-1, -1),
+        };
+        put_i32(out, s);
+        put_i32(out, e);
     }
 }
 
@@ -278,29 +280,14 @@ fn push_match(out: &mut Vec<u8>, c: &captures::Captures) {
 // 宿主 wrapper 据此组装 native 形 `numGroups flags...`（flags 0/1/multi
 // 的 Tcl 列表形由 wrapper 层负责）。
 pub fn about_run(input: &[u8]) -> Vec<u8> {
-    let recs = match read_records(input, 2) {
-        Ok(r) => r,
-        Err(_) => return fatal("malformed request envelope"),
+    let Ok(recs) = read_records(input, 2) else {
+        return fatal("malformed request envelope");
     };
-    let pattern = match std::str::from_utf8(recs[0]) {
-        Ok(s) => s,
-        Err(_) => return fatal("pattern is not valid UTF-8"),
-    };
-    let num = |b: &[u8]| -> u32 {
-        std::str::from_utf8(b)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0)
+    let Ok(pattern) = std::str::from_utf8(recs[0]) else {
+        return fatal("pattern is not valid UTF-8");
     };
     let flags = num(recs[1]);
-    let opts = Options {
-        icase: flags & 1 != 0,
-        nlstop: flags & 2 != 0,
-        nlanch: flags & 4 != 0,
-        expanded: flags & 8 != 0,
-        ..Default::default()
-    };
-    let (prog, effective) = match compile_with_options(pattern, opts) {
+    let (prog, effective) = match compile_with_options(pattern, opts_from_flags(flags)) {
         Ok(p) => p,
         Err(e) => return err_of(&e),
     };
@@ -330,52 +317,32 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
     // ULOOKAHEAD → UBOUNDS → UBRACES → UBSALNUM → UPBOTCH → UBBS →
     // UNONPOSIX → UUNSPEC → UUNPORT → ULOCALE → UEMPTYMATCH →
     // UIMPOSSIBLE → USHORTEST。
-    let mut out_flags: Vec<&str> = Vec::new();
-    if lex.backref {
-        out_flags.push("REG_UBACKREF");
-    }
-    if pattern_has_lookahead(scan) {
-        out_flags.push("REG_ULOOKAHEAD");
-    }
-    if lex.bounds {
-        out_flags.push("REG_UBOUNDS");
-    }
-    if lex.braces {
-        out_flags.push("REG_UBRACES");
-    }
-    if lex.ubsalnum {
-        out_flags.push("REG_UBSALNUM");
-    }
-    if pattern_has_upbotch(scan) {
-        out_flags.push("REG_UPBOTCH");
-    }
-    if ubbs {
-        out_flags.push("REG_UBBS");
-    }
-    if ubbs || expanded_ignored || pattern_is_nonposix(scan, nongreedy) {
-        out_flags.push("REG_UNONPOSIX");
-    }
-    if lex.unspec {
-        out_flags.push("REG_UUNSPEC");
-    }
-    if bracket_range {
-        out_flags.push("REG_UUNPORT");
-    }
-    // -nocase 本身不置 ULOCALE；只有 Unicode 依赖的类才置。
-    if pattern_uses_ulocale(scan) {
-        out_flags.push("REG_ULOCALE");
-    }
-    // 不可命中的模式 tclsh 不再置 UEMPTYMATCH。
-    if empty_ok && !impossible {
-        out_flags.push("REG_UEMPTYMATCH");
-    }
-    if impossible {
-        out_flags.push("REG_UIMPOSSIBLE");
-    }
-    // Spencer 根偏好 SHORTER 才置位（native：引擎 flags.shorter）。
-    if shortest {
-        out_flags.push("REG_USHORTEST");
-    }
+    let flags: &[(&str, bool)] = &[
+        ("REG_UBACKREF", lex.backref),
+        ("REG_ULOOKAHEAD", pattern_has_lookahead(scan)),
+        ("REG_UBOUNDS", lex.bounds),
+        ("REG_UBRACES", lex.braces),
+        ("REG_UBSALNUM", lex.ubsalnum),
+        ("REG_UPBOTCH", pattern_has_upbotch(scan)),
+        ("REG_UBBS", ubbs),
+        (
+            "REG_UNONPOSIX",
+            ubbs || expanded_ignored || pattern_is_nonposix(scan, nongreedy),
+        ),
+        ("REG_UUNSPEC", lex.unspec),
+        ("REG_UUNPORT", bracket_range),
+        // -nocase 本身不置 ULOCALE；只有 Unicode 依赖的类才置。
+        ("REG_ULOCALE", pattern_uses_ulocale(scan)),
+        // 不可命中的模式 tclsh 不再置 UEMPTYMATCH。
+        ("REG_UEMPTYMATCH", empty_ok && !impossible),
+        ("REG_UIMPOSSIBLE", impossible),
+        // Spencer 根偏好 SHORTER 才置位（native：引擎 flags.shorter）。
+        ("REG_USHORTEST", shortest),
+    ];
+    let out_flags: Vec<&str> = flags
+        .iter()
+        .filter_map(|&(name, on)| on.then_some(name))
+        .collect();
 
     let mut out = Vec::new();
     put_u32(&mut out, 0);
@@ -391,12 +358,7 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
 /// about 入口（exec 同款：结果写静态 RES，返回 0）。
 #[no_mangle]
 pub extern "C" fn about(in_ptr: *const u8, in_len: u32) -> i32 {
-    let input = if in_ptr.is_null() {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(in_ptr, in_len as usize) }
-    };
-    let out = about_run(input);
+    let out = about_run(input_slice(in_ptr, in_len));
     unsafe { RES = Some(out) };
     0
 }
@@ -423,51 +385,56 @@ struct AboutLex {
 /// 前缀里声明的方言：`(bre, ere)`；默认 ARE。
 fn about_dialect(pat: &str) -> (bool, bool) {
     let p = pat.strip_prefix("***:").unwrap_or(pat);
-    if let Some(rest) = p.strip_prefix("(?") {
-        if let Some(end) = rest.find(')') {
-            let letters = &rest[..end];
-            if letters.chars().all(|c| c.is_ascii_alphabetic()) {
-                let bre = letters.contains('b');
-                let ere = !bre && letters.contains('e');
-                return (bre, ere);
-            }
-        }
+    let Some(rest) = p.strip_prefix("(?") else {
+        return (false, false);
+    };
+    let Some(end) = rest.find(')') else {
+        return (false, false);
+    };
+    let letters = &rest[..end];
+    if !letters.chars().all(|c| c.is_ascii_alphabetic()) {
+        return (false, false);
     }
-    (false, false)
+    let bre = letters.contains('b');
+    (bre, !bre && letters.contains('e'))
+}
+
+/// Scan a decimal run at `*j`, advancing past it; returns (value, had_digit).
+fn scan_dec_digits(b: &[u8], j: &mut usize) -> (u32, bool) {
+    let start = *j;
+    let mut v = 0u32;
+    while *j < b.len() && b[*j].is_ascii_digit() {
+        v = v.saturating_mul(10).saturating_add((b[*j] - b'0') as u32);
+        *j += 1;
+    }
+    (v, *j > start)
+}
+
+/// Shared bounds-validity check for `{m}`, `{m,}`, `{m,n}`: `m`/`n` cap at
+/// 255 and `m <= n`.  `m` must be present; `n` may omit.
+fn valid_bound_range(m: u32, n: u32, unbounded: bool) -> bool {
+    m <= 255 && (unbounded || n <= 255) && m <= n
 }
 
 /// `{m}` / `{m,}` / `{m,n}`（ARE/ERE），返回 `}` 之后的位置。
 fn about_valid_bound(b: &[u8], i: usize) -> Option<usize> {
     let mut j = i + 1;
-    let start = j;
-    let mut m = 0u32;
-    while j < b.len() && b[j].is_ascii_digit() {
-        m = m.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-        j += 1;
-    }
-    if j == start {
+    let (m, had_m) = scan_dec_digits(b, &mut j);
+    if !had_m {
         return None;
     }
     let mut n = m;
     let mut unbounded = false;
     if j < b.len() && b[j] == b',' {
         j += 1;
-        let ds = j;
-        let mut v = 0u32;
-        while j < b.len() && b[j].is_ascii_digit() {
-            v = v.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-            j += 1;
-        }
-        if j == ds {
+        let (v, had_n) = scan_dec_digits(b, &mut j);
+        if !had_n {
             unbounded = true;
         } else {
             n = v;
         }
     }
-    if j >= b.len() || b[j] != b'}' {
-        return None;
-    }
-    if m > 255 || (!unbounded && n > 255) || m > n {
+    if j >= b.len() || b[j] != b'}' || !valid_bound_range(m, n, unbounded) {
         return None;
     }
     Some(j + 1)
@@ -479,24 +446,13 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
         return None;
     }
     let mut j = i + 2;
-    let mut m = 0u32;
-    let ds = j;
-    while j < b.len() && b[j].is_ascii_digit() {
-        m = m.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-        j += 1;
-    }
-    let had_m = j > ds;
+    let (m, had_m) = scan_dec_digits(b, &mut j);
     let mut n = m;
     let mut unbounded = false;
     if j < b.len() && b[j] == b',' {
         j += 1;
-        let ds2 = j;
-        let mut v = 0u32;
-        while j < b.len() && b[j].is_ascii_digit() {
-            v = v.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-            j += 1;
-        }
-        if j == ds2 {
+        let (v, had_n) = scan_dec_digits(b, &mut j);
+        if !had_n {
             unbounded = true;
         } else {
             n = v;
@@ -507,7 +463,7 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
     if j + 1 >= b.len() || b[j] != b'\\' || b[j + 1] != b'}' {
         return None;
     }
-    if m > 255 || (!unbounded && n > 255) || m > n {
+    if !valid_bound_range(m, n, unbounded) {
         return None;
     }
     Some(j + 2)
@@ -581,18 +537,13 @@ fn pattern_has_class_backslash(pat: &str) -> bool {
     let mut i = 0usize;
     while i < b.len() {
         match b[i] {
-            b'[' if !in_class => {
-                in_class = true;
-                i += 1;
-            }
-            b']' if in_class => {
-                in_class = false;
-                i += 1;
-            }
+            b'[' if !in_class => in_class = true,
+            b']' if in_class => in_class = false,
             b'\\' if in_class => return true,
-            b'\\' => i += 2,
-            _ => i += 1,
+            b'\\' => i += 1,
+            _ => {}
         }
+        i += 1;
     }
     false
 }
@@ -734,13 +685,9 @@ fn about_lex(pat: &str) -> AboutLex {
 
 /// Non-greedy quantifier present (`+?` `*?` `??` `}?`)?
 fn pattern_is_nongreedy(pat: &str) -> bool {
-    let b = pat.as_bytes();
-    for i in 1..b.len() {
-        if b[i] == b'?' && matches!(b[i - 1], b'+' | b'*' | b'?' | b'}') {
-            return true;
-        }
-    }
-    false
+    pat.as_bytes()
+        .windows(2)
+        .any(|w| w[1] == b'?' && matches!(w[0], b'+' | b'*' | b'?' | b'}'))
 }
 
 /// Constructs POSIX ERE cannot express (Perl classes like `\d`,

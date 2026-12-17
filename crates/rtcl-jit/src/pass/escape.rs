@@ -77,7 +77,6 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
     let mut depth: u32 = 0;
     let mut bodies: Vec<u8> = Vec::new();
     let mut loop_depth: u32 = 0;
-    let mut loops: Vec<(u32, u32)> = Vec::new(); // (cont, brk)
     for (pc, a) in l1.ops.iter().enumerate() {
         let op = &a.op;
         classify(op).ok_or_else(|| Unsupported(op.to_string()))?;
@@ -112,31 +111,16 @@ pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
                 }
                 bodies.push(1);
             }
-            OpCode::LoopEnter { cont, brk } => {
+            OpCode::LoopEnter { .. } => {
                 loop_depth += 1;
                 if loop_depth > 16 {
                     return Err(Unsupported("loop nesting > 16".into()));
                 }
-                loops.push((*cont, *brk));
             }
             OpCode::LoopExit => {
                 loop_depth = loop_depth.saturating_sub(1);
-                loops.pop();
             }
-            OpCode::Break | OpCode::Continue => {
-                let Some(&(cont, brk)) = loops.last() else {
-                    continue; // 无循环 → 运行时错误路径（Leave 语义）
-                };
-                let target = if matches!(op, OpCode::Break) {
-                    brk
-                } else {
-                    cont
-                };
-                if target <= pc as u32 {
-                    // 回边（while-continue / 向后 break 不存在于本编译器，
-                    // 但保守接受目标合法即可）。
-                }
-            }
+            OpCode::Break | OpCode::Continue => {}
             _ => {}
         }
         let (pops, pushes) = match op {

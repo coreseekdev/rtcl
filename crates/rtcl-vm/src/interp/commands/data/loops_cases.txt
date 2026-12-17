@@ -1,0 +1,20 @@
+test_loop_3arg	i	set r {}; loop i 5 { lappend r $i }; set r	0 1 2 3 4
+test_loop_4arg	i	set r {}; loop i 2 5 { lappend r $i }; set r	2 3 4
+test_loop_5arg	i	set r {}; loop i 0 10 3 { lappend r $i }; set r	0 3 6 9
+test_loop_negative_step	i	set r {}; loop i 5 0 -2 { lappend r $i }; set r	5 3 1
+test_loop_break	i	set r {}; loop i 10 { if {$i == 3} break; lappend r $i }; set r	0 1 2
+test_loop_continue	i	set r {}; loop i 5 { if {$i == 2} continue; lappend r $i }; set r	0 1 3 4
+test_loop_empty_body	i	loop i 0 { }	
+test_loop_zero_step_error	x	namespace import ::rtcl::*; loop i 0 10 0 { }	
+test_loop_wrong_args	x	loop i	
+test_loop_wrong_args	x	loop	
+test_break_no_args	r	break foo	wrong # args: should be "break"
+test_break_no_args	x	break 2	
+test_continue_no_args	r	continue foo	wrong # args: should be "continue"
+test_continue_no_args	x	continue 2	
+test_break_in_next_script_ends_loop	e	\n            set log {}\n            for {set i 0} {$i < 5} {incr i; break} { lappend log $i }\n            list [llength $log] $i\n        	1 1
+test_continue_in_next_script_escapes_for	e	\n            apply {{} {\n                for {set k 0} {$k < 3} {incr k} {\n                    set j 0\n                    for {set i 0} {$i < 5} {incr i;continue} {\n                        incr j\n                    }\n                    incr i\n                }\n                list $i $j $k\n            }}\n        	1 1 3
+test_return_level0_in_for_body_is_normal	e	\n            proc p {} { for {set i 0} {$i<3} {incr i} { return -level 0 $i } ; list after $i }\n            p\n        	after 3
+test_return_level0_in_for_body_is_normal	e	\n            proc q {} { set L {}; for {set i 0} {$i<3} {incr i} { return -level 0 $i; lappend L $i }; set L }\n            q\n        	0 1 2
+test_foreach_malformed_list_error	e	\n            catch {foreach a {{1 2}3} {}} m\n            list $m $::errorCode\n        	{list element in braces followed by "3" instead of space} {TCL VALUE LIST JUNK}
+test_foreach_set_array_var_error_info	e	\n            unset -nocomplain a\n            set a(0) 44\n            catch {foreach a {1 2 3} {}} m\n            list $m $::errorCode $::errorInfo\n        	{can't set "a": variable is array} {TCL WRITE VARNAME} {can't set "a": variable is array\n    (setting foreach loop variable "a")\n    invoked from within\n"foreach a {1 2 3} {}"}

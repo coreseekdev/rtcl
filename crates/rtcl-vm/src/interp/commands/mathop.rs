@@ -12,10 +12,18 @@
 //! - `~`/`!` take exactly one operand, `%`/`<<`/`>>` exactly two, and
 //!   `in`/`ni` exactly `value list`.
 
-use crate::error::{Error, ErrorCode, Result};
+use super::compat::err;
+use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::types::expr_ops;
 use crate::value::Value;
+
+fn check_arity(args: &[Value], cond: bool, sig: &str) -> Result<()> {
+    if cond {
+        return Err(arity_invoked(&args[0], sig));
+    }
+    Ok(())
+}
 
 pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // args[0] is the invoked word (tcl::mathop::<<) — the operator is its
@@ -23,47 +31,34 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let op = args[0].as_str().rsplit("::").next().unwrap_or("");
     let rest = &args[1..];
     match op {
-        "+" | "*" | "&" | "|" | "^" | "**" => fold(interp, op, rest),
-        "-" => {
+        "+" | "*" | "&" | "|" | "^" | "**" => fold(op, rest),
+        "-" | "/" => {
             if rest.is_empty() {
                 return Err(arity_invoked(&args[0], "value ?value ...?"));
             }
-            let mut acc = rest[0].clone();
-            if rest.len() == 1 {
-                numeric_binop_str(&Value::from_int(0), &acc, '-', op)
-            } else {
-                for v in &rest[1..] {
-                    acc = numeric_binop_str(&acc, v, '-', op)?;
-                }
-                Ok(acc)
-            }
-        }
-        "/" => {
-            if rest.is_empty() {
-                return Err(arity_invoked(&args[0], "value ?value ...?"));
-            }
+            let ch = op.chars().next().unwrap();
             let mut acc = rest[0].clone();
             if rest.len() == 1 {
                 // Unary / is the reciprocal: real division, not expr's
                 // integer floor division (tclsh: `/ 2` = 0.5).
-                numeric_binop_str(&Value::from_float(1.0), &acc, '/', op)
-            } else {
-                for v in &rest[1..] {
-                    acc = numeric_binop_str(&acc, v, '/', op)?;
-                }
-                Ok(acc)
+                let id = if ch == '-' {
+                    Value::from_int(0)
+                } else {
+                    Value::from_float(1.0)
+                };
+                return expr_ops::numeric_binop(&id, &acc, ch);
             }
+            for v in &rest[1..] {
+                acc = expr_ops::numeric_binop(&acc, v, ch)?;
+            }
+            Ok(acc)
         }
         "%" => {
-            if rest.len() != 2 {
-                return Err(arity_invoked(&args[0], "integer integer"));
-            }
+            check_arity(args, rest.len() == 2, "integer integer")?;
             expr_ops::int_mod(&rest[0], &rest[1])
         }
         "<<" | ">>" => {
-            if rest.len() != 2 {
-                return Err(arity_invoked(&args[0], "integer shift"));
-            }
+            check_arity(args, rest.len() == 2, "integer shift")?;
             expr_ops::int_shift(&rest[0], &rest[1], op == "<<")
         }
         "<" | "<=" | ">" | ">=" | "==" => chain(rest, |a, b| {
@@ -85,9 +80,7 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // （0 参空真 1）。实测 `::tcl::mathop::!= 1` 与 `ne 1 2 3` 报
         // wrong # args "value value"。
         "!=" | "ne" => {
-            if rest.len() != 2 {
-                return Err(arity_invoked(&args[0], "value value"));
-            }
+            check_arity(args, rest.len() != 2, "value value")?;
             if op == "!=" {
                 Ok(Value::from_bool(!expr_ops::cmp_bool(&rest[0], &rest[1], 4)))
             } else {
@@ -109,32 +102,23 @@ pub fn cmd_mathop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }),
         "eq" => chain(rest, |a, b| Ok(expr_ops::op_str_eq(a, b))),
         "~" => {
-            if rest.len() != 1 {
-                return Err(arity_invoked(&args[0], "integer"));
-            }
+            check_arity(args, rest.len() != 1, "integer")?;
             // expr 同源（op_bitnot = bignum 精确 + 9.1 文案 `cannot use
             // non-numeric string "x" as operand of "~"`）——本地
             // i64-only 重复实现已删（mathop-21.1 钉形：~ 2^87 精确）。
             expr_ops::op_bitnot(&rest[0])
         }
         "!" => {
-            if rest.len() != 1 {
-                return Err(arity_invoked(&args[0], "boolean"));
-            }
+            check_arity(args, rest.len() != 1, "boolean")?;
             expr_ops::op_not(&rest[0])
         }
         "in" | "ni" => {
-            if rest.len() != 2 {
-                return Err(arity_invoked(&args[0], "value list"));
-            }
+            check_arity(args, rest.len() != 2, "value list")?;
             let list = super::list::strict_list(interp, &rest[1])?;
             let found = list.iter().any(|item| item.as_str() == rest[0].as_str());
             Ok(Value::from_bool(found != (op == "ni")))
         }
-        _ => Err(Error::runtime(
-            format!("unknown math operator \"{}\"", op),
-            ErrorCode::Generic,
-        )),
+        _ => Err(err!("unknown math operator \"{}\"", op)),
     }
 }
 
@@ -149,35 +133,15 @@ fn arity_invoked(invoked: &Value, sig: &str) -> Error {
     ))
 }
 
-fn fold(interp: &mut Interp, op: &str, rest: &[Value]) -> Result<Value> {
-    let _ = interp;
-    let mut acc = match op {
-        "+" => Value::from_int(0),
-        "*" | "**" => Value::from_int(1),
-        "&" => Value::from_int(-1),
-        "|" | "^" => Value::from_int(0),
-        _ => unreachable!(),
-    };
+fn fold(op: &str, rest: &[Value]) -> Result<Value> {
     if rest.is_empty() {
-        return Ok(acc);
+        return Ok(Value::from_int(match op {
+            "&" => -1,
+            "*" | "**" => 1,
+            _ => 0,
+        }));
     }
     let ch = op.chars().next().unwrap();
-    if op == "&" || op == "|" || op == "^" {
-        // 位折叠首操作数起步（C16 同 +/* 规则）——单位元仅零参返回值；
-        // 单操作数经单位元步仍过校验（x&-1 = x 语义不变）。
-        acc = rest[0].clone();
-        if rest.len() == 1 {
-            let identity = match op {
-                "&" => Value::from_int(-1),
-                _ => Value::from_int(0),
-            };
-            return expr_ops::int_bitop(&acc, &identity, ch);
-        }
-        for v in &rest[1..] {
-            acc = expr_ops::int_bitop(&acc, v, ch)?;
-        }
-        return Ok(acc);
-    }
     if op == "**" {
         // ** folds RIGHT-associative (tclsh: `** 2 3 2` = 2**(3**2) = 512).
         let mut acc = rest[rest.len() - 1].clone();
@@ -186,28 +150,28 @@ fn fold(interp: &mut Interp, op: &str, rest: &[Value]) -> Result<Value> {
         }
         return Ok(acc);
     }
-    // C16（9.1 钉形）：折叠从**第一个操作数**起步（0/1 等单位元不作为
-    // 左操作数参与）——首个非法操作数按 9.1 报 left operand
-    // (`+ abc 1` → cannot use non-numeric string "abc" as left operand
-    // of "+"; 单操作数 `+ abc` 同为 left)。
-    if op == "+" || op == "*" {
-        let identity = if op == "+" {
-            Value::from_int(0)
+    let bit = matches!(op, "&" | "|" | "^");
+    let step = |a: &Value, b: &Value| {
+        if bit {
+            expr_ops::int_bitop(a, b, ch)
         } else {
-            Value::from_int(1)
-        };
-        let mut acc = rest[0].clone();
-        if rest.len() == 1 {
-            // 单操作数仍要过数值校验（9.1：`+ abc` 报 left operand 错）
-            return numeric_binop_str(&acc, &identity, ch, op);
+            expr_ops::numeric_binop(a, b, ch)
         }
-        for v in &rest[1..] {
-            acc = numeric_binop_str(&acc, v, ch, op)?;
-        }
-        return Ok(acc);
+    };
+    // 折叠从第一个操作数起步；单操作数经单位元步仍过数值校验。
+    let mut acc = rest[0].clone();
+    if rest.len() == 1 {
+        let id = Value::from_int(if op == "&" {
+            -1
+        } else if op == "*" {
+            1
+        } else {
+            0
+        });
+        return step(&acc, &id);
     }
-    for v in rest {
-        acc = numeric_binop_str(&acc, v, ch, op)?;
+    for v in &rest[1..] {
+        acc = step(&acc, v)?;
     }
     Ok(acc)
 }
@@ -225,39 +189,12 @@ fn chain(rest: &[Value], f: impl Fn(&Value, &Value) -> Result<Value>) -> Result<
     Ok(Value::from_int(1))
 }
 
-fn numeric_binop_str(a: &Value, b: &Value, ch: char, op: &str) -> Result<Value> {
-    let _ = op;
-    expr_ops::numeric_binop(a, b, ch)
-}
-
 #[cfg(test)]
 mod compile_tests {
-    use crate::interp::Interp;
+    use crate::interp::commands::compat::case_tests;
 
-    #[test]
-    fn compiled_assoc_mathop_uses_tcl_reverse_fold() {
-        let mut interp = Interp::new();
-        interp
-            .eval(
-                "namespace eval ::tm {
-                    namespace path ::tcl::mathop
-                    proc vals {} { list [& 3 7 6] [| 3 7 6] [^ 3 7 6] [+ 1 2 3 4] [* 2 3 4] }
-                    proc bad {} { & 1 2 3.0 }
-                }",
-            )
-            .unwrap();
-        assert_eq!(interp.eval("::tm::vals").unwrap().as_str(), "2 7 2 10 24");
-        let e = interp.eval("::tm::bad").unwrap_err();
-        assert!(
-            e.message_text().contains("as left operand of \"&\""),
-            "compiled fold must reverse the operand block: {e}"
-        );
-
-        // Runtime (dynamic-name) mathop calls keep the left fold.
-        let e = interp.eval("::tcl::mathop::& {*}{1 2 3.0}").unwrap_err();
-        assert!(
-            e.message_text().contains("as right operand of \"&\""),
-            "runtime form must stay left-folded: {e}"
-        );
-    }
+    case_tests!(
+        include_str!("data/mathop_cases.txt"),
+        compiled_assoc_mathop_uses_tcl_reverse_fold => "compiled_assoc_mathop_uses_tcl_reverse_fold"
+    );
 }

@@ -1,0 +1,22 @@
+1	SIGHUP	hangup
+2	SIGINT	interrupt
+3	SIGQUIT	quit signal
+4	SIGILL	illegal instruction
+5	SIGTRAP	trace trap
+6	SIGABRT	SIGABRT
+7	SIGBUS	bus error
+8	SIGFPE	floating-point exception
+9	SIGKILL	kill signal
+10	SIGUSR1	user-defined signal 1
+11	SIGSEGV	segmentation violation
+12	SIGUSR2	user-defined signal 2
+13	SIGPIPE	write on pipe with no readers
+14	SIGALRM	alarm clock
+15	SIGTERM	software termination signal
+24	SIGXCPU	exceeded CPU time limit
+25	SIGXFSZ	exceeded file size limit
+26	SIGVTALRM	virtual time alarm
+27	SIGPROF	profiling alarm
+29	SIGIO	input/output possible on file
+30	SIGPWR	power-fail restart
+31	SIGSYS	bad argument to system call

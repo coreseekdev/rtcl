@@ -1,0 +1,2 @@
+set d {p {q {a 1 b 2}}}; dict with d p q { set a $b.$a }; set d|p {q {a 2.1 b 2}}
+catch {dict with d nope {zz}} m; set m|key "nope" not known in dictionary

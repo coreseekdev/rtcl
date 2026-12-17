@@ -1,0 +1,8 @@
+# Inserting before the row shifts both its options and the selection.
+run	.l insert 0 zero
+eq	.l itemcget 2 -foreground	red
+eq	.l itemcget 0 -foreground	
+eq	.l curselection	2
+run	.l delete 0
+eq	.l itemcget 1 -background	yellow
+eq	.l curselection	1

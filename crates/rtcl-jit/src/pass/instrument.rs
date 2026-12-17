@@ -17,15 +17,20 @@ fn weave(node: &mut L3) {
         L3::Seq(items) => {
             let mut i = 0;
             while i < items.len() {
-                let back = match &items[i] {
-                    L3::Br { backedge, .. } | L3::BrIf { backedge, .. } if *backedge => true,
-                    _ => false,
+                let fail = match &items[i] {
+                    L3::Br {
+                        backedge: true,
+                        fail,
+                        ..
+                    }
+                    | L3::BrIf {
+                        backedge: true,
+                        fail,
+                        ..
+                    } => Some(*fail),
+                    _ => None,
                 };
-                if back {
-                    let fail = match &items[i] {
-                        L3::Br { fail, .. } | L3::BrIf { fail, .. } => *fail,
-                        _ => 0,
-                    };
+                if let Some(fail) = fail {
                     items.insert(i, L3::Instr(Instr::BackedgeFuel { fail }));
                     items.insert(i + 2, L3::Instr(Instr::EpochCheck { at_entry: false }));
                     i += 3;

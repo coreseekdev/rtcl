@@ -1,0 +1,11 @@
+# The embedded image occupies one character (U+FFFC) at 1.2.
+run	.t image create 1.2 -image pic
+eq	.t image names	image1
+eq	.t image cget image1 -image	pic
+run	.t image configure image1 -align baseline
+eq	.t image cget image1 -align	baseline
+# Indices shift like Tk: the image is one character.
+eq	.t get 1.2	￼
+eq	.t get 1.3	l
+eq	.t index end	2.0
+eq	.t dump -image 1.0 end	image image1 1.2

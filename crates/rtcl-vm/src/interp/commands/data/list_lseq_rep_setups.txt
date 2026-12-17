@@ -1,0 +1,3 @@
+set r [lseq -15]|pure
+set r [lassign [lseq 2] a b]|pure
+set m [lmap i [lseq 15] {expr {$i * 7}}]; set r $m|list

@@ -20,6 +20,7 @@
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
+use super::compat::{prefix_hit, render_choices};
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::commands::list::set_error_code;
 use crate::interp::error_code as ec;
@@ -282,23 +283,13 @@ fn get_index_from<'a>(
     table: &[&'a str],
     msg: &str,
 ) -> std::result::Result<&'a str, Error> {
-    if let Some(exact) = table.iter().find(|t| **t == word) {
-        return Ok(exact);
+    if let Some(hit) = prefix_hit(table, word).0 {
+        return Ok(hit);
     }
-    let matches: Vec<&&str> = table.iter().filter(|t| t.starts_with(word)).collect();
-    if matches.len() == 1 {
-        return Ok(matches[0]);
-    }
-    let list = match table.len() {
-        0 => String::new(),
-        1 => table[0].to_string(),
-        2 => format!("{} or {}", table[0], table[1]),
-        _ => {
-            let (last, head) = table.split_last().unwrap();
-            format!("{}, or {}", head.join(", "), last)
-        }
-    };
-    Err(Error::Msg(format!("bad {msg} \"{word}\": must be {list}")))
+    Err(Error::Msg(format!(
+        "bad {msg} \"{word}\": must be {}",
+        render_choices(table)
+    )))
 }
 
 /// IcuParseConvertOptions（tclIcu.c:967）：argc < 3 → WrongNumArgs
@@ -381,13 +372,13 @@ fn utf16_to_string(units: &[u16], strict: bool) -> std::result::Result<String, E
 
 /// ICU 输出缓冲的伸缩环（C 的 U_BUFFER_OVERFLOW 分支：以报告长度
 /// 重试一次；仍错 = 真错误。警告（status < 0）按成功放行——C 的
-/// U_STRING_NOT_TERMINATED_WARNING 同支）。UChar（u16）输出版。
-fn retry_u16(
-    mut call: impl FnMut(*mut u16, i32, *mut UErrorCode) -> i32,
-) -> std::result::Result<Vec<u16>, UErrorCode> {
+/// U_STRING_NOT_TERMINATED_WARNING 同支）。UChar（u16）与字节版共用。
+fn retry_buf<T: Copy + Default>(
+    mut call: impl FnMut(*mut T, i32, *mut UErrorCode) -> i32,
+) -> std::result::Result<Vec<T>, UErrorCode> {
     let mut cap: i32 = 64;
     loop {
-        let mut buf = vec![0u16; cap as usize];
+        let mut buf = vec![T::default(); cap as usize];
         let mut status: UErrorCode = 0;
         let len = call(buf.as_mut_ptr(), cap, &mut status);
         if status <= 0 {
@@ -406,21 +397,7 @@ fn retry_u16(
 fn retry_u8(
     mut call: impl FnMut(*mut c_char, i32, *mut UErrorCode) -> i32,
 ) -> std::result::Result<Vec<u8>, UErrorCode> {
-    let mut cap: i32 = 64;
-    loop {
-        let mut buf: Vec<u8> = vec![0u8; cap as usize];
-        let mut status: UErrorCode = 0;
-        let len = call(buf.as_mut_ptr() as *mut c_char, cap, &mut status);
-        if status <= 0 {
-            buf.truncate(len.max(0) as usize);
-            return Ok(buf);
-        }
-        if len > cap {
-            cap = len;
-            continue;
-        }
-        return Err(status);
-    }
+    retry_buf(|dst: *mut u8, cap, st| call(dst as *mut c_char, cap, st))
 }
 
 /// C 字符串化：内嵌 NUL 按首段截断（oracle 的 C 层 Tcl_GetString →
@@ -731,7 +708,7 @@ pub fn cmd_normalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if status > 0 || normalizer.is_null() {
             return Err(icu_error(interp, "Could not get ICU normalizer", status));
         }
-        let out = retry_u16(|dst, cap, st| {
+        let out = retry_buf(|dst: *mut u16, cap, st| {
             (s.unorm2_normalize)(normalizer, utf16.as_ptr(), utf16.len() as i32, dst, cap, st)
         });
         let norm = match out {
@@ -743,16 +720,24 @@ pub fn cmd_normalize(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-/// `IcuConverttoObjCmd`（tclIcu.c:1095）：string → UTF-16 → ucnv →
-/// 字节（strict 装置 STOP 回调；错误文 = C 同名两支）。
-pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+/// `IcuConverttoObjCmd` / `IcuConvertfromObjCmd` (tclIcu.c): string ↔
+/// ICU bytes through a converter, with strict STOP callbacks and the C
+/// error messages.
+fn cmd_convert(interp: &mut Interp, args: &[Value], to_bytes: bool) -> Result<Value> {
     let (strict, enc, data) = parse_convert_options(args)?;
     let Some(s) = libs() else {
         return Err(function_not_available(interp));
     };
-    // IcuObjToUCharDString：串 → UTF-16（rtcl 值域 = Rust String 恒
-    // 合法——strict/replace 同值，oracle 编码层无差别点）。
-    let utf16: Vec<u16> = data.as_str().encode_utf16().collect();
+    let utf16: Vec<u16> = if to_bytes {
+        data.as_str().encode_utf16().collect()
+    } else {
+        Vec::new()
+    };
+    let bytes = if to_bytes {
+        Vec::new()
+    } else {
+        bytes_of(data)?
+    };
     // SAFETY: conv 生命周期 open…close 界内。
     unsafe {
         let cname = cstring_trunc(enc);
@@ -767,14 +752,26 @@ pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         if strict {
             status = 0;
-            (s.ucnv_setFromUCallBack)(
-                conv,
-                s.from_u_stop,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut status,
-            );
+            let ok = if to_bytes {
+                (s.ucnv_setFromUCallBack)(
+                    conv,
+                    s.from_u_stop,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut status,
+                )
+            } else {
+                (s.ucnv_setToUCallBack)(
+                    conv,
+                    s.to_u_stop,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut status,
+                )
+            };
+            let _ = ok;
             if status > 0 {
                 (s.ucnv_close)(conv);
                 return Err(icu_error(
@@ -784,64 +781,37 @@ pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
         }
-        let out = retry_u8(|dst, cap, st| {
-            (s.ucnv_fromUChars)(conv, dst, cap, utf16.as_ptr(), utf16.len() as i32, st)
-        });
-        (s.ucnv_close)(conv);
-        match out {
-            Ok(bytes) => Ok(Value::from_bytes(bytes)),
-            Err(code) => Err(icu_error(interp, "ICU error while encoding", code)),
+        if to_bytes {
+            let out = retry_u8(|dst, cap, st| {
+                (s.ucnv_fromUChars)(conv, dst, cap, utf16.as_ptr(), utf16.len() as i32, st)
+            });
+            (s.ucnv_close)(conv);
+            match out {
+                Ok(bytes) => Ok(Value::from_bytes(bytes)),
+                Err(code) => Err(icu_error(interp, "ICU error while encoding", code)),
+            }
+        } else {
+            let raw = bytes.as_ptr() as *const c_char;
+            let out = retry_buf(|dst: *mut u16, cap, st| {
+                (s.ucnv_toUChars)(conv, dst, cap, raw, bytes.len() as i32, st)
+            });
+            (s.ucnv_close)(conv);
+            match out {
+                Ok(units) => utf16_to_string(&units, strict).map(|t| Value::from_str(&t)),
+                Err(code) => Err(icu_error(interp, "ICU error while decoding", code)),
+            }
         }
     }
 }
 
-/// `IcuConvertfromObjCmd`（tclIcu.c:1045）：bytes → ucnv → UTF-16 →
-/// string（strict 装置 STOP 回调；错误文 = C 同名两支）。
+/// `IcuConverttoObjCmd`（tclIcu.c:1095）：string → UTF-16 → ucnv → 字节
+/// （strict 装置 STOP 回调；错误文 = C 同名两支）。
+pub fn cmd_convertto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    cmd_convert(interp, args, true)
+}
+
+/// `IcuConvertfromObjCmd`（tclIcu.c:1045）：bytes → ucnv → UTF-16 → string
+/// （strict 装置 STOP 回调；错误文 = C 同名两支）。
 pub fn cmd_convertfrom(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let (strict, enc, data) = parse_convert_options(args)?;
-    let Some(s) = libs() else {
-        return Err(function_not_available(interp));
-    };
-    let bytes = bytes_of(data)?;
-    // SAFETY: conv 生命周期 open…close 界内。
-    unsafe {
-        let cname = cstring_trunc(enc);
-        let mut status: UErrorCode = 0;
-        let conv = (s.ucnv_open)(cname.as_ptr(), &mut status);
-        if conv.is_null() || status > 0 {
-            return Err(icu_error(
-                interp,
-                "Could not get encoding converter",
-                status,
-            ));
-        }
-        if strict {
-            status = 0;
-            (s.ucnv_setToUCallBack)(
-                conv,
-                s.to_u_stop,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut status,
-            );
-            if status > 0 {
-                (s.ucnv_close)(conv);
-                return Err(icu_error(
-                    interp,
-                    "Could not set conversion callback",
-                    status,
-                ));
-            }
-        }
-        let raw = bytes.as_ptr() as *const c_char;
-        let out = retry_u16(|dst, cap, st| {
-            (s.ucnv_toUChars)(conv, dst, cap, raw, bytes.len() as i32, st)
-        });
-        (s.ucnv_close)(conv);
-        match out {
-            Ok(units) => utf16_to_string(&units, strict).map(|t| Value::from_str(&t)),
-            Err(code) => Err(icu_error(interp, "ICU error while decoding", code)),
-        }
-    }
+    cmd_convert(interp, args, false)
 }

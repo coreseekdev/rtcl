@@ -1,0 +1,1 @@
+eq	tk_chooseColor -title Pick -initialcolor #ff0000 -parent .	#0000ff

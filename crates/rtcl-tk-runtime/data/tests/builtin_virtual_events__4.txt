@@ -1,0 +1,4 @@
+eq	set ::log	tab
+run	button .b -command {incr ::inv}; set ::inv 0; set ::log {};\n             bind .b <<Invoke>> {lappend ::log invoke}; event generate .b <<Invoke>>
+eq	set ::inv	1
+eq	set ::log	invoke

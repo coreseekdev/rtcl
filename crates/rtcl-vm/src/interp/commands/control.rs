@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::Value;
 
+use super::compat::{bail, err, fmsg, wa, wrong_args};
 use super::list::{set_error_code, tcl_err};
 use crate::interp::error_code as ec;
 
@@ -137,43 +138,30 @@ fn if_inline_body_indices(interp: &Interp, args: &[Value]) -> Option<Vec<usize>>
 
 pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_msg(format!(
+        wrong_args!(
             "wrong # args: no expression after \"{}\" argument",
             args[0].as_str()
-        )));
+        );
     }
-
     // The compiler's all-or-nothing inline decision, evaluated before any
-    // arm runs: every body of a structurally inlinable `if` is part of
-    // the proc's unit, so all of them keep the lexical context.
-    // inline_shape = 分支/条件全字面（tclsh 编译器的 if 内联门）——它
-    // 同时决定错误出口语义：内联体不出 if 帧，派发体在 if 站点记
-    // invoker 帧。
+    // arm runs: every body of a structurally inlinable `if` is part of the
+    // proc's unit, so all of them keep the lexical context.
     let inline_shape = if_inline_body_indices(interp, args).is_some_and(|idxs| {
         idxs.iter()
             .all(|&bi| interp.body_would_compile(bi, args[bi].as_str()))
     });
     // 步骤 6b：catch 词法体单元内分派的 if 同取 frameless 形。
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
-
-    // 条件语境不做结果规范化（tclsh 的 jumpFalse 转换先行——NaN 条件
-    // 报转换错而非 expr 命令的 domain error，C16 9.1 钉形）。
     let cond = interp.eval_expr_cond_arg(1, &args[1], args.len())?;
     let mut value = crate::types::expr_funcs::strict_bool(&cond)?;
-
-    // oracle TclNRIfObjCmd/IfConditionCallback：条件先求值，随后**扫描
-    // 整条结构**（含后续 elseif/else 的体缺失/多余词校验），只对尚未
-    // 选中分支的 elseif 求条件；选中体最后求值。旧实现命中分支即
-    // eval 返回，跳过结构校验（if-2.2/2.3/3.2/6.2/7.2、compile-5.3）。
     let n = args.len();
-    let total_args = n;
-    let missing = |last_idx: usize| {
+    let missing = |last: usize| {
         Error::wrong_args_msg(format!(
             "wrong # args: no script following \"{}\" argument",
-            args[last_idx].as_str()
+            args[last].as_str()
         ))
     };
-    let mut then_idx: Option<usize> = None;
+    let mut then_idx = None;
     let mut i = 1usize;
     let clause: String;
     loop {
@@ -194,10 +182,11 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         i += 1;
         if i >= n {
-            if let Some(ti) = then_idx {
-                return eval_arm_body(interp, ti, &args[ti], total_args, same_unit, inline_shape);
-            }
-            return Ok(Value::empty());
+            return if let Some(ti) = then_idx {
+                eval_arm_body(interp, ti, &args[ti], n, same_unit, inline_shape)
+            } else {
+                Ok(Value::empty())
+            };
         }
         word = args[i].as_str();
         if word != "elseif" {
@@ -206,13 +195,10 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         i += 1;
         if i >= n {
-            return Err(Error::wrong_args_msg(format!(
-                "wrong # args: no expression after \"{}\" argument",
-                word
-            )));
+            wrong_args!("wrong # args: no expression after \"{}\" argument", word);
         }
         if then_idx.is_none() {
-            let c = interp.eval_expr_cond_arg(i, &args[i], total_args)?;
+            let c = interp.eval_expr_cond_arg(i, &args[i], n)?;
             value = crate::types::expr_funcs::strict_bool(&c)?;
         }
     }
@@ -223,42 +209,16 @@ pub fn cmd_if(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
     if i < n - 1 {
-        return Err(Error::wrong_args_msg(
-            "wrong # args: extra words after \"else\" clause in \"if\" command",
-        ));
+        wrong_args!("wrong # args: extra words after \"else\" clause in \"if\" command");
     }
-    if let Some(ti) = then_idx {
-        return eval_arm_body(interp, ti, &args[ti], total_args, same_unit, inline_shape);
+    match then_idx {
+        Some(ti) => eval_arm_body(interp, ti, &args[ti], n, same_unit, inline_shape),
+        None => eval_arm_body(interp, i, &args[i], n, same_unit, inline_shape),
     }
-    eval_arm_body(interp, i, &args[i], total_args, same_unit, inline_shape)
 }
 
 pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const SWITCH_USAGE: &str = "?-option ...? string ?pattern body ...? ?default body?";
-    let objc = args.len();
-
-    #[derive(PartialEq, Clone, Copy)]
-    enum MatchMode {
-        Exact,
-        Glob,
-        Regexp,
-        Integer,
-    }
-
-    impl MatchMode {
-        fn option_name(self) -> &'static str {
-            match self {
-                MatchMode::Exact => "-exact",
-                MatchMode::Glob => "-glob",
-                MatchMode::Regexp => "-regexp",
-                MatchMode::Integer => "-integer",
-            }
-        }
-    }
-
-    // tclsh parses options only while two arguments (string + at least one
-    // pattern) remain — `switch -- x` never consumes the "--", so the string
-    // is "--" and the lone "x" is an odd list element.
     const OPTIONS: [&str; 8] = [
         "-exact",
         "-glob",
@@ -271,66 +231,43 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ];
     const OPTION_LIST: &str =
         "must be -exact, -glob, -indexvar, -integer, -matchvar, -nocase, -regexp, or --";
-    let mut mode = MatchMode::Exact;
+    let objc = args.len();
+    let mut mode = "-exact";
     let mut found_mode = false;
     let mut nocase = false;
     let mut matchvar: Option<String> = None;
     let mut indexvar: Option<String> = None;
-
-    let bad_option = |interp: &mut Interp, opt: &str, msg: &str, code: &str| {
-        set_error_code(interp, code);
-        tcl_err(format!("bad option \"{}\": {}", opt, msg))
-    };
-
     let mut i = 1usize;
-    while i + 2 < objc {
-        if !args[i].as_str().starts_with('-') {
-            break;
-        }
-        // Tcl_GetIndexFromObj: unique case-sensitive prefix match.
+    while i + 2 < objc && args[i].as_str().starts_with('-') {
         let word = args[i].as_str();
-        let hits: Vec<&str> = OPTIONS
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(word))
-            .collect();
-        let opt = match hits.as_slice() {
-            [one] => *one,
-            _ => {
-                return Err(bad_option(
-                    interp,
-                    word,
-                    OPTION_LIST,
-                    &ec::lookup_index_option(&word),
-                ));
-            }
+        let Some(opt) = super::compat::prefix_hit(&OPTIONS, word).0 else {
+            fmsg!(
+                interp,
+                &ec::lookup_index_option(word),
+                "bad option \"{}\": {}",
+                word,
+                OPTION_LIST
+            );
         };
         match opt {
             "-exact" | "-glob" | "-regexp" | "-integer" => {
                 if found_mode {
-                    return Err(bad_option(
+                    fmsg!(
                         interp,
-                        word,
-                        &format!("{} option already found", mode.option_name()),
                         "TCL OPERATION SWITCH DOUBLEOPT",
-                    ));
+                        "bad option \"{}\": {} option already found",
+                        word,
+                        mode
+                    );
                 }
                 found_mode = true;
-                mode = match opt {
-                    "-glob" => MatchMode::Glob,
-                    "-regexp" => MatchMode::Regexp,
-                    "-integer" => MatchMode::Integer,
-                    _ => MatchMode::Exact,
-                };
+                mode = opt;
             }
             "-nocase" => nocase = true,
             "-indexvar" | "-matchvar" => {
                 i += 1;
                 if i + 2 >= objc {
-                    return Err(Error::runtime(
-                        format!("missing variable name argument to {} option", opt),
-                        crate::error::ErrorCode::Generic,
-                    ));
+                    bail!("missing variable name argument to {} option", opt);
                 }
                 if opt == "-indexvar" {
                     indexvar = Some(args[i].as_str().to_string());
@@ -339,14 +276,12 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
             _ => {
-                // "--": skip and stop option parsing.
                 i += 1;
                 break;
             }
         }
         i += 1;
     }
-
     if objc < i + 2 {
         return Err(Error::wrong_args_with_usage(
             "switch",
@@ -355,79 +290,60 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             SWITCH_USAGE,
         ));
     }
-    if (matchvar.is_some() || indexvar.is_some()) && mode != MatchMode::Regexp {
+    if (matchvar.is_some() || indexvar.is_some()) && mode != "-regexp" {
         let which = if matchvar.is_some() {
             "-matchvar"
         } else {
             "-indexvar"
         };
-        return Err(Error::runtime(
-            format!("{} option requires -regexp option", which),
-            crate::error::ErrorCode::Generic,
-        ));
+        bail!("{} option requires -regexp option", which);
     }
-    // -integer rejects -nocase (9.1; either spelling order, pinned:
-    // TCL OPERATION SWITCH MODERESTRICTION).
-    if nocase && mode == MatchMode::Integer {
-        set_error_code(interp, ec::TCL_OPERATION_SWITCH_MODERESTRICTION);
-        return Err(tcl_err(
-            "-nocase option cannot be used with -integer option",
-        ));
+    if nocase && mode == "-integer" {
+        fmsg!(
+            interp,
+            ec::TCL_OPERATION_SWITCH_MODERESTRICTION,
+            "-nocase option cannot be used with -integer option"
+        );
     }
-
     let string = args[i].as_str();
     i += 1;
-
-    // -integer: the STRING is parsed once up front (a bad one errors
-    // before any arm runs, even with a default arm — pinned), each
-    // PATTERN lazily as its arm is compared.  The literal grammar is
-    // Tcl's (0x/0o/0b/legacy octal, sign); doubles and huge bignums are
-    // rejected by GetWideIntFromObj's error shapes.
-    let int_string: Option<i64>;
-    if mode == MatchMode::Integer {
-        int_string = Some(switch_int_value(interp, string)?);
+    let int_string = if mode == "-integer" {
+        Some(switch_int_value(interp, string)?)
     } else {
-        int_string = None;
-    }
-
+        None
+    };
     let single_list = objc - i == 1;
     let body_start_arg = i;
-    let patterns: Vec<(String, String)> = if single_list {
+    let list: Vec<Value> = if single_list {
         let list = args[i].as_list().unwrap_or_default();
         if list.is_empty() {
-            return Err(Error::wrong_args_msg(
-                "wrong # args: should be \"switch ?-option ...? string {?pattern body ...? ?default body?}\"",
-            ));
+            wrong_args!(
+                "wrong # args: should be \"switch ?-option ...? string {{?pattern body ...? ?default body?}}\""
+            );
         }
-        if !list.len().is_multiple_of(2) {
-            let pats: Vec<String> = list.iter().map(|v| v.as_str().to_string()).collect();
-            return Err(extra_pattern_error(true, &pats));
-        }
-        list.chunks(2)
-            .map(|c| (c[0].as_str().to_string(), c[1].as_str().to_string()))
-            .collect()
+        list
     } else {
-        if !(objc - i).is_multiple_of(2) {
-            let pats: Vec<String> = args[i..].iter().map(|v| v.as_str().to_string()).collect();
-            return Err(extra_pattern_error(false, &pats));
-        }
-        args[i..]
-            .chunks(2)
-            .map(|c| (c[0].as_str().to_string(), c[1].as_str().to_string()))
-            .collect()
+        args[i..].to_vec()
     };
-
-    // Pre-validation: a trailing "-" body means its pattern has no body at
-    // all — tclsh reports this BEFORE any matching happens
-    // (switch-7.3: {a - b -foo c -} names "c", never reaching "-foo").
-    if patterns.last().map(|p| p.1.as_str()) == Some("-") {
-        let name = patterns[patterns.len() - 1].0.clone();
-        return Err(Error::runtime(
-            format!("no body specified for pattern \"{}\"", name),
-            crate::error::ErrorCode::Generic,
-        ));
+    if !list.len().is_multiple_of(2) {
+        let pats: Vec<String> = list.iter().map(|v| v.as_str().to_string()).collect();
+        return Err(extra_pattern_error(single_list, &pats));
     }
-
+    let patterns: Vec<(String, String)> = list
+        .chunks(2)
+        .map(|c| (c[0].as_str().to_string(), c[1].as_str().to_string()))
+        .collect();
+    if patterns.last().is_some_and(|p| p.1 == "-") {
+        bail!(
+            "no body specified for pattern \"{}\"",
+            patterns[patterns.len() - 1].0
+        );
+    }
+    let haystack = if nocase {
+        string.to_ascii_lowercase()
+    } else {
+        string.to_string()
+    };
     let fold = |s: &str| {
         if nocase {
             s.to_ascii_lowercase()
@@ -435,19 +351,11 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             s.to_string()
         }
     };
-    let haystack = fold(string);
     let n = patterns.len();
-
     for pi in 0..n {
         let (pattern, body) = &patterns[pi];
-
-        // Only the LAST pair, spelled exactly "default" (case-sensitive,
-        // even under -nocase), is the fallback arm. Earlier "default"
-        // words are ordinary patterns — in exact mode the string
-        // "default" matches one literally (switch-1.6).
+        // Only the LAST pair, spelled exactly "default", is the fallback arm.
         if pi == n - 1 && pattern == "default" {
-            // TIP #75: reaching the default arm with -matchvar/-indexvar
-            // set stores empty lists (switch-11.4: x becomes {}).
             if let Some(name) = &indexvar {
                 interp.set_var(name, Value::empty())?;
             }
@@ -456,68 +364,36 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             return eval_switch_arm(interp, pattern, body, args, body_start_arg, single_list, pi);
         }
-
         let matched = match mode {
-            MatchMode::Integer => {
-                // The string parsed clean up front; a pattern that is not
-                // an integer errors when the scan reaches it (pinned:
-                // `switch -integer 9 {x {...} default {...}}` -> expected
-                // integer but got "x").
-                let pv = switch_int_value(interp, pattern)?;
-                pv == int_string.unwrap_or(0)
-            }
-            MatchMode::Exact => haystack == fold(pattern),
-            MatchMode::Glob => super::super::glob_match(&fold(pattern), &haystack),
-            MatchMode::Regexp => {
+            "-integer" => switch_int_value(interp, pattern)? == int_string.unwrap_or(0),
+            "-exact" => haystack == fold(pattern),
+            "-glob" => super::super::glob_match(&fold(pattern), &haystack),
+            _ => {
                 #[cfg(feature = "regexp")]
                 {
-                    // The engine `regexp` matches by — tclsh has one.  A
-                    // pattern was compiled here on its own, with the
-                    // `regex` crate and on every call: differently from
-                    // `regexp` (`\y`, `\m`, lookaheads and
-                    // backreferences never matched, a pattern the crate
-                    // rejects never matched either) and slowly.
                     let engine = super::regexp_cmds::compile_engine_cached(
                         interp, pattern, nocase, false, false, false,
                     )
                     .map_err(Error::Msg)?;
-                    engine.is_match(&haystack)
+                    let hit = engine.is_match(&haystack);
+                    if hit {
+                        set_regexp_match_vars(interp, &matchvar, &indexvar, &engine, &haystack)?;
+                    }
+                    hit
                 }
                 #[cfg(not(feature = "regexp"))]
                 {
                     let _ = nocase;
-                    return Err(Error::runtime(
-                        "switch -regexp requires 'regexp' feature",
-                        crate::error::ErrorCode::Generic,
-                    ));
+                    bail!("switch -regexp requires 'regexp' feature");
                 }
             }
         };
-
         if matched {
-            if mode == MatchMode::Regexp {
-                #[cfg(feature = "regexp")]
-                {
-                    let engine = super::regexp_cmds::compile_engine_cached(
-                        interp, pattern, nocase, false, false, false,
-                    )
-                    .map_err(Error::Msg)?;
-                    set_regexp_match_vars(interp, &matchvar, &indexvar, &engine, &haystack)?;
-                }
-                #[cfg(not(feature = "regexp"))]
-                {
-                    let _ = (&matchvar, &indexvar, &haystack, nocase);
-                }
-            }
-            // A "-" body falls through: take the next body position that is
-            // not exactly "-", skipping over intervening patterns without
-            // examining them (switch-7.1).
+            // A "-" body falls through to the next non-"-" body (switch-7.1).
             let mut j = pi;
             while patterns[j].1 == "-" {
                 j += 1;
             }
-            // The frame names the MATCHED arm, not the body's owner:
-            // `switch a {a - b -foo}` errors as ("a" arm ...).
             return eval_switch_arm(
                 interp,
                 &patterns[pi].0,
@@ -529,7 +405,6 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
         }
     }
-
     Ok(Value::empty())
 }
 
@@ -617,20 +492,16 @@ fn eval_switch_arm(
 /// Odd arm count error; when the arms were split from a single list
 /// argument and a pattern position starts with '#', tclsh appends the
 /// comment heuristic.
-fn extra_pattern_error(_split: bool, _patterns: &[String]) -> Error {
-    let _ = _split;
-    let mut msg = "extra switch pattern with no body".to_string();
-    if _split {
-        for k in (0.._patterns.len()).step_by(2) {
-            if _patterns[k].starts_with('#') {
-                msg.push_str(
-                    ", this may be due to a comment incorrectly placed outside of a switch body - see the \"switch\" documentation",
-                );
-                break;
-            }
-        }
-    }
-    Error::runtime(msg, crate::error::ErrorCode::InvalidOp)
+fn extra_pattern_error(split: bool, patterns: &[String]) -> Error {
+    let hint = if split && patterns.iter().step_by(2).any(|p| p.starts_with('#')) {
+        ", this may be due to a comment incorrectly placed outside of a switch body - see the \"switch\" documentation"
+    } else {
+        ""
+    };
+    Error::runtime(
+        format!("extra switch pattern with no body{hint}"),
+        crate::error::ErrorCode::InvalidOp,
+    )
 }
 
 /// Store -matchvar/-indexvar results for a -regexp arm: the match variable
@@ -675,20 +546,20 @@ fn set_regexp_match_vars(
 /// argument is split; no match returns an empty result (not an error).
 pub fn cmd_case(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "case",
             1,
-            args.len(),
             "string ?in? ?pattern body ...? ?default body?",
         ));
-    }
+    };
     let string = args[1].as_str().to_string();
     let start = if args[2].as_str() == "in" { 3 } else { 2 };
+    let list_err = |e: crate::value::ListParseError| {
+        Error::runtime(e.message, crate::error::ErrorCode::Generic)
+    };
     let pairs: Vec<Value> = if args.len() - start == 1 {
-        // All pattern/command pairs lumped into a single list argument.
-        args[start]
-            .as_list_strict()
-            .map_err(|e| Error::runtime(e.message, crate::error::ErrorCode::Generic))?
+        args[start].as_list_strict().map_err(list_err)?
     } else {
         args[start..].to_vec()
     };
@@ -697,28 +568,20 @@ pub fn cmd_case(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     while i < pairs.len() {
         if i == pairs.len() - 1 {
             interp.result = Value::empty();
-            return Err(Error::runtime(
-                "extra case pattern with no body",
-                crate::error::ErrorCode::Generic,
-            ));
+            bail!("extra case pattern with no body");
         }
-        let pat = pairs[i].as_str().to_string();
-        // Single pattern word without whitespace or backslash sequences.
-        let single = !pat.chars().any(|c| c.is_whitespace() || c == '\\');
+        let pat = pairs[i].as_str();
         let mut matched = false;
-        if single {
+        if !pat.chars().any(|c| c.is_whitespace() || c == '\\') {
             if pat == "default" {
                 body = Some(i + 1);
             }
-            if crate::interp::glob_match(&pat, &string) {
+            if crate::interp::glob_match(pat, &string) {
                 body = Some(i + 1);
                 matched = true;
             }
         } else {
-            let alts = pairs[i]
-                .as_list_strict()
-                .map_err(|e| Error::runtime(e.message, crate::error::ErrorCode::Generic))?;
-            for alt in alts {
+            for alt in pairs[i].as_list_strict().map_err(list_err)? {
                 if crate::interp::glob_match(alt.as_str(), &string) {
                     body = Some(i + 1);
                     matched = true;
@@ -742,7 +605,6 @@ pub fn cmd_case(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             r
         }
-        // Nothing matched: return nothing.
         None => Ok(Value::empty()),
     }
 }
@@ -764,6 +626,35 @@ pub fn cmd_continue(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Err(Error::cont())
 }
 
+fn control_flow(
+    kind: crate::error::ControlFlow,
+    value: Option<Value>,
+    level: i32,
+    ret_code: i32,
+    error_info: Option<String>,
+    error_code: Option<String>,
+) -> Error {
+    Error::ControlFlow {
+        kind,
+        value,
+        level,
+        ret_code,
+        error_info: error_info.map(Into::into),
+        error_code: error_code.map(Into::into),
+    }
+}
+
+fn opt_append(opts: &mut String, tag: &str, val: &str) {
+    opts.push_str(&format!(" {} {}", tag, crate::value::tcl_quote(val)));
+}
+
+fn clear_caught_transient(interp: &mut Interp) {
+    interp.error_state.set_err_force_inner(false);
+    interp.error_state.set_err_while_exec(false);
+    interp.error_state.set_err_skip_log(false);
+    interp.error_state.set_err_from_subst(false);
+}
+
 pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // Tcl 8.6 Tcl_ReturnObjCmd: "An even number of words means an explicit
     // result argument is present" — objc counts the `return` word itself,
@@ -776,11 +667,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let objc = args.len();
     let explicit_result = objc.is_multiple_of(2);
     let num_option_words = objc - 1 - usize::from(explicit_result);
-    let result = if explicit_result {
-        Some(args[objc - 1].clone())
-    } else {
-        None
-    };
+    let result = explicit_result.then(|| args[objc - 1].clone());
 
     // Options are merged in word order — a later pair overwrites an
     // earlier one, and `-options {dict}` expands in place (recursively).
@@ -811,7 +698,7 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                     words[i + 1].as_str()
                                 )
                             };
-                            return Err(Error::runtime(msg, crate::error::ErrorCode::Generic));
+                            bail!(@s Generic, msg);
                         }
                     };
                     expand(&dict, opts, explicit)?;
@@ -855,20 +742,10 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // 完成码走 C int（范围 = [INT_MIN, UINT_MAX]——cmdMZ-
                 // return-1.2：0x100000000 越上界即 ILLEGAL_CODE；3000000000
                 // 在界内截断为负 int）。越界 = 律错误。
-                Some(v) if v < i32::MIN as i64 || v > u32::MAX as i64 => {
+                Some(v) if (i32::MIN as i64..=u32::MAX as i64).contains(&v) => v as i32,
+                _ => {
                     set_error_code(interp, ec::TCL_RESULT_ILLEGAL_CODE);
-                    return Err(Error::runtime(
-                        format!("bad completion code \"{}\": must be ok, error, return, break, continue, or an integer", c),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                Some(v) => v as i32,
-                None => {
-                    set_error_code(interp, ec::TCL_RESULT_ILLEGAL_CODE);
-                    return Err(Error::runtime(
-                        format!("bad completion code \"{}\": must be ok, error, return, break, continue, or an integer", c),
-                        crate::error::ErrorCode::Generic,
-                    ));
+                    bail!("bad completion code \"{}\": must be ok, error, return, break, continue, or an integer", c);
                 }
             },
         });
@@ -877,27 +754,19 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut level: i32 = 1; // default level
     let mut level_given = false;
     if let Some(v) = get("-level") {
-        level = v.as_str().parse::<i32>().map_err(|_| {
-            set_error_code(interp, ec::TCL_RESULT_ILLEGAL_LEVEL);
-            Error::runtime(
-                format!(
+        match v.as_str().parse::<i32>().ok().filter(|l| *l >= 0) {
+            Some(l) => {
+                level = l;
+                level_given = true;
+            }
+            None => {
+                set_error_code(interp, ec::TCL_RESULT_ILLEGAL_LEVEL);
+                bail!(
                     "bad -level value: expected non-negative integer but got \"{}\"",
                     v.as_str()
-                ),
-                crate::error::ErrorCode::Generic,
-            )
-        })?;
-        if level < 0 {
-            set_error_code(interp, ec::TCL_RESULT_ILLEGAL_LEVEL);
-            return Err(Error::runtime(
-                format!(
-                    "bad -level value: expected non-negative integer but got \"{}\"",
-                    v.as_str()
-                ),
-                crate::error::ErrorCode::Generic,
-            ));
+                );
+            }
         }
-        level_given = true;
     }
 
     // TclMergeReturnOptions（tclResult.c 实测钉形）：`-code return` 一律
@@ -911,27 +780,18 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         code = Some(0);
     }
 
-    let mut error_info: Option<String> = None;
-    if let Some(v) = get("-errorinfo") {
-        error_info = Some(v.as_str().to_string());
-    }
-
-    let mut error_code: Option<String> = None;
-    if let Some(v) = get("-errorcode") {
-        // tclsh validates the value as a list before installing it
-        // as errorCode (result-6.3).
-        if v.as_list_strict().is_err() {
+    let error_info = get("-errorinfo").map(|v| v.as_str().to_string());
+    let error_code = match get("-errorcode") {
+        None => None,
+        Some(v) if v.as_list_strict().is_ok() => Some(v.as_str().to_string()),
+        Some(v) => {
             set_error_code(interp, ec::TCL_RESULT_ILLEGAL_ERRORCODE);
-            return Err(Error::runtime(
-                format!(
-                    "bad -errorcode value: expected a list but got \"{}\"",
-                    v.as_str()
-                ),
-                crate::error::ErrorCode::Generic,
-            ));
+            bail!(
+                "bad -errorcode value: expected a list but got \"{}\"",
+                v.as_str()
+            );
         }
-        error_code = Some(v.as_str().to_string());
-    }
+    };
 
     // -errorstack（cmdMZ-return-2.18）：列表校验（非列表 / 奇数长各自
     // 文案 + errorCode）→ iPtr->errorStack 整体替换（INNER 面不装——
@@ -939,28 +799,22 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut errorstack_given = false;
     if let Some(v) = get("-errorstack") {
         let entries = match v.as_list_strict() {
-            Ok(l) => l,
-            Err(_) => {
-                set_error_code(interp, ec::TCL_RESULT_NONLIST_ERRORSTACK);
-                return Err(Error::runtime(
-                    format!(
-                        "bad -errorstack value: expected a list but got \"{}\"",
-                        v.as_str()
-                    ),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-        };
-        if entries.len() % 2 != 0 {
-            set_error_code(interp, ec::TCL_RESULT_ODDSIZEDLIST_ERRORSTACK);
-            return Err(Error::runtime(
-                format!(
+            Ok(l) if l.len() % 2 == 0 => l,
+            Ok(_) => {
+                set_error_code(interp, ec::TCL_RESULT_ODDSIZEDLIST_ERRORSTACK);
+                bail!(
                     "forbidden odd-sized list for -errorstack: \"{}\"",
                     v.as_str()
-                ),
-                crate::error::ErrorCode::Generic,
-            ));
-        }
+                );
+            }
+            Err(_) => {
+                set_error_code(interp, ec::TCL_RESULT_NONLIST_ERRORSTACK);
+                bail!(
+                    "bad -errorstack value: expected a list but got \"{}\"",
+                    v.as_str()
+                );
+            }
+        };
         interp
             .error_state
             .set_errorstack_raw(entries.iter().map(|e| e.as_str().to_string()).collect());
@@ -1052,33 +906,26 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 return Err(match c {
-                    1 => Error::ControlFlow {
-                        kind: crate::error::ControlFlow::Error,
-                        value: result,
-                        level: 1,
-                        ret_code: 0,
-                        error_info: error_info.map(Into::into),
-                        error_code: error_code.map(Into::into),
-                    },
+                    1 => control_flow(
+                        crate::error::ControlFlow::Error,
+                        result,
+                        1,
+                        0,
+                        error_info,
+                        error_code,
+                    ),
                     // -level 0 的 break/continue：完成码直接物化，值随完成
                     // 走（tclsh 实测 `catch {return -level 0 -code break zz}`
                     // → 3 / c=zz / -level 0）。
-                    3 => Error::ControlFlow {
-                        kind: crate::error::ControlFlow::Break,
-                        value: result,
-                        level: 1,
-                        ret_code: 0,
-                        error_info: None,
-                        error_code: None,
-                    },
-                    4 => Error::ControlFlow {
-                        kind: crate::error::ControlFlow::Continue,
-                        value: result,
-                        level: 1,
-                        ret_code: 0,
-                        error_info: None,
-                        error_code: None,
-                    },
+                    3 => control_flow(crate::error::ControlFlow::Break, result, 1, 0, None, None),
+                    4 => control_flow(
+                        crate::error::ControlFlow::Continue,
+                        result,
+                        1,
+                        0,
+                        None,
+                        None,
+                    ),
                     // 其余码（2 / ≥5 / 负数用户码）：TclProcessReturn(level=0)
                     // 原样返回已物化完成码（level = 0, ret_code = c）。
                     _ => Error::return_materialized(c, result, error_info, error_code),
@@ -1104,13 +951,13 @@ pub fn cmd_return(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_exit(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 2 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "exit",
             1,
-            args.len(),
             crate::interp::registry::usage("exit"),
         ));
-    }
+    };
     let code = if args.len() > 1 {
         args[1].as_int().ok_or_else(|| {
             Error::runtime(
@@ -1211,28 +1058,19 @@ pub(crate) fn try_inlines(args: &[Value]) -> bool {
 }
 
 pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    // usage 前缀 = 调用名（args[0]）——顶层 "catch" 同值；::tcl::
+    // clock::catch 拆分/委托面报自己的调用拼写（oracle 同形）。
     if args.len() < 2 || args.len() > 4 {
-        // usage 前缀 = 调用名（args[0]）——顶层 "catch" 同值；::tcl::
-        // clock::catch 拆分/委托面报自己的调用拼写（oracle 同形）。
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             args[0].as_str(),
             2,
-            args.len(),
             "script ?resultVarName? ?optionVarName?",
         ));
-    }
-
+    };
     let script = args[1].as_str();
-    let result_var = if args.len() > 2 {
-        Some(args[2].as_str())
-    } else {
-        None
-    };
-    let opts_var = if args.len() > 3 {
-        Some(args[3].as_str())
-    } else {
-        None
-    };
+    let result_var = args.get(2).map(|v| v.as_str());
+    let opts_var = args.get(3).map(|v| v.as_str());
     // C1（2026-11-16）：catch 命令**自身**的行（dispatch 入口处的
     // cur_cmd_line——体求值会把 cur 覆写成体内末次分派的行）。
     // tclsh 的 errorLine 在外围命令日志事件处即时更新，catch 的
@@ -1288,13 +1126,9 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         Err(e) => {
             // exit 不可捕获（error-deep 探针：tclsh `catch {exit 3}` 直
-            // 接终止进程 rc=3——信号穿透 catch 继续上抛）。
-            if e.is_exit() {
-                return Err(e);
-            }
-            // 协程挂起同样穿透 catch（tclsh：catch {yield} 内部仍挂起
-            // ——挂起不是错误）。
-            if e.is_suspend() {
+            // 接终止进程 rc=3——信号穿透 catch 继续上抛）。协程挂起同样
+            // 穿透 catch（tclsh：catch {yield} 内部仍挂起——挂起不是错误）。
+            if e.is_exit() || e.is_suspend() {
                 return Err(e);
             }
             // D-3：**动态**体（词源非字面量）的体错误在 proc/ns 帧内
@@ -1316,10 +1150,7 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 误判为替换起点而吞帧（q5 钉形：catch {set m [expr …]} 后
             // 跟同形未捕获错误，内层帧整体消失）。
             if interp.err_is_error(&e) {
-                interp.error_state.set_err_force_inner(false);
-                interp.error_state.set_err_while_exec(false);
-                interp.error_state.set_err_skip_log(false);
-                interp.error_state.set_err_from_subst(false);
+                clear_caught_transient(interp);
             }
             // A `tailcall` completion caught here: the deferred command
             // stays armed on the frame marker and fires at frame exit;
@@ -1390,22 +1221,13 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // LOOKUP CHANNEL ...）**优先于**变体派生——原实现只消费
             // 标志却在 code==1 无条件重派生，把抬升点码打回 NONE
             // （join-2.3 回归根因）。无抬升码才走变体派生。
-            let raised_code = if interp.error_state.err_code_raised() {
-                // D1 步骤 1：读经 arena。
-                let rc = interp
-                    .global_get("errorCode")
-                    .map(|v| v.as_str().to_string());
-                // return -errorcode 载荷不落 ::errorCode（tclsh ec1/ec2
-                // 实证）——其经 return_with_options 的 error_code 槽
-                // 随错误对象走，不走全局。
-                if e.is_return() {
-                    None
-                } else {
-                    rc
-                }
-            } else {
-                None
-            };
+            let raised_code = (interp.error_state.err_code_raised() && !e.is_return())
+                .then(|| {
+                    interp
+                        .global_get("errorCode")
+                        .map(|v| v.as_str().to_string())
+                })
+                .flatten();
             interp.error_state.set_err_code_raised(false);
             if code == 1 {
                 // Derived codes (fallback): tclsh stamps a code on every
@@ -1448,8 +1270,9 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     && !same_unit_rebased
                     && (interp.limits.call_depth > 0 || !interp.ns.ns_stack.is_empty())
                 {
-                    let base = (interp.cur_cmd_line + interp.line_offset).max(1) - 1;
-                    interp.error_state.err_line() + base
+                    interp.error_state.err_line()
+                        + (interp.cur_cmd_line + interp.line_offset).max(1)
+                        - 1
                 } else {
                     interp.error_state.err_line()
                 };
@@ -1458,10 +1281,9 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // `return` 的剩余选项在 options 变量逐字可见；Ok 臂同面
                 // ——-level 0 -options 合并完成码 0 时亦然）。
                 let return_extra = interp.error_state.take_return_extra();
-                let opts = if code == 1 {
+                let ro = if code == 1 {
                     // Tcl error completions carry -errorcode and -errorinfo.
-                    let tec_override = if code == 1 { raised_code.clone() } else { None };
-                    match tec_override {
+                    match raised_code.clone() {
                         Some(tec) => {
                             let payload = matches!(e, Error::InvalidCommand { .. })
                                 || matches!(
@@ -1482,8 +1304,6 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 payload,
                                 parse_arith,
                             )
-                            .with_extra(return_extra)
-                            .render()
                         }
                         None => crate::interp::ReturnOptions::from_error(
                             &e,
@@ -1492,55 +1312,39 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             error_info.clone(),
                             interp.error_stack_render(),
                             opts_line,
-                        )
-                        .with_extra(return_extra)
-                        .render(),
+                        ),
                     }
                 } else if e.is_return() {
-                    let (lvl, cd) = match &e {
+                    let (lvl, cd, ec) = match &e {
                         Error::ControlFlow {
-                            level, ret_code, ..
-                        } => (*level as i64, *ret_code as i64),
-                        _ => (1, 0),
-                    };
-                    let ec = match &e {
-                        Error::ControlFlow {
-                            error_code: Some(c),
+                            level,
+                            ret_code,
+                            error_code,
                             ..
-                        } => Some(c.to_string()),
-                        _ => None,
+                        } => (
+                            *level as i64,
+                            *ret_code as i64,
+                            error_code.as_ref().map(|c| c.to_string()),
+                        ),
+                        _ => (1, 0, None),
                     };
                     crate::interp::ReturnOptions::completion(cd, lvl, ec)
-                        .with_extra(return_extra)
-                        .render()
                 } else {
                     // break/continue：-level 0（tclsh `catch {break}` →
                     // -code 3 -level 0——原 return/非 return 的 0/1 倒置）。
                     crate::interp::ReturnOptions::plain(code, 0)
-                        .with_extra(return_extra)
-                        .render()
                 };
+                let mut opts = ro.with_extra(return_extra).render().as_str().to_string();
                 // -data 位（tclIOCmd.c Tcl_ReadObjCmd：阻塞通道读失败 →
                 // returnOpts 附 -data = 本次调用已读出的部分；抬升点装
                 // 入，此处消费即清——非阻塞通道抬升点不装）。
-                let opts = if let Some(d) = err_data {
-                    Value::from_str(&format!(
-                        "{} -data {}",
-                        opts.as_str(),
-                        crate::value::tcl_quote(&d)
-                    ))
-                } else {
-                    opts
-                };
-                let opts = if let Some(d) = err_during {
-                    Value::from_str(&format!(
-                        "{} -during {}",
-                        opts.as_str(),
-                        crate::value::tcl_quote(&d)
-                    ))
-                } else {
-                    opts
-                };
+                if let Some(d) = err_data {
+                    opt_append(&mut opts, "-data", &d);
+                }
+                if let Some(d) = err_during {
+                    opt_append(&mut opts, "-during", &d);
+                }
+                let opts = Value::from_str(&opts);
                 interp.set_var(ov, opts)?;
             }
             Ok(Value::from_int(code))
@@ -1550,13 +1354,13 @@ pub fn cmd_catch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 4 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "error",
             2,
-            args.len(),
             "message ?errorInfo? ?errorCode?",
         ));
-    }
+    };
     let msg = args[1].as_str().to_string();
     let error_info = args.get(2).map(|v| v.as_str().to_string());
     let error_code = args.get(3).map(|v| v.as_str().to_string());
@@ -1617,18 +1421,18 @@ pub fn cmd_error(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if error_info.is_none() && error_code.is_none() {
         return Err(Error::Msg(msg));
     }
-    Err(Error::ControlFlow {
-        kind: crate::error::ControlFlow::Error,
-        value: Some(Value::from_str(&msg)),
-        level: 1,
-        ret_code: 0,
-        error_info: error_info.map(Into::into),
+    Err(control_flow(
+        crate::error::ControlFlow::Error,
+        Some(Value::from_str(&msg)),
+        1,
+        0,
+        error_info,
         // error 命令的 -errorcode 经 Tcl_SetErrorCode 落全局（上方
         // set_var），**不带在错误对象上**——ControlFlow 的 error_code
         // 载荷专属 return 式抬升（returnOpts 键位 → catch options 的
         // ec-first 键序判据，见 return_opts 的 layout 策略）。
-        error_code: None,
-    })
+        None,
+    ))
 }
 
 /// try body ?on code varList script? ... ?finally script?
@@ -1661,12 +1465,9 @@ fn validate_completion_code(spec: &str) -> Result<()> {
     if parse_completion_code(spec).is_some() {
         Ok(())
     } else {
-        Err(Error::runtime(
-            format!(
-                "bad completion code \"{}\": must be ok, error, return, break, continue, or an integer",
-                spec
-            ),
-            crate::error::ErrorCode::Generic,
+        Err(err!(
+            "bad completion code \"{}\": must be ok, error, return, break, continue, or an integer",
+            spec
         ))
     }
 }
@@ -1697,7 +1498,7 @@ fn handler_opts_value(
         .with_extra(interp.error_state.take_return_extra())
         .render();
     }
-    if let Ok(_) = body_result {
+    if body_result.is_ok() {
         // ok 完成（含体内 return -level 0 的普通完成形）：returnOpts
         // 前置（Tcl_GetReturnOptions 面）。无处理器绑定 y 时 stash 不
         // 消费——外层 catch 同面渲染（error-15.8/15.9 的无处理器形）。
@@ -1717,70 +1518,181 @@ fn handler_opts_value(
     Value::from_str(body_opts_full)
 }
 
+/// Run one matched `try on`/`try trap` handler: bind its variable list,
+/// evaluate the handler script, and compute the handler's return-options
+/// text when a finally clause needs it.  Returns (handler result, opt text,
+/// variable-binding failed).
+#[allow(clippy::too_many_arguments)]
+fn run_try_handler(
+    interp: &mut Interp,
+    args: &[Value],
+    handler_idx: usize,
+    var_list: &str,
+    result_value: &str,
+    body_result: &Result<Value>,
+    body_opts_full: &str,
+    exit_code: i32,
+    suppress_site: bool,
+    has_finally: bool,
+    trap: bool,
+) -> (Result<Value>, Option<String>, bool) {
+    let vars: Vec<&str> = var_list.split_whitespace().collect();
+    if let Some(msg_var) = vars.first().filter(|v| !v.is_empty()) {
+        if let Err(e) = interp.set_var(msg_var, Value::from_str(result_value)) {
+            // 处理器变量绑定失败 = 处理器错误；finally 仍须执行
+            // （error-19.11/12/13）。
+            interp
+                .error_state
+                .set_during(Some(body_opts_full.to_string()));
+            return (Err(e), None, true);
+        }
+    }
+    if let Some(opts_var) = vars.get(1).filter(|v| !v.is_empty()) {
+        if !trap || body_result.is_err() {
+            // 读错误的 -data 载荷随 options 交处理器，消费即清
+            // （-during 已并入 body_opts_full）。
+            if exit_code == 1 || trap {
+                let _ = interp.error_state.take_data();
+            }
+            let yv = handler_opts_value(interp, body_opts_full, body_result, exit_code);
+            if let Err(e) = interp.set_var(opts_var, yv) {
+                interp
+                    .error_state
+                    .set_during(Some(body_opts_full.to_string()));
+                return (Err(e), None, true);
+            }
+        }
+    }
+    // 处理器错误另起帧序（tclsh：errorInfo 只含处理器自己的帧）；编译态
+    // 再由 err_fresh 抑制 try 站点帧。err_from_subst 同批（见 catch 消费点注）。
+    interp.error_state.set_err_info(None);
+    interp.error_state.set_err_fresh(false);
+    interp.error_state.set_err_from_subst(false);
+    let r = interp.eval_site_word(
+        crate::interp::eval_site::EvalSite::TryHandler,
+        handler_idx,
+        &args[handler_idx],
+        args.len(),
+    );
+    let mut handler_opts_full = None;
+    if let Err(he) = &r {
+        if interp.err_is_error(he) {
+            if suppress_site {
+                interp.error_state.set_err_fresh(true);
+            }
+            // During：处理器错误链到体完成 options。
+            interp
+                .error_state
+                .set_during(Some(body_opts_full.to_string()));
+            if has_finally {
+                let accumulated = interp
+                    .get_var("::errorInfo")
+                    .map(|v| v.as_str().to_string())
+                    .unwrap_or_default();
+                let mut h = crate::interp::ReturnOptions::from_error(
+                    he,
+                    1,
+                    0,
+                    accumulated,
+                    interp.error_stack_render(),
+                    interp.error_state.err_line(),
+                )
+                .render()
+                .as_str()
+                .to_string();
+                if let Some(d) = interp.error_state.data() {
+                    opt_append(&mut h, "-data", d);
+                }
+                opt_append(&mut h, "-during", body_opts_full);
+                handler_opts_full = Some(h);
+            }
+        }
+    }
+    (r, handler_opts_full, false)
+}
+
+fn try_trap_matches(pattern: &str, body_result: &Result<Value>) -> bool {
+    let tec = match body_result {
+        Err(e) => e.tcl_error_code(),
+        _ => String::new(),
+    };
+    let tec_list: Vec<String> = crate::value::parse_dict_full(&tec)
+        .map(|vs| vs.iter().map(|v| v.as_str().to_string()).collect())
+        .unwrap_or_else(|_| vec![tec.clone()]);
+    let pats: Vec<&str> = pattern.split_whitespace().collect();
+    pats.len() <= tec_list.len() && pats.iter().zip(&tec_list).all(|(p, w)| p == w)
+}
+
 pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "try",
             2,
-            args.len(),
             "body ?handler ...? ?finally script?",
         ));
     }
-
     // tclsh 在体执行前校验全部 on 子句的 completion code 词（编译期
     // TclCompileTryCmd 前置钉形：`try {puts RAN; error x} on err {} {}`
-    // 不打 RAN，直接报 bad completion code）。步进形状与下方 handler
-    // 循环同构（on=4/trap=4/finally=2，未知词 = bad handler type）。
-    let mut pre = 2;
+    // 不打 RAN，直接报 bad completion code）。子句在这里一次解析。
+    struct TryClause<'a> {
+        kind: u8,
+        code: i32,
+        pattern: &'a str,
+        vars: &'a str,
+        body_idx: usize,
+    }
+    let mut clauses: Vec<TryClause> = Vec::new();
     let mut last_non_finally_body: Option<&str> = None;
     let mut has_finally = false;
+    let mut pre = 2;
     while pre < args.len() {
         match args[pre].as_str() {
-            "on" => {
+            kw @ ("on" | "trap") => {
                 if pre + 3 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to on clause: must be \"... on code variableList script\"",
-                    ));
+                    let tail = if kw == "on" {
+                        "on code variableList script"
+                    } else {
+                        "trap pattern variableList script"
+                    };
+                    wrong_args!("wrong # args to {} clause: must be \"... {}\"", kw, tail);
                 }
-                validate_completion_code(args[pre + 1].as_str())?;
+                let code = if kw == "on" {
+                    validate_completion_code(args[pre + 1].as_str())?;
+                    parse_completion_code(args[pre + 1].as_str()).unwrap_or(-2)
+                } else {
+                    0
+                };
                 last_non_finally_body = Some(args[pre + 3].as_str());
-                pre += 4;
-            }
-            "trap" => {
-                if pre + 3 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to trap clause: must be \"... trap pattern variableList script\"",
-                    ));
-                }
-                last_non_finally_body = Some(args[pre + 3].as_str());
+                clauses.push(TryClause {
+                    kind: if kw == "on" { 0 } else { 1 },
+                    code,
+                    pattern: args[pre + 1].as_str(),
+                    vars: args[pre + 2].as_str(),
+                    body_idx: pre + 3,
+                });
                 pre += 4;
             }
             "finally" => {
                 if pre + 1 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to finally clause: must be \"... finally script\"",
-                    ));
+                    wrong_args!("wrong # args to finally clause: must be \"... finally script\"");
                 }
                 has_finally = true;
+                clauses.push(TryClause {
+                    kind: 2,
+                    code: 0,
+                    pattern: "",
+                    vars: "",
+                    body_idx: pre + 1,
+                });
                 pre += 2;
             }
-            kw => {
-                return Err(Error::runtime(
-                    format!("bad handler type \"{}\": must be finally, on, or trap", kw),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
+            kw => bail!("bad handler type \"{}\": must be finally, on, or trap", kw),
         }
     }
-
-    // 末个非 finally 处理器不得是 fallthrough 标记 "-"（tclCmdMZ.c
-    // TRY BADFALLTHROUGH；error-13.9/13.10，体执行前拒绝）。
     if last_non_finally_body == Some("-") {
-        crate::interp::commands::list::set_error_code(interp, ec::TCL_OPERATION_TRY_BADFALLTHROUGH);
-        return Err(Error::runtime(
-            "last non-finally clause must not have a body of \"-\"".to_string(),
-            crate::error::ErrorCode::Generic,
-        ));
+        super::list::set_error_code(interp, ec::TCL_OPERATION_TRY_BADFALLTHROUGH);
+        bail!(@s Generic, "last non-finally clause must not have a body of \"-\"");
     }
 
     // Execute the body
@@ -1791,24 +1703,11 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         &args[1],
         args.len(),
     );
-    // tclsh 的 try 有两条路径：
-    // * **编译态**（compiledLocals 上下文——proc 体里；TclCompileTryCmd
-    //   用 AnonymousLocal，顶层/eval 里退化为 C 实现）：体/处理器/收尾
-    //   脚本编进同一单元，错误**不加** ("try" body) 帧，try 自身也不
-    //   在其命令站点记帧；
-    // * **派发态**（顶层、eval 字符串）：C 实现追加 ("try" body line N)
-    //   出口帧，错误回到 try 站点时记 invoker 帧。
-    // 两种路径都会把体错误的 errorInfo 落 ::errorInfo（handler 读它）。
+    // tclsh 的 try 有两条路径：编译态（同一个单元，不记 try body 帧）
+    // 与派发态（追加 ("try" body line N) 出口帧并记 invoker 帧）。
     let compiled_ctx = interp.lexical_body || interp.in_locals_unit;
-    // 体词是字面量还是动态：编译态里**动态体**是单独求值的脚本，错误
-    // 回到 try 站点时记 invoker 帧；字面体编进同一单元，不记。
     let body_verbatim = interp.body_is_verbatim_script(1, body).is_some();
     let suppress_site = compiled_ctx && body_verbatim;
-    // 体错误的 errorCode 抬升态快照（F2）：命令分派在每条命令前复位
-    // err_code_raised（fresh error state），finally/handler 里任何命令
-    // 执行都会冲掉体错误的码；无处理器重抛时必须恢复体错误自己的
-    // 码（`try {read} finally {unset …}` + 外层 catch → POSIX EILSEQ，
-    // 原形派生成 NONE——io-bug-73bb42fb/75.x 的 errorcode 面）。
     let mut body_raised = false;
     let mut body_code: Option<String> = None;
     if let Err(e) = &body_result {
@@ -1822,29 +1721,22 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !compiled_ctx {
                 interp.err_exit_frame("\"try\" body");
             }
-            // 快照（不 take）：无匹配 handler 时错误要带帧继续传播；
-            // 处理器执行前再清累加器（处理器的错误另起新帧序）。
             let info = interp
                 .error_state
                 .info_clone()
                 .unwrap_or_else(|| e.message_text());
             let _ = interp.set_var("::errorInfo", Value::from_str(&info));
-            // 编译态 + 字面体：try 站点不记帧（同一单元已记过）。
             interp.error_state.set_err_fresh(suppress_site);
         } else {
             interp.error_state.set_err_fresh(false);
         }
     }
-
-    // Determine the exit code and result value
     let (exit_code, result_value) = match &body_result {
         Ok(v) => (0i32, v.as_str().to_string()),
         Err(e) => (e.return_code(), e.message_text()),
     };
-
-    // 体完成的 return options（tclsh TryPostBody 的 options）：handler
-    // 的整参变量拿它；处理器/finally 失败时它成为新错误的 `-during`。
-    // -data 与嵌套 try 的 -during 一并附上（不在此处消费）。
+    // 体完成的 return options（try 的 options）：处理器整参变量拿它；
+    // 处理器/finally 失败时它成为新错误的 `-during`。
     let body_opts_full: String = {
         let base = match &body_result {
             Err(e) if exit_code == 1 => {
@@ -1856,15 +1748,12 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     e,
                     exit_code as i64,
                     0,
-                    accumulated.clone(),
+                    accumulated,
                     interp.error_stack_render(),
                     interp.error_state.err_line(),
                 )
                 .render()
             }
-            // Return 完成：options 的 -level 是**待决层数**，-code 是
-            // ret_code（catch 同形；error-15.10：此前用 level 0 导致
-            // 处理器 `return -options` 的层数被吞）。
             Err(e) if e.is_return() => match e {
                 Error::ControlFlow {
                     level,
@@ -1884,314 +1773,64 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut o = base.as_str().to_string();
         if exit_code == 1 {
             if let Some(d) = interp.error_state.data() {
-                o.push_str(&format!(" -data {}", crate::value::tcl_quote(d)));
+                opt_append(&mut o, "-data", d);
             }
         }
         if let Some(d) = interp.error_state.during() {
-            o.push_str(&format!(" -during {}", crate::value::tcl_quote(d)));
+            opt_append(&mut o, "-during", d);
         }
         o
     };
-    // 处理器错误且 finally 在席时，处理器错误的 options（含
-    // `-during <body_opts>`）将作为 finally 错误的 -during。
     let mut handler_opts_full: Option<String> = None;
-
-    // Parse on/finally handlers
-    let mut i = 2;
     let mut handler_result: Option<Result<Value>> = None;
-    // tclsh TryPostBody 的 `found`：首个 code 匹配后，后续 "-" 处理器
-    // 顺序落到首个非 "-" 体执行，且**不再按 code 匹配**（error-19.x）。
     let mut handler_found = false;
-    // finally 子句位置**预扫描**：处理器变量绑定失败会在中途 break，
-    // 仍必须执行 finally（error-19.11）。
-    let mut finally_idx: Option<usize> = None;
-    {
-        let mut p = 2;
-        while p < args.len() {
-            match args[p].as_str() {
-                "on" | "trap" => p += 4,
-                "finally" => {
-                    finally_idx = Some(p + 1);
-                    p += 2;
-                }
-                _ => p += 1,
-            }
+    for c in &clauses {
+        if handler_result.is_some() || c.kind == 2 {
+            continue;
         }
-    }
-
-    while i < args.len() {
-        let keyword = args[i].as_str();
-        match keyword {
-            "on" => {
-                // on code varList script
-                if i + 3 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to on clause: must be \"... on code variableList script\"",
-                    ));
-                }
-                let code_spec = args[i + 1].as_str();
-                let var_list = args[i + 2].as_str();
-                let handler_idx = i + 3;
-
-                // Parse the code spec（前置校验已过——此处必为合法词）。
-                let match_code = parse_completion_code(code_spec).unwrap_or(-2);
-
-                // Check if this handler matches (only use first match)
-                if handler_result.is_none()
-                    && (handler_found || match_code == -1 || match_code == exit_code)
-                {
-                    // "-" body = fallthrough 到下一个处理器（不再按 code
-                    // 匹配；校验已保证末个非 finally 处理器不是 "-"）。
-                    if args[handler_idx].as_str() == "-" {
-                        handler_found = true;
-                        i += 4;
-                        continue;
-                    }
-                    handler_found = true;
-                    // Set variables from varList
-                    let vars: Vec<&str> = var_list.split_whitespace().collect();
-                    if let Some(msg_var) = vars.first() {
-                        if !msg_var.is_empty() {
-                            if let Err(e) = interp.set_var(msg_var, Value::from_str(&result_value))
-                            {
-                                // 处理器变量绑定失败 = 处理器错误；finally
-                                // 仍须执行（error-19.11/12/13）。
-                                interp.error_state.set_during(Some(body_opts_full.clone()));
-                                handler_result = Some(Err(e));
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(opts_var) = vars.get(1) {
-                        if !opts_var.is_empty() {
-                            // 读错误的 -data 载荷随 options 交处理器，
-                            // 消费即清（-during 已并入 body_opts_full）。
-                            if exit_code == 1 {
-                                let _ = interp.error_state.take_data();
-                            }
-                            let yv = handler_opts_value(
-                                interp,
-                                &body_opts_full,
-                                &body_result,
-                                exit_code,
-                            );
-                            if let Err(e) = interp.set_var(opts_var, yv) {
-                                interp.error_state.set_during(Some(body_opts_full.clone()));
-                                handler_result = Some(Err(e));
-                                break;
-                            }
-                        }
-                    }
-                    handler_result = Some({
-                        // 处理器错误另起帧序（tclsh：errorInfo 只含处理器
-                        // 自己的帧）；编译态再由 err_fresh 抑制 try 站点帧。
-                        // err_from_subst 同批（见 catch 消费点注）。
-                        interp.error_state.set_err_info(None);
-                        interp.error_state.set_err_fresh(false);
-                        interp.error_state.set_err_from_subst(false);
-                        let r = interp.eval_site_word(
-                            crate::interp::eval_site::EvalSite::TryHandler,
-                            handler_idx,
-                            &args[handler_idx],
-                            args.len(),
-                        );
-                        if let Err(he) = &r {
-                            if interp.err_is_error(he) {
-                                if suppress_site {
-                                    interp.error_state.set_err_fresh(true);
-                                }
-                                // During：处理器错误链到体完成 options。
-                                interp.error_state.set_during(Some(body_opts_full.clone()));
-                                if has_finally {
-                                    let accumulated = interp
-                                        .get_var("::errorInfo")
-                                        .map(|v| v.as_str().to_string())
-                                        .unwrap_or_default();
-                                    let mut h = crate::interp::ReturnOptions::from_error(
-                                        he,
-                                        1,
-                                        0,
-                                        accumulated.clone(),
-                                        interp.error_stack_render(),
-                                        interp.error_state.err_line(),
-                                    )
-                                    .render()
-                                    .as_str()
-                                    .to_string();
-                                    if let Some(d) = interp.error_state.data() {
-                                        h.push_str(&format!(
-                                            " -data {}",
-                                            crate::value::tcl_quote(d)
-                                        ));
-                                    }
-                                    h.push_str(&format!(
-                                        " -during {}",
-                                        crate::value::tcl_quote(&body_opts_full)
-                                    ));
-                                    handler_opts_full = Some(h);
-                                }
-                            }
-                        }
-                        r
-                    });
-                }
-                i += 4;
-            }
-            "finally" => {
-                if i + 1 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to finally clause: must be \"... finally script\"",
-                    ));
-                }
-                finally_idx = Some(i + 1);
-                i += 2;
-            }
-            "trap" => {
-                // trap pattern varList script——errorCode 按空格分词逐段
-                // glob 比对（error-deep 探针：try trap {ARITH DIVZERO *}
-                // 曾落 _ 臂被拒，而报错文本自称 trap 合法）。
-                if i + 3 >= args.len() {
-                    return Err(Error::wrong_args_msg(
-                        "wrong # args to trap clause: must be \"... trap pattern variableList script\"",
-                    ));
-                }
-                let pattern = args[i + 1].as_str();
-                let var_list = args[i + 2].as_str();
-                let trap_body_idx = i + 3;
-                if handler_result.is_none() && (handler_found || exit_code == 1) {
-                    let matched = if handler_found {
-                        true
-                    } else {
-                        // errorCode 取自**错误对象**（try 体错误未落
-                        // ::errorCode 变量——catch 才消费 err_code_raised；
-                        // tcl_error_code 已按列表语义渲染）。
-                        let tec = match &body_result {
-                            Err(e) => e.tcl_error_code(),
-                            _ => String::new(),
-                        };
-                        let pats: Vec<&str> = pattern.split_whitespace().collect();
-                        // tec 是列表渲染串（"ARITH DIVZERO {divide by zero}"）
-                        // ——按列表解析取元素，失败退整串单元素。
-                        let tec_list: Vec<String> = crate::value::parse_dict_full(&tec)
-                            .map(|vs| vs.iter().map(|v| v.as_str().to_string()).collect())
-                            .unwrap_or_else(|_| vec![tec.clone()]);
-                        // tclsh 8.6.17 实测：元素级**精确前缀**——{E} 匹配
-                        // [E C]、{A B *X} 不匹配 [A B C]（glob 是 Tcl 9 语义；
-                        // {ARITH DIVZERO *} 惯用法在 8.6 本就不匹配）。
-                        pats.len() <= tec_list.len()
-                            && pats.iter().zip(&tec_list).all(|(p, w)| p == w)
-                    };
-                    if matched {
-                        if args[trap_body_idx].as_str() == "-" {
-                            handler_found = true;
-                            i += 4;
-                            continue;
-                        }
-                        handler_found = true;
-                        let vars: Vec<&str> = var_list.split_whitespace().collect();
-                        if let Some(msg_var) = vars.first() {
-                            if !msg_var.is_empty() {
-                                if let Err(e) =
-                                    interp.set_var(msg_var, Value::from_str(&result_value))
-                                {
-                                    interp.error_state.set_during(Some(body_opts_full.clone()));
-                                    handler_result = Some(Err(e));
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(opts_var) = vars.get(1) {
-                            if !opts_var.is_empty() {
-                                if let Err(_) = &body_result {
-                                    // 同 on 臂：-data 随 options 交出并消费。
-                                    let _ = interp.error_state.take_data();
-                                    let yv = handler_opts_value(
-                                        interp,
-                                        &body_opts_full,
-                                        &body_result,
-                                        exit_code,
-                                    );
-                                    if let Err(e) = interp.set_var(opts_var, yv) {
-                                        interp.error_state.set_during(Some(body_opts_full.clone()));
-                                        handler_result = Some(Err(e));
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        handler_result = Some({
-                            // 处理器错误另起帧序（tclsh：errorInfo 只含处理器
-                            // 自己的帧）；编译态再由 err_fresh 抑制 try 站点帧。
-                            // err_from_subst 同批（见 catch 消费点注）。
-                            interp.error_state.set_err_info(None);
-                            interp.error_state.set_err_fresh(false);
-                            interp.error_state.set_err_from_subst(false);
-                            let r = interp.eval_site_word(
-                                crate::interp::eval_site::EvalSite::TryHandler,
-                                trap_body_idx,
-                                &args[trap_body_idx],
-                                args.len(),
-                            );
-                            if let Err(he) = &r {
-                                if interp.err_is_error(he) {
-                                    if suppress_site {
-                                        interp.error_state.set_err_fresh(true);
-                                    }
-                                    // During：处理器错误链到体完成 options。
-                                    interp.error_state.set_during(Some(body_opts_full.clone()));
-                                    if has_finally {
-                                        let accumulated = interp
-                                            .get_var("::errorInfo")
-                                            .map(|v| v.as_str().to_string())
-                                            .unwrap_or_default();
-                                        let mut h = crate::interp::ReturnOptions::from_error(
-                                            he,
-                                            1,
-                                            0,
-                                            accumulated.clone(),
-                                            interp.error_stack_render(),
-                                            interp.error_state.err_line(),
-                                        )
-                                        .render()
-                                        .as_str()
-                                        .to_string();
-                                        if let Some(d) = interp.error_state.data() {
-                                            h.push_str(&format!(
-                                                " -data {}",
-                                                crate::value::tcl_quote(d)
-                                            ));
-                                        }
-                                        h.push_str(&format!(
-                                            " -during {}",
-                                            crate::value::tcl_quote(&body_opts_full)
-                                        ));
-                                        handler_opts_full = Some(h);
-                                    }
-                                }
-                            }
-                            r
-                        });
-                    }
-                }
-                i += 4;
-            }
+        let matched = match c.kind {
+            0 => handler_found || c.code == -1 || c.code == exit_code,
             _ => {
-                return Err(Error::runtime(
-                    format!(
-                        "bad handler type \"{}\": must be finally, on, or trap",
-                        keyword
-                    ),
-                    crate::error::ErrorCode::Generic,
-                ));
+                (handler_found || exit_code == 1)
+                    && (handler_found || try_trap_matches(c.pattern, &body_result))
             }
+        };
+        if !matched {
+            continue;
+        }
+        // "-" body = fallthrough 到下一个处理器（不再按 code 匹配）。
+        if args[c.body_idx].as_str() == "-" {
+            handler_found = true;
+            continue;
+        }
+        handler_found = true;
+        let (hr, hof, bind_failed) = run_try_handler(
+            interp,
+            args,
+            c.body_idx,
+            c.vars,
+            &result_value,
+            &body_result,
+            &body_opts_full,
+            exit_code,
+            suppress_site,
+            has_finally,
+            c.kind == 1,
+        );
+        handler_result = Some(hr);
+        handler_opts_full = hof;
+        if bind_failed {
+            break;
         }
     }
-
-    // Execute finally script if present.  tclsh：收尾脚本自身出错时错误
-    // 取代体错误（帧序另起）；收尾成功则体错误的帧原样保留传播。
+    // finally 子句位置**预扫描**：处理器变量绑定失败会在中途 break，
+    // 仍必须执行 finally（error-19.11）；多次 finally 时取最后一个。
+    let finally_idx = clauses
+        .iter()
+        .rev()
+        .find_map(|c| (c.kind == 2).then_some(c.body_idx));
     if let Some(fidx) = finally_idx {
         let saved_info = interp.error_state.take_info();
-        // finally 成功时体错误的 -data 载荷同样随体错误继续传播。
         let saved_data = interp.error_state.take_data();
         let saved_during = interp.error_state.during().map(str::to_string);
         interp.error_state.set_err_fresh(false);
@@ -2240,22 +1879,15 @@ pub fn cmd_try(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         fr?;
     }
-
-    // Determine the final result
     if let Some(hr) = handler_result {
-        // Handler was executed — its result is the return value
         hr
     } else {
         // No handler matched — re-raise original error/result（累加器未
-        // 被 take：体帧随错误继续传播）。体错误的 errorCode 抬升态
-        // 复原：handler/finally 的命令分派已把它复位（F2）。
+        // 被 take：体帧随错误继续传播）。体错误的 errorCode 抬升态复原。
         if let Err(e) = &body_result {
             if interp.err_is_error(e) {
-                match &body_code {
-                    Some(code) => {
-                        interp.global_insert("errorCode".to_string(), Value::from_str(code));
-                    }
-                    None => {}
+                if let Some(code) = &body_code {
+                    interp.global_insert("errorCode".to_string(), Value::from_str(code));
                 }
                 interp.error_state.set_err_code_raised(body_raised);
             }
@@ -2277,10 +1909,7 @@ pub fn cmd_tailcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if interp.frames.is_empty()
         || interp.frames.last().map(|f| f.ns_depth) != Some(interp.ns.ns_level0.len())
     {
-        return Err(Error::runtime(
-            "tailcall can only be called from a proc, lambda or method",
-            crate::error::ErrorCode::Generic,
-        ));
+        bail!(@s Generic, "tailcall can only be called from a proc, lambda or method");
     }
 
     // Signal a tail-call: collect arg strings for TCO re-dispatch in
@@ -2305,201 +1934,23 @@ pub fn cmd_tailcall(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(test)]
 mod switch_tests {
-    use crate::interp::Interp;
-
-    fn ev(script: &str) -> String {
-        let mut interp = Interp::new();
-        interp.eval(script).unwrap().as_str().to_string()
-    }
-
-    #[test]
-    fn test_switch_nocase() {
-        // tclsh: -nocase folds pattern and string (switch-1.8..1.10).
-        assert_eq!(
-            ev("switch -nocase b a {subst 1} b {subst 2} c {subst 3} default {subst 4}"),
-            "2"
-        );
-        assert_eq!(
-            ev("switch -nocase B a {subst 1} b {subst 2} c {subst 3} default {subst 4}"),
-            "2"
-        );
-        assert_eq!(
-            ev("switch -nocase b a {subst 1} B {subst 2} c {subst 3} default {subst 4}"),
-            "2"
-        );
-    }
-
-    #[test]
-    fn test_switch_default_last_wins_after_all_patterns() {
-        // tclsh (switch-1.7): default bodies never shadow earlier patterns;
-        // with several defaults the LAST one fires only after all fail.
-        assert_eq!(
-            ev("switch x a {subst 1} default {subst 2} c {subst 3} default {subst 4}"),
-            "4"
-        );
-        assert_eq!(
-            ev("switch c a {subst 1} default {subst 2} c {subst 3} default {subst 4}"),
-            "3"
-        );
-        assert_eq!(ev("switch z a {subst 1} default {subst 2}"), "2");
-    }
-
-    #[test]
-    fn test_switch_nocase_glob() {
-        assert_eq!(
-            ev("switch -nocase -glob hello HE* {set r one} Hell* {set r two} default {set r three}"),
-            "one"
-        );
-    }
-
-    #[test]
-    fn test_switch_default_mode_is_exact() {
-        // tclsh (switch-3.4): with no mode flag, patterns match exactly —
-        // "a*" does not glob-match "abc".
-        assert_eq!(ev("switch abc a* {subst glob} abc {subst exact}"), "exact");
-        assert_eq!(
-            ev("switch aaaab {^a*b$} {subst regexp} *b {subst glob} \
-                aaaab {subst exact} default {subst none}"),
-            "exact"
-        );
-    }
-
-    #[test]
-    fn test_switch_default_pattern_literal_match() {
-        // tclsh (switch-1.6): when the string IS "default", a "default"
-        // pattern matches it literally instead of acting as the fallback.
-        assert_eq!(
-            ev("switch default a {subst 1} default {subst 2} c {subst 3} default {subst 4}"),
-            "2"
-        );
-        // -nocase folds the literal match too.
-        assert_eq!(
-            ev("switch -nocase default DEFAULT {subst lit} fallback {subst 2}"),
-            "lit"
-        );
-        // In every mode the word "default" still acts as the fallback arm.
-        assert_eq!(ev("switch -glob x default {subst 1}"), "1");
-    }
-
-    #[test]
-    fn test_switch_dash_body_fallthrough() {
-        // tclsh (switch-7.1): a "-" body defers to the next real body,
-        // which is used whether or not its own pattern matches.
-        assert_eq!(ev("switch a {a - b {subst 2}}"), "2");
-        assert_eq!(ev("switch a {a - b - c {subst 9}}"), "9");
-        assert_eq!(ev("switch a {a - default {subst 7}}"), "7");
-        assert_eq!(ev("switch a {a - z {subst 1}}"), "1");
-        // A matched pattern with a real body is unaffected.
-        assert_eq!(ev("switch b {a {subst 1} a - b {subst 2}}"), "2");
-        // A trailing "-" with no body to inherit is an error naming the
-        // last pattern that held "-".
-        assert_eq!(
-            ev("catch {switch a {a - b -}} m; set m"),
-            "no body specified for pattern \"b\""
-        );
-    }
-
-    #[test]
-    fn test_switch_arg_count_errors() {
-        // tclsh (switch-9.2): one leftover word after the options is a
-        // pattern with no body.
-        assert_eq!(
-            ev("catch {switch -- x} m; set m"),
-            "extra switch pattern with no body"
-        );
-        assert_eq!(
-            ev("catch {switch x a} m; set m"),
-            "extra switch pattern with no body"
-        );
-        // Bare `switch x` (a string but no arms) is a usage error.
-        assert_eq!(
-            ev("catch {switch x} m; set m"),
-            "wrong # args: should be \"switch ?-option ...? string ?pattern body ...? ?default body?\""
-        );
-        // `switch -exact x` leaves no room for arms either — options only
-        // parse while two arguments remain, so the arms go odd.
-        assert_eq!(
-            ev("catch {switch -exact x} m; set m"),
-            "extra switch pattern with no body"
-        );
-    }
-
-    #[test]
-    fn test_switch_option_prefixes_and_restrictions() {
-        // tclsh (switch-3.12): unique option prefixes are accepted.
-        assert_eq!(ev("switch -exa Foo Foo {set result OK}"), "OK");
-        // Two mode flags are rejected, naming the winner.
-        assert_eq!(
-            ev("catch {switch -exact -glob x a {b}} m; set m"),
-            "bad option \"-glob\": -exact option already found"
-        );
-        // -matchvar/-indexvar demand regexp mode.
-        assert_eq!(
-            ev("catch {switch -matchvar v x a {b}} m; set m"),
-            "-matchvar option requires -regexp option"
-        );
-    }
-
-    #[test]
-    fn test_switch_comment_heuristic_in_list_form() {
-        // tclsh (switch-9.8/9.10): an odd list arm count where a pattern
-        // position starts with '#' gets the comment hint.
-        assert_eq!(
-            ev("catch {switch x {a {} # comment b}} m; set m"),
-            "extra switch pattern with no body, this may be due to a comment incorrectly placed outside of a switch body - see the \"switch\" documentation"
-        );
-        // Inline odd arms never get the hint; neither does a '#' in a body
-        // position.
-        assert_eq!(
-            ev("catch {switch x {a {} b # comment}} m; set m"),
-            "extra switch pattern with no body"
-        );
-    }
-
+    use crate::interp::commands::compat::case_tests;
+    const CASES: &str = include_str!("data/control_switch_cases.txt");
+    case_tests!(CASES,
+    test_switch_nocase => "test_switch_nocase",
+    test_switch_default_last_wins_after_all_patterns => "test_switch_default_last_wins_after_all_patterns",
+    test_switch_nocase_glob => "test_switch_nocase_glob",
+    test_switch_default_mode_is_exact => "test_switch_default_mode_is_exact",
+    test_switch_default_pattern_literal_match => "test_switch_default_pattern_literal_match",
+    test_switch_dash_body_fallthrough => "test_switch_dash_body_fallthrough",
+    test_switch_arg_count_errors => "test_switch_arg_count_errors",
+    test_switch_option_prefixes_and_restrictions => "test_switch_option_prefixes_and_restrictions",
+    test_switch_comment_heuristic_in_list_form => "test_switch_comment_heuristic_in_list_form",
     #[cfg(feature = "regexp")]
-    #[test]
-    fn test_switch_default_zeroes_match_vars() {
-        // tclsh (switch-11.4/13.4): reaching the default arm with
-        // -matchvar/-indexvar set overwrites them with empty values.
-        assert_eq!(
-            ev(r#"set x BAD
-                switch -regexp -matchvar x -- "a b c" {
-                    bc {list $x YES}
-                    default {set x}
-                }"#),
-            ""
-        );
-        assert_eq!(
-            ev(r#"set x -; set y -
-                switch -regexp -indexvar x -matchvar y abc {
-                    (.)(.)(.). -
-                    default {list $x $y}
-                }"#),
-            "{} {}"
-        );
-        // Fall-through can land on the default pair's body.
-        assert_eq!(ev("switch a {a - default {subst 7} z {subst 8}}"), "7");
-    }
-
+    test_switch_default_zeroes_match_vars => "test_switch_default_zeroes_match_vars",
     #[cfg(feature = "regexp")]
-    #[test]
-    fn test_switch_matchvar_indexvar() {
-        // tclsh (switch-11.1/12.1/13.1): -matchvar collects the full match
-        // plus capture groups; -indexvar collects {start end} pairs with
-        // inclusive end indices.
-        assert_eq!(
-            ev("switch -regexp -matchvar x -- abc {.(.). {set x}}"),
-            "abc b"
-        );
-        assert_eq!(
-            ev("switch -regexp -indexvar x -- abc {.(.). {set x}}"),
-            "{0 2} {1 1}"
-        );
-        assert_eq!(
-            ev("switch -regexp -indexvar x -matchvar y abc {. {list $x $y}}"),
-            "{{0 0}} a"
-        );
-    }
+    test_switch_matchvar_indexvar => "test_switch_matchvar_indexvar",
+    );
 }
 
 /// `throw type message` — tclCmdMZ.c:4006 Tcl_ThrowObjCmd 源移植
@@ -2513,13 +1964,8 @@ mod switch_tests {
 /// corpus 已逐字节钉：r/ec/code/-level/errorInfo 全等）。
 pub fn cmd_throw(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            args[0].as_str(),
-            3,
-            args.len(),
-            "type message",
-        ));
-    }
+        return Err(wa(args.len(), args[0].as_str(), 3, "type message"));
+    };
     match args[1].as_list_strict() {
         Err(e) => {
             super::list::set_error_code(interp, e.code);

@@ -1,0 +1,1 @@
+run	button .b -text B; set ::log {};\n             bind .b <Button-1> {lappend ::log b1};\n             bind .b <Double-Button-1> {lappend ::log b2};\n             bind .b <Triple-Button-1> {lappend ::log b3}

@@ -29,157 +29,136 @@ use crate::interp::error_code as ec;
 use core::fmt::Write as _;
 use std::sync::OnceLock;
 
-/// Compile a proc body once, at definition time.  `None` when the body
-/// does not parse — the tree-walk reproduces the per-call parse error
-/// exactly (`seed_parse_error` runs on every uncached `eval`).
-/// `params` seed the compiled locals table (slot i = the i-th name), the
-/// contract the frame-side positional binding relies on.
-/// `skip_folds`：编译时已被遮蔽的 Tier1 叶名（M3，`Interp::
-/// shadowed_tier1_folds`）——这些名字不内联折叠，分派活绑定。epoch 戳
-/// 保证「编译后」的遮蔽经失效代退役；既有遮蔽必须在此点名，否则折叠
-/// op 绕过分派、遮蔽体不可见（h1 探针定谳的正确性缺口：interp 字节码
-/// 与 JIT proc 钩子双方输出 6，tclsh/树遍历报 can't read "x"）。
-#[allow(dead_code)]
-pub(crate) fn compile_proc_body(
-    params: &[(String, Option<String>)],
-    body: &str,
-    epoch: u64,
-    skip_folds: &[String],
-    mathop_folds: &[String],
-    trace_mode: bool,
-) -> Option<Rc<ByteCode>> {
-    compile_proc_body_cl(
-        params,
-        body,
-        epoch,
-        skip_folds,
-        mathop_folds,
-        trace_mode,
-        None,
-        rtcl_parser::CompileDepth::UNLIMITED,
-        false,
-    )
-}
-
-/// TIP #280 variant of [`compile_proc_body`] accepting invisible
-/// continuation-line offsets `cl_locs`.
-pub(crate) fn compile_proc_body_cl(
-    params: &[(String, Option<String>)],
-    body: &str,
-    epoch: u64,
-    skip_folds: &[String],
-    mathop_folds: &[String],
-    trace_mode: bool,
-    cl_locs: Option<Rc<[u32]>>,
-    depth: rtcl_parser::CompileDepth,
-    raw_strings: bool,
-) -> Option<Rc<ByteCode>> {
-    let unit = rtcl_parser::ScriptUnit::parse_with_options(
-        body,
-        rtcl_parser::ParseOptions { raw_strings },
-    )
-    .ok()?;
-    let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
-    // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
-    // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
-    // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
-    let no_fuse = vm_diag_mode();
-    let mut code = Compiler::compile_unit_locals_skipping_cl_depth_raw(
-        Rc::clone(&unit.source),
-        &unit.commands,
-        &names,
-        skip_folds,
-        mathop_folds,
-        trace_mode,
-        no_fuse,
-        cl_locs,
-        depth,
-        raw_strings,
-    );
-    if std::env::var_os("JIT_FT").is_some() {
-        eprintln!(
-            "[cg] params={:?} aligned={:?} nlocals={}",
-            names,
-            code.params_aligned,
-            code.locals().len()
-        );
+fn_block! {
+    /// Compile a proc body once, at definition time.  `None` when the body
+    /// does not parse — the tree-walk reproduces the per-call parse error
+    /// exactly (`seed_parse_error` runs on every uncached `eval`).
+    /// `params` seed the compiled locals table (slot i = the i-th name), the
+    /// contract the frame-side positional binding relies on.
+    /// `skip_folds`：编译时已被遮蔽的 Tier1 叶名（M3，`Interp::
+    /// shadowed_tier1_folds`）——这些名字不内联折叠，分派活绑定。epoch 戳
+    /// 保证「编译后」的遮蔽经失效代退役；既有遮蔽必须在此点名，否则折叠
+    /// op 绕过分派、遮蔽体不可见（h1 探针定谳的正确性缺口：interp 字节码
+    /// 与 JIT proc 钩子双方输出 6，tclsh/树遍历报 can't read "x"）。
+    #[allow(dead_code)]
+    pub(crate) fn compile_proc_body(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool,) -> Option<Rc<ByteCode>> {
+        compile_proc_body_cl(
+            params,
+            body,
+            epoch,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            None,
+            rtcl_parser::CompileDepth::UNLIMITED,
+            false,
+        )
     }
-    if std::env::var_os("RTCL_DUMP_BODY").is_some() {
-        eprintln!(
-            "[dump] consts={:?}\n[dump] ops={:?}",
-            code.constants(),
-            code.ops().iter().take(24).collect::<Vec<_>>()
-        );
-    }
-    code.epoch = epoch;
-    Some(Rc::new(code))
-}
 
-/// F3：epoch 失配缓存体的重编译（失效 + 再编译，不再落树）。
-///
-/// 消费门（`code.epoch == tier1_epoch`）拒绝一个已编译体时，同一源文本
-/// 按 [`compile_proc_body`] 重走编译（当前遮蔽面 + 当前 epoch 戳），产物
-/// memo 进 [`Interp::stale_recompiles`]：键 = 失配单元的 `Rc` 身份（stale
-/// 副本被条目钉住，键不悬垂；体重定义后旧键随 FIFO 有界驻留）——同一
-/// 失配体每个 epoch 世代只重编译一次，成本在编译期一次，不在执行期。
-///
-/// `None` = 同文本重解析失败（理论不达：原编译成功过，parse 是文本的
-/// 纯函数）；调用方落树 = 旧行为兜底。**绝不把 stale 体交回执行**——
-/// 它的折叠面可能对当前世界是错的（失效的原因）。
-pub(crate) fn recompile_stale_body(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "keys stale_recompiles by Rc::ptr_eq and pins Rc::clone")
-    stale: &Rc<ByteCode>,
-    params: &[(String, Option<String>)],
-    body: &str,
-) -> Option<Rc<ByteCode>> {
-    const STALE_RECOMPILE_MAX: usize = 32;
-    if let Some((_, fresh)) = interp
-        .cc
-        .stale_recompiles
-        .iter()
-        .find(|(s, _)| Rc::ptr_eq(s, stale))
-    {
-        if fresh.epoch == interp.tier1_epoch {
-            return Some(Rc::clone(fresh));
+    /// TIP #280 variant of [`compile_proc_body`] accepting invisible
+    /// continuation-line offsets `cl_locs`.
+    pub(crate) fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool,) -> Option<Rc<ByteCode>> {
+        let unit = rtcl_parser::ScriptUnit::parse_with_options(
+            body,
+            rtcl_parser::ParseOptions { raw_strings },
+        )
+        .ok()?;
+        let names: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
+        // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
+        // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
+        // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
+        let no_fuse = vm_diag_mode();
+        let mut code = Compiler::compile_unit_locals_skipping_cl_depth_raw(
+            Rc::clone(&unit.source),
+            &unit.commands,
+            &names,
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            cl_locs,
+            depth,
+            raw_strings,
+        );
+        if std::env::var_os("JIT_FT").is_some() {
+            eprintln!(
+                "[cg] params={:?} aligned={:?} nlocals={}",
+                names,
+                code.params_aligned,
+                code.locals().len()
+            );
         }
+        if std::env::var_os("RTCL_DUMP_BODY").is_some() {
+            eprintln!(
+                "[dump] consts={:?}\n[dump] ops={:?}",
+                code.constants(),
+                code.ops().iter().take(24).collect::<Vec<_>>()
+            );
+        }
+        code.epoch = epoch;
+        Some(Rc::new(code))
     }
-    let shadows = interp.shadowed_tier1_folds();
-    let mathop_folds = interp.mathop_fold_heads();
-    let depth = rtcl_parser::CompileDepth {
-        base_levels: interp.num_levels,
-        max_depth: interp.limits.max_call_depth,
-    };
-    let fresh = compile_proc_body_cl(
-        params,
-        body,
-        interp.tier1_epoch,
-        &shadows,
-        &mathop_folds,
-        !interp.trace.exec_traces.is_empty(),
-        stale.cl_locs.clone(),
-        depth,
-        interp.raw_strings,
-    )?;
-    crate::interp::dbgtrace::event("recompile_body", "");
-    match interp
-        .cc
-        .stale_recompiles
-        .iter_mut()
-        .find(|(s, _)| Rc::ptr_eq(s, stale))
-    {
-        Some(slot) => slot.1 = Rc::clone(&fresh),
-        None => {
-            if interp.cc.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
-                interp.cc.stale_recompiles.pop_front();
+
+    /// F3：epoch 失配缓存体的重编译（失效 + 再编译，不再落树）。
+    ///
+    /// 消费门（`code.epoch == tier1_epoch`）拒绝一个已编译体时，同一源文本
+    /// 按 [`compile_proc_body`] 重走编译（当前遮蔽面 + 当前 epoch 戳），产物
+    /// memo 进 [`Interp::stale_recompiles`]：键 = 失配单元的 `Rc` 身份（stale
+    /// 副本被条目钉住，键不悬垂；体重定义后旧键随 FIFO 有界驻留）——同一
+    /// 失配体每个 epoch 世代只重编译一次，成本在编译期一次，不在执行期。
+    ///
+    /// `None` = 同文本重解析失败（理论不达：原编译成功过，parse 是文本的
+    /// 纯函数）；调用方落树 = 旧行为兜底。**绝不把 stale 体交回执行**——
+    /// 它的折叠面可能对当前世界是错的（失效的原因）。
+    pub(crate) fn recompile_stale_body(interp: &mut Interp, stale: &Rc<ByteCode>, params: &[(String, Option<String>)], body: &str,) -> Option<Rc<ByteCode>> {
+        const STALE_RECOMPILE_MAX: usize = 32;
+        if let Some((_, fresh)) = interp
+            .cc
+            .stale_recompiles
+            .iter()
+            .find(|(s, _)| Rc::ptr_eq(s, stale))
+        {
+            if fresh.epoch == interp.tier1_epoch {
+                return Some(Rc::clone(fresh));
             }
-            interp
-                .cc
-                .stale_recompiles
-                .push_back((Rc::clone(stale), Rc::clone(&fresh)));
         }
+        let shadows = interp.shadowed_tier1_folds();
+        let mathop_folds = interp.mathop_fold_heads();
+        let depth = rtcl_parser::CompileDepth {
+            base_levels: interp.num_levels,
+            max_depth: interp.limits.max_call_depth,
+        };
+        let fresh = compile_proc_body_cl(
+            params,
+            body,
+            interp.tier1_epoch,
+            &shadows,
+            &mathop_folds,
+            !interp.trace.exec_traces.is_empty(),
+            stale.cl_locs.clone(),
+            depth,
+            interp.raw_strings,
+        )?;
+        crate::interp::dbgtrace::event("recompile_body", "");
+        match interp
+            .cc
+            .stale_recompiles
+            .iter_mut()
+            .find(|(s, _)| Rc::ptr_eq(s, stale))
+        {
+            Some(slot) => slot.1 = Rc::clone(&fresh),
+            None => {
+                if interp.cc.stale_recompiles.len() >= STALE_RECOMPILE_MAX {
+                    interp.cc.stale_recompiles.pop_front();
+                }
+                interp
+                    .cc
+                    .stale_recompiles
+                    .push_back((Rc::clone(stale), Rc::clone(&fresh)));
+            }
+        }
+        Some(fresh)
     }
-    Some(fresh)
 }
 
 /// Programmatic engine switch (the CLI's `--no-bytecode`, embedders'
@@ -420,21 +399,13 @@ pub(crate) fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region
 /// every body CmdFrame those regions opened.
 #[inline]
 fn truncate_regions(interp: &mut Interp, st: &mut VmState, len: usize) {
-    debug_assert_eq!(st.bodies.len(), st.region_frames.len());
     while st.bodies.len() > len {
-        let owns = st.region_frames.pop().unwrap_or(false);
-        let popped = st.bodies.pop();
-        if let Some(r) = popped {
-            if owns {
-                interp.pop_inline_body_frame();
-            }
-            if region_owns_tcl_level(interp, r) {
-                interp.num_levels = interp.num_levels.saturating_sub(1);
-            }
-        } else if owns {
-            interp.pop_inline_body_frame();
-        }
+        pop_region(interp, st);
     }
+}
+
+fn next_region_open(regions: &[Region]) -> bool {
+    regions.iter().any(|r| matches!(r, Region::Next(_)))
 }
 
 /// Route a break/continue that surfaced as an *error* (it crossed a
@@ -448,88 +419,30 @@ fn loop_signal(interp: &mut Interp, st: &mut VmState, e: Error) -> Result<()> {
         return Err(e.with_decremented_loop_level());
     }
     let is_brk = e.is_break();
-    let Some((bodies_len, stack_len, cond_start, cond_end, brk, cont, owner)) =
-        st.loops.last().map(|l| {
-            (
-                l.bodies_len,
-                l.stack_len,
-                l.cond_start,
-                l.cond_end,
-                l.brk,
-                l.cont,
-                l.owner,
-            )
-        })
-    else {
+    let Some(l) = st.loops.last() else {
         return Err(e);
     };
-    // X13/for-6.17（tclsh Tcl_ForObjCmd 条件律）：条件位 raise 的
-    // break/continue **外传**（oracle `for {} {[break]} {} {}`
-    // → catch 3、`{[continue]}` → 4）——体/next 位信号才归本循
-    // 环消费。pc 范围判定（LoopCond 声明的 [cond_start, cond_end)，
-    // st.pc 已越触发 op 一格）。
-    if std::env::var_os("RTCL_X13_DBG").is_some() {
-        let regions: Vec<String> = st.bodies[bodies_len..]
-            .iter()
-            .map(|r| match r {
-                Region::Body(_) => "B".into(),
-                Region::BodyFramed(_, _) => "BF".into(),
-                Region::Next(_) => "N".into(),
-                Region::Cond(_) => "C".into(),
-                Region::Sub(_) => "S".into(),
-                Region::Expr(_) => "E".into(),
-            })
-            .collect();
-        eprintln!(
-            "X13SIG pc={} cond=[{}, {}) is_brk={} regions={:?} bodies_len={}",
-            st.pc,
-            cond_start,
-            cond_end,
-            e.is_break(),
-            regions,
-            bodies_len
-        );
-    }
-    if cond_start != 0
-        && st.pc.wrapping_sub(1) >= cond_start as usize
-        && st.pc.wrapping_sub(1) < cond_end as usize
-    {
+    let (bodies_len, stack_len, brk, cont, owner) =
+        (l.bodies_len, l.stack_len, l.brk, l.cont, l.owner);
+    // Condition-position signal escapes the enclosing loop (for-6.17).
+    if cond_in_range(l, st.pc.wrapping_sub(1)) {
         truncate_regions(interp, st, bodies_len);
         st.stack.truncate(stack_len);
         st.loops.pop();
         return Err(e);
     }
-    // A continue raised inside this loop's NEXT region escapes the
-    // loop entirely (for-8.2: the compiled next script has no
-    // in-loop continue target, so `eval continue` there unwinds
-    // the `for` too).  A break from anywhere in the loop — body
-    // or next — ends it (for-8.1).
-    if !is_brk
-        && st.bodies[bodies_len..]
-            .iter()
-            .any(|r| matches!(r, Region::Next(_)))
-    {
+    // A continue raised in a loop's next region escapes the loop too.
+    if !is_brk && next_region_open(&st.bodies[bodies_len..]) {
         truncate_regions(interp, st, bodies_len);
         st.stack.truncate(stack_len);
         st.loops.pop();
-        // The escaped signal surfaces where the `for` command
-        // itself sits (for-8.10: an inner for's next script runs
-        // `eval continue`; the OUTER loop continues from its own
-        // step).  Hand it to the enclosing inline loop — unless
-        // the for sat in *that* loop's next region, which has no
-        // continue target either: escape it too, and so on until
-        // a body region or the unit boundary.
         loop {
-            let Some((enc_bodies, enc_stack, enc_cont, enc_owner)) = st
-                .loops
-                .last()
-                .map(|l| (l.bodies_len, l.stack_len, l.cont, l.owner))
-            else {
+            let Some(l) = st.loops.last() else {
                 return Err(e);
             };
-            let in_next = st.bodies[enc_bodies..]
-                .iter()
-                .any(|r| matches!(r, Region::Next(_)));
+            let (enc_bodies, enc_stack, enc_cont, enc_owner) =
+                (l.bodies_len, l.stack_len, l.cont, l.owner);
+            let in_next = next_region_open(&st.bodies[enc_bodies..]);
             truncate_regions(interp, st, enc_bodies);
             st.stack.truncate(enc_stack);
             if in_next {
@@ -586,80 +499,42 @@ fn local4(slot: Option<usize>) -> bool {
     matches!(slot, Some(s) if s >= 256)
 }
 
-fn store_name(code: &ByteCode, is_array: bool, slot: Option<usize>) -> &'static str {
-    if code.locals_mode {
-        match (is_array, local4(slot)) {
-            (false, false) => "storeScalar1",
-            (false, true) => "storeScalar4",
-            (true, false) => "storeArray1",
-            (true, true) => "storeArray4",
+macro_rules! flat_name_fns {
+    ($( $name:ident => [$s1:literal, $s4:literal, $a1:literal, $a4:literal, $stk:literal, $astk:literal] );* $(;)?) => {$(
+        fn $name(code: &ByteCode, is_array: bool, slot: Option<usize>) -> &'static str {
+            if code.locals_mode {
+                const T: [[&str; 2]; 2] = [[$s1, $s4], [$a1, $a4]];
+                T[is_array as usize][local4(slot) as usize]
+            } else if is_array {
+                $astk
+            } else {
+                $stk
+            }
         }
-    } else if is_array {
-        "storeArrayStk"
-    } else {
-        "storeStk"
-    }
+    )*};
+}
+
+flat_name_fns! {
+    store_name => ["storeScalar1", "storeScalar4", "storeArray1", "storeArray4", "storeStk", "storeArrayStk"];
+    lappend_name => ["lappendScalar1", "lappendScalar4", "lappendArray1", "lappendArray4", "lappendListStk", "lappendListArrayStk"];
+    append_name => ["appendScalar1", "appendScalar4", "appendArray1", "appendArray4", "appendStk", "appendArrayStk"];
 }
 
 fn incr_name(code: &ByteCode, is_array: bool, slot: Option<usize>, imm: bool) -> &'static str {
-    if code.locals_mode {
-        match (is_array, local4(slot), imm) {
-            (false, false, true) => "incrScalar1Imm",
-            (false, false, false) => "incrScalar1",
-            (false, true, true) => "incrStkImm",
-            (false, true, false) => "incrStk",
-            (true, false, true) => "incrArray1Imm",
-            (true, false, false) => "incrArray1",
-            (true, true, true) => "incrArrayStkImm",
-            (true, true, false) => "incrArrayStk",
-        }
-    } else {
-        match (is_array, imm) {
-            (false, true) => "incrStkImm",
-            (false, false) => "incrStk",
-            (true, true) => "incrArrayStkImm",
-            (true, false) => "incrArrayStk",
-        }
-    }
-}
-
-fn lappend_name(code: &ByteCode, is_array: bool, slot: Option<usize>) -> &'static str {
-    if code.locals_mode {
-        match (is_array, local4(slot)) {
-            (false, false) => "lappendScalar1",
-            (false, true) => "lappendScalar4",
-            (true, false) => "lappendArray1",
-            (true, true) => "lappendArray4",
-        }
-    } else if is_array {
-        "lappendListArrayStk"
-    } else {
-        "lappendListStk"
-    }
-}
-
-fn append_name(code: &ByteCode, is_array: bool, slot: Option<usize>) -> &'static str {
-    if code.locals_mode {
-        match (is_array, local4(slot)) {
-            (false, false) => "appendScalar1",
-            (false, true) => "appendScalar4",
-            (true, false) => "appendArray1",
-            (true, true) => "appendArray4",
-        }
-    } else if is_array {
-        "appendArrayStk"
-    } else {
-        "appendStk"
-    }
+    const T: [[[&str; 2]; 2]; 2] = [
+        [["incrScalar1", "incrScalar1Imm"], ["incrStk", "incrStkImm"]],
+        [
+            ["incrArray1", "incrArray1Imm"],
+            ["incrArrayStk", "incrArrayStkImm"],
+        ],
+    ];
+    let wide = !code.locals_mode || local4(slot);
+    T[is_array as usize][wide as usize][imm as usize]
 }
 
 fn unset_name(code: &ByteCode, is_array: bool) -> &'static str {
-    match (code.locals_mode, is_array) {
-        (true, false) => "unsetScalar",
-        (true, true) => "unsetArray",
-        (false, false) => "unsetStk",
-        (false, true) => "unsetArrayStk",
-    }
+    const T: [[&str; 2]; 2] = [["unsetScalar", "unsetArray"], ["unsetStk", "unsetArrayStk"]];
+    T[code.locals_mode as usize][is_array as usize]
 }
 
 fn array_base_slot(code: &ByteCode, name: &str) -> Option<usize> {
@@ -667,199 +542,112 @@ fn array_base_slot(code: &ByteCode, name: &str) -> Option<usize> {
     local_slot_of(code, base)
 }
 
+/// Array flag and slot lookup for a named variable operand.
+fn name_layout(code: &ByteCode, name: &str) -> (bool, Option<usize>) {
+    let arr = name.contains('(') && name.ends_with(')');
+    let slot = if arr {
+        array_base_slot(code, name)
+    } else {
+        local_slot_of(code, name)
+    };
+    (arr, slot)
+}
+
 /// 写类 op（store/incr/lappend 及其融合形）失败时的 INNER 名。
 fn write_op_inner_hint(code: &ByteCode, op: &OpCode) -> Option<&'static str> {
-    let name_at = |i: u32| code.get_const(i).unwrap_or("");
-    let is_array = |n: &str| n.contains('(') && n.ends_with(')');
+    let named = |i: u32, f: fn(&ByteCode, bool, Option<usize>) -> &'static str| {
+        let (arr, slot) = name_layout(code, code.get_const(i).unwrap_or(""));
+        Some(f(code, arr, slot))
+    };
+    let var_incr = |i: u32| {
+        let (arr, slot) = name_layout(code, code.get_const(i).unwrap_or(""));
+        Some(incr_name(code, arr, slot, true))
+    };
     match op {
         OpCode::StoreLocal(s) => Some(store_name(code, false, Some(*s as usize))),
         OpCode::StoreLocalPop(s) | OpCode::SubEndStoreLocalPop(s) => {
             Some(store_name(code, false, Some(u32::from(*s) as usize)))
         }
-        OpCode::StoreVar(i) => {
-            let name = name_at(*i);
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(store_name(code, arr, slot))
-        }
-        OpCode::StoreVarPop(i) | OpCode::SubEndStoreVarPop(i) => {
-            let name = name_at(u32::from(*i));
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(store_name(code, arr, slot))
-        }
-        OpCode::IncrLocal(s, _) | OpCode::IncrLocalStack(s) => {
+        OpCode::StoreVar(i) => named(*i, store_name),
+        OpCode::StoreVarPop(i) | OpCode::SubEndStoreVarPop(i) => named(u32::from(*i), store_name),
+        OpCode::IncrLocal(s, _) | OpCode::IncrLocalLocal(s, _) => {
             Some(incr_name(code, false, Some(*s as usize), true))
         }
-        OpCode::IncrLocalLocal(s, _) => Some(incr_name(code, false, Some(*s as usize), true)),
+        OpCode::IncrLocalStack(s) => Some(incr_name(code, false, Some(*s as usize), true)),
         OpCode::IncrLocalPop(s, _)
         | OpCode::SubEndIncrLocalStack(s)
         | OpCode::BeginCmdIncrLocalPop(_, s, _)
         | OpCode::ForNextIncrLocal(_, s, _, _) => {
             Some(incr_name(code, false, Some(u32::from(*s) as usize), true))
         }
-        OpCode::IncrVar(i, _) | OpCode::IncrVarStack(i) => {
-            let name = name_at(*i);
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(incr_name(code, arr, slot, true))
-        }
+        OpCode::IncrVar(i, _) | OpCode::IncrVarStack(i) => var_incr(*i),
         OpCode::IncrVarPop(i, _)
         | OpCode::SubEndIncrVarStack(i)
         | OpCode::BeginCmdIncrVarPop(_, i, _)
-        | OpCode::ForNextIncrVar(_, i, _, _) => {
-            let name = name_at(u32::from(*i));
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(incr_name(code, arr, slot, true))
-        }
+        | OpCode::ForNextIncrVar(_, i, _, _) => var_incr(u32::from(*i)),
         OpCode::LappendLocal(s) => Some(lappend_name(code, false, Some(*s as usize))),
         OpCode::LappendSlotSlot(_, s) => {
             Some(lappend_name(code, false, Some(u32::from(*s) as usize)))
         }
-        OpCode::LappendVar(i) => {
-            let name = name_at(*i);
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(lappend_name(code, arr, slot))
-        }
-        OpCode::LappendVarVar(_, i) => {
-            let name = name_at(u32::from(*i));
-            let arr = is_array(name);
-            let slot = if arr {
-                array_base_slot(code, name)
-            } else {
-                local_slot_of(code, name)
-            };
-            Some(lappend_name(code, arr, slot))
-        }
+        OpCode::LappendVar(i) => named(*i, lappend_name),
+        OpCode::LappendVarVar(_, i) => named(u32::from(*i), lappend_name),
         _ => None,
     }
 }
 
-/// 命令调用面的 INNER 形：动态 `{*}` 展开优先（invokeExpanded），其次
-/// 字面命令词 + ensemble（invokeReplace）；否则 None → invokeStk1。
-fn call_inner_hint(
-    code: &ByteCode,
-    word_srcs: &[rtcl_parser::SrcSpan],
-    words: &[Value],
-    msg: &str,
-) -> Option<&'static str> {
-    let source = &code.source;
-    let expanded_dynamic = word_srcs.iter().any(|ws| {
-        let src = ws.slice(source);
-        match src.strip_prefix("{*}") {
-            Some(rest) => !(rest.starts_with('{') && rest.ends_with('}')),
-            None => false,
+fn_block! {
+    /// 命令调用面的 INNER 形：动态 `{*}` 展开优先（invokeExpanded），其次
+    /// 字面命令词 + ensemble（invokeReplace）；否则 None → invokeStk1。
+    fn call_inner_hint(code: &ByteCode, word_srcs: &[rtcl_parser::SrcSpan], words: &[Value], msg: &str,) -> Option<&'static str> {
+        let source = &code.source;
+        let expanded_dynamic = word_srcs.iter().any(|ws| {
+            ws.slice(source)
+                .strip_prefix("{*}")
+                .is_some_and(|r| !(r.starts_with('{') && r.ends_with('}')))
+        });
+        if expanded_dynamic {
+            return Some("invokeExpanded");
         }
-    });
-    if expanded_dynamic {
-        return Some("invokeExpanded");
-    }
-    let cmd_name = words.first().map(|v| v.as_str()).unwrap_or("");
-    let literal_cmd = word_srcs
-        .first()
-        .map(|ws| src_word_is_literal(ws.slice(source)))
-        .unwrap_or(false);
-    if literal_cmd && super::eval::is_ensemble_name(cmd_name) {
-        // file 数据错误面：oracle 把子命令解析名记为调用帧
-        // （`invokeStk ::tcl::file::<sub> <args...>`）；wrong-args 与
-        // rename/copy/attributes 族仍是 invokeReplace（oracle 钉形
-        // 2026-12-14，f7/f8 探针矩阵）。
-        if cmd_name == "file" && !msg.starts_with("wrong # args") {
-            let sub = words.get(1).map(|v| v.as_str()).unwrap_or("");
-            if matches!(
-                sub,
-                "separator"
-                    | "system"
-                    | "type"
-                    | "atime"
-                    | "mtime"
-                    | "size"
-                    | "stat"
-                    | "lstat"
-                    | "readlink"
-                    | "mkdir"
-                    | "link"
-                    | "delete"
-            ) {
+        let cmd_name = words.first().map(|v| v.as_str()).unwrap_or("");
+        let literal_word = |i: usize| {
+            word_srcs.get(i).is_some_and(|ws| src_word_is_literal(ws.slice(source)))
+        };
+        let literal_cmd = literal_word(0);
+        if literal_cmd && super::eval::is_ensemble_name(cmd_name) {
+            const FILE_SUBS: &[&str] = &[
+                "separator", "system", "type", "atime", "mtime", "size", "stat", "lstat",
+                "readlink", "mkdir", "link", "delete",
+            ];
+            if cmd_name == "file"
+                && !msg.starts_with("wrong # args")
+                && FILE_SUBS.contains(&words.get(1).map(|v| v.as_str()).unwrap_or(""))
+            {
                 return Some(super::eval::INNER_FILE_SUB);
             }
+            return Some("invokeReplace");
         }
-        return Some("invokeReplace");
-    }
-    if !literal_cmd {
-        return None;
-    }
-    let literal_word = |i: usize| {
-        word_srcs
-            .get(i)
-            .map(|ws| src_word_is_literal(ws.slice(source)))
-            .unwrap_or(false)
-    };
-    let word = |i: usize| words.get(i).map(|v| v.as_str()).unwrap_or("");
-    match cmd_name {
-        "regexp" => {
-            if msg.starts_with("cannot compile regular expression pattern") {
-                Some(super::eval::INNER_RAW_WORDS)
-            } else {
-                None
+        if !literal_cmd {
+            return None;
+        }
+        let word = |i: usize| words.get(i).map(|v| v.as_str()).unwrap_or("");
+        match cmd_name {
+            "regexp" => msg
+                .starts_with("cannot compile regular expression pattern")
+                .then_some(super::eval::INNER_RAW_WORDS),
+            "unset" => {
+                let quoted = msg.strip_prefix("can't unset \"")?.split('"').next()?;
+                Some(unset_name(code, quoted.contains('(') && quoted.ends_with(')')))
             }
-        }
-        "unset" => {
-            let quoted = msg.strip_prefix("can't unset \"")?.split('"').next()?;
-            let arr = quoted.contains('(') && quoted.ends_with(')');
-            Some(unset_name(code, arr))
-        }
-        "append" => {
-            if msg.starts_with("can't set \"") && literal_word(1) {
-                let name = word(1);
-                let arr = name.contains('(') && name.ends_with(')');
-                let slot = if arr {
-                    array_base_slot(code, name)
-                } else {
-                    local_slot_of(code, name)
-                };
+            "append" if msg.starts_with("can't set \"") && literal_word(1) => {
+                let (arr, slot) = name_layout(code, word(1));
                 Some(append_name(code, arr, slot))
-            } else {
-                None
             }
-        }
-        "incr" => {
-            if words.len() == 3 && literal_word(1) && !literal_word(2) {
-                let name = word(1);
-                let arr = name.contains('(') && name.ends_with(')');
-                let slot = if arr {
-                    array_base_slot(code, name)
-                } else {
-                    local_slot_of(code, name)
-                };
+            "incr" if words.len() == 3 && literal_word(1) && !literal_word(2) => {
+                let (arr, slot) = name_layout(code, word(1));
                 Some(incr_name(code, arr, slot, false))
-            } else {
-                None
             }
+            _ => None,
         }
-        _ => None,
     }
 }
 
@@ -892,6 +680,14 @@ fn array_load_name(code: &ByteCode, name: &str) -> &'static str {
     }
 }
 
+fn slot_name(slot: u32, narrow: &'static str, wide: &'static str) -> &'static str {
+    if slot < 256 {
+        narrow
+    } else {
+        wide
+    }
+}
+
 /// 变量读取失败的操作码名（vm 局部槽位 / 名键单元直接由 op 决定）。
 fn word_op_inner_hint(code: &ByteCode, op: &OpCode, msg: &str) -> Option<&'static str> {
     if let Some(h) = write_op_inner_hint(code, op) {
@@ -899,21 +695,12 @@ fn word_op_inner_hint(code: &ByteCode, op: &OpCode, msg: &str) -> Option<&'stati
     }
     let quoted = msg.strip_prefix("can't read \"")?.split('"').next()?;
     match op {
-        OpCode::LoadLocal(slot) => Some(if *slot < 256 {
-            "loadScalar1"
-        } else {
-            "loadScalar4"
-        }),
-        OpCode::LoadArrayElem(slot) => Some(if *slot < 256 {
-            "loadArray1"
-        } else {
-            "loadArray4"
-        }),
-        OpCode::LappendLocal(slot) => Some(if *slot < 256 {
-            "loadScalar1"
-        } else {
-            "loadScalar4"
-        }),
+        OpCode::LoadLocal(slot) | OpCode::LappendLocal(slot) => {
+            Some(slot_name(u32::from(*slot), "loadScalar1", "loadScalar4"))
+        }
+        OpCode::LoadArrayElem(slot) => {
+            Some(slot_name(u32::from(*slot), "loadArray1", "loadArray4"))
+        }
         OpCode::LappendVar(idx) => {
             let name = code.get_const(*idx).unwrap_or("");
             Some(scalar_load_name(code, name))
@@ -924,27 +711,43 @@ fn word_op_inner_hint(code: &ByteCode, op: &OpCode, msg: &str) -> Option<&'stati
         }
         OpCode::LoadVar(idx) => {
             let name = code.get_const(*idx).unwrap_or("");
-            let qualified = name.contains("::");
-            let array_ref = name.contains('(') && name.ends_with(')');
-            if qualified {
-                // 限定名永远走通用变量装载（loadStk）。
+            let locals = code.locals_mode || code.lexical_ctx;
+            if name.contains("::") || !locals {
                 Some("loadStk")
-            } else if array_ref && name == quoted {
-                // 数组元素整体读取失败：locals 单元隐式局部数组槽。
-                if code.locals_mode || code.lexical_ctx {
-                    Some(array_load_name(code, name))
-                } else {
-                    Some("loadArrayStk")
-                }
-            } else if code.locals_mode || code.lexical_ctx {
-                // 普通标量 / 下标变量读取失败。
-                Some(scalar_load_name(code, name))
+            } else if name.contains('(') && name.ends_with(')') && name == quoted {
+                Some(array_load_name(code, name))
             } else {
-                Some("loadStk")
+                Some(scalar_load_name(code, name))
             }
         }
         _ => None,
     }
+}
+
+fn_block! {
+    fn body_word_line(interp: &Interp, code: &ByteCode, site: &rtcl_parser::bytecode::CmdSite, base: Option<usize>,) -> Option<usize> {
+        site.word_srcs.last().map(|sp| {
+            let start = (sp.start as usize).min(code.source.len());
+            let open_line = 1 + code.source[..start].bytes().filter(|b| *b == b'\n').count();
+            base.unwrap_or(interp.error_state.err_line())
+                .saturating_sub(open_line - 1)
+        })
+    }
+}
+
+fn log_body_harness(interp: &mut Interp, e: &Error, text: &str, line: usize) {
+    interp.err_harness_frame_words(e.message_text().as_str(), text, line, None, None);
+}
+
+/// Record a site's command text as the deferred top-level harness frame.
+#[inline]
+fn defer_site_top(interp: &mut Interp, code: &ByteCode, site_idx: usize, line: usize) {
+    let site = &code.sites[site_idx];
+    interp.error_state.set_pending_top(Some((
+        site.text.slice(&code.source).to_string(),
+        line,
+        Some(site.line as usize),
+    )));
 }
 
 fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error, flow: bool) {
@@ -967,12 +770,13 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 // expr 抑制臂写的 pending（unit_frame=false）不属单元
                 // 帧，按旧口径丢弃。pending 为空无帧可移。仅错误流
                 //（flow=true——控制流完成不走 errorInfo，链不参与）。
-                if !flow && !suppressed {
-                    interp.err_pending_supersede();
-                } else if !flow {
-                    // expr 抑制后的覆写：旧 pending（抑制帧）丢弃。
-                    interp.error_state.clear_pending_top();
-                    interp.error_state.set_err_pending_unit_frame(false);
+                if !flow {
+                    if suppressed {
+                        interp.error_state.clear_pending_top();
+                        interp.error_state.set_err_pending_unit_frame(false);
+                    } else {
+                        interp.err_pending_supersede();
+                    }
                 }
                 // 行号随帧走（append 时才更新 err_line）。err_line =
                 // 内层失败命令的**单元相对行**（X15 行基律 2026-12-07：
@@ -1002,11 +806,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let substitution_origin =
                     interp.error_state.info_is_some() || interp.error_state.take_err_from_subst();
                 if flow || substitution_origin {
-                    interp.error_state.set_pending_top(Some((
-                        text.to_string(),
-                        line,
-                        Some(site.line as usize),
-                    )));
+                    defer_site_top(interp, code, site_idx, line);
                     // expr 抑制帧：tclsh 对替换源错误不落 `expr {...}`
                     // 帧——本 unwind 内后续 Sub 区的越界提交全部跳过
                     // （e8/e9 与 expr 帧抑制的正交性；flag 同时标记
@@ -1023,12 +823,8 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
             }
             Region::Body(site_idx) | Region::Next(site_idx) | Region::Cond(site_idx) => {
                 if flow {
-                    let site = &code.sites[site_idx];
-                    interp.error_state.set_pending_top(Some((
-                        site.text.slice(&code.source).to_string(),
-                        st.entry_offset + site.line as usize,
-                        Some(site.line as usize),
-                    )));
+                    let line = st.entry_offset + code.sites[site_idx].line as usize;
+                    defer_site_top(interp, code, site_idx, line);
                 } else if interp.in_file_script
                     && !st.bodies.iter().any(|r| {
                         matches!(
@@ -1037,112 +833,28 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                         )
                     })
                 {
-                    // 文件执行语境（tclsh TclEvalEx 逐命令）：文件级
-                    // if/while/for 字面体经 TEOV 分派，体错误在命令边界
-                    // 记帧——while/for 先挂 ("while"/"for" body line N)
-                    // / ("for" loop-end command) 出口帧，再由本帧的
-                    // harness append 记命令 invoker 帧（外层命令的帧走
-                    // 既有 Sub defer）。只有**最外层**体区域记帧：嵌套
-                    // 在别的体内的构造属于其编译单元（tclsh 内联），
-                    // 无帧（p20d 实测钉形）。
                     let site = &code.sites[site_idx];
                     let text = site.text.slice(&code.source);
-                    let first = site
-                        .word_srcs
-                        .first()
-                        .map(|sp| sp.slice(&code.source).to_string());
+                    let first = site.word_srcs.first().map(|sp| sp.slice(&code.source));
                     let is_next = matches!(region, Region::Next(_));
-                    // 体帧行基（fuzz f000054 族，perf/wave2）：err_line 是
-                    // **最内层日志命令**的行——rtcl 的词括号失败在内层新
-                    // 单元记**括号相对**行（tclsh 文件语境的 errorLine 同
-                    // 为内层单元相对——k2 钉形 -errorline=1），但 tclsh 的
-                    // 体是编译单元、括号词内联进同单元，体出口帧读到的
-                    // errorLine 恰为体相对行。结构差下 rtcl 改用本次错误
-                    // 的词括号 defer 行（属主命令的绝对行——exec_inner 的
-                    // word-op defer 与下方 Sub 臂同源同值）作基，减体首行
-                    // 还原体相对行；无 defer（体内直接失败，err_line 已
-                    // 是绝对行）回落 err_line。跨行括号的最内层内联命令
-                    // 行残差（l1 钉形）双引擎同形（jit fi.site 同取属主）。
                     let pending_line = interp.error_state.pending_top_line();
-                    match first.as_deref() {
-                        Some("while") if !is_next => {
-                            // 体相对行 = 行基 - 体首行 + 1（体首字 =
-                            // 最后一个词的源跨度）。
-                            let n = site
-                                .word_srcs
-                                .last()
-                                .map(|sp| {
-                                    let start = (sp.start as usize).min(code.source.len());
-                                    let open_line = 1 + code.source[..start]
-                                        .bytes()
-                                        .filter(|b| *b == b'\n')
-                                        .count();
-                                    pending_line
-                                        .unwrap_or(interp.error_state.err_line())
-                                        .saturating_sub(open_line - 1)
-                                })
+                    let line = st.entry_offset + site.line as usize;
+                    match first {
+                        Some("for") if is_next => {
+                            interp.err_exit_frame_raw("\"for\" loop-end command");
+                            log_body_harness(interp, e, text, line);
+                        }
+                        Some(kind @ ("while" | "for")) if !(kind == "while" && is_next) => {
+                            let n = body_word_line(interp, code, site, pending_line)
                                 .unwrap_or_else(|| {
                                     pending_line.unwrap_or(interp.error_state.err_line())
                                 });
                             if let Some(info) = interp.error_state.info_mut() {
-                                let _ = write!(info, "\n    (\"while\" body line {})", n);
+                                let _ = write!(info, "\n    (\"{}\" body line {})", kind, n);
                             }
-                            let line = st.entry_offset + site.line as usize;
-                            interp.err_harness_frame_words(
-                                e.message_text().as_str(),
-                                text,
-                                line,
-                                None,
-                                None,
-                            );
+                            log_body_harness(interp, e, text, line);
                         }
-                        Some("for") => {
-                            if is_next {
-                                // tclsh 的 loop-end 出口帧无行号
-                                // （p20a 实测钉形）。
-                                interp.err_exit_frame_raw("\"for\" loop-end command");
-                            } else {
-                                let n = site
-                                    .word_srcs
-                                    .last()
-                                    .map(|sp| {
-                                        let start = (sp.start as usize).min(code.source.len());
-                                        let open_line = 1 + code.source[..start]
-                                            .bytes()
-                                            .filter(|b| *b == b'\n')
-                                            .count();
-                                        pending_line
-                                            .unwrap_or(interp.error_state.err_line())
-                                            .saturating_sub(open_line - 1)
-                                    })
-                                    .unwrap_or_else(|| {
-                                        pending_line.unwrap_or(interp.error_state.err_line())
-                                    });
-                                if let Some(info) = interp.error_state.info_mut() {
-                                    let _ = write!(info, "\n    (\"for\" body line {})", n);
-                                }
-                            }
-                            let line = st.entry_offset + site.line as usize;
-                            interp.err_harness_frame_words(
-                                e.message_text().as_str(),
-                                text,
-                                line,
-                                None,
-                                None,
-                            );
-                        }
-                        Some("if") => {
-                            // if 只有命令 invoker 帧，无体帧（tclsh
-                            // Tcl_IfObjCmd 无 body appender；p6a/p20d）。
-                            let line = st.entry_offset + site.line as usize;
-                            interp.err_harness_frame_words(
-                                e.message_text().as_str(),
-                                text,
-                                line,
-                                None,
-                                None,
-                            );
-                        }
+                        Some("if") => log_body_harness(interp, e, text, line),
                         _ => {}
                     }
                 }
@@ -1152,11 +864,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 let text = site.text.slice(&code.source);
                 let line = st.entry_offset + site.line as usize;
                 if flow {
-                    interp.error_state.set_pending_top(Some((
-                        text.to_string(),
-                        line,
-                        Some(site.line as usize),
-                    )));
+                    defer_site_top(interp, code, site_idx, line);
                 } else {
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
                     // foreach 体内词括号失败的 err_line 是内层括号单元的
@@ -1165,14 +873,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 体编译语境的 err_line 已是单元绝对行，保持原口径）。
                     if interp.in_file_script {
                         let base = interp.error_state.pending_top_line();
-                        let n = site.word_srcs.last().map(|sp| {
-                            let start = (sp.start as usize).min(code.source.len());
-                            let open_line =
-                                1 + code.source[..start].bytes().filter(|b| *b == b'\n').count();
-                            base.unwrap_or(interp.error_state.err_line())
-                                .saturating_sub(open_line - 1)
-                        });
-                        if let Some(n) = n {
+                        if let Some(n) = body_word_line(interp, code, site, base) {
                             interp.error_state.set_err_line(n);
                         }
                     }
@@ -1185,13 +886,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // The foreach command's own harness frame follows
                     // immediately (`invoked from within`) — tclsh logs it
                     // before the error escapes the foreach command.
-                    interp.err_harness_frame_words(
-                        e.message_text().as_str(),
-                        text,
-                        line,
-                        None,
-                        None,
-                    );
+                    log_body_harness(interp, e, text, line);
                 }
             }
         }
@@ -1216,12 +911,8 @@ fn defer_flow_frame(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &
         return;
     }
     if st.cur_site != usize::MAX {
-        let site = &code.sites[st.cur_site];
-        interp.error_state.set_pending_top(Some((
-            site.text.slice(&code.source).to_string(),
-            st.entry_offset + site.line as usize,
-            Some(site.line as usize),
-        )));
+        let line = st.entry_offset + code.sites[st.cur_site].line as usize;
+        defer_site_top(interp, code, st.cur_site, line);
     }
     unwind_subs(interp, code, st, e, true);
 }
@@ -1375,28 +1066,26 @@ pub(crate) fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>)
     }
 }
 
-/// Site A hook probe: returns the JIT executor's result when one is
-/// installed on a Wasm target (wasm32/wasm64) and it accepts this body;
-/// always `None` on native builds (native is the failsafe interpreter branch).
-#[inline]
-pub(crate) fn proc_body_executor(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT executor hook")
-    code: &Rc<ByteCode>,
-) -> Option<crate::error::Result<Value>> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let _ = (interp, code);
-        None
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
-        if vm_diag_mode() {
-            return None;
+fn_block! {
+    /// Site A hook probe: returns the JIT executor's result when one is
+    /// installed on a Wasm target (wasm32/wasm64) and it accepts this body;
+    /// always `None` on native builds (native is the failsafe interpreter branch).
+    #[inline]
+    pub(crate) fn proc_body_executor(interp: &mut Interp, code: &Rc<ByteCode>,) -> Option<crate::error::Result<Value>> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = (interp, code);
+            None
         }
-        let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
-        f(interp, code)
+        #[cfg(target_family = "wasm")]
+        {
+            // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
+            if vm_diag_mode() {
+                return None;
+            }
+            let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
+            f(interp, code)
+        }
     }
 }
 
@@ -1415,15 +1104,6 @@ pub(crate) struct SuspendedState {
 }
 
 impl SuspendedState {
-    fn take(self) -> Box<VmState> {
-        self.inner
-    }
-    /// Push the resumed value onto the frozen operand stack — it becomes
-    /// the suspended command's return value (yield's resume result).
-    pub(crate) fn stack_push(&mut self, v: crate::value::Value) {
-        self.inner.stack.push(v);
-    }
-
     /// mem_epoch park 守卫（census R5/§4.1 族 5）：协程挂起冻结的执行
     /// 状态（操作数栈 + scratch）寿命任意长——批量判别提升（幂等；
     /// consts = 池驻 Rc，恒堆不触）。
@@ -1436,18 +1116,6 @@ impl SuspendedState {
         }
     }
 
-    /// Whether this frozen level owns the CallFrame above its base (a
-    /// proc body level): the resume replay pops the level's frame on
-    /// completion only when this is true.
-    pub(crate) fn owns_frame(&self) -> bool {
-        self.inner.owns_frame
-    }
-    /// Whether this level froze at a dispatched-Rust-loop op (pc points
-    /// AT the op; the replay re-runs it): the resume feed is routed into
-    /// the loop resume, not the operand stack.
-    pub(crate) fn is_rust_resume(&self) -> bool {
-        self.inner.rust_resume.is_some()
-    }
     /// Route the resume feed into the loop resume (the innermost level's
     /// completion value the loop command consumes on re-entry).
     pub(crate) fn set_resume_feed(&mut self, v: crate::value::Value) {
@@ -1455,229 +1123,227 @@ impl SuspendedState {
             rr.feed = v;
         }
     }
-}
-
-/// Run `code`, adopting a previously frozen state instead of a pooled
-/// fresh one (coroutine resume).  On [`Error::Suspend`] the state freezes
-/// into [`Interp::coro_chain`] instead of returning to the pool.
-pub(crate) fn exec_bytecode(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
-    code: &Rc<ByteCode>,
-) -> Result<Value> {
-    crate::interp::dbgtrace::event("unit", "");
-    exec_bytecode_with(interp, code, None, None)
-}
-
-pub(crate) fn exec_bytecode_adopt(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
-    code: &Rc<ByteCode>,
-    state: SuspendedState,
-) -> Result<Value> {
-    exec_bytecode_with(interp, code, Some(state.take()), None)
-}
-
-/// Execute the coroutine's synthetic ENTRY unit: the invocation values
-/// are seeded onto the (otherwise empty) operand stack verbatim — value
-/// identity preserved — and the unit's `DynCall` dispatches them.  A
-/// mid-command suspend freezes THIS unit (frameless level: the entry
-/// command may itself be a `yield` — coroutine-1.5/1.6).
-pub(crate) fn exec_bytecode_seeded(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "forwards shared ByteCode Rc identity to exec_bytecode")
-    code: &Rc<ByteCode>,
-    words: &[Value],
-) -> Result<Value> {
-    exec_bytecode_with(interp, code, None, Some(words))
-}
-
-fn exec_bytecode_with(
-    interp: &mut Interp,
-    // perf-lint:expect(PERF009, reason = "borrows ByteCode Rc for const_pool lookup and conditional clone")
-    code: &Rc<ByteCode>,
-    adopt: Option<Box<VmState>>,
-    seed: Option<&[Value]>,
-) -> Result<Value> {
-    // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
-    // INST_CALL fallback): clear the lexical flag for the unit's
-    // duration, restoring the enclosing unit's context afterwards.
-    let saved_lexical = interp.lexical_body;
-    interp.lexical_body = false;
-    // Proc-context signal (tclsh's compiledLocals): a locals-mode unit
-    // is where the compiler inlines braced catch bodies, so DynCall'd
-    // commands inside it must see the proc context.  Non-locals units
-    // (eval'd texts) clear it — their contents are fresh non-proc
-    // contexts exactly like a tree-walked eval.  步骤 6b：catch 词法
-    // 体单元（lexical_ctx）例外——内容是 proc 语境的编译体（名键变
-    // 量解活帧），in_locals_unit 继承真值。
-    let saved_inl = interp.in_locals_unit;
-    let saved_body_depth = interp.file_body_depth;
-    // 顶层 slot 单元：非 proc 语境（catch 内联/信号语义与 proc 区分
-    // ——tclsh 顶层 catch 保持分派形状）。
-    interp.in_locals_unit = code.lexical_ctx || (code.locals_mode && !code.toplevel_slots);
-    // C 面信号：循环族分派 reader 的 same_unit 门（frameless 形）。
-    let saved_lctx = interp.lexical_ctx_unit;
-    interp.lexical_ctx_unit = code.lexical_ctx;
-    // The unit is one "current script": command-substitution errors inside
-    // it defer their enclosing-command frame via err_pending_top, and the
-    // site lines are absolute already (entry_offset + site.line).
-    let entry_offset = interp.line_offset;
-    let saved_source = std::mem::replace(&mut interp.cur_source, Rc::clone(&code.source));
-    let saved_cl_locs = std::mem::replace(&mut interp.cur_cl_locs, code.cl_locs.clone());
-    let saved_text = std::mem::replace(
-        &mut interp.cur_cmd_text,
-        rtcl_parser::SrcSpan { start: 0, end: 0 },
-    );
-    let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 0);
-    let saved_srcs = std::mem::replace(
-        &mut interp.cur_cmd_word_srcs,
-        super::util::WordSrcs::empty(),
-    );
-    // The unit "acts at" this offset: nested evals (EvalScript →
-    // `Interp::eval`) must see the same base the tree-walk would have
-    // left installed (e.g. a `while` body rebased by cmd_while).
-    interp.line_offset = entry_offset;
-
-    // 顶层 slot 单元（C2'）：ts 建立（守卫集 = 全语义分岔条件；任一
-    // 命中 → 槽 op 走 fallback 名路径 = C1 行为，正确不加速）。作用域
-    // = 本单元：嵌套执行前 take 悬挂，退出恢复。悬挂前 flush——嵌套
-    // 单元直写全局，其变更必须叠加在 pending 值之上（e.tcl 实证：缺
-    // flush 时 restore 的 stale 槽副本会在下一边界反向覆盖嵌套写入）。
-    if interp.top_slots.is_some() {
-        interp.top_flush();
+    short_unit_methods! {
+        /// Push the resumed value onto the frozen operand stack — it becomes
+        /// the suspended command's return value (yield's resume result).
+        pub(crate) fn stack_push(&mut self, v: crate::value::Value) { self.inner.stack.push(v); }
     }
-    let ts_saved = interp.top_slots.take();
-    let top_active = code.toplevel_slots
-        && interp.frames.is_empty()
-        && interp.syms.borrow().get(interp.current_namespace) == "::"
-        && interp.interactive_link.is_none()
-        && interp.trace.n_trace_hosts == 0
-        // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
-        // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.trace.exec_traces.is_empty()
-        // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
-        && interp.var_arena.root().link_count() == 0;
-    if top_active {
-        // 帧重优化批：ts 装配（aliased 探测 + names/values 两个 Vec）离
-        // 驻留链（[`top_slots_setup`]）——顶层 slot 单元一次性装配，proc
-        // 递归链每层不再为它保留活集位。
-        top_slots_setup(interp, code);
+    short_ret_methods! {
+        fn take(self) -> Box<VmState> { self.inner }
+        /// Whether this frozen level owns the CallFrame above its base (a
+        /// proc body level): the resume replay pops the level's frame on
+        /// completion only when this is true.
+        pub(crate) fn owns_frame(&self) -> bool { self.inner.owns_frame }
+        /// Whether this level froze at a dispatched-Rust-loop op (pc points
+        /// AT the op; the replay re-runs it): the resume feed is routed into
+        /// the loop resume, not the operand stack.
+        pub(crate) fn is_rust_resume(&self) -> bool { self.inner.rust_resume.is_some() }
+    }
+}
+
+fn_block! {
+    /// Run `code`, adopting a previously frozen state instead of a pooled
+    /// fresh one (coroutine resume).  On [`Error::Suspend`] the state freezes
+    /// into [`Interp::coro_chain`] instead of returning to the pool.
+    pub(crate) fn exec_bytecode(interp: &mut Interp, code: &Rc<ByteCode>,) -> Result<Value> {
+        crate::interp::dbgtrace::event("unit", "");
+        exec_bytecode_with(interp, code, None, None)
     }
 
-    // The executor state comes from the interp's pool: a proc call pays no
-    // fresh allocations for the stack/loops/bodies/scratch Vecs (the pool
-    // keeps their capacity).  Depth is naturally bounded by recursion —
-    // a live VmState is never in the pool, so pooling cannot alias.
-    let mut frozen: Option<Box<VmState>> = None;
-    let r = {
-        let mut st = match adopt {
-            Some(mut s) => {
-                s.guard_ok = false;
-                s.pending_site = usize::MAX;
-                // owns_frame is carried from the previous freeze of this
-                // level — a replayed proc-body level re-freezes as a
-                // proc-body level (coro resume replay).
-                // Rust-loop resume re-arms before exec: the loop command
-                // at the re-run dispatch op takes it at entry.
-                if let Some(rr) = s.rust_resume.take() {
-                    interp.coro.rust_resume = Some(rr);
+    pub(crate) fn exec_bytecode_adopt(interp: &mut Interp, code: &Rc<ByteCode>, state: SuspendedState,) -> Result<Value> {
+        exec_bytecode_with(interp, code, Some(state.take()), None)
+    }
+
+    /// Execute the coroutine's synthetic ENTRY unit: the invocation values
+    /// are seeded onto the (otherwise empty) operand stack verbatim — value
+    /// identity preserved — and the unit's `DynCall` dispatches them.  A
+    /// mid-command suspend freezes THIS unit (frameless level: the entry
+    /// command may itself be a `yield` — coroutine-1.5/1.6).
+    pub(crate) fn exec_bytecode_seeded(interp: &mut Interp, code: &Rc<ByteCode>, words: &[Value],) -> Result<Value> {
+        exec_bytecode_with(interp, code, None, Some(words))
+    }
+
+    fn exec_bytecode_with(interp: &mut Interp, code: &Rc<ByteCode>, adopt: Option<Box<VmState>>, seed: Option<&[Value]>,) -> Result<Value> {
+        // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
+        // INST_CALL fallback): clear the lexical flag for the unit's
+        // duration, restoring the enclosing unit's context afterwards.
+        let saved_lexical = interp.lexical_body;
+        interp.lexical_body = false;
+        // Proc-context signal (tclsh's compiledLocals): a locals-mode unit
+        // is where the compiler inlines braced catch bodies, so DynCall'd
+        // commands inside it must see the proc context.  Non-locals units
+        // (eval'd texts) clear it — their contents are fresh non-proc
+        // contexts exactly like a tree-walked eval.  步骤 6b：catch 词法
+        // 体单元（lexical_ctx）例外——内容是 proc 语境的编译体（名键变
+        // 量解活帧），in_locals_unit 继承真值。
+        let saved_inl = interp.in_locals_unit;
+        let saved_body_depth = interp.file_body_depth;
+        // 顶层 slot 单元：非 proc 语境（catch 内联/信号语义与 proc 区分
+        // ——tclsh 顶层 catch 保持分派形状）。
+        interp.in_locals_unit = code.lexical_ctx || (code.locals_mode && !code.toplevel_slots);
+        // C 面信号：循环族分派 reader 的 same_unit 门（frameless 形）。
+        let saved_lctx = interp.lexical_ctx_unit;
+        interp.lexical_ctx_unit = code.lexical_ctx;
+        // The unit is one "current script": command-substitution errors inside
+        // it defer their enclosing-command frame via err_pending_top, and the
+        // site lines are absolute already (entry_offset + site.line).
+        let entry_offset = interp.line_offset;
+        let saved_source = std::mem::replace(&mut interp.cur_source, Rc::clone(&code.source));
+        let saved_cl_locs = std::mem::replace(&mut interp.cur_cl_locs, code.cl_locs.clone());
+        let saved_text = std::mem::replace(
+            &mut interp.cur_cmd_text,
+            rtcl_parser::SrcSpan { start: 0, end: 0 },
+        );
+        let saved_line = std::mem::replace(&mut interp.cur_cmd_line, 0);
+        let saved_srcs = std::mem::replace(
+            &mut interp.cur_cmd_word_srcs,
+            super::util::WordSrcs::empty(),
+        );
+        // The unit "acts at" this offset: nested evals (EvalScript →
+        // `Interp::eval`) must see the same base the tree-walk would have
+        // left installed (e.g. a `while` body rebased by cmd_while).
+        interp.line_offset = entry_offset;
+
+        // 顶层 slot 单元（C2'）：ts 建立（守卫集 = 全语义分岔条件；任一
+        // 命中 → 槽 op 走 fallback 名路径 = C1 行为，正确不加速）。作用域
+        // = 本单元：嵌套执行前 take 悬挂，退出恢复。悬挂前 flush——嵌套
+        // 单元直写全局，其变更必须叠加在 pending 值之上（e.tcl 实证：缺
+        // flush 时 restore 的 stale 槽副本会在下一边界反向覆盖嵌套写入）。
+        if interp.top_slots.is_some() {
+            interp.top_flush();
+        }
+        let ts_saved = interp.top_slots.take();
+        let top_active = code.toplevel_slots
+            && interp.frames.is_empty()
+            && interp.syms.borrow().get(interp.current_namespace) == "::"
+            && interp.interactive_link.is_none()
+            && interp.trace.n_trace_hosts == 0
+            // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
+            // 降级名路径，与变量 trace 宿主同一守卫面。
+            && interp.trace.exec_traces.is_empty()
+            // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
+            && interp.var_arena.root().link_count() == 0;
+        if top_active {
+            // 帧重优化批：ts 装配（aliased 探测 + names/values 两个 Vec）离
+            // 驻留链（[`top_slots_setup`]）——顶层 slot 单元一次性装配，proc
+            // 递归链每层不再为它保留活集位。
+            top_slots_setup(interp, code);
+        }
+
+        // The executor state comes from the interp's pool: a proc call pays no
+        // fresh allocations for the stack/loops/bodies/scratch Vecs (the pool
+        // keeps their capacity).  Depth is naturally bounded by recursion —
+        // a live VmState is never in the pool, so pooling cannot alias.
+        let mut frozen: Option<Box<VmState>> = None;
+        let r = {
+            let mut st = match adopt {
+                Some(mut s) => {
+                    s.guard_ok = false;
+                    s.pending_site = usize::MAX;
+                    // owns_frame is carried from the previous freeze of this
+                    // level — a replayed proc-body level re-freezes as a
+                    // proc-body level (coro resume replay).
+                    // Rust-loop resume re-arms before exec: the loop command
+                    // at the re-run dispatch op takes it at entry.
+                    if let Some(rr) = s.rust_resume.take() {
+                        interp.coro.rust_resume = Some(rr);
+                    }
+                    s
                 }
-                s
-            }
-            None => {
-                let mut st = interp.vm_pool.take(entry_offset);
-                // The frame-ownership signal is armed by `call_proc`
-                // right before it executes a body unit; every other
-                // entry (eval/cond/body units) leaves it false.  Take
-                // (not peek) so a signal never leaks into a later unit.
-                st.owns_frame = std::mem::take(&mut interp.coro.unit_frame_pending);
-                // Synthetic entry unit: the invocation values seed the
-                // operand stack (the unit's lone DynCall dispatches them).
-                if let Some(words) = seed {
-                    st.stack.extend(words.iter().cloned());
+                None => {
+                    let mut st = interp.vm_pool.take(entry_offset);
+                    // The frame-ownership signal is armed by `call_proc`
+                    // right before it executes a body unit; every other
+                    // entry (eval/cond/body units) leaves it false.  Take
+                    // (not peek) so a signal never leaks into a later unit.
+                    st.owns_frame = std::mem::take(&mut interp.coro.unit_frame_pending);
+                    // Synthetic entry unit: the invocation values seed the
+                    // operand stack (the unit's lone DynCall dispatches them).
+                    if let Some(words) = seed {
+                        st.stack.extend(words.iter().cloned());
+                    }
+                    st
                 }
-                st
+            };
+            // Same-unit fast path: the state remembers which unit's literal
+            // slice + call-site table it holds (recursion re-borrows its own
+            // state).  A different unit (or a fresh state) falls to the pool
+            // probe — which also lazily heals eviction (see below).
+            let same = st
+                .consts_code
+                .as_ref()
+                .map(|c| Rc::ptr_eq(c, code))
+                .unwrap_or(false);
+            if !same {
+                // The literal pool is capped and cleared on overflow: a unit
+                // whose entry was evicted used to stay evicted forever —
+                // every PushConst re-materialised its literals and every
+                // dispatch took the full resolution chain (the dloop
+                // profile: ~35% dispatch layer).  The caller always holds
+                // the `Rc`, so a miss re-inserts lazily.
+                // 帧重优化批：池取装配（consts/cmd_sites Rc 活集）拆出驻留
+                // 链（[`refresh_unit_consts`]）——递归每层的池取 miss 同样
+                // 不再把装配活集压进执行器热帧。
+                refresh_unit_consts(interp, code, &mut st);
             }
+            let r = exec_inner(interp, code, &mut st);
+            if r.as_ref().err().map(|e| e.is_suspend()).unwrap_or(false) {
+                // Freeze this level; the tail restores below still run, and
+                // the state joins the suspend chain AFTER them (the coroutine
+                // collector moves it into the record).
+                if let Some(rr) = interp.coro.rust_resume.take() {
+                    // A dispatched Rust loop command (while/for/foreach/lmap)
+                    // armed its resume: point the frozen pc back AT the
+                    // dispatch op (the resume re-runs it — the loop command
+                    // continues from its saved position) and hand the args
+                    // back to the operand stack (the op re-drains them).
+                    st.pc = st.pc.saturating_sub(1);
+                    st.rust_resume = Some(rr);
+                    st.stack.extend(st.scratch.drain(..));
+                }
+                frozen = Some(st);
+            } else {
+                // 非挂起出口：任何在飞 Rust 循环续体必已失效（挂起会被
+                // 本层的 Err(Suspend) 出口携带）——弃置，防泄漏到无关冻结。
+                interp.coro.rust_resume = None;
+                interp.vm_pool.give(st);
+            }
+            r
         };
-        // Same-unit fast path: the state remembers which unit's literal
-        // slice + call-site table it holds (recursion re-borrows its own
-        // state).  A different unit (or a fresh state) falls to the pool
-        // probe — which also lazily heals eviction (see below).
-        let same = st
-            .consts_code
-            .as_ref()
-            .map(|c| Rc::ptr_eq(c, code))
-            .unwrap_or(false);
-        if !same {
-            // The literal pool is capped and cleared on overflow: a unit
-            // whose entry was evicted used to stay evicted forever —
-            // every PushConst re-materialised its literals and every
-            // dispatch took the full resolution chain (the dloop
-            // profile: ~35% dispatch layer).  The caller always holds
-            // the `Rc`, so a miss re-inserts lazily.
-            // 帧重优化批：池取装配（consts/cmd_sites Rc 活集）拆出驻留
-            // 链（[`refresh_unit_consts`]）——递归每层的池取 miss 同样
-            // 不再把装配活集压进执行器热帧。
-            refresh_unit_consts(interp, code, &mut st);
+        if let Some(state) = frozen {
+            interp
+                .coro
+                .coro_chain
+                .push((Rc::clone(code), SuspendedState { inner: state }));
         }
-        let r = exec_inner(interp, code, &mut st);
-        if r.as_ref().err().map(|e| e.is_suspend()).unwrap_or(false) {
-            // Freeze this level; the tail restores below still run, and
-            // the state joins the suspend chain AFTER them (the coroutine
-            // collector moves it into the record).
-            if let Some(rr) = interp.coro.rust_resume.take() {
-                // A dispatched Rust loop command (while/for/foreach/lmap)
-                // armed its resume: point the frozen pc back AT the
-                // dispatch op (the resume re-runs it — the loop command
-                // continues from its saved position) and hand the args
-                // back to the operand stack (the op re-drains them).
-                st.pc = st.pc.saturating_sub(1);
-                st.rust_resume = Some(rr);
-                st.stack.extend(st.scratch.drain(..));
-            }
-            frozen = Some(st);
-        } else {
-            // 非挂起出口：任何在飞 Rust 循环续体必已失效（挂起会被
-            // 本层的 Err(Suspend) 出口携带）——弃置，防泄漏到无关冻结。
-            interp.coro.rust_resume = None;
-            interp.vm_pool.give(st);
+        if top_active {
+            // 单元退出 flush：槽写落全局（Ok/Err 双路——错误前写入持久，
+            // REPL/下一条 eval 必须看见）。
+            interp.top_flush();
         }
-        r
-    };
-    if let Some(state) = frozen {
-        interp
-            .coro
-            .coro_chain
-            .push((Rc::clone(code), SuspendedState { inner: state }));
-    }
-    if top_active {
-        // 单元退出 flush：槽写落全局（Ok/Err 双路——错误前写入持久，
-        // REPL/下一条 eval 必须看见）。
-        interp.top_flush();
-    }
-    interp.top_slots = ts_saved;
-    // 恢复悬挂的 ts 后 invalidate：嵌套单元直写全局（绕过 ts）——恢复
-    // 的槽副本已 stale，全槽回落全局拉新。此处**不可 flush**（stale
-    // 副本反向覆盖嵌套写入——e.tcl 的 lappend 丢失实证）。
-    if interp.top_slots.is_some() {
-        interp.top_invalidate();
-    }
+        interp.top_slots = ts_saved;
+        // 恢复悬挂的 ts 后 invalidate：嵌套单元直写全局（绕过 ts）——恢复
+        // 的槽副本已 stale，全槽回落全局拉新。此处**不可 flush**（stale
+        // 副本反向覆盖嵌套写入——e.tcl 的 lappend 丢失实证）。
+        if interp.top_slots.is_some() {
+            interp.top_invalidate();
+        }
 
-    interp.cur_source = saved_source;
-    interp.cur_cl_locs = saved_cl_locs;
-    interp.cur_cmd_text = saved_text;
-    interp.cur_cmd_line = saved_line;
-    interp.cur_cmd_word_srcs = saved_srcs;
-    interp.line_offset = entry_offset;
-    interp.lexical_body = saved_lexical;
-    interp.in_locals_unit = saved_inl;
-    interp.lexical_ctx_unit = saved_lctx;
-    debug_assert_eq!(
-        interp.file_body_depth, saved_body_depth,
-        "file-context body frame leaked across the unit"
-    );
-    r
+        interp.cur_source = saved_source;
+        interp.cur_cl_locs = saved_cl_locs;
+        interp.cur_cmd_text = saved_text;
+        interp.cur_cmd_line = saved_line;
+        interp.cur_cmd_word_srcs = saved_srcs;
+        interp.line_offset = entry_offset;
+        interp.lexical_body = saved_lexical;
+        interp.in_locals_unit = saved_inl;
+        interp.lexical_ctx_unit = saved_lctx;
+        debug_assert_eq!(
+            interp.file_body_depth, saved_body_depth,
+            "file-context body frame leaked across the unit"
+        );
+        r
+    }
 }
 
 /// 帧重优化批（task/frame）：以下两个执行器装配助手从
@@ -1689,20 +1355,7 @@ fn exec_bytecode_with(
 /// 顶层 slot 单元（C2'）的 ts 装配：守卫集 = 全语义分岔条件（原
 /// exec_bytecode_with 内联块逐字保持）。返回是否在席（原 top_active）。
 #[inline(never)]
-fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
-    let top_active = code.toplevel_slots
-        && interp.frames.is_empty()
-        && interp.syms.borrow().get(interp.current_namespace) == "::"
-        && interp.interactive_link.is_none()
-        && interp.trace.n_trace_hosts == 0
-        // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
-        // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.trace.exec_traces.is_empty()
-        // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
-        && interp.var_arena.root().link_count() == 0;
-    if !top_active {
-        return false;
-    }
+fn top_slots_setup(interp: &mut Interp, code: &ByteCode) {
     let n = code.locals().len();
     // aliased 初值 = 已是全局数组的名字（与 top_invalidate 同一规则
     // ——槽 op 对数组名一律回落名路径，is-array 错误归属全链）。
@@ -1722,7 +1375,6 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
         aliased,
     });
     interp.top_slots_refresh_const_aliases();
-    true
 }
 
 /// 池取 miss 的字面量池/站点表装配（原 exec_bytecode_with 内联块逐字
@@ -1759,37 +1411,35 @@ fn begin_cmd_site(op: &OpCode) -> Option<u32> {
     }
 }
 
-/// ④ 重分派目标：site 的源起点对应**顶层**命令（span 起点相等——内联
-/// 括号/体内子命令的起点落在顶层 span 内部，不等于任何顶层起点）→
-/// (该单元的 ScriptUnit, 命令下标)。单元优先取 parse_cache（内容等值
-/// 命中；proc 体首次走此路径时现解析并回填）。
-fn redispatch_target(
-    interp: &mut Interp,
-    code: &ByteCode,
-    site: u32,
-) -> Option<(Rc<rtcl_parser::ScriptUnit>, usize)> {
-    let span = code.sites.get(site as usize)?.text;
-    // parse_cache 以 Rc<str> 为键（str Borrow）——按内容等值命中；proc 体
-    // 首次走此路径时现解析并回填（key 共享 code.source 分配）。
-    let unit = match interp.cc.parse_cache.get(&*code.source) {
-        Some(u) => Rc::clone(u),
-        None => {
-            let u = Rc::new(
-                rtcl_parser::ScriptUnit::parse_with_options(&code.source, interp.parse_options())
-                    .ok()?,
-            );
-            interp
-                .cc
-                .parse_cache
-                .insert(Rc::clone(&code.source), Rc::clone(&u));
-            u
-        }
-    };
-    let idx = unit
-        .commands
-        .iter()
-        .position(|c| c.text.start == span.start)?;
-    Some((unit, idx))
+fn_block! {
+    /// ④ 重分派目标：site 的源起点对应**顶层**命令（span 起点相等——内联
+    /// 括号/体内子命令的起点落在顶层 span 内部，不等于任何顶层起点）→
+    /// (该单元的 ScriptUnit, 命令下标)。单元优先取 parse_cache（内容等值
+    /// 命中；proc 体首次走此路径时现解析并回填）。
+    fn redispatch_target(interp: &mut Interp, code: &ByteCode, site: u32,) -> Option<(Rc<rtcl_parser::ScriptUnit>, usize)> {
+        let span = code.sites.get(site as usize)?.text;
+        // parse_cache 以 Rc<str> 为键（str Borrow）——按内容等值命中；proc 体
+        // 首次走此路径时现解析并回填（key 共享 code.source 分配）。
+        let unit = match interp.cc.parse_cache.get(&*code.source) {
+            Some(u) => Rc::clone(u),
+            None => {
+                let u = Rc::new(
+                    rtcl_parser::ScriptUnit::parse_with_options(&code.source, interp.parse_options())
+                        .ok()?,
+                );
+                interp
+                    .cc
+                    .parse_cache
+                    .insert(Rc::clone(&code.source), Rc::clone(&u));
+                u
+            }
+        };
+        let idx = unit
+            .commands
+            .iter()
+            .position(|c| c.text.start == span.start)?;
+        Some((unit, idx))
+    }
 }
 
 /// 顶层 slot 边界分类（C2'）：
@@ -1813,6 +1463,122 @@ fn top_op_class(op: &OpCode) -> u8 {
         OpClass::FlushOnly => 1,
         OpClass::FlushInvalidate => 2,
     }
+}
+
+macro_rules! hot_lane {
+    ($op:expr; $($pat:pat => $body:expr),* $(,)?) => {
+        match $op {
+            $($pat => $body),*
+        }
+    };
+}
+
+fn op_dup(st: &mut VmState) -> Result<()> {
+    let v = st.top_val();
+    st.stack.push(v);
+    Ok(())
+}
+
+fn op_neg_stack(st: &mut VmState) -> Result<()> {
+    let a = st.pop_val();
+    // 不用 `?`：一元操作数错误（`-$a` 的 cannot use …）与其他算术 op
+    // 一样走循环底部的错误处理器记命令帧——`?` 会从 exec_inner 直接
+    // 返回，帧整体丢失（9.1：`expr {-$a}` 的 errorInfo 带
+    // `while executing "expr {-$a}"` 帧，C16）。
+    crate::types::expr_ops::op_neg(&a).map(|v| {
+        st.stack.push(v);
+    })
+}
+
+fn push_binop(st: &mut VmState, op: fn(&Value, &Value) -> Value) -> Result<()> {
+    let (a, b) = pop_pair(st);
+    st.stack.push(op(&a, &b));
+    Ok(())
+}
+
+fn op_loop_cond(st: &mut VmState, start: u32, end: u32) -> Result<()> {
+    if let Some(l) = st.loops.last_mut() {
+        l.cond_start = start;
+        l.cond_end = end;
+    }
+    Ok(())
+}
+
+fn op_loop_exit(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    // X13/for-6.17：循环离场截场兜底——条件域（CondMark 后置 SubEnd
+    // 的假出口路径）与任何区域泄漏截到入场基线。
+    if let Some(l) = st.loops.last() {
+        let bl = l.bodies_len;
+        truncate_regions(interp, st, bl);
+    }
+    st.loops.pop();
+    Ok(())
+}
+
+fn_block! {
+    fn mark_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: Region,) -> Result<()> {
+        push_region(interp, code, st, region);
+        Ok(())
+    }
+
+    fn hot_sub_end_dyn_call(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16,) -> Result<()> {
+        sync_interp_site(interp, code, st);
+        let r = op_sub_end_dyn_call(interp, code, st, argc);
+        st.guard_ok = false;
+        r
+    }
+}
+
+fn op_incr_local_pop(interp: &mut Interp, code: &ByteCode, slot: u16, amount: i64) -> Result<()> {
+    if !interp.frame_slot_incr_discard(usize::from(slot), amount) {
+        let _ = incr_local_value(interp, code, u32::from(slot), amount)?;
+    }
+    Ok(())
+}
+
+fn op_return(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    interp.error_state.set_return_extra(Vec::new());
+    let v = st.pop_val();
+    Err(Error::ret(Some(v)))
+}
+
+fn_block! {
+    fn exec_op_fallback(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState,) -> Result<()> {
+        sync_interp_site(interp, code, st);
+        let r = exec_op(interp, code, op, st);
+        st.guard_ok = false;
+        r
+    }
+}
+
+/// Opcodes whose failure is a word-read/substitution error.
+fn is_word_failure_op(op: &OpCode) -> bool {
+    matches!(
+        rtcl_ir::opspec::spec_of(op).name,
+        "LOAD_VAR"
+            | "LOAD_LOCAL"
+            | "LOAD_ARRAY_ELEM"
+            | "LAPPEND_L"
+            | "LAPPEND_V"
+            | "LAPPEND_VV"
+            | "EVAL_SCRIPT"
+            | "EVAL_EXPR"
+            | "EVAL_EXPR_COND"
+    )
+}
+
+/// Opcodes that dispatch a command from evaluated words.
+fn is_call_op(op: &OpCode) -> bool {
+    matches!(
+        rtcl_ir::opspec::spec_of(op).name,
+        "CALL"
+            | "CALL_EXPAND"
+            | "CALL_PROC"
+            | "DYNCALL"
+            | "DYNCALL_EXPAND"
+            | "SUB_END_DYNCALL"
+            | "SUB_END_CALL"
+    )
 }
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
@@ -1894,308 +1660,10 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // ── Hot lane ────────────────────────────────────────────────────
         // The ops a compiled loop body is made of run inline: the
         // `exec_op` call + its second dispatch was the exec-side profile's
-        // largest single item on the loop benches.  Each arm runs the same
-        // shared helper `exec_op` runs for that variant — or, for the
-        // one-liners, its verbatim body — so the two dispatch paths stay
-        // one semantic source; every other op, and every fallback inside a
-        // helper, funnels through `exec_op` exactly as before.
-        let r: Result<()> = match op {
-            // ── Stack ───────────────────────────────────────────────────
-            OpCode::PushConst(idx) => {
-                op_push_const(st, code, *idx);
-                Ok(())
-            }
-            OpCode::PushConstWide(idx) => {
-                op_push_const_wide(st, code, *idx);
-                Ok(())
-            }
-            OpCode::PushEmpty => {
-                st.stack.push(Value::empty());
-                Ok(())
-            }
-            OpCode::PushInt(n) => {
-                st.stack.push(Value::from_int(*n));
-                Ok(())
-            }
-            OpCode::PushTrue => {
-                st.stack.push(Value::from_bool(true));
-                Ok(())
-            }
-            OpCode::PushFalse => {
-                st.stack.push(Value::from_bool(false));
-                Ok(())
-            }
-            OpCode::Pop => {
-                st.stack.pop();
-                Ok(())
-            }
-            OpCode::Dup => {
-                let v = st.top_val();
-                st.stack.push(v);
-                Ok(())
-            }
-
-            // ── Variables ───────────────────────────────────────────────
-            OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx),
-            OpCode::StoreVar(idx) => op_store_var(interp, code, st, *idx, true),
-            OpCode::StoreVarStk => op_store_var_stk(interp, st),
-            OpCode::StoreVarPop(idx) => op_store_var(interp, code, st, u32::from(*idx), false),
-            OpCode::IncrVar(idx, amount) => op_incr_var(interp, code, st, *idx, *amount),
-            // 语句窗口四 op 不进热径 match——`_` 兜底已把它们路由到
-            // exec_op 的表分派臂。本 match 的形状与基线逐字节同（代码
-            // 增量会挪动 LLVM 内联预算：micro 矩阵 +2-5% 指令数漂移的
-            // 定位，见 BASELINE 深水区节），窗口 op 每迭代至多一次，
-            // exec_op 的 call+二次分派可忽略。
-            OpCode::LoadLocal(slot) => op_load_local(interp, code, st, *slot),
-            OpCode::StoreLocal(slot) => op_store_local(interp, code, st, *slot),
-            OpCode::StoreLocalPop(slot) => op_store_local_pop(interp, code, st, *slot),
-            OpCode::IncrLocal(slot, amount) => op_incr_local(interp, code, st, *slot, *amount),
-            OpCode::IncrLocalLocal(slot, amount_slot) => {
-                op_incr_local_local(interp, code, st, *slot, *amount_slot)
-            }
-
-            // ── Slot superinstructions ──────────────────────────────────
-            OpCode::AddSlotSlot(a, b) => op_add_slot_slot(interp, code, st, *a, *b),
-            OpCode::AddSlotImm(a, k) => op_add_slot_imm(interp, code, st, *a, *k),
-            OpCode::CmpSlotSlot(a, b, cc) => op_cmp_slot_slot(interp, code, st, *a, *b, *cc),
-            OpCode::CmpSlotImm(a, k, cc) => op_cmp_slot_imm(interp, code, st, *a, *k, *cc),
-            OpCode::AddVarVar(a, b) => op_add_var_var(interp, code, st, *a, *b),
-            OpCode::AddVarImm(a, k) => op_add_var_imm(interp, code, st, *a, *k),
-            OpCode::CmpVarVar(a, b, cc) => op_cmp_var_var(interp, code, st, *a, *b, *cc),
-            OpCode::CmpVarImm(a, k, cc) => op_cmp_var_imm(interp, code, st, *a, *k, *cc),
-
-            // ── Fused slot pairs (the `fuse_slot_pairs` windows) ────────
-            // One dispatch covers the producer and its consumer; the
-            // helpers are the same ones `exec_op` routes to.
-            OpCode::CmpSlotSlotJumpTrue(a, b, cc, t) => {
-                op_cmp_ss_jump(interp, code, st, *a, *b, *cc, *t, true)
-            }
-            OpCode::CmpSlotSlotJumpFalse(a, b, cc, t) => {
-                op_cmp_ss_jump(interp, code, st, *a, *b, *cc, *t, false)
-            }
-            OpCode::CmpSlotImmJumpTrue(a, k, cc, t) => {
-                op_cmp_si_jump(interp, code, st, *a, *k, *cc, *t, true)
-            }
-            OpCode::CmpSlotImmJumpFalse(a, k, cc, t) => {
-                op_cmp_si_jump(interp, code, st, *a, *k, *cc, *t, false)
-            }
-            OpCode::CmpVarVarJumpTrue(a, b, cc, t) => {
-                op_cmp_vv_jump(interp, code, st, *a, *b, *cc, *t, true)
-            }
-            OpCode::CmpVarVarJumpFalse(a, b, cc, t) => {
-                op_cmp_vv_jump(interp, code, st, *a, *b, *cc, *t, false)
-            }
-            OpCode::CmpVarImmJumpTrue(a, k, cc, t) => {
-                op_cmp_vi_jump(interp, code, st, *a, *k, *cc, *t, true)
-            }
-            OpCode::CmpVarImmJumpFalse(a, k, cc, t) => {
-                op_cmp_vi_jump(interp, code, st, *a, *k, *cc, *t, false)
-            }
-            OpCode::LappendSlotSlot(src, dst) => op_lappend_slot_slot(interp, code, *src, *dst),
-            OpCode::LappendVarVar(src, dst) => op_lappend_var_var(interp, code, *src, *dst),
-            OpCode::IncrVarPop(idx, amount) => op_incr_var_pop(interp, code, *idx, *amount),
-            OpCode::BeginCmdSubMark(site) => op_begin_cmd_sub_mark(interp, code, st, *site),
-            OpCode::ExprMarkBeginCmd(site) => op_expr_mark_begin_cmd(interp, code, st, *site),
-            OpCode::BeginCmdPushConst(site, idx) => {
-                op_begin_cmd_push_const(interp, code, st, *site, *idx)
-            }
-            OpCode::SubEndStoreLocalPop(slot) => {
-                op_sub_end_store_local_pop(interp, code, st, *slot)
-            }
-            OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx),
-            OpCode::SubEndReturn => op_sub_end_return(interp, code, st),
-            OpCode::SwapToNextMark => {
-                op_swap_to_next_mark(interp, code, st);
-                Ok(())
-            }
-            OpCode::ForNextIncrLocal(site, slot, amount, t) => {
-                op_for_next_incr_local(interp, code, st, *site, *slot, *amount, *t)
-            }
-            OpCode::ForNextIncrVar(site, idx, amount, t) => {
-                op_for_next_incr_var(interp, code, st, *site, *idx, *amount, *t)
-            }
-            OpCode::NextMarkBeginCmd(site) => op_next_mark_begin_cmd(interp, code, st, *site),
-            OpCode::BeginCmdIncrLocalPop(site, slot, amount) => {
-                op_begin_cmd_incr_local_pop(interp, code, st, *site, *slot, *amount)
-            }
-            OpCode::BeginCmdIncrVarPop(site, idx, amount) => {
-                op_begin_cmd_incr_var_pop(interp, code, st, *site, *idx, *amount)
-            }
-            OpCode::ForeachNextClose(info, body) => {
-                op_foreach_next_close(interp, code, st, *info, *body)
-            }
-            OpCode::SlotSetAddSS {
-                set_site,
-                expr_site,
-                a,
-                b,
-                dst,
-            } => op_slot_set_add_ss(interp, code, st, *set_site, *expr_site, *a, *b, *dst),
-            OpCode::VarSetAddVV {
-                set_site,
-                expr_site,
-                a,
-                b,
-                dst,
-            } => op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst),
-            // fib's per-call windows (×2/call) stay in the hot lane; the
-            // rest of the fib family rides `exec_op` (keeping the hot-lane
-            // match small measured faster for the fe/build loops).
-            OpCode::PushConstSubMark(idx) => {
-                op_push_const_sub_mark(interp, st, code, *idx);
-                Ok(())
-            }
-            OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k),
-            OpCode::SubEndDynCall(argc) => {
-                sync_interp_site(interp, code, st);
-                let r = op_sub_end_dyn_call(interp, code, st, *argc);
-                st.guard_ok = false;
-                r
-            }
-            OpCode::IncrLocalPop(slot, amount) => {
-                if !interp.frame_slot_incr_discard(usize::from(*slot), *amount) {
-                    let _ = incr_local_value(interp, code, u32::from(*slot), *amount)?;
-                }
-                Ok(())
-            }
-
-            // ── Arithmetic / comparison ─────────────────────────────────
-            OpCode::Add => arith(st, '+'),
-            OpCode::Sub => arith(st, '-'),
-            OpCode::Mul => arith(st, '*'),
-            OpCode::Div => arith(st, '/'),
-            OpCode::Mod => op_int_mod(st),
-            OpCode::Neg => {
-                let a = st.pop_val();
-                // 不用 `?`：一元操作数错误（`-$a` 的 cannot use …）与其他
-                // 算术 op 一样走循环底部的错误处理器记命令帧——`?` 会从
-                // exec_inner 直接返回，帧整体丢失（9.1：`expr {-$a}` 的
-                // errorInfo 带 `while executing "expr {-$a}"` 帧，C16）。
-                crate::types::expr_ops::op_neg(&a).map(|v| {
-                    st.stack.push(v);
-                })
-            }
-            OpCode::Eq => {
-                let (a, b) = pop_pair(st);
-                st.stack.push(crate::types::expr_ops::op_eq(&a, &b));
-                Ok(())
-            }
-            OpCode::Ne => {
-                let (a, b) = pop_pair(st);
-                st.stack.push(crate::types::expr_ops::op_ne(&a, &b));
-                Ok(())
-            }
-            OpCode::Lt => rel(st, "<"),
-            OpCode::Gt => rel(st, ">"),
-            OpCode::Le => rel(st, "<="),
-            OpCode::Ge => rel(st, ">="),
-            OpCode::StrEq => {
-                let (a, b) = pop_pair(st);
-                st.stack.push(crate::types::expr_ops::op_str_eq(&a, &b));
-                Ok(())
-            }
-            OpCode::StrNe => {
-                let (a, b) = pop_pair(st);
-                st.stack.push(crate::types::expr_ops::op_str_ne(&a, &b));
-                Ok(())
-            }
-            OpCode::Concat(n) => {
-                op_concat(st, *n);
-                Ok(())
-            }
-
-            // ── Control flow ────────────────────────────────────────────
-            OpCode::Jump(t) => op_jump(interp, st, *t),
-            OpCode::JumpTrue(t) => op_jump_if(interp, code, st, *t, true),
-            OpCode::JumpFalse(t) => op_jump_if(interp, code, st, *t, false),
-
-            // ── Loops / regions ─────────────────────────────────────────
-            OpCode::LoopEnter { cont, brk } => {
-                op_loop_enter(st, *cont, *brk);
-                Ok(())
-            }
-            OpCode::LoopCond { start, end } => {
-                if let Some(l) = st.loops.last_mut() {
-                    l.cond_start = *start;
-                    l.cond_end = *end;
-                }
-                Ok(())
-            }
-            OpCode::LoopExit => {
-                // X13/for-6.17：循环离场截场兜底——条件域（CondMark 后
-                // 置 SubEnd 的假出口路径）与任何区域泄漏截到入场基线。
-                if let Some(l) = st.loops.last() {
-                    let bl = l.bodies_len;
-                    truncate_regions(interp, st, bl);
-                }
-                st.loops.pop();
-                Ok(())
-            }
-            OpCode::BodyMark => {
-                push_region(interp, code, st, Region::Body(st.cur_site));
-                Ok(())
-            }
-            OpCode::BodyMarkFramed => {
-                op_body_mark_framed(interp, code, st);
-                Ok(())
-            }
-            OpCode::NextMark => {
-                push_region(interp, code, st, Region::Next(st.cur_site));
-                Ok(())
-            }
-            OpCode::CondMark => {
-                push_region(interp, code, st, Region::Cond(st.cur_site));
-                Ok(())
-            }
-            OpCode::SubMark => {
-                push_region(interp, code, st, Region::Sub(st.cur_site));
-                Ok(())
-            }
-            OpCode::ExprMark => {
-                push_region(interp, code, st, Region::Expr(st.cur_site));
-                Ok(())
-            }
-            OpCode::SubEnd => {
-                op_sub_end(interp, code, st);
-                Ok(())
-            }
-            OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx),
-
-            // ── Inline foreach / break / continue ───────────────────────
-            OpCode::ForeachStart { info, next, end } => {
-                op_foreach_start(interp, code, st, *info, *next, *end)
-            }
-            OpCode::ForeachNext { info, body } => op_foreach_next(interp, code, st, *info, *body),
-            OpCode::ForeachCollect => {
-                op_foreach_collect(st);
-                Ok(())
-            }
-            OpCode::ForeachEnd => {
-                op_foreach_end(st);
-                Ok(())
-            }
-            OpCode::Break => op_break(interp, st),
-            OpCode::Continue => op_continue(interp, st),
-
-            // ── Return / exit / meta ────────────────────────────────────
-            // (Control-flow completions: the shared error handler below
-            // propagates them framelessly, unchanged.)
-            OpCode::Return => {
-                interp.error_state.set_return_extra(Vec::new());
-                let v = st.pop_val();
-                Err(Error::ret(Some(v)))
-            }
-            OpCode::Exit(c) => Err(Error::exit(Some(*c))),
-            OpCode::Nop | OpCode::Line(_) => Ok(()),
-
-            // Everything else takes the table dispatch.
-            _ => {
-                sync_interp_site(interp, code, st);
-                let r = exec_op(interp, code, op, st);
-                st.guard_ok = false;
-                r
-            }
-        };
+        // largest single item on the loop benches.  Each arm runs its
+        // shared helper directly; every other op, and every fallback inside
+        // a helper, funnels through `exec_op` exactly as before.
+        let r: Result<()> = include!("../../data/op_hot_lane.inc");
         if let Err(e) = r {
             sync_interp_site(interp, code, st);
             // Control-flow completions propagate framelessly — except
@@ -2204,35 +1672,22 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // what cmd_while/cmd_for catch from their body evals.
             // Level 1 belongs to this loop (jump); deeper levels
             // propagate decremented (loops.rs parity).
-            if !interp.err_is_error(&e) && (e.is_break() || e.is_continue()) {
-                if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    let fo = st.pc.checked_sub(1).map(|p| format!("pc{}", p));
-                    eprintln!(
-                        "X13CALL pc={} is_brk={} failop={:?}",
-                        st.pc,
-                        e.is_break(),
-                        fo
-                    );
-                }
-                match loop_signal(interp, st, e) {
-                    Ok(()) => continue,
-                    // 无循环消费（顶层裸 break/continue）：D-11 帧延迟
-                    // 与下方 gate 同款，再传播。
-                    Err(e) => {
-                        defer_flow_frame(interp, code, st, &e);
-                        return Err(e);
+            if !interp.err_is_error(&e) {
+                if e.is_break() || e.is_continue() {
+                    match loop_signal(interp, st, e) {
+                        Ok(()) => continue,
+                        // 无循环消费（顶层裸 break/continue）：D-11 帧延迟
+                        // 与下方 gate 同款，再传播。
+                        Err(e) => {
+                            defer_flow_frame(interp, code, st, &e);
+                            return Err(e);
+                        }
                     }
                 }
-            }
-            if !interp.err_is_error(&e) {
-                if e.is_suspend() {
-                    // Coroutine suspension: the bytecode levels unwind
-                    // WITHOUT deferring script-body frames — each
-                    // exec_bytecode wrapper freezes its state into the
-                    // suspend chain (see exec_bytecode_with).
-                    return Err(e);
+                // Coroutine suspension unwinds without script-body deferral.
+                if !e.is_suspend() {
+                    defer_flow_frame(interp, code, st, &e);
                 }
-                defer_flow_frame(interp, code, st, &e);
                 return Err(e);
             }
             // D-3 残差：expr 错误的 INNER 条目 = syntax 特形（tclsh：
@@ -2240,26 +1695,11 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // 是 expr 专属变体——在此预装；其他 expr 错误（非法函数等）
             // 仍走 invokeStk 形（诊断面残差记台账）。
             if matches!(e, crate::error::Error::DivisionByZero) && st.cur_site != usize::MAX {
-                let site = &code.sites[st.cur_site];
-                let line = st.entry_offset + site.line as usize;
+                let line = st.entry_offset + code.sites[st.cur_site].line as usize;
                 let msg = "divide by zero";
-                let tec = "ARITH DIVZERO {divide by zero}";
-                // opts 以列表构造（errorcode 三元素自动括引——与 tclsh
-                // 的 dict 渲染一致）。
-                let opts = crate::value::Value::from_list(&[
-                    crate::value::Value::from_str("-code"),
-                    crate::value::Value::from_str("1"),
-                    crate::value::Value::from_str("-level"),
-                    crate::value::Value::from_str("0"),
-                    crate::value::Value::from_str("-errorcode"),
-                    crate::value::Value::from_str(tec),
-                    crate::value::Value::from_str("-errorinfo"),
-                    crate::value::Value::from_str(msg),
-                    crate::value::Value::from_str("-errorline"),
-                    crate::value::Value::from_int(line as i64),
-                ])
-                .as_str()
-                .to_string();
+                let opts = format!(
+                    "-code 1 -level 0 -errorcode {{ARITH DIVZERO {{divide by zero}}}} -errorinfo {{divide by zero}} -errorline {line}"
+                );
                 // perf-lint:expect(PERF012, reason = "cold error decoration")
                 interp.error_state.stack.set_pending_inner(Some(format!(
                     "syntax {} {}",
@@ -2290,18 +1730,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             let site = &code.sites[st.cur_site];
             let text = site.text.slice(&code.source);
             let line = st.entry_offset + site.line as usize;
-            let is_word_op = matches!(
-                op,
-                OpCode::LoadVar(_)
-                    | OpCode::LoadLocal(_)
-                    | OpCode::LoadArrayElem(_)
-                    | OpCode::LappendLocal(_)
-                    | OpCode::LappendVar(_)
-                    | OpCode::LappendVarVar(_, _)
-                    | OpCode::EvalScript
-                    | OpCode::EvalExpr
-                    | OpCode::EvalExprCond
-            );
+            let is_word_op = is_word_failure_op(op);
             if is_word_op && interp.error_state.take_err_from_subst() {
                 // 顶替纪律（e8/e9 链式载体）：在位单元边界帧先入链——
                 // 嵌套替换单元的出口帧（depth-2 trace 钉形：`set x [[
@@ -2326,16 +1755,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                 let msg = e.message_text();
                 // 调用类 op：INNER 的 invokeStk1 载荷用栈上**已求值
                 // 词**（tclsh 的 pc/tos 内省），其余 op 回落源码片段。
-                let is_call_op = matches!(
-                    op,
-                    OpCode::Call { .. }
-                        | OpCode::CallExpand { .. }
-                        | OpCode::CallProc { .. }
-                        | OpCode::DynCall { .. }
-                        | OpCode::DynCallExpand { .. }
-                        | OpCode::SubEndDynCall(_)
-                        | OpCode::SubEndCall { .. }
-                );
+                let is_call_op = is_call_op(op);
                 let words: Option<&[Value]> = if is_call_op { Some(&st.scratch) } else { None };
                 // D-3 残差：INNER 的 bytecode 操作码形。
                 let hint = if is_call_op {
@@ -2359,6 +1779,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
     Ok(result)
 }
 
+#[derive(Default)]
 pub(crate) struct VmState {
     pub(crate) stack: Vec<Value>,
     /// Whether the unit that owns this state was entered with a
@@ -2435,37 +1856,13 @@ pub(crate) struct VmState {
 
 impl VmState {
     fn new(entry_offset: usize) -> Self {
-        VmState {
-            stack: Vec::with_capacity(16),
-            owns_frame: false,
-            rust_resume: None,
-            loops: Vec::new(),
-            foreaches: Vec::new(),
-            bodies: Vec::new(),
-            region_frames: Vec::new(),
-            scratch: Vec::new(),
-            consts: None,
-            cmd_sites: None,
-            consts_code: None,
-            expand_base: 0,
-            expand_base_stack: Vec::new(),
-            cur_site: usize::MAX,
-            pending_site: usize::MAX,
-            guard_ok: false,
-            limit_tick: 0,
-            entry_offset,
-            pc: 0,
-        }
+        let mut st = Self::default();
+        st.stack.reserve(16);
+        st.cur_site = usize::MAX;
+        st.pending_site = usize::MAX;
+        st.entry_offset = entry_offset;
+        st
     }
-
-    fn pop_val(&mut self) -> Value {
-        self.stack.pop().unwrap_or_else(Value::empty)
-    }
-
-    fn top_val(&self) -> Value {
-        self.stack.last().cloned().unwrap_or_else(Value::empty)
-    }
-
     /// Move the current command's arguments off the stack into `scratch`
     /// (splicing `{*}` expansions), leaving the stack truncated at
     /// `from`.  Borrowing, not owning: the dispatch helpers take the
@@ -2473,6 +1870,10 @@ impl VmState {
     fn collect_args_into_scratch(&mut self, from: usize) {
         self.scratch.clear();
         self.scratch.extend(self.stack.drain(from..));
+    }
+    short_ret_methods! {
+        fn pop_val(&mut self) -> Value { self.stack.pop().unwrap_or_else(Value::empty) }
+        fn top_val(&self) -> Value { self.stack.last().cloned().unwrap_or_else(Value::empty) }
     }
 }
 
@@ -2493,10 +1894,6 @@ pub(crate) struct VmPool {
 }
 
 impl VmPool {
-    pub(crate) fn new() -> Self {
-        VmPool { spare: Vec::new() }
-    }
-
     fn take(&mut self, entry_offset: usize) -> Box<VmState> {
         match self.spare.pop() {
             Some(mut st) => {
@@ -2532,43 +1929,39 @@ impl VmPool {
             self.spare.push(st);
         }
     }
+    short_ret_methods! {
+        pub(crate) fn new() -> Self { VmPool { spare: Vec::new() } }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Shared op bodies
 // ---------------------------------------------------------------------------
 //
-// The ops that make up a compiled loop's body are dispatched from two call
-// sites — `exec_inner`'s inline hot lane and the `exec_op` table — and both
+// The ops that make up a compiled loop's body are dispatched from
+// `exec_inner`'s inline hot lane; `exec_op` covers the remaining ops.  Both
 // run these bodies: one semantic source per op, `#[inline]` so the split is
 // a code-shape device, not an abstraction boundary.
 
 #[inline]
-fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) {
+fn push_const(st: &mut VmState, code: &ByteCode, idx: u32, s: Option<&str>) {
     let v = st
         .consts
         .as_deref()
         .and_then(|vs| vs.get(idx as usize))
         .cloned()
-        .unwrap_or_else(|| {
-            const_value(
-                code,
-                u32::from(idx),
-                code.get_const(u32::from(idx)).unwrap_or(""),
-            )
-        });
+        .unwrap_or_else(|| const_value(code, idx, s.unwrap_or("")));
     st.stack.push(v);
 }
 
 #[inline]
+fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) {
+    push_const(st, code, u32::from(idx), code.get_const(u32::from(idx)));
+}
+
+#[inline]
 fn op_push_const_wide(st: &mut VmState, code: &ByteCode, idx: u32) {
-    let v = st
-        .consts
-        .as_deref()
-        .and_then(|vs| vs.get(idx as usize))
-        .cloned()
-        .unwrap_or_else(|| const_value(code, idx, code.get_const_wide(idx).unwrap_or("")));
-    st.stack.push(v);
+    push_const(st, code, idx, code.get_const_wide(idx));
 }
 
 /// 常量池取值的单源：字节常量 → `Value::from_bytes`（串表示逐字节
@@ -2582,39 +1975,35 @@ pub(crate) fn const_value(code: &ByteCode, idx: u32, s: &str) -> Value {
     }
 }
 
-#[inline]
-fn op_store_var(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    idx: u32,
-    keep: bool,
-) -> Result<()> {
-    let name = code.get_const(idx).unwrap_or("");
-    let v = if keep { st.top_val() } else { st.pop_val() };
-    // 顶层标量直写实路径（守卫前置分离——value 不因守卫失败被移动）。
-    if interp.scalar_top_write_ok(name) {
-        interp.set_var_scalar_top(name, v);
-    } else {
-        // set_var 的返回 = trace 落地后的变量值（tclsh：write trace
-        // 改写变量会改 set 的结果，D-36）——keep 时回写栈顶。
-        let r = interp.set_var_at(name, v, st.pc as u32)?;
-        if keep {
-            *st.stack.last_mut().expect("store keeps a value") = r;
+fn_block! {
+    #[inline]
+    fn op_store_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32, keep: bool,) -> Result<()> {
+        let name = code.get_const(idx).unwrap_or("");
+        let v = if keep { st.top_val() } else { st.pop_val() };
+        // 顶层标量直写实路径（守卫前置分离——value 不因守卫失败被移动）。
+        if interp.scalar_top_write_ok(name) {
+            interp.set_var_scalar_top(name, v);
+        } else {
+            // set_var 的返回 = trace 落地后的变量值（tclsh：write trace
+            // 改写变量会改 set 的结果，D-36）——keep 时回写栈顶。
+            let r = interp.set_var_at(name, v, st.pc as u32)?;
+            if keep {
+                *st.stack.last_mut().expect("store keeps a value") = r;
+            }
         }
+        // Pure 重分类补偿（步 2，t7 数组批；合并验收修）：本 op 现为边界
+        // 外运行——裸名写不触槽状态（槽名编译期即走槽形；数组基写只标
+        // aliased 位）。限定名（`::x`）必须**全边界**（flush+invalidate）：
+        // set_var 的 ::leaf ts 臂把值写进**槽格**（leaf 与槽同名 = 同一变
+        // 量，pending 权威）——只 invalidate 不 flush 会把该写丢弃（
+        // `set ::y 7; set y` 读空实证，judge 限定名钉形在案）；flush 落
+        // pending 后 invalidate 兜住 set_var 其它臂的全局写面。
+        if interp.top_slots.is_some() && has_ns_sep(name) {
+            interp.top_flush();
+            interp.top_invalidate();
+        }
+        Ok(())
     }
-    // Pure 重分类补偿（步 2，t7 数组批；合并验收修）：本 op 现为边界
-    // 外运行——裸名写不触槽状态（槽名编译期即走槽形；数组基写只标
-    // aliased 位）。限定名（`::x`）必须**全边界**（flush+invalidate）：
-    // set_var 的 ::leaf ts 臂把值写进**槽格**（leaf 与槽同名 = 同一变
-    // 量，pending 权威）——只 invalidate 不 flush 会把该写丢弃（
-    // `set ::y 7; set y` 读空实证，judge 限定名钉形在案）；flush 落
-    // pending 后 invalidate 兜住 set_var 其它臂的全局写面。
-    if interp.top_slots.is_some() && has_ns_sep(name) {
-        interp.top_flush();
-        interp.top_invalidate();
-    }
-    Ok(())
 }
 
 /// `set <dyn-name> <value>`（StoreVarStk，步 3b）：名词/值词栈上取，
@@ -2637,34 +2026,28 @@ fn op_store_var_stk(interp: &mut Interp, st: &mut VmState) -> Result<()> {
     Ok(())
 }
 
+/// `incr` command fallback shared by the compiled increment ops.
 #[inline]
-fn op_incr_var(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    idx: u32,
-    amount: i64,
-) -> Result<()> {
-    let name = code.get_const(idx).unwrap_or("");
-    // Fast path for the success case only; any failure (missing var,
-    // non-integer value, overflow, traces, qualified/array names) falls
-    // back to the real `incr`, whose errors it owns.
-    match interp.incr_var_fast(name, amount) {
-        Some(v) => st.stack.push(v),
-        None => {
-            let args = [
-                Value::from_str("incr"),
-                Value::from_str(name),
-                Value::from_int(amount),
-            ];
-            // dispatch's builtin arm resets first (fresh error state);
-            // the fallback owns its errors the same way.
-            interp.error_state.set_err_code_raised(false);
-            let v = super::commands::misc::cmd_incr(interp, &args)?;
-            st.stack.push(v);
-        }
+fn incr_fallback(interp: &mut Interp, name: &str, amount: Value) -> Result<Value> {
+    interp.error_state.set_err_code_raised(false);
+    let args = [Value::from_str("incr"), Value::from_str(name), amount];
+    super::commands::misc::cmd_incr(interp, &args)
+}
+
+fn_block! {
+    #[inline]
+    fn op_incr_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32, amount: i64,) -> Result<()> {
+        let name = code.get_const(idx).unwrap_or("");
+        // Fast path for the success case only; any failure (missing var,
+        // non-integer value, overflow, traces, qualified/array names) falls
+        // back to the real `incr`, whose errors it owns.
+        let v = match interp.incr_var_fast(name, amount) {
+            Some(v) => v,
+            None => incr_fallback(interp, name, Value::from_int(amount))?,
+        };
+        st.stack.push(v);
+        Ok(())
     }
-    Ok(())
 }
 
 /// `LoadLocal`'s value, without the stack push — the fused
@@ -2715,52 +2098,39 @@ fn op_store_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: 
     Ok(())
 }
 
-/// `StoreLocalPop`'s body: the result is discarded, so the popped value
-/// moves into the slot (no clone) — the same delegation ladder as
-/// [`op_store_local`], one stack round-trip shorter.
-#[inline]
-fn op_store_local_pop(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    slot: u16,
-) -> Result<()> {
-    let slot = slot as usize;
-    let v = st.pop_val();
-    if let Err(v) = interp.frame_slot_write_move_checked(slot, v, code) {
-        let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-        interp.set_var(name, v)?;
-        // 名路径写全局 → ts 槽失效。
-        interp.top_slot_invalidate_one(slot);
+fn_block! {
+    /// `StoreLocalPop`'s body: the result is discarded, so the popped value
+    /// moves into the slot (no clone) — the same delegation ladder as
+    /// [`op_store_local`], one stack round-trip shorter.
+    #[inline]
+    fn op_store_local_pop(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u16,) -> Result<()> {
+        let slot = slot as usize;
+        let v = st.pop_val();
+        if let Err(v) = interp.frame_slot_write_move_checked(slot, v, code) {
+            let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
+            interp.set_var(name, v)?;
+            // 名路径写全局 → ts 槽失效。
+            interp.top_slot_invalidate_one(slot);
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-/// `SubEnd`'s region close (see [`op_sub_end`]) followed by a store —
-/// the `set x [...]` statement tail in one dispatch.  The steps, their
-/// order and every delegation are the pair's verbatim.
-#[inline]
-fn op_sub_end_store_local_pop(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    slot: u16,
-) -> Result<()> {
-    op_sub_end(interp, code, st);
-    op_store_local_pop(interp, code, st, slot)
-}
+    /// `SubEnd`'s region close (see [`op_sub_end`]) followed by a store —
+    /// the `set x [...]` statement tail in one dispatch.  The steps, their
+    /// order and every delegation are the pair's verbatim.
+    #[inline]
+    fn op_sub_end_store_local_pop(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u16,) -> Result<()> {
+        op_sub_end(interp, code, st);
+        op_store_local_pop(interp, code, st, slot)
+    }
 
-/// [`op_sub_end_store_local_pop`]'s name-keyed twin (`[SubEnd,
-/// StoreVarPop]`).
-#[inline]
-fn op_sub_end_store_var_pop(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    idx: u16,
-) -> Result<()> {
-    op_sub_end(interp, code, st);
-    op_store_var(interp, code, st, u32::from(idx), false)
+    /// [`op_sub_end_store_local_pop`]'s name-keyed twin (`[SubEnd,
+    /// StoreVarPop]`).
+    #[inline]
+    fn op_sub_end_store_var_pop(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u16,) -> Result<()> {
+        op_sub_end(interp, code, st);
+        op_store_var(interp, code, st, u32::from(idx), false)
+    }
 }
 
 /// `[SubEnd, Return]` — `return [...]`: close the bracket region, then
@@ -2772,46 +2142,32 @@ fn op_sub_end_return(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> 
     Err(Error::ret(Some(v)))
 }
 
-/// `[BeginCmd s, SubMark]`: set the site, then open the bracket region of
-/// the just-set site.
-#[inline]
-fn op_begin_cmd_sub_mark(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, site)?;
-    push_region(interp, code, st, Region::Sub(st.cur_site));
-    Ok(())
-}
+fn_block! {
+    /// `[BeginCmd s, SubMark]`: set the site, then open the bracket region of
+    /// the just-set site.
+    #[inline]
+    fn op_begin_cmd_sub_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
+        op_begin_cmd(interp, code, st, site)?;
+        push_region(interp, code, st, Region::Sub(st.cur_site));
+        Ok(())
+    }
 
-/// `[ExprMark, BeginCmd s]`: open the expression-operand region, then set
-/// the site.
-#[inline]
-fn op_expr_mark_begin_cmd(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-) -> Result<()> {
-    push_region(interp, code, st, Region::Expr(st.cur_site));
-    op_begin_cmd(interp, code, st, site)
-}
+    /// `[ExprMark, BeginCmd s]`: open the expression-operand region, then set
+    /// the site.
+    #[inline]
+    fn op_expr_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
+        push_region(interp, code, st, Region::Expr(st.cur_site));
+        op_begin_cmd(interp, code, st, site)
+    }
 
-/// `[BeginCmd s, PushConst i]`: set the site, then push the constant (the
-/// dispatch shape's name push).
-#[inline]
-fn op_begin_cmd_push_const(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    idx: u16,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, site)?;
-    op_push_const(st, code, idx);
-    Ok(())
+    /// `[BeginCmd s, PushConst i]`: set the site, then push the constant (the
+    /// dispatch shape's name push).
+    #[inline]
+    fn op_begin_cmd_push_const(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16,) -> Result<()> {
+        op_begin_cmd(interp, code, st, site)?;
+        op_push_const(st, code, idx);
+        Ok(())
+    }
 }
 
 /// `[Jump(t), NextMark]` (only fused when `t` is the mark itself — the
@@ -2824,7 +2180,7 @@ fn op_begin_cmd_push_const(
 /// backward-step charge: the trampoline's target is one past the jump,
 /// and `continue` charged its own edge.
 #[inline]
-fn op_swap_to_next_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
+fn restore_region_owner(interp: &mut Interp, st: &mut VmState) {
     match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
         Some((bodies_len, owner)) => {
             truncate_regions(interp, st, bodies_len);
@@ -2836,171 +2192,115 @@ fn op_swap_to_next_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState) 
             }
         }
     }
+}
+
+#[inline]
+fn op_swap_to_next_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
+    restore_region_owner(interp, st);
     push_region(interp, code, st, Region::Next(st.cur_site));
 }
 
-/// The `for` next-script tail `[SwapToNextMark, BeginCmdIncrLocalPop,
-/// Jump]` in one dispatch: the swap's region normalization + next-region
-/// open, the site set, the increment-and-discard, then the jump's region
-/// close, step charge and transfer — the verbatim sequence, so entries at
-/// the head (a compiled `continue`) and errors at any step see identical
-/// state.  The window's Jump sat one past the fused head's next op, hence
-/// `jump_pc = st.pc + 1` for the backward-charge parity.
-#[allow(clippy::too_many_arguments)] // interp/code/st + the window's four operands
-#[inline]
-fn op_for_next_incr_local(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    slot: u16,
-    amount: i32,
-    t: u32,
-) -> Result<()> {
-    // 快径：扁平循环内 guard 已过且槽内整数加成功——跳过 Region::Next
-    // 的推入即弹出与 cur_site 的双写，直接截齐 bodies、恢复循环主站并回跳。
-    // 任一条件不满足时回落原四步序列，错误帧与递归门语义逐字节同构。
-    if st.guard_ok && interp.frame_slot_incr_discard(usize::from(slot), amount as i64) {
-        match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
-            Some((bodies_len, owner)) => {
-                truncate_regions(interp, st, bodies_len);
-                st.cur_site = owner;
+fn_block! {
+    /// The `for` next-script tail `[SwapToNextMark, BeginCmdIncrLocalPop,
+    /// Jump]` in one dispatch: the swap's region normalization + next-region
+    /// open, the site set, the increment-and-discard, then the jump's region
+    /// close, step charge and transfer — the verbatim sequence, so entries at
+    /// the head (a compiled `continue`) and errors at any step see identical
+    /// state.  The window's Jump sat one past the fused head's next op, hence
+    /// `jump_pc = st.pc + 1` for the backward-charge parity.
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the window's four operands
+    #[inline]
+    fn op_for_next_incr_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, slot: u16, amount: i32, t: u32,) -> Result<()> {
+        // 快径：扁平循环内 guard 已过且槽内整数加成功——跳过 Region::Next
+        // 的推入即弹出与 cur_site 的双写，直接截齐 bodies、恢复循环主站并回跳。
+        // 任一条件不满足时回落原四步序列，错误帧与递归门语义逐字节同构。
+        if st.guard_ok && interp.frame_slot_incr_discard(usize::from(slot), amount as i64) {
+            restore_region_owner(interp, st);
+            st.pending_site = site as usize;
+            if i64::from(t) < (st.pc + 2) as i64 {
+                interp.charge_step()?;
             }
-            None => {
-                if let Some(region) = pop_region(interp, st) {
-                    st.cur_site = region.site();
-                }
-            }
+            st.pc = t as usize;
+            return Ok(());
         }
-        st.pending_site = site as usize;
-        if i64::from(t) < (st.pc + 2) as i64 {
-            interp.charge_step()?;
+        op_swap_to_next_mark(interp, code, st);
+        op_begin_cmd(interp, code, st, site)?;
+        let _ = incr_local_value(interp, code, u32::from(slot), amount as i64)?;
+        op_jump_from(interp, st, t, st.pc + 1)
+    }
+
+    /// The name-keyed twin of [`op_for_next_incr_local`].
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the window's four operands
+    #[inline]
+    fn op_for_next_incr_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16, amount: i32, t: u32,) -> Result<()> {
+        op_swap_to_next_mark(interp, code, st);
+        op_begin_cmd(interp, code, st, site)?;
+        op_incr_var_pop(interp, code, idx, amount as i64)?;
+        op_jump_from(interp, st, t, st.pc + 1)
+    }
+
+    /// `[NextMark, BeginCmd s]`: open the next-script region, then set the
+    /// site.
+    #[inline]
+    fn op_next_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
+        push_region(interp, code, st, Region::Next(st.cur_site));
+        op_begin_cmd(interp, code, st, site)
+    }
+
+    /// `[BeginCmd s, IncrLocalPop x k]` — the `for` next-script's `incr`
+    /// statement in one dispatch.
+    #[inline]
+    fn op_begin_cmd_incr_local_pop(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, slot: u16, amount: i64,) -> Result<()> {
+        op_begin_cmd(interp, code, st, site)?;
+        if !interp.frame_slot_incr_discard(usize::from(slot), amount) {
+            let _ = incr_local_value(interp, code, u32::from(slot), amount)?;
         }
-        st.pc = t as usize;
-        return Ok(());
+        Ok(())
     }
-    op_swap_to_next_mark(interp, code, st);
-    op_begin_cmd(interp, code, st, site)?;
-    let _ = incr_local_value(interp, code, u32::from(slot), amount as i64)?;
-    op_jump_from(interp, st, t, st.pc + 1)
-}
 
-/// The name-keyed twin of [`op_for_next_incr_local`].
-#[allow(clippy::too_many_arguments)] // interp/code/st + the window's four operands
-#[inline]
-fn op_for_next_incr_var(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    idx: u16,
-    amount: i32,
-    t: u32,
-) -> Result<()> {
-    op_swap_to_next_mark(interp, code, st);
-    op_begin_cmd(interp, code, st, site)?;
-    op_incr_var_pop(interp, code, idx, amount as i64)?;
-    op_jump_from(interp, st, t, st.pc + 1)
-}
-
-/// `[NextMark, BeginCmd s]`: open the next-script region, then set the
-/// site.
-#[inline]
-fn op_next_mark_begin_cmd(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-) -> Result<()> {
-    push_region(interp, code, st, Region::Next(st.cur_site));
-    op_begin_cmd(interp, code, st, site)
-}
-
-/// `[BeginCmd s, IncrLocalPop x k]` — the `for` next-script's `incr`
-/// statement in one dispatch.
-#[inline]
-fn op_begin_cmd_incr_local_pop(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    slot: u16,
-    amount: i64,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, site)?;
-    if !interp.frame_slot_incr_discard(usize::from(slot), amount) {
-        let _ = incr_local_value(interp, code, u32::from(slot), amount)?;
+    /// `[BeginCmd s, IncrVarPop i k]` — the name-keyed twin.
+    #[inline]
+    fn op_begin_cmd_incr_var_pop(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16, amount: i64,) -> Result<()> {
+        op_begin_cmd(interp, code, st, site)?;
+        op_incr_var_pop(interp, code, idx, amount)
     }
-    Ok(())
-}
 
-/// `[BeginCmd s, IncrVarPop i k]` — the name-keyed twin.
-#[inline]
-fn op_begin_cmd_incr_var_pop(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    idx: u16,
-    amount: i64,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, site)?;
-    op_incr_var_pop(interp, code, idx, amount)
-}
+    /// The `set <slot> [expr {$a + $b}]` statement window, in one dispatch —
+    /// the exact step sequence of `[BeginCmdSubMark, BeginCmd, AddSlotSlot,
+    /// SubEndStoreLocalPop]` (see the opcode's docs).
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the window's five operands
+    #[inline]
+    fn op_slot_set_add_ss(interp: &mut Interp, code: &ByteCode, st: &mut VmState, set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16,) -> Result<()> {
+        op_begin_cmd(interp, code, st, set_site)?;
+        push_region(interp, code, st, Region::Sub(st.cur_site));
+        op_begin_cmd(interp, code, st, expr_site)?;
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = slot_read_or_name(interp, code, b as usize)?;
+        let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
+        op_sub_end(interp, code, st);
+        let dst = dst as usize;
+        if let Err(v) = interp.frame_slot_write_move(dst, v) {
+            let name = code.locals().get(dst).map(String::as_str).unwrap_or("");
+            interp.set_var(name, v)?;
+        }
+        Ok(())
+    }
 
-/// The `set <slot> [expr {$a + $b}]` statement window, in one dispatch —
-/// the exact step sequence of `[BeginCmdSubMark, BeginCmd, AddSlotSlot,
-/// SubEndStoreLocalPop]` (see the opcode's docs).
-#[allow(clippy::too_many_arguments)] // interp/code/st + the window's five operands
-#[inline]
-fn op_slot_set_add_ss(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    set_site: u32,
-    expr_site: u32,
-    a: u16,
-    b: u16,
-    dst: u16,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, set_site)?;
-    push_region(interp, code, st, Region::Sub(st.cur_site));
-    op_begin_cmd(interp, code, st, expr_site)?;
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = slot_read_or_name(interp, code, b as usize)?;
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    op_sub_end(interp, code, st);
-    let dst = dst as usize;
-    if let Err(v) = interp.frame_slot_write_move(dst, v) {
-        let name = code.locals().get(dst).map(String::as_str).unwrap_or("");
+    /// The name-keyed twin (`set <var> [expr {$a + $b}]`).
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the window's five operands
+    #[inline]
+    fn op_var_set_add_vv(interp: &mut Interp, code: &ByteCode, st: &mut VmState, set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16,) -> Result<()> {
+        op_begin_cmd(interp, code, st, set_site)?;
+        push_region(interp, code, st, Region::Sub(st.cur_site));
+        op_begin_cmd(interp, code, st, expr_site)?;
+        let va = var_read(interp, code, u32::from(a))?;
+        let vb = var_read(interp, code, u32::from(b))?;
+        let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
+        op_sub_end(interp, code, st);
+        let name = code.get_const(u32::from(dst)).unwrap_or("");
         interp.set_var(name, v)?;
+        Ok(())
     }
-    Ok(())
-}
-
-/// The name-keyed twin (`set <var> [expr {$a + $b}]`).
-#[allow(clippy::too_many_arguments)] // interp/code/st + the window's five operands
-#[inline]
-fn op_var_set_add_vv(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    set_site: u32,
-    expr_site: u32,
-    a: u16,
-    b: u16,
-    dst: u16,
-) -> Result<()> {
-    op_begin_cmd(interp, code, st, set_site)?;
-    push_region(interp, code, st, Region::Sub(st.cur_site));
-    op_begin_cmd(interp, code, st, expr_site)?;
-    let va = var_read(interp, code, u32::from(a))?;
-    let vb = var_read(interp, code, u32::from(b))?;
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    op_sub_end(interp, code, st);
-    let name = code.get_const(u32::from(dst)).unwrap_or("");
-    interp.set_var(name, v)?;
-    Ok(())
 }
 
 /// `[PushConst i, SubMark]` — the name push plus the bracket region open.
@@ -3010,107 +2310,83 @@ fn op_push_const_sub_mark(interp: &mut Interp, st: &mut VmState, code: &ByteCode
     push_region(interp, code, st, Region::Sub(st.cur_site));
 }
 
-/// `[SubMark, BeginCmd s]` — the argument-bracket entry.
-#[inline]
-fn op_sub_mark_begin_cmd(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-) -> Result<()> {
-    push_region(interp, code, st, Region::Sub(st.cur_site));
-    op_begin_cmd(interp, code, st, site)
+/// Half-range immediate accepted by [`Value::from_imm`], wrapped as a value.
+#[inline(always)]
+fn imm_half(v: i64) -> Option<Value> {
+    ((i64::MIN >> 1)..=(i64::MAX >> 1))
+        .contains(&v)
+        .then(|| Value::from_imm(v))
 }
 
-/// `[ExprMark, BeginCmd s, PushConst i]` — an expression operand's region
-/// open, command site and name push.
+/// Push the result of a numeric binary operation.
 #[inline]
-fn op_expr_mark_begin_push_const(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site: u32,
-    idx: u16,
-) -> Result<()> {
-    push_region(interp, code, st, Region::Expr(st.cur_site));
-    op_begin_cmd(interp, code, st, site)?;
-    op_push_const(st, code, idx);
+fn push_num(st: &mut VmState, va: Value, vb: Value, op: char) -> Result<()> {
+    let v = crate::types::expr_ops::numeric_binop(&va, &vb, op)?;
+    st.stack.push(v);
     Ok(())
 }
 
-/// `[LoadLocal a, PushInt k, Sub]` — slot minus immediate.
-#[inline]
-fn op_sub_slot_imm(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-) -> Result<()> {
-    if let Some(va) = interp.frame_slot_imm(a as usize) {
-        if let Some(diff) = va.checked_sub(k) {
-            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&diff) {
-                st.stack.push(Value::from_imm(diff));
-                return Ok(());
-            }
-        }
+fn_block! {
+    /// `[SubMark, BeginCmd s]` — the argument-bracket entry.
+    #[inline]
+    fn op_sub_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
+        push_region(interp, code, st, Region::Sub(st.cur_site));
+        op_begin_cmd(interp, code, st, site)
     }
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = Value::from_int(k);
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '-')?;
-    st.stack.push(v);
-    Ok(())
-}
 
-/// `[LoadLocal a, LoadLocal b, Sub]` — slot minus slot.
-#[inline]
-fn op_sub_slot_slot(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-) -> Result<()> {
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = slot_read_or_name(interp, code, b as usize)?;
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '-')?;
-    st.stack.push(v);
-    Ok(())
-}
+    /// `[ExprMark, BeginCmd s, PushConst i]` — an expression operand's region
+    /// open, command site and name push.
+    #[inline]
+    fn op_expr_mark_begin_push_const(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16,) -> Result<()> {
+        push_region(interp, code, st, Region::Expr(st.cur_site));
+        op_begin_cmd(interp, code, st, site)?;
+        op_push_const(st, code, idx);
+        Ok(())
+    }
 
-/// `[SubEnd, DynCall argc]` — close the bracket region, then dispatch the
-/// bracket-result call (the `DynCall` arm's exact body; the site cache
-/// keys on `st.pc - 1`, which now names this fused op — the first
-/// execution backfills it, every later one hits).
-#[inline]
-fn op_sub_end_dyn_call(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    argc: u16,
-) -> Result<()> {
-    op_sub_end(interp, code, st);
-    let from = st.stack.len() - argc as usize;
-    st.collect_args_into_scratch(from);
-    let v = dispatch_site(interp, st, dispatch_dynamic)?;
-    st.stack.push(v);
-    Ok(())
-}
+    /// `[LoadLocal a, PushInt k, Sub]` — slot minus immediate.
+    #[inline]
+    fn op_sub_slot_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64,) -> Result<()> {
+        if let Some(v) = interp.frame_slot_imm(a as usize).and_then(|va| va.checked_sub(k)).and_then(imm_half) {
+            st.stack.push(v);
+            return Ok(());
+        }
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        push_num(st, va, Value::from_int(k), '-')
+    }
 
-/// `[SubEnd, Call { cmd_id, argc }]` — the cached-builtin twin.
-#[inline]
-fn op_sub_end_call(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    argc: u16,
-) -> Result<()> {
-    op_sub_end(interp, code, st);
-    let from = st.stack.len() - argc as usize;
-    st.collect_args_into_scratch(from);
-    let v = dispatch_site(interp, st, dispatch_call)?;
-    st.stack.push(v);
-    Ok(())
+    /// `[LoadLocal a, LoadLocal b, Sub]` — slot minus slot.
+    #[inline]
+    fn op_sub_slot_slot(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16,) -> Result<()> {
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = slot_read_or_name(interp, code, b as usize)?;
+        push_num(st, va, vb, '-')
+    }
+
+    /// `[SubEnd, DynCall argc]` — close the bracket region, then dispatch the
+    /// bracket-result call (the `DynCall` arm's exact body; the site cache
+    /// keys on `st.pc - 1`, which now names this fused op — the first
+    /// execution backfills it, every later one hits).
+    #[inline]
+    fn sub_end_dispatch(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16, full: fn(&mut Interp, &[Value]) -> Result<Value>,) -> Result<()> {
+        op_sub_end(interp, code, st);
+        let from = st.stack.len() - argc as usize;
+        st.collect_args_into_scratch(from);
+        let v = dispatch_site(interp, st, full)?;
+        st.stack.push(v);
+        Ok(())
+    }
+
+    #[inline]
+    fn op_sub_end_dyn_call(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16,) -> Result<()> {
+        sub_end_dispatch(interp, code, st, argc, dispatch_dynamic)
+    }
+
+    /// `[SubEnd, Call { cmd_id, argc }]` — the cached-builtin twin.
+    #[inline]
+    fn op_sub_end_call(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16,) -> Result<()> {
+        sub_end_dispatch(interp, code, st, argc, dispatch_call)
+    }
 }
 
 /// `[SubEnd, Add]` — close the bracket region, then add.
@@ -3120,33 +2396,17 @@ fn op_sub_end_add(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Res
     arith(st, '+')
 }
 
-/// `[Jump(t), ForeachNext]` (trampoline) with the body-mark folded in:
-/// normalize the region stack to the foreach's entry depth (the body-end
-/// jump popped the body region; a compiled `continue` truncated the same
-/// way through its loop frame), then the iterator advance/bind (the taken
-/// edge owns [`op_foreach_next`]'s step charge) and the body region open —
-/// `body` already points *past* the branch's `BODY_MARK`, which only the
-/// first iteration (entered by `ForeachStart`'s fall-through) executes.
-/// The region kind mirrors [`op_body_mark_framed`].
+/// Advance a foreach/lmap iterator by one iteration, bind it and optionally
+/// open the next body region (the fused `Jump+ForeachNext` trampoline).
 #[inline]
-fn op_foreach_next_close(
+fn foreach_advance(
     interp: &mut Interp,
     code: &ByteCode,
     st: &mut VmState,
     info: u32,
     body: u32,
+    close: bool,
 ) -> Result<()> {
-    match st.loops.last().map(|l| (l.bodies_len, l.owner)) {
-        Some((bodies_len, owner)) => {
-            truncate_regions(interp, st, bodies_len);
-            st.cur_site = owner;
-        }
-        None => {
-            if let Some(region) = pop_region(interp, st) {
-                st.cur_site = region.site();
-            }
-        }
-    }
     let info_ref = code.foreach_info(info).expect("foreach info index");
     let (idx, max) = {
         let ff = st.foreaches.last().expect("foreach frame");
@@ -3154,21 +2414,41 @@ fn op_foreach_next_close(
     };
     if idx < max {
         interp.charge_step()?;
+        if !close {
+            crate::interp::dbgtrace::event("foreach_next", "");
+        }
         st.foreaches.last_mut().unwrap().idx = idx;
         foreach_bind(interp, code, info_ref, st, idx)?;
-        let (framed, lmap) = {
-            let ff = st.foreaches.last().expect("foreach frame");
-            (ff.framed, ff.lmap)
-        };
-        if framed {
-            push_region(interp, code, st, Region::BodyFramed(st.cur_site, lmap));
-        } else {
-            push_region(interp, code, st, Region::Body(st.cur_site));
+        if close {
+            let (framed, lmap) = {
+                let ff = st.foreaches.last().expect("foreach frame");
+                (ff.framed, ff.lmap)
+            };
+            if framed {
+                push_region(interp, code, st, Region::BodyFramed(st.cur_site, lmap));
+            } else {
+                push_region(interp, code, st, Region::Body(st.cur_site));
+            }
         }
         st.pc = body as usize;
     }
-    // done → fall through to the closing ForeachEnd
     Ok(())
+}
+
+fn_block! {
+    /// `[Jump(t), ForeachNext]` (trampoline) with the body-mark folded in:
+    /// normalize the region stack to the foreach's entry depth (the body-end
+    /// jump popped the body region; a compiled `continue` truncated the same
+    /// way through its loop frame), then the iterator advance/bind (the taken
+    /// edge owns [`op_foreach_next`]'s step charge) and the body region open —
+    /// `body` already points *past* the branch's `BODY_MARK`, which only the
+    /// first iteration (entered by `ForeachStart`'s fall-through) executes.
+    /// The region kind mirrors [`op_body_mark_framed`].
+    #[inline]
+    fn op_foreach_next_close(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, body: u32,) -> Result<()> {
+        restore_region_owner(interp, st);
+        foreach_advance(interp, code, st, info, body, true)
+    }
 }
 
 /// `IncrLocal`'s value, without the stack push — the fused
@@ -3195,155 +2475,87 @@ fn incr_local_value(interp: &mut Interp, code: &ByteCode, slot: u32, amount: i64
                 // 全局臂落格，槽读本就绕 ts——失效同样多余。
                 Ok(v)
             }
-            None => {
-                let args = [
-                    Value::from_str("incr"),
-                    Value::from_str(name()),
-                    Value::from_int(amount),
-                ];
-                // dispatch's builtin arm resets first (fresh error state);
-                // the fallback owns its errors the same way.
-                interp.error_state.set_err_code_raised(false);
-                super::commands::misc::cmd_incr(interp, &args)
-            }
+            None => incr_fallback(interp, name(), Value::from_int(amount)),
         },
     }
 }
 
-#[inline]
-fn op_incr_local(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    slot: u32,
-    amount: i64,
-) -> Result<()> {
-    let v = incr_local_value(interp, code, slot, amount)?;
-    st.stack.push(v);
-    Ok(())
-}
-
-/// `incr <local> $<local>`（IncrLocalLocal）：数量槽读取与字面量形
-/// 同阶梯——i64 快径槽内加，其余（非整型/Big/trace 帧/槽不适用）
-/// cmd_incr 兜底持有（错误/创建/bignum 语义与分派版同形）。
-fn incr_local_local_value(
-    interp: &mut Interp,
-    code: &ByteCode,
-    slot: u32,
-    amount_slot: u32,
-) -> Result<Value> {
-    let amount = load_local_value(interp, code, amount_slot)?;
-    if let Some(crate::types::bignum::IntRep::I64(a)) = crate::types::bignum::int_rep(&amount) {
-        if let Some(v) = interp.frame_slot_incr(slot as usize, a) {
-            return Ok(v);
-        }
-    }
-    let name = code
-        .locals()
-        .get(slot as usize)
-        .map(String::as_str)
-        .unwrap_or("");
-    interp.error_state.set_err_code_raised(false);
-    super::commands::misc::cmd_incr(
-        interp,
-        &[Value::from_str("incr"), Value::from_str(name), amount],
-    )
-}
-
-#[inline]
-fn op_incr_local_local(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    slot: u32,
-    amount_slot: u32,
-) -> Result<()> {
-    if let Some(v) = interp.frame_slot_incr_local(slot as usize, amount_slot as usize) {
+fn_block! {
+    #[inline]
+    fn op_incr_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u32, amount: i64,) -> Result<()> {
+        let v = incr_local_value(interp, code, slot, amount)?;
         st.stack.push(v);
-        return Ok(());
+        Ok(())
     }
-    let v = incr_local_local_value(interp, code, slot, amount_slot)?;
-    st.stack.push(v);
-    Ok(())
-}
 
-// The fused [LoadLocal, LoadLocal/PushInt, ARITH-or-CMP] superinstructions'
-// bodies (see the executor arm docs for the fallback contract).
-
-#[inline]
-fn op_add_slot_slot(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-) -> Result<()> {
-    if let Some((va, vb)) = interp.frame_slot_imm_pair(a as usize, b as usize) {
-        if let Some(sum) = va.checked_add(vb) {
-            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&sum) {
-                st.stack.push(Value::from_imm(sum));
-                return Ok(());
+    /// `incr <local> $<local>`（IncrLocalLocal）：数量槽读取与字面量形
+    /// 同阶梯——i64 快径槽内加，其余（非整型/Big/trace 帧/槽不适用）
+    /// cmd_incr 兜底持有（错误/创建/bignum 语义与分派版同形）。
+    fn incr_local_local_value(interp: &mut Interp, code: &ByteCode, slot: u32, amount_slot: u32,) -> Result<Value> {
+        let amount = load_local_value(interp, code, amount_slot)?;
+        if let Some(crate::types::bignum::IntRep::I64(a)) = crate::types::bignum::int_rep(&amount) {
+            if let Some(v) = interp.frame_slot_incr(slot as usize, a) {
+                return Ok(v);
             }
         }
+        let name = code
+            .locals()
+            .get(slot as usize)
+            .map(String::as_str)
+            .unwrap_or("");
+        incr_fallback(interp, name, amount)
     }
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = slot_read_or_name(interp, code, b as usize)?;
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    st.stack.push(v);
-    Ok(())
-}
 
-#[inline]
-fn op_add_slot_imm(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-) -> Result<()> {
-    if let Some(va) = interp.frame_slot_imm(a as usize) {
-        if let Some(sum) = va.checked_add(k) {
-            if ((i64::MIN >> 1)..=(i64::MAX >> 1)).contains(&sum) {
-                st.stack.push(Value::from_imm(sum));
-                return Ok(());
-            }
+    #[inline]
+    fn op_incr_local_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u32, amount_slot: u32,) -> Result<()> {
+        if let Some(v) = interp.frame_slot_incr_local(slot as usize, amount_slot as usize) {
+            st.stack.push(v);
+            return Ok(());
         }
+        let v = incr_local_local_value(interp, code, slot, amount_slot)?;
+        st.stack.push(v);
+        Ok(())
     }
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = Value::from_int(k);
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    st.stack.push(v);
-    Ok(())
-}
 
-#[inline]
-fn op_cmp_slot_slot(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-    cc: u8,
-) -> Result<()> {
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = slot_read_or_name(interp, code, b as usize)?;
-    st.stack.push(cmp_values(&va, &vb, cc));
-    Ok(())
-}
+    // The fused [LoadLocal, LoadLocal/PushInt, ARITH-or-CMP] superinstructions'
+    // bodies (see the executor arm docs for the fallback contract).
 
-#[inline]
-fn op_cmp_slot_imm(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-    cc: u8,
-) -> Result<()> {
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = Value::from_int(k);
-    st.stack.push(cmp_values(&va, &vb, cc));
-    Ok(())
+    #[inline]
+    fn op_add_slot_slot(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16,) -> Result<()> {
+        if let Some(v) = interp.frame_slot_imm_pair(a as usize, b as usize).and_then(|(va, vb)| va.checked_add(vb)).and_then(imm_half) {
+            st.stack.push(v);
+            return Ok(());
+        }
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = slot_read_or_name(interp, code, b as usize)?;
+        push_num(st, va, vb, '+')
+    }
+
+    #[inline]
+    fn op_add_slot_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64,) -> Result<()> {
+        if let Some(v) = interp.frame_slot_imm(a as usize).and_then(|va| va.checked_add(k)).and_then(imm_half) {
+            st.stack.push(v);
+            return Ok(());
+        }
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        push_num(st, va, Value::from_int(k), '+')
+    }
+
+    #[inline]
+    fn op_cmp_slot_slot(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16, cc: u8,) -> Result<()> {
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = slot_read_or_name(interp, code, b as usize)?;
+        st.stack.push(cmp_values(&va, &vb, cc));
+        Ok(())
+    }
+
+    #[inline]
+    fn op_cmp_slot_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64, cc: u8,) -> Result<()> {
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = Value::from_int(k);
+        st.stack.push(cmp_values(&va, &vb, cc));
+        Ok(())
+    }
 }
 
 /// `LoadVar`'s read for the name-keyed superinstructions — the exact
@@ -3367,135 +2579,102 @@ fn var_read_at(interp: &mut Interp, code: &ByteCode, idx: u32, site: u32) -> Res
     Ok(v)
 }
 
-#[inline]
-fn op_add_var_var(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    let vb = var_read(interp, code, u32::from(b))?;
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    st.stack.push(v);
-    Ok(())
+fn_block! {
+    #[inline]
+    fn op_add_var_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        let vb = var_read(interp, code, u32::from(b))?;
+        push_num(st, va, vb, '+')
+    }
+
+    #[inline]
+    fn op_add_var_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        push_num(st, va, Value::from_int(k), '+')
+    }
+
+    #[inline]
+    fn op_cmp_var_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16, cc: u8,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        let vb = var_read(interp, code, u32::from(b))?;
+        st.stack.push(cmp_values(&va, &vb, cc));
+        Ok(())
+    }
+
+    #[inline]
+    fn op_cmp_var_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64, cc: u8,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        st.stack.push(cmp_values(&va, &Value::from_int(k), cc));
+        Ok(())
+    }
+
+    /// Fused `[CmpVarVar, JumpTrue/JumpFalse]` — the name-keyed twin of
+    /// [`op_cmp_ss_jump`].
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
+    fn op_cmp_vv_jump(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16, cc: u8, t: u32, want: bool,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        let vb = var_read(interp, code, u32::from(b))?;
+        let cond = crate::types::expr_ops::cmp_bool(&va, &vb, cc);
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
+        Ok(())
+    }
+
+    /// Fused `[CmpVarImm, JumpTrue/JumpFalse]` — [`op_cmp_vv_jump`] with the
+    /// immediate operand.
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
+    fn op_cmp_vi_jump(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64, cc: u8, t: u32, want: bool,) -> Result<()> {
+        let va = var_read(interp, code, u32::from(a))?;
+        let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
+        Ok(())
+    }
+
+    /// `lappend <name> <value>`'s shared body (the `LappendVar` arm and the
+    /// `LappendVarVar` fusion): the in-place append to the list the slot
+    /// holds, through `var_slot_fast` (its own guards own
+    /// traces/links/arrays/qualifiers), or the dispatched `cmd_lappend` with
+    /// the assembled arguments for creation, strict parse and exact errors.
+    /// Returns the command's result — the caller pushes it or discards it.
+    #[inline]
+    fn lappend_var_impl(interp: &mut Interp, code: &ByteCode, name_idx: u32, value: Value,) -> Result<Value> {
+        let name = code.get_const(name_idx).unwrap_or("");
+        let mut value = value;
+        value.promote_if_region();
+        // D1 步骤 1：with_var_slot（全局臂双写 arena + 镜像重放——闭包对
+        // 被捕获的 value 取 clone，重放确定性成立）。
+        if let Some(v) = interp.with_var_slot(name, |cell| {
+            let items = cell.as_list_mut()?;
+            items.push(value.clone());
+            Some(cell.clone())
+        }) {
+            return Ok(v);
+        }
+        let args = [Value::from_str("lappend"), Value::from_str(name), value];
+        // dispatch's builtin arm resets first (fresh error state); the
+        // fallback owns its errors the same way.
+        interp.error_state.set_err_code_raised(false);
+        super::commands::list::cmd_lappend(interp, &args)
+    }
 }
 
-#[inline]
-fn op_add_var_imm(
+fn lappend_slot_fallback(
     interp: &mut Interp,
     code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    let vb = Value::from_int(k);
-    let v = crate::types::expr_ops::numeric_binop(&va, &vb, '+')?;
-    st.stack.push(v);
-    Ok(())
-}
-
-#[inline]
-fn op_cmp_var_var(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-    cc: u8,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    let vb = var_read(interp, code, u32::from(b))?;
-    st.stack.push(cmp_values(&va, &vb, cc));
-    Ok(())
-}
-
-#[inline]
-fn op_cmp_var_imm(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-    cc: u8,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    st.stack.push(cmp_values(&va, &Value::from_int(k), cc));
-    Ok(())
-}
-
-/// Fused `[CmpVarVar, JumpTrue/JumpFalse]` — the name-keyed twin of
-/// [`op_cmp_ss_jump`].
-#[inline]
-#[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
-fn op_cmp_vv_jump(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-    cc: u8,
-    t: u32,
-    want: bool,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    let vb = var_read(interp, code, u32::from(b))?;
-    let cond = crate::types::expr_ops::cmp_bool(&va, &vb, cc);
-    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
-    Ok(())
-}
-
-/// Fused `[CmpVarImm, JumpTrue/JumpFalse]` — [`op_cmp_vv_jump`] with the
-/// immediate operand.
-#[inline]
-#[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
-fn op_cmp_vi_jump(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-    cc: u8,
-    t: u32,
-    want: bool,
-) -> Result<()> {
-    let va = var_read(interp, code, u32::from(a))?;
-    let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
-    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
-    Ok(())
-}
-
-/// `lappend <name> <value>`'s shared body (the `LappendVar` arm and the
-/// `LappendVarVar` fusion): the in-place append to the list the slot
-/// holds, through `var_slot_fast` (its own guards own
-/// traces/links/arrays/qualifiers), or the dispatched `cmd_lappend` with
-/// the assembled arguments for creation, strict parse and exact errors.
-/// Returns the command's result — the caller pushes it or discards it.
-#[inline]
-fn lappend_var_impl(
-    interp: &mut Interp,
-    code: &ByteCode,
-    name_idx: u32,
+    slot: usize,
     value: Value,
+    reset_err: bool,
 ) -> Result<Value> {
-    let name = code.get_const(name_idx).unwrap_or("");
-    let mut value = value;
-    value.promote_if_region();
-    // D1 步骤 1：with_var_slot（全局臂双写 arena + 镜像重放——闭包对
-    // 被捕获的 value 取 clone，重放确定性成立）。
-    if let Some(v) = interp.with_var_slot(name, |cell| {
-        let items = cell.as_list_mut()?;
-        items.push(value.clone());
-        Some(cell.clone())
-    }) {
-        return Ok(v);
+    if interp.top_slots.is_some() {
+        interp.top_flush();
+        interp.top_invalidate();
+    }
+    let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
+    if reset_err {
+        interp.error_state.set_err_code_raised(false);
     }
     let args = [Value::from_str("lappend"), Value::from_str(name), value];
-    // dispatch's builtin arm resets first (fresh error state); the
-    // fallback owns its errors the same way.
-    interp.error_state.set_err_code_raised(false);
     super::commands::list::cmd_lappend(interp, &args)
 }
 
@@ -3514,105 +2693,68 @@ fn op_lappend_var_var(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16) 
 #[inline]
 fn op_incr_var_pop(interp: &mut Interp, code: &ByteCode, idx: u16, amount: i64) -> Result<()> {
     let name = code.get_const(u32::from(idx)).unwrap_or("");
-    match interp.incr_var_fast(name, amount) {
-        Some(_) => Ok(()),
-        None => {
-            let args = [
-                Value::from_str("incr"),
-                Value::from_str(name),
-                Value::from_int(amount),
-            ];
-            // dispatch's builtin arm resets first (fresh error state);
-            // the fallback owns its errors the same way.
-            interp.error_state.set_err_code_raised(false);
-            let _ = super::commands::misc::cmd_incr(interp, &args)?;
-            // Pure 重分类补偿（步 2；合并验收修同 op_store_var）：fast
-            // 回落 = cmd_incr 全链——限定名（`incr ::x`）经 set_var 的
-            // ::leaf ts 臂写**槽格** → 必须 flush（落 pending）+ invalidate
-            // （全局写面兜底），只 invalidate 会丢写。非限定名：cmd_incr
-            // → set_var 的 ts 臂本就写槽格（pending 纪律），无需边界。
-            if interp.top_slots.is_some() && has_ns_sep(name) {
-                interp.top_flush();
-                interp.top_invalidate();
-            }
-            Ok(())
+    if interp.incr_var_fast(name, amount).is_none() {
+        let _ = incr_fallback(interp, name, Value::from_int(amount))?;
+        if interp.top_slots.is_some() && has_ns_sep(name) {
+            interp.top_flush();
+            interp.top_invalidate();
         }
     }
-}
-
-/// Fused `[CmpSlotSlot, JumpTrue/JumpFalse]`: the comparison branches
-/// directly through [`jump_if_value`] — no boolean is materialized.  The
-/// operand read replicates [`op_cmp_slot_slot`]'s exact fallback.  At
-/// entry `st.pc` points one past this op — the index the pair's jump op
-/// would have had — which is the `jump_pc` the backward-edge step charge
-/// tests against; the not-taken path falls through to `jump_pc + 1`.
-#[inline]
-#[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
-fn op_cmp_ss_jump(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    b: u16,
-    cc: u8,
-    t: u32,
-    want: bool,
-) -> Result<()> {
-    if let Some((va, vb)) = interp.frame_slot_imm_pair(a as usize, b as usize) {
-        let cond = match cc {
-            0 => va < vb,
-            1 => va > vb,
-            2 => va <= vb,
-            3 => va >= vb,
-            4 => va == vb,
-            _ => va != vb,
-        };
-        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
-        return Ok(());
-    }
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let vb = slot_read_or_name(interp, code, b as usize)?;
-    // The comparison's truth directly — no boolean `Value` round-trip
-    // (see `cmp_bool`).
-    let cond = crate::types::expr_ops::cmp_bool(&va, &vb, cc);
-    // The fused op compacted the pair into one slot: `st.pc` already
-    // points at the op after the pair, so the not-taken fall-through is
-    // simply "leave `st.pc` alone" (the charge parity below still uses
-    // `st.pc + 1`, the pair's original jump-op index).
-    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
     Ok(())
 }
 
-/// Fused `[CmpSlotImm, JumpTrue/JumpFalse]` — [`op_cmp_ss_jump`] with the
-/// immediate operand.
-#[inline]
-#[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
-fn op_cmp_si_jump(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    a: u16,
-    k: i64,
-    cc: u8,
-    t: u32,
-    want: bool,
-) -> Result<()> {
-    if let Some(va) = interp.frame_slot_imm(a as usize) {
-        let cond = match cc {
-            0 => va < k,
-            1 => va > k,
-            2 => va <= k,
-            3 => va >= k,
-            4 => va == k,
-            _ => va != k,
-        };
-        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
-        return Ok(());
+fn imm_cmp(a: i64, b: i64, cc: u8) -> bool {
+    match cc {
+        0 => a < b,
+        1 => a > b,
+        2 => a <= b,
+        3 => a >= b,
+        4 => a == b,
+        _ => a != b,
     }
-    let va = slot_read_or_name(interp, code, a as usize)?;
-    let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
-    jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
-    Ok(())
+}
+
+fn_block! {
+    /// Fused `[CmpSlotSlot, JumpTrue/JumpFalse]`: the comparison branches
+    /// directly through [`jump_if_value`] — no boolean is materialized.  The
+    /// operand read replicates [`op_cmp_slot_slot`]'s exact fallback.  At
+    /// entry `st.pc` points one past this op — the index the pair's jump op
+    /// would have had — which is the `jump_pc` the backward-edge step charge
+    /// tests against; the not-taken path falls through to `jump_pc + 1`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
+    fn op_cmp_ss_jump(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16, cc: u8, t: u32, want: bool,) -> Result<()> {
+        if let Some((va, vb)) = interp.frame_slot_imm_pair(a as usize, b as usize) {
+            jump_if_bool(interp, code, st, imm_cmp(va, vb, cc), t, want, st.pc)?;
+            return Ok(());
+        }
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let vb = slot_read_or_name(interp, code, b as usize)?;
+        // The comparison's truth directly — no boolean `Value` round-trip
+        // (see `cmp_bool`).
+        let cond = crate::types::expr_ops::cmp_bool(&va, &vb, cc);
+        // The fused op compacted the pair into one slot: `st.pc` already
+        // points at the op after the pair, so the not-taken fall-through is
+        // simply "leave `st.pc` alone" (the charge parity below still uses
+        // `st.pc + 1`, the pair's original jump-op index).
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
+        Ok(())
+    }
+
+    /// Fused `[CmpSlotImm, JumpTrue/JumpFalse]` — [`op_cmp_ss_jump`] with the
+    /// immediate operand.
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // interp/code/st + the op's five operands
+    fn op_cmp_si_jump(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64, cc: u8, t: u32, want: bool,) -> Result<()> {
+        if let Some(va) = interp.frame_slot_imm(a as usize) {
+            jump_if_bool(interp, code, st, imm_cmp(va, k, cc), t, want, st.pc)?;
+            return Ok(());
+        }
+        let va = slot_read_or_name(interp, code, a as usize)?;
+        let cond = crate::types::expr_ops::cmp_bool(&va, &Value::from_int(k), cc);
+        jump_if_bool(interp, code, st, cond, t, want, st.pc)?;
+        Ok(())
+    }
 }
 
 /// Fused `[LoadLocal src, LappendLocal dst, Pop]` — the `lappend <var>
@@ -3624,21 +2766,9 @@ fn op_cmp_si_jump(
 fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16) -> Result<()> {
     let value = load_local_value(interp, code, u32::from(src))?;
     let dst = dst as usize;
-    if interp.lappend_slot_fast(dst, &value) {
-        return Ok(());
+    if !interp.lappend_slot_fast(dst, &value) {
+        let _ = lappend_slot_fallback(interp, code, dst, value, true)?;
     }
-    let name = code.locals().get(dst).map(String::as_str).unwrap_or("");
-    // 回落 = cmd_lappend 全语义——同 LappendLocal 臂：ts 激活先全量
-    // 同步（flush + invalidate），槽 pending 值落全局，名路径纯全局。
-    if interp.top_slots.is_some() {
-        interp.top_flush();
-        interp.top_invalidate();
-    }
-    let args = [Value::from_str("lappend"), Value::from_str(name), value];
-    // dispatch's builtin arm resets first (fresh error state); the
-    // fallback owns its errors the same way.
-    interp.error_state.set_err_code_raised(false);
-    let _ = super::commands::list::cmd_lappend(interp, &args)?;
     Ok(())
 }
 
@@ -3673,77 +2803,57 @@ fn op_jump_from(interp: &mut Interp, st: &mut VmState, t: u32, jump_pc: usize) -
     Ok(())
 }
 
-/// The branch semantic shared by `JumpTrue`/`JumpFalse` and the fused
-/// `[cmp, jcc]` superinstructions: branch on `v` directly, without the
-/// stack round-trip the unfused pair performs.  `jump_pc` is the index of
-/// the *jump op* being realised — the backward-edge step charge
-/// (`op_jump`'s loop-back parity) tests against it exactly as the
-/// dispatched `op_jump_if` did with `st.pc == jump_pc + 1`.  Returns
-/// whether the branch was taken; a not-taken branch leaves `st.pc`
-/// untouched (callers fall through past the consumed jump) and opens the
-/// construct's body region, exactly as the stack round-trip would.
-#[inline]
-fn jump_if_value(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    v: &Value,
-    t: u32,
-    want: bool,
-    jump_pc: usize,
-) -> Result<bool> {
-    jump_if_bool(
-        interp,
-        code,
-        st,
-        crate::types::expr_funcs::strict_bool(v)?,
-        t,
-        want,
-        jump_pc,
-    )
-}
-
-/// [`jump_if_value`] for a caller that already holds the truth value (the
-/// fused comparison branches compute it directly —
-/// [`crate::types::expr_ops::cmp_bool`] — instead of materializing a
-/// boolean `Value` and re-coercing it).
-#[inline]
-fn jump_if_bool(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    cond: bool,
-    t: u32,
-    want: bool,
-    jump_pc: usize,
-) -> Result<bool> {
-    if cond == want {
-        if (t as i64) < (jump_pc + 1) as i64 {
-            interp.charge_step()?;
-        }
-        st.pc = t as usize;
-        Ok(true)
-    } else {
-        // Not taken → entering an inline body of the current command's
-        // construct.
-        push_region(interp, code, st, Region::Body(st.cur_site));
-        Ok(false)
+fn_block! {
+    /// The branch semantic shared by `JumpTrue`/`JumpFalse` and the fused
+    /// `[cmp, jcc]` superinstructions: branch on `v` directly, without the
+    /// stack round-trip the unfused pair performs.  `jump_pc` is the index of
+    /// the *jump op* being realised — the backward-edge step charge
+    /// (`op_jump`'s loop-back parity) tests against it exactly as the
+    /// dispatched `op_jump_if` did with `st.pc == jump_pc + 1`.  Returns
+    /// whether the branch was taken; a not-taken branch leaves `st.pc`
+    /// untouched (callers fall through past the consumed jump) and opens the
+    /// construct's body region, exactly as the stack round-trip would.
+    #[inline]
+    fn jump_if_value(interp: &mut Interp, code: &ByteCode, st: &mut VmState, v: &Value, t: u32, want: bool, jump_pc: usize,) -> Result<bool> {
+        jump_if_bool(
+            interp,
+            code,
+            st,
+            crate::types::expr_funcs::strict_bool(v)?,
+            t,
+            want,
+            jump_pc,
+        )
     }
-}
 
-#[inline]
-fn op_jump_if(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    t: u32,
-    want: bool,
-) -> Result<()> {
-    let v = st.pop_val();
-    // The dispatch incremented past the jump op: its own index is
-    // `st.pc - 1`.
-    jump_if_value(interp, code, st, &v, t, want, st.pc - 1)?;
-    Ok(())
+    /// [`jump_if_value`] for a caller that already holds the truth value (the
+    /// fused comparison branches compute it directly —
+    /// [`crate::types::expr_ops::cmp_bool`] — instead of materializing a
+    /// boolean `Value` and re-coercing it).
+    #[inline]
+    fn jump_if_bool(interp: &mut Interp, code: &ByteCode, st: &mut VmState, cond: bool, t: u32, want: bool, jump_pc: usize,) -> Result<bool> {
+        if cond == want {
+            if (t as i64) < (jump_pc + 1) as i64 {
+                interp.charge_step()?;
+            }
+            st.pc = t as usize;
+            Ok(true)
+        } else {
+            // Not taken → entering an inline body of the current command's
+            // construct.
+            push_region(interp, code, st, Region::Body(st.cur_site));
+            Ok(false)
+        }
+    }
+
+    #[inline]
+    fn op_jump_if(interp: &mut Interp, code: &ByteCode, st: &mut VmState, t: u32, want: bool,) -> Result<()> {
+        let v = st.pop_val();
+        // The dispatch incremented past the jump op: its own index is
+        // `st.pc - 1`.
+        jump_if_value(interp, code, st, &v, t, want, st.pc - 1)?;
+        Ok(())
+    }
 }
 
 #[inline]
@@ -3759,97 +2869,62 @@ fn op_loop_enter(st: &mut VmState, cont: u32, brk: u32) {
     });
 }
 
-#[inline]
-fn op_foreach_start(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    info: u32,
-    next: u32,
-    end: u32,
-) -> Result<()> {
-    let info_ref = code.foreach_info(info).expect("foreach info index");
-    let ngroups = info_ref.groups.len();
-    let mut lists = Vec::with_capacity(ngroups);
-    // Pop the group data values (last group on top), strict-parse each
-    // exactly like cmd_foreach — same errors, same errorCode.  A value
-    // already carrying a list rep iterates by reference (zero-copy); other
-    // reps materialise an owned Vec through the strict parse.  A list-rep
-    // value never fails the strict parse, so the error surface is identical
-    // to the always-owned form.
-    for _ in 0..ngroups {
-        let v = st.pop_val();
-        if let Some(s) = v.series() {
-            lists.push(ForeachList::Series(s));
-        } else if v.concat_rep().is_some() {
-            lists.push(ForeachList::Concat(v));
-        } else if v.as_list_ref().is_some() {
-            lists.push(ForeachList::Rep(v));
-        } else {
-            lists.push(ForeachList::Owned(super::commands::list::strict_list(
-                interp, &v,
-            )?));
-        }
-    }
-    lists.reverse();
-    let max = info_ref
-        .groups
-        .iter()
-        .zip(&lists)
-        .map(|(g, l)| l.len().div_ceil(g.len().max(1)))
-        .max()
-        .unwrap_or(0);
-    let collected = info_ref.lmap.then(Vec::new);
-    st.foreaches.push(ForeachFrame {
-        lists,
-        idx: 0,
-        iters: max,
-        collected,
-        framed: info_ref.framed,
-        lmap: info_ref.lmap,
-    });
-    // The loop frame rides the ordinary machinery: compiled Break/Continue
-    // and error-form signals route through it.
-    st.loops.push(LoopFrame {
-        cont: next,
-        brk: end,
-        cond_start: 0,
-        cond_end: 0,
-        bodies_len: st.bodies.len(),
-        stack_len: st.stack.len(),
-        owner: st.cur_site,
-    });
-    if max == 0 {
-        st.pc = end as usize;
+fn pop_foreach_list(interp: &mut Interp, st: &mut VmState) -> Result<ForeachList> {
+    let v = st.pop_val();
+    if let Some(s) = v.series() {
+        Ok(ForeachList::Series(s))
+    } else if v.concat_rep().is_some() {
+        Ok(ForeachList::Concat(v))
+    } else if v.as_list_ref().is_some() {
+        Ok(ForeachList::Rep(v))
     } else {
-        foreach_bind(interp, code, info_ref, st, 0)?;
+        Ok(ForeachList::Owned(super::commands::list::strict_list(
+            interp, &v,
+        )?))
     }
-    Ok(())
 }
 
-#[inline]
-fn op_foreach_next(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    info: u32,
-    body: u32,
-) -> Result<()> {
-    let info_ref = code.foreach_info(info).expect("foreach info index");
-    let (idx, max) = {
-        let ff = st.foreaches.last().expect("foreach frame");
-        (ff.idx + 1, ff.iters)
-    };
-    if idx < max {
-        // A1 step budget: taken iteration edge = one step.
-        interp.charge_step()?;
-        crate::interp::dbgtrace::event("foreach_next", "");
-        st.foreaches.last_mut().unwrap().idx = idx;
-        foreach_bind(interp, code, info_ref, st, idx)?;
-        st.pc = body as usize;
+fn_block! {
+    #[inline]
+    fn op_foreach_start(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, next: u32, end: u32,) -> Result<()> {
+        let info_ref = code.foreach_info(info).expect("foreach info index");
+        let ngroups = info_ref.groups.len();
+        let mut lists = Vec::with_capacity(ngroups);
+        for _ in 0..ngroups {
+            lists.push(pop_foreach_list(interp, st)?);
+        }
+        lists.reverse();
+        let max = info_ref
+            .groups
+            .iter()
+            .zip(&lists)
+            .map(|(g, l)| l.len().div_ceil(g.len().max(1)))
+            .max()
+            .unwrap_or(0);
+        let collected = info_ref.lmap.then(Vec::new);
+        st.foreaches.push(ForeachFrame {
+            lists,
+            idx: 0,
+            iters: max,
+            collected,
+            framed: info_ref.framed,
+            lmap: info_ref.lmap,
+        });
+        // The loop frame rides the ordinary machinery: compiled Break/Continue
+        // and error-form signals route through it.
+        op_loop_enter(st, next, end);
+        if max == 0 {
+            st.pc = end as usize;
+        } else {
+            foreach_bind(interp, code, info_ref, st, 0)?;
+        }
+        Ok(())
     }
-    // done → fall through to the closing ForeachEnd
-    Ok(())
+
+    #[inline]
+    fn op_foreach_next(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, body: u32,) -> Result<()> {
+        foreach_advance(interp, code, st, info, body, false)
+    }
 }
 
 #[inline]
@@ -3873,43 +2948,46 @@ fn op_foreach_end(st: &mut VmState) {
     st.stack.push(v);
 }
 
+/// Shared loop-control transfer for compiled `break`/`continue`.
+#[inline]
+fn loop_transfer(interp: &mut Interp, st: &mut VmState, is_break: bool) -> Result<()> {
+    // A folded control op raised inside a loop condition escapes the loop.
+    if cond_signal_escape(st) {
+        return Err(if is_break {
+            Error::brk()
+        } else {
+            Error::cont()
+        });
+    }
+    // Redefined control command: dispatch by name so the redefinition wins.
+    if interp.cmd.loopctl_redefined {
+        let word = if is_break { "break" } else { "continue" };
+        interp.dispatch_values(&[Value::from_str(word)])?;
+    }
+    let target = st.loops.last().map(|l| {
+        let pc = if is_break { l.brk } else { l.cont };
+        (l.bodies_len, l.stack_len, l.owner, pc)
+    });
+    let Some((bodies_len, stack_len, owner, pc)) = target else {
+        return Err(if is_break {
+            Error::brk()
+        } else {
+            Error::cont()
+        });
+    };
+    truncate_regions(interp, st, bodies_len);
+    st.stack.truncate(stack_len);
+    st.cur_site = owner;
+    if pc < st.pc as u32 {
+        interp.charge_step()?;
+    }
+    st.pc = pc as usize;
+    Ok(())
+}
+
 #[inline]
 fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
-    if std::env::var_os("RTCL_X13_DBG").is_some() {
-        let l = st.loops.last();
-        let (_cs, _ce, _bl) = l
-            .map(|x| (x.cond_start, x.cond_end, x.bodies_len))
-            .unwrap_or((0, 0, 0));
-    }
-    // X13/for-6.17（条件域外传律——oracle `for {} {[break]} {} {}` =
-    // catch 3）：折叠 break 在**条件域** raise = 信号外传（体/next 位
-    // 才归本循环消费）。见 op_continue 的 Cond 臂同构。
-    if cond_fold_escape(st) {
-        return Err(Error::brk());
-    }
-    // X10（tclsh INST_BREAK_SC 律，proc-7.3 同族）：break 曾被重定义 =
-    // 折叠跳转失效——按名分派（重定义体的 -code/正常返回经控制流
-    // 传播；单 bool 闩门控，无重定义史零新增）。
-    if interp.cmd.loopctl_redefined {
-        interp.dispatch_values(&[Value::from_str("break")])?;
-    }
-    match st
-        .loops
-        .last()
-        .map(|l| (l.bodies_len, l.stack_len, l.owner, l.brk))
-    {
-        Some((bodies_len, stack_len, owner, brk)) => {
-            truncate_regions(interp, st, bodies_len);
-            st.stack.truncate(stack_len);
-            st.cur_site = owner;
-            if brk < st.pc as u32 {
-                interp.charge_step()?;
-            }
-            st.pc = brk as usize;
-            Ok(())
-        }
-        None => Err(Error::brk()),
-    }
+    loop_transfer(interp, st, true)
 }
 
 #[inline]
@@ -3930,46 +3008,9 @@ fn cond_signal_escape(st: &VmState) -> bool {
     }
 }
 
-/// 折叠 Break/Continue op 的条件域判定：op 自身 pc = st.pc - 1 同上。
 #[inline]
-fn cond_fold_escape(st: &VmState) -> bool {
-    cond_signal_escape(st)
-}
-
 fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
-    // X13/for-6.17（条件域外传律——oracle `for {} {[continue]} {} {}`
-    // = catch 4）：折叠 continue 在条件域 raise = 信号外传（原形跳
-    // l.cont → next → 条件 → 无限循环）。
-    if cond_fold_escape(st) {
-        return Err(Error::cont());
-    }
-    // X10（tclsh INST_CONTINUE_SC 律，Bug 729692/proc-7.3）：continue
-    // 曾被重定义 = 折叠跳转失效——按名分派：重定义体 -code break →
-    // 控制流外传（循环截获退出）；-code continue/正常返回 → 落回折
-    // 叠跳转（本轮继续）。
-    if interp.cmd.loopctl_redefined {
-        interp.dispatch_values(&[Value::from_str("continue")])?;
-    }
-    match st
-        .loops
-        .last()
-        .map(|l| (l.bodies_len, l.stack_len, l.owner, l.cont))
-    {
-        Some((bodies_len, stack_len, owner, cont)) => {
-            truncate_regions(interp, st, bodies_len);
-            st.stack.truncate(stack_len);
-            st.cur_site = owner;
-            // A1 step budget: continue jumps back to the loop's condition —
-            // a backward transfer IS the iteration edge when the body ends
-            // in `continue` (no plain Jump runs).
-            if cont < st.pc as u32 {
-                interp.charge_step()?;
-            }
-            st.pc = cont as usize;
-            Ok(())
-        }
-        None => Err(Error::cont()),
-    }
+    loop_transfer(interp, st, false)
 }
 
 /// 把惰性 `op_begin_cmd` 挂起的站点信息同步到 `interp.cur_cmd_*`
@@ -4005,56 +3046,48 @@ fn sync_interp_site_lines(interp: &mut Interp, code: &ByteCode, st: &mut VmState
     true
 }
 
-#[inline(always)]
-fn op_begin_cmd(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    site_idx: u32,
-) -> Result<()> {
-    if !st.guard_ok {
-        // Physical-stack safety only; the Tcl `numLevels` limit is owned by
-        // the command dispatch entry (`enter_command_level`), not by a
-        // per-op call_depth comparison.
-        interp.stack_guard()?;
-        st.guard_ok = true;
-    }
-    // 只有可数命令才累计 cmd_count（内联编译的 for 头/起始脚本等
-    // count_cmd=false——oracle tclsh INST_START_CMD 账）。limit 检查
-    // 移至命令实际分派完成后的 dispatch 后置点（oracle NRCommand
-    // post-command 律）与 64-instruction 节拍（exec_inner），不在
-    // 命令执行前预检——否则回调触发早一命令（interp-34.4/34.7）。
-    if code
-        .sites
-        .get(site_idx as usize)
-        .map(|s| s.count_cmd)
-        .unwrap_or(true)
-    {
-        interp.cmd_count += 1;
-    }
-    // 删除后武装查（oracle TEBC checkInterp 非局部返回再武装 +
-    // TclInterpReady 的 DELETED 律，γ2 批 18.7-18.10）：别名/interp
-    // eval 回程落在已删 interp 后武装，**下一命令分派**见位即断
-    // IDELETE——脚本恰以该命令收尾则不查（16.0 = 0 {}）。
-    if interp.sub.deleted_check_armed {
-        interp.sub.deleted_check_armed = false;
-        if interp.sub.deleted {
-            crate::interp::commands::list::set_error_code(
-                interp,
-                "TCL IDELETE {attempt to call eval in deleted interpreter}",
-            );
-            return Err(Error::runtime(
-                "attempt to call eval in deleted interpreter",
-                crate::error::ErrorCode::Generic,
-            ));
+fn_block! {
+    #[inline(always)]
+    fn op_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site_idx: u32,) -> Result<()> {
+        if !st.guard_ok {
+            // Physical-stack safety only; the Tcl `numLevels` limit is owned by
+            // the command dispatch entry (`enter_command_level`), not by a
+            // per-op call_depth comparison.
+            interp.stack_guard()?;
+            st.guard_ok = true;
         }
+        // 只有可数命令才累计 cmd_count（内联编译的 for 头/起始脚本等
+        // count_cmd=false——oracle tclsh INST_START_CMD 账）。limit 检查
+        // 移至命令实际分派完成后的 dispatch 后置点（oracle NRCommand
+        // post-command 律）与 64-instruction 节拍（exec_inner），不在
+        // 命令执行前预检——否则回调触发早一命令（interp-34.4/34.7）。
+        if code.sites.get(site_idx as usize).map_or(true, |s| s.count_cmd) {
+            interp.cmd_count += 1;
+        }
+        // 删除后武装查（oracle TEBC checkInterp 非局部返回再武装 +
+        // TclInterpReady 的 DELETED 律，γ2 批 18.7-18.10）：别名/interp
+        // eval 回程落在已删 interp 后武装，**下一命令分派**见位即断
+        // IDELETE——脚本恰以该命令收尾则不查（16.0 = 0 {}）。
+        if interp.sub.deleted_check_armed {
+            interp.sub.deleted_check_armed = false;
+            if interp.sub.deleted {
+                crate::interp::commands::list::set_error_code(
+                    interp,
+                    "TCL IDELETE {attempt to call eval in deleted interpreter}",
+                );
+                return Err(Error::runtime(
+                    "attempt to call eval in deleted interpreter",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        }
+        st.cur_site = site_idx as usize;
+        st.pending_site = site_idx as usize;
+        if interp.trace.n_trace_hosts != 0 {
+            sync_interp_site(interp, code, st);
+        }
+        Ok(())
     }
-    st.cur_site = site_idx as usize;
-    st.pending_site = site_idx as usize;
-    if interp.trace.n_trace_hosts != 0 {
-        sync_interp_site(interp, code, st);
-    }
-    Ok(())
 }
 
 #[inline]
@@ -4137,6 +3170,37 @@ fn op_int_mod(st: &mut VmState) -> Result<()> {
     Ok(())
 }
 
+fn_block! {
+    fn call_op(interp: &mut Interp, st: &mut VmState, argc: usize, expanded: bool, full: fn(&mut Interp, &[Value]) -> Result<Value>,) -> Result<()> {
+        let base = if expanded {
+            let base = st.expand_base;
+            st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
+            base
+        } else {
+            st.stack.len() - argc
+        };
+        st.collect_args_into_scratch(base);
+        let v = if expanded && st.scratch.is_empty() {
+            Value::empty()
+        } else {
+            dispatch_site(interp, st, full)?
+        };
+        st.stack.push(v);
+        Ok(())
+    }
+}
+
+fn eval_expr_op(interp: &mut Interp, st: &mut VmState, cond: bool) -> Result<()> {
+    let expr = st.pop_val();
+    let v = if cond {
+        interp.eval_expr_cond(expr.as_str())?
+    } else {
+        interp.eval_expr(expr.as_str())?
+    };
+    st.stack.push(v);
+    Ok(())
+}
+
 /// Execute one instruction.  Errors carry the same shape the tree-walk
 /// would produce for the same operation; the caller classifies them into
 /// errorInfo frames.
@@ -4156,81 +3220,16 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         return Ok(());
     }
     match op {
-        // ── Stack ───────────────────────────────────────────────────────
-        // Literals come from the unit's pooled constants (one Rc bump);
-        // a pool miss re-materialises from the string table, which is
-        // exactly what the pool was built from — same bytes either way.
-        OpCode::PushConst(idx) => op_push_const(st, code, *idx),
-        OpCode::PushConstWide(idx) => op_push_const_wide(st, code, *idx),
-        OpCode::PushEmpty => st.stack.push(Value::empty()),
-        OpCode::PushInt(n) => st.stack.push(Value::from_int(*n)),
-        // float_value renders Tcl-exact (expr-52.x precision rules), not
-        // Rust's default float formatting.
-        OpCode::PushFloat(f) => {
-            st.stack.push(crate::types::expr_funcs::float_value(*f));
-        }
-        OpCode::PushTrue => st.stack.push(Value::from_bool(true)),
-        OpCode::PushFalse => st.stack.push(Value::from_bool(false)),
-        OpCode::Pop => {
-            st.stack.pop();
-        }
-        OpCode::Dup => {
-            let v = st.top_val();
-            st.stack.push(v);
-        }
+        OpCode::PushFloat(f) => st.stack.push(crate::types::expr_funcs::float_value(*f)),
         OpCode::Reverse(n) => op_reverse(st, *n),
-
-        // ── Variables ───────────────────────────────────────────────────
-        OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx)?,
-        OpCode::StoreVar(idx) => op_store_var(interp, code, st, *idx, true)?,
-        OpCode::StoreVarStk => op_store_var_stk(interp, st)?,
-        OpCode::StoreVarPop(idx) => op_store_var(interp, code, st, u32::from(*idx), false)?,
-        OpCode::IncrVar(idx, amount) => op_incr_var(interp, code, st, *idx, *amount)?,
-        // 语句窗口四 op（`incr var [script]`）：单一表分派臂。刻意不进
-        // exec_inner 的热径 match——本文件热径代码的任何增量都会挪动
-        // LLVM 内联预算（micro 矩阵 +2-5% 指令数漂移的定位与修复，见
-        // BASELINE 深水区节）；窗口 op 每迭代至多一次，exec_op 的
-        // call+二次分派相对省下的整次 incr 分派（DynCall 解析 +
-        // scratch + cmd_incr 咽喉）可忽略。
-        // ── Slot locals (E2) ────────────────────────────────────────────
-        // The slot ops only fire on slot-compiled frames; every fallback
-        // goes through the name-keyed path, which consults the same table
-        // (degraded, statics, unset cells, traces) — so the two storage
-        // forms alias one variable set either way.
-        OpCode::LoadLocal(slot) => op_load_local(interp, code, st, *slot)?,
-        OpCode::StoreLocal(slot) => op_store_local(interp, code, st, *slot)?,
-        OpCode::StoreLocalPop(slot) => op_store_local_pop(interp, code, st, *slot)?,
-        // ── Folded lappend ──────────────────────────────────────────────
-        // `lappend <literal-var> <value>`: the fast path appends through
-        // the variable's canonical slot storage (cmd_lappend's take/
-        // append/restore, slot-indexed — no name probes).  EVERY
-        // divergence risk (traces, aliased/linked slots, non-list rep
-        // needing the strict parse, creation) delegates to the real
-        // `cmd_lappend` with the assembled [cmd, name, value] args —
-        // identical errors, identical frames.
         OpCode::LappendLocal(slot) => {
             let slot = *slot as usize;
             let value = st.pop_val();
             if interp.lappend_slot_fast(slot, &value) {
-                // The fast path may have written either a call-frame slot or
-                // a top-level slot cache entry — frame_slot_value is the one
-                // accessor that owns both storage forms.
                 let result = interp.frame_slot_value(slot).unwrap_or_else(Value::empty);
                 st.stack.push(result);
             } else {
-                // 回落 = cmd_lappend 全语义（var_slot_fast 原地追加，
-                // 或 set_var）——ts 激活时先全量同步（flush + invalidate）：
-                // 槽 pending 值落全局（stale-base 写丢 lappend 的实证
-                // w2），失效后名路径纯全局运行。
-                if interp.top_slots.is_some() {
-                    interp.top_flush();
-                    interp.top_invalidate();
-                }
-                // The name is only needed on the fallback path — keep the
-                // hot path free of the per-iteration String materialization.
-                let name = code.locals().get(slot).map(String::as_str).unwrap_or("");
-                let args = [Value::from_str("lappend"), Value::from_str(name), value];
-                let v = super::commands::list::cmd_lappend(interp, &args)?;
+                let v = lappend_slot_fallback(interp, code, slot, value, false)?;
                 st.stack.push(v);
             }
         }
@@ -4244,120 +3243,22 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let v = lappend_var_impl(interp, code, *name_idx, value)?;
             st.stack.push(v);
         }
-        OpCode::IncrLocal(slot, amount) => op_incr_local(interp, code, st, *slot, *amount)?,
-        OpCode::IncrLocalLocal(slot, amount_slot) => {
-            op_incr_local_local(interp, code, st, *slot, *amount_slot)?
-        }
-
-        // ── Expansion ───────────────────────────────────────────────────
         OpCode::ExpandMark => {
             st.expand_base_stack.push(st.expand_base);
             st.expand_base = st.stack.len();
         }
         OpCode::ExpandList => {
             let v = st.pop_val();
-            match v.as_list_strict() {
-                // Flatten: the elements join the stack individually —
-                // the call ops collect the whole `expand_base..` range,
-                // so per-expansion grouping is unnecessary.
-                Ok(items) => st.stack.extend(items),
-                Err(e) => {
-                    super::commands::list::set_error_code(interp, e.code);
-                    return Err(Error::Msg(e.message));
-                }
-            }
+            let items = v.as_list_strict().map_err(|e| {
+                super::commands::list::set_error_code(interp, e.code);
+                Error::Msg(e.message)
+            })?;
+            st.stack.extend(items);
         }
-        OpCode::Concat(n) => op_concat(st, *n),
-
-        // ── Control flow ────────────────────────────────────────────────
-        OpCode::Jump(t) => op_jump(interp, st, *t)?,
-        OpCode::JumpTrue(t) => op_jump_if(interp, code, st, *t, true)?,
-        OpCode::JumpFalse(t) => op_jump_if(interp, code, st, *t, false)?,
-
-        // ── Loops ───────────────────────────────────────────────────────
-        OpCode::LoopEnter { cont, brk } => op_loop_enter(st, *cont, *brk),
-        OpCode::LoopExit => {
-            st.loops.pop();
-        }
-
-        // ── Inline foreach/lmap (D) ────────────────────────────────────
-        OpCode::ForeachStart { info, next, end } => {
-            op_foreach_start(interp, code, st, *info, *next, *end)?
-        }
-        OpCode::ForeachNext { info, body } => op_foreach_next(interp, code, st, *info, *body)?,
-        OpCode::ForeachCollect => op_foreach_collect(st),
-        OpCode::ForeachEnd => op_foreach_end(st),
-        OpCode::Break => op_break(interp, st)?,
-        OpCode::Continue => op_continue(interp, st)?,
-
-        // ── Return / exit ───────────────────────────────────────────────
-        OpCode::Return => {
-            // A `return` is the *completion*, not the value: catch reports
-            // code 2, subst's bracket walker matches the ControlFlow, and
-            // `call_proc` decodes it — so raise exactly what cmd_return
-            // raises for a plain return.  裸 return 无 returnOpts——
-            // 既有 returnOpts（returnExtra 面料）就此清空（tclsh 的
-            // returnImm 每次返回都整置 returnOpts）。
-            interp.error_state.set_return_extra(Vec::new());
-            let v = st.pop_val();
-            return Err(Error::ret(Some(v)));
-        }
-        OpCode::Exit(c) => {
-            return Err(Error::exit(Some(*c)));
-        }
-
-        // ── Commands ────────────────────────────────────────────────────
-        OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx)?,
-        OpCode::BodyMark => {
-            push_region(interp, code, st, Region::Body(st.cur_site));
-        }
-        OpCode::BodyMarkFramed => op_body_mark_framed(interp, code, st),
-        OpCode::NextMark => {
-            push_region(interp, code, st, Region::Next(st.cur_site));
-        }
-        OpCode::SubMark => {
-            push_region(interp, code, st, Region::Sub(st.cur_site));
-        }
-        OpCode::ExprMark => {
-            push_region(interp, code, st, Region::Expr(st.cur_site));
-        }
-        OpCode::SubEnd => op_sub_end(interp, code, st),
-        OpCode::Call { argc, .. } => {
-            let from = st.stack.len() - *argc as usize;
-            st.collect_args_into_scratch(from);
-            let v = dispatch_site(interp, st, dispatch_call)?;
-            st.stack.push(v);
-        }
-        OpCode::CallExpand { .. } => {
-            let base = st.expand_base;
-            st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
-            st.collect_args_into_scratch(base);
-            let v = if st.scratch.is_empty() {
-                Value::empty()
-            } else {
-                dispatch_site(interp, st, dispatch_call)?
-            };
-            st.stack.push(v);
-        }
-        OpCode::DynCall { argc } => {
-            let from = st.stack.len() - *argc as usize;
-            st.collect_args_into_scratch(from);
-            let v = dispatch_site(interp, st, dispatch_dynamic)?;
-            st.stack.push(v);
-        }
-        OpCode::DynCallExpand { .. } => {
-            let base = st.expand_base;
-            st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
-            st.collect_args_into_scratch(base);
-            let v = if st.scratch.is_empty() {
-                Value::empty()
-            } else {
-                dispatch_site(interp, st, dispatch_dynamic)?
-            };
-            st.stack.push(v);
-        }
-
-        // ── Evaluation ──────────────────────────────────────────────────
+        OpCode::Call { argc, .. } => call_op(interp, st, *argc as usize, false, dispatch_call)?,
+        OpCode::CallExpand { .. } => call_op(interp, st, 0, true, dispatch_call)?,
+        OpCode::DynCall { argc } => call_op(interp, st, *argc as usize, false, dispatch_dynamic)?,
+        OpCode::DynCallExpand { .. } => call_op(interp, st, 0, true, dispatch_dynamic)?,
         OpCode::EvalScript => {
             let script = st.pop_val();
             // TIP #280: `Compiler::emit_eval_script_at` stamps the exact
@@ -4373,7 +3274,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             } else {
                 interp.cur_cmd_line_abs.max(1)
             };
-            interp.line_offset = base.max(1) - 1;
+            interp.line_offset = base.saturating_sub(1);
             let sub_cl = script.cl_locs();
             // A nested eval of bracket text nests native frames without a
             // proc call: one level of the nesting budget.
@@ -4381,193 +3282,36 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             let nested = interp.eval_bracket_with_cl(script.as_str(), sub_cl);
             interp.leave_nested();
             interp.line_offset = saved_offset;
-            match nested {
-                Ok(v) => st.stack.push(v),
-                Err(e) => {
-                    // Word context: the nested eval logged its own frames;
-                    // the enclosing command's frame defers to the top
-                    // level (eval_word's CommandSub arm).
-                    interp.error_state.set_err_from_subst(true);
-                    return Err(e);
-                }
-            }
-        }
-        OpCode::EvalExprCond => {
-            // 条件语境（if/elseif/while/for 的 jumpFalse 操作数）：不做
-            // 结果规范化——tclsh 的转换先行（C16 9.1 钉形）。
-            // 注（coro-suspend 批）：括号词中段挂起（coroutine-12.1 的
-            // `while {[set v [yield $val]] ne ""}`）在 tclsh 冻结整个 C
-            // 续体自然续走；rtcl 的式求值是单 Rust 调用，挂起即失式中
-            // 段状态——重入重估整式会把已完成括号的 yield 再分派一次
-            // （每次 resume 的值序错位）。机制归档：式引擎走查位置冻结
-            // （真正的「AST 走查器挂起」残面），记录为后续架构项。
-            let expr = st.pop_val();
-            let v = interp.eval_expr_cond(expr.as_str())?;
+            let v = nested.map_err(|e| {
+                interp.error_state.set_err_from_subst(true);
+                e
+            })?;
             st.stack.push(v);
         }
+        OpCode::EvalExprCond => eval_expr_op(interp, st, true)?,
         OpCode::ExprFoldError(op, a, b) => op_expr_fold_error(interp, code, st, *op, *a, *b)?,
-        OpCode::EvalExpr => {
-            let expr = st.pop_val();
-            let v = interp.eval_expr(expr.as_str())?;
-            st.stack.push(v);
-        }
-
-        // ── Arithmetic / comparison (expr_ops = the expr parser's own
-        //    semantics — overflow widening, floor division, exact error
-        //    text) ──────────────────────────────────────────────────────
-        OpCode::Add => arith(st, '+')?,
-        // ── Slot superinstructions (peephole loop unrolling) ────────────
-        // The fused [LoadLocal, LoadLocal/PushInt, ARITH-or-CMP] triples.
-        // Operand reads replicate LoadLocal exactly: the slot cell when
-        // set, `eval_var_ref` on the table name otherwise (linked slots,
-        // globals fallback, canonical errors — all owned by the same
-        // name path).  Comparisons run through op_rel/op_eq so string
-        // operands and error shapes are identical to the unfused ops.
-        OpCode::AddSlotSlot(a, b) => op_add_slot_slot(interp, code, st, *a, *b)?,
-        OpCode::AddSlotImm(a, k) => op_add_slot_imm(interp, code, st, *a, *k)?,
-        OpCode::CmpSlotSlot(a, b, cc) => op_cmp_slot_slot(interp, code, st, *a, *b, *cc)?,
-        OpCode::CmpSlotImm(a, k, cc) => op_cmp_slot_imm(interp, code, st, *a, *k, *cc)?,
-        OpCode::CmpSlotSlotJumpTrue(a, b, cc, t) => {
-            op_cmp_ss_jump(interp, code, st, *a, *b, *cc, *t, true)?
-        }
-        OpCode::CmpSlotSlotJumpFalse(a, b, cc, t) => {
-            op_cmp_ss_jump(interp, code, st, *a, *b, *cc, *t, false)?
-        }
-        OpCode::CmpSlotImmJumpTrue(a, k, cc, t) => {
-            op_cmp_si_jump(interp, code, st, *a, *k, *cc, *t, true)?
-        }
-        OpCode::CmpSlotImmJumpFalse(a, k, cc, t) => {
-            op_cmp_si_jump(interp, code, st, *a, *k, *cc, *t, false)?
-        }
-        OpCode::LappendSlotSlot(src, dst) => op_lappend_slot_slot(interp, code, *src, *dst)?,
-        OpCode::LappendVarVar(src, dst) => op_lappend_var_var(interp, code, *src, *dst)?,
-        OpCode::IncrVarPop(idx, amount) => op_incr_var_pop(interp, code, *idx, *amount)?,
-        OpCode::BeginCmdSubMark(site) => op_begin_cmd_sub_mark(interp, code, st, *site)?,
-        OpCode::ExprMarkBeginCmd(site) => op_expr_mark_begin_cmd(interp, code, st, *site)?,
-        OpCode::BeginCmdPushConst(site, idx) => {
-            op_begin_cmd_push_const(interp, code, st, *site, *idx)?
-        }
-        OpCode::SubEndStoreLocalPop(slot) => op_sub_end_store_local_pop(interp, code, st, *slot)?,
-        OpCode::SubEndStoreVarPop(idx) => op_sub_end_store_var_pop(interp, code, st, *idx)?,
-        OpCode::SubEndReturn => op_sub_end_return(interp, code, st)?,
-        OpCode::SwapToNextMark => op_swap_to_next_mark(interp, code, st),
-        OpCode::ForNextIncrLocal(site, slot, amount, t) => {
-            op_for_next_incr_local(interp, code, st, *site, *slot, *amount, *t)?
-        }
-        OpCode::ForNextIncrVar(site, idx, amount, t) => {
-            op_for_next_incr_var(interp, code, st, *site, *idx, *amount, *t)?
-        }
-        OpCode::NextMarkBeginCmd(site) => op_next_mark_begin_cmd(interp, code, st, *site)?,
-        OpCode::BeginCmdIncrLocalPop(site, slot, amount) => {
-            op_begin_cmd_incr_local_pop(interp, code, st, *site, *slot, *amount)?
-        }
-        OpCode::BeginCmdIncrVarPop(site, idx, amount) => {
-            op_begin_cmd_incr_var_pop(interp, code, st, *site, *idx, *amount)?
-        }
-        OpCode::ForeachNextClose(info, body) => {
-            op_foreach_next_close(interp, code, st, *info, *body)?
-        }
-        OpCode::SlotSetAddSS {
-            set_site,
-            expr_site,
-            a,
-            b,
-            dst,
-        } => op_slot_set_add_ss(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?,
-        OpCode::VarSetAddVV {
-            set_site,
-            expr_site,
-            a,
-            b,
-            dst,
-        } => op_var_set_add_vv(interp, code, st, *set_site, *expr_site, *a, *b, *dst)?,
-        OpCode::PushConstSubMark(idx) => op_push_const_sub_mark(interp, st, code, *idx),
+        OpCode::EvalExpr => eval_expr_op(interp, st, false)?,
         OpCode::SubMarkBeginCmd(site) => op_sub_mark_begin_cmd(interp, code, st, *site)?,
         OpCode::ExprMarkBeginPushConst(site, idx) => {
             op_expr_mark_begin_push_const(interp, code, st, *site, *idx)?
         }
-        OpCode::SubSlotImm(a, k) => op_sub_slot_imm(interp, code, st, *a, *k)?,
         OpCode::SubSlotSlot(a, b) => op_sub_slot_slot(interp, code, st, *a, *b)?,
-        OpCode::SubEndDynCall(argc) => op_sub_end_dyn_call(interp, code, st, *argc)?,
         OpCode::SubEndCall { argc, .. } => op_sub_end_call(interp, code, st, *argc)?,
         OpCode::SubEndAdd => op_sub_end_add(interp, code, st)?,
-        OpCode::AddVarVar(a, b) => op_add_var_var(interp, code, st, *a, *b)?,
-        OpCode::AddVarImm(a, k) => op_add_var_imm(interp, code, st, *a, *k)?,
-        OpCode::CmpVarVar(a, b, cc) => op_cmp_var_var(interp, code, st, *a, *b, *cc)?,
-        OpCode::CmpVarImm(a, k, cc) => op_cmp_var_imm(interp, code, st, *a, *k, *cc)?,
-        OpCode::CmpVarVarJumpTrue(a, b, cc, t) => {
-            op_cmp_vv_jump(interp, code, st, *a, *b, *cc, *t, true)?
-        }
-        OpCode::CmpVarVarJumpFalse(a, b, cc, t) => {
-            op_cmp_vv_jump(interp, code, st, *a, *b, *cc, *t, false)?
-        }
-        OpCode::CmpVarImmJumpTrue(a, k, cc, t) => {
-            op_cmp_vi_jump(interp, code, st, *a, *k, *cc, *t, true)?
-        }
-        OpCode::CmpVarImmJumpFalse(a, k, cc, t) => {
-            op_cmp_vi_jump(interp, code, st, *a, *k, *cc, *t, false)?
-        }
-        OpCode::IncrLocalPop(slot, amount) => {
-            let _ = incr_local_value(interp, code, u32::from(*slot), *amount)?;
-        }
-        OpCode::Sub => arith(st, '-')?,
-        OpCode::Mul => arith(st, '*')?,
-        OpCode::Div => arith(st, '/')?,
-        OpCode::Mod => op_int_mod(st)?,
         OpCode::Pow => {
             let b = st.pop_val();
             let a = st.pop_val();
             let v = crate::types::expr_ops::op_pow(a, b)?;
             st.stack.push(v);
         }
-        OpCode::Neg => {
-            let a = st.pop_val();
-            let v = crate::types::expr_ops::op_neg(&a)?;
-            st.stack.push(v);
-        }
-        OpCode::Not => {
-            let a = st.pop_val();
-            let v = crate::types::expr_ops::op_not(&a)?;
-            st.stack.push(v);
-        }
-        OpCode::BitNot => {
-            let a = st.pop_val();
-            let v = crate::types::expr_ops::op_bitnot(&a)?;
-            st.stack.push(v);
-        }
-        OpCode::Eq => {
-            let (a, b) = pop_pair(st);
-            st.stack.push(crate::types::expr_ops::op_eq(&a, &b));
-        }
-        OpCode::Ne => {
-            let (a, b) = pop_pair(st);
-            st.stack.push(crate::types::expr_ops::op_ne(&a, &b));
-        }
-        OpCode::Lt => rel(st, "<")?,
-        OpCode::Gt => rel(st, ">")?,
-        OpCode::Le => rel(st, "<=")?,
-        OpCode::Ge => rel(st, ">=")?,
-        OpCode::StrEq => {
-            let (a, b) = pop_pair(st);
-            st.stack.push(crate::types::expr_ops::op_str_eq(&a, &b));
-        }
-        OpCode::StrNe => {
-            let (a, b) = pop_pair(st);
-            st.stack.push(crate::types::expr_ops::op_str_ne(&a, &b));
-        }
+        OpCode::Not => unary(st, crate::types::expr_ops::op_not)?,
+        OpCode::BitNot => unary(st, crate::types::expr_ops::op_bitnot)?,
         OpCode::BitAnd => bits(st, '&')?,
         OpCode::BitOr => bits(st, '|')?,
         OpCode::BitXor => bits(st, '^')?,
         OpCode::Shl => shift(st, true)?,
         OpCode::Shr => shift(st, false)?,
-
-        // ── Meta ────────────────────────────────────────────────────────
-        OpCode::Nop | OpCode::Line(_) => {}
-        other => {
-            // The compiler's fallback gate excludes everything else; a
-            // unit reaching here is a compiler/executor contract bug, not
-            // a runtime condition.
-            let _ = other;
+        _ => {
             return Err(Error::runtime(
                 "bytecode op not supported by the interpreter executor",
                 crate::error::ErrorCode::Generic,
@@ -4581,76 +3325,69 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
 // Inline foreach helpers
 // ---------------------------------------------------------------------------
 
-/// Bind iteration `idx`'s values of every group: the slot when the
-/// current frame still holds one for the target (unset cells recreate —
-/// tclsh clears the compiledLocal's Var, the table entry stays), the
-/// name-keyed `set_var` otherwise (degraded frames, qualified/array
-/// names, statics).  Compiled-context var-write failures are PLAIN — no
-/// `(setting foreach loop variable)` decoration — but ::errorCode still
-/// installs TCL WRITE VARNAME and the error still appends the enclosing
-/// command's harness frame through the ordinary op-error path (probed
-/// tclsh 8.6.17: `can't set "a": …` + `while executing "foreach …"` +
-/// `(procedure "p" line N)`).
-fn foreach_bind(
-    interp: &mut Interp,
-    code: &ByteCode,
-    info: &rtcl_parser::bytecode::ForeachInfo,
-    st: &VmState,
-    idx: usize,
-) -> Result<()> {
-    let ff = st.foreaches.last().expect("foreach frame");
-    // The dominant shape — one group, one variable, slot target — binds
-    // through the frame slot directly, skipping the nested iteration (and
-    // the empty-singleton's thread-local lookup, which only the
-    // out-of-range branches need).
-    if let [g] = info.groups.as_slice() {
-        if let [t] = g.as_slice() {
-            if let (Some(slot), [list]) = (t.slot, ff.lists.as_slice()) {
-                let v = list.get(idx).unwrap_or_else(Value::empty);
-                if interp.frame_slot_write(slot as usize, &v) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    // Out-of-range targets (multi-group lists of uneven length) bind the
-    // empty value — one shared instance per bind, not per variable.
-    let empty = Value::empty();
-    for (g, list) in info.groups.iter().zip(&ff.lists) {
-        let n = g.len();
-        for (vi, t) in g.iter().enumerate() {
-            let v: Value = list.get(idx * n + vi).unwrap_or_else(|| empty.clone());
-            match t.slot {
-                Some(s) if interp.frame_slot_write(s as usize, &v) => {}
-                _ => {
-                    let name = code.get_const(t.name_idx).unwrap_or("");
-                    if let Err(e) = interp.set_var(name, v.clone()) {
-                        if interp.err_is_error(&e) {
-                            super::commands::list::set_error_code(interp, ec::TCL_WRITE_VARNAME);
-                            if info.framed {
-                                // FRAMED unit: the dispatched foreach's
-                                // decoration rides between the message
-                                // and the command frame (tclsh top-level
-                                // shape).
-                                let what = if info.lmap { "lmap" } else { "foreach" };
-                                // perf-lint:expect(PERF012, reason = "cold error decoration")
-                                let deco =
-                                    format!("\n    (setting {} loop variable \"{}\")", what, name);
-                                if interp.error_state.info_is_none() {
-                                    interp.error_state.set_err_info(Some(e.message_text()));
-                                }
-                                if let Some(info_s) = interp.error_state.info_mut() {
-                                    info_s.push_str(&deco);
-                                }
-                            }
-                        }
-                        return Err(e);
+fn_block! {
+    /// Bind iteration `idx`'s values of every group: the slot when the
+    /// current frame still holds one for the target (unset cells recreate —
+    /// tclsh clears the compiledLocal's Var, the table entry stays), the
+    /// name-keyed `set_var` otherwise (degraded frames, qualified/array
+    /// names, statics).  Compiled-context var-write failures are PLAIN — no
+    /// `(setting foreach loop variable)` decoration — but ::errorCode still
+    /// installs TCL WRITE VARNAME and the error still appends the enclosing
+    /// command's harness frame through the ordinary op-error path (probed
+    /// tclsh 8.6.17: `can't set "a": …` + `while executing "foreach …"` +
+    /// `(procedure "p" line N)`).
+    fn foreach_bind(interp: &mut Interp, code: &ByteCode, info: &rtcl_parser::bytecode::ForeachInfo, st: &VmState, idx: usize,) -> Result<()> {
+        let ff = st.foreaches.last().expect("foreach frame");
+        // The dominant shape — one group, one variable, slot target — binds
+        // through the frame slot directly, skipping the nested iteration (and
+        // the empty-singleton's thread-local lookup, which only the
+        // out-of-range branches need).
+        if let [g] = info.groups.as_slice() {
+            if let [t] = g.as_slice() {
+                if let (Some(slot), [list]) = (t.slot, ff.lists.as_slice()) {
+                    let v = list.get(idx).unwrap_or_else(Value::empty);
+                    if interp.frame_slot_write(slot as usize, &v) {
+                        return Ok(());
                     }
                 }
             }
         }
+        // Out-of-range targets (multi-group lists of uneven length) bind the
+        // empty value — one shared instance per bind, not per variable.
+        let empty = Value::empty();
+        for (g, list) in info.groups.iter().zip(&ff.lists) {
+            let n = g.len();
+            for (vi, t) in g.iter().enumerate() {
+                let v: Value = list.get(idx * n + vi).unwrap_or_else(|| empty.clone());
+                match t.slot {
+                    Some(s) if interp.frame_slot_write(s as usize, &v) => {}
+                    _ => {
+                        let name = code.get_const(t.name_idx).unwrap_or("");
+                        if let Err(e) = interp.set_var(name, v.clone()) {
+                            if interp.err_is_error(&e) {
+                                super::commands::list::set_error_code(interp, ec::TCL_WRITE_VARNAME);
+                                if info.framed {
+                                    let what = if info.lmap { "lmap" } else { "foreach" };
+                                    if interp.error_state.info_is_none() {
+                                        interp.error_state.set_err_info(Some(e.message_text()));
+                                    }
+                                    if let Some(info_s) = interp.error_state.info_mut() {
+                                        let _ = write!(
+                                            info_s,
+                                            "\n    (setting {} loop variable \"{}\")",
+                                            what, name
+                                        );
+                                    }
+                                }
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -4687,119 +3424,178 @@ fn limit_post_dispatch(interp: &mut Interp, r: Result<Value>) -> Result<Value> {
     r
 }
 
+/// Run a dispatched body under the common depth/region/limit brackets.
+#[inline]
+fn bracket_command(
+    interp: &mut Interp,
+    skip_level: bool,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
+    if !skip_level {
+        interp.enter_command_level()?;
+    }
+    crate::region::region_frame_enter();
+    let r = crate::region::funnel_settle(f(interp));
+    if !skip_level {
+        interp.leave_command_level();
+    }
+    limit_post_dispatch(interp, r)
+}
+
+fn invoke_builtin_dispatch(
+    interp: &mut Interp,
+    name: &str,
+    args: &[Value],
+    f: crate::command::CommandFunc,
+    reset_err: bool,
+) -> Result<Value> {
+    if reset_err {
+        interp.error_state.set_err_code_raised(false);
+    }
+    interp.note_builtin_ensemble_cmd_count(name, args.len());
+    let skip_level = interp.inline_builtin_level_skip(f, args);
+    bracket_command(interp, skip_level, |interp| {
+        let counted = dispatch_counts_level(name);
+        if counted {
+            interp.limits.call_depth += 1;
+        }
+        let r = f(interp, args);
+        if counted {
+            interp.limits.call_depth -= 1;
+        }
+        interp.fill_wrong_args(name, r)
+    })
+}
+
+fn dispatch_bracketed(
+    interp: &mut Interp,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
+    interp.error_state.set_err_code_raised(false);
+    bracket_command(interp, false, f)
+}
+
+fn step_completion(interp: &Interp, r: &Result<Value>) -> Option<(&'static str, String)> {
+    match r {
+        Ok(v) => Some(("0", v.as_str().to_string())),
+        Err(e) if interp.err_is_error(e) => Some(("1", e.message_text().to_string())),
+        Err(e) if e.is_return() => Some(("2", e.message_text().to_string())),
+        Err(e) if e.is_break() => Some(("3", String::new())),
+        Err(e) if e.is_continue() => Some(("4", String::new())),
+        Err(_) => None,
+    }
+}
+
+/// Look up the valid call-site token at `pc` for invocation `name`.
+fn lookup_cmd_site(
+    interp: &Interp,
+    st: &VmState,
+    pc: u32,
+    name: &str,
+) -> Option<(
+    super::ResolvedCmd,
+    Option<Rc<super::ProcDef>>,
+    Option<Rc<super::EnsembleDef>>,
+)> {
+    let slots = st.cmd_sites.as_ref()?.borrow();
+    let i = slots.binary_search_by_key(&pc, |(p, _)| *p).ok()?;
+    let s = &slots[i].1;
+    let valid = s.gen == interp.cmd.generation
+        && s.name.as_ref() == name
+        && s.ns == interp.current_namespace;
+    valid.then(|| (s.target, s.def.clone(), s.ens_def.clone()))
+}
+
+/// Backfill the call-site token from the resolution `full` just cached.
+fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
+    if !interp.trace.exec_traces.is_empty() {
+        return;
+    }
+    let Some(target) = interp.cmd_cache_get(name) else {
+        return;
+    };
+    let def = match &target {
+        super::ResolvedCmd::Proc(id) => interp.cmd.proc_get(interp.syms.borrow().get(*id)).cloned(),
+        _ => None,
+    };
+    let ens_def = match &target {
+        super::ResolvedCmd::Ensemble(id) => interp
+            .cmd
+            .ensemble_get(interp.syms.borrow().get(*id))
+            .cloned(),
+        _ => None,
+    };
+    let Some(slots) = &st.cmd_sites else {
+        return;
+    };
+    let site = super::CmdSite {
+        gen: interp.cmd.generation,
+        name: Rc::from(name),
+        ns: interp.current_namespace,
+        target,
+        def,
+        ens_def,
+    };
+    let mut v = slots.borrow_mut();
+    match v.binary_search_by_key(&pc, |(p, _)| *p) {
+        Ok(i) => v[i].1 = site,
+        Err(i) => v.insert(i, (pc, site)),
+    }
+}
+
 fn dispatch_site(
     interp: &mut Interp,
     st: &mut VmState,
     full: fn(&mut Interp, &[Value]) -> Result<Value>,
 ) -> Result<Value> {
     crate::interp::dbgtrace::event("dispatch", "");
-    // A1 step budget: the single choke point for every compiled command
-    // dispatch (builtin fn-pointer fast path, cached proc token, and the
-    // `full` fallback all pass through here — one charge per dispatch,
-    // never doubled: `dispatch_values`/`call_proc` don't route through
-    // the tree-walk's `eval_command`).
     interp.charge_step()?;
     let pc = (st.pc - 1) as u32;
     if interp.trace.exec_traces.is_empty() {
-        if let Some(slots) = st.cmd_sites.clone() {
-            // scratch 空 = 畸形序列（{*} 展开 error 路径 basic-48.7 钉形）
-            // ——防御性直落 full 分发，不 panic。
-            let name = st.scratch.first().map(|v| v.as_str()).unwrap_or("");
-            let (hit, site_def, site_ens_def) = {
-                let slots = slots.borrow();
-                match slots.binary_search_by_key(&pc, |(p, _)| *p) {
-                    Ok(i) => {
-                        let s = &slots[i].1;
-                        let valid = s.gen == interp.cmd.generation
-                            && s.name.as_ref() == name
-                            && s.ns == interp.current_namespace;
-                        if valid {
-                            (Some(s.target.clone()), s.def.clone(), s.ens_def.clone())
-                        } else {
-                            (None, None, None)
-                        }
-                    }
-                    Err(_) => (None, None, None),
-                }
-            };
+        let name = st.scratch.first().map(|v| v.as_str()).unwrap_or("");
+        if let Some((hit, site_def, site_ens_def)) = lookup_cmd_site(interp, st, pc, name) {
             match hit {
-                Some(super::ResolvedCmd::Builtin(f)) => {
-                    // dispatch_values' prologue + dispatch_call's builtin
-                    // arm, verbatim: fresh error state, depth bracket,
-                    // wrong-#-args post-fill. eval/uplevel 豁免（脚本层
-                    // 由 eval_depth 计，见 dispatch_counts_level）。
-                    interp.error_state.set_err_code_raised(false);
-                    interp.note_builtin_ensemble_cmd_count(name, st.scratch.len());
-                    let skip_level = interp.inline_builtin_level_skip(f, &st.scratch);
-                    if !skip_level {
-                        interp.enter_command_level()?;
-                    }
-                    // mem_epoch 区帧（census §4.1 族 1——dispatch_site 命中
-                    // 臂）：命令体归区构造 >16B 新鲜串 → settle Ok 臂提升
-                    // 回堆后整区回卷；Err 臂错误 Value 载荷提升 + 帧冻结。
-                    crate::region::region_frame_enter();
-                    let r = if dispatch_counts_level(name) {
-                        interp.limits.call_depth += 1;
-                        let r = f(interp, &st.scratch);
-                        interp.limits.call_depth -= 1;
-                        r
-                    } else {
-                        f(interp, &st.scratch)
-                    };
-                    let r = interp.fill_wrong_args(name, r);
-                    let r = crate::region::funnel_settle(r);
-                    if !skip_level {
-                        interp.leave_command_level();
-                    }
-                    return limit_post_dispatch(interp, r);
+                super::ResolvedCmd::Builtin(f) => {
+                    return invoke_builtin_dispatch(interp, name, &st.scratch, f, true);
                 }
-                Some(super::ResolvedCmd::Proc(key_id)) => {
+                super::ResolvedCmd::Proc(key_id) => {
                     let def = site_def.or_else(|| {
-                        let ks = interp.syms.borrow().get(key_id).to_string();
-                        interp.cmd.proc_get(ks.as_str()).cloned()
+                        interp
+                            .cmd
+                            .proc_get(interp.syms.borrow().get(key_id))
+                            .cloned()
                     });
                     if let Some(def) = def {
-                        interp.error_state.set_err_code_raised(false);
-                        interp.enter_command_level()?;
-                        // mem_epoch 区帧（结果漏斗——proc 命中臂）。
-                        crate::region::region_frame_enter();
-                        let r = interp.with_sym_str(key_id, |this, key| {
-                            this.call_proc(&def, &st.scratch, key, None)
+                        return dispatch_bracketed(interp, |this| {
+                            this.with_sym_str(key_id, |this, key| {
+                                this.call_proc(&def, &st.scratch, key, None)
+                            })
                         });
-                        let r = crate::region::funnel_settle(r);
-                        interp.leave_command_level();
-                        return limit_post_dispatch(interp, r);
                     }
                 }
-                Some(super::ResolvedCmd::Ensemble(key_id)) => {
+                super::ResolvedCmd::Ensemble(key_id) => {
                     let def = site_ens_def.or_else(|| {
-                        let ks = interp.syms.borrow().get(key_id).to_string();
-                        interp.cmd.ensemble_get(ks.as_str()).cloned()
+                        interp
+                            .cmd
+                            .ensemble_get(interp.syms.borrow().get(key_id))
+                            .cloned()
                     });
                     if let Some(def) = def {
-                        interp.error_state.set_err_code_raised(false);
-                        interp.enter_command_level()?;
-                        // mem_epoch 区帧（结果漏斗——ensemble 命中臂）。
-                        crate::region::region_frame_enter();
-                        let r = interp.with_sym_str(key_id, |this, key| {
-                            super::commands::namespace::dispatch_ensemble(
-                                this,
-                                key,
-                                def,
-                                &st.scratch,
-                            )
+                        return dispatch_bracketed(interp, |this| {
+                            this.with_sym_str(key_id, |this, key| {
+                                super::commands::namespace::dispatch_ensemble(
+                                    this,
+                                    key,
+                                    def,
+                                    &st.scratch,
+                                )
+                            })
                         });
-                        let r = crate::region::funnel_settle(r);
-                        interp.leave_command_level();
-                        return limit_post_dispatch(interp, r);
                     }
                 }
-                None => {}
             }
         }
     }
-    // scratch 空 = 畸形序列（同 dispatch_site 首臂守卫）——full 分发的
-    // 词向量也需非空才合法；空时按无词错误直返（不 panic）。
     if st.scratch.is_empty() {
         return Err(Error::runtime(
             "invalid command: empty command word",
@@ -4808,46 +3604,7 @@ fn dispatch_site(
     }
     let name = st.scratch[0].as_str();
     let r = full(interp, &st.scratch);
-    // Backfill the token from the resolution the full path just cached
-    // (proc/builtin wins only — matching cmd_cache's policy).
-    if interp.trace.exec_traces.is_empty() {
-        if let Some(target) = interp.cmd_cache_get(name) {
-            // A proc verdict carries its def: the probe runs on the miss
-            // path only (cold), while every hit skips it forever.
-            let (def, ens_def) = match &target {
-                super::ResolvedCmd::Proc(key_id) => (
-                    interp
-                        .cmd
-                        .proc_get(interp.syms.borrow().get(*key_id))
-                        .cloned(),
-                    None,
-                ),
-                super::ResolvedCmd::Ensemble(key_id) => (
-                    None,
-                    interp
-                        .cmd
-                        .ensemble_get(interp.syms.borrow().get(*key_id))
-                        .cloned(),
-                ),
-                _ => (None, None),
-            };
-            if let Some(slots) = &st.cmd_sites {
-                let site = super::CmdSite {
-                    gen: interp.cmd.generation,
-                    name: Rc::from(name),
-                    ns: interp.current_namespace,
-                    target,
-                    def,
-                    ens_def,
-                };
-                let mut v = slots.borrow_mut();
-                match v.binary_search_by_key(&pc, |(p, _)| *p) {
-                    Ok(i) => v[i].1 = site,
-                    Err(i) => v.insert(i, (pc, site)),
-                }
-            }
-        }
-    }
+    backfill_cmd_site(interp, st, pc, name);
     r
 }
 
@@ -4864,29 +3621,7 @@ fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => None,
         };
         if let Some(f) = hit {
-            let name = args[0].as_str();
-            interp.note_builtin_ensemble_cmd_count(name, args.len());
-            let skip_level = interp.inline_builtin_level_skip(f, args);
-            if !skip_level {
-                interp.enter_command_level()?;
-            }
-            // mem_epoch 区帧（census §4.1 族 1——dispatch_call builtin
-            // 命中臂）：settle Ok 臂 = 结果提升 + 整区回卷。
-            crate::region::region_frame_enter();
-            let r = if dispatch_counts_level(name) {
-                interp.limits.call_depth += 1;
-                let r = f(interp, args);
-                interp.limits.call_depth -= 1;
-                r
-            } else {
-                f(interp, args)
-            };
-            let r = interp.fill_wrong_args(name, r);
-            let r = crate::region::funnel_settle(r);
-            if !skip_level {
-                interp.leave_command_level();
-            }
-            return limit_post_dispatch(interp, r);
+            return invoke_builtin_dispatch(interp, args[0].as_str(), args, f, false);
         }
     }
     dispatch_dynamic(interp, args)
@@ -4909,45 +3644,18 @@ pub(crate) fn dispatch_dynamic(interp: &mut Interp, args: &[Value]) -> Result<Va
         }
     };
     let r = interp.dispatch_values(args);
+    // D-39③：leavestep handler 错误替换命令结果。D-39 精化项（oracle
+    // 钉形 d39_flow*/dbg_trace 28.2，2026-11-29）：流程完成也走
+    // leavestep——命令层完成码：一切 return 命令都以 TCL_RETURN(2)
+    // 完成（-code error/ok/3/4/未知码在 proc 边界才转换）；result =
+    // 返回值文本；break/continue 命令 = 3/4、空结果（J 钉形）。
     let r = match &step {
-        Some(ctx) => match &r {
-            Ok(v) => {
-                let res = v.as_str().to_string();
-                // D-39③：leavestep handler 错误替换命令结果。
-                match interp.exec_step_end(ctx, "0", &res) {
-                    Ok(()) => r,
-                    Err(le) => Err(le),
-                }
-            }
-            Err(e) if interp.err_is_error(e) => {
-                let msg = e.message_text().to_string();
-                match interp.exec_step_end(ctx, "1", &msg) {
-                    Ok(()) => r,
-                    Err(le) => Err(le),
-                }
-            }
-            // D-39 精化项（oracle 钉形 d39_flow*/dbg_trace 28.2，2026-11-29）：
-            // 流程完成也走 leavestep。命令层完成码：**一切 return 命令
-            // 都以 TCL_RETURN(2) 完成**（-code error/ok/3/4/未知码在
-            // proc 边界才转换——`return -code error boom` → `2 boom`、
-            // `return -code 4 cv` → `2 cv` 实测）；result = 返回值文本。
-            // break/continue 命令 = 3/4、空结果（J 钉形）。
-            Err(e) if e.is_return() => {
-                let res = e.message_text().to_string();
-                match interp.exec_step_end(ctx, "2", &res) {
-                    Ok(()) => r,
-                    Err(le) => Err(le),
-                }
-            }
-            Err(e) if e.is_break() => match interp.exec_step_end(ctx, "3", "") {
+        Some(ctx) => match step_completion(interp, &r) {
+            Some((code, res)) => match interp.exec_step_end(ctx, code, &res) {
                 Ok(()) => r,
                 Err(le) => Err(le),
             },
-            Err(e) if e.is_continue() => match interp.exec_step_end(ctx, "4", "") {
-                Ok(()) => r,
-                Err(le) => Err(le),
-            },
-            _ => r,
+            None => r,
         },
         None => r,
     };
@@ -4996,6 +3704,14 @@ fn cmp_values(a: &Value, b: &Value, cc: u8) -> Value {
 }
 
 #[inline]
+fn unary(st: &mut VmState, op: fn(&Value) -> crate::error::Result<Value>) -> Result<()> {
+    let a = st.pop_val();
+    let v = op(&a)?;
+    st.stack.push(v);
+    Ok(())
+}
+
+#[inline]
 fn pop_pair(st: &mut VmState) -> (Value, Value) {
     let b = st.pop_val();
     let a = st.pop_val();
@@ -5035,822 +3751,139 @@ fn shift(st: &mut VmState, shl: bool) -> Result<()> {
 }
 
 #[cfg(test)]
-mod sub_inline_tests {
+mod test_util {
     use crate::interp::Interp;
 
-    fn ev(script: &str) -> String {
+    pub(super) fn ev_file(script: &str) -> String {
         let mut interp = Interp::new();
+        interp.arm_file_script();
         interp.eval(script).unwrap().as_str().to_string()
     }
 
-    #[test]
-    fn test_sub_inline_values() {
-        // Whole-word brackets compile inline (SubMark/SubEnd) — values,
-        // nesting and empties all agree with the tree-walk.
-        assert_eq!(ev("set x [expr {6 * 7}]; set x"), "42");
-        // tclsh: an empty bracket substitutes to the empty command name.
-        assert_eq!(
-            ev("catch {set x [[]]} m; set m"),
-            "invalid command name \"\""
-        );
-        assert_eq!(ev("set x [list]; set x"), "");
-        assert_eq!(
-            ev("proc f n { expr {$n + 1} }; set x [f [f [f 0]]]; set x"),
-            "3"
-        );
-        // The bracket result is the LAST command's value; earlier results
-        // are discarded like any script.
-        assert_eq!(ev("set x [list a; list b]; set x"), "b");
+    pub(super) fn err_state(script: &str) -> (String, String, Option<String>) {
+        let mut interp = Interp::new();
+        let msg = interp.eval(script).unwrap_err().message_text();
+        let info = interp.error_state.take_info().unwrap_or_default();
+        let pending: Option<String> = interp.error_state.pending_top().map(|(t, _, _)| t.clone());
+        (msg, info, pending)
+    }
+
+    pub(super) fn ast_fixture(name: &str) {
+        let all = include_str!("../../data/tests/vm_exec_fixtures.tcl");
+        let (prelude, sections) = all.split_once("\n#@ ").expect("fixture prelude");
+        let body = sections
+            .split("\n#@ ")
+            .find_map(|sec| {
+                let (title, body) = sec.split_once('\n')?;
+                (title.trim() == name).then_some(body)
+            })
+            .unwrap_or_else(|| panic!("missing fixture section {name}"));
+        for block in body.split("\n---\n").filter(|b| !b.trim().is_empty()) {
+            let mut interp = Interp::new();
+            interp.eval(prelude).unwrap();
+            assert_eq!(
+                interp.eval(block).unwrap().as_str(),
+                "ok",
+                "{name} fixture block failed"
+            );
+        }
+    }
+}
+
+macro_rules! fixture_tests {
+    ($( $(#[$meta:meta])* fn $name:ident; )*) => {$(
+        $(#[$meta])* #[test] fn $name() { super::test_util::ast_fixture(stringify!($name)); }
+    )*};
+}
+
+#[cfg(test)]
+mod sub_inline_tests {
+    use super::test_util::{err_state, ev_file};
+
+    fixture_tests! {
+        fn test_sub_inline_values;
+        fn lappend_slot_result_reads_top_level_slot_cache;
+        fn fused_branch_fallthrough_keeps_site;
+        fn test_sub_inline_expr_partial_rollback;
+        fn test_expr_inline_values;
+        fn test_if_arm_body_line_rebase;
+        fn test_control_flow_does_not_leak_fresh;
+        fn test_incr_fast_paths;
     }
 
     #[test]
     fn file_context_bodies_get_one_info_frame() {
-        // tclsh evaluates a top-level file command's body as a separate
-        // script (one extra info frame); constructs nested in that body
-        // and proc/eval bodies share the compiled unit and add none.
-        let mut interp = Interp::new();
-        interp.arm_file_script();
-        let r = interp
-            .eval(
-                "set outer [info frame]\n\
-                 while {1} { set inner [info frame]; break }\n\
-                 if {1} { set ifn [info frame] }\n\
-                 foreach x {a} { set fn [info frame] }\n\
-                 for {set i 0} {$i < 1} {incr i} { set for_n [info frame] }\n\
-                 list $outer $inner $ifn $fn $for_n",
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "1 2 2 2 2");
-    }
-
-    #[test]
-    fn lappend_slot_result_reads_top_level_slot_cache() {
-        // LappendLocal's fast path writes the authoritative slot storage:
-        // a call-frame slot inside a proc, the top-level slot cache in a
-        // top-level unit. The result must be read through the same
-        // accessor, or the second bracket (where the variable already has
-        // a list rep and takes the fast path) substitutes to empty.
         assert_eq!(
-            ev(r#"set x ""; set r [list [lappend x first] [lappend x second]]; list $r $x"#),
-            "{first {first second}} {first second}"
+            ev_file(include_str!("../../data/tests/file_context_bodies.tcl")),
+            "1 2 2 2 2"
         );
-    }
-
-    /// The fused `[cmp, jcc]` superinstruction must not skip the op that
-    /// follows the pair: the fused op occupies the pair's head slot, so
-    /// the not-taken fall-through is `st.pc` itself (a stray `pc + 1` once
-    /// swallowed the body's first `BeginCmd`, making every body error look
-    /// like the construct's own — the inner command frames vanished from
-    /// errorInfo; caught by judge gen/gen_proc-old).
-    #[test]
-    fn fused_branch_fallthrough_keeps_site() {
-        let mut interp = Interp::new();
-        interp
-            .eval(
-                "proc t {} {\n    set x 44\n    while {$x < 100} {\n        error \"boom\"\n    }\n}",
-            )
-            .unwrap();
-        interp.eval("catch {t} m").unwrap();
-        let info = interp.eval("set ::errorInfo").unwrap().as_str().to_string();
-        assert!(
-            info.contains("error \"boom\""),
-            "inner frame missing: {info}"
-        );
-        assert!(
-            info.contains("(procedure \"t\" line 4)"),
-            "procedure frame missing: {info}"
-        );
-    }
-
-    #[test]
-    fn test_sub_inline_expr_partial_rollback() {
-        // `1 && 0` makes the expression compiler emit PushInt(1) and THEN
-        // bail on `&&`.  Inline in a word, the orphan would misalign the
-        // stack (invalid command name "1") — the compiler must roll back
-        // to the EvalExpr fallback.
-        assert_eq!(ev("set q [expr {1 && 0}]; set q"), "0");
-        // Tcl logical ops normalise to 1/0.
-        assert_eq!(ev("set q [expr {0 || 7}]; set q"), "1");
-        assert_eq!(ev("set q [expr {1 && 0}]; set q"), "0");
     }
 
     #[test]
     fn test_sub_inline_error_framing() {
-        // An error inside an inlined bracket gets the failing command's
-        // frame plus the deferral of the bracket-owning command — the
-        // tree-walk's CommandSub word boundary.
-        let mut interp = Interp::new();
-        let r = interp.eval("set x [nosuch a]");
-        assert!(r.is_err());
-        let info = interp.error_state.take_info().unwrap_or_default();
-        assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert_eq!(
-            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
-            Some("set x [nosuch a]")
-        );
-
-        // Nested: the outermost bracket's deferral wins.
-        let mut interp = Interp::new();
-        let r = interp.eval("set x [string length [nosuch a]]");
-        assert!(r.is_err());
-        assert_eq!(
-            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
-            Some("set x [string length [nosuch a]]")
-        );
-    }
-
-    #[test]
-    fn test_expr_inline_values() {
-        // Brackets as expression operands compile inline — values agree
-        // with the tree-walk, including nesting and the fib recursion.
-        assert_eq!(ev("set a [expr {[expr {6 * 7}] + 1}]; set a"), "43");
-        assert_eq!(
-            ev("proc f x { expr {$x + 10} }; set d [expr {[f 5] + [f 6]}]; set d"),
-            "31"
-        );
-        assert_eq!(
-            ev("proc f x { expr {$x + 10} }; set e [expr {-[f 6]}]; set e"),
-            "-16"
-        );
-        assert_eq!(
-            ev("proc h {} { list 1 2 }; set i [expr {[llength [h]] == 2}]; set i"),
-            "1"
-        );
-        assert_eq!(
-            ev("proc fib n { if {$n < 2} { return $n }; expr {[fib [expr {$n - 1}]] + [fib [expr {$n - 2}]]} }; fib 12"),
-            "144"
-        );
-        // A condition's brackets re-run every iteration (while/if).
-        assert_eq!(
-            ev("set L {}; set n 0; while {[llength $L] < 3} { lappend L [incr n] }; set L"),
-            "1 2 3"
-        );
-        // Control flow through expr-embedded brackets.
-        assert_eq!(
-            ev("set hits 0; for {set i 0} {$i < 3} {incr i} { set t [expr {[continue] + 1}]; incr hits }; set hits"),
-            "0"
-        );
-        assert_eq!(ev("proc r {} { expr {1 + [return 42]} }; r"), "42");
+        let (_m, info, pending) = err_state("set x [nosuch a]");
+        assert!(info.contains("\"nosuch a\""));
+        assert_eq!(pending.as_deref(), Some("set x [nosuch a]"));
+        let (_m, _info, pending) = err_state("set x [string length [nosuch a]]");
+        assert_eq!(pending.as_deref(), Some("set x [string length [nosuch a]]"));
     }
 
     #[test]
     fn test_expr_inline_error_framing() {
-        // An error crossing an expr-operand bracket does NOT append the
-        // owning `expr {...}` frame: tclsh treats it as a substitution
-        // error (deferred), exactly like a word bracket.
-        let mut interp = Interp::new();
-        let r = interp.eval("expr {[nosuch a]}");
-        assert!(r.is_err());
-        assert_eq!(
-            r.unwrap_err().message_text(),
-            "invalid command name \"nosuch\""
-        );
-        let info = interp.error_state.take_info().unwrap_or_default();
-        assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
+        let (m, info, pending) = err_state("expr {[nosuch a]}");
+        assert_eq!(m, "invalid command name \"nosuch\"");
+        assert!(info.contains("\"nosuch a\"") && !info.contains("expr {[nosuch a]}"));
+        assert_eq!(pending.as_deref(), Some("expr {[nosuch a]}"));
+        let (_m, info, pending) = err_state("set x [expr {[nosuch a]}]");
+        assert!(info.contains("\"nosuch a\"") && !info.contains("expr {[nosuch a]}"));
+        assert_eq!(pending.as_deref(), Some("set x [expr {[nosuch a]}]"));
+        let (m, info, _pending) = err_state("expr {1 + [if {1} {error mid}]}");
+        assert_eq!(m, "mid");
         assert!(
-            !info.contains("expr {[nosuch a]}"),
-            "no expr frame in {info}"
+            info.contains("\"error mid\"")
+                && !info.contains("expr {1 +")
+                && !info.contains("\"if {1} {error mid}\"")
         );
-        assert_eq!(
-            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
-            Some("expr {[nosuch a]}")
-        );
-
-        // Mixed: word bracket defers, and the expr inside it does too.
-        let mut interp = Interp::new();
-        let r = interp.eval("set x [expr {[nosuch a]}]");
-        assert!(r.is_err());
-        let info = interp.error_state.take_info().unwrap_or_default();
-        assert!(info.contains("\"nosuch a\""), "inner frame in {info}");
-        assert!(
-            !info.contains("expr {[nosuch a]}"),
-            "no expr frame in {info}"
-        );
-        assert_eq!(
-            interp.error_state.pending_top().map(|(t, _, _)| t.as_ref()),
-            Some("set x [expr {[nosuch a]}]")
-        );
-
-        // Transparent-body suppression: `if`'s body error adds no if frame
-        // and no enclosing expr frame.
-        let mut interp = Interp::new();
-        let r = interp.eval("expr {1 + [if {1} {error mid}]}");
-        assert!(r.is_err());
-        assert_eq!(r.unwrap_err().message_text(), "mid");
-        let info = interp.error_state.take_info().unwrap_or_default();
-        assert!(info.contains("\"error mid\""), "inner frame in {info}");
-        assert!(!info.contains("expr {1 +"), "no expr frame: {info}");
-        assert!(
-            !info.contains("\"if {1} {error mid}\""),
-            "no if frame: {info}"
-        );
-    }
-
-    #[test]
-    fn test_if_arm_body_line_rebase() {
-        // tclsh numbers an if arm against the enclosing script's single
-        // line table: with the `if` on the proc body's line 2, an else-
-        // body error reports `(procedure "b1" line 2)` — not the body
-        // text's own line 1.
-        let mut interp = Interp::new();
-        let r = interp.eval(
-            "proc b1 {} {\n    if {0} { puts a } else { nosuch }\n}\ncatch {b1} m\nset ::errorInfo",
-        );
-        let info = r.unwrap().as_str().to_string();
-        assert!(
-            info.contains("(procedure \"b1\" line 2)"),
-            "line 2 in {info}"
-        );
-        assert!(info.contains("\"nosuch\""), "inner frame in {info}");
-    }
-
-    #[test]
-    fn test_control_flow_does_not_leak_fresh() {
-        // A control-flow completion out of an if arm (the `continue`) must
-        // not arm the harness-frame suppression: the NEXT error in the
-        // interp keeps all of its frames — here both expr frames of the
-        // nested-bracket error (expr_bracket_control's `deep` case).
-        let mut interp = Interp::new();
-        let r = interp.eval(concat!(
-            "set out {}\n",
-            "for {set i 0} {$i < 4} {incr i} {\n",
-            "    if {[expr {$i % 2}] == 0} { lappend out even-$i ; continue }\n",
-            "    lappend out odd-$i\n",
-            "}\n",
-            "proc deep n { expr {[expr {[nosuch $n]}] + 1} }\n",
-            "catch {deep 3} m\nset ::errorInfo\n",
-        ));
-        let info = r.unwrap().as_str().to_string();
-        assert!(info.contains("\"nosuch $n\""), "inner frame: {info}");
-        assert!(
-            !info.contains("\"expr {[nosuch $n]}\""),
-            "no inner expr frame: {info}"
-        );
-        assert!(
-            !info.contains("\"expr {[expr"),
-            "no outer expr frame: {info}"
-        );
-    }
-
-    #[test]
-    fn test_incr_fast_paths() {
-        // incr mutates the int rep in place; the string rendering follows.
-        assert_eq!(ev("set x 5; incr x; set x"), "6");
-        assert_eq!(ev("set x 1000000; incr x 41; set x"), "1000041");
-        // Undefined variable starts at 0 (real incr via fallback).
-        assert_eq!(ev("incr fresh; set fresh"), "1");
-        // Non-integer value: the real incr's error.
-        assert_eq!(
-            ev("set s abc; catch {incr s} m; set m"),
-            "expected integer but got \"abc\""
-        );
-        // Array element: qualified shape, fallback to the real incr.
-        assert_eq!(ev("set a(1) 7; incr a(1) 2; set a(1)"), "9");
-        // Lazy ints still render exactly.
-        assert_eq!(ev("set x [expr {1000000 + 2}]; set x"), "1000002");
-        assert_eq!(ev("set x -5; set x"), "-5");
     }
 }
 
 #[cfg(test)]
 mod foreach_inline_tests {
-    //! Item D — foreach/lmap inlined into compiled proc bodies
-    //! (tclsh's compiledLocals shape).  The tree-walk twin (lexical
-    //! arm) runs under RTCL_NO_BYTECODE in the external sweep; these
-    //! in-process cases pin the bytecode engine's compiled shape.
 
-    use crate::interp::Interp;
-
-    fn ev(script: &str) -> String {
-        let mut interp = Interp::new();
-        interp.eval(script).unwrap().as_str().to_string()
-    }
-
-    fn caught(script: &str) -> (String, String, String) {
-        // (message, errorCode, errorInfo) of the caught error.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(&format!(
-                "catch {{{script}}} m; list $m $::errorCode $::errorInfo"
-            ))
-            .unwrap();
-        let list = r.as_list().unwrap();
-        (
-            list[0].as_str().to_string(),
-            list[1].as_str().to_string(),
-            list[2].as_str().to_string(),
-        )
-    }
-
-    #[test]
-    fn test_foreach_inline_values() {
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach i {a b c} { lappend r $i }; return $r }; p"),
-            "a b c",
-        );
-        // Multi-var groups and ragged tails (missing elements read empty).
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach {x y} {1 2 3} { lappend r $x-$y }; return $r }; p"),
-            "1-2 3-",
-        );
-        // Two groups in lockstep.
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach a {1 2} b {x y} { lappend r $a$b }; return $r }; p"),
-            "1x 2y",
-        );
-        // Empty data list: zero iterations, empty result.
-        assert_eq!(
-            ev("proc p {} { set hit 0; foreach i {} { incr hit }; return $hit }; p"),
-            "0",
-        );
-        // Empty body word inlines too.
-        assert_eq!(
-            ev("proc p {} { foreach i {1 2} {}; return done }; p"),
-            "done",
-        );
-        // The loop variable binds a slot the rest of the body reads.
-        assert_eq!(
-            ev("proc p {} { set s 0; foreach i {1 2 3 4} { incr s $i }; return $s }; p"),
-            "10",
-        );
-        // Nested inline foreach.
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach a {1 2} { foreach b {x y} { lappend r $a$b } }; return $r }; p"),
-            "1x 1y 2x 2y",
-        );
-    }
-
-    #[test]
-    fn test_foreach_inline_break_continue() {
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach i {1 2 3 4} { if {$i == 3} break; lappend r $i }; return $r }; p"),
-            "1 2",
-        );
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach i {1 2 3 4} { if {$i == 2} continue; lappend r $i }; return $r }; p"),
-            "1 3 4",
-        );
-        // Level-2 break passes the loop through: catch reports code 2 and
-        // the result variable stays empty (probed tclsh: p=2, resc=,,).
-        assert_eq!(
-            ev("proc p {} { set c [catch {foreach i {1} { return -code break -level 2 }}]; return $c }; p"),
-            "2",
-        );
-        assert_eq!(
-            ev("proc q {} { catch {foreach i {1} { return -code break -level 2 }} c; return ,$c, }; q"),
-            ",,",
-        );
-        // return unwinds the proc with its value.
-        assert_eq!(ev("proc p {} { foreach i {1 2} { return $i } }; p"), "1",);
-    }
-
-    #[test]
-    fn test_lmap_inline_values() {
-        assert_eq!(
-            ev("proc p {} { lmap i {1 2 3} { expr {$i * 2} } }; p"),
-            "2 4 6",
-        );
-        // break keeps the results collected so far; continue skips one.
-        assert_eq!(
-            ev("proc p {} { lmap i {1 2 3 4} { if {$i == 2} break; expr {$i * 10} } }; p"),
-            "10",
-        );
-        assert_eq!(
-            ev("proc p {} { lmap i {1 2 3} { if {$i == 2} continue; expr {$i * 10} } }; p"),
-            "10 30",
-        );
-        // return -level 0 completes as an ordinary command: collected.
-        assert_eq!(
-            ev("proc p {} { lmap i {1 2} { return -level 0 v$i } }; p"),
-            "v1 v2",
-        );
-        // lmap with a multi-var group.
-        assert_eq!(
-            ev("proc p {} { lmap {a b} {1 2 3 4} { expr {$a + $b} } }; p"),
-            "3 7",
-        );
-    }
-
-    #[test]
-    fn test_foreach_inline_error_framing() {
-        // Compiled shape (probed tclsh): the body error names no foreach
-        // frame — innermost command frame + absolute procedure line.
-        let (m, _c, info) =
-            caught("proc p {} {\n    foreach x {1 2 3} {\n        nosuchcmd\n    }\n}\np");
-        assert_eq!(m, "invalid command name \"nosuchcmd\"");
-        assert!(info.contains("\"nosuchcmd\""), "inner frame in {info}");
-        assert!(
-            info.contains("(procedure \"p\" line 3)"),
-            "absolute line in {info}"
-        );
-        assert!(!info.contains("\"foreach\" body"), "no body frame: {info}");
-        assert!(!info.contains("\"foreach x"), "no foreach frame: {info}");
-
-        // Var-write failure in compiled context: PLAIN (no decoration) but
-        // with the foreach command's harness frame + TCL WRITE VARNAME.
-        let (m, c, info) =
-            caught("proc p {} {\n    set a(0) 44\n    foreach a {1 2 3} { set x 1 }\n}\np");
-        assert_eq!(m, "can't set \"a\": variable is array");
-        assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(
-            info.contains("\"foreach a {1 2 3} { set x 1 }\""),
-            "cmd frame in {info}"
-        );
-        assert!(
-            info.contains("(procedure \"p\" line 3)"),
-            "line 3 in {info}"
-        );
-        assert!(
-            !info.contains("(setting foreach loop variable"),
-            "no decoration: {info}"
-        );
-    }
-
-    #[test]
-    fn test_foreach_dispatched_error_framing() {
-        // Top level (no compiledLocals): the dispatched shape — body exit
-        // frame + decoration, body-relative lines (foreach-1.14 shape).
-        let (m, c, info) = caught("unset -nocomplain a; set a(0) 44; foreach a {1 2 3} {}");
-        assert_eq!(m, "can't set \"a\": variable is array");
-        assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(
-            info.contains("(setting foreach loop variable \"a\")"),
-            "decoration in {info}"
-        );
-
-        let (m, _c, info) = caught("foreach i {1 2 3} { nosuchcmd }");
-        assert_eq!(m, "invalid command name \"nosuchcmd\"");
-        assert!(
-            info.contains("(\"foreach\" body line 1)"),
-            "exit frame in {info}"
-        );
-        assert!(
-            info.contains("\"foreach i {1 2 3} { nosuchcmd }\""),
-            "harness in {info}"
-        );
-    }
-
-    #[test]
-    fn test_lmap_dispatched_error_framing() {
-        // The dispatched-lmap fixes: decoration + errorCode, body exit
-        // frame, loop-level handling (probed tclsh 8.6.17).
-        let (m, c, info) = caught("unset -nocomplain a; set a(0) 44; lmap a {1 2 3} {set x 1}");
-        assert_eq!(m, "can't set \"a\": variable is array");
-        assert_eq!(c, "TCL WRITE VARNAME");
-        assert!(
-            info.contains("(setting lmap loop variable \"a\")"),
-            "decoration in {info}"
-        );
-
-        let (m, _c, info) = caught("lmap i {1 2 3} { nosuchcmd }");
-        assert_eq!(m, "invalid command name \"nosuchcmd\"");
-        assert!(
-            info.contains("(\"lmap\" body line 1)"),
-            "exit frame in {info}"
-        );
-        assert!(
-            info.contains("\"lmap i {1 2 3} { nosuchcmd }\""),
-            "harness in {info}"
-        );
-
-        // A level-2 break escapes the dispatched lmap (catch sees 2), and
-        // the multi-line body frame counts body-relative lines.
-        let (_m, _c, info) = caught("lmap i {1 2} {\n    set t $i\n    nosuchcmd2\n}");
-        assert!(
-            info.contains("(\"lmap\" body line 3)"),
-            "body-relative line in {info}"
-        );
-    }
-
-    #[test]
-    fn test_foreach_slots_and_degrade() {
-        // The loop variable lands in a slot the compiled body reads; a
-        // later `set` of the same name sees the same storage.
-        assert_eq!(
-            ev("proc p {} { set last 0; foreach i {5 6 7} { set last $i }; return $last }; p"),
-            "7",
-        );
-        // upvar to a loop variable degrades the frame: iteration still
-        // writes through the name path.
-        assert_eq!(
-            ev("proc inner {n} { upvar 1 $n s; set s 99 }\nproc p {} { set r {}; foreach i {1 2} { inner i; lappend r $i }; return $r }; p"),
-            "99 99",
-        );
-        // unset mid-loop recreates the variable on the next binding.
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach i {1 2 3} { lappend r [info exists i]; unset i }; return $r }; p"),
-            "1 1 1",
-        );
-        // Non-candidate loop names (qualified) bind through set_var.
-        assert_eq!(
-            ev("proc p {} { set r {}; foreach ::g {1 2} { lappend r $::g }; return $r }; p"),
-            "1 2",
-        );
-    }
-
-    #[test]
-    fn test_foreach_in_noninline_shapes_stay_dispatched() {
-        // Quoted body word: the compiler requires braces-only verbatim —
-        // dispatched, so the body error gains the exit frame.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("proc p {} { foreach i {1} \"nosuchcmd\" }\ncatch {p} m\nset ::errorInfo")
-            .unwrap();
-        let info = r.as_str();
-        assert!(
-            info.contains("(\"foreach\" body line 1)"),
-            "dispatched shape: {info}"
-        );
-        // A body from a variable: dispatched as well.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("proc p {b} { foreach i {1} $b }\ncatch {p nosuchcmd} m\nset ::errorInfo")
-            .unwrap();
-        let info = r.as_str();
-        assert!(
-            info.contains("(\"foreach\" body line 1)"),
-            "var body dispatched: {info}"
-        );
-    }
-
-    #[test]
-    fn test_catch_body_shapes_by_context() {
-        // tclsh inlines a braces-only catch body into proc-context units
-        // (procs, lambdas) and leaves it a dispatched unit everywhere
-        // else.  Probed shapes:
-        // - dispatched: `(setting lmap loop variable …)` + `invoked
-        //   from within`;
-        // - inlined: plain write + `while executing` (the compiled
-        //   var-write frame).
-        assert_eq!(
-            ev("set a(0) 44; catch {lmap a {1 2 3} {}} m; set ::errorInfo"),
-            "can't set \"a\": variable is array\n    (setting lmap loop variable \"a\")\n    invoked from within\n\"lmap a {1 2 3} {}\"",
-        );
-        assert_eq!(
-            ev("proc p {} { set a(0) 44; catch {lmap a {1 2 3} {}} m; set ::errorInfo }; p"),
-            "can't set \"a\": variable is array\n    while executing\n\"lmap a {1 2 3} {}\"",
-        );
-        // Apply bodies compile like proc bodies — same inlined shape.
-        assert_eq!(
-            ev("apply {{} { set a(0) 44; catch {lmap a {1 2 3} {}} m; set ::errorInfo }}"),
-            "can't set \"a\": variable is array\n    while executing\n\"lmap a {1 2 3} {}\"",
-        );
-        // An eval'd string inside a proc is a fresh unit — the catch
-        // body inside it is dispatched again.
-        assert_eq!(
-            ev("proc p {} { set a(0) 44; eval {catch {lmap a {1 2 3} {}} m}; set ::errorInfo }; p"),
-            "can't set \"a\": variable is array\n    (setting lmap loop variable \"a\")\n    invoked from within\n\"lmap a {1 2 3} {}\"",
-        );
-        // A non-braces-only body word (quoted / from a variable) stays
-        // dispatched even inside a proc.
-        assert_eq!(
-            ev("proc p {} { set a(0) 44; catch \"lmap a {1 2 3} {}\" m; set ::errorInfo }; p"),
-            "can't set \"a\": variable is array\n    (setting lmap loop variable \"a\")\n    invoked from within\n\"lmap a {1 2 3} {}\"",
-        );
-        assert_eq!(
-            ev("proc p {b} { set a(0) 44; catch $b m; set ::errorInfo }; p {lmap a {1 2 3} {}}"),
-            // 动态体脚本的错误在 proc 帧内多记一次 invoker 帧（tclsh
-            // 8.6.17 实测：`invoked from within "catch $b m"`）。
-            "can't set \"a\": variable is array\n    (setting lmap loop variable \"a\")\n    invoked from within\n\"lmap a {1 2 3} {}\"\n    invoked from within\n\"catch $b m\"",
-        );
-    }
-
-    #[test]
-    fn test_apply_lambda_compiles() {
-        // tclsh compiles lambda bodies like proc bodies; the inline
-        // foreach/lmap now applies to them (defaults, args, slots).
-        assert_eq!(
-            ev("apply {{x} { set r {}; foreach i $x { lappend r [expr {$i * 2}] }; return $r }} {1 2 3}"),
-            "2 4 6",
-        );
-        assert_eq!(
-            ev("apply {{} { lmap i {1 2 3} { expr {$i * $i} } }}"),
-            "1 4 9"
-        );
-        assert_eq!(ev("apply {{a {b 10}} { expr {$a + $b} }} 5"), "15");
-        assert_eq!(ev("apply {{args} { llength $args }} a b c"), "3");
-        // The lambda boundary frame survives compilation.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("catch {apply {{} { nosuchcmd }}} m\nset ::errorInfo")
-            .unwrap();
-        let info = r.as_str().to_string();
-        assert!(info.contains("\"nosuchcmd\""), "inner frame in {info}");
-        assert!(
-            info.contains("(lambda term \"{} { nosuchcmd }\" line 1)"),
-            "lambda frame in {info}"
-        );
-        // A non-parsing lambda body keeps the per-call parse-error path.
-        assert_eq!(
-            ev("catch {apply {{} { set x \"unterm}} } m; set m"),
-            "missing \""
-        );
-    }
-
-    #[test]
-    fn test_foreach_inside_loop_constructs() {
-        // A foreach in an inlined while/if body of a compiled proc is part
-        // of the same unit (compiled shape); in a while with a non-literal
-        // condition the body is a nested unit (dispatched shape).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(concat!(
-                "proc a {} { set c 1; while $c { foreach i {1} { nosuchcmd } ; set c 0 } }\n",
-                "catch {a} m\nset ::errorInfo\n",
-            ))
-            .unwrap();
-        assert!(
-            r.as_str().contains("(\"foreach\" body line 1)"),
-            "nested-unit dispatched: {}",
-            r.as_str()
-        );
-
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(concat!(
-                "proc b {} { if {1} { foreach i {1} { nosuchcmd } } }\n",
-                "catch {b} m\nset ::errorInfo\n",
-            ))
-            .unwrap();
-        let info = r.as_str();
-        assert!(info.contains("\"nosuchcmd\""), "inner frame in {info}");
-        assert!(
-            !info.contains("\"foreach\" body"),
-            "same-unit compiled: {info}"
-        );
-        assert!(
-            info.contains("(procedure \"b\" line 1)"),
-            "abs line in {info}"
-        );
+    fixture_tests! {
+        fn test_foreach_inline_values;
+        fn test_foreach_inline_break_continue;
+        fn test_lmap_inline_values;
+        fn test_foreach_inline_error_framing;
+        fn test_foreach_dispatched_error_framing;
+        fn test_lmap_dispatched_error_framing;
+        fn test_foreach_slots_and_degrade;
+        fn test_foreach_in_noninline_shapes_stay_dispatched;
+        fn test_catch_body_shapes_by_context;
+        fn test_apply_lambda_compiles;
+        fn test_foreach_inside_loop_constructs;
     }
 }
 
 #[cfg(test)]
 mod slot_locals_tests {
-    //! E2 slot-resolved proc locals: slots are the canonical store of the
-    //! compiled locals table's names; every name-keyed path aliases them.
-
     use crate::interp::Interp;
 
-    fn ev(script: &str) -> String {
-        let mut interp = Interp::new();
-        interp.eval(script).unwrap().as_str().to_string()
-    }
-
-    fn assert_both(script: &str, want: &str) {
-        // (named assert_both for the historical two-engine form; the
-        // tree-walk half lives in the external sweep — env-var toggling
-        // here would race the OnceLock under parallel tests)
-        assert_eq!(ev(script), want, "{script}");
-    }
-
-    #[test]
-    fn test_slot_basics() {
-        assert_both(
-            "proc p {a b} { set c [expr {$a + $b}] ; incr c ; return $c }; p 1 2",
-            "4",
-        );
-        assert_both("proc q {} { set x 5; set x }; q", "5");
-        assert_both("proc r {a} { set a 9; return $a }; r 1", "9");
-        assert_both(
-            "proc s {x args} { return $x|[llength $args] }; s 1 2 3",
-            "1|2",
-        );
-        assert_both("proc d {a {b 7}} { return $a+$b }; d 1", "1+7");
-    }
-
-    #[test]
-    fn test_slot_use_before_set_error() {
-        assert_both(
-            "proc p {} { puts $never }; catch p m; set m",
-            "can't read \"never\": no such variable",
-        );
-        assert_both(
-            "proc p {a} { unset a; set a }; catch {p 1} m; set m",
-            "can't read \"a\": no such variable",
-        );
-    }
-
-    #[test]
-    fn test_slot_uncompiled_writer_aliasing() {
-        // foreach writes a table name through the name path.
-        assert_both(
-            "proc f {} { set total 0; foreach i {1 2 3} { incr total $i }; return $total }; f",
-            "6",
-        );
-        // catch stores its result into a table name.
-        assert_both(
-            "proc c {} { set msg old; catch {error boom} msg; return $msg }; c",
-            "boom",
-        );
-        // lappend mutates a table name.
-        assert_both("proc l {} { set v a; lappend v b; return $v }; l", "a b");
-        // append / unset / recreate cycles.
-        assert_both("proc a {} { set v 1; unset v; set v 2; return $v }; a", "2");
-        // info exists sees slot state.
-        assert_both("proc e {x} { return [info exists x] }; e 1", "1");
-        assert_both("proc e2 {x} { unset x; return [info exists x] }; e2 1", "0");
-        // expr reads the slot (loop-condition shape).
-        assert_both(
-            "proc w {} { set i 0; while {$i < 4} { incr i }; return $i }; w",
-            "4",
-        );
-    }
-
-    #[test]
-    fn test_slot_degrade_upvar() {
-        // upvar to a caller local: both frames observe one variable.
-        assert_both(
-            "proc inner {n} { upvar 1 $n s; incr s }; proc outer {} { set shared 41; inner shared; return $shared }; outer",
-            "42",
-        );
-        // upvar onto an existing local name errors (exists check consults
-        // the migrated map).
-        assert_both(
-            "proc p {} { set x 1; upvar 0 y x }; catch p m; set m",
-            "variable \"x\" already exists",
-        );
-    }
-
-    #[test]
-    fn test_slot_degrade_global() {
-        assert_both(
-            "set g 10; proc p {} { global g; incr g; return $g }; p; set g",
-            "11",
-        );
-        // A global'd name that was already written compiled: tclsh
-        // errors (`global` on a defined local, TclPtrObjMakeUpvarIdx's
-        // "variable already exists"); the undefined slot still links.
-        assert_both(
-            "proc p {} { set g2 3; global g2 }; catch {p} m; set m",
-            "variable \"g2\" already exists",
-        );
-        assert_both("proc p {} { global g3; set g3 3; return $g3 }; p", "3");
-    }
-
-    #[test]
-    fn test_slot_degrade_array() {
-        assert_both("proc p {} { set a(0) x; return [array exists a] }; p", "1");
-        // Element read/write through the map after array-ification.
-        assert_both(
-            "proc p {} { set a(0) 1; set a(1) 2; return $a(0)$a(1) }; p",
-            "12",
-        );
-    }
-
-    #[test]
-    fn test_slot_degrade_trace() {
-        assert_both(
-            "proc p {} { set t 1; trace add variable t write {apply {args {set ::hit 1}}}; set t 2; return [list $t [info exists ::hit]] }; p",
-            "2 1",
-        );
-    }
-
-    #[test]
-    fn test_slot_enumeration_degrades() {
-        assert_both(
-            "proc p {a b} { set loc1 1; set loc2 2; lsort [info locals] }; p 1 2",
-            "a b loc1 loc2",
-        );
-        assert_both("proc p {z} { set w 9; lsort [info vars] }; p 5", "w z");
-        assert_both(
-            "proc p {q} { set inner 3; info frame 0 }; p 9",
-            // X15（oracle 键序钉形 2026-12-07）：dict 序 = type proc
-            // line cmd proc level（键集 line/proc/cmd——旧桩形
-            // locals/空 cmd 随 info frame 真形退役）。
-            "type proc line 1 cmd {info frame 0} proc ::p level 0",
-        );
-    }
-
-    #[test]
-    fn test_slot_tailcall_rebind() {
-        // The tailcall loop re-gates per iteration; slot binding follows
-        // the new proc's table.
-        assert_both(
-            "proc tc {n acc} { if {$n <= 0} { return $acc }; tailcall tc [expr {$n - 1}] [expr {$n + $acc}] }; tc 5 0",
-            "15",
-        );
-        assert_both(
-            "proc a {n} { if {$n <= 0} { return a }; tailcall b [expr {$n - 1}] }; proc b {n} { if {$n <= 0} { return b }; tailcall a [expr {$n - 1}] }; a 4",
-            "a",
-        );
-    }
-
-    #[test]
-    fn test_slot_epoch_fallback() {
-        // Shadowing an inline-folded command bumps the epoch: the compiled
-        // body goes stale and the call runs tree-walked, where the frame
-        // is name-keyed (slot gate consults the same epoch) and the body's
-        // slot ops take their name fallbacks.  The shadow forwards to the
-        // renamed builtin, so the observable result is unchanged.
-        // D3 F3: the stale body is now RECOMPILED at the call gate (same
-        // source text, live binding surface) and runs bytecode — the
-        // tree-walk below is only the recompile-refused backstop.
-        let script = "proc p {a} { set b [expr {$a + 1}]; return $b }; \
-rename set myset; \
-proc set {args} { uplevel 1 [linsert $args 0 myset] }; \
-p 1";
-        assert_eq!(ev(script), "2");
+    fixture_tests! {
+        fn test_slot_basics;
+        fn test_slot_use_before_set_error;
+        fn test_slot_uncompiled_writer_aliasing;
+        fn test_slot_degrade_upvar;
+        fn test_slot_degrade_global;
+        fn test_slot_degrade_array;
+        fn test_slot_degrade_trace;
+        fn test_slot_enumeration_degrades;
+        fn test_slot_tailcall_rebind;
+        fn test_slot_epoch_fallback;
+        fn test_slot_statics_stay_name_keyed;
+        fn test_slot_duplicate_param_names_stay_name_keyed;
+        fn test_slot_exotic_param_names;
+        fn test_for_tail_fusion_continue_landing;
     }
 
     #[test]
@@ -5866,13 +3899,12 @@ p 1";
         interp.eval("rename incr myincr").unwrap();
         interp
             .eval("proc incr {args} { uplevel 1 [linsert $args 0 myincr] }")
-            .unwrap_or_else(|e| panic!("shadow proc must define: {e}"));
+            .unwrap();
         assert!(interp.tier1_epoch > 0, "redefining a Tier1 leaf must bump");
-        let r = interp.eval("p 5").unwrap();
-        assert_eq!(r.as_str(), "15");
+        assert_eq!(interp.eval("p 5").unwrap().as_str(), "15");
         assert!(
             !interp.cc.stale_recompiles.is_empty(),
-            "stale body must be recompiled (F3), not tree-walked"
+            "stale body must be recompiled"
         );
         // 每世代一次：同体同代重复调用不再重编译（memo 命中，条目数不变）。
         let memo_len = interp.cc.stale_recompiles.len();
@@ -5880,8 +3912,6 @@ p 1";
         assert_eq!(interp.cc.stale_recompiles.len(), memo_len);
     }
 
-    // embedded 组合不装载标准库（本测的 unknown→auto_load 链依赖
-    // init.tcl 的 unknown/auto_load_index proc）——同 mod.rs 门控。
     #[cfg(feature = "tcl-stdlib")]
     #[test]
     fn test_f3_stale_eval_unit_recompiles() {
@@ -5895,8 +3925,6 @@ p 1";
         // 单元——重编译后分派活绑定（incr 不存在 → 报错形状与树遍历同）。
         interp.eval("rename incr gone_incr").unwrap();
         assert!(interp.tier1_epoch > before_epoch);
-        // 失配重编译只换条目不新增：eval 前后缓存条目数不变（同键换值）。
-        let _units_before_recomp = interp.cc.bytecode_cache.len();
         let err = interp.eval("incr x 3").unwrap_err();
         // 9.1 oracle 钉形（2026-12-04 复核）：rename 后 dispatch miss
         // → unknown → auto_load 链（内层 incr i -1 再入 unknown →
@@ -5910,21 +3938,19 @@ p 1";
         // runtime fold-degrade → UnknownPending 自引用错误——已知
         // 架构差（proc 体编译时机：惰性 vs 定义时），错误语义等价
         // （incr 调用失败、x 不变），独立项目对齐。
-        assert!(
-            err.message_text().contains("incr"),
-            "incr 调用必须失败（fold 不命中旧绑定）: {err:?}"
-        );
+        assert!(err.message_text().contains("incr"));
         assert!(
             format!("{err:?}").contains("TCL LOOKUP COMMAND incr")
                 || format!("{err:?}").contains("NONE"),
-            "stale fold must not fire, dispatch must: {err:?}"
+            "stale fold fired: {err:?}"
         );
         // vendored init.tcl（9.1）：miss 期间 unknown/auto_load 链**合法
         // 编译并缓存**新单元（auto_load_index 等）——旧的「缓存计数不
         // 变」钉形随之退役；键驻留断言（下方 get("incr x 3")）保留。
-        let m = interp.eval("catch {incr x 3} m; set m").unwrap();
-        assert_eq!(m.as_str(), "invalid command name \"incr\"");
-        // 缓存条目已被重编译产物换入（epoch 对齐当前代）。
+        assert_eq!(
+            interp.eval("catch {incr x 3} m; set m").unwrap().as_str(),
+            "invalid command name \"incr\""
+        );
         let recompiled = interp
             .cc
             .bytecode_cache
@@ -5957,7 +3983,7 @@ p 1";
             .cc
             .bytecode_cache
             .get("set y 0; incr y 5; set y")
-            .expect("eval unit cached");
+            .expect("cached");
         assert_eq!(unit.epoch, epoch, "fresh unit stamped with current epoch");
     }
 
@@ -5972,8 +3998,7 @@ p 1";
             big.push_str(line);
         }
         big.push_str("llength $acc");
-        let big_len = big.len();
-        assert!(big_len > 1_048_576);
+        assert!(big.len() > 1_048_576);
         let r = interp.eval(&big).unwrap();
         // 列表项数 = lappend 行数——结果正确即全单元执行完毕。
         let n = big.matches(line).count();
@@ -5981,11 +4006,11 @@ p 1";
         // 按请求单元不缓存（F5 门绕过键/存入）。
         assert!(
             !interp.cc.parse_cache.contains_key(big.as_str()),
-            "big text must not enter parse_cache"
+            "parse_cache"
         );
         assert!(
             !interp.cc.bytecode_cache.contains_key(big.as_str()),
-            "big text must not enter bytecode_cache"
+            "bytecode_cache"
         );
         // 错误路径的字节一致形（>1MiB errorInfo 与小单元逐字节一致）由
         // judge/audit-cases/f5-bigscript.sh 在 CLI 层验证（error_report
@@ -6000,91 +4025,17 @@ p 1";
         // 淘汰永不落树（F3/F5 不变式：miss 经 eval 缓存门回字节码）。
         let mut interp = Interp::new();
         interp
-            .eval(
-                r#"
-set acc 0
-set b1 {incr acc 1}
-set b2 {incr acc 2}
-set b3 {incr acc 3}
-set b4 {incr acc 4}
-set b5 {incr acc 5}
-for {set i 0} {$i < 2} {incr i} {
-    for {set j 0} {$j < 1} {incr j} $b1
-    for {set j 0} {$j < 1} {incr j} $b2
-    for {set j 0} {$j < 1} {incr j} $b3
-    for {set j 0} {$j < 1} {incr j} $b4
-    for {set j 0} {$j < 1} {incr j} $b5
-}
-set acc
-"#,
-            )
+            .eval(include_str!("../../data/tests/f6_body_memo.tcl"))
             .unwrap();
         // 2 × (1+2+3+4+5) = 30——全部动态体/next 执行完毕且语义正确。
         assert_eq!(interp.eval("set acc").unwrap().as_str(), "30");
         assert!(
             interp.cc.body_memo.len() > 4,
-            "nested-loop resident set must exceed the old 4-slot capacity, got {}",
-            interp.cc.body_memo.len()
+            "body_memo resident set too small"
         );
         // 淘汰路径的语义面：挤出后同体仍字节码执行（结果一致）——此处
         // 靠 10+ 驻集循环的正确性间接钉住；tf 事件由 f6-bodymemo.sh 在
         // dbg 构建下钉 0。
-    }
-
-    #[test]
-    fn test_slot_statics_stay_name_keyed() {
-        assert_both("proc p {} { set c 5; return $c }; p", "5");
-    }
-
-    #[test]
-    fn test_slot_duplicate_param_names_stay_name_keyed() {
-        // Duplicate parameter names dedup in the compiled locals table
-        // (params {old - -} → table len 2), so the positional slot binding
-        // would write past the table: the slot gate must detect the
-        // misalignment and keep the frame name-keyed (tclsh rejects such
-        // procs at definition; rtcl accepts them with map semantics).
-        assert_both(
-            "proc cb {old - -} { return [list $old [info level 0]] }; cb a b c",
-            "a {cb a b c}",
-        );
-        // rtcl's map binding is last-wins for a readable duplicate (tclsh
-        // 8.6.17 is first-wins — a recorded divergence class, not slot
-        // business); both engines must agree on it.
-        assert_both("proc dq {x x} { return $x }; dq 7 8", "8");
-        // (Non-candidate formal names — qualified, array-element, empty —
-        // are rejected at `proc` definition in both rtcl and tclsh, so
-        // duplicates are the only reachable misalignment; the gate's zip
-        // alignment also covers them defensively, e.g. for apply lambdas.)
-    }
-
-    #[test]
-    fn test_slot_exotic_param_names() {
-        // Non-candidate parameter names bind through the map; the frame
-        // forgoes slots entirely and stays correct.
-        assert_both("proc p {a b} { return [list $a $b] }; p 1 2", "1 2");
-        assert_both(
-            "proc p {n} { set n [expr {$n * 2}]; return $n }; p 21",
-            "42",
-        );
-    }
-
-    #[test]
-    fn test_for_tail_fusion_continue_landing() {
-        // The for-tail fusion (ForNextIncrLocal/Var) owns the next-script
-        // region head — a `continue` in the body now lands ON the fused
-        // op, which must run the next script and take the backedge with
-        // the same step-count charging as the 3-op form.
-        assert_both(
-            "proc p {} { set acc {}; for {set i 0} {$i < 5} {incr i} { \
-             if {$i == 1 || $i == 3} continue; lappend acc $i }; return $acc }; p",
-            "0 2 4",
-        );
-        // Same shape with a variable-name next script (top-level loop →
-        // name-keyed incr → ForNextIncrVar).
-        assert_both(
-            "set acc {}; for {set i 0} {$i < 4} {incr i} { if {$i == 2} continue; lappend acc $i }; set acc",
-            "0 1 3",
-        );
     }
 }
 
@@ -6172,7 +4123,14 @@ impl Interp {
                 out.push(leaf.to_string());
             }
         };
-        for k in self.cmd.proc_keys() {
+        for k in self
+            .cmd
+            .proc_keys()
+            .chain(self.cmd.alias_keys())
+            .chain(self.cmd.ensemble_keys())
+            .chain(self.aliases.keys())
+            .chain(self.sub.hidden_cmds.keys())
+        {
             shadowed(k, false);
         }
         for k in self.cmd.builtin_keys() {
@@ -6185,14 +4143,11 @@ impl Interp {
             if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
                 continue;
             }
-            let shadow = match (self.cmd.builtin_get(k), self.canonical_builtin_fn(k)) {
-                (Some(f), Some(c)) => !core::ptr::fn_addr_eq(f, c),
-                _ => true,
-            };
-            shadowed(k, !shadow);
-        }
-        for k in self.aliases.keys() {
-            shadowed(k, false);
+            let canonical = matches!(
+                (self.cmd.builtin_get(k), self.canonical_builtin_fn(k)),
+                (Some(f), Some(c)) if core::ptr::fn_addr_eq(f, c)
+            );
+            shadowed(k, canonical);
         }
         // X5：对象/类命令（objects 子表）永非内建本体——折叠名单内
         // 叶名的对象键一律分派（`oo::class create incr` 后编译单元
@@ -6203,17 +4158,6 @@ impl Interp {
             if !rtcl_parser::compiler::TIER1_FOLD_LEAVES.contains(&leaf0) {
                 continue;
             }
-            shadowed(k, false);
-        }
-        for k in self.cmd.alias_keys() {
-            shadowed(k, false);
-        }
-        for k in self.cmd.ensemble_keys() {
-            shadowed(k, false);
-        }
-        // A hidden command must not be folded into compiled code either:
-        // the fold would keep `set` working after `interp hide … set`.
-        for k in self.sub.hidden_cmds.keys() {
             shadowed(k, false);
         }
         // F3 配套（rename-away 面）：折叠名单内、当前语境裸名解析链
@@ -6233,19 +4177,19 @@ impl Interp {
                         // 解析到的键不是内建本体（proc/alias/ensemble/
                         // hidden 在席）即活遮蔽——与扫描判定同基准。
                         Some(key) => {
-                            self.cmd.proc_contains(&key)
+                            let other_binding = self.cmd.proc_contains(&key)
                                 || self.aliases.contains_key(&key)
                                 || self.cmd.alias_contains(&key)
                                 || self.cmd.ensemble_contains(&key)
-                                || self.sub.hidden_cmds.contains_key(&key)
-                                || !match (
-                                    self.cmd.builtin_get(&key),
-                                    self.canonical_builtin_fn(&key),
-                                ) {
+                                || self.sub.hidden_cmds.contains_key(&key);
+                            let canonical =
+                                match (self.cmd.builtin_get(&key), self.canonical_builtin_fn(&key))
+                                {
                                     (Some(f), Some(c)) => core::ptr::fn_addr_eq(f, c),
                                     (None, None) => true,
                                     _ => false,
-                                }
+                                };
+                            other_binding || !canonical
                         }
                         None => true,
                     }
@@ -6273,22 +4217,20 @@ impl Interp {
         out
     }
 
-    /// ④ JIT 驱动的中途 bump 重分派（rtcl-jit 跨 crate 公共入口）：
-    /// `site` = bump 命令自身的 site——找到包含它的顶层命令，从其
-    /// **下一条**起树走查（上下文保持：proc 语境的帧/命名空间/
-    /// line_offset 由调用链已就位）。返回 `(是否执行了命令, 结果)`；
-    /// None = site 非顶层边界（命令中段 bump——维持现状的记录分歧）。
-    pub fn jit_redispatch_after(
-        &mut self,
-        code: &ByteCode,
-        site: u32,
-    ) -> Option<(bool, crate::error::Result<crate::value::Value>)> {
-        let (unit, idx) = redispatch_target(self, code, site)?;
-        let next = idx + 1;
-        if next >= unit.commands.len() {
-            return Some((false, Ok(crate::value::Value::empty())));
+    fn_block! {
+        /// ④ JIT 驱动的中途 bump 重分派（rtcl-jit 跨 crate 公共入口）：
+        /// `site` = bump 命令自身的 site——找到包含它的顶层命令，从其
+        /// **下一条**起树走查（上下文保持：proc 语境的帧/命名空间/
+        /// line_offset 由调用链已就位）。返回 `(是否执行了命令, 结果)`；
+        /// None = site 非顶层边界（命令中段 bump——维持现状的记录分歧）。
+    pub fn jit_redispatch_after(&mut self, code: &ByteCode, site: u32,) -> Option<(bool, crate::error::Result<crate::value::Value>)> {
+            let (unit, idx) = redispatch_target(self, code, site)?;
+            let next = idx + 1;
+            if next >= unit.commands.len() {
+                return Some((false, Ok(crate::value::Value::empty())));
+            }
+            Some((true, self.eval_command_units_from(&unit, next)))
         }
-        Some((true, self.eval_command_units_from(&unit, next)))
     }
 }
 
@@ -6300,337 +4242,35 @@ impl Interp {
 #[cfg(test)]
 mod classification_golden {
     use super::{begin_cmd_site, top_op_class};
+    use rtcl_ir::opspec::compose;
     use rtcl_ir::OpCode as O;
 
+    /// One representative per opcode variant, decoded from the fixture.
     fn census() -> Vec<O> {
-        vec![
-            O::PushConst(7),
-            O::PushConstWide(70001),
-            O::PushEmpty,
-            O::PushInt(-5),
-            O::PushFloat(1.5),
-            O::PushTrue,
-            O::PushFalse,
-            O::Pop,
-            O::Dup,
-            O::LoadVar(11),
-            O::StoreVar(12),
-            O::StoreVarPop(13),
-            O::LoadLocal(14),
-            O::StoreLocal(15),
-            O::StoreLocalPop(16),
-            O::LoadArrayElem(17),
-            O::StoreArrayElem(18),
-            O::IncrVar(19, -20),
-            O::IncrVarPop(21, 22),
-            O::IncrLocal(23, -24),
-            O::IncrLocalPop(25, 26),
-            O::AppendVar(27),
-            O::UnsetVar(28),
-            O::VarExists(29),
-            O::PushFrame(30),
-            O::PopFrame,
-            O::UpVar {
-                level: 31,
-                src: 32,
-                dst: 33,
-            },
-            O::Global(34),
-            O::Jump(35),
-            O::JumpTrue(36),
-            O::JumpFalse(37),
-            O::LoopEnter { cont: 38, brk: 39 },
-            O::LoopExit,
-            O::ForeachStart {
-                info: 40,
-                next: 41,
-                end: 42,
-            },
-            O::ForeachNext { info: 43, body: 44 },
-            O::ForeachCollect,
-            O::ForeachEnd,
-            O::Break,
-            O::Continue,
-            O::Return,
-            O::ReturnCode(45),
-            O::Exit(3),
-            O::Add,
-            O::Sub,
-            O::LappendLocal(46),
-            O::LappendVar(47),
-            O::LappendVarVar(48, 49),
-            O::LappendSlotSlot(50, 51),
-            O::BodyMarkFramed,
-            O::AddSlotSlot(52, 53),
-            O::AddSlotImm(54, -55),
-            O::CmpSlotSlot(56, 57, 2),
-            O::CmpSlotImm(58, -59, 4),
-            O::AddVarVar(60, 61),
-            O::AddVarImm(62, -63),
-            O::CmpVarVar(64, 65, 1),
-            O::CmpVarImm(66, -67, 5),
-            O::CmpSlotSlotJumpTrue(68, 69, 3, 70),
-            O::CmpSlotSlotJumpFalse(71, 72, 0, 73),
-            O::CmpSlotImmJumpTrue(74, -75, 2, 76),
-            O::CmpSlotImmJumpFalse(77, -78, 4, 79),
-            O::CmpVarVarJumpTrue(80, 81, 1, 82),
-            O::CmpVarVarJumpFalse(83, 84, 5, 85),
-            O::CmpVarImmJumpTrue(86, -87, 0, 88),
-            O::CmpVarImmJumpFalse(89, -90, 3, 91),
-            O::Mul,
-            O::Div,
-            O::Mod,
-            O::Pow,
-            O::Neg,
-            O::Eq,
-            O::Ne,
-            O::Lt,
-            O::Gt,
-            O::Le,
-            O::Ge,
-            O::StrEq,
-            O::StrNe,
-            O::And,
-            O::Or,
-            O::Not,
-            O::BitAnd,
-            O::BitOr,
-            O::BitXor,
-            O::BitNot,
-            O::Shl,
-            O::Shr,
-            O::Concat(92),
-            O::MakeList(93),
-            O::ListAppend,
-            O::ListIndex,
-            O::ListLength,
-            O::StrLen,
-            O::StrIndex,
-            O::ExpandList,
-            O::ExpandMark,
-            O::Call {
-                cmd_id: 94,
-                argc: 95,
-            },
-            O::CallExpand {
-                cmd_id: 96,
-                argc: 97,
-            },
-            O::DynCall { argc: 98 },
-            O::DynCallExpand { argc: 99 },
-            O::CallProc {
-                proc_id: 100,
-                argc: 101,
-            },
-            O::TailCallProc {
-                proc_id: 102,
-                argc: 103,
-            },
-            O::EvalScript,
-            O::EvalExpr,
-            O::CatchStart(104),
-            O::CatchEnd,
-            O::Line(105),
-            O::BeginCmd(106),
-            O::BeginCmdSubMark(107),
-            O::ExprMarkBeginCmd(108),
-            O::BeginCmdPushConst(109, 110),
-            O::SubEndStoreLocalPop(111),
-            O::SubEndStoreVarPop(112),
-            O::SubEndReturn,
-            O::SwapToNextMark,
-            O::NextMarkBeginCmd(113),
-            O::BeginCmdIncrLocalPop(114, 115, -116),
-            O::BeginCmdIncrVarPop(117, 118, -119),
-            O::ForNextIncrLocal(120, 121, -122, 123),
-            O::ForNextIncrVar(124, 125, -126, 127),
-            O::ForeachNextClose(128, 129),
-            O::SlotSetAddSS {
-                set_site: 130,
-                expr_site: 131,
-                a: 132,
-                b: 133,
-                dst: 134,
-            },
-            O::VarSetAddVV {
-                set_site: 135,
-                expr_site: 136,
-                a: 137,
-                b: 138,
-                dst: 139,
-            },
-            O::PushConstSubMark(140),
-            O::SubMarkBeginCmd(141),
-            O::ExprMarkBeginPushConst(142, 143),
-            O::SubSlotImm(144, -145),
-            O::SubSlotSlot(146, 147),
-            O::SubEndDynCall(148),
-            O::SubEndCall {
-                cmd_id: 149,
-                argc: 150,
-            },
-            O::SubEndAdd,
-            O::IncrVarStack(151),
-            O::SubEndIncrVarStack(152),
-            O::IncrLocalStack(153),
-            O::SubEndIncrLocalStack(154),
-            O::BodyMark,
-            O::NextMark,
-            O::SubMark,
-            O::SubEnd,
-            O::ExprMark,
-            O::Nop,
-        ]
+        include_str!("../../data/opcode_classification_census.txt")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut it = line.split_whitespace();
+                let idx = it.next().expect("index").parse().expect("idx");
+                let mut fields = [0u64; 5];
+                for slot in &mut fields {
+                    *slot = it.next().expect("field").parse().expect("field");
+                }
+                assert!(it.next().is_none(), "extra census field");
+                compose(idx, &fields).expect("census op composes")
+            })
+            .collect()
     }
 
     #[test]
     fn classification_golden() {
-        let golden: &[&str] = &[
-            "CLS|0|false|None|PUSH_CONST 7",
-            "CLS|0|false|None|PUSH_CONST_WIDE [70001]",
-            "CLS|0|false|None|PUSH_EMPTY",
-            "CLS|0|false|None|PUSH_INT -5",
-            "CLS|0|false|None|PUSH_FLOAT 1.5",
-            "CLS|0|false|None|PUSH_TRUE",
-            "CLS|0|false|None|PUSH_FALSE",
-            "CLS|0|false|None|POP",
-            "CLS|0|false|None|DUP",
-            "CLS|0|false|None|LOAD_VAR 11",
-            "CLS|0|false|None|STORE_VAR 12",
-            "CLS|0|false|None|STORE_VAR_POP 13",
-            "CLS|0|false|None|LOAD_LOCAL 14",
-            "CLS|0|false|None|STORE_LOCAL 15",
-            "CLS|0|false|None|STORE_LOCAL_POP 16",
-            "CLS|1|false|None|LOAD_ARRAY_ELEM 17",
-            "CLS|2|false|None|STORE_ARRAY_ELEM 18",
-            "CLS|0|false|None|INCR_VAR 19 -20",
-            "CLS|0|false|None|INCR_VAR_POP 21 22",
-            "CLS|0|false|None|INCR_LOCAL 23 -24",
-            "CLS|0|false|None|INCR_LOCAL_POP 25 26",
-            "CLS|2|false|None|APPEND_VAR 27",
-            "CLS|2|false|None|UNSET_VAR 28",
-            "CLS|1|false|None|VAR_EXISTS 29",
-            "CLS|2|false|None|PUSH_FRAME 30",
-            "CLS|2|false|None|POP_FRAME",
-            "CLS|2|false|None|UPVAR level=31 src=32 dst=33",
-            "CLS|2|false|None|GLOBAL 34",
-            "CLS|0|false|None|JUMP 35",
-            "CLS|0|false|None|JUMP_TRUE 36",
-            "CLS|0|false|None|JUMP_FALSE 37",
-            "CLS|0|false|None|LOOP_ENTER cont=38 brk=39",
-            "CLS|0|false|None|LOOP_EXIT",
-            "CLS|2|false|None|FOREACH_START info=40 next=41 end=42",
-            "CLS|2|false|None|FOREACH_NEXT info=43 body=44",
-            "CLS|2|false|None|FOREACH_COLLECT",
-            "CLS|2|false|None|FOREACH_END",
-            "CLS|0|false|None|BREAK",
-            "CLS|0|false|None|CONTINUE",
-            "CLS|0|false|None|RETURN",
-            "CLS|0|false|None|RETURN_CODE 45",
-            "CLS|2|false|None|EXIT 3",
-            "CLS|0|false|None|ADD",
-            "CLS|0|false|None|SUB",
-            "CLS|0|false|None|LAPPEND_L 46",
-            "CLS|2|false|None|LAPPEND_V 47",
-            "CLS|2|false|None|LAPPEND_VV 48 49",
-            "CLS|0|false|None|LAPPEND_SS 50 51",
-            "CLS|0|false|None|BODY_MARK_FRAMED",
-            "CLS|0|false|None|ADD_SS 52 53",
-            "CLS|0|false|None|ADD_SI 54 -55",
-            "CLS|0|false|None|CMP_SS 56 57 cc=2",
-            "CLS|0|false|None|CMP_SI 58 -59 cc=4",
-            "CLS|1|false|None|ADD_VV 60 61",
-            "CLS|1|false|None|ADD_VI 62 -63",
-            "CLS|1|false|None|CMP_VV 64 65 cc=1",
-            "CLS|1|false|None|CMP_VI 66 -67 cc=5",
-            "CLS|0|false|None|CMP_SS_JT 68 69 cc=3 -> 70",
-            "CLS|0|false|None|CMP_SS_JF 71 72 cc=0 -> 73",
-            "CLS|0|false|None|CMP_SI_JT 74 -75 cc=2 -> 76",
-            "CLS|0|false|None|CMP_SI_JF 77 -78 cc=4 -> 79",
-            "CLS|1|false|None|CMP_VV_JT 80 81 cc=1 -> 82",
-            "CLS|1|false|None|CMP_VV_JF 83 84 cc=5 -> 85",
-            "CLS|1|false|None|CMP_VI_JT 86 -87 cc=0 -> 88",
-            "CLS|1|false|None|CMP_VI_JF 89 -90 cc=3 -> 91",
-            "CLS|0|false|None|MUL",
-            "CLS|0|false|None|DIV",
-            "CLS|0|false|None|MOD",
-            "CLS|0|false|None|POW",
-            "CLS|0|false|None|NEG",
-            "CLS|0|false|None|EQ",
-            "CLS|0|false|None|NE",
-            "CLS|0|false|None|LT",
-            "CLS|0|false|None|GT",
-            "CLS|0|false|None|LE",
-            "CLS|0|false|None|GE",
-            "CLS|0|false|None|STR_EQ",
-            "CLS|0|false|None|STR_NE",
-            "CLS|0|false|None|AND",
-            "CLS|0|false|None|OR",
-            "CLS|0|false|None|NOT",
-            "CLS|0|false|None|BIT_AND",
-            "CLS|0|false|None|BIT_OR",
-            "CLS|0|false|None|BIT_XOR",
-            "CLS|0|false|None|BIT_NOT",
-            "CLS|0|false|None|SHL",
-            "CLS|0|false|None|SHR",
-            "CLS|0|false|None|CONCAT 92",
-            "CLS|0|false|None|MAKE_LIST 93",
-            "CLS|0|false|None|LIST_APPEND",
-            "CLS|0|false|None|LIST_INDEX",
-            "CLS|0|false|None|LIST_LENGTH",
-            "CLS|0|false|None|STR_LEN",
-            "CLS|0|false|None|STR_INDEX",
-            "CLS|0|false|None|EXPAND_LIST",
-            "CLS|0|false|None|EXPAND_MARK",
-            "CLS|2|false|None|CALL cmd=94 argc=95",
-            "CLS|2|false|None|CALL_EXPAND cmd=96 argc=97",
-            "CLS|2|false|None|DYNCALL argc=98",
-            "CLS|2|false|None|DYNCALL_EXPAND argc=99",
-            "CLS|2|false|None|CALL_PROC proc=100 argc=101",
-            "CLS|2|false|None|TAIL_CALL_PROC proc=102 argc=103",
-            "CLS|2|false|None|EVAL_SCRIPT",
-            "CLS|1|false|None|EVAL_EXPR",
-            "CLS|2|false|None|CATCH_START 104",
-            "CLS|2|false|None|CATCH_END",
-            "CLS|0|false|None|LINE 105",
-            "CLS|0|true|Some(106)|BEGIN_CMD 106",
-            "CLS|0|false|None|BEGIN_CMD_SUB 107",
-            "CLS|0|true|Some(108)|EXPR_MARK_BEGIN 108",
-            "CLS|0|true|Some(109)|BEGIN_CMD_PUSH_CONST 109 110",
-            "CLS|0|false|None|SUB_END_STORE_L_POP 111",
-            "CLS|2|false|None|SUB_END_STORE_V_POP 112",
-            "CLS|0|false|None|SUB_END_RETURN",
-            "CLS|0|false|None|SWAP_TO_NEXT_MARK",
-            "CLS|0|true|Some(113)|NEXT_MARK_BEGIN_CMD 113",
-            "CLS|0|true|Some(114)|BEGIN_CMD_INCR_L_POP 114 115 -116",
-            "CLS|2|true|Some(117)|BEGIN_CMD_INCR_V_POP 117 118 -119",
-            "CLS|0|true|Some(120)|FOR_NEXT_INCR_L 120 121 -122 -> 123",
-            "CLS|0|true|Some(124)|FOR_NEXT_INCR_V 124 125 -126 -> 127",
-            "CLS|2|false|None|FOREACH_NEXT_CLOSE 128 -> 129",
-            "CLS|0|false|None|SET_SS_ADD 130 131 132 133 -> 134",
-            "CLS|2|false|None|SET_VV_ADD 135 136 137 138 -> 139",
-            "CLS|0|false|None|PUSH_CONST_SUB 140",
-            "CLS|0|true|Some(141)|SUB_MARK_BEGIN 141",
-            "CLS|0|true|Some(142)|EXPR_MARK_BEGIN_PUSH 142 143",
-            "CLS|0|false|None|SUB_SI 144 -145",
-            "CLS|0|false|None|SUB_SS 146 147",
-            "CLS|2|false|None|SUB_END_DYNCALL 148",
-            "CLS|2|false|None|SUB_END_CALL 149 150",
-            "CLS|0|false|None|SUB_END_ADD",
-            "CLS|2|false|None|INCR_V_STACK 151",
-            "CLS|2|false|None|SUB_END_INCR_V_STACK 152",
-            "CLS|0|false|None|INCR_L_STACK 153",
-            "CLS|0|false|None|SUB_END_INCR_L_STACK 154",
-            "CLS|0|false|None|BODY_MARK",
-            "CLS|0|false|None|NEXT_MARK",
-            "CLS|0|false|None|SUB_MARK",
-            "CLS|0|false|None|SUB_END",
-            "CLS|0|false|None|EXPR_MARK",
-            "CLS|0|false|None|NOP",
-        ];
+        let golden: Vec<&str> = include_str!("../../data/opcode_classification_golden.txt")
+            .lines()
+            .collect();
         let census = census();
         assert_eq!(census.len(), golden.len());
-        for (op, want) in census.iter().zip(golden) {
+        for (op, want) in census.iter().zip(golden.iter()) {
             let site = begin_cmd_site(op);
             let got = format!(
                 "CLS|{}|{}|{:?}|{}",
@@ -6639,68 +4279,63 @@ mod classification_golden {
                 site,
                 op
             );
-            assert_eq!(got, *want, "classification drifted for {}", op);
+            assert_eq!(got, *want, "classification drifted for {op}");
         }
     }
 }
 
-/// `ExprFoldError(op, a, b)` — a compile-time constant fold the runtime
-/// refuses, planted by the peephole in place of the failing
-/// `[PushInt/PushFloat, PushInt/PushFloat, ArithOp]` window (C16).  The
-/// shared expr_ops raise the exact runtime error for the window's
-/// constants; the bare message is pre-logged (tclsh's double-log model)
-/// so the expr command frame appends with 9.1's folded-literal keyword
-/// `invoked from within`, and the INNER errorstack entry is the syntax
-/// form — byte-identical to the runtime evaluator's fold path.
-fn op_expr_fold_error(
-    interp: &mut Interp,
-    code: &ByteCode,
-    st: &mut VmState,
-    op: u16,
-    a: u32,
-    b: u32,
-) -> Result<()> {
-    // 操作数从常量池还原：十进制串 = int；`#f<bits>` = 精确 f64 位型
-    // （rtcl-ir 无 tcl 规范浮点渲染器）。串值对 expr_ops 的分类/消息
-    // 与原生值逐字节同形（as_str/as_float/int_rep 同判）。
-    let fold_const_value = |s: &str| -> Value {
-        match s.strip_prefix("#f") {
-            Some(hex) => {
-                let bits = u64::from_str_radix(hex, 16).unwrap_or(0);
-                crate::types::expr_funcs::float_value(f64::from_bits(bits))
+fn_block! {
+    /// `ExprFoldError(op, a, b)` — a compile-time constant fold the runtime
+    /// refuses, planted by the peephole in place of the failing
+    /// `[PushInt/PushFloat, PushInt/PushFloat, ArithOp]` window (C16).  The
+    /// shared expr_ops raise the exact runtime error for the window's
+    /// constants; the bare message is pre-logged (tclsh's double-log model)
+    /// so the expr command frame appends with 9.1's folded-literal keyword
+    /// `invoked from within`, and the INNER errorstack entry is the syntax
+    /// form — byte-identical to the runtime evaluator's fold path.
+    fn op_expr_fold_error(interp: &mut Interp, code: &ByteCode, st: &mut VmState, op: u16, a: u32, b: u32,) -> Result<()> {
+        // 操作数从常量池还原：十进制串 = int；`#f<bits>` = 精确 f64 位型
+        // （rtcl-ir 无 tcl 规范浮点渲染器）。串值对 expr_ops 的分类/消息
+        // 与原生值逐字节同形（as_str/as_float/int_rep 同判）。
+        let fold_const_value = |s: &str| -> Value {
+            match s.strip_prefix("#f") {
+                Some(hex) => {
+                    let bits = u64::from_str_radix(hex, 16).unwrap_or(0);
+                    crate::types::expr_funcs::float_value(f64::from_bits(bits))
+                }
+                None => Value::from_str(s),
             }
-            None => Value::from_str(s),
-        }
-    };
-    let va = fold_const_value(code.get_const(a).unwrap_or(""));
-    let vb = fold_const_value(code.get_const(b).unwrap_or(""));
-    let r = {
-        let op8 = op as u8;
-        match op8 {
-            b'/' => crate::types::expr_ops::numeric_binop(&va, &vb, '/'),
-            b'%' => crate::types::expr_ops::int_mod(&va, &vb),
-            b'P' => crate::types::expr_ops::op_pow(va, vb),
-            b'<' => crate::types::expr_ops::int_shift(&va, &vb, true),
-            b'>' => crate::types::expr_ops::int_shift(&va, &vb, false),
-            b'&' => crate::types::expr_ops::int_bitop(&va, &vb, '&'),
-            b'|' => crate::types::expr_ops::int_bitop(&va, &vb, '|'),
-            b'~' => crate::types::expr_ops::op_bitnot(&va),
-            _ => crate::types::expr_ops::int_bitop(&va, &vb, '^'),
-        }
-    };
-    match r {
-        // The compile-time would-error probe and the runtime disagree
-        // (defensive — should not happen): keep the computed value.
-        Ok(v) => st.stack.push(v),
-        Err(e) => {
-            if interp.error_state.info_is_none() {
-                interp.error_state.set_err_info(Some(e.message_text()));
-                interp.error_state.set_err_fresh(false);
-                interp.error_state.set_err_force_inner(true);
+        };
+        let va = fold_const_value(code.get_const(a).unwrap_or(""));
+        let vb = fold_const_value(code.get_const(b).unwrap_or(""));
+        let r = {
+            let op8 = op as u8;
+            match op8 {
+                b'/' => crate::types::expr_ops::numeric_binop(&va, &vb, '/'),
+                b'%' => crate::types::expr_ops::int_mod(&va, &vb),
+                b'P' => crate::types::expr_ops::op_pow(va, vb),
+                b'<' => crate::types::expr_ops::int_shift(&va, &vb, true),
+                b'>' => crate::types::expr_ops::int_shift(&va, &vb, false),
+                b'&' => crate::types::expr_ops::int_bitop(&va, &vb, '&'),
+                b'|' => crate::types::expr_ops::int_bitop(&va, &vb, '|'),
+                b'~' => crate::types::expr_ops::op_bitnot(&va),
+                _ => crate::types::expr_ops::int_bitop(&va, &vb, '^'),
             }
-            interp.arm_expr_syntax_inner(&e);
-            return Err(e);
+        };
+        match r {
+            // The compile-time would-error probe and the runtime disagree
+            // (defensive — should not happen): keep the computed value.
+            Ok(v) => st.stack.push(v),
+            Err(e) => {
+                if interp.error_state.info_is_none() {
+                    interp.error_state.set_err_info(Some(e.message_text()));
+                    interp.error_state.set_err_fresh(false);
+                    interp.error_state.set_err_force_inner(true);
+                }
+                interp.arm_expr_syntax_inner(&e);
+                return Err(e);
+            }
         }
+        Ok(())
     }
-    Ok(())
 }

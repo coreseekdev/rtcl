@@ -1,0 +1,14 @@
+test_after_sleep	e	after 0	
+test_after_cancel_by_script	p	after 100000 {set x 1}	
+test_after_cancel_by_script	p	after cancel {set x 1}	
+test_after_cancel_by_script	s	after info	
+test_update_idletasks	p	after 0 {set a timer_fired}; after idle {set b idle_fired}	
+test_update_idletasks	s	update idletasks; set b	idle_fired
+test_update_idletasks	X	set a	
+test_vwait_with_after	p	after 0 {set done 1}	
+test_vwait_with_after	s	vwait done; set done	1
+test_after_schedule_and_info	e	set id [after 100000 {set x 1}]; expr {[string match after#* $id] && [string first $id [after info]] >= 0 && [string first {{set x 1}} [after info $id]] >= 0 && [string first timer [after info $id]] >= 0}	1
+test_after_cancel_by_id	e	set id [after 100000 {set x 1}]; after cancel $id; after info	
+test_after_idle	e	set id [after idle {set x 42}]; set ok [expr {[string match after#* $id] && [string first idle [after info $id]] >= 0}]; update; list $ok [set x]	1 42
+test_after_timed_fires_on_update	e	after 0 {set y hello}; after 10; update; set y	hello
+test_after_multiple_events_order	e	set result {}; after 0 {append result a}; after 0 {append result b}; after 0 {append result c}; after 10; update; set result	abc

@@ -1,0 +1,7 @@
+eq	image width u	2
+eq	u get 0 1	0 0 255
+# blank clears to transparent; grayscale data grays.
+run	p blank
+eq	p get 0 0	0 0 0
+eq	p transparency get 0 0	1
+run	p put {{#ff0000 #ffffff}}

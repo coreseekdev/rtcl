@@ -1,0 +1,22 @@
+pid_stdout	e	pid stdout	
+pid_stdin	e	pid stdin	
+pid_nonexistent	x	pid nosuch	
+pid_too_many_args	x	pid a b	
+fconfigure_query_all	c	fconfigure stdout	-blocking
+fconfigure_query_all	c	fconfigure stdout	-buffering
+fconfigure_query_all	c	fconfigure stdout	-buffersize
+fconfigure_query_all	c	fconfigure stdout	-encoding
+fconfigure_query_all	c	fconfigure stdout	-translation
+fconfigure_query_single	e	expr {[lsearch -exact {full line none} [fconfigure stdout -buffering]] >= 0}	1
+fconfigure_set_buffering	e	fconfigure stdout -buffering none; set r [fconfigure stdout -buffering]; fconfigure stdout -buffering line; set r	none
+fconfigure_set_translation	e	fconfigure stdout -translation lf; set r [fconfigure stdout -translation]; set r	lf
+fconfigure_set_encoding	e	fconfigure stdout -encoding utf-8; set r [fconfigure stdout -encoding]; set r	utf-8
+fconfigure_set_blocking	e	fconfigure stdout -blocking 0; set r [fconfigure stdout -blocking]; fconfigure stdout -blocking 1; set r	0
+fconfigure_bad_option	x	fconfigure stdout -nosuchoption	
+fconfigure_bad_channel	x	fconfigure nosuch	
+fconfigure_bad_buffering	x	fconfigure stdout -buffering invalid	
+flush_stdout	e	flush stdout; list	
+open_read_close	e	set f [file tempfile p]; close $f; set w [open $p w]; puts -nonewline $w "hello\nworld\n"; close $w; set r [open $p r]; set a [gets $r]; set b [gets $r]; close $r; file delete $p; list $a $b	hello world
+open_write_close	e	set f [file tempfile p]; close $f; set w [open $p w]; puts $w {written by test}; close $w; set r [open $p r]; set c [read $r]; close $r; file delete $p; expr {[string first "written by test" $c] >= 0}	1
+eof_on_file	e	set f [file tempfile p]; close $f; set w [open $p w]; puts -nonewline $w x; close $w; set r [open $p r]; read $r; set e [eof $r]; close $r; file delete $p; set e	1
+seek_tell	e	set f [file tempfile p]; close $f; set w [open $p w]; puts -nonewline $w abcdef; close $w; set r [open $p r]; seek $r 3; set pos [tell $r]; close $r; file delete $p; set pos	3

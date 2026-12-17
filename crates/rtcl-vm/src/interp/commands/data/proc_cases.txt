@@ -1,0 +1,38 @@
+test_proc_statics_counter	p	proc counter {} {{count 0}} { incr count; return $count }	
+test_proc_statics_counter	s	counter	1
+test_proc_statics_counter	s	counter	2
+test_proc_statics_counter	s	counter	3
+test_proc_statics_multiple	p	proc accum {val} {{sum 0} {n 0}} { incr n; set sum [expr {$sum + $val}]; return "$sum $n" }	
+test_proc_statics_multiple	s	accum 10	10 1
+test_proc_statics_multiple	s	accum 20	30 2
+test_proc_statics_multiple	s	accum 5	35 3
+test_proc_statics_default_empty	p	proc setter {} {x} { if {$x eq {}} { set x hello }; return $x }	
+test_proc_statics_default_empty	s	setter	hello
+test_proc_statics_default_empty	s	setter	hello
+test_proc_statics_persists_across_calls	p	proc tracker {} {{items {}}} { append items x; return $items }	
+test_proc_statics_persists_across_calls	s	tracker	x
+test_proc_statics_persists_across_calls	s	tracker	xx
+test_proc_statics_persists_across_calls	s	tracker	xxx
+test_proc_statics_with_args	p	proc add_to {val} {{total 0}} { set total [expr {$total + $val}]; return $total }	
+test_proc_statics_with_args	s	add_to 5	5
+test_proc_statics_with_args	s	add_to 3	8
+test_proc_statics_with_args	s	add_to 2	10
+test_proc_no_statics_unchanged	p	proc double {x} { expr {$x * 2} }	
+test_proc_no_statics_unchanged	s	double 5	10
+test_info_statics_shows_values	p	proc counter {} {{count 0}} { incr count; return $count }; counter; counter	
+test_info_statics_shows_values	s	info statics counter	count 2
+test_args_variable_roundtrips_quote_and_brace_words	p	proc peek {sub args} { lassign $args path value; list [llength $args] $sub $path $value }	
+test_args_variable_roundtrips_quote_and_brace_words	s	peek set /pods/42 {"name":"pod-42","status":"Running"}	2 set /pods/42 {"name":"pod-42","status":"Running"}
+test_args_variable_roundtrips_quote_and_brace_words	s	proc disp {sub args} { return $args }; disp set /pods/42 {"name":"x","y"}	/pods/42 {"name":"x","y"}
+test_args_variable_roundtrips_quote_and_brace_words	s	set d [list a {"name":"x","y"}]; set d	a {"name":"x","y"}
+test_apply_non_lambda_message	r	apply xx	can't interpret "xx" as a lambda expression
+test_apply_one_element_lambda_message	r	apply {x}	can't interpret "x" as a lambda expression
+test_apply_four_element_lambda_message	r	apply {{a} {set a} ::NN extra} 1	can't interpret "{a} {set a} ::NN extra" as a lambda expression
+test_apply_runs_in_named_namespace	e	namespace eval NN10 {}; apply {{} {namespace current} ::NN10}	::NN10
+test_apply_runs_in_named_namespace	e	namespace eval NN13 {}; apply {{} {namespace current} NN13}	::NN13
+test_apply_ns_resolves_procs_of_that_ns	e	namespace eval NN11 {proc helper {} {return H}}; apply {{} {helper} ::NN11}	H
+test_apply_ns_must_exist	r	apply [list x {set x 1} ::NONEXIST::FOR::SURE] x	namespace "::NONEXIST::FOR::SURE" not found
+test_apply_ns_must_exist	r	apply {{a} {set a} NOPE} 1	namespace "::NOPE" not found
+test_rename_qualified_proc	e	namespace eval nb {proc pp {} {return 1}}; rename nb::pp nb::qq; nb::qq	1
+test_rename_qualified_delete	e	namespace eval nb2 {proc pp {} {return 1}}; rename nb2::pp {}; info procs nb2::*	
+test_rename_missing_message	e	catch {rename nosuch::cmd other} m; set m	can't rename "nosuch::cmd": command doesn't exist

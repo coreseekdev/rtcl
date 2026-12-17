@@ -48,18 +48,10 @@ pub fn decode_backslash_chars_ex(chars: &[char]) -> (char, usize, bool) {
                 )
             }
         }
-        'u' => {
-            let (v, n) = parse_hex_chars(&chars[1..], 4);
+        'u' | 'U' => {
+            let (v, n) = parse_hex_chars(&chars[1..], if c0 == 'u' { 4 } else { 8 });
             if n == 0 {
-                ('u', 1, false)
-            } else {
-                (escape_char(v), 1 + n, false)
-            }
-        }
-        'U' => {
-            let (v, n) = parse_hex_chars(&chars[1..], 8);
-            if n == 0 {
-                ('U', 1, false)
+                (c0, 1, false)
             } else {
                 (escape_char(v), 1 + n, false)
             }
@@ -308,7 +300,12 @@ pub fn derive_quoted_literal_cl(raw_inner: &str, base: u32, outer_cl: Option<&[u
 
 #[cfg(test)]
 mod decode_tests {
-    use super::decode_backslash_chars;
+    use super::super::cursor::Cursor;
+    use super::{
+        decode_backslash_chars, derive_quoted_literal_cl,
+        process_braced_backslash_newline as braced,
+        process_braced_backslash_newline_with_cl as braced_cl,
+    };
 
     fn dec(s: &str) -> (char, usize) {
         let v: Vec<char> = s.chars().collect();
@@ -317,60 +314,50 @@ mod decode_tests {
 
     #[test]
     fn continuation_consumes_unbounded_whitespace() {
-        use super::super::cursor::Cursor;
         let mut cur = Cursor::new("\\\n            b");
-        assert_eq!(super::backslash_subst(&mut cur), ' ');
-        assert_eq!(cur.rest(), "b");
+        assert_eq!((super::backslash_subst(&mut cur), cur.rest()), (' ', "b"));
     }
 
     #[test]
     fn tclparsebackslash_table() {
-        // 简单转义
-        assert_eq!(dec("n"), ('\n', 1));
-        assert_eq!(dec("t"), ('\t', 1));
-        assert_eq!(dec("\\"), ('\\', 1));
-        // \x 恰两位（tclParse.c）：\xC3B 留下 B
-        assert_eq!(dec("x41"), ('A', 3));
-        assert_eq!(dec("xC3B"), ('\u{C3}', 3));
-        assert_eq!(dec("x"), ('x', 1));
-        // \u 至多 4 位；\U 至多 8 位（>0x10FFF 停止）
-        assert_eq!(dec("u00FC"), ('\u{FC}', 5));
-        assert_eq!(dec("u"), ('u', 1));
-        assert_eq!(dec("U0001E950"), ('\u{1E950}', 9));
-        assert_eq!(dec("UFFFFFFFF"), ('\u{FFFFF}', 6)); // 累计 >0x10FFF 停，余 FFF
-        assert_eq!(dec("U00110000"), ('\u{11000}', 8)); // 累计 >0x10FFF 停，余 "0"
-                                                        // 八进制：越 0xFF 即停（\777 → \77='?' + '7'；\400 → \40=' ' + '0'）
-        assert_eq!(dec("777"), ('?', 2));
-        assert_eq!(dec("400"), (' ', 2));
-        assert_eq!(dec("101"), ('A', 3));
-        // 续行（原始串规则：只认 \n）+ 吞空白
-        assert_eq!(dec("\n   b"), (' ', 4));
-        // 原始 CR 不是续行（TclParseBackslash 原样输入）
-        assert_eq!(dec("\r\n   b"), ('\r', 1));
-        // 未知转义 = 字面字符
-        assert_eq!(dec("q"), ('q', 1));
-        // 反斜杠 + EOF
-        assert_eq!(dec(""), ('\\', 0));
+        for (input, want) in [
+            ("n", ('\n', 1)),
+            ("t", ('\t', 1)),
+            ("\\", ('\\', 1)),
+            ("x41", ('A', 3)),
+            ("xC3B", ('\u{C3}', 3)),
+            ("x", ('x', 1)),
+            ("u00FC", ('\u{FC}', 5)),
+            ("u", ('u', 1)),
+            ("U0001E950", ('\u{1E950}', 9)),
+            ("UFFFFFFFF", ('\u{FFFFF}', 6)),
+            ("U00110000", ('\u{11000}', 8)),
+            ("777", ('?', 2)),
+            ("400", (' ', 2)),
+            ("101", ('A', 3)),
+            ("\n   b", (' ', 4)),
+            ("\r\n   b", ('\r', 1)),
+            ("q", ('q', 1)),
+            ("", ('\\', 0)),
+        ] {
+            assert_eq!(dec(input), want, "{input:?}");
+        }
     }
 
     #[test]
     fn cook_engine_single_source() {
-        // Braced: continuation collapse; other escapes literal; CRLF plain kept.
-        assert_eq!(super::process_braced_backslash_newline("a\\\n   b"), "a b");
-        assert_eq!(super::process_braced_backslash_newline("a\\\r\n\tb"), "a b");
-        assert_eq!(super::process_braced_backslash_newline("a\\nb"), "a\\nb");
-        assert_eq!(super::process_braced_backslash_newline("a\r\nb"), "a\r\nb");
-        // CL positions: after the cooked space.
-        let (s, cl) = super::process_braced_backslash_newline_with_cl("a\\\n b", 0, None);
-        assert_eq!(s, "a b");
-        assert_eq!(cl, vec![2]);
-        // Quoted: same continuation; canonically decoded escapes contribute
-        // cooked UTF-8 width; literal CRLF normalizes to LF.
-        assert_eq!(super::derive_quoted_literal_cl("a\\\n b", 0, None), vec![2]);
-        assert!(super::derive_quoted_literal_cl("a\\xC3b", 0, None).is_empty());
-        assert!(super::derive_quoted_literal_cl("a\r\nb", 0, None).is_empty());
-        // Outer CL mapping into the baked span.
-        let (_, cl) = super::process_braced_backslash_newline_with_cl("ab", 10, Some(&[11, 99]));
-        assert_eq!(cl, vec![1]);
+        for (src, want) in [
+            ("a\\\n   b", "a b"),
+            ("a\\\r\n\tb", "a b"),
+            ("a\\nb", "a\\nb"),
+            ("a\r\nb", "a\r\nb"),
+        ] {
+            assert_eq!(braced(src), want, "{src:?}");
+        }
+        assert_eq!(braced_cl("a\\\n b", 0, None), ("a b".into(), vec![2]));
+        assert_eq!(derive_quoted_literal_cl("a\\\n b", 0, None), vec![2]);
+        assert!(derive_quoted_literal_cl("a\\xC3b", 0, None).is_empty());
+        assert!(derive_quoted_literal_cl("a\r\nb", 0, None).is_empty());
+        assert_eq!(braced_cl("ab", 10, Some(&[11, 99])).1, vec![1]);
     }
 }

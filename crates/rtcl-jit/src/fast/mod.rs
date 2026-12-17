@@ -95,10 +95,6 @@ pub(crate) fn set_fast_in_call(v: bool) {
     FAST_IN_CALL.with(|f| f.set(v))
 }
 
-pub(crate) use wasmi::fast_try;
-#[cfg(feature = "jit-native")]
-pub(crate) use wt::fast_try_wt;
-
 /// 顶层单元的 fast 执行（C4）：引擎分派 + JitRun 映射。None → classic
 /// 回落（fast 初始化失败/引擎不可用）。
 #[cfg(feature = "jit-native")]

@@ -1,0 +1,135 @@
+default_match_0	match	0	617c6162	6162	302c32
+default_match_1	match	0	61627c61	6162	302c32
+default_match_2	match	0	612b	616161	302c33
+default_match_3	match	0	613f	616161	302c31
+default_match_4	match	0	617b322c337d	61616161	302c33
+default_match_5	match	0	28617c6162292b	61626162	302c34
+default_match_6	match	0	28617c61622928637c62636429	61626364	302c34
+default_match_7	match	0	612b3f	616161	302c31
+default_match_8	match	0	28612b3f2928612a29	616161	302c31
+default_match_9	match	0	28612a3f2928612a29	616161	302c30
+default_match_10	match	0	28612b2928612a3f29	616161	302c33
+default_match_11	match	0	28612b3f2928612b29	616161	302c32
+default_match_12	match	0	28612b3f2928612a2962	61616162	302c34
+default_match_13	match	0	5e612b	626161	2d
+default_match_14	match	0	5e612b	616161	302c33
+default_match_15	match	0	612b24	626161	312c33
+default_match_16	match	0	5c41612b	616161	302c33
+default_match_17	match	0	5c415c732a5b5e625d2a62	6162	302c32
+default_match_18	match	0	612b5c5a	626161	312c33
+default_match_19	match	0	5c795c772b	20626161	312c34
+default_match_20	match	0	5b612d635d2b	7861626378	312c34
+default_match_21	match	0	5b5e615d2b	61616162	332c34
+default_match_22	match	0	5b5b3a616c7068613a5d5d2b	3132616233	322c34
+default_match_23	match	0	5c642b	6162313233	322c35
+default_match_24	match	0	5c772b	20615f3120	312c34
+default_match_25	match	0	5c732b	61622009	322c34
+default_match_26	match	0	5c7530303431	41	302c31
+default_match_27	match	0	5c783431	41	302c31
+default_match_28	match	0	5c33313631353733313438	c38e31353733313438	302c38
+default_match_29	match	0	5b5c3130315d	41	302c31
+shorter_0	shorter	0	28612b3f2928612a29		31
+shorter_1	shorter	0	28612b2928612a3f29		30
+shorter_2	shorter	0	612b3f		31
+shorter_3	shorter	0	28612a3f2928612a29		31
+parse_err_0	err	0	2a		5245475f424144525054
+parse_err_1	err	0	612a2a		5245475f424144525054
+parse_err_2	err	0	28		5245475f45504152454e
+parse_err_3	err	0	5b61		5245475f45425241434b
+parse_err_4	err	0	5c71		5245475f45455343415045
+parse_err_5	err	0	617b322c317d		5245475f4241444252
+parse_err_6	err	0	617b3235367d		5245475f4241444252
+parse_err_7	err	0	283f7a29		5245475f4241444f5054
+parse_err_8	err	0	5c31		5245475f45535542524547
+parse_err_9	err	0	5b5c315d		5245475f45455343415045
+parse_err_10	err	0	283f3c3d612962		5245475f424144525054
+parse_err_11	err	0	2a2a2a3f		5245475f424144504154
+parse_err_12	err	0	2a2a2a78		5245475f424144525054
+parse_ok_0	parse	0			
+parse_ok_1	parse	0	61		
+parse_ok_2	parse	0	617c		
+parse_ok_3	parse	0	7c61		
+parse_ok_4	parse	0	617c7c62		
+parse_ok_5	parse	0	2829		
+parse_ok_6	parse	0	283f3a6129		
+parse_ok_7	parse	0	283f3d6129		
+parse_ok_8	parse	0	617b322c7d		
+parse_ok_9	parse	0	617b2c327d		
+parse_ok_10	parse	0	2a2a2a3d		
+parse_ok_11	parse	0	2a2a2a3a61		
+parse_ok_12	parse	0	283f692961		
+parse_ok_13	parse	0	283f78292061202320630a2062		
+parse_ok_14	parse	0	5c51		
+bre_0	bre	0	617c62	617c62	302c33
+bre_1	bre	0	617c62	61	2d
+bre_2	bre	0	615c2b	616161	2d
+bre_3	bre	0	615c7b322c335c7d	61616161	302c33
+bre_4	bre	0	615c7b2c325c7d	6161	302c32
+bre_5	bre	0	5c28615c295c31	6161	302c32
+bre_6	bre	0	615e62	615e62	302c33
+bre_7	bre	0	2461	2461	302c32
+bre_8	bre	0	5c285e615c29	61	302c31
+bre_9	bre	0	2a612a	2a6161	302c33
+bre_10	bre	0	5c64	64	302c31
+bre_11	bre	0	5c5b	5b	302c31
+bre_12	bre	0	5b5c6e5d	5c	302c31
+bre_err_0	bre_err	0	615c7b32		5245475f454252414345
+bre_err_1	bre_err	0	615c7b322c315c7d		5245475f4241444252
+bre_err_2	bre_err	0	5c3130		5245475f45535542524547
+ere_0	ere_auto	0	5c64	64	302c31
+ere_1	ere_auto	0	2861295c31	6131	302c32
+ere_2	ere_auto	0	5c7b	7b	302c31
+ere_3	ere_auto	0	5b5c6e5d	5c	302c31
+ere_4	ere_auto	0	283f6529617c62	61	302c31
+ere_5	ere_auto	0	283f6229283f692961	61	2d
+anchored_0	anchored	1	5c79	6162	312c31
+anchored_1	anchored	1	5c6d	6162	312c31
+anchored_2	anchored	1	5c4d	6162	322c32
+anchored_3	anchored	1	5c59	6162	2d
+anchored_4	anchored	1	5e	0a61	312c31
+anchored_5	anchored	1	5e	6261	2d
+anchored_6	anchored	1	5c41	6261	312c31
+req_lit_0	req_literal	0	5b612d7a5d2a616263		616263
+req_lit_1	req_literal	0	612e2a6263		6263
+req_lit_2	req_literal	0	283f3a61626329		616263
+req_lit_3	req_literal	0	2861627c616329		2d
+req_char_0	req_char	0	7a3f		2d
+req_char_1	req_char	0	28617c6229		2d
+req_char_2	req_char	0	2861627c616329		61
+collate_err_0	err	0	5b5b3d61623d5d5d		5245475f45434f4c4c415445
+collate_err_1	err	0	5b5b2e61622e5d5d		5245475f45434f4c4c415445
+collate_ok_0	ok	0	5b5b3d613d5d5d		
+collate_ok_1	ok	0	5b5b3dc3a93d5d5d		
+collate_ok_2	ok	0	5b5b2e5d2e5d5d		
+icase_abc	icase_match	0	616263	7841424379	31
+newline_off	newline_match	0	612e62	610a62	30
+newline_on	default_is	0	612e62	610a62	31
+bre_plus_err	ere_iserr	0	612b3f		31
+ere_bad_0	err	0	283f6529283f692961		5245475f424144525054
+ere_bad_1	err	0	283f6529283f3a6129		5245475f424144525054
+ere_bad_2	err	0	283f6529283f3d6129		5245475f424144525054
+nlstop_W	nlstop_match	0	5c57	0a	30
+default_W	default_is	0	5c57	0a	31
+bre_class_ok	bre_ok	0	5b5c575d		31
+icase_A02_is	default_is	0	283f6929417b302c327d	616161	31
+icase_utf8	default_is	0	283f6929c3a9	c389	31
+lookahead_0	default_is	0	283f3d285e297b312c327d29		31
+lookahead_1	default_is	0	283f21285e297b302c327d283f3a5b5b3a73706163653a5d5d7b327d7c5c6e2929		31
+impossible_a_Y	impossible	1	61245c59		31
+req_char_z	req_char	0	5b612d7a5d2a7a		7a
+req_z_abc	default_is	0	5b612d7a5d2a7a	616263	30
+req_z_abz	default_is	0	5b612d7a5d2a7a	61627a	31
+icase_z	icase_match	0	7a	5a	31
+oct1010_A00	default_is	0	5c313031307b327d	413030	31
+oct1010_A0A0	default_is	0	5c313031307b327d	41304130	30
+oct1010_optional	default_is	0	5c313031307b302c327d3f5e	41315f20	30
+shorter_complex	shorter	0	283f215b5e61625d7b327d7c24295b5e61625d2a3f		31
+impossible_true_0	impossible	1	5c4d613f5c6d		31
+impossible_true_1	impossible	1	5c59612a3f5e5c6d		31
+impossible_true_2	impossible	1	5c6d5b2d615d5c6d		31
+impossible_true_3	impossible	1	5c6d5b612d5d5c6d612b3f5c4d		31
+impossible_false_0	impossible	0	5c4d		30
+impossible_false_1	impossible	0	5c6d		30
+impossible_false_2	impossible	0	5c4d24		30
+impossible_false_3	impossible	0	61245c79		30
+impossible_false_4	impossible	0	2861295c31		30

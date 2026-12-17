@@ -1,0 +1,17 @@
+$x > 0 && $y < 10
+$x || $y
+1
+$x
+[expr 1+1]
+"hello world"
+abs($x)
+$x ? 1 : 0
+true
+false
+01 eq 1
+01eq1
+$x eq 02
+017 + $x
+-017 + $x
+08 + 2
+$i >= 0 || $i < $n

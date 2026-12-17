@@ -1,0 +1,16 @@
+$x > 0	LOAD_VAR	PUSH_INT 0	GT
+$i < 10	LOAD_VAR	PUSH_INT 10	LT
+$x == 1	EQ
+!$done	LOAD_VAR	NOT
+$x + 1	ADD
+$x eq $y	STR_EQ
+2 > 3	PUSH_INT 2	PUSH_INT 3	GT
+($x + 1) * 2	ADD	MUL
+$x == 0xFF	PUSH_INT 255
+${count} > 0	LOAD_VAR	GT
+0 + $x	PUSH_INT 0
+$x ** 2	POW
+$x & 0xFF	BIT_AND
+$i >= 0	GE
+$x > 1.5	PUSH_FLOAT	GT
+$x + 2.5	PUSH_FLOAT	ADD

@@ -1,0 +1,2 @@
+eq	.s get	0
+run	.s set 9

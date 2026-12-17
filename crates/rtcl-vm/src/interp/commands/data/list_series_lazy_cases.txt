@@ -1,0 +1,9 @@
+set s [lseq 0 18 2]; lrange $s 0 end|0 2 4 6 8 10 12 14 16 18
+lrange $s 2 4|4 6 8
+lreverse $s|18 16 14 12 10 8 6 4 2 0
+lsearch $s 6|3
+set rest [lassign $s a b]; list $a $b $rest|0 2 {4 6 8 10 12 14 16 18}
+set b [lseq 0 99999]; lrange $b 0 3|0 1 2 3
+llength [lrange $b 0 end]|100000
+lindex [lrange $b 0 end] 99999|99999
+list [lindex [lreverse $b] 0] [llength [lreverse $b]]|99999 100000

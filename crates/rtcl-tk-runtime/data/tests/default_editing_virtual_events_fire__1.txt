@@ -1,0 +1,2 @@
+eq	event info <<Copy>>	<Control-Key-c> <Key-F16> <Control-Lock-Key-C> <Meta-Key-w> <Lock-Meta-Key-W> <Control-Key-Insert>
+run	bind .t <<Copy>> {set ::c 1}; bind .t <<Paste>> {set ::p 1}

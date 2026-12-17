@@ -100,13 +100,7 @@ impl RtclHandle {
     pub fn jit_compile_fn(&mut self, proc_name: &str) -> Result<JsValue, JsValue> {
         let sum = rtcl_jit::wasm_host::compile_fn_in_interp(&mut self.interp, proc_name)
             .map_err(|e| JsValue::from_str(&e))?;
-        Ok(JsValue::from_str(&format!(
-            "unit fn name {} bytes {} entries {} slot {}",
-            sum.name,
-            sum.bytes,
-            sum.compiled_entries,
-            sum.slot.map(|s| s as i64).unwrap_or(-1),
-        )))
+        Ok(JsValue::from_str(&rtcl_jit::wasm_host::summary_line(&sum)))
     }
 
     /// Compile all eligible procs in a Tcl namespace into **one** independent
@@ -114,14 +108,7 @@ impl RtclHandle {
     pub fn jit_compile_module(&mut self, namespace: &str) -> Result<JsValue, JsValue> {
         let sum = rtcl_jit::wasm_host::compile_module_in_interp(&mut self.interp, namespace)
             .map_err(|e| JsValue::from_str(&e))?;
-        Ok(JsValue::from_str(&format!(
-            "unit module name {} bytes {} entries {} skipped {} slot {}",
-            sum.name,
-            sum.bytes,
-            sum.compiled_entries,
-            sum.skipped_entries,
-            sum.slot.map(|s| s as i64).unwrap_or(-1),
-        )))
+        Ok(JsValue::from_str(&rtcl_jit::wasm_host::summary_line(&sum)))
     }
 
     /// Compile a full Tcl application script (`app`: top-level + procs) into
@@ -141,15 +128,10 @@ impl RtclHandle {
 
     /// Set JIT routing mode: `"auto"`, `"interp"`, or `"wasm"`.
     pub fn jit_set_mode(&mut self, mode: &str) -> Result<(), JsValue> {
-        let m = match mode {
-            "auto" => rtcl_jit::cost::JitMode::Auto,
-            "interp" => rtcl_jit::cost::JitMode::ForceInterpret,
-            "wasm" => rtcl_jit::cost::JitMode::ForceWasm,
-            other => {
-                return Err(JsValue::from_str(&format!(
-                    "unknown jit mode '{other}': expected auto|interp|wasm"
-                )));
-            }
+        let Some(m) = rtcl_jit::wasm_host::parse_mode_name(mode) else {
+            return Err(JsValue::from_str(&format!(
+                "unknown jit mode '{mode}': expected auto|interp|wasm"
+            )));
         };
         rtcl_jit::wasm_host::set_mode(m);
         Ok(())
@@ -157,34 +139,8 @@ impl RtclHandle {
 
     /// Return current JIT runtime stats as a Tcl-dict-formatted string.
     pub fn jit_stats(&self) -> JsValue {
-        let st = rtcl_jit::wasm_host::stats();
-        let mode_s = match st.mode {
-            rtcl_jit::cost::JitMode::Auto => "auto",
-            rtcl_jit::cost::JitMode::ForceInterpret => "interp",
-            rtcl_jit::cost::JitMode::ForceWasm => "wasm",
-        };
-        JsValue::from_str(&format!(
-            "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
-             compiled_apps {} compile_failures {} active_slots {} evictions {} \
-             wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
-            if (st.caps & rtcl_jit::wasm_host::CAP_AVAILABLE) != 0 {
-                1
-            } else {
-                0
-            },
-            st.caps,
-            mode_s,
-            st.compiled_fns,
-            st.compiled_modules,
-            st.compiled_apps,
-            st.compile_failures,
-            st.active_slots,
-            st.evictions,
-            st.wasm_calls,
-            st.interp_calls,
-            st.demotions,
-            st.total_bytes,
-            st.stdlib_procs,
+        JsValue::from_str(&rtcl_jit::wasm_host::stats_line(
+            &rtcl_jit::wasm_host::stats(),
         ))
     }
 }

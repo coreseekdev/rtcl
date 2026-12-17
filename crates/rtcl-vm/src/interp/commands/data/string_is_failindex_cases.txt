@@ -1,0 +1,4 @@
+unset -nocomplain ix; string is alpha -failindex ix ab1|0
+set ix|2
+unset -nocomplain ix; string is digit -failindex ix 123|1
+info exists ix|0

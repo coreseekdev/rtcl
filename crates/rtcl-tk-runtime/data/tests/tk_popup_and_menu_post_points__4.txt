@@ -1,0 +1,2 @@
+# Bare post drops the menubar cascade and supersedes the point.
+run	.m post

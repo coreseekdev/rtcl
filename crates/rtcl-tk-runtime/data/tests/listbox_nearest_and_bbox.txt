@@ -1,0 +1,11 @@
+run	listbox .l -height 3 -width 20; .l insert end a b c d e
+eq	.l nearest 0	0
+eq	.l nearest 40	2
+eq	.l bbox 1	0 18 20 18
+eq	.l bbox 4	
+run	.l see 4
+eq	.l nearest 0	2
+eq	.l bbox 4	0 36 20 18
+eq	.l nearest 1000	4
+eq	.l bbox 0	
+eq	listbox .e; .e nearest 5	

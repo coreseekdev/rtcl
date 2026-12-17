@@ -1,0 +1,2 @@
+eq	.v get	b
+run	.v set c

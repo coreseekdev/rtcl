@@ -1,0 +1,2 @@
+eq	set ::hit	none
+eq	set ::double	0

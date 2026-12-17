@@ -1,0 +1,43 @@
+basic_match	e	regexp {hello} {hello world}	1
+basic_no_match	e	regexp {bye} {hello world}	0
+capture	e	regexp {(\\d+)} {abc123def} match num; list $match $num	123 123
+nocase	e	regexp -nocase {HELLO} {hello world}	1
+all_count	e	regexp -all {\\d} {a1b2c3}	3
+all_with_vars	e	regexp -all {(\\d)} {a1b2c3} match digit; set digit	3
+inline	e	regexp -inline {(\\d+)} {abc123def}	123 123
+inline_all	c	regexp -all -inline {\\d} {a1b2c3}	1
+inline_all	c	regexp -all -inline {\\d} {a1b2c3}	2
+inline_all	c	regexp -all -inline {\\d} {a1b2c3}	3
+indices	e	regexp -indices {(\\d+)} {abc123def} match num; set match	3 5
+indices_no_match	e	regexp -indices {(x)} {abc} m n; info exists n	0
+indices_inline	e	regexp -indices -inline {(\\d+)} {abc123def}	{3 5} {3 5}
+start	e	regexp -start 2 {a} {xaax}	1
+start_skip_first	e	regexp -start 2 -indices {a} {a1a2} m; set m	2 2
+expanded	e	regexp -expanded { a  b } {ab}	1
+line_multiline	e	regexp -line {^world} {hello\nworld}	1
+regsub_basic	e	regsub {world} {hello world} {Tcl}	hello Tcl
+regsub_with_var	e	regsub {o} {hello world} {0} result	1
+regsub_with_var	e	regsub {o} {hello world} {0} result; set result	hell0 world
+regsub_all	e	regsub -all {o} {hello world} {0}	hell0 w0rld
+regsub_nocase	e	regsub -nocase {HELLO} {hello world} {bye}	bye world
+regsub_start	e	regsub -start 2 {a} {aaa} {b}	aab
+regsub_expanded	e	regsub -expanded { a } {bab} {c}	bcb
+regsub_expanded_pattern	e	regsub -expanded { x } {axb} {X}	aXb
+regsub_command_callback	e	proc double {x} {expr {$x * 2}}; regsub -command {\\d+} {a12b34} double	a24b34
+regsub_backreference	e	regsub {(\\w+)} {hello} {<\\1>}	<hello>
+regsub_ampersand	e	regsub {\\w+} {hello} {[&]}	[hello]
+regexp_bad_switch	x	regexp -badswitch {a} {a}	
+regsub_bad_switch	x	regsub -badswitch {a} {a} {b}	
+regexp_inline_with_vars_error	x	regexp -inline {a} {abc} m	
+regexp_missing_start_arg	x	regexp -start {a} {abc}	
+regexp_end_of_switches	e	regexp -- {-test} {this-test works}	1
+regexp_all_inline_indices	c	regexp -all -inline -indices {\\d+} {a12b345c}	1 2
+regexp_all_inline_indices	c	regexp -all -inline -indices {\\d+} {a12b345c}	4 6
+regexp_no_match	e	regexp {zzzz} {abc} m; info exists m	0
+regsub_all_with_var	e	regsub -all {o} {foo oof} {0} result	4
+regsub_all_with_var	e	regsub -all {o} {foo oof} {0} result; set result	f00 00f
+regsub_start_all	e	regsub -all -start 2 {a} {aaaa} {x}	aaxx
+regsub_command_all_captures	m	regsub -all -command {[a-z]} {abc} up	invalid command name
+regsub_no_match	e	regsub {zzz} {hello} {xxx}	hello
+regsub_line	e	regsub -all -line {^x} {x1\nx2\nx3} {y}	y1\ny2\ny3
+regexp_no_match	e	regexp {zzzz} {abc} m	0

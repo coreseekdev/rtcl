@@ -1,0 +1,1 @@
+run	proc selText {offset maxChars} {string range "hello there" $offset [expr {$offset + $maxChars - 1}]}

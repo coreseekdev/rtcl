@@ -1,0 +1,1 @@
+run	toplevel .d; wm title .d T; label .d.l -text L; pack .d.l

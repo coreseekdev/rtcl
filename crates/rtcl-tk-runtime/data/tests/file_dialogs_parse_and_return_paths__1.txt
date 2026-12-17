@@ -1,0 +1,1 @@
+eq	tk_getOpenFile -title T -initialdir /tmp -initialfile a.txt                 -filetypes {{Text {.txt .md}} {All *}}	/tmp/a.txt

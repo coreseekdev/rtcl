@@ -1,0 +1,1 @@
+run	listbox .l -height 3; .l insert end a b c; set ::log {};\n             bind .l <<ListboxSelect>> {lappend ::log lb}; set ::log {}

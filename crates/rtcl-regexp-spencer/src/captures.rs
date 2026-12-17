@@ -213,15 +213,7 @@ impl<'a> Dissect<'a> {
     }
 
     fn char_eq(&self, a: char, b: char) -> bool {
-        if a == b {
-            return true;
-        }
-        if !self.prog.icase {
-            return false;
-        }
-        let lo = b.to_lowercase().next();
-        let up = b.to_uppercase().next();
-        a == lo.unwrap_or(b) || a == up.unwrap_or(b)
+        super::char_eq(self.prog.icase, a, b)
     }
 
     fn concat(
@@ -407,23 +399,7 @@ impl<'a> Dissect<'a> {
 
     /// Spencer `zaptreesubs`：清除子树内所有捕获（每次迭代前）。
     fn zap(&self, n: &Node, caps: &mut Vec<Option<(usize, usize)>>) {
-        match &n.kind {
-            NodeKind::Capture { subno, node } => {
-                if *subno < caps.len() {
-                    caps[*subno] = None;
-                }
-                self.zap(node, caps);
-            }
-            NodeKind::Concat(v) | NodeKind::Alt(v) => {
-                for x in v {
-                    self.zap(x, caps);
-                }
-            }
-            NodeKind::Repeat { node, .. } => self.zap(node, caps),
-            NodeKind::NoRecord(node) => self.zap(node, caps),
-            NodeKind::Look { node, .. } => self.zap(node, caps),
-            _ => {}
-        }
+        super::zap_captures(n, caps);
     }
 
     fn backref(

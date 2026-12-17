@@ -1,0 +1,3 @@
+eq	.tv selection	a
+# A user class binding for the same key replaces the default move.
+run	bind Listbox <Key-Down> {set ::nav blocked}; set ::nav {}

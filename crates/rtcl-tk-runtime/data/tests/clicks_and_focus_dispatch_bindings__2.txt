@@ -1,0 +1,6 @@
+eq	set ::log	tv
+eq	.tv selection	b
+run	button .b; entry .e; set ::log {};\n             bind .b <FocusOut> {lappend ::log out};\n             bind .e <FocusIn> {lappend ::log in}
+run	focus .b; focus .e
+eq	set ::log	out in
+eq	focus	.e

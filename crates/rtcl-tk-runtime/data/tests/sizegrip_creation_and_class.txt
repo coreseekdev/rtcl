@@ -1,0 +1,6 @@
+eq	ttk::sizegrip .sg	.sg
+eq	winfo class .sg	TSizegrip
+eq	.sg cget -takefocus	
+eq	sizegrip .plain; winfo class .plain	TSizegrip
+eq	winfo width .sg	14
+eq	winfo height .sg	14

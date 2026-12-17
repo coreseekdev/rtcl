@@ -1,0 +1,53 @@
+global_command_precedes_namespace_path	e	proc p {} { return globalp }\nnamespace eval z { proc p {} { return pathp } }\nnamespace path ::z\np	globalp
+global_command_precedes_namespace_path	e	namespace eval z { proc q {} { return pathq } }\nnamespace path ::z\nq	pathq
+ns_upvar_frame_degrades_slot	e	proc p1 {} {\nnamespace eval c9 {}\nnamespace upvar c9 x y\nset y 5\nset y\n}\nlist [p1] [namespace eval c9 {set x}]	5 5
+ns_upvar_frame_degrades_slot	e	namespace eval cA {variable w 7}\nproc p2 {} { namespace upvar ::cA w ww ; set ww 8 ; set ww }\nlist [p2] [set ::cA::w]	8 8
+test_ns_variable_readable_as_qualified_global	e	namespace eval n { variable v 5 }; set ::n::v	5
+test_ns_variable_readable_from_ns_scope	e	namespace eval n { variable v 5 }; namespace eval n { set ::n::v }	5
+test_ns_delete_removes_ns_variables	e	namespace eval n { variable w 6 }; namespace delete n; info exists ::n::w	0
+test_ns_which_finds_ns_variable	e	namespace eval m { variable v 7 }; namespace which -variable ::m::v	::m::v
+test_ns_which_finds_declared_but_unset_variable	e	namespace eval n { variable martha; namespace which -variable martha }	::n::martha
+test_proc_runs_in_definition_namespace	e	namespace eval foo {proc p {} {namespace current}}; foo::p	::foo
+test_proc_cannot_read_global_without_declaration	m	set x 40; proc p {} {return $x}; p	can't read "x"
+test_proc_cannot_read_ns_variable_without_declaration	m	namespace eval foo {variable v 5}; proc foo::p {} {return $v}; foo::p	can't read "v"
+test_proc_variable_declaration_links_ns_var	e	namespace eval foo {variable v 5}; proc foo::p {} {variable v; return $v}; foo::p	5
+test_qualified_proc_callable_unqualified	e	namespace eval foo {proc p {} {return 42}}; foo::p	42
+test_proc_at_global_sees_definition_ns_qualified	e	namespace eval test_ns_basic {}; proc test_ns_basic::cmd {} {namespace current}; test_ns_basic::cmd	::test_ns_basic
+test_ns_children_parent_inscope_require_existing	r	namespace children xyzzy	namespace "xyzzy" not found in "::"
+test_ns_children_parent_inscope_require_existing	r	namespace parent xyzzy	namespace "xyzzy" not found in "::"
+test_ns_children_parent_inscope_require_existing	r	namespace inscope xyzzy {set a 1}	namespace "xyzzy" not found in "::"
+test_ns_children_parent_inscope_require_existing	r	namespace children ::xyzzy	namespace "::xyzzy" not found
+test_ns_code_builds_inscope_list	e	namespace code xyzzy::sub	::namespace inscope :: xyzzy::sub
+test_ns_code_builds_inscope_list	e	namespace code {a b c}	::namespace inscope :: {a b c}
+test_colon_run_collapse	e	namespace eval :::m1::: {namespace current}	::m1
+test_colon_run_collapse	e	namespace eval :::tnsB::::foo {namespace current}	::tnsB::foo
+test_colon_run_collapse	e	namespace eval m1 {}; namespace exists :::m1:::	1
+test_colon_run_collapse	r	namespace eval q {variable w:::x 9}	can't define "w:::x": parent namespace doesn't exist
+test_colon_run_collapse	e	namespace tail a::::b	b
+test_colon_run_collapse	e	namespace qualifiers a::::b	a
+test_colon_run_collapse	e	namespace qualifiers :::x::y:::	:::x::y
+test_colon_run_collapse	e	namespace tail :::x::y:::	
+test_colon_run_collapse	e	namespace qualifiers ::	
+test_import_alias_dispatches_to_origin_body	e	namespace eval e1 { namespace export c1; proc c1 {} {namespace current} }\nnamespace eval e2 { namespace import ::e1::c1 }\nlist [e2::c1] [namespace origin e2::c1] [info commands ::e2::*]	::e1 ::e1::c1 ::e2::c1
+test_import_sees_redefined_origin	e	namespace eval e1 { namespace export cmd; proc cmd {} {return old} }\nnamespace eval e2 { namespace import ::e1::cmd }\nproc e1::cmd {} {return new}\ne2::cmd	new
+test_import_errors	r	namespace import {}	empty import pattern
+test_import_errors	r	namespace import fred::x	unknown namespace in import pattern "fred::x"
+test_import_errors	r	namespace eval t {namespace import ::t::puts}	import pattern "::t::puts" tries to import from namespace "t" into itself
+test_import_errors	e	namespace eval s1 {proc c2 {} {}}; namespace eval s2 {namespace import ::s1::c2}; info commands ::s2::*	
+test_forget_removes_matching_imports	e	namespace eval e1 {namespace export c*; proc c1 {} {}; proc c2 {} {}}\nnamespace eval e2 {namespace import ::e1::c*; namespace forget ::e1::c1}\ninfo commands ::e2::*	::e2::c2
+test_import_conflict	r	namespace eval e1 {namespace export c1; proc c1 {} {}}; namespace eval e2 {proc c1 {} {}}; namespace eval e2 {namespace import ::e1::c1}	can't import command "c1": already exists
+test_parent_of_global_is_empty	e	namespace parent	
+test_parent_of_global_is_empty	e	namespace parent ::	
+test_delete_unknown_message_and_global_teardown	r	namespace delete ::nope	unknown namespace "::nope" in namespace delete command
+test_delete_unknown_message_and_global_teardown	r	namespace delete nosuch	unknown namespace "nosuch" in namespace delete command
+test_delete_unknown_message_and_global_teardown	r	set x 5; namespace delete ::; set x	invalid command name "set"
+test_subcommand_abbreviation_and_errors	e	namespace ch :: nosuch_*	
+test_subcommand_abbreviation_and_errors	r	namespace zz	unknown or ambiguous subcommand "zz": must be children, code, current, delete, ensemble, eval, exists, export, forget, import, inscope, origin, parent, path, qualifiers, tail, unknown, upvar, or which
+test_subcommand_abbreviation_and_errors	r	namespace c	unknown or ambiguous subcommand "c": must be children, code, or current
+test_subcommand_abbreviation_and_errors	r	namespace	wrong # args: should be "namespace subcommand ?arg ...?"
+test_unknown_handler_get_set	e	namespace unknown	::unknown
+test_unknown_handler_get_set	e	namespace eval t {namespace unknown}	
+test_unknown_handler_get_set	e	namespace unknown myhandler; namespace unknown	myhandler
+test_unknown_handler_get_set	e	namespace eval t {namespace unknown myh}; namespace eval t {namespace unknown}	myh
+test_qualified_builtin_command	e	::set x 7; ::set x	7
+test_qualified_builtin_command	e	::list 1 2 3	1 2 3

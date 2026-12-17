@@ -1,0 +1,4 @@
+eq	.t get	2.00
+eq	set ::n	2.00
+eq	set ::ran	1
+eq	spinbox .u -from 0 -to 2 -increment 1; .u insert end 5; .u get	05

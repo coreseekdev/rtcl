@@ -1,0 +1,4 @@
+run	menu .menubar -tearoff 0; menu .file -tearoff 0; set ::hits 0; set ::checked 0; .file add command -label Open -command {incr ::hits}; .file add checkbutton -label Show -variable ::checked -onvalue 1 -offvalue 0; .file add separator; .file add cascade -label More -menu .more; menu .more; .more add command -label Deep -command {incr ::hits}; .menubar add cascade -label File -menu .file; . configure -menu .menubar
+eq	winfo class .menubar	Menu
+eq	winfo exists .file	1
+eq	winfo manager .menubar	

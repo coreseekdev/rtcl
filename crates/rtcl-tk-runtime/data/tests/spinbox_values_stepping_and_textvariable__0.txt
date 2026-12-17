@@ -1,0 +1,2 @@
+eq	spinbox .s -from 0 -to 10 -increment 2	.s
+eq	.s get	0

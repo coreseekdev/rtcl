@@ -1,0 +1,8 @@
+set s [lseq 0 99999]; list ok|ok
+list [llength [lsort -integer $s]] [lindex [lsort -integer $s] 0] [lindex [lsort -integer $s] end]|100000 0 99999
+list [lindex [lsort -integer -decreasing $s] 0] [lindex [lsort -integer -decreasing $s] end]|99999 0
+list [lindex [lsort -integer -indices $s] 0] [lindex [lsort -integer -indices $s] end]|0 99999
+lindex [lsort -real -decreasing -indices $s] 0|99999
+set c [lseq 2 count 100000 by 0]; list ok|ok
+lsort -integer -unique $c|2
+lsort -integer -unique -indices $c|0

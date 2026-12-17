@@ -1,0 +1,13 @@
+run	ttk::notebook .nb; frame .nb.p1 -text One; frame .nb.p2 -text Two; .nb add .nb.p1; .nb add .nb.p2
+eq	winfo class .nb	TNotebook
+eq	.nb tabs	.nb.p1 .nb.p2
+eq	.nb select	.nb.p1
+run	.nb select .nb.p2
+eq	.nb index .nb.p2	1
+eq	.nb tab .nb.p1 -text	One
+run	.nb insert 0 .nb.p2
+eq	.nb tabs	.nb.p2 .nb.p1
+run	.nb forget .nb.p2
+eq	.nb tabs	.nb.p1
+run	set ::choice a; ttk::combobox .cb -values {a b c} -textvariable ::choice
+eq	winfo class .cb	TCombobox

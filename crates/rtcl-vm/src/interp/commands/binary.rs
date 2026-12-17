@@ -10,9 +10,8 @@
 //! BinaryDecodeHex/64/Uu, including option-pair parsing, strict mode, and
 //! error message/position details verified against tclsh 8.6.17.
 
-use super::list::set_error_code;
-use super::list::tcl_err;
-use crate::error::{Error, ErrorCode, Result};
+use super::list::{generic_err, set_error_code, tcl_err};
+use crate::error::{Error, Result};
 use crate::interp::commands::list::wrong_args_f;
 use crate::interp::error_code as ec;
 use crate::interp::Interp;
@@ -53,6 +52,25 @@ fn check_latin1(interp: &mut Interp, s: &str) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the encode/decode codec subcommand name.
+fn codec_sub(arg: &str) -> Result<&'static str> {
+    resolve_prefix(arg, &["base64", "hex", "uuencode"]).ok_or_else(|| {
+        generic_err(format!(
+            "unknown subcommand \"{}\": must be base64, hex, or uuencode",
+            arg
+        ))
+    })
+}
+
+/// Materialize an encode input and check its Latin-1 range.
+fn encode_bytes(interp: &mut Interp, arg: &Value) -> Result<Vec<u8>> {
+    if !arg.has_bytes_rep() {
+        arg.materialize_str_rep();
+    }
+    check_latin1(interp, arg.as_str())?;
+    Ok(string_to_bytes(arg.as_str()))
+}
+
 /// Bytes → string: one character per byte (latin-1), so the mapping is
 /// invertible.
 fn bytes_to_string(bytes: &[u8]) -> String {
@@ -70,11 +88,22 @@ fn is_tcl_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
+fn check_len(pos: usize, add: usize) -> Result<()> {
+    if pos.saturating_add(add) > MAXOBJ {
+        Err(max_size_err())
+    } else {
+        Ok(())
+    }
+}
+
+fn next_arg<'a>(args: &'a [Value], argi: &mut usize) -> Result<&'a Value> {
+    let v = args.get(*argi).ok_or_else(not_enough_args)?;
+    *argi += 1;
+    Ok(v)
+}
+
 fn max_size_err() -> Error {
-    Error::runtime(
-        "max size for a Tcl value (2147483647 bytes) exceeded",
-        ErrorCode::Generic,
-    )
+    generic_err("max size for a Tcl value (2147483647 bytes) exceeded")
 }
 
 // ── field spec parsing ─────────────────────────────────────────────────
@@ -105,44 +134,34 @@ fn parse_fields(fmt: &str) -> Result<Vec<Field>> {
             continue;
         }
         if !FIELD_CHARS.contains(&ch) {
-            return Err(Error::runtime(
-                format!("bad field specifier \"{}\"", ch as char),
-                ErrorCode::Generic,
-            ));
+            return Err(generic_err(format!(
+                "bad field specifier \"{}\"",
+                ch as char
+            )));
         }
         i += 1;
-        let mut field = Field {
-            ch,
-            count: None,
-            star: false,
-            unsigned: false,
-        };
-        if i < bytes.len() && bytes[i] == b'u' && ch != b'@' {
-            field.unsigned = true;
+        let unsigned = ch != b'@' && bytes.get(i) == Some(&b'u');
+        i += usize::from(unsigned);
+        let (star, count) = if bytes.get(i) == Some(&b'*') {
             i += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'*' {
-            field.star = true;
-            i += 1;
+            (true, None)
         } else {
-            let mut count: usize = 0;
-            let mut have_count = false;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                count = count
-                    .saturating_mul(10)
-                    .saturating_add((bytes[i] - b'0') as usize);
-                have_count = true;
+            let start = i;
+            let mut n = 0usize;
+            while let Some(d) = bytes.get(i).filter(|b| b.is_ascii_digit()) {
+                n = n.saturating_mul(10).saturating_add((*d - b'0') as usize);
                 i += 1;
             }
-            if have_count {
-                field.count = Some(count);
-            }
-        }
-        if ch == b'@' && !field.star && field.count.is_none() {
-            return Err(Error::runtime(
-                "missing count for \"@\" field specifier",
-                ErrorCode::Generic,
-            ));
+            (false, (i > start).then_some(n))
+        };
+        let field = Field {
+            ch,
+            count,
+            star,
+            unsigned,
+        };
+        if ch == b'@' && !star && count.is_none() {
+            return Err(generic_err("missing count for \"@\" field specifier"));
         }
         fields.push(field);
     }
@@ -160,22 +179,23 @@ fn int_size(ch: u8) -> usize {
 
 // ── command dispatch ───────────────────────────────────────────────────
 
+fn usage_err(interp: &Interp, msg: &str) -> Error {
+    wrong_args_f(interp, "binary", msg)
+}
+
 pub fn cmd_binary(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(wrong_args_f(interp, "binary", "subcommand ?arg ...?"));
+        return Err(usage_err(interp, "subcommand ?arg ...?"));
     }
     match resolve_prefix(args[1].as_str(), &["decode", "encode", "format", "scan"]) {
         Some("format") => binary_format(interp, &args[2..]),
         Some("scan") => binary_scan(interp, &args[2..]),
         Some("encode") => binary_encode(interp, &args[2..]),
         Some("decode") => binary_decode(interp, &args[2..]),
-        _ => Err(Error::runtime(
-            format!(
-                "unknown or ambiguous subcommand \"{}\": must be decode, encode, format, or scan",
-                args[1].as_str()
-            ),
-            ErrorCode::Generic,
-        )),
+        _ => Err(generic_err(format!(
+            "unknown or ambiguous subcommand \"{}\": must be decode, encode, format, or scan",
+            args[1].as_str()
+        ))),
     }
 }
 
@@ -199,40 +219,24 @@ fn resolve_prefix<'a>(name: &str, options: &[&'a str]) -> Option<&'a str> {
 // ── format ─────────────────────────────────────────────────────────────
 
 fn not_enough_args() -> Error {
-    Error::runtime(
-        "not enough arguments for all format specifiers",
-        ErrorCode::Generic,
-    )
+    generic_err("not enough arguments for all format specifiers")
 }
 
 fn expected_int(v: &Value) -> Error {
-    Error::runtime(
-        crate::value::expected_report("integer", v),
-        ErrorCode::Generic,
-    )
+    generic_err(crate::value::expected_report("integer", v))
 }
 
 fn expected_float(v: &Value) -> Error {
-    Error::runtime(
-        crate::value::expected_report("floating-point number", v),
-        ErrorCode::Generic,
-    )
+    generic_err(crate::value::expected_report("floating-point number", v))
 }
 
 fn list_count_mismatch() -> Error {
-    Error::runtime(
-        "number of elements in list does not match count",
-        ErrorCode::Generic,
-    )
+    generic_err("number of elements in list does not match count")
 }
 
 fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(
-            interp,
-            "binary",
-            "format formatString ?arg ...?",
-        ));
+        return Err(usage_err(interp, "format formatString ?arg ...?"));
     }
     let fields = parse_fields(args[0].as_str())?;
     let mut out: Vec<u8> = Vec::new();
@@ -244,19 +248,22 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 最大位置（含 @ 跳转/x 推进/X 越过前位置），末尾零填充。
     let mut max_len: usize = 0;
     let mut argi: usize = 1;
+    let count_or = |f: &Field, star_len: usize, default: usize| {
+        if f.star {
+            star_len
+        } else {
+            f.count.unwrap_or(default)
+        }
+    };
 
     for f in &fields {
         match f.ch {
             b'C' => {
                 // oracle format 无 C 字段（仅 scan 有 C 串语义）。
-                return Err(Error::runtime(
-                    "bad field specifier \"C\"",
-                    ErrorCode::Generic,
-                ));
+                return Err(generic_err("bad field specifier \"C\""));
             }
             b'a' | b'A' => {
-                let arg = args.get(argi).ok_or_else(not_enough_args)?;
-                argi += 1;
+                let arg = next_arg(args, &mut argi)?;
                 // 纯 bytearray 输入走字节快径不落地（oracle 2026-12-15
                 // 钉形 binfmt = no string representation）；串值读落地
                 // （rep 纯度面，pin5 then_binfmt）。
@@ -264,14 +271,8 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     arg.materialize_str_rep();
                 }
                 let chars: Vec<char> = arg.as_str().chars().collect();
-                let count = if f.star {
-                    chars.len()
-                } else {
-                    f.count.unwrap_or(1)
-                };
-                if pos.saturating_add(count) > MAXOBJ {
-                    return Err(max_size_err());
-                }
+                let count = count_or(f, chars.len(), 1);
+                check_len(pos, count)?;
                 let pad = if f.ch == b'a' { 0u8 } else { b' ' };
                 let bytes: Vec<u8> = (0..count)
                     .map(|k| chars.get(k).map(|&c| c as u32 as u8).unwrap_or(pad))
@@ -280,100 +281,59 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 pos += bytes.len();
             }
             b'b' | b'B' => {
-                let arg = args.get(argi).ok_or_else(not_enough_args)?;
-                argi += 1;
+                let arg = next_arg(args, &mut argi)?;
                 let src = arg.as_str();
                 let chars: Vec<char> = src.chars().collect();
-                let count = if f.star {
-                    chars.len()
-                } else {
-                    f.count.unwrap_or(8)
-                };
+                let count = count_or(f, chars.len(), 8);
                 let need = count.div_ceil(8);
-                if pos.saturating_add(need) > MAXOBJ {
-                    return Err(max_size_err());
-                }
+                check_len(pos, need)?;
                 let mut bytes = vec![0u8; need];
-                for k in 0..count {
-                    let bit_val = match chars.get(k) {
-                        None => 0u8, // beyond the digit string: pad with 0
-                        Some('1') => 1u8,
-                        Some('0') => 0u8,
-                        Some(_) => {
-                            return Err(Error::runtime(
-                                format!("expected binary string but got \"{}\" instead", src),
-                                ErrorCode::Generic,
-                            ));
+                for (k, c) in chars.iter().take(count).enumerate() {
+                    match c {
+                        '1' => {
+                            let bit = if f.ch == b'b' { k % 8 } else { 7 - (k % 8) };
+                            bytes[k / 8] |= 1 << bit;
                         }
-                    };
-                    if bit_val == 1 {
-                        let bit = if f.ch == b'b' { k % 8 } else { 7 - (k % 8) };
-                        bytes[k / 8] |= 1 << bit;
+                        '0' => {}
+                        _ => {
+                            return Err(generic_err(format!(
+                                "expected binary string but got \"{src}\" instead"
+                            )));
+                        }
                     }
                 }
                 write_at(&mut out, pos, &bytes);
                 pos += need;
             }
             b'h' | b'H' => {
-                let arg = args.get(argi).ok_or_else(not_enough_args)?;
-                argi += 1;
+                let arg = next_arg(args, &mut argi)?;
                 let src = arg.as_str();
                 let chars: Vec<char> = src.chars().collect();
-                let count = if f.star {
-                    chars.len()
-                } else {
-                    f.count.unwrap_or(2)
-                };
-                if pos.saturating_add(count.div_ceil(2)) > MAXOBJ {
-                    return Err(max_size_err());
-                }
-                let mut nibbles = Vec::with_capacity(count);
-                for k in 0..count {
-                    let v = match chars.get(k) {
-                        None => 0, // beyond the digit string: pad with 0
-                        Some(&c) => match c.to_digit(16) {
-                            Some(d) => d as u8,
-                            None => {
-                                return Err(Error::runtime(
-                                    format!(
-                                        "expected hexadecimal string but got \"{}\" instead",
-                                        src
-                                    ),
-                                    ErrorCode::Generic,
-                                ));
-                            }
-                        },
+                let count = count_or(f, chars.len(), 2);
+                check_len(pos, count.div_ceil(2))?;
+                let mut bytes = vec![0u8; count.div_ceil(2)];
+                for (k, &c) in chars.iter().take(count).enumerate() {
+                    let Some(d) = c.to_digit(16) else {
+                        return Err(generic_err(format!(
+                            "expected hexadecimal string but got \"{src}\" instead"
+                        )));
                     };
-                    nibbles.push(v);
-                }
-                let full = count / 2;
-                let mut bytes = vec![0u8; full + count % 2];
-                for k in 0..full {
-                    let (lo, hi) = if f.ch == b'h' {
-                        (nibbles[2 * k], nibbles[2 * k + 1])
+                    let d = d as u8;
+                    bytes[k / 2] |= if (f.ch == b'H') == (k % 2 == 0) {
+                        d << 4
                     } else {
-                        (nibbles[2 * k + 1], nibbles[2 * k])
+                        d
                     };
-                    bytes[k] = lo | (hi << 4);
-                }
-                if count % 2 == 1 {
-                    let last = nibbles[count - 1];
-                    bytes[full] = if f.ch == b'h' { last } else { last << 4 };
                 }
                 write_at(&mut out, pos, &bytes);
                 pos += bytes.len();
             }
             b'x' => {
                 if f.star {
-                    return Err(Error::runtime(
-                        "cannot use \"*\" in format string with \"x\"",
-                        ErrorCode::Generic,
-                    ));
+                    return Err(generic_err("cannot use \"*\" in format string with \"x\""));
                 }
                 let n = f.count.unwrap_or(1);
-                if pos.saturating_add(n) > MAXOBJ {
-                    return Err(max_size_err());
-                }
+                check_len(pos, n)?;
                 if out.len() < pos + n {
                     out.resize(pos + n, 0);
                 }
@@ -410,21 +370,10 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let size = int_size(f.ch);
                 let big_endian = matches!(f.ch, b'S' | b'I' | b'W');
                 let values = format_int_values(args, &mut argi, f)?;
-                let total = size.saturating_mul(values.len());
-                if pos.saturating_add(total) > MAXOBJ {
-                    return Err(max_size_err());
-                }
-                let mut bytes = Vec::with_capacity(total);
+                check_len(pos, size.saturating_mul(values.len()))?;
+                let mut bytes = Vec::with_capacity(size * values.len());
                 for v in values {
-                    let v = v as u64;
-                    for k in 0..size {
-                        let shift = if big_endian {
-                            8 * (size - 1 - k)
-                        } else {
-                            8 * k
-                        };
-                        bytes.push(((v >> shift) & 0xff) as u8);
-                    }
+                    push_bytes(&mut bytes, v as u64, size, big_endian);
                 }
                 write_at(&mut out, pos, &bytes);
                 pos += bytes.len();
@@ -437,24 +386,16 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 };
                 let big_endian = matches!(f.ch, b'Q' | b'R');
                 let raw_values = select_numeric_args(args, &mut argi, f)?;
-                let total = size.saturating_mul(raw_values.len());
-                if pos.saturating_add(total) > MAXOBJ {
-                    return Err(max_size_err());
-                }
-                let mut bytes = Vec::with_capacity(total);
+                check_len(pos, size.saturating_mul(raw_values.len()))?;
+                let mut bytes = Vec::with_capacity(size * raw_values.len());
                 for v in &raw_values {
-                    // 8 字节：f64 位模式原样。
                     let bits = if size == 8 {
                         match v.as_float() {
                             Some(d) => d.to_bits(),
                             None => return Err(expected_float(v)),
                         }
                     } else {
-                        // 9.1 口径（语料 binary-53.22/53.25 钉形）：f32 字段
-                        // 的窄化走值的**字符串表示**再按 f32 最近舍入解析
-                        // ——tclsh 的双精度以最短往返十进制承载，位级 cast
-                        // 会把恰在半点上的值给成 Inf 而非 FLT_MAX。解析失败
-                        // 回落位级 cast（Inf/NaN 字符串走 parse 一样到位）。
+                        // f32 字段窄化走值的字符串表示再按最近舍入解析。
                         match v.as_str().parse::<f32>() {
                             Ok(f) => f.to_bits() as u64,
                             Err(_) => match v.as_float() {
@@ -463,14 +404,7 @@ fn binary_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             },
                         }
                     };
-                    for k in 0..size {
-                        let shift = if big_endian {
-                            8 * (size - 1 - k)
-                        } else {
-                            8 * k
-                        };
-                        bytes.push(((bits >> shift) & 0xff) as u8);
-                    }
+                    push_bytes(&mut bytes, bits, size, big_endian);
                 }
                 write_at(&mut out, pos, &bytes);
                 pos += bytes.len();
@@ -497,6 +431,18 @@ fn write_at(out: &mut Vec<u8>, pos: usize, bytes: &[u8]) {
         out.resize(pos + bytes.len(), 0);
     }
     out[pos..pos + bytes.len()].copy_from_slice(bytes);
+}
+
+/// Append `size` bytes of `bits` in the requested endianness.
+fn push_bytes(bytes: &mut Vec<u8>, bits: u64, size: usize, big_endian: bool) {
+    for k in 0..size {
+        let shift = if big_endian {
+            8 * (size - 1 - k)
+        } else {
+            8 * k
+        };
+        bytes.push(((bits >> shift) & 0xff) as u8);
+    }
 }
 
 /// Select the value(s) a numeric format field consumes.  Without a count the
@@ -561,23 +507,44 @@ fn wide_bits_of_big(big: &num_bigint::BigInt) -> i64 {
     }
 }
 
-#[allow(dead_code)]
-fn format_float_values(args: &[Value], argi: &mut usize, f: &Field) -> Result<Vec<f64>> {
-    select_numeric_args(args, argi, f)?
-        .iter()
-        .map(|v| v.as_float().ok_or_else(|| expected_float(v)))
-        .collect()
+// ── scan ───────────────────────────────────────────────────────────────
+
+fn scan_target(args: &[Value], var_i: usize) -> Result<String> {
+    Ok(args
+        .get(var_i)
+        .ok_or_else(not_enough_args)?
+        .as_str()
+        .to_string())
 }
 
-// ── scan ───────────────────────────────────────────────────────────────
+fn store_scan_var(
+    interp: &mut Interp,
+    name: &str,
+    val: Value,
+    var_i: &mut usize,
+    sets: &mut i64,
+) -> Result<()> {
+    interp.set_var(name, val)?;
+    *sets += 1;
+    *var_i += 1;
+    Ok(())
+}
+
+/// Read `size` bytes at `base` as an integer in the requested endianness.
+fn gather_uint(data: &[u8], base: usize, size: usize, big_endian: bool) -> u64 {
+    (0..size).fold(0u64, |v, k| {
+        let b = data[base + k] as u64;
+        if big_endian {
+            (v << 8) | b
+        } else {
+            v | (b << (8 * k))
+        }
+    })
+}
 
 fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(wrong_args_f(
-            interp,
-            "binary",
-            "scan value formatString ?varName ...?",
-        ));
+        return Err(usage_err(interp, "scan value formatString ?varName ...?"));
     }
     let fields = parse_fields(args[1].as_str())?;
     let data = string_to_bytes(args[0].as_str());
@@ -587,28 +554,20 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     for f in &fields {
         match f.ch {
-            b'x' => {
+            b'x' | b'X' => {
                 let n = if f.star {
                     usize::MAX
                 } else {
                     f.count.unwrap_or(1)
                 };
-                if f.star || n > data.len() - pos {
-                    pos = data.len();
+                if f.ch == b'x' {
+                    pos = if f.star || n > data.len() - pos {
+                        data.len()
+                    } else {
+                        pos + n
+                    };
                 } else {
-                    pos += n;
-                }
-            }
-            b'X' => {
-                let n = if f.star {
-                    usize::MAX
-                } else {
-                    f.count.unwrap_or(1)
-                };
-                if f.star || n > pos {
-                    pos = 0;
-                } else {
-                    pos -= n;
+                    pos = if f.star || n > pos { 0 } else { pos - n };
                 }
             }
             b'@' => {
@@ -619,11 +578,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 };
             }
             b'a' | b'A' | b'C' => {
-                let name = args
-                    .get(var_i)
-                    .ok_or_else(not_enough_args)?
-                    .as_str()
-                    .to_string();
+                let name = scan_target(args, var_i)?;
                 let count = if f.star {
                     data.len() - pos
                 } else {
@@ -644,19 +599,13 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 let s = bytes_to_string(&data[pos..pos + size]);
-                interp.set_var(&name, Value::from_str(&s))?;
-                sets += 1;
-                var_i += 1;
+                store_scan_var(interp, &name, Value::from_str(&s), &mut var_i, &mut sets)?;
                 pos += count;
             }
             b'b' | b'B' => {
                 // tclsh scan: an absent count reads ONE bit (unlike format,
                 // which writes 8 by default).
-                let name = args
-                    .get(var_i)
-                    .ok_or_else(not_enough_args)?
-                    .as_str()
-                    .to_string();
+                let name = scan_target(args, var_i)?;
                 let count = if f.star {
                     (data.len() - pos) * 8
                 } else {
@@ -665,28 +614,27 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if count > (data.len() - pos) * 8 {
                     break;
                 }
-                let mut s = String::with_capacity(count);
-                for k in 0..count {
-                    let byte = data[pos + k / 8];
-                    let bit = if f.ch == b'b' {
-                        (byte >> (k % 8)) & 1
-                    } else {
-                        (byte >> (7 - (k % 8))) & 1
-                    };
-                    s.push(if bit == 1 { '1' } else { '0' });
-                }
-                interp.set_var(&name, Value::from_str(&s))?;
-                sets += 1;
-                var_i += 1;
+                let s: String = (0..count)
+                    .map(|k| {
+                        let byte = data[pos + k / 8];
+                        let bit = if f.ch == b'b' {
+                            (byte >> (k % 8)) & 1
+                        } else {
+                            (byte >> (7 - (k % 8))) & 1
+                        };
+                        if bit == 1 {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
+                    .collect();
+                store_scan_var(interp, &name, Value::from_str(&s), &mut var_i, &mut sets)?;
                 pos += count.div_ceil(8);
             }
             b'h' | b'H' => {
                 // tclsh scan: an absent count reads ONE nibble.
-                let name = args
-                    .get(var_i)
-                    .ok_or_else(not_enough_args)?
-                    .as_str()
-                    .to_string();
+                let name = scan_target(args, var_i)?;
                 let count = if f.star {
                     (data.len() - pos) * 2
                 } else {
@@ -695,35 +643,38 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if count > (data.len() - pos) * 2 {
                     break;
                 }
-                let mut s = String::with_capacity(count);
-                for k in 0..count {
-                    let byte = data[pos + k / 2];
-                    let nib = if f.ch == b'h' {
-                        if k % 2 == 0 {
+                let s: String = (0..count)
+                    .map(|k| {
+                        let byte = data[pos + k / 2];
+                        let nib = if (f.ch == b'h') == (k % 2 == 0) {
                             byte & 0xf
                         } else {
                             byte >> 4
-                        }
-                    } else if k % 2 == 0 {
-                        byte >> 4
-                    } else {
-                        byte & 0xf
-                    };
-                    s.push(char::from_digit(nib as u32, 16).unwrap());
-                }
-                interp.set_var(&name, Value::from_str(&s))?;
-                sets += 1;
-                var_i += 1;
+                        };
+                        char::from_digit(nib as u32, 16).unwrap()
+                    })
+                    .collect();
+                store_scan_var(interp, &name, Value::from_str(&s), &mut var_i, &mut sets)?;
                 pos += count.div_ceil(2);
             }
-            b'c' | b's' | b'S' | b't' | b'i' | b'I' | b'n' | b'w' | b'W' | b'm' => {
-                let size = int_size(f.ch);
-                let big_endian = matches!(f.ch, b'S' | b'I' | b'W');
-                let name = args
-                    .get(var_i)
-                    .ok_or_else(not_enough_args)?
-                    .as_str()
-                    .to_string();
+            b'c' | b's' | b'S' | b't' | b'i' | b'I' | b'n' | b'w' | b'W' | b'm' | b'q' | b'Q'
+            | b'd' | b'f' | b'r' | b'R' => {
+                let is_float = matches!(f.ch, b'q' | b'Q' | b'd' | b'f' | b'r' | b'R');
+                let size = if is_float {
+                    if matches!(f.ch, b'd' | b'q' | b'Q') {
+                        8
+                    } else {
+                        4
+                    }
+                } else {
+                    int_size(f.ch)
+                };
+                let big_endian = if is_float {
+                    matches!(f.ch, b'Q' | b'R')
+                } else {
+                    matches!(f.ch, b'S' | b'I' | b'W')
+                };
+                let name = scan_target(args, var_i)?;
                 let count = if f.star {
                     (data.len() - pos) / size
                 } else {
@@ -734,33 +685,28 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 let mut values: Vec<Value> = Vec::with_capacity(count);
                 for g in 0..count {
-                    let base = pos + g * size;
-                    let mut v: u64 = 0;
-                    for k in 0..size {
-                        let b = data[base + k] as u64;
-                        if big_endian {
-                            v = (v << 8) | b;
+                    let bits = gather_uint(&data, pos + g * size, size, big_endian);
+                    let out = if is_float {
+                        let v = if size == 8 {
+                            f64::from_bits(bits)
                         } else {
-                            v |= b << (8 * k);
-                        }
-                    }
-                    // u 旗标（oracle 同律）：64 位无符号超 wide 域 → bignum
-                    //（util-17.1 的 wu 回读钉形 2026-12-14——0xC3FF...FC 读
-                    // 14123288431433875452，非负 i64）；其余宽度按零扩展。
-                    let out: Value = if f.unsigned {
+                            f32::from_bits(bits as u32) as f64
+                        };
+                        Value::from_float(v)
+                    } else if f.unsigned {
                         match size {
-                            1 => Value::from_int(v as u8 as i64),
-                            2 => Value::from_int(v as u16 as i64),
-                            4 => Value::from_int(v as u32 as i64),
-                            _ if v <= i64::MAX as u64 => Value::from_int(v as i64),
-                            _ => Value::from_bigint(num_bigint::BigInt::from(v)),
+                            1 => Value::from_int(bits as u8 as i64),
+                            2 => Value::from_int(bits as u16 as i64),
+                            4 => Value::from_int(bits as u32 as i64),
+                            _ if bits <= i64::MAX as u64 => Value::from_int(bits as i64),
+                            _ => Value::from_bigint(num_bigint::BigInt::from(bits)),
                         }
                     } else {
                         match size {
-                            1 => Value::from_int(v as u8 as i8 as i64),
-                            2 => Value::from_int(v as u16 as i16 as i64),
-                            4 => Value::from_int(v as u32 as i32 as i64),
-                            _ => Value::from_int(v as i64),
+                            1 => Value::from_int(bits as u8 as i8 as i64),
+                            2 => Value::from_int(bits as u16 as i16 as i64),
+                            4 => Value::from_int(bits as u32 as i32 as i64),
+                            _ => Value::from_int(bits as i64),
                         }
                     };
                     values.push(out);
@@ -770,58 +716,7 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     Value::from_list(&values)
                 };
-                interp.set_var(&name, val)?;
-                sets += 1;
-                var_i += 1;
-                pos += size * count;
-            }
-            b'q' | b'Q' | b'd' | b'f' | b'r' | b'R' => {
-                let size: usize = if matches!(f.ch, b'd' | b'q' | b'Q') {
-                    8
-                } else {
-                    4
-                };
-                let big_endian = matches!(f.ch, b'Q' | b'R');
-                let name = args
-                    .get(var_i)
-                    .ok_or_else(not_enough_args)?
-                    .as_str()
-                    .to_string();
-                let count = if f.star {
-                    (data.len() - pos) / size
-                } else {
-                    f.count.unwrap_or(1)
-                };
-                if data.len() - pos < count.saturating_mul(size) {
-                    break;
-                }
-                let mut values: Vec<Value> = Vec::with_capacity(count);
-                for g in 0..count {
-                    let base = pos + g * size;
-                    let mut bits: u64 = 0;
-                    for k in 0..size {
-                        let b = data[base + k] as u64;
-                        if big_endian {
-                            bits = (bits << 8) | b;
-                        } else {
-                            bits |= b << (8 * k);
-                        }
-                    }
-                    let v = if size == 8 {
-                        f64::from_bits(bits)
-                    } else {
-                        f32::from_bits(bits as u32) as f64
-                    };
-                    values.push(Value::from_float(v));
-                }
-                let val = if count == 1 {
-                    values.pop().unwrap()
-                } else {
-                    Value::from_list(&values)
-                };
-                interp.set_var(&name, val)?;
-                sets += 1;
-                var_i += 1;
+                store_scan_var(interp, &name, val, &mut var_i, &mut sets)?;
                 pos += size * count;
             }
             _ => unreachable!(),
@@ -834,34 +729,17 @@ fn binary_scan(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(
-            interp,
-            "binary",
-            "encode subcommand ?arg ...?",
-        ));
+        return Err(usage_err(interp, "encode subcommand ?arg ...?"));
     }
-    let sub =
-        resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"]).ok_or_else(|| {
-            Error::runtime(
-                format!(
-                    "unknown subcommand \"{}\": must be base64, hex, or uuencode",
-                    args[0].as_str()
-                ),
-                ErrorCode::Generic,
-            )
-        })?;
+    let sub = codec_sub(args[0].as_str())?;
     match sub {
         "hex" => {
             if args.len() != 2 {
-                return Err(wrong_args_f(interp, "binary", "encode hex data"));
+                return Err(usage_err(interp, "encode hex data"));
             }
             // 纯 bytearray 输入不落地（oracle enc-hex = no string
             // representation，2026-12-15 钉形）；串值读落地（rep 纯度面）。
-            if !args[1].has_bytes_rep() {
-                args[1].materialize_str_rep();
-            }
-            check_latin1(interp, args[1].as_str())?;
-            let data = string_to_bytes(args[1].as_str());
+            let data = encode_bytes(interp, &args[1])?;
             let mut s = String::with_capacity(data.len() * 2);
             for b in data {
                 s.push(char::from_digit((b >> 4) as u32, 16).unwrap());
@@ -871,61 +749,43 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "base64" => {
             if args.len() < 2 || !args.len().is_multiple_of(2) {
-                return Err(wrong_args_f(
+                return Err(usage_err(
                     interp,
-                    "binary",
                     "encode base64 ?-maxlen len? ?-wrapchar char? data",
                 ));
             }
             let (maxlen, wrapchar) = parse_encode_opts(args, false)?;
             // 纯 bytearray 输入不落地（oracle enc-b64/enc-uu = no
             // string representation，2026-12-15 钉形）；串值读落地。
-            if !args[args.len() - 1].has_bytes_rep() {
-                args[args.len() - 1].materialize_str_rep();
-            }
-            check_latin1(interp, args[args.len() - 1].as_str())?;
-            let data = string_to_bytes(args[args.len() - 1].as_str());
+            let data = encode_bytes(interp, &args[args.len() - 1])?;
             let encoded = base64_encode(&data);
             Ok(Value::from_str(&wrap_encoded(&encoded, maxlen, &wrapchar)))
         }
         _ => {
             // uuencode
             if args.len() < 2 || !args.len().is_multiple_of(2) {
-                return Err(wrong_args_f(
+                return Err(usage_err(
                     interp,
-                    "binary",
                     "encode uuencode ?-maxlen len? ?-wrapchar char? data",
                 ));
             }
             let (line_length, wrapchar) = parse_encode_opts(args, true)?;
             // 纯 bytearray 输入不落地（oracle enc-b64/enc-uu = no
             // string representation，2026-12-15 钉形）；串值读落地。
-            if !args[args.len() - 1].has_bytes_rep() {
-                args[args.len() - 1].materialize_str_rep();
-            }
-            check_latin1(interp, args[args.len() - 1].as_str())?;
             // Bytes of raw data encoded per line (line_length includes the
             // leading count character).
             let raw_len = (line_length - 1) * 3 / 4;
-            let data = string_to_bytes(args[args.len() - 1].as_str());
+            let data = encode_bytes(interp, &args[args.len() - 1])?;
             let mut out = String::new();
-            let mut offset = 0;
-            while offset < data.len() {
-                let line_bytes = raw_len.min(data.len() - offset);
-                out.push(uu_char(line_bytes as u64));
-                let mut n: u64 = 0;
-                let mut bits = 0u32;
-                for _ in 0..line_bytes {
-                    n = (n << 8) | data[offset] as u64;
-                    offset += 1;
-                    bits += 8;
-                    while bits > 6 {
-                        bits -= 6;
-                        out.push(uu_char((n >> bits) & 0x3F));
+            for chunk in data.chunks(raw_len) {
+                out.push(uu_char(chunk.len() as u64));
+                for g in chunk.chunks(3) {
+                    let b1 = *g.get(1).unwrap_or(&0) as u32;
+                    let b2 = *g.get(2).unwrap_or(&0) as u32;
+                    let n = ((g[0] as u32) << 16) | (b1 << 8) | b2;
+                    for k in 0..=g.len() {
+                        out.push(uu_char(((n >> (18 - 6 * k)) & 0x3F) as u64));
                     }
-                }
-                if bits > 0 {
-                    out.push(uu_char(((n << 8) >> (bits + 2)) & 0x3F));
                 }
                 out.push_str(&wrapchar);
             }
@@ -942,77 +802,44 @@ fn binary_encode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 fn parse_encode_opts(args: &[Value], uu: bool) -> Result<(usize, String)> {
     let mut maxlen: i64 = if uu { 61 } else { 0 };
     let mut wrapchar = "\n".to_string();
-    let mut i = 1;
-    while i < args.len() - 1 {
-        match args[i].as_str() {
+    for pair in args[1..args.len() - 1].chunks_exact(2) {
+        match pair[0].as_str() {
             "-maxlen" => {
-                let v = match args.get(i + 1) {
-                    Some(v) => match v.as_int() {
-                        Some(n) => n,
-                        None if v.is_out_of_wide_integer() => {
-                            return Err(Error::runtime(
-                                "integer value too large to represent",
-                                ErrorCode::Generic,
-                            ));
-                        }
-                        None => {
-                            return Err(Error::runtime(
-                                crate::value::expected_report("integer", v),
-                                ErrorCode::Generic,
-                            ));
-                        }
-                    },
-                    None => {
-                        return Err(Error::runtime(
-                            crate::value::expected_report("integer", &Value::empty()),
-                            ErrorCode::Generic,
-                        ));
+                let v = pair[1].as_int().ok_or_else(|| {
+                    if pair[1].is_out_of_wide_integer() {
+                        generic_err("integer value too large to represent")
+                    } else {
+                        generic_err(crate::value::expected_report("integer", &pair[1]))
                     }
-                };
+                })?;
                 if uu {
                     if !(5..=85).contains(&v) {
-                        return Err(Error::runtime(
-                            "line length out of range",
-                            ErrorCode::Generic,
-                        ));
+                        return Err(generic_err("line length out of range"));
                     }
                     maxlen = ((v - 1) & !3) + 1;
+                } else if v < 0 {
+                    return Err(generic_err("line length out of range"));
                 } else {
-                    if v < 0 {
-                        return Err(Error::runtime(
-                            "line length out of range",
-                            ErrorCode::Generic,
-                        ));
-                    }
                     maxlen = v;
                 }
             }
             "-wrapchar" => {
-                wrapchar = args
-                    .get(i + 1)
-                    .map(|v| v.as_str().to_string())
-                    .ok_or_else(|| {
-                        Error::runtime("missing wrapchar argument", ErrorCode::Generic)
-                    })?;
+                wrapchar = pair[1].as_str().to_string();
                 if uu
-                    && !wrapchar
+                    && wrapchar
                         .chars()
-                        .all(|c| matches!(c, '\t' | '\u{b}' | '\u{c}' | '\r' | '\n'))
+                        .any(|c| !matches!(c, '\t' | '\u{b}' | '\u{c}' | '\r' | '\n'))
                 {
-                    return Err(Error::runtime(
-                        "invalid wrapchar; will defeat decoding",
-                        ErrorCode::Generic,
-                    ));
+                    return Err(generic_err("invalid wrapchar; will defeat decoding"));
                 }
             }
             other => {
-                return Err(Error::runtime(
-                    format!("bad option \"{}\": must be -maxlen or -wrapchar", other),
-                    ErrorCode::Generic,
-                ));
+                return Err(generic_err(format!(
+                    "bad option \"{}\": must be -maxlen or -wrapchar",
+                    other
+                )))
             }
         }
-        i += 2;
     }
     if !uu && wrapchar.is_empty() {
         maxlen = 0;
@@ -1030,22 +857,19 @@ fn base64_encode(data: &[u8]) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TBL[(n >> 18) as usize & 63] as char);
-        out.push(TBL[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            TBL[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TBL[n as usize & 63] as char
-        } else {
-            '='
-        });
+        let b = [
+            chunk[0] as u32,
+            chunk.get(1).copied().unwrap_or(0) as u32,
+            chunk.get(2).copied().unwrap_or(0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        for k in 0..4 {
+            out.push(if k <= chunk.len() {
+                TBL[((n >> (18 - 6 * k)) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
     }
     out
 }
@@ -1071,41 +895,23 @@ fn wrap_encoded(encoded: &str, maxlen: usize, wrapchar: &str) -> String {
 
 fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
-        return Err(wrong_args_f(
-            interp,
-            "binary",
-            "decode subcommand ?arg ...?",
-        ));
+        return Err(usage_err(interp, "decode subcommand ?arg ...?"));
     }
-    let sub =
-        resolve_prefix(args[0].as_str(), &["base64", "hex", "uuencode"]).ok_or_else(|| {
-            Error::runtime(
-                format!(
-                    "unknown subcommand \"{}\": must be base64, hex, or uuencode",
-                    args[0].as_str()
-                ),
-                ErrorCode::Generic,
-            )
-        })?;
+    let sub = codec_sub(args[0].as_str())?;
     if args.len() < 2 || args.len() > 3 {
-        return Err(wrong_args_f(
-            interp,
-            "binary",
-            &format!("decode {sub} ?options? data"),
-        ));
+        return Err(usage_err(interp, &format!("decode {sub} ?options? data")));
     }
-    let mut strict = false;
-    for a in &args[1..args.len() - 1] {
-        match a.as_str() {
-            "-strict" => strict = true,
-            other => {
-                return Err(Error::runtime(
-                    format!("bad option \"{}\": must be -strict", other),
-                    ErrorCode::Generic,
-                ));
-            }
+    let strict = match &args[1..args.len() - 1] {
+        [] => false,
+        [a] if a.as_str() == "-strict" => true,
+        [a] => {
+            return Err(generic_err(format!(
+                "bad option \"{}\": must be -strict",
+                a.as_str()
+            )))
         }
-    }
+        _ => unreachable!(),
+    };
     let input = args[args.len() - 1].as_str();
     let bytes = match sub {
         "hex" => decode_hex(input, strict)?,
@@ -1120,32 +926,27 @@ fn binary_decode(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_bytes(bytes))
 }
 
-fn invalid_hex_digit(input: &str, pos: usize) -> Error {
-    let ch = input
+fn char_at(input: &str, pos: usize) -> char {
+    input
         .get(pos..)
         .and_then(|s| s.chars().next())
-        .unwrap_or('\0');
-    Error::runtime(
-        format!(
-            "invalid hexadecimal digit \"{}\" (U+{:06X}) at position {}",
-            ch, ch as u32, pos
-        ),
-        ErrorCode::Generic,
-    )
+        .unwrap_or('\0')
+}
+
+fn invalid_hex_digit(input: &str, pos: usize) -> Error {
+    let ch = char_at(input, pos);
+    generic_err(format!(
+        "invalid hexadecimal digit \"{}\" (U+{:06X}) at position {}",
+        ch, ch as u32, pos
+    ))
 }
 
 fn invalid_char(kind: &str, input: &str, pos: usize) -> Error {
-    let ch = input
-        .get(pos..)
-        .and_then(|s| s.chars().next())
-        .unwrap_or('\0');
-    Error::runtime(
-        format!(
-            "invalid {} character \"{}\" (U+{:06X}) at position {}",
-            kind, ch, ch as u32, pos
-        ),
-        ErrorCode::Generic,
-    )
+    let ch = char_at(input, pos);
+    generic_err(format!(
+        "invalid {} character \"{}\" (U+{:06X}) at position {}",
+        kind, ch, ch as u32, pos
+    ))
 }
 
 /// Hex decode: whitespace is skipped, hex digit pairs become bytes, and a
@@ -1165,13 +966,13 @@ fn decode_hex(input: &str, strict: bool) -> Result<Vec<u8>> {
             }
             let c = data[i];
             i += 1;
-            if !(c as char).is_ascii_hexdigit() {
+            let Some(d) = (c as char).to_digit(16) else {
                 if strict || !is_tcl_space(c) {
                     return Err(invalid_hex_digit(input, i - 1));
                 }
-                continue; // whitespace does not count toward the pair
-            }
-            value = value.wrapping_shl(4) | (c as char).to_digit(16).unwrap() as u8;
+                continue;
+            };
+            value = value.wrapping_shl(4) | d as u8;
             nib += 1;
         }
         if nib < 2 {
@@ -1219,25 +1020,27 @@ fn decode_base64(input: &str, strict: bool) -> Result<Vec<u8>> {
                 } else {
                     return Err(invalid_char("base64", input, pos - 1));
                 }
-            } else if c.is_ascii_uppercase() {
-                value = (value << 6) | (c - b'A') as u32;
-            } else if c.is_ascii_lowercase() {
-                value = (value << 6) | ((c - b'a') as u32 + 26);
-            } else if c.is_ascii_digit() {
-                value = (value << 6) | ((c - b'0') as u32 + 52);
-            } else if c == b'+' {
-                value = (value << 6) | 0x3E;
-            } else if c == b'/' {
-                value = (value << 6) | 0x3F;
-            } else if c == b'=' && (!strict || i > 1) {
-                value <<= 6;
-                if i > 0 {
-                    cut += 1;
-                }
-            } else if strict {
-                return Err(invalid_char("base64", input, pos - 1));
             } else {
-                i -= 1;
+                let v = match c {
+                    b'A'..=b'Z' => Some((c - b'A') as u32),
+                    b'a'..=b'z' => Some((c - b'a') as u32 + 26),
+                    b'0'..=b'9' => Some((c - b'0') as u32 + 52),
+                    b'+' => Some(0x3E),
+                    b'/' => Some(0x3F),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    value = (value << 6) | v;
+                } else if c == b'=' && (!strict || i > 1) {
+                    value <<= 6;
+                    if i > 0 {
+                        cut += 1;
+                    }
+                } else if strict {
+                    return Err(invalid_char("base64", input, pos - 1));
+                } else {
+                    i -= 1;
+                }
             }
             i += 1;
         }
@@ -1304,7 +1107,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
                     return Err(invalid_char("uuencode", input, pos - 1));
                 }
                 if c == b'\n' {
-                    return Err(Error::runtime("short uuencode data", ErrorCode::Generic));
+                    return Err(generic_err("short uuencode data"));
                 }
             }
             // invalid char skipped: d[i] is rewritten by the next char
@@ -1343,7 +1146,7 @@ fn decode_uuencode(input: &str, strict: bool) -> Result<Vec<u8>> {
         }
     }
     if line_len > 0 && strict {
-        return Err(Error::runtime("short uuencode data", ErrorCode::Generic));
+        return Err(generic_err("short uuencode data"));
     }
     Ok(out)
 }

@@ -1,0 +1,14 @@
+# Inserting before the image shifts it.
+run	.t insert 1.0 X
+eq	.t dump -image 1.0 end	image image1 1.3
+# Deleting the placeholder deletes the image (Tk semantics).
+run	.t delete 1.3
+eq	.t image names	
+eq	.t dump -image 1.0 end	
+# `image delete` removes the placeholder character again.
+run	.t image create 1.0 -image pic
+run	.t image delete image2
+eq	.t get 1.0	X
+# Internal marks stay out of `mark names`.
+run	.t image create 1.0 -image pic
+eq	.t mark names	insert current

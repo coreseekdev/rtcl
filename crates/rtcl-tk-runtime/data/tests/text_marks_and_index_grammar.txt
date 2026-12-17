@@ -1,0 +1,61 @@
+run	text .m; .m insert 1.0 {hello world}
+# Tk's text ends with an implicit newline: end is one past it.
+eq	.m index end	2.0
+eq	.m index end-1c	1.11
+eq	.m index {end - 2c}	1.10
+eq	.m index 1.end	1.11
+eq	.m index {1.2 wordstart}	1.0
+eq	.m index {1.2 wordend}	1.5
+run	text .g; .g insert 1.0 "aa\nbbb\nc"
+eq	.g index 2.end	2.3
+eq	.g index {1.5+1l}	2.2
+eq	.g index {2.1-1l}	1.1
+eq	.g index {2.1+1l}	3.1
+eq	.g index {1.0 lineend - 1c}	1.1
+
+# The insert mark is the widget cursor; custom marks shift with
+# edits according to gravity.
+eq	.m mark names	insert current
+run	.m mark set insert 1.2
+eq	.m index insert	1.2
+run	.m mark set my 1.1
+eq	.m index my	1.1
+run	.m mark gravity my left
+run	.m insert 1.1 Q
+eq	.m index my	1.1
+run	.m mark gravity my right
+run	.m insert 1.1 R
+eq	.m index my	1.2
+eq	.m get 1.0 end	hRQello world
+run	.m mark set insert 1.6
+eq	.m mark next 1.0	my
+eq	.m mark previous 1.9	insert
+run	.m mark unset my
+eq	.m mark names	insert current
+
+# Inserted chars accept a tag list; tag ranges and marks shift on
+# Tcl-side edits.
+run	text .n; .n insert 1.0 hello; .n tag add hot 1.0 1.2
+run	.n insert 1.0 X
+eq	.n tag ranges hot	1.1 1.3
+run	.n insert 1.3 YZ hot
+eq	.n tag ranges hot	1.1 1.5
+eq	.n get 1.0 end	XheYZllo
+run	.n mark set m 1.4
+run	.n delete 1.0 1.2
+eq	.n tag ranges hot	1.0 1.3
+eq	.n index m	1.2
+# The modified flag tracks edits until `edit reset`.
+eq	.n edit modified	1
+run	.n edit modified 0
+eq	.n edit modified	0
+run	.n insert end z
+eq	.n edit modified	1
+eq	.n edit canundo	0
+run	.n edit reset
+eq	.n edit modified	0
+# insert gravity controls the insert mark itself
+run	.n mark gravity insert left
+run	.n mark set insert 1.1
+run	.n insert 1.1 AA
+eq	.n index insert	1.1

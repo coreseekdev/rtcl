@@ -1,0 +1,14 @@
+# stackorder follows raise/lower; isabove/below slice it.
+eq	wm stackorder .	.a .b
+run	raise .b
+eq	wm stackorder .	.a .b
+run	raise .a
+eq	wm stackorder .	.b .a
+eq	wm stackorder . isabove .b	.a
+eq	wm stackorder . below .a	.b
+# overrideredirect get/set.
+eq	wm overrideredirect .a	0
+run	wm overrideredirect .a on
+eq	wm overrideredirect .a	1
+run	wm overrideredirect .a 0
+eq	wm overrideredirect .a	0

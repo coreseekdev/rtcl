@@ -1,0 +1,2 @@
+eq	set ::log	up wheel120
+eq	lindex [.l yview] 0	0.0

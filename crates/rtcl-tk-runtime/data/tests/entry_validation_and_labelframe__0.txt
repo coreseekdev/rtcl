@@ -1,0 +1,1 @@
+run	entry .e -validate key -validatecommand {expr {[string length %P] <= 3}}; ttk::labelframe .lf -text Options

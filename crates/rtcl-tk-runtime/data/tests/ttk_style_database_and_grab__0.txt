@@ -1,0 +1,12 @@
+run	ttk::style configure TButton -background red -foreground white
+eq	ttk::style lookup TButton -background	red
+eq	ttk::style lookup TButton -missing fallback	fallback
+run	ttk::style map TButton -background {active blue}
+eq	ttk::style configure TButton -background	red
+eq	ttk::style map TButton -background	active blue
+eq	ttk::style theme use	default
+# Tk's theme set, in its own order.
+eq	ttk::style theme names	clam alt default classic
+# Per-theme scoping: a value configured in one theme doesn't leak
+# into another, and the builtins answer lookups unconfigured.
+run	ttk::style theme use clam

@@ -1,0 +1,3 @@
+# Canvas text bboxes measure their longest line (Tk rounds the
+# bounds outwards).
+run	canvas .c -width 300 -height 200

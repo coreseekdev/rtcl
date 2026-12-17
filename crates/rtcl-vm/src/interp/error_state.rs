@@ -7,6 +7,7 @@
 //! **cold** (only touched on an error path); it must never be embedded in
 //! `Error`, `Value`, or `CallFrame` (see tests/arch_budgets.rs).
 
+use crate::types::{fn_rows, mut_methods, plain_fns, ref_methods};
 use crate::value::Value;
 
 /// Saved log-event window (trace callback / eval isolation): the six
@@ -34,7 +35,7 @@ pub(crate) enum InnerEntry {
 }
 
 /// `-errorstack` accumulator (INNER/CALL/UP) — owned by ErrorState.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ErrorStack {
     /// INNER entry body.
     inner: Option<InnerEntry>,
@@ -48,110 +49,64 @@ pub(crate) struct ErrorStack {
     uplevel: Vec<(usize, usize)>,
 }
 
-/// 新编译一律宽形，errorstack 词随指令形走（9.1 `tclCompile.c` 指令
-/// 表：`loadScalar1`→`loadScalar`、`storeScalar1`→`storeScalar`、
-/// `incrScalar1Imm`→`incrScalarImm`、`invokeStk1`→`invokeStk`；8.6
-/// 的词形随 8.6 编译器走）。只认已知的操作码词族——`syntax`/
-/// `returnImm`/命令词列表原样返回。
-pub(crate) fn op_word_91(w: &str) -> String {
-    const FAMILIES: &[&str] = &[
-        "loadScalar",
-        "loadArray",
-        "storeScalar",
-        "storeArray",
-        "incrScalar",
-        "incrArray",
-        "lappendScalar",
-        "lappendArray",
-        "unsetScalar",
-        "unsetArray",
-        "invokeStk",
-    ];
-    for f in FAMILIES {
-        let rest = match w.strip_prefix(f) {
-            Some(r) => r,
-            None => continue,
-        };
-        if rest == "1" || rest == "4" {
-            return f.to_string();
+// 新编译一律宽形，errorstack 词随指令形走（9.1 `tclCompile.c` 指令
+// 表：`loadScalar1`→`loadScalar`、`storeScalar1`→`storeScalar`、
+// `incrScalar1Imm`→`incrScalarImm`、`invokeStk1`→`invokeStk`；8.6
+// 的词形随 8.6 编译器走）。只认已知的操作码词族——`syntax`/
+// `returnImm`/命令词列表原样返回。
+plain_fns! {
+    pub(crate) fn op_word_91(w: &str) -> String {
+        const FAMILIES: &str = "loadScalar loadArray storeScalar storeArray incrScalar incrArray lappendScalar lappendArray unsetScalar unsetArray invokeStk";
+        for f in FAMILIES.split(' ') {
+            match w.strip_prefix(f) {
+                Some("1" | "4") => return f.to_string(),
+                // perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
+                Some("1Imm" | "4Imm") => return format!("{f}Imm"),
+                _ => {}
+            }
         }
-        if rest == "1Imm" || rest == "4Imm" {
-            // perf-lint:expect(PERF012, reason = "flag-name construction in cold trace introspection")
-            return format!("{}Imm", f);
-        }
+        w.to_string()
     }
-    w.to_string()
 }
 
 impl ErrorStack {
-    fn new() -> Self {
-        Self {
-            inner: None,
-            pending_inner: None,
-            calls: Vec::new(),
-            call_body: false,
-            uplevel: Vec::new(),
+    mut_methods! {
+        pub(crate) fn set_inner(s, v: Option<String>) -> () { s.inner = v.map(InnerEntry::Text); }
+    }
+
+    // Trace-callback direct-eval INNER shape adaptation: strip a leading
+    // `invokeStk`/`invokeStk1` opcode word so the recorded inner context
+    // is the plain command words (lazy for the List representation).
+    mut_methods! {
+        /// Trace-callback direct-eval INNER shape adaptation: strip a leading
+        /// `invokeStk`/`invokeStk1` opcode word so the recorded inner context
+        /// is the plain command words (lazy for the List representation).
+        pub(crate) fn strip_invoke_stk_prefix(s) -> () {
+            match &mut s.inner {
+                Some(InnerEntry::Text(text)) => { for p in ["invokeStk ", "invokeStk1 "] { if let Some(rest) = text.strip_prefix(p) { *text = rest.to_string(); break; } } }
+                Some(InnerEntry::List(vs)) => { if vs.first().is_some_and(|f| matches!(f.as_str(), "invokeStk" | "invokeStk1")) { vs.remove(0); } }
+                None => {}
+            }
         }
     }
 
-    pub(crate) fn set_inner(&mut self, v: Option<String>) {
-        self.inner = v.map(InnerEntry::Text);
+    ref_methods! {
+        pub(crate) fn pending_inner_deref(s) -> Option<&str> { s.pending_inner.as_deref() }
+        pub(crate) fn call_body(s) -> bool { s.call_body }
+        pub(crate) fn uplevel_last(s) -> Option<&(usize, usize)> { s.uplevel.last() }
     }
-    /// Trace-callback direct-eval INNER shape adaptation: strip a leading
-    /// `invokeStk`/`invokeStk1` opcode word so the recorded inner context
-    /// is the plain command words (lazy for the List representation).
-    pub(crate) fn strip_invoke_stk_prefix(&mut self) {
-        match &mut self.inner {
-            Some(InnerEntry::Text(s)) => {
-                if let Some(rest) = s.strip_prefix("invokeStk ") {
-                    *s = rest.to_string();
-                } else if let Some(rest) = s.strip_prefix("invokeStk1 ") {
-                    *s = rest.to_string();
-                }
-            }
-            Some(InnerEntry::List(vs)) => {
-                if let Some(first) = vs.first() {
-                    let f = first.as_str();
-                    if f == "invokeStk" || f == "invokeStk1" {
-                        vs.remove(0);
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-    pub(crate) fn pending_inner_deref(&self) -> Option<&str> {
-        self.pending_inner.as_deref()
-    }
-    #[allow(dead_code)]
-    pub(crate) fn take_pending_inner(&mut self) -> Option<String> {
-        self.pending_inner.take()
-    }
-    pub(crate) fn set_pending_inner(&mut self, v: Option<String>) {
-        self.pending_inner = v;
-    }
-    pub(crate) fn clear_calls(&mut self) {
-        self.calls.clear();
-    }
-    pub(crate) fn push_call(&mut self, v: String) {
-        self.calls.push(v);
-    }
-    pub(crate) fn call_body(&self) -> bool {
-        self.call_body
-    }
-    pub(crate) fn set_call_body(&mut self, v: bool) {
-        self.call_body = v;
-    }
-    pub(crate) fn push_uplevel(&mut self, v: (usize, usize)) {
-        self.uplevel.push(v);
-    }
-    pub(crate) fn pop_uplevel(&mut self) {
-        self.uplevel.pop();
-    }
-    pub(crate) fn uplevel_last(&self) -> Option<&(usize, usize)> {
-        self.uplevel.last()
+    mut_methods! {
+        pub(crate) fn set_pending_inner(s, v: Option<String>) -> () { s.pending_inner = v; }
+        pub(crate) fn clear_calls(s) -> () { s.calls.clear(); }
+        pub(crate) fn push_call(s, v: String) -> () { s.calls.push(v); }
+        pub(crate) fn set_call_body(s, v: bool) -> () { s.call_body = v; }
+        pub(crate) fn push_uplevel(s, v: (usize, usize)) -> () { s.uplevel.push(v); }
+        pub(crate) fn pop_uplevel(s) -> () { s.uplevel.pop(); }
     }
 
+    /// Single owner of the log event's INNER entry: an explicit
+    /// raise-site form (`pending_inner`, returnImm/syntax) wins, else the
+    /// caller-selected hint/default (`invokeStk <words|text>`).
     /// Single owner of the log event's INNER entry: an explicit
     /// raise-site form (`pending_inner`, returnImm/syntax) wins, else the
     /// caller-selected hint/default (`invokeStk <words|text>`).
@@ -167,20 +122,15 @@ impl ErrorStack {
         self.inner = Some(form);
     }
 
-    /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
-    pub(crate) fn render(&self) -> String {
-        let mut el: Vec<Value> = Vec::new();
-        if let Some(inner) = &self.inner {
-            el.push(Value::from_str("INNER"));
-            el.push(match inner {
-                InnerEntry::Text(s) => Value::from_str(s),
-                InnerEntry::List(vs) => Value::from_list(vs),
-            });
+    // `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
+    ref_methods! {
+        /// `-errorstack` value: flat `[INNER, body, CALL, name, ...]`.
+        pub(crate) fn render(s) -> String {
+            let mut el: Vec<Value> = Vec::new();
+            if let Some(inner) = &s.inner { el.push(Value::from_str("INNER")); el.push(match inner { InnerEntry::Text(text) => Value::from_str(text), InnerEntry::List(vs) => Value::from_list(vs) }); }
+            for c in &s.calls { el.push(Value::from_str(c)); }
+            Value::from_list(&el).as_str().to_string()
         }
-        for c in &self.calls {
-            el.push(Value::from_str(c));
-        }
-        Value::from_list(&el).as_str().to_string()
     }
 }
 
@@ -189,7 +139,7 @@ impl ErrorStack {
 /// Field names are historical (kept during the mechanical migration) and
 /// mirror tclBasic.c's `errInfo` / error-stack machinery.  A later batch
 /// makes them private and moves the writers behind methods.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ErrorState {
     /// Accumulated `errorInfo` of the currently propagating error.
     err_info: Option<String>,
@@ -229,270 +179,107 @@ pub(crate) struct ErrorState {
 }
 
 impl ErrorState {
-    pub(crate) fn new() -> Self {
-        Self {
-            err_info: None,
-            err_fresh: false,
-            err_code_raised: false,
-            err_data: None,
-            return_extra: Vec::new(),
-            err_during: None,
-            err_line: 1,
-            err_from_subst: false,
-            err_pending_top: None,
-            err_pending_chain: Vec::new(),
-            err_pending_unit_frame: false,
-            err_expr_origin: false,
-            stack: ErrorStack::new(),
-            err_skip_log: false,
-            err_force_inner: false,
-            err_while_exec: false,
-        }
+    plain_fns! {
+        pub(crate) fn new() -> Self { Self { err_line: 1, ..Self::default() } }
     }
 }
 
 impl ErrorState {
-    pub(crate) fn info(&self) -> Option<&str> {
-        self.err_info.as_deref()
-    }
-    pub(crate) fn info_clone(&self) -> Option<String> {
-        self.err_info.clone()
-    }
-    pub(crate) fn info_slot(&self) -> &Option<String> {
-        &self.err_info
-    }
-    pub(crate) fn info_mut(&mut self) -> &mut Option<String> {
-        &mut self.err_info
-    }
-    pub(crate) fn take_info(&mut self) -> Option<String> {
-        self.err_info.take()
-    }
-    pub(crate) fn set_err_info(&mut self, v: Option<String>) {
-        self.err_info = v;
-    }
-    pub(crate) fn info_is_some(&self) -> bool {
-        self.err_info.is_some()
-    }
-    pub(crate) fn info_is_none(&self) -> bool {
-        self.err_info.is_none()
-    }
-    #[allow(dead_code)]
-    pub(crate) fn err_while_exec(&self) -> bool {
-        self.err_while_exec
-    }
-    pub(crate) fn set_err_while_exec(&mut self, v: bool) {
-        self.err_while_exec = v;
-    }
-    pub(crate) fn take_err_while_exec(&mut self) -> bool {
-        std::mem::take(&mut self.err_while_exec)
-    }
-    pub(crate) fn err_skip_log(&self) -> bool {
-        self.err_skip_log
-    }
-    pub(crate) fn set_err_skip_log(&mut self, v: bool) {
-        self.err_skip_log = v;
-    }
-    pub(crate) fn take_err_skip_log(&mut self) -> bool {
-        std::mem::take(&mut self.err_skip_log)
-    }
-    #[allow(dead_code)]
-    pub(crate) fn err_pending_unit_frame(&self) -> bool {
-        self.err_pending_unit_frame
-    }
-    pub(crate) fn set_err_pending_unit_frame(&mut self, v: bool) {
-        self.err_pending_unit_frame = v;
-    }
-    pub(crate) fn take_err_pending_unit_frame(&mut self) -> bool {
-        std::mem::take(&mut self.err_pending_unit_frame)
-    }
-    #[allow(dead_code)]
-    pub(crate) fn err_force_inner(&self) -> bool {
-        self.err_force_inner
-    }
-    pub(crate) fn set_err_force_inner(&mut self, v: bool) {
-        self.err_force_inner = v;
-    }
-    pub(crate) fn take_err_force_inner(&mut self) -> bool {
-        std::mem::take(&mut self.err_force_inner)
-    }
-    #[allow(dead_code)]
-    pub(crate) fn err_from_subst(&self) -> bool {
-        self.err_from_subst
-    }
-    pub(crate) fn set_err_from_subst(&mut self, v: bool) {
-        self.err_from_subst = v;
-    }
-    pub(crate) fn take_err_from_subst(&mut self) -> bool {
-        std::mem::take(&mut self.err_from_subst)
+    ref_methods! {
+        pub(crate) fn err_fresh(s) -> bool { s.err_fresh }
+        pub(crate) fn err_code_raised(s) -> bool { s.err_code_raised }
+        pub(crate) fn err_skip_log(s) -> bool { s.err_skip_log }
+        pub(crate) fn info(s) -> Option<&str> { s.err_info.as_deref() }
+        pub(crate) fn info_clone(s) -> Option<String> { s.err_info.clone() }
+        pub(crate) fn info_slot(s) -> &Option<String> { &s.err_info }
+        pub(crate) fn info_is_some(s) -> bool { s.err_info.is_some() }
+        pub(crate) fn info_is_none(s) -> bool { s.err_info.is_none() }
+        pub(crate) fn pending_top_line(s) -> Option<usize> { s.err_pending_top.as_ref().map(|p| p.1) }
+        pub(crate) fn pending_top_rel_line(s) -> Option<usize> { s.err_pending_top.as_ref().and_then(|p| p.2) }
+        pub(crate) fn pending_top_is_some(s) -> bool { s.err_pending_top.is_some() }
+        pub(crate) fn err_line(s) -> usize { s.err_line }
+        pub(crate) fn data(s) -> Option<&str> { s.err_data.as_deref() }
+        pub(crate) fn during(s) -> Option<&str> { s.err_during.as_deref() }
     }
     #[allow(dead_code)]
     pub(crate) fn pending_top(&self) -> Option<&(String, usize, Option<usize>)> {
         self.err_pending_top.as_ref()
     }
-    pub(crate) fn pending_top_line(&self) -> Option<usize> {
-        self.err_pending_top.as_ref().map(|p| p.1)
+    mut_methods! {
+        pub(crate) fn set_err_fresh(s, v: bool) -> () { s.err_fresh = v; }
+        pub(crate) fn take_err_fresh(s) -> bool { std::mem::take(&mut s.err_fresh) }
+        pub(crate) fn set_err_code_raised(s, v: bool) -> () { s.err_code_raised = v; }
+        pub(crate) fn set_err_skip_log(s, v: bool) -> () { s.err_skip_log = v; }
+        pub(crate) fn take_err_skip_log(s) -> bool { std::mem::take(&mut s.err_skip_log) }
+        pub(crate) fn set_err_while_exec(s, v: bool) -> () { s.err_while_exec = v; }
+        pub(crate) fn take_err_while_exec(s) -> bool { std::mem::take(&mut s.err_while_exec) }
+        pub(crate) fn set_err_pending_unit_frame(s, v: bool) -> () { s.err_pending_unit_frame = v; }
+        pub(crate) fn take_err_pending_unit_frame(s) -> bool {
+            std::mem::take(&mut s.err_pending_unit_frame)
+        }
+        pub(crate) fn set_err_force_inner(s, v: bool) -> () { s.err_force_inner = v; }
+        pub(crate) fn take_err_force_inner(s) -> bool { std::mem::take(&mut s.err_force_inner) }
+        pub(crate) fn set_err_from_subst(s, v: bool) -> () { s.err_from_subst = v; }
+        pub(crate) fn take_err_from_subst(s) -> bool { std::mem::take(&mut s.err_from_subst) }
+        pub(crate) fn set_err_expr_origin(s, v: bool) -> () { s.err_expr_origin = v; }
+        pub(crate) fn take_err_expr_origin(s) -> bool { std::mem::take(&mut s.err_expr_origin) }
+        pub(crate) fn info_mut(s) -> &mut Option<String> { &mut s.err_info }
+        pub(crate) fn take_info(s) -> Option<String> { s.err_info.take() }
+        pub(crate) fn set_err_info(s, v: Option<String>) -> () { s.err_info = v; }
+        pub(crate) fn take_pending_top(s) -> Option<(String, usize, Option<usize>)> {
+            s.err_pending_top.take()
+        }
+        pub(crate) fn set_pending_top(s, v: Option<(String, usize, Option<usize>)>) -> () {
+            s.err_pending_top = v;
+        }
+        pub(crate) fn clear_pending_top(s) -> () { s.err_pending_top = None; }
+        pub(crate) fn clear_pending_chain(s) -> () { s.err_pending_chain.clear(); }
+        pub(crate) fn take_pending_chain(s) -> Vec<(String, usize)> {
+            std::mem::take(&mut s.err_pending_chain)
+        }
+        pub(crate) fn set_pending_chain(s, v: Vec<(String, usize)>) -> () { s.err_pending_chain = v; }
+        pub(crate) fn push_pending_chain(s, v: (String, usize)) -> () { s.err_pending_chain.push(v); }
+        pub(crate) fn set_err_line(s, v: usize) -> () { s.err_line = v; }
+        pub(crate) fn take_data(s) -> Option<String> { s.err_data.take() }
+        pub(crate) fn set_data(s, v: Option<String>) -> () { s.err_data = v; }
+        pub(crate) fn take_return_extra(s) -> Vec<(String, Value)> { std::mem::take(&mut s.return_extra) }
+        pub(crate) fn set_during(s, v: Option<String>) -> () { s.err_during = v; }
+        pub(crate) fn take_payload(s) -> (Option<String>, Option<String>) {
+            (s.err_data.take(), s.err_during.take())
+        }
     }
-    pub(crate) fn pending_top_rel_line(&self) -> Option<usize> {
-        self.err_pending_top.as_ref().and_then(|p| p.2)
+    fn_rows! {
+        /// Save/restore the log bits transferred with cross-interp results.
+        /// Save/restore the log bits transferred with cross-interp results.
+        pub(crate) fn restore_info_fresh_raised(&mut self,
+           (info, fresh, raised): (Option<String>, bool, bool),) -> () { self.err_info = info; self.err_fresh = fresh; self.err_code_raised = raised; }
     }
-    pub(crate) fn pending_top_is_some(&self) -> bool {
-        self.err_pending_top.is_some()
+
+    // Save the log-event fields around a nested evaluation window.
+    mut_methods! {
+        /// Save the log-event fields around a nested evaluation window.
+        pub(crate) fn save_log_state(s, with_subst: bool, with_raised: bool) -> SavedLogState { SavedLogState { info: s.err_info.take(), fresh: std::mem::take(&mut s.err_fresh), subst: with_subst.then(|| std::mem::take(&mut s.err_from_subst)), raised: with_raised.then(|| std::mem::take(&mut s.err_code_raised)), pending_top: s.err_pending_top.take(), pending_chain: std::mem::take(&mut s.err_pending_chain) } }
     }
-    pub(crate) fn take_pending_top(&mut self) -> Option<(String, usize, Option<usize>)> {
-        self.err_pending_top.take()
+
+    mut_methods! {
+        pub(crate) fn restore_log_state(s, prev: SavedLogState) -> () { s.err_info = prev.info; s.err_fresh = prev.fresh; s.err_from_subst = prev.subst.unwrap_or(s.err_from_subst); s.err_code_raised = prev.raised.unwrap_or(s.err_code_raised); s.err_pending_top = prev.pending_top; s.err_pending_chain = prev.pending_chain; }
     }
-    pub(crate) fn set_pending_top(&mut self, v: Option<(String, usize, Option<usize>)>) {
-        self.err_pending_top = v;
-    }
-    pub(crate) fn clear_pending_top(&mut self) {
-        self.err_pending_top = None;
-    }
-    #[allow(dead_code)]
-    pub(crate) fn pending_chain(&self) -> &[(String, usize)] {
-        &self.err_pending_chain
-    }
-    pub(crate) fn clear_pending_chain(&mut self) {
-        self.err_pending_chain.clear();
-    }
-    pub(crate) fn take_pending_chain(&mut self) -> Vec<(String, usize)> {
-        std::mem::take(&mut self.err_pending_chain)
-    }
-    pub(crate) fn set_pending_chain(&mut self, v: Vec<(String, usize)>) {
-        self.err_pending_chain = v;
-    }
-    pub(crate) fn push_pending_chain(&mut self, v: (String, usize)) {
-        self.err_pending_chain.push(v);
-    }
-    pub(crate) fn err_fresh(&self) -> bool {
-        self.err_fresh
-    }
-    pub(crate) fn set_err_fresh(&mut self, v: bool) {
-        self.err_fresh = v;
-    }
-    pub(crate) fn take_err_fresh(&mut self) -> bool {
-        std::mem::take(&mut self.err_fresh)
-    }
-    pub(crate) fn err_code_raised(&self) -> bool {
-        self.err_code_raised
-    }
-    pub(crate) fn set_err_code_raised(&mut self, v: bool) {
-        self.err_code_raised = v;
-    }
-    #[allow(dead_code)]
-    pub(crate) fn take_err_code_raised(&mut self) -> bool {
-        std::mem::take(&mut self.err_code_raised)
-    }
-    /// Save/restore the log bits transferred with cross-interp results.
-    pub(crate) fn restore_info_fresh_raised(
-        &mut self,
-        (info, fresh, raised): (Option<String>, bool, bool),
-    ) {
-        self.err_info = info;
-        self.err_fresh = fresh;
-        self.err_code_raised = raised;
-    }
-    pub(crate) fn err_line(&self) -> usize {
-        self.err_line
-    }
-    pub(crate) fn set_err_line(&mut self, v: usize) {
-        self.err_line = v;
-    }
-    #[allow(dead_code)]
-    pub(crate) fn err_expr_origin(&self) -> bool {
-        self.err_expr_origin
-    }
-    pub(crate) fn set_err_expr_origin(&mut self, v: bool) {
-        self.err_expr_origin = v;
-    }
-    pub(crate) fn take_err_expr_origin(&mut self) -> bool {
-        std::mem::take(&mut self.err_expr_origin)
-    }
-    /// Save the log-event fields around a nested evaluation window.
-    pub(crate) fn save_log_state(&mut self, with_subst: bool, with_raised: bool) -> SavedLogState {
-        SavedLogState {
-            info: self.err_info.take(),
-            fresh: std::mem::take(&mut self.err_fresh),
-            subst: if with_subst {
-                Some(std::mem::take(&mut self.err_from_subst))
-            } else {
-                None
-            },
-            raised: if with_raised {
-                Some(std::mem::take(&mut self.err_code_raised))
-            } else {
-                None
-            },
-            pending_top: self.err_pending_top.take(),
-            pending_chain: std::mem::take(&mut self.err_pending_chain),
+
+    // `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
+    mut_methods! {
+        /// `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
+        pub(crate) fn set_return_extra(s, v: Vec<(String, Value)>) -> () {
+            let mut v = v;
+            for (_, val) in v.iter_mut() { val.promote_if_region(); }
+            s.return_extra = v;
         }
     }
 
-    pub(crate) fn restore_log_state(&mut self, s: SavedLogState) {
-        self.err_info = s.info;
-        self.err_fresh = s.fresh;
-        if let Some(v) = s.subst {
-            self.err_from_subst = v;
-        }
-        if let Some(v) = s.raised {
-            self.err_code_raised = v;
-        }
-        self.err_pending_top = s.pending_top;
-        self.err_pending_chain = s.pending_chain;
-    }
-
-    /// One-shot `-data` / `-during` payload views and setters (fields are
-    /// private: the cold payload lifecycle belongs to this module).
-    pub(crate) fn data(&self) -> Option<&str> {
-        self.err_data.as_deref()
-    }
-    pub(crate) fn during(&self) -> Option<&str> {
-        self.err_during.as_deref()
-    }
-    pub(crate) fn take_data(&mut self) -> Option<String> {
-        self.err_data.take()
-    }
-    pub(crate) fn set_data(&mut self, v: Option<String>) {
-        self.err_data = v;
-    }
-
-    /// `return` 的合并剩余选项（returnOpts）——catch 渲染消费。
-    pub(crate) fn set_return_extra(&mut self, v: Vec<(String, Value)>) {
-        // mem_epoch 错误 Value 面守卫（census §4.3 专节）：return_extra
-        // 跨 ≥1 个命令边界活到 catch 渲染——逐值判别提升（幂等；漏斗
-        // Err 臂已提升的零成本穿透）。
-        let mut v = v;
-        for (_, val) in v.iter_mut() {
-            val.promote_if_region();
-        }
-        self.return_extra = v;
-    }
-
-    pub(crate) fn take_return_extra(&mut self) -> Vec<(String, Value)> {
-        std::mem::take(&mut self.return_extra)
-    }
-
-    /// -errorstack 直设（return -errorstack：iPtr->errorStack 整体替换
-    /// ——INNER 面同时清空，info errorstack = 给定列表原样）。
-    pub(crate) fn set_errorstack_raw(&mut self, entries: Vec<String>) {
-        self.stack = ErrorStack::new();
-        for e in entries {
-            self.stack.push_call(e);
-        }
-    }
-    pub(crate) fn set_during(&mut self, v: Option<String>) {
-        self.err_during = v;
-    }
-
-    /// Consume the one-shot `-data`/`-during` payload exactly once
-    /// (catch/try option binding).  Leaving them installed lets a later
-    /// unrelated error inherit stale values.
-    pub(crate) fn take_payload(&mut self) -> (Option<String>, Option<String>) {
-        (self.err_data.take(), self.err_during.take())
-    }
-}
-
-impl Default for ErrorState {
-    fn default() -> Self {
-        Self::new()
+    // -errorstack 直设（return -errorstack：iPtr->errorStack 整体替换
+    // ——INNER 面同时清空，info errorstack = 给定列表原样）。
+    mut_methods! {
+        /// -errorstack 直设（return -errorstack：iPtr->errorStack 整体替换
+        /// ——INNER 面同时清空，info errorstack = 给定列表原样）。
+        pub(crate) fn set_errorstack_raw(s, entries: Vec<String>) -> () { s.stack = ErrorStack { calls: entries, ..ErrorStack::default() }; }
     }
 }

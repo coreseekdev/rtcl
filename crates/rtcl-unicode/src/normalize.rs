@@ -1,8 +1,8 @@
 //! Unicode 规范化（NFC/NFD/NFKC/NFKD）——`unicode tonf*` 的数据与算
-//! 法面。表经 Python unicodedata 16 生成（对拍 oracle 9.1 钉形验证）；
-//! Hangul 按标准算法式分解/组合。
+//! 法面。具体数据表位于 `normalize_tables.rs` 的二进制资源中（对拍 oracle
+//! 9.1 钉形验证）；Hangul 按标准算法式分解/组合。
 
-use crate::normalize_tables::{CCC, COMPOSE, DECOMP_NFD, DECOMP_NFKD};
+use crate::normalize_tables::{ccc, compose as compose_pair, decompose_nfd, decompose_nfkd};
 
 /// Hangul 常数（UAX #15）。
 const S_BASE: u32 = 0xAC00;
@@ -15,18 +15,8 @@ const T_COUNT: u32 = 28;
 const N_COUNT: u32 = V_COUNT * T_COUNT;
 const S_COUNT: u32 = L_COUNT * N_COUNT;
 
-fn binary_get<'a>(table: &'a [(u32, &'a str)], cp: u32) -> Option<&'a str> {
-    table
-        .binary_search_by_key(&cp, |e| e.0)
-        .ok()
-        .map(|i| table[i].1)
-}
-
 fn ccc_of(cp: u32) -> u8 {
-    CCC.binary_search_by_key(&cp, |e| e.0)
-        .ok()
-        .map(|i| CCC[i].1)
-        .unwrap_or(0)
+    ccc(cp)
 }
 
 /// 递归分解（Hangul 算法式 + 表驱动；compat = NFKD/NFKC 面）。
@@ -46,12 +36,12 @@ fn decompose_char(c: char, compat: bool, out: &mut Vec<char>) {
         return;
     }
     // NFKD table holds only compatibility differences; every other
-    // canonical decomposition still lives in DECOMP_NFD, so try the
+    // canonical decomposition still lives in the NFD table, so try the
     // compatibility table first and fall back to the canonical one.
     let found = if compat {
-        binary_get(DECOMP_NFKD, cp).or_else(|| binary_get(DECOMP_NFD, cp))
+        decompose_nfkd(cp).or_else(|| decompose_nfd(cp))
     } else {
-        binary_get(DECOMP_NFD, cp)
+        decompose_nfd(cp)
     };
     if let Some(d) = found {
         for dc in d.chars() {
@@ -126,10 +116,7 @@ fn compose(s: Vec<char>) -> String {
             starter_char = h;
             continue;
         }
-        let pair = COMPOSE
-            .binary_search_by(|&(a, b, _)| (a, b).cmp(&(starter_char as u32, cp)))
-            .ok()
-            .map(|i| COMPOSE[i].2);
+        let pair = compose_pair(starter_char as u32, cp);
         match pair {
             Some(composed) if last_class < cc || last_class == 0 => {
                 out[starter_pos] = char::from_u32(composed).unwrap();
@@ -162,10 +149,9 @@ pub fn normalize(s: &str, form: NormalizeForm) -> String {
             let hangul = (S_BASE..S_BASE + S_COUNT).contains(&cp);
             if !hangul {
                 let decomposed = match form {
-                    NormalizeForm::Nfc | NormalizeForm::Nfd => binary_get(DECOMP_NFD, cp).is_some(),
+                    NormalizeForm::Nfc | NormalizeForm::Nfd => decompose_nfd(cp).is_some(),
                     NormalizeForm::Nfkc | NormalizeForm::Nfkd => {
-                        binary_get(DECOMP_NFD, cp).is_some()
-                            || binary_get(DECOMP_NFKD, cp).is_some()
+                        decompose_nfd(cp).is_some() || decompose_nfkd(cp).is_some()
                     }
                 };
                 if !decomposed {
@@ -209,32 +195,22 @@ fn decompose(s: &str, compat: bool) -> Vec<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize;
-    use super::NormalizeForm;
+    use super::{normalize, NormalizeForm as F};
 
     #[test]
     fn oracle_pins() {
-        // oracle 9.1 逐字钉形（2026-12-04）
-        assert_eq!(normalize("hello", NormalizeForm::Nfc), "hello");
-        assert_eq!(normalize("e\u{301}", NormalizeForm::Nfc), "\u{e9}");
-        assert_eq!(normalize("\u{e9}", NormalizeForm::Nfd), "e\u{301}");
-        assert_eq!(normalize("\u{fb01}", NormalizeForm::Nfkc), "fi");
-        assert_eq!(normalize("\u{fb01}", NormalizeForm::Nfkd), "fi");
-        // Hangul 算法式组合
-        assert_eq!(
-            normalize("\u{1100}\u{1161}", NormalizeForm::Nfc),
-            "\u{ac00}"
-        );
-        // combining order（a + ogonek + acute → ą́）
-        assert_eq!(
-            normalize("a\u{328}\u{301}", NormalizeForm::Nfc),
-            "\u{105}\u{301}"
-        );
-        // Hangul L+V across an intervening combining mark must not compose.
-        assert_eq!(
-            normalize("\u{1100}\u{334}\u{1161}", NormalizeForm::Nfc),
-            "\u{1100}\u{334}\u{1161}"
-        );
-        assert_eq!(normalize("", NormalizeForm::Nfc), "");
+        for (src, form, want) in [
+            ("hello", F::Nfc, "hello"),
+            ("e\u{301}", F::Nfc, "\u{e9}"),
+            ("\u{e9}", F::Nfd, "e\u{301}"),
+            ("\u{fb01}", F::Nfkc, "fi"),
+            ("\u{fb01}", F::Nfkd, "fi"),
+            ("\u{1100}\u{1161}", F::Nfc, "\u{ac00}"),
+            ("a\u{328}\u{301}", F::Nfc, "\u{105}\u{301}"),
+            ("\u{1100}\u{334}\u{1161}", F::Nfc, "\u{1100}\u{334}\u{1161}"),
+            ("", F::Nfc, ""),
+        ] {
+            assert_eq!(normalize(src, form), want, "{src:?} {form:?}");
+        }
     }
 }

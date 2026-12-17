@@ -84,14 +84,6 @@ impl Token {
             Token::Whitespace | Token::CarriageReturn | Token::Newline
         )
     }
-
-    /// Returns the character value for `Token::Other`, or '\0' for other tokens
-    pub fn as_char(self) -> char {
-        match self {
-            Token::Other(c) => c,
-            _ => '\0',
-        }
-    }
 }
 
 /// Tokenizer that converts a string slice into a stream of tokens.
@@ -121,12 +113,7 @@ pub struct Tokenizer<'a> {
 
 impl<'a> Tokenizer<'a> {
     pub fn new(input: &'a str) -> Self {
-        Self {
-            input,
-            bytes: input.as_bytes(),
-            pos: 0,
-            line: 1,
-        }
+        Self::new_at(input, 0, 1)
     }
 
     /// Start tokenizing at byte `pos`, whose source line is `line` (1-based).
@@ -140,12 +127,6 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    /// Peek the current byte without consuming it.
-    #[inline]
-    fn peek_byte(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
     /// Peek at offset from current position.
     #[inline]
     fn peek_byte_at(&self, offset: usize) -> Option<u8> {
@@ -155,18 +136,6 @@ impl<'a> Tokenizer<'a> {
     /// Get the current UTF-8 character without consuming.
     fn current_char(&self) -> Option<char> {
         self.input[self.pos..].chars().next()
-    }
-
-    /// Consume one byte and return it.
-    #[inline]
-    fn consume_byte(&mut self) -> Option<u8> {
-        if self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            self.pos += 1;
-            Some(b)
-        } else {
-            None
-        }
     }
 
     /// Get the next token without consuming it.
@@ -203,109 +172,48 @@ impl<'a> Tokenizer<'a> {
 
         let b = self.bytes[self.pos];
 
-        match b {
-            // Handle line endings with normalization
-            b'\n' => {
-                self.pos += 1;
+        // Handle line endings with normalization
+        if b == b'\n' {
+            self.pos += 1;
+            self.line += 1;
+            return Token::Newline;
+        }
+        if b == b'\r' {
+            if self.peek_byte_at(1) == Some(b'\n') {
+                self.pos += 2;
                 self.line += 1;
-                Token::Newline
+                return Token::Newline;
             }
-            b'\r' => {
-                // Check if this is \r\n (CRLF)
-                if self.peek_byte_at(1) == Some(b'\n') {
-                    self.pos += 2;
-                    self.line += 1;
-                    Token::Newline
-                } else {
-                    // Standalone \r - whitespace
-                    self.pos += 1;
-                    Token::CarriageReturn
-                }
-            }
+            // Standalone \r - whitespace
+            self.pos += 1;
+            return Token::CarriageReturn;
+        }
 
-            // Single-character tokens
-            b' ' | b'\t' | 0x0b | 0x0c => {
-                self.pos += 1;
-                Token::Whitespace
-            }
-            b'\\' => {
-                self.pos += 1;
-                Token::Backslash
-            }
-            b'$' => {
-                self.pos += 1;
-                Token::Dollar
-            }
-            b'{' => {
-                self.pos += 1;
-                Token::LeftBrace
-            }
-            b'}' => {
-                self.pos += 1;
-                Token::RightBrace
-            }
-            b'[' => {
-                self.pos += 1;
-                Token::LeftBracket
-            }
-            b']' => {
-                self.pos += 1;
-                Token::RightBracket
-            }
-            b'"' => {
-                self.pos += 1;
-                Token::DoubleQuote
-            }
-            b';' => {
-                self.pos += 1;
-                Token::Semicolon
-            }
-            b'#' => {
-                self.pos += 1;
-                Token::Hash
-            }
-            b'(' => {
-                self.pos += 1;
-                Token::LeftParen
-            }
-            b')' => {
-                self.pos += 1;
-                Token::RightParen
-            }
-            b':' => {
-                self.pos += 1;
-                Token::Colon
-            }
-            b'*' => {
-                self.pos += 1;
-                Token::Asterisk
-            }
-
+        // Single-character tokens
+        let tok = match b {
+            b' ' | b'\t' | 0x0b | 0x0c => Token::Whitespace,
+            b'\\' => Token::Backslash,
+            b'$' => Token::Dollar,
+            b'{' => Token::LeftBrace,
+            b'}' => Token::RightBrace,
+            b'[' => Token::LeftBracket,
+            b']' => Token::RightBracket,
+            b'"' => Token::DoubleQuote,
+            b';' => Token::Semicolon,
+            b'#' => Token::Hash,
+            b'(' => Token::LeftParen,
+            b')' => Token::RightParen,
+            b':' => Token::Colon,
+            b'*' => Token::Asterisk,
             // Any other character - need to handle UTF-8
             _ => {
                 let ch = self.current_char().unwrap_or('\0');
                 self.pos += ch.len_utf8();
-                Token::Other(ch)
+                return Token::Other(ch);
             }
-        }
-    }
-
-    /// Consume tokens while the predicate returns true.
-    /// Returns the number of tokens consumed.
-    pub fn consume_while<F>(&mut self, mut pred: F) -> usize
-    where
-        F: FnMut(Token) -> bool,
-    {
-        let mut count = 0;
-        loop {
-            let tok = self.peek();
-            if !pred(tok) || tok == Token::Eof {
-                break;
-            }
-            self.next_token();
-            count += 1;
-        }
-        count
+        };
+        self.pos += 1;
+        tok
     }
 
     /// Current line number (1-based).
@@ -381,86 +289,59 @@ pub struct Checkpoint {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_newline_normalization() {
-        let mut tz = Tokenizer::new("a\nb\r\nc");
-        assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::Newline);
-        assert_eq!(tz.next_token(), Token::Other('b'));
-        assert_eq!(tz.next_token(), Token::Newline); // \r\n -> Newline
-        assert_eq!(tz.next_token(), Token::Other('c'));
-        assert_eq!(tz.next_token(), Token::Eof);
+    fn tags(src: &str) -> String {
+        let mut tz = Tokenizer::new(src);
+        let mut out = Vec::new();
+        loop {
+            let t = tz.next_token();
+            let tag = match t {
+                Token::Other(c) => c.to_string(),
+                Token::Newline => "NL".into(),
+                Token::CarriageReturn => "CR".into(),
+                Token::Whitespace => "WS".into(),
+                Token::Eof => "EOF".into(),
+                Token::LeftBrace => "LB".into(),
+                Token::RightBrace => "RB".into(),
+                Token::LeftBracket => "LBR".into(),
+                Token::RightBracket => "RBR".into(),
+                Token::Dollar => "$".into(),
+                Token::Backslash => "BS".into(),
+                other => format!("{other:?}"),
+            };
+            out.push(tag);
+            if t == Token::Eof {
+                return out.join("|");
+            }
+        }
     }
 
     #[test]
-    fn test_standalone_cr() {
-        let mut tz = Tokenizer::new("a\rb");
-        assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::CarriageReturn); // standalone \r
-        assert_eq!(tz.next_token(), Token::Other('b'));
+    fn token_matrix() {
+        for (src, want) in [
+            ("a\nb\r\ncd", "a|NL|b|NL|c|d|EOF"),
+            ("a\rb", "a|CR|b|EOF"),
+            ("a\r b", "a|CR|WS|b|EOF"),
+            ("a\u{0b}b\u{0c}c", "a|WS|b|WS|c|EOF"),
+            ("{ $var } [cmd]", "LB|WS|$|v|a|r|WS|RB|WS|LBR|c|m|d|RBR|EOF"),
+        ] {
+            assert_eq!(tags(src), want, "{src:?}");
+        }
     }
 
     #[test]
-    fn test_cr_followed_by_non_lf() {
-        let mut tz = Tokenizer::new("a\r b");
-        assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::CarriageReturn); // \r followed by space
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::Other('b'));
-    }
-
-    #[test]
-    fn test_vt_is_whitespace() {
-        // g2 钉形（tclCharTypeTable[0x0b]=TYPE_SPACE，2026-12-14）：VT 与
-        // FF 同为 Whitespace——词间空白（oracle `p a<VT>b` = 2 词）。
-        let mut tz = Tokenizer::new("a\u{0b}b\u{0c}c");
-        assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::Other('b'));
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::Other('c'));
-    }
-
-    #[test]
-    fn test_basic_tokens() {
-        let mut tz = Tokenizer::new("{ $var } [cmd]");
-        assert_eq!(tz.next_token(), Token::LeftBrace);
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::Dollar);
-        assert_eq!(tz.next_token(), Token::Other('v'));
-        assert_eq!(tz.next_token(), Token::Other('a'));
-        assert_eq!(tz.next_token(), Token::Other('r'));
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::RightBrace);
-        assert_eq!(tz.next_token(), Token::Whitespace);
-        assert_eq!(tz.next_token(), Token::LeftBracket);
-    }
-
-    #[test]
-    fn test_line_tracking() {
+    fn line_peek_checkpoint() {
         let mut tz = Tokenizer::new("a\nb\r\nc\nd");
-        assert_eq!(tz.line(), 1);
-        tz.next_token();
-        tz.next_token(); // consume \n
-        assert_eq!(tz.line(), 2);
-        tz.next_token(); // consume 'b'
-        tz.next_token(); // consume \r\n
-        assert_eq!(tz.line(), 3);
-        tz.next_token();
-        tz.next_token(); // consume \n
-        assert_eq!(tz.line(), 4);
-    }
-
-    #[test]
-    fn test_peek() {
+        let mut lines = vec![tz.line()];
+        for _ in 0..6 {
+            tz.next_token();
+            lines.push(tz.line());
+        }
+        assert_eq!(lines, [1, 1, 2, 2, 3, 3, 4]);
         let tz = Tokenizer::new("abc");
-        assert_eq!(tz.peek(), Token::Other('a'));
-        assert_eq!(tz.peek_at(1), Token::Other('b'));
-        assert_eq!(tz.peek_at(2), Token::Other('c'));
-    }
-
-    #[test]
-    fn test_checkpoint() {
+        assert_eq!(
+            (tz.peek(), tz.peek_at(1), tz.peek_at(2)),
+            (Token::Other('a'), Token::Other('b'), Token::Other('c'))
+        );
         let mut tz = Tokenizer::new("abc");
         let cp = tz.checkpoint();
         tz.next_token();

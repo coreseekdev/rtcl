@@ -1,0 +1,3 @@
+run	text .t; .t insert 1.0 {hello world}
+run	.t tag configure strong -foreground red; .t tag add strong 1.0 1.5
+eq	.t tag ranges strong	1.0 1.5

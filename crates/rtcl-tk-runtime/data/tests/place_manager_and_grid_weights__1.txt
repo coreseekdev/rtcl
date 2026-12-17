@@ -1,0 +1,2 @@
+run	place forget .l
+eq	winfo manager .l	

@@ -19,7 +19,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::abi::{self, BinOp};
+use crate::abi;
 use crate::ir::FailInfo;
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
@@ -131,34 +131,60 @@ pub struct SessionTemplate {
     pub refuel_chunk: i64,
 }
 
+fn make_arena(consts: &[String], locals: &[String]) -> (Vec<Value>, usize) {
+    let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
+    for c in consts {
+        arena.push(Value::from_str(c));
+    }
+    for l in locals {
+        arena.push(Value::from_str(l));
+    }
+    let base = arena.len();
+    (arena, base)
+}
+
 impl SessionTemplate {
-    pub fn new(bc: &ByteCode, fails: Rc<[FailInfo]>, refuel_chunk: i64) -> Self {
-        let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
-        for c in bc.constants() {
-            arena.push(Value::from_str(c));
-        }
-        for l in bc.locals() {
-            arena.push(Value::from_str(l));
-        }
-        let arena_base = arena.len();
-        let mut infos = Vec::with_capacity(bc.foreach_info_len() as usize);
-        for i in 0..bc.foreach_info_len() {
-            if let Some(fi) = bc.foreach_info(i) {
-                infos.push(fi.clone());
-            }
-        }
+    fn from_parts(
+        consts: &[String],
+        locals: &[String],
+        fails: Rc<[FailInfo]>,
+        sites: Vec<SrcSpan>,
+        lines: Vec<u32>,
+        source: Rc<str>,
+        infos: Vec<ForeachInfo>,
+        refuel_chunk: i64,
+    ) -> Self {
+        let (arena, arena_base) = make_arena(consts, locals);
         Self {
             arena,
             arena_base,
-            consts: bc.constants().to_vec(),
-            local_names: bc.locals().to_vec(),
+            consts: consts.to_vec(),
+            local_names: locals.to_vec(),
             fails,
-            sites: bc.sites.iter().map(|s| s.text).collect(),
-            lines: bc.sites.iter().map(|s| s.line).collect(),
-            source: Rc::clone(&bc.source),
+            sites,
+            lines,
+            source,
             infos,
             refuel_chunk,
         }
+    }
+
+    pub fn new(bc: &ByteCode, fails: Rc<[FailInfo]>, refuel_chunk: i64) -> Self {
+        let infos = (0..bc.foreach_info_len())
+            .filter_map(|i| bc.foreach_info(i).cloned())
+            .collect();
+        let sites = bc.sites.iter().map(|s| s.text).collect();
+        let lines = bc.sites.iter().map(|s| s.line).collect();
+        Self::from_parts(
+            bc.constants(),
+            bc.locals(),
+            fails,
+            sites,
+            lines,
+            Rc::clone(&bc.source),
+            infos,
+            refuel_chunk,
+        )
     }
 
     /// bundle 统一表构建（跨成员直连）：全部成员共享一份模板——常量
@@ -166,26 +192,16 @@ impl SessionTemplate {
     /// 映射），直连调用词已由 bundler 追加在实常量段尾。自递归/跨成员
     /// 直连进入的单元在调用方会话语境下解析，名字柄跨成员一致。
     pub fn from_unified(u: &crate::bundle::BundleUnified, refuel_chunk: i64) -> Self {
-        let mut arena = vec![Value::unset(), Value::unset(), Value::empty()];
-        for c in &u.consts {
-            arena.push(Value::from_str(c));
-        }
-        for l in &u.locals {
-            arena.push(Value::from_str(l));
-        }
-        let arena_base = arena.len();
-        Self {
-            arena,
-            arena_base,
-            consts: u.consts.clone(),
-            local_names: u.locals.clone(),
-            fails: u.fails.clone().into(),
-            sites: u.sites.clone(),
-            lines: u.lines.clone(),
-            source: Rc::clone(&u.source),
-            infos: u.infos.clone(),
+        Self::from_parts(
+            &u.consts,
+            &u.locals,
+            u.fails.clone().into(),
+            u.sites.clone(),
+            u.lines.clone(),
+            Rc::clone(&u.source),
+            u.infos.clone(),
             refuel_chunk,
-        }
+        )
     }
 }
 
@@ -195,6 +211,29 @@ thread_local! {
     /// truncates back and returns it. Removes the two per-call `Vec`
     /// allocations the previous design paid on every Wasm proc call.
     static ARENA_POOL: RefCell<Vec<Vec<Value>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn take_arena_buf() -> Vec<Value> {
+    ARENA_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        match pool.pop() {
+            Some(mut a) => {
+                a.clear();
+                a
+            }
+            None => Vec::new(),
+        }
+    })
+}
+
+fn release_arena_buf(buf: &mut Vec<Value>) {
+    buf.clear();
+    ARENA_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if pool.len() < 8 {
+            pool.push(std::mem::take(buf));
+        }
+    });
 }
 
 /// Runtime metadata bound to one active Wasm-in-Wasm call frame. All
@@ -234,16 +273,7 @@ impl WasmSession {
         // 的值）；前缀（[UNSET, sentinel, empty, consts..., locals...]）
         // 不变且 value_of 读时克隆，直读 tpl.arena 零拷贝。消除每调用
         // 的前缀 memcpy（火焰图头部 memory_copy 主导项）。
-        let arena = ARENA_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            match pool.pop() {
-                Some(mut a) => {
-                    a.clear();
-                    a
-                }
-                None => Vec::new(),
-            }
-        });
+        let arena = take_arena_buf();
         Self {
             interp,
             tpl,
@@ -324,17 +354,9 @@ impl WasmSession {
         } else {
             self.arena.get(idx - self.tpl.arena_base)
         };
-        match slot {
-            Some(v) => {
-                let c = v.clone();
-                if c.is_unset() {
-                    Value::empty()
-                } else {
-                    c
-                }
-            }
-            None => Value::empty(),
-        }
+        slot.cloned()
+            .map(|c| if c.is_unset() { Value::empty() } else { c })
+            .unwrap_or_else(Value::empty)
     }
 
     #[inline]
@@ -347,6 +369,38 @@ impl WasmSession {
         let idx = self.tpl.arena_base + self.arena.len();
         self.arena.push(v.clone());
         abi::handle(idx as u32)
+    }
+
+    /// 记 pending 错误并返回 ABI 哨兵。
+    fn fail_sentinel(&mut self, e: Error) -> i64 {
+        self.pending = Some(e);
+        abi::ERR_SENTINEL
+    }
+
+    #[inline]
+    fn bump_host(&mut self) {
+        self.host_bounces = self.host_bounces.saturating_add(1);
+    }
+
+    #[inline]
+    fn bump_guard(&mut self) {
+        self.guard_fallbacks = self.guard_fallbacks.saturating_add(1);
+        self.host_bounces = self.host_bounces.saturating_add(1);
+    }
+
+    #[inline]
+    fn tag_or_fail(&mut self, r: Result<Value, Error>) -> i64 {
+        match r {
+            Ok(v) => self.tag_value(&v),
+            Err(e) => self.fail_sentinel(e),
+        }
+    }
+
+    fn box_push(&mut self, v: Value) -> i32 {
+        self.bump_host();
+        let idx = self.arena.len();
+        self.arena.push(v);
+        (idx as i32) << 1
     }
 
     fn const_name(&self, name_h: i32) -> String {
@@ -385,49 +439,9 @@ impl WasmSession {
     }
 
     fn binary_op(&mut self, op: i32, a: i64, b: i64) -> Result<Value, Error> {
-        use rtcl_vm::types::expr_funcs::strict_bool;
-        use rtcl_vm::types::expr_ops as eo;
         let va = self.value_of(a);
         let vb = self.value_of(b);
-        match op {
-            x if x == BinOp::Add as i32 => eo::numeric_binop(&va, &vb, '+'),
-            x if x == BinOp::Sub as i32 => eo::numeric_binop(&va, &vb, '-'),
-            x if x == BinOp::Mul as i32 => eo::numeric_binop(&va, &vb, '*'),
-            x if x == BinOp::Div as i32 => eo::numeric_binop(&va, &vb, '/'),
-            x if x == BinOp::Mod as i32 => eo::int_mod(&va, &vb),
-            x if x == BinOp::Pow as i32 => eo::op_pow(va, vb),
-            x if x == BinOp::Neg as i32 => eo::op_neg(&va),
-            x if x == BinOp::Not as i32 => eo::op_not(&va),
-            x if x == BinOp::BitNot as i32 => eo::op_bitnot(&va),
-            x if x == BinOp::BitAnd as i32 => eo::int_bitop(&va, &vb, '&'),
-            x if x == BinOp::BitOr as i32 => eo::int_bitop(&va, &vb, '|'),
-            x if x == BinOp::BitXor as i32 => eo::int_bitop(&va, &vb, '^'),
-            x if x == BinOp::Shl as i32 => eo::int_shift(&va, &vb, true),
-            x if x == BinOp::Shr as i32 => eo::int_shift(&va, &vb, false),
-            x if x == BinOp::Eq as i32 => Ok(eo::op_eq(&va, &vb)),
-            x if x == BinOp::Ne as i32 => Ok(eo::op_ne(&va, &vb)),
-            x if x == BinOp::Lt as i32 => Ok(eo::op_rel(&va, &vb, "<")),
-            x if x == BinOp::Gt as i32 => Ok(eo::op_rel(&va, &vb, ">")),
-            x if x == BinOp::Le as i32 => Ok(eo::op_rel(&va, &vb, "<=")),
-            x if x == BinOp::Ge as i32 => Ok(eo::op_rel(&va, &vb, ">=")),
-            x if x == BinOp::StrEq as i32 => Ok(eo::op_str_eq(&va, &vb)),
-            x if x == BinOp::StrNe as i32 => Ok(eo::op_str_ne(&va, &vb)),
-            x if x == BinOp::And as i32 => {
-                if !strict_bool(&va)? {
-                    Ok(Value::from_bool(false))
-                } else {
-                    Ok(Value::from_bool(strict_bool(&vb)?))
-                }
-            }
-            x if x == BinOp::Or as i32 => {
-                if strict_bool(&va)? {
-                    Ok(Value::from_bool(true))
-                } else {
-                    Ok(Value::from_bool(strict_bool(&vb)?))
-                }
-            }
-            _ => Err(Error::Msg("jit: bad binary_op".into())),
-        }
+        crate::ops_shared::binary_op_values(op, &va, &vb)
     }
 }
 
@@ -536,28 +550,7 @@ impl SessionGuard {
     /// arena 解析），rc 已由宿主写 FAST_MAILBOX+4。构建与 classic 同形
     /// 的 SessionOutcome（result/pending/遥测）。
     pub fn finish_fast(mut self, val: i64) -> SessionOutcome {
-        self.finished = true;
-        rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
-        SESSIONS.with(|st| {
-            let Some(mut s) = st.borrow_mut().pop() else {
-                return SessionOutcome::default();
-            };
-            s.arena.clear();
-            ARENA_POOL.with(|pool| {
-                let mut pool = pool.borrow_mut();
-                if pool.len() < 8 {
-                    pool.push(std::mem::take(&mut s.arena));
-                }
-            });
-            SessionOutcome {
-                result: Some(s.value_of(val)),
-                pending: s.pending,
-                pending_exit: s.pending_exit,
-                guard_fallbacks: s.guard_fallbacks,
-                host_bounces: s.host_bounces,
-                backedges: s.backedges,
-            }
-        })
+        self.finish_with(|s| Some(s.value_of(val)))
     }
 
     /// 读宿主写在 FAST_MAILBOX+4 的 rc（fast 接线专用）。
@@ -570,26 +563,25 @@ impl SessionGuard {
     }
 
     pub fn finish(mut self) -> SessionOutcome {
+        self.finish_with(|s| s.result.take())
+    }
+
+    fn finish_with(
+        &mut self,
+        result: impl FnOnce(&mut WasmSession) -> Option<Value>,
+    ) -> SessionOutcome {
         self.finished = true;
         rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
         SESSIONS.with(|st| {
             let Some(mut s) = st.borrow_mut().pop() else {
                 return SessionOutcome::default();
             };
-            // Recycle the call arena: truncate back to the immutable prefix
-            // and return the buffer to the pool (capacity retained — the
-            // next call of this binding reuses it allocation-free).
-            s.arena.clear();
-            ARENA_POOL.with(|pool| {
-                let mut pool = pool.borrow_mut();
-                if pool.len() < 8 {
-                    pool.push(std::mem::take(&mut s.arena));
-                }
-            });
+            // Recycle the call arena (capacity retained for next call).
+            release_arena_buf(&mut s.arena);
             SessionOutcome {
-                result: s.result,
-                pending: s.pending,
-                pending_exit: s.pending_exit,
+                result: result(&mut s),
+                pending: s.pending.take(),
+                pending_exit: s.pending_exit.take(),
                 guard_fallbacks: s.guard_fallbacks,
                 host_bounces: s.host_bounces,
                 backedges: s.backedges,
@@ -628,82 +620,34 @@ fn with_top<R>(f: impl FnOnce(&mut WasmSession) -> R) -> Option<R> {
     })
 }
 
-/// List of bare `extern "C"` ABI v2 function export names exposed on the guest
-/// Wasm instance for direct Wasm-to-Wasm import wiring (`rtcl.*`).
-pub const ABI_EXPORT_NAMES: &[(&str, &str)] = &[
-    ("box", "rtcl_jit_box"),
-    ("box_float", "rtcl_jit_box_float"),
-    ("binary_op", "rtcl_jit_binary_op"),
-    ("get_var", "rtcl_jit_get_var"),
-    ("set_var", "rtcl_jit_set_var"),
-    ("call", "rtcl_jit_call"),
-    ("set_result", "rtcl_jit_set_result"),
-    ("refuel", "rtcl_jit_refuel"),
-    ("fail", "rtcl_jit_fail"),
-    ("bool_test", "rtcl_jit_bool_test"),
-    ("incr_var", "rtcl_jit_incr_var"),
-    ("push_const", "rtcl_jit_push_const"),
-    ("exit", "rtcl_jit_exit"),
-    ("concat_n", "rtcl_jit_concat_n"),
-    ("foreach_start", "rtcl_jit_foreach_start"),
-    ("foreach_bind", "rtcl_jit_foreach_bind"),
-    ("foreach_collect", "rtcl_jit_foreach_collect"),
-    ("foreach_end", "rtcl_jit_foreach_end"),
-    ("eval_script", "rtcl_jit_eval_script"),
-    ("eval_expr", "rtcl_jit_eval_expr"),
-    ("lappend_var", "rtcl_jit_lappend_var"),
-    ("call_argv", "rtcl_jit_call_argv"),
-    ("resolve_proc", "rtcl_jit_resolve_proc"),
-    ("proc_exit_frame", "rtcl_jit_proc_exit_frame"),
-    ("sync_var", "rtcl_jit_sync_var"),
-    ("frame_enter", "rtcl_jit_frame_enter"),
-    ("frame_retain_leave", "rtcl_jit_frame_retain_leave"),
-    ("frame_leave", "rtcl_jit_frame_leave"),
-    ("frame_tail_replace", "rtcl_jit_frame_tail_replace"),
-];
+#[inline]
+fn top_abi<R>(default: R, f: impl FnOnce(&mut WasmSession) -> R) -> R {
+    with_top(f).unwrap_or(default)
+}
 
 // ── ABI v2 implementation functions (re-exported via `export_wasm_abi!`) ─────
 
 pub fn abi_box(v: i64) -> i32 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let idx = s.arena.len();
-        s.arena.push(Value::from_int(v));
-        (idx as i32) << 1
-    })
-    .unwrap_or(abi::EMPTY_HANDLE as i32)
+    top_abi(abi::EMPTY_HANDLE as i32, |s| s.box_push(Value::from_int(v)))
 }
 
 pub fn abi_box_float(v: f64) -> i32 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let idx = s.arena.len();
-        s.arena.push(Value::from_float(v));
-        (idx as i32) << 1
+    top_abi(abi::EMPTY_HANDLE as i32, |s| {
+        s.box_push(Value::from_float(v))
     })
-    .unwrap_or(abi::EMPTY_HANDLE as i32)
 }
 
 pub fn abi_binary_op(op: i32, a: i64, b: i64) -> i64 {
-    with_top(|s| {
-        s.guard_fallbacks = s.guard_fallbacks.saturating_add(1);
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        match s.binary_op(op, a, b) {
-            Ok(v) => s.tag_value(&v),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
+    top_abi(abi::ERR_SENTINEL, |s| {
+        s.bump_guard();
+        let r = s.binary_op(op, a, b);
+        s.tag_or_fail(r)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_get_var(name_h: i32) -> i64 {
-    with_top(|s| {
+    top_abi(abi::ERR_SENTINEL, |s| {
         let name = s.const_name(name_h);
-        // C2b2：直连帧局部名 → 帧槽直读（无 interp 帧语境下语义正确；
-        // 未写槽 = 本帧局部尚不存在 → 规范读错误）。
         if let Some(k) = s.frame_local_slot(&name) {
             let w = s.slot_read(k);
             if w != 0 {
@@ -715,19 +659,13 @@ pub fn abi_get_var(name_h: i32) -> i64 {
             ));
             return abi::ERR_SENTINEL;
         }
-        match s.irp().jit_read_var_ref(&name) {
-            Ok(v) => s.tag_value(&v),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
+        let r = s.irp().jit_read_var_ref(&name);
+        s.tag_or_fail(r)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
-    with_top(|s| {
+    top_abi(1, |s| {
         let name = s.const_name(name_h);
         // C2b2：直连帧局部名 → 帧槽直写 + 脏位（值不落 interp——本帧
         // 无 interp 帧，名字写本来就会落错帧）。
@@ -745,28 +683,26 @@ pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
             }
         }
     })
-    .unwrap_or(1)
 }
 
 pub fn abi_call(_cmd_id: i32, site: i32, _argc: i32) -> i64 {
-    detached_eval(
+    detached_call(
         |s| {
             s.host_bounces = s.host_bounces.saturating_add(1);
-            let text = s.site_text(site as u32).to_string();
-            (s.interp as usize, Some(text))
+            Some((s.interp as usize, s.site_text(site as u32).to_string()))
         },
-        |irp, text| irp.eval(text),
+        |irp, text| irp.eval(&text),
     )
 }
 
 pub fn abi_set_result(v: i64) {
-    let _ = with_top(|s| {
+    let _ = top_abi((), |s| {
         s.result = Some(s.value_of(v));
     });
 }
 
 pub fn abi_refuel() -> i64 {
-    with_top(|s| {
+    top_abi(0, |s| {
         s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
         let chunk = s.tpl.refuel_chunk;
         for _ in 0..chunk {
@@ -777,28 +713,17 @@ pub fn abi_refuel() -> i64 {
         }
         0
     })
-    .unwrap_or(0)
 }
 
 pub fn abi_fail(fail_id: i32) -> i32 {
-    with_top(|s| {
+    top_abi(0, |s| {
         let _ = s.tpl.fails.get(fail_id as usize);
-        let _ = s.tpl.lines.len();
-        let Some(ref e) = s.pending else {
+        let Some(e) = s.pending.as_ref() else {
             return 0;
         };
-        if e.is_break() {
-            if e.loop_level() > 1 {
-                3
-            } else {
-                1
-            }
-        } else if e.is_continue() {
-            if e.loop_level() > 1 {
-                4
-            } else {
-                2
-            }
+        let k = crate::host::classify_control(e);
+        if k != 0 {
+            k
         } else if e.is_return() {
             5
         } else if e.is_exit() {
@@ -807,38 +732,26 @@ pub fn abi_fail(fail_id: i32) -> i32 {
             0
         }
     })
-    .unwrap_or(0)
 }
 
 pub fn abi_bool_test(v: i64) -> i64 {
-    with_top(|s| {
-        s.guard_fallbacks = s.guard_fallbacks.saturating_add(1);
-        s.host_bounces = s.host_bounces.saturating_add(1);
+    top_abi(abi::ERR_SENTINEL, |s| {
+        s.bump_guard();
         let val = s.value_of(v);
         match rtcl_vm::types::expr_funcs::strict_bool(&val) {
             Ok(b) => abi::tag_imm(i64::from(b)),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
+            Err(e) => s.fail_sentinel(e),
         }
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_incr_var(name_h: i32, delta: i64) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
+    top_abi(abi::ERR_SENTINEL, |s| {
+        s.bump_host();
         let name = s.const_name(name_h);
-        match s.irp().incr_var(&name, abi::untag(delta)) {
-            Ok(v) => s.tag_value(&v),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
+        let r = s.irp().incr_var(&name, abi::untag(delta));
+        s.tag_or_fail(r)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_push_const(idx: i32) -> i64 {
@@ -846,15 +759,15 @@ pub fn abi_push_const(idx: i32) -> i64 {
 }
 
 pub fn abi_exit(code: i32) {
-    let _ = with_top(|s| {
+    let _ = top_abi((), |s| {
         s.pending_exit = Some(code);
         s.pending = Some(Error::exit(Some(code)));
     });
 }
 
 pub fn abi_concat_n(base: i32, n: i32) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
+    top_abi(abi::ERR_SENTINEL, |s| {
+        s.bump_host();
         let vals = s.read_words_from_mem(base, n);
         let mut out = String::new();
         for v in &vals {
@@ -863,11 +776,10 @@ pub fn abi_concat_n(base: i32, n: i32) -> i64 {
         let res = Value::from_str(&out);
         s.tag_value(&res)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
-    with_top(|s| {
+    top_abi(abi::ERR_SENTINEL, |s| {
         s.host_bounces = s.host_bounces.saturating_add(1);
         let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
             s.pending = Some(Error::Msg("jit: bad foreach info".into()));
@@ -896,11 +808,10 @@ pub fn abi_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
         s.foreaches.push(ForeachState { lists, collected });
         abi::tag_imm(max_iters as i64)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
-    with_top(|s| {
+    top_abi(abi::ERR_SENTINEL, |s| {
         s.host_bounces = s.host_bounces.saturating_add(1);
         let Some(info) = s.tpl.infos.get(info_idx as usize).cloned() else {
             s.pending = Some(Error::Msg("jit: bad foreach info".into()));
@@ -953,11 +864,10 @@ pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
         }
         abi::tag_imm(0)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_foreach_collect(v: i64) {
-    let _ = with_top(|s| {
+    let _ = top_abi((), |s| {
         let val = s.value_of(v);
         if let Some(st) = s.foreaches.last_mut() {
             if let Some(col) = &mut st.collected {
@@ -968,7 +878,7 @@ pub fn abi_foreach_collect(v: i64) {
 }
 
 pub fn abi_foreach_end() -> i64 {
-    with_top(|s| {
+    top_abi(abi::EMPTY_HANDLE, |s| {
         let Some(st) = s.foreaches.pop() else {
             return abi::EMPTY_HANDLE;
         };
@@ -980,7 +890,16 @@ pub fn abi_foreach_end() -> i64 {
             None => abi::EMPTY_HANDLE,
         }
     })
-    .unwrap_or(abi::EMPTY_HANDLE)
+}
+
+fn detach_result(r: Result<Value, Error>) -> i64 {
+    match r {
+        Ok(v) => top_abi(abi::ERR_SENTINEL, |s| s.tag_value(&v)),
+        Err(e) => top_abi(abi::ERR_SENTINEL, |s| {
+            s.pending = Some(e);
+            abi::ERR_SENTINEL
+        }),
+    }
 }
 
 /// eval 类宿主交互的**三段协议**（会话栈借用拆分）：
@@ -990,11 +909,11 @@ pub fn abi_foreach_end() -> i64 {
 ///    with_top(eval) 在嵌套 push 上 RefCell 已借 panic——t5 经典自调
 ///    实证；直连时代之前无经典嵌套测试覆盖）；
 /// 3. 重借用 tag 结果 / 记 pending（嵌套 push/pop 对称，栈顶不变）。
-fn detached_eval(
-    prepare: impl FnOnce(&mut WasmSession) -> (usize, Option<String>),
-    run: impl FnOnce(&mut Interp, &str) -> Result<Value, Error>,
+fn detached_call<T>(
+    prepare: impl FnOnce(&mut WasmSession) -> Option<(usize, T)>,
+    run: impl FnOnce(&mut Interp, T) -> Result<Value, Error>,
 ) -> i64 {
-    let Some((addr, arg)) = with_top(prepare) else {
+    let Some((addr, arg)) = with_top(prepare).flatten() else {
         return abi::ERR_SENTINEL;
     };
     if addr == 0 {
@@ -1003,80 +922,55 @@ fn detached_eval(
     // SAFETY: 栈顶会话在 eval 期间保持存活（嵌套只在其上 push/pop），
     // interp 生命周期由调用方 Rust 栈帧保证（WasmSession 同款裸指针）。
     let interp = unsafe { &mut *(addr as *mut Interp) };
-    let empty = String::new();
-    let arg = arg.as_deref().unwrap_or(&empty);
-    match run(interp, arg) {
-        Ok(v) => with_top(|s| s.tag_value(&v)).unwrap_or(abi::ERR_SENTINEL),
-        Err(e) => with_top(|s| {
-            s.pending = Some(e);
-            abi::ERR_SENTINEL
-        })
-        .unwrap_or(abi::ERR_SENTINEL),
-    }
+    let r = run(interp, arg);
+    detach_result(r)
+}
+
+fn eval_detached(v: i64, expr: bool) -> i64 {
+    let run: fn(&mut Interp, String) -> Result<Value, Error> = if expr {
+        |irp, src| irp.eval_expr(&src)
+    } else {
+        |irp, src| irp.eval(&src)
+    };
+    detached_call(
+        |s| {
+            s.bump_host();
+            let src = s.value_of(v).as_str().to_string();
+            Some((s.interp as usize, src))
+        },
+        run,
+    )
 }
 
 pub fn abi_eval_script(v: i64) -> i64 {
-    detached_eval(
-        |s| {
-            s.host_bounces = s.host_bounces.saturating_add(1);
-            let src = s.value_of(v).as_str().to_string();
-            (s.interp as usize, Some(src))
-        },
-        |irp, src| irp.eval(src),
-    )
+    eval_detached(v, false)
 }
 
 pub fn abi_eval_expr(v: i64) -> i64 {
-    detached_eval(
-        |s| {
-            s.host_bounces = s.host_bounces.saturating_add(1);
-            let src = s.value_of(v).as_str().to_string();
-            (s.interp as usize, Some(src))
-        },
-        |irp, src| irp.eval_expr(src),
-    )
+    eval_detached(v, true)
 }
 
 pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
-    with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
+    top_abi(abi::ERR_SENTINEL, |s| {
+        s.bump_host();
         let name = s.const_name(name_h);
         let elem = s.value_of(v);
         let args = [Value::from_str("lappend"), Value::from_str(&name), elem];
-        match s.irp().dispatch_values(&args) {
-            Ok(r) => s.tag_value(&r),
-            Err(e) => {
-                s.pending = Some(e);
-                abi::ERR_SENTINEL
-            }
-        }
+        let r = s.irp().dispatch_values(&args);
+        s.tag_or_fail(r)
     })
-    .unwrap_or(abi::ERR_SENTINEL)
 }
 
 pub fn abi_call_argv(base: i32, argc: i32, _site: i32) -> i64 {
     // dispatch_values 同走三段协议——被调方可为任意 Tcl 级代码（proc/
     // namespace eval/trace），嵌套钩子 push 不与本借用冲突。
-    let Some((addr, Some(words))) = with_top(|s| {
-        s.host_bounces = s.host_bounces.saturating_add(1);
-        let words = s.read_words_from_mem(base, argc);
-        (s.interp as usize, Some(words))
-    }) else {
-        return abi::ERR_SENTINEL;
-    };
-    if addr == 0 {
-        return abi::ERR_SENTINEL;
-    }
-    // SAFETY: 同 detached_eval——栈顶会话跨嵌套 dispatch 存活。
-    let interp = unsafe { &mut *(addr as *mut Interp) };
-    match interp.dispatch_values(&words) {
-        Ok(v) => with_top(|s| s.tag_value(&v)).unwrap_or(abi::ERR_SENTINEL),
-        Err(e) => with_top(|s| {
-            s.pending = Some(e);
-            abi::ERR_SENTINEL
-        })
-        .unwrap_or(abi::ERR_SENTINEL),
-    }
+    detached_call(
+        |s| {
+            s.host_bounces = s.host_bounces.saturating_add(1);
+            Some((s.interp as usize, s.read_words_from_mem(base, argc)))
+        },
+        |irp, words| irp.dispatch_values(&words),
+    )
 }
 
 pub fn abi_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
@@ -1113,42 +1007,65 @@ pub fn abi_proc_exit_frame(_slot: i32) {
 ///   2. 推被调帧（jit_frame_ctx_push）；
 ///   3. 被调帧（新栈顶）：tag_value 重挂写回 SCRATCH。
 /// 返回 0 = 入帧成功；非 0 = 失败（发射端回落宿主分派）。
+fn split_frame_ctx(
+    fc: Rc<crate::wasm_host::FrameCtx>,
+) -> (Rc<SessionTemplate>, Rc<Vec<String>>, u32) {
+    match Rc::try_unwrap(fc) {
+        Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
+        Err(rc) => (
+            Rc::clone(&rc.tpl),
+            Rc::clone(&rc.fast_slot_names),
+            rc.nparams,
+        ),
+    }
+}
+
+fn read_scratch_vals(s: &WasmSession, scratch: i32, n: usize) -> Vec<Value> {
+    (0..n)
+        .map(|i| {
+            #[allow(unsafe_code)]
+            let w = unsafe { core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64) };
+            s.value_of(w)
+        })
+        .collect()
+}
+
+fn write_scratch_vals(s: &mut WasmSession, scratch: i32, vals: &[Value]) {
+    for (i, v) in vals.iter().enumerate() {
+        let w = s.tag_value(v);
+        #[allow(unsafe_code)]
+        unsafe {
+            core::ptr::write_unaligned((scratch + (i as i32) * 8) as *mut i64, w);
+        }
+    }
+}
+
 pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
-    // 1) 调用方帧（当时栈顶）：interp 地址、表槽、调用词 + 实参值集。
-    //    - 直连（site >= 0）：实参 = SCRATCH tagged 词，按调用方帧
-    //      arena 解值（随后被调帧重挂）；调用词 = **站点文本首词**
-    //      （调用方帧自身的站点表——C2c 统一池退役后词不再进常量池）。
-    //    - 宿主分派（site < 0）：SCRATCH 未填——按 ctx 形参名读
-    //      interp 帧（call_proc 已绑定实参），替代旧钩子 marshal。
+    let direct = site >= 0;
     let packed = with_top(|s| {
         let n = argc.max(0) as usize;
-        let mut vals: Vec<Value> = Vec::with_capacity(n);
-        let direct = site >= 0;
-        if direct {
-            #[allow(unsafe_code)]
-            for i in 0..n {
-                let w =
-                    unsafe { core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64) };
-                vals.push(s.value_of(w));
-            }
+        let vals = if direct {
+            read_scratch_vals(s, scratch, n)
         } else {
-            vals.push(Value::empty()); // argv[0] 命令名占位
+            let mut v = vec![Value::empty()];
             for i in 0..n.saturating_sub(1) {
                 let name = s.tpl.local_names.get(i).cloned().unwrap_or_default();
-                vals.push(match s.irp().jit_read_var_ref(&name) {
-                    Ok(v) => v,
-                    Err(_) => Value::empty(),
-                });
+                v.push(
+                    s.irp()
+                        .jit_read_var_ref(&name)
+                        .unwrap_or_else(|_| Value::empty()),
+                );
             }
-        }
-        let word = if direct {
-            s.site_text(site as u32)
-                .split_whitespace()
-                .next()
-                .map(|w| w.to_string())
-        } else {
-            None
+            v
         };
+        let word = direct
+            .then(|| {
+                s.site_text(site as u32)
+                    .split_whitespace()
+                    .next()
+                    .map(|w| w.to_string())
+            })
+            .flatten();
         (s.interp as usize, s.slot, word, vals)
     });
     let Some((addr, slot, word, vals)) = packed else {
@@ -1157,11 +1074,10 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     if slot == usize::MAX {
         return 1;
     }
-    // 2) 解析 ctx，推被调帧（记录槽位 + 无 interp 帧 + 调用词）。
-    let Ok(tpl) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
+    let Ok(fc) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
         return 1;
     };
-    // 镜像 = 本帧深度（wrapper 在 depth++ 后写）→ 本帧槽区基址。
+    let (tpl, fast_slot_names, nparams) = split_frame_ctx(fc);
     #[allow(unsafe_code)]
     let mirror = unsafe {
         core::ptr::read_unaligned(
@@ -1171,40 +1087,16 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     let slot_base = crate::wasm_abi::jit_mem_base()
         + crate::abi::cache::PARAMS
         + (mirror.max(0) as u32) * crate::abi::cache::PARAM_STRIDE;
-    let interp = addr as *mut Interp;
-    let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(tpl) {
-        // 唯一持有（常规路径）：直接拆出三件，零克隆。
-        Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
-        Err(rc) => (
-            Rc::clone(&rc.tpl),
-            Rc::clone(&rc.fast_slot_names),
-            rc.nparams,
-        ),
-    };
-    let mut session = WasmSession::new(interp, tpl);
+    let mut session = WasmSession::new(addr as *mut Interp, tpl);
     session.slot = slot;
     session.has_interp_frame = false;
     session.word = word;
     session.fast_slot_names = fast_slot_names;
     session.nparams = nparams;
     session.slot_base = slot_base;
-    // **裸 push**（不经 SessionGuard）：guard 是 RAII 弹帧语义——
-    // frame_enter 返回时 guard 立即 drop 会把刚推的帧弹回（净零），
-    // 全链帧泄漏 + 栈空（"no callee frame" 链实证）。直连帧的生命
-    // 周期由发射端 FRAME_RETAIN_LEAVE 显式管理。
     SESSIONS.with(|st| st.borrow_mut().push(session));
-    WasmSession::direct_flag_write(if site >= 0 { 1 } else { 0 });
-    // 3) 被调帧（新栈顶）：实参重挂写回 SCRATCH（wrapper 参数拷贝读新句柄）。
-    with_top(|s| {
-        for (i, v) in vals.iter().enumerate() {
-            let w = s.tag_value(v);
-            // SAFETY: SCRATCH 固定 1KiB 暂存区，i < argc <= 上限。
-            #[allow(unsafe_code)]
-            unsafe {
-                core::ptr::write_unaligned((scratch + (i as i32) * 8) as *mut i64, w);
-            }
-        }
-    });
+    WasmSession::direct_flag_write(i32::from(direct));
+    with_top(|s| write_scratch_vals(s, scratch, &vals));
     0
 }
 
@@ -1219,46 +1111,19 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
 pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
     SESSIONS.with(|st| {
         let mut st = st.borrow_mut();
-        // 1) 调用方帧：解值 + 表槽（slot_base 不变——同深度同槽区）。
         let Some(old) = st.last_mut() else {
             return 1;
         };
         let slot = old.slot;
-        let n = argc.max(0) as usize;
-        #[allow(unsafe_code)]
-        let vals: Vec<Value> = (0..n)
-            .map(|i| {
-                let w =
-                    unsafe { core::ptr::read_unaligned((scratch + (i as i32) * 8) as *const i64) };
-                old.value_of(w)
-            })
-            .collect();
         if slot == usize::MAX {
             return 1;
         }
-        // 2) 解析被调 ctx。
+        let vals = read_scratch_vals(old, scratch, argc.max(0) as usize);
         let Ok(fc) = crate::wasm_host::jit_frame_ctx_tpl(slot, entry_id) else {
             return 1;
         };
-        let (tpl, fast_slot_names, nparams) = match Rc::try_unwrap(fc) {
-            Ok(fc) => (fc.tpl, fc.fast_slot_names, fc.nparams),
-            Err(rc) => (
-                Rc::clone(&rc.tpl),
-                Rc::clone(&rc.fast_slot_names),
-                rc.nparams,
-            ),
-        };
-        // 3) 原地替换：新 arena 出池；ctx/词（站点文本首词）/槽名表。
-        let mut new_arena = ARENA_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            match pool.pop() {
-                Some(mut a) => {
-                    a.clear();
-                    a
-                }
-                None => Vec::new(),
-            }
-        });
+        let (tpl, fast_slot_names, nparams) = split_frame_ctx(fc);
+        let mut new_arena = take_arena_buf();
         std::mem::swap(&mut old.arena, &mut new_arena);
         old.tpl = tpl;
         old.fast_slot_names = fast_slot_names;
@@ -1271,16 +1136,7 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
                 .to_string(),
         );
         old.has_interp_frame = false;
-        // slot_base 不变——同深度 = 同槽区，被调 impl 入口重算亦得同值。
-        // 4) 实参转挂进新 arena，写回 SCRATCH。
-        for (i, v) in vals.iter().enumerate() {
-            let w = old.tag_value(v);
-            // SAFETY: SCRATCH 固定 1KiB 暂存区。
-            #[allow(unsafe_code)]
-            unsafe {
-                core::ptr::write_unaligned((scratch + (i as i32) * 8) as *mut i64, w);
-            }
-        }
+        write_scratch_vals(old, scratch, &vals);
         WasmSession::direct_flag_write(1);
         0
     })
@@ -1327,19 +1183,13 @@ pub fn abi_frame_retain_leave(val: i64) -> i64 {
         top.backedges = top.backedges.saturating_add(be);
         let handle = top.tag_value(&v);
         // 4) 回收被调 arena。
-        popped.arena.clear();
-        ARENA_POOL.with(|pool| {
-            let mut pool = pool.borrow_mut();
-            if pool.len() < 8 {
-                pool.push(std::mem::take(&mut popped.arena));
-            }
-        });
+        release_arena_buf(&mut popped.arena);
         handle
     })
 }
 
 pub fn abi_sync_var(name_h: i32) -> i64 {
-    with_top(|s| {
+    top_abi(0, |s| {
         let name = s.const_name(name_h);
         // C2b2：直连帧局部名 → 槽直读（名字读落错帧的残余路径封死）。
         if let Some(k) = s.frame_local_slot(&name) {
@@ -1351,142 +1201,55 @@ pub fn abi_sync_var(name_h: i32) -> i64 {
             Err(_) => 0,
         }
     })
-    .unwrap_or(0)
 }
 
-/// Emit the 25 bare `#[no_mangle] pub extern "C" fn rtcl_jit_*` exports
-/// directly in a Wasm `cdylib` crate (`rtcl-wasm` or `rtcl-wasi`) so `wasm-ld`
-/// exports them directly for zero-trampoline Wasm-to-Wasm calls.
+/// Generate the bare `#[no_mangle] pub extern "C" fn rtcl_jit_*` exports and
+/// the corresponding `(short, export)` name table used by host binders.
 #[macro_export]
 macro_rules! export_wasm_abi {
-    () => {
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_box(v: i64) -> i32 {
-            $crate::wasm_abi::abi_box(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_box_float(v: f64) -> i32 {
-            $crate::wasm_abi::abi_box_float(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_binary_op(op: i32, a: i64, b: i64) -> i64 {
-            $crate::wasm_abi::abi_binary_op(op, a, b)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_get_var(name_h: i32) -> i64 {
-            $crate::wasm_abi::abi_get_var(name_h)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_set_var(name_h: i32, v: i64) -> i32 {
-            $crate::wasm_abi::abi_set_var(name_h, v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_call(cmd_id: i32, site: i32, argc: i32) -> i64 {
-            $crate::wasm_abi::abi_call(cmd_id, site, argc)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_set_result(v: i64) {
-            $crate::wasm_abi::abi_set_result(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_refuel() -> i64 {
-            $crate::wasm_abi::abi_refuel()
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_fail(fail_id: i32) -> i32 {
-            $crate::wasm_abi::abi_fail(fail_id)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_bool_test(v: i64) -> i64 {
-            $crate::wasm_abi::abi_bool_test(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_incr_var(name_h: i32, delta: i64) -> i64 {
-            $crate::wasm_abi::abi_incr_var(name_h, delta)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_push_const(idx: i32) -> i64 {
-            $crate::wasm_abi::abi_push_const(idx)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_exit(code: i32) {
-            $crate::wasm_abi::abi_exit(code)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_concat_n(base: i32, n: i32) -> i64 {
-            $crate::wasm_abi::abi_concat_n(base, n)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 {
-            $crate::wasm_abi::abi_foreach_start(info_idx, base, ngroups)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_foreach_bind(info_idx: i32, iter: i32) -> i64 {
-            $crate::wasm_abi::abi_foreach_bind(info_idx, iter)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_foreach_collect(v: i64) {
-            $crate::wasm_abi::abi_foreach_collect(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_foreach_end() -> i64 {
-            $crate::wasm_abi::abi_foreach_end()
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_eval_script(v: i64) -> i64 {
-            $crate::wasm_abi::abi_eval_script(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_eval_expr(v: i64) -> i64 {
-            $crate::wasm_abi::abi_eval_expr(v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_lappend_var(name_h: i32, v: i64) -> i64 {
-            $crate::wasm_abi::abi_lappend_var(name_h, v)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_call_argv(base: i32, argc: i32, site: i32) -> i64 {
-            $crate::wasm_abi::abi_call_argv(base, argc, site)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_resolve_proc(site: i32, argc: i32, base: i32) -> i64 {
-            $crate::wasm_abi::abi_resolve_proc(site, argc, base)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_proc_exit_frame(slot: i32) {
-            $crate::wasm_abi::abi_proc_exit_frame(slot)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_sync_var(name_h: i32) -> i64 {
-            $crate::wasm_abi::abi_sync_var(name_h)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_frame_enter(
-            slot: i32,
-            entry_id: i32,
-            argc: i32,
-            scratch: i32,
-        ) -> i32 {
-            $crate::wasm_abi::abi_frame_enter(slot, entry_id, argc, scratch)
-        }
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_frame_retain_leave(val: i64) -> i64 {
-            $crate::wasm_abi::abi_frame_retain_leave(val)
-        }
-        // funs[27]：FRAME_LEAVE 独立退帧已并入 frame_retain_leave（26）
-        // ——槽位编号对齐保留，无实现体（调用即无操作）。
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_frame_leave() {}
-        // funs[28]：C2d 跨成员尾调——栈顶帧原地替换（emit 端 call_indirect
-        // funs::FRAME_TAIL_REPLACE）。
-        #[no_mangle]
-        pub extern "C" fn rtcl_jit_frame_tail_replace(
-            entry_id: i32,
-            argc: i32,
-            scratch: i32,
-            site: i32,
-        ) -> i32 {
-            $crate::wasm_abi::abi_frame_tail_replace(entry_id, argc, scratch, site)
-        }
+    ($( $short:literal, fn $name:ident($($an:ident: $ty:ty),*) -> $ret:ty = $abi:ident($($call:ident),*); )*) => {
+        pub const ABI_EXPORT_NAMES: &[(&str, &str)] = &[
+            $( ($short, stringify!($name)) ),*
+        ];
+        $(
+            #[no_mangle]
+            pub extern "C" fn $name($($an: $ty),*) -> $ret {
+                $crate::wasm_abi::$abi($($call),*)
+            }
+        )*
     };
 }
+
+pub fn abi_frame_leave() {}
+
+export_wasm_abi!(
+    "box", fn rtcl_jit_box(v: i64) -> i32 = abi_box(v);
+    "box_float", fn rtcl_jit_box_float(v: f64) -> i32 = abi_box_float(v);
+    "binary_op", fn rtcl_jit_binary_op(op: i32, a: i64, b: i64) -> i64 = abi_binary_op(op, a, b);
+    "get_var", fn rtcl_jit_get_var(name_h: i32) -> i64 = abi_get_var(name_h);
+    "set_var", fn rtcl_jit_set_var(name_h: i32, v: i64) -> i32 = abi_set_var(name_h, v);
+    "call", fn rtcl_jit_call(cmd_id: i32, site: i32, argc: i32) -> i64 = abi_call(cmd_id, site, argc);
+    "set_result", fn rtcl_jit_set_result(v: i64) -> () = abi_set_result(v);
+    "refuel", fn rtcl_jit_refuel() -> i64 = abi_refuel();
+    "fail", fn rtcl_jit_fail(fail_id: i32) -> i32 = abi_fail(fail_id);
+    "bool_test", fn rtcl_jit_bool_test(v: i64) -> i64 = abi_bool_test(v);
+    "incr_var", fn rtcl_jit_incr_var(name_h: i32, delta: i64) -> i64 = abi_incr_var(name_h, delta);
+    "push_const", fn rtcl_jit_push_const(idx: i32) -> i64 = abi_push_const(idx);
+    "exit", fn rtcl_jit_exit(code: i32) -> () = abi_exit(code);
+    "concat_n", fn rtcl_jit_concat_n(base: i32, n: i32) -> i64 = abi_concat_n(base, n);
+    "foreach_start", fn rtcl_jit_foreach_start(info_idx: i32, base: i32, ngroups: i32) -> i64 = abi_foreach_start(info_idx, base, ngroups);
+    "foreach_bind", fn rtcl_jit_foreach_bind(info_idx: i32, iter: i32) -> i64 = abi_foreach_bind(info_idx, iter);
+    "foreach_collect", fn rtcl_jit_foreach_collect(v: i64) -> () = abi_foreach_collect(v);
+    "foreach_end", fn rtcl_jit_foreach_end() -> i64 = abi_foreach_end();
+    "eval_script", fn rtcl_jit_eval_script(v: i64) -> i64 = abi_eval_script(v);
+    "eval_expr", fn rtcl_jit_eval_expr(v: i64) -> i64 = abi_eval_expr(v);
+    "lappend_var", fn rtcl_jit_lappend_var(name_h: i32, v: i64) -> i64 = abi_lappend_var(name_h, v);
+    "call_argv", fn rtcl_jit_call_argv(base: i32, argc: i32, site: i32) -> i64 = abi_call_argv(base, argc, site);
+    "resolve_proc", fn rtcl_jit_resolve_proc(site: i32, argc: i32, base: i32) -> i64 = abi_resolve_proc(site, argc, base);
+    "proc_exit_frame", fn rtcl_jit_proc_exit_frame(slot: i32) -> () = abi_proc_exit_frame(slot);
+    "sync_var", fn rtcl_jit_sync_var(name_h: i32) -> i64 = abi_sync_var(name_h);
+    "frame_enter", fn rtcl_jit_frame_enter(slot: i32, entry_id: i32, argc: i32, scratch: i32) -> i32 = abi_frame_enter(slot, entry_id, argc, scratch);
+    "frame_retain_leave", fn rtcl_jit_frame_retain_leave(val: i64) -> i64 = abi_frame_retain_leave(val);
+    "frame_leave", fn rtcl_jit_frame_leave() -> () = abi_frame_leave();
+    "frame_tail_replace", fn rtcl_jit_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 = abi_frame_tail_replace(entry_id, argc, scratch, site);
+);

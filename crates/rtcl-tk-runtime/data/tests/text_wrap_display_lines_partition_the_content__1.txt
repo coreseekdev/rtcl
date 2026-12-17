@@ -1,0 +1,2 @@
+# Past the content: the virtual end line shows nothing.
+eq	.t dlineinfo 5.0	

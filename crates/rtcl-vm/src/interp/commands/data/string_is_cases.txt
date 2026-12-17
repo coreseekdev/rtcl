@@ -1,0 +1,5 @@
+string is ent 123|1
+string is wor a_b|1
+string is integer {}|1
+string is integer -strict {}|0
+string is list -strict {}|1

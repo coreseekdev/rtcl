@@ -2,51 +2,31 @@
 //! startsearch/anymore/nextelement/donesearch/statistics machinery.
 
 use crate::error::{Error, Result};
-use crate::interp::{glob_match, split_array_ref, ArraySearch, ArraySearchList, Interp};
+use crate::interp::{glob_match, ArraySearch, ArraySearchList, Interp};
 use crate::value::Value;
 
-use super::list::{set_error_code, strict_list, tcl_err};
+use super::list::{
+    code_err, data_words, generic_err, lookup_prefix, must_be, set_error_code, strict_list, tcl_err,
+};
 use crate::interp::error_code as ec;
 use core::fmt::Write as _;
 
 /// tclsh 9.1.0's `array` subcommand list, in the order it prints on an
 /// unknown-or-ambiguous error (`default` and `for` are 9.x additions).
-const ARRAY_SUBCMDS: &[&str] = &[
-    "anymore",
-    "default",
-    "donesearch",
-    "exists",
-    "for",
-    "get",
-    "names",
-    "nextelement",
-    "set",
-    "size",
-    "startsearch",
-    "statistics",
-    "unset",
-];
+static ARRAY_SUBCMDS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| data_words(include_str!("data/array_subcmds.txt")));
 
 /// Exact matches win; otherwise a unique prefix resolves, and anything
 /// else gets tclsh's unknown-or-ambiguous error.
-fn resolve_array_subcmd(raw: &str) -> Result<String> {
-    if ARRAY_SUBCMDS.contains(&raw) {
-        return Ok(raw.to_string());
-    }
-    let matches: Vec<&str> = ARRAY_SUBCMDS
-        .iter()
-        .copied()
-        .filter(|s| s.starts_with(raw))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).to_string()),
+fn resolve_array_subcmd(raw: &str) -> Result<&'static str> {
+    let table = ARRAY_SUBCMDS.as_slice();
+    match lookup_prefix(table, raw) {
+        (Some(one), _) => Ok(one),
         _ => Err(Error::runtime(
             format!(
-                "unknown or ambiguous subcommand \"{}\": must be {}",
+                "unknown or ambiguous subcommand \"{}\": {}",
                 raw,
-                ARRAY_SUBCMDS
-                    .join(", ")
-                    .replacen(", unset", ", or unset", 1)
+                must_be(table.iter().copied())
             ),
             crate::error::ErrorCode::NotFound,
         )),
@@ -72,6 +52,33 @@ fn require_array(interp: &mut Interp, array_name: &str) -> Result<()> {
     } else {
         set_error_code(interp, &ec::lookup_array(&array_name));
         Err(tcl_err(format!("\"{}\" isn't an array", array_name)))
+    }
+}
+
+/// Semantic array existence: a marked array or one with elements.
+fn array_alive(interp: &Interp, name: &str) -> bool {
+    interp.is_array_semantic(name) || interp.array_element_count(name).unwrap_or(0) > 0
+}
+
+/// The element table behind an array name (registry lookup).
+fn array_elements<'a>(
+    interp: &'a Interp,
+    owner_fi: Option<usize>,
+    base: &str,
+) -> Option<&'a crate::interp::vararena::VarTable> {
+    match owner_fi {
+        Some(i) => interp
+            .frames
+            .get(i)
+            .and_then(|f| f.vt.get(base))
+            .filter(|v| v.is_array())
+            .and_then(|v| v.elements()),
+        None => interp
+            .var_arena
+            .root()
+            .get(base)
+            .filter(|v| v.is_array())
+            .and_then(|v| v.elements()),
     }
 }
 
@@ -121,17 +128,11 @@ fn validate_search(interp: &Interp, array_name: &str, id: &str) -> Result<()> {
             format!("couldn't find search \"{}\"", id),
             crate::error::ErrorCode::NotFound,
         )),
-        IdShape::ForOther => Err(Error::runtime(
-            format!(
-                "search identifier \"{}\" isn't for variable \"{}\"",
-                id, array_name
-            ),
-            crate::error::ErrorCode::Generic,
-        )),
-        IdShape::Illegal => Err(Error::runtime(
-            format!("illegal search identifier \"{}\"", id),
-            crate::error::ErrorCode::Generic,
-        )),
+        IdShape::ForOther => Err(generic_err(format!(
+            "search identifier \"{}\" isn't for variable \"{}\"",
+            id, array_name
+        ))),
+        IdShape::Illegal => Err(generic_err(format!("illegal search identifier \"{}\"", id))),
     }
 }
 
@@ -166,7 +167,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 才触发（`set b 0; array size b` 无 fire；`array exists new1` 于
     // 不存在名触发）。8.6 矩阵的「无论存在与否」未分标量/缺失两态。
     if matches!(
-        subcmd.as_str(),
+        subcmd,
         "set" | "get" | "names" | "size" | "exists" | "unset"
     ) && args.len() > 2
         && (interp.is_array_semantic(array_name) || !interp.var_exists(array_name))
@@ -180,21 +181,21 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if let Err(e) = interp.fire_traces(&n, None, "array") {
             interp.err_exit_frame_raw(&format!("array trace on \"{}\"", n));
             let msg = e.message_text().to_string();
-            return Err(Error::runtime(
-                format!("can't trace array \"{}\": {}", n, msg),
-                crate::error::ErrorCode::Generic,
-            ));
+            return Err(generic_err(format!("can't trace array \"{}\": {}", n, msg)));
         }
     }
 
-    match subcmd.as_str() {
+    macro_rules! wa {
+        ($cond:expr, $sub:literal, $body:literal) => {
+            if $cond {
+                return Err(usage(interp, $sub, $body));
+            }
+        };
+    }
+    match subcmd {
         "anymore" | "donesearch" | "nextelement" => {
             if args.len() != 4 {
-                let u = match subcmd.as_str() {
-                    "anymore" => "anymore arrayName searchId",
-                    "donesearch" => "donesearch arrayName searchId",
-                    _ => "nextelement arrayName searchId",
-                };
+                let u = format!("{subcmd} arrayName searchId");
                 return Err(Error::wrong_args_with_usage("array", 4, args.len(), u));
             }
             require_array(interp, array_name)?;
@@ -203,7 +204,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let key = interp.array_stamp_ref(array_name).expect("validated live");
             let list = interp.array_searches.get_mut(&key).unwrap();
             let search = list.active.iter_mut().find(|s| s.rendered == id).unwrap();
-            match subcmd.as_str() {
+            match subcmd {
                 "anymore" => Ok(Value::from_bool(!search.elements.is_empty())),
                 "donesearch" => {
                     list.active.retain(|s| s.rendered != id);
@@ -213,16 +214,14 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     Ok(Value::empty())
                 }
-                _ => match search.elements.pop_front() {
-                    Some(elem) => Ok(Value::from_str(elem.as_str())),
-                    None => Ok(Value::empty()),
-                },
+                _ => Ok(search
+                    .elements
+                    .pop_front()
+                    .map_or_else(Value::empty, |elem| Value::from_str(elem.as_str()))),
             }
         }
         "startsearch" => {
-            if args.len() != 3 {
-                return Err(usage(interp, "startsearch", "arrayName"));
-            }
+            wa!(args.len() != 3, "startsearch", "arrayName");
             require_array(interp, array_name)?;
             let key = interp.array_stamp_ref(array_name).expect("require_array");
             let stamp = interp.array_stamp(array_name);
@@ -245,9 +244,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&rendered))
         }
         "statistics" => {
-            if args.len() != 3 {
-                return Err(usage(interp, "statistics", "arrayName"));
-            }
+            wa!(args.len() != 3, "statistics", "arrayName");
             require_array(interp, array_name)?;
             // tclsh reports the element table's own bucket statistics
             // (Tcl_HashStats); they are replayed over the keys ever
@@ -279,11 +276,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if n == 10 {
                     let _ = write!(
                         report,
-                        "number of buckets with 10 or more entries: {}\n",
-                        count
+                        "number of buckets with 10 or more entries: {count}\n"
                     );
                 } else {
-                    let _ = write!(report, "number of buckets with {} entries: {}\n", n, count);
+                    let _ = write!(report, "number of buckets with {n} entries: {count}\n");
                 }
             }
             // (No newline after the last line, as tclsh prints it.)
@@ -291,9 +287,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&report))
         }
         "set" => {
-            if args.len() != 4 {
-                return Err(usage(interp, "set", "arrayName list"));
-            }
+            wa!(args.len() != 4, "set", "arrayName list");
             // tclsh looks the variable up (creating) before parsing the
             // pair list, so the parent-namespace error wins over a
             // malformed list.
@@ -302,19 +296,18 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // even with an empty pair list (set-old-8.38.3, probed: the
             // upvar creates the container but not the element, and the
             // element slot is not an array).
+            let not_array = |what: &str| {
+                generic_err(format!(
+                    "can't {what} \"{array_name}\": variable isn't array"
+                ))
+            };
             if array_name.contains('(') {
-                return Err(Error::runtime(
-                    format!("can't set \"{}\": variable isn't array", array_name),
-                    crate::error::ErrorCode::Generic,
-                ));
+                return Err(not_array("set"));
             }
             if interp.resolves_to_element(array_name) {
-                return Err(Error::runtime(
-                    format!("can't array set \"{}\": variable isn't array", array_name),
-                    crate::error::ErrorCode::Generic,
-                ));
+                return Err(not_array("array set"));
             }
-            let mut list = super::list::strict_list(interp, &args[3])?;
+            let mut list = strict_list(interp, &args[3])?;
             if !list.len().is_multiple_of(2) {
                 return Err(Error::runtime(
                     "list must have an even number of elements",
@@ -331,10 +324,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 && interp.var_exists(array_name)
                 && list.is_empty()
             {
-                return Err(Error::runtime(
-                    format!("can't array set \"{}\": variable isn't array", array_name),
-                    crate::error::ErrorCode::Generic,
-                ));
+                return Err(not_array("array set"));
             }
             if created && list.is_empty() {
                 interp.mark_array(array_name)?;
@@ -361,14 +351,12 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "get" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(usage(interp, "get", "arrayName ?pattern?"));
-            }
-            let pattern = if args.len() > 3 {
-                Some(args[3].as_str())
-            } else {
-                None
-            };
+            wa!(
+                args.len() < 3 || args.len() > 4,
+                "get",
+                "arrayName ?pattern?"
+            );
+            let pattern = (args.len() > 3).then(|| args[3].as_str());
             // env 数组枚举先整表刷新为当前 environ（TclSetupEnv 面——
             // 子 interp 写入的 putenv 即时可见，env.test 1.3/envprep）。
             if is_env_array_name(array_name) {
@@ -398,11 +386,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let vars: Vec<String> = interp
                 .array_element_names(array_name)
                 .into_iter()
-                .filter(|elem| {
-                    pattern
-                        .map(|pat| glob_match(pat, elem.as_str()))
-                        .unwrap_or(true)
-                })
+                .filter(|elem| pattern.is_none_or(|pat| glob_match(pat, elem.as_str())))
                 .collect();
             let mut result: Vec<Value> = Vec::with_capacity(vars.len() * 2);
             for elem in vars {
@@ -423,9 +407,11 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "names" => {
             // array names arrayName ?mode? ?pattern?
-            if args.len() < 3 || args.len() > 5 {
-                return Err(usage(interp, "names", "arrayName ?mode? ?pattern?"));
-            }
+            wa!(
+                args.len() < 3 || args.len() > 5,
+                "names",
+                "arrayName ?mode? ?pattern?"
+            );
             // env 数组枚举先整表刷新为当前 environ（TclSetupEnv 面）。
             if is_env_array_name(args[2].as_str()) {
                 interp.env_array_refresh();
@@ -441,13 +427,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "-glob" => "glob",
                         "-regexp" => "regexp",
                         _ => {
-                            return Err(Error::runtime(
-                                format!(
-                                    "bad option \"{}\": must be -exact, -glob, or -regexp",
-                                    first
-                                ),
-                                crate::error::ErrorCode::Generic,
-                            ))
+                            return Err(generic_err(format!(
+                                "bad option \"{}\": must be -exact, -glob, or -regexp",
+                                first
+                            )))
                         }
                     };
                     pattern = Some(args[4].as_str());
@@ -457,7 +440,6 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     pattern = Some(first);
                 }
             }
-            let _prefix = format!("{}(", interp.array_owner(array_name).1);
             // A regular expression is compiled once, before the elements
             // are looked at — tclsh does the same, and reports a bad
             // pattern as its error.  It was compiled for every element,
@@ -466,26 +448,10 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // one is no error (tclsh answers for a missing array first).
             #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
             let listed = {
-                // D1 步骤 1/2/3：元素在席扫描经宿主 Var 的元素子表（平
-                // 键域不再持有元素键——前缀扫描退役）。
                 let (owner_fi, base) = interp.array_owner(array_name);
-                let has_elems = match owner_fi {
-                    Some(i) => interp
-                        .frames
-                        .get(i)
-                        .and_then(|f| f.vt.get(&base))
-                        .filter(|v| v.is_array())
-                        .and_then(|v| v.elements())
-                        .is_some_and(|t| t.order_entries().any(|(_, v)| v.has_value())),
-                    None => interp
-                        .var_arena
-                        .root()
-                        .get(&base)
-                        .filter(|v| v.is_array())
-                        .and_then(|v| v.elements())
-                        .is_some_and(|t| t.order_entries().any(|(_, v)| v.has_value())),
-                };
-                interp.is_array_semantic(array_name) || has_elems
+                interp.is_array_semantic(array_name)
+                    || array_elements(interp, owner_fi, &base)
+                        .is_some_and(|t| t.order_entries().any(|(_, v)| v.has_value()))
             };
             #[cfg(feature = "regexp")]
             let regex_engine: Option<std::rc::Rc<super::regexp_cmds::CachedEngine>> =
@@ -506,29 +472,23 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 _ => None,
             };
             let matches_elem = |elem: &str| -> bool {
-                match pattern {
-                    None => true,
-                    Some(pat) => match mode {
-                        "exact" => elem == pat,
-                        "regexp" => {
-                            // The engine `regexp` matches by: the regex
-                            // crate had no backreferences, so {^(.)\1}
-                            // matched nothing here (set-old-8.52.1) while
-                            // `regexp` matched it.
-                            #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-                            {
-                                regex_engine
-                                    .as_ref()
-                                    .is_some_and(|engine| engine.is_match(elem))
-                            }
-                            #[cfg(not(any(feature = "regexp", feature = "regexp-lite")))]
-                            {
-                                let _ = elem;
-                                false
-                            }
+                match (mode, pattern) {
+                    (_, None) => true,
+                    ("exact", Some(pat)) => elem == pat,
+                    ("regexp", Some(_)) => {
+                        #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
+                        {
+                            regex_engine
+                                .as_ref()
+                                .is_some_and(|engine| engine.is_match(elem))
                         }
-                        _ => glob_match(pat, elem),
-                    },
+                        #[cfg(not(any(feature = "regexp", feature = "regexp-lite")))]
+                        {
+                            let _ = elem;
+                            false
+                        }
+                    }
+                    (_, Some(pat)) => glob_match(pat, elem),
                 }
             };
             // Tcl hash-table iteration order (replayed from the scope's
@@ -543,9 +503,7 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_list(&names))
         }
         "size" => {
-            if args.len() != 3 {
-                return Err(usage(interp, "size", "arrayName"));
-            }
+            wa!(args.len() != 3, "size", "arrayName");
             // P5: the per-scope element count is maintained at the
             // element write/remove sites (and seeded by `mark_array`,
             // which `upvar`'s element links ride) — one hash probe
@@ -563,18 +521,9 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // on a non-array creates the empty array (so `set` on a scalar is
         // the can't-set-is-array error).
         "default" => {
-            if args.len() < 3 {
-                set_error_code(interp, ec::TCL_WRONGARGS);
-                return Err(Error::wrong_args_with_usage(
-                    "array",
-                    3,
-                    args.len(),
-                    "default option arrayName ?value?",
-                ));
-            }
-            // Three words (no option value pair): the `default`-level
-            // usage text wins (pinned: `array default set` -> `array
-            // default option arrayName ?value?`).
+            // Three words (no option value pair) and other invalid counts
+            // report the `default`-level usage text (pinned: `array default
+            // set` -> `array default option arrayName ?value?`).
             if args.len() < 4 || args.len() > 5 {
                 set_error_code(interp, ec::TCL_WRONGARGS);
                 return Err(Error::wrong_args_with_usage(
@@ -585,28 +534,18 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let option = args[2].as_str();
-            let opts = ["get", "set", "exists", "unset"];
-            let dopt = if opts.contains(&option) {
-                option.to_string()
-            } else {
-                let matches: Vec<&str> = opts
-                    .iter()
-                    .copied()
-                    .filter(|s| s.starts_with(option))
-                    .collect();
-                match matches.as_slice() {
-                    [one] => (*one).to_string(),
-                    _ => {
-                        set_error_code(interp, &ec::lookup_index_option(&option));
-                        return Err(tcl_err(format!(
-                            "bad option \"{}\": must be get, set, exists, or unset",
-                            option
-                        )));
-                    }
+            let dopt = match lookup_prefix(&["get", "set", "exists", "unset"], option) {
+                (Some(one), _) => one,
+                _ => {
+                    return Err(code_err(
+                        interp,
+                        &ec::lookup_index_option(option),
+                        format!("bad option \"{option}\": must be get, set, exists, or unset"),
+                    ))
                 }
             };
             let name = if args.len() > 3 { args[3].as_str() } else { "" };
-            match (dopt.as_str(), args.len()) {
+            match (dopt, args.len()) {
                 ("exists", 4) => {
                     // A non-existent name is plain 0 (even though a
                     // default for it could not exist either); an existing
@@ -622,21 +561,21 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 ("get", 4) => {
                     require_array(interp, name)?;
-                    match interp.array_default_of(name) {
-                        Some(v) => Ok(v),
-                        None => {
-                            set_error_code(interp, ec::TCL_READ_ARRAY_DEFAULT);
-                            Err(tcl_err("array has no default value"))
-                        }
-                    }
+                    interp.array_default_of(name).ok_or_else(|| {
+                        code_err(
+                            interp,
+                            ec::TCL_READ_ARRAY_DEFAULT,
+                            "array has no default value",
+                        )
+                    })
                 }
                 ("set", 5) => {
                     if interp.var_exists_quiet(name) && !interp.is_array_semantic(name) {
-                        set_error_code(interp, ec::TCL_WRITE_VARNAME);
-                        return Err(tcl_err(format!(
-                            "can't array default set \"{}\": variable isn't array",
-                            name
-                        )));
+                        return Err(code_err(
+                            interp,
+                            ec::TCL_WRITE_VARNAME,
+                            format!("can't array default set \"{name}\": variable isn't array"),
+                        ));
                     }
                     if !interp.is_array_semantic(name) {
                         // Creation: mark the array and register an empty
@@ -695,12 +634,9 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // The value read goes through the element read path (a
                 // default-answer array reads defaults; a vanished element
                 // errors).
-                let value = interp
-                    // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
-                    .read_var(&format!("{}({})", array_name2, key));
-                let value = match value {
-                    Ok(v) => v,
-                    Err(_) => continue,
+                // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per script-level operation")
+                let Ok(value) = interp.read_var(&format!("{}({})", array_name2, key)) else {
+                    continue;
                 };
                 interp.set_var(var_list[0].as_str(), Value::from_str(key))?;
                 interp.set_var(var_list[1].as_str(), value)?;
@@ -728,78 +664,52 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 if interp.array_stamp(array_name2) != stamp {
-                    set_error_code(interp, ec::TCL_READ_ARRAY_FOR);
-                    return Err(tcl_err("array changed during iteration"));
+                    return Err(code_err(
+                        interp,
+                        ec::TCL_READ_ARRAY_FOR,
+                        "array changed during iteration",
+                    ));
                 }
             }
             Ok(Value::empty())
         }
         "exists" => {
-            if args.len() != 3 {
-                return Err(usage(interp, "exists", "arrayName"));
-            }
+            wa!(args.len() != 3, "exists", "arrayName");
             // Semantic check: an array stays alive after its last element
             // is unset (registry marker), a scalar is not an array.  The
             // element count answers the elements-exist case in O(1)
             // (elements can only be created through the marked array
             // write path, so a name with a count has — at most — those
             // elements); an untracked name has no array.
-            let exists = interp.is_array_semantic(array_name)
-                || interp.array_element_count(array_name).unwrap_or(0) > 0;
+            let exists = array_alive(interp, array_name);
             Ok(Value::from_bool(exists))
         }
         "unset" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(usage(interp, "unset", "arrayName ?pattern?"));
-            }
-            let pattern = if args.len() > 3 {
-                Some(args[3].as_str())
-            } else {
-                None
-            };
-            if pattern.is_none() {
-                // tclsh：无 pattern 的 array unset = 整数组 unset——变量
-                // 本身移除（D-35）、一次 {a {} unset}（n2= 空，9.1 实测）
-                // + 分派处 array op；元素 unset trace 随整数组 unset
-                // 逐元素触发（D-37③，unset_var 全链）。
-                // 9.1（C 阶段钉形）：变量不存在 → 静默成功（8.6 报
-                // can't unset；9.1 静默）；标量 → no-op（exists 保持
-                // 1）；trace 抛错不传播（tcl 忽略 trace 的 error）。
-                if interp.is_array_semantic(array_name)
-                    || interp.array_element_count(array_name).unwrap_or(0) > 0
-                {
+            wa!(
+                args.len() < 3 || args.len() > 4,
+                "unset",
+                "arrayName ?pattern?"
+            );
+            let pattern = (args.len() > 3).then(|| args[3].as_str());
+            let Some(pat) = pattern else {
+                // tclsh：无 pattern 的 array unset = 整数组 unset；9.1
+                // 变量不存在静默成功，标量 no-op，trace 抛错不传播。
+                if array_alive(interp, array_name) {
                     let _ = interp.unset_var(array_name);
                 }
                 return Ok(Value::empty());
-            }
-            let pat = pattern.unwrap();
+            };
             let (owner_fi, base) = interp.array_owner(array_name);
             // D1 步骤 3：枚举经宿主 Var 的元素子表（插入序——逐元素
             // unset trace 的触发序 = 插入序，与旧平键枚举序逐字同）。
-            let elements_to_remove: Vec<String> = {
-                let sub = match owner_fi {
-                    Some(i) => interp
-                        .frames
-                        .get(i)
-                        .and_then(|f| f.vt.get(&base))
-                        .filter(|v| v.is_array())
-                        .and_then(|v| v.elements()),
-                    None => interp
-                        .var_arena
-                        .root()
-                        .get(&base)
-                        .filter(|v| v.is_array())
-                        .and_then(|v| v.elements()),
-                };
-                match sub {
-                    Some(t) => t
-                        .order_entries()
-                        .filter(|(_, v)| v.has_value())
-                        .filter(|(k, _)| glob_match(pat, k))
-                        .map(|(k, _)| k.to_string())
-                        .collect(),
-                    None => Vec::new(),
-                }
+            let elements_to_remove: Vec<String> = match array_elements(interp, owner_fi, &base) {
+                Some(t) => t
+                    .order_entries()
+                    .filter(|(_, v)| v.has_value())
+                    .filter(|(k, _)| glob_match(pat, k))
+                    .map(|(k, _)| k.to_string())
+                    .collect(),
+                None => Vec::new(),
             };
             for elem in elements_to_remove {
                 // Through the name as given: `array unset ::a 1` inside a
@@ -817,396 +727,35 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-// Make split_array_ref accessible.  Re-export it from interp so array
-// consumers don't need to import interp directly.
-#[allow(dead_code)]
-pub(crate) fn is_array_ref(name: &str) -> bool {
-    split_array_ref(name).is_some()
-}
-
 #[cfg(test)]
 mod search_tests {
-    use crate::interp::Interp;
+    use crate::interp::commands::list::test_helpers::{check_lines, eq_fresh, eq_tests};
 
-    /// tclsh: search ids are `s-<n>-<arrayName>` with n = smallest free.
-    #[test]
-    fn test_startsearch_ids_smallest_free() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; \
-                 list [array star a] [array startsearch a] \
-                      [array done a s-1-a; array startsearch a] \
-                      [array done a s-2-a; array done a s-3-a; array start a]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "s-1-a s-2-a s-3-a s-1-a");
-    }
-
-    #[test]
-    fn test_nextelement_iteration_and_exhaustion() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; set a(b) 1; set a(c) 1; \
-                 set x [array startsearch a]; \
-                 set n1 [array next a $x]; set n2 [array ne a $x]; \
-                 set n3 [array nextelement a $x]; \
-                 list [lsort [list $n1 $n2 $n3]] [array next a $x] [array next a $x]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "{a b c} {} {}");
-    }
-
-    #[test]
-    fn test_anymore_peek() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; set x [array startsearch a]; \
-                 list [array anymore a $x] [array next a $x] [array anymore a $x]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "1 a 0");
-    }
-
-    #[test]
-    fn test_done_then_next_errors() {
-        let mut interp = Interp::new();
-        let e = interp
-            .eval(
-                "set a(a) 1; set x [array startsearch a]; array done a $x; \
-                 catch {array next a $x} m; set m",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(e, "couldn't find search \"s-1-a\"");
-    }
-
-    #[test]
-    fn test_illegal_search_identifier() {
-        let mut interp = Interp::new();
-        let e = interp
-            .eval("set a(a) 1; catch {array nextelement a bogus} m; set m")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(e, "illegal search identifier \"bogus\"");
-    }
+    include!("data/array_test_cases.txt");
 
     /// Adding an element invalidates existing searches; overwriting or a
     /// failed unset does not.
     #[test]
     fn test_search_invalidation() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; set x [array startsearch a]; set a(b) 1; \
-                 catch {array next a $x} m; set m",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "couldn't find search \"s-1-a\"");
-
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; set x [array startsearch a]; set a(a) 2; \
-                 catch {array next a $x} m; list $m [catch {array next a $x}]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "a 0");
-
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(a) 1; set x [array startsearch a]; catch {unset a(c)}; \
-                 catch {array next a $x} m; list $m [catch {array next a $x}]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "a 0");
+        check_lines(include_str!("data/array_search_invalidation.txt"));
     }
 
     /// Missing or scalar arrayName → "X" isn't an array.
     #[test]
     fn test_search_isnt_array() {
-        let mut interp = Interp::new();
-        for expr in [
-            "catch {array anymore a b} m",
-            "catch {array donesearch a b} m",
-            "catch {array nextelement a b} m",
-            "catch {array startsearch a} m",
-        ] {
-            let e = interp
-                .eval(&format!("catch {{unset a}}; {}; set m", expr))
-                .unwrap()
-                .as_str()
-                .to_string();
-            assert_eq!(e, "\"a\" isn't an array", "expr={}", expr);
-        }
-        // scalar
-        let e = interp
-            .eval("set a 44; catch {array startsearch a} m; set m")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(e, "\"a\" isn't an array");
+        check_lines(include_str!("data/array_search_isnt_array.txt"));
     }
 
     /// tclsh usage strings (wrong # args) incl. prefix-resolved subcommands.
     #[test]
     fn test_array_usage_strings() {
-        let mut interp = Interp::new();
-        let cases: &[(&str, &str)] = &[
-            (
-                "catch {array} m",
-                "wrong # args: should be \"array subcommand ?arg ...?\"",
-            ),
-            (
-                "catch {array get} m",
-                "wrong # args: should be \"array get arrayName ?pattern?\"",
-            ),
-            (
-                "catch {array get a b c} m",
-                "wrong # args: should be \"array get arrayName ?pattern?\"",
-            ),
-            (
-                "catch {array exists a b} m",
-                "wrong # args: should be \"array exists arrayName\"",
-            ),
-            (
-                "catch {array names a 4 5} m",
-                "bad option \"4\": must be -exact, -glob, or -regexp",
-            ),
-            (
-                "catch {array names a b c d} m",
-                "wrong # args: should be \"array names arrayName ?mode? ?pattern?\"",
-            ),
-            (
-                "catch {array start a b} m",
-                "wrong # args: should be \"array startsearch arrayName\"",
-            ),
-            (
-                "catch {array start} m",
-                "wrong # args: should be \"array startsearch arrayName\"",
-            ),
-            // `array d` 在 9.1 歧义（default/donesearch）——改为精确名
-            (
-                "catch {array donesearch} m",
-                "wrong # args: should be \"array donesearch arrayName searchId\"",
-            ),
-            (
-                "catch {array e a b} m",
-                "wrong # args: should be \"array exists arrayName\"",
-            ),
-            (
-                "catch {array u a b c} m",
-                "wrong # args: should be \"array unset arrayName ?pattern?\"",
-            ),
-        ];
-        for (expr, expected) in cases {
-            let m = interp
-                .eval(&format!("{}; set m", expr))
-                .unwrap()
-                .as_str()
-                .to_string();
-            assert_eq!(m, *expected, "expr={}", expr);
-        }
+        check_lines(include_str!("data/array_usage_cases.txt"));
     }
 
     /// Prefix ambiguity mirrors tclsh's canonical subcommand list.
     #[test]
     fn test_array_prefix_ambiguity() {
-        let mut interp = Interp::new();
-        let e = interp
-            .eval("catch {array sta a} m; set m")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(
-            e,
-            "unknown or ambiguous subcommand \"sta\": must be anymore, default, donesearch, exists, for, get, names, nextelement, set, size, startsearch, statistics, or unset"
-        );
-        let e = interp
-            .eval("catch {array for a} m; set m")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(
-            e,
-            // for 已是子命令：不再是歧义错误，而是 wrong # args
-            // （TIP 508 varlist-first 形，9.1/B3 钉形）
-            "wrong # args: should be \"array for {key value} arrayName script\""
-        );
-    }
-
-    #[test]
-    fn test_unset_no_args_ok() {
-        // set-old-7.2: bare `unset` is a no-op, not an error
-        let mut interp = Interp::new();
-        assert_eq!(interp.eval("catch {unset} m").unwrap().as_str(), "0");
-    }
-
-    #[test]
-    fn test_unset_dashed_name() {
-        // set-old-7.14: `--` is an end-of-options marker, not a name —
-        // `unset --` alone is a no-op; `unset -- --` unsets var "--".
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set -- abc; list [info exists --] [catch {unset --}] [info exists --] \
-                 [catch {unset -- --}] [info exists --]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "1 0 1 0 0");
-    }
-
-    #[test]
-    fn test_unset_dashed_nocomplain_combo() {
-        // set-old-7.15: `unset -- -nocomplain` unsets the var "-nocomplain"
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set -nocomplain abc; set -- abc; \
-                 list [info exists -nocomplain] [catch {unset -- -nocomplain}] \
-                 [info exists -nocomplain] [info exists --] \
-                 [catch {unset -- -nocomplain}] [info exists --] \
-                 [catch {unset -- --}] [info exists --]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "1 0 0 1 1 1 0 0");
-    }
-
-    #[test]
-    fn test_unset_missing_var_errors() {
-        // set-old-7.3: unset of a missing variable errors with the
-        // canonical message; catch sees code 1.
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("catch {unset a} m; list $m [catch {unset a}]")
-                .unwrap()
-                .as_str(),
-            "{can't unset \"a\": no such variable} 1"
-        );
-    }
-
-    #[test]
-    fn test_unset_stops_at_first_missing_name() {
-        // set-old-7.6: error names the FIRST failing variable in the list
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("set a 1; catch {unset a a a(14)} m; list $m [info exists a]")
-                .unwrap()
-                .as_str(),
-            "{can't unset \"a\": no such variable} 0"
-        );
-    }
-
-    #[test]
-    fn test_array_set_empty_creates_array() {
-        // set-old-8.38: `array set q {}` on a missing variable creates
-        // the array (exists, but plain reads report the array conflict).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "array set q {}; \
-                 list [info exists q] [catch {set q} m] $m [array size q]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "1 1 {can't read \"q\": variable is array} 0");
-    }
-
-    #[test]
-    fn test_array_set_strict_list_parse() {
-        // set-old-8.34: malformed pair list raises the list parse error
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval(r#"catch {array set a "a \{ c"} m; set m"#)
-                .unwrap()
-                .as_str(),
-            "unmatched open brace in list"
-        );
-    }
-
-    #[test]
-    fn test_names_single_extra_is_pattern() {
-        // set-old-8.53/8.54/8.55: with ONE extra arg it is always a
-        // pattern, even when it looks like a mode flag.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "set a(-glob) 1; set a(-regexp) 1; set a(-exact) 1; \
-                 list [array names a -regexp] [array names a -exact] [array names a -glob]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "-regexp -exact -glob");
-    }
-
-    #[test]
-    fn test_names_two_extras_require_mode() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp
-                .eval("array set a {x 1}; catch {array names a -bogus x} m; set m")
-                .unwrap()
-                .as_str(),
-            "bad option \"-bogus\": must be -exact, -glob, or -regexp"
-        );
-    }
-
-    #[test]
-    fn test_parent_namespace_write_check() {
-        // set-old-8.38.5/6/7: writes into a missing namespace error;
-        // reads, info exists, and unset stay plain misses.
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                "list [catch {set bogus::x 1} m1] $m1 [set ::errorCode] \
-                 [catch {array set bogus::a {}} m2] $m2 \
-                 [info exists bogus::x] [catch {unset bogus::x} m3] \
-                 [catch {set bogus::x} m4]",
-            )
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(
-            r,
-            "1 {can't set \"bogus::x\": parent namespace doesn't exist} {TCL LOOKUP VARNAME bogus::x} 1 {can't set \"bogus::a\": parent namespace doesn't exist} 0 1 1"
-        );
-    }
-
-    #[test]
-    fn test_parent_namespace_existing_ns_ok() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval("namespace eval ok {variable v}; set ok::v 1; set ok::other 2; list $ok::v $ok::other")
-            .unwrap()
-            .as_str()
-            .to_string();
-        assert_eq!(r, "1 2");
+        check_lines(include_str!("data/array_prefix_cases.txt"));
     }
 }
 

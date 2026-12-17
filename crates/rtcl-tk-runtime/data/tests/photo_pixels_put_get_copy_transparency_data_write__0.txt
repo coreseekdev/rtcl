@@ -1,0 +1,11 @@
+run	image create photo p
+eq	image width p	0
+# put grows the photo: rows of colors, hex and {r g b a} lists.
+run	p put {{#ff0000 #008000} {#0000ff {250 0 0 128}}}
+eq	image width p	2
+eq	image height p	2
+eq	p get 0 0	255 0 0
+eq	p get 1 0	0 128 0
+eq	p get 0 1	0 0 255
+eq	p get 1 1 -withalpha	250 0 0 128
+err	p get 5 5

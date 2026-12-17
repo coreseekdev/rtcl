@@ -1,0 +1,3 @@
+# Without a measurer the size-based approximations hold.
+eq	font measure {Helvetica 10} abc	18
+eq	font metrics {Helvetica 10} -ascent	8

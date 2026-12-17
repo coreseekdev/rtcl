@@ -1,0 +1,10 @@
+run	.q move g 5 5
+eq	.q coords $a	5 5 15 15
+eq	.q coords $b	25 25 35 35
+run	.q itemconfigure g -fill red
+eq	.q itemcget $a -fill	red
+eq	.q itemcget $b -fill	red
+run	.q coords g 1 2 3 4
+eq	.q coords $a	1 2 3 4
+eq	.q coords $b	1 2 3 4
+run	.q raise g

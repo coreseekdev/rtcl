@@ -1,0 +1,1 @@
+eq	lindex [.l yview] 0	0.3

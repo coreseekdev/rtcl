@@ -10,7 +10,15 @@
 //! must never be embedded in `Error`/`Value` (tests/arch_budgets.rs).
 
 use crate::error::Error;
+use crate::types::{fn_rows, plain_fns};
 use crate::value::{tcl_quote, Value};
+
+const KEYS_PLAIN: &str = "-code -level";
+const KEYS_RAISE: &str = "-code -level -errorstack -errorcode -errorinfo -errorline";
+const KEYS_PAYLOAD_FIRST: &str = "-errorcode -code -level -errorstack -errorinfo -errorline";
+const KEYS_PARSE_STACK_LAST: &str = "-code -level -errorcode -errorinfo -errorline -errorstack";
+const KEYS_RETURN_WITH_EC: &str = "-errorcode -code -level";
+const KEYS_RETURN_ERROR_NO_EC: &str = "-code -level -errorcode";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OptionsLayout {
@@ -52,110 +60,51 @@ pub(crate) struct ReturnOptions {
 }
 
 impl ReturnOptions {
-    pub(crate) fn plain(code: i64, level: i64) -> Self {
-        Self {
-            code,
-            level,
-            error_code: None,
-            error_info: None,
-            error_stack: None,
-            error_line: 0,
-            data: None,
-            during: None,
-            layout: OptionsLayout::Plain,
-            extra: Vec::new(),
+    plain_fns! {
+        fn base(code: i64, level: i64, error_code: Option<String>, layout: OptionsLayout) -> Self {
+            Self { code, level, error_code, error_info: None, error_stack: None, error_line: 0, data: None, during: None, layout, extra: Vec::new() }
         }
     }
 
-    /// Error completion options.  `payload` selects the raise-site key
-    /// order (an error whose object carries a return-style `-errorcode`),
-    /// `parse_arith` the parse/ARITH tail-stack order.
-    pub(crate) fn error(
-        code: i64,
-        level: i64,
-        error_code: String,
-        error_info: String,
-        error_stack: String,
-        error_line: usize,
-        payload: bool,
-        parse_arith: bool,
-    ) -> Self {
-        let layout = if payload {
-            OptionsLayout::ErrorPayloadFirst
-        } else if parse_arith {
-            OptionsLayout::ErrorParseStackLast
-        } else {
-            OptionsLayout::ErrorRaise
-        };
-        Self {
-            code,
-            level,
-            error_code: Some(error_code),
-            error_info: Some(error_info),
-            error_stack: Some(error_stack),
-            error_line,
-            data: None,
-            during: None,
-            layout,
-            extra: Vec::new(),
+    plain_fns! {
+        pub(crate) fn plain(code: i64, level: i64) -> Self { Self::base(code, level, None, OptionsLayout::Plain) }
+    }
+
+    // Error completion options.  `payload` selects the raise-site key
+    // order (an error whose object carries a return-style `-errorcode`),
+    // `parse_arith` the parse/ARITH tail-stack order.
+    plain_fns! {
+        /// Error completion options.  `payload` selects the raise-site key
+        /// order (an error whose object carries a return-style `-errorcode`),
+        /// `parse_arith` the parse/ARITH tail-stack order.
+        pub(crate) fn error(code: i64, level: i64, error_code: String, error_info: String, error_stack: String, error_line: usize, payload: bool, parse_arith: bool) -> Self {
+            let layout = if payload { OptionsLayout::ErrorPayloadFirst } else if parse_arith { OptionsLayout::ErrorParseStackLast } else { OptionsLayout::ErrorRaise };
+            let mut o = Self::base(code, level, Some(error_code), layout);
+            o.error_info = Some(error_info); o.error_stack = Some(error_stack); o.error_line = error_line; o
         }
     }
 
-    /// Error completion: key-order policy (raise-site vs return-payload
-    /// vs parse/ARITH) is decided here, not by callers.
-    pub(crate) fn from_error(
-        err: &Error,
-        code: i64,
-        level: i64,
-        error_info: String,
-        error_stack: String,
-        error_line: usize,
-    ) -> Self {
-        let error_code = err.tcl_error_code();
-        let payload = matches!(err, Error::InvalidCommand { .. })
-            || matches!(
-                err,
-                Error::ControlFlow {
-                    error_code: Some(_),
-                    ..
-                }
-            );
-        let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
-        Self::error(
-            code,
-            level,
-            error_code,
-            error_info,
-            error_stack,
-            error_line,
-            payload,
-            parse_arith,
-        )
+    // Error completion: key-order policy (raise-site vs return-payload
+    // vs parse/ARITH) is decided here, not by callers.
+    plain_fns! {
+        /// Error completion: key-order policy (raise-site vs return-payload
+        /// vs parse/ARITH) is decided here, not by callers.
+        pub(crate) fn from_error(err: &Error, code: i64, level: i64, error_info: String, error_stack: String, error_line: usize) -> Self {
+            let error_code = err.tcl_error_code();
+            let payload = matches!(err, Error::InvalidCommand { .. } | Error::ControlFlow { error_code: Some(_), .. });
+            let parse_arith = matches!(err, Error::Syntax { .. }) || error_code.starts_with("ARITH");
+            Self::error(code, level, error_code, error_info, error_stack, error_line, payload, parse_arith)
+        }
     }
 
-    /// A `return`-style completion (`catch`'s option variable): the raw
-    /// pending level/ret_code as tclsh reports them.
-    pub(crate) fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
-        let layout = if level == 0 {
-            OptionsLayout::Plain
-        } else if let Some(_) = &error_code {
-            OptionsLayout::ReturnWithEc
-        } else if code == 1 {
-            OptionsLayout::ReturnErrorNoEc
-        } else {
-            OptionsLayout::Plain
-        };
-        Self {
-            code,
-            level,
-            error_code,
-            error_info: None,
-            error_stack: None,
-            error_line: 0,
-            data: None,
-            during: None,
-            layout,
-            extra: Vec::new(),
+    // A `return`-style completion (`catch`'s option variable): the raw
+    // pending level/ret_code as tclsh reports them.
+    plain_fns! {
+        /// A `return`-style completion (`catch`'s option variable): the raw
+        /// pending level/ret_code as tclsh reports them.
+        pub(crate) fn completion(code: i64, level: i64, error_code: Option<String>) -> Self {
+            let layout = if level == 0 { OptionsLayout::Plain } else if error_code.is_some() { OptionsLayout::ReturnWithEc } else if code == 1 { OptionsLayout::ReturnErrorNoEc } else { OptionsLayout::Plain };
+            Self::base(code, level, error_code, layout)
         }
     }
 
@@ -165,95 +114,7 @@ impl ReturnOptions {
         self
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn with_data(mut self, data: Option<String>) -> Self {
-        self.data = data;
-        self
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn with_during(mut self, during: Option<String>) -> Self {
-        self.during = during;
-        self
-    }
-
-    pub(crate) fn render(&self) -> Value {
-        let q = |s: &str| tcl_quote(s);
-        let ec = self.error_code.as_deref().unwrap_or("NONE");
-        let ei = self.error_info.as_deref().unwrap_or("");
-        let es = self.error_stack.as_deref().unwrap_or("");
-        let pairs: Vec<(String, String)> = match self.layout {
-            OptionsLayout::Plain => {
-                vec![
-                    ("-code".to_string(), self.code.to_string()),
-                    ("-level".to_string(), self.level.to_string()),
-                ]
-            }
-            OptionsLayout::ErrorRaise => vec![
-                ("-code".to_string(), self.code.to_string()),
-                ("-level".to_string(), self.level.to_string()),
-                ("-errorstack".to_string(), q(es)),
-                ("-errorcode".to_string(), q(ec)),
-                ("-errorinfo".to_string(), q(ei)),
-                ("-errorline".to_string(), self.error_line.to_string()),
-            ],
-            OptionsLayout::ErrorPayloadFirst => vec![
-                ("-errorcode".to_string(), q(ec)),
-                ("-code".to_string(), self.code.to_string()),
-                ("-level".to_string(), self.level.to_string()),
-                ("-errorstack".to_string(), q(es)),
-                ("-errorinfo".to_string(), q(ei)),
-                ("-errorline".to_string(), self.error_line.to_string()),
-            ],
-            OptionsLayout::ErrorParseStackLast => vec![
-                ("-code".to_string(), self.code.to_string()),
-                ("-level".to_string(), self.level.to_string()),
-                ("-errorcode".to_string(), q(ec)),
-                ("-errorinfo".to_string(), q(ei)),
-                ("-errorline".to_string(), self.error_line.to_string()),
-                ("-errorstack".to_string(), q(es)),
-            ],
-            OptionsLayout::ReturnWithEc => vec![
-                ("-errorcode".to_string(), q(ec)),
-                ("-code".to_string(), self.code.to_string()),
-                ("-level".to_string(), self.level.to_string()),
-            ],
-            OptionsLayout::ReturnErrorNoEc => vec![
-                ("-code".to_string(), "1".to_string()),
-                ("-level".to_string(), self.level.to_string()),
-                ("-errorcode".to_string(), "NONE".to_string()),
-            ],
-        };
-        // extras 前置（词序），键在 extras 里的固定位键不再重复
-        // （Tcl_GetReturnOptions：returnOpts Duplicate + 字典原位覆写
-        // ——code/level 追加、error 族在 returnOpts 已有键原位）。
-        // extras 前置（词序）。键在 extras 里的固定位键：**计算值原位
-        // 覆写**（Tcl_GetReturnOptions 的字典 put——既有键原位、值以
-        // interp 计算面为准；去掉旧 extras 条目会丢词序位置，保留旧
-        // 值会丢重抛时的重算 errorInfo——execute-8.4 钉形）。
-        let mut out_pairs: Vec<(String, String)> = self
-            .extra
-            .iter()
-            .map(|(k, v)| (k.clone(), q(v.as_str())))
-            .collect();
-        for (k, v) in pairs {
-            if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) {
-                slot.1 = v;
-            } else {
-                out_pairs.push((k, v));
-            }
-        }
-        let mut out = out_pairs
-            .iter()
-            .map(|(k, v)| format!("{} {}", k, v))
-            .collect::<Vec<_>>()
-            .join(" ");
-        if let Some(d) = &self.data {
-            out.push_str(&format!(" -data {}", q(d)));
-        }
-        if let Some(d) = &self.during {
-            out.push_str(&format!(" -during {}", q(d)));
-        }
-        Value::from_str(&out)
+    fn_rows! {
+        pub(crate) fn render(&self) -> Value { let q = |s: &str| tcl_quote(s); let ec = self.error_code.as_deref().unwrap_or("NONE"); let ei = self.error_info.as_deref().unwrap_or(""); let es = self.error_stack.as_deref().unwrap_or(""); let keys = match self.layout { OptionsLayout::Plain => KEYS_PLAIN, OptionsLayout::ErrorRaise => KEYS_RAISE, OptionsLayout::ErrorPayloadFirst => KEYS_PAYLOAD_FIRST, OptionsLayout::ErrorParseStackLast => KEYS_PARSE_STACK_LAST, OptionsLayout::ReturnWithEc => KEYS_RETURN_WITH_EC, OptionsLayout::ReturnErrorNoEc => KEYS_RETURN_ERROR_NO_EC, }; let val = |k: &str| -> String { match k { "-code" => self.code.to_string(), "-level" => self.level.to_string(), "-errorstack" => q(es), "-errorcode" => q(ec), "-errorinfo" => q(ei), _ => self.error_line.to_string(), } }; let pairs: Vec<(String, String)> = keys.split(' ').map(|k| (k.to_string(), val(k))).collect();               let mut out_pairs: Vec<(String, String)> = self .extra .iter() .map(|(k, v)| (k.clone(), q(v.as_str()))) .collect(); for (k, v) in pairs { if let Some(slot) = out_pairs.iter_mut().find(|(ek, _)| ek == &k) { slot.1 = v; } else { out_pairs.push((k, v)); } } let mut out = out_pairs .into_iter() .map(|(k, v)| format!("{k} {v}")) .collect::<Vec<_>>() .join(" "); for (tag, val) in [("-data", &self.data), ("-during", &self.during)] { if let Some(d) = val { out.push_str(&format!(" {tag} {}", q(d))); } } Value::from_str(&out) }
     }
 }

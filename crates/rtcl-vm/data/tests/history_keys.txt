@@ -1,0 +1,12 @@
+::history
+history
+::tcl::history
+::tcl::HistAdd
+::tcl::HistKeep
+::tcl::HistClear
+::tcl::HistInfo
+::tcl::HistRedo
+::tcl::HistIndex
+::tcl::HistEvent
+::tcl::HistChange
+::tcl::HistNextID

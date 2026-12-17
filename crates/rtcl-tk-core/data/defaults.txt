@@ -1,0 +1,134 @@
+*	-background	#d9d9d9
+*	-foreground	#000000
+*	-highlightbackground	#d9d9d9
+*	-highlightcolor	#000000
+*	-font	TkDefaultFont
+*	-relief	flat
+*	-borderwidth	0
+*	-highlightthickness	0
+*	-cursor	
+*	-takefocus	
+*	-padx	0
+*	-pady	0
+96	-width	20
+8388608	-width	0
+1024	-width	80
+2048	-width	20
+512	-width	100
+131072	-width	20
+1048576	-width	300
+2097152	-width	378
+*	-width	0
+1024	-height	24
+2048	-height	10
+131072	-height	10
+262144	-height	10
+1048576	-height	160
+2097152	-height	265
+*	-height	0
+*	-text	
+*	-label	
+*	-textvariable	
+*	-variable	
+*	-command	
+*	-anchor	center
+*	-labelanchor	nw
+392	-justify	center
+*	-justify	left
+*	-wraplength	
+*	-overrelief	
+*	-image	
+*	-bitmap	
+262144	-show	tree headings
+*	-show	
+*	-compound	none
+*	-underline	-1
+*	-state	normal
+32768	-orient	horizontal
+*	-orient	
+*	-default	disabled
+*	-onvalue	1
+*	-offvalue	0
+*	-value	
+*	-from	0
+64	-to	0
+*	-to	100
+*	-increment	1
+*	-format	
+*	-buttonbackground	#d9d9d9
+*	-resolution	1
+*	-showvalue	1
+*	-digits	0
+*	-tickinterval	0
+*	-sliderlength	30
+*	-sliderrelief	raised
+*	-bigincrement	0
+*	-length	100
+*	-troughcolor	#d9d9d9
+*	-activebackground	#d9d9d9
+*	-activerelief	raised
+*	-elementborderwidth	1
+*	-jump	0
+*	-repeatdelay	0
+*	-repeatinterval	0
+*	-aspect	150
+*	-maximum	100
+*	-mode	determinate
+*	-phase	0
+*	-validate	none
+*	-validatecommand	
+*	-invalidcommand	
+*	-xscrollcommand	
+*	-yscrollcommand	
+*	-values	
+*	-postcommand	
+*	-style	
+*	-padding	0
+*	-type	bar
+*	-labels	
+*	-exportselection	1
+1024	-wrap	char
+*	-wrap	0
+*	-undo	0
+*	-maxundo	0
+*	-spacing1	0
+*	-spacing2	0
+*	-spacing3	0
+*	-tabs	0
+*	-autoseparators	1
+*	-insertbackground	
+*	-selectbackground	
+*	-selectforeground	
+262144	-selectmode	extended
+*	-selectmode	browse
+*	-activestyle	underline
+*	-listvariable	
+*	-selectborderwidth	
+*	-setgrid	
+*	-indicatoron	1
+*	-menu	
+*	-direction	below
+*	-sashwidth	3
+*	-sashrelief	flat
+*	-showhandle	0
+*	-opaqueresize	1
+*	-handlepad	8
+*	-handlesize	8
+*	-proxyborderwidth	2
+*	-proxyrelief	raised
+*	-selectcolor	#b03060
+*	-selectimage	
+*	-class	Frame
+*	-colormap	
+*	-container	
+*	-screen	
+*	-use	
+*	-visual	
+*	-title	
+*	-geometry	
+*	-maxsize	
+*	-resizable	1 1
+*	-minsize	0 0
+*	-withdrawn	0
+*	-iconify	0
+*	-protocol	

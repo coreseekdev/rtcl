@@ -520,6 +520,70 @@ pub fn with_state_mut<R>(interp: &Interp, f: impl FnOnce(&mut TkRuntime) -> R) -
     out
 }
 
+/// Run a closure over `rt.field.get_mut(path)`, bumping the tree when
+/// the entry exists.
+macro_rules! map_mut {
+    ($interp:expr, $rt:ident, $field:ident, $path:expr, |$v:ident| $body:block) => {{
+        with_state_mut($interp, |$rt| {
+            if let Some($v) = $rt.$field.get_mut($path) {
+                $body
+                $rt.bump();
+            }
+        });
+    }};
+}
+
+/// Run a closure over `rt.field.get_mut(path)` without a tree bump.
+macro_rules! map_get_mut {
+    ($interp:expr, $rt:ident, $field:ident, $path:expr, |$v:ident| $body:block) => {{
+        with_state_mut($interp, |$rt| {
+            if let Some($v) = $rt.$field.get_mut($path) {
+                $body
+            }
+        });
+    }};
+}
+
+/// Read a live Tk state through an `Option`-returning closure, flattening
+/// the missing-state case into `None`.
+fn read_state<R>(interp: &Interp, f: impl FnOnce(&TkRuntime) -> Option<R>) -> Option<R> {
+    with_state(interp, f).flatten()
+}
+
+/// Read a live Tk state with `Default` for a missing value.
+fn read_state_or<T: Default>(interp: &Interp, f: impl FnOnce(&TkRuntime) -> Option<T>) -> T {
+    read_state(interp, f).unwrap_or_default()
+}
+
+fn state_bool(interp: &Interp, f: impl FnOnce(&TkRuntime) -> bool) -> bool {
+    with_state(interp, f).unwrap_or(false)
+}
+
+/// Mutate one widget node in a live state, ignoring a missing node.
+fn update_node(interp: &Interp, path: &str, f: impl FnOnce(&mut rtcl_tk_core::WidgetNode)) {
+    map_get_mut!(interp, rt, tree, path, |node| {
+        f(node);
+    });
+}
+
+/// Mutate one widget node and mark the tree dirty when it exists.
+fn update_node_bump(interp: &Interp, path: &str, f: impl FnOnce(&mut rtcl_tk_core::WidgetNode)) {
+    map_get_mut!(interp, rt, tree, path, |node| {
+        f(node);
+        rt.bump();
+    });
+}
+
+/// Run a fallible mutation on a window, reporting a missing state as a
+/// bad window path.
+fn window_mut<R>(
+    interp: &Interp,
+    path: &str,
+    f: impl FnOnce(&mut TkRuntime) -> Result<R>,
+) -> Result<R> {
+    with_state_mut(interp, f).ok_or_else(|| bad_window(path))?
+}
+
 /// Register a Tk command visible in `info commands`: wish lists its
 /// widget constructors and paths (`button`, `.b`, a menu clone child)
 /// among the visible surface, while the VM hides host commands by
@@ -539,261 +603,25 @@ pub fn install(interp: &mut Interp) {
         // runs; bindings on <<Copy>> etc. fire from the physical keys.
         // The sequences are Tk's own Linux defaults (its X alias entries
         // included), so `event info` matches real Tk.
-        for (name, sequences) in [
-            ("ContextMenu", ["<Button-3>"].as_slice()),
-            (
-                "Copy",
-                [
-                    "<Control-Key-c>",
-                    "<Key-F16>",
-                    "<Control-Lock-Key-C>",
-                    "<Meta-Key-w>",
-                    "<Lock-Meta-Key-W>",
-                    "<Control-Key-Insert>",
-                ]
-                .as_slice(),
-            ),
-            (
-                "Cut",
-                [
-                    "<Control-Key-x>",
-                    "<Key-F20>",
-                    "<Control-Lock-Key-X>",
-                    "<Control-Key-w>",
-                    "<Control-Lock-Key-W>",
-                    "<Shift-Key-Delete>",
-                ]
-                .as_slice(),
-            ),
-            (
-                "LineEnd",
-                ["<Key-End>", "<Control-Key-e>", "<Control-Lock-Key-E>"].as_slice(),
-            ),
-            (
-                "LineStart",
-                ["<Key-Home>", "<Control-Key-a>", "<Control-Lock-Key-A>"].as_slice(),
-            ),
-            (
-                "NextChar",
-                ["<Key-Right>", "<Control-Key-f>", "<Control-Lock-Key-F>"].as_slice(),
-            ),
-            (
-                "NextLine",
-                ["<Key-Down>", "<Control-Key-n>", "<Control-Lock-Key-N>"].as_slice(),
-            ),
-            ("NextPara", ["<Control-Key-Down>"].as_slice()),
-            ("NextWindow", ["<Key-Tab>"].as_slice()),
-            ("NextWord", ["<Control-Key-Right>"].as_slice()),
-            (
-                "Paste",
-                [
-                    "<Control-Key-v>",
-                    "<Key-F18>",
-                    "<Control-Lock-Key-V>",
-                    "<Control-Key-y>",
-                    "<Control-Lock-Key-Y>",
-                    "<Shift-Key-Insert>",
-                ]
-                .as_slice(),
-            ),
-            ("PasteSelection", ["<ButtonRelease-2>"].as_slice()),
-            (
-                "PrevChar",
-                ["<Key-Left>", "<Control-Key-b>", "<Control-Lock-Key-B>"].as_slice(),
-            ),
-            (
-                "PrevLine",
-                ["<Key-Up>", "<Control-Key-p>", "<Control-Lock-Key-P>"].as_slice(),
-            ),
-            ("PrevPara", ["<Control-Key-Up>"].as_slice()),
-            (
-                "PrevWindow",
-                ["<Key-ISO_Left_Tab>", "<Key-hpBackTab>", "<Shift-Key-Tab>"].as_slice(),
-            ),
-            ("PrevWord", ["<Control-Key-Left>"].as_slice()),
-            (
-                "Redo",
-                ["<Control-Key-Z>", "<Control-Lock-Key-z>"].as_slice(),
-            ),
-            ("SelectAll", ["<Control-Key-slash>"].as_slice()),
-            (
-                "SelectLineEnd",
-                ["<Shift-Key-End>", "<Control-Key-E>", "<Control-Lock-Key-e>"].as_slice(),
-            ),
-            (
-                "SelectLineStart",
-                [
-                    "<Shift-Key-Home>",
-                    "<Control-Key-A>",
-                    "<Control-Lock-Key-a>",
-                ]
-                .as_slice(),
-            ),
-            (
-                "SelectNextChar",
-                [
-                    "<Shift-Key-Right>",
-                    "<Control-Key-F>",
-                    "<Control-Lock-Key-f>",
-                ]
-                .as_slice(),
-            ),
-            (
-                "SelectNextLine",
-                [
-                    "<Shift-Key-Down>",
-                    "<Control-Key-N>",
-                    "<Control-Lock-Key-n>",
-                ]
-                .as_slice(),
-            ),
-            ("SelectNextPara", ["<Control-Shift-Key-Down>"].as_slice()),
-            ("SelectNextWord", ["<Control-Shift-Key-Right>"].as_slice()),
-            ("SelectNone", ["<Control-Key-backslash>"].as_slice()),
-            (
-                "SelectPrevChar",
-                [
-                    "<Shift-Key-Left>",
-                    "<Control-Key-B>",
-                    "<Control-Lock-Key-b>",
-                ]
-                .as_slice(),
-            ),
-            (
-                "SelectPrevLine",
-                ["<Shift-Key-Up>", "<Control-Key-P>", "<Control-Lock-Key-p>"].as_slice(),
-            ),
-            ("SelectPrevPara", ["<Control-Shift-Key-Up>"].as_slice()),
-            ("SelectPrevWord", ["<Control-Shift-Key-Left>"].as_slice()),
-            ("ToggleSelection", ["<Control-Button-1>"].as_slice()),
-            (
-                "Undo",
-                ["<Control-Key-z>", "<Control-Lock-Key-Z>"].as_slice(),
-            ),
-        ] {
+        for line in include_str!("../data/virtual_events.txt").lines() {
+            let mut words = line.split_whitespace();
+            let Some(name) = words.next() else { continue };
             rt.virtual_events
                 .entry(name.to_string())
-                .or_insert_with(|| {
-                    sequences
-                        .iter()
-                        .map(|sequence| sequence.to_string())
-                        .collect()
-                });
+                .or_insert_with(|| words.map(str::to_string).collect());
         }
     });
     ACTIVE.with(|a| a.set(Some(key(interp))));
-    for name in [
-        "toplevel",
-        "frame",
-        "label",
-        "button",
-        "menubutton",
-        "entry",
-        "spinbox",
-        "checkbutton",
-        "radiobutton",
-        "scale",
-        "text",
-        "listbox",
-        "message",
-        "scrollbar",
-        "separator",
-        "progressbar",
-        "ttk::toplevel",
-        "ttk::frame",
-        "ttk::label",
-        "ttk::button",
-        "ttk::menubutton",
-        "ttk::entry",
-        "ttk::spinbox",
-        "ttk::checkbutton",
-        "ttk::radiobutton",
-        "ttk::scale",
-        "ttk::text",
-        "ttk::listbox",
-        "ttk::message",
-        "ttk::scrollbar",
-        "ttk::separator",
-        "ttk::progressbar",
-        "notebook",
-        "combobox",
-        "ttk::notebook",
-        "ttk::combobox",
-        "treeview",
-        "ttk::treeview",
-        "labelframe",
-        "ttk::labelframe",
-        "sizegrip",
-        "ttk::sizegrip",
-        "panedwindow",
-        "ttk::panedwindow",
-        "chart",
-        "::rtcl::chart",
-        "canvas",
-    ] {
+    for name in include_str!("../data/widget_commands.txt").lines() {
         register_visible(interp, name, create_widget);
     }
     register_visible(interp, ".", widget_command);
-    for name in [
-        "configure",
-        "cget",
-        "destroy",
-        "pack",
-        "grid",
-        "place",
-        "winfo",
-        "wm",
-        "tk",
-        "bind",
-        "event",
-        "focus",
-        "raise",
-        "lower",
-        "bindtags",
-        "font",
-        "option",
-        "bell",
-        "tk_focusNext",
-        "tk_focusPrev",
-        "menu",
-        "image",
-        "clipboard",
-        "selection",
-        "tk_messageBox",
-        "tk_getOpenFile",
-        "tk_getSaveFile",
-        "tk_chooseDirectory",
-        "tk_chooseColor",
-        "tk_optionMenu",
-        "tk_dialog",
-        "grab",
-        "ttk::style",
-        "tk_popup",
-        "vwait",
-        "tkwait",
-    ] {
+    for name in include_str!("../data/global_commands.txt").lines() {
         register_visible(interp, name, global_command);
     }
     // Tk implements these in its Tcl library; the native renderer delegates
     // keyboard activation back here so users can override them with bind.
-    let _ = interp.eval(
-        "bind Button <Key-space> {catch {%W invoke}}\n\
-         bind Checkbutton <Key-space> {catch {%W invoke}}\n\
-         bind Checkbutton <Key-Return> {catch {%W invoke}}\n\
-         bind Radiobutton <Key-space> {catch {%W invoke}}\n\
-         bind Radiobutton <Key-Return> {catch {%W invoke}}\n\
-         bind TButton <Key-space> {catch {%W invoke}}\n\
-         bind TCheckbutton <Key-space> {catch {%W invoke}}\n\
-         bind TCheckbutton <Key-Return> {catch {%W invoke}}\n\
-         bind TRadiobutton <Key-space> {catch {%W invoke}}\n\
-         bind TRadiobutton <Key-Return> {catch {%W invoke}}\n\
-         bind Button <<Invoke>> {catch {%W invoke}}\n\
-         bind TButton <<Invoke>> {catch {%W invoke}}\n\
-         bind Checkbutton <<Invoke>> {catch {%W invoke}}\n\
-         bind TCheckbutton <<Invoke>> {catch {%W invoke}}\n\
-         bind Radiobutton <<Invoke>> {catch {%W invoke}}\n\
-         bind TRadiobutton <<Invoke>> {catch {%W invoke}}",
-    );
+    let _ = interp.eval(include_str!("../data/default_bindings.tcl"));
 }
 
 // ---------------------------------------------------------------------------
@@ -812,8 +640,49 @@ fn wrong(cmd: &str, usage: &str, actual: usize) -> Error {
     Error::wrong_args_with_usage(cmd, 2, actual, usage)
 }
 
+fn need_eq(args: &[Value], want: usize, off: usize, cmd: &str, usage: &str) -> Result<()> {
+    if args.len() != want {
+        return Err(wrong(cmd, usage, args.len() + off));
+    }
+    Ok(())
+}
+
+fn need_min(args: &[Value], want: usize, off: usize, cmd: &str, usage: &str) -> Result<()> {
+    if args.len() < want {
+        return Err(wrong(cmd, usage, args.len() + off));
+    }
+    Ok(())
+}
+
+fn need_range(
+    args: &[Value],
+    lo: usize,
+    hi: usize,
+    off: usize,
+    cmd: &str,
+    usage: &str,
+) -> Result<()> {
+    if args.len() < lo || args.len() > hi {
+        return Err(wrong(cmd, usage, args.len() + off));
+    }
+    Ok(())
+}
+
 fn bad_window(path: &str) -> Error {
     generic(format!("bad window path name \"{path}\""))
+}
+
+fn window_known(interp: &Interp, path: &str) -> bool {
+    with_state(interp, |rt| {
+        rt.tree.contains(path) || rt.menus.contains_key(path)
+    })
+    .unwrap_or(false)
+}
+
+fn node_option(interp: &Interp, path: &str, name: &str) -> Option<String> {
+    read_state(interp, |rt| {
+        rt.tree.get(path).and_then(|n| n.options.get(name)).cloned()
+    })
 }
 
 fn bad_option(option: &str) -> Error {
@@ -825,6 +694,15 @@ fn ambiguous_option(option: &str, matches: &[String]) -> Error {
         "ambiguous option \"{option}\": must be {}",
         matches.join(", ")
     ))
+}
+
+fn option_pairs(options: &BTreeMap<String, String>) -> Value {
+    list_value(
+        options
+            .iter()
+            .flat_map(|(k, v)| [k.clone(), v.clone()])
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn list_value(items: impl IntoIterator<Item = String>) -> Value {
@@ -908,7 +786,7 @@ fn parse_pairs(args: &[Value], start: usize, what: &str) -> Result<Vec<(String, 
 }
 
 fn effective_option(interp: &Interp, path: &str, name: &str) -> String {
-    with_state(interp, |rt| {
+    read_state_or(interp, |rt| {
         rt.tree.get(path).and_then(|n| {
             n.options
                 .get(name)
@@ -916,8 +794,6 @@ fn effective_option(interp: &Interp, path: &str, name: &str) -> String {
                 .or_else(|| rtcl_tk_core::option_default(n.kind, name).map(str::to_string))
         })
     })
-    .flatten()
-    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -950,9 +826,7 @@ fn create_widget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         .or_else(|| cmd.strip_prefix("::rtcl::"))
         .unwrap_or(cmd);
     let kind = WidgetKind::from_tk_name(base).ok_or_else(|| Error::invalid_command(cmd))?;
-    if args.len() < 2 {
-        return Err(wrong(cmd, "pathName ?-option value ...?", args.len()));
-    }
+    need_min(args, 2, 0, cmd, "pathName ?-option value ...?")?;
     let path = args[1].as_str().to_string();
     let raw = parse_pairs(args, 2, cmd)?;
     let options = canonical_options(kind, raw)?;
@@ -980,20 +854,16 @@ fn create_widget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let value = effective_option(interp, &path, "-value")
             .parse::<f64>()
             .unwrap_or(0.0);
-        with_state_mut(interp, |rt| {
-            if let Some(n) = rt.tree.get_mut(&path) {
-                n.value = value;
-            }
+        map_get_mut!(interp, rt, tree, &path, |n| {
+            n.value = value;
         });
     }
     // ttk::scale's -value seeds the position (the slider reads the node
     // value); without it the midpoint default wins over an explicit one.
     if kind == WidgetKind::Scale {
         if let Ok(value) = effective_option(interp, &path, "-value").parse::<f64>() {
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(&path) {
-                    n.value = value;
-                }
+            map_get_mut!(interp, rt, tree, &path, |n| {
+                n.value = value;
             });
         }
     }
@@ -1010,11 +880,7 @@ fn initialize_widget(interp: &mut Interp, path: &str, kind: WidgetKind) -> Resul
             let var = effective_option(interp, path, "-textvariable");
             if !var.is_empty() {
                 let text = var_value(&var).unwrap_or_default();
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.content = text;
-                    }
-                });
+                update_node(interp, path, |n| n.content = text);
             } else if kind == WidgetKind::Spinbox {
                 // Tk starts a spinbox at its first -values entry, else
                 // at -from.
@@ -1033,11 +899,7 @@ fn initialize_widget(interp: &mut Interp, path: &str, kind: WidgetKind) -> Resul
                                 .unwrap_or(0.0);
                             format_number(from)
                         });
-                    with_state_mut(interp, |rt| {
-                        if let Some(n) = rt.tree.get_mut(path) {
-                            n.content = initial;
-                        }
-                    });
+                    update_node(interp, path, |n| n.content = initial);
                 }
             }
         }
@@ -1052,33 +914,21 @@ fn initialize_widget(interp: &mut Interp, path: &str, kind: WidgetKind) -> Resul
             let value = var_value(&var)
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .unwrap_or(from + (to - from) / 2.0);
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(path) {
-                    n.value = value;
-                }
-            });
+            update_node(interp, path, |n| n.value = value);
         }
         WidgetKind::Checkbutton => {
             let var = effective_option(interp, path, "-variable");
             if !var.is_empty() {
                 let on = effective_option(interp, path, "-onvalue");
                 let checked = var_value(&var).is_some_and(|v| v == on);
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = checked;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = checked);
             }
         }
         WidgetKind::Progressbar => {
             let var = effective_option(interp, path, "-variable");
             if !var.is_empty() {
                 if let Some(value) = var_value(&var).and_then(|v| v.trim().parse::<f64>().ok()) {
-                    with_state_mut(interp, |rt| {
-                        if let Some(n) = rt.tree.get_mut(path) {
-                            n.value = value;
-                        }
-                    });
+                    update_node(interp, path, |n| n.value = value);
                 }
             }
         }
@@ -1093,11 +943,9 @@ fn initialize_widget(interp: &mut Interp, path: &str, kind: WidgetKind) -> Resul
                             .collect::<Vec<_>>()
                     })
                 {
-                    with_state_mut(interp, |rt| {
-                        if let Some(n) = rt.tree.get_mut(path) {
-                            n.items = items;
-                            n.selected.clear();
-                        }
+                    map_get_mut!(interp, rt, tree, path, |n| {
+                        n.items = items;
+                        n.selected.clear();
                     });
                 }
             }
@@ -1132,10 +980,8 @@ fn initialize_widget(interp: &mut Interp, path: &str, kind: WidgetKind) -> Resul
 
 fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let path = args[0].as_str();
-    if args.len() < 2 {
-        return Err(wrong(path, "subcommand ?arg ...?", args.len()));
-    }
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    need_min(args, 2, 0, path, "subcommand ?arg ...?")?;
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
     let sub = args[1].as_str();
@@ -1161,52 +1007,36 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Entry | WidgetKind::Spinbox => match sub {
                 "set" if kind == WidgetKind::Spinbox => {
-                    if args.len() != 3 {
-                        return Err(wrong("set", "value", args.len()));
-                    }
+                    need_eq(args, 3, 0, "set", "value")?;
                     let value = args[2].as_str().to_string();
                     let cursor = value.chars().count();
                     update_entry(interp, path, value, cursor)?;
                     Ok(Value::empty())
                 }
                 "get" => {
-                    if args.len() != 2 {
-                        return Err(wrong("get", "", args.len()));
-                    }
+                    need_eq(args, 2, 0, "get", "")?;
                     Ok(Value::from_str(&entry_value(path)))
                 }
                 "insert" => {
-                    if args.len() != 4 {
-                        return Err(wrong("insert", "index chars", args.len()));
-                    }
+                    need_eq(args, 4, 0, "insert", "index chars")?;
                     entry_insert(interp, path, args[2].as_str(), args[3].as_str())
                 }
                 "delete" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("delete", "firstIndex ?lastIndex?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "delete", "firstIndex ?lastIndex?")?;
                     let last = args.get(3).map(|v| v.as_str());
                     entry_delete(interp, path, args[2].as_str(), last)
                 }
                 "index" => {
-                    if args.len() != 3 {
-                        return Err(wrong("index", "index", args.len()));
-                    }
+                    need_eq(args, 3, 0, "index", "index")?;
                     let (content, cursor) = entry_state(interp, path);
                     let i = entry_index(args[2].as_str(), &content, cursor)?;
                     Ok(Value::from_int(i as i64))
                 }
                 "icursor" => {
-                    if args.len() != 3 {
-                        return Err(wrong("icursor", "index", args.len()));
-                    }
+                    need_eq(args, 3, 0, "icursor", "index")?;
                     let (content, _) = entry_state(interp, path);
                     let i = entry_index(args[2].as_str(), &content, 0)?;
-                    with_state_mut(interp, |rt| {
-                        if let Some(n) = rt.tree.get_mut(path) {
-                            n.cursor = i;
-                        }
-                    });
+                    update_node(interp, path, |n| n.cursor = i);
                     Ok(Value::empty())
                 }
                 "selection" => entry_selection(interp, path, &args[2..]),
@@ -1216,9 +1046,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Text => match sub {
                 "get" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("get", "index1 ?index2?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "get", "index1 ?index2?")?;
                     text_get(
                         interp,
                         path,
@@ -1227,23 +1055,17 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     )
                 }
                 "replace" => {
-                    if args.len() < 5 {
-                        return Err(wrong(
-                            "replace",
-                            "index1 index2 chars ?tagList chars ...?",
-                            args.len(),
-                        ));
-                    }
+                    need_min(
+                        args,
+                        5,
+                        0,
+                        "replace",
+                        "index1 index2 chars ?tagList chars ...?",
+                    )?;
                     text_replace(interp, path, &args[2..])
                 }
                 "insert" => {
-                    if args.len() < 4 {
-                        return Err(wrong(
-                            "insert",
-                            "index chars ?tagList chars ...?",
-                            args.len(),
-                        ));
-                    }
+                    need_min(args, 4, 0, "insert", "index chars ?tagList chars ...?")?;
                     let (content, cursor) = text_state(interp, path);
                     let marks = text_marks(interp, path);
                     let mut at = text_index(args[2].as_str(), &content, cursor, &marks)?;
@@ -1258,16 +1080,12 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::empty())
                 }
                 "delete" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("delete", "index1 ?index2?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "delete", "index1 ?index2?")?;
                     let last = args.get(3).map(|v| v.as_str());
                     text_delete(interp, path, args[2].as_str(), last)
                 }
                 "index" => {
-                    if args.len() != 3 {
-                        return Err(wrong("index", "index", args.len()));
-                    }
+                    need_eq(args, 3, 0, "index", "index")?;
                     let (content, cursor) = text_state(interp, path);
                     let marks = text_marks(interp, path);
                     let i = text_index(args[2].as_str(), &content, cursor, &marks)?;
@@ -1277,9 +1095,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     )))
                 }
                 "dlineinfo" => {
-                    if args.len() != 3 {
-                        return Err(wrong("dlineinfo", "index", args.len()));
-                    }
+                    need_eq(args, 3, 0, "dlineinfo", "index")?;
                     let (content, cursor) = text_state(interp, path);
                     let marks = text_marks(interp, path);
                     // Tk caps a column past its logical line's length at
@@ -1288,11 +1104,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let requested = text_index(args[2].as_str(), &content, cursor, &marks)?;
                     let total = content.chars().count();
                     let logical_lines = content.split('\n').count();
-                    let (index, _line_no) = if requested >= total {
-                        let (_line_no, _) = char_to_linecol(&content, total.saturating_sub(1))
-                            .split_once('.')
-                            .map(|(line, _)| (line.parse::<usize>().unwrap_or(1), 0usize))
-                            .unwrap_or((1, 0));
+                    let index = if requested >= total {
                         let wanted = args[2]
                             .as_str()
                             .split('.')
@@ -1302,20 +1114,20 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         if wanted > logical_lines {
                             return Ok(Value::from_str(""));
                         }
-                        // The last character of the requested line.
-                        let line_text = content.split('\n').nth(wanted - 1).unwrap_or("");
                         let before = content
                             .split('\n')
                             .take(wanted - 1)
                             .map(|line| line.chars().count() + 1)
                             .sum::<usize>();
-                        (before + line_text.chars().count().saturating_sub(1), wanted)
+                        let line_len = content
+                            .split('\n')
+                            .nth(wanted - 1)
+                            .unwrap_or("")
+                            .chars()
+                            .count();
+                        before + line_len.saturating_sub(1)
                     } else {
-                        let (line_no, _) = char_to_linecol(&content, requested)
-                            .split_once('.')
-                            .map(|(line, _)| (line.parse::<usize>().unwrap_or(1), 0usize))
-                            .unwrap_or((1, 0));
-                        (requested, line_no)
+                        requested
                     };
                     let display = text_display_lines(interp, path, &content);
                     let Some(number) = display
@@ -1353,9 +1165,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ]))
                 }
                 "see" => {
-                    if args.len() != 3 {
-                        return Err(wrong("see", "index", args.len()));
-                    }
+                    need_eq(args, 3, 0, "see", "index")?;
                     let (content, cursor) = text_state(interp, path);
                     let marks = text_marks(interp, path);
                     let index = text_index(args[2].as_str(), &content, cursor, &marks)?;
@@ -1371,9 +1181,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "tag" => text_tag_command(interp, path, &args[2..]),
                 "getdoc" => Ok(Value::from_str(&rich_doc(path).unwrap_or_default())),
                 "setdoc" => {
-                    if args.len() < 3 {
-                        return Err(wrong("setdoc", "json", args.len()));
-                    }
+                    need_min(args, 3, 0, "setdoc", "json")?;
                     let json = args[2].as_str().to_string();
                     let text = rich_doc_text(&json)
                         .ok_or_else(|| generic("setdoc: not a rich document"))?;
@@ -1398,32 +1206,20 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             WidgetKind::Panedwindow => panedwindow_command(interp, path, &args[1..]),
             WidgetKind::Listbox => match sub {
                 "insert" => {
-                    if args.len() < 4 {
-                        return Err(wrong("insert", "index ?element ...?", args.len()));
-                    }
+                    need_min(args, 4, 0, "insert", "index ?element ...?")?;
                     listbox_insert(interp, path, args[2].as_str(), &args[3..])
                 }
                 "delete" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("delete", "firstIndex ?lastIndex?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "delete", "firstIndex ?lastIndex?")?;
                     let last = args.get(3).map(|v| v.as_str());
                     listbox_delete(interp, path, args[2].as_str(), last)
                 }
                 "get" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("get", "firstIndex ?lastIndex?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "get", "firstIndex ?lastIndex?")?;
                     let last = args.get(3).map(|v| v.as_str());
                     listbox_get(interp, path, args[2].as_str(), last)
                 }
-                "size" => {
-                    let n = with_state(interp, |rt| {
-                        rt.tree.get(path).map(|n| n.items.len()).unwrap_or(0)
-                    })
-                    .unwrap_or(0);
-                    Ok(Value::from_int(n as i64))
-                }
+                "size" => Ok(Value::from_int(listbox_len(interp, path) as i64)),
                 "curselection" => {
                     let items = with_state(interp, |rt| {
                         rt.tree
@@ -1438,73 +1234,47 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "itemconfigure" => listbox_itemconfigure(interp, path, &args[2..]),
                 "itemcget" => listbox_itemcget(interp, path, &args[2..]),
                 "index" => {
-                    if args.len() != 3 {
-                        return Err(wrong("index", "index", args.len()));
-                    }
-                    let n = with_state(interp, |rt| {
-                        rt.tree.get(path).map(|n| n.items.len()).unwrap_or(0)
-                    })
-                    .unwrap_or(0);
-                    let i = listbox_index(args[2].as_str(), n)?;
+                    need_eq(args, 3, 0, "index", "index")?;
+                    let i = listbox_index(args[2].as_str(), listbox_len(interp, path))?;
                     Ok(Value::from_int(i as i64))
                 }
                 "yview" => {
-                    let total = with_state(interp, |rt| {
-                        rt.tree.get(path).map(|n| n.items.len()).unwrap_or(0)
-                    })
-                    .unwrap_or(0);
+                    let total = listbox_len(interp, path);
                     view_scroll_command(interp, path, &args[2..], total)
                 }
                 "see" => {
-                    if args.len() != 3 {
-                        return Err(wrong("see", "index", args.len()));
-                    }
-                    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-                        .flatten()
-                        .unwrap_or(0);
+                    need_eq(args, 3, 0, "see", "index")?;
+                    let len = listbox_len(interp, path);
                     let index = listbox_index(args[2].as_str(), len)?;
                     scroll_to_row(interp, path, index, len);
                     Ok(Value::empty())
                 }
                 "nearest" => {
-                    if args.len() != 3 {
-                        return Err(wrong("nearest", "y", args.len()));
-                    }
+                    need_eq(args, 3, 0, "nearest", "y")?;
                     let y = parse_f64_str(args[2].as_str(), "y")?;
-                    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-                        .flatten()
-                        .unwrap_or(0);
+                    let len = listbox_len(interp, path);
                     if len == 0 {
                         return Ok(Value::from_str(""));
                     }
-                    let (fraction, rows) = scroll_state(interp, path);
-                    let start = ((fraction * len as f64).round() as usize)
-                        .min(len.saturating_sub(rows.max(1)));
+                    let (start, _rows) = listbox_visible_start(interp, path, len);
                     let index = ((start as f64 + y / LISTBOX_ROW_PX).round() as i64)
                         .clamp(0, len as i64 - 1) as usize;
                     Ok(Value::from_int(index as i64))
                 }
                 "bbox" => {
-                    if args.len() != 3 {
-                        return Err(wrong("bbox", "index", args.len()));
-                    }
-                    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-                        .flatten()
-                        .unwrap_or(0);
+                    need_eq(args, 3, 0, "bbox", "index")?;
+                    let len = listbox_len(interp, path);
                     let index = listbox_index(args[2].as_str(), len)?;
-                    let (fraction, rows) = scroll_state(interp, path);
-                    let start = ((fraction * len as f64).round() as usize)
-                        .min(len.saturating_sub(rows.max(1)));
+                    let (start, rows) = listbox_visible_start(interp, path, len);
                     if len == 0 || index < start || index >= start + rows {
                         return Ok(Value::from_str(""));
                     }
-                    let width = with_state(interp, |rt| {
+                    let width = read_state(interp, |rt| {
                         rt.tree
                             .get(path)
                             .map(|n| n.options.get("-width").cloned())
                             .flatten()
                     })
-                    .flatten()
                     .and_then(|value| value.parse::<i64>().ok())
                     .unwrap_or(20)
                     .max(1) as i64;
@@ -1523,9 +1293,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             WidgetKind::Scale => match sub {
                 "get" => Ok(Value::from_str(&format_number(scale_value(path)))),
                 "set" => {
-                    if args.len() != 3 {
-                        return Err(wrong("set", "value", args.len()));
-                    }
+                    need_eq(args, 3, 0, "set", "value")?;
                     let v = parse_f64_str(args[2].as_str(), "value")?;
                     scale_set_value(interp, path, v)
                 }
@@ -1535,9 +1303,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Scrollbar => match sub {
                 "set" => {
-                    if args.len() < 3 || args.len() > 4 {
-                        return Err(wrong("set", "first ?last?", args.len()));
-                    }
+                    need_range(args, 3, 4, 0, "set", "first ?last?")?;
                     let first = parse_f64_str(args[2].as_str(), "first")?;
                     let last = match args.get(3) {
                         Some(v) => parse_f64_str(v.as_str(), "last")?,
@@ -1554,18 +1320,16 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::empty())
                 }
                 "get" => {
-                    let (first, last) = with_state(interp, |rt| {
+                    let (first, last) = read_state(interp, |rt| {
                         rt.tree
                             .get(path)
                             .map(|n| (n.value, n.content.parse::<f64>().unwrap_or(n.value + 0.1)))
                     })
-                    .flatten()
                     .ok_or_else(|| bad_window(path))?;
                     Ok(list_value([format_number(first), format_number(last)]))
                 }
                 "fraction" => {
-                    let v = with_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
-                        .flatten()
+                    let v = read_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
                         .ok_or_else(|| bad_window(path))?;
                     Ok(Value::from_str(&format_number(v)))
                 }
@@ -1586,41 +1350,24 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Notebook => match sub {
                 "add" => {
-                    if args.len() < 3 {
-                        return Err(wrong("add", "window ?-option value ...?", args.len()));
-                    }
+                    need_min(args, 3, 0, "add", "window ?-option value ...?")?;
                     notebook_add(interp, path, args[2].as_str(), &args[3..], None)
                 }
                 "insert" => {
-                    if args.len() < 4 {
-                        return Err(wrong(
-                            "insert",
-                            "index window ?-option value ...?",
-                            args.len(),
-                        ));
-                    }
+                    need_min(args, 4, 0, "insert", "index window ?-option value ...?")?;
                     let index = args[2].as_str().parse::<usize>().map_err(|_| {
                         generic(format!("expected integer but got \"{}\"", args[2].as_str()))
                     })?;
                     notebook_add(interp, path, args[3].as_str(), &args[4..], Some(index))
                 }
                 "forget" => {
-                    if args.len() < 3 {
-                        return Err(wrong("forget", "window", args.len()));
-                    }
+                    need_min(args, 3, 0, "forget", "window")?;
                     notebook_forget(interp, path, args[2].as_str())?;
                     Ok(Value::empty())
                 }
-                "tabs" => {
-                    let tabs = with_state(interp, |rt| rt.tree.children(path).map(|c| c.to_vec()))
-                        .and_then(|r| r.ok())
-                        .unwrap_or_default();
-                    Ok(list_value(tabs))
-                }
+                "tabs" => Ok(list_value(notebook_pages(interp, path))),
                 "select" => {
-                    let pages = with_state(interp, |rt| rt.tree.children(path).map(|c| c.to_vec()))
-                        .and_then(|r| r.ok())
-                        .unwrap_or_default();
+                    let pages = notebook_pages(interp, path);
                     if args.len() == 2 {
                         let index = notebook_selected(path);
                         return Ok(Value::from_str(
@@ -1636,12 +1383,8 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::empty())
                 }
                 "index" => {
-                    if args.len() != 3 {
-                        return Err(wrong("index", "window", args.len()));
-                    }
-                    let pages = with_state(interp, |rt| rt.tree.children(path).map(|c| c.to_vec()))
-                        .and_then(|r| r.ok())
-                        .unwrap_or_default();
+                    need_eq(args, 3, 0, "index", "window")?;
+                    let pages = notebook_pages(interp, path);
                     let i = pages
                         .iter()
                         .position(|p| p == args[2].as_str())
@@ -1650,29 +1393,23 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::from_int(i))
                 }
                 "tab" => {
-                    if args.len() < 3 {
-                        return Err(wrong("tab", "window ?-option? ?value?", args.len()));
-                    }
+                    need_min(args, 3, 0, "tab", "window ?-option? ?value?")?;
                     let page = args[2].as_str();
                     if args.len() == 3 {
-                        let text = with_state(interp, |rt| {
+                        let text = read_state_or(interp, |rt| {
                             rt.tree
                                 .get(page)
                                 .and_then(|n| n.options.get("-text").cloned())
-                        })
-                        .flatten()
-                        .unwrap_or_default();
+                        });
                         return Ok(Value::from_str(&text));
                     }
                     if args.len() == 4 {
                         let option = args[3].as_str();
-                        let value = with_state(interp, |rt| {
+                        let value = read_state_or(interp, |rt| {
                             rt.tree
                                 .get(page)
                                 .and_then(|n| n.options.get(option).cloned())
-                        })
-                        .flatten()
-                        .unwrap_or_default();
+                        });
                         return Ok(Value::from_str(&value));
                     }
                     let options = if args.len() == 5 {
@@ -1680,12 +1417,11 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     } else {
                         return Err(wrong("tab", "window ?-option? ?value?", args.len()));
                     };
-                    with_state_mut(interp, |rt| {
+                    window_mut(interp, page, |rt| {
                         rt.tree.configure(page, options).map_err(tk_error)?;
                         rt.bump();
                         Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(page))??;
+                    })?;
                     Ok(Value::empty())
                 }
                 _ => bad_subcommand(kind, sub),
@@ -1693,9 +1429,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             WidgetKind::Combobox => match sub {
                 "get" => Ok(Value::from_str(&entry_value(path))),
                 "set" => {
-                    if args.len() != 3 {
-                        return Err(wrong("set", "value", args.len()));
-                    }
+                    need_eq(args, 3, 0, "set", "value")?;
                     let value = args[2].as_str();
                     update_entry(interp, path, value.to_string(), value.chars().count())?;
                     Ok(Value::empty())
@@ -1726,14 +1460,13 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .map(|v| v.as_str())
                         .collect::<Vec<_>>()
                         .join(" ");
-                    with_state_mut(interp, |rt| {
+                    window_mut(interp, path, |rt| {
                         rt.tree
                             .configure(path, [("-values".to_string(), value)])
                             .map_err(tk_error)?;
                         rt.bump();
                         Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(path))??;
+                    })?;
                     Ok(Value::empty())
                 }
                 "current" => {
@@ -1760,13 +1493,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Treeview => match sub {
                 "insert" => {
-                    if args.len() < 4 {
-                        return Err(wrong(
-                            "insert",
-                            "parent index ?-option value ...?",
-                            args.len(),
-                        ));
-                    }
+                    need_min(args, 4, 0, "insert", "parent index ?-option value ...?")?;
                     treeview_insert(interp, path, args[2].as_str(), &args[4..])
                 }
                 "delete" => {
@@ -1776,29 +1503,27 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::empty())
                 }
                 "item" => {
-                    if args.len() < 3 {
-                        return Err(wrong("item", "item ?-option? ?value ...?", args.len()));
-                    }
+                    need_min(args, 3, 0, "item", "item ?-option? ?value ...?")?;
                     treeview_item(interp, path, args[2].as_str(), &args[3..])
                 }
-                "exists" => Ok(Value::from_bool(args.get(2).is_some_and(|v| {
-                    with_state(interp, |rt| {
-                        rt.treeviews
-                            .get(path)
-                            .is_some_and(|tv| tv.items.iter().any(|i| i.id == v.as_str()))
-                    })
-                    .unwrap_or(false)
-                }))),
+                "exists" => {
+                    let id = args.get(2).map(|v| v.as_str());
+                    Ok(Value::from_bool(id.is_some_and(|id| {
+                        read_state_or(interp, |rt| {
+                            rt.treeviews
+                                .get(path)
+                                .map(|tv| tv.items.iter().any(|i| i.id == id))
+                        })
+                    })))
+                }
                 "children" => {
-                    if args.len() != 3 {
-                        return Err(wrong("children", "item", args.len()));
-                    }
+                    need_eq(args, 3, 0, "children", "item")?;
                     let parent = if args[2].as_str().is_empty() {
                         None
                     } else {
                         Some(args[2].as_str().to_string())
                     };
-                    let kids = with_state(interp, |rt| {
+                    let kids = read_state_or(interp, |rt| {
                         rt.treeviews.get(path).map(|tv| {
                             tv.items
                                 .iter()
@@ -1806,35 +1531,20 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 .map(|i| i.id.clone())
                                 .collect::<Vec<_>>()
                         })
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    });
                     Ok(list_value(kids))
                 }
                 "parent" => {
-                    if args.len() != 3 {
-                        return Err(wrong("parent", "item", args.len()));
-                    }
-                    let parent = with_state(interp, |rt| {
-                        rt.treeviews.get(path).and_then(|tv| {
-                            tv.items
-                                .iter()
-                                .find(|i| i.id == args[2].as_str())
-                                // A detached item is out of the tree: its
-                                // parent reads as empty, as Tk's does.
-                                .filter(|i| !i.hidden)
-                                .and_then(|i| i.parent.clone())
-                        })
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    need_eq(args, 3, 0, "parent", "item")?;
+                    let parent = tv_item(interp, path, args[2].as_str())
+                        .filter(|item| !item.hidden)
+                        .and_then(|item| item.parent)
+                        .unwrap_or_default();
                     Ok(Value::from_str(&parent))
                 }
                 "index" => {
-                    if args.len() != 3 {
-                        return Err(wrong("index", "item", args.len()));
-                    }
-                    let index = with_state(interp, |rt| {
+                    need_eq(args, 3, 0, "index", "item")?;
+                    let index = read_state(interp, |rt| {
                         rt.treeviews.get(path).and_then(|tv| {
                             let item = tv.items.iter().find(|i| i.id == args[2].as_str())?;
                             Some(
@@ -1846,114 +1556,78 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             )
                         })
                     })
-                    .flatten()
                     .unwrap_or(-1);
                     Ok(Value::from_int(index))
                 }
                 "selection" => {
                     if args.len() == 2 {
-                        let selected = with_state(interp, |rt| {
-                            rt.treeviews
-                                .get(path)
-                                .map(|tv| tv.selected.iter().cloned().collect::<Vec<_>>())
-                                .unwrap_or_default()
-                        })
-                        .unwrap_or_default();
-                        return Ok(list_value(selected));
+                        return Ok(list_value(tv_selected(interp, path)));
                     }
                     let op = args[2].as_str();
-                    let ids = args
+                    let ids: Vec<String> = args
                         .get(3..)
                         .unwrap_or(&[])
                         .iter()
                         .map(|v| v.as_str().to_string())
-                        .collect::<Vec<_>>();
-                    let before = with_state(interp, |rt| {
-                        rt.treeviews
-                            .get(path)
-                            .map(|tv| tv.selected.iter().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                    with_state_mut(interp, |rt| {
-                        if let Some(tv) = rt.treeviews.get_mut(path) {
-                            match op {
-                                "set" => {
-                                    tv.selected = ids.iter().cloned().collect();
-                                    tv.focus = ids.first().cloned();
-                                }
-                                "add" => tv.selected.extend(ids.iter().cloned()),
-                                "remove" => {
-                                    for id in &ids {
-                                        tv.selected.remove(id);
-                                    }
-                                }
-                                "toggle" => {
-                                    for id in &ids {
-                                        if !tv.selected.remove(id) {
-                                            tv.selected.insert(id.clone());
-                                        }
-                                    }
-                                }
-                                _ => {}
+                        .collect();
+                    let before = tv_selected(interp, path);
+                    with_tv_mut(interp, path, |tv| {
+                        match op {
+                            "set" => {
+                                tv.selected = ids.iter().cloned().collect();
+                                tv.focus = ids.first().cloned();
                             }
-                            rt.bump();
+                            "add" => tv.selected.extend(ids.iter().cloned()),
+                            "remove" => ids.iter().for_each(|id| {
+                                tv.selected.remove(id);
+                            }),
+                            "toggle" => ids.iter().for_each(|id| {
+                                if !tv.selected.remove(id) {
+                                    tv.selected.insert(id.clone());
+                                }
+                            }),
+                            _ => {}
                         }
-                    });
-                    let selected = with_state(interp, |rt| {
-                        rt.treeviews
-                            .get(path)
-                            .map(|tv| tv.selected.iter().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
+                        Ok(())
+                    })?;
+                    let selected = tv_selected(interp, path);
                     if selected != before {
                         fire_virtual(path, "TreeviewSelect");
                     }
                     Ok(list_value(selected))
                 }
                 "focus" => {
-                    let focus = with_state(interp, |rt| {
-                        rt.treeviews.get(path).and_then(|tv| tv.focus.clone())
-                    })
-                    .flatten()
-                    .unwrap_or_default();
                     if args.len() > 2 {
                         let id = args[2].as_str().to_string();
-                        with_state_mut(interp, |rt| {
-                            if let Some(tv) = rt.treeviews.get_mut(path) {
-                                tv.focus = Some(id);
-                                rt.bump();
-                            }
-                        });
+                        with_tv_mut(interp, path, |tv| {
+                            tv.focus = Some(id);
+                            Ok(())
+                        })?;
                         Ok(Value::empty())
                     } else {
+                        let focus = read_state_or(interp, |rt| {
+                            rt.treeviews.get(path).and_then(|tv| tv.focus.clone())
+                        });
                         Ok(Value::from_str(&focus))
                     }
                 }
                 "heading" => {
-                    if args.len() < 3 {
-                        return Err(wrong("heading", "column ?-option? ?value?", args.len()));
-                    }
+                    need_min(args, 3, 0, "heading", "column ?-option? ?value?")?;
                     let column = args[2].as_str().to_string();
                     if args.len() == 3 {
-                        let text = with_state(interp, |rt| {
+                        let text = read_state_or(interp, |rt| {
                             rt.treeviews
                                 .get(path)
                                 .and_then(|tv| tv.headings.get(&column).cloned())
-                        })
-                        .flatten()
-                        .unwrap_or_default();
+                        });
                         return Ok(Value::from_str(&text));
                     }
                     if args.len() == 5 && args[3].as_str() == "-text" {
                         let text = args[4].as_str().to_string();
-                        with_state_mut(interp, |rt| {
-                            if let Some(tv) = rt.treeviews.get_mut(path) {
-                                tv.headings.insert(column, text);
-                                rt.bump();
-                            }
-                        });
+                        with_tv_mut(interp, path, |tv| {
+                            tv.headings.insert(column, text);
+                            Ok(())
+                        })?;
                     }
                     Ok(Value::empty())
                 }
@@ -1962,9 +1636,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     view_scroll_command(interp, path, &args[2..], total)
                 }
                 "cget" => {
-                    if args.len() != 3 {
-                        return Err(wrong("cget", "option", args.len() + 1));
-                    }
+                    need_eq(args, 3, 1, "cget", "option")?;
                     cget_impl(interp, path, &args[2..])
                 }
                 "configure" => configure_impl(interp, path, &args[2..]),
@@ -1972,55 +1644,28 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 "set" => {
                     // `set item ?column? ?value?`: the cell of the values
                     // list (column #0 is the item's text).
-                    if args.len() < 3 {
-                        return Err(wrong("set", "item ?column? ?value?", args.len() + 2));
-                    }
+                    need_min(args, 3, 2, "set", "item ?column? ?value?")?;
                     let item = args[2].as_str().to_string();
                     let column = args.get(3).map(|v| v.as_str().to_string());
                     if let Some(value) = args.get(4) {
+                        let slot = treeview_value_slot(&column.unwrap_or_else(|| "#1".to_string()));
                         let value = value.as_str().to_string();
-                        let column = column.unwrap_or_else(|| "#1".to_string());
-                        let slot = treeview_value_slot(&column);
-                        with_state_mut(interp, |rt| {
-                            let Some(tv) = rt.treeviews.get_mut(path) else {
-                                return Err(bad_window(path));
-                            };
-                            let Some(entry) = tv.items.iter_mut().find(|i| i.id == item) else {
-                                return Err(generic(format!("Item {item} not found")));
-                            };
-                            match slot {
-                                TreeSlot::Text => entry.text = value,
-                                TreeSlot::Index(at) => {
-                                    while entry.values.len() <= at {
-                                        entry.values.push(String::new());
-                                    }
-                                    entry.values[at] = value;
-                                }
-                            }
-                            rt.bump();
-                            Ok::<(), Error>(())
-                        })
-                        .ok_or_else(|| bad_window(path))??;
+                        with_tv_mut(interp, path, |tv| {
+                            let entry = tv
+                                .items
+                                .iter_mut()
+                                .find(|i| i.id == item)
+                                .ok_or_else(|| generic(format!("Item {item} not found")))?;
+                            slot.write(entry, value);
+                            Ok(())
+                        })?;
                         return Ok(Value::empty());
                     }
                     // Without a column Tk returns the name/value pairs of
                     // every data column.
-                    let columns = with_state(interp, |rt| {
-                        rt.treeviews
-                            .get(path)
-                            .map(|tv| tv.columns.clone())
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                    let entry = with_state(interp, |rt| {
-                        rt.treeviews
-                            .get(path)
-                            .and_then(|tv| tv.items.iter().find(|i| i.id == item).cloned())
-                    })
-                    .flatten();
-                    let Some(entry) = entry else {
-                        return Err(generic(format!("Item {item} not found")));
-                    };
+                    let columns = tv_columns(interp, path);
+                    let entry = tv_item(interp, path, &item)
+                        .ok_or_else(|| generic(format!("Item {item} not found")))?;
                     if column.is_none() {
                         let pairs: Vec<String> = columns
                             .iter()
@@ -2035,17 +1680,11 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         return Ok(list_value(pairs));
                     }
                     let slot = treeview_value_slot(&column.unwrap_or_default());
-                    let value = match slot {
-                        TreeSlot::Text => entry.text,
-                        TreeSlot::Index(at) => entry.values.get(at).cloned().unwrap_or_default(),
-                    };
-                    Ok(Value::from_str(&value))
+                    Ok(Value::from_str(&slot.read(&entry)))
                 }
                 "identify" => {
                     // identify region|row|column x y
-                    if args.len() != 5 {
-                        return Err(wrong("identify", "region|row|column x y", args.len() + 3));
-                    }
+                    need_eq(args, 5, 3, "identify", "region|row|column x y")?;
                     let what = args[2].as_str();
                     let (x, y) = (
                         args[3].as_str().parse::<f64>().unwrap_or(0.0),
@@ -2070,29 +1709,14 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                     // The row under y: rows are 20 px tall from the body
                     // top, in visible order.
-                    let visible: Vec<String> = with_state(interp, |rt| {
+                    let visible: Vec<String> = read_state_or(interp, |rt| {
                         rt.treeviews.get(path).map(|tv| {
-                            tv.items
-                                .iter()
-                                .filter(|item| {
-                                    !item.hidden
-                                        && (item.parent.is_none()
-                                            || tv
-                                                .items
-                                                .iter()
-                                                .find(|parent| {
-                                                    Some(&parent.id) == item.parent.as_ref()
-                                                })
-                                                .is_some_and(|parent| {
-                                                    parent.open && !parent.hidden
-                                                }))
-                                })
+                            treeview_visible_items(tv)
+                                .into_iter()
                                 .map(|item| item.id.clone())
                                 .collect::<Vec<_>>()
                         })
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    });
                     let body_top = 24.0;
                     let at = ((y - body_top) / 20.0).floor();
                     let row = if at < 0.0 || at as usize >= visible.len() {
@@ -2104,13 +1728,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "row" => Ok(Value::from_str(&row)),
                         "item" => Ok(Value::from_str(&row)),
                         "column" => {
-                            let columns = with_state(interp, |rt| {
-                                rt.treeviews
-                                    .get(path)
-                                    .map(|tv| tv.columns.clone())
-                                    .unwrap_or_default()
-                            })
-                            .unwrap_or_default();
+                            let columns = tv_columns(interp, path);
                             let at = (((x - 20.0) / 100.0).floor() as i64).max(0) as usize;
                             Ok(Value::from_str(if x < 20.0 {
                                 "#0"
@@ -2126,30 +1744,19 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 "move" => {
-                    if args.len() != 5 {
-                        return Err(wrong("move", "item parent index", args.len() + 3));
-                    }
-                    let item = args[2].as_str();
-                    let parent = args[3].as_str();
-                    let position = args[4].as_str();
-                    with_state_mut(interp, |rt| {
-                        let Some(tv) = rt.treeviews.get_mut(path) else {
-                            return Err(bad_window(path));
-                        };
-                        if !tv.items.iter().any(|i| i.id == item) {
-                            return Err(generic(format!("Item {item} not found")));
-                        }
-                        if parent != "" && !tv.items.iter().any(|i| i.id == parent) {
-                            return Err(generic(format!("Item {parent} not found")));
-                        }
-                        // Detach, then re-insert at the position of the
-                        // parent's children.
+                    need_eq(args, 5, 3, "move", "item parent index")?;
+                    let (item, parent, position) =
+                        (args[2].as_str(), args[3].as_str(), args[4].as_str());
+                    with_tv_mut(interp, path, |tv| {
                         let entry = tv
                             .items
                             .iter()
                             .find(|i| i.id == item)
                             .cloned()
-                            .expect("checked above");
+                            .ok_or_else(|| generic(format!("Item {item} not found")))?;
+                        if !parent.is_empty() && !tv.items.iter().any(|i| i.id == parent) {
+                            return Err(generic(format!("Item {parent} not found")));
+                        }
                         let siblings: Vec<String> = tv
                             .items
                             .iter()
@@ -2157,77 +1764,54 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .map(|i| i.id.clone())
                             .collect();
                         tv.items.retain(|i| i.id != item);
-                        let at = match position {
-                            "end" => siblings.len(),
-                            position => {
-                                position.parse::<usize>().unwrap_or_else(|_| siblings.len())
-                            }
-                        };
-                        let insert_after = at.min(siblings.len());
-                        let at_id = if insert_after == siblings.len() {
-                            None
-                        } else {
-                            Some(siblings[insert_after].clone())
-                        };
-                        let parent_of = if parent == "" {
-                            None
-                        } else {
-                            Some(parent.to_string())
-                        };
-                        let mut moved = entry;
-                        moved.parent = parent_of;
-                        moved.hidden = false;
-                        match at_id.and_then(|id| tv.items.iter().position(|i| i.id == id)) {
-                            Some(at) => tv.items.insert(at, moved),
-                            None => {
-                                // After the parent's last child, or at the
-                                // end for an empty parent.
-                                let after = tv
-                                    .items
+                        let after = siblings
+                            .get(
+                                match position {
+                                    "end" => siblings.len(),
+                                    p => p.parse::<usize>().unwrap_or(siblings.len()),
+                                }
+                                .min(siblings.len()),
+                            )
+                            .and_then(|id| tv.items.iter().position(|i| i.id == *id))
+                            .or_else(|| {
+                                tv.items
                                     .iter()
                                     .rposition(|i| i.parent.as_deref() == Some(parent))
-                                    .map(|at| at + 1);
-                                match after {
-                                    Some(at) => tv.items.insert(at, moved),
-                                    None => tv.items.push(moved),
-                                }
-                            }
+                                    .map(|at| at + 1)
+                            });
+                        let mut moved = entry;
+                        moved.parent = (!parent.is_empty()).then(|| parent.to_string());
+                        moved.hidden = false;
+                        match after {
+                            Some(at) => tv.items.insert(at, moved),
+                            None => tv.items.push(moved),
                         }
-                        rt.bump();
-                        Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(path))??;
+                        Ok(())
+                    })?;
                     Ok(Value::empty())
                 }
                 "detach" => {
                     let items: Vec<String> =
                         args[2..].iter().map(|v| v.as_str().to_string()).collect();
-                    with_state_mut(interp, |rt| {
-                        let Some(tv) = rt.treeviews.get_mut(path) else {
-                            return Err(bad_window(path));
-                        };
-                        // Detaching hides the item and its descendants; the
-                        // items stay in the model (exists stays 1, `move`
-                        // re-attaches), as Tk's do.
-                        let mut detached: std::collections::BTreeSet<String> =
-                            std::collections::BTreeSet::new();
-                        for id in &items {
-                            detached.insert(id.clone());
-                            let mut growing = true;
-                            while growing {
-                                growing = false;
-                                for entry in &tv.items {
-                                    if !detached.contains(&entry.id)
+                    with_tv_mut(interp, path, |tv| {
+                        let mut detached: BTreeSet<String> = items.iter().cloned().collect();
+                        loop {
+                            let added: Vec<String> = tv
+                                .items
+                                .iter()
+                                .filter(|entry| {
+                                    !detached.contains(&entry.id)
                                         && entry
                                             .parent
                                             .as_ref()
                                             .is_some_and(|parent| detached.contains(parent))
-                                    {
-                                        detached.insert(entry.id.clone());
-                                        growing = true;
-                                    }
-                                }
+                                })
+                                .map(|entry| entry.id.clone())
+                                .collect();
+                            if added.is_empty() {
+                                break;
                             }
+                            detached.extend(added);
                         }
                         for entry in tv.items.iter_mut() {
                             entry.hidden = detached.contains(&entry.id);
@@ -2236,10 +1820,8 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         if tv.focus.as_ref().is_some_and(|id| detached.contains(id)) {
                             tv.focus = None;
                         }
-                        rt.bump();
-                        Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(path))??;
+                        Ok(())
+                    })?;
                     Ok(Value::empty())
                 }
                 "drag" => {
@@ -2247,9 +1829,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // drag — resizes the column so its right edge lands
                     // at xposition (the widths of preceding columns are
                     // subtracted; a negative result clamps to 1).
-                    if args.len() != 4 {
-                        return Err(wrong(path, "drag column xposition", args.len() + 2));
-                    }
+                    need_eq(args, 4, 2, path, "drag column xposition")?;
                     let column = args[2].as_str();
                     let exists = with_state(interp, |rt| {
                         rt.treeviews.get(path).is_some_and(|tv| {
@@ -2266,7 +1846,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             args[3].as_str()
                         )));
                     };
-                    with_state_mut(interp, |rt| {
+                    window_mut(interp, path, |rt| {
                         let Some(tv) = rt.treeviews.get_mut(path) else {
                             return Err(bad_window(path));
                         };
@@ -2281,19 +1861,11 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             }
                         };
                         let width_of = |name: &str| -> i64 {
-                            if name == "#0" {
-                                tv.column_options
-                                    .get("#0")
-                                    .and_then(|options| options.get("-width"))
-                                    .and_then(|width| width.parse().ok())
-                                    .unwrap_or(20)
-                            } else {
-                                tv.column_options
-                                    .get(name)
-                                    .and_then(|options| options.get("-width"))
-                                    .and_then(|width| width.parse().ok())
-                                    .unwrap_or(100)
-                            }
+                            tv.column_options
+                                .get(name)
+                                .and_then(|o| o.get("-width"))
+                                .and_then(|w| w.parse().ok())
+                                .unwrap_or(if name == "#0" { 20 } else { 100 })
                         };
                         let mut before = 0i64;
                         if tv.column_options.get("#0").is_none_or(|options| {
@@ -2316,25 +1888,20 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         let new_width = (xposition - before).max(1);
                         treeview_set_column_width(rt, path, column, new_width)?;
                         Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(path))??;
+                    })?;
                     Ok(Value::empty())
                 }
                 "drop" => {
                     // `drop`: finalizes Tk's interactive column drag.  The
                     // model applies the resize immediately, so this is a
                     // no-op; extra arguments are an error, as Tk's.
-                    if args.len() != 2 {
-                        return Err(wrong(path, "drop", args.len() + 2));
-                    }
+                    need_eq(args, 2, 2, path, "drop")?;
                     Ok(Value::empty())
                 }
                 "next" | "prev" => {
-                    if args.len() != 3 {
-                        return Err(wrong(sub, "item", args.len() + 2));
-                    }
+                    need_eq(args, 3, 2, sub, "item")?;
                     let item = args[2].as_str();
-                    let sibling = with_state(interp, |rt| {
+                    let sibling = read_state_or(interp, |rt| {
                         let tv = rt.treeviews.get(path)?;
                         let entry = tv.items.iter().find(|i| i.id == item)?;
                         let siblings: Vec<&TreeItem> = tv
@@ -2349,37 +1916,20 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             at.checked_sub(1).and_then(|at| siblings.get(at))
                         };
                         neighbor.map(|i| i.id.clone())
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    });
                     Ok(Value::from_str(&sibling))
                 }
                 "bbox" => {
-                    if args.len() != 3 {
-                        return Err(wrong("bbox", "item", args.len() + 2));
-                    }
+                    need_eq(args, 3, 2, "bbox", "item")?;
                     let item = args[2].as_str();
                     // Rows are 20 px tall from the body top, in visible
                     // order; the box spans the widget's width.
-                    let (row_at, width) = with_state(interp, |rt| {
+                    let (row_at, width) = read_state(interp, |rt| {
                         let tv = rt.treeviews.get(path)?;
-                        let visible: Vec<&TreeItem> = tv
-                            .items
-                            .iter()
-                            .filter(|item| {
-                                !item.hidden
-                                    && (item.parent.is_none()
-                                        || tv
-                                            .items
-                                            .iter()
-                                            .find(|parent| Some(&parent.id) == item.parent.as_ref())
-                                            .is_some_and(|parent| parent.open && !parent.hidden))
-                            })
-                            .collect();
+                        let visible = treeview_visible_items(tv);
                         let at = visible.iter().position(|i| i.id == item)?;
                         Some((at as i64, 300i64))
                     })
-                    .flatten()
                     .ok_or_else(|| generic(format!("Item {item} not found")))?;
                     Ok(list_value([
                         "0".to_string(),
@@ -2393,10 +1943,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     // "disabled" only; the set form returns the flags'
                     // previous state as a list (Tk returns {!disabled}
                     // for a change from normal).
-                    let disabled = with_state(interp, |_rt| {
-                        effective_option(interp, path, "-state") == "disabled"
-                    })
-                    .unwrap_or(false);
+                    let disabled = effective_option(interp, path, "-state") == "disabled";
                     if args.len() == 2 {
                         return Ok(Value::from_str(if disabled { "disabled" } else { "" }));
                     }
@@ -2422,13 +1969,8 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(list_value([previous.to_string()]))
                 }
                 "instate" => {
-                    if args.len() < 3 {
-                        return Err(wrong("instate", "stateSpec ?script?", args.len() + 2));
-                    }
-                    let disabled = with_state(interp, |_rt| {
-                        effective_option(interp, path, "-state") == "disabled"
-                    })
-                    .unwrap_or(false);
+                    need_min(args, 3, 2, "instate", "stateSpec ?script?")?;
+                    let disabled = effective_option(interp, path, "-state") == "disabled";
                     let mut all = true;
                     for flag in args[2].as_str().split(' ') {
                         let (wanted, name) = match flag.strip_prefix('!') {
@@ -2452,11 +1994,9 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(Value::from_int(all as i64))
                 }
                 "see" => {
-                    if args.len() != 3 {
-                        return Err(wrong("see", "item", args.len()));
-                    }
+                    need_eq(args, 3, 0, "see", "item")?;
                     let target = args[2].as_str();
-                    let (row, total) = with_state(interp, |rt| {
+                    let (row, total) = read_state(interp, |rt| {
                         rt.treeviews.get(path).map(|tv| {
                             (
                                 treeview_row_index(tv, target),
@@ -2464,7 +2004,6 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             )
                         })
                     })
-                    .flatten()
                     .unwrap_or((None, 0));
                     if let Some(row) = row {
                         scroll_to_row(interp, path, row, total);
@@ -2477,40 +2016,36 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             },
             WidgetKind::Canvas => match sub {
                 "create" => {
-                    if args.len() < 4 {
-                        return Err(wrong(
-                            "create",
-                            "type x y ?x y ...? ?-option value ...?",
-                            args.len(),
-                        ));
-                    }
+                    need_min(
+                        args,
+                        4,
+                        0,
+                        "create",
+                        "type x y ?x y ...? ?-option value ...?",
+                    )?;
                     canvas_create(interp, path, args[2].as_str(), &args[3..])
                 }
                 "delete" => {
                     for value in &args[2..] {
                         let target = value.as_str();
-                        with_state_mut(interp, |rt| {
-                            if let Some(canvas) = rt.canvases.get_mut(path) {
-                                if target == "all" {
-                                    canvas.items.clear();
-                                } else {
-                                    canvas
-                                        .items
-                                        .retain(|item| !canvas_item_matches(item, target));
-                                }
-                                rt.bump();
+                        map_get_mut!(interp, rt, canvases, path, |canvas| {
+                            if target == "all" {
+                                canvas.items.clear();
+                            } else {
+                                canvas
+                                    .items
+                                    .retain(|item| !canvas_item_matches(item, target));
                             }
+                            rt.bump();
                         });
                     }
                     Ok(Value::empty())
                 }
                 "coords" => canvas_coords(interp, path, &args[2..]),
                 "itemcget" => {
-                    if args.len() != 4 {
-                        return Err(wrong("itemcget", "tagOrId -option", args.len()));
-                    }
+                    need_eq(args, 4, 0, "itemcget", "tagOrId -option")?;
                     let target = args[2].as_str();
-                    let value = with_state(interp, |rt| {
+                    let value = read_state_or(interp, |rt| {
                         rt.canvases.get(path).and_then(|canvas| {
                             canvas
                                 .items
@@ -2518,9 +2053,7 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                                 .find(|item| canvas_item_matches(item, target))
                                 .and_then(|item| item.options.get(args[3].as_str()).cloned())
                         })
-                    })
-                    .flatten()
-                    .unwrap_or_default();
+                    });
                     Ok(Value::from_str(&value))
                 }
                 "itemconfigure" => canvas_itemconfigure(interp, path, &args[2..]),
@@ -2541,49 +2074,19 @@ fn widget_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn bad_subcommand(kind: WidgetKind, sub: &str) -> Result<Value> {
-    let must = match kind {
-        WidgetKind::Button => "cget, configure, destroy, flash, invoke",
-        WidgetKind::Menubutton => "cget, configure, destroy",
-        WidgetKind::Checkbutton => {
-            "cget, configure, deselect, destroy, invoke, select, toggle"
-        }
-        WidgetKind::Radiobutton => "cget, configure, deselect, destroy, invoke, select",
-        WidgetKind::Entry => {
-            "cget, configure, delete, destroy, get, icursor, index, insert, selection, validate, xview"
-        }
-        WidgetKind::Spinbox => {
-            "cget, configure, delete, destroy, get, icursor, index, insert, selection, set, validate, xview"
-        }
-        WidgetKind::Text => {
-            "cget, configure, dlineinfo, delete, destroy, edit, get, index, insert, mark, see, tag, xview, yview"
-        }
-        WidgetKind::Listbox => {
-            "activate, bbox, cget, configure, curselection, delete, destroy, get, index, insert, itemcget, itemconfigure, nearest, see, selection, size, xview, yview"
-        }
-            WidgetKind::Scale => "cget, configure, coords, destroy, get, identify, set",
-            WidgetKind::Scrollbar => {
-                "activate, cget, configure, delta, destroy, fraction, get, identify, set"
-            }
-            WidgetKind::Progressbar => "cget, configure, destroy, start, step, stop",
-            WidgetKind::Notebook => {
-                "add, cget, configure, destroy, forget, index, insert, select, tab, tabs"
-            }
-            WidgetKind::Combobox => {
-                "cget, configure, current, destroy, get, post, set, unpost, values"
-            }
-            WidgetKind::Treeview => {
-                "bbox, children, cget, column, configure, delete, detach, drag, drop, exists, focus, heading, identify, index, insert, instate, item, move, next, parent, prev, see, selection, set, state, tag, xview, yview"
-            }
-            WidgetKind::Canvas => {
-                "bbox, bind, coords, create, delete, find, itemcget, itemconfigure, move, scale, xview, yview"
-            }
-            _ => "cget, configure, destroy",
-    };
+    let kind = format!("{kind:?}");
+    let must = include_str!("../data/subcommands.txt")
+        .lines()
+        .find_map(|line| {
+            let (name, must) = line.split_once('\t')?;
+            (name == kind).then_some(must)
+        })
+        .unwrap_or("cget, configure, destroy");
     Err(generic(format!("bad option \"{sub}\": must be {must}")))
 }
 
 fn invoke_widget(interp: &mut Interp, path: &str) -> Result<Value> {
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
     if effective_option(interp, path, "-state") == "disabled" {
@@ -2601,11 +2104,7 @@ fn invoke_widget(interp: &mut Interp, path: &str) -> Result<Value> {
                     rt.tree.get(path).map(|n| !n.checked).unwrap_or(true)
                 })
                 .unwrap_or(true);
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = next;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = next);
             } else {
                 let current = var_value(&var).unwrap_or_default();
                 let next = if current == on {
@@ -2620,11 +2119,7 @@ fn invoke_widget(interp: &mut Interp, path: &str) -> Result<Value> {
             let var = effective_option(interp, path, "-variable");
             let value = effective_option(interp, path, "-value");
             if var.is_empty() {
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = true;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = true);
             } else {
                 set_var(&var, &value)?;
             }
@@ -2639,7 +2134,7 @@ fn invoke_widget(interp: &mut Interp, path: &str) -> Result<Value> {
 }
 
 fn select_widget(interp: &mut Interp, path: &str) -> Result<Value> {
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
     match kind {
@@ -2647,11 +2142,7 @@ fn select_widget(interp: &mut Interp, path: &str) -> Result<Value> {
             let var = effective_option(interp, path, "-variable");
             let on = effective_option(interp, path, "-onvalue");
             if var.is_empty() {
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = true;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = true);
             } else {
                 set_var(&var, &on)?;
             }
@@ -2660,11 +2151,7 @@ fn select_widget(interp: &mut Interp, path: &str) -> Result<Value> {
             let var = effective_option(interp, path, "-variable");
             let value = effective_option(interp, path, "-value");
             if var.is_empty() {
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = true;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = true);
             } else {
                 set_var(&var, &value)?;
             }
@@ -2676,7 +2163,7 @@ fn select_widget(interp: &mut Interp, path: &str) -> Result<Value> {
 }
 
 fn deselect_widget(interp: &mut Interp, path: &str) -> Result<Value> {
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
     match kind {
@@ -2684,11 +2171,7 @@ fn deselect_widget(interp: &mut Interp, path: &str) -> Result<Value> {
             let var = effective_option(interp, path, "-variable");
             let off = effective_option(interp, path, "-offvalue");
             if var.is_empty() {
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = false;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = false);
             } else {
                 set_var(&var, &off)?;
             }
@@ -2696,11 +2179,7 @@ fn deselect_widget(interp: &mut Interp, path: &str) -> Result<Value> {
         WidgetKind::Radiobutton => {
             let var = effective_option(interp, path, "-variable");
             if var.is_empty() {
-                with_state_mut(interp, |rt| {
-                    if let Some(n) = rt.tree.get_mut(path) {
-                        n.checked = false;
-                    }
-                });
+                update_node(interp, path, |n| n.checked = false);
             } else {
                 let value = effective_option(interp, path, "-value");
                 if var_value(&var).is_some_and(|v| v == value) {
@@ -2719,10 +2198,8 @@ fn deselect_widget(interp: &mut Interp, path: &str) -> Result<Value> {
 // ---------------------------------------------------------------------------
 
 fn cget_impl(interp: &Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    if rest.len() != 1 {
-        return Err(wrong("cget", "window -option", rest.len() + 2));
-    }
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    need_eq(rest, 1, 2, "cget", "window -option")?;
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
     let stored: Vec<String> = with_state(interp, |rt| {
@@ -2733,128 +2210,78 @@ fn cget_impl(interp: &Interp, path: &str, rest: &[Value]) -> Result<Value> {
     })
     .unwrap_or_default();
     let option = canonical_option(kind, rest[0].as_str(), stored.iter().map(String::as_str))?;
-    let value = with_state(interp, |rt| {
+    let value = read_state_or(interp, |rt| {
         rt.tree
             .get(path)
             .and_then(|n| n.options.get(&option).cloned())
             .or_else(|| rtcl_tk_core::option_default(kind, &option).map(str::to_string))
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     Ok(Value::from_str(&value))
 }
 
+/// One row of `configure` (`option resource class default current`).
+fn option_row(kind: WidgetKind, node: &rtcl_tk_core::WidgetNode, name: &str) -> Value {
+    let default = rtcl_tk_core::option_default(kind, name).unwrap_or("");
+    let current = node
+        .options
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| default.to_string());
+    let db = name.trim_start_matches('-');
+    let class = db
+        .split('-')
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<String>();
+    Value::from_list(&[
+        Value::from_str(name),
+        Value::from_str(db),
+        Value::from_str(&class),
+        Value::from_str(default),
+        Value::from_str(&current),
+    ])
+}
+
 fn configure_impl(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let Some(kind) = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten() else {
+    let Some(kind) = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)) else {
         return Err(bad_window(path));
     };
-    if rest.is_empty() {
-        let entries = with_state(interp, |rt| {
-            let node = rt.tree.get(path)?;
-            Some(
-                rtcl_tk_core::known_options(kind)
-                    .iter()
-                    .map(|name| {
-                        let current = node
-                            .options
-                            .get(*name)
-                            .cloned()
-                            .or_else(|| {
-                                rtcl_tk_core::option_default(kind, name).map(str::to_string)
-                            })
-                            .unwrap_or_default();
-                        let db = name.trim_start_matches('-');
-                        let class = db
-                            .split('-')
-                            .map(|p| {
-                                let mut c = p.chars();
-                                match c.next() {
-                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                                    None => String::new(),
-                                }
-                            })
-                            .collect::<String>();
-                        Value::from_list(&[
-                            Value::from_str(name),
-                            Value::from_str(db),
-                            Value::from_str(&class),
-                            Value::from_str(rtcl_tk_core::option_default(kind, name).unwrap_or("")),
-                            Value::from_str(&current),
-                        ])
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .ok_or_else(|| bad_window(path))?;
-        return Ok(Value::from_list(&entries));
-    }
-    if rest.len() == 1 && rest[0].as_str().starts_with('-') {
+    let wanted = if rest.is_empty() {
+        // Every option row.
+        None
+    } else if rest.len() == 1 && rest[0].as_str().starts_with('-') {
         // Tk: `configure -option` reports the option's full row (name,
         // resource, class, default, current), not just the value.
-        let wanted = rest[0].as_str();
-        let entries = with_state(interp, |rt| {
+        Some(rest[0].as_str())
+    } else {
+        None
+    };
+    if rest.is_empty() || wanted.is_some() {
+        let entries = read_state(interp, |rt| {
             let node = rt.tree.get(path)?;
             Some(
                 rtcl_tk_core::known_options(kind)
                     .iter()
-                    .filter(|name| **name == wanted)
-                    .map(|name| {
-                        let current = node
-                            .options
-                            .get(*name)
-                            .cloned()
-                            .or_else(|| {
-                                rtcl_tk_core::option_default(kind, name).map(str::to_string)
-                            })
-                            .unwrap_or_default();
-                        let db = name.trim_start_matches('-');
-                        let class = db
-                            .split('-')
-                            .map(|p| {
-                                let mut c = p.chars();
-                                match c.next() {
-                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                                    None => String::new(),
-                                }
-                            })
-                            .collect::<String>();
-                        Value::from_list(&[
-                            Value::from_str(name),
-                            Value::from_str(db),
-                            Value::from_str(&class),
-                            Value::from_str(rtcl_tk_core::option_default(kind, name).unwrap_or("")),
-                            Value::from_str(&current),
-                        ])
-                    })
+                    .filter(|name| wanted.is_none_or(|wanted| **name == wanted))
+                    .map(|name| option_row(kind, node, name))
                     .collect::<Vec<_>>(),
             )
         })
-        .flatten()
         .ok_or_else(|| bad_window(path))?;
         return Ok(Value::from_list(&entries));
     }
     let raw = parse_pairs(rest, 0, "configure")?;
-    let stored: Vec<String> = with_state(interp, |rt| {
-        rt.tree
-            .get(path)
-            .map(|n| n.options.keys().cloned().collect())
-            .unwrap_or_default()
-    })
-    .unwrap_or_default();
-    let options = canonical_options(kind, raw)?
-        .into_iter()
-        .map(|(k, v)| {
-            let _ = &stored;
-            (k, v)
-        })
-        .collect::<Vec<_>>();
-    with_state_mut(interp, |rt| {
+    let options = canonical_options(kind, raw)?;
+    window_mut(interp, path, |rt| {
         rt.tree.configure(path, options).map_err(tk_error)?;
         rt.bump();
-        Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+        Ok(())
+    })?;
     // A changed -textvariable / -variable / -value changes what the widget
     // shows: re-read it from the variable.
     initialize_widget(interp, path, kind)?;
@@ -2862,7 +2289,7 @@ fn configure_impl(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Val
 }
 
 fn destroy_impl(interp: &mut Interp, path: &str) -> Result<Value> {
-    let is_menu = with_state(interp, |rt| rt.menus.contains_key(path)).unwrap_or(false);
+    let is_menu = state_bool(interp, |rt| rt.menus.contains_key(path));
     if is_menu {
         with_state_mut(interp, |rt| {
             rt.menus.remove(path);
@@ -2903,7 +2330,7 @@ fn destroy_impl(interp: &mut Interp, path: &str) -> Result<Value> {
     // Tk windows are named by hierarchy: destroying `.o` destroys `.o.menu`
     // too.  Menus are not in the widget tree here, so collect them by name.
     let mut removed_menus = Vec::new();
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         rt.tree.destroy(path).map_err(tk_error)?;
         for p in &removed {
             rt.treeviews.remove(p);
@@ -2937,8 +2364,7 @@ fn destroy_impl(interp: &mut Interp, path: &str) -> Result<Value> {
         }
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     for p in removed {
         let _ = interp.delete_command(&p);
     }
@@ -2953,36 +2379,24 @@ fn destroy_impl(interp: &mut Interp, path: &str) -> Result<Value> {
 // ---------------------------------------------------------------------------
 
 fn pack_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("pack", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "pack", "option ?arg ...?")?;
     match args[1].as_str() {
         "configure" | "config" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "pack configure",
-                    "window ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 3, 0, "pack configure", "window ?-option value ...?")?;
             pack_widget(interp, args[2].as_str(), &args[3..])
         }
         "forget" => {
-            if args.len() < 3 {
-                return Err(wrong("pack forget", "window ?window ...?", args.len()));
-            }
+            need_min(args, 3, 0, "pack forget", "window ?window ...?")?;
             for a in &args[2..] {
                 let path = a.as_str();
                 let was_mapped =
-                    with_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.is_some()))
-                        .flatten()
+                    read_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.is_some()))
                         .unwrap_or(false);
-                with_state_mut(interp, |rt| {
+                window_mut(interp, path, |rt| {
                     rt.tree.unpack(path).map_err(tk_error)?;
                     rt.bump();
                     Ok::<(), Error>(())
-                })
-                .ok_or_else(|| bad_window(path))??;
+                })?;
                 if was_mapped {
                     fire_physical(path, "Unmap");
                 }
@@ -2990,24 +2404,18 @@ fn pack_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "info" => {
-            if args.len() != 3 {
-                return Err(wrong("pack info", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "pack info", "window")?;
             pack_info(interp, args[2].as_str())
         }
         "slaves" => {
-            if args.len() != 3 {
-                return Err(wrong("pack slaves", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "pack slaves", "window")?;
             let kids = with_state(interp, |rt| rt.tree.slaves(args[2].as_str(), "pack"))
                 .and_then(|r| r.ok())
                 .ok_or_else(|| bad_window(args[2].as_str()))?;
             Ok(list_value(kids))
         }
         "propagate" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(wrong("pack propagate", "window ?boolean?", args.len()));
-            }
+            need_range(args, 3, 4, 0, "pack propagate", "window ?boolean?")?;
             Ok(Value::from_bool(
                 args.get(3).map(|v| v.as_str() != "0").unwrap_or(true),
             ))
@@ -3017,12 +2425,9 @@ fn pack_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn pack_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let was_mapped = with_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.is_some()))
-        .flatten()
-        .unwrap_or(false);
-    let mut info = with_state(interp, |rt| rt.tree.get(path).and_then(|n| n.pack.clone()))
-        .flatten()
-        .unwrap_or_default();
+    let was_mapped =
+        read_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.is_some())).unwrap_or(false);
+    let mut info = read_state_or(interp, |rt| rt.tree.get(path).and_then(|n| n.pack.clone()));
     for (k, v) in parse_pairs(rest, 0, "pack")? {
         match k.as_str() {
             "-side" => {
@@ -3056,12 +2461,11 @@ fn pack_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
             _ => return Err(bad_option(&k)),
         }
     }
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         rt.tree.pack(path, info).map_err(tk_error)?;
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     if !was_mapped {
         fire_physical(path, "Map");
     }
@@ -3069,8 +2473,7 @@ fn pack_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
 }
 
 fn pack_info(interp: &mut Interp, path: &str) -> Result<Value> {
-    let info = with_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.clone()))
-        .flatten()
+    let info = read_state(interp, |rt| rt.tree.get(path).map(|n| n.pack.clone()))
         .ok_or_else(|| bad_window(path))?
         .ok_or_else(|| generic(format!("window \"{path}\" isn't packed")))?;
     let side = match info.side {
@@ -3112,40 +2515,30 @@ fn pack_info(interp: &mut Interp, path: &str) -> Result<Value> {
 // ---------------------------------------------------------------------------
 
 fn grid_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("grid", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "grid", "option ?arg ...?")?;
     match args[1].as_str() {
         "configure" | "config" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "grid configure",
-                    "window ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 3, 0, "grid configure", "window ?-option value ...?")?;
             grid_widget(interp, args[2].as_str(), &args[3..])
         }
         "forget" | "remove" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    &format!("grid {}", args[1].as_str()),
-                    "window ?window ...?",
-                    args.len(),
-                ));
-            }
+            need_min(
+                args,
+                3,
+                0,
+                &format!("grid {}", args[1].as_str()),
+                "window ?window ...?",
+            )?;
             for a in &args[2..] {
                 let path = a.as_str();
                 let was_mapped =
-                    with_state(interp, |rt| rt.tree.get(path).map(|n| n.grid.is_some()))
-                        .flatten()
+                    read_state(interp, |rt| rt.tree.get(path).map(|n| n.grid.is_some()))
                         .unwrap_or(false);
-                with_state_mut(interp, |rt| {
+                window_mut(interp, path, |rt| {
                     rt.tree.ungrid(path).map_err(tk_error)?;
                     rt.bump();
                     Ok::<(), Error>(())
-                })
-                .ok_or_else(|| bad_window(path))??;
+                })?;
                 if was_mapped {
                     fire_physical(path, "Unmap");
                 }
@@ -3153,25 +2546,19 @@ fn grid_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "info" => {
-            if args.len() != 3 {
-                return Err(wrong("grid info", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "grid info", "window")?;
             grid_info(interp, args[2].as_str())
         }
         "slaves" => {
-            if args.len() < 3 {
-                return Err(wrong("grid slaves", "window ?-option value?", args.len()));
-            }
+            need_min(args, 3, 0, "grid slaves", "window ?-option value?")?;
             let kids = with_state(interp, |rt| rt.tree.slaves(args[2].as_str(), "grid"))
                 .and_then(|r| r.ok())
                 .ok_or_else(|| bad_window(args[2].as_str()))?;
             Ok(list_value(kids))
         }
         "size" => {
-            if args.len() != 3 {
-                return Err(wrong("grid size", "window", args.len()));
-            }
-            let (rows, cols) = with_state(interp, |rt| {
+            need_eq(args, 3, 0, "grid size", "window")?;
+            let (rows, cols) = read_state(interp, |rt| {
                 let node = rt.tree.get(args[2].as_str())?;
                 let mut rows = 0i64;
                 let mut cols = 0i64;
@@ -3183,19 +2570,18 @@ fn grid_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 Some((rows, cols))
             })
-            .flatten()
             .ok_or_else(|| bad_window(args[2].as_str()))?;
             Ok(list_value([rows.to_string(), cols.to_string()]))
         }
         "columnconfigure" | "rowconfigure" => {
             let is_row = args[1].as_str() == "rowconfigure";
-            if args.len() < 4 {
-                return Err(wrong(
-                    &format!("grid {}", args[1].as_str()),
-                    "master index ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(
+                args,
+                4,
+                0,
+                &format!("grid {}", args[1].as_str()),
+                "master index ?-option value ...?",
+            )?;
             let master = args[2].as_str().to_string();
             let index: i64 = args[3].as_str().parse().map_err(|_| {
                 generic(format!("expected integer but got \"{}\"", args[3].as_str()))
@@ -3256,12 +2642,9 @@ fn grid_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn grid_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let was_mapped = with_state(interp, |rt| rt.tree.get(path).map(|n| n.grid.is_some()))
-        .flatten()
-        .unwrap_or(false);
-    let mut info = with_state(interp, |rt| rt.tree.get(path).and_then(|n| n.grid))
-        .flatten()
-        .unwrap_or_default();
+    let was_mapped =
+        read_state(interp, |rt| rt.tree.get(path).map(|n| n.grid.is_some())).unwrap_or(false);
+    let mut info = read_state_or(interp, |rt| rt.tree.get(path).and_then(|n| n.grid));
     for (k, v) in parse_pairs(rest, 0, "grid")? {
         match k.as_str() {
             "-row" => info.row = parse_f64_str(&v, "row")? as i64,
@@ -3286,12 +2669,11 @@ fn grid_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
             _ => return Err(bad_option(&k)),
         }
     }
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         rt.tree.grid(path, info).map_err(tk_error)?;
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     if !was_mapped {
         fire_physical(path, "Map");
     }
@@ -3299,8 +2681,7 @@ fn grid_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
 }
 
 fn grid_info(interp: &mut Interp, path: &str) -> Result<Value> {
-    let info = with_state(interp, |rt| rt.tree.get(path).map(|n| n.grid))
-        .flatten()
+    let info = read_state(interp, |rt| rt.tree.get(path).map(|n| n.grid))
         .ok_or_else(|| bad_window(path))?
         .ok_or_else(|| generic(format!("window \"{path}\" isn't gridded")))?;
     let sticky = format!(
@@ -3352,13 +2733,6 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
         };
         // Text-bearing widgets: Tk measures the whole string, not a
         // character count.
-        let text_of = |name: &str| {
-            node.options
-                .get(name)
-                .cloned()
-                .or_else(|| rtcl_tk_core::option_default(node.kind, name).map(str::to_string))
-                .unwrap_or_default()
-        };
         let text_units = match node.kind {
             WidgetKind::Label
             | WidgetKind::Button
@@ -3366,7 +2740,7 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
             | WidgetKind::Message
             | WidgetKind::Checkbutton
             | WidgetKind::Radiobutton => {
-                let text = text_of("-text");
+                let text = opt("-text");
                 font_measure_text(&opt("-font"), &text)
                     .map(|m| m.width.round() as i64)
                     .unwrap_or_else(|| {
@@ -3380,60 +2754,31 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
         // Character-count widths are measured the way Tk sizes them: the
         // width of "0" in the widget's font (8 px without font metrics).
         let char_w = char_width(&opt("-font"));
+        let chars_px = |chars: i64| (chars.max(1) as f64 * char_w).round() as i64;
+        let horizontal = opt("-orient") == "horizontal";
+        let length = opt("-length").parse::<i64>().unwrap_or(100);
         let (w, h) = match node.kind {
-            WidgetKind::Text => (
-                (w_opt.max(1) as f64 * char_w).round() as i64 + 3,
-                h_opt.max(1) * 18,
-            ),
-            WidgetKind::Listbox => (
-                (w_opt.max(1) as f64 * char_w).round() as i64 + 2,
-                h_opt.max(1) * 18,
-            ),
+            WidgetKind::Text => (chars_px(w_opt) + 3, h_opt.max(1) * 18),
+            WidgetKind::Listbox => (chars_px(w_opt) + 2, h_opt.max(1) * 18),
             WidgetKind::Entry | WidgetKind::Combobox | WidgetKind::Spinbox => {
-                ((w_opt.max(1) as f64 * char_w).round() as i64 + 3, 24)
+                (chars_px(w_opt) + 3, 24)
             }
-            WidgetKind::Scale => {
-                let length = opt("-length").parse::<i64>().unwrap_or(100);
-                if opt("-orient") == "horizontal" {
-                    (length.max(1), 24)
-                } else {
-                    (24, length.max(1))
-                }
-            }
+            WidgetKind::Scale if horizontal => (length.max(1), 24),
+            WidgetKind::Scale => (24, length.max(1)),
             WidgetKind::Frame
             | WidgetKind::Toplevel
             | WidgetKind::Notebook
             | WidgetKind::Labelframe => (w_opt, h_opt),
             WidgetKind::Treeview => (300, h_opt.max(1) * 22),
             WidgetKind::Chart => (w_opt.max(1), h_opt.max(1)),
-            WidgetKind::Scrollbar => {
-                if opt("-orient") == "horizontal" {
-                    (100, 16)
-                } else {
-                    (16, 100)
-                }
-            }
-            WidgetKind::Separator => {
-                if opt("-orient") == "horizontal" {
-                    (100, 1)
-                } else {
-                    (1, 100)
-                }
-            }
+            WidgetKind::Scrollbar if horizontal => (100, 16),
+            WidgetKind::Scrollbar => (16, 100),
+            WidgetKind::Separator if horizontal => (100, 1),
+            WidgetKind::Separator => (1, 100),
             WidgetKind::Sizegrip => (14, 14),
-            WidgetKind::Panedwindow => {
-                let width = opt("-width").parse::<i64>().unwrap_or(0);
-                let height = opt("-height").parse::<i64>().unwrap_or(0);
-                (width.max(200), height.max(160))
-            }
-            WidgetKind::Progressbar => {
-                let length = opt("-length").parse::<i64>().unwrap_or(100);
-                if opt("-orient") == "horizontal" {
-                    (length, 8)
-                } else {
-                    (8, length)
-                }
-            }
+            WidgetKind::Panedwindow => (w_opt.max(200), h_opt.max(160)),
+            WidgetKind::Progressbar if horizontal => (length, 8),
+            WidgetKind::Progressbar => (8, length),
             // Text-bearing widgets: text_units is the measured pixel width
             // of the whole string; the chrome is Tk's own per widget
             // (label 2, button 14 — its default padding and border).
@@ -3441,25 +2786,17 @@ fn requested_size(interp: &Interp, path: &str) -> (i64, i64) {
             WidgetKind::Message => {
                 // A message wraps at `-width` pixels (0: natural width),
                 // so the request is the widest wrapped line.
-                let width_opt = opt("-width").parse::<i64>().unwrap_or(0);
                 let natural = text_units.max(4);
-                if width_opt > 0 && natural > width_opt {
-                    let lines = ((natural + width_opt - 1) / width_opt).max(1);
-                    (width_opt, lines * 24)
+                if w_opt > 0 && natural > w_opt {
+                    let lines = ((natural + w_opt - 1) / w_opt).max(1);
+                    (w_opt, lines * 24)
                 } else {
                     (natural, 24)
                 }
             }
             WidgetKind::Button | WidgetKind::Menubutton => (text_units.max(1) + 14, 24),
-            WidgetKind::Checkbutton | WidgetKind::Radiobutton => {
-                // Tk adds the indicator (~20 px) beside the text.
-                (text_units.max(1) + 22, 24)
-            }
-            _ => {
-                // text_units is a measured pixel width for text widgets;
-                // the chrome constant covers the border and padding.
-                (text_units.max(1) + 16, 24)
-            }
+            WidgetKind::Checkbutton | WidgetKind::Radiobutton => (text_units.max(1) + 22, 24),
+            _ => (text_units.max(1) + 16, 24),
         };
         let padx: i64 = opt("-padx").parse().unwrap_or(0);
         let pady: i64 = opt("-pady").parse().unwrap_or(0);
@@ -3492,36 +2829,24 @@ pub fn grid_weight(parent: &str, index: i64, is_row: bool) -> i64 {
 }
 
 fn place_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("place", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "place", "option ?arg ...?")?;
     match args[1].as_str() {
         "configure" | "config" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "place configure",
-                    "window ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 3, 0, "place configure", "window ?-option value ...?")?;
             place_widget(interp, args[2].as_str(), &args[3..])
         }
         "forget" => {
-            if args.len() < 3 {
-                return Err(wrong("place forget", "window ?window ...?", args.len()));
-            }
+            need_min(args, 3, 0, "place forget", "window ?window ...?")?;
             for a in &args[2..] {
                 let path = a.as_str();
                 let was_mapped =
-                    with_state(interp, |rt| rt.tree.get(path).map(|n| n.place.is_some()))
-                        .flatten()
+                    read_state(interp, |rt| rt.tree.get(path).map(|n| n.place.is_some()))
                         .unwrap_or(false);
-                with_state_mut(interp, |rt| {
+                window_mut(interp, path, |rt| {
                     rt.tree.unplace(path).map_err(tk_error)?;
                     rt.bump();
                     Ok::<(), Error>(())
-                })
-                .ok_or_else(|| bad_window(path))??;
+                })?;
                 if was_mapped {
                     fire_physical(path, "Unmap");
                 }
@@ -3529,9 +2854,7 @@ fn place_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "info" => {
-            if args.len() != 3 {
-                return Err(wrong("place info", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "place info", "window")?;
             let path = args[2].as_str();
             let info = with_state(interp, |rt| rt.tree.get(path).and_then(|n| n.place.clone()))
                 .ok_or_else(|| bad_window(path))?
@@ -3563,9 +2886,7 @@ fn place_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(list_value(out))
         }
         "slaves" => {
-            if args.len() != 3 {
-                return Err(wrong("place slaves", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "place slaves", "window")?;
             let kids = with_state(interp, |rt| rt.tree.slaves(args[2].as_str(), "place"))
                 .and_then(|r| r.ok())
                 .ok_or_else(|| bad_window(args[2].as_str()))?;
@@ -3576,12 +2897,9 @@ fn place_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn place_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let was_mapped = with_state(interp, |rt| rt.tree.get(path).map(|n| n.place.is_some()))
-        .flatten()
-        .unwrap_or(false);
-    let mut info = with_state(interp, |rt| rt.tree.get(path).and_then(|n| n.place.clone()))
-        .flatten()
-        .unwrap_or_default();
+    let was_mapped =
+        read_state(interp, |rt| rt.tree.get(path).map(|n| n.place.is_some())).unwrap_or(false);
+    let mut info = read_state_or(interp, |rt| rt.tree.get(path).and_then(|n| n.place.clone()));
     for (k, v) in parse_pairs(rest, 0, "place")? {
         match k.as_str() {
             "-x" => info.x = parse_f64_str(&v, "x")?,
@@ -3602,12 +2920,11 @@ fn place_widget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value
             _ => return Err(bad_option(&k)),
         }
     }
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         rt.tree.place(path, info).map_err(tk_error)?;
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     if !was_mapped {
         fire_physical(path, "Map");
     }
@@ -3634,15 +2951,11 @@ fn parse_screen_units(value: &str, scaling: f64) -> f64 {
 }
 
 fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("winfo", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "winfo", "option ?arg ...?")?;
     let sub = args[1].as_str();
     match sub {
         "children" => {
-            if args.len() != 3 {
-                return Err(wrong("winfo children", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "winfo children", "window")?;
             let path = args[2].as_str();
             let kids = with_state(interp, |rt| rt.tree.children(path).map(|c| c.to_vec()))
                 .and_then(|r| r.ok())
@@ -3650,23 +2963,16 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(list_value(kids))
         }
         "exists" => {
-            if args.len() != 3 {
-                return Err(wrong("winfo exists", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "winfo exists", "window")?;
             let path = args[2].as_str();
             Ok(Value::from_bool(
-                with_state(interp, |rt| {
-                    rt.tree.contains(path) || rt.menus.contains_key(path)
-                })
-                .unwrap_or(false),
+                window_known(interp, path),
             ))
         }
         "class" => {
-            if args.len() != 3 {
-                return Err(wrong("winfo class", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "winfo class", "window")?;
             let path = args[2].as_str();
-            let class = with_state(interp, |rt| {
+            let class = read_state(interp, |rt| {
                 if path == "." {
                     // Tk derives the root's class from the app name.
                     let mut chars = rt.app_name.chars();
@@ -3682,23 +2988,17 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .map(|n| n.widget_class().to_string())
                     .or_else(|| rt.menus.contains_key(path).then_some("Menu".to_string()))
             })
-            .flatten()
             .ok_or_else(|| bad_window(path))?;
             Ok(Value::from_str(&class))
         }
         "parent" | "toplevel" | "pathname" | "name" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("winfo {sub}"), "window")?;
             let path = args[2].as_str();
-            let known = with_state(interp, |rt| {
-                rt.tree.contains(path) || rt.menus.contains_key(path)
-            })
-            .unwrap_or(false);
+            let known = window_known(interp, &path);
             if !known {
                 return Err(bad_window(path));
             }
-            if with_state(interp, |rt| rt.menus.contains_key(path)).unwrap_or(false) {
+            if state_bool(interp, |rt| rt.menus.contains_key(path)) {
                 let value = match sub {
                     "parent" | "toplevel" => ".".to_string(),
                     "name" => path.rsplit('.').next().unwrap_or("").to_string(),
@@ -3741,27 +3041,20 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&value))
         }
         "width" | "height" | "reqwidth" | "reqheight" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("winfo {sub}"), "window")?;
             let path = args[2].as_str();
-            let known = with_state(interp, |rt| {
-                rt.tree.contains(path) || rt.menus.contains_key(path)
-            })
-            .unwrap_or(false);
+            let known = window_known(interp, &path);
             if !known {
                 return Err(bad_window(path));
             }
-            if with_state(interp, |rt| rt.menus.contains_key(path)).unwrap_or(false) {
+            if state_bool(interp, |rt| rt.menus.contains_key(path)) {
                 return Ok(Value::from_int(0));
             }
             let (w, h) = requested_size(interp, path);
             Ok(Value::from_int(if sub.contains("width") { w } else { h }))
         }
         "ismapped" | "viewable" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("winfo {sub}"), "window")?;
             let path = args[2].as_str();
             let mapped = with_state(interp, |rt| {
                 rt.menus.contains_key(path)
@@ -3778,11 +3071,9 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_bool(mapped))
         }
         "manager" => {
-            if args.len() != 3 {
-                return Err(wrong("winfo manager", "window", args.len()));
-            }
+            need_eq(args, 3, 0, "winfo manager", "window")?;
             let path = args[2].as_str();
-            let manager = with_state(interp, |rt| {
+            let manager = read_state(interp, |rt| {
                 if rt.menus.contains_key(path) {
                     return Some("");
                 }
@@ -3800,7 +3091,6 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 })
             })
-            .flatten()
             .ok_or_else(|| bad_window(path))?;
             Ok(Value::from_str(manager))
         }
@@ -3821,9 +3111,7 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "screenmmwidth" | "vrootmmwidth" => Ok(Value::from_int(508)),
         "screenmmheight" | "vrootmmheight" => Ok(Value::from_int(286)),
         "fpixels" | "pixels" => {
-            if args.len() != 4 {
-                return Err(wrong(&format!("winfo {sub}"), "window number", args.len()));
-            }
+            need_eq(args, 4, 0, &format!("winfo {sub}"), "window number")?;
             let value = parse_screen_units(args[3].as_str(), tk_scaling());
             Ok(Value::from_int(value.round() as i64))
         }
@@ -3832,17 +3120,13 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "visual" => Ok(Value::from_str("truecolor")),
         "server" => Ok(Value::from_str("")),
         "geometry" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("winfo {sub}"), "window")?;
             let path = args[2].as_str();
             let (w, h) = requested_size(interp, path);
             Ok(Value::from_str(&format!("{w}x{h}+0+0")))
         }
         "id" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("winfo {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("winfo {sub}"), "window")?;
             // A stable synthetic window id (the real one is the
             // platform's X window / HWND).
             let mut hash: u32 = 0x811c_9dc5;
@@ -3853,14 +3137,13 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_str(&format!("0x{hash:08x}")))
         }
         "interps" => {
-            let name = with_state(interp, |rt| {
+            let name = read_state(interp, |rt| {
                 if rt.app_name.is_empty() {
                     None
                 } else {
                     Some(rt.app_name.clone())
                 }
             })
-            .flatten()
             .unwrap_or_else(|| "rtcl".to_string());
             Ok(list_value([name]))
         }
@@ -3879,15 +3162,11 @@ fn winfo_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("wm", "option window ?args?", args.len()));
-    }
+    need_min(args, 2, 0, "wm", "option window ?args?")?;
     let sub = args[1].as_str();
-    if args.len() < 3 {
-        return Err(wrong(&format!("wm {sub}"), "window ?value?", args.len()));
-    }
+    need_min(args, 3, 0, &format!("wm {sub}"), "window ?value?")?;
     let path = args[2].as_str().to_string();
-    if !with_state(interp, |rt| rt.tree.contains(&path)).unwrap_or(false) {
+    if !window_known(interp, &path) {
         return Err(bad_window(&path));
     }
     match sub {
@@ -3919,9 +3198,7 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "withdraw" | "deiconify" | "iconify" => {
-            if args.len() != 3 {
-                return Err(wrong(&format!("wm {sub}"), "window", args.len()));
-            }
+            need_eq(args, 3, 0, &format!("wm {sub}"), "window")?;
             let (withdrawn, state) = match sub {
                 "withdraw" => ("1", "withdrawn"),
                 "iconify" => ("0", "iconic"),
@@ -3934,26 +3211,23 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "protocol" => {
             if args.len() == 3 {
                 // Query: every registered protocol name of the window.
-                let names = with_state(interp, |rt| {
-                    rt.protocols
-                        .keys()
-                        .filter(|(window, _)| *window == path)
-                        .map(|(_, name)| name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+                let names: Vec<String> = read_state_or(interp, |rt| {
+                    Some(
+                        rt.protocols
+                            .keys()
+                            .filter(|(window, _)| *window == path)
+                            .map(|(_, name)| name.clone())
+                            .collect(),
+                    )
+                });
                 return Ok(list_value(names));
             }
-            if args.len() < 4 {
-                return Err(wrong("wm protocol", "window ?name? ?command?", args.len()));
-            }
+            need_min(args, 4, 0, "wm protocol", "window ?name? ?command?")?;
             let name = args[3].as_str().to_string();
             if args.len() == 4 {
-                let script = with_state(interp, |rt| {
+                let script = read_state_or(interp, |rt| {
                     rt.protocols.get(&(path.clone(), name.clone())).cloned()
-                })
-                .flatten()
-                .unwrap_or_default();
+                });
                 return Ok(Value::from_str(&script));
             }
             let script = args[4].as_str().to_string();
@@ -3972,13 +3246,7 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // subset; -fullscreen/-topmost reach the renderer through the
             // window-attribute hook.
             const NAMES: &[&str] = &[
-                "-alpha",
-                "-fullscreen",
-                "-topmost",
-                "-type",
-                "-zoomed",
-                "-modified",
-                "-toolwindow",
+                "-alpha", "-fullscreen", "-topmost", "-type", "-zoomed", "-modified", "-toolwindow",
             ];
             let default = |name: &str| match name {
                 "-alpha" => "1.0",
@@ -3987,14 +3255,7 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Raw node options: these names are wm's own, so widget
             // defaults (-type on a menu!) must not leak in.
             let current = |interp: &mut Interp, name: &str| {
-                let value = with_state(interp, |rt| {
-                    rt.tree
-                        .get(&path)
-                        .and_then(|n| n.options.get(name))
-                        .cloned()
-                })
-                .flatten()
-                .unwrap_or_default();
+                let value = node_option(interp, &path, name).unwrap_or_default();
                 if value.is_empty() {
                     default(name).to_string()
                 } else {
@@ -4046,13 +3307,9 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "stackorder" => {
             // The tree's child order is the z-order: raise appends, lower
             // prepends, so children go bottom → top.
-            let order: Vec<String> = with_state(interp, |rt| {
-                rt.tree
-                    .children(&path)
-                    .map(|children| children.to_vec())
-            })
-            .unwrap_or_else(|| Ok(Vec::new()))
-            .map_err(|_| bad_window(&path))?;
+            let order: Vec<String> = read_state_or(interp, |rt| {
+                rt.tree.children(&path).ok().map(|children| children.to_vec())
+            });
             match args.get(3).map(|v| v.as_str()) {
                 None => Ok(list_value(order)),
                 Some(keyword @ ("isabove" | "below")) => {
@@ -4087,14 +3344,8 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "overrideredirect" => {
             if args.len() == 3 {
-                let value = with_state(interp, |rt| {
-                    rt.tree
-                        .get(&path)
-                        .and_then(|n| n.options.get("-overrideredirect"))
-                        .cloned()
-                })
-                .flatten()
-                .unwrap_or_else(|| "0".to_string());
+                let value = node_option(interp, &path, "-overrideredirect")
+                    .unwrap_or_else(|| "0".to_string());
                 return Ok(Value::from_str(&value));
             }
             let value = (matches!(args[3].as_str(), "1" | "true" | "yes" | "on"))
@@ -4112,21 +3363,18 @@ fn wm_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn set_root_option(interp: &mut Interp, path: &str, option: &str, value: &str) -> Result<()> {
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         rt.tree
             .configure(path, [(option.to_string(), value.to_string())])
             .map_err(tk_error)?;
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     Ok(())
 }
 
 fn tk_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("tk", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "tk", "option ?arg ...?")?;
     match args[1].as_str() {
         "windowingsystem" => Ok(Value::from_str(if cfg!(target_os = "macos") {
             "aqua"
@@ -4211,14 +3459,11 @@ pub fn normalize_sequence(sequence: &str) -> String {
 }
 
 fn bind_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 4 {
-        return Err(wrong("bind", "window ?sequence? ?+?script?", args.len()));
-    }
+    need_range(args, 2, 4, 0, "bind", "window ?sequence? ?+?script?")?;
     let target = args[1].as_str();
-    let is_widget = target != "."
-        && target != "all"
-        && with_state(interp, |rt| rt.tree.contains(target)).unwrap_or(false);
-    let is_menu = with_state(interp, |rt| rt.menus.contains_key(target)).unwrap_or(false);
+    let is_widget =
+        target != "." && target != "all" && state_bool(interp, |rt| rt.tree.contains(target));
+    let is_menu = state_bool(interp, |rt| rt.menus.contains_key(target));
     if !is_widget && !is_menu && target != "all" && target.starts_with('.') && target != "." {
         return Err(bad_window(target));
     }
@@ -4230,40 +3475,32 @@ fn bind_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else if target == "all" {
             with_state(interp, |rt| rt.all_bindings.keys().cloned().collect()).unwrap_or_default()
         } else {
-            with_state(interp, |rt| {
+            read_state_or(interp, |rt| {
                 rt.tag_bindings
                     .get(target)
                     .map(|m| m.keys().cloned().collect())
             })
-            .flatten()
-            .unwrap_or_default()
         };
         return Ok(list_value(seqs));
     }
     let sequence = normalize_sequence(args[2].as_str());
     let current = if is_widget {
-        with_state(interp, |rt| {
+        read_state_or(interp, |rt| {
             rt.tree
                 .binding(target, &sequence)
                 .ok()
                 .flatten()
                 .map(str::to_string)
         })
-        .flatten()
-        .unwrap_or_default()
     } else if target == "all" {
-        with_state(interp, |rt| rt.all_bindings.get(&sequence).cloned())
-            .flatten()
-            .unwrap_or_default()
+        read_state_or(interp, |rt| rt.all_bindings.get(&sequence).cloned())
     } else {
-        with_state(interp, |rt| {
+        read_state_or(interp, |rt| {
             rt.tag_bindings
                 .get(target)
                 .and_then(|m| m.get(&sequence))
                 .cloned()
         })
-        .flatten()
-        .unwrap_or_default()
     };
     if args.len() == 3 {
         return Ok(Value::from_str(&current));
@@ -4276,7 +3513,7 @@ fn bind_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(more) => more.to_string(),
         None => script.to_string(),
     };
-    with_state_mut(interp, |rt| {
+    window_mut(interp, target, |rt| {
         if is_widget {
             rt.tree.bind(target, &sequence, &script).map_err(tk_error)?;
         } else if target == "all" {
@@ -4295,8 +3532,7 @@ fn bind_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(target))??;
+    })?;
     Ok(Value::empty())
 }
 
@@ -4440,18 +3676,12 @@ fn parse_sequence(sequence: &str) -> EventPattern {
             "mod3" | "m3" => Some(32),
             "mod4" | "m4" => Some(64),
             "mod5" | "m5" => Some(128),
-            "double" => {
-                pattern.clicks = 2;
-                index += 1;
-                continue;
-            }
-            "triple" => {
-                pattern.clicks = 3;
-                index += 1;
-                continue;
-            }
-            "quadruple" => {
-                pattern.clicks = 4;
+            "double" | "triple" | "quadruple" => {
+                pattern.clicks = match token.as_str() {
+                    "double" => 2,
+                    "triple" => 3,
+                    _ => 4,
+                };
                 index += 1;
                 continue;
             }
@@ -4475,71 +3705,59 @@ fn parse_sequence(sequence: &str) -> EventPattern {
     let rest = &tokens[index + 1..];
     let joined = rest.join("-");
     let detail = |value: &str| (!value.is_empty()).then(|| value.to_string());
-    match head.as_str() {
-        "key" | "keypress" => {
-            pattern.kind = EventKind::KeyPress;
-            pattern.detail = detail(&joined);
-        }
-        "keyrelease" => {
-            pattern.kind = EventKind::KeyRelease;
-            pattern.detail = detail(&joined);
-        }
-        "button" | "buttonpress" | "btn" => {
-            pattern.kind = EventKind::ButtonPress;
-            pattern.detail = detail(&joined);
-        }
-        "buttonrelease" => {
-            pattern.kind = EventKind::ButtonRelease;
-            pattern.detail = detail(&joined);
-        }
-        "focusin" => pattern.kind = EventKind::FocusIn,
-        "focusout" => pattern.kind = EventKind::FocusOut,
-        "enter" => pattern.kind = EventKind::Enter,
-        "leave" => pattern.kind = EventKind::Leave,
-        "motion" => pattern.kind = EventKind::Motion,
-        "mousewheel" => pattern.kind = EventKind::Wheel,
-        "touch" => pattern.kind = EventKind::Touch,
-        "pan" | "pinch" | "rotation" | "longpress" => {
-            pattern.kind = EventKind::Virtual;
-            pattern.detail = Some(
-                match head.as_str() {
-                    "longpress" => "LongPress",
-                    other => other,
+    let simple = |kind| (kind, None);
+    let (kind, value) = match head.as_str() {
+        "key" | "keypress" => (EventKind::KeyPress, detail(&joined)),
+        "keyrelease" => (EventKind::KeyRelease, detail(&joined)),
+        "button" | "buttonpress" | "btn" => (EventKind::ButtonPress, detail(&joined)),
+        "buttonrelease" => (EventKind::ButtonRelease, detail(&joined)),
+        "focusin" => simple(EventKind::FocusIn),
+        "focusout" => simple(EventKind::FocusOut),
+        "enter" => simple(EventKind::Enter),
+        "leave" => simple(EventKind::Leave),
+        "motion" => simple(EventKind::Motion),
+        "mousewheel" => simple(EventKind::Wheel),
+        "touch" => simple(EventKind::Touch),
+        "pan" | "pinch" | "rotation" | "longpress" => (
+            EventKind::Virtual,
+            Some(
+                if head == "longpress" {
+                    "LongPress"
+                } else {
+                    &head
                 }
                 .to_string(),
-            );
-        }
-        "configure" => pattern.kind = EventKind::Configure,
-        "map" => pattern.kind = EventKind::Map,
-        "unmap" => pattern.kind = EventKind::Unmap,
-        "destroy" => pattern.kind = EventKind::Destroy,
-        "expose" => pattern.kind = EventKind::Expose,
-        "visibility" => pattern.kind = EventKind::Other,
+            ),
+        ),
+        "configure" => simple(EventKind::Configure),
+        "map" => simple(EventKind::Map),
+        "unmap" => simple(EventKind::Unmap),
+        "destroy" => simple(EventKind::Destroy),
+        "expose" => simple(EventKind::Expose),
+        "visibility" => simple(EventKind::Other),
         other if other.len() == 2 && other.starts_with('b') && !rest.is_empty() => {
-            // <B1-Motion>: motion with button `1` down.
             let button = &other[1..];
             if rest[0].eq_ignore_ascii_case("motion") && button.chars().all(|c| c.is_ascii_digit())
             {
-                pattern.kind = EventKind::Motion;
-                pattern.detail = Some(button.to_string());
+                (EventKind::Motion, Some(button.to_string()))
             } else {
-                pattern.kind = EventKind::Other;
+                (EventKind::Other, None)
             }
         }
         other if other.chars().all(|c| c.is_ascii_digit()) => {
-            pattern.kind = EventKind::ButtonPress;
-            pattern.detail = Some(tokens[index].to_string());
+            (EventKind::ButtonPress, Some(tokens[index].to_string()))
         }
-        other => {
-            // A plain keysym: `<a>`, `<space>`, `<Return>`, `<F1>`.
-            pattern.kind = EventKind::KeyPress;
-            pattern.detail = Some(if rest.is_empty() {
+        other => (
+            EventKind::KeyPress,
+            Some(if rest.is_empty() {
                 tokens[index].to_string()
             } else {
                 format!("{other}-{joined}")
-            });
-        }
-    }
+            }),
+        ),
+    };
+    pattern.kind = kind;
+    pattern.detail = value;
     pattern
 }
 
@@ -4646,6 +3864,32 @@ fn parse_state_int(state: &str) -> Option<i64> {
     trimmed.parse().ok()
 }
 
+/// Look up a keysym entry in the generated mapping tables under `data/`.
+fn keysym_table(kind: &str, keysym: &str) -> Option<i64> {
+    static TABLES: std::sync::OnceLock<HashMap<&'static str, HashMap<&'static str, i64>>> =
+        std::sync::OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let mut tables: HashMap<&'static str, HashMap<&'static str, i64>> = HashMap::new();
+        for line in include_str!("../data/keysyms.txt").lines() {
+            let mut words = line.split_whitespace();
+            let (Some(row_kind), Some(names), Some(value)) =
+                (words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let Ok(value) = value.parse::<i64>() else {
+                continue;
+            };
+            let table = tables.entry(row_kind).or_default();
+            for name in names.split('|') {
+                table.insert(name, value);
+            }
+        }
+        tables
+    });
+    tables.get(kind)?.get(keysym).copied()
+}
+
 /// The character a keysym names, for generated key events' %A (`space`,
 /// `Tab` and the punctuation keysyms; navigation keys name none).
 fn keysym_char(keysym: &str) -> Option<char> {
@@ -4657,42 +3901,7 @@ fn keysym_char(keysym: &str) -> Option<char> {
             return Some(first.to_ascii_lowercase());
         }
     }
-    match keysym {
-        "space" => Some(' '),
-        "Tab" => Some('\t'),
-        "period" => Some('.'),
-        "comma" => Some(','),
-        "minus" => Some('-'),
-        "equal" => Some('='),
-        "slash" => Some('/'),
-        "grave" => Some('`'),
-        "quotedbl" => Some('"'),
-        "apostrophe" => Some('\''),
-        "less" => Some('<'),
-        "greater" => Some('>'),
-        "colon" => Some(':'),
-        "semicolon" => Some(';'),
-        "question" => Some('?'),
-        "exclam" => Some('!'),
-        "at" => Some('@'),
-        "numbersign" => Some('#'),
-        "dollar" => Some('$'),
-        "percent" => Some('%'),
-        "ampersand" => Some('&'),
-        "asterisk" => Some('*'),
-        "parenleft" => Some('('),
-        "parenright" => Some(')'),
-        "underscore" => Some('_'),
-        "plus" => Some('+'),
-        "braceleft" => Some('{'),
-        "braceright" => Some('}'),
-        "bracketleft" => Some('['),
-        "bracketright" => Some(']'),
-        "backslash" => Some('\\'),
-        "bar" => Some('|'),
-        "asciitilde" => Some('~'),
-        _ => None,
-    }
+    char::from_u32(u32::try_from(keysym_table("char", keysym)?).ok()?)
 }
 
 /// The X keycode of a keysym on this platform's keymap, as Tk's %k
@@ -4701,92 +3910,37 @@ fn keysym_char(keysym: &str) -> Option<char> {
 fn x_keycode(keysym: &str) -> Option<i64> {
     let lower = keysym.to_ascii_lowercase();
     if lower.len() == 1 {
-        if let Some(ch) = lower.chars().next() {
-            if ch.is_ascii_digit() {
-                return Some(match ch {
-                    '0' => 19,
-                    digit => 9 + digit as i64 - b'0' as i64,
-                });
-            }
-            if ch.is_ascii_lowercase() {
-                let code = match ch {
-                    'q' => 24,
-                    'w' => 25,
-                    'e' => 26,
-                    'r' => 27,
-                    't' => 28,
-                    'y' => 29,
-                    'u' => 30,
-                    'i' => 31,
-                    'o' => 32,
-                    'p' => 33,
-                    'a' => 38,
-                    's' => 39,
-                    'd' => 40,
-                    'f' => 41,
-                    'g' => 42,
-                    'h' => 43,
-                    'j' => 44,
-                    'k' => 45,
-                    'l' => 46,
-                    'z' => 52,
-                    'x' => 53,
-                    'c' => 54,
-                    'v' => 55,
-                    'b' => 56,
-                    'n' => 57,
-                    'm' => 58,
-                    _ => return None,
-                };
-                return Some(code);
-            }
+        let ch = lower.chars().next()?;
+        if ch.is_ascii_digit() {
+            return Some(match ch {
+                '0' => 19,
+                digit => 9 + digit as i64 - b'0' as i64,
+            });
+        }
+        if ch.is_ascii_lowercase() {
+            return keysym_table("keycode", &lower);
         }
     }
-    Some(match keysym {
-        "Return" | "KP_Enter" => 36,
-        "space" => 65,
-        "Tab" | "KP_Tab" => 23,
-        "Escape" => 9,
-        "BackSpace" => 22,
-        "Delete" => 119,
-        "Prior" => 112,
-        "Next" => 117,
-        "Home" => 110,
-        "End" => 115,
-        "Left" => 113,
-        "Up" => 111,
-        "Right" => 114,
-        "Down" => 116,
-        "F1" => 67,
-        "F2" => 68,
-        "F3" => 69,
-        "F4" => 70,
-        "F5" => 71,
-        "F6" => 72,
-        "F7" => 73,
-        "F8" => 74,
-        "F9" => 75,
-        "F10" => 76,
-        "F11" => 95,
-        "F12" => 96,
-        "period" => 60,
-        "comma" => 59,
-        "minus" => 20,
-        "equal" => 21,
-        "slash" => 61,
-        "grave" => 49,
-        "ampersand" => 16,
-        "asterisk" => 17,
-        "quotedbl" => 48,
-        "parenleft" => 187,
-        "less" => 51,
-        _ => return None,
-    })
+    keysym_table("keycode", keysym)
 }
 
 fn substitute_bindings(script: &str, ctx: &EventCtx) -> String {
     let mut out = String::with_capacity(script.len());
     let mut chars = script.chars().peekable();
+    let unknown = |value: &str| {
+        if value.is_empty() {
+            "??".to_string()
+        } else {
+            value.to_string()
+        }
+    };
+    let positive = |value: i64| {
+        if value > 0 {
+            value.to_string()
+        } else {
+            "??".to_string()
+        }
+    };
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
@@ -4795,32 +3949,19 @@ fn substitute_bindings(script: &str, ctx: &EventCtx) -> String {
         match chars.next() {
             Some('%') => out.push('%'),
             Some('W') => out.push_str(&ctx.path),
-            Some('w') => out.push_str(&if ctx.width > 0 {
-                ctx.width.to_string()
-            } else {
-                "??".to_string()
-            }),
-            Some('h') => out.push_str(&if ctx.height > 0 {
-                ctx.height.to_string()
-            } else {
-                "??".to_string()
-            }),
+            Some('w') => out.push_str(&positive(ctx.width)),
+            Some('h') => out.push_str(&positive(ctx.height)),
             Some('x') => out.push_str(&ctx.x.to_string()),
             Some('y') => out.push_str(&ctx.y.to_string()),
             Some('X') => out.push_str(&(if ctx.has_root { ctx.root_x } else { ctx.x }).to_string()),
             Some('Y') => out.push_str(&(if ctx.has_root { ctx.root_y } else { ctx.y }).to_string()),
-            Some('K') => out.push_str(&if ctx.key.is_empty() {
-                "??".to_string()
-            } else {
-                ctx.key.clone()
-            }),
+            Some('K') => out.push_str(&unknown(&ctx.key)),
             Some('A') => {
                 // Tk's %A: the character the key produces — letters fold
                 // to control characters under Ctrl (Ctrl+A is \x01),
                 // shift gives the upper one; keysyms that name no
                 // character (arrows, F-keys) report {}.
-                let state = parse_state_int(&ctx.state).unwrap_or(0);
-                let ctrl = state & 4 != 0;
+                let ctrl = parse_state_int(&ctx.state).unwrap_or(0) & 4 != 0;
                 if ctrl {
                     let folded = ctx
                         .key
@@ -4834,18 +3975,15 @@ fn substitute_bindings(script: &str, ctx: &EventCtx) -> String {
                         _ => {}
                     }
                 } else if !ctx.character.is_empty() {
-                    out.push_str(&ctx.character.clone());
-                } else if ctx.key == "Return" {
-                    // Tk's %A is empty for Return.
-                } else if !ctx.key.is_empty() && keysym_char(&ctx.key).is_none() {
+                    out.push_str(&ctx.character);
+                } else if ctx.key != "Return"
+                    && !ctx.key.is_empty()
+                    && keysym_char(&ctx.key).is_none()
+                {
                     out.push_str("{}");
                 }
             }
-            Some('k') => out.push_str(&if ctx.keycode > 0 {
-                ctx.keycode.to_string()
-            } else {
-                "??".to_string()
-            }),
+            Some('k') => out.push_str(&positive(ctx.keycode)),
             Some('N') => out.push_str(&if ctx.key.is_empty() {
                 "??".to_string()
             } else {
@@ -4863,27 +4001,14 @@ fn substitute_bindings(script: &str, ctx: &EventCtx) -> String {
             }),
             Some('t') => out.push_str(&ctx.time.to_string()),
             Some('#') => out.push_str(&ctx.serial.to_string()),
-            Some('E') => out.push_str(
-                &(ctx.send_event != 0)
-                    .to_string()
-                    .replace("true", "1")
-                    .replace("false", "0"),
-            ),
+            Some('E') => out.push_str(if ctx.send_event != 0 { "1" } else { "0" }),
             Some('R') => out.push_str("0x00000000"),
             Some('f') => out.push_str(&match ctx.focus {
                 Some(value) => value.to_string(),
                 None => "??".to_string(),
             }),
-            Some('d') => out.push_str(&if ctx.detail.is_empty() {
-                "??".to_string()
-            } else {
-                ctx.detail.clone()
-            }),
-            Some('m') => out.push_str(&if ctx.mode.is_empty() {
-                "??".to_string()
-            } else {
-                ctx.mode.clone()
-            }),
+            Some('d') => out.push_str(&unknown(&ctx.detail)),
+            Some('m') => out.push_str(&unknown(&ctx.mode)),
             Some(other) => {
                 out.push('%');
                 out.push(other);
@@ -4895,24 +4020,25 @@ fn substitute_bindings(script: &str, ctx: &EventCtx) -> String {
 }
 
 fn tag_binding_map(interp: &Interp, tag: &str) -> BTreeMap<String, String> {
-    with_state(interp, |rt| {
+    read_state_or(interp, |rt| {
         if tag == "all" {
-            Some(rt.all_bindings.clone())
-        } else if tag.starts_with('.') && tag != "." && rt.tree.contains(tag) {
-            let sequences = rt.tree.binding_sequences(tag).ok()?;
-            let mut map = BTreeMap::new();
-            for sequence in sequences {
-                if let Ok(Some(script)) = rt.tree.binding(tag, &sequence) {
-                    map.insert(sequence, script.to_string());
-                }
-            }
-            Some(map)
-        } else {
-            rt.tag_bindings.get(tag).cloned()
+            return Some(rt.all_bindings.clone());
         }
+        if tag.starts_with('.') && tag != "." && rt.tree.contains(tag) {
+            return Some(
+                rt.tree
+                    .binding_sequences(tag)
+                    .ok()?
+                    .into_iter()
+                    .filter_map(|sequence| {
+                        let script = rt.tree.binding(tag, &sequence).ok().flatten()?;
+                        Some((sequence, script.to_string()))
+                    })
+                    .collect(),
+            );
+        }
+        rt.tag_bindings.get(tag).cloned()
     })
-    .flatten()
-    .unwrap_or_default()
 }
 
 fn best_script(bindings: &BTreeMap<String, String>, event: &EventPattern) -> Option<String> {
@@ -4936,24 +4062,21 @@ fn best_binding(interp: &Interp, tag: &str, event: &EventPattern) -> Option<Stri
 }
 
 fn tags_for(interp: &Interp, path: &str) -> Vec<String> {
-    with_state(interp, |rt| rt.bindtags.get(path).cloned())
-        .flatten()
-        .unwrap_or_else(|| {
-            let (class, top) = with_state(interp, |rt| {
-                rt.tree.get(path).map(|n| {
-                    let mut top = path.to_string();
-                    let mut p = path.to_string();
-                    while let Some(parent) = rt.tree.get(&p).and_then(|n| n.parent.clone()) {
-                        p = parent;
-                        top = p.clone();
-                    }
-                    (n.widget_class().to_string(), top)
-                })
+    read_state(interp, |rt| rt.bindtags.get(path).cloned()).unwrap_or_else(|| {
+        let (class, top) = read_state(interp, |rt| {
+            rt.tree.get(path).map(|n| {
+                let mut top = path.to_string();
+                let mut p = path.to_string();
+                while let Some(parent) = rt.tree.get(&p).and_then(|n| n.parent.clone()) {
+                    p = parent;
+                    top = p.clone();
+                }
+                (n.widget_class().to_string(), top)
             })
-            .flatten()
-            .unwrap_or_else(|| ("Widget".to_string(), ".".to_string()));
-            vec![path.to_string(), class, top, "all".to_string()]
         })
+        .unwrap_or_else(|| ("Widget".to_string(), ".".to_string()));
+        vec![path.to_string(), class, top, "all".to_string()]
+    })
 }
 
 /// Whether any bindtag of `path` has a binding matching `sequence`.
@@ -5176,7 +4299,7 @@ fn focus_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         set_tk_focus(interp, None);
         return Ok(Value::empty());
     }
-    if !with_state(interp, |rt| rt.tree.contains(path)).unwrap_or(false) {
+    if !state_bool(interp, |rt| rt.tree.contains(path)) {
         return Err(bad_window(path));
     }
     set_tk_focus(interp, Some(path.to_string()));
@@ -5197,9 +4320,9 @@ pub fn focused(path: &str) -> bool {
 pub fn focused_virtual_event(name: &str) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &*ptr };
-    let focus = with_state(interp, |rt| rt.focus.clone()).flatten();
+    let focus = read_state(interp, |rt| rt.focus.clone());
     let Some(path) = focus else { return };
-    let kind = with_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind)).flatten();
+    let kind = read_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind));
     if matches!(
         kind,
         Some(WidgetKind::Entry) | Some(WidgetKind::Spinbox) | Some(WidgetKind::Text)
@@ -5209,15 +4332,16 @@ pub fn focused_virtual_event(name: &str) {
 }
 
 fn raise_lower_impl(interp: &mut Interp, args: &[Value], raise: bool) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(wrong(
-            if raise { "raise" } else { "lower" },
-            "window ?aboveThis?",
-            args.len(),
-        ));
-    }
+    need_range(
+        args,
+        2,
+        3,
+        0,
+        if raise { "raise" } else { "lower" },
+        "window ?aboveThis?",
+    )?;
     let path = args[1].as_str();
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         if raise {
             rt.tree.raise(path).map_err(tk_error)?;
         } else {
@@ -5225,17 +4349,14 @@ fn raise_lower_impl(interp: &mut Interp, args: &[Value], raise: bool) -> Result<
         }
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     Ok(Value::empty())
 }
 
 fn bindtags_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("bindtags", "window ?tagList?", args.len()));
-    }
+    need_min(args, 2, 0, "bindtags", "window ?tagList?")?;
     let path = args[1].as_str().to_string();
-    let (_kind, node_class, top) = with_state(interp, |rt| {
+    let (_kind, node_class, top) = read_state(interp, |rt| {
         rt.tree.get(&path).map(|n| {
             let mut top = path.clone();
             let mut p = path.clone();
@@ -5246,11 +4367,9 @@ fn bindtags_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             (n.kind, n.widget_class().to_string(), top)
         })
     })
-    .flatten()
     .ok_or_else(|| bad_window(&path))?;
     if args.len() == 2 {
-        let tags = with_state(interp, |rt| rt.bindtags.get(&path).cloned())
-            .flatten()
+        let tags = read_state(interp, |rt| rt.bindtags.get(&path).cloned())
             .unwrap_or_else(|| vec![path.clone(), node_class, top.clone(), "all".to_string()]);
         return Ok(list_value(tags));
     }
@@ -5306,13 +4425,12 @@ fn tk_focus_impl(interp: &mut Interp, args: &[Value], next: bool) -> Result<Valu
 }
 
 fn font_options(interp: &Interp, name: &str) -> Option<BTreeMap<String, String>> {
-    with_state(interp, |rt| {
+    read_state(interp, |rt| {
         if rt.deleted_fonts.contains(name) {
             return None;
         }
         rt.fonts.get(name).cloned().or_else(|| standard_font(name))
     })
-    .flatten()
 }
 
 /// The font a spec names: a named font's configured options, or the
@@ -5372,7 +4490,7 @@ fn parse_font_description(spec: &str) -> FontSpec {
     // The option-list form: `-family Helvetica -size 12 -weight bold`.
     if words
         .first()
-        .is_some_and(|word| FONT_OPTIONS.contains(&word.as_str()))
+        .is_some_and(|word| FONT_OPTION_ORDER.contains(&word.as_str()))
     {
         let text = |name: &str| {
             words
@@ -5526,16 +4644,6 @@ pub fn resolve_font(spec: &str) -> Option<(String, f64, bool)> {
     Some((font.family, font_points(font.size), font.bold))
 }
 
-/// The font options Tk's own `font create`/`configure` accept.
-const FONT_OPTIONS: &[&str] = &[
-    "-family",
-    "-size",
-    "-weight",
-    "-slant",
-    "-underline",
-    "-overstrike",
-];
-
 /// Pixels per point of the logical display (96 dpi): Tk's default
 /// `tk scaling`, and what a pixel-sized font (`-size -16`) is in points.
 pub const PIXELS_PER_POINT: f64 = 96.0 / 72.0;
@@ -5552,10 +4660,30 @@ fn font_points(size: f64) -> f64 {
     }
 }
 
-fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("font", "option ?arg ...?", args.len()));
+/// Parse the `font ?-displayof window? ?option?` tail shared by
+/// `font actual` and `font metrics`.
+fn font_query_args<'a>(args: &'a [Value]) -> (&'a str, Option<String>) {
+    let mut index = 2;
+    let mut spec = "";
+    let mut option: Option<String> = None;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "-displayof" {
+            index += 1;
+        } else if arg.starts_with('-') && !spec.is_empty() {
+            option = Some(arg.to_string());
+        } else if spec.is_empty() {
+            spec = arg;
+        } else {
+            option = Some(arg.to_string());
+        }
+        index += 1;
     }
+    (spec, option)
+}
+
+fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    need_min(args, 2, 0, "font", "option ?arg ...?")?;
     match args[1].as_str() {
         "create" => {
             // `font create ?name? ?option value ...?`: without a name Tk
@@ -5568,49 +4696,35 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = match named {
                 Some(value) => value.as_str().to_string(),
-                None => {
-                    let serial = with_state_mut(interp, |rt| {
-                        loop {
-                            rt.font_serial += 1;
-                            let name = format!("font{}", rt.font_serial);
-                            if !rt.fonts.contains_key(&name) {
-                                return name;
-                            }
+                None => with_state_mut(interp, |rt| {
+                    loop {
+                        rt.font_serial += 1;
+                        let name = format!("font{}", rt.font_serial);
+                        if !rt.fonts.contains_key(&name) {
+                            return name;
                         }
-                    })
-                    .unwrap_or_else(|| "font1".to_string());
-                    serial
-                }
+                    }
+                })
+                .unwrap_or_else(|| "font1".to_string()),
             };
-            let taken = with_state_mut(interp, |rt| {
+            window_mut(interp, &name, |rt| {
                 if rt.fonts.contains_key(&name) || standard_font(&name).is_some() {
                     return Err(generic(format!("named font \"{name}\" already exists")));
                 }
                 rt.fonts.insert(name.clone(), options);
                 rt.bump();
-                Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window(&name))??;
-            let _ = taken;
+                Ok(())
+            })?;
             Ok(Value::from_str(&name))
         }
         "configure" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "font configure",
-                    "fontName ?-option? ?value option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 3, 0, "font configure", "fontName ?-option? ?value option value ...?")?;
             let name = args[2].as_str();
             // Only named fonts are configurable, standard ones included
             // (the first change copies the standard's options in).
-            let mut options = match font_options(interp, name) {
-                Some(options) if named_font(interp, name) => options,
-                _ => {
-                    return Err(generic(format!("named font \"{name}\" doesn't exist")));
-                }
-            };
+            let mut options = font_options(interp, name)
+                .filter(|_| named_font(interp, name))
+                .ok_or_else(|| generic(format!("named font \"{name}\" doesn't exist")))?;
             // With no option, the six pairs in Tk's order, as configured
             // (a pixel size stays negative).
             if args.len() == 3 {
@@ -5645,22 +4759,7 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `font actual font ?-displayof window? ?option?`: works for
             // any description, not only named fonts, and reports what the
             // backend resolved the family to.
-            let mut index = 2;
-            let mut spec = "";
-            let mut option: Option<String> = None;
-            while index < args.len() {
-                let arg = args[index].as_str();
-                if arg == "-displayof" {
-                    index += 1;
-                } else if arg.starts_with('-') && !spec.is_empty() {
-                    option = Some(arg.to_string());
-                } else if spec.is_empty() {
-                    spec = arg;
-                } else {
-                    option = Some(arg.to_string());
-                }
-                index += 1;
-            }
+            let (spec, option) = font_query_args(args);
             if spec.is_empty() {
                 return Err(wrong("font actual", "font ?-displayof window? ?option?", args.len()));
             }
@@ -5690,9 +4789,8 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map(|families| families())
                 .unwrap_or_else(|| {
                     ["DejaVu Sans", "Liberation Sans", "Noto Sans", "Sans"]
-                        .into_iter()
                         .map(str::to_string)
-                        .collect()
+                        .to_vec()
                 });
             Ok(list_value(families))
         }
@@ -5710,13 +4808,11 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(list_value(names))
         }
         "delete" => {
-            if args.len() < 3 {
-                return Err(wrong("font delete", "fontName ?fontName ...?", args.len()));
-            }
-            with_state_mut(interp, |rt| {
+            need_min(args, 3, 0, "font delete", "fontName ?fontName ...?")?;
+            window_mut(interp, ".", |rt| {
                 for value in &args[2..] {
                     let name = value.as_str();
-                    if !rt.fonts.contains_key(name) && !standard_font(name).is_some() {
+                    if !rt.fonts.contains_key(name) && standard_font(name).is_none() {
                         return Err(generic(format!("named font \"{name}\" doesn't exist")));
                     }
                 }
@@ -5730,35 +4826,20 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 rt.bump();
                 Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window("."))??;
+            })?;
             Ok(Value::empty())
         }
-        "exists" => {
-            Ok(Value::from_bool(args.get(2).is_some_and(|v| {
-                font_options(interp, v.as_str()).is_some()
-            })))
-        }
+        "exists" => Ok(Value::from_bool(
+            args.get(2).is_some_and(|v| font_options(interp, v.as_str()).is_some()),
+        )),
         "measure" => {
             // `font measure font ?-displayof window? text`; the display
             // only selects per-window font state this model shares.
             let (spec, text) = if args.get(3).is_some_and(|v| v.as_str() == "-displayof") {
-                if args.len() < 6 {
-                    return Err(wrong(
-                        "font measure",
-                        "font ?-displayof window? text",
-                        args.len(),
-                    ));
-                }
+                need_min(args, 6, 0, "font measure", "font ?-displayof window? text")?;
                 (args[2].as_str(), args[5].as_str())
             } else {
-                if args.len() < 4 {
-                    return Err(wrong(
-                        "font measure",
-                        "font ?-displayof window? text",
-                        args.len(),
-                    ));
-                }
+                need_min(args, 4, 0, "font measure", "font ?-displayof window? text")?;
                 (args[2].as_str(), args[3].as_str())
             };
             let value = match font_measure_text(spec, text) {
@@ -5773,22 +4854,7 @@ fn font_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "metrics" => {
             // `font metrics font ?-displayof window? ?-option?`; with no
             // option Tk returns the full list.
-            let mut index = 2;
-            let mut spec = "";
-            let mut named: Option<String> = None;
-            while index < args.len() {
-                let arg = args[index].as_str();
-                if arg == "-displayof" {
-                    index += 1;
-                } else if arg.starts_with('-') && !spec.is_empty() {
-                    named = Some(arg.to_string());
-                } else if spec.is_empty() {
-                    spec = arg;
-                } else {
-                    named = Some(arg.to_string());
-                }
-                index += 1;
-            }
+            let (spec, named) = font_query_args(args);
             if spec.is_empty() {
                 return Err(wrong("font metrics", "font ?-displayof window? ?-option?", args.len()));
             }
@@ -6004,14 +5070,10 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 fn option_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("option", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "option", "option ?arg ...?")?;
     match args[1].as_str() {
         "add" => {
-            if args.len() < 4 || args.len() > 5 {
-                return Err(wrong("option add", "pattern value ?priority?", args.len()));
-            }
+            need_range(args, 4, 5, 0, "option add", "pattern value ?priority?")?;
             let pattern = args[2].as_str().to_string();
             let value = args[3].as_str().to_string();
             with_state_mut(interp, |rt| {
@@ -6021,13 +5083,11 @@ fn option_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "get" => {
-            if args.len() < 5 {
-                return Err(wrong("option get", "window name class", args.len()));
-            }
+            need_min(args, 5, 0, "option get", "window name class")?;
             let name = args[3].as_str();
             let class = args[4].as_str();
             let class_name = format!("{class}.{name}");
-            let found = with_state(interp, |rt| {
+            let found = read_state_or(interp, |rt| {
                 rt.option_db
                     .iter()
                     .rev()
@@ -6035,9 +5095,7 @@ fn option_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         glob_match(p, name) || glob_match(p, &class_name) || glob_match(p, class)
                     })
                     .map(|(_, v)| v.clone())
-            })
-            .flatten()
-            .unwrap_or_default();
+            });
             Ok(Value::from_str(&found))
         }
         "clear" => {
@@ -6056,11 +5114,10 @@ fn option_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// widget itself does not set the option (the renderer's style fallback).
 pub fn ttk_style_value(widget_path: &str, option: &str) -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         let class = rt.tree.get(widget_path)?.class.as_ref()?;
         rt.ttk_styles.get(class)?.get(option).cloned()
     })
-    .flatten()
 }
 
 /// Tk's ttk themes (Linux), in Tk's own order for `theme names`.
@@ -6076,46 +5133,39 @@ fn ttk_theme_builtin(theme: &str, style: &str, option: &str) -> Option<String> {
         "classic" => ("3m 1m", "#d9d9d9", "1", "1"),
         _ => return None,
     };
+    let foreground = if theme == "default" {
+        "#000000"
+    } else {
+        "black"
+    };
     let value = match (style, option) {
         ("TButton", "-padding") => button_pad,
-        ("TButton", "-background") => colors,
-        ("TButton", "-foreground") => {
-            if theme == "default" {
-                "#000000"
-            } else {
-                "black"
-            }
-        }
-        ("TButton", "-borderwidth") => borders,
-        ("TLabel", "-background") => colors,
-        ("TLabel", "-foreground") => {
-            if theme == "default" {
-                "#000000"
-            } else {
-                "black"
-            }
-        }
-        ("TLabel", "-borderwidth") => borders,
         ("TEntry", "-padding") => entry_pad,
-        ("TEntry", "-background") => colors,
-        ("TEntry", "-foreground") => {
-            if theme == "default" {
-                "#000000"
-            } else {
-                "black"
-            }
-        }
-        ("TFrame", "-background") => colors,
-        ("TFrame", "-foreground") => {
-            if theme == "default" {
-                "#000000"
-            } else {
-                "black"
-            }
-        }
+        ("TButton" | "TLabel" | "TEntry" | "TFrame", "-background") => colors,
+        ("TButton" | "TLabel" | "TEntry" | "TFrame", "-foreground") => foreground,
+        ("TButton" | "TLabel", "-borderwidth") => borders,
         _ => "",
     };
     (!value.is_empty()).then(|| value.to_string())
+}
+
+/// A queried `ttk::style` value: theme table, theme builtin, then the
+/// global table.
+fn ttk_lookup(interp: &Interp, theme: &str, style: &str, option: &str) -> Option<String> {
+    read_state(interp, |rt| {
+        rt.ttk_theme_tables
+            .get(theme)
+            .and_then(|styles| styles.get(style))
+            .and_then(|options| options.get(option))
+            .cloned()
+            .or_else(|| ttk_theme_builtin(theme, style, option))
+            .or_else(|| {
+                rt.ttk_styles
+                    .get(style)
+                    .and_then(|options| options.get(option))
+                    .cloned()
+            })
+    })
 }
 
 /// The active theme's name ("default" until `theme use`).
@@ -6156,31 +5206,12 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
-                return Ok(list_value(
-                    options
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
+                return Ok(option_pairs(&options));
             }
             if args.len() == 3 {
                 let theme = ttk_active_theme(_interp);
-                let value = with_state(_interp, |rt| {
-                    rt.ttk_theme_tables
-                        .get(&theme)
-                        .and_then(|styles| styles.get(&style))
-                        .and_then(|options| options.get(args[2].as_str()))
-                        .cloned()
-                        .or_else(|| ttk_theme_builtin(&theme, &style, args[2].as_str()))
-                        .or_else(|| {
-                            rt.ttk_styles
-                                .get(&style)
-                                .and_then(|options| options.get(args[2].as_str()))
-                                .cloned()
-                        })
-                })
-                .flatten()
-                .unwrap_or_default();
+                let value =
+                    ttk_lookup(_interp, &theme, &style, args[2].as_str()).unwrap_or_default();
                 return Ok(Value::from_str(&value));
             }
             let pairs = parse_pairs(args, 2, "ttk::style configure")?;
@@ -6205,31 +5236,11 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "lookup" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "ttk::style lookup",
-                    "style -option ?default?",
-                    args.len() + 1,
-                ));
-            }
+            need_min(args, 3, 1, "ttk::style lookup", "style -option ?default?")?;
             let style = args[1].as_str();
             let option = args[2].as_str();
             let theme = ttk_active_theme(_interp);
-            let value = with_state(_interp, |rt| {
-                rt.ttk_theme_tables
-                    .get(&theme)
-                    .and_then(|styles| styles.get(style))
-                    .and_then(|options| options.get(option))
-                    .cloned()
-                    .or_else(|| ttk_theme_builtin(&theme, style, option))
-                    .or_else(|| {
-                        rt.ttk_styles
-                            .get(style)
-                            .and_then(|options| options.get(option))
-                            .cloned()
-                    })
-            })
-            .flatten();
+            let value = ttk_lookup(_interp, &theme, style, option);
             Ok(Value::from_str(
                 value
                     .or_else(|| args.get(3).map(|value| value.as_str().to_string()))
@@ -6238,13 +5249,7 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ))
         }
         "map" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "ttk::style map",
-                    "style ?-option? ?value ...?",
-                    args.len() + 1,
-                ));
-            }
+            need_min(args, 3, 1, "ttk::style map", "style ?-option? ?value ...?")?;
             let theme = ttk_active_theme(_interp);
             if args.len() >= 4 {
                 let style = args[1].as_str().to_string();
@@ -6264,7 +5269,7 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Ok(Value::empty());
             }
             let style = args[1].as_str();
-            let value = with_state(_interp, |rt| {
+            let value = read_state_or(_interp, |rt| {
                 rt.ttk_theme_maps
                     .get(&theme)
                     .and_then(|styles| styles.get(style))
@@ -6276,19 +5281,11 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .and_then(|maps| maps.get(args[2].as_str()))
                             .cloned()
                     })
-            })
-            .flatten()
-            .unwrap_or_default();
+            });
             Ok(Value::from_str(&value))
         }
         "layout" => {
-            if args.len() < 2 {
-                return Err(wrong(
-                    "ttk::style layout",
-                    "style ?layoutSpec?",
-                    args.len() + 1,
-                ));
-            }
+            need_min(args, 2, 1, "ttk::style layout", "style ?layoutSpec?")?;
             let style = args[1].as_str().to_string();
             let theme = ttk_active_theme(_interp);
             if args.len() == 2 {
@@ -6298,14 +5295,12 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "{Button.focus -sticky nswe -children {Button.padding -sticky nswe -children {Button.label -sticky nswe}}}".to_string(),
                     ]
                 });
-                let layout: Vec<String> = with_state(_interp, |rt| {
+                let layout: Vec<String> = read_state_or(_interp, |rt| {
                     rt.ttk_theme_layouts
                         .get(&theme)
                         .and_then(|styles| styles.get(&style).cloned())
                         .or_else(|| rt.ttk_layouts.get(&style).cloned())
-                })
-                .flatten()
-                .unwrap_or_default();
+                });
                 if layout.is_empty() {
                     if let Some(builtin) = builtin {
                         // Tk renders the layout spec as one list whose
@@ -6343,22 +5338,16 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "element" => {
-            if args.len() < 2 {
-                return Err(wrong(
-                    "ttk::style element",
-                    "option ?arg ...?",
-                    args.len() + 1,
-                ));
-            }
+            need_min(args, 2, 1, "ttk::style element", "option ?arg ...?")?;
             match args[1].as_str() {
                 "create" => {
-                    if args.len() < 3 {
-                        return Err(wrong(
-                            "ttk::style element create",
-                            "name ?type? ?-option value ...?",
-                            args.len() + 1,
-                        ));
-                    }
+                    need_min(
+                        args,
+                        3,
+                        1,
+                        "ttk::style element create",
+                        "name ?type? ?-option value ...?",
+                    )?;
                     let name = args[2].as_str().to_string();
                     let spec = args[3..]
                         .iter()
@@ -6387,13 +5376,7 @@ fn ttk_style_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "theme" => {
-            if args.len() < 2 {
-                return Err(wrong(
-                    "ttk::style theme",
-                    "option ?arg ...?",
-                    args.len() + 1,
-                ));
-            }
+            need_min(args, 2, 1, "ttk::style theme", "option ?arg ...?")?;
             match args[1].as_str() {
                 "names" => Ok(list_value(
                     TTK_THEMES
@@ -6449,7 +5432,7 @@ fn grab_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let Some(window) = args.get(position) else {
                 return Err(wrong("grab set", "?-global? window", args.len()));
             };
-            if !with_state(interp, |rt| rt.tree.contains(window.as_str())).unwrap_or(false) {
+            if !state_bool(interp, |rt| rt.tree.contains(window.as_str())) {
                 return Err(bad_window(window.as_str()));
             }
             with_state_mut(interp, |rt| {
@@ -6493,7 +5476,7 @@ fn grab_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let Some(window) = args.get(index + 1) else {
                 return Err(wrong("grab status", "window", args.len()));
             };
-            let status = with_state(interp, |rt| {
+            let status = read_state(interp, |rt| {
                 rt.grab.as_ref().map(|(held, global)| {
                     if held == window.as_str() {
                         if *global {
@@ -6506,7 +5489,6 @@ fn grab_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 })
             })
-            .flatten()
             .unwrap_or("none");
             Ok(Value::from_str(status))
         }
@@ -6515,7 +5497,7 @@ fn grab_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if window.is_empty() {
                 return Err(wrong("grab", "?-global? window", args.len()));
             }
-            if !with_state(interp, |rt| rt.tree.contains(window)).unwrap_or(false) {
+            if !state_bool(interp, |rt| rt.tree.contains(window)) {
                 return Err(bad_window(window));
             }
             with_state_mut(interp, |rt| {
@@ -6526,36 +5508,21 @@ fn grab_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
-/// `vwait varName`: Tk's nested event loop.  While the variable keeps its
-/// value we pump native events (clicks, menus), run due `after` timers,
-/// and repaint; a write to the variable (from any of those re-entrant
-/// evals) returns.  A long deadline guards against stuck scripts.
-fn vwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(wrong("vwait", "varName", args.len()));
-    }
-    let varname = args[1].as_str().to_string();
-    let ptr = interp as *mut Interp;
-    let initial = unsafe {
-        (*ptr)
-            .get_var(&varname)
-            .ok()
-            .map(|value| value.as_str().to_string())
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+/// Pump native events, due `after` timers and repaints until `ready`
+/// answers true, with a long deadline guarding against stuck scripts.
+fn wait_for(
+    interp: &mut Interp,
+    deadline: std::time::Instant,
+    mut ready: impl FnMut(&mut Interp) -> bool,
+    timeout: &str,
+) -> Result<Value> {
     loop {
-        let current = unsafe {
-            (*ptr)
-                .get_var(&varname)
-                .ok()
-                .map(|value| value.as_str().to_string())
-        };
-        if current != initial {
+        if ready(interp) {
             return Ok(Value::empty());
         }
         if std::time::Instant::now() > deadline {
             return Err(Error::runtime(
-                format!("can't wait for variable \"{varname}\": would wait forever"),
+                timeout.to_string(),
                 rtcl_core::error::ErrorCode::Generic,
             ));
         }
@@ -6571,54 +5538,61 @@ fn vwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
+/// `vwait varName`: Tk's nested event loop.  While the variable keeps its
+/// value we pump native events (clicks, menus), run due `after` timers,
+/// and repaint; a write to the variable (from any of those re-entrant
+/// evals) returns.  A long deadline guards against stuck scripts.
+fn vwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    need_eq(args, 2, 0, "vwait", "varName")?;
+    let varname = args[1].as_str().to_string();
+    let initial = interp
+        .get_var(&varname)
+        .ok()
+        .map(|value| value.as_str().to_string());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let timeout = format!("can't wait for variable \"{varname}\": would wait forever");
+    wait_for(
+        interp,
+        deadline,
+        |interp| {
+            interp
+                .get_var(&varname)
+                .ok()
+                .map(|value| value.as_str().to_string())
+                != initial
+        },
+        &timeout,
+    )
+}
+
 /// `tkwait variable varName` / `tkwait window path` / `tkwait visibility
 /// path`: Tk's modal waits over the nested event loop (same pump as
 /// [`vwait_impl`]).
 fn tkwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("tkwait", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "tkwait", "option ?arg ...?")?;
     let sub = args[1].as_str().to_string();
     match sub.as_str() {
         "variable" => {
-            if args.len() != 3 {
-                return Err(wrong("tkwait variable", "varName", args.len()));
-            }
+            need_eq(args, 3, 0, "tkwait variable", "varName")?;
             let varname = args[2].as_str().to_string();
-            let ptr = interp as *mut Interp;
-            let initial = unsafe {
-                (*ptr)
-                    .get_var(&varname)
-                    .ok()
-                    .map(|value| value.as_str().to_string())
-            };
+            let initial = interp
+                .get_var(&varname)
+                .ok()
+                .map(|value| value.as_str().to_string());
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-            loop {
-                let current = unsafe {
-                    (*ptr)
+            let timeout = format!("can't wait for variable \"{varname}\": would wait forever");
+            wait_for(
+                interp,
+                deadline,
+                |interp| {
+                    interp
                         .get_var(&varname)
                         .ok()
                         .map(|value| value.as_str().to_string())
-                };
-                if current != initial {
-                    return Ok(Value::empty());
-                }
-                if std::time::Instant::now() > deadline {
-                    return Err(Error::runtime(
-                        format!("can't wait for variable \"{varname}\": would wait forever"),
-                        rtcl_core::error::ErrorCode::Generic,
-                    ));
-                }
-                render_now();
-                let native = NATIVE_PUMP
-                    .with(|cell| cell.get())
-                    .map(|pump| pump())
-                    .unwrap_or(false);
-                let timers = pump_active();
-                if !native && !timers {
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                }
-            }
+                        != initial
+                },
+                &timeout,
+            )
         }
         "window" => {
             let window = args
@@ -6627,27 +5601,13 @@ fn tkwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .as_str()
                 .to_string();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-            loop {
-                let gone = with_state(interp, |rt| !rt.tree.contains(&window)).unwrap_or(true);
-                if gone {
-                    return Ok(Value::empty());
-                }
-                if std::time::Instant::now() > deadline {
-                    return Err(Error::runtime(
-                        format!("tkwait window: \"{window}\" was never destroyed"),
-                        rtcl_core::error::ErrorCode::Generic,
-                    ));
-                }
-                render_now();
-                let native = NATIVE_PUMP
-                    .with(|cell| cell.get())
-                    .map(|pump| pump())
-                    .unwrap_or(false);
-                let timers = pump_active();
-                if !native && !timers {
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                }
-            }
+            let timeout = format!("tkwait window: \"{window}\" was never destroyed");
+            wait_for(
+                interp,
+                deadline,
+                |interp| read_state(interp, |rt| Some(!rt.tree.contains(&window))).unwrap_or(true),
+                &timeout,
+            )
         }
         "visibility" => {
             let window = args
@@ -6656,32 +5616,20 @@ fn tkwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .as_str()
                 .to_string();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-            loop {
-                let mapped = with_state(interp, |rt| {
-                    rt.tree
-                        .get(&window)
-                        .is_some_and(|n| n.pack.is_some() || n.grid.is_some() || n.place.is_some())
-                })
-                .unwrap_or(false);
-                if mapped {
-                    return Ok(Value::empty());
-                }
-                if std::time::Instant::now() > deadline {
-                    return Err(Error::runtime(
-                        format!("tkwait visibility: \"{window}\" was never mapped"),
-                        rtcl_core::error::ErrorCode::Generic,
-                    ));
-                }
-                render_now();
-                let native = NATIVE_PUMP
-                    .with(|cell| cell.get())
-                    .map(|pump| pump())
-                    .unwrap_or(false);
-                let timers = pump_active();
-                if !native && !timers {
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                }
-            }
+            let timeout = format!("tkwait visibility: \"{window}\" was never mapped");
+            wait_for(
+                interp,
+                deadline,
+                |interp| {
+                    read_state(interp, |rt| {
+                        rt.tree
+                            .get(&window)
+                            .map(|n| n.pack.is_some() || n.grid.is_some() || n.place.is_some())
+                    })
+                    .unwrap_or(false)
+                },
+                &timeout,
+            )
         }
         other => Err(generic(format!(
             "bad option \"{other}\": must be variable, visibility, or window"
@@ -6692,9 +5640,7 @@ fn tkwait_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `tk_popup menu x y ?entry?`: post `menu` at a point (the entry index
 /// only fine-tunes Tk's placement and is ignored here).
 fn tk_popup_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 {
-        return Err(wrong("tk_popup", "menu x y ?entry?", args.len()));
-    }
+    need_min(args, 4, 0, "tk_popup", "menu x y ?entry?")?;
     let menu = args[1].as_str().to_string();
     let x = parse_f64_str(args[2].as_str(), "x")?;
     let y = parse_f64_str(args[3].as_str(), "y")?;
@@ -6705,13 +5651,13 @@ fn tk_popup_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// The panes of a `panedwindow` (for the renderer).
 pub fn paned_panes(path: &str) -> Option<Vec<PanedPane>> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.paned.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.paned.get(path).cloned())
 }
 
 /// The laid-out pane sizes (points) of a `panedwindow`, for the renderer.
 pub fn paned_sizes(path: &str) -> Option<Vec<f64>> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.paned_sizes.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.paned_sizes.get(path).cloned())
 }
 
 /// Record the laid-out pane sizes after a drag/resize of `panedwindow`.
@@ -6769,10 +5715,9 @@ fn panedwindow_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
                 return Err(wrong(sub, "window ?-option value ...?", rest.len() + 2));
             }
             for child in &children {
-                let parent = with_state(interp, |rt| {
+                let parent = read_state(interp, |rt| {
                     rt.tree.get(child).and_then(|node| node.parent.clone())
-                })
-                .flatten();
+                });
                 if parent.as_deref() != Some(path) {
                     return Err(generic(format!(
                         "can't add \"{child}\" as a pane: not a child of \"{path}\""
@@ -6800,18 +5745,15 @@ fn panedwindow_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
             Ok(Value::empty())
         }
         "forget" => {
-            if rest.len() < 2 {
-                return Err(wrong("forget", "window ?window ...?", rest.len() + 2));
-            }
+            need_min(rest, 2, 2, "forget", "window ?window ...?")?;
             let children = rest[1..]
                 .iter()
                 .map(|value| value.as_str().to_string())
                 .collect::<Vec<_>>();
-            with_state_mut(interp, |rt| {
-                if let Some(panes) = rt.paned.get_mut(path) {
-                    panes.retain(|pane| !children.contains(&pane.path));
-                    rt.bump();
-                }
+            map_get_mut!(interp, rt, paned, path, |panes| {
+                panes.retain(|pane| !children.contains(&pane.path));
+                rt.bump();
+
             });
             Ok(Value::empty())
         }
@@ -6826,27 +5768,19 @@ fn panedwindow_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
             Ok(list_value(panes))
         }
         "pane" | "paneconfigure" => {
-            if rest.len() < 2 {
-                return Err(wrong("pane", "window ?-option? ?value ...?", rest.len() + 2));
-            }
+            need_min(rest, 2, 2, "pane", "window ?-option? ?value ...?")?;
             let child = rest[1].as_str().to_string();
-            let existing = with_state(interp, |rt| {
+            let existing = read_state(interp, |rt| {
                 rt.paned
                     .get(path)
                     .and_then(|panes| panes.iter().find(|pane| pane.path == child))
                     .map(|pane| pane.options.clone())
-            })
-            .flatten();
+            });
             let Some(mut options) = existing else {
                 return Err(generic(format!("\"{child}\" is not a pane of \"{path}\"")));
             };
             if rest.len() == 2 {
-                return Ok(list_value(
-                    options
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
+                return Ok(option_pairs(&options));
             }
             if rest.len() == 3 {
                 return Ok(Value::from_str(
@@ -6871,23 +5805,18 @@ fn panedwindow_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
             Ok(Value::empty())
         }
         "panecget" => {
-            if rest.len() != 3 {
-                return Err(wrong("panecget", "window option", rest.len() + 2));
-            }
-            let value = with_state(interp, |rt| {
+            need_eq(rest, 3, 2, "panecget", "window option")?;
+            let value = read_state(interp, |rt| {
                 rt.paned
                     .get(path)
                     .and_then(|panes| panes.iter().find(|pane| pane.path == rest[1].as_str()))
                     .and_then(|pane| pane.options.get(rest[2].as_str()).cloned())
             })
-            .flatten()
             .unwrap_or_else(|| "0".to_string());
             Ok(Value::from_str(&value))
         }
         "sashpos" => {
-            if rest.len() < 2 || rest.len() > 3 {
-                return Err(wrong("sashpos", "index ?newpos?", rest.len() + 2));
-            }
+            need_range(rest, 2, 3, 2, "sashpos", "index ?newpos?")?;
             let index = rest[1].as_str().parse::<usize>().unwrap_or(0);
             // The sash sits after pane `index`: the sizes before it plus
             // one sash width per earlier boundary.
@@ -7137,13 +6066,13 @@ fn choose_color_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `tk_optionMenu w varName firstValue ?value ...?`: a menubutton showing
 /// `varName` with a radiobutton menu; returns the menu's path.
 fn option_menu_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 {
-        return Err(wrong(
-            "tk_optionMenu",
-            "w varName firstValue ?value ...?",
-            args.len(),
-        ));
-    }
+    need_min(
+        args,
+        4,
+        0,
+        "tk_optionMenu",
+        "w varName firstValue ?value ...?",
+    )?;
     let window = args[1].as_str().to_string();
     let variable = args[2].as_str().to_string();
     let values = args[3..]
@@ -7204,13 +6133,13 @@ pub fn set_dialog_handler(handler: fn(&DialogRequest) -> Option<usize>) {
 }
 
 fn tk_dialog_impl(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 6 {
-        return Err(wrong(
-            "tk_dialog",
-            "window title text bitmap default ?button ...?",
-            args.len(),
-        ));
-    }
+    need_min(
+        args,
+        6,
+        0,
+        "tk_dialog",
+        "window title text bitmap default ?button ...?",
+    )?;
     let mut buttons = args[6..]
         .iter()
         .map(|value| value.as_str().to_string())
@@ -7468,9 +6397,7 @@ fn announce_clipboard(text: &str) {
 }
 
 fn clipboard_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("clipboard", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "clipboard", "option ?arg ...?")?;
     match args[1].as_str() {
         "clear" => {
             with_state_mut(interp, |rt| {
@@ -7544,9 +6471,7 @@ fn clipboard_text_value(interp: &Interp) -> String {
 /// X11 primary-selection bridge yet, so reads fall back to the clipboard
 /// text; handlers run locally when this app owns the selection.
 fn selection_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("selection", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "selection", "option ?arg ...?")?;
     let sub = args[1].as_str().to_string();
     let mut selection = "PRIMARY".to_string();
     let mut kind = "STRING".to_string();
@@ -7597,7 +6522,7 @@ fn selection_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 rt.selection_owned.as_deref() == Some(selection.as_str())
             })
             .unwrap_or(false);
-            let handler = with_state(interp, |rt| {
+            let handler = read_state(interp, |rt| {
                 rt.selection_handlers
                     .get(&(selection.clone(), kind.clone()))
                     .or_else(|| {
@@ -7605,8 +6530,7 @@ fn selection_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .get(&(selection.clone(), "STRING".to_string()))
                     })
                     .cloned()
-            })
-            .flatten();
+            });
             if owned {
                 if let Some(handler) = handler {
                     return interp.eval(&format!("{} 0 2147483647", handler.command));
@@ -7720,14 +6644,10 @@ fn selection_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn image_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("image", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "image", "option ?arg ...?")?;
     match args[1].as_str() {
         "create" => {
-            if args.len() < 3 {
-                return Err(wrong("image create", "type ?name? ?-option value ...?", args.len()));
-            }
+            need_min(args, 3, 0, "image create", "type ?name? ?-option value ...?")?;
             if args[2].as_str() != "photo" {
                 return Err(generic(format!(
                     "image type \"{}\" is not supported (only photo)",
@@ -7791,12 +6711,12 @@ fn image_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "types" => Ok(list_value(["photo"].map(str::to_string))),
         "exists" => Ok(Value::from_bool(
             args.get(2).is_some_and(|v| {
-                with_state(interp, |rt| rt.images.contains_key(v.as_str())).unwrap_or(false)
+                state_bool(interp, |rt| rt.images.contains_key(v.as_str()))
             }),
         )),
         "type" => {
             let name = args.get(2).map(|v| v.as_str()).unwrap_or("");
-            if with_state(interp, |rt| rt.images.contains_key(name)).unwrap_or(false) {
+            if state_bool(interp, |rt| rt.images.contains_key(name)) {
                 Ok(Value::from_str("photo"))
             } else {
                 Err(generic(format!("image \"{name}\" doesn't exist")))
@@ -7804,13 +6724,12 @@ fn image_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "width" | "height" => {
             let name = args.get(2).map(|v| v.as_str()).unwrap_or("");
-            let size = with_state(interp, |rt| {
+            let size = read_state(interp, |rt| {
                 rt.images.get(name).map(|i| {
                     let (w, h) = photo_size(i);
                     if args[1].as_str() == "width" { w } else { h }
                 })
             })
-            .flatten()
             .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
             Ok(Value::from_int(size))
         }
@@ -7820,24 +6739,97 @@ fn image_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 }
 
+fn photo_mut<R>(
+    interp: &Interp,
+    name: &str,
+    f: impl FnOnce(&mut PhotoImage) -> Result<R>,
+) -> Result<R> {
+    window_mut(interp, name, |rt| {
+        let image = rt
+            .images
+            .get_mut(name)
+            .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
+        let out = f(image)?;
+        rt.bump();
+        Ok(out)
+    })
+}
+
+fn photo_pixel_offset(image: &PhotoImage, name: &str, op: &str, x: i64, y: i64) -> Result<usize> {
+    if x < 0 || y < 0 || x >= image.pixel_w || y >= image.pixel_h {
+        return Err(generic(format!(
+            "image \"{name}\" {op}: coordinate \"{x},{y}\" outside {w}x{h} image",
+            w = image.pixel_w,
+            h = image.pixel_h
+        )));
+    }
+    Ok(((y * image.pixel_w + x) * 4) as usize)
+}
+
+fn photo_image(interp: &Interp, name: &str) -> Result<PhotoImage> {
+    read_state(interp, |rt| rt.images.get(name).cloned())
+        .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))
+}
+
+/// Shared option parser for `image data` and `image write`
+/// (`?-from x1 y1 x2 y2? ?-grayscale bool? ?-format f? ?-background c?`).
+fn photo_data_args(
+    args: &[Value],
+    start: usize,
+    default_format: &str,
+    cmd: &str,
+) -> Result<(Option<(i64, i64, i64, i64)>, String, bool)> {
+    let mut from: Option<(i64, i64, i64, i64)> = None;
+    let mut format = default_format.to_string();
+    let mut grayscale = false;
+    let mut index = start;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-from" => {
+                let values: Vec<i64> = args[index + 1..]
+                    .iter()
+                    .take_while(|v| v.as_str().parse::<i64>().is_ok())
+                    .filter_map(|v| v.as_str().parse().ok())
+                    .collect();
+                if values.len() < 4 {
+                    return Err(generic(format!("{cmd}: -from needs 4 coordinates")));
+                }
+                from = Some((values[0], values[1], values[2], values[3]));
+                index += 4;
+            }
+            "-format" => {
+                format = args
+                    .get(index + 1)
+                    .map(|v| v.as_str().to_ascii_lowercase())
+                    .unwrap_or_else(|| default_format.to_string());
+                index += 1;
+            }
+            "-background" => index += 1,
+            "-grayscale" => {
+                grayscale = args
+                    .get(index + 1)
+                    .is_some_and(|v| !matches!(v.as_str(), "0" | "false" | "off" | "no"));
+                index += 1;
+            }
+            other => return Err(bad_option(other)),
+        }
+        index += 1;
+    }
+    Ok((from, format, grayscale))
+}
+
 fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let name = args[0].as_str();
-    if args.len() < 2 {
-        return Err(wrong(name, "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, name, "option ?arg ...?")?;
     let sub = args[1].as_str();
-    let exists = with_state(interp, |rt| rt.images.contains_key(name)).unwrap_or(false);
+    let exists = state_bool(interp, |rt| rt.images.contains_key(name));
     if !exists {
         return Err(generic(format!("image \"{name}\" doesn't exist")));
     }
     match sub {
         "cget" => {
-            if args.len() != 3 {
-                return Err(wrong("cget", "-option", args.len()));
-            }
-            let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .unwrap_or_default();
+            need_eq(args, 3, 0, "cget", "-option")?;
+            let image = read_state_or(interp, |rt| rt.images.get(name).cloned());
             let value = match args[2].as_str() {
                 "-file" => image.file,
                 "-data" => image.data,
@@ -7849,9 +6841,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "configure" | "config" => {
             if args.len() == 2 {
-                let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                    .flatten()
-                    .unwrap_or_default();
+                let image = read_state_or(interp, |rt| rt.images.get(name).cloned());
                 return Ok(list_value([
                     "-file".to_string(),
                     image.file,
@@ -7864,7 +6854,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ]));
             }
             let options = parse_pairs(args, 2, "configure")?;
-            with_state_mut(interp, |rt| {
+            window_mut(interp, name, |rt| {
                 if let Some(image) = rt.images.get_mut(name) {
                     let previous = image.clone();
                     let mut refresh = false;
@@ -7897,21 +6887,16 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     }
                 }
                 Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window(name))??;
+            })?;
             Ok(Value::empty())
         }
         "width" | "height" => {
-            let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .unwrap_or_default();
+            let image = read_state_or(interp, |rt| rt.images.get(name).cloned());
             let (width, height) = photo_size(&image);
             Ok(Value::from_int(if sub == "width" { width } else { height }))
         }
         "put" => {
-            if args.len() < 3 {
-                return Err(wrong("put", "data ?-to x1 y1 x2 y2?", args.len()));
-            }
+            need_min(args, 3, 0, "put", "data ?-to x1 y1 x2 y2?")?;
             // Rows of colors; `-to` gives the region the data tiles into.
             let mut to: Option<(i64, i64, Option<i64>, Option<i64>)> = None;
             let mut index = 3;
@@ -7954,10 +6939,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             };
             let region_w = (tx2 - tx).max(1);
             let region_h = (ty2 - ty).max(1);
-            with_state_mut(interp, |rt| {
-                let Some(image) = rt.images.get_mut(name) else {
-                    return Err(generic(format!("image \"{name}\" doesn't exist")));
-                };
+            photo_mut(interp, name, |image| {
                 photo_grow(
                     image,
                     (tx + region_w).max(tx + cols_len),
@@ -7970,16 +6952,13 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .and_then(|row| row.get(((x - tx) % cols_len.max(1)) as usize))
                             .copied();
                         let Some(color) = color else { continue };
-                        let at =
-                            ((y * image.pixel_w + x) * 4) as usize;
+                        let at = ((y * image.pixel_w + x) * 4) as usize;
                         photo_over(&mut image.pixels[at..at + 4], color);
                     }
                 }
                 photo_sync_pixels(image);
-                rt.bump();
-                Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window(name))??;
+                Ok(())
+            })?;
             Ok(Value::empty())
         }
         "get" => {
@@ -7990,17 +6969,8 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 return Err(wrong("get", "x y", args.len()));
             };
             let with_alpha = args.get(4).is_some_and(|v| v.as_str() == "-withalpha");
-            let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
-            if x < 0 || y < 0 || x >= image.pixel_w || y >= image.pixel_h {
-                return Err(generic(format!(
-                    "image \"{name}\" get: coordinate \"{x},{y}\" outside {w}x{h} image",
-                    w = image.pixel_w,
-                    h = image.pixel_h
-                )));
-            }
-            let at = ((y * image.pixel_w + x) * 4) as usize;
+            let image = photo_image(interp, name)?;
+            let at = photo_pixel_offset(&image, name, "get", x, y)?;
             let pixel = &image.pixels[at..at + 4];
             let mut parts: Vec<String> =
                 pixel.iter().take(3).map(|c| c.to_string()).collect();
@@ -8010,23 +6980,15 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(list_value(parts))
         }
         "blank" => {
-            with_state_mut(interp, |rt| {
-                if let Some(image) = rt.images.get_mut(name) {
-                    image.pixels.iter_mut().for_each(|b| *b = 0);
-                    photo_sync_pixels(image);
-                    rt.bump();
-                }
-            });
+            photo_mut(interp, name, |image| {
+                image.pixels.fill(0);
+                photo_sync_pixels(image);
+                Ok(())
+            })?;
             Ok(Value::empty())
         }
         "transparency" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "transparency",
-                    "get x y | set x y ?boolean?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 3, 0, "transparency", "get x y | set x y ?boolean?")?;
             let sub = args[2].as_str();
             let num = |index: usize| -> Result<i64> {
                 args.get(index)
@@ -8036,17 +6998,8 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             match sub {
                 "get" => {
                     let (x, y) = (num(3)?, num(4)?);
-                    let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                        .flatten()
-                        .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
-                    if x < 0 || y < 0 || x >= image.pixel_w || y >= image.pixel_h {
-                        return Err(generic(format!(
-                            "image \"{name}\" transparency get: coordinate \"{x},{y}\" outside {w}x{h} image",
-                            w = image.pixel_w,
-                            h = image.pixel_h
-                        )));
-                    }
-                    let at = ((y * image.pixel_w + x) * 4 + 3) as usize;
+                    let image = photo_image(interp, name)?;
+                    let at = photo_pixel_offset(&image, name, "transparency get", x, y)? + 3;
                     Ok(Value::from_int(i64::from(image.pixels[at] == 0)))
                 }
                 "set" => {
@@ -8055,24 +7008,12 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .get(5)
                         .map(|v| !matches!(v.as_str(), "0" | "false" | "off" | "no"))
                         .unwrap_or(true);
-                    with_state_mut(interp, |rt| {
-                        let Some(image) = rt.images.get_mut(name) else {
-                            return Err(generic(format!("image \"{name}\" doesn't exist")));
-                        };
-                        if x < 0 || y < 0 || x >= image.pixel_w || y >= image.pixel_h {
-                            return Err(generic(format!(
-                                "image \"{name}\" transparency set: coordinate \"{x},{y}\" outside {w}x{h} image",
-                                w = image.pixel_w,
-                                h = image.pixel_h
-                            )));
-                        }
-                        let at = ((y * image.pixel_w + x) * 4 + 3) as usize;
+                    photo_mut(interp, name, |image| {
+                        let at = photo_pixel_offset(image, name, "transparency set", x, y)? + 3;
                         image.pixels[at] = if on { 0 } else { 255 };
                         photo_sync_pixels(image);
-                        rt.bump();
-                        Ok::<(), Error>(())
-                    })
-                    .ok_or_else(|| bad_window(name))??;
+                        Ok(())
+                    })?;
                     Ok(Value::empty())
                 }
                 other => Err(generic(format!(
@@ -8141,12 +7082,9 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     "copy: zoom and subsample factors must be positive",
                 ));
             }
-            let _source = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
+            let _source = photo_image(interp, name)?;
             let src_name = args[2].as_str();
-            let src = with_state(interp, |rt| rt.images.get(src_name).cloned())
-                .flatten()
+            let src = read_state(interp, |rt| rt.images.get(src_name).cloned())
                 .ok_or_else(|| generic(format!("image \"{src_name}\" doesn't exist")))?;
             let (sx0, sy0, sx1, sy1) = from.unwrap_or((
                 0,
@@ -8156,10 +7094,7 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
             let out_w = (sx1 - sx0) / subsample.0 * zoom.0;
             let out_h = (sy1 - sy0) / subsample.1 * zoom.1;
-            with_state_mut(interp, |rt| {
-                let Some(image) = rt.images.get_mut(name) else {
-                    return Err(generic(format!("image \"{name}\" doesn't exist")));
-                };
+            photo_mut(interp, name, |image| {
                 if image.pixels.is_empty() {
                     // Copying onto a header-only photo starts its pixels.
                     image.pixel_w = 0;
@@ -8187,10 +7122,8 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     image.pixels.truncate(kept.max(0));
                 }
                 photo_sync_pixels(image);
-                rt.bump();
-                Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window(name))??;
+                Ok(())
+            })?;
             Ok(Value::empty())
         }
         "data" => {
@@ -8198,49 +7131,13 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // ?-grayscale bool?: color rows by default, base64 PNG for
             // `-format png` (Tk returns binary; scripts that hand the
             // value back to `configure -data` need the text form here).
-            let mut from: Option<(i64, i64, i64, i64)> = None;
-            let mut format = String::new();
-            let mut grayscale = false;
-            let mut index = 2;
-            while index < args.len() {
-                match args[index].as_str() {
-                    "-from" => {
-                        let values: Vec<i64> = args[index + 1..]
-                            .iter()
-                            .take_while(|v| v.as_str().parse::<i64>().is_ok())
-                            .filter_map(|v| v.as_str().parse().ok())
-                            .collect();
-                        if values.len() < 4 {
-                            return Err(generic("data: -from needs 4 coordinates"));
-                        }
-                        from = Some((values[0], values[1], values[2], values[3]));
-                        index += 4;
-                    }
-                    "-format" => {
-                        format = args.get(index + 1).map(|v| v.as_str().to_ascii_lowercase())
-                            .unwrap_or_default();
-                        index += 1;
-                    }
-                    "-background" => index += 1,
-                    "-grayscale" => {
-                        grayscale = args
-                            .get(index + 1)
-                            .is_some_and(|v| !matches!(v.as_str(), "0" | "false" | "off" | "no"));
-                        index += 1;
-                    }
-                    other => return Err(bad_option(other)),
-                }
-                index += 1;
-            }
-            let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
+            let (from, format, grayscale) = photo_data_args(args, 2, "", "data")?;
+            let image = photo_image(interp, name)?;
             if image.pixels.is_empty() {
                 return Ok(Value::from_str(""));
             }
             let (x0, y0, x1, y1) = from
-                .unwrap_or((0, 0, image.pixel_w, image.pixel_h))
-                ;
+                .unwrap_or((0, 0, image.pixel_w, image.pixel_h));
             let (x1, y1) = (x1.min(image.pixel_w), y1.min(image.pixel_h));
             if x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 {
                 return Ok(Value::from_str(""));
@@ -8303,48 +7200,13 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         "write" => {
             // fileName ?-format png? ?-from x1 y1 x2 y2? ?-grayscale bool?
-            let mut from: Option<(i64, i64, i64, i64)> = None;
-            let mut format = String::from("png");
-            let mut grayscale = false;
-            let mut index = 3;
-            while index < args.len() {
-                match args[index].as_str() {
-                    "-from" => {
-                        let values: Vec<i64> = args[index + 1..]
-                            .iter()
-                            .take_while(|v| v.as_str().parse::<i64>().is_ok())
-                            .filter_map(|v| v.as_str().parse().ok())
-                            .collect();
-                        if values.len() < 4 {
-                            return Err(generic("write: -from needs 4 coordinates"));
-                        }
-                        from = Some((values[0], values[1], values[2], values[3]));
-                        index += 4;
-                    }
-                    "-format" => {
-                        format = args.get(index + 1).map(|v| v.as_str().to_ascii_lowercase())
-                            .unwrap_or_else(|| "png".into());
-                        index += 1;
-                    }
-                    "-background" => index += 1,
-                    "-grayscale" => {
-                        grayscale = args
-                            .get(index + 1)
-                            .is_some_and(|v| !matches!(v.as_str(), "0" | "false" | "off" | "no"));
-                        index += 1;
-                    }
-                    other => return Err(bad_option(other)),
-                }
-                index += 1;
-            }
+            let (from, format, grayscale) = photo_data_args(args, 3, "png", "write")?;
             if format != "png" {
                 return Err(generic(format!(
                     "write: image format \"{format}\" is not supported (png)"
                 )));
             }
-            let image = with_state(interp, |rt| rt.images.get(name).cloned())
-                .flatten()
-                .ok_or_else(|| generic(format!("image \"{name}\" doesn't exist")))?;
+            let image = photo_image(interp, name)?;
             if image.pixels.is_empty() {
                 return Err(generic(format!(
                     "image \"{name}\" has no pixel data to write"
@@ -8389,10 +7251,9 @@ fn photo_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// What the renderer loads for a photo: its file path, or a `data:` URI.
 pub fn image_path(name: &str) -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         rt.images.get(name).map(|i| i.source.clone())
     })
-    .flatten()
 }
 
 /// An embedded image's placeholder position, the photo's source and its
@@ -8669,7 +7530,7 @@ fn png_encode(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// A photo image's reported size.
 pub fn image_dimensions(name: &str) -> Option<(i64, i64)> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.images.get(name).map(photo_size)).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.images.get(name).map(photo_size))
 }
 
 /// Re-reads a photo's configured source: its intrinsic size and the
@@ -8871,14 +7732,9 @@ fn encode_base64(data: &[u8]) -> String {
 
 fn menu_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cmd = args[0].as_str();
-    if args.len() < 2 {
-        return Err(wrong(cmd, "pathName ?-option value ...?", args.len()));
-    }
+    need_min(args, 2, 0, cmd, "pathName ?-option value ...?")?;
     let path = args[1].as_str().to_string();
-    let exists = with_state(interp, |rt| {
-        rt.tree.contains(&path) || rt.menus.contains_key(&path)
-    })
-    .unwrap_or(false);
+    let exists = window_known(interp, &path);
     if exists {
         return Err(generic(format!("window name \"{path}\" already exists")));
     }
@@ -8933,174 +7789,118 @@ fn menu_item_index(spec: &str, len: usize) -> Result<usize> {
     }
 }
 
+fn menu_len(interp: &Interp, path: &str) -> usize {
+    with_state(interp, |rt| {
+        rt.menus.get(path).map(|m| m.items.len()).unwrap_or(0)
+    })
+    .unwrap_or(0)
+}
+
+fn menu_item(interp: &Interp, path: &str, index: usize) -> Option<MenuItem> {
+    read_state(interp, |rt| {
+        rt.menus.get(path).and_then(|m| m.items.get(index)).cloned()
+    })
+}
+
 fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let path = args[0].as_str().to_string();
-    if args.len() < 2 {
-        return Err(wrong(&path, "subcommand ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, &path, "subcommand ?arg ...?")?;
     let sub = args[1].as_str();
-    let exists = with_state(interp, |rt| rt.menus.contains_key(&path)).unwrap_or(false);
+    let exists = state_bool(interp, |rt| rt.menus.contains_key(&path));
     if !exists {
         return Err(bad_window(&path));
     }
     match sub {
         "add" => {
-            if args.len() < 3 {
-                return Err(wrong("menu add", "type ?-option value ...?", args.len()));
-            }
+            need_min(args, 3, 0, "menu add", "type ?-option value ...?")?;
             let item = parse_menu_entry(args[2].as_str(), &args[3..])?;
-            with_state_mut(interp, |rt| {
-                if let Some(menu) = rt.menus.get_mut(&path) {
-                    menu.items.push(item);
-                    rt.bump();
-                }
+            map_get_mut!(interp, rt, menus, &path, |menu| {
+                menu.items.push(item);
+                rt.bump();
+
             });
             Ok(Value::empty())
         }
         "insert" => {
-            if args.len() < 4 {
-                return Err(wrong(
-                    "menu insert",
-                    "index type ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(args, 4, 0, "menu insert", "index type ?-option value ...?")?;
             let item = parse_menu_entry(args[3].as_str(), &args[4..])?;
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            let len = menu_len(interp, &path);
             let at = menu_item_index(args[2].as_str(), len)?.min(len);
-            with_state_mut(interp, |rt| {
-                if let Some(menu) = rt.menus.get_mut(&path) {
-                    menu.items.insert(at, item);
-                    rt.bump();
-                }
+            map_get_mut!(interp, rt, menus, &path, |menu| {
+                menu.items.insert(at, item);
+                rt.bump();
+
             });
             Ok(Value::empty())
         }
         "delete" => {
-            if args.len() < 3 || args.len() > 4 {
-                return Err(wrong("menu delete", "index1 ?index2?", args.len()));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_range(args, 3, 4, 0, "menu delete", "index1 ?index2?")?;
+            let len = menu_len(interp, &path);
             let first = menu_item_index(args[2].as_str(), len)?;
             let last = match args.get(3) {
                 Some(v) => menu_item_index(v.as_str(), len)?,
                 None => first,
             };
             let (a, b) = (first.min(last), first.max(last));
-            with_state_mut(interp, |rt| {
-                if let Some(menu) = rt.menus.get_mut(&path) {
-                    let end = (b + 1).min(menu.items.len());
-                    if a < end {
-                        menu.items.drain(a..end);
-                    }
-                    rt.bump();
+            map_get_mut!(interp, rt, menus, &path, |menu| {
+                let end = (b + 1).min(menu.items.len());
+                if a < end {
+                    menu.items.drain(a..end);
                 }
+                rt.bump();
+
             });
             Ok(Value::empty())
         }
         "index" => {
-            if args.len() != 3 {
-                return Err(wrong("menu index", "index", args.len()));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_eq(args, 3, 0, "menu index", "index")?;
+            let len = menu_len(interp, &path);
             let i = menu_item_index(args[2].as_str(), len)?;
             Ok(Value::from_int(i as i64))
         }
         "entrycget" => {
-            if args.len() != 4 {
-                return Err(wrong("menu entrycget", "index -option", args.len()));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_eq(args, 4, 0, "menu entrycget", "index -option")?;
+            let len = menu_len(interp, &path);
             let i = menu_item_index(args[2].as_str(), len)?;
             let option = args[3].as_str();
-            let value = with_state(interp, |rt| {
-                rt.menus
-                    .get(&path)
-                    .and_then(|m| m.items.get(i))
-                    .and_then(|it| it.options.get(option).cloned())
-            })
-            .flatten()
-            .unwrap_or_default();
+            let value = menu_item(interp, &path, i)
+                .and_then(|it| it.options.get(option).cloned())
+                .unwrap_or_default();
             Ok(Value::from_str(&value))
         }
         "entryconfigure" | "entryconfig" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    "menu entryconfigure",
-                    "index ?-option value ...?",
-                    args.len(),
-                ));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_min(args, 3, 0, "menu entryconfigure", "index ?-option value ...?")?;
+            let len = menu_len(interp, &path);
             let i = menu_item_index(args[2].as_str(), len)?;
             if args.len() == 4 && args[3].as_str().starts_with('-') {
-                let value = with_state(interp, |rt| {
-                    rt.menus
-                        .get(&path)
-                        .and_then(|m| m.items.get(i))
-                        .and_then(|it| it.options.get(args[3].as_str()).cloned())
-                })
-                .flatten()
-                .unwrap_or_default();
+                let value = menu_item(interp, &path, i)
+                    .and_then(|it| it.options.get(args[3].as_str()).cloned())
+                    .unwrap_or_default();
                 return Ok(Value::from_str(&value));
             }
             if args.len() > 3 {
                 let options = parse_pairs(args, 3, "menu entryconfigure")?;
-                with_state_mut(interp, |rt| {
-                    if let Some(menu) = rt.menus.get_mut(&path) {
-                        if let Some(item) = menu.items.get_mut(i) {
-                            item.options.extend(options);
-                        }
-                        rt.bump();
+                map_get_mut!(interp, rt, menus, &path, |menu| {
+                    if let Some(item) = menu.items.get_mut(i) {
+                        item.options.extend(options);
                     }
-                });
-            }
+                    rt.bump();
+
+                });            }
             Ok(Value::empty())
         }
         "invoke" => {
-            if args.len() != 3 {
-                return Err(wrong("menu invoke", "index", args.len()));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_eq(args, 3, 0, "menu invoke", "index")?;
+            let len = menu_len(interp, &path);
             let i = menu_item_index(args[2].as_str(), len)?;
             invoke_menu_item(interp, &path, i)?;
             Ok(Value::empty())
         }
         "type" => {
-            if args.len() != 3 {
-                return Err(wrong("menu type", "index", args.len()));
-            }
-            let len = with_state(interp, |rt| {
-                rt.menus.get(&path).map(|m| m.items.len()).unwrap_or(0)
-            })
-            .unwrap_or(0);
+            need_eq(args, 3, 0, "menu type", "index")?;
+            let len = menu_len(interp, &path);
             let i = menu_item_index(args[2].as_str(), len)?;
-            let kind = with_state(interp, |rt| {
-                rt.menus
-                    .get(&path)
-                    .and_then(|m| m.items.get(i))
-                    .map(|it| it.kind.clone())
-            })
-            .flatten()
-            .unwrap_or_default();
+            let kind = menu_item(interp, &path, i).map_or_else(String::new, |it| it.kind);
             Ok(Value::from_str(&kind))
         }
         "post" => {
@@ -9148,22 +7948,19 @@ fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "postcascade" => {
             // Posts the cascade at index: non-cascades (or a bad index)
             // are Tk errors/no-ops as probed.
-            if args.len() != 3 {
-                return Err(wrong("postcascade", "index", args.len() + 2));
-            }
+            need_eq(args, 3, 2, "postcascade", "index")?;
             let index: usize = args[2]
                 .as_str()
                 .parse()
                 .map_err(|_| generic(format!("bad menu entry index \"{}\"", args[2].as_str())))?;
-            let target = with_state(interp, |rt| {
+            let target = read_state(interp, |rt| {
                 rt.menus.get(&path).and_then(|menu| {
                     menu.items.get(index).and_then(|item| {
                         (item.kind == "cascade")
                             .then(|| item.options.get("-menu").cloned().unwrap_or_default())
                     })
                 })
-            })
-            .flatten();
+            });
             if let Some(sub) = target.filter(|sub| !sub.is_empty()) {
                 with_state_mut(interp, |rt| {
                     rt.open_menu = Some(sub);
@@ -9175,9 +7972,7 @@ fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "clone" => {
             // `clone newname ?menuType?`: a full copy under a new window
             // path (menubar/tearoff clones share the entries).
-            if args.len() < 3 || args.len() > 4 {
-                return Err(wrong("clone", "newname ?menuType?", args.len() + 2));
-            }
+            need_range(args, 3, 4, 2, "clone", "newname ?menuType?")?;
             let new_name = args[2].as_str();
             let kind = args.get(3).map(|v| v.as_str().to_string());
             if let Some(kind) = &kind {
@@ -9190,7 +7985,7 @@ fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !new_name.starts_with('.') {
                 return Err(bad_window(new_name));
             }
-            with_state_mut(interp, |rt| {
+            window_mut(interp, &path, |rt| {
                 if rt.menus.contains_key(new_name) {
                     return Err(bad_window(new_name));
                 }
@@ -9204,8 +7999,7 @@ fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
                 rt.bump();
                 Ok::<(), Error>(())
-            })
-            .ok_or_else(|| bad_window(&path))??;
+            })?;
             register_visible(interp, new_name, menu_command);
             Ok(Value::empty())
         }
@@ -9216,13 +8010,12 @@ fn menu_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 fn invoke_menu_item(interp: &mut Interp, menu_path: &str, index: usize) -> Result<()> {
-    let item = with_state(interp, |rt| {
+    let item = read_state(interp, |rt| {
         rt.menus
             .get(menu_path)
             .and_then(|m| m.items.get(index))
             .cloned()
     })
-    .flatten()
     .ok_or_else(|| generic(format!("bad menu entry index \"{index}\"")))?;
     let option = |name: &str| item.options.get(name).cloned().unwrap_or_default();
     if option("-state") == "disabled" {
@@ -9304,13 +8097,13 @@ pub fn menu_bar() -> Option<String> {
 /// A snapshot of one menu.
 pub fn menu_snapshot(path: &str) -> Option<Menu> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.menus.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.menus.get(path).cloned())
 }
 
 /// A menu posted at a point (`tk_popup`/`menu post x y`), if any.
 pub fn popup_menu() -> Option<(String, f64, f64)> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.popup_menu.clone()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.popup_menu.clone())
 }
 
 /// Post `menu_path` at a point (Tk's `tk_popup`/`menu post x y`).
@@ -9338,7 +8131,7 @@ pub fn close_popup_menu() {
 /// The cascade currently dropped down, if any.
 pub fn open_menu() -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.open_menu.clone()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.open_menu.clone())
 }
 
 /// Open/close a cascade's menu from the renderer.
@@ -9359,14 +8152,13 @@ pub fn toggle_menu(path: &str) {
 /// The menubar's path (the `-menu` of "."), for keyboard traversal.
 pub fn menu_bar_path() -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         rt.tree
             .get(".")
             .and_then(|n| n.options.get("-menu"))
             .filter(|menu| !menu.is_empty())
             .cloned()
     })
-    .flatten()
 }
 
 /// Whether `index` is selectable for keyboard focus (not a separator and
@@ -9385,7 +8177,7 @@ fn menu_item_focusable(menu: &Menu, index: usize) -> bool {
 /// The keyboard focus of the open cascade, for the renderer's highlight.
 pub fn menu_focused_item() -> Option<(String, usize)> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.menu_focus.clone()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.menu_focus.clone())
 }
 
 /// Alt-mnemonic on the menubar: opens (or closes) the cascade whose
@@ -9399,7 +8191,7 @@ pub fn menu_menubar_mnemonic(key: char) -> bool {
         return false;
     };
     let interp = unsafe { &mut *ptr };
-    let hit = with_state(interp, |rt| {
+    let hit = read_state(interp, |rt| {
         rt.menus.get(&bar).and_then(|menu| {
             menu.items.iter().position(|item| {
                 let label = item.options.get("-label").cloned().unwrap_or_default();
@@ -9414,19 +8206,17 @@ pub fn menu_menubar_mnemonic(key: char) -> bool {
                     .is_some_and(|ch| ch.eq_ignore_ascii_case(&key))
             })
         })
-    })
-    .flatten();
+    });
     let Some(index) = hit else {
         return false;
     };
-    let target = with_state(interp, |rt| {
+    let target = read_state(interp, |rt| {
         rt.menus
             .get(&bar)
             .and_then(|menu| menu.items.get(index))
             .and_then(|item| item.options.get("-menu"))
             .cloned()
-    })
-    .flatten();
+    });
     with_state_mut(interp, |rt| {
         let _opening = match target {
             Some(sub) => {
@@ -9500,7 +8290,7 @@ pub fn menu_open_invoke() -> bool {
         return false;
     };
     let interp = unsafe { &mut *ptr };
-    let submenu = with_state(interp, |rt| {
+    let submenu = read_state(interp, |rt| {
         rt.menus
             .get(&path)
             .and_then(|menu| menu.items.get(index))
@@ -9510,8 +8300,7 @@ pub fn menu_open_invoke() -> bool {
                     item.options.get("-menu").cloned().unwrap_or_default(),
                 )
             })
-    })
-    .flatten();
+    });
     match submenu {
         Some((kind, sub)) if kind == "cascade" && !sub.is_empty() => {
             with_state_mut(interp, |rt| {
@@ -9596,14 +8385,13 @@ pub fn menu_item_checked(menu_path: &str, index: usize) -> bool {
         return false;
     };
     let interp = unsafe { &*ptr };
-    let item = with_state(interp, |rt| {
+    let item = read_state(interp, |rt| {
         rt.menus.get(menu_path).and_then(|menu| {
             menu.items
                 .get(index)
                 .map(|item| (item.kind.clone(), item.options.clone()))
         })
-    })
-    .flatten();
+    });
     let Some((kind, options)) = item else {
         return false;
     };
@@ -9644,23 +8432,18 @@ pub fn press_menu_item(menu_path: &str, index: usize) {
 }
 
 fn event_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(wrong("event", "option ?arg ...?", args.len()));
-    }
+    need_min(args, 2, 0, "event", "option ?arg ...?")?;
     match args[1].as_str() {
         "generate" => {
-            if args.len() < 4 {
-                return Err(wrong(
-                    "event generate",
-                    "window event ?-option value ...?",
-                    args.len(),
-                ));
-            }
+            need_min(
+                args,
+                4,
+                0,
+                "event generate",
+                "window event ?-option value ...?",
+            )?;
             let path = args[2].as_str().to_string();
-            let known = with_state(interp, |rt| {
-                rt.tree.contains(&path) || rt.menus.contains_key(&path)
-            })
-            .unwrap_or(false);
+            let known = window_known(interp, &path);
             if !known {
                 return Err(bad_window(&path));
             }
@@ -9751,13 +8534,13 @@ fn event_impl(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::empty())
         }
         "add" | "delete" => {
-            if args.len() < 3 {
-                return Err(wrong(
-                    &format!("event {}", args[1].as_str()),
-                    "<<virtualEvent>> ?sequence ...?",
-                    args.len(),
-                ));
-            }
+            need_min(
+                args,
+                3,
+                0,
+                &format!("event {}", args[1].as_str()),
+                "<<virtualEvent>> ?sequence ...?",
+            )?;
             let name = args[2].as_str();
             let Some(name) = name
                 .strip_prefix("<<")
@@ -9891,25 +8674,20 @@ pub fn entry_value(path: &str) -> String {
     if let Some(var) = qual_var_opt(interp, path, "-textvariable") {
         return var_value(&var).unwrap_or_default();
     }
-    with_state(interp, |rt| rt.tree.get(path).map(|n| n.content.clone()))
-        .flatten()
-        .unwrap_or_default()
+    read_state_or(interp, |rt| rt.tree.get(path).map(|n| n.content.clone()))
 }
 
 fn entry_state(interp: &Interp, path: &str) -> (String, usize) {
     let content = entry_value(path);
-    let cursor = with_state(interp, |rt| rt.tree.get(path).map(|n| n.cursor))
-        .flatten()
+    let cursor = read_state(interp, |rt| rt.tree.get(path).map(|n| n.cursor))
         .unwrap_or(content.chars().count());
     (content, cursor)
 }
 
 fn text_state(interp: &Interp, path: &str) -> (String, usize) {
-    with_state(interp, |rt| {
+    read_state_or(interp, |rt| {
         rt.tree.get(path).map(|n| (n.content.clone(), n.cursor))
     })
-    .flatten()
-    .unwrap_or_default()
 }
 
 /// Tk entry validation (`-validate key|all`, `-validatecommand`).
@@ -9985,11 +8763,9 @@ pub fn entry_changed(path: &str, text: &str) {
         return;
     }
     let var = qual_var_opt(interp, path, "-textvariable");
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.content = text.to_string();
-            n.cursor = text.chars().count();
-        }
+    map_get_mut!(interp, rt, tree, path, |n| {
+        n.content = text.to_string();
+        n.cursor = text.chars().count();
     });
     if let Some(var) = var {
         if let Err(e) = set_var(&var, text) {
@@ -10064,46 +8840,59 @@ pub fn request_render() {
     bump_active();
 }
 
+/// Common prefix/suffix length of two character slices.
+fn diff_bounds(old: &[char], new: &[char]) -> (usize, usize) {
+    let mut prefix = 0;
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old.len().saturating_sub(prefix)
+        && suffix < new.len().saturating_sub(prefix)
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    (prefix, suffix)
+}
+
+/// Move a character range across an edit described by [`diff_bounds`].
+fn shift_span(
+    start: usize,
+    end: usize,
+    old_len: usize,
+    new_len: usize,
+    prefix: usize,
+    suffix: usize,
+) -> (usize, usize) {
+    let delta = new_len as isize - old_len as isize;
+    let (start, end) = if end <= prefix {
+        (start, end)
+    } else if start >= old_len.saturating_sub(suffix) {
+        (
+            (start as isize + delta).max(0) as usize,
+            (end as isize + delta).max(0) as usize,
+        )
+    } else {
+        (
+            start.min(prefix),
+            ((end as isize + delta).max(0) as usize).max(prefix),
+        )
+    };
+    (start.min(new_len), end.min(new_len))
+}
+
 /// Shift tag ranges for an edit (`old` → `new`).
 fn adjust_text_tag_ranges(old: &str, new: &str, tags: Option<&mut BTreeMap<String, TextTag>>) {
     let Some(tags) = tags else { return };
     let old_chars = old.chars().collect::<Vec<_>>();
     let new_chars = new.chars().collect::<Vec<_>>();
-    let mut prefix = 0;
-    while prefix < old_chars.len()
-        && prefix < new_chars.len()
-        && old_chars[prefix] == new_chars[prefix]
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < old_chars.len().saturating_sub(prefix)
-        && suffix < new_chars.len().saturating_sub(prefix)
-        && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let old_len = old_chars.len();
-    let new_len = new_chars.len();
-    let delta = new_len as isize - old_len as isize;
+    let (prefix, suffix) = diff_bounds(&old_chars, &new_chars);
     for tag in tags.values_mut() {
         let mut ranges = Vec::new();
         for (start, end) in tag.ranges.drain(..) {
-            let (start, end) = if end <= prefix {
-                (start, end)
-            } else if start >= old_len.saturating_sub(suffix) {
-                (
-                    (start as isize + delta).max(0) as usize,
-                    (end as isize + delta).max(0) as usize,
-                )
-            } else {
-                (
-                    start.min(prefix),
-                    ((end as isize + delta).max(0) as usize).max(prefix),
-                )
-            };
-            let start = start.min(new_len);
-            let end = end.min(new_len);
+            let (start, end) =
+                shift_span(start, end, old_chars.len(), new_chars.len(), prefix, suffix);
             if start < end {
                 ranges.push((start, end));
             }
@@ -10151,9 +8940,9 @@ pub fn entry_key(path: &str, key: &str, character: &str) {
 pub fn focused_control_key(key: &str) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &*ptr };
-    let focus = with_state(interp, |rt| rt.focus.clone()).flatten();
+    let focus = read_state(interp, |rt| rt.focus.clone());
     let Some(path) = focus else { return };
-    let kind = with_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind)).flatten();
+    let kind = read_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind));
     if matches!(
         kind,
         Some(WidgetKind::Button) | Some(WidgetKind::Checkbutton) | Some(WidgetKind::Radiobutton)
@@ -10165,10 +8954,9 @@ pub fn focused_control_key(key: &str) {
 /// Whether the widget's class has a user binding matching `event` (used to
 /// decide whether a native default scroll still applies).
 fn class_has_binding(interp: &Interp, path: &str, event: &EventPattern) -> bool {
-    let class = with_state(interp, |rt| {
+    let class = read_state(interp, |rt| {
         rt.tree.get(path).map(|n| n.widget_class().to_string())
     })
-    .flatten()
     .unwrap_or_else(|| "Widget".to_string());
     best_script(&tag_binding_map(interp, &class), event).is_some()
 }
@@ -10182,7 +8970,7 @@ pub fn wheel_event(path: &str, dx: f64, dy: f64, state: u32) {
     if dy != 0.0 {
         let up = dy > 0.0;
         send_wheel(path, up, state);
-        let kind = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten();
+        let kind = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind));
         if matches!(kind, Some(WidgetKind::Listbox) | Some(WidgetKind::Treeview))
             && !wheel_overridden(interp, path, up)
         {
@@ -10244,10 +9032,6 @@ thread_local! {
 /// user class binding replaced the default.  The view's offset is reset by
 /// the renderer after each event, so offsets may restart from zero.
 pub fn native_wheel(path: &str, offset: f64, row_height: f64) {
-    eprintln!(
-        "NATIVE ENTER path={path} offset={offset} row={row_height} active={}",
-        active_interp().is_some()
-    );
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
     if offset == 0.0 {
@@ -10292,14 +9076,13 @@ pub fn native_wheel(path: &str, offset: f64, row_height: f64) {
     if overridden || row_height <= 0.0 {
         return;
     }
-    let total = with_state(interp, |rt| {
+    let total = read_state(interp, |rt| {
         if let Some(tv) = rt.treeviews.get(path) {
             Some(treeview_visible_count_of(tv))
         } else {
             rt.tree.get(path).map(|n| n.items.len())
         }
     })
-    .flatten()
     .unwrap_or(0);
     if total == 0 {
         return;
@@ -10315,14 +9098,13 @@ pub fn native_wheel(path: &str, offset: f64, row_height: f64) {
 }
 
 fn wheel_scroll(interp: &mut Interp, path: &str, direction: f64) {
-    let total = with_state(interp, |rt| {
+    let total = read_state(interp, |rt| {
         if let Some(tv) = rt.treeviews.get(path) {
             Some(treeview_visible_count_of(tv))
         } else {
             rt.tree.get(path).map(|n| n.items.len())
         }
     })
-    .flatten()
     .unwrap_or(0);
     if total == 0 {
         return;
@@ -10491,14 +9273,13 @@ fn run_text_tag_named(
     ctx: &EventCtx,
 ) -> bool {
     let event = event_from(sequence, ctx);
-    let script = with_state(interp, |rt| {
+    let script = read_state(interp, |rt| {
         rt.text_tags
             .get(path)
             .and_then(|tags| tags.get(name))
             .and_then(|tag| best_script(&tag.bindings, &event))
             .filter(|script| !script.is_empty())
-    })
-    .flatten();
+    });
     let Some(script) = script else { return false };
     let script = substitute_bindings(&script, ctx);
     match interp.eval(&script) {
@@ -10530,17 +9311,15 @@ thread_local! {
 pub fn text_tag_hover(path: &str, doc_pos: usize, x: f64, y: f64) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    let length = with_state(interp, |rt| {
+    let length = read_state(interp, |rt| {
         rt.tree.get(path).map(|node| node.content.chars().count())
     })
-    .flatten()
     .unwrap_or(0);
-    let index = with_state(interp, |rt| {
+    let index = read_state(interp, |rt| {
         rt.rich_docs
             .get(path)
             .and_then(|json| doc_pos_to_text_offset(json, doc_pos))
     })
-    .flatten()
     .unwrap_or(doc_pos)
     .min(length);
     let current = with_state(interp, |rt| {
@@ -10598,23 +9377,19 @@ pub fn text_tag_hover_out(path: &str) {
 pub fn text_tag_press(path: &str, doc_pos: usize, x: f64, y: f64, clicks: u32) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    let index = with_state(interp, |rt| {
+    let index = read_state(interp, |rt| {
         rt.rich_docs
             .get(path)
             .and_then(|json| doc_pos_to_text_offset(json, doc_pos))
     })
-    .flatten()
     .unwrap_or(doc_pos);
-    let cursor = with_state(interp, |rt| {
+    let cursor = read_state(interp, |rt| {
         rt.tree.get(path).map(|node| node.content.chars().count())
     })
-    .flatten()
     .unwrap_or(0);
     let index = index.min(cursor);
-    with_state_mut(interp, |rt| {
-        if let Some(node) = rt.tree.get_mut(path) {
-            node.cursor = index;
-        }
+    map_get_mut!(interp, rt, tree, path, |node| {
+        node.cursor = index;
     });
     let mut ctx = EventCtx::for_path(path);
     ctx.button = 1;
@@ -10786,7 +9561,7 @@ pub fn press_button(path: &str) {
         let interp = &*ptr;
         (
             effective_option(interp, path, "-state") == "disabled",
-            with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten(),
+            read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)),
         )
     };
     if disabled {
@@ -10844,7 +9619,7 @@ fn treeview_insert(interp: &mut Interp, path: &str, parent: &str, rest: &[Value]
         }
     }
     let mut result = String::new();
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         let tv = rt.treeviews.entry(path.to_string()).or_default();
         if let Some(parent) = &parent {
             if !tv.items.iter().any(|i| i.id == *parent) {
@@ -10873,8 +9648,7 @@ fn treeview_insert(interp: &mut Interp, path: &str, parent: &str, rest: &[Value]
         rt.bump();
         result = id;
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     Ok(Value::from_str(&result))
 }
 
@@ -10908,20 +9682,14 @@ fn treeview_column_command(interp: &mut Interp, path: &str, rest: &[Value]) -> R
         ));
     }
     let name = rest[0].as_str().to_string();
-    let tv = with_state(interp, |rt| rt.treeviews.get(path).cloned())
-        .flatten()
-        .ok_or_else(|| bad_window(path))?;
+    let tv =
+        read_state(interp, |rt| rt.treeviews.get(path).cloned()).ok_or_else(|| bad_window(path))?;
     if name != "#0" && !tv.columns.iter().any(|column| column == &name) {
         return Err(generic(format!("Column \"{name}\" not found")));
     }
     if rest.len() == 1 {
         let options = treeview_column_options(&tv, &name);
-        return Ok(list_value(
-            options
-                .iter()
-                .flat_map(|(k, v)| [k.clone(), v.clone()])
-                .collect::<Vec<_>>(),
-        ));
+        return Ok(option_pairs(&options));
     }
     if rest.len() == 2 && rest[1].as_str().starts_with('-') {
         let options = treeview_column_options(&tv, &name);
@@ -10938,14 +9706,12 @@ fn treeview_column_command(interp: &mut Interp, path: &str, rest: &[Value]) -> R
             return Err(generic(format!("unknown option \"{option}\"")));
         }
     }
-    with_state_mut(interp, |rt| {
-        if let Some(tv) = rt.treeviews.get_mut(path) {
-            tv.column_options
-                .entry(name.clone())
-                .or_default()
-                .extend(pairs);
-            rt.bump();
-        }
+    map_get_mut!(interp, rt, treeviews, path, |tv| {
+        tv.column_options
+            .entry(name.clone())
+            .or_default()
+            .extend(pairs);
+        rt.bump();
     });
     Ok(Value::empty())
 }
@@ -10955,6 +9721,27 @@ fn treeview_column_command(interp: &mut Interp, path: &str, rest: &[Value]) -> R
 enum TreeSlot {
     Text,
     Index(usize),
+}
+
+impl TreeSlot {
+    fn write(self, item: &mut TreeItem, value: String) {
+        match self {
+            Self::Text => item.text = value,
+            Self::Index(at) => {
+                while item.values.len() <= at {
+                    item.values.push(String::new());
+                }
+                item.values[at] = value;
+            }
+        }
+    }
+
+    fn read(self, item: &TreeItem) -> String {
+        match self {
+            Self::Text => item.text.clone(),
+            Self::Index(at) => item.values.get(at).cloned().unwrap_or_default(),
+        }
+    }
 }
 
 fn treeview_value_slot(column: &str) -> TreeSlot {
@@ -10975,13 +9762,7 @@ fn treeview_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
     }
     match rest[0].as_str() {
         "configure" => {
-            if rest.len() < 2 {
-                return Err(wrong(
-                    "tag configure",
-                    "tagName ?-option? ?value ...?",
-                    rest.len() + 2,
-                ));
-            }
+            need_min(rest, 2, 2, "tag configure", "tagName ?-option? ?value ...?")?;
             let name = rest[1].as_str().to_string();
             if rest.len() == 2 {
                 let options = with_state(interp, |rt| {
@@ -10992,48 +9773,35 @@ fn treeview_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
-                return Ok(list_value(
-                    options
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
+                return Ok(option_pairs(&options));
             }
             if rest.len() == 3 {
                 let option = rest[2].as_str();
-                let value = with_state(interp, |rt| {
+                let value = read_state_or(interp, |rt| {
                     rt.treeviews
                         .get(path)
                         .and_then(|tv| tv.tags.get(&name))
                         .and_then(|tag| tag.get(option))
                         .cloned()
-                })
-                .flatten()
-                .unwrap_or_default();
+                });
                 return Ok(Value::from_str(&value));
             }
             let options = parse_pairs(rest, 2, "tag configure")?;
-            with_state_mut(interp, |rt| {
-                if let Some(tv) = rt.treeviews.get_mut(path) {
-                    tv.tags.entry(name.clone()).or_default().extend(options);
-                    rt.bump();
-                }
+            map_get_mut!(interp, rt, treeviews, path, |tv| {
+                tv.tags.entry(name.clone()).or_default().extend(options);
+                rt.bump();
             });
             Ok(Value::empty())
         }
         "cget" => {
-            if rest.len() != 3 {
-                return Err(wrong("tag cget", "tagName -option", rest.len() + 2));
-            }
-            let value = with_state(interp, |rt| {
+            need_eq(rest, 3, 2, "tag cget", "tagName -option")?;
+            let value = read_state_or(interp, |rt| {
                 rt.treeviews
                     .get(path)
                     .and_then(|tv| tv.tags.get(rest[1].as_str()))
                     .and_then(|tag| tag.get(rest[2].as_str()))
                     .cloned()
-            })
-            .flatten()
-            .unwrap_or_default();
+            });
             Ok(Value::from_str(&value))
         }
         "names" => {
@@ -11047,9 +9815,7 @@ fn treeview_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
             Ok(list_value(names))
         }
         "has" => {
-            if rest.len() < 2 || rest.len() > 3 {
-                return Err(wrong("tag has", "tagName ?item?", rest.len() + 2));
-            }
+            need_range(rest, 2, 3, 2, "tag has", "tagName ?item?")?;
             let name = rest[1].as_str();
             let found = with_state(interp, |rt| {
                 let Some(tv) = rt.treeviews.get(path) else {
@@ -11068,13 +9834,11 @@ fn treeview_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
             Ok(Value::from_bool(found))
         }
         "delete" => {
-            with_state_mut(interp, |rt| {
-                if let Some(tv) = rt.treeviews.get_mut(path) {
-                    for value in &rest[1..] {
-                        tv.tags.remove(value.as_str());
-                    }
-                    rt.bump();
+            map_get_mut!(interp, rt, treeviews, path, |tv| {
+                for value in &rest[1..] {
+                    tv.tags.remove(value.as_str());
                 }
+                rt.bump();
             });
             Ok(Value::empty())
         }
@@ -11085,27 +9849,25 @@ fn treeview_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
 }
 
 fn treeview_delete(interp: &mut Interp, path: &str, id: &str) -> Result<()> {
-    with_state_mut(interp, |rt| {
-        if let Some(tv) = rt.treeviews.get_mut(path) {
-            let mut doomed = BTreeSet::new();
-            let mut stack = vec![id.to_string()];
-            while let Some(current) = stack.pop() {
-                if doomed.insert(current.clone()) {
-                    stack.extend(
-                        tv.items
-                            .iter()
-                            .filter(|i| i.parent.as_deref() == Some(current.as_str()))
-                            .map(|i| i.id.clone()),
-                    );
-                }
+    map_get_mut!(interp, rt, treeviews, path, |tv| {
+        let mut doomed = BTreeSet::new();
+        let mut stack = vec![id.to_string()];
+        while let Some(current) = stack.pop() {
+            if doomed.insert(current.clone()) {
+                stack.extend(
+                    tv.items
+                        .iter()
+                        .filter(|i| i.parent.as_deref() == Some(current.as_str()))
+                        .map(|i| i.id.clone()),
+                );
             }
-            tv.items.retain(|i| !doomed.contains(&i.id));
-            tv.selected.retain(|i| !doomed.contains(i));
-            if tv.focus.as_ref().is_some_and(|f| doomed.contains(f)) {
-                tv.focus = None;
-            }
-            rt.bump();
         }
+        tv.items.retain(|i| !doomed.contains(&i.id));
+        tv.selected.retain(|i| !doomed.contains(i));
+        if tv.focus.as_ref().is_some_and(|f| doomed.contains(f)) {
+            tv.focus = None;
+        }
+        rt.bump();
     });
     Ok(())
 }
@@ -11121,13 +9883,11 @@ fn treeview_item(interp: &mut Interp, path: &str, id: &str, rest: &[Value]) -> R
         return Err(generic(format!("item \"{id}\" doesn't exist")));
     }
     if rest.is_empty() {
-        let item = with_state(interp, |rt| {
+        let item = read_state_or(interp, |rt| {
             rt.treeviews
                 .get(path)
                 .and_then(|tv| tv.items.iter().find(|i| i.id == id).cloned())
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         let values = Value::from_list(
             &item
                 .values
@@ -11149,12 +9909,11 @@ fn treeview_item(interp: &mut Interp, path: &str, id: &str, rest: &[Value]) -> R
         ]));
     }
     if rest.len() == 1 && rest[0].as_str().starts_with('-') {
-        let item = with_state(interp, |rt| {
+        let item = read_state(interp, |rt| {
             rt.treeviews
                 .get(path)
                 .and_then(|tv| tv.items.iter().find(|i| i.id == id).cloned())
-        })
-        .flatten();
+        });
         let Some(item) = item else {
             return Ok(Value::empty());
         };
@@ -11167,7 +9926,7 @@ fn treeview_item(interp: &mut Interp, path: &str, id: &str, rest: &[Value]) -> R
         });
     }
     let options = parse_pairs(rest, 0, "treeview item")?;
-    with_state_mut(interp, |rt| {
+    window_mut(interp, path, |rt| {
         if let Some(tv) = rt.treeviews.get_mut(path) {
             if let Some(item) = tv.items.iter_mut().find(|i| i.id == id) {
                 for (k, v) in options {
@@ -11191,15 +9950,14 @@ fn treeview_item(interp: &mut Interp, path: &str, id: &str, rest: &[Value]) -> R
             }
         }
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(path))??;
+    })?;
     Ok(Value::empty())
 }
 
 /// Snapshot of a Treeview for the renderer.
 pub fn treeview_snapshot(path: &str) -> Option<TreeViewState> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.treeviews.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.treeviews.get(path).cloned())
 }
 
 /// Select one Treeview row from the renderer.
@@ -11210,12 +9968,10 @@ pub fn treeview_select(path: &str, id: &str) {
     dispatch_click(path, &ctx);
     let interp = unsafe { &mut *ptr };
     set_tk_focus(interp, Some(path.to_string()));
-    with_state_mut(interp, |rt| {
-        if let Some(tv) = rt.treeviews.get_mut(path) {
-            tv.selected = std::iter::once(id.to_string()).collect();
-            tv.focus = Some(id.to_string());
-            rt.bump();
-        }
+    map_get_mut!(interp, rt, treeviews, path, |tv| {
+        tv.selected = std::iter::once(id.to_string()).collect();
+        tv.focus = Some(id.to_string());
+        rt.bump();
     });
     fire_virtual(path, "TreeviewSelect");
 }
@@ -11228,19 +9984,16 @@ pub fn treeview_toggle(path: &str, id: &str) {
     dispatch_click(path, &ctx);
     let interp = unsafe { &mut *ptr };
     set_tk_focus(interp, Some(path.to_string()));
-    let opened = with_state(interp, |rt| {
+    let opened = read_state(interp, |rt| {
         rt.treeviews
             .get(path)
             .and_then(|tv| tv.items.iter().find(|item| item.id == id))
             .map(|item| !item.open)
-    })
-    .flatten();
-    with_state_mut(interp, |rt| {
-        if let Some(tv) = rt.treeviews.get_mut(path) {
-            if let Some(item) = tv.items.iter_mut().find(|i| i.id == id) {
-                item.open = !item.open;
-                rt.bump();
-            }
+    });
+    map_get_mut!(interp, rt, treeviews, path, |tv| {
+        if let Some(item) = tv.items.iter_mut().find(|i| i.id == id) {
+            item.open = !item.open;
+            rt.bump();
         }
     });
     if let Some(opened) = opened {
@@ -11285,7 +10038,7 @@ fn notebook_add(
         .collect::<Vec<_>>();
     let page = page.to_string();
     let notebook = notebook.to_string();
-    with_state_mut(interp, |rt| {
+    window_mut(interp, &notebook, |rt| {
         if !options.is_empty() {
             rt.tree.configure(&page, options).map_err(tk_error)?;
         }
@@ -11302,21 +10055,19 @@ fn notebook_add(
         }
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(&notebook))??;
+    })?;
     Ok(Value::empty())
 }
 
 fn notebook_forget(interp: &mut Interp, notebook: &str, page: &str) -> Result<()> {
-    let index = with_state(interp, |rt| {
+    let index = read_state(interp, |rt| {
         rt.tree
             .children(notebook)
             .ok()
             .and_then(|pages| pages.iter().position(|p| p == page))
     })
-    .flatten()
     .ok_or_else(|| generic(format!("page \"{page}\" is not in {notebook}")))?;
-    with_state_mut(interp, |rt| {
+    window_mut(interp, notebook, |rt| {
         rt.tree.detach(notebook, page).map_err(tk_error)?;
         let len = rt.tree.children(notebook).map(|c| c.len()).unwrap_or(0);
         let selected = rt.notebook_selected.get(notebook).copied().unwrap_or(0);
@@ -11330,8 +10081,7 @@ fn notebook_forget(interp: &mut Interp, notebook: &str, page: &str) -> Result<()
         rt.notebook_selected.insert(notebook.to_string(), next);
         rt.bump();
         Ok::<(), Error>(())
-    })
-    .ok_or_else(|| bad_window(notebook))??;
+    })?;
     Ok(())
 }
 
@@ -11382,7 +10132,7 @@ pub fn combobox_values(path: &str) -> Vec<String> {
 /// The combobox whose list is open.
 pub fn open_combobox() -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.open_combobox.clone()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.open_combobox.clone())
 }
 
 /// Open/close a combobox's value list.
@@ -11431,9 +10181,7 @@ pub fn progressbar_value(path: &str) -> (f64, f64) {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .unwrap_or(0.0)
     } else {
-        with_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
-            .flatten()
-            .unwrap_or(0.0)
+        read_state(interp, |rt| rt.tree.get(path).map(|n| n.value)).unwrap_or(0.0)
     };
     (value, max)
 }
@@ -11445,12 +10193,7 @@ fn progressbar_step(interp: &mut Interp, path: &str, amount: f64) -> Result<()> 
         next = 0.0;
     }
     let var = qual_var_opt(interp, path, "-variable");
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.value = next;
-            rt.bump();
-        }
-    });
+    update_node_bump(interp, path, |n| n.value = next);
     if let Some(var) = var {
         set_var(&var, &format_number(next))?;
     }
@@ -11474,11 +10217,7 @@ fn scale_set_value(interp: &mut Interp, path: &str, value: f64) -> Result<Value>
         v = v.clamp(lo, hi);
     }
     let var = qual_var_opt(interp, path, "-variable");
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.value = v;
-        }
-    });
+    update_node(interp, path, |n| n.value = v);
     if let Some(var) = var {
         set_var(&var, &format_number(v))?;
     }
@@ -11550,9 +10289,7 @@ pub fn scale_value(path: &str) -> f64 {
             return v;
         }
     }
-    with_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
-        .flatten()
-        .unwrap_or(0.0)
+    read_state(interp, |rt| rt.tree.get(path).map(|n| n.value)).unwrap_or(0.0)
 }
 
 /// Whether a Checkbutton/Radiobutton shows as selected.
@@ -11561,7 +10298,7 @@ pub fn is_checked(path: &str) -> bool {
         return false;
     };
     let interp = unsafe { &*ptr };
-    let kind = with_state(interp, |rt| rt.tree.get(path).map(|n| n.kind)).flatten();
+    let kind = read_state(interp, |rt| rt.tree.get(path).map(|n| n.kind));
     match kind {
         Some(WidgetKind::Checkbutton) => {
             if let Some(var) = qual_var_opt(interp, path, "-variable") {
@@ -11577,9 +10314,7 @@ pub fn is_checked(path: &str) -> bool {
         }
         _ => {}
     }
-    with_state(interp, |rt| rt.tree.get(path).map(|n| n.checked))
-        .flatten()
-        .unwrap_or(false)
+    read_state(interp, |rt| rt.tree.get(path).map(|n| n.checked)).unwrap_or(false)
 }
 
 /// The lines of a Text widget.
@@ -11587,11 +10322,9 @@ pub fn text_value(path: &str) -> String {
     let Some(ptr) = active_interp() else {
         return String::new();
     };
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state_or(unsafe { &*ptr }, |rt| {
         rt.tree.get(path).map(|n| n.content.clone())
     })
-    .flatten()
-    .unwrap_or_default()
 }
 
 /// The items of a Listbox and the selected indices.
@@ -11599,13 +10332,11 @@ pub fn list_items(path: &str) -> (Vec<String>, BTreeSet<usize>) {
     let Some(ptr) = active_interp() else {
         return (Vec::new(), BTreeSet::new());
     };
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state_or(unsafe { &*ptr }, |rt| {
         rt.tree
             .get(path)
             .map(|n| (n.items.clone(), n.selected.clone()))
     })
-    .flatten()
-    .unwrap_or_default()
 }
 
 /// A Listbox row was pressed: select it (`-selectmode browse`).
@@ -11616,12 +10347,9 @@ pub fn listbox_select(path: &str, index: usize) {
     dispatch_click(path, &ctx);
     let interp = unsafe { &mut *ptr };
     set_tk_focus(interp, Some(path.to_string()));
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.selected.clear();
-            n.selected.insert(index);
-            rt.bump();
-        }
+    update_node_bump(interp, path, |n| {
+        n.selected.clear();
+        n.selected.insert(index);
     });
     fire_virtual(path, "ListboxSelect");
 }
@@ -11630,9 +10358,9 @@ pub fn listbox_select(path: &str, index: usize) {
 pub fn focused_nav_key(key: &str) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    let focus = with_state(interp, |rt| rt.focus.clone()).flatten();
+    let focus = read_state(interp, |rt| rt.focus.clone());
     let Some(path) = focus else { return };
-    let kind = with_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind)).flatten();
+    let kind = read_state(interp, |rt| rt.tree.get(&path).map(|n| n.kind));
     if !matches!(kind, Some(WidgetKind::Listbox) | Some(WidgetKind::Treeview)) {
         return;
     }
@@ -11642,10 +10370,9 @@ pub fn focused_nav_key(key: &str) {
     // Tk's listbox/treeview class bindings move the selection; a user
     // binding on the same class sequence replaces that default.
     let event = event_from("<KeyPress>", &ctx);
-    let class = with_state(interp, |rt| {
+    let class = read_state(interp, |rt| {
         rt.tree.get(&path).map(|n| n.widget_class().to_string())
     })
-    .flatten()
     .unwrap_or_else(|| "Widget".to_string());
     let overridden = tag_binding_map(interp, &class).iter().any(|(sequence, _)| {
         let pattern = parse_sequence(sequence);
@@ -11665,7 +10392,7 @@ fn listbox_nav(path: &str, key: &str) {
     let (len, selected, rows) = {
         let Some(ptr) = active_interp() else { return };
         let interp = unsafe { &*ptr };
-        let Some(node) = with_state(interp, |rt| rt.tree.get(path).cloned()).flatten() else {
+        let Some(node) = read_state(interp, |rt| rt.tree.get(path).cloned()) else {
             return;
         };
         (
@@ -11691,12 +10418,9 @@ fn listbox_nav(path: &str, key: &str) {
     .clamp(0, last) as usize;
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.selected.clear();
-            n.selected.insert(target);
-            rt.bump();
-        }
+    update_node_bump(interp, path, |n| {
+        n.selected.clear();
+        n.selected.insert(target);
     });
     scroll_to_row(interp, path, target, len);
     fire_virtual(path, "ListboxSelect");
@@ -11706,7 +10430,7 @@ fn treeview_nav(path: &str, key: &str) {
     let (ids, selected, rows) = {
         let Some(ptr) = active_interp() else { return };
         let interp = unsafe { &*ptr };
-        let Some(tv) = with_state(interp, |rt| rt.treeviews.get(path).cloned()).flatten() else {
+        let Some(tv) = read_state(interp, |rt| rt.treeviews.get(path).cloned()) else {
             return;
         };
         let ids = treeview_visible_ids(&tv);
@@ -11733,15 +10457,30 @@ fn treeview_nav(path: &str, key: &str) {
     .clamp(0, last) as usize;
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    with_state_mut(interp, |rt| {
-        if let Some(tv) = rt.treeviews.get_mut(path) {
-            tv.selected = std::iter::once(ids[target].clone()).collect();
-            tv.focus = Some(ids[target].clone());
-            rt.bump();
-        }
+    map_get_mut!(interp, rt, treeviews, path, |tv| {
+        tv.selected = std::iter::once(ids[target].clone()).collect();
+        tv.focus = Some(ids[target].clone());
+        rt.bump();
     });
     scroll_to_row(interp, path, target, ids.len());
     fire_virtual(path, "TreeviewSelect");
+}
+
+/// Tree rows whose parent chain is visible (open, not hidden), in item
+/// order (the `identify`/`bbox` view, matching Tk's row layout).
+fn treeview_visible_items(tv: &TreeViewState) -> Vec<&TreeItem> {
+    tv.items
+        .iter()
+        .filter(|item| {
+            !item.hidden
+                && (item.parent.is_none()
+                    || tv
+                        .items
+                        .iter()
+                        .find(|parent| Some(&parent.id) == item.parent.as_ref())
+                        .is_some_and(|parent| parent.open && !parent.hidden))
+        })
+        .collect()
 }
 
 fn treeview_visible_ids(tv: &TreeViewState) -> Vec<String> {
@@ -11778,12 +10517,11 @@ pub fn window_withdrawn() -> bool {
 /// The `wm protocol . WM_DELETE_WINDOW` script, if the app set one.
 pub fn window_close_command() -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         rt.protocols
             .get(&(".".to_string(), "WM_DELETE_WINDOW".to_string()))
             .cloned()
     })
-    .flatten()
     .filter(|s| !s.is_empty())
 }
 
@@ -11899,12 +10637,11 @@ pub fn move_window(path: &str, x: f64, y: f64) {
 /// protocol, else destroy it.
 pub fn close_window(path: &str) {
     let script = active_interp().and_then(|ptr| {
-        with_state(unsafe { &*ptr }, |rt| {
+        read_state(unsafe { &*ptr }, |rt| {
             rt.protocols
                 .get(&(path.to_string(), "WM_DELETE_WINDOW".to_string()))
                 .cloned()
         })
-        .flatten()
         .filter(|script| !script.is_empty())
     });
     let script =
@@ -11915,15 +10652,6 @@ pub fn close_window(path: &str) {
 // ---------------------------------------------------------------------------
 // Entry / Text / Listbox editing
 // ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn char_slice(content: &str, start: usize, end: usize) -> String {
-    content
-        .chars()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect()
-}
 
 fn replace_chars(content: &str, start: usize, end: usize, text: &str) -> String {
     let before: String = content.chars().take(start).collect();
@@ -11966,12 +10694,9 @@ fn entry_index(spec: &str, content: &str, cursor: usize) -> Result<usize> {
 
 fn update_entry(interp: &mut Interp, path: &str, content: String, cursor: usize) -> Result<()> {
     let var = qual_var_opt(interp, path, "-textvariable");
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.content = content.clone();
-            n.cursor = cursor;
-            rt.bump();
-        }
+    update_node_bump(interp, path, |n| {
+        n.content = content.clone();
+        n.cursor = cursor;
     });
     if let Some(var) = var {
         set_var(&var, &content)?;
@@ -12102,9 +10827,7 @@ fn entry_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Va
     }
     match rest[0].as_str() {
         "range" => {
-            if rest.len() < 3 || rest.len() > 4 {
-                return Err(wrong("selection range", "start ?end?", rest.len() + 2));
-            }
+            need_range(rest, 3, 4, 2, "selection range", "start ?end?")?;
             let (content, cursor) = entry_state(interp, path);
             let start = entry_index(rest[1].as_str(), &content, cursor)?;
             let end = match rest.get(2) {
@@ -12112,21 +10835,11 @@ fn entry_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Va
                 None => start,
             };
             let (a, b) = (start.min(end), start.max(end));
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(path) {
-                    n.selection = (a, b);
-                    rt.bump();
-                }
-            });
+            update_node_bump(interp, path, |n| n.selection = (a, b));
             Ok(Value::empty())
         }
         "clear" => {
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(path) {
-                    n.selection = (0, 0);
-                    rt.bump();
-                }
-            });
+            update_node_bump(interp, path, |n| n.selection = (0, 0));
             Ok(Value::empty())
         }
         "present" => {
@@ -12139,15 +10852,11 @@ fn entry_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Va
             Ok(Value::from_bool(present))
         }
         "from" => {
-            let i = with_state(interp, |rt| rt.tree.get(path).map(|n| n.selection.0))
-                .flatten()
-                .unwrap_or(0);
+            let i = read_state(interp, |rt| rt.tree.get(path).map(|n| n.selection.0)).unwrap_or(0);
             Ok(Value::from_int(i as i64))
         }
         "to" => {
-            let i = with_state(interp, |rt| rt.tree.get(path).map(|n| n.selection.1))
-                .flatten()
-                .unwrap_or(0);
+            let i = read_state(interp, |rt| rt.tree.get(path).map(|n| n.selection.1)).unwrap_or(0);
             Ok(Value::from_int(i as i64))
         }
         other => Err(generic(format!(
@@ -12410,20 +11119,7 @@ fn adjust_text_marks(old: &str, new: &str, marks: Option<&mut BTreeMap<String, T
     let Some(marks) = marks else { return };
     let old_chars = old.chars().collect::<Vec<_>>();
     let new_chars = new.chars().collect::<Vec<_>>();
-    let mut prefix = 0;
-    while prefix < old_chars.len()
-        && prefix < new_chars.len()
-        && old_chars[prefix] == new_chars[prefix]
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < old_chars.len().saturating_sub(prefix)
-        && suffix < new_chars.len().saturating_sub(prefix)
-        && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
+    let (prefix, suffix) = diff_bounds(&old_chars, &new_chars);
     let old_rest = old_chars.len() - prefix - suffix;
     let new_rest = new_chars.len() - prefix - suffix;
     match new_rest.cmp(&old_rest) {
@@ -12463,9 +11159,7 @@ fn normalize_ranges(ranges: &mut Vec<(usize, usize)>) {
 }
 
 fn text_marks(interp: &Interp, path: &str) -> BTreeMap<String, TextMark> {
-    with_state(interp, |rt| rt.text_marks.get(path).cloned())
-        .flatten()
-        .unwrap_or_default()
+    read_state_or(interp, |rt| rt.text_marks.get(path).cloned())
 }
 
 fn char_to_linecol(content: &str, index: usize) -> String {
@@ -12523,7 +11217,7 @@ fn canvas_coords(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Valu
     }
     let target = rest[0].as_str();
     if rest.len() == 1 {
-        let coords = with_state(interp, |rt| {
+        let coords = read_state_or(interp, |rt| {
             rt.canvases
                 .get(path)
                 .and_then(|canvas| {
@@ -12538,24 +11232,20 @@ fn canvas_coords(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Valu
                         .map(|v| format_number(*v))
                         .collect::<Vec<_>>()
                 })
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         return Ok(list_value(coords));
     }
     let coords = rest[1..]
         .iter()
         .map(|v| parse_f64_str(v.as_str(), "coordinate"))
         .collect::<Result<Vec<_>>>()?;
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            for item in canvas.items.iter_mut() {
-                if canvas_item_matches(item, target) {
-                    item.coords = coords.clone();
-                }
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        for item in canvas.items.iter_mut() {
+            if canvas_item_matches(item, target) {
+                item.coords = coords.clone();
             }
-            rt.bump();
         }
+        rt.bump();
     });
     Ok(Value::empty())
 }
@@ -12570,7 +11260,7 @@ fn canvas_itemconfigure(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
     }
     let target = rest[0].as_str();
     if rest.len() == 2 {
-        let value = with_state(interp, |rt| {
+        let value = read_state_or(interp, |rt| {
             rt.canvases.get(path).and_then(|canvas| {
                 canvas
                     .items
@@ -12578,21 +11268,17 @@ fn canvas_itemconfigure(interp: &mut Interp, path: &str, rest: &[Value]) -> Resu
                     .find(|item| canvas_item_matches(item, target))
                     .and_then(|item| item.options.get(rest[1].as_str()).cloned())
             })
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         return Ok(Value::from_str(&value));
     }
     let options = parse_pairs(rest, 1, "itemconfigure")?;
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            for item in canvas.items.iter_mut() {
-                if canvas_item_matches(item, target) {
-                    item.options.extend(options.clone());
-                }
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        for item in canvas.items.iter_mut() {
+            if canvas_item_matches(item, target) {
+                item.options.extend(options.clone());
             }
-            rt.bump();
         }
+        rt.bump();
     });
     Ok(Value::empty())
 }
@@ -12615,31 +11301,29 @@ fn canvas_move(interp: &mut Interp, path: &str, rest: &[Value], scale: bool) -> 
         .iter()
         .map(|v| parse_f64_str(v.as_str(), "number"))
         .collect::<Result<Vec<_>>>()?;
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            for item in canvas.items.iter_mut() {
-                if !canvas_item_matches(item, target) {
-                    continue;
-                }
-                if scale {
-                    let (xo, yo, xs, ys) = (numbers[0], numbers[1], numbers[2], numbers[3]);
-                    for pair in item.coords.chunks_mut(2) {
-                        pair[0] = xo + (pair[0] - xo) * xs;
-                        if pair.len() == 2 {
-                            pair[1] = yo + (pair[1] - yo) * ys;
-                        }
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        for item in canvas.items.iter_mut() {
+            if !canvas_item_matches(item, target) {
+                continue;
+            }
+            if scale {
+                let (xo, yo, xs, ys) = (numbers[0], numbers[1], numbers[2], numbers[3]);
+                for pair in item.coords.chunks_mut(2) {
+                    pair[0] = xo + (pair[0] - xo) * xs;
+                    if pair.len() == 2 {
+                        pair[1] = yo + (pair[1] - yo) * ys;
                     }
-                } else {
-                    for pair in item.coords.chunks_mut(2) {
-                        pair[0] += numbers[0];
-                        if pair.len() == 2 {
-                            pair[1] += numbers[1];
-                        }
+                }
+            } else {
+                for pair in item.coords.chunks_mut(2) {
+                    pair[0] += numbers[0];
+                    if pair.len() == 2 {
+                        pair[1] += numbers[1];
                     }
                 }
             }
-            rt.bump();
         }
+        rt.bump();
     });
     Ok(Value::empty())
 }
@@ -12653,29 +11337,27 @@ fn canvas_raise(interp: &mut Interp, path: &str, rest: &[Value], raise: bool) ->
         ));
     }
     let target = rest[0].as_str();
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            let mut selected = Vec::new();
-            let mut rest_items = Vec::new();
-            for item in canvas.items.drain(..) {
-                if canvas_item_matches(&item, target) {
-                    selected.push(item);
-                } else {
-                    rest_items.push(item);
-                }
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        let mut selected = Vec::new();
+        let mut rest_items = Vec::new();
+        for item in canvas.items.drain(..) {
+            if canvas_item_matches(&item, target) {
+                selected.push(item);
+            } else {
+                rest_items.push(item);
             }
-            if selected.is_empty() {
+        }
+        if selected.is_empty() {
+            canvas.items = rest_items;
+        } else {
+            if raise {
+                rest_items.extend(selected);
                 canvas.items = rest_items;
             } else {
-                if raise {
-                    rest_items.extend(selected);
-                    canvas.items = rest_items;
-                } else {
-                    selected.extend(rest_items);
-                    canvas.items = selected;
-                }
-                rt.bump();
+                selected.extend(rest_items);
+                canvas.items = selected;
             }
+            rt.bump();
         }
     });
     Ok(Value::empty())
@@ -12690,31 +11372,27 @@ fn canvas_bind(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
         ));
     }
     let target = rest[0].as_str();
-    let exists = with_state(interp, |rt| rt.canvases.contains_key(path)).unwrap_or(false);
+    let exists = state_bool(interp, |rt| rt.canvases.contains_key(path));
     if !exists {
         return Err(bad_window(path));
     }
     if rest.len() == 1 {
-        let sequences = with_state(interp, |rt| {
+        let sequences = read_state_or(interp, |rt| {
             rt.canvases
                 .get(path)
                 .and_then(|canvas| canvas.bindings.get(target))
                 .map(|map| map.keys().cloned().collect::<Vec<_>>())
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         return Ok(list_value(sequences));
     }
     let sequence = normalize_sequence(rest[1].as_str());
-    let current = with_state(interp, |rt| {
+    let current = read_state_or(interp, |rt| {
         rt.canvases
             .get(path)
             .and_then(|canvas| canvas.bindings.get(target))
             .and_then(|map| map.get(&sequence))
             .cloned()
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     if rest.len() == 2 {
         return Ok(Value::from_str(&current));
     }
@@ -12726,16 +11404,14 @@ fn canvas_bind(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
         Some(more) => more.to_string(),
         None => script.to_string(),
     };
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            let map = canvas.bindings.entry(target.to_string()).or_default();
-            if script.is_empty() {
-                map.remove(&sequence);
-            } else {
-                map.insert(sequence.clone(), script.clone());
-            }
-            rt.bump();
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        let map = canvas.bindings.entry(target.to_string()).or_default();
+        if script.is_empty() {
+            map.remove(&sequence);
+        } else {
+            map.insert(sequence.clone(), script.clone());
         }
+        rt.bump();
     });
     Ok(Value::empty())
 }
@@ -12765,7 +11441,7 @@ fn canvas_view(interp: &mut Interp, path: &str, rest: &[Value], horizontal: bool
     let total = total.max(1.0);
     let viewport = viewport.max(1.0);
     let max_first = (1.0 - viewport / total).max(0.0);
-    let fraction = with_state(interp, |rt| {
+    let fraction = read_state(interp, |rt| {
         rt.canvases.get(path).map(|canvas| {
             if horizontal {
                 canvas.xview
@@ -12774,7 +11450,6 @@ fn canvas_view(interp: &mut Interp, path: &str, rest: &[Value], horizontal: bool
             }
         })
     })
-    .flatten()
     .unwrap_or(0.0)
     .clamp(0.0, max_first);
     if rest.is_empty() {
@@ -12809,15 +11484,13 @@ fn canvas_view(interp: &mut Interp, path: &str, rest: &[Value], horizontal: bool
 }
 
 fn set_canvas_view(interp: &mut Interp, path: &str, horizontal: bool, fraction: f64) {
-    with_state_mut(interp, |rt| {
-        if let Some(canvas) = rt.canvases.get_mut(path) {
-            if horizontal {
-                canvas.xview = fraction;
-            } else {
-                canvas.yview = fraction;
-            }
-            rt.bump();
+    map_get_mut!(interp, rt, canvases, path, |canvas| {
+        if horizontal {
+            canvas.xview = fraction;
+        } else {
+            canvas.yview = fraction;
         }
+        rt.bump();
     });
 }
 
@@ -12934,13 +11607,11 @@ fn bbox_distance(bbox: (f64, f64, f64, f64), x: f64, y: f64) -> f64 {
 }
 
 fn canvas_find(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let (items, images) = with_state(interp, |rt| {
+    let (items, images) = read_state_or(interp, |rt| {
         rt.canvases
             .get(path)
             .map(|canvas| (canvas.items.clone(), rt.images.clone()))
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     let mode = rest.first().map_or("all", |value| value.as_str());
     let mut ids = Vec::new();
     match mode {
@@ -12955,9 +11626,7 @@ fn canvas_find(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
             );
         }
         "closest" => {
-            if rest.len() < 3 {
-                return Err(wrong("find closest", "x y ?halo? ?start?", rest.len() + 2));
-            }
+            need_min(rest, 3, 2, "find closest", "x y ?halo? ?start?")?;
             let x = parse_f64_str(rest[1].as_str(), "coordinate")?;
             let y = parse_f64_str(rest[2].as_str(), "coordinate")?;
             let halo = match rest.get(3) {
@@ -12979,13 +11648,7 @@ fn canvas_find(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
             ids.extend(best.map(|(_, id)| id.to_string()));
         }
         "overlapping" => {
-            if rest.len() < 5 {
-                return Err(wrong(
-                    "find overlapping",
-                    "x1 y1 x2 y2 ?tagOrId ...?",
-                    rest.len() + 2,
-                ));
-            }
+            need_min(rest, 5, 2, "find overlapping", "x1 y1 x2 y2 ?tagOrId ...?")?;
             let mut x1 = parse_f64_str(rest[1].as_str(), "coordinate")?;
             let mut y1 = parse_f64_str(rest[2].as_str(), "coordinate")?;
             let mut x2 = parse_f64_str(rest[3].as_str(), "coordinate")?;
@@ -13015,13 +11678,11 @@ fn canvas_find(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value>
 }
 
 fn canvas_bbox(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    let (items, images) = with_state(interp, |rt| {
+    let (items, images) = read_state_or(interp, |rt| {
         rt.canvases
             .get(path)
             .map(|canvas| (canvas.items.clone(), rt.images.clone()))
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     let targets: Vec<String> = if rest.is_empty() {
         vec!["all".to_string()]
     } else {
@@ -13100,7 +11761,7 @@ fn canvas_item_contains(item: &CanvasItem, x: f64, y: f64) -> bool {
 pub fn canvas_press(path: &str, x: f64, y: f64) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    let (items, bindings) = with_state(interp, |rt| {
+    let (items, bindings) = read_state_or(interp, |rt| {
         rt.canvases.get(path).map(|canvas| {
             (
                 canvas
@@ -13112,9 +11773,7 @@ pub fn canvas_press(path: &str, x: f64, y: f64) {
                 canvas.bindings.clone(),
             )
         })
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     let ctx = EventCtx {
         path: path.to_string(),
         x: x as i64,
@@ -13169,7 +11828,7 @@ pub fn canvas_press(path: &str, x: f64, y: f64) {
 pub fn canvas_motion(path: &str, x: f64, y: f64, pressed_button: Option<u8>) {
     let Some(ptr) = active_interp() else { return };
     let interp = unsafe { &mut *ptr };
-    let (items, bindings) = with_state(interp, |rt| {
+    let (items, bindings) = read_state_or(interp, |rt| {
         rt.canvases.get(path).map(|canvas| {
             (
                 canvas
@@ -13181,9 +11840,7 @@ pub fn canvas_motion(path: &str, x: f64, y: f64, pressed_button: Option<u8>) {
                 canvas.bindings.clone(),
             )
         })
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     let mut ctx = EventCtx::for_path(path);
     ctx.x = x as i64;
     ctx.y = y as i64;
@@ -13218,7 +11875,7 @@ pub fn canvas_motion(path: &str, x: f64, y: f64, pressed_button: Option<u8>) {
 /// A text widget's persisted rich document (ProseMirror JSON), if any.
 pub fn rich_doc(path: &str) -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.rich_docs.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.rich_docs.get(path).cloned())
 }
 
 /// Take the pending `text see` index for the renderer.
@@ -13382,38 +12039,16 @@ fn merged_doc_json(json: &str, new_content: &str) -> Option<String> {
     }
     let old_chars = old_text.chars().collect::<Vec<_>>();
     let new_chars = new_content.chars().collect::<Vec<_>>();
-    let mut prefix = 0;
-    while prefix < old_chars.len()
-        && prefix < new_chars.len()
-        && old_chars[prefix] == new_chars[prefix]
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < old_chars.len().saturating_sub(prefix)
-        && suffix < new_chars.len().saturating_sub(prefix)
-        && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let old_len = old_chars.len();
-    let delta = new_chars.len() as isize - old_len as isize;
+    let (prefix, suffix) = diff_bounds(&old_chars, &new_chars);
     for run in &mut runs {
-        let (start, end) = if run.end <= prefix {
-            (run.start, run.end)
-        } else if run.start >= old_len.saturating_sub(suffix) {
-            (
-                (run.start as isize + delta).max(0) as usize,
-                (run.end as isize + delta).max(0) as usize,
-            )
-        } else {
-            (
-                run.start.min(prefix),
-                ((run.end as isize + delta).max(0) as usize).max(prefix),
-            )
-        };
-        run.start = start.min(new_chars.len());
-        run.end = end.min(new_chars.len());
+        (run.start, run.end) = shift_span(
+            run.start,
+            run.end,
+            old_chars.len(),
+            new_chars.len(),
+            prefix,
+            suffix,
+        );
     }
     let mut paragraphs = Vec::new();
     let mut line_start = 0usize;
@@ -13633,7 +12268,7 @@ pub fn text_tags(path: &str) -> Vec<TextTagView> {
 /// A canvas's items for the renderer.
 pub fn canvas_snapshot(path: &str) -> Option<CanvasState> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| rt.canvases.get(path).cloned()).flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.canvases.get(path).cloned())
 }
 
 /// A `text` tag option's Tk default, reported by `tag cget` when unset.
@@ -13648,78 +12283,77 @@ fn text_tag_default(option: &str) -> &'static str {
     }
 }
 
+fn with_tag_mut(interp: &Interp, path: &str, name: &str, f: impl FnOnce(&mut TextTag)) {
+    with_state_mut(interp, |rt| {
+        let tag = rt
+            .text_tags
+            .entry(path.to_string())
+            .or_default()
+            .entry(name.to_string())
+            .or_default();
+        f(tag);
+        rt.bump();
+    });
+}
+
+fn tag_get<T>(
+    interp: &Interp,
+    path: &str,
+    name: &str,
+    f: impl FnOnce(&TextTag) -> Option<T>,
+) -> Option<T> {
+    read_state(interp, |rt| {
+        rt.text_tags
+            .get(path)
+            .and_then(|tags| tags.get(name))
+            .and_then(f)
+    })
+}
+
 fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
     if rest.is_empty() {
         return Err(wrong("tag", "option ?arg ...?", rest.len() + 2));
     }
     let (content, cursor) = text_state(interp, path);
     let marks = text_marks(interp, path);
+    let span = |rest: &[Value]| -> Result<(usize, usize)> {
+        let start = text_index(rest[2].as_str(), &content, cursor, &marks)?;
+        let end = match rest.get(3) {
+            Some(last) => text_index(last.as_str(), &content, cursor, &marks)?,
+            None => (start + 1).min(content.chars().count()),
+        };
+        Ok((start.min(end), start.max(end)))
+    };
     match rest[0].as_str() {
         "configure" => {
-            if rest.len() < 2 {
-                return Err(wrong("tag configure", "tagName ?-option? ?value ...?", rest.len() + 2));
-            }
+            need_min(rest, 2, 2, "tag configure", "tagName ?-option? ?value ...?")?;
             let name = rest[1].as_str().to_string();
             if rest.len() == 2 {
-                let options = with_state(interp, |rt| {
-                    rt.text_tags
-                        .get(path)
-                        .and_then(|tags| tags.get(&name))
-                        .map(|tag| tag.options.clone())
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-                return Ok(list_value(
-                    options
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
+                let options = tag_get(interp, path, &name, |tag| Some(tag.options.clone()))
+                    .unwrap_or_default();
+                return Ok(option_pairs(&options));
             }
             if rest.len() == 3 {
                 let option = rest[2].as_str();
-                let value = with_state(interp, |rt| {
-                    rt.text_tags
-                        .get(path)
-                        .and_then(|tags| tags.get(&name))
-                        .and_then(|tag| tag.options.get(option))
-                        .cloned()
+                let value = tag_get(interp, path, &name, |tag| {
+                    tag.options.get(option).cloned()
                 })
-                .flatten()
                 .unwrap_or_default();
-                return Ok(Value::from_str(
-                    if value.is_empty() {
-                        text_tag_default(option)
-                    } else {
-                        &value
-                    },
-                ));
+                return Ok(Value::from_str(if value.is_empty() {
+                    text_tag_default(option)
+                } else {
+                    &value
+                }));
             }
             let options = parse_pairs(rest, 2, "tag configure")?;
-            with_state_mut(interp, |rt| {
-                let tag = rt
-                    .text_tags
-                    .entry(path.to_string())
-                    .or_default()
-                    .entry(name.clone())
-                    .or_default();
-                tag.options.extend(options);
-                rt.bump();
-            });
+            with_tag_mut(interp, path, &name, |tag| tag.options.extend(options));
             Ok(Value::empty())
         }
         "cget" => {
-            if rest.len() != 3 {
-                return Err(wrong("tag cget", "tagName -option", rest.len() + 2));
-            }
-            let value = with_state(interp, |rt| {
-                rt.text_tags
-                    .get(path)
-                    .and_then(|tags| tags.get(rest[1].as_str()))
-                    .and_then(|tag| tag.options.get(rest[2].as_str()))
-                    .cloned()
+            need_eq(rest, 3, 2, "tag cget", "tagName -option")?;
+            let value = tag_get(interp, path, rest[1].as_str(), |tag| {
+                tag.options.get(rest[2].as_str()).cloned()
             })
-            .flatten()
             .unwrap_or_default();
             Ok(Value::from_str(if value.is_empty() {
                 text_tag_default(rest[2].as_str())
@@ -13728,46 +12362,20 @@ fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<V
             }))
         }
         "add" => {
-            if rest.len() < 3 || rest.len() > 4 {
-                return Err(wrong("tag add", "tagName index1 ?index2?", rest.len() + 2));
-            }
-            let start = text_index(rest[2].as_str(), &content, cursor, &marks)?;
-            let end = match rest.get(3) {
-                Some(last) => text_index(last.as_str(), &content, cursor, &marks)?,
-                None => (start + 1).min(content.chars().count()),
-            };
-            let (a, b) = (start.min(end), start.max(end));
-            let name = rest[1].as_str().to_string();
-            with_state_mut(interp, |rt| {
-                let tag = rt
-                    .text_tags
-                    .entry(path.to_string())
-                    .or_default()
-                    .entry(name.clone())
-                    .or_default();
+            need_range(rest, 3, 4, 2, "tag add", "tagName index1 ?index2?")?;
+            let (a, b) = span(rest)?;
+            with_tag_mut(interp, path, rest[1].as_str(), |tag| {
                 tag.ranges.push((a, b));
                 normalize_ranges(&mut tag.ranges);
-                rt.bump();
             });
             Ok(Value::empty())
         }
         "remove" => {
-            if rest.len() < 3 || rest.len() > 4 {
-                return Err(wrong("tag remove", "tagName index1 ?index2?", rest.len() + 2));
-            }
-            let start = text_index(rest[2].as_str(), &content, cursor, &marks)?;
-            let end = match rest.get(3) {
-                Some(last) => text_index(last.as_str(), &content, cursor, &marks)?,
-                None => (start + 1).min(content.chars().count()),
-            };
-            let (a, b) = (start.min(end), start.max(end));
+            need_range(rest, 3, 4, 2, "tag remove", "tagName index1 ?index2?")?;
+            let (a, b) = span(rest)?;
             let name = rest[1].as_str().to_string();
             with_state_mut(interp, |rt| {
-                if let Some(tag) = rt
-                    .text_tags
-                    .get_mut(path)
-                    .and_then(|tags| tags.get_mut(&name))
-                {
+                if let Some(tag) = rt.text_tags.get_mut(path).and_then(|tags| tags.get_mut(&name)) {
                     let mut next = Vec::new();
                     for (start, end) in tag.ranges.drain(..) {
                         if end <= a || start >= b {
@@ -13792,34 +12400,22 @@ fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<V
                 Some(value) => Some(text_index(value.as_str(), &content, cursor, &marks)?),
                 None => None,
             };
-            let names = with_state(interp, |rt| {
-                rt.text_tags
-                    .get(path)
-                    .map(|tags| {
-                        tags.iter()
-                            .filter(|(_, tag)| {
-                                index.is_none_or(|i| {
-                                    tag.ranges.iter().any(|(a, b)| i >= *a && i < *b)
-                                })
-                            })
-                            .map(|(name, _)| name.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
+            let names: Vec<String> = read_state_or(interp, |rt| {
+                rt.text_tags.get(path).map(|tags| {
+                    tags.iter()
+                        .filter(|(_, tag)| {
+                            index.is_none_or(|i| tag.ranges.iter().any(|(a, b)| i >= *a && i < *b))
+                        })
+                        .map(|(name, _)| name.clone())
+                        .collect()
+                })
+            });
             Ok(list_value(names))
         }
         "ranges" => {
-            if rest.len() != 2 {
-                return Err(wrong("tag ranges", "tagName", rest.len() + 2));
-            }
-            let ranges = with_state(interp, |rt| {
-                rt.text_tags
-                    .get(path)
-                    .and_then(|tags| tags.get(rest[1].as_str()))
-                    .map(|tag| tag.ranges.clone())
-                    .unwrap_or_default()
+            need_eq(rest, 2, 2, "tag ranges", "tagName")?;
+            let ranges = tag_get(interp, path, rest[1].as_str(), |tag| {
+                Some(tag.ranges.clone())
             })
             .unwrap_or_default();
             let mut out = Vec::new();
@@ -13830,28 +12426,14 @@ fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<V
             Ok(list_value(out))
         }
         "nextrange" | "prevrange" => {
-            if rest.len() < 3 || rest.len() > 4 {
-                return Err(wrong(
-                    if rest[0].as_str() == "nextrange" {
-                        "tag nextrange"
-                    } else {
-                        "tag prevrange"
-                    },
-                    "tagName index1 ?index2?",
-                    rest.len() + 2,
-                ));
-            }
+            need_range(rest, 3, 4, 2, if rest[0].as_str() == "nextrange" { "tag nextrange" } else { "tag prevrange" }, "tagName index1 ?index2?")?;
             let start = text_index(rest[2].as_str(), &content, cursor, &marks)?;
             let limit = match rest.get(3) {
                 Some(value) => Some(text_index(value.as_str(), &content, cursor, &marks)?),
                 None => None,
             };
-            let ranges = with_state(interp, |rt| {
-                rt.text_tags
-                    .get(path)
-                    .and_then(|tags| tags.get(rest[1].as_str()))
-                    .map(|tag| tag.ranges.clone())
-                    .unwrap_or_default()
+            let ranges = tag_get(interp, path, rest[1].as_str(), |tag| {
+                Some(tag.ranges.clone())
             })
             .unwrap_or_default();
             let found = if rest[0].as_str() == "nextrange" {
@@ -13876,63 +12458,40 @@ fn text_tag_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<V
             Ok(list_value(out))
         }
         "bind" => {
-            if rest.len() < 2 || rest.len() > 4 {
-                return Err(wrong(
-                    "tag bind",
-                    "tagName ?sequence? ?script?",
-                    rest.len() + 2,
-                ));
-            }
+            need_range(rest, 2, 4, 2, "tag bind", "tagName ?sequence? ?script?")?;
             let name = rest[1].as_str().to_string();
             if rest.len() == 2 {
-                let sequences = with_state(interp, |rt| {
-                    rt.text_tags
-                        .get(path)
-                        .and_then(|tags| tags.get(&name))
-                        .map(|tag| tag.bindings.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
+                let sequences = tag_get(interp, path, &name, |tag| {
+                    Some(tag.bindings.keys().cloned().collect::<Vec<_>>())
                 })
                 .unwrap_or_default();
                 return Ok(list_value(sequences));
             }
             let sequence = rest[2].as_str().to_string();
             if rest.len() == 3 {
-                let script = with_state(interp, |rt| {
-                    rt.text_tags
-                        .get(path)
-                        .and_then(|tags| tags.get(&name))
-                        .and_then(|tag| tag.bindings.get(&sequence))
-                        .cloned()
+                let script = tag_get(interp, path, &name, |tag| {
+                    tag.bindings.get(&sequence).cloned()
                 })
-                .flatten()
                 .unwrap_or_default();
                 return Ok(Value::from_str(&script));
             }
             let script = rest[3].as_str().to_string();
-            with_state_mut(interp, |rt| {
-                let tag = rt
-                    .text_tags
-                    .entry(path.to_string())
-                    .or_default()
-                    .entry(name.clone())
-                    .or_default();
+            with_tag_mut(interp, path, &name, |tag| {
                 if script.is_empty() {
                     tag.bindings.remove(&sequence);
                 } else {
                     tag.bindings.insert(sequence.clone(), script.clone());
                 }
-                rt.bump();
             });
             Ok(Value::empty())
         }
         "delete" => {
-            with_state_mut(interp, |rt| {
-                if let Some(tags) = rt.text_tags.get_mut(path) {
-                    for value in &rest[1..] {
-                        tags.remove(value.as_str());
-                    }
-                    rt.bump();
+            map_get_mut!(interp, rt, text_tags, path, |tags| {
+                for value in &rest[1..] {
+                    tags.remove(value.as_str());
                 }
+                rt.bump();
+
             });
             Ok(Value::empty())
         }
@@ -14087,9 +12646,7 @@ fn text_insert(
     }
     let new_content = replace_chars(&content, at, at, text);
     let len = text.chars().count();
-    let gravity = with_state(interp, |rt| rt.insert_gravity.get(path).copied())
-        .flatten()
-        .unwrap_or_default();
+    let gravity = read_state_or(interp, |rt| rt.insert_gravity.get(path).copied());
     let cursor = mark_after_insert(cursor_before, at, len, gravity);
     let tags = tag_list.map(str::to_string);
     with_state_mut(interp, |rt| {
@@ -14521,19 +13078,14 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
         gravity: MarkGravity::Right,
     });
     let (mut text, mut tags, mut dump_marks) = (false, false, false);
-    let mut wanted_image = false;
-    let mut wanted_window = false;
+    let (mut wanted_image, mut wanted_window) = (false, false);
     let mut command: Option<String> = None;
     let mut any = false;
     let mut index = 0;
     while index < rest.len() && rest[index].as_str().starts_with('-') {
         any = true;
         match rest[index].as_str() {
-            "-all" => {
-                text = true;
-                tags = true;
-                dump_marks = true;
-            }
+            "-all" => (text, tags, dump_marks) = (true, true, true),
             "-text" => text = true,
             "-tag" => tags = true,
             "-mark" => dump_marks = true,
@@ -14555,11 +13107,7 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
         index += 1;
     }
     if !any {
-        text = true;
-        tags = true;
-        dump_marks = true;
-        wanted_image = true;
-        wanted_window = true;
+        (text, tags, dump_marks, wanted_image, wanted_window) = (true, true, true, true, true);
     }
     if rest.len() < index + 1 || rest.len() > index + 2 {
         return Err(wrong(
@@ -14577,25 +13125,27 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
     let (a, b) = (first.min(last).min(vlen), first.max(last).min(vlen));
     let virtual_text = format!("{content}\n");
     let chars = virtual_text.chars().collect::<Vec<_>>();
-
     let mut entries: Vec<(usize, u8, Vec<String>)> = Vec::new();
-    let tag_ranges = with_state(interp, |rt| {
-        rt.text_tags
-            .get(path)
-            .map(|tags| {
-                tags.iter()
-                    .rev()
-                    .flat_map(|(name, tag)| {
-                        tag.ranges
-                            .iter()
-                            .map(|(start, end)| (name.clone(), *start, *end))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    })
-    .unwrap_or_default();
+    let mut push = |at: usize, rank: u8, kind: &str, value: String, loc: usize| {
+        entries.push((
+            at,
+            rank,
+            vec![kind.to_string(), value, char_to_linecol(&content, loc)],
+        ));
+    };
+    let tag_ranges: Vec<(String, usize, usize)> = read_state_or(interp, |rt| {
+        rt.text_tags.get(path).map(|tags| {
+            tags.iter()
+                .rev()
+                .flat_map(|(name, tag)| {
+                    tag.ranges
+                        .iter()
+                        .map(|(start, end)| (name.clone(), *start, *end))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+    });
     if text {
         let mut cuts = vec![a, b];
         for (_, start, end) in &tag_ranges {
@@ -14606,12 +13156,7 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
                 cuts.push(*end);
             }
         }
-        for mark in marks.values() {
-            if mark.index > a && mark.index < b {
-                cuts.push(mark.index);
-            }
-        }
-        // Tk starts a new text element at each line start too.
+        cuts.extend(marks.values().map(|m| m.index).filter(|i| *i > a && *i < b));
         for (position, ch) in chars.iter().enumerate() {
             let start = position + 1;
             if *ch == '\n' && start > a && start < b {
@@ -14622,130 +13167,49 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
         cuts.dedup();
         for pair in cuts.windows(2) {
             let (start, end) = (pair[0], pair[1]);
-            if start >= end {
-                continue;
+            if start < end {
+                push(start, 3, "text", chars[start..end].iter().collect(), start);
             }
-            let value = chars[start..end].iter().collect::<String>();
-            entries.push((
-                start,
-                3,
-                vec![
-                    "text".to_string(),
-                    value,
-                    format!("{}", char_to_linecol(&content, start)),
-                ],
-            ));
         }
     }
     if tags {
         for (name, start, end) in &tag_ranges {
-            let (start, end) = (*start, *end);
-            if start >= a && start < b {
-                entries.push((
-                    start,
-                    0,
-                    vec![
-                        "tagon".to_string(),
-                        name.clone(),
-                        format!("{}", char_to_linecol(&content, start)),
-                    ],
-                ));
+            if *start >= a && *start < b {
+                push(*start, 0, "tagon", name.clone(), *start);
             }
-            if end > a && end <= b {
-                entries.push((
-                    end,
-                    1,
-                    vec![
-                        "tagoff".to_string(),
-                        name.clone(),
-                        format!("{}", char_to_linecol(&content, end)),
-                    ],
-                ));
+            if *end > a && *end <= b {
+                push(*end, 1, "tagoff", name.clone(), *end);
             }
         }
     }
-    if wanted_image {
-        let images: Vec<(String, String)> = with_state(interp, |rt| {
-            rt.text_images
-                .get(path)
-                .map(|images| {
-                    images
-                        .keys()
-                        .map(|name| (name.clone(), image_mark_name(name)))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-        for (name, mark) in images {
-            let index = marks.get(&mark).map(|m| m.index);
-            let live = index
-                .and_then(|index| chars.get(index))
-                .is_some_and(|c| *c == IMAGE_CHAR);
-            if let Some(index) = index.filter(|_| live) {
-                if index < a || index > b {
-                    continue;
-                }
-                entries.push((
-                    index,
-                    2,
-                    vec!["image".to_string(), name, char_to_linecol(&content, index)],
-                ));
-            }
+    for (kind, wanted) in [
+        (EmbeddedKind::Image, wanted_image),
+        (EmbeddedKind::Window, wanted_window),
+    ] {
+        if !wanted {
+            continue;
         }
-    }
-    if wanted_window {
-        let windows: Vec<(String, String)> = with_state(interp, |rt| {
-            rt.text_windows
-                .get(path)
-                .map(|windows| {
-                    windows
-                        .keys()
-                        .map(|name| (name.clone(), window_mark_name(name)))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-        for (name, mark) in windows {
-            let index = marks.get(&mark).map(|m| m.index);
+        for name in read_state_or(interp, |rt| Some(kind.keys(rt, path))) {
+            let index = marks.get(&kind.mark(&name)).map(|m| m.index);
             let live = index
                 .and_then(|index| chars.get(index))
-                .is_some_and(|c| *c == WINDOW_CHAR);
+                .is_some_and(|c| *c == kind.char());
             if let Some(index) = index.filter(|_| live) {
-                if index < a || index > b {
-                    continue;
+                if index >= a && index <= b {
+                    push(index, 2, kind.noun(), name, index);
                 }
-                entries.push((
-                    index,
-                    2,
-                    vec!["window".to_string(), name, char_to_linecol(&content, index)],
-                ));
             }
         }
     }
     if dump_marks {
         for (name, mark) in &marks {
-            if name.starts_with("\u{0}img:") {
-                continue;
+            if !name.starts_with("\u{0}img:") && mark.index >= a && mark.index <= b {
+                push(mark.index, 2, "mark", name.clone(), mark.index);
             }
-            if mark.index < a || mark.index > b {
-                continue;
-            }
-            entries.push((
-                mark.index,
-                2,
-                vec![
-                    "mark".to_string(),
-                    name.clone(),
-                    format!("{}", char_to_linecol(&content, mark.index)),
-                ],
-            ));
         }
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     if let Some(script) = command {
-        // Tk invokes the script with key, value, index appended per element.
         for entry in &entries {
             let words = &entry.2;
             let script = format!(
@@ -14759,11 +13223,12 @@ fn text_dump(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
         }
         return Ok(Value::empty());
     }
-    let flat = entries
-        .into_iter()
-        .flat_map(|(_, _, words)| words)
-        .collect::<Vec<_>>();
-    Ok(list_value(flat))
+    Ok(list_value(
+        entries
+            .into_iter()
+            .flat_map(|(_, _, words)| words)
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn text_edit_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
@@ -14792,7 +13257,7 @@ fn text_edit_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
                 Ok(Value::empty())
             } else {
                 let modified =
-                    with_state(interp, |rt| rt.text_modified.contains(path)).unwrap_or(false);
+                    state_bool(interp, |rt| rt.text_modified.contains(path));
                 Ok(Value::from_bool(modified))
             }
         }
@@ -14804,10 +13269,9 @@ fn text_edit_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
             Ok(Value::empty())
         }
         "separator" => {
-            with_state_mut(interp, |rt| {
-                if let Some(entry) = rt.text_undo.get_mut(path) {
-                    entry.force_new = true;
-                }
+            map_get_mut!(interp, rt, text_undo, path, |entry| {
+                entry.force_new = true;
+
             });
             Ok(Value::empty())
         }
@@ -14869,212 +13333,128 @@ fn image_mark_name(name: &str) -> String {
 }
 
 const IMAGE_CHAR: char = '\u{FFFC}';
-
-/// `text image create/cget/configure/delete/names`.  Tk models an
-/// embedded image as ONE character (U+FFFC) in the content: we insert
-/// that character (all index arithmetic, undo and deletion then work) and
-/// carry its position in an internal mark.
-fn text_image_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    if rest.is_empty() {
-        return Err(wrong("image", "option ?arg ...?", rest.len() + 2));
-    }
-    let sub = rest[0].as_str().to_string();
-    let content = content_of(interp, path);
-    let images_at = |interp: &Interp, name: &str| -> Option<(usize, BTreeMap<String, String>)> {
-        let mark = image_mark_name(name);
-        let (index, options) = with_state(interp, |rt| {
-            let index = rt
-                .text_marks
-                .get(path)
-                .and_then(|marks| marks.get(&mark))
-                .map(|m| m.index);
-            let options = rt
-                .text_images
-                .get(path)
-                .and_then(|images| images.get(name))
-                .map(|(_, options)| options.clone());
-            Some((index?, options?))
-        })??;
-        // The image lives while its placeholder character does.
-        let chars: Vec<char> = content.chars().collect();
-        chars.get(index).filter(|c| **c == IMAGE_CHAR)?;
-        Some((index, options))
-    };
-    match sub.as_str() {
-        "create" => {
-            let index = text_index(
-                rest.get(1).map(|v| v.as_str()).unwrap_or("end"),
-                &content,
-                0,
-                &text_marks(interp, path),
-            )?;
-            let mut options = BTreeMap::new();
-            let mut i = 2;
-            while i + 1 < rest.len() {
-                options.insert(
-                    rest[i].as_str().to_string(),
-                    rest[i + 1].as_str().to_string(),
-                );
-                i += 2;
-            }
-            let name = with_state_mut(interp, |rt| {
-                let images = rt.text_images.entry(path.to_string()).or_default();
-                let mut serial = images.len() + 1;
-                while images.contains_key(&format!("image{serial}")) {
-                    serial += 1;
-                }
-                let name = format!("image{serial}");
-                let mark = image_mark_name(&name);
-                rt.text_marks.entry(path.to_string()).or_default().insert(
-                    mark,
-                    TextMark {
-                        index,
-                        gravity: MarkGravity::Left,
-                    },
-                );
-                images.insert(name.clone(), (index, options));
-                name
-            })
-            .unwrap_or_default();
-            text_insert(interp, path, index, &IMAGE_CHAR.to_string(), None)?;
-            // `index` may have been clamped to the stored length (inserts
-            // at `end` sit before the implicit newline), and the insert
-            // shifted the mark past the placeholder: pin it back onto the
-            // character it stands for.
-            with_state_mut(interp, |rt| {
-                if let Some(m) = rt
-                    .text_marks
-                    .get_mut(path)
-                    .and_then(|marks| marks.get_mut(&image_mark_name(&name)))
-                {
-                    m.index = index.min(content.chars().count());
-                }
-            });
-            Ok(Value::from_str(&name))
-        }
-        "names" => {
-            let names = with_state(interp, |rt| {
-                rt.text_images
-                    .get(path)
-                    .map(|images| images.keys().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-            let live: Vec<String> = names
-                .into_iter()
-                .filter(|name| images_at(interp, name).is_some())
-                .collect();
-            Ok(list_value(live))
-        }
-        "cget" => {
-            if rest.len() != 3 {
-                return Err(wrong("image cget", "name -option", rest.len() + 2));
-            }
-            let value = images_at(interp, rest[1].as_str())
-                .and_then(|(_, options)| options.get(rest[2].as_str()).cloned())
-                .unwrap_or_default();
-            Ok(Value::from_str(&value))
-        }
-        "configure" => {
-            if rest.len() < 2 {
-                return Err(wrong(
-                    "image configure",
-                    "name ?-option? ?value ...?",
-                    rest.len() + 2,
-                ));
-            }
-            let name = rest[1].as_str().to_string();
-            if rest.len() == 2 {
-                let pairs = images_at(interp, &name)
-                    .map(|(_, options)| options)
-                    .unwrap_or_default();
-                return Ok(list_value(
-                    pairs
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
-            }
-            if rest.len() == 3 {
-                let value = images_at(interp, &name)
-                    .and_then(|(_, options)| options.get(rest[2].as_str()).cloned())
-                    .unwrap_or_default();
-                return Ok(Value::from_str(&value));
-            }
-            for pair in rest[2..].chunks(2) {
-                if let Some(value) = pair.get(1) {
-                    let (option, value) =
-                        (pair[0].as_str().to_string(), value.as_str().to_string());
-                    with_state_mut(interp, |rt| {
-                        if let Some((_, options)) = rt
-                            .text_images
-                            .get_mut(path)
-                            .and_then(|images| images.get_mut(&name))
-                        {
-                            options.insert(option, value);
-                            rt.bump();
-                        }
-                    });
-                }
-            }
-            Ok(Value::empty())
-        }
-        "delete" => {
-            for name in &rest[1..] {
-                let name = name.as_str();
-                if let Some((index, _)) = images_at(interp, name) {
-                    text_delete_range(interp, path, index, index + 1);
-                }
-                with_state_mut(interp, |rt| {
-                    if let Some(images) = rt.text_images.get_mut(path) {
-                        images.remove(name);
-                    }
-                    let mark = image_mark_name(name);
-                    if let Some(marks) = rt.text_marks.get_mut(path) {
-                        marks.remove(&mark);
-                    }
-                    rt.bump();
-                });
-            }
-            Ok(Value::empty())
-        }
-        other => Err(generic(format!(
-            "bad option \"{other}\": must be cget, configure, create, delete, or names"
-        ))),
-    }
-}
-
 const WINDOW_CHAR: char = '\u{FFFA}';
 
 fn window_mark_name(name: &str) -> String {
     format!("\u{0}win:{name}")
 }
 
-/// `text window create/cget/configure/delete/names` — the same
-/// placeholder-character model as embedded images (U+FFFA).
-fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    if rest.is_empty() {
-        return Err(wrong("window", "option ?arg ...?", rest.len() + 2));
+/// The two placeholder-character models `text image` and `text window`
+/// share: each embedded object occupies one character (U+FFFC / U+FFFA)
+/// in the content, carrying its position in an internal mark and its
+/// options in the runtime map.
+#[derive(Clone, Copy)]
+enum EmbeddedKind {
+    Image,
+    Window,
+}
+
+impl EmbeddedKind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Window => "window",
+        }
     }
+
+    fn char(self) -> char {
+        match self {
+            Self::Image => IMAGE_CHAR,
+            Self::Window => WINDOW_CHAR,
+        }
+    }
+
+    fn mark(self, name: &str) -> String {
+        match self {
+            Self::Image => image_mark_name(name),
+            Self::Window => window_mark_name(name),
+        }
+    }
+
+    fn map<'a>(
+        self,
+        rt: &'a TkRuntime,
+        path: &str,
+    ) -> Option<&'a BTreeMap<String, (usize, BTreeMap<String, String>)>> {
+        match self {
+            Self::Image => rt.text_images.get(path),
+            Self::Window => rt.text_windows.get(path),
+        }
+    }
+
+    fn entry<'a>(
+        self,
+        rt: &'a mut TkRuntime,
+        path: &str,
+    ) -> &'a mut BTreeMap<String, (usize, BTreeMap<String, String>)> {
+        match self {
+            Self::Image => rt.text_images.entry(path.to_string()).or_default(),
+            Self::Window => rt.text_windows.entry(path.to_string()).or_default(),
+        }
+    }
+
+    fn get_mut<'a>(
+        self,
+        rt: &'a mut TkRuntime,
+        path: &str,
+        name: &str,
+    ) -> Option<&'a mut (usize, BTreeMap<String, String>)> {
+        match self {
+            Self::Image => rt.text_images.get_mut(path).and_then(|m| m.get_mut(name)),
+            Self::Window => rt.text_windows.get_mut(path).and_then(|m| m.get_mut(name)),
+        }
+    }
+
+    fn remove(self, rt: &mut TkRuntime, path: &str, name: &str) {
+        match self {
+            Self::Image => {
+                if let Some(m) = rt.text_images.get_mut(path) {
+                    m.remove(name);
+                }
+            }
+            Self::Window => {
+                if let Some(m) = rt.text_windows.get_mut(path) {
+                    m.remove(name);
+                }
+            }
+        }
+    }
+
+    fn keys(self, rt: &TkRuntime, path: &str) -> Vec<String> {
+        self.map(rt, path)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// `text image|window create/cget/configure/delete/names`.
+fn text_embedded_command(
+    interp: &mut Interp,
+    path: &str,
+    rest: &[Value],
+    kind: EmbeddedKind,
+) -> Result<Value> {
+    let noun = kind.noun();
+    need_min(rest, 1, 2, noun, "option ?arg ...?")?;
     let sub = rest[0].as_str().to_string();
     let content = content_of(interp, path);
-    let windows_at = |interp: &Interp, name: &str| -> Option<(usize, BTreeMap<String, String>)> {
-        let mark = window_mark_name(name);
+    let embedded_at = |interp: &Interp, name: &str| -> Option<(usize, BTreeMap<String, String>)> {
+        let mark = kind.mark(name);
         let (index, options) = with_state(interp, |rt| {
             let index = rt
                 .text_marks
                 .get(path)
                 .and_then(|marks| marks.get(&mark))
                 .map(|m| m.index);
-            let options = rt
-                .text_windows
-                .get(path)
-                .and_then(|windows| windows.get(name))
+            let options = kind
+                .map(rt, path)
+                .and_then(|m| m.get(name))
                 .map(|(_, options)| options.clone());
             Some((index?, options?))
         })??;
+        // The embedded object lives while its placeholder character does.
         let chars: Vec<char> = content.chars().collect();
-        chars.get(index).filter(|c| **c == WINDOW_CHAR)?;
+        chars.get(index).filter(|c| **c == kind.char())?;
         Some((index, options))
     };
     match sub.as_str() {
@@ -15095,72 +13475,76 @@ fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
                 i += 2;
             }
             let name = with_state_mut(interp, |rt| {
-                let windows = rt.text_windows.entry(path.to_string()).or_default();
-                let mut serial = windows.len() + 1;
-                while windows.contains_key(&format!("window{serial}")) {
+                let exists = |serial: &usize| {
+                    kind.map(rt, path)
+                        .is_some_and(|m| m.contains_key(&format!("{noun}{serial}")))
+                };
+                let mut serial = kind.map(rt, path).map_or(1, |m| m.len() + 1);
+                while exists(&serial) {
                     serial += 1;
                 }
-                let name = format!("window{serial}");
-                let mark = window_mark_name(&name);
+                let name = format!("{noun}{serial}");
                 rt.text_marks.entry(path.to_string()).or_default().insert(
-                    mark,
+                    kind.mark(&name),
                     TextMark {
                         index,
                         gravity: MarkGravity::Left,
                     },
                 );
-                windows.insert(name.clone(), (index, options));
+                kind.entry(rt, path).insert(name.clone(), (index, options));
                 name
             })
             .unwrap_or_default();
-            text_insert(interp, path, index, &WINDOW_CHAR.to_string(), None)?;
+            text_insert(interp, path, index, &kind.char().to_string(), None)?;
+            if matches!(kind, EmbeddedKind::Image) {
+                // `index` may have been clamped to the stored length
+                // (inserts at `end` sit before the implicit newline), and
+                // the insert shifted the mark past the placeholder: pin it
+                // back onto the character it stands for.
+                with_state_mut(interp, |rt| {
+                    if let Some(m) = rt
+                        .text_marks
+                        .get_mut(path)
+                        .and_then(|marks| marks.get_mut(&kind.mark(&name)))
+                    {
+                        m.index = index.min(content.chars().count());
+                    }
+                });
+            }
             Ok(Value::from_str(&name))
         }
         "names" => {
-            let names = with_state(interp, |rt| {
-                rt.text_windows
-                    .get(path)
-                    .map(|windows| windows.keys().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
+            let names = read_state(interp, |rt| Some(kind.keys(rt, path))).unwrap_or_default();
             let live: Vec<String> = names
                 .into_iter()
-                .filter(|name| windows_at(interp, name).is_some())
+                .filter(|name| embedded_at(interp, name).is_some())
                 .collect();
             Ok(list_value(live))
         }
         "cget" => {
-            if rest.len() != 3 {
-                return Err(wrong("window cget", "name -option", rest.len() + 2));
-            }
-            let value = windows_at(interp, rest[1].as_str())
+            need_eq(rest, 3, 2, &format!("{noun} cget"), "name -option")?;
+            let value = embedded_at(interp, rest[1].as_str())
                 .and_then(|(_, options)| options.get(rest[2].as_str()).cloned())
                 .unwrap_or_default();
             Ok(Value::from_str(&value))
         }
         "configure" => {
-            if rest.len() < 2 {
-                return Err(wrong(
-                    "window configure",
-                    "name ?-option? ?value ...?",
-                    rest.len() + 2,
-                ));
-            }
+            need_min(
+                rest,
+                2,
+                2,
+                &format!("{noun} configure"),
+                "name ?-option? ?value ...?",
+            )?;
             let name = rest[1].as_str().to_string();
             if rest.len() == 2 {
-                let pairs = windows_at(interp, &name)
+                let pairs = embedded_at(interp, &name)
                     .map(|(_, options)| options)
                     .unwrap_or_default();
-                return Ok(list_value(
-                    pairs
-                        .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
-                        .collect::<Vec<_>>(),
-                ));
+                return Ok(option_pairs(&pairs));
             }
             if rest.len() == 3 {
-                let value = windows_at(interp, &name)
+                let value = embedded_at(interp, &name)
                     .and_then(|(_, options)| options.get(rest[2].as_str()).cloned())
                     .unwrap_or_default();
                 return Ok(Value::from_str(&value));
@@ -15170,11 +13554,7 @@ fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
                     let (option, value) =
                         (pair[0].as_str().to_string(), value.as_str().to_string());
                     with_state_mut(interp, |rt| {
-                        if let Some((_, options)) = rt
-                            .text_windows
-                            .get_mut(path)
-                            .and_then(|windows| windows.get_mut(&name))
-                        {
+                        if let Some((_, options)) = kind.get_mut(rt, path, &name) {
                             options.insert(option, value);
                             rt.bump();
                         }
@@ -15186,16 +13566,13 @@ fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
         "delete" => {
             for name in &rest[1..] {
                 let name = name.as_str();
-                if let Some((index, _)) = windows_at(interp, name) {
+                if let Some((index, _)) = embedded_at(interp, name) {
                     text_delete_range(interp, path, index, index + 1);
                 }
                 with_state_mut(interp, |rt| {
-                    if let Some(windows) = rt.text_windows.get_mut(path) {
-                        windows.remove(name);
-                    }
-                    let mark = window_mark_name(name);
+                    kind.remove(rt, path, name);
                     if let Some(marks) = rt.text_marks.get_mut(path) {
-                        marks.remove(&mark);
+                        marks.remove(&kind.mark(name));
                     }
                     rt.bump();
                 });
@@ -15206,6 +13583,17 @@ fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Resul
             "bad option \"{other}\": must be cget, configure, create, delete, or names"
         ))),
     }
+}
+
+/// `text image create/cget/configure/delete/names`.
+fn text_image_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
+    text_embedded_command(interp, path, rest, EmbeddedKind::Image)
+}
+
+/// `text window create/cget/configure/delete/names` — the same
+/// placeholder-character model as embedded images (U+FFFA).
+fn text_window_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
+    text_embedded_command(interp, path, rest, EmbeddedKind::Window)
 }
 
 fn content_of(interp: &Interp, path: &str) -> String {
@@ -15220,9 +13608,7 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
     let marks = text_marks(interp, path);
     match rest[0].as_str() {
         "set" => {
-            if rest.len() < 2 || rest.len() > 3 {
-                return Err(wrong("mark set", "markName ?index?", rest.len() + 2));
-            }
+            need_range(rest, 2, 3, 2, "mark set", "markName ?index?")?;
             let name = rest[1].as_str().to_string();
             let index = match rest.get(2) {
                 Some(value) => text_index(value.as_str(), &content, cursor, &marks)?,
@@ -15243,30 +13629,21 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
             Ok(Value::empty())
         }
         "unset" => {
-            if rest.len() < 2 {
-                return Err(wrong(
-                    "mark unset",
-                    "markName ?markName ...?",
-                    rest.len() + 2,
-                ));
-            }
-            with_state_mut(interp, |rt| {
-                if let Some(widget) = rt.text_marks.get_mut(path) {
-                    for value in &rest[1..] {
-                        match value.as_str() {
-                            "insert" => {}
-                            "current" => {
-                                if let Some(mark) = widget.get_mut("current") {
-                                    mark.index = 0;
-                                }
+            need_min(rest, 2, 2, "mark unset", "markName ?markName ...?")?;
+            map_mut!(interp, rt, text_marks, path, |widget| {
+                for value in &rest[1..] {
+                    match value.as_str() {
+                        "insert" => {}
+                        "current" => {
+                            if let Some(mark) = widget.get_mut("current") {
+                                mark.index = 0;
                             }
-                            name => {
-                                widget.remove(name);
-                            }
+                        }
+                        name => {
+                            widget.remove(name);
                         }
                     }
                 }
-                rt.bump();
             });
             Ok(Value::empty())
         }
@@ -15282,13 +13659,7 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
             Ok(list_value(names))
         }
         "gravity" => {
-            if rest.len() < 2 || rest.len() > 3 {
-                return Err(wrong(
-                    "mark gravity",
-                    "markName ?direction?",
-                    rest.len() + 2,
-                ));
-            }
+            need_range(rest, 2, 3, 2, "mark gravity", "markName ?direction?")?;
             let name = rest[1].as_str();
             if let Some(direction) = rest.get(2) {
                 let gravity = match direction.as_str() {
@@ -15314,9 +13685,7 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
                 Ok(Value::empty())
             } else {
                 let gravity = if name == "insert" {
-                    with_state(interp, |rt| rt.insert_gravity.get(path).copied())
-                        .flatten()
-                        .unwrap_or_default()
+                    read_state_or(interp, |rt| rt.insert_gravity.get(path).copied())
                 } else {
                     marks.get(name).map_or(MarkGravity::Right, |m| m.gravity)
                 };
@@ -15327,9 +13696,7 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
             }
         }
         "next" | "previous" => {
-            if rest.len() != 2 {
-                return Err(wrong("mark next|previous", "index", rest.len() + 2));
-            }
+            need_eq(rest, 2, 2, "mark next|previous", "index")?;
             let at = text_index(rest[1].as_str(), &content, cursor, &marks)?;
             let mut all = vec![("insert".to_string(), cursor)];
             all.extend(marks.iter().map(|(name, mark)| (name.clone(), mark.index)));
@@ -15350,6 +13717,60 @@ fn text_mark_command(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
             "bad option \"{other}\": must be gravity, names, next, previous, set, or unset"
         ))),
     }
+}
+
+fn listbox_len(interp: &Interp, path: &str) -> usize {
+    read_state_or(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
+}
+
+fn listbox_visible_start(interp: &Interp, path: &str, len: usize) -> (usize, usize) {
+    let (fraction, rows) = scroll_state(interp, path);
+    let start = ((fraction * len as f64).round() as usize).min(len.saturating_sub(rows.max(1)));
+    (start, rows)
+}
+
+fn notebook_pages(interp: &Interp, path: &str) -> Vec<String> {
+    read_state_or(interp, |rt| {
+        rt.tree
+            .children(path)
+            .ok()
+            .map(|children| children.to_vec())
+    })
+}
+
+fn tv_selected(interp: &Interp, path: &str) -> Vec<String> {
+    read_state_or(interp, |rt| {
+        rt.treeviews
+            .get(path)
+            .map(|tv| tv.selected.iter().cloned().collect())
+    })
+}
+
+fn tv_columns(interp: &Interp, path: &str) -> Vec<String> {
+    read_state_or(interp, |rt| {
+        rt.treeviews.get(path).map(|tv| tv.columns.clone())
+    })
+}
+
+fn tv_item(interp: &Interp, path: &str, id: &str) -> Option<TreeItem> {
+    read_state(interp, |rt| {
+        rt.treeviews
+            .get(path)
+            .and_then(|tv| tv.items.iter().find(|i| i.id == id).cloned())
+    })
+}
+
+fn with_tv_mut(
+    interp: &Interp,
+    path: &str,
+    f: impl FnOnce(&mut TreeViewState) -> Result<()>,
+) -> Result<()> {
+    window_mut(interp, path, |rt| {
+        let tv = rt.treeviews.get_mut(path).ok_or_else(|| bad_window(path))?;
+        f(tv)?;
+        rt.bump();
+        Ok(())
+    })
 }
 
 fn listbox_index(spec: &str, len: usize) -> Result<usize> {
@@ -15377,20 +13798,14 @@ fn scroll_state(interp: &Interp, path: &str) -> (f64, usize) {
         .parse::<usize>()
         .unwrap_or(10)
         .max(1);
-    let fraction = with_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
-        .flatten()
+    let fraction = read_state(interp, |rt| rt.tree.get(path).map(|n| n.value))
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
     (fraction, rows)
 }
 
 fn set_scroll_fraction(interp: &mut Interp, path: &str, fraction: f64) {
-    with_state_mut(interp, |rt| {
-        if let Some(n) = rt.tree.get_mut(path) {
-            n.value = fraction.clamp(0.0, 1.0);
-            rt.bump();
-        }
-    });
+    update_node_bump(interp, path, |n| n.value = fraction.clamp(0.0, 1.0));
 }
 
 /// Scroll a listbox/treeview so `index` (0-based row) is visible, moving as
@@ -15480,53 +13895,17 @@ fn view_scroll_command(
 }
 
 fn treeview_visible_count_of(tv: &TreeViewState) -> usize {
-    fn walk(tv: &TreeViewState, parent: Option<&str>) -> usize {
-        let mut count = 0;
-        for item in tv.items.iter().filter(|i| i.parent.as_deref() == parent) {
-            count += 1;
-            if item.open {
-                count += walk(tv, Some(item.id.as_str()));
-            }
-        }
-        count
-    }
-    walk(tv, None)
+    treeview_visible_ids(tv).len()
 }
 
 fn treeview_row_index(tv: &TreeViewState, target: &str) -> Option<usize> {
-    fn walk(tv: &TreeViewState, parent: Option<&str>, target: &str, row: &mut usize) -> bool {
-        for item in tv.items.iter().filter(|i| i.parent.as_deref() == parent) {
-            if item.id == target {
-                return true;
-            }
-            *row += 1;
-            if item.open && walk(tv, Some(item.id.as_str()), target, row) {
-                return true;
-            }
-        }
-        false
-    }
-    let mut row = 0usize;
-    walk(tv, None, target, &mut row).then_some(row)
+    treeview_visible_ids(tv).iter().position(|id| id == target)
 }
 
 fn treeview_visible_count(interp: &Interp, path: &str) -> usize {
-    with_state(interp, |rt| {
-        rt.treeviews.get(path).map(|tv| {
-            fn walk(tv: &TreeViewState, parent: Option<&str>) -> usize {
-                let mut count = 0;
-                for item in tv.items.iter().filter(|i| i.parent.as_deref() == parent) {
-                    count += 1;
-                    if item.open {
-                        count += walk(tv, Some(item.id.as_str()));
-                    }
-                }
-                count
-            }
-            walk(tv, None)
-        })
+    read_state(interp, |rt| {
+        rt.treeviews.get(path).map(treeview_visible_count_of)
     })
-    .flatten()
     .unwrap_or(0)
 }
 
@@ -15535,8 +13914,7 @@ pub fn widget_scroll_fraction(path: &str) -> f64 {
     let Some(ptr) = active_interp() else {
         return 0.0;
     };
-    with_state(unsafe { &*ptr }, |rt| rt.tree.get(path).map(|n| n.value))
-        .flatten()
+    read_state(unsafe { &*ptr }, |rt| rt.tree.get(path).map(|n| n.value))
         .unwrap_or(0.0)
         .clamp(0.0, 1.0)
 }
@@ -15546,7 +13924,7 @@ pub fn scrollbar_fraction(path: &str) -> (f64, f64) {
     let Some(ptr) = active_interp() else {
         return (0.0, 0.1);
     };
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         rt.tree.get(path).map(|n| {
             let first = n.value.clamp(0.0, 1.0);
             let last = n
@@ -15557,7 +13935,6 @@ pub fn scrollbar_fraction(path: &str) -> (f64, f64) {
             (first, last)
         })
     })
-    .flatten()
     .unwrap_or((0.0, 0.1))
 }
 
@@ -15577,8 +13954,7 @@ pub fn scrollbar_step(path: &str, amount: i64, pages: bool) {
 }
 
 fn listbox_insert(interp: &mut Interp, path: &str, index: &str, items: &[Value]) -> Result<Value> {
-    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-        .flatten()
+    let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
         .ok_or_else(|| bad_window(path))?;
     let at = listbox_index(index, len)?.min(len);
     with_state_mut(interp, |rt| {
@@ -15643,8 +14019,7 @@ fn listbox_delete(
     first: &str,
     last: Option<&str>,
 ) -> Result<Value> {
-    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-        .flatten()
+    let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
         .ok_or_else(|| bad_window(path))?;
     let start = listbox_index(first, len)?;
     let end = match last {
@@ -15692,8 +14067,7 @@ fn listbox_delete(
 }
 
 fn listbox_get(interp: &mut Interp, path: &str, first: &str, last: Option<&str>) -> Result<Value> {
-    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-        .flatten()
+    let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
         .ok_or_else(|| bad_window(path))?;
     let start = listbox_index(first, len)?;
     let end = match last {
@@ -15701,7 +14075,7 @@ fn listbox_get(interp: &mut Interp, path: &str, first: &str, last: Option<&str>)
         None => start,
     };
     let (a, b) = (start.min(end), start.max(end));
-    let items = with_state(interp, |rt| {
+    let items = read_state_or(interp, |rt| {
         rt.tree.get(path).map(|n| {
             n.items
                 .iter()
@@ -15710,9 +14084,7 @@ fn listbox_get(interp: &mut Interp, path: &str, first: &str, last: Option<&str>)
                 .cloned()
                 .collect::<Vec<_>>()
         })
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     Ok(list_value(items))
 }
 
@@ -15724,12 +14096,11 @@ fn listbox_itemconfigure(interp: &mut Interp, path: &str, rest: &[Value]) -> Res
             rest.len() + 2,
         ));
     }
-    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-        .flatten()
+    let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
         .ok_or_else(|| bad_window(path))?;
     let index = listbox_index(rest[0].as_str(), len)?;
     if rest.len() == 1 {
-        let options = with_state(interp, |rt| {
+        let options = read_state_or(interp, |rt| {
             rt.listbox_item_options
                 .get(path)
                 .and_then(|rows| rows.get(&index))
@@ -15739,21 +14110,17 @@ fn listbox_itemconfigure(interp: &mut Interp, path: &str, rest: &[Value]) -> Res
                         .flat_map(|(k, v)| [k.clone(), v.clone()])
                         .collect::<Vec<_>>()
                 })
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         return Ok(list_value(options));
     }
     if rest.len() == 2 && rest[1].as_str().starts_with('-') {
-        let value = with_state(interp, |rt| {
+        let value = read_state_or(interp, |rt| {
             rt.listbox_item_options
                 .get(path)
                 .and_then(|rows| rows.get(&index))
                 .and_then(|options| options.get(rest[1].as_str()))
                 .cloned()
-        })
-        .flatten()
-        .unwrap_or_default();
+        });
         return Ok(Value::from_str(&value));
     }
     let options = parse_pairs(rest, 1, "itemconfigure")?;
@@ -15770,36 +14137,30 @@ fn listbox_itemconfigure(interp: &mut Interp, path: &str, rest: &[Value]) -> Res
 }
 
 fn listbox_itemcget(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
-    if rest.len() != 2 {
-        return Err(wrong("itemcget", "index -option", rest.len() + 2));
-    }
-    let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-        .flatten()
+    need_eq(rest, 2, 2, "itemcget", "index -option")?;
+    let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
         .ok_or_else(|| bad_window(path))?;
     let index = listbox_index(rest[0].as_str(), len)?;
-    let value = with_state(interp, |rt| {
+    let value = read_state_or(interp, |rt| {
         rt.listbox_item_options
             .get(path)
             .and_then(|rows| rows.get(&index))
             .and_then(|options| options.get(rest[1].as_str()))
             .cloned()
-    })
-    .flatten()
-    .unwrap_or_default();
+    });
     Ok(Value::from_str(&value))
 }
 
 /// One `listbox itemconfigure` option of a row (renderer hook).
 pub fn listbox_item_option(path: &str, index: usize, name: &str) -> Option<String> {
     let ptr = active_interp()?;
-    with_state(unsafe { &*ptr }, |rt| {
+    read_state(unsafe { &*ptr }, |rt| {
         rt.listbox_item_options
             .get(path)
             .and_then(|rows| rows.get(&index))
             .and_then(|options| options.get(name))
             .cloned()
     })
-    .flatten()
 }
 
 fn listbox_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<Value> {
@@ -15808,11 +14169,8 @@ fn listbox_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
     }
     match rest[0].as_str() {
         "set" => {
-            if rest.len() < 2 {
-                return Err(wrong("selection set", "first ?last?", rest.len() + 2));
-            }
-            let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-                .flatten()
+            need_min(rest, 2, 2, "selection set", "first ?last?")?;
+            let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
                 .ok_or_else(|| bad_window(path))?;
             let start = listbox_index(rest[1].as_str(), len)?;
             let end = match rest.get(2) {
@@ -15820,21 +14178,13 @@ fn listbox_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
                 None => start,
             };
             let (a, b) = (start.min(end), start.max(end));
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(path) {
-                    n.selected = (a..=b).collect();
-                    rt.bump();
-                }
-            });
+            update_node_bump(interp, path, |n| n.selected = (a..=b).collect());
             fire_virtual(path, "ListboxSelect");
             Ok(Value::empty())
         }
         "clear" => {
-            if rest.len() < 2 {
-                return Err(wrong("selection clear", "first ?last?", rest.len() + 2));
-            }
-            let len = with_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
-                .flatten()
+            need_min(rest, 2, 2, "selection clear", "first ?last?")?;
+            let len = read_state(interp, |rt| rt.tree.get(path).map(|n| n.items.len()))
                 .ok_or_else(|| bad_window(path))?;
             let start = listbox_index(rest[1].as_str(), len)?;
             let end = match rest.get(2) {
@@ -15842,12 +14192,7 @@ fn listbox_selection(interp: &mut Interp, path: &str, rest: &[Value]) -> Result<
                 None => start,
             };
             let (a, b) = (start.min(end), start.max(end));
-            with_state_mut(interp, |rt| {
-                if let Some(n) = rt.tree.get_mut(path) {
-                    n.selected.retain(|i| *i < a || *i > b);
-                    rt.bump();
-                }
-            });
+            update_node_bump(interp, path, |n| n.selected.retain(|i| *i < a || *i > b));
             fire_virtual(path, "ListboxSelect");
             Ok(Value::empty())
         }
@@ -15883,9 +14228,7 @@ fn global_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let cmd = args[0].as_str();
     match cmd {
         "configure" | "cget" => {
-            if args.len() < 2 {
-                return Err(wrong(cmd, "window ?-option value ...?", args.len()));
-            }
+            need_min(args, 2, 0, cmd, "window ?-option value ...?")?;
             if cmd == "cget" {
                 cget_impl(interp, args[1].as_str(), &args[2..])
             } else {
@@ -15893,9 +14236,7 @@ fn global_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "destroy" => {
-            if args.len() < 2 {
-                return Err(wrong("destroy", "window ?window ...?", args.len()));
-            }
+            need_min(args, 2, 0, "destroy", "window ?window ...?")?;
             for a in &args[1..] {
                 destroy_impl(interp, a.as_str())?;
             }
@@ -15951,6 +14292,96 @@ fn global_command(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 mod tests {
     use super::*;
 
+    macro_rules! init_interp {
+        ($i:ident) => {
+            let mut $i = Interp::new();
+            install(&mut $i);
+        };
+    }
+
+    fn unescape(value: &str) -> String {
+        let mut out = String::new();
+        let mut chars = value.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                out.push(ch);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        }
+        out
+    }
+
+    fn run_fixture(i: &mut Interp, name: &str, fixture: &str) {
+        for (line_no, line) in fixture.lines().enumerate() {
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (tag, rest) = line
+                .split_once('\t')
+                .unwrap_or_else(|| panic!("{name}:{}: bad fixture line", line_no + 1));
+            match tag {
+                "run" => {
+                    let script = unescape(rest);
+                    i.eval(&script)
+                        .unwrap_or_else(|e| panic!("{name}:{}: {script}: {e}", line_no + 1));
+                }
+                "eq" => {
+                    let (script, expected) = rest
+                        .split_once('\t')
+                        .unwrap_or_else(|| panic!("{name}:{}: bad eq line", line_no + 1));
+                    let script = unescape(script);
+                    assert_eq!(
+                        eval(i, &script),
+                        unescape(expected),
+                        "{name}:{}: {script}",
+                        line_no + 1
+                    );
+                }
+                "err" => {
+                    let script = unescape(rest);
+                    assert!(
+                        i.eval(&script).is_err(),
+                        "{name}:{}: expected error: {script}",
+                        line_no + 1
+                    );
+                }
+                other => panic!("{name}:{}: unknown fixture tag {other}", line_no + 1),
+            }
+        }
+    }
+
+    macro_rules! fixture_test {
+        ($name:ident) => {
+            #[test]
+            fn $name() {
+                init_interp!(i);
+                run_fixture(
+                    &mut i,
+                    stringify!($name),
+                    include_str!(concat!("../data/tests/", stringify!($name), ".txt")),
+                );
+            }
+        };
+    }
+
+    macro_rules! fixture_chunk {
+        ($i:ident, $name:literal) => {
+            run_fixture(
+                &mut $i,
+                $name,
+                include_str!(concat!("../data/tests/", $name, ".txt")),
+            );
+        };
+    }
+
     thread_local! {
         /// Recorded window-attribute hook calls, for assertions.
         static HOOK_LOG: std::cell::RefCell<Vec<String>> =
@@ -15980,8 +14411,7 @@ mod tests {
 
     #[test]
     fn font_descriptions_resolve_like_tk() {
-        let mut i = Interp::new();
-        install(&mut i);
+        init_interp!(i);
         let font = |spec: &str| resolve_font(spec).expect("a font");
 
         // A description is a list: the braced family keeps its words.
@@ -16031,17 +14461,16 @@ mod tests {
             font("-family Courier -size -12 -weight bold"),
             ("Courier".to_string(), 9.0, true)
         );
-        eval(&mut i, "font create Big -family {DejaVu Sans} -size -20");
+        fixture_chunk!(i, "font_descriptions_resolve_like_tk__0");
+
         assert_eq!(font("Big"), ("DejaVu Sans".to_string(), 15.0, false));
     }
 
     #[test]
     fn font_measurer_drives_measure_metrics_and_canvas() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // Without a measurer the size-based approximations hold.
-        assert_eq!(eval(&mut i, "font measure {Helvetica 10} abc"), "18");
-        assert_eq!(eval(&mut i, "font metrics {Helvetica 10} -ascent"), "8");
+        init_interp!(i);
+
+        fixture_chunk!(i, "font_measurer_drives_measure_metrics_and_canvas__0");
 
         // A measurer replaces them everywhere: queries, canvas geometry.
         // Its glyphs differ in width ("i" narrow, "W" wide) unless the
@@ -16064,19 +14493,8 @@ mod tests {
                 linespace: size * 1.25,
             }
         });
+        fixture_chunk!(i, "font_measurer_drives_measure_metrics_and_canvas__1");
 
-        // `font measure font ?-displayof win? text` uses the real width.
-        assert_eq!(eval(&mut i, "font measure {Helvetica 10} ab"), "20");
-        assert_eq!(
-            eval(&mut i, "font measure {Helvetica 10} -displayof . abc"),
-            "30"
-        );
-        assert!(i.eval("font measure {Helvetica 10}").is_err());
-
-        // `font metrics` returns named values and the full Tk list.
-        assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -ascent"), "8");
-        assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -descent"), "2");
-        assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -linespace"), "10");
         let metrics = eval(&mut i, "font metrics {Helvetica 8}");
         assert!(
             metrics.contains("-ascent 8")
@@ -16085,22 +14503,12 @@ mod tests {
                 && metrics.contains("-fixed 0"),
             "{metrics}"
         );
-        // Fixed pitch is narrow and wide glyphs advancing alike, not one
-        // glyph repeating linearly (which every font does).
-        assert_eq!(eval(&mut i, "font metrics {Helvetica 8} -fixed"), "0");
-        assert_eq!(
-            eval(&mut i, "font metrics {{DejaVu Sans Mono} 8} -fixed"),
-            "1"
-        );
-        assert_eq!(eval(&mut i, "font measure {Helvetica 10} iW"), "20");
-        assert_eq!(eval(&mut i, "font measure {Helvetica 10} WW"), "30");
+        fixture_chunk!(i, "font_measurer_drives_measure_metrics_and_canvas__2");
 
         // The width of "0" is the character width for counting widgets.
         assert_eq!(char_width("Helvetica 10"), 10.0);
+        fixture_chunk!(i, "font_measurer_drives_measure_metrics_and_canvas__3");
 
-        // Canvas text bboxes measure their longest line (Tk rounds the
-        // bounds outwards).
-        eval(&mut i, "canvas .c -width 300 -height 200");
         let id = eval(
             &mut i,
             ".c create text 50 50 -text abcd -font {Helvetica 10}",
@@ -16113,28 +14521,10 @@ mod tests {
 
     #[test]
     fn menu_keyboard_traversal() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            r#"
-            set ::picked {}
-            menu .bar -tearoff 0
-            menu .bar.file -tearoff 0
-            .bar.file add command -label "New" -underline 0 -command {append ::picked N}
-            .bar.file add command -label "Open" -underline 0 -state disabled
-            .bar.file add separator
-            .bar.file add command -label "Save" -underline 0 -command {append ::picked S}
-            .bar add cascade -label "File" -underline 0 -menu .bar.file
-            menu .bar.edit -tearoff 0
-            .bar.edit add command -label "Copy" -command {append ::picked C}
-            .bar.edit add cascade -label "Options" -menu .bar.opts
-            menu .bar.opts -tearoff 0
-            .bar.opts add command -label "Wrap" -command {append ::picked W}
-            .bar add cascade -label "Edit" -underline 0 -menu .bar.edit
-            . configure -menu .bar
-        "#,
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "menu_keyboard_traversal__0");
+
         // Alt+F (the "File" underline) drops the cascade down.
         assert!(menu_menubar_mnemonic('f'));
         assert_eq!(open_menu().as_deref(), Some(".bar.file"));
@@ -16154,7 +14544,8 @@ mod tests {
         assert_eq!(menu_focused_item(), Some((".bar.file".into(), 3)));
         // Return runs "Save" and closes.
         assert!(menu_open_invoke());
-        assert_eq!(eval(&mut i, "set ::picked"), "S");
+        fixture_chunk!(i, "menu_keyboard_traversal__1");
+
         assert_eq!(open_menu(), None);
 
         // Up from nothing wraps to the bottom; disabled skipped.
@@ -16176,7 +14567,8 @@ mod tests {
         menu_menubar_mnemonic('e');
         assert!(menu_open_move(true));
         assert!(menu_open_invoke());
-        assert_eq!(eval(&mut i, "set ::picked"), "SC");
+        fixture_chunk!(i, "menu_keyboard_traversal__2");
+
         assert_eq!(open_menu(), None);
         // Re-open and walk to the "Options" cascade (Copy first), then
         // Return opens its submenu instead of running anything.
@@ -16200,10 +14592,10 @@ mod tests {
 
     #[test]
     fn text_wrap_display_lines_partition_the_content() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t -width 20 -wrap word");
-        eval(&mut i, ".t insert end {one two three four five six seven}");
+        init_interp!(i);
+
+        fixture_chunk!(i, "text_wrap_display_lines_partition_the_content__0");
+
         let (content, _) = text_state(&i, ".t");
         let lines = text_display_lines(&i, ".t", &content);
         // Word wrap at the measured width: whole words, no overlap, the
@@ -16232,154 +14624,46 @@ mod tests {
         let first_height: i64 = first.split(' ').nth(3).unwrap().parse().unwrap();
         assert_eq!(second_y, 3 + first_height);
         assert!(first_width > 0);
-        // Past the content: the virtual end line shows nothing.
-        assert_eq!(eval(&mut i, ".t dlineinfo 5.0"), "");
+        fixture_chunk!(i, "text_wrap_display_lines_partition_the_content__1");
     }
 
-    #[test]
-    fn text_tag_defaults_and_search_elide() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t; .t insert end {one two three four}");
-
-        // cget reports Tk defaults for known-but-unset options.
-        eval(&mut i, ".t tag add hidden 1.4 1.8");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -elide"), "0");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -offset"), "0");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -overstrike"), "0");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -lmargin1"), "0");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -spacing3"), "0");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -justify"), "left");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -tabstyle"), "tabular");
-        assert_eq!(eval(&mut i, ".t tag cget hidden -tabs"), "");
-
-        // Extended options store and read back.
-        eval(
-            &mut i,
-            ".t tag configure big -offset 2 -overstrike 1 -lmargin1 4 -spacing3 6 -tabs {2c 4c}",
-        );
-        assert_eq!(eval(&mut i, ".t tag cget big -offset"), "2");
-        assert_eq!(eval(&mut i, ".t tag cget big -tabs"), "2c 4c");
-
-        // Elided text is skipped unless -elide is given ("hidden" covers
-        // chars 4..8: "two ").
-        eval(&mut i, ".t tag configure hidden -elide 1");
-        assert_eq!(eval(&mut i, ".t search two 1.0"), "");
-        assert_eq!(eval(&mut i, ".t search -elide two 1.0"), "1.4");
-        assert_eq!(eval(&mut i, ".t search -elide -count n two 1.0"), "1.4");
-        assert_eq!(eval(&mut i, "set n"), "3");
-        // -all respects the same rule ("o" at 1.0, 1.5, 1.15; 1.5 elided).
-        assert_eq!(eval(&mut i, ".t search -all o 1.0"), "1.0 1.15");
-        assert_eq!(eval(&mut i, ".t search -all -elide o 1.0"), "1.0 1.6 1.15");
-    }
+    fixture_test!(text_tag_defaults_and_search_elide);
 
     #[test]
     fn wm_attributes_stackorder_and_overrideredirect() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "toplevel .a; toplevel .b");
+        init_interp!(i);
 
-        // attributes: defaults, get, set with clamping and bools.
-        assert_eq!(
-            eval(&mut i, "wm attributes .a"),
-            "-alpha 1.0 -fullscreen 0 -topmost 0 -type 0 -zoomed 0 -modified 0 -toolwindow 0"
-        );
-        assert_eq!(eval(&mut i, "wm attributes .a -alpha"), "1.0");
-        eval(&mut i, "wm attributes .a -alpha 0.5");
-        assert_eq!(eval(&mut i, "wm attributes .a -alpha"), "0.5");
-        eval(&mut i, "wm attributes .a -alpha 9");
-        assert_eq!(eval(&mut i, "wm attributes .a -alpha"), "1.0");
-        eval(&mut i, "wm attributes .a -topmost yes");
-        assert_eq!(eval(&mut i, "wm attributes .a -topmost"), "1");
-        eval(&mut i, "wm attributes .a -topmost 0");
-        assert_eq!(eval(&mut i, "wm attributes .a -topmost"), "0");
-        assert!(i.eval("wm attributes .a -bogus 1").is_err());
-        assert!(i.eval("wm attributes .a -bogus").is_err());
+        fixture_chunk!(i, "wm_attributes_stackorder_and_overrideredirect__0");
 
-        // The hook sees real changes (recorded via a Tcl list).
-        eval(&mut i, "set ::log {}");
         set_window_attribute_hook(|path, name, _old, new| {
             HOOK_LOG.with(|log| log.borrow_mut().push(format!("{path} {name}={new}")));
         });
         HOOK_LOG.with(|log| log.borrow_mut().clear());
-        eval(&mut i, "wm attributes .a -fullscreen 1");
-        eval(&mut i, "wm attributes .a -fullscreen 1");
+        fixture_chunk!(i, "wm_attributes_stackorder_and_overrideredirect__1");
+
         let hook: Vec<String> = HOOK_LOG.with(|log| log.borrow().clone());
         assert_eq!(hook, vec![".a -fullscreen=1".to_string()]);
         set_window_attribute_hook(|_, _, _, _| {});
-
-        // stackorder follows raise/lower; isabove/below slice it.
-        assert_eq!(eval(&mut i, "wm stackorder ."), ".a .b");
-        eval(&mut i, "raise .b");
-        assert_eq!(eval(&mut i, "wm stackorder ."), ".a .b");
-        eval(&mut i, "raise .a");
-        assert_eq!(eval(&mut i, "wm stackorder ."), ".b .a");
-        assert_eq!(eval(&mut i, "wm stackorder . isabove .b"), ".a");
-        assert_eq!(eval(&mut i, "wm stackorder . below .a"), ".b");
-
-        // overrideredirect get/set.
-        assert_eq!(eval(&mut i, "wm overrideredirect .a"), "0");
-        eval(&mut i, "wm overrideredirect .a on");
-        assert_eq!(eval(&mut i, "wm overrideredirect .a"), "1");
-        eval(&mut i, "wm overrideredirect .a 0");
-        assert_eq!(eval(&mut i, "wm overrideredirect .a"), "0");
+        fixture_chunk!(i, "wm_attributes_stackorder_and_overrideredirect__2");
     }
 
     #[test]
     fn photo_pixels_put_get_copy_transparency_data_write() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "image create photo p");
-        assert_eq!(eval(&mut i, "image width p"), "0");
+        init_interp!(i);
 
-        // put grows the photo: rows of colors, hex and {r g b a} lists.
-        eval(&mut i, "p put {{#ff0000 #008000} {#0000ff {250 0 0 128}}}");
-        assert_eq!(eval(&mut i, "image width p"), "2");
-        assert_eq!(eval(&mut i, "image height p"), "2");
-        assert_eq!(eval(&mut i, "p get 0 0"), "255 0 0");
-        assert_eq!(eval(&mut i, "p get 1 0"), "0 128 0");
-        assert_eq!(eval(&mut i, "p get 0 1"), "0 0 255");
-        assert_eq!(eval(&mut i, "p get 1 1 -withalpha"), "250 0 0 128");
-        assert!(i.eval("p get 5 5").is_err());
+        fixture_chunk!(i, "photo_pixels_put_get_copy_transparency_data_write__0");
 
         // The pixels are the display truth: a PNG data URI.
         assert!(image_path("p")
             .unwrap()
             .starts_with("data:image/png;base64,"));
-
-        // put -to tiles the data and grows to the region's end.
-        eval(&mut i, "p put {{#ffffff}} -to 1 3 4 5");
-        assert_eq!(eval(&mut i, "image width p"), "4");
-        assert_eq!(eval(&mut i, "image height p"), "5");
-        assert_eq!(eval(&mut i, "p get 3 4"), "255 255 255");
-        // Grown area starts transparent, like Tk.
-        assert_eq!(eval(&mut i, "p get 3 0"), "0 0 0");
-        assert_eq!(eval(&mut i, "p transparency get 3 0"), "1");
-
-        // transparency
-        eval(&mut i, "p transparency set 0 0");
-        assert_eq!(eval(&mut i, "p transparency get 0 0"), "1");
-        assert_eq!(eval(&mut i, "p get 0 0 -withalpha"), "255 0 0 0");
-        eval(&mut i, "p transparency set 0 0 off");
-        assert_eq!(eval(&mut i, "p transparency get 0 0"), "0");
-
-        // copy: zoom and subsample.
-        eval(&mut i, "image create photo q");
-        eval(&mut i, "q copy p -from 0 0 2 2 -zoom 2");
-        assert_eq!(eval(&mut i, "image width q"), "4");
-        assert_eq!(eval(&mut i, "q get 1 1"), "255 0 0");
-        // zoom halves: (0,1) and (1,1) both sample p(0,0)… (1,0).
-        assert_eq!(eval(&mut i, "q get 0 2"), "0 0 255");
-        assert_eq!(eval(&mut i, "q get 2 0"), "0 128 0");
-        eval(&mut i, "image create photo r");
-        eval(&mut i, "r copy q -from 0 0 4 4 -subsample 2");
-        assert_eq!(eval(&mut i, "image width r"), "2");
-        assert_eq!(eval(&mut i, "r get 0 1"), "0 0 255");
+        fixture_chunk!(i, "photo_pixels_put_get_copy_transparency_data_write__1");
 
         // data (default form) round-trips through put, alpha included.
         let data = eval(&mut i, "p data -from 0 0 2 2");
         assert!(data.contains("{250 0 0 128}"), "{data}");
-        eval(&mut i, "image create photo s");
+        fixture_chunk!(i, "photo_pixels_put_get_copy_transparency_data_write__2");
+
         eval(&mut i, &format!("s put {{{data}}}"));
         assert_eq!(
             eval(&mut i, "s get 1 1 -withalpha"),
@@ -16389,14 +14673,9 @@ mod tests {
         // data -format png re-loads as a real photo; write produces the
         // same bytes on disk.
         let png = eval(&mut i, "p data -format png -from 0 0 2 2");
-        let png_bytes = decode_base64_payload(&png).unwrap();
-        eprintln!(
-            "PROBE decoded={:?}",
-            decode_stored_png(&png_bytes).map(|(w, h, _)| (w, h))
-        );
         eval(&mut i, &format!("image create photo t -data {png}"));
-        assert_eq!(eval(&mut i, "image width t"), "2");
-        assert_eq!(eval(&mut i, "t get 0 1"), "0 0 255");
+        fixture_chunk!(i, "photo_pixels_put_get_copy_transparency_data_write__3");
+
         let path = std::env::temp_dir().join("rtcl-photo-write.png");
         eval(&mut i, &format!("t write {}", path.to_string_lossy()));
         let bytes = std::fs::read(&path).unwrap();
@@ -16405,14 +14684,8 @@ mod tests {
             &mut i,
             &format!("image create photo u -file {}", path.to_string_lossy()),
         );
-        assert_eq!(eval(&mut i, "image width u"), "2");
-        assert_eq!(eval(&mut i, "u get 0 1"), "0 0 255");
+        fixture_chunk!(i, "photo_pixels_put_get_copy_transparency_data_write__4");
 
-        // blank clears to transparent; grayscale data grays.
-        eval(&mut i, "p blank");
-        assert_eq!(eval(&mut i, "p get 0 0"), "0 0 0");
-        assert_eq!(eval(&mut i, "p transparency get 0 0"), "1");
-        eval(&mut i, "p put {{#ff0000 #ffffff}}");
         let gray = eval(&mut i, "p data -grayscale 1 -from 0 0 2 1");
         assert!(
             gray.contains("#5f0000") || gray.contains("#5f"),
@@ -16455,12 +14728,11 @@ mod tests {
         assert_eq!(image_intrinsic_size(b"not an image"), None);
 
         // Tcl-level: a file photo reports the file's own size.
-        let mut i = Interp::new();
-        install(&mut i);
+        init_interp!(i);
         let png = tiny_png();
         eval(&mut i, &format!("image create photo t -file {{{png}}}"));
-        assert_eq!(eval(&mut i, "image width t"), "1");
-        assert_eq!(eval(&mut i, "t height"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__0");
+
         assert_eq!(eval(&mut i, "t cget -file"), png);
 
         // -width/-height override the report; cget keeps what was configured.
@@ -16468,18 +14740,16 @@ mod tests {
             &mut i,
             &format!("image create photo c -file {{{png}}} -width 9 -height 8"),
         );
-        assert_eq!(eval(&mut i, "image width c"), "9");
-        assert_eq!(eval(&mut i, "c height"), "8");
-        assert_eq!(eval(&mut i, "c cget -width"), "9");
-        eval(&mut i, "c configure -width 0 -height 0");
-        assert_eq!(eval(&mut i, "image width c"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__1");
 
         // Tk's -data is base64: the mime is sniffed for the renderer.
         let b64 = encode_base64(TINY_PNG);
         eval(&mut i, &format!("image create photo d -data {b64}"));
-        assert_eq!(eval(&mut i, "image width d"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__2");
+
         assert_eq!(eval(&mut i, "d cget -data"), b64);
-        assert_eq!(eval(&mut i, "d cget -file"), "");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__3");
+
         assert_eq!(
             image_path("d").as_deref(),
             Some(&*format!("data:image/png;base64,{b64}"))
@@ -16490,14 +14760,16 @@ mod tests {
             &mut i,
             &format!("image create photo u -data {{{}}}", uri_of(&b64)),
         );
-        assert_eq!(eval(&mut i, "image width u"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__4");
+
         assert_eq!(eval(&mut i, "u cget -data"), uri_of(&b64));
 
         // The last of -file/-data configured wins.
         eval(&mut i, &format!("t configure -data {b64}"));
-        assert_eq!(eval(&mut i, "t cget -file"), "");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__5");
+
         assert_eq!(eval(&mut i, "t cget -data"), b64);
-        assert_eq!(eval(&mut i, "image width t"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__6");
 
         // Errors like Tk: missing file, unrecognized payload; a failed
         // configure leaves the photo as it was.
@@ -16509,16 +14781,17 @@ mod tests {
             missing.contains("couldn't open \"/nonexistent/rtcl.png\""),
             "{missing}"
         );
-        assert_eq!(eval(&mut i, "image exists nope"), "0");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__7");
+
         let bad = i
             .eval("image create photo bad -data !!!")
             .unwrap_err()
             .to_string();
         assert!(bad.contains("couldn't recognize image data"), "{bad}");
-        assert!(i.eval("t configure -file /nonexistent/rtcl.png").is_err());
-        assert_eq!(eval(&mut i, "t cget -file"), "");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__8");
+
         assert_eq!(eval(&mut i, "t cget -data"), b64);
-        assert_eq!(eval(&mut i, "image width t"), "1");
+        fixture_chunk!(i, "photo_intrinsic_size_and_sources__9");
     }
 
     /// The data: URI form of the test PNG.
@@ -16526,32 +14799,14 @@ mod tests {
         format!("data:image/png;base64,{b64}")
     }
 
-    #[test]
-    fn widget_creation_configure_cget() {
-        let mut i = Interp::new();
-        install(&mut i);
-        assert_eq!(eval(&mut i, "button .b -text Hi"), ".b");
-        assert_eq!(eval(&mut i, "cget .b -text"), "Hi");
-        assert_eq!(eval(&mut i, "configure .b -text Bye; cget .b -text"), "Bye");
-        assert_eq!(eval(&mut i, ".b cget -text"), "Bye");
-        // Tk option abbreviations and defaults: `-sta` is unique,
-        // `-tex` is not (`-text` / `-textvariable`).
-        assert_eq!(eval(&mut i, ".b cget -sta"), "normal");
-        assert_eq!(eval(&mut i, "catch {.b cget -tex}"), "1");
-        assert_eq!(eval(&mut i, "catch {.b cget -nope}"), "1");
-    }
+    fixture_test!(widget_creation_configure_cget);
 
     #[test]
     fn hierarchy_and_pack_grid() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "frame .f; button .f.b -text X; pack .f -side left -expand 1",
-        );
-        assert_eq!(eval(&mut i, "winfo children ."), ".f");
-        assert_eq!(eval(&mut i, "winfo children .f"), ".f.b");
-        eval(&mut i, "grid .f.b -row 2 -column 3 -sticky nsew");
+        init_interp!(i);
+
+        fixture_chunk!(i, "hierarchy_and_pack_grid__0");
+
         with_state(&i, |rt| {
             let n = rt.tree().get(".f.b").unwrap();
             assert!(n.pack.is_none());
@@ -16562,288 +14817,122 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn destroy_removes_subtree_and_widget_commands() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "frame .f; button .f.b -text X");
-        eval(&mut i, "destroy .f");
-        assert_eq!(eval(&mut i, "winfo exists .f"), "0");
-        assert_eq!(eval(&mut i, "catch {.f.b cget -text}"), "1");
-    }
+    fixture_test!(destroy_removes_subtree_and_widget_commands);
 
-    #[test]
-    fn wm_and_tk_queries() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "wm title . Hello");
-        assert_eq!(eval(&mut i, "wm title ."), "Hello");
-        assert_eq!(eval(&mut i, "tk patchlevel"), "8.6");
-        assert_eq!(eval(&mut i, "wm state ."), "normal");
-        // The 96 dpi logical display: 4/3 pixels per point, as Tk reports.
-        assert_eq!(eval(&mut i, "tk scaling"), "1.3333333333333333");
-        assert_eq!(eval(&mut i, "winfo fpixels . 1i"), "96");
-        eval(&mut i, "tk scaling 2");
-        assert_eq!(eval(&mut i, "tk scaling"), "2");
-        assert_eq!(eval(&mut i, "winfo fpixels . 1i"), "144");
-        assert_eq!(eval(&mut i, "winfo fpixels . 10"), "10");
-        eval(&mut i, "tk appname MyApp");
-        assert_eq!(eval(&mut i, "tk appname"), "MyApp");
-    }
+    fixture_test!(wm_and_tk_queries);
 
     #[test]
     fn textvariable_drives_label_and_entry() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "set ::name World; label .l -textvariable ::name");
+        init_interp!(i);
+
+        fixture_chunk!(i, "textvariable_drives_label_and_entry__0");
+
         assert_eq!(display_text(".l"), "World");
-        eval(&mut i, "set ::name Tcl");
+        fixture_chunk!(i, "textvariable_drives_label_and_entry__1");
+
         assert_eq!(display_text(".l"), "Tcl");
-        eval(&mut i, "entry .e -textvariable ::name");
+        fixture_chunk!(i, "textvariable_drives_label_and_entry__2");
+
         assert_eq!(entry_value(".e"), "Tcl");
         entry_changed(".e", "Rust");
-        assert_eq!(eval(&mut i, "set ::name"), "Rust");
-        assert_eq!(eval(&mut i, ".e get"), "Rust");
+        fixture_chunk!(i, "textvariable_drives_label_and_entry__3");
     }
 
-    #[test]
-    fn entry_edit_subcommands() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "entry .e; set ::v abc; .e configure -textvariable ::v",
-        );
-        assert_eq!(eval(&mut i, ".e get"), "abc");
-        eval(&mut i, ".e insert end def");
-        assert_eq!(eval(&mut i, ".e get"), "abcdef");
-        eval(&mut i, ".e delete 0 3");
-        assert_eq!(eval(&mut i, ".e get"), "def");
-        assert_eq!(eval(&mut i, ".e index end"), "3");
-    }
+    fixture_test!(entry_edit_subcommands);
 
     #[test]
     fn checkbutton_and_radiobutton_invoke() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "set ::on 0; checkbutton .c -variable ::on -onvalue 1 -offvalue 0 -command {incr ::hits}; .c invoke",
-        );
-        assert_eq!(eval(&mut i, "set ::on"), "1");
-        eval(&mut i, ".c invoke");
-        assert_eq!(eval(&mut i, "set ::on"), "0");
-        assert_eq!(eval(&mut i, "set ::hits"), "2");
-        eval(
-            &mut i,
-            "set ::choice a; radiobutton .r -variable ::choice -value a; radiobutton .r2 -variable ::choice -value b; .r2 invoke",
-        );
-        assert_eq!(eval(&mut i, "set ::choice"), "b");
+        init_interp!(i);
+
+        fixture_chunk!(i, "checkbutton_and_radiobutton_invoke__0");
+
         assert!(is_checked(".r2"));
         assert!(!is_checked(".r"));
     }
 
     #[test]
     fn scale_get_set_and_variable() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "set ::vol 20; scale .s -from 0 -to 100 -variable ::vol; .s set 55",
-        );
-        assert_eq!(eval(&mut i, "set ::vol"), "55");
+        init_interp!(i);
+
+        fixture_chunk!(i, "scale_get_set_and_variable__0");
+
         assert_eq!(scale_value(".s"), 55.0);
-        assert_eq!(eval(&mut i, ".s get"), "55");
+        fixture_chunk!(i, "scale_get_set_and_variable__1");
     }
 
     #[test]
     fn text_and_listbox_data() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .t; .t insert 1.0 hello; .t insert end { world}",
-        );
-        assert_eq!(eval(&mut i, ".t get 1.0 end"), "hello world");
-        eval(&mut i, ".t delete 1.0 1.5");
-        assert_eq!(eval(&mut i, ".t get 1.0 end"), " world");
-        eval(&mut i, "listbox .lb; .lb insert end a b c");
-        assert_eq!(eval(&mut i, ".lb size"), "3");
-        assert_eq!(eval(&mut i, ".lb get 1"), "b");
-        eval(&mut i, ".lb delete 1");
-        assert_eq!(eval(&mut i, ".lb get 0 end"), "a c");
-        eval(&mut i, ".lb selection set 1");
-        assert_eq!(eval(&mut i, ".lb curselection"), "1");
-        assert_eq!(eval(&mut i, ".lb selection includes 1"), "1");
+        init_interp!(i);
 
-        // A Tk scrollbar drives the listbox's yview and receives its
-        // -yscrollcommand fractions.
-        eval(
-            &mut i,
-            "listbox .ls -height 3 -yscrollcommand {.ss set}; \
-             scrollbar .ss -command {.ls yview}; \
-             foreach c {a b c d e f g h i j} { .ls insert end $c }",
-        );
-        assert_eq!(eval(&mut i, ".ls cget -height"), "3");
-        assert_eq!(eval(&mut i, ".ls size"), "10");
-        assert_eq!(eval(&mut i, ".ls yview"), "0.0 0.3");
-        assert_eq!(eval(&mut i, ".ss get"), "0 0.3");
+        fixture_chunk!(i, "text_and_listbox_data__0");
+
         scrollbar_step(".ss", 1, false);
         let first = eval(&mut i, "lindex [.ls yview] 0");
         assert_ne!(first, "0");
         assert_eq!(eval(&mut i, "lindex [.ss get] 0"), first);
-        eval(&mut i, ".ls yview moveto 1");
-        assert_eq!(eval(&mut i, "lindex [.ls yview] 0"), "0.7");
-
-        // -listvariable is read at creation and written after edits.
-        eval(
-            &mut i,
-            "set ::items {x y}; listbox .lv -listvariable ::items",
-        );
-        assert_eq!(eval(&mut i, ".lv size"), "2");
-        eval(&mut i, ".lv insert end z");
-        assert_eq!(eval(&mut i, "set ::items"), "x y z");
-        eval(&mut i, ".lv delete 0");
-        assert_eq!(eval(&mut i, "set ::items"), "y z");
+        fixture_chunk!(i, "text_and_listbox_data__1");
     }
 
-    #[test]
-    fn bind_and_event_generate() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "button .b -text X; set ::n 0; bind .b <Button-1> {incr ::n}; event generate .b <Button-1>; set ::n",
-        );
-        assert_eq!(eval(&mut i, "set ::n"), "1");
-        assert_eq!(eval(&mut i, "bind .b"), "<Button-1>");
-        eval(&mut i, "bind all <Return> {incr ::n}");
-        eval(&mut i, "entry .e; event generate .e <Key-Return>");
-        assert_eq!(eval(&mut i, "set ::n"), "2");
-        // Class and toplevel tag bindings run in bindtags order.
-        eval(&mut i, "bind Entry <KeyPress> {incr ::n}");
-        eval(&mut i, "event generate .e <KeyPress>");
-        assert_eq!(eval(&mut i, "set ::n"), "3");
-        eval(&mut i, "bind . <FocusIn> {incr ::n}");
-        eval(&mut i, "event generate .e <FocusIn>");
-        assert_eq!(eval(&mut i, "set ::n"), "4");
-        assert_eq!(eval(&mut i, "bind Entry"), "<KeyPress>");
-        // Event fields: %W path, %x/%y widget coords, %X/%Y root coords,
-        // %w/%h event size (0 for synthetic events).
-        eval(
-            &mut i,
-            "bind .b <ButtonRelease-1> {set ::ev \"%W %x %y %X %Y %w %h\"}; \
-             event generate .b <ButtonRelease-1> -x 2 -y 3",
-        );
-        assert_eq!(eval(&mut i, "set ::ev"), ".b 2 3 2 3 ?? ??");
-    }
+    fixture_test!(bind_and_event_generate);
 
-    #[test]
-    fn pack_and_grid_queries() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "frame .f; button .f.a -text A; button .f.b -text B");
-        eval(&mut i, "pack .f.a -side left -expand 1");
-        assert_eq!(eval(&mut i, "winfo manager .f.a"), "pack");
-        assert_eq!(eval(&mut i, "pack slaves .f"), ".f.a");
-        assert_eq!(eval(&mut i, "lindex [pack info .f.a] 0"), "-in");
-        // A parent's slaves cannot switch managers.
-        assert_eq!(eval(&mut i, "catch {grid .f.b -row 0 -column 0}"), "1");
-        eval(&mut i, "pack forget .f.a; grid .f.b -row 1 -column 2");
-        assert_eq!(eval(&mut i, "winfo manager .f.b"), "grid");
-        assert_eq!(eval(&mut i, "grid size .f"), "2 3");
-    }
+    fixture_test!(pack_and_grid_queries);
 
     #[test]
     fn winfo_surface() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "frame .f; label .f.l -text Hello; pack .f.l");
-        assert_eq!(eval(&mut i, "winfo class .f.l"), "Label");
-        assert_eq!(eval(&mut i, "winfo parent .f.l"), ".f");
-        assert_eq!(eval(&mut i, "winfo toplevel .f.l"), ".");
-        assert_eq!(eval(&mut i, "winfo ismapped .f.l"), "1");
+        init_interp!(i);
+
+        fixture_chunk!(i, "winfo_surface__0");
+
         assert!(eval(&mut i, "winfo reqwidth .f.l").parse::<i64>().unwrap() > 0);
     }
 
-    #[test]
-    fn ttk_aliases_create_the_same_kinds() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "ttk::button .b -text Go; ttk::label .l -text Hi; button .c -text C",
-        );
-        // ttk widgets carry Tk's T* class names (bind_class("TButton")).
-        assert_eq!(eval(&mut i, "winfo class .b"), "TButton");
-        assert_eq!(eval(&mut i, "winfo class .l"), "TLabel");
-        assert_eq!(eval(&mut i, "winfo class .c"), "Button");
-        assert_eq!(eval(&mut i, "bindtags .b"), ".b TButton . all");
-        eval(
-            &mut i,
-            "set ::n 0; bind TButton <Button-1> {incr ::n}; event generate .b <Button-1>",
-        );
-        assert_eq!(eval(&mut i, "set ::n"), "1");
-    }
+    fixture_test!(ttk_aliases_create_the_same_kinds);
 
     #[test]
     fn entry_validation_and_labelframe() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "entry .e -validate key -validatecommand {expr {[string length %P] <= 3}}; \
-             ttk::labelframe .lf -text Options",
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "entry_validation_and_labelframe__0");
+
         entry_changed(".e", "abc");
         assert_eq!(entry_value(".e"), "abc");
         entry_changed(".e", "abcd");
         assert_eq!(entry_value(".e"), "abc");
-        assert_eq!(eval(&mut i, "winfo class .lf"), "TLabelframe");
-        assert_eq!(eval(&mut i, "cget .lf -text"), "Options");
+        fixture_chunk!(i, "entry_validation_and_labelframe__1");
     }
 
     #[test]
     fn text_tags_photo_images_and_canvas() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t; .t insert 1.0 {hello world}");
-        eval(
-            &mut i,
-            ".t tag configure strong -foreground red; .t tag add strong 1.0 1.5",
-        );
-        assert_eq!(eval(&mut i, ".t tag ranges strong"), "1.0 1.5");
+        init_interp!(i);
+
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__0");
+
         assert_eq!(text_tags(".t").len(), 1);
         text_changed(".t", "hello brave world");
         assert_eq!(text_tags(".t")[0].ranges, vec![(0, 5)]);
-        assert_eq!(eval(&mut i, ".t getdoc"), "");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__1");
+
         set_rich_doc(".t", "{\"type\":\"doc\"}".to_string());
-        assert_eq!(eval(&mut i, ".t getdoc"), "{\"type\":\"doc\"}");
-        eval(&mut i, "text .r");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__2");
+
         let rich = r##"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hello world","marks":[{"type":"textStyle","attrs":{"color":"#ff0000","backgroundColor":"","fontSize":"","fontFamily":""}}]}]}]}"##;
         eval(&mut i, &format!(".r setdoc {{{rich}}}"));
-        assert_eq!(eval(&mut i, ".r get 1.0 end"), "hello world");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__3");
+
         let merged = merge_rich_doc(".r", "hello brave world").unwrap();
         assert_eq!(rich_doc_text(&merged).as_deref(), Some("hello brave world"));
         assert!(merged.contains("#ff0000"));
-        // Marks project into Tk tags: an existing style tag is reused, and
-        // a new style gets an @rich- tag.
-        eval(&mut i, "text .p; .p tag configure red -foreground #ff0000");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__4");
+
         eval(&mut i, &format!(".p setdoc {{{rich}}}"));
-        assert_eq!(eval(&mut i, ".p tag ranges red"), "1.0 1.11");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__5");
+
         assert!(eval(&mut i, ".p tag names 1.2").contains("red"));
         let blue = rich.replace("#ff0000", "#0000ff");
         eval(&mut i, &format!(".p setdoc {{{blue}}}"));
         let names = eval(&mut i, ".p tag names 1.2");
         assert!(names.contains("@rich-"), "{names}");
-        assert_eq!(eval(&mut i, ".p tag ranges red"), "");
-        assert_eq!(eval(&mut i, ".t tag names 1.2"), "strong");
-        assert_eq!(eval(&mut i, ".t tag names 1.7"), "");
-        assert_eq!(eval(&mut i, ".t tag cget strong -foreground"), "red");
-        eval(&mut i, ".t tag remove strong 1.0 1.2");
-        assert_eq!(eval(&mut i, ".t tag ranges strong"), "1.2 1.5");
-        eval(&mut i, ".t tag delete strong");
-        assert_eq!(eval(&mut i, ".t tag names"), "");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__6");
 
         let png = tiny_png();
         assert_eq!(
@@ -16853,313 +14942,100 @@ mod tests {
             ),
             "img"
         );
-        assert_eq!(eval(&mut i, "image names"), "img");
-        assert_eq!(eval(&mut i, "image width img"), "10");
-        assert_eq!(eval(&mut i, "image type img"), "photo");
-        assert_eq!(eval(&mut i, "img cget -file"), png);
-        eval(&mut i, "image delete img");
-        assert_eq!(eval(&mut i, "image exists img"), "0");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__7");
 
-        eval(&mut i, "canvas .c -width 100 -height 80");
+        assert_eq!(eval(&mut i, "img cget -file"), png);
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__8");
+
         let id = eval(
             &mut i,
             ".c create rectangle 0 0 10 20 -fill red -outline blue",
         );
         eval(&mut i, &format!("set id {id}"));
-        assert_eq!(eval(&mut i, ".c coords $id"), "0 0 10 20");
-        assert_eq!(eval(&mut i, ".c itemcget $id -fill"), "red");
-        eval(&mut i, ".c itemconfigure $id -fill green");
-        assert_eq!(eval(&mut i, ".c itemcget $id -fill"), "green");
-        eval(&mut i, ".c coords $id 1 2 30 40");
-        assert_eq!(eval(&mut i, ".c coords $id"), "1 2 30 40");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__9");
+
         assert_eq!(eval(&mut i, ".c find"), id);
-        eval(&mut i, "set ::hit 0; .c bind $id <Button-1> {incr ::hit}");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__10");
+
         canvas_press(".c", 5.0, 5.0);
-        assert_eq!(eval(&mut i, "set ::hit"), "1");
-        eval(&mut i, ".c move $id 5 5");
-        assert_eq!(eval(&mut i, ".c coords $id"), "6 7 35 45");
-        eval(&mut i, ".c scale $id 0 0 2 2");
-        assert_eq!(eval(&mut i, ".c coords $id"), "12 14 70 90");
-        eval(&mut i, ".c delete $id");
-        assert_eq!(eval(&mut i, ".c find"), "");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__11");
+
         let group = eval(&mut i, ".c create oval 0 0 5 5 -fill red -tags {g}");
         assert_eq!(eval(&mut i, ".c find withtag g"), group);
-        assert_eq!(eval(&mut i, ".c find withtag other"), "");
-        eval(&mut i, ".c delete g");
-        assert_eq!(eval(&mut i, ".c find withtag g"), "");
+        fixture_chunk!(i, "text_tags_photo_images_and_canvas__12");
 
-        eval(
-            &mut i,
-            "canvas .sv -width 100 -height 100 -scrollregion {0 0 400 400}; \
-             .sv create rectangle 0 0 400 400",
-        );
-        assert_eq!(eval(&mut i, ".sv xview"), "0.0 0.25");
-        eval(&mut i, ".sv xview moveto 1");
-        assert_eq!(eval(&mut i, "lindex [.sv xview] 0"), "0.75");
-        assert_eq!(eval(&mut i, ".sv yview"), "0.0 0.25");
-        eval(&mut i, ".sv yview scroll 1 pages");
         assert_ne!(eval(&mut i, "lindex [.sv yview] 0"), "0.0");
     }
 
     #[test]
     fn canvas_operations_accept_tag_or_id() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "canvas .q -width 100 -height 100");
+        init_interp!(i);
+
+        fixture_chunk!(i, "canvas_operations_accept_tag_or_id__0");
+
         let a = eval(&mut i, ".q create rectangle 0 0 10 10 -tags {g}");
         let b = eval(&mut i, ".q create rectangle 20 20 30 30 -tags {g}");
         let c = eval(&mut i, ".q create oval 40 40 50 50 -tags {h}");
         eval(&mut i, &format!("set a {a}; set b {b}; set c {c}"));
-        eval(&mut i, ".q move g 5 5");
-        assert_eq!(eval(&mut i, ".q coords $a"), "5 5 15 15");
-        assert_eq!(eval(&mut i, ".q coords $b"), "25 25 35 35");
-        eval(&mut i, ".q itemconfigure g -fill red");
-        assert_eq!(eval(&mut i, ".q itemcget $a -fill"), "red");
-        assert_eq!(eval(&mut i, ".q itemcget $b -fill"), "red");
-        eval(&mut i, ".q coords g 1 2 3 4");
-        assert_eq!(eval(&mut i, ".q coords $a"), "1 2 3 4");
-        assert_eq!(eval(&mut i, ".q coords $b"), "1 2 3 4");
-        eval(&mut i, ".q raise g");
+        fixture_chunk!(i, "canvas_operations_accept_tag_or_id__1");
+
         assert_eq!(eval(&mut i, ".q find"), format!("{c} {a} {b}"));
-        eval(&mut i, ".q lower g");
+        fixture_chunk!(i, "canvas_operations_accept_tag_or_id__2");
+
         assert_eq!(eval(&mut i, ".q find"), format!("{a} {b} {c}"));
     }
 
-    #[test]
-    fn text_marks_and_index_grammar() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .m; .m insert 1.0 {hello world}");
-        // Tk's text ends with an implicit newline: end is one past it.
-        assert_eq!(eval(&mut i, ".m index end"), "2.0");
-        assert_eq!(eval(&mut i, ".m index end-1c"), "1.11");
-        assert_eq!(eval(&mut i, ".m index {end - 2c}"), "1.10");
-        assert_eq!(eval(&mut i, ".m index 1.end"), "1.11");
-        assert_eq!(eval(&mut i, ".m index {1.2 wordstart}"), "1.0");
-        assert_eq!(eval(&mut i, ".m index {1.2 wordend}"), "1.5");
-        eval(&mut i, "text .g; .g insert 1.0 \"aa\nbbb\nc\"");
-        assert_eq!(eval(&mut i, ".g index 2.end"), "2.3");
-        assert_eq!(eval(&mut i, ".g index {1.5+1l}"), "2.2");
-        assert_eq!(eval(&mut i, ".g index {2.1-1l}"), "1.1");
-        assert_eq!(eval(&mut i, ".g index {2.1+1l}"), "3.1");
-        assert_eq!(eval(&mut i, ".g index {1.0 lineend - 1c}"), "1.1");
+    fixture_test!(text_marks_and_index_grammar);
 
-        // The insert mark is the widget cursor; custom marks shift with
-        // edits according to gravity.
-        assert_eq!(eval(&mut i, ".m mark names"), "insert current");
-        eval(&mut i, ".m mark set insert 1.2");
-        assert_eq!(eval(&mut i, ".m index insert"), "1.2");
-        eval(&mut i, ".m mark set my 1.1");
-        assert_eq!(eval(&mut i, ".m index my"), "1.1");
-        eval(&mut i, ".m mark gravity my left");
-        eval(&mut i, ".m insert 1.1 Q");
-        assert_eq!(eval(&mut i, ".m index my"), "1.1");
-        eval(&mut i, ".m mark gravity my right");
-        eval(&mut i, ".m insert 1.1 R");
-        assert_eq!(eval(&mut i, ".m index my"), "1.2");
-        assert_eq!(eval(&mut i, ".m get 1.0 end"), "hRQello world");
-        eval(&mut i, ".m mark set insert 1.6");
-        assert_eq!(eval(&mut i, ".m mark next 1.0"), "my");
-        assert_eq!(eval(&mut i, ".m mark previous 1.9"), "insert");
-        eval(&mut i, ".m mark unset my");
-        assert_eq!(eval(&mut i, ".m mark names"), "insert current");
-
-        // Inserted chars accept a tag list; tag ranges and marks shift on
-        // Tcl-side edits.
-        eval(
-            &mut i,
-            "text .n; .n insert 1.0 hello; .n tag add hot 1.0 1.2",
-        );
-        eval(&mut i, ".n insert 1.0 X");
-        assert_eq!(eval(&mut i, ".n tag ranges hot"), "1.1 1.3");
-        eval(&mut i, ".n insert 1.3 YZ hot");
-        assert_eq!(eval(&mut i, ".n tag ranges hot"), "1.1 1.5");
-        assert_eq!(eval(&mut i, ".n get 1.0 end"), "XheYZllo");
-        eval(&mut i, ".n mark set m 1.4");
-        eval(&mut i, ".n delete 1.0 1.2");
-        assert_eq!(eval(&mut i, ".n tag ranges hot"), "1.0 1.3");
-        assert_eq!(eval(&mut i, ".n index m"), "1.2");
-        // The modified flag tracks edits until `edit reset`.
-        assert_eq!(eval(&mut i, ".n edit modified"), "1");
-        eval(&mut i, ".n edit modified 0");
-        assert_eq!(eval(&mut i, ".n edit modified"), "0");
-        eval(&mut i, ".n insert end z");
-        assert_eq!(eval(&mut i, ".n edit modified"), "1");
-        assert_eq!(eval(&mut i, ".n edit canundo"), "0");
-        eval(&mut i, ".n edit reset");
-        assert_eq!(eval(&mut i, ".n edit modified"), "0");
-        // insert gravity controls the insert mark itself
-        eval(&mut i, ".n mark gravity insert left");
-        eval(&mut i, ".n mark set insert 1.1");
-        eval(&mut i, ".n insert 1.1 AA");
-        assert_eq!(eval(&mut i, ".n index insert"), "1.1");
-    }
-
-    #[test]
-    fn text_undo_redo_separator_and_limits() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .u -undo 1");
-        assert_eq!(eval(&mut i, ".u edit canundo"), "0");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "0");
-        eval(&mut i, ".u insert 1.0 abc");
-        eval(&mut i, ".u edit separator");
-        eval(&mut i, ".u insert end d");
-        assert_eq!(eval(&mut i, ".u get 1.0 end"), "abcd");
-        assert_eq!(eval(&mut i, ".u edit canundo"), "1");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "0");
-        eval(&mut i, ".u edit undo");
-        assert_eq!(eval(&mut i, ".u get 1.0 end"), "abc");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "1");
-        eval(&mut i, ".u edit undo");
-        assert_eq!(eval(&mut i, ".u get 1.0 end"), "");
-        assert_eq!(eval(&mut i, ".u edit canundo"), "0");
-        eval(&mut i, ".u edit redo");
-        assert_eq!(eval(&mut i, ".u get 1.0 end"), "abc");
-        eval(&mut i, ".u edit redo");
-        assert_eq!(eval(&mut i, ".u get 1.0 end"), "abcd");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "0");
-        // A fresh edit clears the redo stack.
-        eval(&mut i, ".u edit undo");
-        eval(&mut i, ".u insert end X");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "0");
-
-        // Tags and marks come back with the content they were attached to.
-        eval(&mut i, "text .v -undo 1");
-        eval(&mut i, ".v insert 1.0 hello");
-        eval(&mut i, ".v tag add hot 1.0 1.2");
-        eval(&mut i, ".v mark set m 1.2");
-        eval(&mut i, ".v edit separator");
-        eval(&mut i, ".v insert end X");
-        eval(&mut i, ".v tag add cold 1.0 end");
-        eval(&mut i, ".v mark set m 1.3");
-        eval(&mut i, ".v edit undo");
-        assert_eq!(eval(&mut i, ".v get 1.0 end"), "hello");
-        assert_eq!(eval(&mut i, ".v tag ranges hot"), "1.0 1.2");
-        assert_eq!(eval(&mut i, ".v tag ranges cold"), "");
-        assert_eq!(eval(&mut i, ".v index m"), "1.2");
-
-        // `-maxundo` caps the stack, `-undo 0` disables recording.
-        eval(&mut i, "text .w -undo 1 -maxundo 1");
-        eval(&mut i, ".w insert end a; .w edit separator");
-        eval(&mut i, ".w insert end b; .w edit separator");
-        eval(&mut i, ".w insert end c");
-        eval(&mut i, ".w edit undo");
-        assert_eq!(eval(&mut i, ".w get 1.0 end"), "ab");
-        eval(&mut i, ".w edit undo");
-        assert_eq!(eval(&mut i, ".w get 1.0 end"), "ab");
-        eval(&mut i, "text .x");
-        eval(&mut i, ".x insert 1.0 a");
-        assert_eq!(eval(&mut i, ".x edit canundo"), "0");
-        eval(&mut i, ".x edit undo");
-        assert_eq!(eval(&mut i, ".x get 1.0 end"), "a");
-
-        // `-autoseparators 0` makes every edit its own undo step.
-        eval(&mut i, "text .a -undo 1 -autoseparators 0");
-        eval(&mut i, ".a insert 1.0 a");
-        eval(&mut i, ".a insert end b");
-        eval(&mut i, ".a edit undo");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "a");
-        eval(&mut i, ".a edit undo");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "");
-
-        // `edit reset` drops history and the modified flag.
-        eval(&mut i, ".u edit reset");
-        assert_eq!(eval(&mut i, ".u edit canundo"), "0");
-        assert_eq!(eval(&mut i, ".u edit canredo"), "0");
-        assert_eq!(eval(&mut i, ".u edit modified"), "0");
-    }
+    fixture_test!(text_undo_redo_separator_and_limits);
 
     #[test]
     fn spinbox_values_stepping_and_textvariable() {
-        let mut i = Interp::new();
-        install(&mut i);
-        assert_eq!(eval(&mut i, "spinbox .s -from 0 -to 10 -increment 2"), ".s");
-        assert_eq!(eval(&mut i, ".s get"), "0");
+        init_interp!(i);
+
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__0");
+
         spinbox_step(".s", 1);
-        assert_eq!(eval(&mut i, ".s get"), "2");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__1");
+
         spinbox_step(".s", -1);
-        assert_eq!(eval(&mut i, ".s get"), "0");
-        eval(&mut i, ".s set 9");
-        spinbox_step(".s", 1);
-        assert_eq!(eval(&mut i, ".s get"), "10");
-        eval(&mut i, ".s configure -wrap 1");
-        spinbox_step(".s", 1);
-        assert_eq!(eval(&mut i, ".s get"), "0");
-        assert_eq!(eval(&mut i, ".s index end"), "1");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__2");
 
-        // -values cycles through the list; -wrap decides at the ends.
-        eval(&mut i, "spinbox .v -values {a b c}");
-        assert_eq!(eval(&mut i, ".v get"), "a");
+        spinbox_step(".s", 1);
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__3");
+
+        spinbox_step(".s", 1);
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__4");
+
         spinbox_step(".v", 1);
-        assert_eq!(eval(&mut i, ".v get"), "b");
-        eval(&mut i, ".v set c");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__5");
+
         spinbox_step(".v", 1);
-        assert_eq!(eval(&mut i, ".v get"), "c");
-        eval(&mut i, ".v configure -wrap 1");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__6");
+
         spinbox_step(".v", 1);
-        assert_eq!(eval(&mut i, ".v get"), "a");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__7");
+
         spinbox_step(".v", -1);
-        assert_eq!(eval(&mut i, ".v get"), "c");
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__8");
 
-        // -textvariable is written on steps and -command runs.
-        eval(
-            &mut i,
-            "set ::n 1; spinbox .t -textvariable ::n -from 0 -to 5 -format %.2f -command {set ::ran 1}",
-        );
-        assert_eq!(eval(&mut i, ".t get"), "1");
         spinbox_step(".t", 1);
-        assert_eq!(eval(&mut i, ".t get"), "2.00");
-        assert_eq!(eval(&mut i, "set ::n"), "2.00");
-        assert_eq!(eval(&mut i, "set ::ran"), "1");
-        assert_eq!(
-            eval(
-                &mut i,
-                "spinbox .u -from 0 -to 2 -increment 1; .u insert end 5; .u get"
-            ),
-            "05"
-        );
+        fixture_chunk!(i, "spinbox_values_stepping_and_textvariable__9");
     }
 
     #[test]
     fn ttk_style_database_and_grab() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "ttk::style configure TButton -background red -foreground white",
-        );
-        assert_eq!(eval(&mut i, "ttk::style lookup TButton -background"), "red");
-        assert_eq!(
-            eval(&mut i, "ttk::style lookup TButton -missing fallback"),
-            "fallback"
-        );
-        eval(&mut i, "ttk::style map TButton -background {active blue}");
-        assert_eq!(
-            eval(&mut i, "ttk::style configure TButton -background"),
-            "red"
-        );
-        assert_eq!(
-            eval(&mut i, "ttk::style map TButton -background"),
-            "active blue"
-        );
-        assert_eq!(eval(&mut i, "ttk::style theme use"), "default");
-        // Tk's theme set, in its own order.
-        assert_eq!(
-            eval(&mut i, "ttk::style theme names"),
-            "clam alt default classic"
-        );
-        // Per-theme scoping: a value configured in one theme doesn't leak
-        // into another, and the builtins answer lookups unconfigured.
-        eval(&mut i, "ttk::style theme use clam");
+        init_interp!(i);
+
+        fixture_chunk!(i, "ttk_style_database_and_grab__0");
+
         assert_eq!(
             eval(&mut i, "ttk::style lookup TButton -padding"),
             "5",
             "clam's builtin padding"
         );
-        eval(&mut i, "ttk::style configure TButton -padding {6 4}");
-        assert_eq!(eval(&mut i, "ttk::style lookup TButton -padding"), "6 4");
-        eval(&mut i, "ttk::style theme use default");
+        fixture_chunk!(i, "ttk_style_database_and_grab__1");
+
         assert_eq!(
             eval(&mut i, "ttk::style lookup TButton -padding"),
             "3 3",
@@ -17169,29 +15045,8 @@ mod tests {
             i.eval("ttk::style theme use nosuch").is_err(),
             "an unknown theme errors, as Tk's does"
         );
-        eval(&mut i, "ttk::style theme use clam");
-        assert_eq!(eval(&mut i, "ttk::style theme current"), "clam");
-        eval(
-            &mut i,
-            "ttk::style layout TButton {Button.border Button.focus}",
-        );
-        assert_eq!(
-            eval(&mut i, "ttk::style layout TButton"),
-            "Button.border -sticky nswe Button.focus -sticky nswe"
-        );
-        eval(&mut i, "ttk::style element create MyInd -type image");
-        assert_eq!(eval(&mut i, "ttk::style element names My*"), "MyInd");
+        fixture_chunk!(i, "ttk_style_database_and_grab__2");
 
-        eval(&mut i, "button .b");
-        eval(&mut i, "grab set .b");
-        assert_eq!(eval(&mut i, "grab status .b"), "local");
-        assert_eq!(eval(&mut i, "grab current"), ".b");
-        eval(&mut i, "grab set -global .b");
-        assert_eq!(eval(&mut i, "grab status .b"), "global");
-        eval(&mut i, "grab release .b");
-        assert_eq!(eval(&mut i, "grab current"), "");
-
-        eval(&mut i, "ttk::button .tb -text T; button .plain -text P");
         assert_eq!(
             ttk_style_value(".tb", "-background").as_deref(),
             Some("red")
@@ -17201,28 +15056,26 @@ mod tests {
 
     #[test]
     fn focused_virtual_event_targets_text_widgets() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "set ::e 0; set ::t 0; set ::b 0;             entry .e; bind .e <<Copy>> {set ::e 1};                 text .t; bind .t <<Copy>> {set ::t 1};                 button .b; bind .b <<Copy>> {set ::b 1}",
-        );
-        eval(&mut i, "focus .e");
+        init_interp!(i);
+
+        fixture_chunk!(i, "focused_virtual_event_targets_text_widgets__0");
+
         focused_virtual_event("Copy");
-        assert_eq!(eval(&mut i, "set ::e"), "1");
-        eval(&mut i, "focus .t");
+        fixture_chunk!(i, "focused_virtual_event_targets_text_widgets__1");
+
         focused_virtual_event("Copy");
-        assert_eq!(eval(&mut i, "set ::t"), "1");
-        eval(&mut i, "focus .b");
+        fixture_chunk!(i, "focused_virtual_event_targets_text_widgets__2");
+
         focused_virtual_event("Copy");
-        assert_eq!(eval(&mut i, "set ::b"), "0");
+        fixture_chunk!(i, "focused_virtual_event_targets_text_widgets__3");
     }
 
     #[test]
     fn default_editing_virtual_events_fire() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t; .t insert 1.0 abc");
+        init_interp!(i);
+
+        fixture_chunk!(i, "default_editing_virtual_events_fire__0");
+
         assert!(
             eval(&mut i, "event info")
                 .split(' ')
@@ -17230,135 +15083,49 @@ mod tests {
             "event info lists the predefined virtual events: {:?}",
             eval(&mut i, "event info")
         );
-        assert_eq!(
-            eval(&mut i, "event info <<Copy>>"),
-            "<Control-Key-c> <Key-F16> <Control-Lock-Key-C> <Meta-Key-w> \
-             <Lock-Meta-Key-W> <Control-Key-Insert>"
-        );
-        eval(
-            &mut i,
-            "bind .t <<Copy>> {set ::c 1}; bind .t <<Paste>> {set ::p 1}",
-        );
+        fixture_chunk!(i, "default_editing_virtual_events_fire__1");
+
         text_key_event(".t", "c", false, true, false, false);
-        assert_eq!(eval(&mut i, "set ::c"), "1");
+        fixture_chunk!(i, "default_editing_virtual_events_fire__2");
+
         text_key_event(".t", "v", false, true, false, false);
-        assert_eq!(eval(&mut i, "set ::p"), "1");
-        // Without the modifier the physical key alone fires no virtual event.
-        eval(&mut i, "set ::c 0");
+        fixture_chunk!(i, "default_editing_virtual_events_fire__3");
+
         text_key_event(".t", "c", false, false, false, false);
-        assert_eq!(eval(&mut i, "set ::c"), "0");
+        fixture_chunk!(i, "default_editing_virtual_events_fire__4");
     }
 
     #[test]
     fn winfo_screen_and_bell_hooks() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // Defaults without a backend.
-        assert_eq!(eval(&mut i, "winfo screenwidth"), "1920");
-        assert_eq!(eval(&mut i, "winfo screenheight"), "1080");
+        init_interp!(i);
+
+        fixture_chunk!(i, "winfo_screen_and_bell_hooks__0");
+
         set_screen_metrics(|| (2560, 1440));
-        assert_eq!(eval(&mut i, "winfo screenwidth"), "2560");
-        assert_eq!(eval(&mut i, "winfo screenheight"), "1440");
-        assert_eq!(eval(&mut i, "winfo vrootwidth"), "2560");
+        fixture_chunk!(i, "winfo_screen_and_bell_hooks__1");
+
         // `bell` runs the backend hook and stays a no-op without one.
         static BELLS: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
         set_bell(|| *BELLS.lock().unwrap_or_else(|p| p.into_inner()) += 1);
-        eval(&mut i, "bell; bell");
+        fixture_chunk!(i, "winfo_screen_and_bell_hooks__2");
+
         assert_eq!(*BELLS.lock().unwrap_or_else(|p| p.into_inner()), 2);
         set_bell(|| {});
     }
 
-    #[test]
-    fn vwait_returns_when_after_sets_the_variable() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "set done 0; after 30 {set done 1}; vwait done");
-        assert_eq!(eval(&mut i, "set done"), "1");
-        // Any re-entrant eval inside the loop returns the wait too —
-        // here an `after` script plays the role of a click.
-        eval(&mut i, "set go 0; after 30 {set go clicked}; vwait go");
-        assert_eq!(eval(&mut i, "set go"), "clicked");
-    }
+    fixture_test!(vwait_returns_when_after_sets_the_variable);
 
-    #[test]
-    fn text_end_implicit_newline_semantics() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // An empty widget still has Tk's implicit trailing newline.
-        eval(&mut i, "text .e");
-        assert_eq!(eval(&mut i, ".e index end"), "2.0");
-        assert_eq!(eval(&mut i, ".e get 1.0 end"), "");
-        assert_eq!(eval(&mut i, ".e count 1.0 end"), "1");
-        assert_eq!(eval(&mut i, ".e dlineinfo end"), "");
-
-        eval(&mut i, "text .a; .a insert 1.0 abc");
-        assert_eq!(eval(&mut i, ".a index end"), "2.0");
-        assert_eq!(eval(&mut i, ".a index end-1c"), "1.3");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "abc");
-        // `count 1.0 end` includes the implicit newline; ranges ending at
-        // `end` omit it from `get`.
-        assert_eq!(eval(&mut i, ".a count 1.0 end"), "4");
-        assert_eq!(eval(&mut i, ".a count 1.0 {end -1c}"), "3");
-        assert_eq!(eval(&mut i, ".a get {end -1c} end"), "");
-        assert_eq!(eval(&mut i, ".a get end"), "");
-        assert_eq!(eval(&mut i, ".a index 2.0"), "2.0");
-        assert_eq!(eval(&mut i, ".a index 9.9"), "2.0");
-        // The implicit newline cannot be deleted and is not searchable.
-        eval(&mut i, ".a delete {end -1c} end");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "abc");
-        eval(&mut i, ".a delete end-1c");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "abc");
-        assert_eq!(eval(&mut i, ".a search -forward {\n} 1.0"), "");
-        // `dump` shows it; `insert end` inserts before it; a mark at end
-        // stays at end.
-        assert_eq!(
-            eval(&mut i, ".a dump -text 1.0 end"),
-            "text abc 1.0 text {\n} 1.3"
-        );
-        eval(&mut i, ".a mark set m end; .a insert end X");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "abcX");
-        assert_eq!(eval(&mut i, ".a index m"), "2.0");
-        assert_eq!(eval(&mut i, ".a index end"), "2.0");
-        eval(&mut i, ".a insert {end -1c} \"\\n\"");
-        assert_eq!(eval(&mut i, ".a get 1.0 end"), "abcX\n");
-        assert_eq!(eval(&mut i, ".a count -lines 1.0 end"), "2");
-
-        // User-inserted trailing newlines are real content: `get 1.0 end`
-        // keeps them and only the implicit one is stripped.
-        eval(&mut i, "text .b; .b insert 1.0 \"x\\n\"");
-        assert_eq!(eval(&mut i, ".b get 1.0 end"), "x\n");
-        assert_eq!(eval(&mut i, ".b index end"), "3.0");
-        assert_eq!(eval(&mut i, ".b count 1.0 end"), "3");
-        assert_eq!(eval(&mut i, ".b count -lines 1.0 end"), "2");
-        assert_eq!(eval(&mut i, ".b get {end -1c} end"), "");
-    }
+    fixture_test!(text_end_implicit_newline_semantics);
 
     #[test]
     fn tkwait_and_dump_command() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // tkwait variable returns when the variable is written.
-        eval(
-            &mut i,
-            "set done 0; after 30 {set done 1}; tkwait variable done",
-        );
-        assert_eq!(eval(&mut i, "set done"), "1");
-        // tkwait window returns when the window is destroyed.
-        eval(&mut i, "toplevel .w; label .w.l; pack .w.l");
-        eval(&mut i, "after 30 {destroy .w}; tkwait window .w");
-        assert!(i.eval("winfo exists .w").is_ok_and(|r| r.as_str() == "0"));
-        eval(&mut i, "toplevel .v; label .v.l; pack .v.l");
-        // tkwait visibility returns once packed.
-        eval(&mut i, "tkwait visibility .v.l");
-        // tkwait window with a window that never goes away hits the deadline
-        // (we don't test that — it would block for 300s).
+        init_interp!(i);
 
-        // text dump -command invokes the script per element.
-        eval(&mut i, "text .t; .t insert 1.0 abc; .t tag add t 1.0 1.2");
-        eval(
-            &mut i,
-            "set ::log {}; .t dump -command {lappend ::log} -all 1.0 end",
-        );
+        fixture_chunk!(i, "tkwait_and_dump_command__0");
+
+        assert!(i.eval("winfo exists .w").is_ok_and(|r| r.as_str() == "0"));
+        fixture_chunk!(i, "tkwait_and_dump_command__1");
+
         let log = eval(&mut i, "set ::log");
         assert!(
             log.contains("tagon t 1.0")
@@ -17369,117 +15136,37 @@ mod tests {
         );
     }
 
-    #[test]
-    fn text_window_model_and_dump() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t; .t insert 1.0 hello");
-        eval(&mut i, "frame .f");
-        eval(&mut i, ".t window create 1.2 -window .f");
-        assert_eq!(eval(&mut i, ".t window names"), "window1");
-        assert_eq!(eval(&mut i, ".t window cget window1 -window"), ".f");
-        // The embedded window occupies one character (U+FFFA).
-        assert_eq!(eval(&mut i, ".t get 1.2"), "\u{fffa}");
-        assert_eq!(eval(&mut i, ".t index end"), "2.0");
-        assert_eq!(
-            eval(&mut i, ".t dump -window 1.0 end"),
-            "window window1 1.2"
-        );
-        eval(&mut i, ".t window delete window1");
-        assert_eq!(eval(&mut i, ".t window names"), "");
-        assert_eq!(eval(&mut i, ".t dump -window 1.0 end"), "");
-        assert_eq!(eval(&mut i, ".t get 1.0 end"), "hello");
-    }
+    fixture_test!(text_window_model_and_dump);
 
     #[test]
     fn text_image_model_and_dump() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .t; .t insert 1.0 hello");
+        init_interp!(i);
+
+        fixture_chunk!(i, "text_image_model_and_dump__0");
+
         eval(
             &mut i,
             &format!("image create photo pic -file {{{}}}", tiny_png()),
         );
-        // The embedded image occupies one character (U+FFFC) at 1.2.
-        eval(&mut i, ".t image create 1.2 -image pic");
-        assert_eq!(eval(&mut i, ".t image names"), "image1");
-        assert_eq!(eval(&mut i, ".t image cget image1 -image"), "pic");
-        eval(&mut i, ".t image configure image1 -align baseline");
-        assert_eq!(eval(&mut i, ".t image cget image1 -align"), "baseline");
-        // Indices shift like Tk: the image is one character.
-        assert_eq!(eval(&mut i, ".t get 1.2"), "\u{fffc}");
-        assert_eq!(eval(&mut i, ".t get 1.3"), "l");
-        assert_eq!(eval(&mut i, ".t index end"), "2.0");
-        assert_eq!(eval(&mut i, ".t dump -image 1.0 end"), "image image1 1.2");
+        fixture_chunk!(i, "text_image_model_and_dump__1");
+
         assert!(
             eval(&mut i, ".t dump -text 1.0 end").contains("\u{fffc}"),
             "dump -text includes the placeholder character"
         );
-        // Inserting before the image shifts it.
-        eval(&mut i, ".t insert 1.0 X");
-        assert_eq!(eval(&mut i, ".t dump -image 1.0 end"), "image image1 1.3");
-        // Deleting the placeholder deletes the image (Tk semantics).
-        eval(&mut i, ".t delete 1.3");
-        assert_eq!(eval(&mut i, ".t image names"), "");
-        assert_eq!(eval(&mut i, ".t dump -image 1.0 end"), "");
-        // `image delete` removes the placeholder character again.
-        eval(&mut i, ".t image create 1.0 -image pic");
-        eval(&mut i, ".t image delete image2");
-        assert_eq!(eval(&mut i, ".t get 1.0"), "X");
-        // Internal marks stay out of `mark names`.
-        eval(&mut i, ".t image create 1.0 -image pic");
-        assert_eq!(eval(&mut i, ".t mark names"), "insert current");
+        fixture_chunk!(i, "text_image_model_and_dump__2");
     }
 
-    #[test]
-    fn text_dlineinfo_and_view_queries() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .t -width 20 -height 5; .t insert 1.0 \"one\\ntwo\\nthree\"",
-        );
-        // Headless: no font metrics, so the line's characters at the 8 px
-        // approximation over the border-plus-padding origin.
-        assert_eq!(eval(&mut i, ".t dlineinfo 1.0"), "3 3 24 18 17");
-        assert_eq!(eval(&mut i, ".t dlineinfo 2.1"), "3 21 24 18 35");
-        assert_eq!(eval(&mut i, ".t dlineinfo 5.0"), "");
-        assert_eq!(eval(&mut i, ".t yview"), "0.0 1.0");
-        assert_eq!(eval(&mut i, ".t xview"), "0.0 1.0");
-        eval(&mut i, "entry .e; listbox .l");
-        assert_eq!(eval(&mut i, ".e xview"), "0.0 1.0");
-        assert_eq!(eval(&mut i, ".l xview"), "0.0 1.0");
-        assert_eq!(eval(&mut i, ".l yview"), "0.0 1.0");
-    }
+    fixture_test!(text_dlineinfo_and_view_queries);
 
-    #[test]
-    fn listbox_nearest_and_bbox() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .l -height 3 -width 20; .l insert end a b c d e",
-        );
-        assert_eq!(eval(&mut i, ".l nearest 0"), "0");
-        assert_eq!(eval(&mut i, ".l nearest 40"), "2");
-        assert_eq!(eval(&mut i, ".l bbox 1"), "0 18 20 18");
-        assert_eq!(eval(&mut i, ".l bbox 4"), "");
-        eval(&mut i, ".l see 4");
-        assert_eq!(eval(&mut i, ".l nearest 0"), "2");
-        assert_eq!(eval(&mut i, ".l bbox 4"), "0 36 20 18");
-        assert_eq!(eval(&mut i, ".l nearest 1000"), "4");
-        assert_eq!(eval(&mut i, ".l bbox 0"), "");
-        assert_eq!(eval(&mut i, "listbox .e; .e nearest 5"), "");
-    }
+    fixture_test!(listbox_nearest_and_bbox);
 
     #[test]
     fn toplevel_geometry_move_and_state() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "toplevel .d; wm title .d T; label .d.l -text L; pack .d.l",
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__0");
+
         assert_eq!(
             toplevel_windows()
                 .iter()
@@ -17487,7 +15174,8 @@ mod tests {
                 .map(|window| (window.width, window.height, window.x, window.y)),
             Some((320.0, 240.0, None, None))
         );
-        eval(&mut i, "wm geometry .d 200x100+30+40");
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__1");
+
         assert_eq!(
             toplevel_windows()
                 .iter()
@@ -17496,60 +15184,49 @@ mod tests {
             Some((200.0, 100.0, Some(30.0), Some(40.0)))
         );
         move_window(".d", 60.0, 80.0);
-        assert_eq!(eval(&mut i, "wm geometry .d"), "200x100+60+80");
-        eval(&mut i, "wm withdraw .d");
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__2");
+
         assert!(toplevel_windows().iter().all(|window| window.path != ".d"));
-        eval(&mut i, "wm deiconify .d");
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__3");
+
         assert!(toplevel_windows().iter().any(|window| window.path == ".d"));
-        // The close button runs the WM protocol when set.
-        eval(
-            &mut i,
-            "set ::closed 0; wm protocol .d WM_DELETE_WINDOW {set ::closed 1; destroy .d}",
-        );
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__4");
+
         close_window(".d");
-        assert_eq!(eval(&mut i, "set ::closed"), "1");
-        assert!(i.eval("wm state .d").is_err());
+        fixture_chunk!(i, "toplevel_geometry_move_and_state__5");
     }
 
     #[test]
     fn tk_popup_and_menu_post_points() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "menu .m; .m add command -label A");
+        init_interp!(i);
+
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__0");
+
         assert_eq!(popup_menu(), None);
-        eval(&mut i, "tk_popup .m 40 60");
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__1");
+
         assert_eq!(popup_menu(), Some((".m".to_string(), 40.0, 60.0)));
-        eval(&mut i, ".m unpost");
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__2");
+
         assert_eq!(popup_menu(), None);
-        eval(&mut i, ".m post 10 20");
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__3");
+
         assert_eq!(popup_menu(), Some((".m".to_string(), 10.0, 20.0)));
-        // Bare post drops the menubar cascade and supersedes the point.
-        eval(&mut i, ".m post");
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__4");
+
         assert_eq!(open_menu().as_deref(), Some(".m"));
         assert_eq!(popup_menu(), None);
-        eval(&mut i, ".m unpost");
+        fixture_chunk!(i, "tk_popup_and_menu_post_points__5");
+
         assert_eq!(open_menu(), None);
     }
 
     #[test]
     fn panedwindow_panes_and_options() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "ttk::panedwindow .p -orient horizontal;             label .p.a -text A; label .p.b -text B;             .p add .p.a .p.b",
-        );
-        assert_eq!(eval(&mut i, "winfo class .p"), "TPanedwindow");
-        assert_eq!(eval(&mut i, ".p panes"), ".p.a .p.b");
-        eval(&mut i, ".p pane .p.a -minsize 20");
-        assert_eq!(eval(&mut i, ".p pane .p.a -minsize"), "20");
-        assert_eq!(eval(&mut i, ".p panecget .p.a -minsize"), "20");
-        eval(&mut i, "label .p.c -text C; .p insert 0 .p.c");
-        assert_eq!(eval(&mut i, ".p panes"), ".p.c .p.a .p.b");
-        assert_eq!(eval(&mut i, ".p sashpos 1"), "0");
-        // Dragging a sash (or `sashpos i new`) records real pane sizes.
-        eval(&mut i, ".p sashpos 0 30");
-        assert_eq!(eval(&mut i, ".p sashpos 0"), "30");
+        init_interp!(i);
+
+        fixture_chunk!(i, "panedwindow_panes_and_options__0");
+
         {
             let sizes = paned_sizes(".p");
             assert!(sizes
@@ -17557,123 +15234,63 @@ mod tests {
                 .is_some_and(|sizes| sizes.first() == Some(&30.0)));
         }
         eval(&mut i, ".p forget .p.a");
-        assert_eq!(eval(&mut i, ".p panes"), ".p.c .p.b");
-        assert!(i.eval("label .other -text X; .p add .other").is_err());
-        eval(&mut i, "panedwindow .q; label .q.a -text A; .q add .q.a");
-        assert_eq!(eval(&mut i, "winfo class .q"), "Panedwindow");
-        assert_eq!(eval(&mut i, ".q panes"), ".q.a");
+        fixture_chunk!(i, "panedwindow_panes_and_options__1");
     }
 
-    #[test]
-    fn sizegrip_creation_and_class() {
-        let mut i = Interp::new();
-        install(&mut i);
-        assert_eq!(eval(&mut i, "ttk::sizegrip .sg"), ".sg");
-        assert_eq!(eval(&mut i, "winfo class .sg"), "TSizegrip");
-        assert_eq!(eval(&mut i, ".sg cget -takefocus"), "");
-        assert_eq!(
-            eval(&mut i, "sizegrip .plain; winfo class .plain"),
-            "TSizegrip"
-        );
-        assert_eq!(eval(&mut i, "winfo width .sg"), "14");
-        assert_eq!(eval(&mut i, "winfo height .sg"), "14");
-    }
+    fixture_test!(sizegrip_creation_and_class);
 
     #[test]
     fn menubutton_and_menu_item_state() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "menu .m -tearoff 0; .m add command -label A;             menubutton .mb -text Options -menu .m",
-        );
-        assert_eq!(eval(&mut i, ".mb cget -menu"), ".m");
-        assert_eq!(eval(&mut i, ".mb cget -text"), "Options");
-        assert_eq!(eval(&mut i, "winfo class .mb"), "Menubutton");
-        eval(&mut i, "ttk::menubutton .tm -text T -menu .m");
-        assert_eq!(eval(&mut i, "winfo class .tm"), "TMenubutton");
-        eval(
-            &mut i,
-            ".m add checkbutton -label B -variable ::b -onvalue 1 -offvalue 0;             .m add radiobutton -label R -variable ::r -value red;             set ::b 1; set ::r red",
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "menubutton_and_menu_item_state__0");
+
         assert!(menu_item_checked(".m", 1));
         assert!(menu_item_checked(".m", 2));
-        eval(&mut i, "set ::b 0; set ::r blue");
+        fixture_chunk!(i, "menubutton_and_menu_item_state__1");
+
         assert!(!menu_item_checked(".m", 1));
         assert!(!menu_item_checked(".m", 2));
     }
 
     #[test]
     fn option_menu_builds_a_menubutton() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "set ::v b");
-        assert_eq!(eval(&mut i, "tk_optionMenu .o ::v a b c"), ".o.menu");
-        assert_eq!(eval(&mut i, ".o cget -menu"), ".o.menu");
-        assert_eq!(eval(&mut i, ".o cget -textvariable"), "::v");
-        assert_eq!(eval(&mut i, "winfo class .o"), "Menubutton");
-        assert_eq!(eval(&mut i, ".o.menu type 0"), "radiobutton");
-        assert_eq!(eval(&mut i, ".o.menu entrycget 0 -label"), "a");
-        assert_eq!(eval(&mut i, ".o.menu entrycget 2 -value"), "c");
-        assert_eq!(eval(&mut i, "set ::v"), "a");
+        init_interp!(i);
+
+        fixture_chunk!(i, "option_menu_builds_a_menubutton__0");
+
         press_menu_item(".o.menu", 2);
-        assert_eq!(eval(&mut i, "set ::v"), "c");
-        // Destroying the menubutton destroys its child menu by name.
-        eval(&mut i, "destroy .o");
-        assert!(i.eval(".o.menu type 0").is_err());
+        fixture_chunk!(i, "option_menu_builds_a_menubutton__1");
     }
 
     #[test]
     fn selection_own_handle_and_clipboard_fallback() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "proc selText {offset maxChars} {string range \"hello there\" $offset [expr {$offset + $maxChars - 1}]}",
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "selection_own_handle_and_clipboard_fallback__0");
+
         // With no owner and no clipboard text, Tk's no-data error.
         assert_eq!(
             i.eval("selection get").unwrap_err().to_string(),
             "PRIMARY selection doesn't exist or form \"STRING\" not defined"
         );
-        eval(&mut i, "selection handle . selText");
+        fixture_chunk!(i, "selection_own_handle_and_clipboard_fallback__1");
+
         // Handlers only serve reads while this app owns the selection;
         // without an owner there is no data, so Tk's no-data error.
         assert_eq!(
             i.eval("selection get").unwrap_err().to_string(),
             "PRIMARY selection doesn't exist or form \"STRING\" not defined"
         );
-        eval(&mut i, "selection own .");
-        assert_eq!(eval(&mut i, "selection get"), "hello there");
-        assert_eq!(
-            eval(&mut i, "selection get -type UTF8_STRING"),
-            "hello there"
-        );
-        assert_eq!(
-            eval(&mut i, "selection get -type TARGETS"),
-            "STRING UTF8_STRING"
-        );
-        eval(&mut i, "selection clear");
+        fixture_chunk!(i, "selection_own_handle_and_clipboard_fallback__2");
+
         // Clearing drops ownership AND the handlers: the selection has no
         // data again.
         assert_eq!(
             i.eval("selection get").unwrap_err().to_string(),
             "PRIMARY selection doesn't exist or form \"STRING\" not defined"
         );
-        // The CLIPBOARD selection falls back to the clipboard text.
-        eval(&mut i, "clipboard clear; clipboard append sys");
-        assert_eq!(eval(&mut i, "selection get -selection CLIPBOARD"), "sys");
-        // `own -command` registers the handler in one step.
-        eval(
-            &mut i,
-            "proc ownedSel {offset maxChars} {string range owned $offset [expr {$offset + $maxChars - 1}]};             selection own -selection CLIPBOARD -command ownedSel .",
-        );
-        assert_eq!(eval(&mut i, "selection get -selection CLIPBOARD"), "owned");
-        eval(
-            &mut i,
-            "selection handle -selection CLIPBOARD -type STRING . {}",
-        );
-        assert_eq!(eval(&mut i, "selection get -selection CLIPBOARD"), "sys");
+        fixture_chunk!(i, "selection_own_handle_and_clipboard_fallback__3");
     }
 
     static LAST_FILE_DIALOG: std::sync::Mutex<Option<FileDialogRequest>> =
@@ -17705,14 +15322,13 @@ mod tests {
 
     #[test]
     fn tk_dialog_returns_a_button_index() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // Without a backend the default button's index is reported.
-        assert_eq!(eval(&mut i, "tk_dialog .d T M {} 0 Yes No"), "0");
-        assert_eq!(eval(&mut i, "tk_dialog .d T M {} 1 Yes No"), "1");
-        assert_eq!(eval(&mut i, "tk_dialog .d T M {} {}"), "0");
+        init_interp!(i);
+
+        fixture_chunk!(i, "tk_dialog_returns_a_button_index__0");
+
         set_dialog_handler(choose_second);
-        assert_eq!(eval(&mut i, "tk_dialog .d Title Text {} 0 Yes No"), "1");
+        fixture_chunk!(i, "tk_dialog_returns_a_button_index__1");
+
         let request = LAST_DIALOG
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -17728,18 +15344,13 @@ mod tests {
 
     #[test]
     fn color_dialog_request_and_answer() {
-        let mut i = Interp::new();
-        install(&mut i);
-        assert_eq!(eval(&mut i, "tk_chooseColor"), "");
-        assert_eq!(eval(&mut i, "tk_chooseColor -initialcolor red"), "red");
+        init_interp!(i);
+
+        fixture_chunk!(i, "color_dialog_request_and_answer__0");
+
         set_color_dialog_handler(choose_blue);
-        assert_eq!(
-            eval(
-                &mut i,
-                "tk_chooseColor -title Pick -initialcolor #ff0000 -parent ."
-            ),
-            "#0000ff"
-        );
+        fixture_chunk!(i, "color_dialog_request_and_answer__1");
+
         let request = LAST_COLOR_DIALOG
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -17755,18 +15366,13 @@ mod tests {
 
     #[test]
     fn file_dialogs_parse_and_return_paths() {
-        let mut i = Interp::new();
-        install(&mut i);
-        assert_eq!(eval(&mut i, "tk_getOpenFile"), "");
-        assert_eq!(eval(&mut i, "tk_getOpenFile -multiple 1"), "");
+        init_interp!(i);
+
+        fixture_chunk!(i, "file_dialogs_parse_and_return_paths__0");
+
         set_file_dialog_handler(choose_paths);
-        assert_eq!(
-            eval(
-                &mut i,
-                "tk_getOpenFile -title T -initialdir /tmp -initialfile a.txt                 -filetypes {{Text {.txt .md}} {All *}}"
-            ),
-            "/tmp/a.txt"
-        );
+        fixture_chunk!(i, "file_dialogs_parse_and_return_paths__1");
+
         let request = LAST_FILE_DIALOG
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -17786,23 +15392,13 @@ mod tests {
                 ("All".to_string(), vec!["*".to_string()]),
             ]
         );
-        assert_eq!(
-            eval(&mut i, "tk_getOpenFile -multiple 1"),
-            "/tmp/a.txt /tmp/b.txt"
-        );
-        // Save keeps an existing extension and appends a missing one.
-        assert_eq!(
-            eval(&mut i, "tk_getSaveFile -defaultextension .tcl"),
-            "/tmp/a.txt"
-        );
+        fixture_chunk!(i, "file_dialogs_parse_and_return_paths__2");
+
         set_file_dialog_handler(choose_plain);
-        assert_eq!(
-            eval(&mut i, "tk_getSaveFile -defaultextension .tcl"),
-            "/tmp/name.tcl"
-        );
-        assert_eq!(eval(&mut i, "tk_chooseDirectory -title D"), "/tmp/name");
+        fixture_chunk!(i, "file_dialogs_parse_and_return_paths__3");
+
         set_file_dialog_handler(|_| None);
-        assert_eq!(eval(&mut i, "tk_getSaveFile"), "");
+        fixture_chunk!(i, "file_dialogs_parse_and_return_paths__4");
     }
 
     static LAST_MESSAGE_BOX: std::sync::Mutex<Option<MessageBoxRequest>> =
@@ -17815,20 +15411,10 @@ mod tests {
 
     #[test]
     fn message_box_types_and_defaults() {
-        let mut i = Interp::new();
-        install(&mut i);
-        // Without a backend handler the default button is reported.
-        assert_eq!(eval(&mut i, "tk_messageBox -message hi"), "ok");
-        assert_eq!(eval(&mut i, "tk_messageBox -type yesno"), "yes");
-        assert_eq!(eval(&mut i, "tk_messageBox -type yesno -default no"), "no");
-        assert_eq!(
-            eval(&mut i, "tk_messageBox -type retrycancel -default cancel"),
-            "cancel"
-        );
-        assert_eq!(
-            eval(&mut i, "tk_messageBox -type abortretryignore"),
-            "abort"
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "message_box_types_and_defaults__0");
+
         assert!(i
             .eval("tk_messageBox -type nope")
             .is_err_and(|e| e.to_string().contains("bad -type")));
@@ -17838,13 +15424,8 @@ mod tests {
 
         // A host handler sees the parsed request and its answer wins.
         set_message_box_handler(choose_no);
-        assert_eq!(
-            eval(
-                &mut i,
-                "tk_messageBox -type yesno -title T -message M -detail D -icon warning -default yes"
-            ),
-            "no"
-        );
+        fixture_chunk!(i, "message_box_types_and_defaults__1");
+
         let request = LAST_MESSAGE_BOX
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -17861,49 +15442,35 @@ mod tests {
 
     #[test]
     fn text_tag_bind_and_doc_position_mapping() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .b; .b insert 1.0 \"hello world\"; .b tag add link 1.0 1.5;             .b tag bind link <Button-1> {set ::hit [%W get 1.0 1.5]};             .b tag bind link <Double-Button-1> {set ::double 1};             .b tag bind link <ButtonRelease-1> {set ::release 1};             .b tag bind link <Enter> {set ::enter 1};             .b tag bind link <Leave> {set ::leave 1};             .b tag bind link <Motion> {set ::motion \"%x,%y\"}",
-        );
-        assert_eq!(
-            eval(&mut i, ".b tag bind link"),
-            "<Button-1> <ButtonRelease-1> <Double-Button-1> <Enter> <Leave> <Motion>"
-        );
-        assert_eq!(
-            eval(&mut i, ".b tag bind link <Button-1>"),
-            "set ::hit [%W get 1.0 1.5]"
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__0");
+
         // Inside a tagged range the tag bindings run; outside they do not.
         text_tag_press(".b", 2, 10.0, 5.0, 1);
-        assert_eq!(eval(&mut i, "set ::hit"), "hello");
-        assert_eq!(eval(&mut i, "set ::release"), "1");
-        eval(&mut i, "set ::hit none; set ::double 0");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__1");
+
         text_tag_press(".b", 8, 80.0, 5.0, 1);
-        assert_eq!(eval(&mut i, "set ::hit"), "none");
-        assert_eq!(eval(&mut i, "set ::double"), "0");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__2");
+
         // The second click of a chain also fires <Double-Button-1>.
         text_tag_press(".b", 2, 10.0, 5.0, 2);
-        assert_eq!(eval(&mut i, "set ::double"), "1");
-        eval(&mut i, ".b tag bind link <Button-1> {}");
-        assert_eq!(eval(&mut i, ".b tag bind link <Button-1>"), "");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__3");
 
-        // Crossing and motion bindings use the same tag ranges.
-        eval(&mut i, "set ::leave 0");
         text_tag_hover(".b", 2, 12.0, 7.0);
-        assert_eq!(eval(&mut i, "set ::enter"), "1");
-        assert_eq!(eval(&mut i, "set ::motion"), "12,7");
-        assert_eq!(eval(&mut i, "set ::leave"), "0");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__4");
+
         text_tag_hover(".b", 8, 80.0, 7.0);
-        assert_eq!(eval(&mut i, "set ::leave"), "1");
-        eval(&mut i, "set ::enter 0; set ::leave 0");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__5");
+
         text_tag_hover(".b", 2, 12.0, 7.0);
-        assert_eq!(eval(&mut i, "set ::enter"), "1");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__6");
+
         text_tag_hover_out(".b");
-        assert_eq!(eval(&mut i, "set ::leave"), "1");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__7");
+
         text_tag_hover_out(".b");
-        assert_eq!(eval(&mut i, "set ::leave"), "1");
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__8");
 
         // ProseMirror positions map onto the mirrored plain text.
         let doc = r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]},{"type":"paragraph","content":[{"type":"text","text":"there"}]}]}"#;
@@ -17916,40 +15483,18 @@ mod tests {
         assert_eq!(text_offset_to_doc_pos(doc, 1), Some(2));
         assert_eq!(text_offset_to_doc_pos(doc, 3), Some(5));
         assert_eq!(text_offset_to_doc_pos(doc, 4), Some(6));
+        fixture_chunk!(i, "text_tag_bind_and_doc_position_mapping__9");
 
-        // `text see` records a pending position for the rich renderer.
-        eval(&mut i, ".b see 1.2");
         assert_eq!(take_text_see(".b"), Some(2));
         assert_eq!(take_text_see(".b"), None);
     }
 
     #[test]
     fn text_count_and_dump() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .c; .c insert 1.0 \"one\\ntwo\\nthree\"; .c tag add t 1.0 1.3; .c mark set insert 1.1; .c mark set m 2.1",
-        );
-        assert_eq!(eval(&mut i, ".c count 1.0 end"), "14");
-        assert_eq!(eval(&mut i, ".c count -lines 1.0 end"), "3");
-        assert_eq!(eval(&mut i, ".c count -chars -lines 1.0 2.0"), "4 1");
-        assert_eq!(eval(&mut i, ".c count -lines -chars 1.0 2.0"), "1 4");
-        assert_eq!(eval(&mut i, ".c count -indices 1.0 1.3"), "3");
-        assert_eq!(
-            eval(&mut i, ".c dump -text 1.0 1.3"),
-            "text o 1.0 text ne 1.1"
-        );
-        assert_eq!(
-            eval(&mut i, ".c dump -tag 1.0 1.3"),
-            "tagon t 1.0 tagoff t 1.3"
-        );
-        assert_eq!(eval(&mut i, ".c dump -tag 1.2 end"), "tagoff t 1.3");
-        assert_eq!(
-            eval(&mut i, ".c dump -text 1.3 3.0"),
-            "text {\n} 1.3 text t 2.0 text {wo\n} 2.1"
-        );
-        assert_eq!(eval(&mut i, ".c dump -mark 2.0 2.2"), "mark m 2.1");
+        init_interp!(i);
+
+        fixture_chunk!(i, "text_count_and_dump__0");
+
         assert!(
             i.eval(".c count -bogus 1.0 end").is_err(),
             "unknown count option errors"
@@ -17958,54 +15503,40 @@ mod tests {
 
     #[test]
     fn canvas_item_motion_and_pointer_enter_leave() {
-        let mut i = Interp::new();
-        install(&mut i);
+        init_interp!(i);
         let id = eval(
             &mut i,
             "canvas .c -width 100 -height 100; .c create rectangle 0 0 50 50",
         );
         eval(&mut i, &format!("set id {id}"));
-        eval(
-            &mut i,
-            ".c bind $id <B1-Motion> {set ::drag \"%x,%y\"};
-             .c bind $id <Motion> {set ::move \"%x,%y\"};
-             bind .c <Enter> {set ::enter \"%x,%y\"};
-             bind .c <Leave> {set ::leave 1}",
-        );
+        fixture_chunk!(i, "canvas_item_motion_and_pointer_enter_leave__0");
+
         canvas_motion(".c", 10.0, 20.0, Some(1));
-        assert_eq!(eval(&mut i, "set ::drag"), "10,20");
+        fixture_chunk!(i, "canvas_item_motion_and_pointer_enter_leave__1");
+
         canvas_motion(".c", 30.0, 40.0, None);
-        assert_eq!(eval(&mut i, "set ::move"), "30,40");
+        fixture_chunk!(i, "canvas_item_motion_and_pointer_enter_leave__2");
+
         enter_event(".c", 1.0, 2.0);
-        assert_eq!(eval(&mut i, "set ::enter"), "1,2");
+        fixture_chunk!(i, "canvas_item_motion_and_pointer_enter_leave__3");
+
         leave_event(".c", 3.0, 4.0);
-        assert_eq!(eval(&mut i, "set ::leave"), "1");
+        fixture_chunk!(i, "canvas_item_motion_and_pointer_enter_leave__4");
     }
 
     #[test]
     fn wheel_motion_touch_and_gesture_events() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .l -height 3; foreach n {0 1 2 3 4 5 6 7 8 9} {.l insert end $n};
-             set ::log {};
-             bind .l <MouseWheel> {lappend ::log wheel%D};
-             bind .l <Button-4> {lappend ::log up};
-             bind .l <Button-5> {lappend ::log down};
-             bind .l <B1-Motion> {lappend ::log drag};
-             bind .l <Motion> {lappend ::log move};
-             bind .l <<LongPress>> {lappend ::log long};
-             bind .l <<Pan>> {set ::pan %D};
-             bind .l <<Pinch>> {set ::pinch %D};
-             bind .l <Touch> {incr ::touch}",
-        );
+        init_interp!(i);
+
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__0");
+
         wheel_event(".l", 0.0, 1.0, 0);
-        assert_eq!(eval(&mut i, "set ::log"), "up wheel120");
-        assert_eq!(eval(&mut i, "lindex [.l yview] 0"), "0.0");
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__1");
+
         wheel_event(".l", 0.0, -1.0, 0);
         assert!(eval(&mut i, "set ::log").contains("down"));
-        assert_eq!(eval(&mut i, "lindex [.l yview] 0"), "0.3");
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__2");
+
         motion_event(".l", 5.0, 6.0, Some(1), 0);
         assert!(eval(&mut i, "set ::log").contains("drag"));
         motion_event(".l", 5.0, 6.0, None, 0);
@@ -18013,79 +15544,31 @@ mod tests {
         long_press_event(".l", 5.0, 6.0);
         assert!(eval(&mut i, "set ::log").contains("long"));
         pan_event(".l", 0.0, 12.0, false);
-        assert_eq!(eval(&mut i, "set ::pan"), "12");
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__3");
+
         pinch_event(".l", 1.5);
-        assert_eq!(eval(&mut i, "set ::pinch"), "150");
-        eval(&mut i, "set ::touch 0");
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__4");
+
         touch_event(".l", 5.0, 6.0, "start");
-        assert_eq!(eval(&mut i, "set ::touch"), "1");
-        // A user class wheel binding replaces the default scrolling.
-        eval(
-            &mut i,
-            "bind Listbox <MouseWheel> {lappend ::log classwheel}; set ::log {}",
-        );
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__5");
+
         wheel_event(".l", 0.0, -1.0, 0);
-        assert_eq!(eval(&mut i, "set ::log"), "down wheel-120 classwheel");
-        assert_eq!(eval(&mut i, "lindex [.l yview] 0"), "0.3");
-        eval(&mut i, "bind Listbox <MouseWheel> {}");
+        fixture_chunk!(i, "wheel_motion_touch_and_gesture_events__6");
     }
 
-    #[test]
-    fn destroy_bindings_and_full_substitutions() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "frame .f; button .f.b -text B; set ::log {};
-             bind .f.b <Destroy> {lappend ::log child};
-             bind .f <Destroy> {lappend ::log parent}; destroy .f",
-        );
-        assert_eq!(eval(&mut i, "set ::log"), "child parent");
-
-        eval(
-            &mut i,
-            "button .b -text B;
-             bind .b <FocusIn> {set ::r \"%f|%w|%h|%t|%#|%E|%R|%N|%X|%Y|%A\"};
-             event generate .b <FocusIn> -focus 1 -width 30 -height 40 -time 55 \
-                -serial 7 -sendevent 1 -rootx 100 -rooty 200",
-        );
-        assert_eq!(
-            eval(&mut i, "set ::r"),
-            "1|30|40|55|7|1|0x00000000|??|100|200|??"
-        );
-        assert_eq!(
-            eval(
-                &mut i,
-                "bind .b <Key-a> {}; bind .b <Key-N> {}; event generate .b <Key-a>; set ::r"
-            ),
-            "1|30|40|55|7|1|0x00000000|??|100|200|??"
-        );
-    }
+    fixture_test!(destroy_bindings_and_full_substitutions);
 
     #[test]
     fn click_counts_and_virtual_event_mappings() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "button .b -text B; set ::log {};
-             bind .b <Button-1> {lappend ::log b1};
-             bind .b <Double-Button-1> {lappend ::log b2};
-             bind .b <Triple-Button-1> {lappend ::log b3}",
-        );
-        press_button(".b");
-        press_button(".b");
-        press_button(".b");
-        assert_eq!(eval(&mut i, "set ::log"), "b1 b1 b2 b1 b3");
+        init_interp!(i);
 
-        eval(
-            &mut i,
-            "set ::log {}; event add <<MyClick>> <Button-1>;
-             bind .b <<MyClick>> {lappend ::log virtual}",
-        );
-        eval(&mut i, "event generate .b <Button-1>");
-        assert_eq!(eval(&mut i, "set ::log"), "b1 virtual");
-        assert_eq!(eval(&mut i, "event info <<MyClick>>"), "<Button-1>");
+        fixture_chunk!(i, "click_counts_and_virtual_event_mappings__0");
+
+        press_button(".b");
+        press_button(".b");
+        press_button(".b");
+        fixture_chunk!(i, "click_counts_and_virtual_event_mappings__1");
+
         assert!(
             eval(&mut i, "event info")
                 .split(' ')
@@ -18093,13 +15576,8 @@ mod tests {
             "event info lists the user event among the predefined ones: {:?}",
             eval(&mut i, "event info")
         );
-        eval(&mut i, "set ::log {}; event generate .b <<MyClick>>");
-        assert_eq!(eval(&mut i, "set ::log"), "virtual");
-        eval(
-            &mut i,
-            "event delete <<MyClick>>; set ::log {}; event generate .b <Button-1>",
-        );
-        assert_eq!(eval(&mut i, "set ::log"), "b1");
+        fixture_chunk!(i, "click_counts_and_virtual_event_mappings__2");
+
         assert!(
             !eval(&mut i, "event info")
                 .split(' ')
@@ -18109,78 +15587,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn map_and_unmap_events() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "frame .f; set ::log {};
-             bind .f <Map> {lappend ::log map};
-             bind .f <Unmap> {lappend ::log unmap};
-             bind .f <Destroy> {lappend ::log destroy};
-             pack .f",
-        );
-        assert_eq!(eval(&mut i, "set ::log"), "map");
-        eval(&mut i, "pack forget .f");
-        assert_eq!(eval(&mut i, "set ::log"), "map unmap");
-        eval(&mut i, "pack .f");
-        assert_eq!(eval(&mut i, "set ::log"), "map unmap map");
-        eval(&mut i, "destroy .f");
-        assert_eq!(eval(&mut i, "set ::log"), "map unmap map unmap destroy");
-    }
+    fixture_test!(map_and_unmap_events);
 
     #[test]
     fn builtin_virtual_events() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .l -height 3; .l insert end a b c; set ::log {};
-             bind .l <<ListboxSelect>> {lappend ::log lb}; set ::log {}",
-        );
-        listbox_select(".l", 1);
-        assert_eq!(eval(&mut i, "set ::log"), "lb");
+        init_interp!(i);
 
-        eval(
-            &mut i,
-            "ttk::treeview .tv; .tv insert {} end -id root -text R;
-             set ::log {};
-             bind .tv <<TreeviewOpen>> {lappend ::log open};
-             bind .tv <<TreeviewClose>> {lappend ::log close};
-             bind .tv <<TreeviewSelect>> {lappend ::log sel}",
-        );
+        fixture_chunk!(i, "builtin_virtual_events__0");
+
+        listbox_select(".l", 1);
+        fixture_chunk!(i, "builtin_virtual_events__1");
+
         treeview_toggle(".tv", "root");
         assert!(eval(&mut i, "set ::log").contains("open"));
         treeview_select(".tv", "root");
         assert!(eval(&mut i, "set ::log").contains("sel"));
         treeview_toggle(".tv", "root");
         assert!(eval(&mut i, "set ::log").contains("close"));
+        fixture_chunk!(i, "builtin_virtual_events__2");
 
-        eval(
-            &mut i,
-            "ttk::combobox .cb -values {A B}; set ::log {};
-             bind .cb <<ComboboxSelected>> {lappend ::log picked}",
-        );
         press_combobox_item(".cb", 1);
-        assert_eq!(eval(&mut i, "set ::log"), "picked");
-        assert_eq!(eval(&mut i, ".cb get"), "B");
+        fixture_chunk!(i, "builtin_virtual_events__3");
 
-        eval(
-            &mut i,
-            "ttk::notebook .nb; frame .nb.a; frame .nb.b; .nb add .nb.a; .nb add .nb.b;
-             set ::log {}; bind .nb <<NotebookTabChanged>> {lappend ::log tab}",
-        );
         select_notebook_tab(".nb", 1);
-        assert_eq!(eval(&mut i, "set ::log"), "tab");
-
-        eval(
-            &mut i,
-            "button .b -command {incr ::inv}; set ::inv 0; set ::log {};
-             bind .b <<Invoke>> {lappend ::log invoke}; event generate .b <<Invoke>>",
-        );
-        assert_eq!(eval(&mut i, "set ::inv"), "1");
-        assert_eq!(eval(&mut i, "set ::log"), "invoke");
+        fixture_chunk!(i, "builtin_virtual_events__4");
     }
 
     #[test]
@@ -18198,288 +15628,108 @@ mod tests {
         set_clipboard_sink(sink);
         set_clipboard_getter(getter);
 
-        let mut i = Interp::new();
-        install(&mut i);
-        // Owning nothing, `get` asks the system (synchronously).
-        assert_eq!(eval(&mut i, "clipboard get"), "external");
-        eval(&mut i, "clipboard append -type STRING Hel lo");
-        assert_eq!(eval(&mut i, "clipboard get"), "Hello");
+        init_interp!(i);
+        fixture_chunk!(i, "clipboard_commands_and_sink__0");
+
         assert_eq!(*SINKED.lock().unwrap_or_else(|p| p.into_inner()), "Hello");
         let calls = CALLED.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(calls, 1, "own clipboard answers without the system");
-        eval(&mut i, "clipboard clear");
-        assert_eq!(eval(&mut i, "clipboard get"), "");
+        fixture_chunk!(i, "clipboard_commands_and_sink__1");
+
         assert_eq!(CALLED.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(*SINKED.lock().unwrap_or_else(|p| p.into_inner()), "");
     }
 
     #[test]
     fn menu_windows_accept_bindings() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "menu .m -tearoff 0; .m add command -label A -command {set ::n 1};
-             set ::hit 0; set ::n 0; bind .m <Button-1> {incr ::hit}",
-        );
-        assert_eq!(eval(&mut i, "bind .m"), "<Button-1>");
-        eval(&mut i, "event generate .m <Button-1>");
-        assert_eq!(eval(&mut i, "set ::hit"), "1");
+        init_interp!(i);
+
+        fixture_chunk!(i, "menu_windows_accept_bindings__0");
+
         press_menu_item(".m", 0);
-        assert_eq!(eval(&mut i, "set ::hit"), "2");
-        assert_eq!(eval(&mut i, "set ::n"), "1");
+        fixture_chunk!(i, "menu_windows_accept_bindings__1");
     }
 
     #[test]
     fn break_in_a_binding_stops_further_tags() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "button .b -text X; set ::log {};
-             bind Button <Button-1> {lappend ::log class};
-             bind all <Button-1> {lappend ::log all}",
-        );
-        eval(&mut i, "bind .b <Button-1> {lappend ::log widget}");
-        eval(&mut i, "event generate .b <Button-1>");
-        assert_eq!(eval(&mut i, "set ::log"), "widget class all");
-        eval(
-            &mut i,
-            "set ::log {}; bind .b <Button-1> {lappend ::log widget; break}",
-        );
-        eval(&mut i, "event generate .b <Button-1>");
-        assert_eq!(eval(&mut i, "set ::log"), "widget");
+        init_interp!(i);
+
+        fixture_chunk!(i, "break_in_a_binding_stops_further_tags__0");
+
         assert!(
             run_binding(".b", "<Button-1>", &EventCtx::for_path(".b")),
             "break is reported to the caller"
         );
     }
 
-    #[test]
-    fn binding_sequence_matching_and_specificity() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "button .b -text X; set ::log {};
-             bind .b <Key> {lappend ::log key};
-             bind .b <Key-a> {lappend ::log a};
-             bind .b <Control-a> {lappend ::log ctrl-a};
-             bind .b <Button-1> {lappend ::log click};
-             bind .b <Control-Button-1> {lappend ::log ctrlclick};
-             bind .b <Double-Button-1> {lappend ::log double}",
-        );
-        eval(&mut i, "event generate .b <Key-a>");
-        assert_eq!(eval(&mut i, "set ::log"), "a");
-        eval(&mut i, "event generate .b <Key-b>");
-        assert_eq!(eval(&mut i, "set ::log"), "a key");
-        // The most specific sequence wins, but generic ones still match
-        // events with extra modifiers when nothing is more specific.
-        eval(&mut i, "event generate .b <Control-a> -state 4");
-        assert_eq!(eval(&mut i, "set ::log"), "a key ctrl-a");
-        eval(&mut i, "event generate .b <Control-Button-1>");
-        assert_eq!(eval(&mut i, "set ::log"), "a key ctrl-a ctrlclick");
-        eval(&mut i, "event generate .b <Button-1>");
-        assert_eq!(eval(&mut i, "set ::log"), "a key ctrl-a ctrlclick click");
-        eval(&mut i, "event generate .b <Double-Button-1> -button 1");
-        assert_eq!(
-            eval(&mut i, "set ::log"),
-            "a key ctrl-a ctrlclick click double"
-        );
-        // An empty binding removes the sequence; <Key> matches again.
-        eval(&mut i, "bind .b <Key-a> {}; event generate .b <Key-a>");
-        assert_eq!(
-            eval(&mut i, "set ::log"),
-            "a key ctrl-a ctrlclick click double key"
-        );
-        // %K/%A are filled from the generated keysym.
-        eval(
-            &mut i,
-            "bind .b <Key-z> {set ::k \"%K/%A\"}; event generate .b <Key-z>",
-        );
-        assert_eq!(eval(&mut i, "set ::k"), "z/z");
-    }
+    fixture_test!(binding_sequence_matching_and_specificity);
 
     #[test]
     fn clicks_and_focus_dispatch_bindings() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .l -height 3; .l insert end a b c; set ::log {};
-             bind .l <Button-1> {lappend ::log lb};
-             bind .l <Double-Button-1> {lappend ::log lb2}",
-        );
-        listbox_select(".l", 1);
-        listbox_select(".l", 1);
-        // The second click runs both <Button-1> and <Double-Button-1>.
-        assert_eq!(eval(&mut i, "set ::log"), "lb lb lb2");
-        assert_eq!(eval(&mut i, ".l curselection"), "1");
+        init_interp!(i);
 
-        eval(
-            &mut i,
-            "ttk::treeview .tv -height 3; .tv insert {} end -id a -text a;
-             .tv insert {} end -id b -text b; set ::log {};
-             bind .tv <Button-1> {lappend ::log tv}",
-        );
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__0");
+
+        listbox_select(".l", 1);
+        listbox_select(".l", 1);
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__1");
+
         treeview_select(".tv", "b");
-        assert_eq!(eval(&mut i, "set ::log"), "tv");
-        assert_eq!(eval(&mut i, ".tv selection"), "b");
-
-        eval(
-            &mut i,
-            "button .b; entry .e; set ::log {};
-             bind .b <FocusOut> {lappend ::log out};
-             bind .e <FocusIn> {lappend ::log in}",
-        );
-        eval(&mut i, "focus .b; focus .e");
-        assert_eq!(eval(&mut i, "set ::log"), "out in");
-        assert_eq!(eval(&mut i, "focus"), ".e");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__2");
 
         // Listbox/treeview take the focus on click; arrow keys move the
         // selection, like Tk's class bindings.
         listbox_select(".l", 0);
-        assert_eq!(eval(&mut i, "focus"), ".l");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__3");
+
         focused_nav_key("Down");
-        assert_eq!(eval(&mut i, ".l curselection"), "1");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__4");
+
         focused_nav_key("End");
-        assert_eq!(eval(&mut i, ".l curselection"), "2");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__5");
+
         focused_nav_key("Home");
-        assert_eq!(eval(&mut i, ".l curselection"), "0");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__6");
+
         treeview_select(".tv", "a");
         focused_nav_key("Down");
-        assert_eq!(eval(&mut i, ".tv selection"), "b");
-        focused_nav_key("Up");
-        assert_eq!(eval(&mut i, ".tv selection"), "a");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__7");
 
-        // A user class binding for the same key replaces the default move.
-        eval(
-            &mut i,
-            "bind Listbox <Key-Down> {set ::nav blocked}; set ::nav {}",
-        );
+        focused_nav_key("Up");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__8");
+
         listbox_select(".l", 0);
         focused_nav_key("Down");
-        assert_eq!(eval(&mut i, ".l curselection"), "0");
-        assert_eq!(eval(&mut i, "set ::nav"), "blocked");
-        eval(&mut i, "bind Listbox <Key-Down> {}");
+        fixture_chunk!(i, "clicks_and_focus_dispatch_bindings__9");
     }
 
-    #[test]
-    fn text_replace_and_insert_mark_gravity() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .rp; .rp insert 1.0 abcdef; .rp tag add hot 1.0 1.2",
-        );
-        eval(&mut i, ".rp mark set m 1.4");
-        eval(&mut i, ".rp replace 1.1 1.3 XY");
-        assert_eq!(eval(&mut i, ".rp get 1.0 end"), "aXYdef");
-        assert_eq!(eval(&mut i, ".rp tag ranges hot"), "1.0 1.1");
-        assert_eq!(eval(&mut i, ".rp index m"), "1.4");
-        assert_eq!(eval(&mut i, ".rp index insert"), "1.6");
-        eval(&mut i, ".rp replace 1.0 1.2 ZZ hot");
-        assert_eq!(eval(&mut i, ".rp get 1.0 end"), "ZZYdef");
-        assert_eq!(eval(&mut i, ".rp tag ranges hot"), "1.0 1.2");
-        eval(&mut i, ".rp replace 1.2 1.2 Q");
-        assert_eq!(eval(&mut i, ".rp get 1.0 end"), "ZZQYdef");
+    fixture_test!(text_replace_and_insert_mark_gravity);
 
-        // The insert mark is a right-gravity mark: edits before it shift it.
-        eval(&mut i, "text .cu; .cu insert 1.0 abcdef");
-        eval(&mut i, ".cu mark set insert 1.4; .cu insert 1.1 X");
-        assert_eq!(eval(&mut i, ".cu index insert"), "1.5");
-        eval(&mut i, ".cu mark set insert 1.1; .cu insert 1.1 Y");
-        assert_eq!(eval(&mut i, ".cu index insert"), "1.2");
-        eval(&mut i, ".cu mark gravity insert left");
-        eval(&mut i, ".cu mark set insert 1.1; .cu insert 1.1 Z");
-        assert_eq!(eval(&mut i, ".cu index insert"), "1.1");
-        eval(&mut i, ".cu mark gravity insert right");
-        eval(&mut i, ".cu mark set insert 1.2; .cu delete 1.0 1.1");
-        assert_eq!(eval(&mut i, ".cu index insert"), "1.1");
-        eval(&mut i, ".cu mark set insert 1.1; .cu delete 1.1 1.3");
-        assert_eq!(eval(&mut i, ".cu index insert"), "1.1");
-    }
+    fixture_test!(text_search_exact_backward_regexp_and_count);
 
-    #[test]
-    fn text_search_exact_backward_regexp_and_count() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "text .s; .s insert 1.0 \"one two one\nthree ONE\"");
-        assert_eq!(eval(&mut i, ".s search one 1.0"), "1.0");
-        assert_eq!(eval(&mut i, ".s search one 1.1"), "1.8");
-        assert_eq!(eval(&mut i, ".s search -backward one 1.9"), "1.8");
-        // Without an explicit stop the search wraps around.
-        assert_eq!(eval(&mut i, ".s search -backward one 1.0"), "1.8");
-        assert_eq!(eval(&mut i, ".s search one 1.9"), "1.0");
-        assert_eq!(eval(&mut i, ".s search -nocase ONE 1.0"), "1.0");
-        assert_eq!(eval(&mut i, ".s search -all one 1.0"), "1.0 1.8");
-        assert_eq!(eval(&mut i, ".s search -all one 1.9"), "1.0 1.8");
-        assert_eq!(eval(&mut i, ".s search -regexp {t[a-z]+} 1.0"), "1.4");
-        assert_eq!(eval(&mut i, ".s search -all -regexp {o\\w} 1.0"), "1.0 1.8");
-        assert_eq!(eval(&mut i, "set n 0; .s search -count n one 1.0"), "1.0");
-        assert_eq!(eval(&mut i, "set n"), "3");
-        assert_eq!(eval(&mut i, ".s search {} 1.0"), "1.0");
-        assert_eq!(eval(&mut i, ".s search zzz 1.0"), "");
-        assert_eq!(eval(&mut i, ".s search one 1.0 1.1"), "1.0");
-        assert_eq!(eval(&mut i, ".s search one 1.9 1.1"), "");
-        assert_eq!(eval(&mut i, ".s search -backward one 1.9 1.4"), "1.8");
-    }
-
-    #[test]
-    fn text_tag_nextrange_and_prevrange() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "text .t2; .t2 insert 1.0 abcdefghij; \
-             .t2 tag add a 1.2 1.4; .t2 tag add a 1.6 1.8",
-        );
-        assert_eq!(eval(&mut i, ".t2 tag ranges a"), "1.2 1.4 1.6 1.8");
-        assert_eq!(eval(&mut i, ".t2 tag nextrange a 1.0"), "1.2 1.4");
-        assert_eq!(eval(&mut i, ".t2 tag nextrange a 1.3"), "1.6 1.8");
-        assert_eq!(eval(&mut i, ".t2 tag nextrange a 1.4"), "1.6 1.8");
-        assert_eq!(eval(&mut i, ".t2 tag nextrange a 1.9"), "");
-        assert_eq!(eval(&mut i, ".t2 tag nextrange a 1.0 1.5"), "1.2 1.4");
-        assert_eq!(eval(&mut i, ".t2 tag prevrange a 1.9"), "1.6 1.8");
-        assert_eq!(eval(&mut i, ".t2 tag prevrange a 1.7"), "1.6 1.8");
-        assert_eq!(eval(&mut i, ".t2 tag prevrange a 1.6"), "1.2 1.4");
-        assert_eq!(eval(&mut i, ".t2 tag prevrange a 1.2"), "");
-    }
+    fixture_test!(text_tag_nextrange_and_prevrange);
 
     #[test]
     fn listbox_item_options_follow_index_shifts() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .l -height 4; .l insert end one two three; .l selection set 1",
-        );
-        eval(
-            &mut i,
-            ".l itemconfigure 1 -foreground red -background yellow",
-        );
-        assert_eq!(eval(&mut i, ".l itemcget 1 -foreground"), "red");
+        init_interp!(i);
+
+        fixture_chunk!(i, "listbox_item_options_follow_index_shifts__0");
+
         assert!(eval(&mut i, ".l itemconfigure 1").contains("-background yellow"));
-        // Inserting before the row shifts both its options and the selection.
-        eval(&mut i, ".l insert 0 zero");
-        assert_eq!(eval(&mut i, ".l itemcget 2 -foreground"), "red");
-        assert_eq!(eval(&mut i, ".l itemcget 0 -foreground"), "");
-        assert_eq!(eval(&mut i, ".l curselection"), "2");
-        eval(&mut i, ".l delete 0");
-        assert_eq!(eval(&mut i, ".l itemcget 1 -background"), "yellow");
-        assert_eq!(eval(&mut i, ".l curselection"), "1");
+        fixture_chunk!(i, "listbox_item_options_follow_index_shifts__1");
     }
 
     #[test]
     fn canvas_find_closest_overlapping_and_bbox() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "canvas .k -width 100 -height 100");
+        init_interp!(i);
+
+        fixture_chunk!(i, "canvas_find_closest_overlapping_and_bbox__0");
+
         let a = eval(&mut i, ".k create rectangle 10 10 30 40");
         let b = eval(&mut i, ".k create rectangle 50 50 90 90");
         eval(&mut i, &format!("set a {a}; set b {b}"));
-        assert_eq!(eval(&mut i, ".k bbox $a"), "9 9 31 41");
-        assert_eq!(eval(&mut i, ".k bbox all"), "9 9 91 91");
+        fixture_chunk!(i, "canvas_find_closest_overlapping_and_bbox__1");
+
         assert_eq!(eval(&mut i, ".k find closest 0 0"), a);
         assert_eq!(eval(&mut i, ".k find closest 95 95"), b);
         assert_eq!(eval(&mut i, ".k find closest 1000 1000"), b);
@@ -18487,24 +15737,17 @@ mod tests {
             eval(&mut i, ".k find overlapping 25 25 55 55"),
             format!("{a} {b}")
         );
-        assert_eq!(eval(&mut i, ".k find overlapping 31 41 49 49"), "");
-        // Hidden items keep existing and are still found by tag, but take
-        // no part in bbox/closest/overlapping and receive no presses.
-        eval(
-            &mut i,
-            "set ::pressed 0; .k bind $a <Button-1> {incr ::pressed}",
-        );
-        eval(&mut i, ".k itemconfigure $a -state hidden");
-        assert_eq!(eval(&mut i, ".k bbox $a"), "");
-        assert_eq!(eval(&mut i, ".k bbox all"), "49 49 91 91");
+        fixture_chunk!(i, "canvas_find_closest_overlapping_and_bbox__2");
+
         assert_eq!(eval(&mut i, ".k find withtag all"), format!("{a} {b}"));
         assert_eq!(eval(&mut i, ".k find closest 0 0"), b);
         assert_eq!(eval(&mut i, ".k find overlapping 0 0 100 100"), b);
         canvas_press(".k", 20.0, 20.0);
-        assert_eq!(eval(&mut i, "set ::pressed"), "0");
-        eval(&mut i, ".k itemconfigure $a -state normal");
+        fixture_chunk!(i, "canvas_find_closest_overlapping_and_bbox__3");
+
         canvas_press(".k", 20.0, 20.0);
-        assert_eq!(eval(&mut i, "set ::pressed"), "1");
+        fixture_chunk!(i, "canvas_find_closest_overlapping_and_bbox__4");
+
         // Default anchor is center for text/image items.
         eval(
             &mut i,
@@ -18530,48 +15773,10 @@ mod tests {
 
     #[test]
     fn treeview_items_and_selection() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "ttk::treeview .tv -columns {size owner} -height 4; \
-             .tv heading #0 -text Folder; .tv heading size -text Size; \
-             .tv insert {} end -id root -text Project -open 1 -values {0 me}; \
-             .tv insert root end -id src -text src -values {3 me}; \
-             .tv insert root end -text README -values {1 me}",
-        );
-        assert_eq!(eval(&mut i, "winfo class .tv"), "Treeview");
-        assert_eq!(eval(&mut i, ".tv children {}"), "root");
-        assert_eq!(eval(&mut i, ".tv children root"), "src I001");
-        assert_eq!(eval(&mut i, ".tv item src -text"), "src");
-        assert_eq!(eval(&mut i, ".tv item src -values"), "3 me");
-        assert_eq!(eval(&mut i, ".tv parent src"), "root");
-        assert_eq!(eval(&mut i, ".tv index src"), "0");
-        assert_eq!(eval(&mut i, ".tv heading #0"), "Folder");
-        assert_eq!(eval(&mut i, ".tv column #0 -width"), "200");
-        assert_eq!(eval(&mut i, ".tv column size -anchor"), "w");
-        assert_eq!(eval(&mut i, ".tv column #0 -stretch"), "1");
-        eval(&mut i, ".tv column size -width 80");
-        assert_eq!(eval(&mut i, ".tv column size -width"), "80");
-        assert_eq!(eval(&mut i, "catch {.tv column nope}"), "1");
-        eval(
-            &mut i,
-            ".tv tag configure hot -foreground red -background yellow",
-        );
-        assert_eq!(eval(&mut i, ".tv tag names"), "hot");
-        assert_eq!(eval(&mut i, ".tv tag cget hot -foreground"), "red");
-        eval(&mut i, ".tv item src -tags {hot}");
-        assert_eq!(eval(&mut i, ".tv item src -tags"), "hot");
-        assert_eq!(eval(&mut i, ".tv tag has hot src"), "1");
-        assert_eq!(eval(&mut i, ".tv tag has hot root"), "0");
-        eval(&mut i, ".tv selection set src");
-        assert_eq!(eval(&mut i, ".tv selection"), "src");
-        assert_eq!(eval(&mut i, ".tv focus"), "src");
-        eval(&mut i, ".tv delete src");
-        assert_eq!(eval(&mut i, "winfo exists .tv"), "1");
-        assert_eq!(eval(&mut i, ".tv children root"), "I001");
-        eval(&mut i, ".tv tag delete hot");
-        assert_eq!(eval(&mut i, ".tv tag names"), "");
+        init_interp!(i);
+
+        fixture_chunk!(i, "treeview_items_and_selection__0");
+
         let tv = treeview_snapshot(".tv").unwrap();
         assert_eq!(tv.items.len(), 2);
         assert_eq!(tv.columns, ["size", "owner"]);
@@ -18579,177 +15784,81 @@ mod tests {
 
     #[test]
     fn notebook_pages_and_combobox_values() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "ttk::notebook .nb; \
-             frame .nb.p1 -text One; frame .nb.p2 -text Two; \
-             .nb add .nb.p1; .nb add .nb.p2",
-        );
-        assert_eq!(eval(&mut i, "winfo class .nb"), "TNotebook");
-        assert_eq!(eval(&mut i, ".nb tabs"), ".nb.p1 .nb.p2");
-        assert_eq!(eval(&mut i, ".nb select"), ".nb.p1");
-        eval(&mut i, ".nb select .nb.p2");
-        assert_eq!(eval(&mut i, ".nb index .nb.p2"), "1");
-        assert_eq!(eval(&mut i, ".nb tab .nb.p1 -text"), "One");
-        eval(&mut i, ".nb insert 0 .nb.p2");
-        assert_eq!(eval(&mut i, ".nb tabs"), ".nb.p2 .nb.p1");
-        eval(&mut i, ".nb forget .nb.p2");
-        assert_eq!(eval(&mut i, ".nb tabs"), ".nb.p1");
+        init_interp!(i);
 
-        eval(
-            &mut i,
-            "set ::choice a; ttk::combobox .cb -values {a b c} -textvariable ::choice",
-        );
-        assert_eq!(eval(&mut i, "winfo class .cb"), "TCombobox");
+        fixture_chunk!(i, "notebook_pages_and_combobox_values__0");
+
         assert_eq!(combobox_values(".cb"), ["a", "b", "c"]);
-        assert_eq!(eval(&mut i, ".cb current"), "0");
-        eval(&mut i, ".cb current 2");
-        assert_eq!(eval(&mut i, "set ::choice"), "c");
-        eval(&mut i, ".cb set b");
-        assert_eq!(eval(&mut i, ".cb get"), "b");
-        assert_eq!(eval(&mut i, ".cb current"), "1");
-        eval(&mut i, ".cb values {x y}");
+        fixture_chunk!(i, "notebook_pages_and_combobox_values__1");
+
         assert_eq!(combobox_values(".cb"), ["x", "y"]);
     }
 
     #[test]
     fn menu_model_and_invoke() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "menu .menubar -tearoff 0; menu .file -tearoff 0; \
-             set ::hits 0; set ::checked 0; \
-             .file add command -label Open -command {incr ::hits}; \
-             .file add checkbutton -label Show -variable ::checked -onvalue 1 -offvalue 0; \
-             .file add separator; \
-             .file add cascade -label More -menu .more; \
-             menu .more; .more add command -label Deep -command {incr ::hits}; \
-             .menubar add cascade -label File -menu .file; \
-             . configure -menu .menubar",
-        );
-        assert_eq!(eval(&mut i, "winfo class .menubar"), "Menu");
-        assert_eq!(eval(&mut i, "winfo exists .file"), "1");
-        assert_eq!(eval(&mut i, "winfo manager .menubar"), "");
+        init_interp!(i);
+
+        fixture_chunk!(i, "menu_model_and_invoke__0");
+
         assert_eq!(menu_bar().as_deref(), Some(".menubar"));
-        assert_eq!(eval(&mut i, ".file entrycget 0 -label"), "Open");
-        eval(&mut i, ".file invoke 0");
-        assert_eq!(eval(&mut i, "set ::hits"), "1");
-        eval(&mut i, ".file invoke 1");
-        assert_eq!(eval(&mut i, "set ::checked"), "1");
-        eval(&mut i, ".menubar invoke 0");
+        fixture_chunk!(i, "menu_model_and_invoke__1");
+
         assert_eq!(open_menu().as_deref(), Some(".file"));
-        eval(&mut i, ".file invoke 3");
+        fixture_chunk!(i, "menu_model_and_invoke__2");
+
         assert_eq!(open_menu().as_deref(), Some(".more"));
-        eval(&mut i, "destroy .more");
-        assert_eq!(eval(&mut i, "winfo exists .more"), "0");
-        eval(&mut i, ".file delete 2");
-        assert_eq!(eval(&mut i, ".file index end"), "3");
+        fixture_chunk!(i, "menu_model_and_invoke__3");
     }
 
     #[test]
     fn focus_bindtags_fonts_and_option_db() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "frame .f; entry .f.a; entry .f.b; focus .f.b; \
-             bindtags .f.a",
-        );
-        assert_eq!(eval(&mut i, "focus"), ".f.b");
+        init_interp!(i);
+
+        fixture_chunk!(i, "focus_bindtags_fonts_and_option_db__0");
+
         assert!(focused(".f.b"));
-        assert_eq!(eval(&mut i, "lindex [bindtags .f.a] 1"), "Entry");
-        assert_eq!(eval(&mut i, "tk_focusNext .f.a"), ".f.b");
-        assert_eq!(eval(&mut i, "tk_focusPrev .f.a"), ".f.b");
-        eval(&mut i, "bindtags .f.a {.f.a Entry all}");
-        assert_eq!(eval(&mut i, "bindtags .f.a"), ".f.a Entry all");
-        eval(
-            &mut i,
-            "font create Title -family {DejaVu Sans} -size 20 -weight bold; \
-             option add *Entry.background red",
-        );
-        assert_eq!(eval(&mut i, "font actual Title -size"), "20");
-        assert_eq!(eval(&mut i, "option get .e background Entry"), "red");
-        assert_eq!(eval(&mut i, "font measure Title abc"), "36");
+        fixture_chunk!(i, "focus_bindtags_fonts_and_option_db__1");
     }
 
-    #[test]
-    fn raise_lower_reorder_siblings() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "frame .f; label .f.a -text A; label .f.b -text B");
-        assert_eq!(eval(&mut i, "winfo children .f"), ".f.a .f.b");
-        eval(&mut i, "raise .f.a");
-        assert_eq!(eval(&mut i, "winfo children .f"), ".f.b .f.a");
-        eval(&mut i, "lower .f.a");
-        assert_eq!(eval(&mut i, "winfo children .f"), ".f.a .f.b");
-    }
+    fixture_test!(raise_lower_reorder_siblings);
 
     #[test]
     fn place_manager_and_grid_weights() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "frame .f; label .l -text X; \
-             place .l -x 10 -y 20 -width 80 -height 24; \
-             grid .f -row 0 -column 0; \
-             grid columnconfigure . 1 -weight 3",
-        );
-        assert_eq!(eval(&mut i, "winfo manager .l"), "place");
-        assert_eq!(eval(&mut i, "lindex [place info .l] 1"), "10");
-        assert_eq!(eval(&mut i, "place slaves ."), ".l");
-        assert_eq!(eval(&mut i, "lindex [grid columnconfigure . 1] 5"), "3");
+        init_interp!(i);
+
+        fixture_chunk!(i, "place_manager_and_grid_weights__0");
+
         assert_eq!(grid_weight(".", 1, false), 3);
-        eval(&mut i, "place forget .l");
-        assert_eq!(eval(&mut i, "winfo manager .l"), "");
+        fixture_chunk!(i, "place_manager_and_grid_weights__1");
     }
 
     #[test]
     fn message_scrollbar_separator_progressbar() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "message .m -text hello; \
-             scrollbar .s -orient vertical; \
-             ttk::separator .sep -orient horizontal; \
-             set ::pv 0; ttk::progressbar .p -variable ::pv -maximum 10",
-        );
-        assert_eq!(eval(&mut i, "winfo class .m"), "Message");
-        assert_eq!(eval(&mut i, "winfo class .s"), "Scrollbar");
-        assert_eq!(eval(&mut i, "winfo class .sep"), "TSeparator");
-        assert_eq!(eval(&mut i, "winfo class .p"), "TProgressbar");
-        eval(&mut i, ".s set 0.2 0.6");
-        assert_eq!(eval(&mut i, ".s get"), "0.2 0.6");
-        eval(&mut i, ".p step 3");
-        assert_eq!(eval(&mut i, "set ::pv"), "3");
-        // A step past the maximum wraps to zero, as ttk does.
-        eval(&mut i, ".p step 8");
-        assert_eq!(eval(&mut i, "set ::pv"), "0");
+        init_interp!(i);
+
+        fixture_chunk!(i, "message_scrollbar_separator_progressbar__0");
+
         assert_eq!(progressbar_value(".p"), (0.0, 10.0));
     }
 
     #[test]
     fn after_events_pump_and_rerender() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(&mut i, "set ::later 0; after 0 {set ::later 1}");
+        init_interp!(i);
+        fixture_chunk!(i, "after_events_pump_and_rerender__0");
+
         assert!(pump_active());
-        assert_eq!(eval(&mut i, "set ::later"), "1");
+        fixture_chunk!(i, "after_events_pump_and_rerender__1");
+
         assert!(has_scheduled_events() || true);
     }
+
+    fixture_test!(see_scrolls_listbox_and_treeview);
+    fixture_test!(disabled_button_and_menu_item_do_not_invoke);
 }
 
 #[cfg(test)]
 mod press_debug_tests {
     use super::*;
-
-    fn eval(interp: &mut Interp, script: &str) -> String {
-        interp.eval(script).unwrap().as_str().to_string()
-    }
 
     #[test]
     fn press_button_runs_the_command() {
@@ -18763,54 +15872,6 @@ mod press_debug_tests {
         let errors = take_errors();
         assert!(errors.is_empty(), "{errors:?}");
     }
-
-    #[test]
-    fn see_scrolls_listbox_and_treeview() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "listbox .lb -height 3; foreach n {0 1 2 3 4 5 6 7 8 9} {.lb insert end $n}",
-        );
-        eval(&mut i, ".lb see 8");
-        assert_eq!(eval(&mut i, "lindex [.lb yview] 0"), "0.6");
-        eval(&mut i, ".lb see 1");
-        assert_eq!(eval(&mut i, "lindex [.lb yview] 0"), "0.1");
-        // A visible row does not scroll at all.
-        eval(&mut i, ".lb see 2");
-        assert_eq!(eval(&mut i, "lindex [.lb yview] 0"), "0.1");
-
-        eval(
-            &mut i,
-            "ttk::treeview .tw -height 2;              foreach n {a b c d e} {.tw insert {} end -id $n -text $n}",
-        );
-        eval(&mut i, ".tw see d");
-        assert_eq!(eval(&mut i, "lindex [.tw yview] 0"), "0.4");
-        eval(&mut i, ".tw see a");
-        assert_eq!(eval(&mut i, "lindex [.tw yview] 0"), "0.0");
-    }
-
-    #[test]
-    fn disabled_button_and_menu_item_do_not_invoke() {
-        let mut i = Interp::new();
-        install(&mut i);
-        eval(
-            &mut i,
-            "set ::n 0; button .b -text Go -state disabled \
-                -command {incr ::n}; .b invoke",
-        );
-        assert_eq!(eval(&mut i, "set ::n"), "0");
-        eval(&mut i, ".b configure -state normal; .b invoke");
-        assert_eq!(eval(&mut i, "set ::n"), "1");
-        eval(
-            &mut i,
-            "menu .m -tearoff 0; .m add command -label Go -state disabled \
-                -command {incr ::n}; .m invoke 0",
-        );
-        assert_eq!(eval(&mut i, "set ::n"), "1");
-        eval(&mut i, ".m entryconfigure 0 -state normal; .m invoke 0");
-        assert_eq!(eval(&mut i, "set ::n"), "2");
-    }
 }
 
 #[cfg(test)]
@@ -18823,17 +15884,6 @@ mod png_probe {
             255u8, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 250, 0, 0, 128,
         ];
         let png = png_encode(2, 2, &rgba);
-        eprintln!("PROBE sig={:?}", &png[..8]);
-        let mut at = 8;
-        while at + 8 <= png.len() {
-            let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
-            eprintln!("PROBE chunk kind={:?} len={len}", &png[at + 4..at + 8]);
-            at += 12 + len;
-        }
-        eprintln!(
-            "PROBE decode={:?}",
-            decode_stored_png(&png).map(|(w, h, _)| (w, h))
-        );
         assert_eq!(
             decode_stored_png(&png).map(|(w, h, _)| (w, h)),
             Some((2, 2))

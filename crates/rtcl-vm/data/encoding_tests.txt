@@ -1,0 +1,135 @@
+@first_unencodable_bridge_char_faces
+first utf-8 41f3b0808042 1
+first utf-16le 41f3b0808042 1
+first utf-16be 41f3b0808042 1
+first utf-32be 41f3b0808042 1
+first ucs-2 41f3b0808042 1
+first cesu-8 41f3b0808042 -
+first utf-8 f09f9880 -
+first utf-8 41 -
+first ucs-2be f09f9880f3b08080 0
+@encode_cont_prof_bridge_byte_forms
+contprof utf-8 tcl8 f3b08080 eda080
+contprof utf-8 replace f3b08080 efbfbd
+contprof utf-16le tcl8 f3b08080 00d8
+contprof utf-16be replace f3b08080 fffd
+contprof ucs-2be tcl8 f3b08080 d800
+contprof ucs-2be replace f3b08080 d800
+contprof ucs-2le replace f3b08080 00d8
+contprof utf-32be tcl8 f3b08080 0000d800
+contprof utf-32be replace f3b08080 0000fffd
+contprof utf-32le replace f3b08080 fdff0000
+contprof utf-16 tcl8 f3b080bdf3b09880 3dd800de
+contprof utf-8 tcl8 f3b080bdf3b09880 eda0bdedb880
+contprof utf-8 replace f3b080bdf3b09880 efbfbdefbfbd
+contprof utf-8 strict f09f9880 f09f9880
+contprof utf-16 strict f09f9880 3dd800de
+contprof utf-8 tcl8 f09f9880 f09f9880
+contprof utf-16 tcl8 f09f9880 3dd800de
+contprof utf-8 replace f09f9880 f09f9880
+contprof utf-16 replace f09f9880 3dd800de
+contprof utf-8 tcl8 41f3b0808042 41eda08042
+@names_are_the_tcl_9_1_table
+names_idx 0 cp860
+names_idx 1 cp861
+names_idx 4 cp864
+names_idx 5 tis-620
+names_idx 8 gb12345
+names_idx 10 utf-32be
+names_idx 23 utf-16
+names_idx 51 ucs-2
+names_idx 52 cesu-8
+names_idx 64 utf-16le
+names_idx 84 ucs-2le
+names_idx 85 cp1258
+names_idx 86 cns11643
+names_idx 93 unicode
+names_idx 94 cp857
+known identity 0
+known utf-8 1
+known UTF-8 0
+known_channel binary 1
+known binary 0
+names_unique 95
+@locale_derivation_matches_oracle_matrix
+locale C iso8859-1
+locale POSIX iso8859-1
+locale C.utf8 utf-8
+locale C.UTF-8 utf-8
+locale en_US.utf8 utf-8
+locale xx_XX.bogus utf-8
+locale en_US utf-8
+locale en_US.iso8859-1 iso8859-1
+locale ru_RU.KOI8-R koi8-r
+locale de_DE@euro utf-8
+@wasm_and_nostd_are_utf8_fixed
+initial_utf8
+@utf16_family_faces
+enc utf-16 41c3a9e8a880f09f9880 ok:4100e900008a3dd800de
+enc_pair utf-16 utf-16le 41c3a9e8a880f09f9880
+enc utf-16be 41c3a9e8a880f09f9880 ok:004100e98a00d83dde00
+enc unicode f09f9880 ok:3dd800de
+roundtrip utf-16be 41c3a9e8a880f09f9880
+dec utf-16le fffb4100 ok:efafbf41
+dec utf-16le 3dd800de ok:f09f9880
+dec utf-16le 3dd80041 b:0:61
+dec utf-16le 4100e9 b:2:233
+dec utf-16be d83d0041 b:0:216
+dec utf-16le 3dd8ded8 b:0:61
+decmsg utf-16le 3dd80041 756e657870656374656420627974652073657175656e6365207374617274696e6720617420696e64657820303a20275c78334427
+@ucs2_family_faces
+enc ucs-2 e8a880 ok:008a
+enc ucs-2le e8a880 ok:008a
+enc ucs-2be e8a880 ok:8a00
+dec ucs-2 008a ok:e8a880
+dec ucs-2be 8a00 ok:e8a880
+enc ucs-2be 61f09f9880 c:1:128512
+encmsg ucs-2 6162f09f98806364 756e65787065637465642063686172616374657220617420696e64657820323a2027552b30314636303027
+dec ucs-2 0041e900 ok:e48480c3a9
+dec ucs-2 0041e9 b:2:233
+@utf32_family_faces
+enc utf-32 41c3a9e8a880f09f9880 ok:41000000e9000000008a000000f60100
+enc utf-32be 41c3a9e8a880f09f9880 ok:00000041000000e900008a000001f600
+roundtrip utf-32le 41c3a9e8a880f09f9880
+dec utf-32le 00000000 ok:00
+dec utf-32le 00d80000 b:0:0
+dec utf-32be 11000000 b:0:17
+dec utf-32be 000000410000 b:4:0
+decmsg utf-32le 41000000e90000 756e657870656374656420627974652073657175656e6365207374617274696e6720617420696e64657820343a20275c78453927
+@cesu8_family_faces
+enc cesu-8 f09f9880 ok:eda0bdedb880
+dec cesu-8 eda0bdedb880 ok:f09f9880
+dec cesu-8 00 ok:00
+enc cesu-8 00 ok:00
+enc cesu-8 e8a880 ok:e8a880
+dec cesu-8 f0908080 b:0:240
+dec cesu-8 eda0 b:0:237
+dec cesu-8 eda0bd41 b:3:65
+@ascii_iso8859_strict_faces
+enc ascii c3a9 c:0:233
+encmsg ascii e8a880 756e65787065637465642063686172616374657220617420696e64657820303a2027552b30303841303027
+enc iso8859-1 c480 c:0:256
+dec ascii e9 b:0:233
+dec iso8859-1 e9 ok:c3a9
+plainenc ascii c3a9 3f
+@decode_step_new_family_buffers_partial
+step utf-16le 3dd8 none
+step utf-16le 3dd800de ok:f09f9880:4
+step utf-16le 41003dd8 ok:41:2
+step ucs-2be 4100 ok:e48480:2
+step ucs-2be 41 none
+@utf8_command_face_strict
+dec utf-8 ff b:0:255
+dec utf-8 41e9 b:1:233
+dec utf-8 e8a8 b:0:232
+dec utf-8 c080 b:0:192
+dec utf-8 eda0bd b:0:237
+dec utf-8 f880808080 b:0:248
+dec utf-8 c194 b:0:193
+dec utf-8 f09f9880 ok:f09f9880
+dec utf-8 4100 ok:4100
+decmsg utf-8 ff 756e657870656374656420627974652073657175656e6365207374617274696e6720617420696e64657820303a20275c78464627
+plaindec utf-8 ff c3bf
+@conv_error_code_shape
+convcode byte 2 233 54434c20454e434f44494e4720494c4c4547414c53455155454e43452032
+convmsg char 1 128512 756e65787065637465642063686172616374657220617420696e64657820313a2027552b30314636303027

@@ -1,0 +1,11 @@
+run	text .t2; .t2 insert 1.0 abcdefghij; .t2 tag add a 1.2 1.4; .t2 tag add a 1.6 1.8
+eq	.t2 tag ranges a	1.2 1.4 1.6 1.8
+eq	.t2 tag nextrange a 1.0	1.2 1.4
+eq	.t2 tag nextrange a 1.3	1.6 1.8
+eq	.t2 tag nextrange a 1.4	1.6 1.8
+eq	.t2 tag nextrange a 1.9	
+eq	.t2 tag nextrange a 1.0 1.5	1.2 1.4
+eq	.t2 tag prevrange a 1.9	1.6 1.8
+eq	.t2 tag prevrange a 1.7	1.6 1.8
+eq	.t2 tag prevrange a 1.6	1.2 1.4
+eq	.t2 tag prevrange a 1.2	

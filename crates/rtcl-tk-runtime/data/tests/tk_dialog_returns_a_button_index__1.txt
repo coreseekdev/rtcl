@@ -1,0 +1,1 @@
+eq	tk_dialog .d Title Text {} 0 Yes No	1

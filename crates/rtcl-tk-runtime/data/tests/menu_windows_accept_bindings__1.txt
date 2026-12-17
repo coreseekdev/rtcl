@@ -1,0 +1,2 @@
+eq	set ::hit	2
+eq	set ::n	1

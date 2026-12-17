@@ -195,22 +195,23 @@ pub fn compile(node: &Node, icase: bool) -> Result<Prog, Error> {
     })
 }
 
+/// The single literal character matched by a Char node or a singleton Class
+/// range (no negation/newline stop).
+fn single_literal_char(node: &Node) -> Option<char> {
+    match &node.kind {
+        NodeKind::Char(c) => char::from_u32(*c),
+        NodeKind::Class(set) if !set.neg && !set.no_newline => match set.items.as_slice() {
+            [super::charset::Item::Range(lo, hi)] if lo == hi => char::from_u32(*lo),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// 该节点是否只匹配一个固定字面串（用于把相邻纯字面拼成更长串）。
 fn pure_literal_of(node: &Node) -> Option<String> {
     match &node.kind {
-        NodeKind::Char(c) => char::from_u32(*c).map(|c| c.to_string()),
-        NodeKind::Class(set) => {
-            if !set.neg && !set.no_newline {
-                match set.items.as_slice() {
-                    [super::charset::Item::Range(lo, hi)] if lo == hi => {
-                        char::from_u32(*lo).map(|c| c.to_string())
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        }
+        NodeKind::Char(_) | NodeKind::Class(_) => single_literal_char(node).map(|c| c.to_string()),
         NodeKind::Capture { node, .. } | NodeKind::NoRecord(node) => pure_literal_of(node),
         NodeKind::Concat(v) => {
             let mut out = String::new();
@@ -263,22 +264,23 @@ fn required_literal(node: &Node) -> Option<String> {
         NodeKind::Concat(v) => {
             let mut best: Option<String> = None;
             let mut run = String::new();
+            let best_len = |best: &Option<String>| best.as_deref().map_or(0, |b| b.chars().count());
             for p in v {
                 if let Some(lit) = pure_literal_of(p) {
                     run.push_str(&lit);
                 } else {
-                    if run.chars().count() > best.as_ref().map_or(0, |b| b.chars().count()) {
+                    if run.chars().count() > best_len(&best) {
                         best = Some(run.clone());
                     }
                     run.clear();
                     if let Some(lit) = required_literal(p) {
-                        if lit.chars().count() > best.as_ref().map_or(0, |b| b.chars().count()) {
+                        if lit.chars().count() > best_len(&best) {
                             best = Some(lit);
                         }
                     }
                 }
             }
-            if run.chars().count() > best.as_ref().map_or(0, |b| b.chars().count()) {
+            if run.chars().count() > best_len(&best) {
                 best = Some(run);
             }
             best
@@ -292,17 +294,7 @@ fn required_literal(node: &Node) -> Option<String> {
 /// 环视不贡献。
 fn required_char(node: &Node) -> Option<char> {
     match &node.kind {
-        NodeKind::Char(c) => char::from_u32(*c),
-        NodeKind::Class(set) => {
-            if !set.neg && !set.no_newline {
-                match set.items.as_slice() {
-                    [super::charset::Item::Range(lo, hi)] if lo == hi => char::from_u32(*lo),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        }
+        NodeKind::Char(_) | NodeKind::Class(_) => single_literal_char(node),
         NodeKind::Concat(v) => v.iter().find_map(required_char),
         NodeKind::Alt(v) => {
             let mut it = v.iter().filter_map(required_char);
@@ -429,24 +421,15 @@ fn pure_literal(node: &Node) -> Option<Vec<char>> {
 
 /// 最大捕获组编号。
 fn max_subno(n: &Node) -> usize {
-    match &n.kind {
-        NodeKind::Capture { subno, node } => (*subno).max(max_subno(node)),
-        NodeKind::NoRecord(node) => max_subno(node),
-        NodeKind::Concat(v) | NodeKind::Alt(v) => v.iter().map(max_subno).max().unwrap_or(0),
-        NodeKind::Repeat { node, .. } => max_subno(node),
-        NodeKind::Look { node, .. } => max_subno(node),
-        _ => 0,
-    }
+    let mut max = 0;
+    super::ast::visit_nodes(n, &mut |node| {
+        if let NodeKind::Capture { subno, .. } = node.kind {
+            max = max.max(subno);
+        }
+    });
+    max
 }
 
 fn has_backref(n: &Node) -> bool {
-    match &n.kind {
-        NodeKind::Backref { .. } => true,
-        NodeKind::Concat(v) | NodeKind::Alt(v) => v.iter().any(has_backref),
-        NodeKind::Repeat { node, .. }
-        | NodeKind::Capture { node, .. }
-        | NodeKind::NoRecord(node)
-        | NodeKind::Look { node, .. } => has_backref(node),
-        _ => false,
-    }
+    super::ast::any_node(n, &|node| matches!(node.kind, NodeKind::Backref { .. }))
 }

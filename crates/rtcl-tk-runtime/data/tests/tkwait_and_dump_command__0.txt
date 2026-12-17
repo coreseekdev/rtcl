@@ -1,0 +1,6 @@
+# tkwait variable returns when the variable is written.
+run	set done 0; after 30 {set done 1}; tkwait variable done
+eq	set done	1
+# tkwait window returns when the window is destroyed.
+run	toplevel .w; label .w.l; pack .w.l
+run	after 30 {destroy .w}; tkwait window .w

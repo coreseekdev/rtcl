@@ -1,0 +1,2 @@
+eq	set ::pressed	0
+run	.k itemconfigure $a -state normal

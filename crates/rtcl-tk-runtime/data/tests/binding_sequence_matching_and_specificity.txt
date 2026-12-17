@@ -1,0 +1,21 @@
+run	button .b -text X; set ::log {};\n             bind .b <Key> {lappend ::log key};\n             bind .b <Key-a> {lappend ::log a};\n             bind .b <Control-a> {lappend ::log ctrl-a};\n             bind .b <Button-1> {lappend ::log click};\n             bind .b <Control-Button-1> {lappend ::log ctrlclick};\n             bind .b <Double-Button-1> {lappend ::log double}
+run	event generate .b <Key-a>
+eq	set ::log	a
+run	event generate .b <Key-b>
+eq	set ::log	a key
+# The most specific sequence wins, but generic ones still match
+# events with extra modifiers when nothing is more specific.
+run	event generate .b <Control-a> -state 4
+eq	set ::log	a key ctrl-a
+run	event generate .b <Control-Button-1>
+eq	set ::log	a key ctrl-a ctrlclick
+run	event generate .b <Button-1>
+eq	set ::log	a key ctrl-a ctrlclick click
+run	event generate .b <Double-Button-1> -button 1
+eq	set ::log	a key ctrl-a ctrlclick click double
+# An empty binding removes the sequence; <Key> matches again.
+run	bind .b <Key-a> {}; event generate .b <Key-a>
+eq	set ::log	a key ctrl-a ctrlclick click double key
+# %K/%A are filled from the generated keysym.
+run	bind .b <Key-z> {set ::k "%K/%A"}; event generate .b <Key-z>
+eq	set ::k	z/z

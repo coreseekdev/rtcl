@@ -1,0 +1,2 @@
+eq	set ::leave	1
+run	set ::enter 0; set ::leave 0

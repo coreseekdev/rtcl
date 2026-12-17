@@ -1,0 +1,48 @@
+file_exists	p	file exists $_p	1
+file_isfile	p	file isfile $_p	1
+file_isdirectory	d	file isdirectory $_p	1
+file_type_file	p	file type $_p	file
+file_type_directory	d	file type $_p	directory
+file_readable	p	file readable $_p	1
+file_writable	p	file writable $_p	1
+file_readable_nonexistent	e	file readable /nonexistent/path/xyz	0
+file_extension	e	file extension /path/to/file.txt	.txt
+file_extension_no_ext	e	file extension /path/to/file	
+file_tail	e	file tail /path/to/file.txt	file.txt
+file_dirname	e	file dirname /path/to/file.txt	/path/to
+file_rootname	e	file rootname /path/to/file.txt	/path/to/file
+file_split	e	expr {[string first a [file split /a/b/c]] >= 0}	1
+file_join	e	expr {[string length [file join a b c]] > 0}	1
+file_separator_unix	e	file separator	/
+file_separator_win	e	file separator	\
+file_size	p	file size $_p	5
+file_atime	n	file atime $_p	
+file_mtime	n	file mtime $_p	
+file_stat	p	file stat $_p mystat; list [set mystat(size)] [set mystat(type)]	5 file
+file_mkdir	f	file mkdir $_p; file isdirectory $_p	1
+file_delete	p	file delete $_p; file exists $_p	0
+file_delete_force	d	set f [open "$_p/inner.txt" w]; puts -nonewline $f inner; close $f; file delete -force $_p; expr {![file exists $_p]}	1
+file_rename	p	set _q "$_p.renamed"; file rename $_p $_q; set r [list [file exists $_p] [file exists $_q]]; file delete -force $_q; set r	0 1
+file_copy	p	set _q "$_p.copied"; file copy $_p $_q; set r [list [file exists $_p] [file exists $_q]]; file delete -force $_q; set r	1 1
+file_tempfile	e	set c [file tempfile _tmpname]; set ok [expr {[fconfigure $c] ne ""}]; close $c; set name $_tmpname; set r [list [file exists $name] $ok]; file delete -force $name; set r	1 1
+file_owned	p	file owned $_p	1
+file_normalize_unix	p	set r [file normalize $_p]; expr {[string length $r] > 0 && [string index $r 0] eq "/"}	1
+file_normalize_win	p	set r [file normalize $_p]; expr {[string length $r] > 0 && [string first : $r] >= 0}	1
+file_lstat	p	file lstat $_p st; list [set st(size)] [set st(type)] [expr {[set st(mtime)] > 0}]	5 file 1
+file_copy_no_force_existing_target	p	set _q "$_p.dst"; set f [open $_q w]; puts -nonewline $f existing; close $f; set c [catch {file copy $_p $_q}]; file delete -force $_q; set c	1
+file_copy_force_overwrites	p	set _q "$_p.copy"; set f [open $_q w]; puts -nonewline $f old; close $f; file copy -force $_p $_q; set f [open $_q r]; set c [read $f]; close $f; set r [list [file exists $_p] [file exists $_q] $c]; file delete -force $_q; set r	1 1 hello
+file_rename_no_force_existing_target	p	set _q "$_p.dst"; set f [open $_q w]; puts -nonewline $f existing; close $f; set c [catch {file rename $_p $_q}]; file delete -force $_q; set c	1
+file_rename_force_overwrites	p	set _q "$_p.rename"; set f [open $_q w]; puts -nonewline $f old; close $f; file rename -force $_p $_q; set f [open $_q r]; set c [read $f]; close $f; set r [list [file exists $_p] [file exists $_q] $c]; file delete -force $_q; set r	0 1 hello
+file_link_hard	p	set _q "$_p.hardlink"; file link -hard $_q $_p; set f [open $_q r]; set c [read $f]; close $f; set r [list [file exists $_q] $c]; file delete -force $_q; set r	1 hello
+file_mkdir_multiple	f	set _q "$_p.d2"; file mkdir $_p $_q; set r [list [file isdirectory $_p] [file isdirectory $_q]]; file delete $_p $_q; set r	1 1
+file_delete_multiple	p	set _q "$_p.d2"; set f [open $_q w]; puts -nonewline $f x; close $f; file delete $_p $_q; list [file exists $_p] [file exists $_q]	0 0
+file_extension_double_dot	e	file extension /path/file.tar.gz	.gz
+file_extension_hidden_file	e	file extension /path/.hidden	.hidden
+file_rootname_no_ext	e	file rootname myfile	myfile
+file_bad_subcommand	m	file bogus /path	unknown or ambiguous subcommand
+file_bad_subcommand	m	file bogus /path	must be atime
+file_stat_atime_field	p	file stat $_p fs; expr {[set fs(atime)] > 0}	1
+glob_star	d	set f [open "$_p/alpha.txt" w]; close $f; set f [open "$_p/beta.txt" w]; close $f; set f [open "$_p/gamma.rs" w]; close $f; llength [glob -directory $_p -- *.txt]	2
+glob_double_star_recursive	d	file mkdir "$_p/sub/deep"; set f [open "$_p/top.rs" w]; close $f; set f [open "$_p/sub/mid.rs" w]; close $f; set f [open "$_p/sub/deep/low.rs" w]; close $f; set f [open "$_p/sub/deep/low.txt" w]; close $f; llength [glob -nocomplain -directory $_p -- **/*.rs]	1
+glob_nocomplain_empty	d	glob -nocomplain -directory $_p -- *.nonexistent	
+glob_error_no_match	d	glob -directory $_p -- *.nonexistent	

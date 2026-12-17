@@ -1,0 +1,4 @@
+# Owning nothing, `get` asks the system (synchronously).
+eq	clipboard get	external
+run	clipboard append -type STRING Hel lo
+eq	clipboard get	Hello

@@ -29,6 +29,17 @@ fn body_kind(kind: u8) -> BodyKind {
 
 /// slot 系 op → 名键重写（proc 体 JIT 的关键开放）。须在 escape 之前
 /// 调用（escape 的拒绝名单不含 slot 系的模板出口）。
+fn cmp_op(cc: u8) -> OpCode {
+    match cc {
+        0 => OpCode::Lt,
+        1 => OpCode::Gt,
+        2 => OpCode::Le,
+        3 => OpCode::Ge,
+        4 => OpCode::Eq,
+        _ => OpCode::Ne,
+    }
+}
+
 pub fn rewrite_slots(l1: &mut L1, code: &ByteCode) {
     // ── slot 系 op → 名键重写 ───────────────────────────────────────
     // slot 系（LoadLocal/StoreLocal/IncrLocal/LappendLocal/AddSlotSlot/
@@ -69,26 +80,12 @@ pub fn rewrite_slots(l1: &mut L1, code: &ByteCode) {
                 OpCode::CmpSlotSlot(a, b, cc) => {
                     rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
                     rewritten.push(OpCode::LoadVar(pseudo(u32::from(b))));
-                    rewritten.push(match cc {
-                        0 => OpCode::Lt,
-                        1 => OpCode::Gt,
-                        2 => OpCode::Le,
-                        3 => OpCode::Ge,
-                        4 => OpCode::Eq,
-                        _ => OpCode::Ne,
-                    });
+                    rewritten.push(cmp_op(cc));
                 }
                 OpCode::CmpSlotImm(a, k, cc) => {
                     rewritten.push(OpCode::LoadVar(pseudo(u32::from(a))));
                     rewritten.push(OpCode::PushInt(k));
-                    rewritten.push(match cc {
-                        0 => OpCode::Lt,
-                        1 => OpCode::Gt,
-                        2 => OpCode::Le,
-                        3 => OpCode::Ge,
-                        4 => OpCode::Eq,
-                        _ => OpCode::Ne,
-                    });
+                    rewritten.push(cmp_op(cc));
                 }
                 other => rewritten.push(other),
             }
@@ -304,116 +301,28 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         }
 
         // 失败点（可失败的宿主交互）。
-        let fail = match op {
-            OpCode::LoadVar(_) => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                true,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            OpCode::StoreVar(_) | OpCode::StoreVarPop(_) | OpCode::IncrVar(_, _) => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            OpCode::Add
-            | OpCode::Sub
-            | OpCode::Mul
-            | OpCode::Div
-            | OpCode::Mod
-            | OpCode::Pow
-            | OpCode::Neg
-            | OpCode::Not
-            | OpCode::And
-            | OpCode::Or
-            | OpCode::BitAnd
-            | OpCode::BitOr
-            | OpCode::BitXor
-            | OpCode::BitNot
-            | OpCode::Shl
-            | OpCode::Shr
-            | OpCode::Eq
-            | OpCode::Ne
-            | OpCode::Lt
-            | OpCode::Gt
-            | OpCode::Le
-            | OpCode::Ge
-            | OpCode::StrEq
-            | OpCode::StrNe
-            | OpCode::JumpTrue(_)
-            | OpCode::JumpFalse(_) => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            OpCode::Call { .. } | OpCode::DynCall { .. } => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Call,
-                &mut fails,
-            )),
-            OpCode::EvalScript => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                true,
-                FailKind::EvalScript,
-                &mut fails,
-            )),
-            OpCode::LappendVar(_) => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            OpCode::EvalExpr | OpCode::EvalExprCond => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::EvalExpr,
-                &mut fails,
-            )),
-            OpCode::ForeachStart { .. } | OpCode::ForeachNext { .. } => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            // 单元级裸 break/continue（无 enclosing loop）：顶层解码
-            // 是错误（D-11），帧归属快照（site/bodies）随 fail 表烘焙。
-            OpCode::Break | OpCode::Continue if loops.last().is_none() => Some(snap(
-                pc,
-                cur_site,
-                &bodies,
-                &loops,
-                false,
-                FailKind::Cold,
-                &mut fails,
-            )),
-            _ => None,
+        macro_rules! snap {
+            ($word:expr, $kind:expr) => {
+                snap(pc, cur_site, &bodies, &loops, $word, $kind, &mut fails)
+            };
+        }
+        let (op_idx, _) = rtcl_ir::opspec::decompose(op);
+        let fail = if op_idx == 9 {
+            Some(snap!(true, FailKind::Cold))
+        } else if matches!(op_idx, 10 | 11 | 17) {
+            Some(snap!(false, FailKind::Cold))
+        } else if matches!(op_idx, 29..=30 | 33..=34 | 42..=43 | 45 | 65..=86) {
+            Some(snap!(false, FailKind::Cold))
+        } else if matches!(op_idx, 96 | 98) {
+            Some(snap!(false, FailKind::Call))
+        } else if op_idx == 102 {
+            Some(snap!(true, FailKind::EvalScript))
+        } else if matches!(op_idx, 103 | 141) {
+            Some(snap!(false, FailKind::EvalExpr))
+        } else if matches!(op_idx, 37 | 38) && loops.last().is_none() {
+            Some(snap!(false, FailKind::Cold))
+        } else {
+            None
         };
         fail_of.push(fail);
 
@@ -527,15 +436,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
 
         for &(src, t) in &pending_backedges {
             if src == pc as u32 {
-                let bf = snap(
-                    pc,
-                    cur_site,
-                    &bodies,
-                    &loops,
-                    false,
-                    FailKind::Cold,
-                    &mut fails,
-                );
+                let bf = snap!(false, FailKind::Cold);
                 backedges.push(Backedge {
                     src,
                     target: t,

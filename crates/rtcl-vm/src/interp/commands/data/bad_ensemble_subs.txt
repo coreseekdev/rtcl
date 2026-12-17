@@ -1,0 +1,5 @@
+clock add format scan
+encoding dirs system
+file atime attributes copy delete dirname executable exists extension home isdirectory isfile link lstat mtime mkdir nativename normalize owned readable readlink rename rootname size stat tail tempdir tempfile tildeexpand type volumes writable
+process list status purge autopurge
+zipfs mkimg mkzip lmkimg lmkzip mount mountdata unmount mkkey exists info list canonical root

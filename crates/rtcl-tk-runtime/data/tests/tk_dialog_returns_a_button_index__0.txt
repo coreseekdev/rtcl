@@ -1,0 +1,4 @@
+# Without a backend the default button's index is reported.
+eq	tk_dialog .d T M {} 0 Yes No	0
+eq	tk_dialog .d T M {} 1 Yes No	1
+eq	tk_dialog .d T M {} {}	0

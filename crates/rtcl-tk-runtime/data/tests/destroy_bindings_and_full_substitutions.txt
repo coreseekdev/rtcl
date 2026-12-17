@@ -1,0 +1,6 @@
+run	frame .f; button .f.b -text B; set ::log {};\n             bind .f.b <Destroy> {lappend ::log child};\n             bind .f <Destroy> {lappend ::log parent}; destroy .f
+eq	set ::log	child parent
+
+run	button .b -text B;\n             bind .b <FocusIn> {set ::r "%f|%w|%h|%t|%#|%E|%R|%N|%X|%Y|%A"};\n             event generate .b <FocusIn> -focus 1 -width 30 -height 40 -time 55 -serial 7 -sendevent 1 -rootx 100 -rooty 200
+eq	set ::r	1|30|40|55|7|1|0x00000000|??|100|200|??
+eq	bind .b <Key-a> {}; bind .b <Key-N> {}; event generate .b <Key-a>; set ::r	1|30|40|55|7|1|0x00000000|??|100|200|??

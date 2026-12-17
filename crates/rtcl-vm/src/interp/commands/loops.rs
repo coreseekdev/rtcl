@@ -2,11 +2,12 @@
 
 use std::borrow::Cow;
 
+use super::compat::{bail, err, wa};
 use crate::error::{Error, Result};
 use crate::interp::Interp;
 use crate::value::{ConcatRep, SeriesRep, Value};
 
-use super::list::{set_error_code, strict_list, strict_list_cow, tcl_err};
+use super::list::{set_error_code, strict_list, strict_list_cow};
 use crate::interp::commands::coro as c;
 use crate::interp::error_code as ec;
 use core::fmt::Write as _;
@@ -54,15 +55,142 @@ pub(crate) fn list_data<'a>(interp: &mut Interp, v: &'a Value) -> Result<ListDat
     }
 }
 
+/// Body line offset for a verbatim loop body (rebase onto the command's
+/// line in the enclosing unit), or None when the body must spawn a frame.
+fn body_offset(interp: &mut Interp, word_idx: usize, body: &str, saved: usize) -> Option<usize> {
+    interp
+        .body_is_verbatim_script(word_idx, body)
+        .map(|extra| saved + interp.cur_cmd_line.max(1) - 1 + extra)
+}
+
+/// Evaluate a loop body with its line offset / framing and restore the
+/// caller's line offset afterwards.
+fn eval_loop_body(
+    interp: &mut Interp,
+    word_idx: usize,
+    body: &Value,
+    total_args: usize,
+    body_offset: Option<usize>,
+    saved_offset: usize,
+    same_unit: bool,
+) -> Result<Value> {
+    let pushed_cf = if let Some(off) = body_offset {
+        interp.line_offset = off;
+        false
+    } else {
+        let (kind, file, base_line) = interp.resolve_script_provenance(word_idx, body, total_args);
+        interp.line_offset = 0;
+        interp.push_cmd_frame(kind, file, base_line);
+        true
+    };
+    if same_unit {
+        interp.next_eval_lexical = true;
+    }
+    let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
+    if pushed_cf {
+        interp.pop_cmd_frame();
+    }
+    interp.line_offset = saved_offset;
+    r
+}
+
+fn loop_error(
+    interp: &mut Interp,
+    e: &Error,
+    inline_shape: bool,
+    file_ctx: bool,
+    frame: &str,
+    raw: bool,
+) {
+    if interp.err_is_error(e) {
+        if inline_shape && !file_ctx {
+            interp.error_state.set_err_fresh(true);
+        } else if raw {
+            interp.err_exit_frame_raw(frame);
+        } else {
+            interp.err_exit_frame(frame);
+        }
+    }
+}
+
+struct VarGroup<'a> {
+    vars: Vec<String>,
+    data: ListData<'a>,
+}
+
+fn foreach_groups<'a>(
+    interp: &mut Interp,
+    args: &'a [Value],
+    strict: bool,
+) -> Result<(Vec<VarGroup<'a>>, usize)> {
+    let mut groups: Vec<VarGroup> = Vec::new();
+    let mut i = 1;
+    while i < args.len() - 1 {
+        let vars: Vec<String> = if strict {
+            // tclsh parses each varlist/list strictly — malformed elements
+            // raise the list scanner's error (foreach-1.12/1.13).
+            let var_list = strict_list(interp, &args[i])?;
+            let vars: Vec<String> = var_list.iter().map(|v| v.as_str().to_string()).collect();
+            if vars.is_empty() {
+                set_error_code(interp, ec::TCL_OPERATION_FOREACH_NEEDVARS);
+                return Err(Error::Msg("foreach varlist is empty".to_string()));
+            }
+            vars
+        } else {
+            // The varlist value passed the simple-split gate, so its names
+            // are exactly the whitespace tokens.
+            args[i]
+                .as_str()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        };
+        let data = list_data(interp, &args[i + 1])?;
+        groups.push(VarGroup { vars, data });
+        i += 2;
+    }
+    let max_iters = groups
+        .iter()
+        .map(|g| g.data.len().div_ceil(g.vars.len().max(1)))
+        .max()
+        .unwrap_or(0);
+    Ok((groups, max_iters))
+}
+
+/// Classify a body/next-script completion as a break, a single-level
+/// continue (carrying the original completion for next-script escape), or
+/// an error / multi-level completion to propagate.
+enum LoopAction {
+    Break,
+    Continue(Error),
+    Error(Error),
+}
+
+fn loop_action(e: Error) -> LoopAction {
+    if e.is_break() {
+        if e.loop_level() > 1 {
+            return LoopAction::Error(e.with_decremented_loop_level());
+        }
+        LoopAction::Break
+    } else if e.is_continue() {
+        if e.loop_level() > 1 {
+            return LoopAction::Error(e.with_decremented_loop_level());
+        }
+        LoopAction::Continue(e)
+    } else {
+        LoopAction::Error(e)
+    }
+}
+
 pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "while",
             3,
-            args.len(),
             crate::interp::registry::usage("while"),
         ));
-    }
+    };
 
     let test = args[1].as_str();
     let body = &args[2];
@@ -84,10 +212,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let body_offset = if file_ctx {
         None
     } else {
-        match interp.body_is_verbatim_script(2, body.as_str()) {
-            Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-            None => None,
-        }
+        body_offset(interp, 2, body.as_str(), saved_offset)
     };
 
     // The compiler inlines this while (verbatim body + literal condition
@@ -108,7 +233,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 冻结发生在这**下面**的单元——条件/体单元的中段冻结已由字节码侧
     // 承担），本命令的 Rust 循环位置 = 「条件值已到手」（feed 路由）/
     // 「体已完成」（落回循环顶重估条件）。
-    let mut cond_feed: Option<Value> = super::super::commands::coro::take_rust_loop_resume(
+    let mut cond_feed: Option<Value> = c::take_rust_loop_resume(
         interp,
         |k| matches!(k, c::RustLoopKind::WhileCondPending),
         args,
@@ -116,7 +241,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     .map(|rr| rr.feed);
     // BodyPending 条目按形状取走即弃（feed = 体结果，丢弃——落回循环
     // 顶 = 继续条件评估）。
-    let _ = super::super::commands::coro::take_rust_loop_resume(
+    let _ = c::take_rust_loop_resume(
         interp,
         |k| matches!(k, c::RustLoopKind::WhileBodyPending),
         args,
@@ -134,11 +259,7 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .eval_expr_cond_arg(1, &args[1], args.len())
                 .map_err(|e| {
                     if e.is_suspend() {
-                        super::super::commands::coro::arm_rust_loop_resume(
-                            interp,
-                            c::RustLoopKind::WhileCondPending,
-                            args,
-                        );
+                        c::arm_rust_loop_resume(interp, c::RustLoopKind::WhileCondPending, args);
                     }
                     e
                 })?,
@@ -146,66 +267,40 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if !crate::types::expr_funcs::strict_bool(&cond)? {
             break;
         }
-        let pushed_cf = if let Some(off) = body_offset {
-            interp.line_offset = off;
-            false
-        } else {
-            let (kind, file, base_line) = interp.resolve_script_provenance(2, body, args.len());
-            interp.line_offset = 0;
-            interp.push_cmd_frame(kind, file, base_line);
-            true
-        };
-        if same_unit {
-            interp.next_eval_lexical = true;
-        }
-        let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
-        if pushed_cf {
-            interp.pop_cmd_frame();
-        }
-        interp.line_offset = saved_offset;
+        let r = eval_loop_body(
+            interp,
+            2,
+            body,
+            args.len(),
+            body_offset,
+            saved_offset,
+            same_unit,
+        );
         match r {
             Ok(_) => {}
             // 协程挂起：体的求值单元在中段冻结——本命令记录「体挂起」
             // 位置后原样上抛；resume 重入本分派 op，循环落回条件。
             Err(e) if e.is_suspend() => {
-                super::super::commands::coro::arm_rust_loop_resume(
-                    interp,
-                    c::RustLoopKind::WhileBodyPending,
-                    args,
-                );
+                c::arm_rust_loop_resume(interp, c::RustLoopKind::WhileBodyPending, args);
                 return Err(e);
             }
-            Err(e) => {
-                if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    break;
+            Err(e) => match loop_action(e) {
+                LoopAction::Break => break,
+                LoopAction::Continue(_) => continue,
+                LoopAction::Error(e) => {
+                    // tclsh compiles while inline: a body error names no frame
+                    // for the while command itself (N8).  Only true errors arm
+                    // the suppression — a return/exit completion never reaches
+                    // an append, and a leaked `fresh` would swallow a harness
+                    // frame of the NEXT error in the interp.
+                    // 仅**字面量体**（内联进同一单元）：动态体是独立求值的
+                    // 脚本，tclsh 给它挂 `("while" body line N)` 出口帧并在
+                    // while 命令站点记 invoker 帧。文件执行语境例外：字面体
+                    // 同样经 TEOV 分派（体 = 独立单元），帧形与动态体一致。
+                    loop_error(interp, &e, inline_shape, file_ctx, "\"while\" body", false);
+                    return Err(e);
                 }
-                if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    continue;
-                }
-                // tclsh compiles while inline: a body error names no frame
-                // for the while command itself (N8).  Only true errors arm
-                // the suppression — a return/exit completion never reaches
-                // an append, and a leaked `fresh` would swallow a harness
-                // frame of the NEXT error in the interp.
-                // 仅**字面量体**（内联进同一单元）：动态体是独立求值的
-                // 脚本，tclsh 给它挂 `("while" body line N)` 出口帧并在
-                // while 命令站点记 invoker 帧。文件执行语境例外：字面体
-                // 同样经 TEOV 分派（体 = 独立单元），帧形与动态体一致。
-                if interp.err_is_error(&e) {
-                    if inline_shape && !file_ctx {
-                        interp.error_state.set_err_fresh(true);
-                    } else {
-                        interp.err_exit_frame("\"while\" body");
-                    }
-                }
-                return Err(e);
-            }
+            },
         }
     }
 
@@ -215,13 +310,13 @@ pub fn cmd_while(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 5 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "for",
             5,
-            args.len(),
             crate::interp::registry::usage("for"),
         ));
-    }
+    };
 
     let start = args[1].as_str();
     let test = args[2].as_str();
@@ -244,18 +339,9 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let same_unit = (interp.lexical_body || interp.lexical_ctx_unit) && inline_shape;
 
     let saved_offset = interp.line_offset;
-    let start_offset = match interp.body_is_verbatim_script(1, start) {
-        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-        None => None,
-    };
-    let next_offset = match interp.body_is_verbatim_script(3, next.as_str()) {
-        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-        None => None,
-    };
-    let body_offset = match interp.body_is_verbatim_script(4, body.as_str()) {
-        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-        None => None,
-    };
+    let start_offset = body_offset(interp, 1, start, saved_offset);
+    let next_offset = body_offset(interp, 3, next.as_str(), saved_offset);
+    let body_offset = body_offset(interp, 4, body.as_str(), saved_offset);
 
     if same_unit {
         interp.next_eval_lexical = true;
@@ -263,20 +349,19 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 协程挂起续体（coro-suspend 批，同 cmd_while）：start 已跑过的
     // 挂起恢复——CondPending=条件值已到手 / BodyPending / NextPending
     // = 对应脚本完成，落回下一站。
-    let mut for_feed: Option<(c::RustLoopKind, Value)> =
-        super::super::commands::coro::take_rust_loop_resume(
-            interp,
-            |k| {
-                matches!(
-                    k,
-                    c::RustLoopKind::ForCondPending
-                        | c::RustLoopKind::ForBodyPending
-                        | c::RustLoopKind::ForNextPending
-                )
-            },
-            args,
-        )
-        .map(|rr| (rr.kind, rr.feed));
+    let mut for_feed: Option<(c::RustLoopKind, Value)> = c::take_rust_loop_resume(
+        interp,
+        |k| {
+            matches!(
+                k,
+                c::RustLoopKind::ForCondPending
+                    | c::RustLoopKind::ForBodyPending
+                    | c::RustLoopKind::ForNextPending
+            )
+        },
+        args,
+    )
+    .map(|rr| (rr.kind, rr.feed));
     // 挂起恢复：start 脚本已跑过（重入 = 循环中段），跳过——start 的
     // 副作用不得重放（`for {set i 0} …` 重置计数）。
     if for_feed.is_none() {
@@ -289,10 +374,8 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             );
             interp.line_offset = saved_offset;
             if let Err(e) = sr {
-                if interp.err_is_error(&e) {
-                    if !(inline_shape && !file_ctx) {
-                        interp.err_exit_frame_raw("\"for\" initial command");
-                    }
+                if interp.err_is_error(&e) && !(inline_shape && !file_ctx) {
+                    interp.err_exit_frame_raw("\"for\" initial command");
                 }
                 return Err(e);
             }
@@ -303,10 +386,8 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 &args[1],
                 args.len(),
             ) {
-                if interp.err_is_error(&e) {
-                    if !(inline_shape && !file_ctx) {
-                        interp.err_exit_frame_raw("\"for\" initial command");
-                    }
+                if interp.err_is_error(&e) && !(inline_shape && !file_ctx) {
+                    interp.err_exit_frame_raw("\"for\" initial command");
                 }
                 return Err(e);
             }
@@ -324,11 +405,7 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     .eval_expr_cond_arg(2, &args[2], args.len())
                     .map_err(|e| {
                         if e.is_suspend() {
-                            super::super::commands::coro::arm_rust_loop_resume(
-                                interp,
-                                c::RustLoopKind::ForCondPending,
-                                args,
-                            );
+                            c::arm_rust_loop_resume(interp, c::RustLoopKind::ForCondPending, args);
                         }
                         e
                     })?
@@ -338,61 +415,34 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             break;
         }
 
-        let pushed_cf = if let Some(off) = body_offset {
-            interp.line_offset = off;
-            false
-        } else {
-            let (kind, file, base_line) = interp.resolve_script_provenance(4, body, args.len());
-            interp.line_offset = 0;
-            interp.push_cmd_frame(kind, file, base_line);
-            true
-        };
-        if same_unit {
-            interp.next_eval_lexical = true;
-        }
-        let body_res = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
-        if pushed_cf {
-            interp.pop_cmd_frame();
-        }
-        interp.line_offset = saved_offset;
+        let body_res = eval_loop_body(
+            interp,
+            4,
+            body,
+            args.len(),
+            body_offset,
+            saved_offset,
+            same_unit,
+        );
         match body_res {
             Ok(_) => {}
             Err(e) if e.is_suspend() => {
-                super::super::commands::coro::arm_rust_loop_resume(
-                    interp,
-                    c::RustLoopKind::ForBodyPending,
-                    args,
-                );
+                c::arm_rust_loop_resume(interp, c::RustLoopKind::ForBodyPending, args);
                 return Err(e);
             }
-            Err(e) => {
-                if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    break;
-                }
-                if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    /* fall through to next */
-                } else {
+            Err(e) => match loop_action(e) {
+                LoopAction::Break => break,
+                LoopAction::Continue(_) => {}
+                LoopAction::Error(e) => {
                     // tclsh compiles for inline like while: frameless.
                     // True errors only — see the while-arm note above.
                     // 派发体（动态词）挂 `("for" body line N)` 出口帧，
                     // 由 for 命令站点的 harness 记 invoker 帧。文件执行
                     // 语境字面体同形（体 = 独立单元）。
-                    if interp.err_is_error(&e) {
-                        if inline_shape && !file_ctx {
-                            interp.error_state.set_err_fresh(true);
-                        } else {
-                            interp.err_exit_frame("\"for\" body");
-                        }
-                    }
+                    loop_error(interp, &e, inline_shape, file_ctx, "\"for\" body", false);
                     return Err(e);
                 }
-            }
+            },
         }
 
         if same_unit {
@@ -414,46 +464,32 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match next_res {
             Ok(_) => {}
             Err(e) if e.is_suspend() => {
-                super::super::commands::coro::arm_rust_loop_resume(
-                    interp,
-                    c::RustLoopKind::ForNextPending,
-                    args,
-                );
+                c::arm_rust_loop_resume(interp, c::RustLoopKind::ForNextPending, args);
                 return Err(e);
             }
-            Err(e) => {
-                if e.is_break() {
-                    // `break` in the next script ends the loop (for-8.1).
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    break;
-                }
-                if e.is_continue() {
-                    // Unlike a body continue, a `continue` raised by the
-                    // next script escapes the `for` itself: tclsh's
-                    // compiled next script has no in-loop continue target
-                    // (for-8.2..for-8.12 — the enclosing loop sees the
-                    // continue).
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    return Err(e);
-                } else {
+            Err(e) => match loop_action(e) {
+                // `break` in the next script ends the loop (for-8.1).
+                LoopAction::Break => break,
+                // Unlike a body continue, a `continue` raised by the next
+                // script escapes the `for` itself: tclsh's compiled next
+                // script has no in-loop continue target (for-8.2..for-8.12).
+                LoopAction::Continue(e) => return Err(e),
+                LoopAction::Error(e) => {
                     // True errors only — see the while-arm note above.
                     // 派发的 loop-end 脚本：tclsh 挂无行号的
                     // `("for" loop-end command)` 出口帧。文件执行语境
                     // 字面 next 同形。
-                    if interp.err_is_error(&e) {
-                        if inline_shape && !file_ctx {
-                            interp.error_state.set_err_fresh(true);
-                        } else {
-                            interp.err_exit_frame_raw("\"for\" loop-end command");
-                        }
-                    }
+                    loop_error(
+                        interp,
+                        &e,
+                        inline_shape,
+                        file_ctx,
+                        "\"for\" loop-end command",
+                        true,
+                    );
                     return Err(e);
                 }
-            }
+            },
         }
     }
 
@@ -463,13 +499,13 @@ pub fn cmd_for(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 4 || !args.len().is_multiple_of(2) {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "foreach",
             4,
-            args.len(),
             "varList list ?varList list ...? command",
         ));
-    }
+    };
 
     // The compiled shape (tclsh inlines foreach inside proc bodies — the
     // compiledLocals context): frameless body errors with absolute lines
@@ -481,58 +517,22 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let body = &args[args.len() - 1];
-
-    // Collect (var_names, data_list) pairs
-    // var_names is a list: single var "x" or multi-var "{a b c}"
-    struct VarGroup<'a> {
-        vars: Vec<String>,
-        data: ListData<'a>,
-    }
-    let mut groups: Vec<VarGroup> = Vec::new();
-    let mut i = 1;
-    while i < args.len() - 1 {
-        // tclsh parses each varlist/list strictly — malformed elements
-        // raise the list scanner's error (foreach-1.12/1.13).
-        let var_list = strict_list(interp, &args[i])?;
-        let vars: Vec<String> = var_list.iter().map(|v| v.as_str().to_string()).collect();
-        // tclsh: an empty varlist is an error, not zero iterations.
-        if vars.is_empty() {
-            set_error_code(interp, ec::TCL_OPERATION_FOREACH_NEEDVARS);
-            return Err(tcl_err("foreach varlist is empty"));
-        }
-        // A value already carrying a list rep is viewed in place — the
-        // iteration never mutates the source (tclsh hands the foreach
-        // body pointers into the source list the same way).  A lazy lseq
-        // series is indexed instead of materialized.
-        let data = list_data(interp, &args[i + 1])?;
-        groups.push(VarGroup { vars, data });
-        i += 2;
-    }
-
-    // Compute max iterations: for each group, ceil(data.len() / vars.len())
-    let max_iters = groups
-        .iter()
-        .map(|g| {
-            let n = g.vars.len().max(1);
-            g.data.len().div_ceil(n)
-        })
-        .max()
-        .unwrap_or(0);
+    // Collect (var_names, data_list) pairs; var_names is a list: single
+    // var "x" or multi-var "{a b c}".
+    let (groups, max_iters) = foreach_groups(interp, args, true)?;
 
     // 协程挂起续体（coro-suspend 批）：体/变量绑定挂起恢复 = 重入迭代。
-    let resume: Option<(c::RustLoopKind, Value)> =
-        super::super::commands::coro::take_rust_loop_resume(
-            interp,
-            |k| {
-                matches!(
-                    k,
-                    c::RustLoopKind::ForeachVarBind { .. }
-                        | c::RustLoopKind::ForeachBodyDone { .. }
-                )
-            },
-            args,
-        )
-        .map(|rr| (rr.kind, rr.feed));
+    let resume: Option<(c::RustLoopKind, Value)> = c::take_rust_loop_resume(
+        interp,
+        |k| {
+            matches!(
+                k,
+                c::RustLoopKind::ForeachVarBind { .. } | c::RustLoopKind::ForeachBodyDone { .. }
+            )
+        },
+        args,
+    )
+    .map(|rr| (rr.kind, rr.feed));
     let start_idx = match &resume {
         // BodyDone：体已在挂起单元的回放中完成——跳到 idx+1。
         // VarBind：体未开始——本迭代整体重做（变量写幂等）。
@@ -568,7 +568,7 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         }
                     }
                     if e.is_suspend() {
-                        super::super::commands::coro::arm_rust_loop_resume(
+                        c::arm_rust_loop_resume(
                             interp,
                             c::RustLoopKind::ForeachVarBind { idx },
                             args,
@@ -580,11 +580,8 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
         let saved_offset = interp.line_offset;
         let body_idx = args.len() - 1;
-        let body_offset = match interp.body_is_verbatim_script(body_idx, body.as_str()) {
-            Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-            None => None,
-        };
-        let iter_res = if let Some(off) = body_offset {
+        let iter_res = if let Some(off) = body_offset(interp, body_idx, body.as_str(), saved_offset)
+        {
             interp.line_offset = off;
             let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
             interp.line_offset = saved_offset;
@@ -600,31 +597,19 @@ pub fn cmd_foreach(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         match iter_res {
             Ok(_) => {}
             Err(e) if e.is_suspend() => {
-                super::super::commands::coro::arm_rust_loop_resume(
-                    interp,
-                    c::RustLoopKind::ForeachBodyDone { idx },
-                    args,
-                );
+                c::arm_rust_loop_resume(interp, c::RustLoopKind::ForeachBodyDone { idx }, args);
                 return Err(e);
             }
-            Err(e) => {
-                if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    break;
+            Err(e) => match loop_action(e) {
+                LoopAction::Break => break,
+                LoopAction::Continue(_) => continue,
+                LoopAction::Error(e) => {
+                    // Unlike compiled while/for, foreach keeps its own command
+                    // frame and adds `("foreach" body line N)` (F1).
+                    interp.err_exit_frame("\"foreach\" body");
+                    return Err(e);
                 }
-                if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    continue;
-                }
-                // Unlike compiled while/for, foreach keeps its own command
-                // frame and adds `("foreach" body line N)` (F1).
-                interp.err_exit_frame("\"foreach\" body");
-                return Err(e);
-            }
+            },
         }
     }
 
@@ -679,18 +664,6 @@ pub(crate) enum LoopKind {
     Lfilter,
 }
 
-impl LoopKind {
-    /// The lower-case name tclsh prints in NEEDVARS / body-exit frames.
-    #[allow(dead_code)]
-    fn name(self) -> &'static str {
-        match self {
-            LoopKind::Foreach => "foreach",
-            LoopKind::Lmap => "lmap",
-            LoopKind::Lfilter => "lfilter",
-        }
-    }
-}
-
 /// The compiled-shape foreach/lmap/lfilter body (tclsh's inlined form,
 /// probed): body errors are FRAMELESS with absolute line attribution (no
 /// `("foreach" body line N)`, the construct's own harness frame
@@ -708,48 +681,20 @@ pub(crate) fn foreach_lexical(
 ) -> Result<Value> {
     let n = args.len();
     let body = &args[n - 1];
-
-    struct VarGroup<'a> {
-        vars: Vec<String>,
-        data: ListData<'a>,
-    }
-    let mut groups: Vec<VarGroup> = Vec::new();
-    let mut i = 1;
-    while i < n - 1 {
-        // The varlist value passed the simple-split gate, so its names are
-        // exactly the whitespace tokens (identical to strict_list's view
-        // of the same text).
-        let vars: Vec<String> = args[i]
-            .as_str()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        let data = list_data(interp, &args[i + 1])?;
-        groups.push(VarGroup { vars, data });
-        i += 2;
-    }
-
-    let max_iters = groups
-        .iter()
-        .map(|g| g.data.len().div_ceil(g.vars.len().max(1)))
-        .max()
-        .unwrap_or(0);
+    let (groups, max_iters) = foreach_groups(interp, args, false)?;
 
     // Compiled foreach numbers body commands absolutely (one line table):
     // rebase the body's lines onto the foreach command's own line, exactly
     // cmd_while's verbatim-body case.
     let saved_offset = interp.line_offset;
-    let body_offset = match interp.body_is_verbatim_script(n - 1, body.as_str()) {
-        Some(extra) => Some(saved_offset + interp.cur_cmd_line.max(1) - 1 + extra),
-        None => None,
-    };
+    let body_offset = body_offset(interp, n - 1, body.as_str(), saved_offset);
 
     let mut collected: Vec<Value> = Vec::new();
     // 协程挂起续体（coro-suspend 批）：lmap/lfilter 收集态 + 迭代位。
     // Foreach 形无收集（feed 丢弃）。挂起发生体中段——字节码冻结在体
     // 单元；回放完成后 feed 路由到这里：Lmap 收集、Foreach/Lfilter 丢
     // 弃（lfilter 的 prime 随本迭代重做——挂起收集合未含本迭代判定）。
-    let mut resumed = super::super::commands::coro::take_rust_loop_resume(
+    let mut resumed = c::take_rust_loop_resume(
         interp,
         |k| {
             matches!(
@@ -813,7 +758,7 @@ pub(crate) fn foreach_lexical(
                             },
                             LoopKind::Foreach => c::RustLoopKind::ForeachVarBind { idx },
                         };
-                        super::super::commands::coro::arm_rust_loop_resume(interp, rk, args);
+                        c::arm_rust_loop_resume(interp, rk, args);
                     }
                     return Err(e);
                 }
@@ -821,21 +766,15 @@ pub(crate) fn foreach_lexical(
         }
         // The body is part of the unit the compiler would have built —
         // keep the lexical context through its script.
-        let pushed_cf = if let Some(off) = body_offset {
-            interp.line_offset = off;
-            false
-        } else {
-            let (kind, file, base_line) = interp.resolve_script_provenance(n - 1, body, args.len());
-            interp.line_offset = 0;
-            interp.push_cmd_frame(kind, file, base_line);
-            true
-        };
-        interp.next_eval_lexical = true;
-        let r = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, body);
-        if pushed_cf {
-            interp.pop_cmd_frame();
-        }
-        interp.line_offset = saved_offset;
+        let r = eval_loop_body(
+            interp,
+            n - 1,
+            body,
+            args.len(),
+            body_offset,
+            saved_offset,
+            true,
+        );
         match r {
             // 协程挂起（coro-suspend 批）：体单元冻结在下面——本命令记
             // 收集态/迭代位后上抛；resume 的 feed（体结果）已路由进
@@ -848,7 +787,7 @@ pub(crate) fn foreach_lexical(
                     },
                     LoopKind::Foreach => c::RustLoopKind::ForeachBodyDone { idx },
                 };
-                super::super::commands::coro::arm_rust_loop_resume(interp, rk, args);
+                c::arm_rust_loop_resume(interp, rk, args);
                 return Err(e);
             }
             Ok(v) => {
@@ -869,28 +808,20 @@ pub(crate) fn foreach_lexical(
                     LoopKind::Foreach => {}
                 }
             }
-            Err(e) => {
-                if e.is_break() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
+            Err(e) => match loop_action(e) {
+                LoopAction::Break => break,
+                LoopAction::Continue(_) => continue,
+                LoopAction::Error(e) => {
+                    // Frameless: suppress the construct's own harness frame
+                    // (true errors only — a completion never reaches an
+                    // append, and a leaked `fresh` would eat the NEXT error's
+                    // frame).
+                    if interp.err_is_error(&e) {
+                        interp.error_state.set_err_fresh(true);
                     }
-                    break;
+                    return Err(e);
                 }
-                if e.is_continue() {
-                    if e.loop_level() > 1 {
-                        return Err(e.with_decremented_loop_level());
-                    }
-                    continue;
-                }
-                // Frameless: suppress the construct's own harness frame
-                // (true errors only — a completion never reaches an
-                // append, and a leaked `fresh` would eat the NEXT error's
-                // frame).
-                if interp.err_is_error(&e) {
-                    interp.error_state.set_err_fresh(true);
-                }
-                return Err(e);
-            }
+            },
         }
     }
 
@@ -905,39 +836,25 @@ pub(crate) fn foreach_lexical(
 #[cfg(feature = "std")]
 pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 || args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
-            "time",
-            2,
-            args.len(),
-            "command ?count?",
-        ));
-    }
-
+        return Err(wa(args.len(), "time", 2, "command ?count?"));
+    };
     let script = &args[1];
-    // 计数先于脚本校验（cmdMZ-5.3：`time a b` 的 b 先报
-    // expected integer——脚本不得先执行）。负计数 = 0 次迭代照常
-    // 完成（cmdMZ-5.4：`time bogusCmd -12456` 不执行）。
+    // 计数先于脚本校验（cmdMZ-5.3）。负计数 = 0 次迭代照常完成。
     let count: i64 = if args.len() == 3 {
         args[2].as_int().ok_or_else(|| {
             super::list::set_error_code(interp, &crate::interp::error_code::TCL_VALUE_NUMBER);
-            Error::runtime(
-                format!("expected integer but got \"{}\"", args[2].as_str()),
-                crate::error::ErrorCode::Generic,
-            )
+            err!("expected integer but got \"{}\"", args[2].as_str())
         })?
     } else {
         1
     };
-
     let start_ms = interp.host.clock.now_ms();
-    let mut i = count;
-    while i > 0 {
-        i -= 1;
+    for _ in 0..count.max(0) {
         interp.charge_step()?;
         let _ = interp.eval_site_body(super::super::eval_site::EvalSite::LoopBody, script)?;
     }
     let elapsed_us = (interp.host.clock.now_ms() - start_ms) * 1000.0;
-    // 计数 ≤ 1 = 整数面（Bug 1202178——非分数）；> 1 = 双精度除面。
+    // 计数 ≤ 1 = 整数面；> 1 = 双精度除面。
     let per = if count <= 1 {
         Value::from_int(if count <= 0 { 0 } else { elapsed_us as i64 })
     } else {
@@ -951,16 +868,26 @@ pub fn cmd_time(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(not(feature = "std"))]
 pub fn cmd_time(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(Error::runtime(
-        "time requires std feature",
-        crate::error::ErrorCode::Generic,
-    ))
+    Err(err!(@s Generic, "time requires std feature"))
 }
 
 /// `timerate ?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??`
 /// Calibrated timing: runs script repeatedly for at least `duration` ms.
 /// 选项/usage/结果格式按 tclCmdMZ.c Tcl_TimeRateObjCmd（f2/X15 普查）。
 #[cfg(feature = "std")]
+fn timerate_result(per_iter: Value, label: Value, count: Value, rate: Value, net: Value) -> Value {
+    Value::from_list(&[
+        per_iter,
+        label,
+        count,
+        Value::from_str("#"),
+        rate,
+        Value::from_str("#/sec"),
+        net,
+        Value::from_str("net-ms"),
+    ])
+}
+
 pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     const TMR_USAGE: &str = "?-direct? ?-calibrate? ?-overhead double? command ?time ?max-count??";
     // 选项窗口（tclCmdMZ.c:4208-4239）：i+1<objc 才解析；TCL_EXACT；
@@ -978,27 +905,16 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             "-overhead" => {
                 i += 1;
-                // 4224-4226：++i 后 i+1>=objc → usage。
                 if i + 1 >= args.len() {
-                    return Err(Error::wrong_args_with_usage(
-                        "timerate",
-                        2,
-                        args.len(),
-                        TMR_USAGE,
-                    ));
-                }
-                match args[i].as_str().parse::<f64>() {
-                    Ok(v) => overhead = Some(v),
-                    Err(_) => {
-                        return Err(Error::runtime(
-                            format!(
-                                "expected floating-point number but got \"{}\"",
-                                args[i].as_str()
-                            ),
-                            crate::error::ErrorCode::InvalidOp,
-                        ))
-                    }
-                }
+                    return Err(wa(args.len(), "timerate", 2, TMR_USAGE));
+                };
+                overhead = Some(args[i].as_str().parse::<f64>().map_err(|_| {
+                    err!(
+                        InvalidOp,
+                        "expected floating-point number but got \"{}\"",
+                        args[i].as_str()
+                    )
+                })?);
                 i += 1;
             }
             "--" => {
@@ -1010,13 +926,8 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // 4241：i>=objc || i+3<objc → usage。
     if i >= args.len() || i + 3 < args.len() {
-        return Err(Error::wrong_args_with_usage(
-            "timerate",
-            2,
-            args.len(),
-            TMR_USAGE,
-        ));
-    }
+        return Err(wa(args.len(), "timerate", 2, TMR_USAGE));
+    };
 
     let script = &args[i];
     i += 1;
@@ -1025,32 +936,21 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 上抛（expected integer but got ...；列表词 = but got a list 形）。
     let wide_int = |v: &Value| -> Result<i64> {
         v.as_int().ok_or_else(|| {
-            Error::runtime(
-                crate::value::value_report("integer", v.as_str()),
-                crate::error::ErrorCode::InvalidOp,
+            err!(
+                InvalidOp,
+                "{}",
+                crate::value::value_report("integer", v.as_str())
             )
         })
     };
     let duration_ms: u64 = if i < args.len() {
-        let v = wide_int(&args[i])?;
-        if v < 0 {
-            // oracle 负时长：stop=start+负 → 主循环条件 middle>=stop 首轮
-            // 即 break——0 次迭代结果。映射为 0。
-            0
-        } else {
-            v as u64
-        }
+        wide_int(&args[i])?.max(0) as u64
     } else {
         1000
     };
     i += 1;
     let max_count: u64 = if i < args.len() {
-        let v = wide_int(&args[i])?;
-        if v > 0 {
-            v as u64
-        } else {
-            0
-        }
+        wide_int(&args[i])?.max(0) as u64
     } else {
         u64::MAX
     };
@@ -1080,7 +980,6 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut last_us = start_us;
     let mut last_count: u64 = 0;
     let mut middle_us = start_us;
-    let mut done = false;
     let mut maxcnt = max_count;
 
     if maxcnt > 0 {
@@ -1114,23 +1013,17 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // Average iteration time (scaled) in µs fractions.
             threshold = (middle_us - start_us) * TR_SCALE / count;
             if threshold > avg_iter_tm {
-                if threshold > avg_iter_tm * 2 {
-                    factor *= 2;
+                factor = if threshold > avg_iter_tm * 2 {
+                    (factor * 2).min(TR_MAX_FACTOR)
                 } else {
-                    factor += 1;
-                }
-                if factor > TR_MAX_FACTOR {
-                    factor = TR_MAX_FACTOR;
-                }
+                    (factor + 1).min(TR_MAX_FACTOR)
+                };
             } else if factor > TR_MIN_FACTOR {
-                if threshold < avg_iter_tm / 2 {
-                    factor /= 2;
-                    if factor < TR_MIN_FACTOR {
-                        factor = TR_MIN_FACTOR;
-                    }
+                factor = if threshold < avg_iter_tm / 2 {
+                    (factor / 2).max(TR_MIN_FACTOR)
                 } else {
-                    factor -= 1;
-                }
+                    factor - 1
+                };
             }
             if threshold == 0 {
                 threshold = 1;
@@ -1140,12 +1033,7 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             last_count = count - last_count;
             if last_us != start_us && last_count > 0 {
                 let last_tm = (middle_us - last_us) * TR_SCALE / last_count;
-                est_iter_tm = last_tm as f64
-                    / (if last_iter_tm != 0 {
-                        last_iter_tm
-                    } else {
-                        avg_iter_tm
-                    }) as f64;
+                est_iter_tm = last_tm as f64 / last_iter_tm as f64;
                 last_iter_tm = last_tm.max(avg_iter_tm);
             } else {
                 last_iter_tm = avg_iter_tm;
@@ -1155,7 +1043,6 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             last_count = count;
             threshold = (stop_us.saturating_sub(middle_us)) * TR_SCALE;
             if threshold as f64 / est_iter_tm < 0.975 {
-                done = true;
                 break;
             }
             threshold = (threshold as f64 / est_iter_tm) as u64;
@@ -1163,196 +1050,113 @@ pub fn cmd_timerate(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 threshold = 1;
                 continue;
             }
-            threshold = threshold / factor + 1;
-            if threshold > 100000 {
-                threshold = 100000;
-            }
-            if threshold > maxcnt - count {
-                threshold = maxcnt - count;
-            }
+            threshold = (threshold / factor + 1).min(100000).min(maxcnt - count);
         }
     }
-    let _ = done;
 
     // 结果 8 元列表（tclCmdMZ.c:4591-4718）：
     //   {us_per_iter µs/# count # rate #/sec net_ms net-ms}
     // count==0：{0 µs/# 0 # 0 #/sec net_ms net-ms}；calibrate 臂标签
     // µs/#-overhead、无尾四元。rate = count*1e6/usec（usec==0 → ++）。
     let elapsed_us = middle_us.saturating_sub(start_us);
-    let mut out: Vec<Value>;
-    if !calibrate {
-        if count == 0 {
-            out = vec![
-                Value::from_int(0),
-                Value::from_str("\u{b5}s/#"),
-                Value::from_int(0),
-                Value::from_str("#"),
-                Value::from_int(0),
-                Value::from_str("#/sec"),
-            ];
-        } else {
-            let mut usec = elapsed_us;
-            if let Some(ov) = overhead {
-                if ov > 0.0 {
-                    let cur = (ov * count as f64) as u64;
-                    usec = usec.saturating_sub(cur);
-                }
-            }
-            let val = usec / count;
-            let per_iter = if val >= 1_000_000 {
-                Value::from_int(val as i64)
-            } else {
-                let digits = if val < 10 {
-                    6
-                } else if val < 100 {
-                    4
-                } else if val < 1000 {
-                    3
-                } else if val < 10000 {
-                    2
-                } else {
-                    1
-                };
-                Value::from_str(&format!(
-                    "{:.*}",
-                    digits as usize,
-                    usec as f64 / count as f64
-                ))
-            };
-            let mut usec_rate = usec;
-            if usec_rate == 0 {
-                usec_rate = 1;
-            }
-            let rate = if count < (i64::MAX as u64) / 1_000_000 {
-                let val = count * 1_000_000 / usec_rate;
-                if val < 100_000 {
-                    let digits = if val < 100 {
-                        3
-                    } else if val < 1000 {
-                        2
-                    } else {
-                        1
-                    };
-                    Value::from_str(&format!(
-                        "{:.*}",
-                        digits as usize,
-                        count as f64 * 1_000_000.0 / usec_rate as f64
-                    ))
-                } else {
-                    Value::from_int(val as i64)
-                }
-            } else {
-                Value::from_int((count / usec_rate * 1_000_000) as i64)
-            };
-            let net_ms = if usec >= 1 {
-                Value::from_str(&format!("{:.3}", usec as f64 / 1000.0))
-            } else {
-                Value::from_int(0)
-            };
-            out = vec![
-                per_iter,
-                Value::from_str("\u{b5}s/#"),
-                Value::from_int(count as i64),
-                Value::from_str("#"),
-                rate,
-                Value::from_str("#/sec"),
-                net_ms,
-                Value::from_str("net-ms"),
-            ];
-        }
-    } else {
-        // -calibrate 臂（4642-4647）：本轮 overhead = usec/count，
-        // 结果 {overhead µs/#-overhead count # rate #/sec net_ms net-ms}？
-        // 4645-4647 只 objs[0]/objs[1] 换双元，其余同形。measureOverhead
-        // 是进程级静态——rtcl 无跨调用静态（单 interp 语境），此处落
-        // 本轮观测值。
-        let ov = if count > 0 {
-            elapsed_us as f64 / count as f64
-        } else {
-            0.0
-        };
-        let mut usec_rate = elapsed_us;
-        if usec_rate == 0 {
-            usec_rate = 1;
-        }
-        let rate = if count > 0 {
-            Value::from_int((count * 1_000_000 / usec_rate) as i64)
+    let us_label = || Value::from_str("\u{b5}s/#");
+    let net_ms = |us: u64| -> Value {
+        if us >= 1 {
+            Value::from_str(&format!("{:.3}", us as f64 / 1000.0))
         } else {
             Value::from_int(0)
-        };
-        out = vec![
+        }
+    };
+    if calibrate {
+        // -calibrate 臂：本轮 overhead = usec/count，标签换双元。
+        let ov = elapsed_us as f64 / count.max(1) as f64;
+        let rate = Value::from_int((count * 1_000_000 / elapsed_us.max(1)) as i64);
+        return Ok(timerate_result(
             Value::from_str(&format!("{}", ov)),
             Value::from_str("\u{b5}s/#-overhead"),
             Value::from_int(count as i64),
-            Value::from_str("#"),
             rate,
-            Value::from_str("#/sec"),
             Value::from_int(0),
-            Value::from_str("net-ms"),
-        ];
+        ));
     }
-    // count==0 且非 calibrate 的尾四元：4696 retRes 在 objs[4] 之后
-    // 继续 objs[6]/objs[7]——上面的 0 计数臂只填到 objs[4]。
-    if count == 0 && !calibrate {
-        let net_ms = if elapsed_us >= 1 {
-            Value::from_str(&format!("{:.3}", elapsed_us as f64 / 1000.0))
-        } else {
-            Value::from_int(0)
+    let mut usec = elapsed_us;
+    if let Some(ov) = overhead.filter(|ov| *ov > 0.0) {
+        usec = usec.saturating_sub((ov * count as f64) as u64);
+    }
+    if count == 0 {
+        return Ok(timerate_result(
+            Value::from_int(0),
+            us_label(),
+            Value::from_int(0),
+            Value::from_int(0),
+            net_ms(elapsed_us),
+        ));
+    }
+    let val = usec / count;
+    let per_iter = if val >= 1_000_000 {
+        Value::from_int(val as i64)
+    } else {
+        let digits = match val {
+            0..=9 => 6,
+            10..=99 => 4,
+            100..=999 => 3,
+            1000..=9999 => 2,
+            _ => 1,
         };
-        out.push(net_ms);
-        out.push(Value::from_str("net-ms"));
-    }
-    Ok(Value::from_list(&out))
+        Value::from_str(&format!("{:.*}", digits, usec as f64 / count as f64))
+    };
+    let usec_rate = usec.max(1);
+    let rate = if count < (i64::MAX as u64) / 1_000_000 {
+        let val = count * 1_000_000 / usec_rate;
+        if val < 100_000 {
+            let digits = if val < 100 {
+                3
+            } else if val < 1000 {
+                2
+            } else {
+                1
+            };
+            Value::from_str(&format!(
+                "{:.*}",
+                digits,
+                count as f64 * 1_000_000.0 / usec_rate as f64
+            ))
+        } else {
+            Value::from_int(val as i64)
+        }
+    } else {
+        Value::from_int((count / usec_rate * 1_000_000) as i64)
+    };
+    Ok(timerate_result(
+        per_iter,
+        us_label(),
+        Value::from_int(count as i64),
+        rate,
+        net_ms(usec),
+    ))
 }
 
 #[cfg(not(feature = "std"))]
 pub fn cmd_timerate(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(Error::runtime(
-        "timerate requires std feature",
-        crate::error::ErrorCode::Generic,
-    ))
+    Err(err!(@s Generic, "timerate requires std feature"))
 }
 
 /// `range ?start? end ?step?`
 /// Generate a list of integers. jimtcl extension — like Python's range().
 pub fn cmd_range(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    let int = |i: usize| args[i].as_int().ok_or_else(|| err!("expected integer"));
     let (start, end, step) = match args.len() {
-        2 => {
-            // range end
-            let end = args[1].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            (0i64, end, 1i64)
-        }
+        2 => (0i64, int(1)?, 1i64),
         3 => {
-            // range start end
-            let start = args[1].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            let end = args[2].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            let step = if end >= start { 1 } else { -1 };
-            (start, end, step)
+            let (s, e) = (int(1)?, int(2)?);
+            (s, e, if e >= s { 1 } else { -1 })
         }
         4 => {
-            // range start end step
-            let start = args[1].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            let end = args[2].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            let step = args[3].as_int().ok_or_else(|| {
-                Error::runtime("expected integer", crate::error::ErrorCode::Generic)
-            })?;
-            if step == 0 {
-                return Err(Error::runtime(
-                    "step cannot be zero",
-                    crate::error::ErrorCode::Generic,
-                ));
+            let (s, e, st) = (int(1)?, int(2)?, int(3)?);
+            if st == 0 {
+                bail!("step cannot be zero");
             }
-            (start, end, step)
+            (s, e, st)
         }
         _ => {
             return Err(Error::wrong_args_with_usage(
@@ -1360,22 +1164,14 @@ pub fn cmd_range(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 2,
                 args.len(),
                 "?start? end ?step?",
-            ));
+            ))
         }
     };
-
     let mut result = Vec::new();
     let mut i = start;
-    if step > 0 {
-        while i < end {
-            result.push(Value::from_int(i));
-            i += step;
-        }
-    } else {
-        while i > end {
-            result.push(Value::from_int(i));
-            i += step;
-        }
+    while if step > 0 { i < end } else { i > end } {
+        result.push(Value::from_int(i));
+        i += step;
     }
     Ok(Value::from_list(&result))
 }
@@ -1387,63 +1183,22 @@ pub fn cmd_range(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 ///   loop var first limit body    — var goes from first to limit-1, step 1
 ///   loop var first limit incr body — var goes from first towards limit, step incr
 pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    let (var, mut i, limit, step) = match args.len() {
-        // loop var limit body
-        4 => {
-            let var = args[1].as_str().to_string();
-            let limit = args[2].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            (var, 0i64, limit, 1i64)
-        }
-        // loop var first limit body
-        5 => {
-            let var = args[1].as_str().to_string();
-            let first = args[2].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            let limit = args[3].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[3].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            (var, first, limit, 1i64)
-        }
-        // loop var first limit incr body
+    let int = |i: usize| {
+        args[i]
+            .as_int()
+            .ok_or_else(|| err!("expected integer but got \"{}\"", args[i].as_str()))
+    };
+    let (i, limit, step) = match args.len() {
+        4 => (0i64, int(2)?, 1i64),
+        5 => (int(2)?, int(3)?, 1i64),
         6 => {
-            let var = args[1].as_str().to_string();
-            let first = args[2].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            let limit = args[3].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[3].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            let step = args[4].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[4].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            if step == 0 {
-                return Err(Error::runtime(
-                    "step cannot be zero",
-                    crate::error::ErrorCode::Generic,
-                ));
+            let first = int(2)?;
+            let limit = int(3)?;
+            let st = int(4)?;
+            if st == 0 {
+                bail!("step cannot be zero");
             }
-            (var, first, limit, step)
+            (first, limit, st)
         }
         _ => {
             return Err(Error::wrong_args_with_usage(
@@ -1451,17 +1206,16 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 4,
                 args.len(),
                 "var ?first? limit ?incr? body",
-            ));
+            ))
         }
     };
+    let var = args[1].as_str().to_string();
     let body = &args[args.len() - 1];
-
     let mut result = Value::empty();
-
+    let mut i = i;
     loop {
         interp.charge_step()?;
-        let done = if step > 0 { i >= limit } else { i <= limit };
-        if done {
+        if if step > 0 { i >= limit } else { i <= limit } {
             break;
         }
         interp.set_var(&var, Value::from_int(i))?;
@@ -1491,223 +1245,31 @@ pub fn cmd_loop(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use crate::interp::Interp;
-
+    use crate::interp::commands::compat::case_tests;
+    const CASES: &str = include_str!("data/loops_cases.txt");
+    case_tests!(CASES,
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_3arg() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 5 { lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "0 1 2 3 4");
-    }
-
+    test_loop_3arg => "test_loop_3arg",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_4arg() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 2 5 { lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "2 3 4");
-    }
-
+    test_loop_4arg => "test_loop_4arg",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_5arg() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 0 10 3 { lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "0 3 6 9");
-    }
-
+    test_loop_5arg => "test_loop_5arg",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_negative_step() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 5 0 -2 { lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "5 3 1");
-    }
-
-    #[test]
-    fn test_loop_zero_step_error() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        assert!(interp.eval("loop i 0 10 0 { }").is_err());
-    }
-
+    test_loop_negative_step => "test_loop_negative_step",
+    test_loop_zero_step_error => "test_loop_zero_step_error",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_break() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 10 { if {$i == 3} break; lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "0 1 2");
-    }
-
+    test_loop_break => "test_loop_break",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_continue() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let _ = interp.eval("namespace import ::rtcl::*");
-        let r = interp
-            .eval("set r {}; loop i 5 { if {$i == 2} continue; lappend r $i }; set r")
-            .unwrap();
-        assert_eq!(r.as_str(), "0 1 3 4");
-    }
-
+    test_loop_continue => "test_loop_continue",
     #[cfg(feature = "ext")]
-    #[test]
-    fn test_loop_empty_body() {
-        let mut interp = Interp::new();
-        let _ = interp.eval("namespace import ::rtcl::*");
-        // Should complete without error
-        interp.eval("loop i 0 { }").unwrap();
-    }
-
-    #[test]
-    fn test_loop_wrong_args() {
-        let mut interp = Interp::new();
-        assert!(interp.eval("loop i").is_err());
-        assert!(interp.eval("loop").is_err());
-    }
-
-    // -- Tcl 8.6 break/continue semantics --
-
-    #[test]
-    fn test_break_no_args() {
-        // `break` takes no arguments in Tcl 8.6 (for-3.1).
-        let mut interp = Interp::new();
-        let e = interp.eval("break foo").unwrap_err();
-        assert_eq!(e.to_string(), "wrong # args: should be \"break\"");
-        assert!(interp.eval("break 2").is_err());
-    }
-
-    #[test]
-    fn test_continue_no_args() {
-        // `continue` takes no arguments in Tcl 8.6 (for-2.1).
-        let mut interp = Interp::new();
-        let e = interp.eval("continue foo").unwrap_err();
-        assert_eq!(e.to_string(), "wrong # args: should be \"continue\"");
-        assert!(interp.eval("continue 2").is_err());
-    }
-
-    #[test]
-    fn test_break_in_next_script_ends_loop() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"
-            set log {}
-            for {set i 0} {$i < 5} {incr i; break} { lappend log $i }
-            list [llength $log] $i
-        "#,
-            )
-            .unwrap();
-        // one body run (i=0), then incr i → 1 and the loop ends
-        assert_eq!(r.as_str(), "1 1");
-    }
-
-    #[test]
-    fn test_continue_in_next_script_escapes_for() {
-        // Tcl's compiled `for` gives the next script no in-loop continue
-        // target: the continue escapes to the enclosing loop (for-8.12).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"
-            apply {{} {
-                for {set k 0} {$k < 3} {incr k} {
-                    set j 0
-                    for {set i 0} {$i < 5} {incr i;continue} {
-                        incr j
-                    }
-                    incr i
-                }
-                list $i $j $k
-            }}
-        "#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "1 1 3");
-    }
-
-    #[test]
-    fn test_return_level0_in_for_body_is_normal() {
-        // `return -level 0` completes as an ordinary command: the body
-        // script keeps running past it and the loop keeps iterating
-        // (tclsh-probed: trailing commands still execute; tclsh loops
-        // forever on `while {1} {return -level 0; puts}`).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"
-            proc p {} { for {set i 0} {$i<3} {incr i} { return -level 0 $i } ; list after $i }
-            p
-        "#,
-            )
-            .unwrap();
-        assert_eq!(r.as_str(), "after 3");
-        let r = interp.eval(r#"
-            proc q {} { set L {}; for {set i 0} {$i<3} {incr i} { return -level 0 $i; lappend L $i }; set L }
-            q
-        "#).unwrap();
-        assert_eq!(r.as_str(), "0 1 2");
-    }
-
-    #[test]
-    fn test_foreach_malformed_list_error() {
-        // Strict list parsing on both the varlist and the data list
-        // (foreach-1.12/1.13).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"
-            catch {foreach a {{1 2}3} {}} m
-            list $m $::errorCode
-        "#,
-            )
-            .unwrap();
-        assert_eq!(
-            r.as_str(),
-            "{list element in braces followed by \"3\" instead of space} {TCL VALUE LIST JUNK}"
-        );
-    }
-
-    #[test]
-    fn test_foreach_set_array_var_error_info() {
-        // Failing to write a loop variable frames the write site
-        // (foreach-1.14).
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(
-                r#"
-            unset -nocomplain a
-            set a(0) 44
-            catch {foreach a {1 2 3} {}} m
-            list $m $::errorCode $::errorInfo
-        "#,
-            )
-            .unwrap();
-        assert_eq!(
-            r.as_str(),
-            "{can't set \"a\": variable is array} {TCL WRITE VARNAME} {can't set \"a\": variable is array\n    (setting foreach loop variable \"a\")\n    invoked from within\n\"foreach a {1 2 3} {}\"}"
-        );
-    }
+    test_loop_empty_body => "test_loop_empty_body",
+    test_loop_wrong_args => "test_loop_wrong_args",
+    test_break_no_args => "test_break_no_args",
+    test_continue_no_args => "test_continue_no_args",
+    test_break_in_next_script_ends_loop => "test_break_in_next_script_ends_loop",
+    test_continue_in_next_script_escapes_for => "test_continue_in_next_script_escapes_for",
+    test_return_level0_in_for_body_is_normal => "test_return_level0_in_for_body_is_normal",
+    test_foreach_malformed_list_error => "test_foreach_malformed_list_error",
+    test_foreach_set_array_var_error_info => "test_foreach_set_array_var_error_info",
+    );
 }

@@ -1,0 +1,10 @@
+run	frame .f; button .f.a -text A; button .f.b -text B
+run	pack .f.a -side left -expand 1
+eq	winfo manager .f.a	pack
+eq	pack slaves .f	.f.a
+eq	lindex [pack info .f.a] 0	-in
+# A parent's slaves cannot switch managers.
+eq	catch {grid .f.b -row 0 -column 0}	1
+run	pack forget .f.a; grid .f.b -row 1 -column 2
+eq	winfo manager .f.b	grid
+eq	grid size .f	2 3

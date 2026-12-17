@@ -1,0 +1,2 @@
+run	text .t -width 20 -wrap word
+run	.t insert end {one two three four five six seven}

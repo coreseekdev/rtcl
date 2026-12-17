@@ -1,0 +1,4 @@
+run	set ::log {}; event generate .b <<MyClick>>
+eq	set ::log	virtual
+run	event delete <<MyClick>>; set ::log {}; event generate .b <Button-1>
+eq	set ::log	b1

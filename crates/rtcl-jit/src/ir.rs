@@ -285,237 +285,68 @@ pub struct BReg(pub u32);
 /// 结构化指令树。`target` = 待解析的目标 pc（lower 构造）；`depth` 由
 /// phase B 按标签栈解析后生效；`backedge` 由 lower 依据目标回边判定
 /// （`instrument` 只读该标记）。
-#[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "AST 树形容器变体（Seq/Loop/If 持 Vec 与分支表）天然大于叶子；Box 化会给每节点热路径加间接与堆分配"
-)]
-pub enum L3 {
-    Seq(Vec<L3>),
-    /// `cond != 0` → then，否则 else；`j` = 汇合点 pc（自身的 br 标签）。
-    If {
-        cond: BReg,
-        j: u32,
-        then_: Box<L3>,
-        else_: Box<L3>,
-    },
-    /// header = 回边目标 pc（loop 标签），exit = LoopEnter 的 brk（外层
-    /// block 标签）。
-    Loop {
-        header: u32,
-        exit: u32,
-        body: Box<L3>,
-    },
-    /// 显式标签块（前向跳过区域的续体标签）。
-    Block {
-        cont: u32,
-        body: Box<L3>,
-    },
-    Br {
-        target: u32,
-        depth: u32,
-        backedge: bool,
-        fail: u32,
-    },
-    BrIf {
-        target: u32,
-        depth: u32,
-        cond: BReg,
-        when_zero: bool,
-        backedge: bool,
-        fail: u32,
-    },
-    Instr(Instr),
+macro_rules! l3_enum {
+    ($( $v:ident $( ( $($t:ty),* $(,)? ) )? $( { $($f:ident : $ft:ty),* $(,)? } )? ),* $(,)?) => {
+        #[derive(Debug, Clone, PartialEq)]
+        #[expect(
+            clippy::large_enum_variant,
+            reason = "AST 树形容器变体（Seq/Loop/If 持 Vec 与分支表）天然大于叶子；Box 化会给每节点热路径加间接与堆分配"
+        )]
+        pub enum L3 { $( $v $( ( $($t),* ) )? $( { $($f : $ft),* } )? ),* }
+    };
 }
+
+l3_enum!(
+    Seq(Vec<L3>),
+    If { cond: BReg, j: u32, then_: Box<L3>, else_: Box<L3> },
+    Loop { header: u32, exit: u32, body: Box<L3> },
+    Block { cont: u32, body: Box<L3> },
+    Br { target: u32, depth: u32, backedge: bool, fail: u32 },
+    BrIf { target: u32, depth: u32, cond: BReg, when_zero: bool, backedge: bool, fail: u32 },
+    Instr(Instr),
+);
 
 /// 语义模板（lower 产出；assemble 展开为 wasm 指令序列——快车道模板 +
 /// 兜底 import 模板，§7.3）。
-#[derive(Debug, Clone, PartialEq)]
-pub enum Instr {
-    /// tagged 常量（立即数或预驻留句柄，bits 直接烘焙）。
-    Const {
-        dst: Reg,
-        bits: i64,
-        what: ConstWhat,
-    },
-    Copy {
-        dst: Reg,
-        src: Reg,
-    },
-    /// PushFloat：box_float 宿主装箱（float lane off，C-float 里程碑）。
-    BoxFloat {
-        dst: Reg,
-        v: f64,
-    },
-    /// `Concat(n)`：n 个输入寄存器字符串拼接（宿主 as_str 路由）。
-    Concat {
-        dst: Reg,
-        srcs: Vec<Reg>,
-        fail: u32,
-    },
-    /// ForeachStart：弹 ngroups 数据值（写暂存区）→ 宿主 strict 解析 +
-    /// bind(0)，返回 tagged iters（0 = 空转）或哨兵。
-    ForeachStart {
-        info: u32,
-        ngroups: u16,
-        counter: u32,
-        srcs: Vec<Reg>,
-        fail: u32,
-    },
-    /// ForeachStep：counter+1 → i；bb = (i < iters)。
-    ForeachStep {
-        counter: u32,
-        b: BReg,
-    },
-    /// ForeachEntry：bb = (i < iters)（不自增——循环首检查）。
-    ForeachEntry {
-        counter: u32,
-        b: BReg,
-    },
-    /// ForeachBind：宿主 bind(i)（含 framed 错误装饰复刻）。
-    ForeachBind {
-        info: u32,
-        counter: u32,
-        fail: u32,
-    },
-    /// ForeachCollect（lmap）：弹值入宿主 collected。
-    ForeachCollect {
-        src: Reg,
-    },
-    /// ForeachEnd：弹循环态，压 empty/collected。
-    ForeachEnd {
-        dst: Reg,
-    },
-    /// EvalScript：弹值 → 宿主 `interp.eval`（词边界，word_op 失败语境）。
-    EvalScript {
-        dst: Reg,
-        src: Reg,
-        fail: u32,
-    },
-    /// EvalExpr：弹值 → 宿主 `interp.eval_expr`。
-    EvalExpr {
-        dst: Reg,
-        src: Reg,
-        fail: u32,
-    },
-    /// `lappend <literal-var> <value>`（name-keyed 宿主全语义）。
-    LappendVar {
-        dst: Reg,
-        src: Reg,
-        var: u32,
-        fail: u32,
-    },
-    /// 变量/常量/宿主交互模板（展开含守卫与哨兵检查）。
-    LoadVar {
-        dst: Reg,
-        var: u32,
-        fail: u32,
-    },
-    StoreVar {
-        src: Reg,
-        var: u32,
-        keep: bool,
-        fail: u32,
-    },
-    IncrVar {
-        dst: Reg,
-        var: u32,
-        amount: i64,
-        fail: u32,
-        site: u32,
-    },
-    /// §4 快车道二元运算（guard: 双立即数；失败 → binary_op 兜底）。
-    Arith {
-        kind: BinOp,
-        dst: Reg,
-        a: Reg,
-        b: Reg,
-        fail: u32,
-    },
-    /// §4 比较免 untag：tagged word 上 i64 比较。
-    Cmp {
-        cc: CmpOp,
-        dst: Reg,
-        a: Reg,
-        b: Reg,
-        fail: u32,
-    },
-    /// 一元（Neg/Not/BitNot）。
-    Unary {
-        kind: BinOp,
-        dst: Reg,
-        a: Reg,
-        fail: u32,
-    },
-    /// strict_bool 兜底（JumpTrue/JumpFalse 的 TOS）→ 0/1 布尔寄存器。
-    BoolTest {
-        dst: BReg,
-        v: Reg,
-        fail: u32,
-    },
-    /// 产生者已知是 tagged 0/1（Cmp/Eq/Ne/And/Or/Not/StrEq/StrNe 的
-    /// 输出恒为 tag(0)/tag(1)）——纯转换，无宿主路径。
-    BoolOfBool {
-        dst: BReg,
-        v: Reg,
-    },
-    /// 命令分派（宿主 eval 路由；含缓存 flush 与 break/continue 出口）。
-    /// `brk`/`cont` = 出口目标 pc（无循环 = None）；`cont_back` = continue
-    /// 目标是回边（需 fuel 计步）；phase B 会把目标 pc 改写为分支深度。
-    CallSite {
-        dst: Reg,
-        cmd_id: u16,
-        argc: u32,
-        fail: u32,
-        /// 站点索引（宿主 eval 路由/错误帧用——静态正确，见 fail 表）。
-        site: u32,
-        /// 实参寄存器（含命令名——dispatch_values 的 args[0] 语义）；
-        /// 直连路由写暂存区用。
-        srcs: Vec<Reg>,
-        brk: Option<u32>,
-        cont: Option<u32>,
-        cont_back: bool,
-        /// kind-5 逃逸目标（fail 表的 esc 副本；ESC_UNIT = 单元返回）。
-        esc: Option<u32>,
-        /// phase B 解析后的出口深度（None = 无循环或不可达标签）。
-        brk_depth: Option<u32>,
-        cont_depth: Option<u32>,
-        /// kind-5 的逃逸深度（Some(MAX) 副本时恒 None = 单元返回）。
-        esc_depth: Option<u32>,
-    },
-    /// `rtcl.fail(fail_id)` + 返回 TCL_ERROR。
-    Fail {
-        fail: u32,
-    },
-    /// `rtcl.fail(fail_id)`（记录失败点）后按 `code` 返回——单元级
-    /// break/continue 出口的帧归属快照（D-11 顶层解码的 cur_site 源）。
-    /// 与 `Fail` 的差别：返回码是 BREAK/CONTINUE 而非 ERROR。
-    FlowExit {
-        code: i32,
-        fail: u32,
-    },
-    SetResult {
-        src: Reg,
-    },
-    ReturnCode {
-        code: i32,
-    },
-    /// Exit op → 宿主终局（driver 复刻 rtcl 文件模式行为）。
-    Exit {
-        code: i32,
-    },
-    /// BeginCmd：模块私有 `cur_site` global 更新（宿主 call 路由需要
-    /// 当前命令站点文本/行号）。
-    SetSite(u32),
-    /// `instrument` 织入：fuel 自减 + refuel + 哨兵检查。
-    BackedgeFuel {
-        fail: u32,
-    },
-    /// `instrument` 织入：入口快照/回边比对 epoch，不等 → STALE。
-    EpochCheck {
-        at_entry: bool,
-    },
+macro_rules! instr_enum {
+    ($( $v:ident $( ( $($t:ty),* $(,)? ) )? $( { $($f:ident : $ft:ty),* $(,)? } )? ),* $(,)?) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum Instr { $( $v $( ( $($t),* ) )? $( { $($f : $ft),* } )? ),* }
+    };
 }
+
+instr_enum!(
+    Const { dst: Reg, bits: i64, what: ConstWhat },
+    Copy { dst: Reg, src: Reg },
+    BoxFloat { dst: Reg, v: f64 },
+    Concat { dst: Reg, srcs: Vec<Reg>, fail: u32 },
+    ForeachStart { info: u32, ngroups: u16, counter: u32, srcs: Vec<Reg>, fail: u32 },
+    ForeachStep { counter: u32, b: BReg },
+    ForeachEntry { counter: u32, b: BReg },
+    ForeachBind { info: u32, counter: u32, fail: u32 },
+    ForeachCollect { src: Reg },
+    ForeachEnd { dst: Reg },
+    EvalScript { dst: Reg, src: Reg, fail: u32 },
+    EvalExpr { dst: Reg, src: Reg, fail: u32 },
+    LappendVar { dst: Reg, src: Reg, var: u32, fail: u32 },
+    LoadVar { dst: Reg, var: u32, fail: u32 },
+    StoreVar { src: Reg, var: u32, keep: bool, fail: u32 },
+    IncrVar { dst: Reg, var: u32, amount: i64, fail: u32, site: u32 },
+    Arith { kind: BinOp, dst: Reg, a: Reg, b: Reg, fail: u32 },
+    Cmp { cc: CmpOp, dst: Reg, a: Reg, b: Reg, fail: u32 },
+    Unary { kind: BinOp, dst: Reg, a: Reg, fail: u32 },
+    BoolTest { dst: BReg, v: Reg, fail: u32 },
+    BoolOfBool { dst: BReg, v: Reg },
+    CallSite { dst: Reg, cmd_id: u16, argc: u32, fail: u32, site: u32, srcs: Vec<Reg>, brk: Option<u32>, cont: Option<u32>, cont_back: bool, esc: Option<u32>, brk_depth: Option<u32>, cont_depth: Option<u32>, esc_depth: Option<u32> },
+    Fail { fail: u32 },
+    FlowExit { code: i32, fail: u32 },
+    SetResult { src: Reg },
+    ReturnCode { code: i32 },
+    Exit { code: i32 },
+    SetSite(u32),
+    BackedgeFuel { fail: u32 },
+    EpochCheck { at_entry: bool },
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstWhat {

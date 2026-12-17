@@ -1,0 +1,12 @@
+-blocking
+-buffering
+-buffersize
+-encoding
+-eofchar
+-profile
+-translation
+-connecting
+-keepalive
+-nodelay
+-peername
+-sockname

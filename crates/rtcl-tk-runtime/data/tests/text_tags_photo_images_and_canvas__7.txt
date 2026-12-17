@@ -1,0 +1,3 @@
+eq	image names	img
+eq	image width img	10
+eq	image type img	photo

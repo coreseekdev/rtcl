@@ -10,6 +10,7 @@
 use crate::value::{append_tcl_quoted, Value};
 
 use super::Interp;
+use crate::types::{mut_methods, plain_fns, ref_methods};
 
 /// Variable-trace reentrancy state (tclsh VAR_TRACE_ACTIVE):
 /// `active` keys are `V\0<stamp>[\0<elem>]` for read/write and
@@ -33,124 +34,63 @@ pub(crate) enum GuardKey {
 }
 
 impl GuardKey {
-    pub(crate) fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
-        let total =
-            2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
-        if total <= 96 {
-            let mut buf = [0u8; 96];
-            let mut n = 0usize;
-            buf[n] = prefix;
-            n += 1;
-            buf[n] = 0;
-            n += 1;
-            buf[n..n + stamp.len()].copy_from_slice(stamp.as_bytes());
-            n += stamp.len();
-            if let Some(e) = elem {
-                buf[n] = 0;
-                n += 1;
-                buf[n..n + e.len()].copy_from_slice(e.as_bytes());
-                n += e.len();
+    plain_fns! {
+        pub(crate) fn new(prefix: u8, stamp: &str, elem: Option<&str>, op: Option<&str>) -> Self {
+            let total = 2 + stamp.len() + elem.map_or(0, |e| e.len() + 1) + op.map_or(0, |o| o.len() + 1);
+            if total <= 96 {
+                let (mut buf, mut n) = ([0u8; 96], 0);
+                Self::put(&mut buf, &mut n, &[prefix, 0]);
+                Self::put(&mut buf, &mut n, stamp.as_bytes());
+                for part in [elem, op].into_iter().flatten() { Self::put(&mut buf, &mut n, &[0]); Self::put(&mut buf, &mut n, part.as_bytes()); }
+                GuardKey::Inline { buf, len: n as u8 }
+            } else {
+                let mut s = String::with_capacity(total);
+                s.push(prefix as char);
+                for part in [Some(stamp), elem, op].into_iter().flatten() { s.push('\0'); s.push_str(part); }
+                GuardKey::Heap(s)
             }
-            if let Some(o) = op {
-                buf[n] = 0;
-                n += 1;
-                buf[n..n + o.len()].copy_from_slice(o.as_bytes());
-                n += o.len();
-            }
-            GuardKey::Inline { buf, len: n as u8 }
-        } else {
-            let mut s = String::with_capacity(total);
-            s.push(prefix as char);
-            s.push('\0');
-            s.push_str(stamp);
-            if let Some(e) = elem {
-                s.push('\0');
-                s.push_str(e);
-            }
-            if let Some(o) = op {
-                s.push('\0');
-                s.push_str(o);
-            }
-            GuardKey::Heap(s)
         }
+        fn put(buf: &mut [u8], n: &mut usize, bytes: &[u8]) -> () { buf[*n..*n + bytes.len()].copy_from_slice(bytes); *n += bytes.len(); }
     }
-    fn bytes(&self) -> &[u8] {
-        match self {
-            GuardKey::Inline { buf, len } => &buf[..*len as usize],
-            GuardKey::Heap(s) => s.as_bytes(),
-        }
+    ref_methods! {
+        fn bytes(s) -> &[u8] { match s { GuardKey::Inline { buf, len } => &buf[..*len as usize], GuardKey::Heap(s) => s.as_bytes() } }
     }
 }
 
 impl TraceGuards {
-    pub(crate) fn enter_key(&mut self, key: &GuardKey) -> bool {
-        if self.active.iter().any(|k| k.bytes() == key.bytes()) {
-            false
-        } else {
-            self.active.push(key.clone());
-            true
-        }
+    mut_methods! {
+        pub(crate) fn enter_key(s, key: &GuardKey) -> bool { if s.active.iter().any(|k| k.bytes() == key.bytes()) { false } else { s.active.push(key.clone()); true } }
+        pub(crate) fn leave_key(s, key: &GuardKey) -> () { if let Some(i) = s.active.iter().position(|k| k.bytes() == key.bytes()) { s.active.remove(i); } }
     }
-    pub(crate) fn leave_key(&mut self, key: &GuardKey) {
-        if let Some(i) = self.active.iter().position(|k| k.bytes() == key.bytes()) {
-            self.active.remove(i);
-        }
+    ref_methods! {
+        pub(crate) fn unset_depth(s) -> usize { s.unset_depth }
+        pub(crate) fn step_running(s) -> u32 { s.exec_running }
+        pub(crate) fn in_callback(s) -> bool { s.exec_running > 0 }
+        pub(crate) fn step_stack(s) -> &[(String, Vec<u64>)] { &s.exec_stack }
+        pub(crate) fn step_stack_empty(s) -> bool { s.exec_stack.is_empty() }
     }
-    pub(crate) fn unset_depth(&self) -> usize {
-        self.unset_depth
-    }
-    pub(crate) fn enter_unset(&mut self) {
-        self.unset_depth += 1;
-    }
-    pub(crate) fn leave_unset(&mut self) {
-        self.unset_depth -= 1;
-    }
-    pub(crate) fn step_running(&self) -> u32 {
-        self.exec_running
-    }
-    /// True while an execution-trace callback itself is being evaluated
-    /// (explicit callback context — replaces the old `exec_step_running`
-    /// inference at error sites).
-    pub(crate) fn in_callback(&self) -> bool {
-        self.exec_running > 0
-    }
-    pub(crate) fn enter_step_run(&mut self) {
-        self.exec_running += 1;
-    }
-    pub(crate) fn leave_step_run(&mut self) {
-        self.exec_running -= 1;
-    }
-    pub(crate) fn step_stack(&self) -> &[(String, Vec<u64>)] {
-        &self.exec_stack
-    }
-    pub(crate) fn step_stack_empty(&self) -> bool {
-        self.exec_stack.is_empty()
-    }
-    pub(crate) fn push_step(&mut self, v: (String, Vec<u64>)) {
-        self.exec_stack.push(v);
-    }
-    pub(crate) fn pop_step(&mut self) {
-        self.exec_stack.pop();
-    }
-    pub(crate) fn last_step_mut(&mut self) -> Option<&mut (String, Vec<u64>)> {
-        self.exec_stack.last_mut()
+    mut_methods! {
+        pub(crate) fn enter_unset(s) -> () { s.unset_depth += 1; }
+        pub(crate) fn leave_unset(s) -> () { s.unset_depth -= 1; }
+        pub(crate) fn enter_step_run(s) -> () { s.exec_running += 1; }
+        pub(crate) fn leave_step_run(s) -> () { s.exec_running -= 1; }
+        pub(crate) fn push_step(s, v: (String, Vec<u64>)) -> () { s.exec_stack.push(v); }
+        pub(crate) fn pop_step(s) -> () { s.exec_stack.pop(); }
+        pub(crate) fn last_step_mut(s) -> Option<&mut (String, Vec<u64>)> { s.exec_stack.last_mut() }
     }
 }
 
-/// Compose `script <quoted args...> <op>` — tclsh appends the trace
-/// arguments to the *script text* (so a handler may end in `;#` to
-/// swallow them).  One place, so callbacks cannot drift in quoting.
-pub(crate) fn compose_callback(script: &str, args: &[&str], op: &str) -> String {
-    let extra: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + op.len() + 1;
-    let mut cmd = String::with_capacity(script.len() + extra);
-    cmd.push_str(script);
-    for a in args {
-        cmd.push(' ');
-        append_tcl_quoted(&mut cmd, a);
+// Compose `script <quoted args...> <op>` — tclsh appends the trace
+// arguments to the *script text* (so a handler may end in `;#` to
+// swallow them).  One place, so callbacks cannot drift in quoting.
+plain_fns! {
+    pub(crate) fn compose_callback(script: &str, args: &[&str], op: &str) -> String {
+        let extra: usize = args.iter().map(|a| a.len() + 3).sum::<usize>() + op.len() + 1;
+        let mut cmd = String::with_capacity(script.len() + extra);
+        cmd.push_str(script);
+        for a in args { cmd.push(' '); append_tcl_quoted(&mut cmd, a); }
+        cmd.push(' '); cmd.push_str(op); cmd
     }
-    cmd.push(' ');
-    cmd.push_str(op);
-    cmd
 }
 
 /// Variable-trace operation policy: which ops swallow callback errors
@@ -164,39 +104,20 @@ pub(crate) enum VariableTraceOp {
 }
 
 impl VariableTraceOp {
-    pub(crate) fn swallows_errors(self) -> bool {
-        matches!(self, Self::Unset)
-    }
-    /// Frame prefix word for the `(<op> trace on "name")` exit frame.
-    pub(crate) fn error_frame_word(self) -> Option<&'static str> {
-        match self {
-            Self::Write => Some("write"),
-            Self::Read => Some("read"),
-            _ => None,
-        }
-    }
-    pub(crate) fn error_code(self) -> Option<&'static str> {
-        match self {
-            Self::Write => Some("TCL WRITE VARNAME"),
-            Self::Read => Some("TCL READ VARNAME"),
-            _ => None,
+    ref_methods! {
+        fn meta(s) -> (bool, Option<&'static str>, Option<&'static str>) {
+            match *s {
+                Self::Unset => (true, None, None),
+                Self::Write => (false, Some("write"), Some("TCL WRITE VARNAME")),
+                Self::Read => (false, Some("read"), Some("TCL READ VARNAME")),
+                Self::Other => (false, None, None),
+            }
         }
     }
 }
 
-pub(crate) fn variable_op(op: &str) -> VariableTraceOp {
-    match op {
-        "unset" => VariableTraceOp::Unset,
-        "write" => VariableTraceOp::Write,
-        "read" => VariableTraceOp::Read,
-        _ => VariableTraceOp::Other,
-    }
-}
-
-/// Quote one word as a Tcl list element (trace argument form).
-#[allow(dead_code)]
-pub(crate) fn quote_word(v: &str) -> String {
-    Value::from_list(&[Value::from_str(v)]).as_str().to_string()
+plain_fns! {
+    pub(crate) fn variable_op(op: &str) -> VariableTraceOp { match op { "unset" => VariableTraceOp::Unset, "write" => VariableTraceOp::Write, "read" => VariableTraceOp::Read, _ => VariableTraceOp::Other } }
 }
 
 /// State saved around an unset-trace callback (tclsh
@@ -209,59 +130,39 @@ pub(crate) struct UnsetEnvelope {
 }
 
 impl Interp {
-    /// Begin the unset-trace error envelope; `None` for read/write ops
-    /// (their errors propagate and are framed by
-    /// [`Self::variable_trace_error_frame`]).
-    pub(crate) fn begin_variable_trace_envelope(
-        &mut self,
-        policy: VariableTraceOp,
-    ) -> Option<UnsetEnvelope> {
-        if !policy.swallows_errors() {
-            return None;
-        }
-        let info = self.error_state.take_info();
-        let code = self.global_get("errorCode").map(|v| v.clone());
-        let raised = self.error_state.err_code_raised();
-        self.trace.trace_guards.enter_unset();
-        Some(UnsetEnvelope { info, code, raised })
-    }
-
-    pub(crate) fn end_variable_trace_envelope(&mut self, env: Option<UnsetEnvelope>) {
-        let Some(env) = env else { return };
-        self.trace.trace_guards.leave_unset();
-        self.error_state.set_err_info(env.info);
-        match (env.code, env.raised) {
-            (Some(v), raised) => {
-                self.global_insert("errorCode".to_string(), v);
-                self.error_state.set_err_code_raised(raised);
-            }
-            (None, raised) => {
-                self.global_remove("errorCode");
-                self.error_state.set_err_code_raised(raised);
-            }
+    mut_methods! {
+        /// Begin the unset-trace error envelope; `None` for read/write ops
+        /// (their errors propagate and are framed by
+        /// [`Self::variable_trace_error_frame`]).
+        pub(crate) fn begin_variable_trace_envelope(s, policy: VariableTraceOp) -> Option<UnsetEnvelope> {
+            if !policy.meta().0 { return None; }
+            let info = s.error_state.take_info();
+            let code = s.global_get("errorCode").map(|v| v.clone());
+            let raised = s.error_state.err_code_raised();
+            s.trace.trace_guards.enter_unset();
+            Some(UnsetEnvelope { info, code, raised })
         }
     }
 
-    /// read/write handler error decoration: `(read|write trace on "n1")`
-    /// frame plus `TCL READ|WRITE VARNAME`; unset swallows (no frame).
-    pub(crate) fn variable_trace_error_frame(
-        &mut self,
-        policy: VariableTraceOp,
-        name1: &str,
-        elem: Option<&str>,
-    ) {
-        let Some(word) = policy.error_frame_word() else {
-            return;
-        };
-        let display = match elem {
-            // perf-lint:expect(PERF012, reason = "per-command element-name construction — once per trace fire")
-            Some(el) => format!("{}({})", name1, el),
-            None => name1.to_string(),
-        };
-        // perf-lint:expect(PERF012, reason = "cold error-exit construction")
-        self.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
-        if let Some(code) = policy.error_code() {
-            crate::interp::commands::list::set_error_code(self, code);
+    mut_methods! {
+        pub(crate) fn end_variable_trace_envelope(s, env: Option<UnsetEnvelope>) -> () {
+            let Some(env) = env else { return };
+            s.trace.trace_guards.leave_unset();
+            s.error_state.set_err_info(env.info);
+            if let Some(v) = env.code { s.global_insert("errorCode".to_string(), v); } else { s.global_remove("errorCode"); }
+            s.error_state.set_err_code_raised(env.raised);
+        }
+    }
+
+    mut_methods! {
+        /// read/write handler error decoration: `(read|write trace on "n1")`
+        /// frame plus `TCL READ|WRITE VARNAME`; unset swallows (no frame).
+        pub(crate) fn variable_trace_error_frame(s, policy: VariableTraceOp, name1: &str, elem: Option<&str>) -> () {
+            let (_, frame_word, code) = policy.meta();
+            let Some(word) = frame_word else { return; };
+            let display = elem.map_or_else(|| name1.to_string(), |el| format!("{name1}({el})"));
+            s.err_exit_frame_raw(&format!("{} trace on \"{}\"", word, display));
+            if let Some(code) = code { crate::interp::commands::list::set_error_code(s, code); }
         }
     }
 }

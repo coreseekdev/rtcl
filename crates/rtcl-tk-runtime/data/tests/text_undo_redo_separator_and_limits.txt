@@ -1,0 +1,69 @@
+run	text .u -undo 1
+eq	.u edit canundo	0
+eq	.u edit canredo	0
+run	.u insert 1.0 abc
+run	.u edit separator
+run	.u insert end d
+eq	.u get 1.0 end	abcd
+eq	.u edit canundo	1
+eq	.u edit canredo	0
+run	.u edit undo
+eq	.u get 1.0 end	abc
+eq	.u edit canredo	1
+run	.u edit undo
+eq	.u get 1.0 end	
+eq	.u edit canundo	0
+run	.u edit redo
+eq	.u get 1.0 end	abc
+run	.u edit redo
+eq	.u get 1.0 end	abcd
+eq	.u edit canredo	0
+# A fresh edit clears the redo stack.
+run	.u edit undo
+run	.u insert end X
+eq	.u edit canredo	0
+
+# Tags and marks come back with the content they were attached to.
+run	text .v -undo 1
+run	.v insert 1.0 hello
+run	.v tag add hot 1.0 1.2
+run	.v mark set m 1.2
+run	.v edit separator
+run	.v insert end X
+run	.v tag add cold 1.0 end
+run	.v mark set m 1.3
+run	.v edit undo
+eq	.v get 1.0 end	hello
+eq	.v tag ranges hot	1.0 1.2
+eq	.v tag ranges cold	
+eq	.v index m	1.2
+
+# `-maxundo` caps the stack, `-undo 0` disables recording.
+run	text .w -undo 1 -maxundo 1
+run	.w insert end a; .w edit separator
+run	.w insert end b; .w edit separator
+run	.w insert end c
+run	.w edit undo
+eq	.w get 1.0 end	ab
+run	.w edit undo
+eq	.w get 1.0 end	ab
+run	text .x
+run	.x insert 1.0 a
+eq	.x edit canundo	0
+run	.x edit undo
+eq	.x get 1.0 end	a
+
+# `-autoseparators 0` makes every edit its own undo step.
+run	text .a -undo 1 -autoseparators 0
+run	.a insert 1.0 a
+run	.a insert end b
+run	.a edit undo
+eq	.a get 1.0 end	a
+run	.a edit undo
+eq	.a get 1.0 end	
+
+# `edit reset` drops history and the modified flag.
+run	.u edit reset
+eq	.u edit canundo	0
+eq	.u edit canredo	0
+eq	.u edit modified	0

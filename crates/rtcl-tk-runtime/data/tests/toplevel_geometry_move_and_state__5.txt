@@ -1,0 +1,2 @@
+eq	set ::closed	1
+err	wm state .d

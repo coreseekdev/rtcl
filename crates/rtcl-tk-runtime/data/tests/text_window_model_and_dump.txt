@@ -1,0 +1,13 @@
+run	text .t; .t insert 1.0 hello
+run	frame .f
+run	.t window create 1.2 -window .f
+eq	.t window names	window1
+eq	.t window cget window1 -window	.f
+# The embedded window occupies one character (U+FFFA).
+eq	.t get 1.2	￺
+eq	.t index end	2.0
+eq	.t dump -window 1.0 end	window window1 1.2
+run	.t window delete window1
+eq	.t window names	
+eq	.t dump -window 1.0 end	
+eq	.t get 1.0 end	hello

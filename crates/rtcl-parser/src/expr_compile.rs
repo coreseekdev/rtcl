@@ -148,6 +148,37 @@ enum Token {
     Cmd(String, usize),
 }
 
+impl Token {
+    fn is_operator(&self) -> bool {
+        matches!(
+            self,
+            Token::LParen
+                | Token::Plus
+                | Token::Minus
+                | Token::Star
+                | Token::Slash
+                | Token::Percent
+                | Token::Eq
+                | Token::Ne
+                | Token::Lt
+                | Token::Gt
+                | Token::Le
+                | Token::Ge
+                | Token::And
+                | Token::Or
+                | Token::Not
+                | Token::BitAnd
+                | Token::BitOr
+                | Token::BitXor
+                | Token::BitNot
+                | Token::Shl
+                | Token::Shr
+                | Token::StrEq
+                | Token::StrNe
+        )
+    }
+}
+
 /// Where a compiled expression emits its ops.  A bare [`ByteCode`] takes
 /// plain operand ops only; the [`crate::compiler::Compiler`] sink can
 /// additionally inline `[...]` operands (returning false keeps the whole
@@ -177,127 +208,154 @@ impl ExprSink for ByteCode {
     }
 }
 
+fn eat_while(chars: &[char], mut i: usize, pred: impl Fn(char) -> bool) -> usize {
+    while i < chars.len() && pred(chars[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn radix_digits(c: char) -> Option<(u32, fn(char) -> bool)> {
+    fn hex(c: char) -> bool {
+        c.is_ascii_hexdigit()
+    }
+    fn oct(c: char) -> bool {
+        c.is_ascii_digit()
+    }
+    fn bin(c: char) -> bool {
+        c == '0' || c == '1'
+    }
+    match c {
+        'x' | 'X' => Some((16, hex)),
+        'o' | 'O' => Some((8, oct)),
+        'b' | 'B' => Some((2, bin)),
+        _ => None,
+    }
+}
+
+fn scan_number(chars: &[char], start: usize) -> Option<(Token, usize)> {
+    let len = chars.len();
+    let mut i = start;
+    if chars[i] == '-' {
+        i += 1;
+    }
+    if i + 1 < len && chars[i] == '0' {
+        if let Some((radix, digit)) = radix_digits(chars[i + 1]) {
+            i = eat_while(chars, i + 2, digit);
+            let s: String = chars[start..i].iter().collect();
+            let body = s.trim_start_matches('-');
+            let val = i64::from_str_radix(&body[2..], radix).ok()?;
+            let val = if chars[start] == '-' { -val } else { val };
+            return Some((Token::Int(val), i));
+        }
+    }
+    i = eat_while(chars, i, |c| c.is_ascii_digit());
+    if i < len && chars[i] == '.' {
+        i = eat_while(chars, i + 1, |c| c.is_ascii_digit());
+        if i < len && matches!(chars[i], 'e' | 'E') {
+            let mut j = i + 1;
+            if j < len && matches!(chars[j], '+' | '-') {
+                j += 1;
+            }
+            i = eat_while(chars, j, |c| c.is_ascii_digit());
+        }
+        let s: String = chars[start..i].iter().collect();
+        return Some((Token::Float(s.parse().ok()?), i));
+    }
+    let s: String = chars[start..i].iter().collect();
+    // Leading-zero integers are OCTAL in Tcl (`017` = 15); leave them
+    // (and `08`-style invalid octals) to the runtime evaluator.
+    let digits = s.strip_prefix('-').unwrap_or(&s);
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
+    }
+    Some((Token::Int(s.parse().ok()?), i))
+}
+
+fn scan_var(chars: &[char], mut i: usize, raw_strings: bool) -> Option<(Token, usize)> {
+    let len = chars.len();
+    if i >= len {
+        return None;
+    }
+    if chars[i] == '{' {
+        let open = i;
+        let after =
+            crate::rd::scan::skip_braced(chars, open, "missing close-brace for variable name")
+                .ok()?;
+        let name: String = chars[open + 1..after - 1].iter().collect();
+        // Reject array refs and nested expressions
+        if name.contains('(') || name.contains('[') {
+            return None;
+        }
+        return Some((Token::Var(name), after));
+    }
+    if !(chars[i].is_ascii_alphabetic() || chars[i] == '_' || chars[i] == ':') {
+        return None;
+    }
+    let start = i;
+    // `:` 属名字字符（树走查 parse_var_name 的字符集同款：alnum/_/:
+    // ——`$::n`、`$ns::v`、`a:b` 编进 LoadVar）。
+    i = eat_while(chars, i, |c| {
+        c.is_ascii_alphanumeric() || c == '_' || c == ':'
+    });
+    if i < len && chars[i] == '(' {
+        i = crate::rd::scan::skip_var_index_with_options(chars, i, 0, raw_strings).ok()?;
+    }
+    Some((Token::Var(chars[start..i].iter().collect()), i))
+}
+
 fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
     let chars: Vec<char> = expr.chars().collect();
     // Byte offset of each char — `[...]` operands rebase into the unit by
     // it, and multi-byte content elsewhere must not skew the spans.
-    let mut boff: Vec<usize> = Vec::with_capacity(chars.len() + 1);
-    let mut b = 0usize;
-    for &c in &chars {
-        boff.push(b);
-        b += c.len_utf8();
-    }
-    boff.push(b);
+    let mut boff: Vec<usize> = expr.char_indices().map(|(i, _)| i).collect();
+    boff.push(expr.len());
     let mut tokens = Vec::new();
     let mut i = 0;
     let len = chars.len();
+    let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
 
     while i < len {
-        // Skip whitespace
         if chars[i].is_ascii_whitespace() {
             i += 1;
             continue;
         }
-
         // Command substitution: [script] —— 边界律 = rd::scan::
-        // skip_bracket_script（G1 1.4 单一规则源：注释/词首/$ 下标吞
-        // `]`；原盲计深度与运行期 collect 分叉）。原语失败（未闭/词区
-        // 未闭）→ None 回落树走查（其预检/求值已是 oracle 律）.
+        // skip_bracket_script（G1 1.4 单一规则源）；失败回落树走查芒.
         if chars[i] == '[' {
             let content_char = i + 1;
-            let after = match crate::rd::scan::skip_bracket_script_with_options(
+            let after = crate::rd::scan::skip_bracket_script_with_options(
                 chars.as_slice(),
                 i,
                 0,
                 raw_strings,
-            ) {
-                Ok(after) => after,
-                Err(_) => return None, // 回落树走查
-            };
-            let script: String = chars[content_char..after - 1].iter().collect();
+            )
+            .ok()?;
             i = after;
-            tokens.push(Token::Cmd(script, boff[content_char]));
+            tokens.push(Token::Cmd(
+                text(content_char, after - 1),
+                boff[content_char],
+            ));
             continue;
         }
-
-        // Variable reference: $name or ${name}
         if chars[i] == '$' {
-            i += 1;
-            if i >= len {
-                return None;
-            }
-            if chars[i] == '{' {
-                // ${name} —— 配对律 = rd::scan::skip_braced（深度配对 +
-                // 反斜杠跳字）；失败 → None 回落树走查.
-                let open = i;
-                let after = match crate::rd::scan::skip_braced(
-                    chars.as_slice(),
-                    open,
-                    "missing close-brace for variable name",
-                ) {
-                    Ok(after) => after,
-                    Err(_) => return None,
-                };
-                let name: String = chars[open + 1..after - 1].iter().collect();
-                i = after;
-                // Reject array refs and nested expressions
-                if name.contains('(') || name.contains('[') {
-                    return None;
-                }
-                tokens.push(Token::Var(name));
-            } else if chars[i].is_ascii_alphabetic() || chars[i] == '_' || chars[i] == ':' {
-                let start = i;
-                // `:` 属名字字符（树走查 parse_var_name 的字符集同款：
-                // alnum/_/:——`$::n`、`$ns::v`、`a:b` 编进 LoadVar，条件
-                // 不再整段回落 EvalExpr 每迭代重解析）。接收面是树字符
-                // 集的子集（树收 Unicode alnum），LoadVar 的执行与树走
-                // 查同一 eval_var_ref——值与错误同源。
-                while i < len
-                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == ':')
-                {
-                    i += 1;
-                }
-                // $name(index)：数组元素读——括号内原文（可含 $k/[..] 嵌套）
-                // 作为名字的一部分发射；LoadVar 的执行（eval_var_ref）做
-                // 下标替换。边界 = rd::scan::skip_var_index（9.1 文法：
-                // 首个 `)` 终止、`(`/引号/花括号硬解析错——后者回落树走
-                // 查按 oracle 报错）；未闭合同样回落.
-                if i < len && chars[i] == '(' {
-                    let paren = i;
-                    match crate::rd::scan::skip_var_index_with_options(
-                        chars.as_slice(),
-                        paren,
-                        0,
-                        raw_strings,
-                    ) {
-                        Ok(after) => i = after,
-                        Err(_) => return None, // 回落树走查
-                    }
-                }
-                let name: String = chars[start..i].iter().collect();
-                tokens.push(Token::Var(name));
-            } else {
-                return None; // unsupported $ usage
-            }
+            let (tok, after) = scan_var(&chars, i + 1, raw_strings)?;
+            i = after;
+            tokens.push(tok);
             continue;
         }
-
         // Opt-in raw-string literal at a lexeme start.
         if raw_strings && chars[i] == '"' {
             if let Some((hashes, open_len)) = crate::rd::scan::raw_opener_at(chars.as_slice(), i) {
                 let after =
-                    match crate::rd::scan::skip_raw_string(chars.as_slice(), i, hashes, open_len) {
-                        Ok(after) => after,
-                        Err(_) => return None,
-                    };
+                    crate::rd::scan::skip_raw_string(chars.as_slice(), i, hashes, open_len).ok()?;
                 let closer_len = if hashes == 0 { 3 } else { hashes + 3 };
-                let content: String = chars[i + open_len..after - closer_len].iter().collect();
+                let content = text(i + open_len, after - closer_len);
                 i = after;
                 tokens.push(Token::Str(content));
                 continue;
             }
         }
-
         // Simple string literal (no substitutions/escapes — complex
         // strings stay on the runtime evaluator).
         if chars[i] == '"' || chars[i] == '{' {
@@ -305,240 +363,69 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             let close = if open == '"' { '"' } else { '}' };
             let start = i + 1;
             let mut j = start;
-            let mut ok = true;
             while j < len && chars[j] != close {
                 let c = chars[j];
-                if open == '"' {
-                    if c == '$' || c == '[' || c == '\\' {
-                        ok = false;
-                        break;
-                    }
-                } else if c == '{' || c == '\\' {
-                    ok = false;
-                    break;
+                let bad = if open == '"' {
+                    matches!(c, '$' | '[' | '\\')
+                } else {
+                    matches!(c, '{' | '\\')
+                };
+                if bad {
+                    return None;
                 }
                 j += 1;
             }
-            if !ok || j >= len {
+            if j >= len {
                 return None;
             }
-            let content: String = chars[start..j].iter().collect();
+            let content = text(start, j);
             i = j + 1;
             tokens.push(Token::Str(content));
             continue;
         }
-
-        // Number (integer or float)
-        if chars[i].is_ascii_digit()
+        let number_start = chars[i].is_ascii_digit()
             || (chars[i] == '-'
                 && i + 1 < len
                 && chars[i + 1].is_ascii_digit()
-                && (tokens.is_empty()
-                    || matches!(
-                        tokens.last(),
-                        Some(
-                            Token::LParen
-                                | Token::Plus
-                                | Token::Minus
-                                | Token::Star
-                                | Token::Slash
-                                | Token::Percent
-                                | Token::Eq
-                                | Token::Ne
-                                | Token::Lt
-                                | Token::Gt
-                                | Token::Le
-                                | Token::Ge
-                                | Token::And
-                                | Token::Or
-                                | Token::Not
-                                | Token::BitAnd
-                                | Token::BitOr
-                                | Token::BitXor
-                                | Token::BitNot
-                                | Token::Shl
-                                | Token::Shr
-                                | Token::StrEq
-                                | Token::StrNe
-                        )
-                    )))
-        {
-            let start = i;
-            if chars[i] == '-' {
-                i += 1;
-            }
-            // Handle 0x hex, 0o octal, 0b binary
-            if i < len && chars[i] == '0' && i + 1 < len {
-                match chars[i + 1] {
-                    'x' | 'X' => {
-                        i += 2;
-                        while i < len && chars[i].is_ascii_hexdigit() {
-                            i += 1;
-                        }
-                        let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(
-                            s.trim_start_matches('-')
-                                .trim_start_matches("0x")
-                                .trim_start_matches("0X"),
-                            16,
-                        )
-                        .ok()?;
-                        let val = if chars[start] == '-' { -val } else { val };
-                        tokens.push(Token::Int(val));
-                        continue;
-                    }
-                    'o' | 'O' => {
-                        i += 2;
-                        while i < len && chars[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                        let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(
-                            s.trim_start_matches('-')
-                                .trim_start_matches("0o")
-                                .trim_start_matches("0O"),
-                            8,
-                        )
-                        .ok()?;
-                        let val = if chars[start] == '-' { -val } else { val };
-                        tokens.push(Token::Int(val));
-                        continue;
-                    }
-                    'b' | 'B' => {
-                        i += 2;
-                        while i < len && (chars[i] == '0' || chars[i] == '1') {
-                            i += 1;
-                        }
-                        let s: String = chars[start..i].iter().collect();
-                        let val = i64::from_str_radix(
-                            s.trim_start_matches('-')
-                                .trim_start_matches("0b")
-                                .trim_start_matches("0B"),
-                            2,
-                        )
-                        .ok()?;
-                        let val = if chars[start] == '-' { -val } else { val };
-                        tokens.push(Token::Int(val));
-                        continue;
-                    }
-                    _ => {}
-                }
-            }
-            while i < len && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            // Check for float
-            if i < len && chars[i] == '.' {
-                i += 1;
-                while i < len && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                // Scientific notation
-                if i < len && (chars[i] == 'e' || chars[i] == 'E') {
-                    i += 1;
-                    if i < len && (chars[i] == '+' || chars[i] == '-') {
-                        i += 1;
-                    }
-                    while i < len && chars[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-                let s: String = chars[start..i].iter().collect();
-                let val: f64 = s.parse().ok()?;
-                tokens.push(Token::Float(val));
-            } else {
-                let s: String = chars[start..i].iter().collect();
-                // Leading-zero integers are OCTAL in Tcl (`017` = 15);
-                // a decimal parse would silently change the value.  Leave
-                // them (and `08`-style invalid octals, whose exact error
-                // text matters) to the runtime evaluator.
-                let digits = s.strip_prefix('-').unwrap_or(&s);
-                if digits.len() > 1 && digits.starts_with('0') {
-                    return None;
-                }
-                let val: i64 = s.parse().ok()?;
-                tokens.push(Token::Int(val));
-            }
+                && tokens.last().map_or(true, Token::is_operator));
+        if number_start {
+            let (tok, after) = scan_number(&chars, i)?;
+            i = after;
+            tokens.push(tok);
             continue;
         }
-
         // Multi-char operators (check longest first)
         if i + 1 < len {
-            let two: String = chars[i..i + 2].iter().collect();
-            match two.as_str() {
-                "**" => {
-                    tokens.push(Token::StarStar);
-                    i += 2;
-                    continue;
-                }
-                "==" => {
-                    tokens.push(Token::Eq);
-                    i += 2;
-                    continue;
-                }
-                "!=" => {
-                    tokens.push(Token::Ne);
-                    i += 2;
-                    continue;
-                }
-                "<=" => {
-                    tokens.push(Token::Le);
-                    i += 2;
-                    continue;
-                }
-                ">=" => {
-                    tokens.push(Token::Ge);
-                    i += 2;
-                    continue;
-                }
-                "&&" => {
-                    tokens.push(Token::And);
-                    i += 2;
-                    continue;
-                }
-                "||" => {
-                    tokens.push(Token::Or);
-                    i += 2;
-                    continue;
-                }
-                "<<" => {
-                    tokens.push(Token::Shl);
-                    i += 2;
-                    continue;
-                }
-                ">>" => {
-                    tokens.push(Token::Shr);
-                    i += 2;
-                    continue;
-                }
-                _ => {}
+            let two = match (chars[i], chars[i + 1]) {
+                ('*', '*') => Some(Token::StarStar),
+                ('=', '=') => Some(Token::Eq),
+                ('!', '=') => Some(Token::Ne),
+                ('<', '=') => Some(Token::Le),
+                ('>', '=') => Some(Token::Ge),
+                ('&', '&') => Some(Token::And),
+                ('|', '|') => Some(Token::Or),
+                ('<', '<') => Some(Token::Shl),
+                ('>', '>') => Some(Token::Shr),
+                _ => None,
+            };
+            if let Some(tok) = two {
+                tokens.push(tok);
+                i += 2;
+                continue;
             }
         }
-
         // Word operators: eq, ne, in, ni — reject 'in'/'ni' as too complex
         if chars[i].is_ascii_alphabetic() {
             let start = i;
-            while i < len && chars[i].is_ascii_alphabetic() {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
+            i = eat_while(&chars, i, |c| c.is_ascii_alphabetic());
+            let word = text(start, i);
             match word.as_str() {
-                "eq" => {
-                    tokens.push(Token::StrEq);
-                    continue;
-                }
-                "ne" => {
-                    tokens.push(Token::StrNe);
-                    continue;
-                }
-                // Boolean keywords, function calls, "in"/"ni", etc — bail
-                // out.  `expr true` must evaluate to the STRING "true"
-                // (the runtime evaluator preserves it; an Int(1) token
-                // would render "1").
+                "eq" => tokens.push(Token::StrEq),
+                "ne" => tokens.push(Token::StrNe),
                 _ => return None,
             }
+            continue;
         }
-
         // Single-char operators
         match chars[i] {
             '+' => tokens.push(Token::Plus),
@@ -555,12 +442,10 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             '~' => tokens.push(Token::BitNot),
             '(' => tokens.push(Token::LParen),
             ')' => tokens.push(Token::RParen),
-            // Anything else (strings, brackets, quotes) — bail out
             _ => return None,
         }
         i += 1;
     }
-
     Some(tokens)
 }
 
@@ -579,6 +464,27 @@ struct ExprCodegen<'a> {
 }
 
 type CResult = Result<(), ()>;
+
+/// Left-associative binary precedence level: parse the next tighter level,
+/// then repeat `op next-level` emitting the matching VM op.  One invocation
+/// per precedence row keeps every level's grammar visible on one line.
+macro_rules! parse_infix {
+    ($name:ident, $next:ident $(, $tok:ident => $op:ident)* $(,)?) => {
+        fn $name(&mut self) -> CResult {
+            self.$next()?;
+            loop {
+                let op = match self.peek() {
+                    $( Some(Token::$tok) => OpCode::$op, )*
+                    _ => break,
+                };
+                self.pos += 1;
+                self.$next()?;
+                self.sink.emit(op, self.line);
+            }
+            Ok(())
+        }
+    };
+}
 
 /// Recursive-descent nesting an expression may have: parenthesized
 /// subexpressions, unary operators, `**` operands, function arguments.
@@ -630,135 +536,42 @@ impl<'a> ExprCodegen<'a> {
 
     // -- Precedence levels (lowest to highest) --
 
-    /// Bitwise OR `|`
-    fn parse_bitor(&mut self) -> CResult {
-        self.parse_bitxor()?;
-        while self.match_tok(&Token::BitOr) {
-            self.parse_bitxor()?;
-            self.sink.emit(OpCode::BitOr, self.line);
-        }
-        Ok(())
-    }
-
-    /// Bitwise XOR `^`
-    fn parse_bitxor(&mut self) -> CResult {
-        self.parse_bitand()?;
-        while self.match_tok(&Token::BitXor) {
-            self.parse_bitand()?;
-            self.sink.emit(OpCode::BitXor, self.line);
-        }
-        Ok(())
-    }
-
-    /// Bitwise AND `&`
-    fn parse_bitand(&mut self) -> CResult {
-        self.parse_equality()?;
-        while self.match_tok(&Token::BitAnd) {
-            self.parse_equality()?;
-            self.sink.emit(OpCode::BitAnd, self.line);
-        }
-        Ok(())
-    }
-
-    /// Equality: `==`, `!=`, `eq`, `ne`
-    fn parse_equality(&mut self) -> CResult {
-        self.parse_relational()?;
-        loop {
-            if self.match_tok(&Token::Eq) {
-                self.parse_relational()?;
-                self.sink.emit(OpCode::Eq, self.line);
-            } else if self.match_tok(&Token::Ne) {
-                self.parse_relational()?;
-                self.sink.emit(OpCode::Ne, self.line);
-            } else if self.match_tok(&Token::StrEq) {
-                self.parse_relational()?;
-                self.sink.emit(OpCode::StrEq, self.line);
-            } else if self.match_tok(&Token::StrNe) {
-                self.parse_relational()?;
-                self.sink.emit(OpCode::StrNe, self.line);
-            } else {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Relational: `<`, `>`, `<=`, `>=`
-    fn parse_relational(&mut self) -> CResult {
-        self.parse_shift()?;
-        loop {
-            if self.match_tok(&Token::Lt) {
-                self.parse_shift()?;
-                self.sink.emit(OpCode::Lt, self.line);
-            } else if self.match_tok(&Token::Gt) {
-                self.parse_shift()?;
-                self.sink.emit(OpCode::Gt, self.line);
-            } else if self.match_tok(&Token::Le) {
-                self.parse_shift()?;
-                self.sink.emit(OpCode::Le, self.line);
-            } else if self.match_tok(&Token::Ge) {
-                self.parse_shift()?;
-                self.sink.emit(OpCode::Ge, self.line);
-            } else {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Shift: `<<`, `>>`
-    fn parse_shift(&mut self) -> CResult {
-        self.parse_add()?;
-        loop {
-            if self.match_tok(&Token::Shl) {
-                self.parse_add()?;
-                self.sink.emit(OpCode::Shl, self.line);
-            } else if self.match_tok(&Token::Shr) {
-                self.parse_add()?;
-                self.sink.emit(OpCode::Shr, self.line);
-            } else {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Additive: `+`, `-`
-    fn parse_add(&mut self) -> CResult {
-        self.parse_mul()?;
-        loop {
-            if self.match_tok(&Token::Plus) {
-                self.parse_mul()?;
-                self.sink.emit(OpCode::Add, self.line);
-            } else if self.match_tok(&Token::Minus) {
-                self.parse_mul()?;
-                self.sink.emit(OpCode::Sub, self.line);
-            } else {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Multiplicative: `*`, `/`, `%`
-    fn parse_mul(&mut self) -> CResult {
-        self.parse_power()?;
-        loop {
-            if self.match_tok(&Token::Star) {
-                self.parse_power()?;
-                self.sink.emit(OpCode::Mul, self.line);
-            } else if self.match_tok(&Token::Slash) {
-                self.parse_power()?;
-                self.sink.emit(OpCode::Div, self.line);
-            } else if self.match_tok(&Token::Percent) {
-                self.parse_power()?;
-                self.sink.emit(OpCode::Mod, self.line);
-            } else {
-                break;
-            }
-        }
-        Ok(())
-    }
+    // Bitwise OR `|`
+    parse_infix!(parse_bitor, parse_bitxor, BitOr => BitOr);
+    // Bitwise XOR `^`
+    parse_infix!(parse_bitxor, parse_bitand, BitXor => BitXor);
+    // Bitwise AND `&`
+    parse_infix!(parse_bitand, parse_equality, BitAnd => BitAnd);
+    // Equality: `==`, `!=`, `eq`, `ne`
+    parse_infix!(
+        parse_equality,
+        parse_relational,
+        Eq => Eq,
+        Ne => Ne,
+        StrEq => StrEq,
+        StrNe => StrNe
+    );
+    // Relational: `<`, `>`, `<=`, `>=`
+    parse_infix!(
+        parse_relational,
+        parse_shift,
+        Lt => Lt,
+        Gt => Gt,
+        Le => Le,
+        Ge => Ge
+    );
+    // Shift: `<<`, `>>`
+    parse_infix!(parse_shift, parse_add, Shl => Shl, Shr => Shr);
+    // Additive: `+`, `-`
+    parse_infix!(parse_add, parse_mul, Plus => Add, Minus => Sub);
+    // Multiplicative: `*`, `/`, `%`
+    parse_infix!(
+        parse_mul,
+        parse_power,
+        Star => Mul,
+        Slash => Div,
+        Percent => Mod
+    );
 
     /// Power: `**` (right-associative)
     fn parse_power(&mut self) -> CResult {
@@ -865,190 +678,8 @@ mod tests {
 
     fn compile_expr(expr: &str) -> Option<Vec<OpCode>> {
         let mut bc = ByteCode::new();
-        if try_compile_expr(&mut bc, expr, 1, None) {
-            Some(bc.ops().to_vec())
-        } else {
-            None
-        }
+        try_compile_expr(&mut bc, expr, 1, None).then(|| bc.ops().to_vec())
     }
-
-    #[test]
-    fn simple_comparison() {
-        let ops = compile_expr("$x > 0").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(0))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Gt)));
-    }
-
-    #[test]
-    fn simple_less_than() {
-        let ops = compile_expr("$i < 10").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(10))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Lt)));
-    }
-
-    #[test]
-    fn equality() {
-        let ops = compile_expr("$x == 1").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Eq)));
-    }
-
-    #[test]
-    fn logical_and_not_compiled() {
-        // && / || stay uncompiled: their Tcl result is a normalized 1/0
-        // (not the selected operand) and their internal jumps would break
-        // the executor's body-entry tracking.
-        assert!(compile_expr("$x > 0 && $y < 10").is_none());
-        assert!(compile_expr("$x || $y").is_none());
-    }
-
-    #[test]
-    fn unary_not() {
-        let ops = compile_expr("!$done").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Not)));
-    }
-
-    #[test]
-    fn arithmetic() {
-        let ops = compile_expr("$x + 1").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Add)));
-    }
-
-    #[test]
-    fn string_eq() {
-        let ops = compile_expr("$x eq $y").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::StrEq)));
-    }
-
-    #[test]
-    fn constant_expr() {
-        let ops = compile_expr("2 > 3").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(2))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(3))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Gt)));
-    }
-
-    #[test]
-    fn single_constant() {
-        // Bare operands stay on the runtime evaluator: tclsh converts a
-        // numeric-looking string (`expr {$a}` with $a = "0o00123" → 83,
-        // compExpr-1.4), which the passthrough push would not do.
-        assert!(compile_expr("1").is_none());
-        assert!(compile_expr("$x").is_none());
-    }
-
-    #[test]
-    fn parenthesized() {
-        let ops = compile_expr("($x + 1) * 2").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Add)));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Mul)));
-    }
-
-    #[test]
-    fn rejects_command_sub() {
-        assert!(compile_expr("[expr 1+1]").is_none());
-    }
-
-    #[test]
-    fn rejects_string_literal() {
-        assert!(compile_expr("\"hello world\"").is_none());
-    }
-
-    #[test]
-    fn rejects_function_call() {
-        assert!(compile_expr("abs($x)").is_none());
-    }
-
-    #[test]
-    fn rejects_ternary() {
-        assert!(compile_expr("$x ? 1 : 0").is_none());
-    }
-
-    #[test]
-    fn hex_literal() {
-        let ops = compile_expr("$x == 0xFF").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(255))));
-    }
-
-    #[test]
-    fn braced_var() {
-        let ops = compile_expr("${count} > 0").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Gt)));
-    }
-
-    #[test]
-    fn boolean_keywords() {
-        // `expr true` must keep evaluating to the string "true" — the
-        // compiled path has no boolean tokens (an Int(1) would render
-        // "1"), so the expression falls back to the runtime evaluator.
-        assert!(compile_expr("true").is_none());
-        assert!(compile_expr("false").is_none());
-    }
-
-    #[test]
-    fn strcmp_with_numeric_literal_not_compiled() {
-        // eq/ne compare operands as written: `01 eq 1` is "01" vs "1"
-        // (0), but tokenization normalized 01 → Int(1) ("1" vs "1" → 1).
-        // The whole expression stays on the runtime evaluator.
-        assert!(compile_expr("01 eq 1").is_none());
-        assert!(compile_expr("01eq1").is_none());
-        assert!(compile_expr("$x eq 02").is_none());
-        // String/var-only eq stays compiled.
-        // (string literals aren't tokenized at all — var/var eq compiles)
-        assert!(compile_expr("$s eq $t").is_some());
-    }
-
-    #[test]
-    fn leading_zero_int_not_compiled() {
-        // Leading-zero integers are octal in Tcl (`017` = 15); a decimal
-        // parse would silently change the value, and invalid octals
-        // (`08`) must keep the runtime evaluator's exact error text.
-        assert!(compile_expr("017 + $x").is_none());
-        assert!(compile_expr("-017 + $x").is_none());
-        assert!(compile_expr("08 + 2").is_none());
-        // Plain `0` and normal decimals still compile.
-        let ops = compile_expr("0 + $x").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushInt(0))));
-    }
-
-    #[test]
-    fn power_operator() {
-        let ops = compile_expr("$x ** 2").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Pow)));
-    }
-
-    #[test]
-    fn bitwise_ops() {
-        let ops = compile_expr("$x & 0xFF").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::BitAnd)));
-    }
-
-    #[test]
-    fn complex_expr() {
-        // `||` is not compiled, but the bare comparison still is.
-        assert!(compile_expr("$i >= 0 || $i < $n").is_none());
-        let ops = compile_expr("$i >= 0").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Ge)));
-    }
-
-    #[test]
-    fn float_literal() {
-        let ops = compile_expr("$x > 1.5").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushFloat(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Gt)));
-    }
-
-    #[test]
-    fn float_arithmetic() {
-        let ops = compile_expr("$x + 2.5").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::PushFloat(_))));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Add)));
-    }
-
-    // -- Constant folding tests (applied via ByteCode::peephole()) --
 
     fn compile_expr_with_peephole(expr: &str) -> Option<Vec<OpCode>> {
         let mut bc = ByteCode::new();
@@ -1060,104 +691,71 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fold_add() {
-        let ops = compile_expr_with_peephole("2 + 3").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(5)]);
+    fn has(ops: &[OpCode], want: &str) -> bool {
+        ops.iter().any(|o| o.to_string().starts_with(want))
     }
 
     #[test]
-    fn fold_mul() {
-        let ops = compile_expr_with_peephole("6 * 7").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(42)]);
+    fn inline_op_matrix() {
+        for line in include_str!("data/expr_inline_ops.tsv").lines() {
+            let mut cols = line.split('\t');
+            let expr = cols.next().unwrap();
+            let ops = compile_expr(expr).unwrap();
+            for want in cols {
+                assert!(has(&ops, want), "{expr}: missing {want}");
+            }
+        }
     }
 
     #[test]
-    fn fold_comparison_true() {
-        let ops = compile_expr_with_peephole("10 > 5").unwrap();
-        assert_eq!(ops, vec![OpCode::PushTrue]);
+    fn fallback_gates() {
+        for expr in include_str!("data/expr_fallback.txt").lines() {
+            assert!(compile_expr(expr).is_none(), "{expr}");
+        }
+        assert!(compile_expr("$s eq $t").is_some());
+        assert!(has(&compile_expr("$i >= 0").unwrap(), "GE"));
     }
 
     #[test]
-    fn fold_comparison_false() {
-        let ops = compile_expr_with_peephole("3 > 5").unwrap();
-        assert_eq!(ops, vec![OpCode::PushFalse]);
+    fn peephole_folds() {
+        for (expr, want) in [
+            ("2 + 3", vec![OpCode::PushInt(5)]),
+            ("6 * 7", vec![OpCode::PushInt(42)]),
+            ("10 > 7", vec![OpCode::PushTrue]),
+            ("3 > 5", vec![OpCode::PushFalse]),
+            ("(2 + 3) * 4", vec![OpCode::PushInt(20)]),
+            ("0xFF & 0x0F", vec![OpCode::PushInt(15)]),
+            ("7 / 2", vec![OpCode::PushInt(3)]),
+            ("7 % 2", vec![OpCode::PushInt(1)]),
+        ] {
+            assert_eq!(compile_expr_with_peephole(expr).unwrap(), want, "{expr}");
+        }
+        assert!(!has(&compile_expr_with_peephole("2 + 3").unwrap(), "NOP"));
     }
 
     #[test]
-    fn fold_chain() {
-        // (2 + 3) * 4 → should fold to PushInt(5) * PushInt(4) → PushInt(20)
-        let ops = compile_expr_with_peephole("(2 + 3) * 4").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(20)]);
-    }
-
-    #[test]
-    fn fold_bitwise() {
-        let ops = compile_expr_with_peephole("0xFF & 0x0F").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(15)]);
-    }
-
-    #[test]
-    fn nop_stripping() {
-        // After peephole, no Nop should remain
-        let ops = compile_expr_with_peephole("2 + 3").unwrap();
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::Nop)));
-    }
-
-    #[test]
-    fn double_negation_preserved() {
-        // 9.1 oracle：!!5 = 1（数值取反逐个生效）——Not+Not **不消除**
-        // （旧恒等折叠对非 0/1 操作数错误，2026-12-04 退役）。
+    fn peephole_preserves_exact_semantics() {
         let ops = compile_expr_with_peephole("!!$x").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoadVar(_))));
-        let nots = ops.iter().filter(|o| matches!(o, OpCode::Not)).count();
-        assert_eq!(nots, 2, "both Not ops must survive: {ops:?}");
-    }
-
-    // -- Folding only when exact: Tcl widens i64 overflow to bignum,
-    //    floors / and %, errors on negative shifts.  Those expressions
-    //    must stay UNFOLDED so runtime expr_ops computes the semantics.
-
-    #[test]
-    fn no_fold_on_overflow() {
-        // i64::MAX + 1 widens to a bignum at runtime — must not wrap-fold
-        let ops = compile_expr_with_peephole("9223372036854775807 + 1").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Add)));
+        assert!(has(&ops, "LOAD_VAR"));
+        assert_eq!(
+            ops.iter().filter(|o| matches!(o, OpCode::Not)).count(),
+            2,
+            "{ops:?}"
+        );
+        assert!(has(
+            &compile_expr_with_peephole("9223372036854775807 + 1").unwrap(),
+            "ADD"
+        ));
         let ops = compile_expr_with_peephole("0 - 9223372036854775807 - 2").unwrap();
         assert!(ops.iter().filter(|o| matches!(o, OpCode::Sub)).count() >= 1);
-    }
-
-    #[test]
-    fn no_fold_negative_div_mod() {
-        // Floor division: -7/2 is -4 (not Rust's truncating -3)
-        let ops = compile_expr_with_peephole("-7 / 2").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Div)));
-        // Mod sign follows the dividend
-        let ops = compile_expr_with_peephole("-7 % 2").unwrap();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Mod)));
-    }
-
-    #[test]
-    fn no_fold_negative_shift() {
-        // Negative shift counts error at runtime — must not mask-fold.
-        // C16：负移位窗口由折叠错误 op 承载（错误原样延迟到运行期，
-        // invoked-from-within 帧），不产生值折叠。
-        let ops = compile_expr_with_peephole("1 << -1").unwrap();
-        assert!(ops
-            .iter()
-            .any(|o| matches!(o, OpCode::ExprFoldError(c, _, _) if *c == u16::from(b'<'))));
-        let ops = compile_expr_with_peephole("1 >> -1").unwrap();
-        assert!(ops
-            .iter()
-            .any(|o| matches!(o, OpCode::ExprFoldError(c, _, _) if *c == u16::from(b'>'))));
-    }
-
-    #[test]
-    fn fold_positive_div_mod() {
-        // a≥0, b>0: floor == trunc, fold applies
-        let ops = compile_expr_with_peephole("7 / 2").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(3)]);
-        let ops = compile_expr_with_peephole("7 % 2").unwrap();
-        assert_eq!(ops, vec![OpCode::PushInt(1)]);
+        assert!(has(&compile_expr_with_peephole("-7 / 2").unwrap(), "DIV"));
+        assert!(has(&compile_expr_with_peephole("-7 % 2").unwrap(), "MOD"));
+        for (expr, op) in [("1 << -1", b'<'), ("1 >> -1", b'>')] {
+            let ops = compile_expr_with_peephole(expr).unwrap();
+            let ch = u16::from(op);
+            assert!(ops
+                .iter()
+                .any(|o| matches!(o, OpCode::ExprFoldError(c, _, _) if *c == ch)));
+        }
     }
 }

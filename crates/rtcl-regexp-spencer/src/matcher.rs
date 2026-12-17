@@ -62,6 +62,13 @@ impl DfaScratch {
             gen: 0,
         }
     }
+    fn ensure(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp.resize(n, 0);
+            self.start_of.resize(n, 0);
+            self.start_next.resize(n, 0);
+        }
+    }
     fn next_gen(&mut self) -> u32 {
         self.gen = self.gen.wrapping_add(1);
         if self.gen == 0 {
@@ -215,6 +222,18 @@ pub fn is_match(prog: &Prog, text: &[char], from: usize) -> bool {
 
 // ── DFA 扫描 ─────────────────────────────────────────────────────
 
+fn accept_best(best: Option<Match>, start: usize, end: usize, shortest: bool) -> Option<Match> {
+    Some(match best {
+        None => Match { start, end },
+        Some(b) if start < b.start => Match { start, end },
+        Some(b) if start == b.start && !shortest => Match {
+            start: b.start,
+            end: b.end.max(end),
+        },
+        Some(b) => b,
+    })
+}
+
 fn dfa_scan(
     prog: &Prog,
     dfa: &mut DfaCache,
@@ -225,11 +244,7 @@ fn dfa_scan(
 ) -> Result<Option<Match>, ()> {
     let shortest = prog.flags.has_shorter();
     let start_id = dfa.start();
-    if scratch.stamp.len() < dfa.state_count() {
-        scratch.stamp.resize(dfa.state_count(), 0);
-        scratch.start_of.resize(dfa.state_count(), 0);
-        scratch.start_next.resize(dfa.state_count(), 0);
-    }
+    scratch.ensure(dfa.state_count());
     scratch.cur.clear();
     scratch.next.clear();
     let mut best: Option<Match> = None;
@@ -238,10 +253,7 @@ fn dfa_scan(
         // 注入起点线程。若 start 状态仍在 cur 中，保留其更早起点
         // （DFA 状态合并后 start 状态可能由更早线程到达）。
         if best.map_or(true, |b| p < b.start) && inject_allowed(prog, text, p) {
-            if scratch.start_of.len() < dfa.state_count() {
-                scratch.stamp.resize(dfa.state_count(), 0);
-                scratch.start_of.resize(dfa.state_count(), 0);
-            }
+            scratch.ensure(dfa.state_count());
             if !scratch.cur.contains(&start_id) {
                 scratch.start_of[start_id as usize] = p;
                 scratch.cur.push(start_id);
@@ -254,21 +266,7 @@ fn dfa_scan(
         for &id in &scratch.cur {
             if dfa.is_accept(id) {
                 let st = scratch.start_of[id as usize];
-                best = Some(match best {
-                    None => Match { start: st, end: p },
-                    Some(b) if st < b.start => Match { start: st, end: p },
-                    Some(b) if st == b.start => {
-                        if shortest {
-                            b
-                        } else {
-                            Match {
-                                start: b.start,
-                                end: b.end.max(p),
-                            }
-                        }
-                    }
-                    Some(b) => b,
-                });
+                best = accept_best(best, st, p, shortest);
             }
         }
 
@@ -286,23 +284,20 @@ fn dfa_scan(
                     continue;
                 }
             }
-            match dfa.step(prog, id, color)? {
-                Some(ns) => {
-                    if scratch.stamp.len() < dfa.state_count() {
-                        scratch.stamp.resize(dfa.state_count(), 0);
-                        scratch.start_of.resize(dfa.state_count(), 0);
-                        scratch.start_next.resize(dfa.state_count(), 0);
-                    }
-                    let ni = ns as usize;
-                    if scratch.stamp[ni] != gen {
-                        scratch.stamp[ni] = gen;
-                        scratch.start_next[ni] = st;
-                        scratch.next.push(ns);
-                    } else if st < scratch.start_next[ni] {
-                        scratch.start_next[ni] = st;
-                    }
+            if let Some(ns) = dfa.step(prog, id, color)? {
+                if scratch.stamp.len() < dfa.state_count() {
+                    scratch.stamp.resize(dfa.state_count(), 0);
+                    scratch.start_of.resize(dfa.state_count(), 0);
+                    scratch.start_next.resize(dfa.state_count(), 0);
                 }
-                None => {}
+                let ni = ns as usize;
+                if scratch.stamp[ni] != gen {
+                    scratch.stamp[ni] = gen;
+                    scratch.start_next[ni] = st;
+                    scratch.next.push(ns);
+                } else if st < scratch.start_next[ni] {
+                    scratch.start_next[ni] = st;
+                }
             }
         }
         scratch.cur.clear();
@@ -360,21 +355,7 @@ fn nfa_scan(prog: &Prog, text: &[char], from: usize, search_start: usize) -> Opt
                 continue;
             }
             let st = sc.start_of[s];
-            best = Some(match best {
-                None => Match { start: st, end: p },
-                Some(b) if st < b.start => Match { start: st, end: p },
-                Some(b) if st == b.start => {
-                    if shortest {
-                        b
-                    } else {
-                        Match {
-                            start: b.start,
-                            end: b.end.max(p),
-                        }
-                    }
-                }
-                Some(b) => b,
-            });
+            best = accept_best(best, st, p, shortest);
         }
         if p == text.len() {
             break;
@@ -417,17 +398,7 @@ pub(crate) fn matches_at(prog: &Prog, text: &[char], pos: usize, search_start: u
     }
     let mut p = pos;
     while p < text.len() {
-        let ch = text[p];
-        seeds.clear();
-        for &s in &sc.cur {
-            for t in &prog.states[s].trans {
-                if let Trans::Char(set, to) = t {
-                    if set.matches(ch, prog.icase) {
-                        seeds.push((*to, 0));
-                    }
-                }
-            }
-        }
+        sc.step_char(text[p], &mut seeds);
         p += 1;
         if seeds.is_empty() {
             return false;
@@ -459,17 +430,7 @@ pub(crate) fn prefix_ends(
     }
     let mut p = pos;
     while p < limit && p < text.len() {
-        let ch = text[p];
-        seeds.clear();
-        for &s in &sc.cur {
-            for t in &prog.states[s].trans {
-                if let Trans::Char(set, to) = t {
-                    if set.matches(ch, prog.icase) {
-                        seeds.push((*to, 0));
-                    }
-                }
-            }
-        }
+        sc.step_char(text[p], &mut seeds);
         p += 1;
         if seeds.is_empty() {
             break;
@@ -547,6 +508,19 @@ impl<'a> Scanner<'a> {
                         }
                     }
                     Trans::Char(_, _) => {}
+                }
+            }
+        }
+    }
+
+    fn step_char(&mut self, ch: char, seeds: &mut Vec<(usize, usize)>) {
+        seeds.clear();
+        for &s in &self.cur {
+            for t in &self.prog.states[s].trans {
+                if let Trans::Char(set, to) = t {
+                    if set.matches(ch, self.prog.icase) {
+                        seeds.push((*to, 0));
+                    }
                 }
             }
         }

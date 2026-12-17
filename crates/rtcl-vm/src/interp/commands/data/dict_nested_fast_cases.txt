@@ -1,0 +1,2 @@
+set d {p {q {a 0 b 0}} s {}}; dict set d p q a 1; dict set d p q c 2; dict set d p q a 3; dict set d s x y z 9; dict get $d p q|a 3 b 0 c 2
+set d|p {q {a 3 b 0 c 2}} s {x {y {z 9}}}

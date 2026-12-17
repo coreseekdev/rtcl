@@ -33,103 +33,33 @@ use crate::interp::error_code as ec;
 /// tclsh 9.1 `encoding names` 的精确顺序（95 项；2026-12-04 本仓
 /// oracle 构建（.refer/tcl910，非 zipfs 内嵌版）逐字实测重排——表序
 /// 随 oracle 构建的注册序而定）。
-pub const NAMES: [&str; 95] = [
-    "cp860",
-    "cp861",
-    "cp862",
-    "cp863",
-    "cp864",
-    "tis-620",
-    "cp865",
-    "cp866",
-    "gb12345",
-    "gb2312-raw",
-    "utf-32be",
-    "cp949",
-    "cp950",
-    "cp869",
-    "dingbats",
-    "ksc5601",
-    "macCentEuro",
-    "cp874",
-    "cp165",
-    "macUkraine",
-    "gb2312",
-    "jis0201",
-    "euc-cn",
-    "utf-16",
-    "euc-jp",
-    "iso8859-10",
-    "macThai",
-    "iso8859-11",
-    "iso2022-jp",
-    "jis0208",
-    "iso2022",
-    "macIceland",
-    "iso8859-13",
-    "utf-16be",
-    "jis0212",
-    "iso8859-14",
-    "cp737",
-    "iso8859-15",
-    "iso8859-16",
-    "euc-kr",
-    "big5",
-    "macRomania",
-    "utf-32",
-    "ucs-2be",
-    "utf-32le",
-    "gb1988",
-    "macTurkish",
-    "iso2022-kr",
-    "macGreek",
-    "cp437",
-    "ascii",
-    "ucs-2",
-    "cesu-8",
-    "macRoman",
-    "iso8859-1",
-    "iso8859-2",
-    "iso8859-3",
-    "koi8-r",
-    "ebcdic",
-    "macCroatian",
-    "iso8859-4",
-    "iso8859-5",
-    "cp1250",
-    "macCyrillic",
-    "utf-16le",
-    "cp1251",
-    "iso8859-6",
-    "koi8-t",
-    "macDingbats",
-    "koi8-u",
-    "iso8859-7",
-    "cp1252",
-    "cp1253",
-    "iso8859-8",
-    "koi8-ru",
-    "cp1254",
-    "iso8859-9",
-    "cp1255",
-    "cp850",
-    "cp932",
-    "cp1256",
-    "cp1257",
-    "cp852",
-    "macJapan",
-    "ucs-2le",
-    "cp1258",
-    "cns11643",
-    "shiftjis",
-    "utf-8",
-    "cp855",
-    "cp936",
-    "cp775",
-    "symbol",
-    "unicode",
-    "cp857",
-];
+const NAMES_SRC: &str = include_str!("../data/encoding_names.txt");
+
+const fn parse_names(src: &'static str) -> [&'static str; 95] {
+    let bytes = src.as_bytes();
+    let mut out = [""; 95];
+    let mut idx = 0;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            if i > start && idx < out.len() {
+                // SAFETY: include_str is UTF-8 and i is a newline boundary.
+                let seg =
+                    unsafe { std::slice::from_raw_parts(bytes.as_ptr().add(start), i - start) };
+                if let Ok(s) = std::str::from_utf8(seg) {
+                    out[idx] = s;
+                    idx += 1;
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+pub const NAMES: [&str; 95] = parse_names(NAMES_SRC);
 
 /// `encoding` 命令可用的名字（精确、区分大小写）。
 pub fn known(name: &str) -> bool {
@@ -139,6 +69,49 @@ pub fn known(name: &str) -> bool {
 /// 通道 `-encoding` 可用的名字（额外接受 `binary`）。
 pub fn known_for_channel(name: &str) -> bool {
     name == "binary" || known(name)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Utf8,
+    Identity,
+    Ascii,
+    Latin1,
+    Binary,
+    Utf16 { be: bool, ucs2: bool },
+    Utf32(bool),
+    Cesu8,
+    Other,
+}
+
+fn family(enc: &str) -> Family {
+    match enc {
+        "utf-8" => Family::Utf8,
+        "identity" => Family::Identity,
+        "ascii" => Family::Ascii,
+        "iso8859-1" => Family::Latin1,
+        "binary" => Family::Binary,
+        "unicode" | "utf-16" | "utf-16le" => Family::Utf16 {
+            be: false,
+            ucs2: false,
+        },
+        "utf-16be" => Family::Utf16 {
+            be: true,
+            ucs2: false,
+        },
+        "ucs-2" | "ucs-2le" => Family::Utf16 {
+            be: false,
+            ucs2: true,
+        },
+        "ucs-2be" => Family::Utf16 {
+            be: true,
+            ucs2: true,
+        },
+        "utf-32" | "utf-32le" => Family::Utf32(false),
+        "utf-32be" => Family::Utf32(true),
+        "cesu-8" => Family::Cesu8,
+        _ => Family::Other,
+    }
 }
 
 // ── 启动期系统编码推导（9.1 对齐：native 随 OS locale；wasm 恒 utf-8）──
@@ -249,6 +222,14 @@ pub enum ConvError {
 }
 
 impl ConvError {
+    fn byte(index: usize, byte: u8) -> Self {
+        ConvError::Byte { index, byte }
+    }
+
+    fn char(index: usize, ch: u32) -> Self {
+        ConvError::Char { index, ch }
+    }
+
     /// 失败位（decode = 字节位；encode = 字符位）。
     pub fn index(&self) -> usize {
         match self {
@@ -290,70 +271,32 @@ fn unit16(bytes: &[u8], i: usize, be: bool) -> u32 {
 
 /// 16 位单元写出。
 fn push16(out: &mut Vec<u8>, u: u32, be: bool) {
+    out.extend_from_slice(&u16_bytes(u as u16, be));
+}
+
+fn u16_bytes(u: u16, be: bool) -> [u8; 2] {
     if be {
-        out.push((u >> 8) as u8);
-        out.push((u & 0xFF) as u8);
+        u.to_be_bytes()
     } else {
-        out.push((u & 0xFF) as u8);
-        out.push((u >> 8) as u8);
+        u.to_le_bytes()
     }
 }
 
-/// utf-16 系解码（代理对合成；checked=命令严格面，宽松面替换 U+FFFD）。
-fn decode_utf16_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if i + 1 >= bytes.len() {
-            // 奇尾字节（oracle 钉形：报该字节）。
-            if checked {
-                return Err(ConvError::Byte {
-                    index: i,
-                    byte: bytes[i],
-                });
-            }
-            out.push('\u{FFFD}');
-            break;
-        }
-        let u = unit16(bytes, i, be);
-        if (0xD800..0xDC00).contains(&u) {
-            // 高代理：需低代理续。
-            let has_pair = i + 3 < bytes.len();
-            let lo = if has_pair {
-                unit16(bytes, i + 2, be)
-            } else {
-                0
-            };
-            if has_pair && (0xDC00..0xE000).contains(&lo) {
-                let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
-                out.push(rtcl_unicode::surrogate_to_internal(cp));
-                i += 4;
-            } else {
-                if checked {
-                    return Err(ConvError::Byte {
-                        index: i,
-                        byte: bytes[i],
-                    });
-                }
-                out.push('\u{FFFD}');
-                i += 2;
-            }
-        } else if (0xDC00..0xE000).contains(&u) {
-            // 孤低代理。
-            if checked {
-                return Err(ConvError::Byte {
-                    index: i,
-                    byte: bytes[i],
-                });
-            }
-            out.push('\u{FFFD}');
-            i += 2;
-        } else {
-            out.push(rtcl_unicode::surrogate_to_internal(u));
-            i += 2;
-        }
+fn u32_bytes(u: u32, be: bool) -> [u8; 4] {
+    if be {
+        u.to_be_bytes()
+    } else {
+        u.to_le_bytes()
     }
-    Ok(out)
+}
+
+fn unit32(bytes: &[u8], i: usize, be: bool) -> u32 {
+    let b = [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]];
+    if be {
+        u32::from_be_bytes(b)
+    } else {
+        u32::from_le_bytes(b)
+    }
 }
 
 /// utf-16 系编码（>U+FFFF 出代理对，无 BOM——oracle 钉形）。
@@ -372,38 +315,6 @@ fn encode_utf16_any(text: &str, be: bool) -> Vec<u8> {
     out
 }
 
-/// ucs-2 系解码（纯 BMP 单元；代理码点 = 非法）。
-fn decode_ucs2_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if i + 1 >= bytes.len() {
-            if checked {
-                return Err(ConvError::Byte {
-                    index: i,
-                    byte: bytes[i],
-                });
-            }
-            out.push('\u{FFFD}');
-            break;
-        }
-        let u = unit16(bytes, i, be);
-        if (0xD800..0xE000).contains(&u) {
-            if checked {
-                return Err(ConvError::Byte {
-                    index: i,
-                    byte: bytes[i],
-                });
-            }
-            out.push('\u{FFFD}');
-        } else {
-            out.push(rtcl_unicode::surrogate_to_internal(u));
-        }
-        i += 2;
-    }
-    Ok(out)
-}
-
 /// ucs-2 系编码（仅 BMP；checked 面 >U+FFFF 报 oracle 钉形）。
 fn encode_ucs2_any(text: &str, be: bool, checked: bool) -> Result<Vec<u8>, ConvError> {
     let mut out = Vec::with_capacity(text.len() * 2);
@@ -411,7 +322,7 @@ fn encode_ucs2_any(text: &str, be: bool, checked: bool) -> Result<Vec<u8>, ConvE
         let u = orig_cp(c);
         if u > 0xFFFF {
             if checked {
-                return Err(ConvError::Char { index: idx, ch: u });
+                return Err(ConvError::char(idx, u));
             }
             push16(&mut out, 0xFFFD, be);
         } else {
@@ -421,65 +332,11 @@ fn encode_ucs2_any(text: &str, be: bool, checked: bool) -> Result<Vec<u8>, ConvE
     Ok(out)
 }
 
-/// utf-32 系解码（>U+10FFFF/代理码点/1-3 字节尾 = 非法）。
-fn decode_utf32_any(bytes: &[u8], be: bool, checked: bool) -> Result<String, ConvError> {
-    let mut out = String::new();
-    let mut i = 0usize;
-    while i + 3 < bytes.len() {
-        let u = if be {
-            ((bytes[i] as u32) << 24)
-                | ((bytes[i + 1] as u32) << 16)
-                | ((bytes[i + 2] as u32) << 8)
-                | (bytes[i + 3] as u32)
-        } else {
-            (bytes[i] as u32)
-                | ((bytes[i + 1] as u32) << 8)
-                | ((bytes[i + 2] as u32) << 16)
-                | ((bytes[i + 3] as u32) << 24)
-        };
-        match char::from_u32(u) {
-            Some(_c) => out.push(rtcl_unicode::surrogate_to_internal(u)),
-            None => {
-                if checked {
-                    return Err(ConvError::Byte {
-                        index: i,
-                        byte: bytes[i],
-                    });
-                }
-                out.push('\u{FFFD}');
-            }
-        }
-        i += 4;
-    }
-    if i < bytes.len() {
-        // 1-3 字节尾（oracle 钉形：报尾首字节）。
-        if checked {
-            return Err(ConvError::Byte {
-                index: i,
-                byte: bytes[i],
-            });
-        }
-        out.push('\u{FFFD}');
-    }
-    Ok(out)
-}
-
 /// utf-32 系编码。
 fn encode_utf32_any(text: &str, be: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len() * 4);
     for c in text.chars() {
-        let u = orig_cp(c);
-        let b = [
-            (u >> 24) as u8,
-            ((u >> 16) & 0xFF) as u8,
-            ((u >> 8) & 0xFF) as u8,
-            (u & 0xFF) as u8,
-        ];
-        if be {
-            out.extend_from_slice(&b);
-        } else {
-            out.extend_from_slice(&[b[3], b[2], b[1], b[0]]);
-        }
+        out.extend_from_slice(&u32_bytes(orig_cp(c), be));
     }
     out
 }
@@ -492,6 +349,14 @@ fn is_utf8_cont(b: u8) -> bool {
 /// 合成；4 字节序列拒收（oracle 钉形）；孤高代理后随字节报该处（尾部
 /// 孤高代理 oracle 读越界垃圾字节不可钉——rtcl 钉 index 同位、byte 恒
 /// F8 形，见 DIVERGENCES）。
+fn bad_cesu8(i: usize, b: u8, checked: bool, out: &mut String) -> Result<(), ConvError> {
+    if checked {
+        return Err(ConvError::byte(i, b));
+    }
+    out.push('\u{FFFD}');
+    Ok(())
+}
+
 fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
     let mut out = String::new();
     let mut i = 0usize;
@@ -504,10 +369,7 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
         }
         if (0x80..0xC2).contains(&b) || b >= 0xF5 {
             // 孤续行字节 / 越界首字节。
-            if checked {
-                return Err(ConvError::Byte { index: i, byte: b });
-            }
-            out.push('\u{FFFD}');
+            bad_cesu8(i, b, checked, &mut out)?;
             i += 1;
             continue;
         }
@@ -518,10 +380,7 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
                 out.push(rtcl_unicode::surrogate_to_internal(cp));
                 i += 2;
             } else {
-                if checked {
-                    return Err(ConvError::Byte { index: i, byte: b });
-                }
-                out.push('\u{FFFD}');
+                bad_cesu8(i, b, checked, &mut out)?;
                 i += if i + 1 < bytes.len() {
                     2
                 } else {
@@ -533,10 +392,7 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
         if b < 0xF0 {
             // 3 字节序列（含代理半）。
             if !(i + 2 < bytes.len() && is_utf8_cont(bytes[i + 1]) && is_utf8_cont(bytes[i + 2])) {
-                if checked {
-                    return Err(ConvError::Byte { index: i, byte: b });
-                }
-                out.push('\u{FFFD}');
+                bad_cesu8(i, b, checked, &mut out)?;
                 i += 1;
                 continue;
             }
@@ -560,27 +416,18 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
                     if i + 3 < bytes.len() {
                         // 后随非低代理半：报该处字节（oracle 钉形 eda0bd41
                         // → index 3 '\x41'）。
-                        return Err(ConvError::Byte {
-                            index: i + 3,
-                            byte: bytes[i + 3],
-                        });
+                        return Err(ConvError::byte(i + 3, bytes[i + 3]));
                     }
                     // 尾部孤高代理：oracle 报 index 同位 + 越界垃圾字节；
                     // rtcl 钉确定性 byte=F8（不可 oracle 对钉面）。
-                    return Err(ConvError::Byte {
-                        index: i + 3,
-                        byte: 0xF8,
-                    });
+                    return Err(ConvError::byte(i + 3, 0xF8));
                 } else {
                     out.push('\u{FFFD}');
                     i += 3;
                 }
             } else if (0xDC00..0xE000).contains(&u) {
                 // 孤低代理半。
-                if checked {
-                    return Err(ConvError::Byte { index: i, byte: b });
-                }
-                out.push('\u{FFFD}');
+                bad_cesu8(i, b, checked, &mut out)?;
                 i += 3;
             } else {
                 out.push(rtcl_unicode::surrogate_to_internal(u));
@@ -590,10 +437,7 @@ fn decode_cesu8(bytes: &[u8], checked: bool) -> Result<String, ConvError> {
         }
         // 4 字节序列（f0-f4）：cesu-8 拒收（oracle 钉形 f0908080 →
         // index 0 '\xF0'）。
-        if checked {
-            return Err(ConvError::Byte { index: i, byte: b });
-        }
-        out.push('\u{FFFD}');
+        bad_cesu8(i, b, checked, &mut out)?;
         i += 1;
     }
     Ok(out)
@@ -634,96 +478,74 @@ fn encode_cesu8(text: &str) -> Vec<u8> {
 
 /// 命令层严格解码（`encoding convertfrom`）：builtin 族 oracle 同形报
 /// 错；宽表/iconv 族持替换面（残差）。
+fn strip_prefix_err(r: Result<String, (ConvError, String)>) -> Result<String, ConvError> {
+    r.map_err(|(e, _)| e)
+}
+
 pub fn decode_checked(bytes: &[u8], enc: &str) -> Result<String, ConvError> {
-    match enc {
-        // 9.1 命令面 = 标准 UTF-8 严格校验（oracle 钉形：无效首字节/
-        // 孤续行/截断尾/越长形/modified-NUL c080/代理形 eda0bd 全部
-        // 报序列首字节）；通道/内部面仍走 modified-UTF-8 宽松替换。
-        "utf-8" => decode_utf8_prof(bytes, EncProfile::Strict).map_err(|(e, _)| e),
-        "ascii" => {
-            for (i, &b) in bytes.iter().enumerate() {
-                if b > 0x7F {
-                    return Err(ConvError::Byte { index: i, byte: b });
-                }
-            }
+    match family(enc) {
+        // 9.1 命令面 = 标准 UTF-8 严格校验；通道/内部面仍走 modified-UTF-8 宽松替换。
+        Family::Utf8 => strip_prefix_err(decode_utf8_prof(bytes, EncProfile::Strict)),
+        Family::Ascii => strip_prefix_err(decode_ascii_prof(bytes, EncProfile::Strict)),
+        Family::Latin1 | Family::Identity | Family::Binary => {
             Ok(bytes.iter().map(|&b| b as char).collect())
         }
-        "iso8859-1" | "identity" | "binary" => Ok(bytes.iter().map(|&b| b as char).collect()),
-        "unicode" | "utf-16" | "utf-16le" => {
-            decode_utf16_prof(bytes, false, EncProfile::Strict).map_err(|(e, _)| e)
+        Family::Utf16 { be, ucs2 } => {
+            let r = if ucs2 {
+                decode_ucs2_prof(bytes, be, EncProfile::Strict)
+            } else {
+                decode_utf16_prof(bytes, be, EncProfile::Strict)
+            };
+            strip_prefix_err(r)
         }
-        "utf-16be" => decode_utf16_prof(bytes, true, EncProfile::Strict).map_err(|(e, _)| e),
-        // oracle 钉形：ucs-2（无后缀）= 小端（日本 → e5652c67）。
-        "ucs-2" | "ucs-2le" => {
-            decode_ucs2_prof(bytes, false, EncProfile::Strict).map_err(|(e, _)| e)
-        }
-        "ucs-2be" => decode_ucs2_prof(bytes, true, EncProfile::Strict).map_err(|(e, _)| e),
-        "utf-32" | "utf-32le" => {
-            decode_utf32_prof(bytes, false, EncProfile::Strict).map_err(|(e, _)| e)
-        }
-        "utf-32be" => decode_utf32_prof(bytes, true, EncProfile::Strict).map_err(|(e, _)| e),
-        "cesu-8" => decode_cesu8(bytes, true),
-        _ => Ok(decode(bytes, enc)),
+        Family::Utf32(be) => strip_prefix_err(decode_utf32_prof(bytes, be, EncProfile::Strict)),
+        Family::Cesu8 => decode_cesu8(bytes, true),
+        Family::Other => Ok(decode(bytes, enc)),
     }
+}
+
+fn encode_checked_range(text: &str, max: u32) -> Result<Vec<u8>, ConvError> {
+    let mut out = Vec::with_capacity(text.len());
+    for (idx, c) in text.chars().enumerate() {
+        let u = rtcl_unicode::internal_to_external_cp(c);
+        if u > max {
+            return Err(ConvError::char(idx, u));
+        }
+        out.push(u as u8);
+    }
+    Ok(out)
 }
 
 /// 命令层严格编码（`encoding convertto`）：builtin 族 oracle 同形报
 /// 错；宽表/iconv 族持替换面（残差）。
 pub fn encode_checked(text: &str, enc: &str) -> Result<Vec<u8>, ConvError> {
-    // 孤立代理桥区字符（E000..E7FF = U+D800..U+DFFF 的内部平移）在目标
-    // 编码上非法——oracle 钉形（string_surrogate_lone91）：报
-    // `unexpected character at index <i>: 'U+<原码点>'`（UTF-8/UTF-16
-    // 族/UTF-32 族/ucs-2 族/ascii/iso8859-1/big5/shiftjis 等全同），
-    // **成对代理也不在此合成**（首个桥字符即报）。例外：cesu-8——
-    // oracle 钉形 encoding-15.19/20：孤立代理合法编码为 3 字节
-    // eda080（编码器内部自行处理桥区）。真实 E000..E7FF PUA 字符会
-    // 误伤——rtcl 内部无法区分桥字符与真 PUA（映射的固有代价）。
-    if enc != "cesu-8" {
+    // 孤立代理桥区字符在目标编码上非法（cesu-8 例外；见 oracle string_surrogate_lone91）。
+    let fam = family(enc);
+    if fam != Family::Cesu8 {
         for (idx, c) in text.chars().enumerate() {
             if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
-                return Err(ConvError::Char {
-                    index: idx,
-                    ch: surrogate,
-                });
+                return Err(ConvError::char(idx, surrogate));
             }
         }
     }
-    match enc {
-        "utf-8" | "identity" => Ok(encode_utf8_external(text)),
-        "ascii" => {
-            let mut out = Vec::with_capacity(text.len());
-            for (idx, c) in text.chars().enumerate() {
-                let u = rtcl_unicode::internal_to_external_cp(c);
-                if u > 0x7F {
-                    return Err(ConvError::Char { index: idx, ch: u });
-                }
-                out.push(u as u8);
-            }
-            Ok(out)
-        }
-        "iso8859-1" => {
-            let mut out = Vec::with_capacity(text.len());
-            for (idx, c) in text.chars().enumerate() {
-                let u = rtcl_unicode::internal_to_external_cp(c);
-                if u > 0xFF {
-                    return Err(ConvError::Char { index: idx, ch: u });
-                }
-                out.push(u as u8);
-            }
-            Ok(out)
-        }
-        "binary" => Ok(text
+    match fam {
+        Family::Utf8 | Family::Identity => Ok(encode_utf8_external(text)),
+        Family::Ascii => encode_checked_range(text, 0x7F),
+        Family::Latin1 => encode_checked_range(text, 0xFF),
+        Family::Binary => Ok(text
             .chars()
             .map(|c| (rtcl_unicode::internal_to_external_cp(c) & 0xFF) as u8)
             .collect()),
-        "unicode" | "utf-16" | "utf-16le" => Ok(encode_utf16_any(text, false)),
-        "utf-16be" => Ok(encode_utf16_any(text, true)),
-        "ucs-2" | "ucs-2le" => encode_ucs2_any(text, false, true),
-        "ucs-2be" => encode_ucs2_any(text, true, true),
-        "utf-32" | "utf-32le" => Ok(encode_utf32_any(text, false)),
-        "utf-32be" => Ok(encode_utf32_any(text, true)),
-        "cesu-8" => Ok(encode_cesu8(text)),
-        _ => Ok(encode(text, enc)),
+        Family::Utf16 { be, ucs2 } => {
+            if ucs2 {
+                encode_ucs2_any(text, be, true)
+            } else {
+                Ok(encode_utf16_any(text, be))
+            }
+        }
+        Family::Utf32(be) => Ok(encode_utf32_any(text, be)),
+        Family::Cesu8 => Ok(encode_cesu8(text)),
+        Family::Other => Ok(encode(text, enc)),
     }
 }
 
@@ -765,37 +587,17 @@ pub fn profile_from_name(name: &str) -> Option<EncProfile> {
 /// 越表项落原字节——oracle 80→€/82→‚/98→˜/9F→Ÿ/81/8D/8F/90/9D→原字节
 /// 钉形；A0-FF 与 00-7F 恒 latin-1）。
 fn tcl8_byte_char(b: u8) -> char {
-    let cp: u32 = match b {
-        0x80 => 0x20AC,
-        0x82 => 0x201A,
-        0x83 => 0x0192,
-        0x84 => 0x201E,
-        0x85 => 0x2026,
-        0x86 => 0x2020,
-        0x87 => 0x2021,
-        0x88 => 0x02C6,
-        0x89 => 0x2030,
-        0x8A => 0x0160,
-        0x8B => 0x2039,
-        0x8C => 0x0152,
-        0x8E => 0x017D,
-        0x91 => 0x2018,
-        0x92 => 0x2019,
-        0x93 => 0x201C,
-        0x94 => 0x201D,
-        0x95 => 0x2022,
-        0x96 => 0x2013,
-        0x97 => 0x2014,
-        0x98 => 0x02DC,
-        0x99 => 0x2122,
-        0x9A => 0x0161,
-        0x9B => 0x203A,
-        0x9C => 0x0153,
-        0x9E => 0x017E,
-        0x9F => 0x0178,
-        _ => b as u32,
+    const CP1252: [u16; 32] = [
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+        0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
+        0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+    ];
+    let cp = if (0x80..=0x9F).contains(&b) {
+        CP1252[(b - 0x80) as usize] as u32
+    } else {
+        b as u32
     };
-    char::from_u32(cp).unwrap_or_else(|| char::from_u32(b as u32).unwrap())
+    char::from_u32(cp).unwrap_or('\u{FFFD}')
 }
 
 /// 桥区字符 → 原码点（孤立代理），非桥区原样。
@@ -828,6 +630,40 @@ fn push_surrogate_form(out: &mut Vec<u8>, u: u32) {
     out.push(0x80 | (b & 0x3F) as u8);
 }
 
+fn utf8_seq(bytes: &[u8], i: usize, need: usize, lo: u8, hi: u8) -> Option<u32> {
+    if need == 0
+        || i + need > bytes.len()
+        || bytes[i + 1] < lo
+        || bytes[i + 1] > hi
+        || !bytes[i + 2..i + need].iter().all(|&c| is_utf8_cont(c))
+    {
+        return None;
+    }
+    let b = bytes[i];
+    Some(match need {
+        2 => (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32),
+        3 => {
+            (((b & 0x0F) as u32) << 12)
+                | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                | ((bytes[i + 2] & 0x3F) as u32)
+        }
+        _ => {
+            (((b & 0x07) as u32) << 18)
+                | (((bytes[i + 1] & 0x3F) as u32) << 12)
+                | (((bytes[i + 2] & 0x3F) as u32) << 6)
+                | ((bytes[i + 3] & 0x3F) as u32)
+        }
+    })
+}
+
+fn push_lenient(out: &mut String, c: char, prof: EncProfile) {
+    if prof == EncProfile::Replace {
+        out.push('\u{FFFD}');
+    } else {
+        out.push(c);
+    }
+}
+
 /// utf-8 解码（轮廓感知；错误携带已解码前缀给 -failindex）。
 ///
 /// - strict = 标准 UTF-8 严格校验（ED 代理窗关闭；既有钉形错误面）；
@@ -850,7 +686,7 @@ fn decode_utf8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError
         // 一个 FFFD；tcl8 → NUL。
         if b == 0xC0 && i + 1 < bytes.len() && bytes[i + 1] == 0x80 {
             match prof {
-                EncProfile::Strict => return Err((ConvError::Byte { index: i, byte: b }, out)),
+                EncProfile::Strict => return Err((ConvError::byte(i, b), out)),
                 EncProfile::Replace => out.push('\u{FFFD}'),
                 _ => out.push('\0'),
             }
@@ -869,33 +705,11 @@ fn decode_utf8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError
             0xF4 => (4, 0x80, 0x8F),
             _ => (0, 0, 0),
         };
-        let complete = need > 0
-            && i + need <= bytes.len()
-            && bytes[i + 1] >= lo
-            && bytes[i + 1] <= hi
-            && bytes[i + 2..i + need].iter().all(|&c| is_utf8_cont(c));
-        if complete {
-            let cp: u32 = match need {
-                2 => (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32),
-                3 => {
-                    (((b & 0x0F) as u32) << 12)
-                        | (((bytes[i + 1] & 0x3F) as u32) << 6)
-                        | ((bytes[i + 2] & 0x3F) as u32)
-                }
-                _ => {
-                    (((b & 0x07) as u32) << 18)
-                        | (((bytes[i + 1] & 0x3F) as u32) << 12)
-                        | (((bytes[i + 2] & 0x3F) as u32) << 6)
-                        | ((bytes[i + 3] & 0x3F) as u32)
-                }
-            };
+        if let Some(cp) = utf8_seq(bytes, i, need, lo, hi) {
             if (0xD800..0xE000).contains(&cp) {
-                match prof {
-                    // 代理形序列：replace 一个 FFFD（oracle dSurRep
-                    // 钉形）；tcl8 → 孤立代理字符（桥）。
-                    EncProfile::Replace => out.push('\u{FFFD}'),
-                    _ => out.push(rtcl_unicode::surrogate_to_internal(cp)),
-                }
+                // 代理形序列：replace 一个 FFFD（oracle dSurRep
+                // 钉形）；tcl8 → 孤立代理字符（桥）。
+                push_lenient(&mut out, rtcl_unicode::surrogate_to_internal(cp), prof);
             } else {
                 out.push(rtcl_unicode::surrogate_to_internal(cp));
             }
@@ -906,7 +720,7 @@ fn decode_utf8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvError
         // （replace = FFFD；tcl8 = cp1252 字节字符——oracle E0 80 80 →
         // 3 字符 224/128/128 钉形）。
         match prof {
-            EncProfile::Strict => return Err((ConvError::Byte { index: i, byte: b }, out)),
+            EncProfile::Strict => return Err((ConvError::byte(i, b), out)),
             EncProfile::Replace => out.push('\u{FFFD}'),
             _ => out.push(tcl8_byte_char(b)),
         }
@@ -958,33 +772,11 @@ fn decode_cesu8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvErro
             0xF0..=0xF4 => (4, 0x80, 0xBF),
             _ => (0, 0, 0),
         };
-        let complete = need > 0
-            && i + need <= bytes.len()
-            && bytes[i + 1] >= lo
-            && bytes[i + 1] <= hi
-            && bytes[i + 2..i + need].iter().all(|&c| is_utf8_cont(c));
-        if complete {
-            let cp: u32 = match need {
-                2 => (((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32),
-                3 => {
-                    (((b & 0x0F) as u32) << 12)
-                        | (((bytes[i + 1] & 0x3F) as u32) << 6)
-                        | ((bytes[i + 2] & 0x3F) as u32)
-                }
-                _ => {
-                    (((b & 0x07) as u32) << 18)
-                        | (((bytes[i + 1] & 0x3F) as u32) << 12)
-                        | (((bytes[i + 2] & 0x3F) as u32) << 6)
-                        | ((bytes[i + 3] & 0x3F) as u32)
-                }
-            };
+        if let Some(cp) = utf8_seq(bytes, i, need, lo, hi) {
             if need == 4 {
                 // 4 字节序列（cesu 拒收形）：tcl8 → 字符本身（oracle
                 // cesu4T8 = 😀 钉形）；replace → FFFD。
-                match prof {
-                    EncProfile::Replace => out.push('\u{FFFD}'),
-                    _ => out.push(rtcl_unicode::surrogate_to_internal(cp)),
-                }
+                push_lenient(&mut out, rtcl_unicode::surrogate_to_internal(cp), prof);
             } else if (0xD800..0xDC00).contains(&cp) {
                 // 高代理形：后随低代理形（6 字节）→ **对照常合成**
                 // （三轮廓同——oracle cesuPairT8 = 😀 钉形）；否则孤立
@@ -1004,15 +796,9 @@ fn decode_cesu8_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvErro
                         continue;
                     }
                 }
-                match prof {
-                    EncProfile::Replace => out.push('\u{FFFD}'),
-                    _ => out.push(rtcl_unicode::surrogate_to_internal(cp)),
-                }
+                push_lenient(&mut out, rtcl_unicode::surrogate_to_internal(cp), prof);
             } else if (0xDC00..0xE000).contains(&cp) {
-                match prof {
-                    EncProfile::Replace => out.push('\u{FFFD}'),
-                    _ => out.push(rtcl_unicode::surrogate_to_internal(cp)),
-                }
+                push_lenient(&mut out, rtcl_unicode::surrogate_to_internal(cp), prof);
             } else {
                 out.push(rtcl_unicode::surrogate_to_internal(cp));
             }
@@ -1041,21 +827,11 @@ fn decode_utf16_prof(
         if i + 1 >= bytes.len() {
             // 奇尾字节（oracle 钉形）：strict 报该字节；两宽松轮廓出
             // FFFD（u16oddT8 钉形）。
-            match prof {
-                EncProfile::Strict => {
-                    return Err((
-                        ConvError::Byte {
-                            index: i,
-                            byte: bytes[i],
-                        },
-                        out,
-                    ))
-                }
-                _ => {
-                    out.push('\u{FFFD}');
-                    break;
-                }
+            if prof == EncProfile::Strict {
+                return Err((ConvError::byte(i, bytes[i]), out));
             }
+            out.push('\u{FFFD}');
+            break;
         }
         let u = unit16(bytes, i, be);
         if (0xD800..0xDC00).contains(&u) {
@@ -1071,38 +847,28 @@ fn decode_utf16_prof(
                 out.push(rtcl_unicode::surrogate_to_internal(cp));
                 i += 4;
             } else {
-                match prof {
-                    // 孤立高代理：strict 报首字节（既有钉形）；tcl8 →
-                    // 孤立代理字符（u16dT8 = 55613）；replace → FFFD。
-                    EncProfile::Strict => {
-                        return Err((
-                            ConvError::Byte {
-                                index: i,
-                                byte: bytes[i],
-                            },
-                            out,
-                        ))
-                    }
-                    EncProfile::Replace => out.push('\u{FFFD}'),
-                    _ => out.push(rtcl_unicode::surrogate_to_internal(u as u32)),
+                // 孤立高代理：strict 报首字节（既有钉形）；tcl8 →
+                // 孤立代理字符（u16dT8 = 55613）；replace → FFFD。
+                if prof == EncProfile::Strict {
+                    return Err((ConvError::byte(i, bytes[i]), out));
                 }
+                push_lenient(
+                    &mut out,
+                    rtcl_unicode::surrogate_to_internal(u as u32),
+                    prof,
+                );
                 i += 2;
             }
         } else if (0xDC00..0xE000).contains(&u) {
             // 孤低代理。
-            match prof {
-                EncProfile::Strict => {
-                    return Err((
-                        ConvError::Byte {
-                            index: i,
-                            byte: bytes[i],
-                        },
-                        out,
-                    ))
-                }
-                EncProfile::Replace => out.push('\u{FFFD}'),
-                _ => out.push(rtcl_unicode::surrogate_to_internal(u as u32)),
+            if prof == EncProfile::Strict {
+                return Err((ConvError::byte(i, bytes[i]), out));
             }
+            push_lenient(
+                &mut out,
+                rtcl_unicode::surrogate_to_internal(u as u32),
+                prof,
+            );
             i += 2;
         } else {
             out.push(rtcl_unicode::surrogate_to_internal(u));
@@ -1118,54 +884,49 @@ fn decode_ucs2_prof(
     be: bool,
     prof: EncProfile,
 ) -> Result<String, (ConvError, String)> {
+    decode_ucs2_impl(bytes, be, prof, true)
+}
+
+fn decode_ucs2_impl(
+    bytes: &[u8],
+    be: bool,
+    prof: EncProfile,
+    pairs: bool,
+) -> Result<String, (ConvError, String)> {
     let mut out = String::new();
     let mut i = 0usize;
     while i + 1 < bytes.len() {
         let u = unit16(bytes, i, be);
-        if (0xD800..0xDC00).contains(&u)
+        if pairs
+            && (0xD800..0xDC00).contains(&u)
             && i + 3 < bytes.len()
             && (0xDC00..0xE000).contains(&unit16(bytes, i + 2, be))
         {
-            // 代理对合成（Ucs2ToUtfProc 的对读律——encoding-16.5 钉形
-            // 2026-12-14：D8D8 DCDC → U+460DC，三轮廓同）。
             let hi = u - 0xD800;
             let lo = unit16(bytes, i + 2, be) - 0xDC00;
-            let cp = 0x10000 + (hi << 10) + lo;
-            out.push(rtcl_unicode::surrogate_to_internal(cp));
+            out.push(rtcl_unicode::surrogate_to_internal(
+                0x10000 + (hi << 10) + lo,
+            ));
             i += 4;
             continue;
         }
         if (0xD800..0xE000).contains(&u) {
-            match prof {
-                EncProfile::Strict => {
-                    return Err((
-                        ConvError::Byte {
-                            index: i,
-                            byte: bytes[i],
-                        },
-                        out,
-                    ))
-                }
-                EncProfile::Replace => out.push('\u{FFFD}'),
-                _ => out.push(rtcl_unicode::surrogate_to_internal(u as u32)),
+            if prof == EncProfile::Strict {
+                return Err((ConvError::byte(i, bytes[i]), out));
             }
+            push_lenient(
+                &mut out,
+                rtcl_unicode::surrogate_to_internal(u as u32),
+                prof,
+            );
         } else {
             out.push(rtcl_unicode::surrogate_to_internal(u));
         }
         i += 2;
     }
     if i < bytes.len() {
-        // 奇尾：strict 报该字节，宽松轮廓 FFFD。
         match prof {
-            EncProfile::Strict => {
-                return Err((
-                    ConvError::Byte {
-                        index: i,
-                        byte: bytes[i],
-                    },
-                    out,
-                ))
-            }
+            EncProfile::Strict => return Err((ConvError::byte(i, bytes[i]), out)),
             _ => out.push('\u{FFFD}'),
         }
     }
@@ -1182,66 +943,29 @@ fn decode_utf32_prof(
     let mut out = String::new();
     let mut i = 0usize;
     while i + 3 < bytes.len() {
-        let u = if be {
-            ((bytes[i] as u32) << 24)
-                | ((bytes[i + 1] as u32) << 16)
-                | ((bytes[i + 2] as u32) << 8)
-                | (bytes[i + 3] as u32)
-        } else {
-            (bytes[i] as u32)
-                | ((bytes[i + 1] as u32) << 8)
-                | ((bytes[i + 2] as u32) << 16)
-                | ((bytes[i + 3] as u32) << 24)
-        };
+        let u = unit32(bytes, i, be);
         if (0xD800..0xE000).contains(&u) {
-            match prof {
-                EncProfile::Strict => {
-                    return Err((
-                        ConvError::Byte {
-                            index: i,
-                            byte: bytes[i],
-                        },
-                        out,
-                    ))
-                }
-                // tcl8 孤立代理单元 → 孤立代理字符；replace/越域 → FFFD
-                //（u32dT8/u32invT8 钉形）。
-                EncProfile::Replace => out.push('\u{FFFD}'),
-                _ => out.push(rtcl_unicode::surrogate_to_internal(u)),
+            if prof == EncProfile::Strict {
+                return Err((ConvError::byte(i, bytes[i]), out));
             }
+            // tcl8 孤立代理单元 → 孤立代理字符；replace/越域 → FFFD
+            //（u32dT8/u32invT8 钉形）。
+            push_lenient(&mut out, rtcl_unicode::surrogate_to_internal(u), prof);
+        } else if char::from_u32(u).is_some() {
+            out.push(rtcl_unicode::surrogate_to_internal(u));
+        } else if prof == EncProfile::Strict {
+            // 越域单元（>U+10FFFF）：strict 报首字节（既有钉形），
+            // 宽松轮廓 FFFD（u32invT8 钉形）。
+            return Err((ConvError::byte(i, bytes[i]), out));
         } else {
-            match char::from_u32(u) {
-                Some(_) => out.push(rtcl_unicode::surrogate_to_internal(u)),
-                None => match prof {
-                    // 越域单元（>U+10FFFF）：strict 报首字节（既有钉形），
-                    // 宽松轮廓 FFFD（u32invT8 钉形）。
-                    EncProfile::Strict => {
-                        return Err((
-                            ConvError::Byte {
-                                index: i,
-                                byte: bytes[i],
-                            },
-                            out,
-                        ))
-                    }
-                    _ => out.push('\u{FFFD}'),
-                },
-            }
+            out.push('\u{FFFD}');
         }
         i += 4;
     }
     if i < bytes.len() {
         // 1-3 字节尾（oracle 钉形）：strict 报尾首字节，宽松 FFFD。
         match prof {
-            EncProfile::Strict => {
-                return Err((
-                    ConvError::Byte {
-                        index: i,
-                        byte: bytes[i],
-                    },
-                    out,
-                ))
-            }
+            EncProfile::Strict => return Err((ConvError::byte(i, bytes[i]), out)),
             _ => out.push('\u{FFFD}'),
         }
     }
@@ -1258,7 +982,7 @@ fn decode_ascii_prof(bytes: &[u8], prof: EncProfile) -> Result<String, (ConvErro
             let mut out = String::with_capacity(bytes.len());
             for (i, &b) in bytes.iter().enumerate() {
                 if b > 0x7F {
-                    return Err((ConvError::Byte { index: i, byte: b }, out));
+                    return Err((ConvError::byte(i, b), out));
                 }
                 out.push(b as char);
             }
@@ -1280,21 +1004,23 @@ pub fn decode_prof(
     enc: &str,
     prof: EncProfile,
 ) -> Result<String, (ConvError, String)> {
-    match enc {
-        "utf-8" => decode_utf8_prof(bytes, prof),
-        "cesu-8" => decode_cesu8_prof(bytes, prof),
-        "ascii" => decode_ascii_prof(bytes, prof),
-        "iso8859-1" | "identity" | "binary" => Ok(bytes.iter().map(|&b| b as char).collect()),
-        "unicode" | "utf-16" | "utf-16le" => decode_utf16_prof(bytes, false, prof),
-        "utf-16be" => decode_utf16_prof(bytes, true, prof),
-        "ucs-2" | "ucs-2le" => decode_ucs2_prof(bytes, false, prof),
-        "ucs-2be" => decode_ucs2_prof(bytes, true, prof),
-        "utf-32" | "utf-32le" => decode_utf32_prof(bytes, false, prof),
-        "utf-32be" => decode_utf32_prof(bytes, true, prof),
-        _ => {
-            // 表/转义编码：轮廓面 = TableToUtfProc/EscapeToUtfProc 移植
-            //（N2/encoding 2026-12-14）；无表（iconv 兜底域）回落既有
-            // 宽松面。
+    match family(enc) {
+        Family::Utf8 => decode_utf8_prof(bytes, prof),
+        Family::Cesu8 => decode_cesu8_prof(bytes, prof),
+        Family::Ascii => decode_ascii_prof(bytes, prof),
+        Family::Latin1 | Family::Identity | Family::Binary => {
+            Ok(bytes.iter().map(|&b| b as char).collect())
+        }
+        Family::Utf16 { be, ucs2 } => {
+            if ucs2 {
+                decode_ucs2_prof(bytes, be, prof)
+            } else {
+                decode_utf16_prof(bytes, be, prof)
+            }
+        }
+        Family::Utf32(be) => decode_utf32_prof(bytes, be, prof),
+        Family::Other => {
+            // 表/转义编码：轮廓面 = TableToUtfProc/EscapeToUtfProc 移植；无表回落宽松面。
             #[cfg(feature = "std")]
             if let Some(codec) = table::load(enc) {
                 return codec.decode_prof(bytes, prof);
@@ -1313,161 +1039,111 @@ pub fn encode_prof(
     enc: &str,
     prof: EncProfile,
 ) -> Result<Vec<u8>, (ConvError, Vec<u8>)> {
-    // cesu-8：三轮廓同（代理合法编码，桥映射出 3 字节形——既有单源）。
-    if enc == "cesu-8" {
-        return Ok(encode_cesu8(text));
-    }
-    if enc == "utf-8" || enc == "identity" {
-        let mut out = Vec::with_capacity(text.len() + 4);
-        for (idx, c) in text.chars().enumerate() {
-            match rtcl_unicode::surrogate_from_internal(c) {
-                Some(surrogate) => match prof {
-                    // strict = 既有桥判废（oracle eStrict 钉形）；replace
-                    // = U+FFFD 字节；tcl8 = 3 字节字面形（eTcl8 = eda4bd）。
-                    EncProfile::Strict => {
-                        return Err((
-                            ConvError::Char {
-                                index: idx,
-                                ch: surrogate,
-                            },
-                            out,
-                        ))
+    let fam = family(enc);
+    match fam {
+        Family::Cesu8 => Ok(encode_cesu8(text)),
+        Family::Utf8 | Family::Identity => {
+            let mut out = Vec::with_capacity(text.len() + 4);
+            for (idx, c) in text.chars().enumerate() {
+                match rtcl_unicode::surrogate_from_internal(c) {
+                    Some(surrogate) => match prof {
+                        EncProfile::Strict => return Err((ConvError::char(idx, surrogate), out)),
+                        EncProfile::Replace => out.extend_from_slice("\u{FFFD}".as_bytes()),
+                        _ => push_surrogate_form(&mut out, surrogate),
+                    },
+                    None => {
+                        let cp = rtcl_unicode::internal_to_external_cp(c);
+                        let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     }
-                    EncProfile::Replace => out.extend_from_slice("\u{FFFD}".as_bytes()),
-                    _ => push_surrogate_form(&mut out, surrogate),
-                },
-                None => {
-                    let cp = rtcl_unicode::internal_to_external_cp(c);
-                    let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                 }
             }
+            Ok(out)
         }
-        return Ok(out);
-    }
-    if enc == "ascii" || enc == "iso8859-1" {
-        let max = if enc == "ascii" { 0x7Fu32 } else { 0xFF };
-        let mut out = Vec::with_capacity(text.len());
-        for (idx, c) in text.chars().enumerate() {
-            let u = orig_cp(c);
-            if u > max {
-                match prof {
-                    // strict = 既有判废律（oracle ascSt/isoSt 钉形）；
-                    // replace/tcl8 = '?' 兜底字节（ascT8/isoT8 = 3f）。
-                    EncProfile::Strict => return Err((ConvError::Char { index: idx, ch: u }, out)),
-                    _ => out.push(b'?'),
+        Family::Ascii | Family::Latin1 => {
+            let max = if fam == Family::Ascii { 0x7Fu32 } else { 0xFF };
+            let mut out = Vec::with_capacity(text.len());
+            for (idx, c) in text.chars().enumerate() {
+                let u = orig_cp(c);
+                if u > max {
+                    if prof == EncProfile::Strict {
+                        return Err((ConvError::char(idx, u), out));
+                    }
+                    out.push(b'?');
+                } else {
+                    out.push(u as u8);
                 }
-            } else {
-                out.push(u as u8);
             }
+            Ok(out)
         }
-        return Ok(out);
-    }
-    if enc == "binary" {
-        return Ok(text.chars().map(|c| (orig_cp(c) & 0xFF) as u8).collect());
-    }
-    let is16 = |enc: &str| {
-        enc == "unicode"
-            || enc == "utf-16"
-            || enc == "utf-16le"
-            || enc == "utf-16be"
-            || enc == "ucs-2"
-            || enc == "ucs-2le"
-            || enc == "ucs-2be"
-    };
-    if is16(enc) {
-        let be = enc == "utf-16be" || enc == "ucs-2be";
-        let ucs2 = enc == "ucs-2" || enc == "ucs-2le" || enc == "ucs-2be";
-        let mut out = Vec::with_capacity(text.len() * 2 + 4);
-        for (idx, c) in text.chars().enumerate() {
-            let u = orig_cp(c);
-            if (0xD800..0xE000).contains(&u) {
-                match prof {
-                    // 孤立代理：strict 判废（既有律）；tcl8 出半单元
-                    // （u16encT8 = 3dd9 钉形）；replace 出 FFFD 单元。
-                    EncProfile::Strict => return Err((ConvError::Char { index: idx, ch: u }, out)),
-                    EncProfile::Replace => push16(&mut out, 0xFFFD, be),
-                    _ => push16(&mut out, u, be),
-                }
-            } else if u >= 0x10000 {
-                let v = u - 0x10000;
-                if ucs2 {
-                    // ucs-2 仅 BMP：>U+FFFF 三轮廓均报（strict 既有律）
-                    // 或 FFFD 单元（replace/tcl8——oracle ucs-2 astral =
-                    // fdff 钉形）。
+        Family::Binary => Ok(text.chars().map(|c| (orig_cp(c) & 0xFF) as u8).collect()),
+        Family::Utf16 { be, ucs2 } => {
+            let mut out = Vec::with_capacity(text.len() * 2 + 4);
+            for (idx, c) in text.chars().enumerate() {
+                let u = orig_cp(c);
+                if (0xD800..0xE000).contains(&u) {
                     match prof {
-                        EncProfile::Strict => {
-                            return Err((ConvError::Char { index: idx, ch: u }, out))
+                        EncProfile::Strict => return Err((ConvError::char(idx, u), out)),
+                        EncProfile::Replace => push16(&mut out, 0xFFFD, be),
+                        _ => push16(&mut out, u, be),
+                    }
+                } else if u >= 0x10000 {
+                    if ucs2 {
+                        if prof == EncProfile::Strict {
+                            return Err((ConvError::char(idx, u), out));
                         }
-                        _ => push16(&mut out, 0xFFFD, be),
+                        push16(&mut out, 0xFFFD, be);
+                    } else {
+                        let v = u - 0x10000;
+                        push16(&mut out, 0xD800 + (v >> 10), be);
+                        push16(&mut out, 0xDC00 + (v & 0x3FF), be);
                     }
                 } else {
-                    push16(&mut out, 0xD800 + (v >> 10), be);
-                    push16(&mut out, 0xDC00 + (v & 0x3FF), be);
+                    push16(&mut out, u, be);
                 }
-            } else {
-                push16(&mut out, u, be);
             }
+            Ok(out)
         }
-        return Ok(out);
-    }
-    if enc.starts_with("utf-32") {
-        let be = enc == "utf-32be";
-        let mut out = Vec::with_capacity(text.len() * 4 + 4);
-        for (idx, c) in text.chars().enumerate() {
-            let u = orig_cp(c);
-            let w = if (0xD800..0xE000).contains(&u) {
-                match prof {
-                    EncProfile::Strict => return Err((ConvError::Char { index: idx, ch: u }, out)),
-                    // tcl8 出原值全单元（3dd90000）；replace 出 FFFD。
-                    EncProfile::Replace => 0xFFFD,
-                    _ => u,
+        Family::Utf32(be) => {
+            let mut out = Vec::with_capacity(text.len() * 4 + 4);
+            for (idx, c) in text.chars().enumerate() {
+                let u = orig_cp(c);
+                let w = if (0xD800..0xE000).contains(&u) {
+                    match prof {
+                        EncProfile::Strict => return Err((ConvError::char(idx, u), out)),
+                        EncProfile::Replace => 0xFFFD,
+                        _ => u,
+                    }
+                } else {
+                    u
+                };
+                out.extend_from_slice(&u32_bytes(w, be));
+            }
+            Ok(out)
+        }
+        Family::Other => {
+            // 表/转义编码轮廓；无表（iconv 兜底域）保持桥判废 + lenient 兜底。
+            #[cfg(feature = "std")]
+            if let Some(codec) = table::load(enc) {
+                return codec.encode_prof(text, prof);
+            }
+            if prof == EncProfile::Strict {
+                for (idx, c) in text.chars().enumerate() {
+                    if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
+                        let boundary = text
+                            .char_indices()
+                            .nth(idx)
+                            .map(|(bi, _)| bi)
+                            .unwrap_or(text.len());
+                        let partial = encode(&text[..boundary], enc);
+                        return Err((ConvError::char(idx, surrogate), partial));
+                    }
                 }
-            } else {
-                u
-            };
-            let b = [
-                (w >> 24) as u8,
-                ((w >> 16) & 0xFF) as u8,
-                ((w >> 8) & 0xFF) as u8,
-                (w & 0xFF) as u8,
-            ];
-            if be {
-                out.extend_from_slice(&b);
-            } else {
-                out.extend_from_slice(&[b[3], b[2], b[1], b[0]]);
             }
-        }
-        return Ok(out);
-    }
-    // 表/转义编码：轮廓面 = TableFromUtfProc/EscapeFromUtfProc 移植
-    //（N2/encoding 2026-12-14——strict 表 miss Err、replace/tcl8 fallback
-    // word）。无表（iconv 兜底域）保持既有桥判废 + lenient 兜底。
-    #[cfg(feature = "std")]
-    if let Some(codec) = table::load(enc) {
-        return codec.encode_prof(text, prof);
-    }
-    if prof == EncProfile::Strict {
-        for (idx, c) in text.chars().enumerate() {
-            if let Some(surrogate) = rtcl_unicode::surrogate_from_internal(c) {
-                let boundary = text
-                    .char_indices()
-                    .nth(idx)
-                    .map(|(bi, _)| bi)
-                    .unwrap_or(text.len());
-                let partial = encode(&text[..boundary], enc);
-                return Err((
-                    ConvError::Char {
-                        index: idx,
-                        ch: surrogate,
-                    },
-                    partial,
-                ));
-            }
+            Ok(encode(text, enc))
         }
     }
-    Ok(encode(text, enc))
 }
 
 // ── Tcl .enc 表后端（S/D/M/E）───────────────────────────────────────
@@ -1503,33 +1179,9 @@ mod table {
             let mut out = String::with_capacity(bytes.len());
             let mut i = 0usize;
             while i < bytes.len() {
-                let b = bytes[i] as usize;
-                if self.prefix[b] {
-                    if i + 1 >= bytes.len() {
-                        out.push(b as u8 as char);
-                        i += 1;
-                        continue;
-                    }
-                    let ch = self.to[b]
-                        .as_ref()
-                        .map(|p| p[bytes[i + 1] as usize])
-                        .unwrap_or(0);
-                    if ch == 0 && b != 0 {
-                        out.push(b as u8 as char);
-                        i += 1;
-                    } else {
-                        out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
-                        i += 2;
-                    }
-                } else {
-                    let ch = self.page0(b);
-                    if ch == 0 && b != 0 {
-                        out.push(b as u8 as char);
-                    } else {
-                        out.push(char::from_u32(ch as u32).unwrap_or('\u{FFFD}'));
-                    }
-                    i += 1;
-                }
+                let (ch, n) = self.decode_unit(&bytes[i..], true).unwrap();
+                out.push(ch);
+                i += n;
             }
             out
         }
@@ -1538,35 +1190,40 @@ mod table {
             self.to[0].as_ref().map(|p| p[b]).unwrap_or(0)
         }
 
-        /// 增量解码一步（通道用）；None = 需要更多字节。
-        pub fn decode_step(&self, bytes: &[u8]) -> Option<(String, usize)> {
-            if bytes.is_empty() {
-                return None;
-            }
-            let b = bytes[0] as usize;
+        fn pair(&self, b: usize, lo: u8) -> u16 {
+            self.to[b].as_ref().map(|p| p[lo as usize]).unwrap_or(0)
+        }
+
+        fn decode_unit(&self, bytes: &[u8], truncated: bool) -> Option<(char, usize)> {
+            let b = *bytes.first()? as usize;
             if self.prefix[b] {
                 if bytes.len() < 2 {
-                    return None;
+                    return if truncated {
+                        Some((b as u8 as char, 1))
+                    } else {
+                        None
+                    };
                 }
-                let ch = self.to[b]
-                    .as_ref()
-                    .map(|p| p[bytes[1] as usize])
-                    .unwrap_or(0);
+                let ch = self.pair(b, bytes[1]);
                 if ch == 0 && b != 0 {
-                    Some(((b as u8 as char).to_string(), 1))
+                    Some((b as u8 as char, 1))
                 } else {
-                    let c = char::from_u32(ch as u32).unwrap_or('\u{FFFD}');
-                    Some((c.to_string(), 2))
+                    Some((char::from_u32(ch as u32).unwrap_or('\u{FFFD}'), 2))
                 }
             } else {
                 let ch = self.page0(b);
                 if ch == 0 && b != 0 {
-                    Some(((b as u8 as char).to_string(), 1))
+                    Some((b as u8 as char, 1))
                 } else {
-                    let c = char::from_u32(ch as u32).unwrap_or('\u{FFFD}');
-                    Some((c.to_string(), 1))
+                    Some((char::from_u32(ch as u32).unwrap_or('\u{FFFD}'), 1))
                 }
             }
+        }
+
+        /// 增量解码一步（通道用）；None = 需要更多字节。
+        pub fn decode_step(&self, bytes: &[u8]) -> Option<(String, usize)> {
+            self.decode_unit(bytes, false)
+                .map(|(c, n)| (c.to_string(), n))
         }
 
         /// 严格判废（tclEncoding.c CONVERT_SYNTAX 律）：返回首个非法
@@ -1581,11 +1238,7 @@ mod table {
                     if i + 1 >= bytes.len() {
                         return None;
                     }
-                    let ch = self.to[b]
-                        .as_ref()
-                        .map(|p| p[bytes[i + 1] as usize])
-                        .unwrap_or(0);
-                    if ch == 0 && b != 0 {
+                    if self.pair(b, bytes[i + 1]) == 0 && b != 0 {
                         return Some(i);
                     }
                     i += 2;
@@ -1606,34 +1259,37 @@ mod table {
             text.char_indices()
                 .find(|(_, c)| {
                     let u = *c as u32;
-                    let hit = if u <= 0xFFFF {
-                        self.from.get(&(u as u16)).copied().unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    hit == 0 && u != 0
+                    self.from_word(u) == 0 && u != 0
                 })
                 .map(|(i, _)| i)
+        }
+
+        fn from_word(&self, u: u32) -> u16 {
+            if u <= 0xFFFF {
+                self.from.get(&(u as u16)).copied().unwrap_or(0)
+            } else {
+                0
+            }
+        }
+
+        fn push_word(&self, out: &mut Vec<u8>, word: u16) {
+            if self.prefix[(word >> 8) as usize] {
+                out.push((word >> 8) as u8);
+                out.push(word as u8);
+            } else {
+                out.push(word as u8);
+            }
         }
 
         pub fn encode(&self, text: &str) -> Vec<u8> {
             let mut out = Vec::with_capacity(text.len());
             for c in text.chars() {
                 let u = c as u32;
-                let mut word = if u <= 0xFFFF {
-                    self.from.get(&(u as u16)).copied().unwrap_or(0)
-                } else {
-                    0
-                };
+                let mut word = self.from_word(u);
                 if word == 0 && u != 0 {
                     word = self.fallback;
                 }
-                if self.prefix[(word >> 8) as usize] {
-                    out.push((word >> 8) as u8);
-                    out.push(word as u8);
-                } else {
-                    out.push(word as u8);
-                }
+                self.push_word(&mut out, word);
             }
             out
         }
@@ -1657,15 +1313,7 @@ mod table {
                     if i + 1 >= bytes.len() {
                         // 截断首字节（整串转换 = END 语境）。
                         match prof {
-                            EncProfile::Strict => {
-                                return Err((
-                                    ConvError::Byte {
-                                        index: i,
-                                        byte: bytes[i],
-                                    },
-                                    out,
-                                ))
-                            }
+                            EncProfile::Strict => return Err((ConvError::byte(i, bytes[i]), out)),
                             EncProfile::Replace => out.push('\u{FFFD}'),
                             // 首字节截断：不落 cp1252（[1355b9a874]）。
                             _ => out.push(bytes[i] as char),
@@ -1673,10 +1321,7 @@ mod table {
                         i += 1;
                         continue;
                     }
-                    let ch = self.to[b]
-                        .as_ref()
-                        .map(|p| p[bytes[i + 1] as usize])
-                        .unwrap_or(0);
+                    let ch = self.pair(b, bytes[i + 1]);
                     // C 律：++src 消费尾字节后停住——strict 错误位 = **尾字
                     // 节位**（jis0208 7879 → index 1 '\x79' 钉形）；replace/
                     // tcl8 = FFFD/尾字节字符 + 回退尾字节单字节重处理
@@ -1685,13 +1330,7 @@ mod table {
                     if ch == 0 && b != 0 {
                         match prof {
                             EncProfile::Strict => {
-                                return Err((
-                                    ConvError::Byte {
-                                        index: i + 1,
-                                        byte: bytes[i + 1],
-                                    },
-                                    out,
-                                ))
+                                return Err((ConvError::byte(i + 1, bytes[i + 1]), out))
                             }
                             EncProfile::Replace => {
                                 out.push('\u{FFFD}');
@@ -1715,13 +1354,7 @@ mod table {
                         // 无效单字节（src 未消费——错误位 = 自身位）。
                         match prof {
                             EncProfile::Strict => {
-                                return Err((
-                                    ConvError::Byte {
-                                        index: i - 1,
-                                        byte: bytes[i - 1],
-                                    },
-                                    out,
-                                ))
+                                return Err((ConvError::byte(i - 1, bytes[i - 1]), out))
                             }
                             EncProfile::Replace => out.push('\u{FFFD}'),
                             _ => out.push(tcl8_byte_char(bytes[i - 1])),
@@ -1746,34 +1379,26 @@ mod table {
             let mut out = Vec::with_capacity(text.len());
             for (char_ordinal, c) in text.chars().enumerate() {
                 let u0 = rtcl_unicode::internal_to_external_cp(c);
-                let word = if u0 <= 0xFFFF && u0 != 0 {
-                    self.from.get(&(u0 as u16)).copied().unwrap_or(0)
-                } else {
-                    0
-                };
+                let word = if u0 == 0 { 0 } else { self.from_word(u0) };
                 let word = if word == 0 && u0 != 0 {
                     if prof == EncProfile::Strict {
-                        return Err((
-                            ConvError::Char {
-                                index: char_ordinal,
-                                ch: u0,
-                            },
-                            out,
-                        ));
+                        return Err((ConvError::char(char_ordinal, u0), out));
                     }
                     self.fallback
                 } else {
                     word
                 };
-                if self.prefix[(word >> 8) as usize] {
-                    out.push((word >> 8) as u8);
-                    out.push(word as u8);
-                } else {
-                    out.push(word as u8);
-                }
+                self.push_word(&mut out, word);
             }
             Ok(out)
         }
+    }
+
+    enum EscapeHit {
+        Init,
+        Fin,
+        Sub(usize, usize),
+        Unknown { partial: bool, longest: usize },
     }
 
     /// 转义序列编码（iso2022 / iso2022-jp / iso2022-kr）。
@@ -1786,70 +1411,35 @@ mod table {
     }
 
     impl EscapeEncoding {
-        /// 解码整串：转义序列切换子表；未知转义 → U+FFFD；子表查不到
-        /// 的字节对 → NUL（Tcl EscapeToUtfProc 不回落字节值）。
-        pub fn decode(&self, bytes: &[u8]) -> String {
-            let mut out = String::with_capacity(bytes.len());
-            let mut i = 0usize;
-            let mut state = 0usize;
-            while i < bytes.len() {
-                let b = bytes[i] as usize;
-                if self.prefix[b] {
-                    let cur = &bytes[i..];
-                    if !self.init.is_empty() && cur.starts_with(&self.init) {
-                        i += self.init.len();
-                        continue;
-                    }
-                    if !self.fin.is_empty() && cur.starts_with(&self.fin) {
-                        i += self.fin.len();
-                        continue;
-                    }
-                    let mut matched = false;
-                    let mut partial = false;
-                    let mut longest = self.init.len().max(self.fin.len());
-                    for (si, (seq, _)) in self.subs.iter().enumerate() {
-                        longest = longest.max(seq.len());
-                        if cur.starts_with(seq) {
-                            state = si;
-                            i += seq.len();
-                            matched = true;
-                            break;
-                        }
-                        if seq.starts_with(cur) {
-                            partial = true;
-                        }
-                    }
-                    if matched {
-                        continue;
-                    }
-                    out.push('\u{FFFD}');
-                    if partial {
-                        i = bytes.len();
-                    } else {
-                        i += longest.min(cur.len()).max(1);
-                    }
-                    continue;
+        fn char_of(ch: u16) -> char {
+            char::from_u32(ch as u32).unwrap_or('\0')
+        }
+
+        fn hit(&self, cur: &[u8]) -> EscapeHit {
+            if !self.init.is_empty() && cur.starts_with(&self.init) {
+                return EscapeHit::Init;
+            }
+            if !self.fin.is_empty() && cur.starts_with(&self.fin) {
+                return EscapeHit::Fin;
+            }
+            let mut partial = false;
+            let mut longest = self.init.len().max(self.fin.len());
+            for (si, (seq, _)) in self.subs.iter().enumerate() {
+                longest = longest.max(seq.len());
+                if cur.starts_with(seq) {
+                    return EscapeHit::Sub(si, seq.len());
                 }
-                let table = &self.subs[state].1;
-                if table.prefix[b] {
-                    if i + 1 >= bytes.len() {
-                        out.push('\u{FFFD}');
-                        i = bytes.len();
-                        continue;
-                    }
-                    let ch = table.to[b]
-                        .as_ref()
-                        .map(|p| p[bytes[i + 1] as usize])
-                        .unwrap_or(0);
-                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
-                    i += 2;
-                } else {
-                    let ch = table.page0(b);
-                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
-                    i += 1;
+                if seq.starts_with(cur) {
+                    partial = true;
                 }
             }
-            out
+            EscapeHit::Unknown { partial, longest }
+        }
+
+        /// 解码整串（非 strict 面委托 decode_prof Replace：未知/截断 → FFFD）。
+        pub fn decode(&self, bytes: &[u8]) -> String {
+            self.decode_prof(bytes, EncProfile::Replace)
+                .unwrap_or_default()
         }
 
         /// 编码整串：先试当前子表，未收录则按表序找候选并插入其
@@ -1887,13 +1477,7 @@ mod table {
                         out.extend_from_slice(&self.subs[state].0);
                     }
                 }
-                let tab = &self.subs[state].1;
-                if tab.prefix[(word >> 8) as usize] {
-                    out.push((word >> 8) as u8);
-                    out.push(word as u8);
-                } else {
-                    out.push(word as u8);
-                }
+                self.subs[state].1.push_word(&mut out, word);
             }
             // END：非默认子表时先切回 subTables[0] 的转义序列，
             // 再写 final（iso2022-jp 的 ESC(B / iso2022-kr 的 SI）。
@@ -1927,36 +1511,25 @@ mod table {
                         return None;
                     }
                 }
-                let mut longest = self.init.len().max(self.fin.len());
-                let mut partial = false;
-                for (si, (seq, _)) in self.subs.iter().enumerate() {
-                    longest = longest.max(seq.len());
-                    if bytes.starts_with(seq) {
+                return match self.hit(bytes) {
+                    EscapeHit::Sub(si, len) => {
                         *state = si as u32;
-                        return Some((String::new(), seq.len()));
+                        Some((String::new(), len))
                     }
-                    if seq.starts_with(bytes) {
-                        partial = true;
+                    EscapeHit::Unknown { partial, longest } if !partial => {
+                        Some(("\u{FFFD}".to_string(), longest.min(bytes.len()).max(1)))
                     }
-                }
-                if partial {
-                    return None;
-                }
-                return Some(("\u{FFFD}".to_string(), longest.min(bytes.len()).max(1)));
+                    _ => None,
+                };
             }
             let table = &self.subs[*state as usize].1;
             if table.prefix[b] {
                 if bytes.len() < 2 {
                     return None;
                 }
-                let ch = table.to[b]
-                    .as_ref()
-                    .map(|p| p[bytes[1] as usize])
-                    .unwrap_or(0);
-                Some((char::from_u32(ch as u32).unwrap_or('\0').to_string(), 2))
+                Some((Self::char_of(table.pair(b, bytes[1])).to_string(), 2))
             } else {
-                let ch = table.page0(b);
-                Some((char::from_u32(ch as u32).unwrap_or('\0').to_string(), 1))
+                Some((Self::char_of(table.page0(b)).to_string(), 1))
             }
         }
 
@@ -1977,86 +1550,48 @@ mod table {
                 let b = bytes[i] as usize;
                 if self.prefix[b] {
                     let cur = &bytes[i..];
-                    if !self.init.is_empty() && cur.starts_with(&self.init) {
-                        i += self.init.len();
-                        continue;
-                    }
-                    if !self.fin.is_empty() && cur.starts_with(&self.fin) {
-                        i += self.fin.len();
-                        continue;
-                    }
-                    let mut matched = false;
-                    let mut partial = false;
-                    let mut longest = self.init.len().max(self.fin.len());
-                    for (si, (seq, _)) in self.subs.iter().enumerate() {
-                        longest = longest.max(seq.len());
-                        if cur.starts_with(seq) {
+                    match self.hit(cur) {
+                        EscapeHit::Init => {
+                            i += self.init.len();
+                            continue;
+                        }
+                        EscapeHit::Fin => {
+                            i += self.fin.len();
+                            continue;
+                        }
+                        EscapeHit::Sub(si, len) => {
                             state = si;
-                            i += seq.len();
-                            matched = true;
-                            break;
+                            i += len;
+                            continue;
                         }
-                        if seq.starts_with(cur) {
-                            partial = true;
-                        }
-                    }
-                    if matched {
-                        continue;
-                    }
-                    // 未知/拆散转义（整串转换 = END 语境）：strict 报转义
-                    // 首位；lenient = FFFD + 跳 longest（C 4852-4857）；
-                    // 拆散形（有候选序列前缀）= 消费到串尾（C END 支同
-                    // FFFD，src = srcEnd）。
-                    match prof {
-                        EncProfile::Strict => {
-                            return Err((
-                                ConvError::Byte {
-                                    index: i,
-                                    byte: bytes[i],
-                                },
-                                out,
-                            ))
-                        }
-                        _ => {
-                            out.push('\u{FFFD}');
-                            if partial {
-                                i = bytes.len();
-                            } else {
-                                i += longest.min(cur.len()).max(1);
+                        EscapeHit::Unknown { partial, longest } => match prof {
+                            EncProfile::Strict => return Err((ConvError::byte(i, bytes[i]), out)),
+                            _ => {
+                                out.push('\u{FFFD}');
+                                i = if partial {
+                                    bytes.len()
+                                } else {
+                                    i + longest.min(cur.len()).max(1)
+                                };
                             }
-                        }
+                        },
                     }
                     continue;
                 }
                 let table = &self.subs[state].1;
                 if table.prefix[b] {
                     if i + 1 >= bytes.len() {
-                        // 截断子表对（C 4876-4882 + 4896-4917）：strict 报
-                        // 首字节位；lenient = FFFD（replace/tcl8 同）。
                         match prof {
-                            EncProfile::Strict => {
-                                return Err((
-                                    ConvError::Byte {
-                                        index: i,
-                                        byte: bytes[i],
-                                    },
-                                    out,
-                                ))
-                            }
+                            EncProfile::Strict => return Err((ConvError::byte(i, bytes[i]), out)),
                             _ => out.push('\u{FFFD}'),
                         }
                         i = bytes.len();
                         continue;
                     }
-                    let ch = table.to[b]
-                        .as_ref()
-                        .map(|p| p[bytes[i + 1] as usize])
-                        .unwrap_or(0);
-                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
+                    out.push(Self::char_of(table.pair(b, bytes[i + 1])));
                     i += 2;
                 } else {
-                    let ch = table.page0(b);
-                    out.push(char::from_u32(ch as u32).unwrap_or('\0'));
+                    out.push(Self::char_of(table.page0(b)));
                     i += 1;
                 }
             }
@@ -2094,13 +1629,7 @@ mod table {
                         if !self.subs[0].0.is_empty() && partial.ends_with(&self.subs[0].0) {
                             partial.truncate(partial.len() - self.subs[0].0.len());
                         }
-                        return Err((
-                            ConvError::Char {
-                                index: char_ordinal,
-                                ch: u0,
-                            },
-                            partial,
-                        ));
+                        return Err((ConvError::char(char_ordinal, u0), partial));
                     }
                 }
             }
@@ -2220,54 +1749,47 @@ mod table {
             .find(|l| !l.is_empty() && !l.starts_with('#'))
     }
 
-    /// 取（并缓存）某编码的 codec；文件不存在/解析失败 → None。
-    pub fn load(name: &str) -> Option<Arc<Codec>> {
-        if let Ok(c) = cache().lock() {
+    fn cached<T>(
+        cache: &Mutex<HashMap<String, Option<Arc<T>>>>,
+        name: &str,
+        build: impl FnOnce() -> Option<T>,
+    ) -> Option<Arc<T>> {
+        if let Ok(c) = cache.lock() {
             if let Some(e) = c.get(name) {
                 return e.clone();
             }
         }
-        let codec = (|| -> Option<Codec> {
+        let val = build().map(Arc::new);
+        const ENCODING_CACHE_MAX: usize = 256;
+        if let Ok(mut c) = cache.lock() {
+            if c.len() >= ENCODING_CACHE_MAX {
+                c.clear();
+            }
+            c.insert(name.to_string(), val.clone());
+        }
+        val
+    }
+
+    /// 取（并缓存）某编码的 codec；文件不存在/解析失败 → None。
+    pub fn load(name: &str) -> Option<Arc<Codec>> {
+        cached(cache(), name, || {
             let data = read_enc(name)?;
             match file_type(&data)? {
                 "S" | "D" | "M" => Some(Codec::Table(parse_table(&data)?)),
                 "E" => Some(Codec::Escape(parse_escape(&data)?)),
                 _ => None,
             }
-        })()
-        .map(Arc::new);
-        const ENCODING_CACHE_MAX: usize = 256;
-        if let Ok(mut c) = cache().lock() {
-            if c.len() >= ENCODING_CACHE_MAX {
-                c.clear();
-            }
-            c.insert(name.to_string(), codec.clone());
-        }
-        codec
+        })
     }
 
     fn load_table(name: &str) -> Option<Arc<TableEncoding>> {
-        if let Ok(c) = table_cache().lock() {
-            if let Some(e) = c.get(name) {
-                return e.clone();
-            }
-        }
-        let t = (|| -> Option<TableEncoding> {
+        cached(table_cache(), name, || {
             let data = read_enc(name)?;
             match file_type(&data)? {
                 "S" | "D" | "M" => parse_table(&data),
                 _ => None,
             }
-        })()
-        .map(Arc::new);
-        const ENCODING_CACHE_MAX: usize = 256;
-        if let Ok(mut c) = table_cache().lock() {
-            if c.len() >= ENCODING_CACHE_MAX {
-                c.clear();
-            }
-            c.insert(name.to_string(), t.clone());
-        }
-        t
+        })
     }
 
     fn hex4(s: &str) -> Option<u16> {
@@ -2275,42 +1797,26 @@ mod table {
     }
 
     fn parse_table(data: &str) -> Option<TableEncoding> {
-        let mut lines = data.lines();
-        let typ = loop {
-            let l = lines.next()?.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            break l.to_string();
-        };
-        if typ != "S" && typ != "D" && typ != "M" {
+        let mut lines = data.lines().map(str::trim);
+        let typ = lines.find(|l| !l.is_empty() && !l.starts_with('#'))?;
+        if !matches!(typ, "S" | "D" | "M") {
             return None;
         }
-        let header = loop {
-            let l = lines.next()?.trim();
-            if l.is_empty() {
-                continue;
-            }
-            break l.to_string();
-        };
-        let h: Vec<&str> = header.split_whitespace().collect();
+        let h: Vec<&str> = lines.find(|l| !l.is_empty())?.split_whitespace().collect();
         if h.len() < 3 {
             return None;
         }
         let fallback = hex4(h[0])?;
         let symbol = h[1].parse::<i64>().ok()? != 0;
         let num_pages = h[2].parse::<i64>().ok()?.clamp(0, 256) as usize;
-
-        let rest: Vec<&str> = lines.map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-        let mut idx = 0usize;
+        let rest: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+        let mut it = rest.iter().copied();
         let mut to: Vec<Option<Box<[u16; 256]>>> = vec![None; 256];
         for _ in 0..num_pages {
-            let hi = u8::from_str_radix(*rest.get(idx)?, 16).ok()? as usize;
-            idx += 1;
+            let hi = u8::from_str_radix(it.next()?, 16).ok()? as usize;
             let mut page = Box::new([0u16; 256]);
             for g in 0..16 {
-                let tok = *rest.get(idx)?;
-                idx += 1;
+                let tok = it.next()?;
                 if tok.len() != 64 {
                     return None;
                 }
@@ -2320,22 +1826,17 @@ mod table {
             }
             to[hi] = Some(page);
         }
-
-        let mut prefix = [false; 256];
-        if typ == "D" {
-            prefix = [true; 256];
-        } else {
-            for hi in 1..256usize {
-                prefix[hi] = to[hi].is_some();
+        let mut prefix = [typ == "D"; 256];
+        if typ != "D" {
+            for (hi, page) in to.iter().enumerate().skip(1) {
+                prefix[hi] = page.is_some();
             }
         }
-
         // 反查表（Unicode → word）；后面的页覆盖前面的同码点（tclsh 同）。
         let mut from: HashMap<u16, u16> = HashMap::default();
-        for hi in 0..256usize {
-            if let Some(page) = to[hi].as_ref() {
-                for lo in 0..256usize {
-                    let ch = page[lo];
+        for (hi, page) in to.iter().enumerate() {
+            if let Some(p) = page {
+                for (lo, &ch) in p.iter().enumerate() {
                     if ch != 0 {
                         from.insert(ch, ((hi as u16) << 8) | lo as u16);
                     }
@@ -2346,31 +1847,25 @@ mod table {
             from.entry(0x5C).or_insert(0x5C);
         }
         if symbol {
-            if let Some(page) = to[0].as_ref() {
-                for lo in 0..256usize {
-                    if page[lo] != 0 {
+            if let Some(p) = &to[0] {
+                for (lo, &ch) in p.iter().enumerate() {
+                    if ch != 0 {
                         from.insert(lo as u16, lo as u16);
                     }
                 }
             }
         }
-
         // 可选 R 反查段：行首 4 hex 为目标 word，随后 4 hex 为源码点。
-        if rest.get(idx).map(|s| *s == "R").unwrap_or(false) {
-            idx += 1;
-            while let Some(line) = rest.get(idx) {
-                idx += 1;
-                let toks: Vec<&str> = line.split_whitespace().collect();
-                if toks.len() < 2 {
-                    continue;
-                }
-                let Some(to_word) = hex4(toks[0]) else {
+        if it.next() == Some("R") {
+            for line in it {
+                let mut toks = line.split_whitespace();
+                let Some(to_word) = toks.next().and_then(hex4) else {
                     continue;
                 };
                 if to_word == 0 {
                     continue;
                 }
-                for t in &toks[1..] {
+                for t in toks {
                     if let Some(from_ch) = hex4(t) {
                         if from_ch != 0 {
                             from.insert(from_ch, to_word);
@@ -2379,7 +1874,6 @@ mod table {
                 }
             }
         }
-
         Some(TableEncoding {
             fallback,
             prefix,
@@ -2392,19 +1886,14 @@ mod table {
         let mut init: Vec<u8> = Vec::new();
         let mut fin: Vec<u8> = Vec::new();
         let mut subs_raw: Vec<(Vec<u8>, String)> = Vec::new();
-        let mut first = true;
-        for line in data.lines() {
-            let l = line.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            if first {
-                first = false;
-                if l == "E" {
-                    continue;
-                }
-                return None;
-            }
+        let mut lines = data
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'));
+        if lines.next()? != "E" {
+            return None;
+        }
+        for l in lines {
             let mut it = l.split_whitespace();
             let key = it.next()?;
             let val = it.next()?;
@@ -2420,28 +1909,22 @@ mod table {
                 other => subs_raw.push((seq, other.to_string())),
             }
         }
-        let mut subs = Vec::new();
+        let mut subs = Vec::with_capacity(subs_raw.len());
         for (seq, name) in subs_raw {
-            let tab = load_table(&name)?;
-            subs.push((seq, tab));
+            subs.push((seq, load_table(&name)?));
         }
         if subs.is_empty() {
             return None;
         }
-        // 只有各序列的**首字节**是转义前缀（Tcl LoadEscapeEncoding
-        // 同款——把 init/final 的所有字节都当 prefix 会把 ")" 等普通
-        // 字节误判成转义起点）。
+        // 只有各序列的**首字节**是转义前缀（Tcl LoadEscapeEncoding 同款）。
+        let firsts = init
+            .first()
+            .into_iter()
+            .chain(fin.first())
+            .chain(subs.iter().filter_map(|(seq, _)| seq.first()));
         let mut prefix = [false; 256];
-        if let Some(&b) = init.first() {
+        for &b in firsts {
             prefix[b as usize] = true;
-        }
-        if let Some(&b) = fin.first() {
-            prefix[b as usize] = true;
-        }
-        for (seq, _) in &subs {
-            if let Some(&b) = seq.first() {
-                prefix[b as usize] = true;
-            }
         }
         Some(EscapeEncoding {
             init,
@@ -2454,106 +1937,60 @@ mod table {
     /// Tcl 列表字面量的反斜杠解码（编码文件只用到 \xHH/\uHHHH/\NNN
     /// 与常见控制字符）。
     fn unescape(s: &str) -> Vec<u8> {
-        let chars: Vec<char> = s.chars().collect();
+        fn push_char(out: &mut Vec<u8>, c: char) {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
         let mut out = Vec::new();
-        let mut i = 0usize;
-        while i < chars.len() {
-            if chars[i] != '\\' {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(chars[i].encode_utf8(&mut buf).as_bytes());
-                i += 1;
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                push_char(&mut out, c);
                 continue;
             }
-            i += 1;
-            if i >= chars.len() {
+            let Some(c) = it.next() else {
                 out.push(b'\\');
                 break;
-            }
-            match chars[i] {
-                'x' => {
-                    i += 1;
-                    let mut v = 0u32;
-                    let mut n = 0;
-                    while n < 2 && i < chars.len() {
-                        if let Some(d) = chars[i].to_digit(16) {
-                            v = v * 16 + d;
-                            i += 1;
-                            n += 1;
-                        } else {
+            };
+            match c {
+                'x' | 'u' => {
+                    let max = if c == 'x' { 2 } else { 4 };
+                    let (mut v, mut n) = (0u32, 0);
+                    while n < max {
+                        let Some(d) = it.peek().and_then(|c| c.to_digit(16)) else {
                             break;
-                        }
+                        };
+                        v = v * 16 + d;
+                        it.next();
+                        n += 1;
                     }
-                    out.push(v as u8);
-                }
-                'u' => {
-                    i += 1;
-                    let mut v = 0u32;
-                    let mut n = 0;
-                    while n < 4 && i < chars.len() {
-                        if let Some(d) = chars[i].to_digit(16) {
-                            v = v * 16 + d;
-                            i += 1;
-                            n += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(c) = char::from_u32(v) {
-                        let mut buf = [0u8; 4];
-                        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                    if c == 'x' {
+                        out.push(v as u8);
+                    } else if let Some(ch) = char::from_u32(v) {
+                        push_char(&mut out, ch);
                     }
                 }
                 '0'..='7' => {
-                    let mut v = 0u32;
-                    let mut n = 0;
-                    while n < 3 && i < chars.len() {
-                        if let Some(d) = chars[i].to_digit(8) {
-                            v = v * 8 + d;
-                            i += 1;
-                            n += 1;
-                        } else {
+                    let (mut v, mut n) = (c.to_digit(8).unwrap(), 1);
+                    while n < 3 {
+                        let Some(d) = it.peek().and_then(|c| c.to_digit(8)) else {
                             break;
-                        }
+                        };
+                        v = v * 8 + d;
+                        it.next();
+                        n += 1;
                     }
                     out.push(v as u8);
                 }
-                'n' => {
-                    out.push(b'\n');
-                    i += 1;
-                }
-                'r' => {
-                    out.push(b'\r');
-                    i += 1;
-                }
-                't' => {
-                    out.push(b'\t');
-                    i += 1;
-                }
-                'a' => {
-                    out.push(7);
-                    i += 1;
-                }
-                'b' => {
-                    out.push(8);
-                    i += 1;
-                }
-                'f' => {
-                    out.push(12);
-                    i += 1;
-                }
-                'v' => {
-                    out.push(11);
-                    i += 1;
-                }
-                '\\' => {
-                    out.push(b'\\');
-                    i += 1;
-                }
-                other => {
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
-                    i += 1;
-                }
+                'n' => out.push(b'\n'),
+                'r' => out.push(b'\r'),
+                't' => out.push(b'\t'),
+                'a' => out.push(7),
+                'b' => out.push(8),
+                'f' => out.push(12),
+                'v' => out.push(11),
+                '\\' => out.push(b'\\'),
+                other => push_char(&mut out, other),
             }
         }
         out
@@ -2674,13 +2111,20 @@ fn decode_step_16_32(bytes: &[u8], enc: &str) -> Option<(String, usize)> {
     }
     let consumed = units * size;
     let text = match enc {
-        "utf-32" | "utf-32le" => decode_utf32_any(&bytes[..consumed], false, false),
-        "utf-32be" => decode_utf32_any(&bytes[..consumed], true, false),
-        "ucs-2" | "ucs-2le" => decode_ucs2_any(&bytes[..consumed], false, false),
-        "ucs-2be" => decode_ucs2_any(&bytes[..consumed], true, false),
-        _ => decode_utf16_any(&bytes[..consumed], be, false),
+        "utf-32" | "utf-32le" => {
+            decode_utf32_prof(&bytes[..consumed], false, EncProfile::Replace).unwrap_or_default()
+        }
+        "utf-32be" => {
+            decode_utf32_prof(&bytes[..consumed], true, EncProfile::Replace).unwrap_or_default()
+        }
+        "ucs-2" | "ucs-2le" => {
+            decode_ucs2_impl(&bytes[..consumed], false, EncProfile::Replace, false)
+                .unwrap_or_default()
+        }
+        "ucs-2be" => decode_ucs2_impl(&bytes[..consumed], true, EncProfile::Replace, false)
+            .unwrap_or_default(),
+        _ => decode_utf16_prof(&bytes[..consumed], be, EncProfile::Replace).unwrap_or_default(),
     };
-    let text = text.unwrap_or_default();
     if text.is_empty() {
         None
     } else {
@@ -2737,63 +2181,27 @@ fn decode_step_cesu8(bytes: &[u8]) -> Option<(String, usize)> {
 /// 字节串 → 字符（通道层宽松面：非法序列替换 U+FFFD；命令层走
 /// `decode_checked`）。
 pub fn decode(bytes: &[u8], enc: &str) -> String {
-    match enc {
-        "utf-8" => decode_tcl_utf8(bytes),
-        "ascii" | "iso8859-1" | "identity" | "binary" => bytes.iter().map(|&b| b as char).collect(),
-        // 16/32 位族：宽松面（oracle 通道层同形；命令层走 checked）。
-        "unicode" | "utf-16" | "utf-16le" => {
-            decode_utf16_any(bytes, false, false).unwrap_or_default()
+    match family(enc) {
+        Family::Utf8 => decode_tcl_utf8(bytes),
+        Family::Ascii | Family::Latin1 | Family::Identity | Family::Binary => {
+            bytes.iter().map(|&b| b as char).collect()
         }
-        "utf-16be" => decode_utf16_any(bytes, true, false).unwrap_or_default(),
-        "ucs-2" | "ucs-2le" => decode_ucs2_any(bytes, false, false).unwrap_or_default(),
-        "utf-32" | "utf-32le" => decode_utf32_any(bytes, false, false).unwrap_or_default(),
-        "utf-32be" => decode_utf32_any(bytes, true, false).unwrap_or_default(),
-        "cesu-8" => decode_cesu8(bytes, false).unwrap_or_default(),
-        _ => wide_decode(bytes, enc),
+        Family::Utf16 { be, ucs2 } => {
+            if ucs2 {
+                decode_ucs2_impl(bytes, be, EncProfile::Replace, false).unwrap_or_default()
+            } else {
+                decode_utf16_prof(bytes, be, EncProfile::Replace).unwrap_or_default()
+            }
+        }
+        Family::Utf32(be) => decode_utf32_prof(bytes, be, EncProfile::Replace).unwrap_or_default(),
+        Family::Cesu8 => decode_cesu8(bytes, false).unwrap_or_default(),
+        Family::Other => wide_decode(bytes, enc),
     }
 }
 
 /// 字符 → 字节（输出按"每字节一个字符"的 Tcl 字符串约定返回）。
 pub fn encode(text: &str, enc: &str) -> Vec<u8> {
-    match enc {
-        "utf-8" => encode_utf8_external(text),
-        "ascii" => text
-            .chars()
-            .map(|c| {
-                if rtcl_unicode::internal_to_external_cp(c) < 128 {
-                    c as u8
-                } else {
-                    b'?'
-                }
-            })
-            .collect(),
-        "iso8859-1" => text
-            .chars()
-            .map(|c| {
-                let u = rtcl_unicode::internal_to_external_cp(c);
-                if u < 256 {
-                    u as u8
-                } else {
-                    b'?'
-                }
-            })
-            .collect(),
-        "identity" => encode_utf8_external(text),
-        "binary" => text
-            .chars()
-            .map(|c| (rtcl_unicode::internal_to_external_cp(c) & 0xFF) as u8)
-            .collect(),
-        // unicode = utf-16le（9.1 钉形：>U+FFFF 出代理对，不再 U+FFFD
-        // 替换——oracle u-emoji 实测 3dd800de）。
-        "unicode" | "utf-16" | "utf-16le" => encode_utf16_any(text, false),
-        "utf-16be" => encode_utf16_any(text, true),
-        "ucs-2" | "ucs-2le" => encode_ucs2_any(text, false, false).unwrap_or_default(),
-        "ucs-2be" => encode_ucs2_any(text, true, false).unwrap_or_default(),
-        "utf-32" | "utf-32le" => encode_utf32_any(text, false),
-        "utf-32be" => encode_utf32_any(text, true),
-        "cesu-8" => encode_cesu8(text),
-        _ => wide_encode(text, enc, true),
-    }
+    encode_cont(text, enc, true)
 }
 
 /// strict 写面的可编码检查：返回首个**不可编码**字符的字节偏位
@@ -2810,13 +2218,9 @@ pub fn encode(text: &str, enc: &str) -> Vec<u8> {
 /// 会被误伤——rtcl 内部无法区分桥字符与真 PUA（映射的固有代价，与
 /// encode_checked 的既有注释同源）。
 pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
-    let always_ok = |t: &str| -> Option<usize> {
-        // 全可编码（None = 无判废位）——统一形便于 match 臂直返。
-        let _ = t;
-        None
-    };
-    // 桥字符判废位：首个孤立代理平移字符的字节偏位。
-    let bridge = |t: &str| -> Option<usize> {
+    let find =
+        |pred: &dyn Fn(char) -> bool| text.char_indices().find(|(_, c)| pred(*c)).map(|(i, _)| i);
+    let bridge = |t: &str| {
         t.char_indices()
             .find(|(_, c)| rtcl_unicode::surrogate_from_internal(*c).is_some())
             .map(|(i, _)| i)
@@ -2826,30 +2230,18 @@ pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
         // binary：> U+00FF 不可表示（& 0xFF 截断是 replace/tcl8 面——
         // strict 写判废，io-52.10 钉形：koi8-r 读出西里尔 → binary 写
         // 即 EILSEQ）。桥字符 E000 > 0xFF 已被此域覆盖。
-        "binary" => text
-            .char_indices()
-            .find(|(_, c)| (*c as u32) > 0xFF)
-            .map(|(i, _)| i),
+        "binary" => find(&|c| (c as u32) > 0xFF),
         "unicode" | "utf-16" | "utf-16le" | "utf-16be" | "utf-32" | "utf-32le" | "utf-32be" => {
             bridge(text)
         }
         // cesu-8：孤立代理合法编码为 3 字节 eda080（oracle
         // encoding-15.19/20 钉形）——唯一放行面。
-        "cesu-8" => always_ok(text),
-        "ascii" => text
-            .char_indices()
-            .find(|(_, c)| (*c as u32) >= 128)
-            .map(|(i, _)| i),
-        "iso8859-1" => text
-            .char_indices()
-            .find(|(_, c)| (*c as u32) >= 256)
-            .map(|(i, _)| i),
-        "ucs-2" | "ucs-2le" | "ucs-2be" => text
-            .char_indices()
-            .find(|(_, c)| {
-                (*c as u32) > 0xFFFF || rtcl_unicode::surrogate_from_internal(*c).is_some()
-            })
-            .map(|(i, _)| i),
+        "cesu-8" => None,
+        "ascii" => find(&|c| (c as u32) >= 128),
+        "iso8859-1" => find(&|c| (c as u32) >= 256),
+        "ucs-2" | "ucs-2le" | "ucs-2be" => {
+            find(&|c| (c as u32) > 0xFFFF || rtcl_unicode::surrogate_from_internal(c).is_some())
+        }
         _ => {
             #[cfg(feature = "std")]
             if let Some(codec) = table::load(enc) {
@@ -2861,10 +2253,10 @@ pub fn first_unencodable(text: &str, enc: &str) -> Option<usize> {
                 if let table::Codec::Table(t) = &*codec {
                     return t.first_unencodable(text);
                 }
-                return always_ok(text);
+                return None;
             }
             #[allow(unreachable_code)]
-            always_ok(text)
+            None
         }
     }
 }
@@ -2901,10 +2293,7 @@ pub fn encode_cont_prof(text: &str, enc: &str, emit_init: bool, profile: &str) -
     {
         return encode_cont(text, enc, emit_init);
     }
-    let le = |enc: &str| -> bool {
-        // 小端名（含无后缀的 unicode/utf-16/utf-32/ucs-2 = LE 钉形）。
-        !enc.ends_with("be")
-    };
+    let be = enc.ends_with("be");
     let bridge_bytes = |c: char| -> Vec<u8> {
         let half = rtcl_unicode::surrogate_from_internal(c).unwrap_or(0xD800) as u16;
         match enc {
@@ -2919,36 +2308,16 @@ pub fn encode_cont_prof(text: &str, enc: &str, emit_init: bool, profile: &str) -
                     vec![0xEF, 0xBF, 0xBD]
                 }
             }
-            "ucs-2" | "ucs-2le" | "ucs-2be" => {
-                // 两 profile 均出原半形单元（oracle replace ucs-2 = d800
-                // 非 fffd 的钉形）。
-                if le(enc) {
-                    vec![half as u8, (half >> 8) as u8]
-                } else {
-                    vec![(half >> 8) as u8, half as u8]
-                }
-            }
+            "ucs-2" | "ucs-2le" | "ucs-2be" => u16_bytes(half, be).to_vec(),
             "utf-32" | "utf-32le" | "utf-32be" => {
                 let v: u32 = if profile == "tcl8" {
                     half as u32
                 } else {
                     0xFFFD
                 };
-                if le(enc) {
-                    v.to_le_bytes().to_vec()
-                } else {
-                    v.to_be_bytes().to_vec()
-                }
+                u32_bytes(v, be).to_vec()
             }
-            // utf-16 族：tcl8 出原半形单元、replace 出 FFFD 单元。
-            _ => {
-                let u: u16 = if profile == "tcl8" { half } else { 0xFFFD };
-                if le(enc) {
-                    vec![u as u8, (u >> 8) as u8]
-                } else {
-                    vec![(u >> 8) as u8, u as u8]
-                }
-            }
+            _ => u16_bytes(if profile == "tcl8" { half } else { 0xFFFD }, be).to_vec(),
         }
     };
     // 分段编码：桥字符之间夹的非桥段走 encode_cont（这四族无编码器
@@ -3232,500 +2601,167 @@ fn iconv_encode(text: &str, enc: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn first_unencodable_bridge_char_faces() {
-        // g2 钉形（oracle 通道 strict 写 2026-12-14）：桥字符（孤立代理
-        // 内部平移 E000）在除 cesu-8 外全部面判废，位次 = 桥字符字节位。
-        let text = "A\u{F0000}B";
-        assert_eq!(first_unencodable(text, "utf-8"), Some(1));
-        assert_eq!(first_unencodable(text, "utf-16le"), Some(1));
-        assert_eq!(first_unencodable(text, "utf-16be"), Some(1));
-        assert_eq!(first_unencodable(text, "utf-32be"), Some(1));
-        assert_eq!(first_unencodable(text, "ucs-2"), Some(1));
-        // cesu-8 唯一放行；纯 ASCII/星形无判废位。
-        assert_eq!(first_unencodable(text, "cesu-8"), None);
-        assert_eq!(first_unencodable("\u{1F600}", "utf-8"), None);
-        assert_eq!(first_unencodable("A", "utf-8"), None);
-        // ucs-2 组合：桥在前出桥位、星形在前出星形位。
-        assert_eq!(first_unencodable("\u{1F600}\u{F0000}", "ucs-2be"), Some(0));
-    }
-
-    #[test]
-    fn encode_cont_prof_bridge_byte_forms() {
-        // oracle 出字表（g2_chan_surrogate_write 2026-12-14 逐字节）。
-        let br = "\u{F0000}"; // 桥字符（D800）
-        assert_eq!(encode_cont_prof(br, "utf-8", true, "tcl8"), b"\xed\xa0\x80");
-        assert_eq!(
-            encode_cont_prof(br, "utf-8", true, "replace"),
-            b"\xef\xbf\xbd"
-        );
-        assert_eq!(encode_cont_prof(br, "utf-16le", true, "tcl8"), b"\x00\xd8");
-        assert_eq!(
-            encode_cont_prof(br, "utf-16be", true, "replace"),
-            b"\xff\xfd"
-        );
-        assert_eq!(encode_cont_prof(br, "ucs-2be", true, "tcl8"), b"\xd8\x00");
-        assert_eq!(
-            encode_cont_prof(br, "ucs-2be", true, "replace"),
-            b"\xd8\x00"
-        );
-        assert_eq!(
-            encode_cont_prof(br, "ucs-2le", true, "replace"),
-            b"\x00\xd8"
-        );
-        assert_eq!(
-            encode_cont_prof(br, "utf-32be", true, "tcl8"),
-            b"\x00\x00\xd8\x00"
-        );
-        assert_eq!(
-            encode_cont_prof(br, "utf-32be", true, "replace"),
-            b"\x00\x00\xff\xfd"
-        );
-        assert_eq!(
-            encode_cont_prof(br, "utf-32le", true, "replace"),
-            b"\xfd\xff\x00\x00"
-        );
-        // 成对半形：逐字符出字不成对（utf-16 tcl8 = 3dd800de、utf-8
-        // tcl8 = eda0bd edb880、replace 各一份 fffd）。
-        let pair = "\u{F003D}\u{F0600}";
-        assert_eq!(
-            encode_cont_prof(pair, "utf-16", true, "tcl8"),
-            b"\x3d\xd8\x00\xde"
-        );
-        assert_eq!(
-            encode_cont_prof(pair, "utf-8", true, "tcl8"),
-            b"\xed\xa0\xbd\xed\xb8\x80"
-        );
-        assert_eq!(
-            encode_cont_prof(pair, "utf-8", true, "replace"),
-            b"\xef\xbf\xbd\xef\xbf\xbd"
-        );
-        // 非桥内容 strict/tcl8/replace 全同星形形（utf-16 = 代理对）。
-        let astral = "\u{1F600}";
-        for p in ["strict", "tcl8", "replace"] {
-            assert_eq!(
-                encode_cont_prof(astral, "utf-8", true, p),
-                b"\xf0\x9f\x98\x80"
-            );
-            assert_eq!(
-                encode_cont_prof(astral, "utf-16", true, p),
-                b"\x3d\xd8\x00\xde"
-            );
-        }
-        // 混合段：前缀 A + 桥 + B 分段拼接同整段。
-        assert_eq!(
-            encode_cont_prof("A\u{F0000}B", "utf-8", true, "tcl8"),
-            b"A\xed\xa0\x80B"
-        );
-    }
-
     use super::*;
 
-    #[test]
-    fn names_are_the_tcl_9_1_table() {
-        assert_eq!(NAMES.len(), 95);
-        // oracle 9.1 逐字实测顺序（2026-12-04 本仓 oracle 构建重排；
-        // 首尾 + 新族锚点）。
-        assert_eq!(NAMES[0], "cp860");
-        assert_eq!(NAMES[1], "cp861");
-        assert_eq!(NAMES[4], "cp864");
-        assert_eq!(NAMES[5], "tis-620");
-        assert_eq!(NAMES[8], "gb12345");
-        assert_eq!(NAMES[10], "utf-32be");
-        assert_eq!(NAMES[23], "utf-16");
-        assert_eq!(NAMES[51], "ucs-2");
-        assert_eq!(NAMES[52], "cesu-8");
-        assert_eq!(NAMES[64], "utf-16le");
-        assert_eq!(NAMES[84], "ucs-2le");
-        assert_eq!(NAMES[85], "cp1258");
-        assert_eq!(NAMES[86], "cns11643");
-        assert_eq!(NAMES[93], "unicode");
-        assert_eq!(NAMES[94], "cp857");
-        // 9.1 起 identity 移出命令面；binary 仅通道名。
-        assert!(!known("identity"));
-        assert!(known("utf-8"));
-        assert!(!known("UTF-8")); // Tcl 名大小写敏感
-        assert!(known_for_channel("binary"));
-        assert!(!known("binary"));
-        // 无重名。
-        let mut sorted = NAMES.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), 95);
-    }
-
-    #[test]
-    fn locale_derivation_matches_oracle_matrix() {
-        // oracle 2026-12-01 实测矩阵（native）。
-        #[cfg(all(not(target_family = "wasm"), feature = "std"))]
-        {
-            assert_eq!(locale_to_encoding("C"), "iso8859-1");
-            assert_eq!(locale_to_encoding("POSIX"), "iso8859-1");
-            assert_eq!(locale_to_encoding("C.utf8"), "utf-8");
-            assert_eq!(locale_to_encoding("C.UTF-8"), "utf-8");
-            assert_eq!(locale_to_encoding("en_US.utf8"), "utf-8");
-            assert_eq!(locale_to_encoding("xx_XX.bogus"), "utf-8"); // 未知兜底
-            assert_eq!(locale_to_encoding("en_US"), "utf-8");
-            assert_eq!(locale_to_encoding("en_US.iso8859-1"), "iso8859-1");
-            assert_eq!(locale_to_encoding("ru_RU.KOI8-R"), "koi8-r");
-            // 无字符集段且非 C/POSIX：setlocale 会失败 → utf-8 兜底。
-            assert_eq!(locale_to_encoding("de_DE@euro"), "utf-8");
+    fn unhex(s: &str) -> Vec<u8> {
+        if s == "-" {
+            return Vec::new();
         }
-        let _ = &NAMES; // wasm/no_std 构建亦编译
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
-    #[test]
-    fn wasm_and_nostd_are_utf8_fixed() {
-        // wasm / no_std 面：恒 utf-8（硬性要求）。
-        #[cfg(any(target_family = "wasm", not(feature = "std")))]
-        assert_eq!(initial_system_encoding(), "utf-8");
-        let _ = &NAMES;
+    fn tohex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    #[test]
-    fn utf16_family_faces() {
-        // oracle 往返钉形（2026-12-01）：无 BOM、代理对、BE/LE 同值。
-        let s = "A\u{e9}\u{8a00}\u{1F600}";
-        assert_eq!(
-            encode_checked(s, "utf-16").unwrap(),
-            b"A\x00\xe9\x00\x00\x8a\x3d\xd8\x00\xde"
-        );
-        assert_eq!(
-            encode_checked(s, "utf-16").unwrap(),
-            encode_checked(s, "utf-16le").unwrap()
-        );
-        assert_eq!(
-            encode_checked(s, "utf-16be").unwrap(),
-            b"\x00A\x00\xe9\x8a\x00\xd8\x3d\xde\x00"
-        );
-        // unicode == utf-16le（oracle u-emoji 3dd800de）。
-        assert_eq!(
-            encode_checked("\u{1F600}", "unicode").unwrap(),
-            b"\x3d\xd8\x00\xde"
-        );
-        // 解码往返 + BOM 字节按普通单元（oracle fffb → U+FBFF）。
-        assert_eq!(
-            decode_checked(&encode_checked(s, "utf-16be").unwrap(), "utf-16be").unwrap(),
-            s
-        );
-        assert_eq!(
-            decode_checked(b"\xff\xfbA\x00", "utf-16le").unwrap(),
-            "\u{fbff}A"
-        );
-        // 合法代理对（oracle u16-lone 钉形 3dd800de → 😀）。
-        assert_eq!(
-            decode_checked(b"\x3d\xd8\x00\xde", "utf-16le").unwrap(),
-            "\u{1F600}"
-        );
-        // 钉形错误面：孤高代理/奇尾（index + 首字节）。
-        assert_eq!(
-            decode_checked(b"\x3d\xd8\x00\x41", "utf-16le"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0x3D
-            })
-        );
-        assert_eq!(
-            decode_checked(b"A\x00\xe9", "utf-16le"),
-            Err(ConvError::Byte {
-                index: 2,
-                byte: 0xE9
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xd8\x3d\x00\x41", "utf-16be"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xD8
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\x3d\xd8\xde\xd8", "utf-16le"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0x3D
-            })
-        );
-        // 错误消息 oracle 同形。
-        assert_eq!(
-            decode_checked(b"\x3d\xd8\x00\x41", "utf-16le")
-                .unwrap_err()
-                .message(),
-            "unexpected byte sequence starting at index 0: '\\x3D'"
-        );
+    fn err_key(e: &ConvError) -> String {
+        match e {
+            ConvError::Byte { index, byte } => format!("b:{index}:{byte}"),
+            ConvError::Char { index, ch } => format!("c:{index}:{ch}"),
+        }
     }
 
-    #[test]
-    fn ucs2_family_faces() {
-        // ucs-2（无后缀 = 小端，oracle 钉形 日本 → e5652c67）/ucs-2le/
-        // ucs-2be（大端）：仅 BMP；>U+FFFF 编码报 oracle 钉形。
-        assert_eq!(encode_checked("\u{8a00}", "ucs-2").unwrap(), b"\x00\x8a");
-        assert_eq!(encode_checked("\u{8a00}", "ucs-2le").unwrap(), b"\x00\x8a");
-        assert_eq!(encode_checked("\u{8a00}", "ucs-2be").unwrap(), b"\x8a\x00");
-        assert_eq!(decode_checked(b"\x00\x8a", "ucs-2").unwrap(), "\u{8a00}");
-        assert_eq!(decode_checked(b"\x8a\x00", "ucs-2be").unwrap(), "\u{8a00}");
-        assert_eq!(
-            encode_checked("a\u{1F600}", "ucs-2be"),
-            Err(ConvError::Char {
-                index: 1,
-                ch: 0x1F600
-            })
-        );
-        assert_eq!(
-            encode_checked("ab\u{1F600}cd", "ucs-2")
-                .unwrap_err()
-                .message(),
-            "unexpected character at index 2: 'U+01F600'"
-        );
-        // LE 单元：0x4100 → U+4100（oracle dec-odd 钉形 䄀é）。
-        assert_eq!(
-            decode_checked(b"\x00\x41\xe9\x00", "ucs-2").unwrap(),
-            "\u{4100}\u{e9}"
-        );
-        assert_eq!(
-            decode_checked(b"\x00\x41\xe9", "ucs-2"),
-            Err(ConvError::Byte {
-                index: 2,
-                byte: 0xE9
-            })
-        );
+    fn res_hex<T: AsRef<[u8]>>(r: Result<T, ConvError>) -> String {
+        match r {
+            Ok(v) => format!("ok:{}", tohex(v.as_ref())),
+            Err(e) => err_key(&e),
+        }
     }
 
-    #[test]
-    fn utf32_family_faces() {
-        let s = "A\u{e9}\u{8a00}\u{1F600}";
-        assert_eq!(
-            encode_checked(s, "utf-32").unwrap(),
-            b"A\x00\x00\x00\xe9\x00\x00\x00\x00\x8a\x00\x00\x00\xf6\x01\x00"
-        );
-        assert_eq!(
-            encode_checked(s, "utf-32be").unwrap(),
-            b"\x00\x00\x00A\x00\x00\x00\xe9\x00\x00\x8a\x00\x00\x01\xf6\x00"
-        );
-        assert_eq!(
-            decode_checked(
-                encode_checked(s, "utf-32le").unwrap().as_slice(),
-                "utf-32le"
-            )
-            .unwrap(),
-            s
-        );
-        // NUL 单元合法；代理码点/越界码点/短尾 = oracle 钉形错误面。
-        assert_eq!(
-            decode_checked(b"\x00\x00\x00\x00", "utf-32le").unwrap(),
-            "\0"
-        );
-        assert_eq!(
-            decode_checked(b"\x00\xd8\x00\x00", "utf-32le"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0x00
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\x11\x00\x00\x00", "utf-32be"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0x11
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\x00\x00\x00\x41\x00\x00", "utf-32be"),
-            Err(ConvError::Byte {
-                index: 4,
-                byte: 0x00
-            })
-        );
-        assert_eq!(
-            decode_checked(b"A\x00\x00\x00\xe9\x00\x00", "utf-32le")
-                .unwrap_err()
-                .message(),
-            "unexpected byte sequence starting at index 4: '\\xE9'"
-        );
-    }
-
-    #[test]
-    fn cesu8_family_faces() {
-        // 😀 → eda0bd edb880（oracle 钉形）；4 字节序列拒收。
-        assert_eq!(
-            encode_checked("\u{1F600}", "cesu-8").unwrap(),
-            b"\xed\xa0\xbd\xed\xb8\x80"
-        );
-        assert_eq!(
-            decode_checked(b"\xed\xa0\xbd\xed\xb8\x80", "cesu-8").unwrap(),
-            "\u{1F600}"
-        );
-        assert_eq!(decode_checked(b"\x00", "cesu-8").unwrap(), "\0");
-        assert_eq!(encode_checked("\u{0000}", "cesu-8").unwrap(), b"\x00");
-        assert_eq!(
-            encode_checked("\u{8a00}", "cesu-8").unwrap(),
-            b"\xe8\xa8\x80"
-        );
-        // f0 90 80 80（标准 UTF-8 的 4 字节形）→ index 0 '\xF0'。
-        assert_eq!(
-            decode_checked(b"\xf0\x90\x80\x80", "cesu-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xF0
-            })
-        );
-        // 截断（eda0）→ index 0 '\xED'；孤高代理后随 A → index 3 '\x41'。
-        assert_eq!(
-            decode_checked(b"\xed\xa0", "cesu-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xED
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xed\xa0\xbd\x41", "cesu-8"),
-            Err(ConvError::Byte {
-                index: 3,
-                byte: 0x41
-            })
-        );
-    }
-
-    #[test]
-    fn ascii_iso8859_strict_faces() {
-        // 9.1 严格面（oracle 钉形）：ascii/iso8859-1 编码越域报错；
-        // ascii 解码 >0x7F 报错；iso8859-1 解码全域合法。
-        assert_eq!(
-            encode_checked("\u{e9}", "ascii"),
-            Err(ConvError::Char { index: 0, ch: 0xE9 })
-        );
-        assert_eq!(
-            encode_checked("\u{8a00}", "ascii").unwrap_err().message(),
-            "unexpected character at index 0: 'U+008A00'"
-        );
-        assert_eq!(
-            encode_checked("\u{100}", "iso8859-1"),
-            Err(ConvError::Char {
-                index: 0,
-                ch: 0x100
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xe9", "ascii"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xE9
-            })
-        );
-        assert_eq!(decode_checked(b"\xe9", "iso8859-1").unwrap(), "\u{e9}");
-        // 通道层宽松面不变：替换 ?。
-        assert_eq!(encode("\u{e9}", "ascii"), b"?");
-    }
-
-    #[test]
-    fn decode_step_new_family_buffers_partial() {
-        // 增量解码：残缺尾不消费。
-        let mut state = 0u32;
-        assert_eq!(decode_step(b"\x3d\xd8", "utf-16le", &mut state), None);
-        assert_eq!(
-            decode_step(b"\x3d\xd8\x00\xde", "utf-16le", &mut state),
-            Some(("\u{1F600}".to_string(), 4))
-        );
-        // 孤高代理在单元级缓冲：末单元为高代理时不消费。
-        // 孤高代理在单元级缓冲：可解前缀先出（"A"），高代理单元留待
-        // 配对字节。
-        assert_eq!(
-            decode_step(b"A\x00\x3d\xd8", "utf-16le", &mut state),
-            Some(("A".to_string(), 2))
-        );
-        assert_eq!(
-            decode_step(b"\x41\x00", "ucs-2be", &mut state),
-            Some(("\u{4100}".to_string(), 2))
-        );
-        assert_eq!(decode_step(b"\x41", "ucs-2be", &mut state), None);
-    }
-
-    #[test]
-    fn utf8_command_face_strict() {
-        // 9.1 命令面 = 标准 UTF-8 严格校验（oracle 钉形逐字）。
-        assert_eq!(
-            decode_checked(b"\xff", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xFF
-            })
-        );
-        assert_eq!(
-            decode_checked(b"A\xe9", "utf-8"),
-            Err(ConvError::Byte {
-                index: 1,
-                byte: 0xE9
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xe8\xa8", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xE8
-            })
-        );
-        // modified-NUL（c0 80）/代理形（eda0bd）/5 字节形/越长全拒。
-        assert_eq!(
-            decode_checked(b"\xc0\x80", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xC0
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xed\xa0\xbd", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xED
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xf8\x80\x80\x80\x80", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xF8
-            })
-        );
-        assert_eq!(
-            decode_checked(b"\xc1\x94", "utf-8"),
-            Err(ConvError::Byte {
-                index: 0,
-                byte: 0xC1
-            })
-        );
-        // 合法形照常（含 😀 四字节、NUL 一字节）。
-        assert_eq!(
-            decode_checked(b"\xf0\x9f\x98\x80", "utf-8").unwrap(),
-            "\u{1F600}"
-        );
-        assert_eq!(decode_checked(b"A\x00", "utf-8").unwrap(), "A\0");
-        // 错形消息逐字。
-        assert_eq!(
-            decode_checked(b"\xff", "utf-8").unwrap_err().message(),
-            "unexpected byte sequence starting at index 0: '\\xFF'"
-        );
-        // 通道/内部面仍是 modified-UTF-8 宽松替换（\xff → U+00FF）。
-        assert_eq!(decode(b"\xff", "utf-8"), "\u{ff}");
-    }
-
-    #[test]
-    fn conv_error_code_shape() {
-        assert_eq!(
-            ConvError::Byte {
-                index: 2,
-                byte: 0xE9
+    fn run_section(want: &str) {
+        let mut active = false;
+        for line in include_str!("../data/encoding_tests.txt").lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
             }
-            .error_code(),
-            "TCL ENCODING ILLEGALSEQUENCE 2"
-        );
-        assert_eq!(
-            ConvError::Char {
-                index: 1,
-                ch: 0x1F600
+            if let Some(name) = l.strip_prefix('@') {
+                active = name == want;
+                continue;
             }
-            .message(),
-            "unexpected character at index 1: 'U+01F600'"
-        );
+            if !active {
+                continue;
+            }
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let txt = |s: &str| String::from_utf8(unhex(s)).unwrap();
+            match f[0] {
+                "names_idx" => assert_eq!(NAMES[f[1].parse::<usize>().unwrap()], f[2]),
+                "names_unique" => {
+                    let mut sorted = NAMES.to_vec();
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    assert_eq!(sorted.len(), f[1].parse::<usize>().unwrap());
+                }
+                "known" => assert_eq!(known(f[1]), f[2] == "1"),
+                "known_channel" => assert_eq!(known_for_channel(f[1]), f[2] == "1"),
+                "locale" => {
+                    #[cfg(all(not(target_family = "wasm"), feature = "std"))]
+                    assert_eq!(locale_to_encoding(f[1]), f[2]);
+                }
+                "initial_utf8" => {
+                    #[cfg(any(target_family = "wasm", not(feature = "std")))]
+                    assert_eq!(initial_system_encoding(), "utf-8");
+                }
+                "first" => {
+                    let exp = if f[3] == "-" {
+                        None
+                    } else {
+                        Some(f[3].parse().unwrap())
+                    };
+                    assert_eq!(first_unencodable(&txt(f[2]), f[1]), exp);
+                }
+                "contprof" => {
+                    let got = encode_cont_prof(&txt(f[3]), f[1], true, f[2]);
+                    assert_eq!(got, unhex(f[4]));
+                }
+                "enc" => assert_eq!(res_hex(encode_checked(&txt(f[2]), f[1])), f[3]),
+                "dec" => assert_eq!(res_hex(decode_checked(&unhex(f[2]), f[1])), f[3]),
+                "enc_pair" => assert_eq!(
+                    encode_checked(&txt(f[3]), f[1]).unwrap(),
+                    encode_checked(&txt(f[3]), f[2]).unwrap()
+                ),
+                "roundtrip" => {
+                    let s = txt(f[2]);
+                    let bytes = encode_checked(&s, f[1]).unwrap();
+                    assert_eq!(decode_checked(&bytes, f[1]).unwrap(), s);
+                }
+                "encmsg" => assert_eq!(
+                    tohex(
+                        encode_checked(&txt(f[2]), f[1])
+                            .unwrap_err()
+                            .message()
+                            .as_bytes()
+                    ),
+                    f[3]
+                ),
+                "decmsg" => assert_eq!(
+                    tohex(
+                        decode_checked(&unhex(f[2]), f[1])
+                            .unwrap_err()
+                            .message()
+                            .as_bytes()
+                    ),
+                    f[3]
+                ),
+                "step" => {
+                    let mut state = 0u32;
+                    let got = decode_step(&unhex(f[2]), f[1], &mut state);
+                    let s = match got {
+                        None => "none".to_string(),
+                        Some((text, n)) => format!("ok:{}:{}", tohex(text.as_bytes()), n),
+                    };
+                    assert_eq!(s, f[3]);
+                }
+                "plainenc" => assert_eq!(tohex(&encode(&txt(f[2]), f[1])), f[3]),
+                "plaindec" => assert_eq!(tohex(decode(&unhex(f[2]), f[1]).as_bytes()), f[3]),
+                "convcode" | "convmsg" => {
+                    let ix: usize = f[2].parse().unwrap();
+                    let val: u32 = f[3].parse().unwrap();
+                    let e = if f[1] == "byte" {
+                        ConvError::Byte {
+                            index: ix,
+                            byte: val as u8,
+                        }
+                    } else {
+                        ConvError::Char { index: ix, ch: val }
+                    };
+                    let got = if f[0] == "convcode" {
+                        e.error_code()
+                    } else {
+                        e.message()
+                    };
+                    let _ = &NAMES;
+                    assert_eq!(tohex(got.as_bytes()), f[4]);
+                }
+                other => panic!("unknown op {other}"),
+            }
+        }
+    }
+
+    macro_rules! fixture {
+        ($($name:ident),* $(,)?) => {$(
+            #[test]
+            fn $name() { run_section(stringify!($name)); }
+        )*};
+    }
+
+    fixture! {
+        first_unencodable_bridge_char_faces,
+        encode_cont_prof_bridge_byte_forms,
+        names_are_the_tcl_9_1_table,
+        locale_derivation_matches_oracle_matrix,
+        wasm_and_nostd_are_utf8_fixed,
+        utf16_family_faces,
+        ucs2_family_faces,
+        utf32_family_faces,
+        cesu8_family_faces,
+        ascii_iso8859_strict_faces,
+        decode_step_new_family_buffers_partial,
+        utf8_command_face_strict,
+        conv_error_code_shape,
     }
 
     #[cfg(all(unix, feature = "iconv"))]
@@ -3740,8 +2776,6 @@ mod tests {
     #[test]
     fn missing_iconv_uses_table_or_byte_pass_through() {
         assert!(!ICONV_BACKEND);
-        // std 构建 + encoding 目录可用时，.enc 表后端与 iconv 无关地
-        // 保持精确；无文件系统（wasm/no_std）才退回字节直映。
         let dec = decode(b"\x82\xa0", "shiftjis");
         assert!(dec == "あ" || dec == "\u{82}\u{a0}", "got {dec:?}");
         let enc = encode("あ", "shiftjis");

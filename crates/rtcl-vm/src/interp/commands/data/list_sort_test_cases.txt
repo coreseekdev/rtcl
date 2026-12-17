@@ -1,0 +1,111 @@
+    eq_tests! {
+        test_lsearch_nocase: "lsearch -nocase {Hello World} hello" => "0";
+        test_lsearch_nocase_glob: "lsearch -nocase -glob {Hello World Foo} w*" => "1";
+        test_lsearch_index: "lsearch -index 1 {{a 1} {b 2} {c 3}} 2" => "1";
+        test_lsearch_stride: "lsearch -stride 2 {k1 v1 k2 v2 k3 v3} k2" => "2";
+        test_lsearch_stride_inline: "lsearch -stride 2 -inline {k1 v1 k2 v2 k3 v3} k2" => "k2 v2";
+        test_lsearch_existing_exact: "lsearch -exact {a b c} b" => "1";
+        test_lsearch_existing_all: "lsearch -all {a b a c a} a" => "0 2 4";
+        test_lsearch_existing_not: "lsearch -all -not {a b c} a" => "1 2";
+        #[cfg(feature = "regexp")] test_lsearch_regexp: r#"lsearch -regexp {abc def 123} {^\d+$}"# => "2";
+        #[cfg(feature = "regexp")] test_lsearch_regexp_all_inline: r#"lsearch -all -inline -regexp {abc def 123} {[a-z]+}"# => "abc def";
+        #[cfg(feature = "regexp")] test_lsearch_regexp_nocase: r#"lsearch -regexp -nocase {ABC def GHI} {^abc$}"# => "0";
+        test_lsort_dictionary: "lsort -dictionary {a10 a2 a1}" => "a1 a2 a10";
+        test_lsort_stride: "lsort -stride 2 {c 3 a 1 b 2}" => "a 1 b 2 c 3";
+        test_lsort_stride_index: "lsort -stride 2 -index 1 -integer {c 3 a 1 b 2}" => "a 1 b 2 c 3";
+        test_lsort_existing_decreasing: "lsort -decreasing {a b c}" => "c b a";
+        test_lsort_existing_integer: "lsort -integer {10 2 1 20}" => "1 2 10 20";
+        test_lsort_unique_nocase_keeps_last_of_equal: "lsort -unique -nocase {a A b}" => "A b";
+        test_lsort_unique_integer_key: "lsort -unique -integer {3 03 2}" => "2 03";
+        test_lsort_unique_real_key: "lsort -unique -real {1 1.0 2}" => "1.0 2";
+        test_lsort_unique_index_cmdil_1_23: "lsort -unique -index 0 {{a b} {c b} {a c} {d a}}" => "{a c} {c b} {d a}";
+        test_lsort_unique_integer_merge_order: "lsort -unique -integer {2 1 03 3}" => "1 2 3";
+        test_lsort_indices_cmdil_1_28: "lsort -indices -unique -decreasing -real {1.2 34.5 34.5 5.6}" => "2 3 0";
+        test_lsort_multi_index: "lsort -integer -index {1 0} {{a {2 x}} {b {1 y}}}" => "{b {1 y}} {a {2 x}}";
+        test_lsort_integer_signs: "lsort -integer {+5 -3 0x10}" => "-3 +5 0x10";
+        test_lsort_indices_stride: "lsort -indices -stride 3 -index 0 {x 1 z 2 y 3}" => "3 4 5 0 1 2";
+        test_lsort_stride_unique_drops_groups: "lsort -stride 2 -unique {a b c d a b}" => "a b c d";
+        test_lsort_stride_index_inside_group: "lsort -stride 2 -index 1 -integer {z 1 y 2 x 3}" => "z 1 y 2 x 3";
+        test_lsort_command_with_extra_words: "lsort -command {string compare -nocase} {B a C}" => "a B C";
+        test_lsort_nocase_ignored_for_dictionary: "lsort -nocase -dictionary {b A}" => "A b";
+        test_lsort_bare_option_as_list: "lsort -ascii" => "-ascii";
+    }
+    eq_test! {
+        test_lsearch_bool {
+            "lsearch -bool {a b c} b" => "1",
+            "lsearch -bool {a b c} z" => "0",
+        }
+        test_lsort_dictionary_case {
+            "lsort -dictionary {bigBoy Bigboy bigboy}" => "Bigboy bigBoy bigboy",
+            "lsort -dictionary {Z z A a}" => "A a Z z",
+        }
+        test_lsort_integer_accepts_whitespace_and_hex {
+            "lsort -integer { 42 7}" => "7 42",
+            "lsort -integer {0x10 2}" => "2 0x10",
+        }
+        test_lsort_option_abbreviation {
+            "lsort -de {b a c}" => "c b a",
+            "lsort -u {a A B b}" => "A B a b",
+        }
+        test_lsort_integer_leading_zero_decimal {
+            "lsort -integer {010 8 10}" => "8 010 10",
+            "lsort -integer {09 8}" => "8 09",
+            "lsort -integer {0o17 8}" => "8 0o17",
+        }
+        test_lsort_real_hex_and_inf {
+            "lsort -real {0x10 1}" => "1 0x10",
+            "lsort -real {Inf -Inf 1 2}" => "-Inf 1 2 Inf",
+        }
+        test_lsort_dictionary_embedded_numbers {
+            "lsort -dictionary {10 9 2 1}" => "1 2 9 10",
+            "lsort -dictionary {aB Ab a1 A0}" => "A0 a1 Ab aB",
+        }
+        test_lsort_empty_list {
+            "lsort {}" => "",
+            "lsort -indices {}" => "",
+        }
+        test_lsearch_huge_series_is_lazy {
+            "lsearch [lseq 0x7fffffff] 5" => "5",
+            "lsearch -exact [lseq 0x7fffffff] 5" => "5",
+            "lsearch -inline [lseq 0x7fffffff] 5" => "5",
+            "lsearch -start 4 [lseq 0x7fffffff] 5" => "5",
+            "lsearch -not [lseq 0x7fffffff] 0" => "1",
+            "lsearch -integer [lseq 0x7fffffff] 5" => "5",
+            "lsearch -stride 2 -index 1 [lseq 0x7ffffffe] 1" => "0",
+        }
+    }
+    err_contains_tests! {
+        test_lsort_integer_rejects_non_integer: "lsort -integer {a 1}" => "expected integer but got \"a\"";
+        test_lsort_integer_rejects_single_element: "lsort -integer {a}" => "expected integer but got \"a\"";
+        test_lsort_real_rejects_non_float: "lsort -real {x 1.5}" => "expected floating-point number but got \"x\"";
+        test_lsort_malformed_list_is_error: "lsort \"{\"" => "unmatched open brace in list";
+        test_lsort_unknown_option_is_error: "lsort -bogus {a b}" => "bad option \"-bogus\"";
+        test_lsort_command_missing_value: "lsort -command {3 1 2}" => "\"-command\" option must be followed by comparison command";
+        test_lsort_index_missing_sublist_element: "lsort -index 1 {{a b} {c}}" => "element 1 missing from sublist \"c\"";
+        test_lsort_index_negative_is_out_of_range: "lsort -index -1 {{a 1} {b 0}}" => "index \"-1\" out of range";
+        test_lsort_index_end_plus_is_out_of_range: "lsort -index end+5 {{a}}" => "index \"end+5\" out of range";
+        test_lsort_index_overflow_is_bad_index: "lsort -index 99999999999999999999 {{a}}" => "bad index \"99999999999999999999\"";
+        test_lsort_stride_index_within_group_error: "lsort -stride 3 -index 3 {a b c d}" => "list size must be a multiple of the stride length";
+        test_lsort_command_error_propagates: "lsort -command nosuchcmd {a b}" => "invalid command name \"nosuchcmd\"";
+        test_lsort_wrong_args_usage: "lsort" => "wrong # args: should be \"lsort ?-option value ...? list\"";
+    }
+    err_starts_tests! {
+        test_lsort_ambiguous_option: "lsort -d {b a}" => "ambiguous option \"-d\": must be -ascii,";
+        test_lsort_unknown_option_full_message: "lsort -bogus {a b}" => "bad option \"-bogus\": must be -ascii, -command, -decreasing, -dictionary, -increasing, -index, -indices, -integer, -nocase, -real, -stride, or -unique";
+        test_lsort_double_dash_is_not_an_option: "lsort -- -decreasing {b a}" => "bad option \"--\":";
+    }
+
+    eq_tests! {
+        test_lsearch_command: "proc mycmp {a b} { string equal $a $b }; lsearch -command mycmp {a b c} b" => "1";
+        test_lsort_stride_bad_length: "catch {lsort -stride 2 {a b c d e}}" => "1";
+        test_lsort_command_non_integer_result: "proc ret {a b} { return xyz }; catch {lsort -command ret {a b}} m; set m" => "-compare command returned non-integer result";
+        test_lsort_command_error_latches: "proc boom {a b} { error \"cmp failure\" }; proc ok {a b} { return 0 }; catch {lsort -command boom {a b c}} m; set m" => "cmp failure";
+    }
+
+    eq_test! {
+        test_lsort_index_end_minus {
+            "lsort -index end-1 {{c 9} {a 1}}" => "{a 1} {c 9}",
+            "lsort -integer -index end {{c 9} {a 1}}" => "{a 1} {c 9}",
+            "catch {lsort -integer -index end-1 {{c 9} {a 1}}} m; set m" => "expected integer but got \"c\"",
+        }
+    }

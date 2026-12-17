@@ -1,0 +1,1 @@
+run	entry .e -textvariable ::name

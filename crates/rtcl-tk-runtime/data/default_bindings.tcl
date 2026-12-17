@@ -1,0 +1,16 @@
+bind Button <Key-space> {catch {%W invoke}}
+bind Checkbutton <Key-space> {catch {%W invoke}}
+bind Checkbutton <Key-Return> {catch {%W invoke}}
+bind Radiobutton <Key-space> {catch {%W invoke}}
+bind Radiobutton <Key-Return> {catch {%W invoke}}
+bind TButton <Key-space> {catch {%W invoke}}
+bind TCheckbutton <Key-space> {catch {%W invoke}}
+bind TCheckbutton <Key-Return> {catch {%W invoke}}
+bind TRadiobutton <Key-space> {catch {%W invoke}}
+bind TRadiobutton <Key-Return> {catch {%W invoke}}
+bind Button <<Invoke>> {catch {%W invoke}}
+bind TButton <<Invoke>> {catch {%W invoke}}
+bind Checkbutton <<Invoke>> {catch {%W invoke}}
+bind TCheckbutton <<Invoke>> {catch {%W invoke}}
+bind Radiobutton <<Invoke>> {catch {%W invoke}}
+bind TRadiobutton <<Invoke>> {catch {%W invoke}}

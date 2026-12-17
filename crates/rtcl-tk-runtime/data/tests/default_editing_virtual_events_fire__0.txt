@@ -1,0 +1,1 @@
+run	text .t; .t insert 1.0 abc

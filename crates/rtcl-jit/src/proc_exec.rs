@@ -2,9 +2,7 @@
 //! 引擎分派。fast 机器在 crate::fast，classic 池在 crate::classic，
 //! 宿主方法在 crate::host/exec。
 
-use crate::abi;
 use crate::classic::compile_cached;
-use crate::exec;
 use rtcl_core::{Interp, Value};
 use rtcl_ir::ByteCode;
 use rtcl_vm::interp::{

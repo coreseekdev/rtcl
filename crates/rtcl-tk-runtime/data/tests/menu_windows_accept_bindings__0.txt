@@ -1,0 +1,4 @@
+run	menu .m -tearoff 0; .m add command -label A -command {set ::n 1};\n             set ::hit 0; set ::n 0; bind .m <Button-1> {incr ::hit}
+eq	bind .m	<Button-1>
+run	event generate .m <Button-1>
+eq	set ::hit	1

@@ -92,12 +92,21 @@ impl FastShared {
         *V.get_or_init(|| crate::env_enabled("JIT_VM_TRACE"))
     }
 
-    /// execute_fast 入口态重置（防御性——下次入口也重置）。
-    pub fn reset_entry(&mut self) {
-        self.pending = None;
-        self.pending_exit = None;
-        self.stale_site = None;
-        self.last_fail = None;
+    fn promote_pending(&mut self, cur: usize, msg: &str) {
+        let e = self.hosts[cur]
+            .pending
+            .take()
+            .map(|p| p.err)
+            .unwrap_or_else(|| Error::Msg(msg.into()));
+        self.fail_pending(e);
+    }
+
+    /// 记录失败（from_eval=false）。
+    pub(crate) fn fail_pending(&mut self, e: Error) {
+        self.pending = Some(Pending {
+            err: e,
+            from_eval: false,
+        });
     }
 
     fn irp(&self) -> &mut Interp {
@@ -108,18 +117,9 @@ impl FastShared {
 // ── 宿主闭包逻辑体（两引擎共用；cur 路由到 per-proc Host）────────
 
 pub(crate) fn sh_binary_op(s: &mut FastShared, cur: usize, op: i32, a: i64, b: i64) -> i64 {
-    let h = &mut s.hosts[cur];
-    let r = h.binary_op_raw(op, a, b);
+    let r = s.hosts[cur].binary_op_raw(op, a, b);
     if r == abi::ERR_SENTINEL {
-        let e = h
-            .pending
-            .take()
-            .map(|p| p.err)
-            .unwrap_or_else(|| Error::Msg("fast binary_op failed".into()));
-        s.pending = Some(Pending {
-            err: e,
-            from_eval: false,
-        });
+        s.promote_pending(cur, "fast binary_op failed");
     }
     r
 }
@@ -138,10 +138,7 @@ pub(crate) fn sh_get_var(s: &mut FastShared, cur: usize, name_h: i32) -> i64 {
     match r {
         Ok(v) => s.hosts[cur].tag_value(&v),
         Err(e) => {
-            s.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            s.fail_pending(e);
             abi::ERR_SENTINEL
         }
     }
@@ -155,10 +152,7 @@ pub(crate) fn sh_set_var(s: &mut FastShared, cur: usize, name_h: i32, v: i64) ->
     match s.irp().set_var(&name, val) {
         Ok(_) => 0,
         Err(e) => {
-            s.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            s.fail_pending(e);
             1
         }
     }
@@ -177,15 +171,7 @@ pub(crate) fn sh_fail(s: &mut FastShared, cur: usize, fail_id: i32) -> i32 {
 pub(crate) fn sh_bool_test(s: &mut FastShared, cur: usize, v: i64) -> i64 {
     let r = s.hosts[cur].bool_test_raw(v);
     if r == abi::ERR_SENTINEL {
-        let e = s.hosts[cur]
-            .pending
-            .take()
-            .map(|p| p.err)
-            .unwrap_or_else(|| Error::Msg("fast bool_test failed".into()));
-        s.pending = Some(Pending {
-            err: e,
-            from_eval: false,
-        });
+        s.promote_pending(cur, "fast bool_test failed");
     }
     r
 }
@@ -196,15 +182,7 @@ pub(crate) fn sh_incr_var(s: &mut FastShared, cur: usize, name_h: i32, n: i64) -
         eprintln!("[ft] incr_var cur={cur} n={n} -> {r}");
     }
     if r == abi::ERR_SENTINEL {
-        let e = s.hosts[cur]
-            .pending
-            .take()
-            .map(|p| p.err)
-            .unwrap_or_else(|| Error::Msg("fast incr failed".into()));
-        s.pending = Some(Pending {
-            err: e,
-            from_eval: false,
-        });
+        s.promote_pending(cur, "fast incr failed");
     }
     r
 }
@@ -252,26 +230,20 @@ pub(crate) fn sh_call_dispatch(
         Ok(v) => {
             if s.irp().tier1_epoch() != epoch0 {
                 s.stale_site = Some(site.max(0) as u32);
-                s.pending = Some(Pending {
-                    err: Error::Msg(crate::exec::STALE_MARK.to_string()),
-                    from_eval: false,
-                });
+                s.fail_pending(Error::Msg(crate::exec::STALE_MARK.to_string()));
                 return (abi::ERR_SENTINEL, true);
             }
             let tagged = s.hosts[cur].tag_value(&v);
             (tagged, true)
         }
         Err(e) => {
-            s.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            s.fail_pending(e);
             (abi::ERR_SENTINEL, true)
         }
     }
 }
 
-pub(crate) fn sh_proc_exit_frame(s: &mut FastShared, slot: i32) {
+pub(crate) fn sh_proc_exit_frame(s: &mut FastShared, _cur: usize, slot: i32) {
     let slot = slot.max(0) as usize;
     let code = s.codes.get(slot).cloned();
     if let Some(code) = code {
@@ -288,7 +260,6 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
     if FastShared::vm_trace_on() {
         eprintln!("[fast] take_fail cur={cur} fid={fail_id}");
     }
-    use crate::ir::BodyKind;
     let Some(p) = s.pending.take() else { return 0 };
     let e = p.err;
     if e.message_text() == crate::exec::STALE_MARK {
@@ -310,86 +281,39 @@ pub(crate) fn sh_take_fail(s: &mut FastShared, cur: usize, fail_id: u32) -> i32 
         return kind;
     }
     let Some(fi) = s.hosts[cur].fails.get(fail_id as usize).cloned() else {
-        s.pending = Some(Pending {
-            err: e,
-            from_eval: false,
-        });
+        s.fail_pending(e);
         return 0;
     };
-    let irp = s.irp();
     let frameless = fi.bodies.last().is_some_and(|(_, st)| *st == fi.site);
-    if fi.site != u32::MAX && !frameless {
-        let text = s.hosts[cur].site_text_of(fi.site);
-        let line = s.hosts[cur].lines_of(fi.site);
+    let (head, frames) = {
+        let h = &s.hosts[cur];
+        let head = if fi.site != u32::MAX && !frameless {
+            Some((h.site_text_of(fi.site), h.lines_of(fi.site)))
+        } else {
+            None
+        };
+        let frames: Vec<_> = fi
+            .bodies
+            .iter()
+            .map(|(_, site)| {
+                (
+                    h.site_text_of(*site),
+                    h.lines_of(*site),
+                    h.site_first_word_of(*site),
+                    h.body_open_line_of(*site),
+                )
+            })
+            .collect();
+        (head, frames)
+    };
+    let irp = s.irp();
+    if let Some((text, line)) = head {
         let msg = e.message_text();
         irp.jit_err_set_line(line);
         irp.jit_err_harness_frame(&msg, &text, line);
     }
-    for (i, (bkind, site)) in fi.bodies.iter().enumerate().rev() {
-        let text = s.hosts[cur].site_text_of(*site);
-        let line = s.hosts[cur].lines_of(*site);
-        match bkind {
-            BodyKind::Sub => irp.jit_err_set_pending(&text, line),
-            BodyKind::Expr => {
-                let msg = e.message_text();
-                irp.jit_err_harness_frame(&msg, &text, line);
-            }
-            BodyKind::BodyFramed(lmap) => {
-                let tag = if *lmap {
-                    "\"lmap\" body"
-                } else {
-                    "\"foreach\" body"
-                };
-                irp.jit_err_exit_frame(tag);
-                let msg = e.message_text();
-                irp.jit_err_harness_frame(&msg, &text, line);
-            }
-            BodyKind::Body | BodyKind::Next => {
-                // 文件语境体帧（vm unwind_subs 同臂；仅最外层体区。proc
-                // 体 = 编译语境——call_proc 已强制 in_file_script=false，
-                // 此臂自然不触发）。
-                let is_next = matches!(bkind, BodyKind::Next);
-                let outermost = !fi.bodies[..i].iter().any(|(k, _)| {
-                    matches!(k, BodyKind::Body | BodyKind::Next | BodyKind::BodyFramed(_))
-                });
-                if !outermost || !irp.jit_err_in_file_script() {
-                    continue;
-                }
-                let Some(first_word) = s.hosts[cur].site_first_word_of(*site) else {
-                    continue;
-                };
-                let msg = e.message_text();
-                match first_word.as_str() {
-                    "while" if !is_next => {
-                        let n = irp.jit_err_line().saturating_sub(
-                            s.hosts[cur].body_open_line_of(*site).saturating_sub(1),
-                        );
-                        irp.jit_err_append_info_raw(&format!("\n    (\"while\" body line {n})"));
-                        irp.jit_err_harness_frame(&msg, &text, line);
-                    }
-                    "for" => {
-                        if is_next {
-                            irp.jit_err_exit_frame_raw("\"for\" loop-end command");
-                        } else {
-                            let n = irp.jit_err_line().saturating_sub(
-                                s.hosts[cur].body_open_line_of(*site).saturating_sub(1),
-                            );
-                            irp.jit_err_append_info_raw(&format!("\n    (\"for\" body line {n})"));
-                        }
-                        irp.jit_err_harness_frame(&msg, &text, line);
-                    }
-                    "if" => {
-                        irp.jit_err_harness_frame(&msg, &text, line);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    s.pending = Some(Pending {
-        err: e,
-        from_eval: false,
-    });
+    crate::host::unwind_proc_bodies(irp, &e, &fi, false, &frames);
+    s.fail_pending(e);
     0
 }
 
@@ -400,20 +324,699 @@ pub(crate) fn sh_rc_to_i64(s: &mut FastShared, val: i64, rc: i32) -> i64 {
         0 | 2 => val,
         3 | 4 => {
             let e = if rc == 3 { Error::brk() } else { Error::cont() };
-            s.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            s.fail_pending(e);
             abi::ERR_SENTINEL
         }
         5 => {
-            s.pending = Some(Pending {
-                err: Error::Msg(crate::exec::STALE_MARK.to_string()),
-                from_eval: false,
-            });
+            s.fail_pending(Error::Msg(crate::exec::STALE_MARK.to_string()));
             abi::ERR_SENTINEL
         }
         6 => abi::ERR_SENTINEL, // EXIT：pending_exit 已置
         _ => abi::ERR_SENTINEL, // ERROR：内层 fail 已置 pending+帧
     }
+}
+
+fn promote_raw(s: &mut FastShared, cur: usize, r: i64, msg: &str) -> i64 {
+    if r == abi::ERR_SENTINEL {
+        let e = s.hosts[cur]
+            .pending
+            .take()
+            .map(|p| p.err)
+            .unwrap_or_else(|| Error::Msg(msg.into()));
+        s.fail_pending(e);
+    }
+    r
+}
+
+pub(crate) fn sh_foreach_start(s: &mut FastShared, cur: usize, info: i32, words: &[u64]) -> i64 {
+    let r = s.hosts[cur].foreach_start_raw(info, words);
+    promote_raw(s, cur, r, "fast foreach_start failed")
+}
+
+pub(crate) fn sh_foreach_bind(
+    s: &mut FastShared,
+    cur: usize,
+    info: i32,
+    idx: i32,
+    trace: bool,
+) -> i64 {
+    if trace && FastShared::ft_trace_on() {
+        eprintln!("[ft] foreach_bind info={info} idx={idx}");
+    }
+    let r = s.hosts[cur].foreach_bind_raw(info, idx);
+    promote_raw(s, cur, r, "fast foreach_bind failed")
+}
+
+pub(crate) fn sh_foreach_end(s: &mut FastShared, cur: usize) -> i64 {
+    let r = s.hosts[cur].foreach_end_raw();
+    promote_raw(s, cur, r, "fast foreach_end failed")
+}
+
+pub(crate) fn sh_call_words(
+    s: &mut FastShared,
+    cur: usize,
+    words: &[u64],
+    site: i32,
+    epoch0: u64,
+    direct: bool,
+) -> (i64, bool) {
+    let args: Vec<Value> = {
+        let h = &s.hosts[cur];
+        words.iter().map(|&w| h.value_of(w as i64)).collect()
+    };
+    sh_call_dispatch(s, cur, args, site, epoch0, direct)
+}
+
+/// fast 路由闭包骨架：读 cur → routed body。
+#[macro_export]
+macro_rules! fast_route {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, ($($arg:ident : $ty:ty),*), ($c:ident, $cur:ident), $body:expr) => {
+        $linker
+            .func_wrap(
+                "rtcl",
+                $name,
+                |mut $c: $caller<'_>, $($arg: $ty),*| -> $ret {
+                    let $cur = read_cur(&mut $c);
+                    $body
+                },
+            )
+            .unwrap();
+    };
+}
+
+/// per-proc Host 方法直转（unbox/box）。
+#[macro_export]
+macro_rules! fast_host {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, $method:ident, ($($arg:ident : $ty:ty),*)) => {
+        $crate::fast_route!(
+            $linker,
+            $caller,
+            $name,
+            $ret,
+            ($($arg : $ty),*),
+            (c, cur),
+            c.data_mut().sh.hosts[cur].$method($($arg),*)
+        );
+    };
+}
+
+/// 共享 sh_* 宿主逻辑直转（可选 refresh_epoch）。
+#[macro_export]
+macro_rules! fast_shared {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, $func:ident, ($($arg:ident : $ty:ty),*)) => {
+        $crate::fast_route!(
+            $linker,
+            $caller,
+            $name,
+            $ret,
+            ($($arg : $ty),*),
+            (c, cur),
+            $crate::fast::shared::$func(&mut c.data_mut().sh, cur, $($arg),*)
+        );
+    };
+}
+
+#[macro_export]
+macro_rules! fast_shared_refresh {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, $func:ident, ($($arg:ident : $ty:ty),*)) => {
+        $linker
+            .func_wrap(
+                "rtcl",
+                $name,
+                |mut c: $caller<'_>, $($arg: $ty),*| -> $ret {
+                    let cur = read_cur(&mut c);
+                    refresh_epoch(&mut c);
+                    $crate::fast::shared::$func(&mut c.data_mut().sh, cur, $($arg),*)
+                },
+            )
+            .unwrap();
+    };
+}
+
+/// 未接线/gated 导出的 unreachable stub。
+#[macro_export]
+macro_rules! fast_stub {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, ($($arg:ident : $ty:ty),*), $msg:literal) => {
+        $linker
+            .func_wrap(
+                "rtcl",
+                $name,
+                |_c: $caller<'_>, $($arg: $ty),*| -> $ret { unreachable!($msg) },
+            )
+            .unwrap();
+    };
+}
+
+/// void 无操作 stub。
+#[macro_export]
+macro_rules! fast_noop {
+    ($linker:expr, $caller:ident, $name:literal, ($($arg:ident : $ty:ty),*)) => {
+        $linker
+            .func_wrap("rtcl", $name, |_c: $caller<'_>, $($arg: $ty),*| {})
+            .unwrap();
+    };
+}
+
+/// Shared fast engine boilerplate: host struct/handles, cur/epoch routing,
+/// and slot lookup (engine-specific Store init/instantiation remain in
+/// each engine module).
+#[macro_export]
+macro_rules! fast_engine_common {
+    ($eng:ident) => {
+        pub(crate) struct FastHost {
+            pub sh: crate::fast::shared::FastShared,
+            pub runs: Vec<$eng::TypedFunc<(i32, i32, i32), (i64, i32)>>,
+            pub engine: $eng::Engine,
+            pub memory: Option<$eng::Memory>,
+            pub table: Option<$eng::Table>,
+            pub o_fuel: Option<$eng::Global>,
+            pub o_epoch: Option<$eng::Global>,
+            pub o_caching: Option<$eng::Global>,
+            pub o_cur: Option<$eng::Global>,
+            pub o_depth: Option<$eng::Global>,
+            pub o_dirty: Option<$eng::Global>,
+        }
+
+        impl FastHost {
+            fn empty(interp: *mut rtcl_core::Interp, engine: $eng::Engine) -> Self {
+                Self {
+                    sh: crate::fast::shared::FastShared::new(interp),
+                    runs: Vec::new(),
+                    engine,
+                    memory: None,
+                    table: None,
+                    o_fuel: None,
+                    o_epoch: None,
+                    o_caching: None,
+                    o_cur: None,
+                    o_depth: None,
+                    o_dirty: None,
+                }
+            }
+
+            #[inline]
+            fn mem(&self) -> $eng::Memory {
+                self.memory.clone().expect("fast store init")
+            }
+            #[inline]
+            fn tbl(&self) -> $eng::Table {
+                self.table.clone().expect("fast store init")
+            }
+            #[inline]
+            fn fuel_g(&self) -> $eng::Global {
+                self.o_fuel.clone().expect("fast store init")
+            }
+            #[inline]
+            fn epoch_g(&self) -> $eng::Global {
+                self.o_epoch.clone().expect("fast store init")
+            }
+        }
+
+        type EngineCaller<'a> = $eng::Caller<'a, FastHost>;
+        type EngineVal = $eng::Val;
+        type EngineExtern = $eng::Extern;
+
+        fn set_dirty(c: &mut EngineCaller<'_>) {
+            if let Some(g) = c.data().o_dirty.clone() {
+                let _ = g.set(&mut *c, EngineVal::I32(1));
+            }
+        }
+
+        fn read_cur(c: &mut $eng::Caller<'_, FastHost>) -> usize {
+            if let Some($eng::Extern::Global(g)) = c.get_export("cur_proc") {
+                if let $eng::Val::I32(v) = g.get(&mut *c) {
+                    return v.max(0) as usize;
+                }
+            }
+            0
+        }
+
+        fn refresh_epoch(c: &mut $eng::Caller<'_, FastHost>) {
+            let now = unsafe { (*c.data().sh.interp).tier1_epoch() } as i64;
+            let g = c.data().epoch_g();
+            if let $eng::Val::I64(cur) = g.get(&mut *c) {
+                if cur != now {
+                    let _ = g.set(&mut *c, $eng::Val::I64(now));
+                }
+            }
+        }
+    };
+}
+
+/// 两引擎共用的 fast linker 宿主路由注册体（wasmi / wasmtime 闭包体逐字
+/// 同构；引擎胶水由模块内 `read_cur` / `refresh_epoch` / `fast_read_words`
+/// / `set_dirty` / `fast_ensure_slot` 与类型别名 `EngineCaller` / `EngineVal`
+/// / `EngineExtern` 提供）。
+#[macro_export]
+macro_rules! fast_linker_imports {
+    ($linker:expr, $fuel_g:expr, $caller:ident, $val:ident, $ext:ident, $ensure:ident, $bind_trace:literal) => {
+        $crate::fast_host!($linker, $caller, "unbox_int", (i32, i64), unbox_int_raw, (h: i32));
+        $crate::fast_host!($linker, $caller, "unbox_float", (i32, f64), unbox_float_raw, (h: i32));
+        $crate::fast_host!($linker, $caller, "box", i32, box_raw, (v: i64));
+        $crate::fast_host!($linker, $caller, "box_float", i32, box_float_raw, (f: f64));
+        $crate::fast_shared_refresh!($linker, $caller, "binary_op", i64, sh_binary_op, (op: i32, a: i64, b: i64));
+        $crate::fast_shared!($linker, $caller, "get_var", i64, sh_get_var, (name_h: i32));
+        $crate::fast_shared!($linker, $caller, "set_var", i32, sh_set_var, (name_h: i32, v: i64));
+        $crate::fast_stub!($linker, $caller, "call", i64, (_a: i32, _b: i32, _d: i32), "call import in fast store");
+        $crate::fast_noop!($linker, $caller, "set_result", (_v: i64));
+        $linker
+            .func_wrap("rtcl", "refuel", move |mut c: $caller<'_>| -> i64 {
+                let chunk = $crate::abi::REFUEL_CHUNK;
+                for _ in 0..chunk {
+                    if let Err(e) =
+                        rtcl_vm::VmContext::charge_step(unsafe { &mut *c.data().sh.interp })
+                    {
+                        c.data_mut().sh.fail_pending(e);
+                        return $crate::abi::ERR_SENTINEL;
+                    }
+                }
+                let _ = $fuel_g.set(&mut c, $val::I64(chunk));
+                0
+            })
+            .unwrap();
+        $crate::fast_shared!($linker, $caller, "fail", i32, sh_fail, (fail_id: i32));
+        $crate::fast_shared!($linker, $caller, "bool_test", i64, sh_bool_test, (v: i64));
+        $crate::fast_shared!($linker, $caller, "incr_var", i64, sh_incr_var, (name_h: i32, n: i64));
+        $linker
+            .func_wrap("rtcl", "push_const", |_c: $caller<'_>, idx: i32| -> i64 {
+                $crate::abi::const_handle(idx as u32)
+            })
+            .unwrap();
+        $linker
+            .func_wrap("rtcl", "exit", |mut c: $caller<'_>, code: i32| {
+                c.data_mut().sh.pending_exit = Some(code);
+            })
+            .unwrap();
+        $crate::fast_stub!($linker, $caller, "concat_n", i64, (_b: i32, _n: i32), "concat in fast store (gated)");
+        $linker
+            .func_wrap(
+                "rtcl",
+                "foreach_start",
+                |mut c: $caller<'_>, info: i32, base: i32, ngroups: i32| -> i64 {
+                    let cur = read_cur(&mut c);
+                    let words = fast_read_words(&mut c, base, ngroups);
+                    $crate::fast::shared::sh_foreach_start(&mut c.data_mut().sh, cur, info, &words)
+                },
+            )
+            .unwrap();
+        $crate::fast_host!($linker, $caller, "foreach_collect", (), foreach_collect_raw, (v: i64));
+        $linker
+            .func_wrap("rtcl", "foreach_end", |mut c: $caller<'_>| -> i64 {
+                let cur = read_cur(&mut c);
+                $crate::fast::shared::sh_foreach_end(&mut c.data_mut().sh, cur)
+            })
+            .unwrap();
+        $crate::fast_stub!($linker, $caller, "eval_script", i64, (_v: i64), "eval_script in fast store (gated)");
+        $crate::fast_stub!($linker, $caller, "eval_expr", i64, (_v: i64), "eval_expr in fast store (gated)");
+        $crate::fast_stub!($linker, $caller, "lappend_var", i64, (_n: i32, _v: i64), "lappend in fast store (gated)");
+        $crate::fast_shared!($linker, $caller, "sync_var", i64, sh_sync_var, (name_h: i32));
+        $linker
+            .func_wrap(
+                "rtcl",
+                "foreach_bind",
+                |mut c: $caller<'_>, info: i32, idx: i32| -> i64 {
+                    let cur = read_cur(&mut c);
+                    $crate::fast::shared::sh_foreach_bind(&mut c.data_mut().sh, cur, info, idx, $bind_trace)
+                },
+            )
+            .unwrap();
+        $linker
+            .func_wrap(
+                "rtcl",
+                "call_argv",
+                |mut c: $caller<'_>, base: i32, argc: i32, site: i32| -> i64 {
+                    let cur = read_cur(&mut c);
+                    refresh_epoch(&mut c);
+                    let words = fast_read_words(&mut c, base, argc);
+                    let epoch0 = c.data().sh.epoch_at_entry;
+                    let (r, cross) = $crate::fast::shared::sh_call_words(
+                        &mut c.data_mut().sh,
+                        cur,
+                        &words,
+                        site,
+                        epoch0,
+                        true,
+                    );
+                    if cross {
+                        set_dirty(&mut c);
+                    }
+                    r
+                },
+            )
+            .unwrap();
+        // resolve_proc：冷融合——解析目标 → fast 化则实例化+填 cache+代打；
+        // 否则 cache=-1 + 分派代打。首调后纯 wasm call_indirect。
+        $linker
+            .func_wrap(
+                "rtcl",
+                "resolve_proc",
+                |mut c: $caller<'_>, site: i32, argc: i32, base: i32| -> i64 {
+                    let cur = read_cur(&mut c);
+                    refresh_epoch(&mut c);
+                    let words = fast_read_words(&mut c, base, argc);
+                    let name = c.data().sh.hosts[cur]
+                        .value_of(words[0] as i64)
+                        .as_str()
+                        .to_string();
+                    let interp = unsafe { &mut *c.data().sh.interp };
+                    let epoch0 = c.data().sh.epoch_at_entry;
+                    let target = interp.jit_proc_code(&name);
+                    let write_cache = |c: &mut $caller<'_>, slot: i32| {
+                        let cur0 = read_cur(c);
+                        let base = c.data().sh.scb_of.get(cur0).copied().unwrap_or(0);
+                        if let Some($ext::Memory(m)) = c.get_export("memory") {
+                            let addr = (base + site * 4).max(0) as usize;
+                            let _ = m.write(&mut *c, addr, &slot.to_le_bytes());
+                        }
+                    };
+                    let slot = target
+                        .as_ref()
+                        .and_then(|code| $ensure(&mut c, interp, code));
+                    match slot {
+                        Some(slot) => {
+                            write_cache(&mut c, slot as i32);
+                            let tf = c.data().runs[slot].clone();
+                            match tf.call(&mut c, (slot as i32, argc, base)) {
+                                Ok((val, rc)) => $crate::fast::shared::sh_rc_to_i64(
+                                    &mut c.data_mut().sh,
+                                    val,
+                                    rc,
+                                ),
+                                Err(_) => {
+                                    c.data_mut()
+                                        .sh
+                                        .fail_pending(rtcl_core::Error::recursion_limit());
+                                    $crate::abi::ERR_SENTINEL
+                                }
+                            }
+                        }
+                        None => {
+                            write_cache(&mut c, -1);
+                            let (r, cross) = $crate::fast::shared::sh_call_words(
+                                &mut c.data_mut().sh,
+                                cur,
+                                &words,
+                                site,
+                                epoch0,
+                                false,
+                            );
+                            if cross {
+                                set_dirty(&mut c);
+                            }
+                            r
+                        }
+                    }
+                },
+            )
+            .unwrap();
+        $crate::fast_shared!($linker, $caller, "proc_exit_frame", (), sh_proc_exit_frame, (slot: i32));
+    };
+}
+
+pub(crate) fn encode_call_args(
+    s: &mut FastShared,
+    interp: &mut Interp,
+    bc: &Rc<ByteCode>,
+    slot: usize,
+    nparams: usize,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(nparams * 8);
+    match interp.jit_frame_param_values(bc, nparams) {
+        Some(vals) => {
+            for v in &vals {
+                let tag = s.hosts[slot].tag_value(v);
+                buf.extend_from_slice(&tag.to_le_bytes());
+            }
+        }
+        None => {
+            for i in 0..nparams {
+                let name = bc.locals().get(i).cloned().unwrap_or_default();
+                let v = interp
+                    .get_var(&name)
+                    .cloned()
+                    .unwrap_or_else(|_| Value::empty());
+                let tag = s.hosts[slot].tag_value(&v);
+                buf.extend_from_slice(&tag.to_le_bytes());
+            }
+        }
+    }
+    buf
+}
+
+pub(crate) fn finish_fast_rc(
+    s: &mut FastShared,
+    interp: &mut Interp,
+    bc: &ByteCode,
+    slot: usize,
+    val: i64,
+    rc: i32,
+) -> rtcl_core::Result<Value> {
+    match rc {
+        0 => Ok(s.hosts[slot].value_of(val)),
+        2 => Err(Error::ret(Some(s.hosts[slot].value_of(val)))),
+        3 => Err(Error::brk()),
+        4 => Err(Error::cont()),
+        5 => {
+            let site = s.stale_site;
+            match site.and_then(|site| interp.jit_redispatch_after(bc, site)) {
+                Some((true, res)) => res,
+                Some((false, _)) => Ok(Value::empty()),
+                None => Err(Error::Msg("jit fast: stale at non-boundary".into())),
+            }
+        }
+        6 => {
+            let code = s.pending_exit.take().unwrap_or(0);
+            Err(Error::exit(Some(code)))
+        }
+        _ => match s.pending.take() {
+            Some(p) => Err(p.err),
+            None => Err(Error::Msg("jit fast: failed without pending".into())),
+        },
+    }
+}
+
+/// 两引擎共用的 fast 驱动外层（fast_try + execute_fast）：Store 级回调
+/// 差异收敛到模块内 `init_fast_store` / `setup_fast_slot_store` 与类型别名
+/// `EngineVal`。
+#[macro_export]
+macro_rules! fast_engine_driver {
+    ($store_tl:ident, $modules_tl:ident, $init:ident, $setup:ident, $fast_try:ident, $execute:ident, $execute_top:ident) => {
+        pub(crate) fn $execute_top(
+            interp: &mut rtcl_core::Interp,
+            bc: &std::rc::Rc<rtcl_ir::ByteCode>,
+            module: &crate::emit::Module,
+            meta: crate::emit::FastMeta,
+        ) -> Option<crate::exec::JitRun> {
+            let r = $execute(interp, bc, Some((module, meta)))?;
+            Some(crate::exec::map_fast_top_run(r))
+        }
+
+        pub(crate) fn $fast_try(
+            interp: &mut rtcl_core::Interp,
+            code: &std::rc::Rc<rtcl_ir::ByteCode>,
+        ) -> Option<rtcl_core::Result<rtcl_core::Value>> {
+            if crate::fast::fast_in_call() {
+                return None;
+            }
+            let key2 = (std::rc::Rc::as_ptr(code) as usize, code.epoch, code.serial);
+            if crate::fast::is_fast_rejected(key2) {
+                return None;
+            }
+            drain_pending_retire();
+            // 槽命中快臂：1 项缓存直查（免 PROC_MODULES 哈希 + Rc 克隆）。
+            let owner = interp as *mut rtcl_core::Interp as usize;
+            let key = (owner, key2.0, key2.1, key2.2);
+            let cached = $store_tl.with(|f| {
+                let cell = f.borrow();
+                let s = cell.as_ref()?;
+                if s.data().sh.interp != interp as *mut rtcl_core::Interp {
+                    return None;
+                }
+                s.data().sh.slot_of(key)
+            });
+            if cached.is_some() {
+                return $execute(interp, code, None);
+            }
+            let Some(module) = crate::classic::compile_cached(code, key2) else {
+                crate::fast::record_fast_reject(key2);
+                return None;
+            };
+            let Some(meta) = module.fast else {
+                crate::fast::record_fast_reject(key2);
+                return None;
+            };
+            $execute(interp, code, Some((&module, meta)))
+        }
+
+        fn $execute(
+            interp: &mut rtcl_core::Interp,
+            bc: &std::rc::Rc<rtcl_ir::ByteCode>,
+            ctx: Option<(&crate::emit::Module, crate::emit::FastMeta)>,
+        ) -> Option<rtcl_core::Result<rtcl_core::Value>> {
+            let epoch = interp.tier1_epoch();
+            let pool_key = (
+                interp as *mut rtcl_core::Interp as usize,
+                std::rc::Rc::as_ptr(bc) as usize,
+                bc.epoch,
+                bc.serial,
+            );
+            $store_tl.with(|f| {
+                let mut cell = f.borrow_mut();
+                if cell.is_none() {
+                    *cell = Some($init(interp));
+                }
+                {
+                    let store = cell.as_mut().unwrap();
+                    if store.data().sh.interp != interp as *mut rtcl_core::Interp {
+                        *store = $init(interp);
+                        $modules_tl.with(|m| m.borrow_mut().clear());
+                    }
+                }
+                let store = cell.as_mut().unwrap();
+                // 入口态
+                {
+                    let h = store.data_mut();
+                    h.sh.pending = None;
+                    h.sh.pending_exit = None;
+                    h.sh.stale_site = None;
+                    h.sh.last_fail = None;
+                    h.sh.epoch_at_entry = epoch;
+                }
+                if let Err(e) = rtcl_vm::VmContext::charge_step(interp) {
+                    return Some(Err(e));
+                }
+                let slot = match store.data().sh.slot_of(pool_key) {
+                    Some(s) => s,
+                    None if store.data().sh.hosts.len() < crate::abi::cache::MAX_FAST_SLOTS => {
+                        let fallback = match &ctx {
+                            Some(_) => None,
+                            None => {
+                                let key = (std::rc::Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
+                                let m = crate::classic::compile_cached(bc, key)?;
+                                let mt = m.fast?;
+                                Some((m, mt))
+                            }
+                        };
+                        let (module, meta) = match (&ctx, &fallback) {
+                            (Some((m, mt)), _) => (*m, *mt),
+                            (None, Some((m, mt))) => (m.as_ref(), *mt),
+                            (None, None) => return None,
+                        };
+                        $setup(store, interp, bc, module, meta, pool_key)?
+                    }
+                    // 槽位上限：超出不 fast 化（回解释器）。
+                    None => return None,
+                };
+                let nparams = match &ctx {
+                    Some((_, m)) => m.nparams,
+                    None => *store
+                        .data()
+                        .sh
+                        .nparams_of
+                        .get(slot)
+                        .expect("fast slot nparams registered") as usize,
+                };
+                // 入口 globals：epoch/fuel/depth（caching=1 恒成立，无需重置）。
+                {
+                    let (ge, gf, gd) = {
+                        let h = store.data();
+                        (h.epoch_g(), h.fuel_g(), h.o_depth.clone().unwrap())
+                    };
+                    let _ = ge.set(&mut *store, EngineVal::I64(epoch as i64));
+                    let _ = gf.set(&mut *store, EngineVal::I64($crate::abi::REFUEL_CHUNK));
+                    let _ = gd.set(&mut *store, EngineVal::I32(0));
+                }
+                // 参数 → per-depth 切片（wrapper depth++ 后 = 1 → PARAMS+STRIDE）。
+                let arg_base =
+                    ($crate::abi::cache::PARAMS + $crate::abi::cache::PARAM_STRIDE) as usize;
+                {
+                    let buf = $crate::fast::shared::encode_call_args(
+                        &mut store.data_mut().sh,
+                        interp,
+                        bc,
+                        slot,
+                        nparams,
+                    );
+                    let mem = store.data().mem();
+                    mem.write(&mut *store, arg_base + 8, &buf).ok()?;
+                }
+                let tf = store.data().runs[slot].clone();
+                crate::fast::set_fast_in_call(true);
+                let r = tf.call(&mut *store, (slot as i32, nparams as i32, arg_base as i32));
+                crate::fast::set_fast_in_call(false);
+                let (val, rc) = match r {
+                    Ok(pair) => pair,
+                    Err(_trap) => return Some(Err(rtcl_core::Error::recursion_limit())),
+                };
+                let out = $crate::fast::shared::finish_fast_rc(
+                    &mut store.data_mut().sh,
+                    interp,
+                    bc,
+                    slot,
+                    val,
+                    rc,
+                );
+                // 出口清理（下次入口也重置——此处防御性）
+                let h = store.data_mut();
+                h.sh.pending = None;
+                h.sh.stale_site = None;
+                h.sh.last_fail = None;
+                let base = h.sh.hosts[slot].arena_base;
+                h.sh.hosts[slot].arena_truncate(base);
+                h.sh.hosts[slot].foreaches.clear();
+                Some(out)
+            })
+        }
+    };
+}
+
+/// 两引擎共用的 fast Store 生命周期（retire/drain/teardown）。
+#[macro_export]
+macro_rules! fast_store_lifecycle {
+    ($store_tl:ident, $modules_tl:ident, $pending:ident) => {
+        /// Evict fast module entries for a retired proc body.
+        pub(crate) fn retire_bytecode(ptr: usize) {
+            $modules_tl.with(|m| m.borrow_mut().retain(|k, _| k.1 != ptr));
+            if crate::fast::fast_in_call() {
+                $pending.with(|p| p.borrow_mut().push(ptr));
+            } else {
+                retire_host(ptr);
+            }
+        }
+
+        fn retire_host(ptr: usize) {
+            $store_tl.with(|cell| {
+                let mut cell = cell.borrow_mut();
+                let Some(store) = cell.as_ref() else { return };
+                let h = store.data();
+                let owner = h.sh.interp as usize;
+                let hit = h.sh.slots.keys().any(|k| k.0 == owner && k.1 == ptr);
+                if hit {
+                    *cell = None;
+                }
+            });
+        }
+
+        fn drain_pending_retire() {
+            let pending: Vec<usize> = $pending.with(|p| p.borrow_mut().drain(..).collect());
+            for ptr in pending {
+                retire_host(ptr);
+            }
+        }
+
+        /// Drop the thread-local fast store/modules when their interpreter dies.
+        pub(crate) fn teardown_interp(ptr: usize) {
+            $pending.with(|p| p.borrow_mut().clear());
+            $store_tl.with(|cell| {
+                let mut cell = cell.borrow_mut();
+                if cell
+                    .as_ref()
+                    .is_some_and(|store| store.data().sh.interp == ptr as *mut rtcl_core::Interp)
+                {
+                    *cell = None;
+                }
+            });
+            $modules_tl.with(|m| m.borrow_mut().retain(|k, _| k.0 != ptr));
+        }
+    };
 }

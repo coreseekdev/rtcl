@@ -1,0 +1,2 @@
+eq	set ::t	1
+run	focus .b

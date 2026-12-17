@@ -3,114 +3,89 @@ use crate::{is_complete_with_options, parse_with_options, ParseOptions, Word};
 
 const RAW: ParseOptions = ParseOptions { raw_strings: true };
 
-fn raw(src: &str) -> Vec<Command> {
-    parse_with_options(src, RAW).unwrap()
-}
-
-fn literal_word(cmd: &Command, idx: usize) -> &str {
-    match &cmd.words[idx] {
-        Word::Literal(s) => s,
-        other => panic!("expected literal at {idx}, got {other:?}"),
+fn assert_raw_lit(src: &str, want: &str) {
+    let cmds = parse_with_options(src, RAW).unwrap();
+    match &cmds[0].words[2] {
+        Word::Literal(s) => assert_eq!(s, want, "{src:?}"),
+        other => panic!("expected literal, got {other:?}"),
     }
 }
 
 #[test]
-fn basic_and_empty_raw_string() {
-    let c = raw("set s \"\"\"raw text\"\"\"");
-    assert_eq!(literal_word(&c[0], 2), "raw text");
-    let c = raw("set s \"\"\"\"\"\"");
-    assert_eq!(literal_word(&c[0], 2), "");
+fn raw_literals_and_delimiters() {
+    for (src, want) in [
+        ("set s \"\"\"raw text\"\"\"", "raw text"),
+        ("set s \"\"\"\"\"\"", ""),
+        (
+            "set s \"\"\"line1\nline2\r\nline3\\\nline4\"\"\"",
+            "line1\nline2\r\nline3\\\nline4",
+        ),
+        (
+            "set s \"\"\"$x [cmd] { unclosed ; # \" quote\"\"\"",
+            "$x [cmd] { unclosed ; # \" quote",
+        ),
+        ("set s \"\"\"} { }\"\"\"", "} { }"),
+        ("set s \"#\"\"a \"\"\" b\"\"#\"", "a \"\"\" b"),
+        ("set s \"##\"\"x \"\"#\" y\"\"##\"", "x \"\"#\" y"),
+        ("set s \"\"\"# \" hey\"\"\"", "# \" hey"),
+    ] {
+        assert_raw_lit(src, want);
+    }
 }
 
 #[test]
-fn content_is_literal_and_multiline_crlf_preserved() {
-    let src = "set s \"\"\"line1\nline2\r\nline3\\\nline4\"\"\"";
-    let c = raw(src);
-    assert_eq!(literal_word(&c[0], 2), "line1\nline2\r\nline3\\\nline4");
-
-    let src = "set s \"\"\"$x [cmd] { unclosed ; # \" quote\"\"\"";
-    let c = raw(src);
-    assert_eq!(literal_word(&c[0], 2), "$x [cmd] { unclosed ; # \" quote");
-
-    let c = raw("set s \"\"\"} { }\"\"\"");
-    assert_eq!(literal_word(&c[0], 2), "} { }");
-}
-
-#[test]
-fn hash_delimiters_allow_inner_quotes_and_closers() {
-    // k=1 opener "#"" / closer ""#": content can contain """
-    let c = raw("set s \"#\"\"a \"\"\" b\"\"#\"");
-    assert_eq!(literal_word(&c[0], 2), "a \"\"\" b");
-    // k=2 allows content containing the k=1 closer
-    let c = raw("set s \"##\"\"x \"\"#\" y\"\"##\"");
-    assert_eq!(literal_word(&c[0], 2), "x \"\"#\" y");
-    // content starting with # and quote
-    let c = raw("set s \"\"\"# \" hey\"\"\"");
-    assert_eq!(literal_word(&c[0], 2), "# \" hey");
-}
-
-#[test]
-fn raw_recognized_only_at_word_start_and_after_expand() {
-    let c = raw("set x a\"\"\"b");
-    assert_eq!(literal_word(&c[0], 2), "a\"\"\"b");
-    let c = raw("list {*}\"\"\"a b\"\"\"");
-    assert_eq!(c[0].words.len(), 2);
-    match &c[0].words[1] {
-        Word::Expand(inner) => match &**inner {
-            Word::Literal(s) => assert_eq!(s, "a b"),
-            other => panic!("expected inner literal, got {other:?}"),
-        },
+fn raw_word_starts_and_command_sub() {
+    assert_eq!(
+        parse_with_options("set x a\"\"\"b", RAW).unwrap()[0].words[2].to_string(),
+        "a\"\"\"b"
+    );
+    let cmds = parse_with_options("list {*}\"\"\"a b\"\"\"", RAW).unwrap();
+    assert_eq!(cmds[0].words.len(), 2);
+    match &cmds[0].words[1] {
+        Word::Expand(inner) => assert!(matches!(inner.as_ref(), Word::Literal(s) if s == "a b")),
         other => panic!("expected expand, got {other:?}"),
     }
-}
-
-#[test]
-fn trailing_garbage_and_unclosed_errors() {
-    let err = parse_with_options("set x \"\"\"a\"\"\"x", RAW).unwrap_err();
-    assert!(
-        err.message
-            .contains("extra characters after close-raw-string"),
-        "{err:?}"
-    );
-    assert!(!err.incomplete);
-
-    let err = parse_with_options("set x \"\"\"abc", RAW).unwrap_err();
-    assert_eq!(err.message, "missing close-raw-string");
-    assert!(err.incomplete);
-    assert_eq!(err.offset, 6);
-
-    let err = parse_with_options("set x \"\"\"abc", ParseOptions::default()).unwrap_err();
-    assert!(
-        err.message.contains("close-quote") || err.message.contains("extra characters"),
-        "{err:?}"
-    );
-}
-
-#[test]
-fn raw_inside_command_substitution_scan() {
-    let c = raw("set x [list \"\"\"a]b\"\"\" c]");
-    match &c[0].words[2] {
+    let cmds = parse_with_options("set x [list \"\"\"a]b\"\"\" c]", RAW).unwrap();
+    match &cmds[0].words[2] {
         Word::CommandSub(cmd) => assert_eq!(cmd, "list \"\"\"a]b\"\"\" c"),
         other => panic!("expected command substitution, got {other:?}"),
     }
-    // raw inside nested bracket inside quote
-    let c = raw("set x \"pre [set y \"\"\"a]b\"\"\"] post\"");
-    assert_eq!(c[0].words.len(), 3);
+    assert_eq!(
+        parse_with_options("set x \"pre [set y \"\"\"a]b\"\"\"] post\"", RAW).unwrap()[0]
+            .words
+            .len(),
+        3
+    );
 }
 
 #[test]
-fn completeness_raw_opt_in() {
-    assert!(!is_complete_with_options("\"\"\"abc", RAW));
-    assert!(is_complete_with_options("\"\"\"a\"\"\"", RAW));
-    assert!(is_complete_with_options("\"\"\"a\"\"\"x", RAW)); // hard trailing-garbage error is complete
-    assert!(!is_complete_with_options("set x [set y \"\"\"a]", RAW));
-    // off: unchanged Tcl error matrix
-    assert_eq!(
-        is_complete_with_options("set s \"\"\"abc", ParseOptions::default()),
-        is_complete("set s \"\"\"abc")
+fn raw_errors_and_completeness() {
+    let err = parse_with_options("set x \"\"\"a\"\"\"x", RAW).unwrap_err();
+    assert!(
+        err.message
+            .contains("extra characters after close-raw-string")
+            && !err.incomplete,
+        "{err:?}"
     );
+    let err = parse_with_options("set x \"\"\"abc", RAW).unwrap_err();
     assert_eq!(
-        is_complete_with_options("set s \"\"\"a\"\"\"", ParseOptions::default()),
-        is_complete("set s \"\"\"a\"\"\"")
+        (err.message.as_str(), err.incomplete, err.offset),
+        ("missing close-raw-string", true, 6)
     );
+    let err = parse_with_options("set x \"\"\"abc", ParseOptions::default()).unwrap_err();
+    assert!(err.message.contains("close-quote") || err.message.contains("extra characters"));
+    for (src, want) in [
+        ("\"\"\"abc", false),
+        ("\"\"\"a\"\"\"", true),
+        ("\"\"\"a\"\"\"x", true),
+        ("set x [set y \"\"\"a]", false),
+    ] {
+        assert_eq!(is_complete_with_options(src, RAW), want, "{src:?}");
+    }
+    for src in ["set s \"\"\"abc", "set s \"\"\"a\"\"\""] {
+        assert_eq!(
+            is_complete_with_options(src, ParseOptions::default()),
+            is_complete(src)
+        );
+    }
 }

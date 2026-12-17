@@ -1,0 +1,9 @@
+run	set ::v b
+eq	tk_optionMenu .o ::v a b c	.o.menu
+eq	.o cget -menu	.o.menu
+eq	.o cget -textvariable	::v
+eq	winfo class .o	Menubutton
+eq	.o.menu type 0	radiobutton
+eq	.o.menu entrycget 0 -label	a
+eq	.o.menu entrycget 2 -value	c
+eq	set ::v	a

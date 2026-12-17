@@ -1,0 +1,13 @@
+alnum
+alpha
+ascii
+control
+digit
+graph
+lower
+print
+punct
+space
+upper
+wordchar
+xdigit

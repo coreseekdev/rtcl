@@ -26,6 +26,26 @@ struct Ctx<'a> {
     fcounters: u32,
 }
 
+fn br(target: u32, backedge: bool, fail: u32) -> L3 {
+    L3::Br {
+        target,
+        depth: 0,
+        backedge,
+        fail,
+    }
+}
+
+fn brif(target: u32, cond: BReg, when_zero: bool) -> L3 {
+    L3::BrIf {
+        target,
+        depth: 0,
+        cond,
+        when_zero,
+        backedge: false,
+        fail: 0,
+    }
+}
+
 pub fn run(l2: &L2, code: &ByteCode) -> Result<(L3, u32), Unsupported> {
     FOREACH_COUNTERS.with(|m| m.borrow_mut().clear());
     let n = l2.ops.len();
@@ -181,14 +201,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                         exit: end,
                         body: Box::new(L3::Seq(vec![
                             L3::Instr(Instr::ForeachEntry { counter, b: ebreg }),
-                            L3::BrIf {
-                                target: end,
-                                depth: 0,
-                                cond: ebreg,
-                                when_zero: true,
-                                backedge: false,
-                                fail: 0,
-                            },
+                            brif(end, ebreg, true),
                             body,
                         ])),
                     },
@@ -230,25 +243,13 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     .unwrap_or(body_t);
                 items.push(L3::Seq(vec![
                     L3::Instr(Instr::ForeachStep { counter, b: breg }),
-                    L3::BrIf {
-                        target: end_t,
-                        depth: 0,
-                        cond: breg,
-                        when_zero: true,
-                        backedge: false,
-                        fail: 0,
-                    },
+                    brif(end_t, breg, true),
                     L3::Instr(Instr::ForeachBind {
                         info,
                         counter,
                         fail,
                     }),
-                    L3::Br {
-                        target: start_pc,
-                        depth: 0,
-                        backedge: true,
-                        fail,
-                    },
+                    br(start_pc, true, fail),
                 ]));
                 pc += 1;
             }
@@ -258,27 +259,14 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     // 自然落下的跳转：无操作。
                 } else if t <= pc {
                     let fail = backedge_fail(ctx, pc, t);
-                    items.push(L3::Br {
-                        target: t,
-                        depth: 0,
-                        backedge: true,
-                        fail,
-                    });
+                    items.push(br(t, true, fail));
                 } else {
                     // 前向跳过 [pc+1, t)：该区域若可达，属于此前条件点的
                     // 臂（那次递归已结构化）；这里包 Block 提供目标标签。
                     let inner = seq(ctx, pc + 1, t)?;
                     items.push(L3::Block {
                         cont: t,
-                        body: Box::new(L3::Seq(vec![
-                            L3::Br {
-                                target: t,
-                                depth: 0,
-                                backedge: false,
-                                fail: 0,
-                            },
-                            inner,
-                        ])),
+                        body: Box::new(L3::Seq(vec![br(t, false, 0), inner])),
                     });
                 }
                 pc += 1;
@@ -304,22 +292,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                             break;
                         }
                     }
-                    matches!(
-                        producer,
-                        Some(
-                            OpCode::Lt
-                                | OpCode::Gt
-                                | OpCode::Le
-                                | OpCode::Ge
-                                | OpCode::Eq
-                                | OpCode::Ne
-                                | OpCode::And
-                                | OpCode::Or
-                                | OpCode::Not
-                                | OpCode::StrEq
-                                | OpCode::StrNe
-                        )
-                    )
+                    producer.is_some_and(|p| matches!(rtcl_ir::opspec::decompose(p).0, 70..=80))
                 };
                 let test = if pure_bool {
                     L3::Instr(Instr::BoolOfBool {
@@ -353,16 +326,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                     } else {
                         0
                     };
-                    (
-                        L3::Br {
-                            target: t,
-                            depth: 0,
-                            backedge: t <= pc,
-                            fail,
-                        },
-                        seq(ctx, pc + 1, end)?,
-                        end,
-                    )
+                    (br(t, t <= pc, fail), seq(ctx, pc + 1, end)?, end)
                 } else if j_real > end {
                     (seq(ctx, t, end)?, seq(ctx, pc + 1, end)?, end)
                 } else {
@@ -410,12 +374,7 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
                 } else {
                     0
                 };
-                items.push(L3::Br {
-                    target: edge,
-                    depth: 0,
-                    backedge: edge <= pc,
-                    fail,
-                });
+                items.push(br(edge, edge <= pc, fail));
                 pc += 1;
             }
             OpCode::Return => {
@@ -488,6 +447,19 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn binop_from_op(op: &OpCode) -> Option<BinOp> {
+    let (idx, _) = rtcl_ir::opspec::decompose(op);
+    let n = match idx {
+        42..=43 => idx - 42,
+        65..=69 => idx - 63,
+        70..=79 => idx - 56,
+        80 => 7,
+        81..=86 => idx - 73,
+        _ => return None,
+    };
+    Some(crate::pass::assemble::binop_of(u32::from(n)))
+}
+
 /// 直线 op 的模板（控制流 op 除外）。
 fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupported> {
     let r = &ctx.l2.reads[pc as usize];
@@ -510,38 +482,40 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             .unwrap_or(0)
     };
     let dst = || Reg(w.expect("value-producing op"));
+    let cst = |bits: i64, what: ConstWhat| Instr::Const {
+        dst: dst(),
+        bits,
+        what,
+    };
+    let callsite = |cmd_id: u16, argc: u32| {
+        let (cont, brk) = match ctx.loops.last() {
+            Some(&(c, b)) => (Some(c), Some(b)),
+            None => (None, None),
+        };
+        Instr::CallSite {
+            dst: dst(),
+            cmd_id,
+            argc,
+            fail: fail(),
+            site: ctx.l2.fails[fail() as usize].site,
+            srcs: r.iter().map(|x| Reg(*x)).collect(),
+            brk,
+            cont,
+            cont_back: cont.is_some_and(|c| c <= pc),
+            esc: ctx.l2.fails[fail() as usize].esc,
+            brk_depth: None,
+            cont_depth: None,
+            esc_depth: None,
+        }
+    };
     let instr = match op {
-        OpCode::PushInt(n) => Instr::Const {
-            dst: dst(),
-            bits: tag_imm(*n),
-            what: ConstWhat::Imm,
-        },
-        OpCode::PushTrue => Instr::Const {
-            dst: dst(),
-            bits: tag_imm(1),
-            what: ConstWhat::Imm,
-        },
-        OpCode::PushFalse => Instr::Const {
-            dst: dst(),
-            bits: tag_imm(0),
-            what: ConstWhat::Imm,
-        },
-        OpCode::PushEmpty => Instr::Const {
-            dst: dst(),
-            bits: EMPTY_HANDLE,
-            what: ConstWhat::Handle,
-        },
+        OpCode::PushInt(n) => cst(tag_imm(*n), ConstWhat::Imm),
+        OpCode::PushTrue => cst(tag_imm(1), ConstWhat::Imm),
+        OpCode::PushFalse => cst(tag_imm(0), ConstWhat::Imm),
+        OpCode::PushEmpty => cst(EMPTY_HANDLE, ConstWhat::Handle),
         OpCode::PushFloat(f) => Instr::BoxFloat { dst: dst(), v: *f },
-        OpCode::PushConst(i) => Instr::Const {
-            dst: dst(),
-            bits: const_handle(*i as u32),
-            what: ConstWhat::Handle,
-        },
-        OpCode::PushConstWide(i) => Instr::Const {
-            dst: dst(),
-            bits: const_handle(*i),
-            what: ConstWhat::Handle,
-        },
+        OpCode::PushConst(i) => cst(const_handle(*i as u32), ConstWhat::Handle),
+        OpCode::PushConstWide(i) => cst(const_handle(*i), ConstWhat::Handle),
         OpCode::BeginCmd(k) => Instr::SetSite(*k),
         OpCode::Dup => Instr::Copy {
             dst: dst(),
@@ -552,16 +526,10 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             var: var(ctx, pc),
             fail: fail(),
         },
-        OpCode::StoreVar(_) => Instr::StoreVar {
+        OpCode::StoreVar(_) | OpCode::StoreVarPop(_) => Instr::StoreVar {
             src: Reg(r[0]),
             var: var(ctx, pc),
-            keep: true,
-            fail: fail(),
-        },
-        OpCode::StoreVarPop(_) => Instr::StoreVar {
-            src: Reg(r[0]),
-            var: var(ctx, pc),
-            keep: false,
+            keep: matches!(op, OpCode::StoreVar(_)),
             fail: fail(),
         },
         OpCode::IncrVar(_, n) => Instr::IncrVar {
@@ -578,69 +546,34 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
         },
         OpCode::ForeachCollect => Instr::ForeachCollect { src: Reg(r[0]) },
         OpCode::ForeachEnd => Instr::ForeachEnd { dst: dst() },
-        OpCode::EvalScript => Instr::EvalScript {
-            dst: dst(),
-            src: Reg(r[0]),
-            fail: fail(),
-        },
-        OpCode::EvalExpr | OpCode::EvalExprCond => Instr::EvalExpr {
-            dst: dst(),
-            src: Reg(r[0]),
-            fail: fail(),
-        },
+        OpCode::EvalScript | OpCode::EvalExpr | OpCode::EvalExprCond => {
+            if matches!(op, OpCode::EvalScript) {
+                Instr::EvalScript {
+                    dst: dst(),
+                    src: Reg(r[0]),
+                    fail: fail(),
+                }
+            } else {
+                Instr::EvalExpr {
+                    dst: dst(),
+                    src: Reg(r[0]),
+                    fail: fail(),
+                }
+            }
+        }
         OpCode::LappendVar(_) => Instr::LappendVar {
             dst: dst(),
             src: Reg(r[0]),
             var: var(ctx, pc),
             fail: fail(),
         },
-        OpCode::DynCall { argc } => {
-            let (cont, brk) = match ctx.loops.last() {
-                Some(&(c, b)) => (Some(c), Some(b)),
-                None => (None, None),
-            };
-            Instr::CallSite {
-                dst: dst(),
-                cmd_id: 0,
-                argc: *argc,
-                fail: fail(),
-                site: ctx.l2.fails[fail() as usize].site,
-                srcs: r.iter().map(|x| Reg(*x)).collect(),
-                brk,
-                cont,
-                cont_back: cont.is_some_and(|c| c <= pc),
-                esc: ctx.l2.fails[fail() as usize].esc,
-                brk_depth: None,
-                cont_depth: None,
-                esc_depth: None,
-            }
-        }
-        OpCode::Call { cmd_id, argc } => {
-            let (cont, brk) = match ctx.loops.last() {
-                Some(&(c, b)) => (Some(c), Some(b)),
-                None => (None, None),
-            };
-            Instr::CallSite {
-                dst: dst(),
-                cmd_id: *cmd_id,
-                argc: *argc,
-                fail: fail(),
-                site: ctx.l2.fails[fail() as usize].site,
-                srcs: r.iter().map(|x| Reg(*x)).collect(),
-                brk,
-                cont,
-                cont_back: cont.is_some_and(|c| c <= pc),
-                esc: ctx.l2.fails[fail() as usize].esc,
-                brk_depth: None,
-                cont_depth: None,
-                esc_depth: None,
-            }
-        }
+        OpCode::DynCall { argc } => callsite(0, *argc),
+        OpCode::Call { cmd_id, argc } => callsite(*cmd_id, *argc),
         OpCode::Lt | OpCode::Gt | OpCode::Le | OpCode::Ge => {
-            let cc = match op {
-                OpCode::Lt => CmpOp::Lt,
-                OpCode::Gt => CmpOp::Gt,
-                OpCode::Le => CmpOp::Le,
+            let cc = match rtcl_ir::opspec::decompose(op).0 {
+                72 => CmpOp::Lt,
+                73 => CmpOp::Gt,
+                74 => CmpOp::Le,
                 _ => CmpOp::Ge,
             };
             Instr::Cmp {
@@ -651,40 +584,16 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
                 fail: fail(),
             }
         }
-        OpCode::Neg | OpCode::Not | OpCode::BitNot => {
-            let kind = match op {
-                OpCode::Neg => BinOp::Neg,
-                OpCode::Not => BinOp::Not,
-                _ => BinOp::BitNot,
-            };
-            Instr::Unary {
-                kind,
-                dst: dst(),
-                a: Reg(r[0]),
-                fail: fail(),
-            }
-        }
+        OpCode::Neg | OpCode::Not | OpCode::BitNot => Instr::Unary {
+            kind: binop_from_op(op).unwrap(),
+            dst: dst(),
+            a: Reg(r[0]),
+            fail: fail(),
+        },
         OpCode::Exit(c) => Instr::Exit { code: *c },
         other => {
-            let kind = match other {
-                OpCode::Add => BinOp::Add,
-                OpCode::Sub => BinOp::Sub,
-                OpCode::Mul => BinOp::Mul,
-                OpCode::Div => BinOp::Div,
-                OpCode::Mod => BinOp::Mod,
-                OpCode::Pow => BinOp::Pow,
-                OpCode::And => BinOp::And,
-                OpCode::Or => BinOp::Or,
-                OpCode::BitAnd => BinOp::BitAnd,
-                OpCode::BitOr => BinOp::BitOr,
-                OpCode::BitXor => BinOp::BitXor,
-                OpCode::Shl => BinOp::Shl,
-                OpCode::Shr => BinOp::Shr,
-                OpCode::Eq => BinOp::Eq,
-                OpCode::Ne => BinOp::Ne,
-                OpCode::StrEq => BinOp::StrEq,
-                OpCode::StrNe => BinOp::StrNe,
-                _ => return Ok(None), // Nop/Line/marks：无代码
+            let Some(kind) = binop_from_op(other) else {
+                return Ok(None);
             };
             Instr::Arith {
                 kind,
@@ -742,22 +651,29 @@ fn post_dominate(l2: &L2, n: u32) -> Vec<u32> {
                 continue;
             }
             // 逆向图中 v 的前驱 = 正向的后继（edges[v]；终端连虚拟出口）。
-            let succ = &l2.edges[v];
             let mut inter = vec![u64::MAX; words];
+            let succ: Vec<usize> = l2.edges[v]
+                .iter()
+                .map(|&p| p as usize)
+                .filter(|&p| p < total)
+                .collect();
+            let src = if succ.is_empty() {
+                n as usize
+            } else {
+                usize::MAX
+            };
             let mut any = false;
-            if succ.is_empty() {
-                for (d, s) in inter.iter_mut().zip(&dom[n as usize]) {
+            if src != usize::MAX {
+                for (d, s) in inter.iter_mut().zip(&dom[src]) {
                     *d &= s;
                 }
                 any = true;
             } else {
-                for &p in succ {
-                    if (p as usize) < total {
-                        for (d, s) in inter.iter_mut().zip(&dom[p as usize]) {
-                            *d &= s;
-                        }
-                        any = true;
+                for p in succ {
+                    for (d, s) in inter.iter_mut().zip(&dom[p]) {
+                        *d &= s;
                     }
+                    any = true;
                 }
             }
             if !any {
@@ -806,6 +722,13 @@ struct Label {
     pc: u32,
 }
 
+fn label_depth(labels: &[Label], target: u32) -> Option<u32> {
+    labels
+        .iter()
+        .rposition(|l| l.pc == target)
+        .map(|idx| (labels.len() - 1 - idx) as u32)
+}
+
 fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
     match node {
         L3::Seq(items) => {
@@ -833,31 +756,15 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
             resolve(body, labels)?;
             labels.pop();
         }
-        L3::Br {
-            target,
-            depth,
-            backedge: _,
-            fail: _,
-        } => {
+        L3::Br { target, depth, .. } => {
             let t = *target;
-            let Some(idx) = labels.iter().rposition(|l| l.pc == t) else {
-                return Err(format!("br target {t} has no enclosing label"));
-            };
-            *depth = (labels.len() - 1 - idx) as u32;
+            *depth = label_depth(labels, t)
+                .ok_or_else(|| format!("br target {t} has no enclosing label"))?;
         }
-        L3::BrIf {
-            target,
-            depth,
-            cond: _,
-            when_zero: _,
-            backedge: _,
-            fail: _,
-        } => {
+        L3::BrIf { target, depth, .. } => {
             let t = *target;
-            let Some(idx) = labels.iter().rposition(|l| l.pc == t) else {
-                return Err(format!("br_if target {t} has no enclosing label"));
-            };
-            *depth = (labels.len() - 1 - idx) as u32;
+            *depth = label_depth(labels, t)
+                .ok_or_else(|| format!("br_if target {t} has no enclosing label"))?;
         }
         L3::Instr(Instr::CallSite {
             brk,
@@ -883,8 +790,5 @@ fn resolve(node: &mut L3, labels: &mut Vec<Label>) -> Result<(), String> {
 }
 
 fn resolve_target_opt(labels: &[Label], t: u32) -> Option<u32> {
-    labels
-        .iter()
-        .rposition(|l| l.pc == t)
-        .map(|idx| (labels.len() - 1 - idx) as u32)
+    label_depth(labels, t)
 }

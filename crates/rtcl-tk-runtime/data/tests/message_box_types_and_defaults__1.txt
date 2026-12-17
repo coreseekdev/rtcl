@@ -1,0 +1,1 @@
+eq	tk_messageBox -type yesno -title T -message M -detail D -icon warning -default yes	no

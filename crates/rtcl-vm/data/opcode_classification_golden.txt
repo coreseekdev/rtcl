@@ -1,0 +1,141 @@
+CLS|0|false|None|PUSH_CONST 7
+CLS|0|false|None|PUSH_CONST_WIDE [70001]
+CLS|0|false|None|PUSH_EMPTY
+CLS|0|false|None|PUSH_INT -5
+CLS|0|false|None|PUSH_FLOAT 1.5
+CLS|0|false|None|PUSH_TRUE
+CLS|0|false|None|PUSH_FALSE
+CLS|0|false|None|POP
+CLS|0|false|None|DUP
+CLS|0|false|None|LOAD_VAR 11
+CLS|0|false|None|STORE_VAR 12
+CLS|0|false|None|STORE_VAR_POP 13
+CLS|0|false|None|LOAD_LOCAL 14
+CLS|0|false|None|STORE_LOCAL 15
+CLS|0|false|None|STORE_LOCAL_POP 16
+CLS|1|false|None|LOAD_ARRAY_ELEM 17
+CLS|2|false|None|STORE_ARRAY_ELEM 18
+CLS|0|false|None|INCR_VAR 19 -20
+CLS|0|false|None|INCR_VAR_POP 21 22
+CLS|0|false|None|INCR_LOCAL 23 -24
+CLS|0|false|None|INCR_LOCAL_POP 25 26
+CLS|2|false|None|APPEND_VAR 27
+CLS|2|false|None|UNSET_VAR 28
+CLS|1|false|None|VAR_EXISTS 29
+CLS|2|false|None|PUSH_FRAME 30
+CLS|2|false|None|POP_FRAME
+CLS|2|false|None|UPVAR level=31 src=32 dst=33
+CLS|2|false|None|GLOBAL 34
+CLS|0|false|None|JUMP 35
+CLS|0|false|None|JUMP_TRUE 36
+CLS|0|false|None|JUMP_FALSE 37
+CLS|0|false|None|LOOP_ENTER cont=38 brk=39
+CLS|0|false|None|LOOP_EXIT
+CLS|2|false|None|FOREACH_START info=40 next=41 end=42
+CLS|2|false|None|FOREACH_NEXT info=43 body=44
+CLS|2|false|None|FOREACH_COLLECT
+CLS|2|false|None|FOREACH_END
+CLS|0|false|None|BREAK
+CLS|0|false|None|CONTINUE
+CLS|0|false|None|RETURN
+CLS|0|false|None|RETURN_CODE 45
+CLS|2|false|None|EXIT 3
+CLS|0|false|None|ADD
+CLS|0|false|None|SUB
+CLS|0|false|None|LAPPEND_L 46
+CLS|2|false|None|LAPPEND_V 47
+CLS|2|false|None|LAPPEND_VV 48 49
+CLS|0|false|None|LAPPEND_SS 50 51
+CLS|0|false|None|BODY_MARK_FRAMED
+CLS|0|false|None|ADD_SS 52 53
+CLS|0|false|None|ADD_SI 54 -55
+CLS|0|false|None|CMP_SS 56 57 cc=2
+CLS|0|false|None|CMP_SI 58 -59 cc=4
+CLS|1|false|None|ADD_VV 60 61
+CLS|1|false|None|ADD_VI 62 -63
+CLS|1|false|None|CMP_VV 64 65 cc=1
+CLS|1|false|None|CMP_VI 66 -67 cc=5
+CLS|0|false|None|CMP_SS_JT 68 69 cc=3 -> 70
+CLS|0|false|None|CMP_SS_JF 71 72 cc=0 -> 73
+CLS|0|false|None|CMP_SI_JT 74 -75 cc=2 -> 76
+CLS|0|false|None|CMP_SI_JF 77 -78 cc=4 -> 79
+CLS|1|false|None|CMP_VV_JT 80 81 cc=1 -> 82
+CLS|1|false|None|CMP_VV_JF 83 84 cc=5 -> 85
+CLS|1|false|None|CMP_VI_JT 86 -87 cc=0 -> 88
+CLS|1|false|None|CMP_VI_JF 89 -90 cc=3 -> 91
+CLS|0|false|None|MUL
+CLS|0|false|None|DIV
+CLS|0|false|None|MOD
+CLS|0|false|None|POW
+CLS|0|false|None|NEG
+CLS|0|false|None|EQ
+CLS|0|false|None|NE
+CLS|0|false|None|LT
+CLS|0|false|None|GT
+CLS|0|false|None|LE
+CLS|0|false|None|GE
+CLS|0|false|None|STR_EQ
+CLS|0|false|None|STR_NE
+CLS|0|false|None|AND
+CLS|0|false|None|OR
+CLS|0|false|None|NOT
+CLS|0|false|None|BIT_AND
+CLS|0|false|None|BIT_OR
+CLS|0|false|None|BIT_XOR
+CLS|0|false|None|BIT_NOT
+CLS|0|false|None|SHL
+CLS|0|false|None|SHR
+CLS|0|false|None|CONCAT 92
+CLS|0|false|None|MAKE_LIST 93
+CLS|0|false|None|LIST_APPEND
+CLS|0|false|None|LIST_INDEX
+CLS|0|false|None|LIST_LENGTH
+CLS|0|false|None|STR_LEN
+CLS|0|false|None|STR_INDEX
+CLS|0|false|None|EXPAND_LIST
+CLS|0|false|None|EXPAND_MARK
+CLS|2|false|None|CALL cmd=94 argc=95
+CLS|2|false|None|CALL_EXPAND cmd=96 argc=97
+CLS|2|false|None|DYNCALL argc=98
+CLS|2|false|None|DYNCALL_EXPAND argc=99
+CLS|2|false|None|CALL_PROC proc=100 argc=101
+CLS|2|false|None|TAIL_CALL_PROC proc=102 argc=103
+CLS|2|false|None|EVAL_SCRIPT
+CLS|1|false|None|EVAL_EXPR
+CLS|2|false|None|CATCH_START 104
+CLS|2|false|None|CATCH_END
+CLS|0|false|None|LINE 105
+CLS|0|true|Some(106)|BEGIN_CMD 106
+CLS|0|false|None|BEGIN_CMD_SUB 107
+CLS|0|true|Some(108)|EXPR_MARK_BEGIN 108
+CLS|0|true|Some(109)|BEGIN_CMD_PUSH_CONST 109 110
+CLS|0|false|None|SUB_END_STORE_L_POP 111
+CLS|2|false|None|SUB_END_STORE_V_POP 112
+CLS|0|false|None|SUB_END_RETURN
+CLS|0|false|None|SWAP_TO_NEXT_MARK
+CLS|0|true|Some(113)|NEXT_MARK_BEGIN_CMD 113
+CLS|0|true|Some(114)|BEGIN_CMD_INCR_L_POP 114 115 -116
+CLS|2|true|Some(117)|BEGIN_CMD_INCR_V_POP 117 118 -119
+CLS|0|true|Some(120)|FOR_NEXT_INCR_L 120 121 -122 -> 123
+CLS|0|true|Some(124)|FOR_NEXT_INCR_V 124 125 -126 -> 127
+CLS|2|false|None|FOREACH_NEXT_CLOSE 128 -> 129
+CLS|0|false|None|SET_SS_ADD 130 131 132 133 -> 134
+CLS|2|false|None|SET_VV_ADD 135 136 137 138 -> 139
+CLS|0|false|None|PUSH_CONST_SUB 140
+CLS|0|true|Some(141)|SUB_MARK_BEGIN 141
+CLS|0|true|Some(142)|EXPR_MARK_BEGIN_PUSH 142 143
+CLS|0|false|None|SUB_SI 144 -145
+CLS|0|false|None|SUB_SS 146 147
+CLS|2|false|None|SUB_END_DYNCALL 148
+CLS|2|false|None|SUB_END_CALL 149 150
+CLS|0|false|None|SUB_END_ADD
+CLS|2|false|None|INCR_V_STACK 151
+CLS|2|false|None|SUB_END_INCR_V_STACK 152
+CLS|0|false|None|INCR_L_STACK 153
+CLS|0|false|None|SUB_END_INCR_L_STACK 154
+CLS|0|false|None|BODY_MARK
+CLS|0|false|None|NEXT_MARK
+CLS|0|false|None|SUB_MARK
+CLS|0|false|None|SUB_END
+CLS|0|false|None|EXPR_MARK
+CLS|0|false|None|NOP

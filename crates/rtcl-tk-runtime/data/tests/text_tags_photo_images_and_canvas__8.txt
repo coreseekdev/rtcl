@@ -1,0 +1,3 @@
+run	image delete img
+eq	image exists img	0
+run	canvas .c -width 100 -height 80

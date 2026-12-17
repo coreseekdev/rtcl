@@ -15,6 +15,18 @@
 //! 它需要的那个 trait，解释器因此可以按 feature 组合出不同大小的
 //! "OS 表面"。
 
+/// 单表达式方法行（一行一方法；宏体内不重排）。
+macro_rules! method_rows {
+    ($( $(#[$attr:meta])* fn $name:ident $sig:tt $(-> $ret:ty)? { $body:expr } )*) => {
+        $(
+            $(#[$attr])*
+            fn $name $sig $(-> $ret)? {
+                $body
+            }
+        )*
+    };
+}
+
 /// 控制台服务：`puts` 在无 `io` 特性构建下的 stdout/stderr 落点。
 ///
 /// 原生构建默认使用 [`NativeConsole`]；wasm 宿主用
@@ -56,20 +68,17 @@ pub trait HostConsole: Send {
 pub struct NativeConsole;
 
 #[cfg(feature = "std")]
+fn write_flushed(mut out: impl std::io::Write, s: &str) -> Result<(), String> {
+    out.write_all(s.as_bytes())
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "std")]
 impl HostConsole for NativeConsole {
-    fn write_stdout(&self, s: &str) -> Result<(), String> {
-        use std::io::Write;
-        let mut out = std::io::stdout().lock();
-        out.write_all(s.as_bytes())
-            .and_then(|_| out.flush())
-            .map_err(|e| e.to_string())
-    }
-    fn write_stderr(&self, s: &str) -> Result<(), String> {
-        use std::io::Write;
-        let mut out = std::io::stderr().lock();
-        out.write_all(s.as_bytes())
-            .and_then(|_| out.flush())
-            .map_err(|e| e.to_string())
+    method_rows! {
+        fn write_stdout(&self, s: &str) -> Result<(), String> { write_flushed(std::io::stdout().lock(), s) }
+        fn write_stderr(&self, s: &str) -> Result<(), String> { write_flushed(std::io::stderr().lock(), s) }
     }
 }
 
@@ -157,9 +166,13 @@ pub trait HostFd: Send + 'static {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError>;
     fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError>;
     /// 关闭父侧端点（子进程见 EOF / 写端 EPIPE）。
-    fn close(&mut self) -> Result<(), String>;
+    fn close(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// 等待可读/可写/超时（避免忙等）。
-    fn poll(&mut self, read: bool, write: bool, timeout_ms: u64) -> Result<(), String>;
+    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
+        Ok(())
+    }
     /// 复制端点（`2>@1`、多 fd 指向同一管道）。默认不支持。
     fn dup(&self) -> Result<Box<dyn HostFd>, String> {
         Err("fd does not support dup".to_string())
@@ -204,23 +217,11 @@ impl ExecCommand {
 pub struct NullFd;
 
 impl HostFd for NullFd {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-    fn read(&mut self, _buf: &mut [u8]) -> Result<usize, ExecIoError> {
-        Ok(0)
-    }
-    fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError> {
-        Ok(buf.len())
-    }
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
-        Ok(())
-    }
-    fn dup(&self) -> Result<Box<dyn HostFd>, String> {
-        Ok(Box::new(NullFd))
+    method_rows! {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn read(&mut self, _buf: &mut [u8]) -> Result<usize, ExecIoError> { Ok(0) }
+        fn write(&mut self, buf: &[u8]) -> Result<usize, ExecIoError> { Ok(buf.len()) }
+        fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(NullFd)) }
     }
 }
 
@@ -242,32 +243,16 @@ impl BytesFd {
 }
 
 impl HostFd for BytesFd {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    method_rows! {
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn write(&mut self, _buf: &[u8]) -> Result<usize, ExecIoError> { Err(ExecIoError::Other("read-only fd".into())) }
+        fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(BytesFd { data: self.data.clone(), off: self.off })) }
     }
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError> {
-        if self.off >= self.data.len() {
-            return Ok(0);
-        }
-        let n = buf.len().min(self.data.len() - self.off);
+        let n = buf.len().min(self.data.len().saturating_sub(self.off));
         buf[..n].copy_from_slice(&self.data[self.off..self.off + n]);
         self.off += n;
         Ok(n)
-    }
-    fn write(&mut self, _buf: &[u8]) -> Result<usize, ExecIoError> {
-        Err(ExecIoError::Other("read-only fd".into()))
-    }
-    fn close(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
-        Ok(())
-    }
-    fn dup(&self) -> Result<Box<dyn HostFd>, String> {
-        Ok(Box::new(BytesFd {
-            data: self.data.clone(),
-            off: self.off,
-        }))
     }
 }
 
@@ -589,111 +574,65 @@ pub trait HostFs: Send {
     fn read_link(&self, path: &str) -> std::io::Result<String>;
 }
 
+#[cfg(feature = "std")]
+fn unix_secs_opt(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    t.ok()
+        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(feature = "std")]
+fn unix_secs(t: std::io::Result<std::time::SystemTime>) -> std::io::Result<i64> {
+    t.map(|t| unix_secs_opt(Ok(t)))
+}
+
+#[cfg(feature = "std")]
+use crate::interp::commands::io::{fs_access, AccessCheck};
+
 /// std 原生实现：逐字保留路由前的 std::fs 行为。
 #[cfg(feature = "std")]
 pub struct NativeFs;
 
 #[cfg(feature = "std")]
 impl HostFs for NativeFs {
-    fn open(
-        &mut self,
-        path: &str,
-        mode: &str,
-        permissions: u32,
-    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)> {
-        crate::channel::open_file_channel(path, mode, permissions)
-    }
-    fn exists(&self, path: &str) -> bool {
-        std::path::Path::new(path).exists()
-    }
-    fn is_file(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_file()
-    }
-    fn is_dir(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_dir()
-    }
-    fn size(&self, path: &str) -> std::io::Result<u64> {
-        Ok(std::fs::metadata(path)?.len())
-    }
-    fn mtime(&self, path: &str) -> std::io::Result<i64> {
-        let t = std::fs::metadata(path)?.modified()?;
-        Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64)
-    }
-    fn atime(&self, path: &str) -> std::io::Result<i64> {
-        let t = std::fs::metadata(path)?.accessed()?;
-        Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64)
-    }
-    fn readable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Read)
-    }
-    fn writable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(
-            path,
-            crate::interp::commands::io::AccessCheck::Write,
-        )
-    }
-    fn executable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Exec)
-    }
-    fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()> {
-        if all {
-            std::fs::create_dir_all(path)
-        } else {
-            std::fs::create_dir(path)
-        }
-    }
-    fn delete(&mut self, path: &str) -> std::io::Result<()> {
-        // A symbolic link goes as itself: the thing it points at stays
-        // (tclsh deletes `lnk` to a directory without touching the
-        // directory).
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(path),
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-            _ => std::fs::remove_file(path),
-        }
-    }
-    fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()> {
-        std::fs::rename(src, dst)
-    }
-    fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()> {
-        std::fs::copy(src, dst).map(|_| ())
+    method_rows! {
+        fn open(&mut self, path: &str, mode: &str, permissions: u32) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)> { crate::channel::open_file_channel(path, mode, permissions) }
+        fn exists(&self, path: &str) -> bool { std::path::Path::new(path).exists() }
+        fn is_file(&self, path: &str) -> bool { std::path::Path::new(path).is_file() }
+        fn is_dir(&self, path: &str) -> bool { std::path::Path::new(path).is_dir() }
+        fn size(&self, path: &str) -> std::io::Result<u64> { Ok(std::fs::metadata(path)?.len()) }
+        fn mtime(&self, path: &str) -> std::io::Result<i64> { unix_secs(std::fs::metadata(path)?.modified()) }
+        fn atime(&self, path: &str) -> std::io::Result<i64> { unix_secs(std::fs::metadata(path)?.accessed()) }
+        fn readable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Read) }
+        fn writable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Write) }
+        fn executable(&self, path: &str) -> bool { fs_access(path, AccessCheck::Exec) }
+        fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()> { if all { std::fs::create_dir_all(path) } else { std::fs::create_dir(path) } }
+        fn delete(&mut self, path: &str) -> std::io::Result<()> { match std::fs::symlink_metadata(path) { Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(path), Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path), _ => std::fs::remove_file(path) } }
+        fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()> { std::fs::rename(src, dst) }
+        fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()> { std::fs::copy(src, dst).map(|_| ()) }
+        fn cd(&mut self, path: &str) -> std::io::Result<()> { std::env::set_current_dir(path) }
+        fn read_file(&mut self, path: &str) -> std::io::Result<String> { std::fs::read_to_string(path) }
+        fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> { std::fs::read(path) }
+        fn pwd(&self) -> String { std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default() }
+        fn read_link(&self, path: &str) -> std::io::Result<String> { std::fs::read_link(path).map(|t| t.to_string_lossy().to_string()) }
     }
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            if let Some(s) = entry.file_name().to_str() {
+            if let Some(s) = entry?.file_name().to_str() {
                 out.push(s.to_string());
             }
         }
         Ok(out)
     }
-    fn pwd(&self) -> String {
-        std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-    }
-    fn cd(&mut self, path: &str) -> std::io::Result<()> {
-        std::env::set_current_dir(path)
-    }
-    fn read_file(&mut self, path: &str) -> std::io::Result<String> {
-        std::fs::read_to_string(path)
-    }
-    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path)
-    }
     fn tempfile(&mut self, prefix: &str) -> std::io::Result<String> {
         // 与路由前 file_tempfile 同形：temp 目录 + <prefix><纳秒时间戳>。
-        let dir = std::env::temp_dir();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = dir.join(format!("{}{}", prefix, stamp));
+        let path = std::env::temp_dir().join(format!("{}{}", prefix, stamp));
         std::fs::File::create(&path)?;
         Ok(path.to_string_lossy().to_string())
     }
@@ -704,33 +643,18 @@ impl HostFs for NativeFs {
         } else {
             std::fs::symlink_metadata(path)?
         };
-        let secs = |t: std::io::Result<std::time::SystemTime>| {
-            t.ok()
-                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        };
         let ft = meta.file_type();
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut s = FsStat {
             size: meta.len() as i64,
-            mtime: secs(meta.modified()),
-            atime: secs(meta.accessed()),
+            mtime: unix_secs_opt(meta.modified()),
+            atime: unix_secs_opt(meta.accessed()),
             is_dir: ft.is_dir(),
             is_file: ft.is_file(),
             is_link: ft.is_symlink(),
-            readable: crate::interp::commands::io::fs_access(
-                path,
-                crate::interp::commands::io::AccessCheck::Read,
-            ),
-            writable: crate::interp::commands::io::fs_access(
-                path,
-                crate::interp::commands::io::AccessCheck::Write,
-            ),
-            executable: crate::interp::commands::io::fs_access(
-                path,
-                crate::interp::commands::io::AccessCheck::Exec,
-            ),
+            readable: self.readable(path),
+            writable: self.writable(path),
+            executable: self.executable(path),
             ..Default::default()
         };
         // `file stat` 的 13 键全形：unix 扩展键取 MetadataExt 真值
@@ -766,18 +690,13 @@ impl HostFs for NativeFs {
                 tv_sec: 0,
                 tv_nsec: libc::UTIME_OMIT,
             };
-            let ts = [
-                atime.map_or(omit, |a| libc::timespec {
-                    tv_sec: a.max(0) as libc::time_t,
+            let ts = [atime, mtime].map(|v| {
+                v.map_or(omit, |t| libc::timespec {
+                    tv_sec: t.max(0) as libc::time_t,
                     tv_nsec: 0,
-                }),
-                mtime.map_or(omit, |m| libc::timespec {
-                    tv_sec: m.max(0) as libc::time_t,
-                    tv_nsec: 0,
-                }),
-            ];
-            let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) };
-            if rc < 0 {
+                })
+            });
+            if unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) } < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             return Ok(());
@@ -785,18 +704,18 @@ impl HostFs for NativeFs {
         #[cfg(not(unix))]
         {
             use std::fs::FileTimes;
+            let stamp = |v: Option<i64>| {
+                v.map(|t| {
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(t.max(0) as u64)
+                })
+            };
             let mut ft = FileTimes::new();
-            if let Some(a) = atime {
-                ft = ft.set_accessed(
-                    std::time::SystemTime::UNIX_EPOCH
-                        + std::time::Duration::from_secs(a.max(0) as u64),
-                );
+            if let Some(a) = stamp(atime) {
+                ft = ft.set_accessed(a);
             }
-            if let Some(m) = mtime {
-                ft = ft.set_modified(
-                    std::time::SystemTime::UNIX_EPOCH
-                        + std::time::Duration::from_secs(m.max(0) as u64),
-                );
+            if let Some(m) = stamp(mtime) {
+                ft = ft.set_modified(m);
             }
             std::fs::OpenOptions::new()
                 .write(true)
@@ -804,20 +723,11 @@ impl HostFs for NativeFs {
                 .and_then(|f| f.set_times(ft))
         }
     }
-
-    fn read_link(&self, path: &str) -> std::io::Result<String> {
-        let t = std::fs::read_link(path)?;
-        Ok(t.to_string_lossy().to_string())
-    }
 }
 
 /// getuid without pulling libc into non-unix builds.
 #[cfg(unix)]
 unsafe fn libc_getuid() -> i64 {
-    unsafe { libc_getuid_impl() }
-}
-#[cfg(unix)]
-unsafe fn libc_getuid_impl() -> i64 {
     // std exposes no uid accessor; use libc via the raw syscall shim the
     // crate already links on unix (clock feature pulls libc).
     extern "C" {
@@ -892,7 +802,6 @@ mod job_state_tests {
         assert!(!JobState::Stopped.is_terminal());
         assert!(JobState::Exited(0).is_terminal());
         assert!(JobState::Killed.is_terminal());
-
         assert_eq!(JobState::Exited(7).exit_code(), Some(7));
         assert_eq!(JobState::Killed.exit_code(), Some(137));
         assert_eq!(JobState::Stopped.exit_code(), None);
@@ -922,8 +831,10 @@ mod job_state_tests {
     }
 
     impl HostFd for PipeEnd {
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
+        method_rows! {
+            fn as_any(&self) -> &dyn std::any::Any { self }
+            fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> { Ok(()) }
+            fn dup(&self) -> Result<Box<dyn HostFd>, String> { Ok(Box::new(PipeEnd { state: self.state.clone(), writer: self.writer })) }
         }
         fn read(&mut self, buf: &mut [u8]) -> Result<usize, ExecIoError> {
             if self.writer {
@@ -958,15 +869,6 @@ mod job_state_tests {
             self.state.lock().unwrap_or_else(|p| p.into_inner()).closed = true;
             Ok(())
         }
-        fn poll(&mut self, _read: bool, _write: bool, _timeout_ms: u64) -> Result<(), String> {
-            Ok(())
-        }
-        fn dup(&self) -> Result<Box<dyn HostFd>, String> {
-            Ok(Box::new(PipeEnd {
-                state: self.state.clone(),
-                writer: self.writer,
-            }))
-        }
     }
 
     fn pipe_pair() -> (PipeEnd, PipeEnd) {
@@ -988,11 +890,9 @@ mod job_state_tests {
     }
 
     impl HostProcess for MockProcess {
-        fn id(&self) -> JobId {
-            7
-        }
-        fn state(&mut self) -> Result<JobState, String> {
-            Ok(self.state)
+        method_rows! {
+            fn id(&self) -> JobId { 7 }
+            fn state(&mut self) -> Result<JobState, String> { Ok(self.state) }
         }
         fn stop(&mut self) -> Result<(), String> {
             if self.state == JobState::Running {
@@ -1006,15 +906,13 @@ mod job_state_tests {
             }
             Ok(())
         }
-        fn wait(&mut self) -> Result<Option<i32>, String> {
-            Ok(self.state.exit_code())
-        }
         fn kill(&mut self) -> Result<(), String> {
             self.state = JobState::Killed;
             Ok(())
         }
-        fn poll(&mut self, _timeout_ms: u64) -> Result<(), String> {
-            Ok(())
+        method_rows! {
+            fn wait(&mut self) -> Result<Option<i32>, String> { Ok(self.state.exit_code()) }
+            fn poll(&mut self, _timeout_ms: u64) -> Result<(), String> { Ok(()) }
         }
     }
 
@@ -1031,14 +929,15 @@ mod job_state_tests {
             mut fds: Vec<Option<Box<dyn HostFd>>>,
             _env: &[(String, String)],
         ) -> Result<Box<dyn HostProcess>, String> {
-            let Some(mut out) = fds.get_mut(1).and_then(Option::take) else {
-                return Err("mock requires fd 1".into());
+            let take = |fds: &mut Vec<Option<Box<dyn HostFd>>>, i: usize, what: &str| {
+                fds.get_mut(i)
+                    .and_then(Option::take)
+                    .ok_or_else(|| format!("mock requires fd {what}"))
             };
+            let mut out = take(&mut fds, 1, "1")?;
             out.write(&self.stdout).map_err(|e| format!("{e:?}"))?;
             out.close()?;
-            let Some(mut err) = fds.get_mut(2).and_then(Option::take) else {
-                return Err("mock requires fd 2".into());
-            };
+            let mut err = take(&mut fds, 2, "2")?;
             err.write(&self.stderr).map_err(|e| format!("{e:?}"))?;
             err.close()?;
             Ok(Box::new(MockProcess {
@@ -1059,7 +958,6 @@ mod job_state_tests {
         assert_eq!(b.read(&mut buf).unwrap(), 3);
         assert_eq!(&buf[..3], b"abc");
         assert_eq!(b.read(&mut buf).unwrap(), 0);
-
         let mut n = NullFd;
         assert_eq!(n.read(&mut buf).unwrap(), 0);
         assert_eq!(n.write(b"discard").unwrap(), 7);

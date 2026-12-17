@@ -4,6 +4,7 @@
     allow(dead_code, unused_imports)
 )]
 
+use super::compat::{bail, err, fail, ReOpts};
 use super::list::strict_list;
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::Interp;
@@ -16,6 +17,53 @@ use regex::Regex;
 use regex_lite::Regex;
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
+/// Scan a decimal digit run in `b` starting at `j`; returns its end.
+fn scan_digits(b: &[u8], mut j: usize) -> usize {
+    while j < b.len() && b[j].is_ascii_digit() {
+        j += 1;
+    }
+    j
+}
+
+/// Parse a decimal digit run as a saturating value; second flag marks
+/// overflow past `usize::MAX`.
+fn dec_value(run: &[u8]) -> (usize, bool) {
+    let mut val = 0usize;
+    let mut overflow = false;
+    for &d in run {
+        val = val.saturating_mul(10).saturating_add((d - b'0') as usize);
+        if val == usize::MAX {
+            overflow = true;
+        }
+    }
+    (val, overflow)
+}
+
+/// Scan up to `max` hex digits starting at `j`; returns `(value, count, end)`.
+fn scan_hex(b: &[u8], mut j: usize, max: usize) -> (u32, usize, usize) {
+    let mut v = 0u32;
+    let mut n = 0;
+    while n < max && j < b.len() {
+        match (b[j] as char).to_digit(16) {
+            Some(d) => {
+                v = v * 16 + d;
+                j += 1;
+                n += 1;
+            }
+            None => break,
+        }
+    }
+    (v, n, j)
+}
+
+fn generic_err(message: String) -> Error {
+    Error::runtime(message, ErrorCode::Generic)
+}
+
+fn missing_start_arg() -> Error {
+    Error::runtime("missing argument to \"-start\"", ErrorCode::Generic)
+}
+
 /// Escape regex metacharacters (for Tcl's `***=` literal prefix).
 fn regex_escape(s: &str) -> String {
     let mut out = String::new();
@@ -39,39 +87,25 @@ fn regex_escape(s: &str) -> String {
 fn expand_unicode_escapes(pat: &str) -> (String, bool) {
     let b = pat.as_bytes();
     let mut out = String::with_capacity(pat.len());
-    let mut i = 0usize;
-    let mut in_class = false;
-    // 反向引用需要 BT 引擎（fast 引擎不支持）；同时用于 Tcl 的
-    // 八进制/反向引用启发式（多位数按已闭合组数判定）。
-    let mut needs_bt = false;
+    let (mut i, mut in_class, mut needs_bt) = (0usize, false, false);
     let mut paren_stack: Vec<bool> = Vec::new();
     let mut groups_closed = 0usize;
     while i < b.len() {
-        if !in_class {
+        if !in_class && matches!(b[i], b'[' | b'(' | b')') {
             match b[i] {
-                b'[' => {
-                    in_class = true;
-                    out.push('[');
-                    i += 1;
-                    continue;
-                }
-                b'(' => {
-                    paren_stack.push(b.get(i + 1) != Some(&b'?'));
-                    out.push('(');
-                    i += 1;
-                    continue;
-                }
-                b')' => {
+                b'[' => in_class = true,
+                b'(' => paren_stack.push(b.get(i + 1) != Some(&b'?')),
+                _ => {
                     if paren_stack.pop().unwrap_or(false) {
                         groups_closed += 1;
                     }
-                    out.push(')');
-                    i += 1;
-                    continue;
                 }
-                _ => {}
             }
-        } else if b[i] == b']' {
+            out.push(b[i] as char);
+            i += 1;
+            continue;
+        }
+        if in_class && b[i] == b']' {
             in_class = false;
             out.push(']');
             i += 1;
@@ -87,45 +121,25 @@ fn expand_unicode_escapes(pat: &str) -> (String, bool) {
             out.push('\\');
             break;
         };
-        // Tcl ARE 的八进制/反向引用启发式：整个数字串作为一个数——
-        // 非零且 ≤ 已闭合组数 → 反向引用（留给 BT）；否则八进制
-        // （最多 3 位）+ 其余字面。单个非零数字总是反向引用。
         if ech.is_ascii_digit() {
-            let mut j = i + 2;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
+            let j = scan_digits(b, i + 2);
             let run = &b[i + 1..j];
+            let raw = std::str::from_utf8(run).unwrap_or("");
             let leading_zero = run[0] == b'0';
             let oct_start = (b'0'..=b'7').contains(&run[0]);
-            let mut val = 0usize;
-            let mut overflow = false;
-            for d in run {
-                val = val.saturating_mul(10).saturating_add((d - b'0') as usize);
-                if val == usize::MAX {
-                    overflow = true;
-                }
-            }
+            let (val, overflow) = dec_value(run);
             let backref = !in_class
                 && !leading_zero
                 && (run.len() == 1 || (!overflow && val >= 1 && val <= groups_closed));
-            if backref {
-                needs_bt = true;
+            if backref || (!leading_zero && !oct_start) {
+                needs_bt |= backref;
                 out.push('\\');
-                out.push_str(std::str::from_utf8(run).unwrap_or(""));
-                i = j;
-                continue;
-            }
-            if !leading_zero && !oct_start {
-                // 校验阶段已拒绝（invalid escape）；保守保留原文。
-                out.push('\\');
-                out.push_str(std::str::from_utf8(run).unwrap_or(""));
+                out.push_str(raw);
                 i = j;
                 continue;
             }
             let mut k = i + 1;
-            let mut oct = 0u32;
-            let mut n = 0;
+            let (mut oct, mut n) = (0u32, 0);
             while n < 3 && k < b.len() && (b[k] as char).is_digit(8) {
                 oct = oct * 8 + (b[k] - b'0') as u32;
                 k += 1;
@@ -140,71 +154,45 @@ fn expand_unicode_escapes(pat: &str) -> (String, bool) {
             i = j;
             continue;
         }
-        // 字符入口转义：\b = backspace、\B = 反斜杠、\a = bell
-        // （与 Perl 的 word-boundary 语义不同）。
-        if ech == 'b' {
-            out.push_str("\\x08");
-            i += 2;
-            continue;
-        }
-        if ech == 'B' {
-            out.push_str("\\\\");
-            i += 2;
-            continue;
-        }
-        if ech == 'a' {
-            out.push_str("\\x07");
-            i += 2;
-            continue;
-        }
-        if ech == 'u' || ech == 'U' || ech == 'x' {
-            let max = if ech == 'u' {
-                4
-            } else if ech == 'U' {
-                8
-            } else {
-                2
-            };
-            let mut j = i + 2;
-            let mut v = 0u32;
-            let mut n = 0;
-            while n < max && j < b.len() {
-                let d = (b[j] as char).to_digit(16);
-                match d {
-                    Some(d) => {
-                        v = v * 16 + d;
-                        j += 1;
-                        n += 1;
-                    }
-                    None => break,
+        // 字符入口转义：\b = backspace、\B = 反斜杠、\a = bell。
+        match ech {
+            'b' => out.push_str("\\x08"),
+            'B' => out.push_str("\\\\"),
+            'a' => out.push_str("\\x07"),
+            'u' | 'U' | 'x' => {
+                let max = if ech == 'u' {
+                    4
+                } else if ech == 'U' {
+                    8
+                } else {
+                    2
+                };
+                let (v, n, j) = scan_hex(b, i + 2, max);
+                if n == 0 {
+                    out.push('\\');
+                    out.push(ech);
+                    i += 2;
+                    continue;
                 }
-            }
-            if n == 0 {
-                out.push('\\');
-                out.push(ech);
-                i += 2;
+                match char::from_u32(v) {
+                    Some(_) => {
+                        let ch = rtcl_unicode::surrogate_to_internal(v);
+                        out.push_str(&regex_escape(&ch.to_string()));
+                    }
+                    None if in_class => out.push_str("\\x{10FFFF}"),
+                    None => out.push_str("(?!)"),
+                }
+                i = j;
                 continue;
             }
-            match char::from_u32(v) {
-                // 孤立代理桥（oracle 钉形：regexp {\uD93D} 匹配含同码点的
-                // 主体——2026-12-13 probe）：\u/U 码点经 rtcl-unicode 桥落
-                // 内部字符，与主体侧同一恒等面。
-                Some(_) => {
-                    let ch = rtcl_unicode::surrogate_to_internal(v);
-                    out.push_str(&regex_escape(&ch.to_string()));
-                }
-                // 代理区（U+D800..DFFF）在 Tcl 中永不匹配；Rust 字符串
-                // 也不能含代理。类内没有"永不匹配元素"的表示，用
-                // U+10FFFF 占位（实际文本几乎不会包含）。
-                None if in_class => out.push_str("\\x{10FFFF}"),
-                None => out.push_str("(?!)"),
+            _ => {
+                out.push('\\');
+                out.push(ech);
+                i += 1 + ech.len_utf8();
+                continue;
             }
-            i = j;
-            continue;
         }
-        out.push('\\');
-        out.push(ech);
-        i += 1 + ech.len_utf8();
+        i += 2;
     }
     (out, needs_bt)
 }
@@ -233,22 +221,15 @@ fn are_escape_end(b: &[u8], i: usize) -> std::result::Result<usize, (&'static st
     let esc = b[i + 1];
     match esc {
         b'u' | b'U' | b'x' => {
-            let max = if esc == b'u' {
-                4
-            } else if esc == b'U' {
-                8
-            } else {
-                2
+            let max = match esc {
+                b'u' => 4,
+                b'U' => 8,
+                _ => 2,
             };
             if esc == b'x' && i + 2 < b.len() && b[i + 2] == b'{' {
                 return Err(err());
             }
-            let mut j = i + 2;
-            let mut n = 0;
-            while n < max && j < b.len() && b[j].is_ascii_hexdigit() {
-                j += 1;
-                n += 1;
-            }
+            let (_, n, j) = scan_hex(b, i + 2, max);
             if n == 0 {
                 return Err(err());
             }
@@ -267,6 +248,10 @@ fn are_escape_end(b: &[u8], i: usize) -> std::result::Result<usize, (&'static st
     }
 }
 
+fn are_err(code: &'static str, msg: &'static str) -> Option<(&'static str, String)> {
+    Some((code, msg.to_string()))
+}
+
 /// Left-to-right Tcl-ARE compile-time validation: `Some((REG code,
 /// message))` for patterns tclsh's regexp compiler rejects before
 /// matching — `regexp {a**} x` → "quantifier operand invalid"
@@ -282,73 +267,44 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
         "upper", "word", "xdigit", "<", ">",
     ];
     let b = pattern.as_bytes();
-    // Tcl's `***=` literal prefix: everything after it is literal text —
-    // no ARE syntax to validate (regexp-1.8: `regexp -- "***=o"`).
     if b.starts_with(b"***=") {
         return None;
     }
-    let mut i = 0usize;
-    let mut prev = ArePrev::None;
-    let mut depth = 0usize;
-    // 捕获组栈：`)` 闭合时 groups_closed += 1；反向引用只能指向
-    // **已经闭合**的组（tclsh 8.6.17：`(\1)` 报 invalid backreference）。
-    let mut paren_stack: Vec<bool> = Vec::new();
-    let mut groups_closed = 0usize;
+    let (mut i, mut prev, mut depth) = (0usize, ArePrev::None, 0usize);
+    let (mut paren_stack, mut groups_closed) = (Vec::new(), 0usize);
     while i < b.len() {
         match b[i] {
-            b'\\' => match are_escape_end(b, i) {
-                Ok(j) => {
-                    let esc = b[i + 1];
-                    if esc.is_ascii_digit() && esc != b'0' {
-                        // 整个数字串：≤ 已闭合组数 → 反向引用；否则按
-                        // 八进制转义（Spencer 启发式）。单个非零数字
-                        // 必为反向引用（无合法组 → REG_ESUBREG）。
-                        let mut j = i + 2;
-                        while j < b.len() && b[j].is_ascii_digit() {
-                            j += 1;
+            b'\\' => {
+                let j = match are_escape_end(b, i) {
+                    Ok(j) => j,
+                    Err((code, msg)) => return are_err(code, msg),
+                };
+                let esc = b[i + 1];
+                if esc.is_ascii_digit() && esc != b'0' {
+                    let j = scan_digits(b, i + 2);
+                    let (val, overflow) = dec_value(&b[i + 1..j]);
+                    if j == i + 2 {
+                        if !overflow && val > groups_closed {
+                            return are_err("REG_ESUBREG", "invalid backreference number");
                         }
-                        let run = &b[i + 1..j];
-                        let mut val = 0usize;
-                        let mut overflow = false;
-                        for d in run {
-                            val = val.saturating_mul(10).saturating_add((d - b'0') as usize);
-                            if val == usize::MAX {
-                                overflow = true;
-                            }
-                        }
-                        if run.len() == 1 {
-                            if !overflow && val > groups_closed {
-                                return Some((
-                                    "REG_ESUBREG",
-                                    "invalid backreference number".to_string(),
-                                ));
-                            }
-                        } else {
-                            let valid_backref = !overflow && val <= groups_closed;
-                            // 非反向引用的多位数：按最多 3 位八进制 +
-                            // 余字面；以 8/9 开头则无八进制数字 → invalid。
-                            if !valid_backref && !(b'0'..=b'7').contains(&run[0]) {
-                                return Some((
-                                    "REG_EESCAPE",
-                                    "invalid escape \\ sequence".to_string(),
-                                ));
-                            }
+                    } else {
+                        let valid = !overflow && val <= groups_closed;
+                        if !valid && !(b'0'..=b'7').contains(&b[i + 1]) {
+                            return are_err("REG_EESCAPE", "invalid escape \\ sequence");
                         }
                     }
                     i = j;
-                    prev = ArePrev::Operand;
+                } else {
+                    i = j;
                 }
-                Err((code, msg)) => return Some((code, msg.to_string())),
-            },
+                prev = ArePrev::Operand;
+            }
             b'[' => {
-                // Bracket expression: scan to its `]` (a leading `]`,
-                // after optional `^`, is a literal), validating
-                // [:class:] runs along the way.
                 let mut j = i + 1;
-                if j < b.len() && b[j] == b'^' {
+                if b.get(j) == Some(&b'^') {
                     j += 1;
                 }
-                if j < b.len() && b[j] == b']' {
+                if b.get(j) == Some(&b']') {
                     j += 1;
                 }
                 let mut closed = false;
@@ -358,63 +314,46 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                         j += 1;
                         break;
                     }
-                    if b[j] == b'[' && j + 1 < b.len() && b[j + 1] == b':' {
+                    if b[j] == b'[' && b.get(j + 1) == Some(&b':') {
                         if let Some(rel) = b[j + 2..].windows(2).position(|w| w == b":]") {
                             let name = String::from_utf8_lossy(&b[j + 2..j + 2 + rel]);
                             if !POSIX_CLASSES.contains(&name.as_ref()) {
-                                return Some(("REG_ECTYPE", "invalid character class".to_string()));
+                                return are_err("REG_ECTYPE", "invalid character class");
                             }
-                            j += 2 + rel + 2;
+                            j += rel + 4;
                             continue;
                         }
                     }
                     if b[j] == b'\\' {
-                        match are_escape_end(b, j) {
-                            Ok(nj) => {
-                                // 类内：\0.. 与多位数按八进制；单个非零
-                                // 数字是非法反向引用 → invalid escape；
-                                // 多位含 8/9 也无法作八进制。
-                                let esc = b[j + 1];
-                                if esc.is_ascii_digit() && esc != b'0' {
-                                    let mut k = j + 2;
-                                    while k < b.len() && b[k].is_ascii_digit() {
-                                        k += 1;
-                                    }
-                                    // 单个非零数字=非法反向引用；多位以
-                                    // 8/9 开头无法按八进制 → invalid
-                                    // escape；否则前 3 位八进制 + 余字面。
-                                    if k == j + 2 || !(b'0'..=b'7').contains(&esc) {
-                                        return Some((
-                                            "REG_EESCAPE",
-                                            "invalid escape \\ sequence".to_string(),
-                                        ));
-                                    }
-                                }
-                                j = nj;
+                        let nj = match are_escape_end(b, j) {
+                            Ok(nj) => nj,
+                            Err((code, msg)) => return are_err(code, msg),
+                        };
+                        let esc = b[j + 1];
+                        if esc.is_ascii_digit() && esc != b'0' {
+                            let k = scan_digits(b, j + 2);
+                            if k == j + 2 || !(b'0'..=b'7').contains(&esc) {
+                                return are_err("REG_EESCAPE", "invalid escape \\ sequence");
                             }
-                            Err((code, msg)) => return Some((code, msg.to_string())),
                         }
+                        j = nj;
                     } else {
                         j += 1;
                     }
                 }
                 if !closed {
-                    return Some(("REG_EBRACK", "brackets [] not balanced".to_string()));
+                    return are_err("REG_EBRACK", "brackets [] not balanced");
                 }
                 i = j;
                 prev = ArePrev::Operand;
             }
             b'(' => {
-                // D-17 对齐：lookbehind（(?<= / (?<!) 非 8.6 ARE 语法——
-                // tclsh 编译报 quantifier operand invalid（REG_BADRPT）。
-                // 前瞻 (?= / (?! 合法（lb3/lb4 实测）。
                 if i + 2 < b.len()
                     && b[i + 1] == b'?'
-                    && (b[i + 2] == b'<' || b[i + 2] == b'=' || b[i + 2] == b'!')
+                    && matches!(b[i + 2], b'<' | b'=' | b'!')
+                    && b[i + 2] == b'<'
                 {
-                    if b[i + 2] == b'<' {
-                        return Some(("REG_BADRPT", "quantifier operand invalid".to_string()));
-                    }
+                    return are_err("REG_BADRPT", "quantifier operand invalid");
                 }
                 paren_stack.push(b.get(i + 1) != Some(&b'?'));
                 depth += 1;
@@ -423,7 +362,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
             }
             b')' => {
                 if depth == 0 {
-                    return Some(("REG_EPAREN", "parentheses () not balanced".to_string()));
+                    return are_err("REG_EPAREN", "parentheses () not balanced");
                 }
                 depth -= 1;
                 if paren_stack.pop().unwrap_or(false) {
@@ -432,13 +371,13 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                 i += 1;
                 prev = ArePrev::Operand;
             }
-            b'*' | b'+' => match prev {
-                ArePrev::Operand => {
-                    prev = ArePrev::Quant;
-                    i += 1;
+            b'*' | b'+' => {
+                if prev != ArePrev::Operand {
+                    return are_err("REG_BADRPT", "quantifier operand invalid");
                 }
-                _ => return Some(("REG_BADRPT", "quantifier operand invalid".to_string())),
-            },
+                prev = ArePrev::Quant;
+                i += 1;
+            }
             b'?' => match prev {
                 ArePrev::Operand => {
                     prev = ArePrev::Quant;
@@ -448,23 +387,14 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                     prev = ArePrev::Lazy;
                     i += 1;
                 }
-                // `(?:`, `(?i`, `(?=` — group syntax, not a quantifier.
                 ArePrev::None if i > 0 && b[i - 1] == b'(' => {
-                    i += if i + 1 < b.len() && b[i + 1] == b':' {
-                        2
-                    } else {
-                        1
-                    };
-                    continue;
+                    i += if b.get(i + 1) == Some(&b':') { 2 } else { 1 };
                 }
-                _ => return Some(("REG_BADRPT", "quantifier operand invalid".to_string())),
+                _ => return are_err("REG_BADRPT", "quantifier operand invalid"),
             },
             b'{' if prev == ArePrev::Operand => {
-                // Bound `{m}` `{m,}` `{m,n}` `{,n}`: well-formed bounds
-                // with m > n are rejected; malformed braces are literals.
                 let mut j = i + 1;
-                let mut m: usize = 0;
-                let mut m_len = 0usize;
+                let (mut m, mut m_len) = (0usize, 0usize);
                 while j < b.len() && b[j].is_ascii_digit() {
                     m = m * 10 + (b[j] - b'0') as usize;
                     j += 1;
@@ -472,26 +402,22 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                 }
                 let mut n: Option<usize> = None;
                 let mut well_formed = m_len > 0;
-                if j < b.len() && b[j] == b',' {
+                if b.get(j) == Some(&b',') {
                     well_formed = true;
-                    let mut k = j + 1;
-                    let mut nv: usize = 0;
-                    let mut n_len = 0usize;
-                    while k < b.len() && b[k].is_ascii_digit() {
-                        nv = nv * 10 + (b[k] - b'0') as usize;
-                        k += 1;
+                    j += 1;
+                    let (mut nv, mut n_len) = (0usize, 0usize);
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        nv = nv * 10 + (b[j] - b'0') as usize;
+                        j += 1;
                         n_len += 1;
                     }
                     if n_len > 0 {
                         n = Some(nv);
                     }
-                    j = k;
                 }
-                if well_formed && j < b.len() && b[j] == b'}' {
-                    if let Some(nv) = n {
-                        if m > nv {
-                            return Some(("REG_BADBR", "invalid repetition count(s)".to_string()));
-                        }
+                if well_formed && b.get(j) == Some(&b'}') {
+                    if n.is_some_and(|nv| m > nv) {
+                        return are_err("REG_BADBR", "invalid repetition count(s)");
                     }
                     i = j + 1;
                     prev = ArePrev::Quant;
@@ -504,8 +430,6 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
                 i += 1;
                 prev = ArePrev::None;
             }
-            // Anchors and literal characters are operands (lenient: a
-            // quantifier on an anchor keeps today's engine behavior).
             _ => {
                 i += 1;
                 prev = ArePrev::Operand;
@@ -513,7 +437,7 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
         }
     }
     if depth > 0 {
-        return Some(("REG_EPAREN", "parentheses () not balanced".to_string()));
+        return are_err("REG_EPAREN", "parentheses () not balanced");
     }
     None
 }
@@ -526,24 +450,19 @@ pub(crate) fn validate_are(pattern: &str) -> Option<(&'static str, String)> {
 pub(crate) fn compile_engine_tc(
     interp: &mut Interp,
     pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
+    o: ReOpts,
 ) -> std::result::Result<Engine, String> {
     // A pattern that is plain text is matched by a search (see
     // [`Engine::Literal`]); everything below is for the rest.
     #[cfg(feature = "regexp")]
-    if let Some(text) = literal_text(pattern, nocase, expanded) {
+    if let Some(text) = literal_text(pattern, o) {
         return Ok(Engine::Literal(Box::new(LiteralPat {
             text,
-            icase: nocase,
-            fallback: Box::new(compile_real(
-                interp, pattern, nocase, expanded, lineanchor, linestop,
-            )?),
+            icase: o.nocase,
+            fallback: Box::new(compile_real(interp, pattern, o)?),
         })));
     }
-    compile_real(interp, pattern, nocase, expanded, lineanchor, linestop)
+    compile_real(interp, pattern, o)
 }
 
 /// [`compile_engine_tc`] for a pattern with syntax in it.
@@ -551,19 +470,13 @@ pub(crate) fn compile_engine_tc(
 fn compile_real(
     interp: &mut Interp,
     pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
+    o: ReOpts,
 ) -> std::result::Result<Engine, String> {
     // M5：默认整条 regexp/regsub 路径走 Spencer 移植（其 parser 自带
     // tclsh 同源的校验与 REG_* 码）；lite 构建保持单一 regex_lite。
     #[cfg(all(feature = "regexp", feature = "regexp-spencer"))]
     if super::regexp_spencer::engine_selected() {
-        return match super::regexp_spencer::compile(
-            pattern,
-            spencer_options(nocase, expanded, lineanchor, linestop),
-        ) {
+        return match super::regexp_spencer::compile(pattern, spencer_options(o)) {
             Ok(prog) => Ok(Engine::Spencer(Box::new(prog))),
             Err(e) => {
                 super::list::set_error_code(interp, &ec::regexp(&e.code, &e.message));
@@ -581,7 +494,40 @@ fn compile_real(
             msg
         ));
     }
-    compile_engine(pattern, nocase, expanded, lineanchor, linestop)
+    let (expanded_pattern, needs_bt) = expand_unicode_escapes(pattern);
+    let pattern = expanded_pattern.as_str();
+    #[cfg(feature = "regexp")]
+    {
+        if needs_bt || uses_tcl_unicode_classes(pattern) {
+            return super::regexp_bt::bt_compile(pattern, o).map(Engine::Full);
+        }
+        let built = build_pattern(pattern, o);
+        match regex::Regex::new(&built) {
+            Err(fe) => super::regexp_bt::bt_compile(pattern, o)
+                .map(Engine::Full)
+                .map_err(|_| fe.to_string()),
+            Ok(re) => {
+                let anch = if has_string_anchor(pattern) {
+                    Some(regex::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                Ok(Engine::Fast { re, anch })
+            }
+        }
+    }
+    #[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
+    {
+        let _ = needs_bt;
+        let built = build_pattern(pattern, o);
+        let re = regex_lite::Regex::new(&built).map_err(|e| e.to_string())?;
+        let anch = if has_string_anchor(pattern) {
+            Some(regex_lite::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        Ok(Engine { re, anch })
+    }
 }
 
 /// The text a pattern that is plain text matches — or `None` for a
@@ -589,11 +535,11 @@ fn compile_real(
 /// `#` are not themselves; the case folding of a non-ASCII character is
 /// the engine's to do.
 #[cfg(feature = "regexp")]
-fn literal_text(pattern: &str, nocase: bool, expanded: bool) -> Option<String> {
+fn literal_text(pattern: &str, o: ReOpts) -> Option<String> {
     if let Some(rest) = pattern.strip_prefix("***=") {
         return Some(rest.to_string());
     }
-    if expanded || (nocase && !pattern.is_ascii()) {
+    if o.expanded || (o.nocase && !pattern.is_ascii()) {
         return None;
     }
     let plain = !pattern.chars().any(|c| {
@@ -676,8 +622,11 @@ fn matcher_give_back(serial: Option<u64>, matcher: super::regexp_spencer::matche
 }
 
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-fn flag_bits(nocase: bool, expanded: bool, lineanchor: bool, linestop: bool) -> u8 {
-    (nocase as u8) | ((expanded as u8) << 1) | ((lineanchor as u8) << 2) | ((linestop as u8) << 3)
+fn flag_bits(o: ReOpts) -> u8 {
+    (o.nocase as u8)
+        | ((o.expanded as u8) << 1)
+        | ((o.lineanchor as u8) << 2)
+        | ((o.linestop as u8) << 3)
 }
 
 /// [`compile_engine_tc`] through the cache: the same errors, and on
@@ -691,7 +640,24 @@ pub(crate) fn compile_engine_cached(
     lineanchor: bool,
     linestop: bool,
 ) -> std::result::Result<std::rc::Rc<CachedEngine>, String> {
-    let flags = flag_bits(nocase, expanded, lineanchor, linestop);
+    compile_cached(
+        interp,
+        pattern,
+        ReOpts {
+            nocase,
+            expanded,
+            lineanchor,
+            linestop,
+        },
+    )
+}
+
+pub(crate) fn compile_cached(
+    interp: &mut Interp,
+    pattern: &str,
+    o: ReOpts,
+) -> std::result::Result<std::rc::Rc<CachedEngine>, String> {
+    let flags = flag_bits(o);
     let hit = ENGINES.with(|cache| {
         let mut cache = cache.borrow_mut();
         let at = cache
@@ -713,7 +679,7 @@ pub(crate) fn compile_engine_cached(
     });
     let engine = std::rc::Rc::new(CachedEngine {
         serial,
-        engine: compile_engine_tc(interp, pattern, nocase, expanded, lineanchor, linestop)?,
+        engine: compile_engine_tc(interp, pattern, o)?,
     });
     ENGINES.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -725,17 +691,12 @@ pub(crate) fn compile_engine_cached(
 
 /// 命令行开关 → Spencer `Options`。`-line` 同时置 nlanch/nlstop。
 #[cfg(feature = "regexp-spencer")]
-fn spencer_options(
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
-) -> super::regexp_spencer::Options {
+fn spencer_options(o: ReOpts) -> super::regexp_spencer::Options {
     super::regexp_spencer::Options {
-        icase: nocase,
-        expanded,
-        nlanch: lineanchor,
-        nlstop: linestop,
+        icase: o.nocase,
+        expanded: o.expanded,
+        nlanch: o.lineanchor,
+        nlstop: o.linestop,
         ..Default::default()
     }
 }
@@ -746,28 +707,22 @@ fn spencer_options(
 /// `-lineanchor`/`-line` make `^`/`$` match at line boundaries (`(?m)`).
 /// A leading `***=` makes the rest of the pattern a literal string.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
-pub(crate) fn build_pattern(
-    pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
-) -> String {
+pub(crate) fn build_pattern(pattern: &str, o: ReOpts) -> String {
     let pattern = match pattern.strip_prefix("***=") {
         Some(rest) => regex_escape(rest),
         None => pattern.to_string(),
     };
     let mut prefix = String::new();
-    if nocase {
+    if o.nocase {
         prefix.push_str("(?i)");
     }
-    if expanded {
+    if o.expanded {
         prefix.push_str("(?x)");
     }
-    if lineanchor {
+    if o.lineanchor {
         prefix.push_str("(?m)");
     }
-    if !linestop {
+    if !o.linestop {
         prefix.push_str("(?s)");
     }
     format!("{}{}", prefix, pattern)
@@ -844,79 +799,11 @@ fn literal_find(hay: &str, lit: &LiteralPat) -> Option<std::result::Result<usize
 /// `crate::interp::unicode` with `string is`.
 #[cfg(feature = "regexp")]
 fn uses_tcl_unicode_classes(pat: &str) -> bool {
-    let b = pat.as_bytes();
-    let (mut in_class, mut i) = (false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' if i + 1 < b.len() => {
-                match b[i + 1] {
-                    // `\\w` is a literal backslash + `w`, not the class.
-                    b'\\' => i += 2,
-                    b'w' | b'W' | b's' | b'S' => return true,
-                    _ => i += 2,
-                }
-            }
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b':' if in_class && i >= 2 && b[i - 1] == b'[' => return true, // [[:class:]]
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
-}
-
-/// Compile with the fast engine first; on a compile error, retry with the
-/// backtracking engine. The reported error is the fast engine's.
-#[cfg(feature = "regexp")]
-pub(crate) fn compile_engine(
-    pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
-) -> std::result::Result<Engine, String> {
-    // 无 Interp 的消费者（array names -regexp、lsort -regexp）也
-    // 遵循同一灰度开关，保证整进程语义一致。
-    #[cfg(feature = "regexp-spencer")]
-    if super::regexp_spencer::engine_selected() {
-        return super::regexp_spencer::compile(
-            pattern,
-            spencer_options(nocase, expanded, lineanchor, linestop),
-        )
-        .map(|prog| Engine::Spencer(Box::new(prog)))
-        .map_err(|e| format!("cannot compile regular expression pattern: {}", e.message));
-    }
-    let (expanded_pattern, needs_bt) = expand_unicode_escapes(pattern);
-    let pattern = expanded_pattern.as_str();
-    if needs_bt {
-        return super::regexp_bt::bt_compile(pattern, nocase, expanded, lineanchor, linestop)
-            .map(Engine::Full);
-    }
-    // Tcl-Unicode class semantics live only in the backtracking engine.
-    if uses_tcl_unicode_classes(pattern) {
-        return super::regexp_bt::bt_compile(pattern, nocase, expanded, lineanchor, linestop)
-            .map(Engine::Full);
-    }
-    let built = build_pattern(pattern, nocase, expanded, lineanchor, linestop);
-    match regex::Regex::new(&built) {
-        Err(fe) => super::regexp_bt::bt_compile(pattern, nocase, expanded, lineanchor, linestop)
-            .map(Engine::Full)
-            .map_err(|_| fe.to_string()),
-        Ok(re) => {
-            let anch = if has_string_anchor(pattern) {
-                Some(regex::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
-            } else {
-                None
-            };
-            Ok(Engine::Fast { re, anch })
-        }
-    }
+    scan_bytes(
+        pat.as_bytes(),
+        |b, i, _| matches!(b.get(i + 1), Some(b'w' | b'W' | b's' | b'S')),
+        |b, i, in_class| in_class && b[i] == b':' && i >= 2 && b[i - 1] == b'[',
+    )
 }
 
 /// `-all` 扫描期间复用的字符/字节偏移与 Matcher（DFA 缓存）缓存。
@@ -1163,20 +1050,7 @@ pub(crate) fn engine_attempt(
             })
         }
         Engine::Fast { re, anch } => match anch {
-            Some(ra) => {
-                // D-20：串锚匹配必须**起于 slice 0**——captures 会命中
-                // slice 内部的 (?m)^ 行首（全串偏移越界泄漏），故过滤。
-                let off = char_to_byte(full_string, p);
-                let slice = &full_string[off..];
-                let caps = ra
-                    .captures(slice)
-                    .filter(|c| c.get(0).map(|m| m.start() == 0).unwrap_or(false));
-                caps.map(|caps| {
-                    (0..caps.len())
-                        .map(|j| caps.get(j).map(|m| (m.start() + off, m.end() + off)))
-                        .collect()
-                })
-            }
+            Some(ra) => anchored_caps(ra, full_string, p),
             None => regex_caps_at(re, full_string, char_to_byte(full_string, p)),
         },
     }
@@ -1217,26 +1091,6 @@ pub(crate) struct Engine {
     anch: Option<regex_lite::Regex>,
 }
 
-#[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
-pub(crate) fn compile_engine(
-    pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
-) -> std::result::Result<Engine, String> {
-    let (expanded_pattern, _needs_bt) = expand_unicode_escapes(pattern);
-    let pattern = expanded_pattern.as_str();
-    let built = build_pattern(pattern, nocase, expanded, lineanchor, linestop);
-    let re = regex_lite::Regex::new(&built).map_err(|e| e.to_string())?;
-    let anch = if has_string_anchor(pattern) {
-        Some(regex_lite::Regex::new(&built.replace("\\A", "^")).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
-    Ok(Engine { re, anch })
-}
-
 /// A matcher that ran out of its budget did not finish: report it instead
 /// of passing its partial answer off as a result (`regexp {a+()\1x}` over
 /// 2,000 characters used to answer 0 where the pattern matches).
@@ -1257,10 +1111,7 @@ fn check_match_finished(interp: &mut Interp) -> Result<()> {
         interp,
         ec::REGEXP_REG_ESPACE_REGULAR_EXPRESSION_MATCH_IS_TOO_COMPLEX,
     );
-    Err(Error::runtime(
-        "regular expression match is too complex",
-        ErrorCode::Generic,
-    ))
+    Err(err!(@s Generic, "regular expression match is too complex"))
 }
 
 /// Attempt one match at char index `p` of `full_string`; returns capture
@@ -1274,19 +1125,7 @@ pub(crate) fn engine_attempt(
     _cache: &mut CharCache,
 ) -> Option<GroupRanges> {
     match &eng.anch {
-        Some(ra) => {
-            // D-20：同上——串锚捕获起于 slice 0。
-            let off = char_to_byte(full_string, p);
-            let slice = &full_string[off..];
-            let caps = ra
-                .captures(slice)
-                .filter(|c| c.get(0).map(|m| m.start() == 0).unwrap_or(false));
-            caps.map(|caps| {
-                (0..caps.len())
-                    .map(|j| caps.get(j).map(|m| (m.start() + off, m.end() + off)))
-                    .collect()
-            })
-        }
+        Some(ra) => anchored_caps(ra, full_string, p),
         None => regex_caps_at(&eng.re, full_string, char_to_byte(full_string, p)),
     }
 }
@@ -1512,15 +1351,23 @@ fn byte_to_char(s: &str, bi: usize) -> usize {
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 type GroupRanges = Vec<Option<(usize, usize)>>;
 
-#[cfg(feature = "regexp")]
-fn regex_caps_at(re: &Regex, text: &str, start: usize) -> Option<GroupRanges> {
-    re.captures_at(text, start).map(|caps| {
+#[cfg(any(feature = "regexp", feature = "regexp-lite"))]
+fn anchored_caps(ra: &Regex, full_string: &str, p: usize) -> Option<GroupRanges> {
+    // D-20：串锚匹配必须**起于 slice 0**——captures 会命中 slice 内部的
+    // (?m)^ 行首（全串偏移越界泄漏），故过滤。
+    let off = char_to_byte(full_string, p);
+    let slice = &full_string[off..];
+    let caps = ra
+        .captures(slice)
+        .filter(|c| c.get(0).map(|m| m.start() == 0).unwrap_or(false));
+    caps.map(|caps| {
         (0..caps.len())
-            .map(|j| caps.get(j).map(|m| (m.start(), m.end())))
+            .map(|j| caps.get(j).map(|m| (m.start() + off, m.end() + off)))
             .collect()
     })
 }
-#[cfg(all(feature = "regexp-lite", not(feature = "regexp")))]
+
+#[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 fn regex_caps_at(re: &Regex, text: &str, start: usize) -> Option<GroupRanges> {
     re.captures_at(text, start).map(|caps| {
         (0..caps.len())
@@ -1534,29 +1381,11 @@ fn regex_caps_at(re: &Regex, text: &str, start: usize) -> Option<GroupRanges> {
 /// `\A` to the -start offset (the virtual string start), which the
 /// engine models by searching a slice with `\A` rewritten to `^`.
 fn has_string_anchor(pat: &str) -> bool {
-    let b = pat.as_bytes();
-    let mut in_class = false;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => {
-                if !in_class && i + 1 < b.len() && b[i + 1] == b'A' {
-                    return true;
-                }
-                i += 2;
-            }
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
+    scan_bytes(
+        pat.as_bytes(),
+        |b, i, in_class| !in_class && b.get(i + 1) == Some(&b'A'),
+        |_, _, _| false,
+    )
 }
 
 /// Collect the matches of a pattern in `full` with Tcl's `-start` /
@@ -1636,27 +1465,17 @@ fn collect_matches(
 /// that does not start a `(?` construct.
 fn count_groups(pat: &str) -> usize {
     let b = pat.as_bytes();
-    let (mut n, mut in_class, mut i) = (0, false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                in_class = true;
-                i += 1;
+    let mut n = 0;
+    scan_bytes(
+        b,
+        |_, _, _| false,
+        |b, i, in_class| {
+            if !in_class && b[i] == b'(' && b.get(i + 1) != Some(&b'?') {
+                n += 1;
             }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                if b.get(i + 1) != Some(&b'?') {
-                    n += 1;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
+            false
+        },
+    );
     n
 }
 
@@ -1676,36 +1495,14 @@ fn pattern_is_nongreedy(pat: &str) -> bool {
 /// lookaround, `(?` groups)?  Non-greedy quantifiers count too.
 #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
 fn pattern_is_nonposix(pat: &str, nongreedy: bool) -> bool {
-    if nongreedy {
+    if nongreedy || pat.starts_with("***=") || pat.starts_with("***:") {
         return true;
     }
-    // `***=` / `***:` 元语法本身就是非 POSIX 扩展。
-    if pat.starts_with("***=") || pat.starts_with("***:") {
-        return true;
-    }
-    let b = pat.as_bytes();
-    let (mut in_class, mut i) = (false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => {
-                if i + 1 < b.len() && b[i + 1].is_ascii_alphanumeric() {
-                    return true;
-                }
-                i += 2;
-            }
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class && b.get(i + 1) == Some(&b'?') => return true,
-            _ => i += 1,
-        }
-    }
-    false
+    scan_bytes(
+        pat.as_bytes(),
+        |b, i, _| b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric()),
+        |b, i, in_class| !in_class && b[i] == b'(' && b.get(i + 1) == Some(&b'?'),
+    )
 }
 
 /// `(?=` / `(?!` outside classes and escapes（-about 的
@@ -1719,29 +1516,16 @@ fn pattern_has_lookahead(pat: &str) -> bool {
     if bre || ere {
         return false;
     }
-    let b = pat.as_bytes();
-    let (mut in_class, mut i) = (false, 0);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                in_class = true;
-                i += 1;
-            }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                if b.get(i + 1) == Some(&b'?') && matches!(b.get(i + 2), Some(b'=') | Some(b'!')) {
-                    return true;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
+    scan_bytes(
+        pat.as_bytes(),
+        |_, _, _| false,
+        |b, i, in_class| {
+            !in_class
+                && b[i] == b'('
+                && b.get(i + 1) == Some(&b'?')
+                && matches!(b.get(i + 2), Some(b'=') | Some(b'!'))
+        },
+    )
 }
 
 /// Tcl 里 REG_ULOCALE 表示用到了 Unicode 依赖的类：Perl 类
@@ -1754,32 +1538,17 @@ fn pattern_uses_ulocale(pat: &str) -> bool {
     }
     let (bre, ere) = about_dialect(pat);
     let escapes_locale = !bre && !ere;
-    let b = pat.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' if i + 1 < b.len() => {
-                if escapes_locale
-                    && matches!(
-                        b[i + 1],
-                        b'd' | b'D' | b's' | b'S' | b'w' | b'W' | b'y' | b'm' | b'M' | b'Y'
-                    )
-                {
-                    return true;
-                }
-                i += 2;
-            }
-            b'[' => {
-                // `[[:alpha:]]`：POSIX 类名（Unicode 表）。
-                if b.get(i + 1) == Some(&b'[') && b.get(i + 2) == Some(&b':') {
-                    return true;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    false
+    scan_bytes(
+        pat.as_bytes(),
+        |b, i, _| {
+            escapes_locale
+                && matches!(
+                    b.get(i + 1),
+                    Some(b'd' | b'D' | b's' | b'S' | b'w' | b'W' | b'y' | b'm' | b'M' | b'Y')
+                )
+        },
+        |b, i, _| b[i] == b'[' && b.get(i + 1) == Some(&b'[') && b.get(i + 2) == Some(&b':'),
+    )
 }
 
 /// ERE 方言（`(?e)` / `***:(?e)`）下存在多余的 `)`——tclsh 把它当
@@ -1797,34 +1566,27 @@ fn pattern_has_upbotch(pat: &str) -> bool {
     if !letters.contains('e') || letters.contains('b') {
         return false;
     }
-    let b = rest[end + 1..].as_bytes();
-    let (mut depth, mut in_class, mut i) = (0usize, false, 0usize);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                in_class = true;
-                i += 1;
+    let mut depth = 0usize;
+    scan_bytes(
+        rest[end + 1..].as_bytes(),
+        |_, _, _| false,
+        |b, i, in_class| {
+            if in_class {
+                return false;
             }
-            b']' => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                depth += 1;
-                i += 1;
-            }
-            b')' if !in_class => {
-                if depth == 0 {
-                    return true;
+            match b[i] {
+                b'(' => depth += 1,
+                b')' => {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
                 }
-                depth -= 1;
-                i += 1;
+                _ => {}
             }
-            _ => i += 1,
-        }
-    }
-    false
+            false
+        },
+    )
 }
 
 /// `-about` 需要的生效选项子集（不依赖 regexp_spencer 模块类型，
@@ -1863,15 +1625,24 @@ fn about_dialect(pat: &str) -> (bool, bool) {
     (false, false)
 }
 
+fn read_bound_uint(b: &[u8], j: &mut usize) -> u32 {
+    let mut v = 0u32;
+    while *j < b.len() && b[*j].is_ascii_digit() {
+        v = v.saturating_mul(10).saturating_add((b[*j] - b'0') as u32);
+        *j += 1;
+    }
+    v
+}
+
+fn bound_in_range(m: u32, n: u32, unbounded: bool) -> bool {
+    m <= 255 && (unbounded || n <= 255) && (unbounded || m <= n)
+}
+
 /// `{m}` / `{m,}` / `{m,n}`（ARE/ERE），返回 `}` 之后的位置。
 fn about_valid_bound(b: &[u8], i: usize) -> Option<usize> {
     let mut j = i + 1;
     let start = j;
-    let mut m = 0u32;
-    while j < b.len() && b[j].is_ascii_digit() {
-        m = m.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-        j += 1;
-    }
+    let m = read_bound_uint(b, &mut j);
     if j == start {
         return None;
     }
@@ -1880,21 +1651,14 @@ fn about_valid_bound(b: &[u8], i: usize) -> Option<usize> {
     if j < b.len() && b[j] == b',' {
         j += 1;
         let ds = j;
-        let mut v = 0u32;
-        while j < b.len() && b[j].is_ascii_digit() {
-            v = v.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-            j += 1;
-        }
+        let v = read_bound_uint(b, &mut j);
         if j == ds {
             unbounded = true;
         } else {
             n = v;
         }
     }
-    if j >= b.len() || b[j] != b'}' {
-        return None;
-    }
-    if m > 255 || (!unbounded && n > 255) || m > n {
+    if j >= b.len() || b[j] != b'}' || !bound_in_range(m, n, unbounded) {
         return None;
     }
     Some(j + 1)
@@ -1906,23 +1670,15 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
         return None;
     }
     let mut j = i + 2;
-    let mut m = 0u32;
     let ds = j;
-    while j < b.len() && b[j].is_ascii_digit() {
-        m = m.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-        j += 1;
-    }
+    let m = read_bound_uint(b, &mut j);
     let had_m = j > ds;
     let mut n = m;
     let mut unbounded = false;
     if j < b.len() && b[j] == b',' {
         j += 1;
         let ds2 = j;
-        let mut v = 0u32;
-        while j < b.len() && b[j].is_ascii_digit() {
-            v = v.saturating_mul(10).saturating_add((b[j] - b'0') as u32);
-            j += 1;
-        }
+        let v = read_bound_uint(b, &mut j);
         if j == ds2 {
             unbounded = true;
         } else {
@@ -1934,7 +1690,7 @@ fn about_valid_bre_bound(b: &[u8], i: usize) -> Option<usize> {
     if j + 1 >= b.len() || b[j] != b'\\' || b[j + 1] != b'}' {
         return None;
     }
-    if m > 255 || (!unbounded && n > 255) || m > n {
+    if !bound_in_range(m, n, unbounded) {
         return None;
     }
     Some(j + 2)
@@ -1998,30 +1754,42 @@ fn strip_expanded(pat: &str, escape_in_class: bool) -> (String, bool) {
     )
 }
 
+/// Walk pattern bytes, skipping backslash escapes (reporting `esc`) and
+/// tracking `[...]` class state; `f` sees ordinary bytes.  Either callback
+/// returning true stops the scan with true.
+fn scan_bytes(
+    b: &[u8],
+    mut esc: impl FnMut(&[u8], usize, bool) -> bool,
+    mut f: impl FnMut(&[u8], usize, bool) -> bool,
+) -> bool {
+    let (mut in_class, mut i) = (false, 0usize);
+    while i < b.len() {
+        if b[i] == b'\\' {
+            if esc(b, i, in_class) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if f(b, i, in_class) {
+            return true;
+        }
+        match b[i] {
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// 字符类里出现反斜杠（任意方言）→ REG_UBBS。`***=` 字面模式除外。
 fn pattern_has_class_backslash(pat: &str) -> bool {
     if pat.starts_with("***=") {
         return false;
     }
-    let b = pat.as_bytes();
-    let mut in_class = false;
-    let mut i = 0usize;
-    while i < b.len() {
-        match b[i] {
-            b'[' if !in_class => {
-                in_class = true;
-                i += 1;
-            }
-            b']' if in_class => {
-                in_class = false;
-                i += 1;
-            }
-            b'\\' if in_class => return true,
-            b'\\' => i += 2,
-            _ => i += 1,
-        }
-    }
-    false
+    scan_bytes(pat.as_bytes(), |_, _, in_class| in_class, |_, _, _| false)
 }
 
 /// 扫描 pattern（跳过前缀/字符类/转义）收集 -about 语法位。
@@ -2169,15 +1937,9 @@ fn about_lex(pat: &str) -> AboutLex {
 fn engine_about_bits(
     _eng: &Engine,
     pat: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
+    o: ReOpts,
 ) -> (bool, bool, bool, bool, Option<AboutEff>) {
-    match super::regexp_spencer::compile_with_options(
-        pat,
-        spencer_options(nocase, expanded, lineanchor, linestop),
-    ) {
+    match super::regexp_spencer::compile_with_options(pat, spencer_options(o)) {
         Ok((p, effective)) => (
             super::regexp_spencer::ast::nullable_matchable(&p.tree),
             super::regexp_spencer::ast::impossible(&p.tree),
@@ -2201,10 +1963,7 @@ fn engine_about_bits(
 fn engine_about_bits(
     _eng: &Engine,
     _pat: &str,
-    _nocase: bool,
-    _expanded: bool,
-    _lineanchor: bool,
-    _linestop: bool,
+    _o: ReOpts,
 ) -> (bool, bool, bool, bool, Option<AboutEff>) {
     (false, false, false, false, None)
 }
@@ -2247,97 +2006,82 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ];
     while i < args.len() && args[i].as_str().starts_with('-') {
         let raw_opt = args[i].as_str();
-        let resolved: String = if REGEXP_OPTS.contains(&raw_opt) {
-            raw_opt.to_string()
-        } else if interp.num_levels > 0 {
-            let hits: Vec<&str> = REGEXP_OPTS
+        let resolved = if REGEXP_OPTS.contains(&raw_opt) || interp.num_levels == 0 {
+            raw_opt
+        } else {
+            let mut hits = REGEXP_OPTS
                 .iter()
                 .copied()
-                .filter(|o| o.starts_with(raw_opt))
-                .collect();
-            match hits.as_slice() {
-                [one] => (*one).to_string(),
-                _ => raw_opt.to_string(),
+                .filter(|o| o.starts_with(raw_opt));
+            match (hits.next(), hits.next()) {
+                (Some(one), None) => one,
+                _ => raw_opt,
             }
-        } else {
-            raw_opt.to_string()
         };
-        match resolved.as_str() {
-            "-nocase" => {
-                nocase = true;
-                i += 1;
-            }
-            "-all" => {
-                all = true;
-                i += 1;
-            }
-            "-about" => {
-                about = true;
-                i += 1;
-            }
-            "-inline" => {
-                inline = true;
-                i += 1;
-            }
-            "-indices" => {
-                indices = true;
-                i += 1;
-            }
-            "-expanded" => {
-                expanded = true;
-                i += 1;
-            }
+        match resolved {
+            "-nocase" => nocase = true,
+            "-all" => all = true,
+            "-about" => about = true,
+            "-inline" => inline = true,
+            "-indices" => indices = true,
+            "-expanded" => expanded = true,
             "-line" => {
                 lineanchor = true;
                 linestop = true;
-                i += 1;
             }
-            "-lineanchor" => {
-                lineanchor = true;
-                i += 1;
-            }
-            "-linestop" => {
-                linestop = true;
-                i += 1;
-            }
+            "-lineanchor" => lineanchor = true,
+            "-linestop" => linestop = true,
             "-start" => {
                 if i + 1 >= args.len() {
-                    return Err(Error::runtime(
-                        "missing argument to \"-start\"",
-                        ErrorCode::Generic,
-                    ));
+                    return Err(missing_start_arg());
                 }
                 start_offset = Some(args[i + 1].as_str().to_string());
                 i += 2;
+                continue;
             }
             "--" => {
                 i += 1;
                 break;
             }
             _ => {
-                return Err(Error::runtime(
-                    format!(
-                        "bad option \"{}\": must be -all, -about, -indices, -inline, \
+                bail!(
+                    "bad option \"{}\": must be -all, -about, -indices, -inline, \
                          -expanded, -line, -linestop, -lineanchor, -nocase, -start, or --",
-                        raw_opt
-                    ),
-                    ErrorCode::Generic,
-                ));
+                    raw_opt
+                );
             }
         }
+        i += 1;
     }
 
     if i >= args.len() {
-        return Err(Error::runtime(USAGE, ErrorCode::Generic));
+        bail!(@s Generic, USAGE);
     }
     let pattern_str = args[i].as_str();
 
     // -about: report {numGroups flags} without needing a string.
     if about {
-        let eng = compile_engine_tc(interp, pattern_str, nocase, expanded, lineanchor, linestop)
-            .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
-        let (empty_ok, impossible, shortest, bracket_range, effective) =
-            engine_about_bits(&eng, pattern_str, nocase, expanded, lineanchor, linestop);
+        let eng = compile_engine_tc(
+            interp,
+            pattern_str,
+            ReOpts {
+                nocase,
+                expanded,
+                lineanchor,
+                linestop,
+            },
+        )
+        .map_err(generic_err)?;
+        let (empty_ok, impossible, shortest, bracket_range, effective) = engine_about_bits(
+            &eng,
+            pattern_str,
+            ReOpts {
+                nocase,
+                expanded,
+                lineanchor,
+                linestop,
+            },
+        );
         let eff_expanded = effective.map(|o| o.expanded).unwrap_or(expanded);
         let quote = effective.map(|o| o.quote).unwrap_or(false);
         let escape_in_class = effective.map(|o| !(o.bre || o.ere)).unwrap_or(true);
@@ -2350,51 +2094,9 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let nongreedy = !quote && pattern_is_nongreedy(scan);
         let lex = about_lex(scan);
         let ubbs = pattern_has_class_backslash(scan);
-        let mut flags: Vec<&str> = Vec::new();
         // 输出顺序与 tclsh 的 re_info 位序一致：
         // UBACKREF → ULOOKAHEAD → UBOUNDS → UBRACES → UPBOTCH →
         // UNONPOSIX → UUNSPEC → ULOCALE → UEMPTYMATCH → USHORTEST。
-        if lex.backref {
-            flags.push("REG_UBACKREF");
-        }
-        if pattern_has_lookahead(scan) {
-            flags.push("REG_ULOOKAHEAD");
-        }
-        if lex.bounds {
-            flags.push("REG_UBOUNDS");
-        }
-        if lex.braces {
-            flags.push("REG_UBRACES");
-        }
-        if lex.ubsalnum {
-            flags.push("REG_UBSALNUM");
-        }
-        if pattern_has_upbotch(scan) {
-            flags.push("REG_UPBOTCH");
-        }
-        if ubbs {
-            flags.push("REG_UBBS");
-        }
-        if ubbs || expanded_ignored || pattern_is_nonposix(scan, nongreedy) {
-            flags.push("REG_UNONPOSIX");
-        }
-        if lex.unspec {
-            flags.push("REG_UUNSPEC");
-        }
-        if bracket_range {
-            flags.push("REG_UUNPORT");
-        }
-        // -nocase 本身不置 ULOCALE；只有 Unicode 依赖的类才置。
-        if pattern_uses_ulocale(scan) {
-            flags.push("REG_ULOCALE");
-        }
-        // 不可命中的模式 tclsh 不再置 UEMPTYMATCH。
-        if empty_ok && !impossible {
-            flags.push("REG_UEMPTYMATCH");
-        }
-        if impossible {
-            flags.push("REG_UIMPOSSIBLE");
-        }
         // Spencer 根偏好 SHORTER 才置位（`(a+)(a*?)` 虽含懒惰量词，
         // COMBINE 结果仍是 LONGER，tclsh 不置 REG_USHORTEST）。
         let shortest_flag = if cfg!(feature = "regexp-spencer") {
@@ -2402,9 +2104,32 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         } else {
             nongreedy
         };
-        if shortest_flag {
-            flags.push("REG_USHORTEST");
-        }
+        let flag_bits = [
+            (lex.backref, "REG_UBACKREF"),
+            (pattern_has_lookahead(scan), "REG_ULOOKAHEAD"),
+            (lex.bounds, "REG_UBOUNDS"),
+            (lex.braces, "REG_UBRACES"),
+            (lex.ubsalnum, "REG_UBSALNUM"),
+            (pattern_has_upbotch(scan), "REG_UPBOTCH"),
+            (ubbs, "REG_UBBS"),
+            (
+                ubbs || expanded_ignored || pattern_is_nonposix(scan, nongreedy),
+                "REG_UNONPOSIX",
+            ),
+            (lex.unspec, "REG_UUNSPEC"),
+            (bracket_range, "REG_UUNPORT"),
+            // -nocase 本身不置 ULOCALE；只有 Unicode 依赖的类才置。
+            (pattern_uses_ulocale(scan), "REG_ULOCALE"),
+            // 不可命中的模式 tclsh 不再置 UEMPTYMATCH。
+            (empty_ok && !impossible, "REG_UEMPTYMATCH"),
+            (impossible, "REG_UIMPOSSIBLE"),
+            (shortest_flag, "REG_USHORTEST"),
+        ];
+        let flags: Vec<&str> = flag_bits
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| *name)
+            .collect();
         // Tcl 列表规范形：空 `{}`、单元素裸词、多元素 `{a b}`。
         let flag_str = match flags.len() {
             0 => "{}".to_string(),
@@ -2419,15 +2144,12 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     if i + 1 >= args.len() {
-        return Err(Error::runtime(USAGE, ErrorCode::Generic));
+        bail!(@s Generic, USAGE);
     }
 
     // -inline conflicts with match variables
     if inline && i + 2 < args.len() {
-        return Err(Error::runtime(
-            "regexp match variables not allowed when using -inline",
-            ErrorCode::Generic,
-        ));
+        bail!(@s Generic, "regexp match variables not allowed when using -inline");
     }
 
     let full_string = args[i + 1].as_str();
@@ -2442,13 +2164,21 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let char_len = char_len(full_string);
     let char_start = match &start_offset {
-        Some(off_str) => parse_start_index(off_str, char_len)
-            .map_err(|e| Error::runtime(e, ErrorCode::Generic))?,
+        Some(off_str) => parse_start_index(off_str, char_len).map_err(generic_err)?,
         None => 0,
     };
 
-    let eng = compile_engine_cached(interp, pattern_str, nocase, expanded, lineanchor, linestop)
-        .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
+    let eng = compile_cached(
+        interp,
+        pattern_str,
+        ReOpts {
+            nocase,
+            expanded,
+            lineanchor,
+            linestop,
+        },
+    )
+    .map_err(generic_err)?;
 
     // `\A` 绑定每次尝试的搜索起点：非 -all 只尝试 -start（故
     // `-start 1 {\Aa} aba` → 0）；-all 每次向后推进时，新起点成为
@@ -2511,12 +2241,10 @@ pub fn cmd_regexp(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             return Ok(Value::from_str(""));
         }
         // -inline: list of matched substrings (all matches under -all)
-        let mut results = Vec::new();
-        for groups in &matches {
-            for j in 0..groups.len() {
-                results.push(group_elem(groups, j));
-            }
-        }
+        let results: Vec<Value> = matches
+            .iter()
+            .flat_map(|groups| (0..groups.len()).map(|j| group_elem(groups, j)))
+            .collect();
         return Ok(Value::from_list(&results));
     }
 
@@ -2601,44 +2329,23 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     while i < args.len() && args[i].as_str().starts_with('-') {
         match args[i].as_str() {
-            "-nocase" => {
-                nocase = true;
-                i += 1;
-            }
-            "-all" => {
-                all = true;
-                i += 1;
-            }
-            "-command" => {
-                command = true;
-                i += 1;
-            }
-            "-expanded" => {
-                expanded = true;
-                i += 1;
-            }
+            "-nocase" => nocase = true,
+            "-all" => all = true,
+            "-command" => command = true,
+            "-expanded" => expanded = true,
             "-line" => {
                 lineanchor = true;
                 linestop = true;
-                i += 1;
             }
-            "-lineanchor" => {
-                lineanchor = true;
-                i += 1;
-            }
-            "-linestop" => {
-                linestop = true;
-                i += 1;
-            }
+            "-lineanchor" => lineanchor = true,
+            "-linestop" => linestop = true,
             "-start" => {
                 if i + 1 >= args.len() {
-                    return Err(Error::runtime(
-                        "missing argument to \"-start\"",
-                        ErrorCode::Generic,
-                    ));
+                    return Err(missing_start_arg());
                 }
                 start_offset = Some(args[i + 1].as_str().to_string());
                 i += 2;
+                continue;
             }
             "--" => {
                 i += 1;
@@ -2655,27 +2362,31 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 )));
             }
         }
+        i += 1;
     }
 
     if i + 2 >= args.len() || i + 4 < args.len() {
-        return Err(Error::runtime(USAGE, ErrorCode::Generic));
+        bail!(@s Generic, USAGE);
     }
 
     let pattern_str = args[i].as_str();
     let full_string = args[i + 1].as_str();
     let sub_spec = args[i + 2].as_str();
     let var_name = args.get(i + 3).map(|a| a.as_str());
-
+    let finish = |interp: &mut Interp, result: String, count: i64| -> Result<Value> {
+        if let Some(var) = var_name {
+            interp.set_var(var, Value::from_str(&result))?;
+            Ok(Value::from_int(count))
+        } else {
+            Ok(Value::from_str(&result))
+        }
+    };
     let char_len = char_len(full_string);
     let char_start = match &start_offset {
-        Some(off_str) => parse_start_index(off_str, char_len)
-            .map_err(|e| Error::runtime(e, ErrorCode::Generic))?,
+        Some(off_str) => parse_start_index(off_str, char_len).map_err(generic_err)?,
         None => 0,
     };
     let byte_start = char_to_byte(full_string, char_start);
-
-    let eng = compile_engine_cached(interp, pattern_str, nocase, expanded, lineanchor, linestop)
-        .map_err(|e| Error::runtime(e, ErrorCode::Generic))?;
 
     // tclsh: `regsub -all` from the start, with a substitution that has
     // no `&` or `\` in it and a pattern that is plain text, goes by a
@@ -2690,21 +2401,29 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         && !sub_spec.contains('&')
         && !sub_spec.contains('\\')
     {
-        let mut result =
-            String::with_capacity(full_string.len() + sub_spec.len() * full_string.len());
-        let mut count = 0i64;
+        let (mut result, mut count) = (
+            String::with_capacity(full_string.len() + sub_spec.len() * full_string.len()),
+            0i64,
+        );
         for c in full_string.chars() {
             result.push_str(sub_spec);
             result.push(c);
             count += 1;
         }
-        if let Some(var) = var_name {
-            interp.set_var(var, Value::from_str(&result))?;
-            return Ok(Value::from_int(count));
-        }
-        return Ok(Value::from_str(&result));
+        return finish(interp, result, count);
     }
 
+    let eng = compile_cached(
+        interp,
+        pattern_str,
+        ReOpts {
+            nocase,
+            expanded,
+            lineanchor,
+            linestop,
+        },
+    )
+    .map_err(generic_err)?;
     // Standard mode: Tcl substitution spec applied to the matches the
     // -start/-all scan yields.  regsub assigns varName unconditionally,
     // even when nothing is replaced.
@@ -2722,60 +2441,47 @@ pub fn cmd_regsub(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 「匹配串 + 各捕获组串」追加到前缀后按值求值（dispatch_values
     // 直接吃值列表，不做字符串回转），错误/异常原样上抛；& 与 \n
     // 失去模板含义。
-    if command {
+    let prefix = if command {
         let prefix = strict_list(interp, &args[i + 2])?;
         if prefix.is_empty() {
-            super::list::set_error_code(interp, ec::TCL_OPERATION_REGSUB_CMDEMPTY);
-            return Err(Error::runtime(
-                "command prefix must be a list of at least one element",
-                ErrorCode::Generic,
-            ));
+            fail!(
+                interp,
+                ec::TCL_OPERATION_REGSUB_CMDEMPTY,
+                "command prefix must be a list of at least one element"
+            );
         }
-        let mut result = String::from(&full_string[..byte_start]);
-        let mut last = byte_start;
-        let mut count = 0i64;
-        for groups in &matches {
-            if let Some((bs, be)) = groups[0] {
-                result.push_str(&full_string[last..bs]);
-                let mut cmdv = prefix.clone();
-                for g in groups.iter() {
-                    match *g {
-                        Some((s, e)) => cmdv.push(Value::from_str(&full_string[s..e])),
-                        None => cmdv.push(Value::empty()),
-                    }
-                }
-                let sub = interp.dispatch_values(&cmdv)?;
-                result.push_str(sub.as_str());
-                last = be;
-                count += 1;
-            }
-        }
-        result.push_str(&full_string[last..]);
-
-        if let Some(var) = var_name {
-            interp.set_var(var, Value::from_str(&result))?;
-            return Ok(Value::from_int(count));
-        }
-        return Ok(Value::from_str(&result));
-    }
-
+        Some(prefix)
+    } else {
+        None
+    };
     let mut result = String::from(&full_string[..byte_start]);
     let mut last = byte_start;
+    let mut matched = 0i64;
     for groups in &matches {
-        if let Some((bs, be)) = groups[0] {
-            result.push_str(&full_string[last..bs]);
+        let Some((bs, be)) = groups[0] else { continue };
+        result.push_str(&full_string[last..bs]);
+        last = be;
+        matched += 1;
+        if let Some(prefix) = &prefix {
+            let mut cmdv = prefix.clone();
+            for g in groups.iter() {
+                cmdv.push(
+                    g.map_or_else(Value::empty, |(s, e)| Value::from_str(&full_string[s..e])),
+                );
+            }
+            let sub = interp.dispatch_values(&cmdv)?;
+            result.push_str(sub.as_str());
+        } else {
             expand_sub_spec(&mut result, sub_spec, groups, full_string);
-            last = be;
         }
     }
     result.push_str(&full_string[last..]);
-
-    if let Some(var) = var_name {
-        interp.set_var(var, Value::from_str(&result))?;
-        Ok(Value::from_int(matches.len() as i64))
+    let count = if command {
+        matched
     } else {
-        Ok(Value::from_str(&result))
-    }
+        matches.len() as i64
+    };
+    finish(interp, result, count)
 }
 
 /// Expand a Tcl regsub substitution spec against one match's groups:
@@ -2831,406 +2537,77 @@ fn expand_sub_spec(out: &mut String, spec: &str, groups: &GroupRanges, full: &st
 
 #[cfg(not(feature = "std"))]
 pub fn cmd_regexp(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(Error::runtime(
-        "regexp requires std feature",
-        ErrorCode::Generic,
-    ))
+    Err(err!(@s Generic, "regexp requires std feature"))
 }
 
 #[cfg(not(feature = "std"))]
 pub fn cmd_regsub(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
-    Err(Error::runtime(
-        "regsub requires std feature",
-        ErrorCode::Generic,
-    ))
+    Err(err!(@s Generic, "regsub requires std feature"))
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Tests
-// ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(all(test, feature = "regexp"))]
 mod tests {
-    use crate::interp::Interp;
+    use super::parse_start_index;
+    use crate::interp::commands::compat::case_tests;
 
     #[test]
     fn parse_start_index_tcl_grammar() {
-        use super::parse_start_index;
-        assert_eq!(parse_start_index("0x10", 3), Ok(16));
-        assert_eq!(parse_start_index("010", 3), Ok(8));
-        assert_eq!(parse_start_index("0b10", 3), Ok(2));
-        assert_eq!(parse_start_index("end+1", 3), Ok(4));
-        assert_eq!(parse_start_index("end-100", 3), Ok(0));
-        assert_eq!(parse_start_index("1+-2", 3), Ok(0));
-        assert_eq!(parse_start_index("1--2", 3), Ok(3));
-        assert_eq!(parse_start_index(" 1 ", 3), Ok(1));
-        assert_eq!(parse_start_index("-2147483649", 3), Ok(2147483647));
-        assert!(parse_start_index("4294967296", 3).is_err());
-        assert!(parse_start_index("", 3).is_err());
-        assert!(parse_start_index("1 + 2", 3).is_err());
-        assert!(parse_start_index("0d10", 3).is_err());
+        for (s, want) in [
+            ("0x10", 16),
+            ("010", 8),
+            ("0b10", 2),
+            ("end+1", 4),
+            ("end-100", 0),
+            ("1+-2", 0),
+            ("1--2", 3),
+            (" 1 ", 1),
+            ("-2147483649", 2147483647),
+        ] {
+            assert_eq!(parse_start_index(s, 3), Ok(want));
+        }
+        for bad in ["4294967296", "", "1 + 2", "0d10"] {
+            assert!(parse_start_index(bad, 3).is_err());
+        }
     }
 
-    // ── basic regexp tests ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_basic_match() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp {hello} {hello world}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    #[test]
-    fn test_regexp_basic_no_match() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp {bye} {hello world}").unwrap();
-        assert_eq!(result.as_str(), "0");
-    }
-
-    #[test]
-    fn test_regexp_capture() {
-        let mut interp = Interp::new();
-        interp
-            .eval("regexp {(\\d+)} {abc123def} match num")
-            .unwrap();
-        let m = interp.get_var("match").unwrap();
-        let n = interp.get_var("num").unwrap();
-        assert_eq!(m.as_str(), "123");
-        assert_eq!(n.as_str(), "123");
-    }
-
-    // ── regexp -nocase tests ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_nocase() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -nocase {HELLO} {hello world}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    // ── regexp -all tests ──────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_all_count() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -all {\\d} {a1b2c3}").unwrap();
-        assert_eq!(result.as_str(), "3");
-    }
-
-    #[test]
-    fn test_regexp_all_with_vars() {
-        let mut interp = Interp::new();
-        interp
-            .eval("regexp -all {(\\d)} {a1b2c3} match digit")
-            .unwrap();
-        // Vars should be set to last match
-        let d = interp.eval("set digit").unwrap();
-        assert_eq!(d.as_str(), "3");
-    }
-
-    // ── regexp -inline tests ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_inline() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -inline {(\\d+)} {abc123def}").unwrap();
-        assert_eq!(result.as_str(), "123 123");
-    }
-
-    #[test]
-    fn test_regexp_inline_all() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -all -inline {\\d} {a1b2c3}").unwrap();
-        // Should return list of all matches
-        assert!(result.as_str().contains('1'));
-        assert!(result.as_str().contains('2'));
-        assert!(result.as_str().contains('3'));
-    }
-
-    // ── regexp -indices tests ──────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_indices() {
-        let mut interp = Interp::new();
-        interp
-            .eval("regexp -indices {(\\d+)} {abc123def} match num")
-            .unwrap();
-        let m = interp.eval("set match").unwrap();
-        // Match "123" is at indices 3-5 (0-indexed, inclusive)
-        assert_eq!(m.as_str(), "3 5");
-    }
-
-    #[test]
-    fn test_regexp_indices_no_match() {
-        let mut interp = Interp::new();
-        // tclsh leaves match variables untouched on a failed match.
-        interp.eval("regexp -indices {(x)} {abc} m n").unwrap();
-        assert_eq!(interp.eval("info exists n").unwrap().as_str(), "0");
-    }
-
-    #[test]
-    fn test_regexp_indices_inline() {
-        let mut interp = Interp::new();
-        let result = interp
-            .eval("regexp -indices -inline {(\\d+)} {abc123def}")
-            .unwrap();
-        // Should return index pairs
-        assert_eq!(result.as_str(), "{3 5} {3 5}");
-    }
-
-    // ── regexp -start tests ────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_start() {
-        let mut interp = Interp::new();
-        // Search from position 2 onwards
-        let result = interp.eval("regexp -start 2 {a} {xaax}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    #[test]
-    fn test_regexp_start_skip_first() {
-        let mut interp = Interp::new();
-        // Find first 'a' starting from position 2
-        interp
-            .eval("regexp -start 2 -indices {a} {a1a2} m")
-            .unwrap();
-        let idx = interp.eval("set m").unwrap();
-        // First 'a' is at 0, second is at 2, so with start=2 we get index 2
-        assert_eq!(idx.as_str(), "2 2");
-    }
-
-    // ── regexp -expanded tests ─────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_expanded() {
-        let mut interp = Interp::new();
-        // In expanded mode, whitespace and comments are ignored
-        let result = interp.eval("regexp -expanded { a  b } {ab}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    // ── regexp -line tests ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_line_multiline() {
-        let mut interp = Interp::new();
-        // -line makes ^ and $ match line boundaries
-        let result = interp.eval("regexp -line {^world} {hello\nworld}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    // ── basic regsub tests ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_basic() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub {world} {hello world} {Tcl}").unwrap();
-        assert_eq!(result.as_str(), "hello Tcl");
-    }
-
-    #[test]
-    fn test_regsub_with_var() {
-        let mut interp = Interp::new();
-        let count = interp.eval("regsub {o} {hello world} {0} result").unwrap();
-        let r = interp.eval("set result").unwrap();
-        assert_eq!(count.as_str(), "1"); // Only first occurrence
-        assert_eq!(r.as_str(), "hell0 world");
-    }
-
-    #[test]
-    fn test_regsub_all() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub -all {o} {hello world} {0}").unwrap();
-        assert_eq!(result.as_str(), "hell0 w0rld");
-    }
-
-    #[test]
-    fn test_regsub_nocase() {
-        let mut interp = Interp::new();
-        let result = interp
-            .eval("regsub -nocase {HELLO} {hello world} {bye}")
-            .unwrap();
-        assert_eq!(result.as_str(), "bye world");
-    }
-
-    // ── regsub -start tests ────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_start() {
-        let mut interp = Interp::new();
-        // Replace 'a' only starting from position 2
-        let result = interp.eval("regsub -start 2 {a} {aaa} {b}").unwrap();
-        // Prefix "aa" + replace from index 2 onwards
-        assert_eq!(result.as_str(), "aab");
-    }
-
-    // ── regsub -expanded tests ─────────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_expanded() {
-        let mut interp = Interp::new();
-        // -expanded ignores whitespace in pattern, so "  a  " becomes "a"
-        let result = interp.eval("regsub -expanded { a } {bab} {c}").unwrap();
-        assert_eq!(result.as_str(), "bcb");
-    }
-
-    #[test]
-    fn test_regsub_expanded_pattern() {
-        let mut interp = Interp::new();
-        // -expanded ignores whitespace in pattern
-        let result = interp.eval("regsub -expanded { x } {axb} {X}").unwrap();
-        assert_eq!(result.as_str(), "aXb");
-    }
-
-    // ── regsub -command（D-21 对齐：非 8.6 选项，tclsh 拒绝）──────
-
-    #[test]
-    fn test_regsub_command_callback() {
-        let mut interp = Interp::new();
-        interp.eval("proc double {x} {expr {$x * 2}}").unwrap();
-        let r = interp
-            .eval("regsub -command {\\d+} {a12b34} double")
-            .unwrap();
-        // 无 -all：回调至多一次（TIP 463），只替换首个匹配（oracle 钉形
-        // a24b34；-all 才逐匹配）
-        assert_eq!(r.as_str(), "a24b34");
-    }
-
-    // ── regsub backreference tests ─────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_backreference() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub {(\\w+)} {hello} {<\\1>}").unwrap();
-        assert_eq!(result.as_str(), "<hello>");
-    }
-
-    #[test]
-    fn test_regsub_ampersand() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub {\\w+} {hello} {[&]}").unwrap();
-        assert_eq!(result.as_str(), "[hello]");
-    }
-
-    // ── error handling tests ───────────────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_bad_switch() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -badswitch {a} {a}");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_regsub_bad_switch() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub -badswitch {a} {a} {b}");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_regexp_inline_with_vars_error() {
-        let mut interp = Interp::new();
-        // -inline with match variables should be an error
-        let result = interp.eval("regexp -inline {a} {abc} m");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_regexp_missing_start_arg() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regexp -start {a} {abc}");
-        assert!(result.is_err());
-    }
-
-    // ── regexp -- end-of-switches tests ────────────────────────────────────────
-
-    #[test]
-    fn test_regexp_end_of_switches() {
-        let mut interp = Interp::new();
-        // Pattern starts with '-', must use -- to signal end of switches
-        let result = interp.eval("regexp -- {-test} {this-test works}").unwrap();
-        assert_eq!(result.as_str(), "1");
-    }
-
-    // ── regexp -all -inline -indices combined ──────────────────────────────────
-
-    #[test]
-    fn test_regexp_all_inline_indices() {
-        let mut interp = Interp::new();
-        let result = interp
-            .eval("regexp -all -inline -indices {\\d+} {a12b345c}")
-            .unwrap();
-        // Two matches: "12" at 1-2, "345" at 4-6
-        assert!(result.as_str().contains("1 2"));
-        assert!(result.as_str().contains("4 6"));
-    }
-
-    // ── regexp with no match sets vars empty ───────────────────────────────────
-
-    #[test]
-    fn test_regexp_no_match_sets_empty_vars() {
-        let mut interp = Interp::new();
-        // tclsh leaves match variables untouched on a failed match.
-        let result = interp.eval("regexp {zzzz} {abc} m").unwrap();
-        assert_eq!(result.as_str(), "0");
-        assert_eq!(interp.eval("info exists m").unwrap().as_str(), "0");
-    }
-
-    // ── regsub -all with var sets count ────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_all_with_var_returns_count() {
-        let mut interp = Interp::new();
-        let count = interp.eval("regsub -all {o} {foo oof} {0} result").unwrap();
-        assert_eq!(count.as_str(), "4"); // foo has 2 o's, oof has 2
-        let r = interp.eval("set result").unwrap();
-        assert_eq!(r.as_str(), "f00 00f");
-    }
-
-    // ── regsub -start -all combined ────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_start_all() {
-        let mut interp = Interp::new();
-        // Replace all 'a' starting from position 2
-        let result = interp.eval("regsub -all -start 2 {a} {aaaa} {x}").unwrap();
-        // prefix "aa" + replace from index 2: "aa" -> "xx"
-        assert_eq!(result.as_str(), "aaxx");
-    }
-
-    // ── regsub -command -all with capture groups ──────────────────────────────
-
-    #[test]
-    fn test_regsub_command_all_captures() {
-        let mut interp = Interp::new();
-        // -all 逐匹配回调；捕获组追加（TIP 463）：up + a/b/c → "1 a 2 b 3 c"
-        let r = interp
-            .eval("regsub -all -command {[a-z]} {abc} up")
-            .unwrap_err();
-        // `up` 未定义参数会报错——改用 echo 形确认回调序
-        assert!(r.to_string().contains("invalid command name"), "{}", r);
-    }
-
-    // ── regsub no match returns original ──────────────────────────────────────
-
-    #[test]
-    fn test_regsub_no_match() {
-        let mut interp = Interp::new();
-        let result = interp.eval("regsub {zzz} {hello} {xxx}").unwrap();
-        assert_eq!(result.as_str(), "hello");
-    }
-
-    // ── regsub -line mode ─────────────────────────────────────────────────────
-
-    #[test]
-    fn test_regsub_line() {
-        let mut interp = Interp::new();
-        // -line mode: ^ should match beginning of each line
-        let result = interp
-            .eval("regsub -all -line {^x} {x1\nx2\nx3} {y}")
-            .unwrap();
-        assert_eq!(result.as_str(), "y1\ny2\ny3");
-    }
+    case_tests!(
+        include_str!("data/regexp_cases.txt"),
+        test_regexp_basic_match => "basic_match",
+        test_regexp_basic_no_match => "basic_no_match",
+        test_regexp_capture => "capture",
+        test_regexp_nocase => "nocase",
+        test_regexp_all_count => "all_count",
+        test_regexp_all_with_vars => "all_with_vars",
+        test_regexp_inline => "inline",
+        test_regexp_inline_all => "inline_all",
+        test_regexp_indices => "indices",
+        test_regexp_indices_no_match => "indices_no_match",
+        test_regexp_indices_inline => "indices_inline",
+        test_regexp_start => "start",
+        test_regexp_start_skip_first => "start_skip_first",
+        test_regexp_expanded => "expanded",
+        test_regexp_line_multiline => "line_multiline",
+        test_regsub_basic => "regsub_basic",
+        test_regsub_with_var => "regsub_with_var",
+        test_regsub_all => "regsub_all",
+        test_regsub_nocase => "regsub_nocase",
+        test_regsub_start => "regsub_start",
+        test_regsub_expanded => "regsub_expanded",
+        test_regsub_expanded_pattern => "regsub_expanded_pattern",
+        test_regsub_command_callback => "regsub_command_callback",
+        test_regsub_backreference => "regsub_backreference",
+        test_regsub_ampersand => "regsub_ampersand",
+        test_regexp_bad_switch => "regexp_bad_switch",
+        test_regsub_bad_switch => "regsub_bad_switch",
+        test_regexp_inline_with_vars_error => "regexp_inline_with_vars_error",
+        test_regexp_missing_start_arg => "regexp_missing_start_arg",
+        test_regexp_end_of_switches => "regexp_end_of_switches",
+        test_regexp_all_inline_indices => "regexp_all_inline_indices",
+        test_regexp_no_match_sets_empty_vars => "regexp_no_match",
+        test_regsub_all_with_var_returns_count => "regsub_all_with_var",
+        test_regsub_start_all => "regsub_start_all",
+        test_regsub_command_all_captures => "regsub_command_all_captures",
+        test_regsub_no_match => "regsub_no_match",
+        test_regsub_line => "regsub_line"
+    );
 }

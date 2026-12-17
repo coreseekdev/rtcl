@@ -1,0 +1,20 @@
+    eq_tests! {
+        test_startsearch_ids_smallest_free: "set a(a) 1; list [array star a] [array startsearch a] [array done a s-1-a; array startsearch a] [array done a s-2-a; array done a s-3-a; array start a]" => "s-1-a s-2-a s-3-a s-1-a";
+        test_nextelement_iteration_and_exhaustion: "set a(a) 1; set a(b) 1; set a(c) 1; set x [array startsearch a]; set n1 [array next a $x]; set n2 [array ne a $x]; set n3 [array nextelement a $x]; list [lsort [list $n1 $n2 $n3]] [array next a $x] [array next a $x]" => "{a b c} {} {}";
+        test_anymore_peek: "set a(a) 1; set x [array startsearch a]; list [array anymore a $x] [array next a $x] [array anymore a $x]" => "1 a 0";
+        test_done_then_next_errors: "set a(a) 1; set x [array startsearch a]; array done a $x; catch {array next a $x} m; set m" => "couldn't find search \"s-1-a\"";
+        test_illegal_search_identifier: "set a(a) 1; catch {array nextelement a bogus} m; set m" => "illegal search identifier \"bogus\"";
+    }
+    eq_tests! {
+        test_unset_no_args_ok: "catch {unset} m" => "0";
+        test_unset_dashed_name: "set -- abc; list [info exists --] [catch {unset --}] [info exists --] [catch {unset -- --}] [info exists --]" => "1 0 1 0 0";
+        test_unset_dashed_nocomplain_combo: "set -nocomplain abc; set -- abc; list [info exists -nocomplain] [catch {unset -- -nocomplain}] [info exists -nocomplain] [info exists --] [catch {unset -- -nocomplain}] [info exists --] [catch {unset -- --}] [info exists --]" => "1 0 0 1 1 1 0 0";
+        test_unset_missing_var_errors: "catch {unset a} m; list $m [catch {unset a}]" => "{can't unset \"a\": no such variable} 1";
+        test_unset_stops_at_first_missing_name: "set a 1; catch {unset a a a(14)} m; list $m [info exists a]" => "{can't unset \"a\": no such variable} 0";
+        test_array_set_empty_creates_array: "array set q {}; list [info exists q] [catch {set q} m] $m [array size q]" => "1 1 {can't read \"q\": variable is array} 0";
+        test_array_set_strict_list_parse: r#"catch {array set a "a \{ c"} m; set m"# => "unmatched open brace in list";
+        test_names_single_extra_is_pattern: "set a(-glob) 1; set a(-regexp) 1; set a(-exact) 1; list [array names a -regexp] [array names a -exact] [array names a -glob]" => "-regexp -exact -glob";
+        test_names_two_extras_require_mode: "array set a {x 1}; catch {array names a -bogus x} m; set m" => "bad option \"-bogus\": must be -exact, -glob, or -regexp";
+        test_parent_namespace_write_check: "list [catch {set bogus::x 1} m1] $m1 [set ::errorCode] [catch {array set bogus::a {}} m2] $m2 [info exists bogus::x] [catch {unset bogus::x} m3] [catch {set bogus::x} m4]" => "1 {can't set \"bogus::x\": parent namespace doesn't exist} {TCL LOOKUP VARNAME bogus::x} 1 {can't set \"bogus::a\": parent namespace doesn't exist} 0 1 1";
+        test_parent_namespace_existing_ns_ok: "namespace eval ok {variable v}; set ok::v 1; set ok::other 2; list $ok::v $ok::other" => "1 2";
+    }

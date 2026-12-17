@@ -1,0 +1,9 @@
+eq	button .b -text Hi	.b
+eq	cget .b -text	Hi
+eq	configure .b -text Bye; cget .b -text	Bye
+eq	.b cget -text	Bye
+# Tk option abbreviations and defaults: `-sta` is unique,
+# `-tex` is not (`-text` / `-textvariable`).
+eq	.b cget -sta	normal
+eq	catch {.b cget -tex}	1
+eq	catch {.b cget -nope}	1

@@ -30,26 +30,7 @@ impl<'a> Cursor<'a> {
     }
 
     pub(crate) fn new_with_options(input: &'a str, raw_strings: bool) -> Self {
-        let mut tokenizer = Tokenizer::new(input);
-        let token_start = tokenizer.pos(); // 0
-        let token_line = tokenizer.line(); // 1
-        let current = tokenizer.next_token();
-        Self {
-            input,
-            tokenizer,
-            current,
-            token_start,
-            token_line,
-            raw_strings,
-            parser_incomplete: false,
-        }
-    }
-
-    /// Cursor over `input` starting at byte `offset`, line `line` (1-based).
-    /// Spans stay absolute in `input`, so the incremental parser can quote
-    /// command text and report error positions against the whole script.
-    pub fn new_at(input: &'a str, offset: usize, line: usize) -> Self {
-        Self::new_at_with_options(input, offset, line, false)
+        Self::new_at_with_options(input, 0, 1, raw_strings)
     }
 
     pub(crate) fn new_at_with_options(
@@ -110,17 +91,6 @@ impl<'a> Cursor<'a> {
         self.token_start = self.tokenizer.pos();
         self.token_line = self.tokenizer.line();
         self.current = self.tokenizer.next_token();
-    }
-
-    /// Advance and return the raw character at the current position.
-    /// Works for any token type by reading from the original input.
-    pub fn advance_char(&mut self) -> Option<char> {
-        if self.at_end() {
-            return None;
-        }
-        let ch = self.input[self.token_start..].chars().next().unwrap();
-        self.advance();
-        Some(ch)
     }
 
     /// Current token is the given token.
@@ -251,16 +221,6 @@ impl<'a> Cursor<'a> {
         self.current.is_line_whitespace()
     }
 
-    /// Is current token a valid variable-name start?
-    pub fn next_is_varname_start(&self) -> bool {
-        match self.current {
-            Token::Other(c) if c.is_ascii_alphanumeric() || c == '_' => true,
-            Token::Colon if self.peek_at(1) == Token::Colon => true,
-            Token::Other(c) if c.is_alphabetic() => true,
-            _ => false,
-        }
-    }
-
     /// Is `ch` a variable-name character in a bare `$name` reference?
     ///
     /// tclsh 8.6 scans only ASCII alphanumerics and `_` after a bare `$`;
@@ -290,23 +250,6 @@ impl<'a> Cursor<'a> {
     pub fn note_incomplete(&mut self) {
         self.parser_incomplete = true;
     }
-
-    /// `error` 的 incomplete 变体（缺 `)` 等需更多输入的错误）。
-    pub fn error_incomplete(&self, msg: impl Into<String>) -> ParseError {
-        let mut e = self.error(msg);
-        e.incomplete = true;
-        e
-    }
-
-    /// Consume a specific token or return error if not present.
-    pub fn consume(&mut self, expected: Token) -> Result<(), ParseError> {
-        if self.current == expected {
-            self.advance();
-            Ok(())
-        } else {
-            Err(self.error(format!("expected {:?}", expected)))
-        }
-    }
 }
 
 /// Checkpoint for cursor backtracking.
@@ -322,111 +265,55 @@ pub(crate) struct CursorCheckpoint {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_newline_normalization() {
-        let mut cur = Cursor::new("a\nb\r\nc");
-        assert_eq!(cur.peek(), Token::Other('a'));
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Newline);
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Other('b'));
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Newline); // \r\n normalized
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Other('c'));
+    fn advances(mut cur: Cursor, n: usize) -> Cursor {
+        for _ in 0..n {
+            cur.advance();
+        }
+        cur
     }
 
     #[test]
-    fn test_standalone_cr_is_whitespace() {
-        let mut cur = Cursor::new("a\rb");
+    fn cursor_matrix() {
+        let cur = Cursor::new("a\nb\r\nc");
         assert_eq!(cur.peek(), Token::Other('a'));
+        let cur = advances(cur, 2);
+        assert_eq!(cur.peek(), Token::Other('b'));
+        assert_eq!(advances(cur, 2).peek(), Token::Other('c'));
+        assert_eq!(advances(Cursor::new("ab\r\ncd"), 4).pos(), 5);
+        assert_eq!(advances(Cursor::new("ab\r\ncd"), 1).pos(), 1);
+        assert_eq!(advances(Cursor::new("ab\r\ncd"), 2).pos(), 2);
+        let mut cur = Cursor::new("a\nb\r\nc");
+        let mut lines = vec![cur.line()];
+        for _ in 0..5 {
+            cur.advance();
+            lines.push(cur.line());
+        }
+        assert_eq!(lines, [1, 1, 2, 2, 3, 3]);
+        let mut cur = Cursor::new("a\rb");
         cur.advance();
         assert_eq!(cur.peek(), Token::CarriageReturn);
         assert!(cur.peek().is_line_whitespace());
-    }
-
-    #[test]
-    fn test_skip_line_whitespace() {
         let mut cur = Cursor::new("  \t\r  x");
         cur.skip_line_whitespace();
         assert_eq!(cur.peek(), Token::Other('x'));
-    }
-
-    #[test]
-    fn test_line_continuation() {
-        let mut cur = Cursor::new("a\\\nb");
-        assert_eq!(cur.peek(), Token::Other('a'));
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Backslash);
-        cur.skip_line_whitespace();
-        assert_eq!(cur.peek(), Token::Other('b'));
-    }
-
-    #[test]
-    fn test_crlf_continuation() {
-        let mut cur = Cursor::new("a\\\r\nb");
-        assert_eq!(cur.peek(), Token::Other('a'));
-        cur.advance();
-        assert_eq!(cur.peek(), Token::Backslash);
-        cur.skip_line_whitespace();
-        assert_eq!(cur.peek(), Token::Other('b'));
-    }
-
-    #[test]
-    fn test_at_end_of_command() {
-        let mut cur = Cursor::new("cmd\n");
-        assert!(!cur.at_end_of_command(false));
-        cur.advance(); // 'c'
-        cur.advance(); // 'm'
-        cur.advance(); // 'd'
-        assert!(cur.at_end_of_command(false)); // at \n
-    }
-
-    #[test]
-    fn test_checkpoint() {
+        for src in ["a\\\nb", "a\\\r\nb"] {
+            let mut cur = Cursor::new(src);
+            assert_eq!(cur.peek(), Token::Other('a'));
+            cur.advance();
+            assert_eq!(cur.peek(), Token::Backslash);
+            cur.skip_line_whitespace();
+            assert_eq!(cur.peek(), Token::Other('b'), "{src:?}");
+        }
+        let cur = Cursor::new("cmd\n");
+        assert!(!cur.at_end_of_command(false) && advances(cur, 3).at_end_of_command(false));
         let mut cur = Cursor::new("abc");
         let cp = cur.checkpoint();
-        cur.advance();
-        cur.advance();
+        cur = advances(cur, 2);
         cur.restore(cp);
         assert_eq!(cur.peek(), Token::Other('a'));
-    }
-
-    #[test]
-    fn test_slice() {
         let mut cur = Cursor::new("hello world");
         let start = cur.pos();
-        for _ in 0..5 {
-            cur.advance();
-        }
+        cur = advances(cur, 5);
         assert_eq!(cur.slice(start), "hello");
-    }
-
-    #[test]
-    fn test_pos_tracks_crlf() {
-        let mut cur = Cursor::new("ab\r\ncd");
-        assert_eq!(cur.pos(), 0);
-        cur.advance(); // past 'a'
-        assert_eq!(cur.pos(), 1);
-        cur.advance(); // past 'b'
-        assert_eq!(cur.pos(), 2);
-        cur.advance(); // past \r\n (2 bytes, one Newline token)
-        assert_eq!(cur.pos(), 4);
-        cur.advance(); // past 'c'
-        assert_eq!(cur.pos(), 5);
-    }
-
-    #[test]
-    fn test_line_tracking() {
-        let mut cur = Cursor::new("a\nb\r\nc");
-        assert_eq!(cur.line(), 1);
-        cur.advance(); // 'a'
-        assert_eq!(cur.line(), 1); // \n is on line 1
-        cur.advance(); // \n
-        assert_eq!(cur.line(), 2); // 'b' is on line 2
-        cur.advance(); // 'b'
-        assert_eq!(cur.line(), 2); // \r\n is on line 2
-        cur.advance(); // \r\n
-        assert_eq!(cur.line(), 3); // 'c' is on line 3
     }
 }

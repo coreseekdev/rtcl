@@ -1,0 +1,16 @@
+run	toplevel .a; toplevel .b
+# attributes: defaults, get, set with clamping and bools.
+eq	wm attributes .a	-alpha 1.0 -fullscreen 0 -topmost 0 -type 0 -zoomed 0 -modified 0 -toolwindow 0
+eq	wm attributes .a -alpha	1.0
+run	wm attributes .a -alpha 0.5
+eq	wm attributes .a -alpha	0.5
+run	wm attributes .a -alpha 9
+eq	wm attributes .a -alpha	1.0
+run	wm attributes .a -topmost yes
+eq	wm attributes .a -topmost	1
+run	wm attributes .a -topmost 0
+eq	wm attributes .a -topmost	0
+err	wm attributes .a -bogus 1
+err	wm attributes .a -bogus
+# The hook sees real changes (recorded via a Tcl list).
+run	set ::log {}

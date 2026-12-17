@@ -34,6 +34,12 @@ use crate::value::Value;
 
 use core::cell::Cell;
 
+macro_rules! expr_fns {
+    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
+        $(#[$meta])* $vis fn $name($($params)*) $(-> $ret)? { $($body)* }
+    )*};
+}
+
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
 const NO_SLOT: u32 = u32::MAX;
 
@@ -60,14 +66,7 @@ pub(crate) enum SlotKey {
 /// 内联键最大字节数（7 字节：索引串、短变量名；长键走 `Boxed`）。
 const INLINE_KEY_MAX: usize = 7;
 
-impl SlotKey {
-    /// 与给定 `Value` 是否同箱（仅 `Boxed` 形；adopt 零拷贝钉形用）。
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn same_allocation(&self, v: &Value) -> bool {
-        matches!(self, SlotKey::Boxed(x) if x.same_allocation(v))
-    }
-}
+impl SlotKey {}
 
 /// 槽键的字节读（探测/枚举共用）。内联键直接从槽内存切片（源为 `&str`
 /// 字节，UTF-8 有效性由构造不变式保证）；箱键走 `as_materialized_str`。
@@ -80,45 +79,6 @@ pub(crate) fn key_bytes(k: &SlotKey) -> &str {
             core::str::from_utf8_unchecked(&buf[..*len as usize])
         },
         SlotKey::Boxed(v) => v.as_materialized_str(),
-    }
-}
-
-/// `&str` → 槽键（新键落地通用形）：短键内联，长键收编为箱。
-#[inline]
-pub(crate) fn key_from(s: &str) -> SlotKey {
-    if s.len() <= INLINE_KEY_MAX {
-        let mut buf = [0u8; INLINE_KEY_MAX];
-        buf[..s.len()].copy_from_slice(s.as_bytes());
-        SlotKey::Small {
-            len: s.len() as u8,
-            buf,
-        }
-    } else {
-        SlotKey::Boxed(Value::from_str(s))
-    }
-}
-
-/// `String` → 槽键（拥有缓冲移交形）：短键内联并释放缓冲，长键移交箱。
-#[inline]
-pub(crate) fn key_from_string(s: String) -> SlotKey {
-    if s.len() <= INLINE_KEY_MAX {
-        let mut buf = [0u8; INLINE_KEY_MAX];
-        buf[..s.len()].copy_from_slice(s.as_bytes());
-        SlotKey::Small {
-            len: s.len() as u8,
-            buf,
-        }
-    } else {
-        SlotKey::Boxed(Value::from_string(s))
-    }
-}
-
-/// 槽键 → `Value`。`Boxed` 引计克隆零新箱；`Small` 由内联字节构造。
-#[inline]
-pub(crate) fn key_to_value(k: &SlotKey) -> Value {
-    match k {
-        SlotKey::Boxed(v) => v.clone(),
-        SlotKey::Small { .. } => Value::from_str(key_bytes(k)),
     }
 }
 
@@ -141,18 +101,7 @@ pub(crate) enum TableId {
     Array(Box<VarRef>),
 }
 
-impl TableId {
-    /// 同表判定（句柄读的代数守卫前置——张冠李戴的句柄一律 miss）。
-    #[inline]
-    pub(crate) fn matches(&self, other: &TableId) -> bool {
-        match (self, other) {
-            (TableId::Global(a), TableId::Global(b)) => a == b,
-            (TableId::Frame(a), TableId::Frame(b)) => a == b,
-            (TableId::Array(a), TableId::Array(b)) => a == b,
-            _ => false,
-        }
-    }
-}
+impl TableId {}
 
 /// 「解析一次」返回的句柄：表 + 槽 + 代数。槽删除后代数递增，持旧
 /// 句柄的读取一律 miss（返回 None）——指针稳定与 ABA 防护并存。
@@ -181,24 +130,6 @@ impl VarFlags {
     /// `phantom_globals`）。与「有值」独立：链接目标先 phantom 后
     /// `set` 的重叠态下两位同置（对拍逐位镜像，vars.rs 双写层维护）。
     pub(crate) const UNDEFINED: Self = Self(1 << 1);
-    /// 被链接（步骤 3/4 链接面迁入时启用；本批恒 0）。
-    #[allow(dead_code)]
-    pub(crate) const LINKED: Self = Self(1 << 2);
-
-    #[inline]
-    pub(crate) fn contains(self, other: Self) -> bool {
-        self.0 & other.0 != 0
-    }
-
-    #[inline]
-    pub(crate) fn insert(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-
-    #[inline]
-    pub(crate) fn remove(&mut self, other: Self) {
-        self.0 &= !other.0;
-    }
 }
 
 /// 变量 trace 集（D1 步骤 4，specs/ARCH-DESIGN-20261126.md D1）：
@@ -232,45 +163,6 @@ pub(crate) struct TraceSet {
 }
 
 impl TraceSet {
-    /// 无任何注册记录。
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.var.is_empty() && self.elem.is_empty()
-    }
-
-    /// 整变量族追加（注册；键在册位随之置位——lingering）。
-    pub(crate) fn push_var(&mut self, t: super::VarTrace) {
-        self.var.push(t);
-        self.var_linger = true;
-    }
-
-    /// 元素族追加（注册）。返回该元素的 vec（无则新建尾条目）。
-    pub(crate) fn elem_entry_mut(&mut self, elem: perf_guard::SymId) -> &mut Vec<super::VarTrace> {
-        if let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) {
-            let last = &mut self.elem[pos];
-            return &mut last.1;
-        }
-        self.elem.push((elem, Vec::new()));
-        let pos = self.elem.len() - 1;
-        let last = &mut self.elem[pos];
-        &mut last.1
-    }
-
-    /// 整变量族摘除第一条精确匹配（ops+script——remove 逐条删语义）。
-    /// 返回是否摘到。
-    pub(crate) fn remove_first_var(&mut self, ops: &[String], script: &str) -> bool {
-        if let Some(i) = self
-            .var
-            .iter()
-            .position(|t| t.ops == ops && t.script == script)
-        {
-            self.var.remove(i);
-            true
-        } else {
-            false
-        }
-    }
-
     /// 元素族摘除指定元素的第一条精确匹配；vec 摘空后条目一并退场。
     /// 返回是否摘到。
     pub(crate) fn remove_first_elem(
@@ -293,26 +185,6 @@ impl TraceSet {
         true
     }
 
-    /// 元素族的整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。
-    /// 返回摘掉的记录数。
-    pub(crate) fn remove_elem_entry(&mut self, elem: perf_guard::SymId) -> usize {
-        let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) else {
-            return 0;
-        };
-        let n = self.elem[pos].1.len();
-        self.elem.remove(pos);
-        n
-    }
-
-    /// 元素族条目读（触发收集面）。
-    #[inline]
-    pub(crate) fn elem_vec(&self, elem: perf_guard::SymId) -> Option<&[super::VarTrace]> {
-        self.elem
-            .iter()
-            .find(|(k, _)| *k == elem)
-            .map(|(_, v)| v.as_slice())
-    }
-
     /// 触发收集（`op` 下的脚本快照）：（整变量组, 元素组）——各按注册
     /// （最旧在前）序产出；触发序（latest-first、整组先于元素组 A1E1）
     /// 由 vars.rs 的火循环统一施加。
@@ -321,24 +193,17 @@ impl TraceSet {
         elem: Option<perf_guard::SymId>,
         op: &str,
     ) -> (Vec<String>, Vec<String>) {
-        let whole: Vec<String> = self
-            .var
-            .iter()
-            .filter(|t| t.ops.iter().any(|o| o == op))
-            .map(|t| t.script.clone())
-            .collect();
-        let elems: Vec<String> = match elem {
-            Some(e) => self
-                .elem_vec(e)
-                .map(|trs| {
-                    trs.iter()
-                        .filter(|t| t.ops.iter().any(|o| o == op))
-                        .map(|t| t.script.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            None => Vec::new(),
+        let scripts = |trs: &[super::VarTrace]| -> Vec<String> {
+            trs.iter()
+                .filter(|t| t.ops.iter().any(|o| o == op))
+                .map(|t| t.script.clone())
+                .collect()
         };
+        let whole = scripts(&self.var);
+        let elems = elem
+            .and_then(|e| self.elem_vec(e))
+            .map(scripts)
+            .unwrap_or_default();
         (whole, elems)
     }
 }
@@ -383,86 +248,7 @@ pub(crate) struct Var {
     pub link: Option<LinkTarget>,
 }
 
-impl Var {
-    /// 本 Var 的 trace 集（无则 `None`）。
-    #[inline]
-    pub(crate) fn trace_set(&self) -> Option<&TraceSet> {
-        self.traces.as_deref()
-    }
-
-    /// trace 集就地确保存在（注册位点）。返回是否**新建**了集合——
-    /// `Interp` 层据此刻 n_trace_hosts 计数（宿主在席 = Box 在席，与旧
-    /// 字符串表「键一旦建立即 linger」的守卫语义逐字同）。
-    pub(crate) fn traces_ensure(&mut self) -> (bool, &mut TraceSet) {
-        if self.traces.is_none() {
-            self.traces = Some(Box::new(TraceSet::default()));
-            (true, self.traces.as_mut().unwrap())
-        } else {
-            (false, self.traces.as_mut().unwrap())
-        }
-    }
-}
-
-impl Var {
-    /// 带值的表项（其余位为默认）。
-    pub(crate) fn with_value(v: Value) -> Self {
-        Self {
-            value: v,
-            flags: VarFlags::default(),
-            elem_count: 0,
-            elements: None,
-            traces: None,
-            link: None,
-        }
-    }
-
-    /// 有值（非 unset 哨兵）。
-    #[inline]
-    pub(crate) fn has_value(&self) -> bool {
-        !self.value.is_unset()
-    }
-
-    /// 数组容器。
-    #[inline]
-    pub(crate) fn is_array(&self) -> bool {
-        self.flags.contains(VarFlags::ARRAY)
-    }
-
-    /// 无值占位条目（phantom 成员位）。
-    #[inline]
-    pub(crate) fn is_undefined(&self) -> bool {
-        self.flags.contains(VarFlags::UNDEFINED)
-    }
-
-    /// 链接 Var（C1）：条目携带链接记录（oracle `TclIsVarLink`）。
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn is_link(&self) -> bool {
-        self.link.is_some()
-    }
-
-    /// 链接目标键（interned）。非链接条目 → `None`。
-    #[inline]
-    pub(crate) fn link_target(&self) -> Option<perf_guard::SymId> {
-        match &self.link {
-            Some(LinkTarget::Flat(t)) => Some(*t),
-            None => None,
-        }
-    }
-
-    /// 元素子表（ARRAY 时 Some）。
-    #[inline]
-    pub(crate) fn elements(&self) -> Option<&VarTable> {
-        self.elements.as_deref()
-    }
-
-    /// （测试面：子表句柄断言用。）
-    #[inline]
-    #[cfg(test)]
-    pub(crate) fn elements_mut(&mut self) -> Option<&mut VarTable> {
-        self.elements.as_deref_mut()
-    }
-}
+impl Var {}
 
 // ---------------------------------------------------------------------------
 // 槽
@@ -554,24 +340,6 @@ impl Default for VarTable {
 }
 
 impl VarTable {
-    /// 空表（根表身份：Global(0)）。
-    pub(crate) fn new() -> Self {
-        Self::with_owner(TableId::Global(0))
-    }
-
-    /// 帧表（Frame(帧栈下标) 身份）。
-    #[allow(dead_code)] // 步骤 2 帧表构造（call.rs）
-    pub(crate) fn new_frame(frame_idx: u32) -> Self {
-        Self::with_owner(TableId::Frame(frame_idx))
-    }
-
-    /// 数组元素表（步骤 3：`TableId::Array(宿主句柄)` 身份——宿主 Var
-    /// 持有的子表，宿主摘除即随之回收）。
-    #[allow(dead_code)] // 步骤 3 元素表构造（sync_elements）
-    pub(crate) fn new_array(host: VarRef) -> Self {
-        Self::with_owner(TableId::Array(Box::new(host)))
-    }
-
     /// 指定身份的空表。
     pub(crate) fn with_owner(owner: TableId) -> Self {
         Self {
@@ -588,12 +356,6 @@ impl VarTable {
             base_cache: Cell::new([NO_HINT; BASE_HINT_WAYS]),
             base_next: Cell::new(0),
         }
-    }
-
-    /// 刷新表身份（池化帧换深度复用时——推栈点调用）。
-    #[allow(dead_code)] // 步骤 2 推栈点（call.rs / coro.rs）
-    pub(crate) fn set_owner(&mut self, owner: TableId) {
-        self.owner = owner;
     }
 
     /// 整表清空（**池化重置语义**——帧归还/尾调重绑/trace 清场共用的
@@ -622,37 +384,6 @@ impl VarTable {
         self.arr_index.clear();
         self.base_cache.set([NO_HINT; BASE_HINT_WAYS]);
         self.base_next.set(0);
-    }
-
-    /// 活条目数。
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.live
-    }
-
-    /// 空（无活条目）。
-    #[allow(dead_code)] // 表 API 面（测试用；步骤 2/3 接线）
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.live == 0
-    }
-
-    /// ARRAY 标记条目数。
-    #[inline]
-    pub(crate) fn array_count(&self) -> u32 {
-        self.arrays
-    }
-
-    /// 带链接条目数（C1——「本表无链接」快径守卫的 O(1) 探测）。
-    #[inline]
-    pub(crate) fn link_count(&self) -> u32 {
-        self.links
-    }
-
-    /// `key` 条目的链接目标（非链接/缺席 → `None`）。
-    #[inline]
-    pub(crate) fn link_of(&self, key: &str) -> Option<perf_guard::SymId> {
-        self.get(key).and_then(|v| v.link_target())
     }
 
     /// 在 `key` 条目上装/换链接记录（C1 链接 Var 化的安装咽喉）。
@@ -684,80 +415,20 @@ impl VarTable {
         true
     }
 
-    /// 摘除 `key` 条目的链接记录（重链换目标前旧目标清理 / unset 链
-    /// 面）。无链接 → no-op。
-    pub(crate) fn clear_link(&mut self, key: &str) {
-        let had = self.get(key).is_some_and(|v| v.link.is_some());
-        if had {
-            if let Some(var) = self.get_mut(key) {
-                var.link = None;
-            }
-            self.links -= 1;
-        }
-    }
-
-    /// 数组基名（`arr_index` 键）。`top_invalidate` 用它在（通常很小的）
-    /// 数组基集合上直接比对顶层槽名，避免对每个槽名各哈希一次。
-    pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> {
-        self.arr_index.keys().map(|s| s.as_str())
-    }
-
-    /// 数组基是否全为启动数组（env/tcl_platform）——`arrays_env_only`
-    /// 重算的 arena 侧真源（旧形：镜像集 `iter().all(...)` 逐字同域）。
-    pub(crate) fn arrays_all_startup(&self) -> bool {
-        self.arr_index
-            .keys()
-            .all(|k| k == "env" || k == "tcl_platform")
-    }
-
-    /// 数组基标记探测（小表快索引——T7 成本形保持；位真值在 Var 上，
-    /// 索引与位同步维护）。
-    #[inline]
-    pub(crate) fn is_array_base(&self, key: &str) -> bool {
-        self.arr_index.contains_key(key)
-    }
-
-    /// 数组基的 Var 访问（经快索引 → 槽）。计数读写走这条单探测路径。
-    #[inline]
-    pub(crate) fn array_var(&self, key: &str) -> Option<&Var> {
-        let &sidx = self.arr_index.get(key)?;
-        Some(
-            self.slots[sidx as usize]
-                .var
-                .as_ref()
-                .expect("indexed slot"),
-        )
-    }
-
-    #[inline]
-    pub(crate) fn array_var_mut(&mut self, key: &str) -> Option<&mut Var> {
-        let sidx = *self.arr_index.get(key)?;
-        Some(
-            self.slots[sidx as usize]
-                .var
-                .as_mut()
-                .expect("indexed slot"),
-        )
-    }
-
     /// 数组基标记（位 + 计数；快索引对账；子表随 ARRAY 位建立——
     /// `sync_elements`）。无条目时建无值 Var（启动窗口：标记先于基
     /// 键落表——插入序红线不动）。已标记时只更新计数。
     pub(crate) fn mark_array(&mut self, key: &str, count: Option<u32>) {
         if let Some(&sidx) = self.arr_index.get(key) {
             if let Some(n) = count {
-                self.slots[sidx as usize]
-                    .var
-                    .as_mut()
-                    .expect("indexed slot")
-                    .elem_count = n;
+                self.slot_var_mut(sidx).elem_count = n;
             }
             return;
         }
         match self.slot_of(key) {
             Some(sidx) => {
                 let was = {
-                    let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
+                    let var = self.slot_var_mut(sidx);
                     let was = var.is_array();
                     var.flags.insert(VarFlags::ARRAY);
                     if let Some(n) = count {
@@ -783,26 +454,6 @@ impl VarTable {
         }
     }
 
-    /// 数组基摘标（计数随位同清；快索引对账；子表随 ARRAY 位撤销整
-    /// 表回收）。
-    pub(crate) fn unmark_array(&mut self, key: &str) {
-        if let Some(&sidx) = self.arr_index.get(key) {
-            let slot = &mut self.slots[sidx as usize];
-            let var = slot.var.as_mut().expect("indexed slot");
-            var.flags.remove(VarFlags::ARRAY);
-            var.elem_count = 0;
-            var.elements = None;
-            self.arrays -= 1;
-            self.arr_index.remove(key);
-        }
-    }
-
-    /// 是否持有该键的条目（有值或占位皆算——「表里有这条 Var」）。
-    #[allow(dead_code)] // 表 API 面（测试用；步骤 2/3 接线）
-    pub(crate) fn contains(&self, key: &str) -> bool {
-        self.slot_of(key).is_some()
-    }
-
     // -- 元素子表同步（步骤 3）------------------------------------------
     //
     // 不变式：`is_array() ⟺ elements.is_some()`。所有「槽内 Var 整体
@@ -811,76 +462,6 @@ impl VarTable {
     // 换入前先从旧 Var **接管**子表（纯覆盖不得丢元素——元素读写走子
     // 表后，宿主覆盖只发生在数组基键的空值落地，接管即保真）；非
     // ARRAY 条目子表归 None（回收）。
-
-    /// 槽内 Var 的子表/ARRAY 位同步（写槽后调用）。宿主句柄只在补建
-    /// 臂构造（元素/标量写热径零分配——TableId::Array 的 Box 克隆不
-    /// 落在每次写上）。
-    fn sync_elements(&mut self, sidx: u32) {
-        let is_array = self.slots[sidx as usize]
-            .var
-            .as_ref()
-            .expect("live slot")
-            .is_array();
-        if !is_array {
-            self.slots[sidx as usize]
-                .var
-                .as_mut()
-                .expect("live slot")
-                .elements = None;
-            return;
-        }
-        let has_sub = self.slots[sidx as usize]
-            .var
-            .as_ref()
-            .expect("live slot")
-            .elements
-            .is_some();
-        if !has_sub {
-            let host = self.ref_of(sidx);
-            let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-            var.elements = Some(Box::new(VarTable::new_array(host)));
-        }
-    }
-
-    /// 元素条目落地（子表咽喉——元素写位点共用）：`&str` 下标直落
-    /// （键 [`SlotKey`] 只在新键臂构造——覆盖写零分配），新键入档 history
-    /// （推槽键的引计克隆——零新增分配）并按触发形压缩。返回是否新建。
-    pub(crate) fn land_element(&mut self, index: &str, v: Value) -> bool {
-        if let Some(sidx) = self.land_value_str(index, v) {
-            if let Some(k) = self.slots[sidx as usize].key.clone() {
-                self.history.push(k);
-            }
-            self.history_compact();
-            return true;
-        }
-        false
-    }
-
-    /// 元素条目落地（键整值形——`array set` 批径单探测直落 + key-adopt
-    /// 真零分配收口）：键以 [`Value`] 整值进入，新键臂直接把 `key` 收编
-    /// 进槽（标准构建 `SlotKey = Value`：零新分配、零字节拷贝、零旧箱
-    /// 销毁，tcl objv 零拷贝共享同构）；覆盖写原位覆值；history 共享
-    /// 槽键句柄（引计克隆零分配）。
-    pub(crate) fn land_element_kv(&mut self, key: Value, v: Value) -> bool {
-        let new_sidx = self.land_value_adopted(key, v);
-        if let Some(sidx) = new_sidx {
-            if let Some(k) = self.slots[sidx as usize].key.clone() {
-                self.history.push(k);
-            }
-            self.history_compact();
-            return true;
-        }
-        false
-    }
-
-    /// 元素键入档（元素表专属；新键才推——调用方在元素新建位点调
-    /// 用），超限压缩（活性过滤 + 末次出现保留——共享日志压缩同形，
-    /// 桶轨迹统计面的边界行为与旧日志重放一致）。
-    #[allow(dead_code)] // land_element 内联了入档；独立形留给测试
-    pub(crate) fn history_push(&mut self, index: &str) {
-        self.history.push(key_from(index));
-        self.history_compact();
-    }
 
     /// history 压缩（活性过滤 + 末次出现保留——触发形 `len > 2*live
     /// + 64`；桶轨迹统计面的边界行为与旧日志重放一致）。
@@ -908,31 +489,7 @@ impl VarTable {
         }
     }
 
-    /// 历史键枚举（`array statistics` 的桶轨迹重放域——每个曾插入键
-    /// 恰一次，末次出现序；压缩后的落档语义见 [`Self::history_push`]）。
-    #[allow(dead_code)] // 步骤 3 路由接线（array statistics）
-    pub(crate) fn history_keys(&self) -> impl Iterator<Item = &str> {
-        self.history.iter().map(key_bytes)
-    }
-
     // -- 键索引 ------------------------------------------------------------
-
-    /// 键 → 槽下标（仅活条目）。
-    fn slot_of(&self, key: &str) -> Option<u32> {
-        let h = hash_of(key);
-        let mut idx = self.buckets[h as usize & (self.buckets.len() - 1)];
-        while idx != NO_SLOT {
-            let slot = &self.slots[idx as usize];
-            // Stored full-hash guard first: on a bucket-chain collision the
-            // 8-byte compare rejects without touching the key `Value` box
-            // (a likely cache miss) or running the byte compare.
-            if slot.hash == h && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key)) {
-                return Some(idx);
-            }
-            idx = slot.next;
-        }
-        None
-    }
 
     /// 基名 → 宿主 Var（读）。命中 `base_cache` 某一路（槽代数 + 键字节
     /// 复核）即跳过 `slot_of` 的哈希/桶链；未命中走一次 `slot_of` 并
@@ -940,82 +497,28 @@ impl VarTable {
     /// 换键都判失效，重入/覆写安全。
     #[inline]
     pub(crate) fn host_for_read(&self, key: &str) -> Option<&Var> {
-        for (slot, gen) in self.base_cache.get() {
-            if slot != NO_SLOT {
-                if let Some(s) = self.slots.get(slot as usize) {
-                    if s.gen == gen {
-                        if let Some(k) = s.key.as_ref() {
-                            if key_bytes(k) == key {
-                                return s.var.as_ref();
-                            }
-                        }
-                    }
-                }
+        for hint in self.base_cache.get() {
+            if let Some(slot) = self.hint_hit(key, hint) {
+                return self.slots[slot as usize].var.as_ref();
             }
         }
         let slot = self.slot_of(key)?;
-        let s = &self.slots[slot as usize];
-        self.record_base_hint(slot, s.gen);
-        s.var.as_ref()
+        self.record_base_hint(slot, self.slots[slot as usize].gen);
+        self.slots[slot as usize].var.as_ref()
     }
 
     /// 基名 → 宿主 Var（写）。同 [`Self::host_for_read`] 的缓存路径，
     /// 复核后经槽下标取可变引用（`&mut self`，无重入窗口）。
     #[inline]
     pub(crate) fn host_for_write(&mut self, key: &str) -> Option<&mut Var> {
-        let mut hit = NO_SLOT;
-        for (slot, gen) in self.base_cache.get() {
-            if slot != NO_SLOT {
-                if let Some(s) = self.slots.get(slot as usize) {
-                    if s.gen == gen {
-                        if s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false) {
-                            hit = slot;
-                            break;
-                        }
-                    }
-                }
+        for hint in self.base_cache.get() {
+            if let Some(slot) = self.hint_hit(key, hint) {
+                return self.slots[slot as usize].var.as_mut();
             }
         }
-        if hit != NO_SLOT {
-            return self.slots[hit as usize].var.as_mut();
-        }
         let slot = self.slot_of(key)?;
-        let gen = self.slots[slot as usize].gen;
-        self.record_base_hint(slot, gen);
+        self.record_base_hint(slot, self.slots[slot as usize].gen);
         self.slots[slot as usize].var.as_mut()
-    }
-
-    /// 轮替记录一条基槽提示（2 路）。
-    #[inline]
-    fn record_base_hint(&self, slot: u32, gen: u32) {
-        let mut c = self.base_cache.get();
-        let k = self.base_next.get() as usize & (BASE_HINT_WAYS - 1);
-        c[k] = (slot, gen);
-        self.base_cache.set(c);
-        self.base_next.set(((k + 1) & (BASE_HINT_WAYS - 1)) as u8);
-    }
-
-    /// 基名 → 宿主 Var（读，站点级单格提示）：`cell` 是该指令站点的私有
-    /// 提示格（调用方按站点点位选取）。命中（槽代数 + 键字节复核）即跳过
-    /// `slot_of`；未命中走一次并写回本格。复核兜底 → 任何人改写都安全。
-    #[inline]
-    pub(crate) fn host_for_read_site(&self, key: &str, cell: &Cell<(u32, u32)>) -> Option<&Var> {
-        let (slot, gen) = cell.get();
-        if slot != NO_SLOT {
-            if let Some(s) = self.slots.get(slot as usize) {
-                if s.gen == gen {
-                    if let Some(k) = s.key.as_ref() {
-                        if key_bytes(k) == key {
-                            return s.var.as_ref();
-                        }
-                    }
-                }
-            }
-        }
-        let slot = self.slot_of(key)?;
-        let s = &self.slots[slot as usize];
-        cell.set((slot, s.gen));
-        s.var.as_ref()
     }
 
     /// 站点级写提示（同 [`Self::host_for_read_site`] 的复核，经槽下标取
@@ -1026,37 +529,12 @@ impl VarTable {
         key: &str,
         cell: &Cell<(u32, u32)>,
     ) -> Option<&mut Var> {
-        let (slot, gen) = cell.get();
-        if slot != NO_SLOT {
-            let ok = match self.slots.get(slot as usize) {
-                Some(s) if s.gen == gen => {
-                    s.key.as_ref().map(|k| key_bytes(k) == key).unwrap_or(false)
-                }
-                _ => false,
-            };
-            if ok {
-                return self.slots[slot as usize].var.as_mut();
-            }
+        if let Some(slot) = self.hint_hit(key, cell.get()) {
+            return self.slots[slot as usize].var.as_mut();
         }
         let slot = self.slot_of(key)?;
-        let gen = self.slots[slot as usize].gen;
-        cell.set((slot, gen));
+        cell.set((slot, self.slots[slot as usize].gen));
         self.slots[slot as usize].var.as_mut()
-    }
-
-    /// 槽下标 → VarRef（表身份 + 代数入柄）。
-    fn ref_of(&self, idx: u32) -> VarRef {
-        VarRef {
-            table: self.owner.clone(),
-            slot: idx,
-            gen: self.slots[idx as usize].gen,
-        }
-    }
-
-    /// 句柄归属校验（张冠李戴的句柄——别的表的槽号——一律 miss）。
-    #[inline]
-    fn owns(&self, r: &VarRef) -> bool {
-        self.owner.matches(&r.table)
     }
 
     // -- 读写 ----------------------------------------------------------------
@@ -1068,61 +546,36 @@ impl VarTable {
     /// 型键槽——调用点的 `Rc::from(key)` 改 `key_from(key)`，短键字节
     /// 内联驻留回收箱）。
     pub(crate) fn insert(&mut self, key: SlotKey, var: Var) -> VarRef {
-        let h = hash_of(key_bytes(&key));
-        let bidx = h as usize & (self.buckets.len() - 1);
-        let mut idx = self.buckets[bidx];
-        while idx != NO_SLOT {
-            // Stored full-hash guard (see `slot_of`): a bucket-chain
-            // collision is rejected without dereferencing the key box.
-            if self.slots[idx as usize].hash == h
-                && self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), key_bytes(&key)))
-            {
-                let new_is_array = var.is_array();
-                let was_array = {
-                    let slot = &mut self.slots[idx as usize];
-                    let was = slot.var.as_ref().is_some_and(|v| v.is_array());
-                    // 步骤 3：接管旧 Var 的子表（纯覆盖不丢元素——
-                    // 元素读写已迁子表，宿主覆盖只发生在基键空值
-                    // 落地等少数路径；换入 Var 自带子表时以换入为
-                    // 准）。步骤 4：trace 集同法接管（值落地不得
-                    // 断 trace——phantom/占位宿主上值的主径）。
-                    let mut var = var;
-                    if var.elements.is_none() {
-                        if let Some(old) = slot.var.as_mut() {
-                            var.elements = old.elements.take();
-                        }
-                    }
-                    if var.traces.is_none() {
-                        if let Some(old) = slot.var.as_mut() {
-                            var.traces = old.traces.take();
-                        }
-                    }
-                    slot.var = Some(var);
-                    was
-                };
-                if was_array != new_is_array {
-                    self.arrays += u32::from(new_is_array);
-                    self.arrays -= u32::from(was_array);
-                    self.reconcile_arr_index(key_bytes(&key), idx, was_array);
-                }
-                self.sync_elements(idx);
-                return self.ref_of(idx);
+        let ks = key_bytes(&key);
+        let h = hash_of(ks);
+        if let Some(idx) = self.find_slot_hash(ks, h) {
+            let new_is_array = var.is_array();
+            let was_array = self.slots[idx as usize]
+                .var
+                .as_ref()
+                .is_some_and(|v| v.is_array());
+            // 步骤 3：接管旧 Var 的子表（纯覆盖不丢元素——元素读写已
+            // 迁子表，宿主覆盖只发生在基键空值落地等少数路径；换入
+            // Var 自带子表时以换入为准）。步骤 4：trace 集同法接管（值
+            // 落地不得断 trace——phantom/占位宿主上值的主径）。
+            Self::replace_var_preserving(&mut self.slots[idx as usize], var);
+            if was_array != new_is_array {
+                self.arrays += u32::from(new_is_array);
+                self.arrays -= u32::from(was_array);
+                self.reconcile_arr_index(ks, idx, was_array);
             }
-            idx = self.slots[idx as usize].next;
+            self.sync_elements(idx);
+            return self.ref_of(idx);
         }
         let key_arr = if var.is_array() {
-            Some(key_bytes(&key).to_string())
+            Some(ks.to_string())
         } else {
             None
         };
         let sidx = self.alloc_slot(key, h);
         let is_array = {
-            let slot = &mut self.slots[sidx as usize];
-            slot.var = Some(var);
-            slot.var.as_ref().is_some_and(|v| v.is_array())
+            self.slots[sidx as usize].var = Some(var);
+            self.slot_var(sidx).is_array()
         };
         if is_array {
             self.arrays += 1;
@@ -1131,11 +584,7 @@ impl VarTable {
             }
         }
         self.sync_elements(sidx);
-        self.order.push(sidx);
-        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-        self.live += 1;
-        self.maybe_grow_buckets();
-        self.maybe_compact_order();
+        self.finish_new_slot(sidx);
         self.ref_of(sidx)
     }
 
@@ -1145,217 +594,67 @@ impl VarTable {
     /// 列举域出现过）。槽与代数不动（指针稳定不变式）。
     #[allow(dead_code)] // land_value 单探测接管新键；本形为占位上值/启动数组径
     pub(crate) fn insert_moving(&mut self, key: SlotKey, var: Var) -> VarRef {
-        if let Some(sidx) = self.slot_of(key_bytes(&key)) {
+        let ks = key_bytes(&key);
+        if let Some(sidx) = self.slot_of(ks) {
             let old_pos = self.slots[sidx as usize].order_pos as usize;
             self.order[old_pos] = NO_SLOT;
-            let was_array = self.slots[sidx as usize]
-                .var
-                .as_ref()
-                .is_some_and(|v| v.is_array());
-            {
-                let slot = &mut self.slots[sidx as usize];
-                let mut var = var;
-                if var.elements.is_none() {
-                    if let Some(old) = slot.var.as_mut() {
-                        var.elements = old.elements.take();
-                    }
-                }
-                if var.traces.is_none() {
-                    if let Some(old) = slot.var.as_mut() {
-                        var.traces = old.traces.take();
-                    }
-                }
-                slot.var = Some(var);
-            }
-            self.reconcile_arr_index(key_bytes(&key), sidx, was_array);
+            let was_array = self.slot_var(sidx).is_array();
+            Self::replace_var_preserving(&mut self.slots[sidx as usize], var);
+            self.reconcile_arr_index(ks, sidx, was_array);
             self.sync_elements(sidx);
-            self.order.push(sidx);
-            self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
+            self.push_order(sidx);
             self.maybe_compact_order();
             return self.ref_of(sidx);
         }
         self.insert(key, var)
     }
 
-    /// 快索引与 ARRAY 位对账（位变化点共用）：`was` = 换入前该槽的
-    /// ARRAY 位，`now` 取自刚换入的 Var。
-    #[inline]
-    fn reconcile_arr_index(&mut self, key: &str, sidx: u32, was: bool) {
-        let now = self.slots[sidx as usize]
-            .var
-            .as_ref()
-            .is_some_and(|v| v.is_array());
-        if now && !was {
-            self.arr_index.insert(key.to_string(), sidx);
-        } else if !now && was {
-            self.arr_index.remove(key);
-        }
-    }
-
-    /// 值落地的**单探测**形（`global_insert` 咽喉专用）：一次桶链走
-    /// 同时产出 was_valued/flags 并按序位语义分派（有值 = 原位覆盖；
-    /// 无值 = 移位新建——`insert_moving` 语义；新键 = 追加）。ARRAY
-    /// 位逐字保留（计数/索引不随值落地变化）。返回
-    /// `(句柄, 是否新建序位)`——后者 ⟺ 平表 map-insert-new（对拍位，
-    /// 调用方据此免掉一次先行存在性探测）。键 String 在新键臂被
-    /// `Rc::from` 挪用（零拷贝）。
-    pub(crate) fn land_value(&mut self, key: String, v: Value) -> (VarRef, bool) {
-        // mem_epoch 变量写守卫（census §4.1 族 2，幂等）：变量表寿命跨
-        // 分派——区箱落地前提升（key 由 String 另建，恒堆无需判别）。
-        let mut v = v;
-        v.promote_if_region();
-        let h = hash_of(&key);
-        let bidx = h as usize & (self.buckets.len() - 1);
-        let mut idx = self.buckets[bidx];
-        while idx != NO_SLOT {
-            if self.slots[idx as usize]
-                .key
-                .as_ref()
-                .is_some_and(|k| key_eq(key_bytes(k), &key))
-            {
-                let sidx = idx;
-                let (was_valued, flags, elem_count) = {
-                    let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
-                    (var.has_value(), var.flags, var.elem_count)
-                };
-                // 有值覆写快径（t7 剖析：land_value 4.9% + 整 Var
-                // 重建/搬运）：无 trace/link 时原地覆值——flags/
-                // elements/traces 本就挂在位，不重建不搬移，ARRAY
-                // 位不动 → 子表配对不变式（is_array ⟺ elements
-                // 在席）不受值覆写影响，sync_elements 可证空转，免
-                // 调（批径覆写 80k 对白付的逐对双读退役）。原全量
-                // 重建臂保留给 trace/link 臂（值落地接管语义同前）。
-                if was_valued {
-                    let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-                    if var.traces.is_none() && var.link.is_none() {
-                        var.value = v;
-                        return (self.ref_of(sidx), false);
-                    }
-                }
-                let mut var = Var::with_value(v);
-                var.flags = flags;
-                // 值落地清 UNDEFINED 位（有值 ⟺ 非未定义——位语义注
-                // ：phantom 上值后 has_value=true，info exists 同步翻
-                // 正；namespace delete 后同键重建的 variable 声明
-                // 面依赖此翻转，gen_namespace-41.3 钉形）。
-                var.flags.remove(VarFlags::UNDEFINED);
-                // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的
-                // 值落地不得清账——计数/子表挂宿主 Var）。步骤 4：
-                // trace 集同法接管（值落地不得断 trace）。
-                var.elem_count = elem_count;
-                let old_elements = self.slots[sidx as usize]
-                    .var
-                    .as_mut()
-                    .expect("live slot")
-                    .elements
-                    .take();
-                if var.elements.is_none() {
-                    var.elements = old_elements;
-                }
-                var.traces = self.slots[sidx as usize]
-                    .var
-                    .as_mut()
-                    .expect("live slot")
-                    .traces
-                    .take();
-                if was_valued {
-                    self.slots[sidx as usize].var = Some(var);
-                    self.sync_elements(sidx);
-                    return (self.ref_of(sidx), false);
-                }
-                let old_pos = self.slots[sidx as usize].order_pos as usize;
-                self.order[old_pos] = NO_SLOT;
-                self.slots[sidx as usize].var = Some(var);
-                self.sync_elements(sidx);
-                self.order.push(sidx);
-                self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                self.maybe_compact_order();
-                return (self.ref_of(sidx), true);
+    /// 既有条目的值落地核心（land_value 三形共用）：返回是否新建序位
+    /// （无值占位上值 = 移位新建；有值覆盖原位）。
+    fn land_existing(
+        &mut self,
+        sidx: u32,
+        v: Value,
+        flags: VarFlags,
+        elem_count: u32,
+        was_valued: bool,
+        clear_undef: bool,
+    ) -> bool {
+        if was_valued {
+            let var = self.slot_var_mut(sidx);
+            if var.traces.is_none() && var.link.is_none() {
+                var.value = v;
+                return false;
             }
-            idx = self.slots[idx as usize].next;
         }
-        let sidx = self.alloc_slot(key_from_string(key), h);
-        self.slots[sidx as usize].var = Some(Var::with_value(v));
-        self.order.push(sidx);
-        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-        self.live += 1;
-        self.maybe_grow_buckets();
-        self.maybe_compact_order();
-        (self.ref_of(sidx), true)
-    }
-
-    /// [`Self::land_value`] 的 `&str` 形（元素写热径）：键 [`SlotKey`]
-    /// 只在新键臂构造——覆盖写零分配（与 String 形同序位语义）。返回
-    /// `Some(槽号)` = 新建（新键/占位上值的移位新建），`None` = 有值
-    /// 覆盖。
-    pub(crate) fn land_value_str(&mut self, key: &str, v: Value) -> Option<u32> {
-        let h = hash_of(key);
-        let bidx = h as usize & (self.buckets.len() - 1);
-        let mut idx = self.buckets[bidx];
-        while idx != NO_SLOT {
-            if self.slots[idx as usize]
-                .key
-                .as_ref()
-                .is_some_and(|k| key_eq(key_bytes(k), key))
-            {
-                let sidx = idx;
-                let (was_valued, flags, elem_count) = {
-                    let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
-                    (var.has_value(), var.flags, var.elem_count)
-                };
-                // 有值覆写快径（同 land_value）：无 trace/link 原地
-                // 覆值——ARRAY 位不动 → 子表配对不变式不受值覆写影
-                // 响，sync_elements 可证空转免调（批径覆写逐对白付
-                // 的双读退役）。
-                if was_valued {
-                    let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-                    if var.traces.is_none() && var.link.is_none() {
-                        var.value = v;
-                        return None;
-                    }
-                }
-                let mut var = Var::with_value(v);
-                var.flags = flags;
-                var.elem_count = elem_count;
-                let old_elements = self.slots[sidx as usize]
-                    .var
-                    .as_mut()
-                    .expect("live slot")
-                    .elements
-                    .take();
-                if var.elements.is_none() {
-                    var.elements = old_elements;
-                }
-                var.traces = self.slots[sidx as usize]
-                    .var
-                    .as_mut()
-                    .expect("live slot")
-                    .traces
-                    .take();
-                if was_valued {
-                    self.slots[sidx as usize].var = Some(var);
-                    self.sync_elements(sidx);
-                    return None;
-                }
-                let old_pos = self.slots[sidx as usize].order_pos as usize;
-                self.order[old_pos] = NO_SLOT;
-                self.slots[sidx as usize].var = Some(var);
-                self.sync_elements(sidx);
-                self.order.push(sidx);
-                self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                self.maybe_compact_order();
-                return Some(sidx);
-            }
-            idx = self.slots[idx as usize].next;
+        // 值落地清 UNDEFINED 位（有值 ⟺ 非未定义——位语义注：phantom
+        // 上值后 has_value=true，info exists 同步翻正；namespace delete
+        // 后同键重建的 variable 声明面依赖此翻转，gen_namespace-41.3
+        // 钉形）。
+        let mut var = Var::with_value(v);
+        var.flags = flags;
+        if clear_undef {
+            var.flags.remove(VarFlags::UNDEFINED);
         }
-        let sidx = self.alloc_slot(key_from(key), h);
-        self.slots[sidx as usize].var = Some(Var::with_value(v));
-        self.order.push(sidx);
-        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-        self.live += 1;
-        self.maybe_grow_buckets();
+        // 步骤 3：元素计数与子表随条目接管（ARRAY 基键的值落地不得清
+        // 账——计数/子表挂宿主 Var）。步骤 4：trace 集同法接管（值落地
+        // 不得断 trace）。
+        var.elem_count = elem_count;
+        let old = self.slot_var_mut(sidx);
+        if var.elements.is_none() {
+            var.elements = old.elements.take();
+        }
+        var.traces = old.traces.take();
+        self.slots[sidx as usize].var = Some(var);
+        self.sync_elements(sidx);
+        if was_valued {
+            return false;
+        }
+        let old_pos = self.slots[sidx as usize].order_pos as usize;
+        self.order[old_pos] = NO_SLOT;
+        self.push_order(sidx);
         self.maybe_compact_order();
-        Some(sidx)
+        true
     }
 
     /// key-adopt 真零分配咽喉（`land_element_kv` 专用）：键 [`Value`]
@@ -1371,87 +670,23 @@ impl VarTable {
         key.promote_if_region();
         let mut v = v;
         v.promote_if_region();
-        let h = {
-            let ks = key.as_str();
-            let h = hash_of(ks);
-            let bidx = h as usize & (self.buckets.len() - 1);
-            let mut idx = self.buckets[bidx];
-            while idx != NO_SLOT {
-                if self.slots[idx as usize]
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| key_eq(key_bytes(k), ks))
-                {
-                    let sidx = idx;
-                    let (was_valued, flags, elem_count) = {
-                        let var = self.slots[sidx as usize].var.as_ref().expect("live slot");
-                        (var.has_value(), var.flags, var.elem_count)
-                    };
-                    if was_valued {
-                        let var = self.slots[sidx as usize].var.as_mut().expect("live slot");
-                        if var.traces.is_none() && var.link.is_none() {
-                            var.value = v;
-                            return None;
-                        }
-                    }
-                    let mut var = Var::with_value(v);
-                    var.flags = flags;
-                    var.elem_count = elem_count;
-                    let old_elements = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .elements
-                        .take();
-                    if var.elements.is_none() {
-                        var.elements = old_elements;
-                    }
-                    var.traces = self.slots[sidx as usize]
-                        .var
-                        .as_mut()
-                        .expect("live slot")
-                        .traces
-                        .take();
-                    if was_valued {
-                        self.slots[sidx as usize].var = Some(var);
-                        self.sync_elements(sidx);
-                        return None;
-                    }
-                    let old_pos = self.slots[sidx as usize].order_pos as usize;
-                    self.order[old_pos] = NO_SLOT;
-                    self.slots[sidx as usize].var = Some(var);
-                    self.sync_elements(sidx);
-                    self.order.push(sidx);
-                    self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-                    self.maybe_compact_order();
-                    return Some(sidx);
-                }
-                idx = self.slots[idx as usize].next;
-            }
-            h
-        };
-        let sidx = self.alloc_slot(SlotKey::Boxed(key), h);
-        self.slots[sidx as usize].var = Some(Var::with_value(v));
-        self.order.push(sidx);
-        self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32;
-        self.live += 1;
-        self.maybe_grow_buckets();
-        self.maybe_compact_order();
-        Some(sidx)
+        let ks = key.as_str();
+        let h = hash_of(ks);
+        if let Some(sidx) = self.find_slot_hash(ks, h) {
+            let (was_valued, flags, elem_count) = {
+                let var = self.slot_var(sidx);
+                (var.has_value(), var.flags, var.elem_count)
+            };
+            return self
+                .land_existing(sidx, v, flags, elem_count, was_valued, false)
+                .then_some(sidx);
+        }
+        Some(self.land_new(SlotKey::Boxed(key), h, v))
     }
 
-    /// 有值条目的**单探测**摘除（`global_remove` 咽喉专用）：占位
-    /// 条目不动（归 forget_phantom 面）。返回被摘的值。
-    pub(crate) fn remove_value(&mut self, key: &str) -> Option<Value> {
-        let sidx = self.slot_of(key)?;
-        if !self.slots[sidx as usize]
-            .var
-            .as_ref()
-            .expect("live slot")
-            .has_value()
-        {
-            return None;
-        }
+    /// 删除核心（remove/remove_value 共用）：摘链、置洞、代数 +1、序位
+    /// 洞标记、回收槽。
+    fn remove_at(&mut self, sidx: u32, key: &str) -> Var {
         self.unlink_from_bucket(sidx);
         let (var, was_array) = {
             let slot = &mut self.slots[sidx as usize];
@@ -1469,59 +704,7 @@ impl VarTable {
         self.live -= 1;
         self.free.push(sidx);
         self.maybe_compact_order();
-        Some(var.value)
-    }
-
-    /// 读表项（仅活条目）。
-    pub(crate) fn get(&self, key: &str) -> Option<&Var> {
-        let i = self.slot_of(key)?;
-        Some(self.slots[i as usize].var.as_ref().expect("live slot"))
-    }
-
-    /// 写表项（仅活条目）。
-    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut Var> {
-        let i = self.slot_of(key)?;
-        Some(self.slots[i as usize].var.as_mut().expect("live slot"))
-    }
-
-    /// 删除（置洞 + 代数 +1 + 槽入复用队）。返回被删的表项。
-    pub(crate) fn remove(&mut self, key: &str) -> Option<Var> {
-        let sidx = self.slot_of(key)?;
-        self.unlink_from_bucket(sidx);
-        let (var, was_array) = {
-            let slot = &mut self.slots[sidx as usize];
-            let var = slot.var.take().expect("live slot");
-            let was = var.is_array();
-            slot.key = None;
-            slot.gen += 1;
-            (var, was)
-        };
-        if was_array {
-            self.arrays -= 1;
-            self.arr_index.remove(key);
-        }
-        self.order[self.slots[sidx as usize].order_pos as usize] = NO_SLOT;
-        self.live -= 1;
-        self.free.push(sidx);
-        self.maybe_compact_order();
-        Some(var)
-    }
-
-    /// 「解析一次」：键 → 句柄（无条目 → None）。
-    #[allow(dead_code)] // 句柄 API——步骤 2/3 的「解析一次」消费面
-    pub(crate) fn resolve(&self, key: &str) -> Option<VarRef> {
-        self.slot_of(key).map(|i| self.ref_of(i))
-    }
-
-    /// 就地确保条目（无则建无值占位 Var）——D1 步骤 4 的 trace 注册宿
-    /// 主（帧域）。占位条目按无值域过滤（列举/在席探针不可见）；插入
-    /// 序向量的占位条目位置随建随定（上值走 insert_moving 移位——与
-    /// 日志 map-insert-new 语义逐字同）。
-    pub(crate) fn entry_ensure(&mut self, key: &str) -> &mut Var {
-        if self.slot_of(key).is_none() {
-            self.insert(key_from(key), Var::with_value(Value::unset()));
-        }
-        self.get_mut(key).expect("ensured entry")
+        var
     }
 
     /// 句柄读（表归属 + 代数守卫：不符/空洞 → None）。步骤 3：`Array`
@@ -1568,62 +751,7 @@ impl VarTable {
         None
     }
 
-    /// 句柄的键（守卫同上）。
-    #[allow(dead_code)] // 句柄 API——步骤 2/3 接线
-    pub(crate) fn key_of(&self, r: &VarRef) -> Option<&str> {
-        if !self.owns(r) {
-            return None;
-        }
-        let slot = self.slots.get(r.slot as usize)?;
-        if slot.gen != r.gen {
-            return None;
-        }
-        slot.key.as_ref().map(key_bytes)
-    }
-
     // -- 枚举 ---------------------------------------------------------------
-
-    /// 插入序枚举：跳洞，产出（键字节切片, 表项）。「每个活键恰一次，
-    /// 在它最后一次创建的位置」——recreated 键的新位即此序（与 var_order
-    /// 日志保留末次出现的重放语义一致）。
-    pub(crate) fn order_entries(&self) -> impl Iterator<Item = (&str, &Var)> {
-        self.order.iter().filter_map(|&sidx| {
-            if sidx == NO_SLOT {
-                return None;
-            }
-            let slot = &self.slots[sidx as usize];
-            let key = slot.key.as_ref()?;
-            let var = slot.var.as_ref()?;
-            Some((key_bytes(key), var))
-        })
-    }
-
-    /// 插入序枚举（槽键句柄形——`array_get_pairs` 零分配直出用）。
-    pub(crate) fn order_slot_entries(&self) -> impl Iterator<Item = (&SlotKey, &Var)> {
-        self.order.iter().filter_map(|&sidx| {
-            if sidx == NO_SLOT {
-                return None;
-            }
-            let slot = &self.slots[sidx as usize];
-            let key = slot.key.as_ref()?;
-            let var = slot.var.as_ref()?;
-            Some((key, var))
-        })
-    }
-
-    /// 活表项枚举（顺序不承载语义；introspect 的根快照用）。
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Var> {
-        self.slots.iter().filter_map(|s| s.var.as_ref())
-    }
-
-    /// 前缀匹配的活键（枚举序 = 插入序；purge 面用——调用方自行排序
-    /// 或无序消费，与旧 `globals.keys()` 扫描同构）。
-    pub(crate) fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
-        self.order_entries()
-            .filter(|(k, _)| k.starts_with(prefix))
-            .map(|(k, _)| k.to_string())
-            .collect()
-    }
 
     // -- 内部维护 ------------------------------------------------------------
 
@@ -1679,26 +807,9 @@ impl VarTable {
         }
     }
 
-    /// 桶数倍增（负载因子 1 触发）。桶链重挂按槽下标升序——确定性；
-    /// 槽不搬移（指针稳定不变式）。
-    fn maybe_grow_buckets(&mut self) {
-        if (self.live as usize) <= self.buckets.len() {
-            return;
-        }
-        self.rehash_to((self.live as usize).next_power_of_two().max(8));
-    }
-
     /// arr-list 批：批量落地前的桶数预配（array set 一批 n 对——
     /// 逐对 maybe_grow_buckets 的 17 级倍增 + 全表重挂在 80k 面上
     /// 白付 ~30M ins；一次扩到位，重挂语义同上）。
-    pub(crate) fn reserve_buckets(&mut self, n: usize) {
-        let target = self.live as usize + n;
-        if target <= self.buckets.len() {
-            return;
-        }
-        self.rehash_to(target.next_power_of_two().max(8));
-    }
-
     /// arr-list 批：槽/插入序向量预配（同上——逐对 push 的倍增搬移
     /// 退役；capacity 直达，序语义无涉）。
     pub(crate) fn reserve_slots(&mut self, n: usize) {
@@ -1717,19 +828,6 @@ impl VarTable {
     /// 桶表重建到 new_len（槽不搬移；链头插按槽下标升序——确定性，
     /// 与 maybe_grow_buckets 同形）。桶号取槽存的**全宽哈希**掩低位
     /// （入槽已算——逐键重哈希退役）。
-    fn rehash_to(&mut self, new_len: usize) {
-        self.buckets = vec![NO_SLOT; new_len];
-        for i in 0..self.slots.len() {
-            if self.slots[i].key.is_none() {
-                continue; // 洞不在链上（remove 时已摘）。
-            }
-            let b = self.slots[i].hash as usize & (new_len - 1);
-            let head = self.buckets[b];
-            self.slots[i].next = head;
-            self.buckets[b] = i as u32;
-        }
-    }
-
     /// 插入序向量压缩（洞数超阈值——与 compact_order 同触发形：
     /// `len > 2 * live + 64`）。只重建 `order` 并回填 `order_pos`；
     /// 槽与桶链不动（指针稳定不变式）。
@@ -1755,13 +853,6 @@ impl VarTable {
 
 /// 键的**全宽**哈希（桶号 = 掩低位；全值入槽存档——重挂/摘链免重算，
 /// 探测链先比全宽哈希免不匹配节点解引用槽键，见 [`Slot::hash`]）。
-#[inline]
-fn hash_of(key: &str) -> u64 {
-    let mut h = VarHasher::default();
-    h.write(key.as_bytes());
-    h.finish()
-}
-
 /// 键相等（探测链逐节点比较）。`str == str` 对任意长度都外调 libc
 /// memcmp——脚本元素键多在个位数字节，调用开销大于比较本体（T7
 /// exists/write 剖析：__memcmp_evex_movbe ~10% cycles，逐元素 3-5
@@ -1809,53 +900,6 @@ impl Default for VarArena {
 }
 
 impl VarArena {
-    /// 单根表 arena（:: 表在 0 号位）。
-    pub(crate) fn new() -> Self {
-        Self {
-            tables: vec![VarTable::new()],
-        }
-    }
-
-    /// :: 表（步骤 1 的唯一装配表）。
-    #[inline]
-    pub(crate) fn root(&self) -> &VarTable {
-        &self.tables[0]
-    }
-
-    /// 按下标取命名空间表（步骤 3：搜索/戳条目的宿主名反查——目前
-    /// 只有 0 号根表，每命名空间一张的拆分随后续步骤接入）。
-    #[inline]
-    pub(crate) fn table(&self, i: u32) -> Option<&VarTable> {
-        self.tables.get(i as usize)
-    }
-
-    #[inline]
-    pub(crate) fn root_mut(&mut self) -> &mut VarTable {
-        &mut self.tables[0]
-    }
-
-    /// 句柄读（代数守卫在表内）。Frame 臂：帧表驻帧（见结构注），
-    /// 经帧侧 [`VarTable::get_ref`] 访问——此处恒 None。Array 臂（步
-    /// 骤 3）：宿主为全局（命名空间）表条目时经宿主 Var 的元素子表
-    /// 访问（子表的归属/代数守卫照常）；帧宿主不可达（帧表驻帧——
-    /// 元素句柄经帧侧访问），恒 None。
-    #[allow(dead_code)] // 句柄 API——步骤 3 接线
-    pub(crate) fn get(&self, r: &VarRef) -> Option<&Var> {
-        match &r.table {
-            TableId::Global(i) => self.tables.get(*i as usize).and_then(|t| t.get_ref(r)),
-            TableId::Array(host) => match &host.table {
-                TableId::Global(i) => self
-                    .tables
-                    .get(*i as usize)
-                    .and_then(|t| t.get_ref(host))
-                    .and_then(|v| v.elements())
-                    .and_then(|t| t.get_ref(r)),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// 句柄写（代数守卫同上；Array 臂同 [`Self::get`] 的寻址形）。
     #[allow(dead_code)] // 句柄 API——步骤 3 接线
     pub(crate) fn get_mut(&mut self, r: &VarRef) -> Option<&mut Var> {
@@ -1881,93 +925,317 @@ impl VarArena {
     }
 }
 
+impl SlotKey {
+    expr_fns! {
+        #[allow(dead_code)] #[inline] pub(crate) fn same_allocation(&self, v: &Value) -> bool { matches!(self, SlotKey::Boxed(x) if x.same_allocation(v)) }
+    }
+}
+
+impl TraceSet {
+    expr_fns! {
+        /// 元素族追加（注册）。返回该元素的 vec（无则新建尾条目）。
+        pub(crate) fn elem_entry_mut(&mut self, elem: perf_guard::SymId) -> &mut Vec<super::VarTrace> { if let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) { return &mut self.elem[pos].1; } self.elem.push((elem, Vec::new())); let pos = self.elem.len() - 1; &mut self.elem[pos].1 }
+        /// 整变量族摘除第一条精确匹配（ops+script——remove 逐条删语义）。返回是否摘到。
+        pub(crate) fn remove_first_var(&mut self, ops: &[String], script: &str) -> bool { if let Some(i) = self.var.iter().position(|t| t.ops == ops && t.script == script) { self.var.remove(i); true } else { false } }
+        /// 元素族的整条摘除（缺失元素 unset 抹记录——trace-14.17 族）。返回摘掉的记录数。
+        pub(crate) fn remove_elem_entry(&mut self, elem: perf_guard::SymId) -> usize { let Some(pos) = self.elem.iter().position(|(k, _)| *k == elem) else { return 0; }; let n = self.elem[pos].1.len(); self.elem.remove(pos); n }
+        #[inline] pub(crate) fn is_empty(&self) -> bool { self.var.is_empty() && self.elem.is_empty() }
+        pub(crate) fn push_var(&mut self, t: super::VarTrace) { self.var.push(t) }
+        #[inline] pub(crate) fn elem_vec(&self, elem: perf_guard::SymId) -> Option<&[super::VarTrace]> { self.elem.iter().find(|(k, _)| *k == elem).map(|(_, v)| v.as_slice()) }
+    }
+}
+
+impl VarFlags {
+    expr_fns! {
+        #[inline] pub(crate) fn contains(self, other: Self) -> bool { self.0 & other.0 != 0 }
+        #[inline] pub(crate) fn insert(&mut self, other: Self) { self.0 |= other.0 }
+        #[inline] pub(crate) fn remove(&mut self, other: Self) { self.0 &= !other.0 }
+    }
+}
+
+impl Var {
+    expr_fns! {
+        /// 带值的表项（其余位为默认）。
+        pub(crate) fn with_value(v: Value) -> Self { Self { value: v, flags: VarFlags::default(), elem_count: 0, elements: None, traces: None, link: None } }
+        /// 有值元素（数组宿主 + 元素在席且有值）。
+        #[inline] pub(crate) fn elem_value(&self, index: &str) -> Option<&Value> { if !self.is_array() { return None; } let e = self.elements.as_deref()?.get(index)?; e.has_value().then_some(&e.value) }
+        /// 有值元素的可变格。
+        #[inline] pub(crate) fn elem_value_mut(&mut self, index: &str) -> Option<&mut Value> { if !self.is_array() { return None; } let e = self.elements.as_deref_mut()?.get_mut(index)?; e.has_value().then_some(&mut e.value) }
+        /// 有值元素在席判定。
+        #[inline] pub(crate) fn elem_contains(&self, index: &str) -> bool { self.is_array() && self.elements.as_deref().and_then(|t| t.get(index)).is_some_and(|v| v.has_value()) }
+        /// 元素落地（子表咽喉）：新建时计数 +1。返回是否新建。
+        pub(crate) fn elem_insert(&mut self, index: &str, v: Value) -> bool { let new = self.elements.as_deref_mut().map(|t| t.land_element(index, v)).unwrap_or(false); self.elem_count += new as u32; new }
+        /// 元素整值落地（键收编形，`array set` 批径）：新建时计数 +1。
+        pub(crate) fn elem_insert_kv(&mut self, key: Value, v: Value) -> bool { let new = self.elements.as_deref_mut().map(|t| t.land_element_kv(key, v)).unwrap_or(false); self.elem_count += new as u32; new }
+        /// 元素摘除（子表咽喉，不动计数）。返回被摘元素值。
+        pub(crate) fn elem_remove(&mut self, index: &str) -> Option<Value> { if !self.is_array() { return None; } self.elements.as_deref_mut()?.remove(index).map(|x| x.value) }
+        /// 元素摘除并计数 −1（子表咽喉：global/frame/loc 删除共用）。
+        pub(crate) fn elem_take(&mut self, index: &str) -> Option<Value> { let v = self.elem_remove(index)?; self.elem_count = self.elem_count.saturating_sub(1); Some(v) }
+        #[inline] pub(crate) fn trace_set(&self) -> Option<&TraceSet> { self.traces.as_deref() }
+        #[inline] pub(crate) fn has_value(&self) -> bool { !self.value.is_unset() }
+        #[inline] pub(crate) fn is_array(&self) -> bool { self.flags.contains(VarFlags::ARRAY) }
+        #[inline] pub(crate) fn is_undefined(&self) -> bool { self.flags.contains(VarFlags::UNDEFINED) }
+        #[inline] pub(crate) fn link_target(&self) -> Option<perf_guard::SymId> { match &self.link { Some(LinkTarget::Flat(t)) => Some(*t), None => None } }
+        #[inline] pub(crate) fn elements(&self) -> Option<&VarTable> { self.elements.as_deref() }
+        #[inline] #[cfg(test)] pub(crate) fn elements_mut(&mut self) -> Option<&mut VarTable> { self.elements.as_deref_mut() }
+    }
+}
+
+impl VarTable {
+    expr_fns! {
+        #[inline] fn slot_var(&self, sidx: u32) -> &Var { self.slots[sidx as usize].var.as_ref().expect("live slot") }
+        #[inline] fn slot_var_mut(&mut self, sidx: u32) -> &mut Var { self.slots[sidx as usize].var.as_mut().expect("live slot") }
+        fn push_order(&mut self, sidx: u32) { self.order.push(sidx); self.slots[sidx as usize].order_pos = (self.order.len() - 1) as u32; }
+        fn finish_new_slot(&mut self, sidx: u32) { self.push_order(sidx); self.live += 1; self.maybe_grow_buckets(); self.maybe_compact_order(); }
+        /// 摘除 `key` 条目的链接记录（重链换目标前旧目标清理 / unset 链面）。无链接 → no-op。
+        pub(crate) fn clear_link(&mut self, key: &str) { let had = self.get(key).is_some_and(|v| v.link.is_some()); if had { if let Some(var) = self.get_mut(key) { var.link = None; } self.links -= 1; } }
+        /// 数组基的 Var 访问（经快索引 → 槽）。计数读写走这条单探测路径。
+        #[inline] pub(crate) fn array_var(&self, key: &str) -> Option<&Var> { let &sidx = self.arr_index.get(key)?; Some(self.slot_var(sidx)) }
+        /// 数组基摘标（计数随位同清；快索引对账；子表随 ARRAY 位撤销整表回收）。
+        pub(crate) fn unmark_array(&mut self, key: &str) { if let Some(&sidx) = self.arr_index.get(key) { let var = self.slot_var_mut(sidx); var.flags.remove(VarFlags::ARRAY); var.elem_count = 0; var.elements = None; self.arrays -= 1; self.arr_index.remove(key); } }
+        /// 元素条目落地（子表咽喉——元素写位点共用）：`&str` 下标直落（键 [`SlotKey`] 只在新键臂构造——覆盖写零分配），新键入档 history（推槽键的引计克隆——零新增分配）并按触发形压缩。返回是否新建。
+        pub(crate) fn land_element(&mut self, index: &str, v: Value) -> bool { let Some(sidx) = self.land_value_str(index, v) else { return false; }; self.note_new_element(sidx) }
+        /// 新元素入档 history + 触发形压缩（land_element/land_element_kv 共用）。
+        fn note_new_element(&mut self, sidx: u32) -> bool { if let Some(k) = self.slots[sidx as usize].key.clone() { self.history.push(k); } self.history_compact(); true }
+        /// 元素条目落地（键整值形——`array set` 批径单探测直落 + key-adopt 真零分配收口）：键以 [`Value`] 整值进入，新键臂直接把 `key` 收编进槽（标准构建 `SlotKey = Value`：零新分配、零字节拷贝、零旧箱销毁，tcl objv 零拷贝共享同构）；覆盖写原位覆值；history 共享槽键句柄（引计克隆零分配）。
+        pub(crate) fn land_element_kv(&mut self, key: Value, v: Value) -> bool { let Some(sidx) = self.land_value_adopted(key, v) else { return false; }; self.note_new_element(sidx) }
+        /// 元素键入档（元素表专属；新键才推——调用方在元素新建位点调用），超限压缩（活性过滤 + 末次出现保留——共享日志压缩同形，桶轨迹统计面的边界行为与旧日志重放一致）。
+        #[allow(dead_code)] pub(crate) fn history_push(&mut self, index: &str) { self.history.push(key_from(index)); self.history_compact(); }
+        /// 键 → 槽下标（仅活条目，`h` = 已算好的全宽哈希）。
+        fn find_slot_hash(&self, key: &str, h: u64) -> Option<u32> { let mut idx = self.buckets[h as usize & (self.buckets.len() - 1)]; while idx != NO_SLOT { let slot = &self.slots[idx as usize]; if slot.hash == h && slot.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key)) { return Some(idx); } idx = slot.next; } None }
+        /// 轮替记录一条基槽提示（2 路）。
+        #[inline] fn record_base_hint(&self, slot: u32, gen: u32) { let mut c = self.base_cache.get(); let k = self.base_next.get() as usize & (BASE_HINT_WAYS - 1); c[k] = (slot, gen); self.base_cache.set(c); self.base_next.set(((k + 1) & (BASE_HINT_WAYS - 1)) as u8); }
+        /// 槽下标 → VarRef（表身份 + 代数入柄）。
+        fn ref_of(&self, idx: u32) -> VarRef { VarRef { table: self.owner.clone(), slot: idx, gen: self.slots[idx as usize].gen } }
+        /// 快索引与 ARRAY 位对账（位变化点共用）：`was` = 换入前该槽的 ARRAY 位，`now` 取自刚换入的 Var。
+        #[inline] fn reconcile_arr_index(&mut self, key: &str, sidx: u32, was: bool) { let now = self.slots[sidx as usize].var.as_ref().is_some_and(|v| v.is_array()); if now && !was { self.arr_index.insert(key.to_string(), sidx); } else if !now && was { self.arr_index.remove(key); } }
+        /// 新键落地收尾：建槽 + 值 + 序位记账。
+        fn land_new(&mut self, key: SlotKey, h: u64, v: Value) -> u32 { let sidx = self.alloc_slot(key, h); self.slots[sidx as usize].var = Some(Var::with_value(v)); self.finish_new_slot(sidx); sidx }
+        /// 值落地的**单探测**形（`global_insert` 咽喉专用）：一次桶链走同时产出 was_valued/flags 并按序位语义分派（有值 = 原位覆盖；无值 = 移位新建——`insert_moving` 语义；新键 = 追加）。ARRAY 位逐字保留（计数/索引不随值落地变化）。返回 `(句柄, 是否新建序位)`——后者 ⟺ 平表 map-insert-new（对拍位，调用方据此免掉一次先行存在性探测）。键 String 在新键臂被 `Rc::from` 挪用（零拷贝）。
+        pub(crate) fn land_value(&mut self, key: String, v: Value) -> (VarRef, bool) { let mut v = v; v.promote_if_region(); let h = hash_of(&key); if let Some(sidx) = self.find_slot_hash(&key, h) { let (was_valued, flags, elem_count) = self.existing_state(sidx); let new_order = self.land_existing(sidx, v, flags, elem_count, was_valued, true); return (self.ref_of(sidx), new_order); } let sidx = self.land_new(key_from_string(key), h, v); (self.ref_of(sidx), true) }
+        /// [`Self::land_value`] 的 `&str` 形（元素写热径）：键 [`SlotKey`] 只在新键臂构造——覆盖写零分配（与 String 形同序位语义）。返回 `Some(槽号)` = 新建（新键/占位上值的移位新建），`None` = 有值覆盖。
+        pub(crate) fn land_value_str(&mut self, key: &str, v: Value) -> Option<u32> { let h = hash_of(key); if let Some(sidx) = self.find_slot_hash(key, h) { let (was_valued, flags, elem_count) = self.existing_state(sidx); return self.land_existing(sidx, v, flags, elem_count, was_valued, false).then_some(sidx); } Some(self.land_new(key_from(key), h, v)) }
+        /// 有值条目的**单探测**摘除（`global_remove` 咽喉专用）：占位条目不动（归 forget_phantom 面）。返回被摘的值。
+        pub(crate) fn remove_value(&mut self, key: &str) -> Option<Value> { let sidx = self.slot_of(key)?; if !self.slot_var(sidx).has_value() { return None; } Some(self.remove_at(sidx, key).value) }
+        /// 「解析一次」：键 → 句柄（无条目 → None）。
+        #[allow(dead_code)] pub(crate) fn resolve(&self, key: &str) -> Option<VarRef> { self.slot_of(key).map(|i| self.ref_of(i)) }
+        /// 就地确保条目（无则建无值占位 Var）——D1 步骤 4 的 trace 注册宿主（帧域）。占位条目按无值域过滤（列举/在席探针不可见）；插入序向量的占位条目位置随建随定（上值走 insert_moving 移位——与日志 map-insert-new 语义逐字同）。
+        pub(crate) fn entry_ensure(&mut self, key: &str) -> &mut Var { if self.slot_of(key).is_none() { self.insert(key_from(key), Var::with_value(Value::unset())); } self.get_mut(key).expect("ensured entry") }
+        /// 前缀匹配的活键（枚举序 = 插入序；purge 面用——调用方自行排序或无序消费，与旧 `globals.keys()` 扫描同构）。
+        pub(crate) fn keys_with_prefix(&self, prefix: &str) -> Vec<String> { self.order_entries().filter(|(k, _)| k.starts_with(prefix)).map(|(k, _)| k.to_string()).collect() }
+        /// 桶数倍增（负载因子 1 触发）。桶链重挂按槽下标升序——确定性；槽不搬移（指针稳定不变式）。
+        fn maybe_grow_buckets(&mut self) { if (self.live as usize) <= self.buckets.len() { return; } self.rehash_to((self.live as usize).next_power_of_two().max(8)); }
+        pub(crate) fn reserve_buckets(&mut self, n: usize) { let target = self.live as usize + n; if target <= self.buckets.len() { return; } self.rehash_to(target.next_power_of_two().max(8)); }
+        /// 桶表重建到 new_len（槽不搬移；链头插按槽下标升序——确定性，与 maybe_grow_buckets 同形）。桶号取槽存的**全宽哈希**掩低位（入槽已算——逐键重哈希退役）。
+        fn rehash_to(&mut self, new_len: usize) { self.buckets = vec![NO_SLOT; new_len]; for i in 0..self.slots.len() { if self.slots[i].key.is_none() { continue; } let b = self.slots[i].hash as usize & (new_len - 1); let head = self.buckets[b]; self.slots[i].next = head; self.buckets[b] = i as u32; } }
+        pub(crate) fn new() -> Self { Self::with_owner(TableId::Global(0)) }
+        #[allow(dead_code)] pub(crate) fn new_frame(frame_idx: u32) -> Self { Self::with_owner(TableId::Frame(frame_idx)) }
+        #[allow(dead_code)] pub(crate) fn new_array(host: VarRef) -> Self { Self::with_owner(TableId::Array(Box::new(host))) }
+        pub(crate) fn set_owner(&mut self, owner: TableId) { self.owner = owner }
+        #[inline] pub(crate) fn len(&self) -> usize { self.live }
+        #[allow(dead_code)] #[inline] pub(crate) fn is_empty(&self) -> bool { self.live == 0 }
+        #[inline] pub(crate) fn array_count(&self) -> u32 { self.arrays }
+        #[inline] pub(crate) fn link_count(&self) -> u32 { self.links }
+        #[inline] pub(crate) fn link_of(&self, key: &str) -> Option<perf_guard::SymId> { self.get(key).and_then(|v| v.link_target()) }
+        pub(crate) fn array_base_names(&self) -> impl Iterator<Item = &str> { self.arr_index.keys().map(|s| s.as_str()) }
+        pub(crate) fn arrays_all_startup(&self) -> bool { self.arr_index.keys().all(|k| k == "env" || k == "tcl_platform") }
+        #[inline] pub(crate) fn is_array_base(&self, key: &str) -> bool { self.arr_index.contains_key(key) }
+        #[allow(dead_code)] pub(crate) fn contains(&self, key: &str) -> bool { self.slot_of(key).is_some() }
+        #[allow(dead_code)] pub(crate) fn history_keys(&self) -> impl Iterator<Item = &str> { self.history.iter().map(key_bytes) }
+        fn slot_of(&self, key: &str) -> Option<u32> { self.find_slot_hash(key, hash_of(key)) }
+        fn owns(&self, r: &VarRef) -> bool { self.owner.matches(&r.table) }
+        pub(crate) fn get(&self, key: &str) -> Option<&Var> { Some(self.slot_var(self.slot_of(key)?)) }
+        pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut Var> { Some(self.slot_var_mut(self.slot_of(key)?)) }
+        pub(crate) fn remove(&mut self, key: &str) -> Option<Var> { Some(self.remove_at(self.slot_of(key)?, key)) }
+        pub(crate) fn values(&self) -> impl Iterator<Item = &Var> { self.slots.iter().filter_map(|s| s.var.as_ref()) }
+    }
+}
+
+impl VarArena {
+    expr_fns! {
+        pub(crate) fn new() -> Self { Self { tables: vec![VarTable::new()] } }
+        #[inline] pub(crate) fn root(&self) -> &VarTable { &self.tables[0] }
+        #[inline] pub(crate) fn table(&self, i: u32) -> Option<&VarTable> { self.tables.get(i as usize) }
+        #[inline] pub(crate) fn root_mut(&mut self) -> &mut VarTable { &mut self.tables[0] }
+    }
+}
+
+impl TableId {
+    expr_fns! {
+        #[inline] pub(crate) fn matches(&self, other: &TableId) -> bool { self == other }
+    }
+}
+
+expr_fns! {
+    #[inline] pub(crate) fn key_from(s: &str) -> SlotKey { small_key(s).unwrap_or_else(|| SlotKey::Boxed(Value::from_str(s))) }
+    #[inline] pub(crate) fn key_from_string(s: String) -> SlotKey { small_key(&s).unwrap_or_else(|| SlotKey::Boxed(Value::from_string(s))) }
+    #[inline] pub(crate) fn key_to_value(k: &SlotKey) -> Value { match k { SlotKey::Boxed(v) => v.clone(), SlotKey::Small { .. } => Value::from_str(key_bytes(k)) } }
+    #[inline] fn hash_of(key: &str) -> u64 { let mut h = VarHasher::default(); h.write(key.as_bytes()); h.finish() }
+}
+
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
+
+impl Var {
+    expr_fns! {
+        /// trace 集就地确保存在（注册位点）。返回是否**新建**了集合——
+        /// `Interp` 层据此刻 n_trace_hosts 计数（宿主在席 = Box 在席，与旧
+        /// 字符串表「键一旦建立即 linger」的守卫语义逐字同）。
+        pub(crate) fn traces_ensure(&mut self) -> (bool, &mut TraceSet) { let created = self.traces.is_none(); let set = self .traces .get_or_insert_with(|| Box::new(TraceSet::default())); (created, set) }
+    }
+}
+
+impl VarTable {
+    expr_fns! {
+        /// 槽内 Var 整体替换前的代位接管：未带子表/trace 集的换入项接管
+        /// 旧项的子表/trace 集（纯覆盖不丢元素、不断 trace）。
+        fn replace_var_preserving(slot: &mut Slot, mut var: Var) { if let Some(old) = slot.var.as_mut() { if var.elements.is_none() { var.elements = old.elements.take(); } if var.traces.is_none() { var.traces = old.traces.take(); } } slot.var = Some(var); }
+        /// 槽内 Var 的子表/ARRAY 位同步（写槽后调用）。宿主句柄只在补建
+        /// 臂构造（元素/标量写热径零分配——TableId::Array 的 Box 克隆不
+        /// 落在每次写上）。
+        fn sync_elements(&mut self, sidx: u32) { let var = self.slot_var(sidx); if !var.is_array() { self.slot_var_mut(sidx).elements = None; return; } if var.elements.is_some() { return; } let host = self.ref_of(sidx); self.slot_var_mut(sidx).elements = Some(Box::new(VarTable::new_array(host))); }
+        /// 提示格命中复核（槽代数 + 键字节），命中返回槽下标。
+        #[inline]
+        fn hint_hit(&self, key: &str, hint: (u32, u32)) -> Option<u32> { let s = self.slots.get(hint.0 as usize)?; (hint.0 != NO_SLOT && s.gen == hint.1 && s.key.as_ref().is_some_and(|k| key_eq(key_bytes(k), key))) .then_some(hint.0) }
+        /// 基名 → 宿主 Var（读，站点级单格提示）：`cell` 是该指令站点的私有
+        /// 提示格（调用方按站点点位选取）。命中（槽代数 + 键字节复核）即跳过
+        /// `slot_of`；未命中走一次并写回本格。复核兜底 → 任何人改写都安全。
+        #[inline]
+        pub(crate) fn host_for_read_site(&self, key: &str, cell: &Cell<(u32, u32)>) -> Option<&Var> { if let Some(slot) = self.hint_hit(key, cell.get()) { return self.slots[slot as usize].var.as_ref(); } let slot = self.slot_of(key)?; cell.set((slot, self.slots[slot as usize].gen)); self.slots[slot as usize].var.as_ref() }
+        /// 值落地的**单探测**形（`global_insert` 咽喉专用）：一次桶链走
+        /// 同时产出 was_valued/flags 并按序位语义分派（有值 = 原位覆盖；
+        /// 无值 = 移位新建——`insert_moving` 语义；新键 = 追加）。ARRAY
+        /// 位逐字保留（计数/索引不随值落地变化）。返回
+        /// `(句柄, 是否新建序位)`——后者 ⟺ 平表 map-insert-new（对拍位，
+        /// 调用方据此免掉一次先行存在性探测）。键 String 在新键臂被
+        /// `Rc::from` 挪用（零拷贝）。
+        #[inline]
+        fn existing_state(&self, sidx: u32) -> (bool, VarFlags, u32) { let var = self.slot_var(sidx); (var.has_value(), var.flags, var.elem_count) }
+        /// 句柄的键（守卫同上）。
+        #[allow(dead_code)] // 句柄 API——步骤 2/3 接线
+        pub(crate) fn key_of(&self, r: &VarRef) -> Option<&str> { if !self.owns(r) { return None; } let slot = self.slots.get(r.slot as usize)?; if slot.gen != r.gen { return None; } slot.key.as_ref().map(key_bytes) }
+        /// 插入序枚举：跳洞，产出（键字节切片, 表项）。「每个活键恰一次，
+        /// 在它最后一次创建的位置」——recreated 键的新位即此序（与 var_order
+        /// 日志保留末次出现的重放语义一致）。
+        pub(crate) fn order_entries(&self) -> impl Iterator<Item = (&str, &Var)> { self.order.iter().filter_map(|&sidx| { if sidx == NO_SLOT { return None; } let slot = &self.slots[sidx as usize]; let key = slot.key.as_ref()?; let var = slot.var.as_ref()?; Some((key_bytes(key), var)) }) }
+        /// 插入序枚举（槽键句柄形——`array_get_pairs` 零分配直出用）。
+        pub(crate) fn order_slot_entries(&self) -> impl Iterator<Item = (&SlotKey, &Var)> { self.order.iter().filter_map(|&sidx| { if sidx == NO_SLOT { return None; } let slot = &self.slots[sidx as usize]; let key = slot.key.as_ref()?; let var = slot.var.as_ref()?; Some((key, var)) }) }
+    }
+}
+
+impl VarArena {
+    expr_fns! {
+        /// 句柄读（代数守卫在表内）。Frame 臂：帧表驻帧（见结构注），
+        /// 经帧侧 [`VarTable::get_ref`] 访问——此处恒 None。Array 臂（步
+        /// 骤 3）：宿主为全局（命名空间）表条目时经宿主 Var 的元素子表
+        /// 访问（子表的归属/代数守卫照常）；帧宿主不可达（帧表驻帧——
+        /// 元素句柄经帧侧访问），恒 None。
+        #[allow(dead_code)] // 句柄 API——步骤 3 接线
+        pub(crate) fn get(&self, r: &VarRef) -> Option<&Var> { match &r.table { TableId::Global(i) => self.tables.get(*i as usize).and_then(|t| t.get_ref(r)), TableId::Array(host) => self.table_host_elements(host).and_then(|t| t.get_ref(r)), _ => None, } }
+        fn table_host_elements(&self, host: &VarRef) -> Option<&VarTable> { let TableId::Global(i) = &host.table else { return None; }; self.tables .get(*i as usize) .and_then(|t| t.get_ref(host)) .and_then(|v| v.elements()) }
+    }
+}
+
+expr_fns! {
+        /// 短键内联构造（> [`INLINE_KEY_MAX`] 返回 None）。
+        #[inline]
+        fn small_key(s: &str) -> Option<SlotKey> { if s.len() > INLINE_KEY_MAX { return None; } let mut buf = [0u8; INLINE_KEY_MAX]; buf[..s.len()].copy_from_slice(s.as_bytes()); Some(SlotKey::Small { len: s.len() as u8, buf, }) }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    macro_rules! one {
+        ($name:ident, $($body:tt)*) => {
+            #[test]
+            fn $name() {
+                $($body)*
+            }
+        };
+    }
+
     fn v(s: &str) -> Var {
         Var::with_value(Value::from_str(s))
     }
 
-    #[test]
-    fn insert_get_remove_roundtrip() {
+    fn val<'a>(t: &'a VarTable, key: &str) -> Option<&'a str> {
+        t.get(key).map(|v| v.value.as_str())
+    }
+
+    fn rval<'a>(t: &'a VarTable, r: &VarRef) -> Option<&'a str> {
+        t.get_ref(r).map(|v| v.value.as_str())
+    }
+
+    fn seq(t: &VarTable) -> Vec<&str> {
+        t.order_entries().map(|(k, _)| k).collect()
+    }
+
+    fn arr_v(s: &str, count: u32) -> Var {
+        let mut var = v(s);
+        var.flags.insert(VarFlags::ARRAY);
+        var.elem_count = count;
+        var
+    }
+
+    one!(insert_get_remove_roundtrip,
         let mut t = VarTable::new();
         let r = t.insert(key_from("x"), v("5"));
-        assert_eq!(t.get("x").map(|v| v.value.as_str()), Some("5"));
-        assert_eq!(t.get_ref(&r).map(|v| v.value.as_str()), Some("5"));
+        assert_eq!(val(&t, "x"), Some("5"));
+        assert_eq!(rval(&t, &r), Some("5"));
         assert_eq!(t.key_of(&r), Some("x"));
         let removed = t.remove("x").unwrap();
         assert_eq!(removed.value.as_str(), "5");
         assert!(t.get("x").is_none());
-        // 代数守卫：旧句柄读取 miss。
         assert!(t.get_ref(&r).is_none());
         assert!(t.key_of(&r).is_none());
-    }
+    );
 
-    #[test]
-    fn slot_reuse_keeps_old_handles_dead() {
+    one!(slot_reuse_keeps_old_handles_dead,
         let mut t = VarTable::new();
         let r1 = t.insert(key_from("a"), v("1"));
         let _ = t.remove("a");
-        // 空洞槽复用：新条目落同一槽位，代数已递增。
         let r2 = t.insert(key_from("a"), v("2"));
         assert_eq!(r1.slot, r2.slot);
         assert_ne!(r1.gen, r2.gen);
         assert!(t.get_ref(&r1).is_none());
-        assert_eq!(t.get_ref(&r2).map(|v| v.value.as_str()), Some("2"));
-        // 覆盖不换句柄：re-set 原地替换。
+        assert_eq!(rval(&t, &r2), Some("2"));
         let r3 = t.insert(key_from("a"), v("3"));
         assert_eq!(r3.slot, r2.slot);
         assert_eq!(r3.gen, r2.gen);
-        assert_eq!(t.get_ref(&r2).map(|v| v.value.as_str()), Some("3"));
-    }
+        assert_eq!(rval(&t, &r2), Some("3"));
+    );
 
-    #[test]
-    fn order_semantics_recreate_takes_new_place() {
+    one!(order_semantics_recreate_takes_new_place,
         let mut t = VarTable::new();
         for k in ["a", "b", "c"] {
             t.insert(key_from(k), v(k));
         }
-        fn seq(t: &VarTable) -> Vec<&str> {
-            t.order_entries().map(|(k, _)| k).collect()
-        }
-        assert_eq!(seq(&t), vec!["a", "b", "c"]);
-        // 纯覆盖保持原位。
+        assert_eq!(seq(&t), ["a", "b", "c"]);
         t.insert(key_from("b"), v("B"));
-        assert_eq!(seq(&t), vec!["a", "b", "c"]);
-        // 删除 + 重建取新位（与 var_order 日志保留末次出现一致）。
+        assert_eq!(seq(&t), ["a", "b", "c"]);
         assert!(t.remove("b").is_some());
-        assert_eq!(seq(&t), vec!["a", "c"]);
+        assert_eq!(seq(&t), ["a", "c"]);
         t.insert(key_from("b"), v("b2"));
-        assert_eq!(seq(&t), vec!["a", "c", "b"]);
-    }
+        assert_eq!(seq(&t), ["a", "c", "b"]);
+    );
 
-    #[test]
-    fn order_compaction_preserves_sequence() {
+    one!(order_compaction_preserves_sequence,
         let mut t = VarTable::new();
-        // 反复建删逼出 order 压缩（len > 2*live + 64）。
         for i in 0..64u32 {
-            let k = key_from(format!("k{i}").as_str());
-            t.insert(k, v("x"));
-            t.remove(format!("k{i}").as_str());
+            let k = format!("k{i}");
+            t.insert(key_from(&k), v("x"));
+            t.remove(&k);
         }
         t.insert(key_from("live"), v("L"));
-        let seq: Vec<&str> = t.order_entries().map(|(k, _)| k).collect();
-        assert_eq!(seq, vec!["live"]);
+        assert_eq!(seq(&t), ["live"]);
         assert_eq!(t.len(), 1);
-    }
+    );
 
-    #[test]
-    fn flags_and_array_count() {
+    one!(flags_and_array_count,
         let mut t = VarTable::new();
-        let mut av = v("arr");
-        av.flags.insert(VarFlags::ARRAY);
-        av.elem_count = 3;
-        t.insert(key_from("arr"), av);
+        t.insert(key_from("arr"), arr_v("arr", 3));
         t.insert(key_from("s"), v("1"));
         assert_eq!(t.array_count(), 1);
         assert!(t.get("arr").unwrap().is_array());
@@ -1976,249 +1244,172 @@ mod tests {
         uv.flags.insert(VarFlags::UNDEFINED);
         t.insert(key_from("p"), uv);
         assert!(t.get("p").unwrap().is_undefined());
-        // 覆盖撤 ARRAY 位 → 计数回落。
         t.insert(key_from("arr"), v("scalar now"));
         assert_eq!(t.array_count(), 0);
         assert!(t.remove("arr").is_some());
         assert_eq!(t.array_count(), 0);
-    }
+    );
 
-    #[test]
-    fn keys_with_prefix_and_values() {
+    one!(keys_with_prefix_and_values,
         let mut t = VarTable::new();
         for k in ["n::a", "n::b(1)", "solo", "n::b(2)"] {
             t.insert(key_from(k), v("x"));
         }
-        let pre = t.keys_with_prefix("n::");
-        assert_eq!(
-            pre.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
-            vec!["n::a", "n::b(1)", "n::b(2)"]
-        );
+        assert_eq!(t.keys_with_prefix("n::"), ["n::a", "n::b(1)", "n::b(2)"]);
         assert_eq!(t.values().count(), 4);
         assert!(t.resolve("n::a").is_some_and(|r| t.get_ref(&r).is_some()));
         assert!(t.resolve("missing").is_none());
-    }
+    );
 
-    #[test]
-    fn arena_handle_dispatch() {
+    one!(arena_handle_dispatch,
         let mut a = VarArena::new();
         let r = a.root_mut().insert(key_from("g"), v("9"));
         assert_eq!(a.get(&r).map(|v| v.value.as_str()), Some("9"));
         a.get_mut(&r).unwrap().value = Value::from_int(10);
         assert_eq!(a.root().get("g").map(|v| v.value.as_str()), Some("10"));
-        // Frame 臂：帧表驻帧（步骤 2），经帧侧 VarTable 访问——arena 恒 None。
-        let fr = VarRef {
-            table: TableId::Frame(0),
-            slot: 0,
-            gen: 0,
-        };
+        let fr = VarRef { table: TableId::Frame(0), slot: 0, gen: 0 };
         assert!(a.get(&fr).is_none());
         assert!(a.get_mut(&fr).is_none());
-    }
+    );
 
-    #[test]
-    fn frame_table_identity_and_handle() {
-        // 帧表身份：句柄携带 Frame(idx)；归属校验把别的表的槽号挡在门外。
+    one!(frame_table_identity_and_handle,
         let mut t = VarTable::new_frame(2);
         let r = t.insert(key_from("x"), v("1"));
         assert!(matches!(r.table, TableId::Frame(2)));
-        assert_eq!(t.get_ref(&r).map(|v| v.value.as_str()), Some("1"));
+        assert_eq!(rval(&t, &r), Some("1"));
         assert_eq!(t.key_of(&r), Some("x"));
-        // 换了身份的表（池化帧换深度复用）不认旧句柄。
         t.set_owner(TableId::Frame(5));
         assert!(t.get_ref(&r).is_none());
-        // Global 句柄对帧表同样 miss。
-        let g = VarRef {
-            table: TableId::Global(0),
-            slot: r.slot,
-            gen: r.gen,
-        };
+        let g = VarRef { table: TableId::Global(0), slot: r.slot, gen: r.gen };
         assert!(t.get_ref(&g).is_none());
-    }
+    );
 
-    #[test]
-    fn reset_clears_and_kills_stale_handles() {
+    one!(reset_clears_and_kills_stale_handles,
         let mut t = VarTable::new_frame(0);
         let ra = t.insert(key_from("a"), v("1"));
         let rb = t.insert(key_from("b"), v("2"));
-        let mut av = v("arr");
-        av.flags.insert(VarFlags::ARRAY);
-        av.elem_count = 3;
-        t.insert(key_from("arr"), av);
+        t.insert(key_from("arr"), arr_v("arr", 3));
         assert_eq!(t.len(), 3);
         assert_eq!(t.array_count(), 1);
         t.reset();
-        // 全清：无活条目、无数组、顺序为空；分配容量保留（槽只增不减）。
         assert_eq!(t.len(), 0);
         assert_eq!(t.array_count(), 0);
         assert_eq!(t.order_entries().count(), 0);
         assert_eq!(t.slots.len(), 3);
-        // 代数不冲突：旧句柄全部 miss（含从未删除过的条目——reset 逐槽
-        // bump 代数，槽号复用也不会让旧柄复活）。
         assert!(t.get_ref(&ra).is_none());
         assert!(t.get_ref(&rb).is_none());
         assert!(t.key_of(&ra).is_none());
-        // 重置后重建：新条目落复用槽、代数已递增，序语义从零开始。
         let ra2 = t.insert(key_from("a"), v("A"));
         assert_eq!(ra2.slot, ra.slot);
         assert_ne!(ra2.gen, ra.gen);
-        assert_eq!(t.get_ref(&ra2).map(|v| v.value.as_str()), Some("A"));
-        let seq: Vec<&str> = t.order_entries().map(|(k, _)| k).collect();
-        assert_eq!(seq, vec!["a"]);
-    }
+        assert_eq!(rval(&t, &ra2), Some("A"));
+        assert_eq!(seq(&t), ["a"]);
+    );
 
-    #[test]
-    fn insert_moving_matches_log_semantics() {
+    one!(insert_moving_matches_log_semantics,
         let mut t = VarTable::new();
-        // 无值占位（启动标记形）先入表、序位领先于后续插入。
         let mut marker = Var::with_value(Value::unset());
         marker.flags.insert(VarFlags::ARRAY);
         t.insert(key_from("env"), marker);
         t.insert(key_from("a"), v("A"));
         t.insert(key_from("b"), v("B"));
-        fn seq(t: &VarTable) -> Vec<&str> {
-            t.order_entries()
-                .filter(|(_, v)| v.has_value())
-                .map(|(k, _)| k)
-                .collect()
-        }
-        // 占位无值不列。
-        assert_eq!(seq(&t), vec!["a", "b"]);
-        // 上值 = 新建序位（镜像 map-insert-new 必进日志——env 落到末
-        // 尾，与平表重放逐字同）。
-        let mut ev = v("ENV");
-        ev.flags.insert(VarFlags::ARRAY);
-        t.insert_moving(key_from("env"), ev);
-        assert_eq!(seq(&t), vec!["a", "b", "env"]);
-        // 有值覆盖 = 原位（insert 不动序）。
+        let live: Vec<&str> = t.order_entries().filter(|(_, v)| v.has_value()).map(|(k, _)| k).collect();
+        assert_eq!(live, ["a", "b"]);
+        t.insert_moving(key_from("env"), arr_v("ENV", 0));
+        let live: Vec<&str> = t.order_entries().filter(|(_, v)| v.has_value()).map(|(k, _)| k).collect();
+        assert_eq!(live, ["a", "b", "env"]);
         t.insert(key_from("a"), v("A2"));
-        assert_eq!(seq(&t), vec!["a", "b", "env"]);
-        assert_eq!(t.get("a").map(|x| x.value.as_str()), Some("A2"));
+        assert_eq!(val(&t, "a"), Some("A2"));
         assert!(t.get("env").unwrap().is_array());
-    }
+    );
 
-    #[test]
-    fn bucket_growth_no_rehash_loss() {
+    one!(bucket_growth_no_rehash_loss,
         let mut t = VarTable::new();
-        // 桶倍增跨负载因子多次：全键可读、顺序完整。
         let n = 500u32;
         for i in 0..n {
-            t.insert(key_from(format!("k{i}").as_str()), v("x"));
+            t.insert(key_from(&format!("k{i}")), v("x"));
         }
         assert_eq!(t.len(), n as usize);
         for i in 0..n {
             assert!(t.get(&format!("k{i}")).is_some(), "k{i}");
         }
-        let keys: Vec<&str> = t.order_entries().map(|(k, _)| k).collect();
-        let want: Vec<String> = (0..n).map(|i| format!("k{i}")).collect::<Vec<_>>();
-        assert_eq!(keys, want.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-    }
+        assert_eq!(seq(&t), (0..n).map(|i| format!("k{i}")).collect::<Vec<_>>());
+    );
 
     // -- D1 步骤 3：数组元素子表 ------------------------------------------
-
-    /// mark_array 建子表（Array(宿主句柄) 身份）；元素读写经子表；宿
-    /// 主摘除 → 子表随之回收（句柄全灭）；再建 → 新宿主句柄、新子表。
-    #[test]
-    fn array_subtable_lifecycle() {
+    one!(array_subtable_lifecycle,
         let mut t = VarTable::new();
         t.mark_array("a", Some(0));
         let host = t.resolve("a").expect("marked");
         assert!(matches!(host.table, TableId::Global(0)));
         let sub = t.get("a").unwrap().elements().expect("subtable");
-        // 子表身份 = Array(宿主句柄)（同形同值——Eq 含 slot/gen）。
         assert_eq!(sub.owner, TableId::Array(Box::new(host.clone())));
-        // 元素插入走子表自身形状（键 = 下标、插入序向量）。
         {
             let sub = t.get_mut("a").unwrap().elements_mut().unwrap();
             let e1 = sub.insert(key_from("k1"), v("1"));
             let e2 = sub.insert(key_from("k2"), v("2"));
-            assert_eq!(
-                sub.order_entries().map(|(k, _)| k).collect::<Vec<_>>(),
-                vec!["k1", "k2"]
-            );
-            // 删除重建取新位（tclsh 表序语义，与宿主表同机制）。
+            assert_eq!(seq(sub), ["k1", "k2"]);
             assert!(sub.remove("k1").is_some());
             sub.insert(key_from("k1"), v("1b"));
-            assert_eq!(
-                sub.order_entries().map(|(k, _)| k).collect::<Vec<_>>(),
-                vec!["k2", "k1"]
-            );
+            assert_eq!(seq(sub), ["k2", "k1"]);
             assert!(t.get_ref(&e1).is_none());
-            assert_eq!(t.get_ref(&e2).map(|x| x.value.as_str()), Some("2"));
+            assert_eq!(rval(&t, &e2), Some("2"));
         }
-        // 宿主摘除：子表回收，元素句柄全灭。
         assert!(t.remove("a").is_some());
-        // 再建：新代数句柄、空子表。
         t.mark_array("a", Some(0));
         let host2 = t.resolve("a").unwrap();
         assert_ne!(host.gen, host2.gen);
         assert_eq!(t.get("a").unwrap().elements().unwrap().len(), 0);
-    }
+    );
 
-    /// land_value（值落地）不得清掉子表与元素计数；unmark 撤位回收子
-    /// 表。arena Array 臂的句柄读（宿主全局表 → 子表 → 元素）。
-    #[test]
-    fn land_value_preserves_subtable_and_arena_array_arm() {
+    one!(land_value_preserves_subtable_and_arena_array_arm,
         let mut a = VarArena::new();
         a.root_mut().mark_array("a", Some(0));
         let host = a.root().resolve("a").unwrap();
         {
             let sub = a.root_mut().get_mut("a").unwrap().elements_mut().unwrap();
             let er = sub.insert(key_from("k"), v("9"));
-            // arena Array 臂：元素句柄读经宿主。
             assert_eq!(a.get(&er).map(|x| x.value.as_str()), Some("9"));
             let mut er2 = er.clone();
             er2.gen += 1;
-            assert!(a.get(&er2).is_none()); // 代数守卫
+            assert!(a.get(&er2).is_none());
             let mut fr = er;
             fr.table = TableId::Frame(0);
-            assert!(a.get(&fr).is_none()); // 身份守卫
+            assert!(a.get(&fr).is_none());
         }
-        // 值落地（基键空值 → 有值）：子表 + 计数保持。
         let (r, is_new) = a.root_mut().land_value("a".to_string(), Value::empty());
         assert_eq!(r.slot, host.slot);
-        assert!(is_new); // 无值占位上值 = 新建序位
+        assert!(is_new);
         let var = a.root().get("a").unwrap();
         assert_eq!(var.elem_count, 0);
-        assert_eq!(
-            var.elements().unwrap().get("k").unwrap().value.as_str(),
-            "9"
-        );
-        // 撤位：子表回收、计数清零。
+        assert_eq!(var.elements().unwrap().get("k").unwrap().value.as_str(), "9");
         a.root_mut().unmark_array("a");
         let var = a.root().get("a").unwrap();
         assert!(!var.is_array());
         assert!(var.elements.is_none());
         assert_eq!(var.elem_count, 0);
-    }
+    );
 
-    /// 历史入档/压缩：曾插入键各一次（末次出现位）；删除键落档后桶
-    /// 轨迹回落（与共享日志压缩同形）；reset 全清。
-    #[test]
-    fn subtable_history_and_reset() {
+    one!(subtable_history_and_reset,
         let mut t = VarTable::new();
         t.mark_array("a", Some(0));
         for i in 0..100u32 {
             let k = format!("k{i}");
             let sub = t.get_mut("a").unwrap().elements_mut().unwrap();
-            sub.insert(key_from(k.as_str()), v("x"));
+            sub.insert(key_from(&k), v("x"));
             sub.history_push(&k);
         }
         for i in 0..100u32 {
-            let k = format!("k{i}");
             let sub = t.get_mut("a").unwrap().elements_mut().unwrap();
-            sub.remove(&k);
+            sub.remove(&format!("k{i}"));
         }
         {
             let sub = t.get_mut("a").unwrap().elements_mut().unwrap();
             sub.insert(key_from("live"), v("L"));
             sub.history_push("live");
-            // 压缩触发后：删除键落档，只余活键。
-            assert_eq!(sub.history_keys().collect::<Vec<_>>(), vec!["live"]);
-            let seq: Vec<&str> = sub.order_entries().map(|(k, _)| k).collect();
-            assert_eq!(seq, vec!["live"]);
+            assert_eq!(sub.history_keys().collect::<Vec<_>>(), ["live"]);
+            assert_eq!(seq(sub), ["live"]);
         }
-        // reset：子表清空（帧池重置语义——元素句柄全灭）。
         let mut f = VarTable::new_frame(0);
         f.mark_array("a", Some(0));
         let h = f.resolve("a").unwrap();
@@ -2231,13 +1422,9 @@ mod tests {
         assert!(f.get_ref(&er).is_none());
         assert!(f.get_ref(&h).is_none());
         assert!(f.get("a").is_none());
-    }
+    );
 
-    /// key-adopt 真零分配钉形：短键（≤23B 内联）与长键（>23B 堆缓冲）
-    /// 经 `land_element_kv` 入槽后，槽内键与传入 Value 共享同一份箱体
-    /// 分配（same_allocation），`order_slot_entries` 出列同箱零拷贝。
-    #[test]
-    fn key_adopt_reuses_value_allocation_short_and_long() {
+    one!(key_adopt_reuses_value_allocation_short_and_long,
         let mut t = VarTable::new();
         let short_k = Value::from_str("k12345");
         let short_probe = short_k.clone();
@@ -2249,5 +1436,5 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[0].0.same_allocation(&short_probe));
         assert!(entries[1].0.same_allocation(&long_probe));
-    }
+    );
 }

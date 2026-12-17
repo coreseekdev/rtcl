@@ -18,6 +18,7 @@
 
 use crate::error::Result;
 use crate::interp::Interp;
+use crate::types::ref_methods;
 use crate::value::Value;
 
 /// Command function type
@@ -35,12 +36,8 @@ pub enum CommandCategory {
 }
 
 impl core::fmt::Display for CommandCategory {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            CommandCategory::Language => write!(f, "language"),
-            CommandCategory::Standard => write!(f, "standard"),
-            CommandCategory::Extension => write!(f, "extension"),
-        }
+    ref_methods! {
+        fn fmt(s, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { match s { CommandCategory::Language => write!(f, "language"), CommandCategory::Standard => write!(f, "standard"), CommandCategory::Extension => write!(f, "extension") } }
     }
 }
 

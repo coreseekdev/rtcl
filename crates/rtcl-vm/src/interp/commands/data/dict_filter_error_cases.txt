@@ -1,0 +1,3 @@
+dict filter {a b c} key|missing value to go with key
+dict filter {a b c} JUNK|missing value to go with key
+dict filter {a b} JUNK|bad filterType "JUNK": must be key, script, or value

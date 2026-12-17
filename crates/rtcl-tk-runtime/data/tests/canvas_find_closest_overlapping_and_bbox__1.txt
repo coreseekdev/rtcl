@@ -1,0 +1,2 @@
+eq	.k bbox $a	9 9 31 41
+eq	.k bbox all	9 9 91 91

@@ -1,0 +1,3 @@
+# Marks project into Tk tags: an existing style tag is reused, and
+# a new style gets an @rich- tag.
+run	text .p; .p tag configure red -foreground #ff0000

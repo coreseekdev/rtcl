@@ -14,12 +14,12 @@
 //!
 //! 单源原则：所有机制落在这里一处，clock.rs 只保留命令装配/钩子链。
 
-#![allow(dead_code, non_upper_case_globals)]
+#![allow(non_upper_case_globals)]
 
 use super::clock::{
     clock_gregorian_era_year_day, clock_is_greg_leap, clock_jd_from_monthday,
     clock_jd_from_weekday, clock_lookup_last_transition, clock_month_day,
-    clock_weekday_on_or_before, clock_year_week_day, LocaleData, TzRes,
+    clock_weekday_on_or_before, clock_year_week_day, LocaleData, TzRes, TzRows,
 };
 use super::clock::{GREGORIAN_CHANGE_JDN, JDN_POSIX_EPOCH, SECONDS_PER_DAY};
 use crate::error::Error;
@@ -80,22 +80,25 @@ const CLF_VALIDATE_S1: i32 = 1 << 0;
 const CLF_VALIDATE_S2: i32 = 1 << 1;
 pub(crate) const CLF_VALIDATE: i32 = CLF_VALIDATE_S1 | CLF_VALIDATE_S2;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum Meridian {
     Am = 0,
     Pm = 1,
+    #[default]
     Mer24 = 2,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum DstMode {
     On = 0,
     Off = 1,
+    #[default]
     Maybe = 2,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum RelPtr {
+    #[default]
     Seconds,
     Day,
     Month,
@@ -113,6 +116,7 @@ const DAYS_IN_PRIOR_MONTHS: [[i64; 13]; 2] = [
 
 // ── DateInfo（tclDate.h DateInfo 对位）───────────────────────
 
+#[derive(Default)]
 pub(crate) struct DateInfo {
     /// 字节偏移（C 的 dateStart/dateInput/dateEnd——消息列号 = 字节位）。
     pub date_start: usize,
@@ -131,7 +135,6 @@ pub(crate) struct DateInfo {
     pub month_ordinal_incr: i64,
     pub month_ordinal: i64,
     pub day_ordinal: i64,
-    pub space_count: i64,
     pub digit_count: i64,
     pub century: i64,
     /// yydate 的 flags 位（CLF_BCE——与 rtcl 布尔双写）。
@@ -141,33 +144,6 @@ pub(crate) struct DateInfo {
 }
 
 impl DateInfo {
-    pub(crate) fn new() -> Self {
-        DateInfo {
-            date_start: 0,
-            date_input: 0,
-            date_end: 0,
-            date: ClockDateFields::default(),
-            flags: 0,
-            err_flags: 0,
-            meridian: Meridian::Mer24,
-            timezone: 0,
-            dst_mode: DstMode::Maybe,
-            rel_month: 0,
-            rel_day: 0,
-            rel_seconds: 0,
-            rel_pointer: RelPtr::Seconds,
-            month_ordinal_incr: 0,
-            month_ordinal: 0,
-            day_ordinal: 0,
-            space_count: 0,
-            digit_count: 0,
-            century: 0,
-            date_flags: 0,
-            messages: String::new(),
-            separatrix: "",
-        }
-    }
-
     /// yyIncrFlags（tclGetDate.y:82-87）——重复 item 检出即 YYABORT。
     fn incr_flags(&mut self, f: i32) -> Result<(), ()> {
         self.err_flags |= self.flags & f;
@@ -177,6 +153,56 @@ impl DateInfo {
         self.flags |= f;
         Ok(())
     }
+
+    fn flag_rel(&mut self, f: i32) -> Result<(), ()> {
+        self.incr_flags(f)?;
+        self.flags |= CLF_RELCONV;
+        Ok(())
+    }
+
+    fn ensure_digits(&self) -> Result<(), ()> {
+        if self.digit_count == 4 || self.digit_count <= 2 {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+}
+
+fn year_is_leap(y: i64) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+
+fn set_ymd(info: &mut DateInfo, y: i64, m: i64, d: i64) {
+    info.date.year = y;
+    info.date.month = m;
+    info.date.day_of_month = d;
+}
+
+fn set_md(info: &mut DateInfo, m: i64, d: i64) {
+    info.date.month = m;
+    info.date.day_of_month = d;
+}
+
+fn set_hms(info: &mut DateInfo, h: i32, mi: i32, s: i64) {
+    info.date.hour = h;
+    info.date.minutes = mi;
+    info.date.second_of_min = s;
+}
+
+fn set_compact_ymd(info: &mut DateInfo, v: i64) {
+    set_ymd(info, v / 10000, (v % 10000) / 100, v % 100);
+}
+
+fn set_dow(info: &mut DateInfo, ordinal: i64, day_of_week: i64) {
+    info.day_ordinal = ordinal;
+    info.date.day_of_week = day_of_week;
+}
+
+fn negate_rels(info: &mut DateInfo) {
+    info.rel_seconds *= -1;
+    info.rel_month *= -1;
+    info.rel_day *= -1;
 }
 
 /// 解析中止面（YYABORT / YYERROR / 语法错统一为 ParseOutcome）。
@@ -210,721 +236,58 @@ struct TableEnt {
     val: i64,
 }
 
-const MONTH_DAY_TABLE: &[TableEnt] = &[
-    TableEnt {
-        name: "january",
-        typ: 8,
-        val: 1,
-    }, // tMONTH
-    TableEnt {
-        name: "february",
-        typ: 8,
-        val: 2,
-    },
-    TableEnt {
-        name: "march",
-        typ: 8,
-        val: 3,
-    },
-    TableEnt {
-        name: "april",
-        typ: 8,
-        val: 4,
-    },
-    TableEnt {
-        name: "may",
-        typ: 8,
-        val: 5,
-    },
-    TableEnt {
-        name: "june",
-        typ: 8,
-        val: 6,
-    },
-    TableEnt {
-        name: "july",
-        typ: 8,
-        val: 7,
-    },
-    TableEnt {
-        name: "august",
-        typ: 8,
-        val: 8,
-    },
-    TableEnt {
-        name: "september",
-        typ: 8,
-        val: 9,
-    },
-    TableEnt {
-        name: "sept",
-        typ: 8,
-        val: 9,
-    },
-    TableEnt {
-        name: "october",
-        typ: 8,
-        val: 10,
-    },
-    TableEnt {
-        name: "november",
-        typ: 8,
-        val: 11,
-    },
-    TableEnt {
-        name: "december",
-        typ: 8,
-        val: 12,
-    },
-    TableEnt {
-        name: "sunday",
-        typ: 4,
-        val: 7,
-    }, // tDAY
-    TableEnt {
-        name: "monday",
-        typ: 4,
-        val: 1,
-    },
-    TableEnt {
-        name: "tuesday",
-        typ: 4,
-        val: 2,
-    },
-    TableEnt {
-        name: "tues",
-        typ: 4,
-        val: 2,
-    },
-    TableEnt {
-        name: "wednesday",
-        typ: 4,
-        val: 3,
-    },
-    TableEnt {
-        name: "wednes",
-        typ: 4,
-        val: 3,
-    },
-    TableEnt {
-        name: "thursday",
-        typ: 4,
-        val: 4,
-    },
-    TableEnt {
-        name: "thur",
-        typ: 4,
-        val: 4,
-    },
-    TableEnt {
-        name: "thurs",
-        typ: 4,
-        val: 4,
-    },
-    TableEnt {
-        name: "friday",
-        typ: 4,
-        val: 5,
-    },
-    TableEnt {
-        name: "saturday",
-        typ: 4,
-        val: 6,
-    },
-];
+#[derive(Default)]
+struct LexTables {
+    month_day: Vec<TableEnt>,
+    units: Vec<TableEnt>,
+    other: Vec<TableEnt>,
+    timezone: Vec<TableEnt>,
+    military: Vec<TableEnt>,
+}
 
-const UNITS_TABLE: &[TableEnt] = &[
-    TableEnt {
-        name: "year",
-        typ: 9,
-        val: 12,
-    }, // tRMONTH_UNIT
-    TableEnt {
-        name: "month",
-        typ: 9,
-        val: 1,
-    },
-    TableEnt {
-        name: "fortnight",
-        typ: 23,
-        val: 14,
-    }, // tRDAY_UNIT
-    TableEnt {
-        name: "week",
-        typ: 23,
-        val: 7,
-    },
-    TableEnt {
-        name: "day",
-        typ: 23,
-        val: 1,
-    },
-    TableEnt {
-        name: "hour",
-        typ: 12,
-        val: 3600,
-    }, // tRSEC_UNIT
-    TableEnt {
-        name: "minute",
-        typ: 12,
-        val: 60,
-    },
-    TableEnt {
-        name: "min",
-        typ: 12,
-        val: 60,
-    },
-    TableEnt {
-        name: "second",
-        typ: 12,
-        val: 1,
-    },
-    TableEnt {
-        name: "sec",
-        typ: 12,
-        val: 1,
-    },
-];
-
-const OTHER_TABLE: &[TableEnt] = &[
-    TableEnt {
-        name: "tomorrow",
-        typ: 22,
-        val: 1,
-    }, // tDAY_UNIT
-    TableEnt {
-        name: "yesterday",
-        typ: 22,
-        val: -1,
-    },
-    TableEnt {
-        name: "today",
-        typ: 22,
-        val: 0,
-    },
-    TableEnt {
-        name: "now",
-        typ: 11,
-        val: 0,
-    }, // tSEC_UNIT
-    TableEnt {
-        name: "last",
-        typ: 13,
-        val: -1,
-    }, // tUNUMBER
-    TableEnt {
-        name: "this",
-        typ: 11,
-        val: 0,
-    },
-    TableEnt {
-        name: "next",
-        typ: 24,
-        val: 1,
-    }, // tNEXT
-    TableEnt {
-        name: "ago",
-        typ: 3,
-        val: 1,
-    }, // tAGO
-    TableEnt {
-        name: "epoch",
-        typ: 17,
-        val: 0,
-    }, // tEPOCH
-    TableEnt {
-        name: "stardate",
-        typ: 10,
-        val: 0,
-    }, // tSTARDATE
-];
-
-/// TimezoneTable（tclGetDate.y:589-670——值 = 分钟（HOUR(x) = 60*x，
-/// C int 除法 7/2 = 3 等）；正 = 西偏——minEast = -yyTimezone 链；
-/// 含 #if 0 段剔除）。
-const TIMEZONE_TABLE: &[TableEnt] = &[
-    TableEnt {
-        name: "gmt",
-        typ: 14,
-        val: 0,
-    },
-    TableEnt {
-        name: "ut",
-        typ: 14,
-        val: 0,
-    },
-    TableEnt {
-        name: "utc",
-        typ: 14,
-        val: 0,
-    },
-    TableEnt {
-        name: "uct",
-        typ: 14,
-        val: 0,
-    },
-    TableEnt {
-        name: "wet",
-        typ: 14,
-        val: 0,
-    },
-    TableEnt {
-        name: "bst",
-        typ: 5,
-        val: 0,
-    },
-    TableEnt {
-        name: "wat",
-        typ: 14,
-        val: 60,
-    },
-    TableEnt {
-        name: "at",
-        typ: 14,
-        val: 120,
-    },
-    TableEnt {
-        name: "nft",
-        typ: 14,
-        val: 60 * (7 / 2),
-    },
-    TableEnt {
-        name: "nst",
-        typ: 14,
-        val: 60 * (7 / 2),
-    },
-    TableEnt {
-        name: "ndt",
-        typ: 5,
-        val: 60 * (7 / 2),
-    },
-    TableEnt {
-        name: "ast",
-        typ: 14,
-        val: 240,
-    },
-    TableEnt {
-        name: "adt",
-        typ: 5,
-        val: 240,
-    },
-    TableEnt {
-        name: "est",
-        typ: 14,
-        val: 300,
-    },
-    TableEnt {
-        name: "edt",
-        typ: 5,
-        val: 300,
-    },
-    TableEnt {
-        name: "cst",
-        typ: 14,
-        val: 360,
-    },
-    TableEnt {
-        name: "cdt",
-        typ: 5,
-        val: 360,
-    },
-    TableEnt {
-        name: "mst",
-        typ: 14,
-        val: 420,
-    },
-    TableEnt {
-        name: "mdt",
-        typ: 5,
-        val: 420,
-    },
-    TableEnt {
-        name: "pst",
-        typ: 14,
-        val: 480,
-    },
-    TableEnt {
-        name: "pdt",
-        typ: 5,
-        val: 480,
-    },
-    TableEnt {
-        name: "yst",
-        typ: 14,
-        val: 540,
-    },
-    TableEnt {
-        name: "ydt",
-        typ: 5,
-        val: 540,
-    },
-    TableEnt {
-        name: "akst",
-        typ: 14,
-        val: 540,
-    },
-    TableEnt {
-        name: "akdt",
-        typ: 5,
-        val: 540,
-    },
-    TableEnt {
-        name: "hst",
-        typ: 14,
-        val: 600,
-    },
-    TableEnt {
-        name: "hdt",
-        typ: 5,
-        val: 600,
-    },
-    TableEnt {
-        name: "cat",
-        typ: 14,
-        val: 600,
-    },
-    TableEnt {
-        name: "ahst",
-        typ: 14,
-        val: 600,
-    },
-    TableEnt {
-        name: "nt",
-        typ: 14,
-        val: 660,
-    },
-    TableEnt {
-        name: "idlw",
-        typ: 14,
-        val: 720,
-    },
-    TableEnt {
-        name: "cet",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "cest",
-        typ: 5,
-        val: -60,
-    },
-    TableEnt {
-        name: "met",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "mewt",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "mest",
-        typ: 5,
-        val: -60,
-    },
-    TableEnt {
-        name: "swt",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "sst",
-        typ: 5,
-        val: -60,
-    },
-    TableEnt {
-        name: "fwt",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "fst",
-        typ: 5,
-        val: -60,
-    },
-    TableEnt {
-        name: "eet",
-        typ: 14,
-        val: -120,
-    },
-    TableEnt {
-        name: "bt",
-        typ: 14,
-        val: -180,
-    },
-    TableEnt {
-        name: "it",
-        typ: 14,
-        val: -(60 * (11 / 2)),
-    },
-    TableEnt {
-        name: "zp4",
-        typ: 14,
-        val: -240,
-    },
-    TableEnt {
-        name: "zp5",
-        typ: 14,
-        val: -300,
-    },
-    TableEnt {
-        name: "ist",
-        typ: 14,
-        val: -(60 * (11 / 2)),
-    },
-    TableEnt {
-        name: "zp6",
-        typ: 14,
-        val: -360,
-    },
-    TableEnt {
-        name: "wast",
-        typ: 14,
-        val: -420,
-    },
-    TableEnt {
-        name: "wadt",
-        typ: 5,
-        val: -420,
-    },
-    TableEnt {
-        name: "jt",
-        typ: 14,
-        val: -(60 * (15 / 2)),
-    },
-    TableEnt {
-        name: "cct",
-        typ: 14,
-        val: -480,
-    },
-    TableEnt {
-        name: "jst",
-        typ: 14,
-        val: -540,
-    },
-    TableEnt {
-        name: "jdt",
-        typ: 5,
-        val: -540,
-    },
-    TableEnt {
-        name: "kst",
-        typ: 14,
-        val: -540,
-    },
-    TableEnt {
-        name: "kdt",
-        typ: 5,
-        val: -540,
-    },
-    TableEnt {
-        name: "cast",
-        typ: 14,
-        val: -(60 * (19 / 2)),
-    },
-    TableEnt {
-        name: "cadt",
-        typ: 5,
-        val: -(60 * (19 / 2)),
-    },
-    TableEnt {
-        name: "east",
-        typ: 14,
-        val: -600,
-    },
-    TableEnt {
-        name: "eadt",
-        typ: 5,
-        val: -600,
-    },
-    TableEnt {
-        name: "gst",
-        typ: 14,
-        val: -600,
-    },
-    TableEnt {
-        name: "nzt",
-        typ: 14,
-        val: -720,
-    },
-    TableEnt {
-        name: "nzst",
-        typ: 14,
-        val: -720,
-    },
-    TableEnt {
-        name: "nzdt",
-        typ: 5,
-        val: -720,
-    },
-    TableEnt {
-        name: "idle",
-        typ: 14,
-        val: -720,
-    },
-    TableEnt {
-        name: "dst",
-        typ: 18,
-        val: 0,
-    }, // tDST
-];
-
-/// MilitaryTable（tclGetDate.y:676-703——值 = 分钟）。
-const MILITARY_TABLE: &[TableEnt] = &[
-    TableEnt {
-        name: "a",
-        typ: 14,
-        val: -60,
-    },
-    TableEnt {
-        name: "b",
-        typ: 14,
-        val: -120,
-    },
-    TableEnt {
-        name: "c",
-        typ: 14,
-        val: -180,
-    },
-    TableEnt {
-        name: "d",
-        typ: 14,
-        val: -240,
-    },
-    TableEnt {
-        name: "e",
-        typ: 14,
-        val: -300,
-    },
-    TableEnt {
-        name: "f",
-        typ: 14,
-        val: -360,
-    },
-    TableEnt {
-        name: "g",
-        typ: 14,
-        val: -420,
-    },
-    TableEnt {
-        name: "h",
-        typ: 14,
-        val: -480,
-    },
-    TableEnt {
-        name: "i",
-        typ: 14,
-        val: -540,
-    },
-    TableEnt {
-        name: "k",
-        typ: 14,
-        val: -600,
-    },
-    TableEnt {
-        name: "l",
-        typ: 14,
-        val: -660,
-    },
-    TableEnt {
-        name: "m",
-        typ: 14,
-        val: -720,
-    },
-    TableEnt {
-        name: "n",
-        typ: 14,
-        val: 60,
-    },
-    TableEnt {
-        name: "o",
-        typ: 14,
-        val: 120,
-    },
-    TableEnt {
-        name: "p",
-        typ: 14,
-        val: 180,
-    },
-    TableEnt {
-        name: "q",
-        typ: 14,
-        val: 240,
-    },
-    TableEnt {
-        name: "r",
-        typ: 14,
-        val: 300,
-    },
-    TableEnt {
-        name: "s",
-        typ: 14,
-        val: 360,
-    },
-    TableEnt {
-        name: "t",
-        typ: 14,
-        val: 420,
-    },
-    TableEnt {
-        name: "u",
-        typ: 14,
-        val: 480,
-    },
-    TableEnt {
-        name: "v",
-        typ: 14,
-        val: 540,
-    },
-    TableEnt {
-        name: "w",
-        typ: 14,
-        val: 600,
-    },
-    TableEnt {
-        name: "x",
-        typ: 14,
-        val: 660,
-    },
-    TableEnt {
-        name: "y",
-        typ: 14,
-        val: 720,
-    },
-    TableEnt {
-        name: "z",
-        typ: 14,
-        val: 0,
-    },
-];
+fn lex_tables() -> &'static LexTables {
+    static TABLES: std::sync::OnceLock<LexTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut t = LexTables::default();
+        for line in include_str!("../../../data/clock_date_tables.txt").lines() {
+            let mut it = line.split_whitespace();
+            let (Some(kind), Some(name), Some(typ), Some(val)) =
+                (it.next(), it.next(), it.next(), it.next())
+            else {
+                continue;
+            };
+            let ent = TableEnt {
+                name,
+                typ: typ.parse().unwrap_or(0),
+                val: val.parse().unwrap_or(0),
+            };
+            match kind {
+                "month_day" => t.month_day.push(ent),
+                "units" => t.units.push(ent),
+                "other" => t.other.push(ent),
+                "timezone" => t.timezone.push(ent),
+                "military" => t.military.push(ent),
+                _ => {}
+            }
+        }
+        t
+    })
+}
 
 // ── token 编号（yytname 0..32；字符 token 26..32）────────────
 
 const T_EOF: i32 = 0;
 const T_INVALID: i32 = 2;
-const T_AG0: i32 = 3;
-const T_DAY: i32 = 4;
 const T_DAYZONE: i32 = 5;
 const T_ID: i32 = 6;
 const T_MERIDIAN: i32 = 7;
-const T_MONTH: i32 = 8;
-const T_RMONTH_UNIT: i32 = 9;
-const T_STARDATE: i32 = 10;
-const T_SEC_UNIT: i32 = 11;
-const T_RSEC_UNIT: i32 = 12;
 const T_UNUMBER: i32 = 13;
 const T_ZONE: i32 = 14;
 const T_ZONEWO4: i32 = 15;
 const T_ZONEWO2: i32 = 16;
-const T_EPOCH: i32 = 17;
-const T_DST: i32 = 18;
 const T_ISOBAS8: i32 = 19;
 const T_ISOBAS6: i32 = 20;
 const T_ISOBASL: i32 = 21;
-const T_DAY_UNIT: i32 = 22;
-const T_RDAY_UNIT: i32 = 23;
-const T_NEXT: i32 = 24;
 const T_SP: i32 = 25;
 const T_COLON: i32 = 26;
 const T_COMMA: i32 = 27;
@@ -962,74 +325,30 @@ fn is_space_c(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// Clock_str2wideInt 直译（19 位域 + 正负边界——%s/-base 的
-/// i64::MIN 面走负号路径）。
-fn str_to_wide(p: &[u8], sign: i32) -> Option<i64> {
-    if p.len() > 19 {
+fn parse_dec(p: &[u8], sign: i32, max_digits: usize, min: i64, max: i64) -> Option<i64> {
+    if p.len() > max_digits {
         return None;
     }
-    let mut val: i64 = 0;
-    if p.len() <= 18 || p[0] <= b'8' {
-        for &c in p {
-            val = val * 10 + (c - b'0') as i64;
-        }
-        return Some(if sign >= 0 { val } else { -val });
+    if p.is_empty() {
+        return Some(0);
     }
-    let last = (p[p.len() - 1] - b'0') as i64;
-    let body = &p[..p.len() - 1];
-    for &c in body {
-        val = val * 10 + (c - b'0') as i64;
-    }
-    const WIDE_MAX: i64 = i64::MAX;
-    const WIDE_MIN: i64 = i64::MIN;
-    if sign >= 0 {
-        if val > WIDE_MAX / 10 || (val == WIDE_MAX / 10 && last > WIDE_MAX % 10) {
-            return None;
-        }
-        Some(val * 10 + last)
+    let mag: u64 = std::str::from_utf8(p).ok()?.parse().ok()?;
+    let signed: i128 = if sign >= 0 {
+        mag as i128
     } else {
-        let nval = -val;
-        if nval < WIDE_MIN / 10 || (nval == WIDE_MIN / 10 && last > -(WIDE_MIN % 10)) {
-            return None;
-        }
-        Some(nval * 10 - last)
-    }
+        -(mag as i128)
+    };
+    ((signed >= min as i128) && (signed <= max as i128)).then_some(signed as i64)
+}
+
+/// Clock_str2wideInt 直译（19 位域 + 正负边界）。
+fn str_to_wide(p: &[u8], sign: i32) -> Option<i64> {
+    parse_dec(p, sign, 19, i64::MIN, i64::MAX)
 }
 
 /// Clock_str2int（int 域 + 边界）。
 fn str_to_int(p: &[u8], sign: i32) -> Option<i32> {
-    if p.len() > 10 {
-        return None;
-    }
-    let mut val: i32 = 0;
-    if p.len() <= 9 || p[0] <= b'1' {
-        for &c in p {
-            val = val.wrapping_mul(10).wrapping_add((c - b'0') as i32);
-        }
-        return Some(if sign >= 0 { val } else { -val });
-    }
-    let last = (p[p.len() - 1] - b'0') as i32;
-    let body = &p[..p.len() - 1];
-    for &c in body {
-        val = val.wrapping_mul(10).wrapping_add((c - b'0') as i32);
-    }
-    const INT_MAX: i32 = i32::MAX;
-    const INT_MIN: i32 = i32::MIN;
-    if sign >= 0 {
-        if val > INT_MAX / 10 || (val == INT_MAX / 10 && last > INT_MAX % 10) {
-            return None;
-        }
-        Some(val * 10 + last)
-    } else {
-        let nval = -val;
-        let rem = INT_MIN % 10;
-        if nval < INT_MIN / 10
-            || (nval == INT_MIN / 10 && (rem < 0 && last > -rem || rem >= 0 && last > 10 - rem))
-        {
-            return None;
-        }
-        Some(nval * 10 - last)
-    }
+    parse_dec(p, sign, 10, i32::MIN as i64, i32::MAX as i64).map(|v| v as i32)
 }
 
 // ── lexer（tclGetDate.y TclDatelex 直译）─────────────────────
@@ -1045,79 +364,68 @@ struct LexOut {
 /// buff（词缓冲）——C 的 20 字节截断面。
 const WORD_BUFF_MAX: usize = 19;
 
+fn lookup_exact(rows: &[TableEnt], name: &[u8]) -> Option<(i32, i64)> {
+    rows.iter()
+        .find(|tp| tp.name.as_bytes() == name)
+        .map(|tp| (tp.typ, tp.val))
+}
+
 fn lookup_word(word: &str) -> (i32, i64) {
+    let tables = lex_tables();
     let lower = word.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    let mut bp = lower.into_bytes();
     // am/pm（先于缩写处理——LookupWord :779-786）。
-    if bytes == b"am" || bytes == b"a.m." {
+    if bp == b"am" || bp == b"a.m." {
         return (T_MERIDIAN, Meridian::Am as i64);
     }
-    if bytes == b"pm" || bytes == b"p.m." {
+    if bp == b"pm" || bp == b"p.m." {
         return (T_MERIDIAN, Meridian::Pm as i64);
     }
-    let mut buff = lower.clone();
-    let mut abbrev = false;
-    if buff.len() == 3 {
-        abbrev = true;
-    } else if buff.len() == 4 && buff.as_bytes()[3] == b'.' {
-        abbrev = true;
-        buff.truncate(3);
-    }
-    let mut bp = buff.as_bytes().to_vec();
-    if abbrev {
-        for tp in MONTH_DAY_TABLE {
-            let nb = tp.name.as_bytes();
-            if nb.len() >= 3 && &bp[0..3] == &nb[0..3] {
-                return (tp.typ, tp.val);
-            }
-        }
+    let abbrev = if bp.len() == 3 {
+        true
+    } else if bp.len() == 4 && bp[3] == b'.' {
+        bp.truncate(3);
+        true
     } else {
-        for tp in MONTH_DAY_TABLE {
-            if bp == tp.name.as_bytes() {
+        false
+    };
+    if abbrev {
+        for tp in &tables.month_day {
+            let nb = tp.name.as_bytes();
+            if nb.len() >= 3 && bp[..3] == nb[..3] {
                 return (tp.typ, tp.val);
             }
         }
+    } else if let Some(r) = lookup_exact(&tables.month_day, &bp) {
+        return r;
     }
-    for tp in TIMEZONE_TABLE {
-        if bp == tp.name.as_bytes() {
-            return (tp.typ, tp.val);
-        }
-    }
-    for tp in UNITS_TABLE {
-        if bp == tp.name.as_bytes() {
-            return (tp.typ, tp.val);
-        }
+    if let Some(r) =
+        lookup_exact(&tables.timezone, &bp).or_else(|| lookup_exact(&tables.units, &bp))
+    {
+        return r;
     }
     // 剥复数 s 再试单位表（剥形**沿用**——"this" → "thi" 落 OtherTable
     // 不中 → tID，oracle 同形）。
-    if bp.len() > 1 && bp[bp.len() - 1] == b's' {
-        bp.truncate(bp.len() - 1);
-        for tp in UNITS_TABLE {
-            if bp == tp.name.as_bytes() {
-                return (tp.typ, tp.val);
-            }
+    if bp.len() > 1 && bp.last() == Some(&b's') {
+        bp.pop();
+        if let Some(r) = lookup_exact(&tables.units, &bp) {
+            return r;
         }
     }
-    for tp in OTHER_TABLE {
-        if bp == tp.name.as_bytes() {
-            return (tp.typ, tp.val);
-        }
+    if let Some(r) = lookup_exact(&tables.other, &bp) {
+        return r;
     }
     // 军事时区（单字母字母表——剥形后长度 1 亦可）。
     if bp.len() == 1 && bp[0] < 0x80 && is_alpha(bp[0]) {
-        for tp in MILITARY_TABLE {
-            if bp == tp.name.as_bytes() {
-                return (tp.typ, tp.val);
-            }
+        if let Some(r) = lookup_exact(&tables.military, &bp) {
+            return r;
         }
     }
     // 剥句点再试时区表。
     let stripped: Vec<u8> = bp.iter().copied().filter(|&c| c != b'.').collect();
     if stripped.len() != bp.len() {
-        for tp in TIMEZONE_TABLE {
-            if stripped == tp.name.as_bytes() {
-                return (tp.typ, tp.val);
-            }
+        if let Some(r) = lookup_exact(&tables.timezone, &stripped) {
+            return r;
         }
     }
     (T_ID, 0)
@@ -1165,47 +473,34 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
             let dc = p - cur;
             info.digit_count = dc as i64;
             if dc == 14 || dc == 12 {
-                match str_to_wide(&input[cur..cur + 8], 1) {
-                    Some(v) => {
-                        info.digit_count = 8;
-                        cur += 8;
-                        out_num = v;
-                        out_tok = T_ISOBASL;
-                        last_col_set = Some((cur - start_pos - 1) as i64);
-                        break 'outer;
-                    }
-                    None => {
-                        out_tok = T_ID;
-                        break 'outer;
-                    }
-                }
-            }
-            match str_to_wide(&input[cur..p], 1) {
-                Some(v) => {
-                    cur = p;
-                    out_num = v;
-                    if dc == 8 {
-                        out_tok = T_ISOBAS8;
-                        last_col_set = Some((cur - start_pos - 1) as i64);
-                        break 'outer;
-                    }
-                    if dc == 6 {
-                        out_tok = T_ISOBAS6;
-                        last_col_set = Some((cur - start_pos - 1) as i64);
-                        break 'outer;
-                    }
-                    while is_space_c(at(cur)) {
-                        cur += 1;
-                    }
-                    out_tok = T_UNUMBER;
-                    last_col_set = Some((p - start_pos - 1) as i64);
-                    break 'outer;
-                }
-                None => {
+                let Some(v) = str_to_wide(&input[cur..cur + 8], 1) else {
                     out_tok = T_ID;
                     break 'outer;
-                }
+                };
+                info.digit_count = 8;
+                cur += 8;
+                out_num = v;
+                out_tok = T_ISOBASL;
+                last_col_set = Some((cur - start_pos - 1) as i64);
+                break 'outer;
             }
+            let Some(v) = str_to_wide(&input[cur..p], 1) else {
+                out_tok = T_ID;
+                break 'outer;
+            };
+            cur = p;
+            out_num = v;
+            if dc == 8 || dc == 6 {
+                out_tok = if dc == 8 { T_ISOBAS8 } else { T_ISOBAS6 };
+                last_col_set = Some((cur - start_pos - 1) as i64);
+                break 'outer;
+            }
+            while is_space_c(at(cur)) {
+                cur += 1;
+            }
+            out_tok = T_UNUMBER;
+            last_col_set = Some((p - start_pos - 1) as i64);
+            break 'outer;
         }
         if (c & 0x80) == 0 && is_alpha(c) {
             let tok_start = cur;
@@ -1240,15 +535,11 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
                 }
                 let sign_here = (c0 == b'+' || c0 == b'-') && is_digit(at(cur + 1));
                 if sign_here {
-                    let d2 = is_digit(at(cur + 2));
-                    let d3 = is_digit(at(cur + 3));
-                    if !d2 || !d3 {
+                    if !is_digit(at(cur + 2)) || !is_digit(at(cur + 3)) {
                         out_tok = T_ZONEWO2;
                         break 'outer;
                     }
-                    let d4 = is_digit(at(cur + 4));
-                    let d5 = is_digit(at(cur + 5));
-                    if d4 && !d5 {
+                    if is_digit(at(cur + 4)) && !is_digit(at(cur + 5)) {
                         out_tok = T_ZONEWO4;
                         break 'outer;
                     }
@@ -1306,61 +597,43 @@ fn date_lex(info: &mut DateInfo, input: &[u8]) -> LexOut {
 }
 // bison 生成表（tclDate.c 逐值照抄——bison 3.x, YYLAST = 105,
 // YYNSTATES = 107, YYNTOKENS = 33, YYNRULES = 76）。
-static YYPACT: [i16; 107] = [
-    -35, 53, -35, -24, -35, 2, 36, -35, -3, 6, -14, -14, -35, -2, 10, 28, -35, 31, -35, -35, -35,
-    25, -35, -35, -35, -35, -35, -35, -35, -13, -35, -35, -35, 49, 17, -35, 22, -35, 35, -35, -24,
-    -35, -35, -35, 57, -35, -35, 67, 77, 71, 78, -35, 36, 36, -35, -35, -35, -35, -35, -35, 54,
-    -35, -35, 22, -35, -35, -35, -35, 58, -35, 4, 63, 22, -35, -35, 79, 80, -35, 68, 61, 69, 66,
-    -35, -35, -35, -35, 70, -35, -35, -35, -35, -35, 94, 22, -35, -35, -35, 86, 87, 88, 89, -35,
-    -35, -35, -35, -35, -35,
-];
-static YYDEFACT: [i16; 107] = [
-    2, 0, 1, 27, 20, 0, 0, 69, 74, 19, 0, 0, 41, 47, 48, 0, 70, 0, 64, 65, 3, 75, 4, 5, 10, 8, 49,
-    6, 7, 36, 11, 12, 9, 57, 0, 63, 0, 13, 25, 28, 38, 71, 73, 72, 0, 29, 16, 40, 0, 0, 0, 18, 0,
-    0, 54, 53, 32, 43, 68, 66, 71, 67, 61, 0, 76, 17, 46, 45, 0, 56, 23, 0, 0, 60, 26, 0, 0, 42,
-    15, 0, 0, 34, 21, 22, 44, 62, 0, 50, 51, 52, 31, 24, 71, 0, 59, 39, 55, 0, 0, 0, 0, 30, 58, 14,
-    37, 33, 35,
-];
-static yypgoto: [i16; 26] = [
-    -35, -35, -35, 37, -35, -35, -35, -35, 64, -35, -35, -35, -35, -35, -35, -35, -35, -35, -35,
-    -35, 76, -34, -35, -6, -35, -35,
-];
-static yydefgoto: [i16; 26] = [
-    0, 1, 20, 21, 22, 23, 24, 91, 39, 25, 26, 27, 28, 68, 29, 89, 30, 31, 32, 33, 34, 62, 35, 36,
-    37, 65,
-];
-static yytable: [i16; 106] = [
-    44, 45, 73, 38, 46, 47, -71, -73, 90, -71, -73, 63, 66, -71, 18, 40, -71, 67, 19, -72, -71,
-    -73, -72, 48, 51, 49, 50, -71, 72, 85, 70, 58, 64, -72, 59, 56, 42, 43, 94, 57, 58, 54, 71, 59,
-    60, 61, 82, 83, 55, 41, 42, 43, 69, 2, 61, 42, 43, 3, 4, 102, 74, 5, 84, 6, 7, 93, 8, 9, 10,
-    11, 12, 86, 13, 14, 15, 16, 92, 17, 87, 79, 77, 18, 42, 43, 80, 19, 52, 53, 76, 98, 78, 81, 95,
-    96, 97, 100, 48, 99, 101, 103, 104, 105, 106, 0, 75, 88,
-];
-static yycheck: [i16; 106] = [
-    6, 4, 36, 27, 7, 8, 9, 9, 4, 12, 12, 17, 25, 9, 28, 13, 12, 30, 32, 9, 23, 23, 12, 26, 18, 28,
-    29, 23, 34, 63, 13, 9, 7, 23, 12, 4, 19, 20, 72, 8, 9, 13, 25, 12, 13, 23, 52, 53, 20, 13, 19,
-    20, 3, 0, 23, 19, 20, 4, 5, 93, 25, 8, 8, 10, 11, 71, 13, 14, 15, 16, 17, 13, 19, 20, 21, 22,
-    13, 24, 20, 8, 13, 28, 19, 20, 13, 32, 10, 11, 31, 28, 13, 13, 13, 13, 26, 29, 26, 28, 4, 13,
-    13, 13, 13, -1, 40, 68,
-];
-static YYSTOS: [i16; 107] = [
-    0, 34, 0, 4, 5, 8, 10, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 28, 32, 35, 36, 37, 38, 39,
-    42, 43, 44, 45, 47, 49, 50, 51, 52, 53, 55, 56, 57, 27, 41, 13, 13, 19, 20, 56, 4, 7, 8, 26,
-    28, 29, 18, 53, 53, 13, 20, 4, 8, 9, 12, 13, 23, 54, 56, 7, 58, 25, 30, 46, 3, 13, 25, 56, 54,
-    25, 41, 31, 13, 13, 8, 13, 13, 56, 56, 8, 54, 13, 20, 36, 48, 4, 40, 13, 56, 54, 13, 13, 26,
-    28, 28, 29, 4, 54, 13, 13, 13, 13,
-];
-static yyr1: [i16; 77] = [
-    0, 33, 34, 34, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 36, 36, 37, 37, 38, 38, 38, 38, 38, 40,
-    39, 41, 41, 42, 42, 42, 42, 42, 42, 43, 44, 44, 44, 44, 44, 44, 44, 44, 44, 45, 45, 46, 46, 47,
-    47, 47, 48, 48, 49, 49, 49, 50, 51, 51, 52, 52, 52, 52, 52, 52, 53, 53, 54, 54, 54, 55, 55, 56,
-    56, 56, 57, 58, 58,
-];
-static YYR2: [i16; 77] = [
-    0, 2, 0, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 3, 2, 2, 2, 1, 1, 3, 3, 0, 3, 1, 2, 1, 2, 2, 4, 3,
-    2, 5, 3, 5, 1, 5, 2, 4, 2, 1, 3, 2, 3, 1, 1, 1, 1, 1, 1, 1, 3, 2, 2, 4, 2, 1, 4, 3, 2, 2, 3, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1,
-];
+#[derive(Default)]
+struct YyTables {
+    yypact: Vec<i16>,
+    yydefact: Vec<i16>,
+    yypgoto: Vec<i16>,
+    yydefgoto: Vec<i16>,
+    yytable: Vec<i16>,
+    yycheck: Vec<i16>,
+    yyr1: Vec<i16>,
+    yyr2: Vec<i16>,
+}
+
+fn yy_tables() -> &'static YyTables {
+    static TABLES: std::sync::OnceLock<YyTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut t = YyTables::default();
+        for line in include_str!("../../../data/clock_date_yy.txt").lines() {
+            let mut it = line.split_whitespace();
+            let Some(key) = it.next() else {
+                continue;
+            };
+            let vals: Vec<i16> = it.map(|v| v.parse().unwrap_or(0)).collect();
+            match key {
+                "YYPACT" => t.yypact = vals,
+                "YYDEFACT" => t.yydefact = vals,
+                "yypgoto" => t.yypgoto = vals,
+                "yydefgoto" => t.yydefgoto = vals,
+                "yytable" => t.yytable = vals,
+                "yycheck" => t.yycheck = vals,
+                "yyr1" => t.yyr1 = vals,
+                "YYR2" => t.yyr2 = vals,
+                _ => {}
+            }
+        }
+        t
+    })
+}
 
 // ── LALR 解析器（yyparse 直译——无 error 产生式：语法错 = 一次性
 //    yyerror + 全栈弹出 ABORT；YYERROR/YYABORT 静默中止）────────
@@ -1374,6 +647,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
     let mut stack: Vec<i32> = vec![0];
     let mut vstack: Vec<i64> = vec![0];
     let mut lookahead: Option<LexOut> = None;
+    let tab = yy_tables();
 
     macro_rules! enter_state {
         ($st:expr, $val:expr) => {{
@@ -1386,15 +660,15 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
     }
     macro_rules! reduce {
         ($rule:expr) => {{
-            match do_reduce(info, &mut stack, &mut vstack, $rule as usize) {
+            match do_reduce(info, &mut stack, &mut vstack, $rule as usize, tab) {
                 Ok(v) => {
-                    let lhs = (yyr1[$rule as usize] as i32) - YYNTOKENS;
+                    let lhs = (tab.yyr1[$rule as usize] as i32) - YYNTOKENS;
                     let top = *stack.last().unwrap();
-                    let i = yypgoto[lhs as usize] as i32 + top;
-                    let goto = if i >= 0 && i <= YY_LAST && yycheck[i as usize] as i32 == top {
-                        yytable[i as usize] as i32
+                    let i = tab.yypgoto[lhs as usize] as i32 + top;
+                    let goto = if i >= 0 && i <= YY_LAST && tab.yycheck[i as usize] as i32 == top {
+                        tab.yytable[i as usize] as i32
                     } else {
-                        yydefgoto[lhs as usize] as i32
+                        tab.yydefgoto[lhs as usize] as i32
                     };
                     enter_state!(goto, v);
                 }
@@ -1405,7 +679,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
 
     loop {
         let state = *stack.last().unwrap() as usize;
-        let mut yyn = YYPACT[state] as i32;
+        let mut yyn = tab.yypact[state] as i32;
         if yyn != -35 {
             if lookahead.is_none() {
                 lookahead = Some(date_lex(info, input));
@@ -1413,8 +687,8 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
             let tok = lookahead.as_ref().unwrap().tok;
             let tok = if tok <= T_EOF { T_EOF } else { tok };
             yyn += tok;
-            if yyn >= 0 && yyn <= YY_LAST && yycheck[yyn as usize] as i32 == tok {
-                let act = yytable[yyn as usize] as i32;
+            if yyn >= 0 && yyn <= YY_LAST && tab.yycheck[yyn as usize] as i32 == tok {
+                let act = tab.yytable[yyn as usize] as i32;
                 if act > 0 {
                     let l = lookahead.take().unwrap();
                     enter_state!(act, l.num);
@@ -1424,7 +698,7 @@ fn yyparse(info: &mut DateInfo, input: &[u8]) -> ParseOutcome {
                 continue;
             }
         }
-        let r = YYDEFACT[state] as usize;
+        let r = tab.yydefact[state] as usize;
         if r == 0 {
             let l = lookahead.as_ref().unwrap();
             date_error(info, l.first_col, l.last_col);
@@ -1440,8 +714,9 @@ fn do_reduce(
     stack: &mut Vec<i32>,
     vstack: &mut Vec<i64>,
     rule: usize,
+    tab: &YyTables,
 ) -> Result<i64, ()> {
-    let len = YYR2[rule] as usize;
+    let len = tab.yyr2[rule] as usize;
     let n = vstack.len();
     let sv = |k: usize| -> i64 {
         debug_assert!(len == 0 || (k >= 1 && k <= len), "rule {} ${}", rule, k);
@@ -1450,56 +725,25 @@ fn do_reduce(
     let mut yyval: i64 = if len > 0 { vstack[n - len] } else { 0 };
     match rule {
         1 | 2 | 3 | 13 | 25 | 26 | 36 | 45 | 46 | 49 | 51 | 52 | 57 | 71 | 72 | 73 => {}
-        4 => {
-            info.incr_flags(CLF_TIME)?;
-        }
-        5 => {
-            info.incr_flags(CLF_ZONE)?;
-        }
-        6 => {
-            info.incr_flags(CLF_HAVEDATE)?;
-        }
-        7 => {
-            info.incr_flags(CLF_ORDINALMONTH)?;
-            info.flags |= CLF_RELCONV;
-        }
-        8 => {
-            info.incr_flags(CLF_DAYOFWEEK)?;
-            info.flags |= CLF_RELCONV;
-        }
-        9 => {
-            info.flags |= CLF_RELCONV;
-        }
-        10 => {
-            info.incr_flags(CLF_ZONE)?;
-        }
-        11 => {
-            info.incr_flags(CLF_TIME | CLF_HAVEDATE)?;
-        }
+        4 => info.incr_flags(CLF_TIME)?,
+        5 | 10 => info.incr_flags(CLF_ZONE)?,
+        6 => info.incr_flags(CLF_HAVEDATE)?,
+        7 => info.flag_rel(CLF_ORDINALMONTH)?,
+        8 => info.flag_rel(CLF_DAYOFWEEK)?,
+        9 => info.flags |= CLF_RELCONV,
+        11 => info.incr_flags(CLF_TIME | CLF_HAVEDATE)?,
         12 => {
             info.incr_flags(CLF_TIME | CLF_HAVEDATE)?;
             info.flags |= CLF_TREK;
         }
-        14 => {
-            info.date.hour = sv(1) as i32;
-            info.date.minutes = sv(3) as i32;
-            info.date.second_of_min = sv(5);
-        }
-        15 => {
-            info.date.hour = sv(1) as i32;
-            info.date.minutes = sv(3) as i32;
-            info.date.second_of_min = 0;
-        }
+        14 => set_hms(info, sv(1) as i32, sv(3) as i32, sv(5)),
+        15 => set_hms(info, sv(1) as i32, sv(3) as i32, 0),
         16 => {
-            info.date.hour = sv(1) as i32;
-            info.date.minutes = 0;
-            info.date.second_of_min = 0;
+            set_hms(info, sv(1) as i32, 0, 0);
             info.meridian = mer_from(sv(2));
         }
-        17 => {
-            info.meridian = mer_from(sv(2));
-        }
-        18 => {
+        17 => info.meridian = mer_from(sv(2)),
+        18 | 20 => {
             info.timezone = sv(1);
             info.dst_mode = DstMode::On;
         }
@@ -1507,102 +751,50 @@ fn do_reduce(
             info.timezone = sv(1);
             info.dst_mode = DstMode::Off;
         }
-        20 => {
-            info.timezone = sv(1);
-            info.dst_mode = DstMode::On;
-        }
-        21 => {
+        21 | 22 => {
             let s = sv(2) as i32;
             let n3 = sv(3) as i32;
-            let v = n3 % 100 + (n3 / 100) * 60;
-            info.timezone = (sv(1) as i32).wrapping_sub(s.wrapping_mul(v)) as i64;
-            info.dst_mode = DstMode::Off;
-        }
-        22 => {
-            let s = sv(2) as i32;
-            let n3 = sv(3) as i32;
-            let v = n3.wrapping_mul(60);
-            info.timezone = (sv(1) as i32).wrapping_sub(s.wrapping_mul(v)) as i64;
-            info.dst_mode = DstMode::Off;
-        }
-        23 => {
-            if !(info.digit_count == 4 || info.digit_count <= 2) {
-                return Err(());
-            }
-        }
-        24 => {
-            if info.digit_count == 4 {
-                let v = sv(2) as i32;
-                let off = v % 100 + (v / 100) * 60;
-                info.timezone = -(sv(1) as i32).wrapping_mul(off) as i64;
+            let v = if rule == 21 {
+                n3 % 100 + (n3 / 100) * 60
             } else {
-                let v = sv(2) as i32;
-                info.timezone = -(sv(1) as i32).wrapping_mul(v.wrapping_mul(60)) as i64;
-            }
+                n3.wrapping_mul(60)
+            };
+            info.timezone = (sv(1) as i32).wrapping_sub(s.wrapping_mul(v)) as i64;
             info.dst_mode = DstMode::Off;
         }
-        27 | 28 => {
-            info.day_ordinal = 1;
-            info.date.day_of_week = sv(1);
+        23 => info.ensure_digits()?,
+        24 => {
+            let v = sv(2) as i32;
+            let off = if info.digit_count == 4 {
+                v % 100 + (v / 100) * 60
+            } else {
+                v.wrapping_mul(60)
+            };
+            info.timezone = -(sv(1) as i32).wrapping_mul(off) as i64;
+            info.dst_mode = DstMode::Off;
         }
-        29 => {
-            info.day_ordinal = sv(1);
-            info.date.day_of_week = sv(2);
-        }
-        30 => {
-            info.day_ordinal = (sv(1) as i32).wrapping_mul(sv(3) as i32) as i64;
-            info.date.day_of_week = sv(4);
-        }
-        31 => {
-            info.day_ordinal = (sv(1) as i32).wrapping_mul(sv(2) as i32) as i64;
-            info.date.day_of_week = sv(3);
-        }
-        32 => {
-            info.day_ordinal = 2;
-            info.date.day_of_week = sv(2);
-        }
-        33 => {
-            info.date.month = sv(3);
-            info.date.day_of_month = sv(5);
-            info.date.year = sv(1);
-        }
-        34 => {
-            info.date.month = sv(1);
-            info.date.day_of_month = sv(3);
-        }
-        35 => {
-            info.date.month = sv(1);
-            info.date.day_of_month = sv(3);
-            info.date.year = sv(5);
-        }
-        37 => {
-            info.date.day_of_month = sv(1);
-            info.date.month = sv(3);
-            info.date.year = sv(5);
-        }
-        38 => {
-            info.date.month = sv(1);
-            info.date.day_of_month = sv(2);
-        }
-        39 => {
-            info.date.month = sv(1);
-            info.date.day_of_month = sv(2);
-            info.date.year = sv(4);
-        }
-        40 => {
-            info.date.month = sv(2);
-            info.date.day_of_month = sv(1);
-        }
-        41 => {
-            info.date.month = 1;
-            info.date.day_of_month = 1;
-            info.date.year = 1970;
-        }
-        42 => {
-            info.date.month = sv(2);
-            info.date.day_of_month = sv(1);
-            info.date.year = sv(3);
-        }
+        27 | 28 => set_dow(info, 1, sv(1)),
+        29 => set_dow(info, sv(1), sv(2)),
+        30 => set_dow(
+            info,
+            (sv(1) as i32).wrapping_mul(sv(3) as i32) as i64,
+            sv(4),
+        ),
+        31 => set_dow(
+            info,
+            (sv(1) as i32).wrapping_mul(sv(2) as i32) as i64,
+            sv(3),
+        ),
+        32 => set_dow(info, 2, sv(2)),
+        33 => set_ymd(info, sv(1), sv(3), sv(5)),
+        34 => set_md(info, sv(1), sv(3)),
+        35 => set_ymd(info, sv(5), sv(1), sv(3)),
+        37 => set_ymd(info, sv(5), sv(3), sv(1)),
+        38 => set_md(info, sv(1), sv(2)),
+        39 => set_ymd(info, sv(4), sv(1), sv(2)),
+        40 => set_md(info, sv(2), sv(1)),
+        41 => set_ymd(info, 1970, 1, 1),
+        42 => set_ymd(info, sv(3), sv(2), sv(1)),
         43 => {
             info.month_ordinal_incr = 1;
             info.month_ordinal = sv(2);
@@ -1611,95 +803,52 @@ fn do_reduce(
             info.month_ordinal_incr = sv(2);
             info.month_ordinal = sv(3);
         }
-        47 => {
-            let v = sv(1);
-            info.date.year = v / 10000;
-            info.date.month = (v % 10000) / 100;
-            info.date.day_of_month = v % 100;
-        }
-        48 => {
-            let v = sv(1);
-            info.date.year = v / 10000;
-            info.date.month = (v % 10000) / 100;
-            info.date.day_of_month = v % 100;
-        }
+        47 | 48 => set_compact_ymd(info, sv(1)),
         50 => {
             let v = sv(1);
-            info.date.hour = (v / 10000) as i32;
-            info.date.minutes = ((v % 10000) / 100) as i32;
-            info.date.second_of_min = v % 100;
+            set_hms(
+                info,
+                (v / 10000) as i32,
+                ((v % 10000) / 100) as i32,
+                v % 100,
+            );
         }
         53 => {
-            let d = sv(1);
-            info.date.year = d / 10000;
-            info.date.month = (d % 10000) / 100;
-            info.date.day_of_month = d % 100;
+            set_compact_ymd(info, sv(1));
             let t = sv(2);
-            info.date.hour = (t / 10000) as i32;
-            info.date.minutes = ((t % 10000) / 100) as i32;
-            info.date.second_of_min = t % 100;
+            set_hms(
+                info,
+                (t / 10000) as i32,
+                ((t % 10000) / 100) as i32,
+                t % 100,
+            );
         }
         54 => {
             if info.digit_count != 4 {
                 return Err(());
             }
-            let d = sv(1);
-            info.date.year = d / 10000;
-            info.date.month = (d % 10000) / 100;
-            info.date.day_of_month = d % 100;
+            set_compact_ymd(info, sv(1));
             let t = sv(2);
-            info.date.hour = (t / 100) as i32;
-            info.date.minutes = (t % 100) as i32;
-            info.date.second_of_min = 0;
+            set_hms(info, (t / 100) as i32, (t % 100) as i32, 0);
         }
         55 => {
             let n = sv(2);
-            info.date.year = n / 1000 + 2323 - 377;
-            info.date.day_of_month = 1;
-            info.date.month = 1;
-            let leap = if (info.date.year % 4 == 0)
-                && (info.date.year % 100 != 0 || info.date.year % 400 == 0)
-            {
-                1
-            } else {
-                0
-            };
+            set_ymd(info, n / 1000 + 2323 - 377, 1, 1);
+            let leap = year_is_leap(info.date.year) as i64;
             info.rel_day += ((n % 1000) * (365 + leap)) / 1000;
             info.rel_seconds += sv(4) * (144 * 60);
             info.flags |= CLF_RELCONV;
         }
-        56 => {
-            info.rel_seconds *= -1;
-            info.rel_month *= -1;
-            info.rel_day *= -1;
-        }
-        58 => {
-            rel_add(info, sv(1) * sv(3) * sv(4));
-        }
-        59 => {
-            rel_add(info, sv(1) * sv(2) * sv(3));
-        }
-        60 => {
-            rel_add(info, sv(1) * sv(2));
-        }
-        61 => {
-            rel_add(info, sv(2));
-        }
-        62 => {
-            rel_add(info, sv(2) * sv(3));
-        }
-        63 => {
-            rel_add(info, sv(1));
-        }
-        64 => {
-            yyval = -1;
-        }
-        65 => {
-            yyval = 1;
-        }
-        66 | 69 => {
-            info.rel_pointer = RelPtr::Seconds;
-        }
+        56 => negate_rels(info),
+        58 => rel_add(info, sv(1) * sv(3) * sv(4)),
+        59 => rel_add(info, sv(1) * sv(2) * sv(3)),
+        60 => rel_add(info, sv(1) * sv(2)),
+        61 => rel_add(info, sv(2)),
+        62 => rel_add(info, sv(2) * sv(3)),
+        63 => rel_add(info, sv(1)),
+        64 => yyval = -1,
+        65 => yyval = 1,
+        66 | 69 => info.rel_pointer = RelPtr::Seconds,
         67 | 70 => {
             info.rel_pointer = RelPtr::Day;
             info.flags |= CLF_RELCONV;
@@ -1715,22 +864,15 @@ fn do_reduce(
             } else {
                 info.incr_flags(CLF_TIME)?;
                 if info.digit_count <= 2 {
-                    info.date.hour = v as i32;
-                    info.date.minutes = 0;
+                    set_hms(info, v as i32, 0, 0);
                 } else {
-                    info.date.hour = (v / 100) as i32;
-                    info.date.minutes = (v % 100) as i32;
+                    set_hms(info, (v / 100) as i32, (v % 100) as i32, 0);
                 }
-                info.date.second_of_min = 0;
                 info.meridian = Meridian::Mer24;
             }
         }
-        75 => {
-            yyval = Meridian::Mer24 as i64;
-        }
-        76 => {
-            yyval = sv(1);
-        }
+        75 => yyval = Meridian::Mer24 as i64,
+        76 => yyval = sv(1),
         _ => {}
     }
     if len > 0 {
@@ -1787,6 +929,45 @@ pub(crate) struct TzStateLastBase {
 // ── 历法胶水（GetDateFields / ConvertLocalToUTC 对位——表/localtime/
 //    GMT 三态 + 两槽 lastTZOffsCache）────────────────────────────
 
+fn find_slot(state: &super::clock::TzState, tz_key: &str) -> Option<usize> {
+    state
+        .slots
+        .iter()
+        .position(|s| s.tz_key.as_deref() == Some(tz_key) && s.changeover == GREGORIAN_CHANGE_JDN)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_slot(
+    state: &mut super::clock::TzState,
+    hit: Option<usize>,
+    tz_key: &str,
+    local_seconds: i64,
+    ranges: (i64, i64),
+    tz_offset: i64,
+    tz_name: &str,
+) {
+    match hit {
+        Some(i) => {
+            let slot = &mut state.slots[i];
+            slot.tz_name = tz_name.to_string();
+            slot.local_seconds = local_seconds;
+            slot.ranges = ranges;
+            slot.tz_offset = tz_offset;
+        }
+        None => {
+            state.slots[1] = state.slots[0].clone();
+            state.slots[0] = super::clock::TzCacheSlot {
+                tz_key: Some(tz_key.to_string()),
+                changeover: GREGORIAN_CHANGE_JDN,
+                local_seconds,
+                ranges,
+                tz_offset,
+                tz_name: tz_name.to_string(),
+            };
+        }
+    }
+}
+
 /// TclConvertUTCToLocal 对位（UTC→local，两槽缓存读+写——结果与裸
 /// 查表同值，缓存只影响 local→UTC 方向的槽内容）。
 pub(crate) fn c_utc_to_local(
@@ -1826,34 +1007,15 @@ pub(crate) fn c_utc_to_local(
             };
         }
     };
-    let mut hit: Option<usize> = None;
-    for (i, slot) in state.slots.iter_mut().enumerate() {
-        if slot.tz_key.as_deref() == Some(tz_key) && slot.changeover == GREGORIAN_CHANGE_JDN {
-            hit = Some(i);
-            break;
-        }
-    }
-    match hit {
-        Some(i) => {
-            let slot = &mut state.slots[i];
-            slot.tz_name = name.clone();
-            slot.local_seconds = seconds + offset;
-            slot.ranges = ranges;
-            slot.tz_offset = offset;
-        }
-        None => {
-            state.slots[1] = state.slots[0].clone();
-            state.slots[0] = super::clock::TzCacheSlot {
-                tz_key: Some(tz_key.to_string()),
-                changeover: GREGORIAN_CHANGE_JDN,
-                local_seconds: seconds + offset,
-                ranges,
-                tz_offset: offset,
-                tz_name: name.clone(),
-            };
-        }
-    }
+    let hit = find_slot(state, tz_key);
+    store_slot(state, hit, tz_key, seconds + offset, ranges, offset, &name);
     (offset, name)
+}
+
+fn fill_calendar(f: &mut ClockDateFields, changeover: i64) {
+    clock_gregorian_era_year_day(f, changeover);
+    clock_month_day(f);
+    clock_year_week_day(f, changeover);
 }
 
 /// ClockGetDateFields 内核（tclClock.c:1540+）：seconds → 全字段。
@@ -1875,15 +1037,45 @@ pub(crate) fn c_get_date_fields(
     };
     f.local_seconds = f.seconds + f.tz_offset;
     f.julian_day = f.local_seconds.div_euclid(SECONDS_PER_DAY) + JDN_POSIX_EPOCH;
-    clock_gregorian_era_year_day(&mut f, changeover);
-    clock_month_day(&mut f);
-    clock_year_week_day(&mut f, changeover);
+    fill_calendar(&mut f, changeover);
     f
 }
 
 /// ConvertLocalToUTC（tclClock.c:1859-1946）：localSeconds → seconds。
 /// 两槽缓存面（范围内秒 = 槽偏移直用；同 localSeconds 但越界 = DST
 /// 歧义对侧 → localSeconds 失效标记）。
+fn local_to_utc_table(rows: &TzRows, local_seconds: i64) -> (i64, String, (i64, i64)) {
+    let mut have: Vec<(i64, String)> = Vec::new();
+    let mut ranges = (i64::MIN, i64::MAX);
+    let mut seconds = local_seconds;
+    let mut final_idx = 0usize;
+    loop {
+        let Some(idx) = clock_lookup_last_transition(rows, seconds) else {
+            break;
+        };
+        ranges = (
+            rows[idx].0,
+            rows.get(idx + 1).map(|r| r.0).unwrap_or(i64::MAX),
+        );
+        let offset = rows[idx].1;
+        if let Some(pos) = have.iter().position(|o| o.0 == offset) {
+            final_idx = pos;
+            break;
+        }
+        if have.len() == 8 {
+            final_idx = have.len() - 1;
+            break;
+        }
+        have.push((offset, rows[idx].2.clone()));
+        seconds = local_seconds - offset;
+    }
+    let (off, name) = have
+        .get(final_idx)
+        .cloned()
+        .unwrap_or((0i64, String::new()));
+    (off, name, ranges)
+}
+
 pub(crate) fn c_convert_local_to_utc(
     fields: &mut ClockDateFields,
     tz_key: &str,
@@ -1899,38 +1091,31 @@ pub(crate) fn c_convert_local_to_utc(
         fields.tz_offset = 0;
         return;
     }
-    for slot in state.slots.iter() {
-        if slot.tz_key.as_deref() == Some(tz_key) && slot.changeover == GREGORIAN_CHANGE_JDN {
-            let seconds = fields.local_seconds - slot.tz_offset;
-            if seconds >= slot.ranges.0 && seconds < slot.ranges.1 {
-                fields.tz_offset = slot.tz_offset;
-                fields.tz_name = slot.tz_name.clone();
-                fields.seconds = seconds;
-                return;
-            }
-            if fields.local_seconds == slot.local_seconds {
-                fields.tz_offset = slot.tz_offset;
-                fields.tz_name = slot.tz_name.clone();
-                fields.seconds = seconds;
+    if let Some(slot) = state
+        .slots
+        .iter()
+        .find(|s| s.tz_key.as_deref() == Some(tz_key) && s.changeover == GREGORIAN_CHANGE_JDN)
+    {
+        let seconds = fields.local_seconds - slot.tz_offset;
+        let in_range = seconds >= slot.ranges.0 && seconds < slot.ranges.1;
+        if in_range || fields.local_seconds == slot.local_seconds {
+            fields.tz_offset = slot.tz_offset;
+            fields.tz_name = slot.tz_name.clone();
+            fields.seconds = seconds;
+            if !in_range {
                 fields.local_seconds = TCL_INV_SECONDS; // dstHole
-                return;
             }
+            return;
         }
     }
-    let mut hit: Option<usize> = None;
-    for (i, slot) in state.slots.iter_mut().enumerate() {
-        if slot.tz_key.as_deref() == Some(tz_key) && slot.changeover == GREGORIAN_CHANGE_JDN {
-            hit = Some(i);
-            break;
-        }
-    }
+    let hit = find_slot(state, tz_key);
     match tzr {
         TzRes::Utc => {
             fields.seconds = fields.local_seconds;
             fields.tz_offset = 0;
         }
         TzRes::LocaltimeC => {
-            let second_of_day = fields.local_seconds.rem_euclid(SECONDS_PER_DAY);
+            let sod = fields.local_seconds.rem_euclid(SECONDS_PER_DAY);
             let jd = fields.local_seconds.div_euclid(SECONDS_PER_DAY) + JDN_POSIX_EPOCH;
             let mut tmp = ClockDateFields {
                 julian_day: jd,
@@ -1938,75 +1123,33 @@ pub(crate) fn c_convert_local_to_utc(
             };
             clock_gregorian_era_year_day(&mut tmp, GREGORIAN_CHANGE_JDN);
             clock_month_day(&mut tmp);
-            let secs = super::clock::local_from_civil(
+            fields.seconds = super::clock::local_from_civil(
                 tmp.year,
                 tmp.month,
                 tmp.day_of_month,
-                (second_of_day / 3600) % 24,
-                (second_of_day / 60) % 60,
-                second_of_day % 60,
+                (sod / 3600) % 24,
+                (sod / 60) % 60,
+                sod % 60,
             );
-            fields.seconds = secs;
-            fields.tz_offset = (fields.seconds - fields.local_seconds) as i64;
+            fields.tz_offset = fields.seconds - fields.local_seconds;
         }
         TzRes::Table(rows) => {
-            // ConvertLocalToUTCUsingTable（have[] 收敛环 + rangesVal）。
-            let mut have: Vec<(i64, String)> = Vec::new();
-            let mut ranges: (i64, i64) = (i64::MIN, i64::MAX);
-            let mut seconds = fields.local_seconds;
-            let mut final_idx = 0usize;
-            loop {
-                let idx = match clock_lookup_last_transition(rows, seconds) {
-                    Some(i) => i,
-                    None => break,
-                };
-                let row_start = rows[idx].0;
-                let next_start = rows.get(idx + 1).map(|r| r.0).unwrap_or(i64::MAX);
-                ranges = (row_start, next_start);
-                let offset = rows[idx].1;
-                if let Some(pos) = have.iter().position(|o| o.0 == offset) {
-                    final_idx = pos;
-                    break;
-                }
-                if have.len() == 8 {
-                    final_idx = have.len() - 1;
-                    break;
-                }
-                have.push((offset, rows[idx].2.clone()));
-                seconds = fields.local_seconds - offset;
-            }
-            let (final_offset, final_name) = if have.is_empty() {
-                (0i64, String::new())
-            } else {
-                have[final_idx].clone()
-            };
-            fields.tz_offset = final_offset;
-            fields.tz_name = final_name.clone();
-            fields.seconds = fields.local_seconds - final_offset;
+            let (off, name, ranges) = local_to_utc_table(rows, fields.local_seconds);
+            fields.tz_offset = off;
+            fields.tz_name = name;
+            fields.seconds = fields.local_seconds - off;
             if ranges.0 > fields.seconds || fields.seconds >= ranges.1 {
                 fields.local_seconds = TCL_INV_SECONDS;
             }
-            // 缓存更新（C：ltzoc in-place / 移槽两面）。
-            match hit {
-                Some(i) => {
-                    let slot = &mut state.slots[i];
-                    slot.tz_name = final_name;
-                    slot.local_seconds = fields.local_seconds;
-                    slot.ranges = ranges;
-                    slot.tz_offset = final_offset;
-                }
-                None => {
-                    state.slots[1] = state.slots[0].clone();
-                    state.slots[0] = super::clock::TzCacheSlot {
-                        tz_key: Some(tz_key.to_string()),
-                        changeover: GREGORIAN_CHANGE_JDN,
-                        local_seconds: fields.local_seconds,
-                        ranges,
-                        tz_offset: final_offset,
-                        tz_name: final_name,
-                    };
-                }
-            }
+            store_slot(
+                state,
+                hit,
+                tz_key,
+                fields.local_seconds,
+                ranges,
+                off,
+                &fields.tz_name,
+            );
         }
     }
 }
@@ -2040,6 +1183,10 @@ struct ValidErr {
     code: &'static str,
 }
 
+fn set_verr(err: &mut Option<ValidErr>, msg: &'static str, code: &'static str) {
+    *err = Some(ValidErr { msg, code });
+}
+
 fn clock_valid_date(
     interp: &mut Interp,
     info: &mut DateInfo,
@@ -2051,92 +1198,67 @@ fn clock_valid_date(
     let _ = gmt_literal;
     let mut err: Option<ValidErr> = None;
     let mut temp_cpy: Option<ClockDateFields> = None;
-
+    let flags = info.flags;
     if (stage & VALIDATE_S1) != 0 && (*opts_flags & VALIDATE_S1) != 0 {
         *opts_flags &= !VALIDATE_S1;
-        if (info.flags & (CLF_YEAR | CLF_ISO8601YEAR)) != 0 {
-            if (info.flags & CLF_ISO8601YEAR) != 0 {
-                if info.date.iso8601_year < cfg.min_year || info.date.iso8601_year > cfg.max_year {
-                    err = Some(ValidErr {
-                        msg: "invalid iso year",
-                        code: "iso year",
-                    });
-                }
+        let fy = flags & (CLF_YEAR | CLF_ISO8601YEAR);
+        if fy != 0 {
+            if flags & CLF_ISO8601YEAR != 0
+                && !(cfg.min_year..=cfg.max_year).contains(&info.date.iso8601_year)
+            {
+                set_verr(&mut err, "invalid iso year", "iso year");
             }
             if err.is_none() {
-                if (info.flags & CLF_YEAR) != 0 {
-                    if info.date.year < cfg.min_year || info.date.year > cfg.max_year {
-                        err = Some(ValidErr {
-                            msg: "invalid year",
-                            code: "year",
-                        });
+                if flags & CLF_YEAR != 0 {
+                    if !(cfg.min_year..=cfg.max_year).contains(&info.date.year) {
+                        set_verr(&mut err, "invalid year", "year");
                     }
-                } else if (info.flags & CLF_ISO8601YEAR) != 0 {
+                } else if flags & CLF_ISO8601YEAR != 0 {
                     info.date.year = info.date.iso8601_year;
                 }
             }
             if err.is_none()
-                && (info.flags & (CLF_ISO8601YEAR | CLF_YEAR)) == (CLF_ISO8601YEAR | CLF_YEAR)
+                && fy == (CLF_ISO8601YEAR | CLF_YEAR)
                 && info.date.year != info.date.iso8601_year
             {
-                err = Some(ValidErr {
-                    msg: "ambiguous year",
-                    code: "year",
-                });
+                set_verr(&mut err, "ambiguous year", "year");
             }
         }
-        if err.is_none() && (info.flags & CLF_MONTH) != 0 {
-            if info.date.month < 1 || info.date.month > 12 {
-                err = Some(ValidErr {
-                    msg: "invalid month",
-                    code: "month",
-                });
-            }
+        if err.is_none() && flags & CLF_MONTH != 0 && !(1..=12).contains(&info.date.month) {
+            set_verr(&mut err, "invalid month", "month");
         }
-        if err.is_none() && (info.flags & CLF_ASSEMBLE_JULIANDAY) != 0 {
+        if err.is_none() && flags & CLF_ASSEMBLE_JULIANDAY != 0 {
             clock_assemble_julian_day(info);
             info.flags &= !CLF_ASSEMBLE_JULIANDAY;
         }
-        if err.is_none() && (info.flags & (CLF_DAYOFMONTH | CLF_DAYOFWEEK)) != 0 {
-            if info.date.day_of_month < 1 || info.date.day_of_month > 31 {
-                err = Some(ValidErr {
-                    msg: "invalid day",
-                    code: "day",
-                });
-            } else if (info.flags & CLF_MONTH) != 0 {
-                let h = &HATH[clock_is_greg_leap(&info.date) as usize];
-                if info.date.day_of_month > h[(info.date.month - 1) as usize] {
-                    err = Some(ValidErr {
-                        msg: "invalid day",
-                        code: "day",
-                    });
-                }
+        if err.is_none() && flags & (CLF_DAYOFMONTH | CLF_DAYOFWEEK) != 0 {
+            let bad = !(1..=31).contains(&info.date.day_of_month)
+                || (flags & CLF_MONTH != 0
+                    && info.date.day_of_month
+                        > HATH[clock_is_greg_leap(&info.date) as usize]
+                            [(info.date.month - 1) as usize]);
+            if bad {
+                set_verr(&mut err, "invalid day", "day");
             }
         }
-        if err.is_none() && (info.flags & CLF_DAYOFYEAR) != 0 {
+        if err.is_none() && flags & CLF_DAYOFYEAR != 0 {
             let lim = DAYS_IN_PRIOR_MONTHS[clock_is_greg_leap(&info.date) as usize][12];
-            if info.date.day_of_year < 1 || info.date.day_of_year > lim {
-                err = Some(ValidErr {
-                    msg: "invalid day of year",
-                    code: "day of year",
-                });
+            if !(1..=lim).contains(&info.date.day_of_year) {
+                set_verr(&mut err, "invalid day of year", "day of year");
             }
         }
         if err.is_none()
-            && (info.flags & (CLF_DAYOFYEAR | CLF_DAYOFMONTH | CLF_MONTH))
+            && flags & (CLF_DAYOFYEAR | CLF_DAYOFMONTH | CLF_MONTH)
                 == (CLF_DAYOFYEAR | CLF_DAYOFMONTH | CLF_MONTH)
         {
-            let mut temp = info.date.clone();
-            temp_cpy = Some(temp.clone());
-            tcl_jd_from_era_year_day(&mut temp, GREGORIAN_CHANGE_JDN);
-            if temp.julian_day != info.date.julian_day {
-                err = Some(ValidErr {
-                    msg: "ambiguous day",
-                    code: "day",
-                });
+            let mut check = info.date.clone();
+            temp_cpy = Some(info.date.clone());
+            tcl_jd_from_era_year_day(&mut check, GREGORIAN_CHANGE_JDN);
+            if check.julian_day != info.date.julian_day {
+                set_verr(&mut err, "ambiguous day", "day");
             }
         }
-        if err.is_none() && (info.flags & CLF_TIME) != 0 {
+        if err.is_none() && flags & CLF_TIME != 0 {
             let max_h = if info.meridian == Meridian::Mer24 {
                 23
             } else {
@@ -2145,38 +1267,24 @@ fn clock_valid_date(
             if info.date.hour < 0 || info.date.hour > max_h {
                 if info.meridian == Meridian::Mer24 && info.date.hour == 24 {
                     if info.date.minutes != 0 || info.date.second_of_min != 0 {
-                        err = Some(ValidErr {
-                            msg: "invalid time",
-                            code: "time",
-                        });
-                    } else if (info.flags & CLF_DAYOFWEEK) != 0 {
+                        set_verr(&mut err, "invalid time", "time");
+                    } else if flags & CLF_DAYOFWEEK != 0 {
                         info.date.day_of_week += 1;
                         if info.date.day_of_week > 7 {
                             info.date.day_of_week = 1;
                         }
                     }
                 } else {
-                    err = Some(ValidErr {
-                        msg: "invalid time (hour)",
-                        code: "hour",
-                    });
+                    set_verr(&mut err, "invalid time (hour)", "hour");
                 }
             }
-            if err.is_none() && (info.date.minutes < 0 || info.date.minutes > 59) {
-                err = Some(ValidErr {
-                    msg: "invalid time (minutes)",
-                    code: "minutes",
-                });
+            if err.is_none() && !(0..=59).contains(&info.date.minutes) {
+                set_verr(&mut err, "invalid time (minutes)", "minutes");
             }
             if err.is_none()
-                && (info.date.second_of_min < 0
-                    || info.date.second_of_min > 59
-                    || info.date.second_of_day <= -1)
+                && (!(0..=59).contains(&info.date.second_of_min) || info.date.second_of_day <= -1)
             {
-                err = Some(ValidErr {
-                    msg: "invalid time",
-                    code: "seconds",
-                });
+                set_verr(&mut err, "invalid time", "seconds");
             }
         }
         if err.is_none() && ((stage & VALIDATE_S2) == 0 || (*opts_flags & VALIDATE_S2) == 0) {
@@ -2184,32 +1292,28 @@ fn clock_valid_date(
         }
     }
     *opts_flags &= !VALIDATE_S2;
-    if (info.flags & CLF_TIME) != 0 && info.date.local_seconds == TCL_INV_SECONDS {
-        err = Some(ValidErr {
-            msg: "invalid time (does not exist in this time-zone)",
-            code: "out-of-time",
-        });
+    if flags & CLF_TIME != 0 && info.date.local_seconds == TCL_INV_SECONDS {
+        set_verr(
+            &mut err,
+            "invalid time (does not exist in this time-zone)",
+            "out-of-time",
+        );
     }
-    if err.is_none() && (info.flags & CLF_DAYOFWEEK) != 0 {
+    if err.is_none() && flags & CLF_DAYOFWEEK != 0 {
         let mut temp = temp_cpy.take().unwrap_or_else(|| info.date.clone());
         clock_year_week_day(&mut temp, GREGORIAN_CHANGE_JDN);
         if temp.day_of_week != info.date.day_of_week {
-            err = Some(ValidErr {
-                msg: "invalid day of week",
-                code: "day of week",
-            });
+            set_verr(&mut err, "invalid day of week", "day of week");
         }
     }
-    match err {
-        None => Ok(()),
-        Some(e) => {
-            set_ec_elems(interp, &["CLOCK", "invInpStr", e.code]);
-            Err(Error::Msg(format!(
-                "unable to convert input string: {}",
-                e.msg
-            )))
-        }
-    }
+    let Some(e) = err else {
+        return Ok(());
+    };
+    set_ec_elems(interp, &["CLOCK", "invInpStr", e.code]);
+    Err(Error::Msg(format!(
+        "unable to convert input string: {}",
+        e.msg
+    )))
 }
 
 /// TclGetJulianDayFromEraYearDay（tclClock.c:2902-2937）。
@@ -2249,13 +1353,11 @@ fn clock_assemble_julian_day(info: &mut DateInfo) {
 
 pub(crate) struct ScanOpts {
     pub base_val: i64,
-    pub validate: bool,
     pub flags: i32,
 }
 
 /// 扫描引擎结果面。
 pub(crate) enum ScanEngineFail {
-    FreeParse,
     Mismatch,
     TooLarge,
     Propagate(Error),
@@ -2337,9 +1439,7 @@ fn clock_calc_rel_time(
     loop {
         if info.rel_month != 0 {
             if (info.flags & CLF_ASSEMBLE_DATE) != 0 {
-                clock_gregorian_era_year_day(&mut info.date, GREGORIAN_CHANGE_JDN);
-                clock_month_day(&mut info.date);
-                clock_year_week_day(&mut info.date, GREGORIAN_CHANGE_JDN);
+                fill_calendar(&mut info.date, GREGORIAN_CHANGE_JDN);
                 info.flags &= !CLF_ASSEMBLE_DATE;
             }
             let ym = info.date.month + info.rel_month - 1;
@@ -2365,9 +1465,7 @@ fn clock_calc_rel_time(
         }
         if (info.flags & CLF_ORDINALMONTH) != 0 {
             if (info.flags & CLF_ASSEMBLE_DATE) != 0 {
-                clock_gregorian_era_year_day(&mut info.date, GREGORIAN_CHANGE_JDN);
-                clock_month_day(&mut info.date);
-                clock_year_week_day(&mut info.date, GREGORIAN_CHANGE_JDN);
+                fill_calendar(&mut info.date, GREGORIAN_CHANGE_JDN);
                 info.flags &= !CLF_ASSEMBLE_DATE;
             }
             let mut incr = info.month_ordinal_incr;
@@ -2443,9 +1541,7 @@ fn clock_calc_rel_time(
                 };
                 nf.local_seconds = local;
                 nf.julian_day = nf.local_seconds.div_euclid(SECONDS_PER_DAY) + JDN_POSIX_EPOCH;
-                clock_gregorian_era_year_day(&mut nf, GREGORIAN_CHANGE_JDN);
-                clock_month_day(&mut nf);
-                clock_year_week_day(&mut nf, GREGORIAN_CHANGE_JDN);
+                fill_calendar(&mut nf, GREGORIAN_CHANGE_JDN);
                 nf.hour = info.date.hour;
                 nf.minutes = info.date.minutes;
                 nf.second_of_min = info.date.second_of_min;
@@ -2485,22 +1581,15 @@ pub(crate) fn set_ec_elems(interp: &mut Interp, elems: &[&str]) {
     interp.error_state.set_err_code_raised(true);
 }
 
-/// 自由格式扫描总入口。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn engine_free_scan(
-    interp: &mut Interp,
-    input: &str,
+fn init_scan_base(
+    info: &mut DateInfo,
     opts: &ScanOpts,
     tzr0: &TzRes,
     tz_key0: &str,
     gmt_literal0: bool,
     cfg: &ClockConfig,
     state: &mut super::clock::TzState,
-) -> Result<i64, ScanEngineFail> {
-    let mut info = DateInfo::new();
-    // lastBase 面：同 tz 同秒免重查（免查即不触碰两槽缓存）。
-    // lastBase 面：同 tz 同秒免重查（免查即不触碰两槽缓存）；
-    // :localtime 不缓存（CLF_CTZ——env(TZ) 变更需重解析）。
+) {
     let localtime = matches!(tzr0, TzRes::LocaltimeC);
     let base_hit = !localtime
         && state
@@ -2533,6 +1622,22 @@ pub(crate) fn engine_free_scan(
     info.date.minutes = 0;
     info.date.second_of_min = 0;
     info.meridian = Meridian::Mer24;
+}
+
+/// 自由格式扫描总入口。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn engine_free_scan(
+    interp: &mut Interp,
+    input: &str,
+    opts: &ScanOpts,
+    tzr0: &TzRes,
+    tz_key0: &str,
+    gmt_literal0: bool,
+    cfg: &ClockConfig,
+    state: &mut super::clock::TzState,
+) -> Result<i64, ScanEngineFail> {
+    let mut info = DateInfo::default();
+    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, cfg, state);
 
     let mut tzr = tzr0.clone();
     let mut tz_key = tz_key0.to_string();
@@ -2551,19 +1656,16 @@ pub(crate) fn engine_free_scan(
     YY_LAST_COL.store(1, std::sync::atomic::Ordering::Relaxed);
 
     if let ParseOutcome::Abort = yyparse(&mut info, input_b) {
-        let msg = if (info.err_flags & CLF_HAVEDATE) != 0 {
-            Some("more than one date in string")
-        } else if (info.err_flags & CLF_TIME) != 0 {
-            Some("more than one time of day in string")
-        } else if (info.err_flags & CLF_ZONE) != 0 {
-            Some("more than one time zone in string")
-        } else if (info.err_flags & CLF_DAYOFWEEK) != 0 {
-            Some("more than one weekday in string")
-        } else if (info.err_flags & CLF_ORDINALMONTH) != 0 {
-            Some("more than one ordinal month in string")
-        } else {
-            None
-        };
+        let msg = [
+            (CLF_HAVEDATE, "more than one date in string"),
+            (CLF_TIME, "more than one time of day in string"),
+            (CLF_ZONE, "more than one time zone in string"),
+            (CLF_DAYOFWEEK, "more than one weekday in string"),
+            (CLF_ORDINALMONTH, "more than one ordinal month in string"),
+        ]
+        .iter()
+        .find(|(f, _)| (info.err_flags & f) != 0)
+        .map(|(_, m)| *m);
         let tail = match msg {
             Some(m) => {
                 set_ec_elems(interp, &["TCL", "VALUE", "DATE", "MULTIPLE"]);
@@ -2765,298 +1867,127 @@ struct ScnTok {
     end_distance: usize,
 }
 
+impl ScnTok {
+    fn new(
+        typ: TokType,
+        flags: i32,
+        min_size: usize,
+        max_size: usize,
+        offs: FieldOff,
+        parser: ParserKind,
+        ch: u8,
+    ) -> Self {
+        ScnTok {
+            typ,
+            flags,
+            min_size,
+            max_size,
+            offs,
+            parser,
+            ch,
+            word: (0, 0),
+            look_ah_min: 0,
+            look_ah_max: 0,
+            look_ah_tok: 0,
+            end_distance: 0,
+        }
+    }
+}
+
+macro_rules! scn_row {
+    ($typ:ident, $flags:expr, $min:expr, $max:expr, $offs:ident, $parser:ident, $ch:expr) => {
+        ScnTok::new(
+            TokType::$typ,
+            $flags,
+            $min,
+            $max,
+            FieldOff::$offs,
+            ParserKind::$parser,
+            $ch,
+        )
+    };
+}
+
+macro_rules! int_row {
+    ($flags:expr, $min:expr, $max:expr, $offs:ident) => {
+        scn_row!(Int, $flags, $min, $max, $offs, Month, 0)
+    };
+}
+
+macro_rules! wide_row {
+    ($flags:expr, $min:expr, $max:expr, $offs:ident) => {
+        scn_row!(Wide, $flags, $min, $max, $offs, Month, 0)
+    };
+}
+
+macro_rules! parser_row {
+    ($flags:expr, $offs:ident, $parser:ident) => {
+        scn_row!(Parser, $flags, 0, 0xffff, $offs, $parser, 0)
+    };
+}
+
 fn st_table(spec: u8) -> Option<ScnTok> {
     let spec = match spec {
         b'e' => b'd',
         b'N' => b'm',
-        b'B' => b'b',
-        b'h' => b'b',
-        b'k' => b'H',
-        b'I' => b'H',
-        b'l' => b'H',
+        b'B' | b'h' => b'b',
+        b'k' | b'I' | b'l' => b'H',
         b'P' => b'p',
-        b'A' => b'a',
-        b'u' => b'a',
-        b'w' => b'a',
+        b'A' | b'u' | b'w' => b'a',
         b'Z' => b'z',
         b'W' => b'U',
         other => other,
     };
-    let (typ, flags, min, max, offs, parser, ch) = match spec {
-        b'd' => (
-            TokType::Int,
-            CLF_DAYOFMONTH,
-            1usize,
-            2usize,
-            FieldOff::DayOfMonth,
-            ParserKind::Month,
-            0,
-        ),
-        b'm' => (
-            TokType::Int,
-            CLF_MONTH,
-            1,
-            2,
-            FieldOff::Month,
-            ParserKind::Month,
-            0,
-        ),
-        b'b' => (
-            TokType::Parser,
-            CLF_MONTH,
-            0,
-            0xffff,
-            FieldOff::None,
-            ParserKind::Month,
-            0,
-        ),
-        b'y' => (
-            TokType::Int,
-            CLF_YEAR,
-            1,
-            2,
-            FieldOff::Year,
-            ParserKind::Month,
-            0,
-        ),
-        b'Y' => (
-            TokType::Int,
-            CLF_YEAR | CLF_CENTURY,
-            4,
-            4,
-            FieldOff::Year,
-            ParserKind::Month,
-            0,
-        ),
-        b'H' => (
-            TokType::Int,
-            CLF_TIME,
-            1,
-            2,
-            FieldOff::Hour,
-            ParserKind::Month,
-            0,
-        ),
-        b'M' => (
-            TokType::Int,
-            CLF_TIME,
-            1,
-            2,
-            FieldOff::Minutes,
-            ParserKind::Month,
-            0,
-        ),
-        b'S' => (
-            TokType::Int,
-            CLF_TIME,
-            1,
-            2,
-            FieldOff::SecondOfMin,
-            ParserKind::Month,
-            0,
-        ),
-        b'p' => (
-            TokType::Parser,
-            0,
-            0,
-            0xffff,
-            FieldOff::None,
-            ParserKind::AmPm,
-            0,
-        ),
-        b'J' => (
-            TokType::Wide,
-            CLF_JULIANDAY | CLF_SIGNED,
-            1,
-            0xffff,
-            FieldOff::JulianDay,
-            ParserKind::Month,
-            0,
-        ),
-        b'j' => (
-            TokType::Int,
-            CLF_DAYOFYEAR,
-            1,
-            3,
-            FieldOff::DayOfYear,
-            ParserKind::Month,
-            0,
-        ),
-        b'C' => (
-            TokType::Int,
-            CLF_CENTURY | CLF_ISO8601CENTURY,
-            1,
-            2,
-            FieldOff::DateCentury,
-            ParserKind::Month,
-            0,
-        ),
-        b'g' => (
-            TokType::Int,
-            CLF_ISO8601YEAR,
-            2,
-            2,
-            FieldOff::Iso8601Year,
-            ParserKind::Month,
-            0,
-        ),
-        b'G' => (
-            TokType::Int,
-            CLF_ISO8601YEAR | CLF_ISO8601CENTURY,
-            4,
-            4,
-            FieldOff::Iso8601Year,
-            ParserKind::Month,
-            0,
-        ),
-        b'V' => (
-            TokType::Int,
-            CLF_ISO8601WEEK,
-            1,
-            2,
-            FieldOff::Iso8601Week,
-            ParserKind::Month,
-            0,
-        ),
-        b'a' => (
-            TokType::Parser,
-            CLF_DAYOFWEEK,
-            0,
-            0xffff,
-            FieldOff::None,
-            ParserKind::DayOfWeek,
-            0,
-        ),
-        b'z' => (
-            TokType::Parser,
-            CLF_OPTIONAL,
-            0,
-            0xffff,
-            FieldOff::None,
-            ParserKind::TimeZone,
-            0,
-        ),
-        b'U' => (
-            TokType::Int,
-            CLF_OPTIONAL,
-            1,
-            2,
-            FieldOff::None,
-            ParserKind::Month,
-            0,
-        ),
-        b's' => (
-            TokType::Wide,
-            CLF_POSIXSEC | CLF_SIGNED,
-            1,
-            0xffff,
-            FieldOff::Seconds,
-            ParserKind::Month,
-            0,
-        ),
-        b'n' => (
-            TokType::Char,
-            0,
-            1,
-            1,
-            FieldOff::None,
-            ParserKind::Month,
-            b'\n',
-        ),
-        b't' => (
-            TokType::Char,
-            0,
-            1,
-            1,
-            FieldOff::None,
-            ParserKind::Month,
-            b'\t',
-        ),
-        b'Q' => (
-            TokType::Parser,
-            CLF_LOCALSEC,
-            16,
-            30,
-            FieldOff::None,
-            ParserKind::StarDate,
-            0,
-        ),
+    Some(match spec {
+        b'd' => int_row!(CLF_DAYOFMONTH, 1, 2, DayOfMonth),
+        b'm' => int_row!(CLF_MONTH, 1, 2, Month),
+        b'b' => parser_row!(CLF_MONTH, None, Month),
+        b'y' => int_row!(CLF_YEAR, 1, 2, Year),
+        b'Y' => int_row!(CLF_YEAR | CLF_CENTURY, 4, 4, Year),
+        b'H' => int_row!(CLF_TIME, 1, 2, Hour),
+        b'M' => int_row!(CLF_TIME, 1, 2, Minutes),
+        b'S' => int_row!(CLF_TIME, 1, 2, SecondOfMin),
+        b'p' => parser_row!(0, None, AmPm),
+        b'J' => wide_row!(CLF_JULIANDAY | CLF_SIGNED, 1, 0xffff, JulianDay),
+        b'j' => int_row!(CLF_DAYOFYEAR, 1, 3, DayOfYear),
+        b'C' => int_row!(CLF_CENTURY | CLF_ISO8601CENTURY, 1, 2, DateCentury),
+        b'g' => int_row!(CLF_ISO8601YEAR, 2, 2, Iso8601Year),
+        b'G' => int_row!(CLF_ISO8601YEAR | CLF_ISO8601CENTURY, 4, 4, Iso8601Year),
+        b'V' => int_row!(CLF_ISO8601WEEK, 1, 2, Iso8601Week),
+        b'a' => parser_row!(CLF_DAYOFWEEK, None, DayOfWeek),
+        b'z' => parser_row!(CLF_OPTIONAL, None, TimeZone),
+        b'U' => int_row!(CLF_OPTIONAL, 1, 2, None),
+        b's' => wide_row!(CLF_POSIXSEC | CLF_SIGNED, 1, 0xffff, Seconds),
+        b'n' => scn_row!(Char, 0, 1, 1, None, Month, b'\n'),
+        b't' => scn_row!(Char, 0, 1, 1, None, Month, b'\t'),
+        b'Q' => scn_row!(Parser, CLF_LOCALSEC, 16, 30, None, StarDate, 0),
         _ => return None,
-    };
-    Some(ScnTok {
-        typ,
-        flags,
-        min_size: min,
-        max_size: max,
-        offs,
-        parser,
-        ch,
-        word: (0, 0),
-        look_ah_min: 0,
-        look_ah_max: 0,
-        look_ah_tok: 0,
-        end_distance: 0,
     })
 }
 
 fn et_table(spec: u8) -> Option<ScnTok> {
-    let (typ, flags, min, max, offs, parser) = match spec {
-        b'E' => (
-            TokType::Parser,
-            0,
-            0usize,
-            0xffffusize,
-            FieldOff::Year,
-            ParserKind::LocaleERA,
-        ),
-        b'J' => (
-            TokType::Parser,
+    Some(match spec {
+        b'E' => scn_row!(Parser, 0, 0, 0xffff, Year, LocaleERA, spec),
+        b'J' | b'j' => scn_row!(
+            Parser,
             CLF_JULIANDAY | CLF_SIGNED,
             1,
             0xffff,
-            FieldOff::None,
-            ParserKind::Jdn,
+            None,
+            Jdn,
+            spec
         ),
-        b'j' => (
-            TokType::Parser,
-            CLF_JULIANDAY | CLF_SIGNED,
-            1,
-            0xffff,
-            FieldOff::None,
-            ParserKind::Jdn,
-        ),
-        b'y' => (
-            TokType::Parser,
-            0,
-            0,
-            0xffff,
-            FieldOff::None,
-            ParserKind::ListMatcher,
-        ),
-        b's' => (
-            TokType::Wide,
+        b'y' => scn_row!(Parser, 0, 0, 0xffff, None, ListMatcher, spec),
+        b's' => scn_row!(
+            Wide,
             CLF_LOCALSEC | CLF_SIGNED,
             1,
             0xffff,
-            FieldOff::LocalSeconds,
-            ParserKind::Month,
+            LocalSeconds,
+            Month,
+            spec
         ),
         _ => return None,
-    };
-    let offs = if spec == b'j' { FieldOff::None } else { offs };
-    Some(ScnTok {
-        typ,
-        flags,
-        min_size: min,
-        max_size: max,
-        offs,
-        parser,
-        ch: spec,
-        word: (0, 0),
-        look_ah_min: 0,
-        look_ah_max: 0,
-        look_ah_tok: 0,
-        end_distance: 0,
     })
 }
 
@@ -3079,24 +2010,20 @@ fn ot_table(spec: u8) -> Option<ScnTok> {
         b'u' => (CLF_DAYOFWEEK, FieldOff::None),
         _ => return None,
     };
-    Some(ScnTok {
-        typ: TokType::Parser,
+    let parser = if spec == b'u' {
+        ParserKind::DayOfWeek
+    } else {
+        ParserKind::ListMatcher
+    };
+    Some(ScnTok::new(
+        TokType::Parser,
         flags,
-        min_size: 0,
-        max_size: 0xffff,
+        0,
+        0xffff,
         offs,
-        parser: if spec == b'u' {
-            ParserKind::DayOfWeek
-        } else {
-            ParserKind::ListMatcher
-        },
-        ch: spec,
-        word: (0, 0),
-        look_ah_min: 0,
-        look_ah_max: 0,
-        look_ah_tok: 0,
-        end_distance: 0,
-    })
+        parser,
+        spec,
+    ))
 }
 
 /// 格式 tokenizer（ClockGetOrParseScanFormat 的 scan 半部直译）。
@@ -3110,54 +2037,41 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
         if n > 0 && toks[n - 1].typ == TokType::Word {
             return n - 1;
         }
-        toks.push(ScnTok {
-            typ: TokType::Word,
-            flags: 0,
-            min_size: 1,
-            max_size: 1,
-            offs: FieldOff::None,
-            parser: ParserKind::Month,
-            ch: 0,
-            word: (p, p),
-            look_ah_min: 0,
-            look_ah_max: 0,
-            look_ah_tok: 0,
-            end_distance: 0,
-        });
+        let mut t = ScnTok::new(TokType::Word, 0, 1, 1, FieldOff::None, ParserKind::Month, 0);
+        t.word = (p, p);
+        toks.push(t);
         toks.len() - 1
+    }
+    fn scan_word(
+        toks: &mut Vec<ScnTok>,
+        fmt: &[u8],
+        slot_p: usize,
+        mut p: usize,
+        space_count: &mut usize,
+    ) -> usize {
+        let _ = word_tok_slot(toks, slot_p);
+        while p < fmt.len() && fmt[p] != b'%' {
+            if is_space_c(fmt[p]) {
+                *space_count += 1;
+            }
+            p += 1;
+        }
+        toks.last_mut().unwrap().word.1 = p;
+        p
     }
     while p < e {
         if fmt[p] == b'%' {
             if p + 1 >= e {
-                let idx = word_tok_slot(&mut toks, p);
-                let _ = idx;
-                p += 1;
-                while p < e && fmt[p] != b'%' {
-                    if is_space_c(fmt[p]) {
-                        space_count += 1;
-                    }
-                    p += 1;
-                }
-                toks.last_mut().unwrap().word.1 = p;
+                p = scan_word(&mut toks, fmt, p, p + 1, &mut space_count);
                 continue;
             }
             p += 1;
             match fmt[p] {
                 b'%' => {
-                    toks.push(ScnTok {
-                        typ: TokType::Word,
-                        flags: 0,
-                        min_size: 1,
-                        max_size: 1,
-                        offs: FieldOff::None,
-                        parser: ParserKind::Month,
-                        ch: 0,
-                        word: (p, p + 1),
-                        look_ah_min: 0,
-                        look_ah_max: 0,
-                        look_ah_tok: 0,
-                        end_distance: 0,
-                    });
+                    let mut t =
+                        ScnTok::new(TokType::Word, 0, 1, 1, FieldOff::None, ParserKind::Month, 0);
+                    t.word = (p, p + 1);
+                    toks.push(t);
                     p += 1;
                     continue;
                 }
@@ -3179,17 +2093,7 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
                         p += 2;
                         continue;
                     }
-                    p -= 1;
-                    let idx = word_tok_slot(&mut toks, p);
-                    let _ = idx;
-                    p += 1;
-                    while p < e && fmt[p] != b'%' {
-                        if is_space_c(fmt[p]) {
-                            space_count += 1;
-                        }
-                        p += 1;
-                    }
-                    toks.last_mut().unwrap().word.1 = p;
+                    p = scan_word(&mut toks, fmt, p - 1, p, &mut space_count);
                     continue;
                 }
                 other => match st_table(other) {
@@ -3205,17 +2109,7 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
                         continue;
                     }
                     None => {
-                        p -= 1;
-                        let idx = word_tok_slot(&mut toks, p);
-                        let _ = idx;
-                        p += 1;
-                        while p < e && fmt[p] != b'%' {
-                            if is_space_c(fmt[p]) {
-                                space_count += 1;
-                            }
-                            p += 1;
-                        }
-                        toks.last_mut().unwrap().word.1 = p;
+                        p = scan_word(&mut toks, fmt, p - 1, p, &mut space_count);
                         continue;
                     }
                 },
@@ -3225,33 +2119,21 @@ fn tokenize_scan_fmt(fmt: &[u8]) -> (Vec<ScnTok>, usize) {
             while p < e && is_space_c(fmt[p]) {
                 p += 1;
             }
-            toks.push(ScnTok {
-                typ: TokType::Space,
-                flags: 0,
-                min_size: 1,
-                max_size: 1,
-                offs: FieldOff::None,
-                parser: ParserKind::Month,
-                ch: 0,
-                word: (st, p),
-                look_ah_min: 0,
-                look_ah_max: 0,
-                look_ah_tok: 0,
-                end_distance: 0,
-            });
+            let mut t = ScnTok::new(
+                TokType::Space,
+                0,
+                1,
+                1,
+                FieldOff::None,
+                ParserKind::Month,
+                0,
+            );
+            t.word = (st, p);
+            toks.push(t);
             space_count += 1;
             continue;
         } else {
-            let idx = word_tok_slot(&mut toks, p);
-            let _ = idx;
-            p += 1;
-            while p < e && fmt[p] != b'%' {
-                if is_space_c(fmt[p]) {
-                    space_count += 1;
-                }
-                p += 1;
-            }
-            toks.last_mut().unwrap().word.1 = p;
+            p = scan_word(&mut toks, fmt, p, p + 1, &mut space_count);
             continue;
         }
     }
@@ -3292,7 +2174,7 @@ fn accumulate_lookahead(toks: &mut Vec<ScnTok>) {
 
 /// 贪婪搜索长度（DetermineGreedySearchLen 直译）。
 #[allow(clippy::too_many_arguments)]
-fn determine_greedy_len(
+fn greedy_len(
     toks: &[ScnTok],
     fmt: &[u8],
     ti: usize,
@@ -3300,7 +2182,6 @@ fn determine_greedy_len(
     from: usize,
     date_end: usize,
     space_count: i64,
-    strict: bool,
 ) -> (usize, usize) {
     let tok = &toks[ti];
     let mut min_len = tok.min_size;
@@ -3309,7 +2190,7 @@ fn determine_greedy_len(
     if ti + 1 < toks.len() {
         let dist = tok.end_distance.saturating_add(space_count.max(0) as usize);
         end = end.saturating_sub(dist);
-        p = find_token_begin(input, fmt, p.min(end), end, &toks[ti + 1], strict);
+        p = find_token_begin(input, fmt, p.min(end), end, &toks[ti + 1]);
         if p < end {
             min_len = p - from;
         }
@@ -3346,7 +2227,7 @@ fn determine_greedy_len(
             pp += tok.look_ah_min;
             if pp < ee {
                 while min_len < max_len {
-                    let f = find_token_begin(input, fmt, pp.min(ee), ee, &toks[la_i], strict);
+                    let f = find_token_begin(input, fmt, pp.min(ee), ee, &toks[la_i]);
                     if f < ee {
                         break;
                     }
@@ -3370,31 +2251,18 @@ fn determine_greedy_len(
 }
 
 /// FindTokenBegin（tclClockFmt.c:993-1040 直译）。
-fn find_token_begin(
-    input: &[u8],
-    fmt: &[u8],
-    mut p: usize,
-    end: usize,
-    tok: &ScnTok,
-    strict: bool,
-) -> usize {
+fn find_token_begin(input: &[u8], fmt: &[u8], mut p: usize, end: usize, tok: &ScnTok) -> usize {
     if p < end {
         match tok.typ {
             TokType::Int | TokType::Wide => {
-                if !strict {
-                    while p < end && !input[p].is_ascii_digit() && !is_space_c(input[p]) {
-                        p += utf_next(input, p);
-                    }
-                } else {
-                    while p < end && !input[p].is_ascii_digit() {
-                        p += utf_next(input, p);
-                    }
+                while p < end && !input[p].is_ascii_digit() && !is_space_c(input[p]) {
+                    p += utf_next(input, p);
                 }
                 return p.min(end);
             }
             TokType::Word => {
                 let c = fmt.get(tok.word.0).copied().unwrap_or(0);
-                return find_char(input, p, end, c, strict);
+                return find_char(input, p, end, c);
             }
             TokType::Space => {
                 while p < end && !is_space_c(input[p]) {
@@ -3402,24 +2270,16 @@ fn find_token_begin(
                 }
                 return p.min(end);
             }
-            TokType::Char => {
-                return find_char(input, p, end, tok.ch, strict);
-            }
+            TokType::Char => return find_char(input, p, end, tok.ch),
             TokType::Parser => {}
         }
     }
     p
 }
 
-fn find_char(input: &[u8], mut p: usize, end: usize, c: u8, strict: bool) -> usize {
-    if !strict {
-        while p < end && input[p] != c && !is_space_c(input[p]) {
-            p += utf_next(input, p);
-        }
-    } else {
-        while p < end && input[p] != c {
-            p += utf_next(input, p);
-        }
+fn find_char(input: &[u8], mut p: usize, end: usize, c: u8) -> usize {
+    while p < end && input[p] != c && !is_space_c(input[p]) {
+        p += utf_next(input, p);
     }
     p.min(end)
 }
@@ -3616,6 +2476,110 @@ fn numerals_words(ldata: Option<&LocaleData>) -> Vec<(String, i64)> {
         .collect()
 }
 
+fn push_name_words(
+    words: &mut Vec<(String, i64)>,
+    custom: Option<&Vec<String>>,
+    def: &[&str],
+    use_def: bool,
+) {
+    if let Some(v) = custom {
+        for (i, w) in v.iter().enumerate() {
+            if !w.is_empty() {
+                words.push((w.to_lowercase(), i as i64 + 1));
+            }
+        }
+    } else if use_def {
+        for (i, w) in def.iter().enumerate() {
+            words.push((w.to_lowercase(), i as i64 + 1));
+        }
+    }
+}
+
+fn name_words(ldata: Option<&LocaleData>, months: bool) -> Vec<(String, i64)> {
+    let mut words = Vec::new();
+    let use_def = ldata.is_none();
+    if months {
+        push_name_words(
+            &mut words,
+            ldata.and_then(|l| l.months_full.as_ref()),
+            &MONTHS_FULL_DEF,
+            use_def,
+        );
+        push_name_words(
+            &mut words,
+            ldata.and_then(|l| l.months_abbrev.as_ref()),
+            &MONTHS_ABBREV_DEF,
+            use_def,
+        );
+    } else {
+        push_name_words(
+            &mut words,
+            ldata.and_then(|l| l.days_abbrev.as_ref()),
+            &DAYS_ABBREV_DEF,
+            use_def,
+        );
+        push_name_words(
+            &mut words,
+            ldata.and_then(|l| l.days_full.as_ref()),
+            &DAYS_FULL_DEF,
+            use_def,
+        );
+    }
+    words
+}
+
+fn tree_apply(
+    words: &[(String, i64)],
+    input: &[u8],
+    info: &mut DateInfo,
+    min: usize,
+    max: usize,
+) -> Result<i64, ParseRet> {
+    let Some((v, l)) = tree_search(words, input, info.date_input, min, max) else {
+        return Err(ParseRet::NotMatch);
+    };
+    info.date_input += l;
+    Ok(v)
+}
+
+fn set_posix(info: &mut DateInfo, jd: i64, second_of_day: i64) {
+    info.date.second_of_day = second_of_day;
+    info.date.julian_day = jd;
+    info.date.seconds = -JULIAN_SEC_POSIX_EPOCH + SECONDS_PER_DAY * jd + second_of_day;
+    info.flags |= CLF_POSIXSEC;
+}
+
+fn frac_digits(input: &[u8], start: usize, e: usize) -> Result<(usize, i64, i64), ParseRet> {
+    let mut q = start;
+    let mut div = 1i64;
+    while q < e && input[q].is_ascii_digit() {
+        div *= 10;
+        q += 1;
+    }
+    let v = str_to_int(&input[start..q], 1).ok_or(ParseRet::NotMatch)? as i64;
+    Ok((q, v, div))
+}
+
+fn set_number_field(info: &mut DateInfo, tok: &ScnTok, seg: &[u8], sign: i32) -> bool {
+    if tok.typ == TokType::Int {
+        match str_to_int(seg, sign) {
+            Some(v) => {
+                set_int_field(info, tok.offs, v as i64);
+                true
+            }
+            None => false,
+        }
+    } else {
+        match str_to_wide(seg, sign) {
+            Some(v) => {
+                set_wide_field(info, tok.offs, v);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 // ── 格式化扫描总入口（TclClockScan + parser procs）───────────
 
 #[allow(clippy::too_many_arguments)]
@@ -3632,39 +2596,8 @@ pub(crate) fn engine_fmt_scan(
     state: &mut super::clock::TzState,
 ) -> Result<i64, ScanEngineFail> {
     let (toks, scn_space_count) = tokenize_scan_fmt(fmt.as_bytes());
-    let mut info = DateInfo::new();
-    let localtime = matches!(tzr0, TzRes::LocaltimeC);
-    let base_hit = !localtime
-        && state
-            .last_base
-            .as_ref()
-            .map(|b| b.tz_key == tz_key0 && b.seconds == opts.base_val)
-            .unwrap_or(false);
-    if base_hit {
-        info.date = state.last_base.as_ref().unwrap().fields.clone();
-    } else {
-        info.date = c_get_date_fields(
-            opts.base_val,
-            tz_key0,
-            tzr0,
-            gmt_literal0,
-            GREGORIAN_CHANGE_JDN,
-            cfg,
-            state,
-        );
-        if !localtime {
-            state.last_base = Some(TzStateLastBase {
-                tz_key: tz_key0.to_string(),
-                seconds: opts.base_val,
-                fields: info.date.clone(),
-            });
-        }
-    }
-    info.date.second_of_day = info.date.local_seconds.rem_euclid(SECONDS_PER_DAY);
-    info.date.hour = 0;
-    info.date.minutes = 0;
-    info.date.second_of_min = 0;
-    info.meridian = Meridian::Mer24;
+    let mut info = DateInfo::default();
+    init_scan_base(&mut info, opts, tzr0, tz_key0, gmt_literal0, cfg, state);
 
     let mut tzr = tzr0.clone();
     let mut tz_key = tz_key0.to_string();
@@ -3674,14 +2607,8 @@ pub(crate) fn engine_fmt_scan(
 
     let input_b = input.as_bytes();
     let fmt_b = fmt.as_bytes();
-    let strict = false;
-    let mut p = 0usize;
+    let p = 0usize;
     let mut end = input_b.len();
-    if strict {
-        while p < end && is_space_c(input_b[p]) {
-            p += 1;
-        }
-    }
     let mut space_count: i64 = 0;
     {
         let mut q = p;
@@ -3716,11 +2643,7 @@ pub(crate) fn engine_fmt_scan(
     let mut cur_pos = p;
     'scan: while ti < toks.len() {
         let tok = &toks[ti];
-        if !strict
-            && tok.typ != TokType::Space
-            && tok.typ != TokType::Word
-            && tok.typ != TokType::Char
-        {
+        if tok.typ != TokType::Space && tok.typ != TokType::Word && tok.typ != TokType::Char {
             while cur_pos < end && is_space_c(input_b[cur_pos]) {
                 space_count -= 1;
                 cur_pos += 1;
@@ -3743,16 +2666,8 @@ pub(crate) fn engine_fmt_scan(
                         sign = -1;
                     }
                 }
-                let (_min_len, size) = determine_greedy_len(
-                    &toks,
-                    fmt_b,
-                    ti,
-                    input_b,
-                    info.date_input,
-                    end,
-                    space_count,
-                    strict,
-                );
+                let (_, size) =
+                    greedy_len(&toks, fmt_b, ti, input_b, info.date_input, end, space_count);
                 if size < tok.min_size {
                     if (tok.flags & CLF_OPTIONAL) != 0 {
                         ti += 1;
@@ -3767,26 +2682,9 @@ pub(crate) fn engine_fmt_scan(
                     continue;
                 }
                 let seg = &input_b[info.date_input..(info.date_input + size).min(input_b.len())];
-                if tok.typ == TokType::Int {
-                    match str_to_int(seg, sign) {
-                        Some(v) => {
-                            set_int_field(&mut info, tok.offs, v as i64);
-                        }
-                        None => {
-                            overflow = Some(ScanEngineFail::TooLarge);
-                            break 'scan;
-                        }
-                    }
-                } else {
-                    match str_to_wide_signed(seg, sign) {
-                        Some(v) => {
-                            set_wide_field(&mut info, tok.offs, v);
-                        }
-                        None => {
-                            overflow = Some(ScanEngineFail::TooLarge);
-                            break 'scan;
-                        }
-                    }
+                if !set_number_field(&mut info, tok, seg, sign) {
+                    overflow = Some(ScanEngineFail::TooLarge);
+                    break 'scan;
                 }
                 cur_pos = info.date_input + size;
                 flags = (flags & !tok.flags) | tok.flags;
@@ -3805,9 +2703,6 @@ pub(crate) fn engine_fmt_scan(
                     ldata,
                     end,
                     space_count,
-                    strict,
-                    cfg,
-                    state,
                 );
                 match r {
                     Ok(()) => {}
@@ -3841,11 +2736,10 @@ pub(crate) fn engine_fmt_scan(
                 }
             }
             TokType::Word => {
-                let x = find_word_end(tok, fmt_b, cur_pos, input_b, end);
-                match x {
-                    Some(x) => cur_pos = x,
-                    None => return Err(ScanEngineFail::Mismatch),
-                }
+                let Some(x) = find_word_end(tok, fmt_b, cur_pos, input_b, end) else {
+                    return Err(ScanEngineFail::Mismatch);
+                };
+                cur_pos = x;
             }
             TokType::Char => {
                 if input_b[cur_pos] != tok.ch {
@@ -3862,20 +2756,17 @@ pub(crate) fn engine_fmt_scan(
     if let Some(e) = overflow {
         return Err(e);
     }
-    if cur_pos < end {
-        if !strict && is_space_c(input_b[cur_pos]) {
+    if cur_pos < end && is_space_c(input_b[cur_pos]) {
+        while cur_pos < end && is_space_c(input_b[cur_pos]) {
             cur_pos += 1;
-            while cur_pos < end && is_space_c(input_b[cur_pos]) {
-                cur_pos += 1;
-            }
         }
-        if cur_pos < end {
-            return Err(ScanEngineFail::Mismatch);
-        }
+    }
+    if cur_pos < end {
+        return Err(ScanEngineFail::Mismatch);
     }
     while ti < toks.len() {
         let tok = &toks[ti];
-        if !strict && tok.typ == TokType::Space {
+        if tok.typ == TokType::Space {
             ti += 1;
             if ti == toks.len() {
                 return Err(ScanEngineFail::Mismatch);
@@ -3896,33 +2787,22 @@ pub(crate) fn engine_fmt_scan(
             let fm = flags & (CLF_MONTH | CLF_DAYOFYEAR | CLF_DAYOFMONTH);
             if fm == (CLF_DAYOFYEAR | CLF_DAYOFMONTH) {
                 flags &= !CLF_DAYOFMONTH;
-                if (flags & CLF_ISO8601YEAR) == 0 {
-                    flags &= !CLF_ISO8601WEEK;
-                }
-            } else if fm == CLF_DAYOFYEAR {
-                if (flags & CLF_ISO8601YEAR) == 0 {
-                    flags &= !CLF_ISO8601WEEK;
-                }
-            } else if fm == (CLF_MONTH | CLF_DAYOFYEAR | CLF_DAYOFMONTH)
-                || fm == (CLF_MONTH | CLF_DAYOFMONTH)
-                || fm == CLF_DAYOFMONTH
-            {
-                if (flags & CLF_ISO8601YEAR) == 0 {
-                    flags &= !CLF_ISO8601WEEK;
-                }
+            }
+            let clears_week = fm != 0 && fm != CLF_MONTH && fm != (CLF_MONTH | CLF_DAYOFYEAR);
+            if clears_week && (flags & CLF_ISO8601YEAR) == 0 {
+                flags &= !CLF_ISO8601WEEK;
             } else if fm == 0 && (flags & CLF_DAYOFWEEK) != 0 {
                 flags |= CLF_ISO8601WEEK;
             }
+            let full_week = ((flags & (CLF_YEAR | CLF_DAYOFYEAR)) == (CLF_YEAR | CLF_DAYOFYEAR))
+                || ((flags & (CLF_YEAR | CLF_DAYOFMONTH | CLF_MONTH))
+                    == (CLF_YEAR | CLF_DAYOFMONTH | CLF_MONTH));
             if (flags & CLF_ISO8601WEEK) != 0
-                && (((flags & (CLF_YEAR | CLF_DAYOFYEAR)) == (CLF_YEAR | CLF_DAYOFYEAR))
-                    || ((flags & (CLF_YEAR | CLF_DAYOFMONTH | CLF_MONTH))
-                        == (CLF_YEAR | CLF_DAYOFMONTH | CLF_MONTH)))
+                && full_week
+                && (((flags & CLF_ISO8601CENTURY) == 0 && (flags & CLF_CENTURY) != 0)
+                    || (flags & CLF_ISO8601YEAR) == 0)
             {
-                if (flags & CLF_ISO8601CENTURY) == 0 && (flags & CLF_CENTURY) != 0 {
-                    flags &= !CLF_ISO8601WEEK;
-                } else if (flags & CLF_ISO8601YEAR) == 0 {
-                    flags &= !CLF_ISO8601WEEK;
-                }
+                flags &= !CLF_ISO8601WEEK;
             }
             if (flags & CLF_YEAR) != 0 {
                 if info.date.year < 100 {
@@ -4022,10 +2902,6 @@ fn set_wide_field(info: &mut DateInfo, off: FieldOff, v: i64) {
     }
 }
 
-fn str_to_wide_signed(p: &[u8], sign: i32) -> Option<i64> {
-    str_to_wide(p, sign)
-}
-
 /// FindWordEnd（格式 word 与输入的不区分大小写匹配）。
 fn find_word_end(tok: &ScnTok, fmt: &[u8], p: usize, input: &[u8], end: usize) -> Option<usize> {
     let (ws, we) = tok.word;
@@ -4051,7 +2927,7 @@ enum ParseRet {
     Error(ScanEngineFail),
 }
 
-const MONTHS_FULL_DEF: [&str; 12] = [
+pub(crate) const MONTHS_FULL_DEF: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -4065,11 +2941,11 @@ const MONTHS_FULL_DEF: [&str; 12] = [
     "November",
     "December",
 ];
-const MONTHS_ABBREV_DEF: [&str; 12] = [
+pub(crate) const MONTHS_ABBREV_DEF: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-const DAYS_ABBREV_DEF: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAYS_FULL_DEF: [&str; 7] = [
+pub(crate) const DAYS_ABBREV_DEF: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+pub(crate) const DAYS_FULL_DEF: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -4078,6 +2954,13 @@ const DAYS_FULL_DEF: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
+
+fn scan_digits(input: &[u8], mut q: usize, e: usize) -> usize {
+    while q < e && input[q].is_ascii_digit() {
+        q += 1;
+    }
+    q
+}
 
 /// 解析 proc 分发（ClockScnToken_*_Proc 对位）。
 #[allow(clippy::too_many_arguments)]
@@ -4094,67 +2977,15 @@ fn run_parser(
     ldata: Option<&LocaleData>,
     end: usize,
     space_count: i64,
-    strict: bool,
-    _cfg: &ClockConfig,
-    _state: &mut super::clock::TzState,
 ) -> Result<(), ParseRet> {
     let tok = &toks[ti];
+    let (min_len, max_len) = greedy_len(toks, fmt, ti, input, info.date_input, end, space_count);
     match tok.parser {
         ParserKind::Month => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let mut words: Vec<(String, i64)> = Vec::new();
-            if let Some(l) = ldata {
-                if let Some(v) = &l.months_full {
-                    for (i, w) in v.iter().enumerate() {
-                        if !w.is_empty() {
-                            words.push((w.to_lowercase(), i as i64 + 1));
-                        }
-                    }
-                }
-                if let Some(v) = &l.months_abbrev {
-                    for (i, w) in v.iter().enumerate() {
-                        if !w.is_empty() {
-                            words.push((w.to_lowercase(), i as i64 + 1));
-                        }
-                    }
-                }
-            } else {
-                for (i, w) in MONTHS_FULL_DEF.iter().enumerate() {
-                    words.push((w.to_lowercase(), i as i64 + 1));
-                }
-                for (i, w) in MONTHS_ABBREV_DEF.iter().enumerate() {
-                    words.push((w.to_lowercase(), i as i64 + 1));
-                }
-            }
-            match tree_search(&words, input, info.date_input, min_len, max_len) {
-                Some((v, l)) => {
-                    info.date.month = v;
-                    info.date_input += l;
-                    Ok(())
-                }
-                None => Err(ParseRet::NotMatch),
-            }
+            info.date.month = tree_apply(&name_words(ldata, true), input, info, min_len, max_len)?;
+            Ok(())
         }
         ParserKind::DayOfWeek => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
             let cur_tok = fmt.get(tok.word.0).copied().unwrap_or(0);
             let is_a = cur_tok == b'a' || cur_tok == b'A';
             if !is_a && ((min_len <= 1 && max_len >= 1) || tok.ch == b'u' || tok.ch == b'w') {
@@ -4164,21 +2995,12 @@ fn run_parser(
                         val = (input[info.date_input] - b'0') as i64;
                     }
                 } else {
-                    let words = numerals_words(ldata);
-                    match tree_search(&words, input, info.date_input, min_len, max_len) {
-                        Some((v, l)) => {
-                            val = v - 1;
-                            info.date_input += l;
-                        }
-                        None => return Err(ParseRet::NotMatch),
-                    }
+                    val = tree_apply(&numerals_words(ldata), input, info, min_len, max_len)? - 1;
                 }
                 if val == -1 {
                     return Err(ParseRet::NotMatch);
                 }
-                if val == 0 {
-                    val = 7;
-                }
+                let val = if val == 0 { 7 } else { val };
                 if val > 7 {
                     set_ec_elems(interp, &["CLOCK", "badDayOfWeek"]);
                     return Err(ParseRet::Error(ScanEngineFail::Propagate(Error::Msg(
@@ -4189,212 +3011,87 @@ fn run_parser(
                 info.date_input += 1;
                 return Ok(());
             }
-            let mut words: Vec<(String, i64)> = Vec::new();
-            if let Some(l) = ldata {
-                if let Some(v) = &l.days_abbrev {
-                    for (i, w) in v.iter().enumerate() {
-                        if !w.is_empty() {
-                            words.push((w.to_lowercase(), i as i64 + 1));
-                        }
-                    }
-                }
-                if let Some(v) = &l.days_full {
-                    for (i, w) in v.iter().enumerate() {
-                        if !w.is_empty() {
-                            words.push((w.to_lowercase(), i as i64 + 1));
-                        }
-                    }
-                }
-            } else {
-                for (i, w) in DAYS_ABBREV_DEF.iter().enumerate() {
-                    words.push((w.to_lowercase(), i as i64 + 1));
-                }
-                for (i, w) in DAYS_FULL_DEF.iter().enumerate() {
-                    words.push((w.to_lowercase(), i as i64 + 1));
-                }
-            }
-            match tree_search(&words, input, info.date_input, min_len, max_len) {
-                Some((v, l)) => {
-                    let val = if v == 1 { 7 } else { v - 1 };
-                    info.date.day_of_week = val;
-                    info.date_input += l;
-                    Ok(())
-                }
-                None => Err(ParseRet::NotMatch),
-            }
+            let v = tree_apply(&name_words(ldata, false), input, info, min_len, max_len)?;
+            info.date.day_of_week = if v == 1 { 7 } else { v - 1 };
+            Ok(())
         }
         ParserKind::AmPm => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let am = ldata
-                .and_then(|l| l.am.clone())
-                .unwrap_or_else(|| "am".to_string());
-            let pm = ldata
-                .and_then(|l| l.pm.clone())
-                .unwrap_or_else(|| "pm".to_string());
-            match obj_list_search(&[&am, &pm], input, info.date_input, min_len, max_len) {
-                Some((val, l)) => {
-                    info.meridian = if val == 0 { Meridian::Am } else { Meridian::Pm };
-                    info.date_input += l;
-                    Ok(())
-                }
-                None => Err(ParseRet::NotMatch),
-            }
+            let am = ldata.and_then(|l| l.am.as_deref()).unwrap_or("am");
+            let pm = ldata.and_then(|l| l.pm.as_deref()).unwrap_or("pm");
+            let Some((val, l)) =
+                obj_list_search(&[am, pm], input, info.date_input, min_len, max_len)
+            else {
+                return Err(ParseRet::NotMatch);
+            };
+            info.meridian = if val == 0 { Meridian::Am } else { Meridian::Pm };
+            info.date_input += l;
+            Ok(())
         }
         ParserKind::LocaleERA => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let bce = ldata
-                .and_then(|l| l.bce.clone())
-                .unwrap_or_else(|| "B.C.E.".to_string());
-            let ce = ldata
-                .and_then(|l| l.ce.clone())
-                .unwrap_or_else(|| "C.E.".to_string());
-            let bce2 = "b.c.e.";
-            let ce2 = "c.e.";
-            let bce3 = "b.c.";
-            let ce3 = "a.d.";
-            match obj_list_search(
-                &[&bce, &ce, bce2, ce2, bce3, ce3],
+            let bce = ldata.and_then(|l| l.bce.as_deref()).unwrap_or("B.C.E.");
+            let ce = ldata.and_then(|l| l.ce.as_deref()).unwrap_or("C.E.");
+            let Some((val, l)) = obj_list_search(
+                &[bce, ce, "b.c.e.", "c.e.", "b.c.", "a.d."],
                 input,
                 info.date_input,
                 min_len,
                 max_len,
-            ) {
-                Some((val, l)) => {
-                    if val & 1 == 1 {
-                        info.date.bce = false;
-                        info.date_flags &= !CLF_BCE;
-                    } else {
-                        info.date.bce = true;
-                        info.date_flags |= CLF_BCE;
-                    }
-                    info.date_input += l;
-                    Ok(())
-                }
-                None => Err(ParseRet::NotMatch),
-            }
+            ) else {
+                return Err(ParseRet::NotMatch);
+            };
+            let is_ce = val & 1 == 1;
+            info.date.bce = !is_ce;
+            info.date_flags = if is_ce {
+                info.date_flags & !CLF_BCE
+            } else {
+                info.date_flags | CLF_BCE
+            };
+            info.date_input += l;
+            Ok(())
         }
         ParserKind::ListMatcher => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let words = numerals_words(ldata);
-            match tree_search(&words, input, info.date_input, min_len, max_len) {
-                Some((v, l)) => {
-                    let val = v - 1;
-                    if !matches!(tok.offs, FieldOff::None) {
-                        set_int_field(info, tok.offs, val);
-                    }
-                    info.date_input += l;
-                    Ok(())
-                }
-                None => Err(ParseRet::NotMatch),
+            let v = tree_apply(&numerals_words(ldata), input, info, min_len, max_len)?;
+            if !matches!(tok.offs, FieldOff::None) {
+                set_int_field(info, tok.offs, v - 1);
             }
+            Ok(())
         }
         ParserKind::Jdn => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let _ = min_len;
             let astro = tok.ch == b'j';
             let mut q = info.date_input;
-            let e = (info.date_input + max_len).min(end);
+            let e = (q + max_len).min(end);
             if q >= e {
                 return Err(ParseRet::NotMatch);
             }
             let mut sign = 1i64;
             if input[q] == b'+' || input[q] == b'-' {
-                if input[q] == b'-' {
-                    sign = -1;
-                }
+                sign = if input[q] == b'-' { -1 } else { 1 };
                 q += 1;
             }
             let s = q;
-            while q < e && input[q].is_ascii_digit() {
-                q += 1;
-            }
-            let int_jd = match str_to_wide_signed(&input[s..q], sign as i32) {
-                Some(v) => v,
-                None => return Err(ParseRet::NotMatch),
-            };
+            q = scan_digits(input, q, e);
+            let int_jd = str_to_wide(&input[s..q], sign as i32).ok_or(ParseRet::NotMatch)?;
             info.date_input = q;
             if q >= e || input[q] != b'.' {
                 if astro {
-                    info.date.second_of_day = 43200;
+                    set_posix(info, int_jd, 43200);
+                } else {
                     info.date.julian_day = int_jd;
-                    info.date.seconds = -JULIAN_SEC_POSIX_EPOCH + SECONDS_PER_DAY * int_jd + 43200;
-                    info.flags |= CLF_POSIXSEC;
-                    return Ok(());
                 }
-                info.date.julian_day = int_jd;
                 return Ok(());
             }
-            q += 1;
-            let s2 = q;
-            let mut div: i64 = 1;
-            while q < e && input[q].is_ascii_digit() {
-                div *= 10;
-                q += 1;
-            }
-            let fract = match str_to_int(&input[s2..q], 1) {
-                Some(v) => v as i64,
-                None => return Err(ParseRet::NotMatch),
-            };
+            let (q, fract, div) = frac_digits(input, q + 1, e)?;
             info.date_input = q;
-            let mut fract_jd = if astro { 43200i64 } else { 0 } + SECONDS_PER_DAY * fract / div;
-            let mut int_jd = int_jd;
+            let mut fract_jd = (if astro { 43200i64 } else { 0 }) + SECONDS_PER_DAY * fract / div;
+            let mut jd = int_jd;
             if fract_jd >= SECONDS_PER_DAY {
                 fract_jd %= SECONDS_PER_DAY;
-                int_jd += 1;
+                jd += 1;
             }
-            info.date.second_of_day = fract_jd;
-            info.date.julian_day = int_jd;
-            info.date.seconds = -JULIAN_SEC_POSIX_EPOCH + SECONDS_PER_DAY * int_jd + fract_jd;
-            info.flags |= CLF_POSIXSEC;
+            set_posix(info, jd, fract_jd);
             Ok(())
         }
         ParserKind::TimeZone => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
             let mut q = info.date_input;
             let mut len = 0usize;
             let tz: String;
@@ -4406,10 +3103,7 @@ fn run_parser(
                 buf.push(input[q] as char);
                 q += 1;
                 len += 1;
-                let mut mlen = max_len;
-                if mlen > 9 {
-                    mlen = 9;
-                }
+                let mlen = max_len.min(9);
                 while len + 1 < mlen {
                     if q >= end || !input[q].is_ascii_digit() {
                         break;
@@ -4433,10 +3127,7 @@ fn run_parser(
                 }
                 tz = buf;
             } else {
-                let mut mlen = max_len;
-                if mlen > 4 {
-                    mlen = 4;
-                }
+                let mlen = max_len.min(4);
                 while len < mlen {
                     if q >= end {
                         break;
@@ -4454,43 +3145,18 @@ fn run_parser(
                 tz = String::from_utf8_lossy(&input[info.date_input..q]).into_owned();
             }
             // 时区名原样（数值形无冒号）。
-            let tzname = tz.clone();
-            if let Err(e) = interp.eval(&format!(
-                "::tcl::clock::SetupTimeZone {}",
-                crate::value::tcl_quote(&tzname)
-            )) {
-                return Err(ParseRet::Error(ScanEngineFail::Propagate(e)));
-            }
-            let rows = super::clock::tz_table(interp, tzname.trim_start_matches(':'));
-            *tzr = if rows.is_empty() {
-                TzRes::LocaltimeC
-            } else {
-                TzRes::Table(rows)
-            };
-            *tz_key = tzname.clone();
-            *gmt_literal = tzname.eq_ignore_ascii_case(":gmt");
+            let (t, k) = setup_zone(interp, &tz)
+                .map_err(|e| ParseRet::Error(ScanEngineFail::Propagate(e)))?;
+            *tzr = t;
+            *tz_key = k;
+            *gmt_literal = tz.eq_ignore_ascii_case(":gmt");
             info.date_input = q;
             Ok(())
         }
         ParserKind::StarDate => {
-            let (min_len, max_len) = determine_greedy_len(
-                toks,
-                fmt,
-                ti,
-                input,
-                info.date_input,
-                end,
-                space_count,
-                strict,
-            );
-            let _ = min_len;
             let mut q = info.date_input;
-            let e = (info.date_input + max_len).min(end);
-            let pref = b"stardate ";
-            if e - q < 9 {
-                return Err(ParseRet::NotMatch);
-            }
-            if input[q..q + 9].to_ascii_lowercase() != pref {
+            let e = (q + max_len).min(end);
+            if e - q < 9 || input[q..q + 9].to_ascii_lowercase() != b"stardate " {
                 return Err(ParseRet::NotMatch);
             }
             q += 9;
@@ -4504,60 +3170,33 @@ fn run_parser(
                 q += 1;
             }
             let s = q;
-            while q < e && input[q].is_ascii_digit() {
-                q += 1;
-            }
+            q = scan_digits(input, q, e);
             if q >= e || q - s < 4 {
                 return Err(ParseRet::NotMatch);
             }
-            let year = match str_to_int(&input[s..q - 3], 1) {
-                Some(v) => v as i64,
-                None => return Err(ParseRet::NotMatch),
-            };
-            let fract_year = match str_to_int(&input[q - 3..q], 1) {
-                Some(v) => v as i64,
-                None => return Err(ParseRet::NotMatch),
-            };
+            let year = str_to_int(&input[s..q - 3], 1).ok_or(ParseRet::NotMatch)? as i64;
+            let fract_year = str_to_int(&input[q - 3..q], 1).ok_or(ParseRet::NotMatch)? as i64;
             if q >= e || input[q] != b'.' {
                 return Err(ParseRet::NotMatch);
             }
-            q += 1;
-            let s2 = q;
-            let mut fract_day_div: i64 = 1;
-            while q < e && input[q].is_ascii_digit() {
-                fract_day_div *= 10;
-                q += 1;
-            }
-            let fract_day = match str_to_int(&input[s2..q], 1) {
-                Some(v) => v as i64,
-                None => return Err(ParseRet::NotMatch),
-            };
+            let (q, fract_day, fract_day_div) = frac_digits(input, q + 1, e)?;
             info.date_input = q;
             let mut f = ClockDateFields {
                 year: year + 1946,
+                bce: false,
+                bgreg: false,
                 ..Default::default()
             };
-            f.bce = false;
-            f.bgreg = false;
-            let leap = if f.year % 4 == 0 && (f.year % 100 != 0 || f.year % 400 == 0) {
-                366i64
-            } else {
-                365i64
-            };
-            // C :940-948：乘后取整 + 积的千分位四舍五入（fractYear
-            // *= 366 先于 /1000——round-up 面在积上判定）。
+            let leap = if year_is_leap(f.year) { 366i64 } else { 365i64 };
             let prod = fract_year * leap;
-            f.day_of_year = prod / 1000 + 1;
-            if prod % 1000 >= 500 {
-                f.day_of_year += 1;
-            }
+            f.day_of_year = prod / 1000 + 1 + (prod % 1000 >= 500) as i64;
             tcl_jd_from_era_year_day(&mut f, GREGORIAN_CHANGE_JDN);
             info.date.year = f.year;
             info.date.bce = false;
             info.date.bgreg = f.bgreg;
             info.date.day_of_year = f.day_of_year;
             info.date.julian_day = f.julian_day;
-            info.date.local_seconds = -210866803200i64
+            info.date.local_seconds = -JULIAN_SEC_POSIX_EPOCH
                 + SECONDS_PER_DAY * f.julian_day
                 + SECONDS_PER_DAY * fract_day / fract_day_div;
             info.flags |= CLF_LOCALSEC;

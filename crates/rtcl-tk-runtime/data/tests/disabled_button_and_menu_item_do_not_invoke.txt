@@ -1,0 +1,8 @@
+run	set ::n 0; button .b -text Go -state disabled -command {incr ::n}; .b invoke
+eq	set ::n	0
+run	.b configure -state normal; .b invoke
+eq	set ::n	1
+run	menu .m -tearoff 0; .m add command -label Go -state disabled -command {incr ::n}; .m invoke 0
+eq	set ::n	1
+run	.m entryconfigure 0 -state normal; .m invoke 0
+eq	set ::n	2

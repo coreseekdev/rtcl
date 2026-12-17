@@ -1,0 +1,7 @@
+eq	.cb current	0
+run	.cb current 2
+eq	set ::choice	c
+run	.cb set b
+eq	.cb get	b
+eq	.cb current	1
+run	.cb values {x y}

@@ -1,0 +1,3 @@
+run	ttk::style configure TButton -padding {6 4}
+eq	ttk::style lookup TButton -padding	6 4
+run	ttk::style theme use default

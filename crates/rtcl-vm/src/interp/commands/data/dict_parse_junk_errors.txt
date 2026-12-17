@@ -1,0 +1,4 @@
+dict replace { a b {}c d }|dict element in braces followed by "c" instead of space
+dict replace { a b ""c d }|dict element in quotes followed by "c" instead of space
+dict replace " a b \"c d "|unmatched open quote in dict
+dict replace "{"|unmatched open brace in dict

@@ -1,0 +1,3 @@
+eq	winfo screenwidth	2560
+eq	winfo screenheight	1440
+eq	winfo vrootwidth	2560

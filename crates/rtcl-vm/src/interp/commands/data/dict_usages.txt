@@ -1,0 +1,22 @@
+append|dictVarName key ?value ...?
+create|?key value ...?
+exists|dictionary key ?key ...?
+filter|dictionary filterType ?arg ...?
+filter-script|dictionary script {keyVarName valueVarName} filterScript
+for|{keyVarName valueVarName} dictionary script
+get|dictionary ?key ...?
+getdef|dictionary ?key ...? key default
+getwithdefault|dictionary ?key ...? key default
+incr|dictVarName key ?increment?
+info|dictionary
+keys|dictionary ?pattern?
+lappend|dictVarName key ?value ...?
+map|{keyVarName valueVarName} dictionary script
+remove|dictionary ?key ...?
+replace|dictionary ?key value ...?
+set|dictVarName key ?key ...? value
+size|dictionary
+unset|dictVarName key ?key ...?
+update|dictVarName key varName ?key varName ...? script
+values|dictionary ?pattern?
+with|dictVarName ?key ...? script

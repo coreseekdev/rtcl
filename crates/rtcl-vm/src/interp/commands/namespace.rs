@@ -13,13 +13,100 @@
 //!   bare `namespace "::x" not found`, relative names the `... in "::y"`
 //!   form; delete/forget/import have their own wordings.
 
+use super::list::{set_error_code, tcl_err};
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::commands::proc::move_alias_origins;
 use crate::interp::error_code as ec;
+use crate::interp::tip280::CmdFrameKind;
+use crate::interp::util;
+use crate::interp::varmap::{FxHashedMap, FxHashedSet};
 use crate::interp::Rc;
 use crate::interp::{Interp, InvalidationReason};
+use crate::value::tcl_quote;
 use crate::value::Value;
 use core::fmt::Write as _;
+
+// Compact constructors for the repeated Tcl error/arity shapes below.
+#[inline]
+fn wa(cmd: impl Into<String>, expected: usize, args: &[Value], usage: impl Into<String>) -> Error {
+    Error::wrong_args_with_usage(cmd, expected, args.len(), usage)
+}
+
+#[inline]
+fn ge(msg: impl Into<String>) -> Error {
+    Error::runtime(msg, ErrorCode::Generic)
+}
+
+#[inline]
+fn nf(msg: impl Into<String>) -> Error {
+    Error::runtime(msg, ErrorCode::NotFound)
+}
+
+#[inline]
+fn iv(msg: impl Into<String>) -> Error {
+    Error::runtime(msg, ErrorCode::InvalidOp)
+}
+
+/// Install an explicit `-errorcode` and return the command's error.
+#[inline]
+fn coded(interp: &mut Interp, code: &str, err: Error) -> Error {
+    set_error_code(interp, code);
+    err
+}
+
+#[inline]
+fn strs_value<I, S>(items: I) -> Value
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let vals: Vec<Value> = items
+        .into_iter()
+        .map(|s| Value::from_str(s.as_ref()))
+        .collect();
+    Value::from_list(&vals)
+}
+
+/// Diagnostic stderr print controlled by an environment knob.
+macro_rules! dbg_env {
+    ($env:literal => $($t:tt)*) => {
+        if std::env::var_os($env).is_some() {
+            eprintln!($($t)*);
+        }
+    };
+}
+
+/// `Vec::retain` with `swap_remove` order (matches the historical loops).
+fn swap_retain<T>(v: &mut Vec<T>, mut keep: impl FnMut(&T) -> bool) {
+    let mut i = 0;
+    while i < v.len() {
+        if keep(&v[i]) {
+            i += 1;
+        } else {
+            v.swap_remove(i);
+        }
+    }
+}
+
+macro_rules! check {
+    ($cond:expr => $err:expr) => {{
+        if $cond {
+            return Err($err);
+        }
+    }};
+    ($cond:expr, $err:expr) => {{
+        if $cond {
+            return Err($err);
+        }
+    }};
+}
+
+/// Install an `-errorcode` and return early (short form for compact sites).
+macro_rules! code_ret {
+    ($interp:expr, $code:expr => $err:expr) => {
+        return Err(coded($interp, $code, $err));
+    };
+}
 
 /// Metadata for a single namespace.
 #[derive(Debug, Clone, Default)]
@@ -39,83 +126,43 @@ pub(crate) struct NamespaceInfo {
 
 /// The full subcommand table (tclsh 8.6.17) — also the order used in the
 /// `unknown or ambiguous subcommand` message.
-const NS_SUBCOMMANDS: [&str; 19] = [
-    "children",
-    "code",
-    "current",
-    "delete",
-    "ensemble",
-    "eval",
-    "exists",
-    "export",
-    "forget",
-    "import",
-    "inscope",
-    "origin",
-    "parent",
-    "path",
-    "qualifiers",
-    "tail",
-    "unknown",
-    "upvar",
-    "which",
-];
+const NS_SUBCOMMANDS: &str = include_str!("data/namespace_subcommands.txt");
 
 /// `a, b, ..., or z` — tclsh's list rendering in error messages.
 fn join_or(items: &[&str]) -> String {
-    match items.len() {
-        0 => String::new(),
-        1 => items[0].to_string(),
-        n => {
-            let head = items[..n - 1].join(", ");
-            format!("{}, or {}", head, items[n - 1])
-        }
-    }
+    super::compat::render_choices(items)
 }
 
 /// Resolve a (possibly abbreviated) namespace subcommand.  Exact matches
 /// win; otherwise a unique prefix is accepted (tclsh `namespace ch` →
 /// `children`).
 fn resolve_subcmd(sub: &str) -> Result<&'static str> {
-    if let Some(exact) = NS_SUBCOMMANDS.iter().find(|s| **s == sub) {
-        return Ok(exact);
-    }
-    let matches: Vec<&str> = NS_SUBCOMMANDS
-        .iter()
-        .filter(|s| s.starts_with(sub))
-        .copied()
-        .collect();
-    if matches.len() == 1 {
-        return Ok(matches[0]);
-    }
-    // tclsh lists only the matching candidates (all of them when none do)
-    let candidates: &[&str] = if matches.is_empty() {
-        &NS_SUBCOMMANDS
-    } else {
-        &matches
+    let subs: Vec<&'static str> = NS_SUBCOMMANDS.split_whitespace().collect();
+    let bad = |choices: &[&str]| {
+        iv(format!(
+            "unknown or ambiguous subcommand \"{sub}\": must be {}",
+            join_or(choices)
+        ))
     };
-    Err(Error::runtime(
-        format!(
-            "unknown or ambiguous subcommand \"{}\": must be {}",
-            sub,
-            join_or(candidates)
-        ),
-        ErrorCode::InvalidOp,
-    ))
+    match super::compat::prefix_hit(&subs, sub) {
+        (Some(one), _) => Ok(one),
+        (None, 0) => Err(bad(&subs)),
+        (None, _) => {
+            let matches: Vec<&str> = subs
+                .iter()
+                .copied()
+                .filter(|s| s.starts_with(sub))
+                .collect();
+            Err(bad(&matches))
+        }
+    }
 }
 
 // ── namespace command ──────────────────────────────────────────────────
 
 /// `namespace subcommand ?arg ...?`
 pub fn cmd_namespace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace",
-            2,
-            args.len(),
-            "subcommand ?arg ...?",
-        ));
-    }
+    check!(args.len() < 2 => wa("namespace", 2, args, "subcommand ?arg ...?"));
     let subcmd = resolve_subcmd(args[1].as_str())?;
     match subcmd {
         "children" => ns_children(interp, args),
@@ -163,6 +210,52 @@ pub(crate) fn split_var_tail(name: &str) -> &str {
     }
 }
 
+/// Current namespace's fully-qualified name as an owned string.
+#[inline]
+pub(crate) fn current_ns(interp: &Interp) -> String {
+    interp
+        .syms
+        .borrow()
+        .get(interp.current_namespace)
+        .to_string()
+}
+
+/// Pure (ns, raw_name) -> (flat variable key, owning namespace).
+/// Shared by `variable`, the OO prelink, and `namespace which -variable`.
+fn var_link_parts(ns: &str, raw_name: &str) -> (String, String) {
+    // A leading `::` in a variable name is absolute: the declaration
+    // creates/links that global variable, ignoring the current namespace
+    // (var-7.6: `namespace eval ns {variable ::newvar cheers!}` defines
+    // ::newvar).
+    let eff_ns: &str = if raw_name.starts_with("::") { "::" } else { ns };
+    let (quals, tail) = if raw_name.is_empty() {
+        ("", "")
+    } else {
+        split_ns_tail(raw_name)
+    };
+    // 名字的宿主 ns：分段 quals 的路径并入当前 ns（与键的拼接同一分段
+    // ——旧 parent_of 走 normalise 的整名归一，尾串/单冒号形畸变）。
+    let ns_part = if quals.is_empty() {
+        eff_ns.to_string()
+    } else {
+        qualify(eff_ns, quals)
+    };
+    // 链接键 = 结构拼接：raw_name 按 tclsh 分段（split_ns_tail——`::`
+    // 串分隔、尾段单冒号属名字、尾 `::` 串 = 空名），quals 并入 ns 路
+    // 径、tail 逐字保留。`variable :` 的名字就是 `:`（var-7.13——ns
+    // tnv 键 `tnv:::`、相对 `:` 可读写回；绝对形 `::tnv:::` 是 tnv 的
+    // **空名**变量，tclsh 的解析/打印本就不闭环）；`variable ns::` 名
+    // 字是空串（var-7.12——键 `ns::`）。旧实现 qualify+ends_with 修补
+    // 把 `:` 吞成空名（trv_p11 ①）。
+    let base = ns_part.strip_prefix("::").unwrap_or(&ns_part);
+    let key = if base.is_empty() {
+        tail.to_string()
+    } else {
+        format!("{}::{}", base, tail)
+    };
+    (key, ns_part)
+}
+
 /// `variable ?name ?value? ...?`
 /// Resolve a `variable`-link declaration: (canonical variable key,
 /// parent-namespace part).  A pure string function of (ns, name),
@@ -184,51 +277,7 @@ pub(crate) fn resolve_var_link(
             return (q, np);
         }
     }
-    // A leading `::` in a variable name is absolute: the declaration
-    // creates/links that global variable, ignoring the current namespace
-    // (var-7.6: `namespace eval ns {variable ::newvar cheers!}` defines
-    // ::newvar).
-    let eff_ns: &str = if raw_name.starts_with("::") { "::" } else { ns };
-    let qualified = if raw_name.is_empty() {
-        if eff_ns == "::" {
-            String::new()
-        } else {
-            var_key(&format!("{}::", eff_ns))
-        }
-    } else {
-        // 链接键 = 结构拼接：raw_name 按 tclsh 分段（split_ns_tail——
-        // `::` 串分隔、尾段单冒号属名字、尾 `::` 串 = 空名），quals 并
-        // 入 ns 路径、tail 逐字保留。`variable :` 的名字就是 `:`
-        // （var-7.13——ns tnv 键 `tnv:::`、相对 `:` 可读写回；绝对形
-        // `::tnv:::` 是 tnv 的**空名**变量，tclsh 的解析/打印本就
-        // 不闭环）；`variable ns::` 名字是空串（var-7.12——键 `ns::`）。
-        // 旧实现 qualify+ends_with 修补把 `:` 吞成空名（trv_p11 ①）。
-        let (quals, tail) = split_ns_tail(raw_name);
-        let ns_path = if quals.is_empty() {
-            eff_ns.to_string()
-        } else {
-            qualify(eff_ns, quals)
-        };
-        let base = ns_path.strip_prefix("::").unwrap_or(&ns_path);
-        if base.is_empty() {
-            tail.to_string()
-        } else {
-            format!("{}::{}", base, tail)
-        }
-    };
-    let ns_part = if raw_name.is_empty() {
-        eff_ns.to_string()
-    } else {
-        // 名字的宿主 ns：分段 quals 的路径并入当前 ns（与键的拼接同一
-        // 分段——旧 parent_of 走 normalise 的整名归一，尾串/单冒号形
-        // 畸变）。
-        let (quals, _) = split_ns_tail(raw_name);
-        if quals.is_empty() {
-            eff_ns.to_string()
-        } else {
-            qualify(eff_ns, quals)
-        }
-    };
+    let (qualified, ns_part) = var_link_parts(ns, raw_name);
     if interp.cc.var_link_cache.len() >= VAR_LINK_CACHE_MAX {
         interp.cc.var_link_cache.clear();
     }
@@ -257,16 +306,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let raw_name = args[i].as_str();
         // 数组元素形名拒绝（oracle Tcl_VariableObjCmd：LOCAL_ELEMENT
         // ——`variable a(b)` → can't define "a(b)"）。
-        if crate::interp::util::split_array_ref(raw_name).is_some() {
-            crate::interp::commands::list::set_error_code(interp, ec::TCL_UPVAR_LOCAL_ELEMENT);
-            return Err(Error::runtime(
-                format!(
-                    "can't define \"{}\": name refers to an element in an array",
-                    raw_name
-                ),
-                ErrorCode::Generic,
-            ));
-        }
+        check!(util::split_array_ref(raw_name).is_some() => coded(interp, ec::TCL_UPVAR_LOCAL_ELEMENT, ge(format!("can't define \"{}\": name refers to an element in an array", raw_name))));
         // Flat key: normalise collapses colon runs, but a TRAILING run
         // names the empty variable in that namespace, so it is restored
         // (`variable test_ns_var::` declares test_ns_var's "" variable —
@@ -279,40 +319,22 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // variable-set insert, upvar link) stay per-call.
         let ns_s = interp.syms.borrow().get(ns).to_string();
         let (qualified, ns_part) = resolve_var_link(interp, &ns_s, raw_name);
+        let ns_part_s = interp.syms.borrow().get(ns_part).to_string();
         let ns_part_is_root = ns_part == interp.ns_root;
         if !ns_part_is_root {
-            let np_s = interp.syms.borrow().get(ns_part).to_string();
-            interp.ensure_ns_materialized(&np_s);
-        }
-        if !ns_part_is_root
-            && !interp
-                .ns
-                .namespaces
-                .contains_key(interp.syms.borrow().get(ns_part))
-        {
-            // 自删体帧窗口（namespace delete [namespace current] 后）：
-            // `variable` 声明落进**垂死**的当前 ns——oracle 静默接受
-            // （n8 tst3 钉形：不报错、随体消亡）；其他缺失 ns 仍报。
-            // 动词分臂（var_link_matrix U18/U19 钉形）：proc 级 =
-            // "can't access"（链接面的 ObjMakeUpvar access 查找先撞）、
-            // eval 级 = "can't define"（Tcl_VariableObjCmd define 查找）。
-            if ns_part != interp.current_namespace {
-                let in_proc = interp.var_frame_idx().is_some();
-                crate::interp::commands::list::set_error_code(
-                    interp,
-                    &ec::lookup_varname(&raw_name),
-                );
-                return Err(Error::runtime(
-                    format!(
-                        "can't {} \"{}\": parent namespace doesn't exist",
-                        if in_proc { "access" } else { "define" },
-                        raw_name
-                    ),
-                    ErrorCode::Generic,
-                ));
+            interp.ensure_ns_materialized(&ns_part_s);
+            if !interp.ns.namespaces.contains_key(&ns_part_s) {
+                if ns_part != interp.current_namespace {
+                    let kind = if interp.var_frame_idx().is_some() {
+                        "access"
+                    } else {
+                        "define"
+                    };
+                    code_ret!(interp, &ec::lookup_varname(raw_name) => ge(format!("can't {kind} \"{raw_name}\": parent namespace doesn't exist")));
+                }
+                i += if i + 1 < args.len() { 2 } else { 1 };
+                continue;
             }
-            i += if i + 1 < args.len() { 2 } else { 1 };
-            continue;
         }
 
         // If an initial value is provided, set it.  A bare `variable name`
@@ -321,31 +343,14 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let init_value = if i + 1 < args.len() {
             let val = args[i + 1].clone();
             let q_owned = interp.syms.borrow().get(qualified).to_string();
-            // C1：同名已是链接 Var（先 upvar 后 variable——E5 钉形）→
-            // 值写穿链接（oracle：variable 对链接 Var 赋值落目标）。
             let q_key = interp.follow_flat_key(q_owned);
-            interp.global_insert(q_key, val);
-            // X13/io-44.2（oracle Tcl_VariableObjCmd 律 2026-12-09）：
-            // 带值声明 = Tcl_SetVar2Ex 面——write trace 必须火。原形
-            // global_insert 裸插旁路 trace 机制 → vwait 盯被声明变量
-            // 永等（io-44.2 bgerror handler `variable x $msg` 写 ::x
-            // 不触发 vwait 停旗 → gaveup；tbg 钉形 = oracle 双
-            // TRACE-FIRED）。键面写 + 显式 write trace 火（set_var 的
-            // ns 再解析会 mangling 尾单冒号名——var-7.13 的 tnv:::）。
+            interp.global_insert(q_key, val.clone());
             if interp.trace.n_trace_hosts != 0 {
-                interp.fire_traces(raw_name, None, "write").map_err(|e| {
-                    crate::error::Error::runtime(
-                        format!("can't set \"{}\": {}", raw_name, e),
-                        crate::error::ErrorCode::Generic,
-                    )
-                })?;
+                fire_decl_write(interp, raw_name)?;
             }
             i += 2;
-            Some(args[i - 1].clone())
+            Some(val)
         } else {
-            // 无值声明落「已声明未定义」ns 变量槽——note 在下方
-            // var_frame_idx 分支统一做（C1 止血：此处与 eval 臂重复调
-            // 用两次，8c09c18b 未查到根因时的重复痕迹）。
             i += 1;
             None
         };
@@ -380,11 +385,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （var_frame_idx=None）跑，此槽位 = read-trace 链的落点；
             // phantom has_value 过滤保 info exists 语义）。C1：已是链
             // 接 Var 的名（E5 形）note 随链落目标条目。
-            {
-                let q_str = interp.syms.borrow().get(qualified).to_string();
-                let q_key = interp.follow_flat_key(q_str);
-                interp.global_note_phantom(&q_key);
-            }
+            note_phantom(interp, qualified);
         } else {
             let local_name = split_var_tail(raw_name).to_string();
             let frame_idx = interp.frames.len() - 1;
@@ -394,9 +395,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let vlink = crate::interp::UpvarLink::Global(qualified);
             interp.degrade_frame_link(frame_idx, &local_name, &vlink);
             let local_sym = interp.syms.borrow_mut().intern(local_name.as_str());
-            interp.frames[frame_idx]
-                .upvars
-                .insert(local_sym, crate::interp::UpvarLink::Global(qualified));
+            interp.frames[frame_idx].upvars.insert(local_sym, vlink);
             interp.shadow_prelink_var(frame_idx, &local_name);
             // C1：proc 级声明 = **创建 ns 变量本体**（oracle：NSPVAR 位
             // 的 Var 在 ns 表——V5 钉形：proc 退出后 which -variable 仍
@@ -405,11 +404,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （trv_p11-⑤ 钉形：proc
             // 内 `variable ::dn::fv` 后外删 ::dn——变量随 delete 亡）在
             // delete 面按「声明集 + 活体」判定，不在此特判。
-            {
-                let q_str = interp.syms.borrow().get(qualified).to_string();
-                let q_key = interp.follow_flat_key(q_str);
-                interp.global_note_phantom(&q_key);
-            }
+            note_phantom(interp, qualified);
             // The alias name is in the proc's variable table (tclsh's
             // `info vars` lists linked variables — var-7.12's `{{}}`,
             // var-7.13's `:`): seed a placeholder when a copy exists to
@@ -434,7 +429,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     );
                 }
                 None => {
-                    super::super::vars::frame_log_link(&mut interp.frames[frame_idx], &local_name);
+                    super::super::vars::frame_log_link(&mut interp.frames[frame_idx], &local_name)
                 }
             }
         }
@@ -446,12 +441,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 火点在链接/槽位安置**之后**（proc 帧内 resolve_loc 经链落
         // 全局，::x 上的 trace 方可见——tbg 单命令钉形）。
         if init_value.is_some() && interp.trace.n_trace_hosts != 0 {
-            interp.fire_traces(raw_name, None, "write").map_err(|e| {
-                crate::error::Error::runtime(
-                    format!("can't set \"{}\": {}", raw_name, e),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
+            fire_decl_write(interp, raw_name)?;
         }
     }
     Ok(Value::empty())
@@ -461,23 +451,15 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// `namespace eval name arg ?arg...?`
 fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace eval",
-            4,
-            args.len(),
-            "name arg ?arg...?",
-        ));
-    }
+    check!(args.len() < 4 => wa("namespace eval", 4, args, "name arg ?arg...?"));
 
     let ns_name = args[2].as_str();
-    if ns_name.is_empty() && interp.syms.borrow().get(interp.current_namespace) != "::" {
-        return Err(Error::runtime(
+    if ns_name.is_empty() && current_ns(interp) != "::" {
+        return Err(iv(
             "can't create namespace \"\": only global namespace can have empty name",
-            ErrorCode::InvalidOp,
         ));
     }
-    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), ns_name);
+    let qualified = qualify(&current_ns(interp), ns_name);
 
     // An absolute `namespace eval ::x` against a namespace whose deferred
     // self-delete is pending creates a NEW namespace incarnation: finish
@@ -501,35 +483,29 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let parent_ns = if ns_name.starts_with("::") {
         "::".to_string()
     } else {
-        interp
-            .syms
-            .borrow()
-            .get(interp.current_namespace)
-            .to_string()
+        current_ns(interp)
     };
     let parent_dead = parent_ns != "::" && !interp.ns_exists(&parent_ns);
-    let mut zombie_chain: Vec<String> = Vec::new();
-    if parent_dead {
+    let zombie_chain: Vec<String> = if parent_dead {
         let mut node = String::new();
-        for part in qualified[2..].split("::") {
-            node.push_str("::");
-            node.push_str(part);
-            zombie_chain.push(node.clone());
-        }
-    }
-
-    // Ensure the namespace exists (create it and all ancestors)
+        qualified[2..]
+            .split("::")
+            .map(|part| {
+                node.push_str("::");
+                node.push_str(part);
+                node.clone()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     ensure_namespace(interp, &qualified);
-
     if parent_dead {
         for node in zombie_chain {
             if interp.ns.namespaces.contains_key(&node)
                 && !interp.ns.ns_zombie_children.iter().any(|(_, c)| c == &node)
             {
-                interp
-                    .ns
-                    .ns_zombie_children
-                    .push((parent_ns.clone(), node.clone()));
+                interp.ns.ns_zombie_children.push((parent_ns.clone(), node));
             }
         }
     }
@@ -565,7 +541,7 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let prov = if args.len() == 4 {
         interp.resolve_script_provenance(3, &args[3], args.len())
     } else {
-        (crate::interp::tip280::CmdFrameKind::Eval, None, 1)
+        (CmdFrameKind::Eval, None, 1)
     };
     let level0_text = interp.cur_cmd_text.slice(&interp.cur_source).to_string();
     let call_text = Value::from_list(args).as_str().to_string();
@@ -585,36 +561,37 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // （deaden_links_under 注记）。
     let flat_prefix = var_key(&format!("{}::", qualified));
     if !flat_prefix.is_empty() {
-        let mut i = 0;
-        while i < interp.ns.ns_eval_keep.len() {
-            if interp.ns.ns_eval_keep[i].starts_with(&flat_prefix) {
-                let key = interp.ns.ns_eval_keep.swap_remove(i);
-                // D1 步骤 1：删经 global_remove（双删）。
-                interp.global_remove(&key);
+        let mut drop_keys: Vec<String> = Vec::new();
+        swap_retain(&mut interp.ns.ns_eval_keep, |k| {
+            if k.starts_with(&flat_prefix) {
+                drop_keys.push(k.clone());
+                false
             } else {
-                i += 1;
+                true
             }
+        });
+        for key in drop_keys {
+            interp.global_remove(&key);
         }
         // C1 重建移交面：值未被重建体重写的旧表变量随体退出清场（值
         // 已改写 = 重建体自己的变量——存，E/F 钉形；值快照比较——
         // unset 哨兵 = 快照时无值，现存值也算「已改写」）。未匹配本
         // 前缀的条目原样留下（外层体的生命周期）。
-        let mut j = 0;
-        while j < interp.ns.ns_eval_keep_rebuild.len() {
-            let (key, snap) = &interp.ns.ns_eval_keep_rebuild[j];
-            if key.starts_with(&flat_prefix) {
-                let same = interp
+        let mut drop_keys = Vec::new();
+        let mut keep_rebuild = std::mem::take(&mut interp.ns.ns_eval_keep_rebuild);
+        keep_rebuild.retain(|(key, snap)| {
+            if key.starts_with(&flat_prefix)
+                && interp
                     .global_get(key)
-                    .map(|v| v.same_allocation(snap))
-                    .unwrap_or(false);
-                let entry = interp.ns.ns_eval_keep_rebuild.swap_remove(j);
-                if same {
-                    // 值未变 = 旧表变量本体 → 清。
-                    interp.global_remove(&entry.0);
-                }
-            } else {
-                j += 1;
+                    .is_some_and(|v| v.same_allocation(snap))
+            {
+                drop_keys.push(key.clone());
             }
+            !key.starts_with(&flat_prefix)
+        });
+        interp.ns.ns_eval_keep_rebuild = keep_rebuild;
+        for key in drop_keys {
+            interp.global_remove(&key);
         }
         // D-2（帧视图）：体中自删 → 死者 ns 名下的 globals 残留 = 体
         // 帧视图，随体消亡（ns_delete 已清 pre-delete 键；此处清
@@ -624,15 +601,11 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 变量/命令全空；abs 路径重建锚根存活，不在此列）——重建登记
         // 随本帧退出摘除，清扫照跑不跳过。
         let cmd_prefix = format!("{}::", qualified);
-        let zombie_mine: Vec<String> = if interp.ns.ns_zombie_children.is_empty() {
-            Vec::new()
-        } else {
-            let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut interp.ns.ns_zombie_children)
-                .into_iter()
-                .partition(|(z, _)| z == &*qualified || z.starts_with(&cmd_prefix));
-            interp.ns.ns_zombie_children = rest;
-            mine.into_iter().map(|(_, c)| c).collect()
-        };
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut interp.ns.ns_zombie_children)
+            .into_iter()
+            .partition(|(z, _)| z == &*qualified || z.starts_with(&cmd_prefix));
+        interp.ns.ns_zombie_children = rest;
+        let zombie_mine: Vec<String> = mine.into_iter().map(|(_, c)| c).collect();
         if interp.ns.namespaces.get(&*qualified).is_none() || !zombie_mine.is_empty() {
             // 垂死窗口的命令残留同规则（oracle n8 tst4：名单外新建命令
             // 只活到体帧退出；复活名单也在此收敛）。
@@ -695,14 +668,13 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// unqualified variables in the namespace table, and lets `upvar 0`
 /// aliases persist there past the body's exit.  Shared by `namespace
 /// eval` and the OO `eval` method (oo-3.5a).
-pub(crate) fn eval_namespace_body(
+/// Push the shared namespace-body frame state, run `f`, and restore it.
+fn in_ns_body_scope(
     interp: &mut Interp,
     qualified: &str,
-    body: &str,
-    body_cl: Option<Rc<[u32]>>,
-    prov: (crate::interp::tip280::CmdFrameKind, Option<Rc<str>>, usize),
     level0_text: String,
     call_text: String,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
 ) -> Result<Value> {
     interp.ns.ns_level0.push(level0_text);
     let ns_fid = interp.alloc_frame_id();
@@ -723,14 +695,7 @@ pub(crate) fn eval_namespace_body(
         interp.top_flush();
     }
     let saved_ts = interp.top_slots.take();
-    let result = interp.eval_site_script_prov(
-        super::super::eval_site::EvalSite::NamespaceBody,
-        body,
-        body_cl,
-        prov.0,
-        prov.1,
-        prov.2,
-    );
+    let result = f(interp);
     interp.phys_call_frame = saved_phys;
     interp.top_slots = saved_ts;
     if interp.top_slots.is_some() {
@@ -743,6 +708,33 @@ pub(crate) fn eval_namespace_body(
     interp.ns.ns_call_text.pop();
     interp.finish_deferred_ns_deletes();
     result
+}
+
+/// Evaluate `body` as a namespace-body frame in `qualified` (tclsh
+/// `TclPushStackFrame` with the namespace's variable table): pushes one
+/// `info level` frame whose level-0 text is `level0_text`, resolves
+/// unqualified variables in the namespace table, and lets `upvar 0`
+/// aliases persist there past the body's exit.  Shared by `namespace
+/// eval` and the OO `eval` method (oo-3.5a).
+pub(crate) fn eval_namespace_body(
+    interp: &mut Interp,
+    qualified: &str,
+    body: &str,
+    body_cl: Option<Rc<[u32]>>,
+    prov: (CmdFrameKind, Option<Rc<str>>, usize),
+    level0_text: String,
+    call_text: String,
+) -> Result<Value> {
+    in_ns_body_scope(interp, qualified, level0_text, call_text, |interp| {
+        interp.eval_site_script_prov(
+            super::super::eval_site::EvalSite::NamespaceBody,
+            body,
+            body_cl,
+            prov.0,
+            prov.1,
+            prov.2,
+        )
+    })
 }
 
 /// Evaluate an **argv word vector** in a namespace-body scope (the same
@@ -757,49 +749,15 @@ pub(crate) fn dispatch_in_namespace_body(
     level0_text: String,
     call_text: String,
 ) -> Result<Value> {
-    interp.ns.ns_level0.push(level0_text);
-    let ns_fid = interp.alloc_frame_id();
-    interp.ns.ns_stack.push(qualified.to_string());
-    interp.ns.ns_frame_ids.push(ns_fid);
-    interp.record_ns_frame_epoch(qualified, ns_fid);
-    interp.ns.ns_call_text.push(call_text);
-    let prev = std::mem::replace(
-        &mut interp.current_namespace,
-        interp.syms.borrow_mut().intern(qualified),
-    );
-    let saved_phys = std::mem::replace(&mut interp.phys_call_frame, (ns_fid, None, None));
-    if interp.top_slots.is_some() {
-        interp.top_flush();
-    }
-    let saved_ts = interp.top_slots.take();
-    let result = interp.dispatch_values(words);
-    interp.phys_call_frame = saved_phys;
-    interp.top_slots = saved_ts;
-    if interp.top_slots.is_some() {
-        interp.top_invalidate();
-    }
-    interp.current_namespace = prev;
-    interp.ns.ns_stack.pop();
-    interp.ns.ns_frame_ids.pop();
-    interp.ns.ns_level0.pop();
-    interp.ns.ns_call_text.pop();
-    interp.finish_deferred_ns_deletes();
-    result
+    in_ns_body_scope(interp, qualified, level0_text, call_text, |interp| {
+        interp.dispatch_values(words)
+    })
 }
 
 /// `namespace current` — no arguments allowed.
 fn ns_current(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace current",
-            2,
-            args.len(),
-            "",
-        ));
-    }
-    Ok(Value::from_str(
-        interp.syms.borrow().get(interp.current_namespace),
-    ))
+    check!(args.len() != 2 => wa("namespace current", 2, args, ""));
+    Ok(Value::from_str(&current_ns(interp)))
 }
 
 /// `namespace delete ?name ...?`
@@ -813,9 +771,15 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `namespace delete ::testing::def {}` inside `::testing`'s delete trace
     // in `namespace-56.2`) — errors immediately without touching later args.
     let mut targets: Vec<String> = Vec::with_capacity(args.len().saturating_sub(2));
+    let unknown = |typed: &str| {
+        nf(format!(
+            "unknown namespace \"{typed}\" in namespace delete command"
+        ))
+    };
+    let cur_ns_name = current_ns(interp);
     for arg in &args[2..] {
         let typed = arg.as_str();
-        let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), typed);
+        let qualified = qualify(&cur_ns_name, typed);
         if qualified == "::" {
             targets.push(qualified);
             continue;
@@ -825,25 +789,9 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .ns_dying
             .iter()
             .any(|d| qualified == *d || qualified.starts_with(&format!("{}::", d)));
-        if in_dying {
-            return Err(Error::runtime(
-                format!(
-                    "unknown namespace \"{}\" in namespace delete command",
-                    typed
-                ),
-                ErrorCode::NotFound,
-            ));
-        }
+        check!(in_dying => unknown(typed));
         interp.ensure_ns_materialized(&qualified);
-        if !interp.ns.namespaces.contains_key(&qualified) {
-            return Err(Error::runtime(
-                format!(
-                    "unknown namespace \"{}\" in namespace delete command",
-                    typed
-                ),
-                ErrorCode::NotFound,
-            ));
-        }
+        check!(!interp.ns.namespaces.contains_key(&qualified) => unknown(typed));
         targets.push(qualified);
     }
 
@@ -870,25 +818,21 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // the parent's child table immediately.
         // perf-lint:expect(PERF012, reason = "once-per-operation prefix construction")
         let prefix = format!("{}::", qualified);
+        let in_tree = |k: &str| k == qualified || k.starts_with(&prefix);
         // Old incarnation identity: every name in the torn-down tree
         // gets a new epoch so suspended/active frames can detect NS_DYING.
         let doomed_epochs: Vec<String> = interp
             .ns
             .namespaces
             .keys()
-            .filter(|k| *k == &qualified || k.starts_with(&prefix))
+            .filter(|k| in_tree(k))
             .cloned()
             .collect();
-        for k in doomed_epochs {
-            interp.bump_ns_epoch(&k);
-        }
+        doomed_epochs.iter().for_each(|k| interp.bump_ns_epoch(k));
         interp.bump_ns_epoch(&qualified);
-        let inside = interp.syms.borrow().get(interp.current_namespace) == qualified
-            || interp
-                .syms
-                .borrow()
-                .get(interp.current_namespace)
-                .starts_with(&prefix)
+        let cur_ns = current_ns(interp);
+        let inside = cur_ns == qualified
+            || cur_ns.starts_with(&prefix)
             || interp.ns.ns_force_inside_name.as_deref() == Some(qualified.as_str());
         // Tcl_DeleteNamespace: when active call frames or namespace-eval
         // scopes still reference this namespace, mark it dying and defer
@@ -912,21 +856,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // vanished command names resurrects the namespace name (new
             // empty namespace) — record the eligible names as the
             // immediate-teardown path does.
-            let mut dead_cmd_keys: Vec<String> = interp
-                .cmd
-                .entries
-                .keys()
-                .filter(|k| *k == &qualified || k.starts_with(&prefix))
-                .cloned()
-                .collect();
-            dead_cmd_keys.sort();
-            dead_cmd_keys.dedup();
-            if !dead_cmd_keys.is_empty() {
-                interp
-                    .ns
-                    .ns_resurrect_cmds
-                    .insert(qualified.clone(), dead_cmd_keys.into_iter().collect());
-            }
+            record_resurrect_cmds(interp, &qualified, &prefix);
             continue;
         }
         // C1 存活窗口泛化（var_link_matrix U7-U10 钉形）：本树的任一
@@ -939,10 +869,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .iter()
             .any(|ns| ns == &qualified || ns.starts_with(&prefix));
         if inside {
-            interp
-                .ns
-                .namespaces
-                .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.ns.namespaces.retain(|k, _| !in_tree(k));
         } else {
             interp.ns.ns_dying.insert(qualified.clone());
         }
@@ -954,34 +881,27 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 本命名空间自己的 path 随其消亡；**其他**命名空间引用本树的
         // path 条目延迟到命令删除 trace 之后再摘（tclsh 的删除回调
         // 仍可经 path 解析到正在拆除的命令——namespace-7.9/51.13）。
-        interp
-            .ns
-            .ns_command_path
-            .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+        interp.ns.ns_command_path.retain(|k, _| !in_tree(k));
         // Imports pointing into the dying tree are commands in *other*
         // namespaces; retiring them through the command mutation choke
         // fires their delete traces (namespace-55.2).
         let tree = qualified.trim_start_matches("::");
         let tree_prefix = format!("{}::", tree);
-        let doomed_aliases: Vec<String> = interp
-            .cmd
-            .alias_iter()
-            .filter(|(_, origin)| {
-                let mut key = origin.to_string();
-                for _ in 0..64 {
-                    let k = key.trim_start_matches("::");
-                    if k == tree || k.starts_with(tree_prefix.as_str()) {
-                        return true;
-                    }
-                    match interp.cmd.alias_get(&key) {
-                        Some(next) => key = next.to_string(),
-                        None => break,
-                    }
+        let mut doomed_aliases: Vec<String> = Vec::new();
+        for (alias, origin) in interp.cmd.alias_iter() {
+            let mut key = origin.to_string();
+            for _ in 0..64 {
+                let k = key.trim_start_matches("::");
+                if k == tree || k.starts_with(tree_prefix.as_str()) {
+                    doomed_aliases.push(alias.clone());
+                    break;
                 }
-                false
-            })
-            .map(|(alias, _)| alias.clone())
-            .collect();
+                match interp.cmd.alias_get(&key) {
+                    Some(next) => key = next.to_string(),
+                    None => break,
+                }
+            }
+        }
         for alias in doomed_aliases {
             interp.cmd_mutate(&alias, "")?;
         }
@@ -1013,19 +933,18 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // not-yet-processed variables are still visible to `info vars`
         // during the callback (18.4's count).  Element keys collapse into
         // their base (tclsh unsets the whole Var once).
-        let mut bases: Vec<String> = Vec::new();
-        // D1 步骤 1：枚举经 arena 前缀扫描（值条目域同旧 globals.keys()
-        // ——序不承载语义：bases 随后排序）。
-        for k in interp.var_arena.root().keys_with_prefix(&var_prefix) {
-            let base = match k.find('(') {
+        let mut bases: Vec<String> = interp
+            .var_arena
+            .root()
+            .keys_with_prefix(&var_prefix)
+            .into_iter()
+            .map(|k| match k.find('(') {
                 Some(i) => k[..i].to_string(),
                 None => k,
-            };
-            if !bases.contains(&base) {
-                bases.push(base);
-            }
-        }
+            })
+            .collect();
         bases.sort();
+        bases.dedup();
         let mut kept: Vec<String> = Vec::new();
         for base in bases {
             // C1 存活窗口泛化：本树有活的 ns-eval 体帧 → 全表存活至体
@@ -1088,15 +1007,13 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Var）。D1 步骤 3：搜索/戳键 = 宿主 VarRef——宿主名经表反查
         // （key_of；全局宿主），宿主已亡的条目一并清（死数组的搜索/
         // 戳不可达——垃圾；可达面与旧 G: 前缀扫描同域）。
-        let sweep: Vec<String> = interp.var_arena.root().keys_with_prefix(&var_prefix);
-        for k in sweep {
+        for k in interp.var_arena.root().keys_with_prefix(&var_prefix) {
             let host_only = interp
                 .var_arena
                 .root()
                 .get(k.as_ref())
                 .is_some_and(|v| !v.has_value() && !v.is_array());
-            let (_, snap) = interp.take_trace_set(k.as_ref());
-            let _ = snap;
+            let _ = interp.take_trace_set(k.as_ref());
             if host_only {
                 interp.global_forget_phantom(k.as_ref());
             }
@@ -1105,24 +1022,15 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .array_searches
             .keys()
             .chain(interp.array_stamps.keys())
-            .filter(|k| {
-                let crate::interp::vararena::TableId::Array(h) = &k.table else {
-                    return true;
-                };
-                match &h.table {
-                    // 帧宿主不归 ns 树清扫（旧 G: 前缀扫描同样不匹配帧
-                    // 键——随帧出清）。
+            .filter(|k| match &k.table {
+                crate::interp::vararena::TableId::Array(h) => match &h.table {
                     crate::interp::vararena::TableId::Frame(_) => false,
-                    crate::interp::vararena::TableId::Global(_) => {
-                        match interp.array_search_host_name(k) {
-                            Some(name) => name.starts_with(&var_prefix),
-                            // 宿主已亡（代数不符）→ 弃（死数组的搜索/
-                            // 戳不可达）。
-                            None => true,
-                        }
-                    }
+                    crate::interp::vararena::TableId::Global(_) => interp
+                        .array_search_host_name(k)
+                        .is_none_or(|name| name.starts_with(&var_prefix)),
                     _ => true,
-                }
+                },
+                _ => true,
             })
             .cloned()
             .collect();
@@ -1140,26 +1048,12 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 体帧窗口内同名重建任一条即复活 ns——见 Interp.ns.ns_resurrect_cmds；
         // oracle n8：不同名新建只在体帧内可解析、随体消亡）。
         if inside && !interp.ns.ns_delete_busy {
-            let mut dead_cmd_keys: Vec<String> = interp
-                .cmd
-                .entries
-                .keys()
-                .filter(|k| *k == &qualified || k.starts_with(&prefix))
-                .cloned()
-                .collect();
-            dead_cmd_keys.sort();
-            dead_cmd_keys.dedup();
-            if !dead_cmd_keys.is_empty() {
-                interp
-                    .ns
-                    .ns_resurrect_cmds
-                    .insert(qualified.clone(), dead_cmd_keys.into_iter().collect());
-            }
+            record_resurrect_cmds(interp, &qualified, &prefix);
         }
         let mut dead_procs: Vec<String> = interp
             .cmd
             .proc_keys()
-            .filter(|k| *k == &qualified || k.starts_with(&prefix))
+            .filter(|k| in_tree(k))
             .cloned()
             .collect();
         dead_procs.sort();
@@ -1169,9 +1063,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .filter_map(|k| interp.cmd.proc_get(k).cloned())
             .collect();
         if inside {
-            interp
-                .cmd
-                .proc_retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.cmd.proc_retain(|k, _| !in_tree(k));
         }
         let saved_ns = Some(std::mem::replace(
             &mut interp.current_namespace,
@@ -1181,18 +1073,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // tclsh fires a command's delete trace ONCE per command: consume
             // the registration before the callback runs, so a nested delete
             // inside the callback (`namespace-56.2`) cannot re-fire it.
-            let scripts: Vec<(String, String)> = interp
-                .trace
-                .cmd_traces
-                .get(key)
-                .map(|v| {
-                    v.iter()
-                        .filter(|(ops, _, _)| ops.iter().any(|o| o == "delete"))
-                        .map(|(_, s, ns)| (s.clone(), ns.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            interp.trace.cmd_traces.remove(key);
+            let scripts = take_cmd_delete_scripts(interp, key);
             interp.fire_cmd_traces_scripts(key, key, "", "delete", scripts);
         }
         // 别名/ensemble 同样是命令：命名空间 teardown 前按统一删除漏斗
@@ -1202,7 +1083,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .trace
                 .cmd_traces
                 .keys()
-                .filter(|k| k.starts_with(&prefix) || *k == &qualified)
+                .filter(|k| in_tree(k))
                 .cloned()
                 .collect();
             traced.sort();
@@ -1211,18 +1092,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if interp.cmd.proc_contains(&key) {
                     continue; // 已在上方 proc 循环消费
                 }
-                let scripts: Vec<(String, String)> = interp
-                    .trace
-                    .cmd_traces
-                    .get(&key)
-                    .map(|v| {
-                        v.iter()
-                            .filter(|(ops, _, _)| ops.iter().any(|o| o == "delete"))
-                            .map(|(_, s, ns)| (s.clone(), ns.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                interp.trace.cmd_traces.remove(&key);
+                let scripts = take_cmd_delete_scripts(interp, &key);
                 if !scripts.is_empty() {
                     interp.fire_cmd_traces_scripts(&key, &key, "", "delete", scripts);
                 }
@@ -1232,9 +1102,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.current_namespace = ns;
         }
         if !inside {
-            interp
-                .cmd
-                .proc_retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.cmd.proc_retain(|k, _| !in_tree(k));
         }
         // 统一表序（§5 step-2）：ns 注销的序面 = 键摘链（子树各 ns 的
         // 序表条目随键清——与活性过滤同律，序表无墓碑）。
@@ -1244,14 +1112,8 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // After the delete traces fired, sweep their registrations for
         // commands that disappeared with the namespace (including
         // non-proc command keys that fire_cmd_traces never visits).
-        interp
-            .trace
-            .exec_traces
-            .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
-        interp
-            .trace
-            .cmd_traces
-            .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+        interp.trace.exec_traces.retain(|k, _| !in_tree(k));
+        interp.trace.cmd_traces.retain(|k, _| !in_tree(k));
         for def in &dead_defs {
             interp.purge_proc_artifacts(def);
         }
@@ -1297,10 +1159,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.note_delete_command(&alias);
             }
         }
-        interp
-            .ns
-            .ns_unknown
-            .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+        interp.ns.ns_unknown.retain(|k, _| !in_tree(k));
         // Ensembles registered in (or under) the tree; an ensemble whose
         // BACKING namespace goes away goes too.
         {
@@ -1329,7 +1188,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Now the surviving namespaces' path lists drop the dead tree
         // (after every delete callback ran).
         for path in interp.ns.ns_command_path.values_mut() {
-            path.retain(|p| p != &qualified && !p.starts_with(&prefix));
+            path.retain(|p| !in_tree(p));
         }
         // The dying tree may have held a Tier1-named command — a coarse
         // sweep bump is cheaper than enumerating what just went away.
@@ -1341,10 +1200,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // child-table entry last, but its nuke queue also drains before
         // the next command; the observable boundary is identical).
         if !inside {
-            interp
-                .ns
-                .namespaces
-                .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
+            interp.ns.namespaces.retain(|k, _| !in_tree(k));
             interp.ns.ns_dying.remove(&qualified);
         }
     }
@@ -1370,11 +1226,10 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         interp.aliases.clear();
         interp.sub.cross_aliases.clear();
         interp.var_arena.root_mut().reset();
-        if let Some(v) = err_code {
-            interp.global_insert("errorCode".to_string(), v);
-        }
-        if let Some(v) = err_info {
-            interp.global_insert("errorInfo".to_string(), v);
+        for (name, v) in [("errorCode", err_code), ("errorInfo", err_info)] {
+            if let Some(v) = v {
+                interp.global_insert(name.to_string(), v);
+            }
         }
         interp.clear_compile_caches();
         interp.invalidate(InvalidationReason::TableMutated);
@@ -1394,11 +1249,7 @@ pub(crate) fn resurrect_deferred_namespace(interp: &mut Interp, qualified: &str)
     if interp.ns.namespaces.contains_key(qualified) {
         let saved_inside_name = std::mem::replace(
             &mut interp.ns.ns_force_inside_name,
-            if was_inside {
-                Some(qualified.to_string())
-            } else {
-                None
-            },
+            was_inside.then(|| qualified.to_string()),
         );
         interp.ns.ns_delete_busy = true;
         interp.ns.ns_force_teardown = true;
@@ -1423,18 +1274,8 @@ pub(crate) fn finish_deferred_ns_delete(interp: &mut Interp, cmd: &[Value]) -> R
 
 /// `namespace exists name`
 fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace exists",
-            3,
-            args.len(),
-            "name",
-        ));
-    }
-    let qualified = qualify(
-        interp.syms.borrow().get(interp.current_namespace),
-        args[2].as_str(),
-    );
+    check!(args.len() != 3 => wa("namespace exists", 3, args, "name"));
+    let qualified = qualify(&current_ns(interp), args[2].as_str());
     // NS_DYING reads as gone (GetNamespaceFromObj checks the flag) even
     // while the entity is still on the teardown path.
     Ok(Value::from_bool(
@@ -1447,7 +1288,7 @@ fn ns_exists(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// tclsh distinguishes absolute names (bare `namespace "::x" not found`)
 /// from relative ones (`namespace "x" not found in "::y"`).
 fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
-    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), raw);
+    let qualified = qualify(&current_ns(interp), raw);
     // A dying namespace rejects new argument-resolution the same way a
     // missing one does (GetNamespaceFromObj's NS_DYING check) — only
     // command/var *lookups through* the tree keep working during teardown.
@@ -1455,41 +1296,24 @@ fn require_ns(interp: &Interp, raw: &str) -> Result<String> {
         return Ok(qualified);
     }
     if raw.starts_with("::") {
-        Err(Error::runtime(
-            format!("namespace \"{}\" not found", raw),
-            ErrorCode::NotFound,
-        ))
+        Err(nf(format!("namespace \"{}\" not found", raw)))
     } else {
-        Err(Error::runtime(
-            format!(
-                "namespace \"{}\" not found in \"{}\"",
-                raw,
-                interp.syms.borrow().get(interp.current_namespace)
-            ),
-            ErrorCode::NotFound,
-        ))
+        Err(nf(format!(
+            "namespace \"{}\" not found in \"{}\"",
+            raw,
+            current_ns(interp)
+        )))
     }
 }
 
 /// `namespace parent ?name?` — the parent of `::` is the empty string
 /// (not an error; tclsh 8.6.17).
 fn ns_parent(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace parent",
-            3,
-            args.len(),
-            "?name?",
-        ));
-    }
+    check!(args.len() > 3 => wa("namespace parent", 3, args, "?name?"));
     let ns = if args.len() == 3 {
         require_ns(interp, args[2].as_str())?
     } else {
-        interp
-            .syms
-            .borrow()
-            .get(interp.current_namespace)
-            .to_string()
+        current_ns(interp)
     };
     if ns == "::" {
         return Ok(Value::empty());
@@ -1502,34 +1326,16 @@ fn ns_parent(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// The pattern matches the child's *simple name* (tclsh: `namespace
 /// children foo b*` lists foo's children whose tail starts with b).
 fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() > 4 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace children",
-            4,
-            args.len(),
-            "?name? ?pattern?",
-        ));
-    }
+    check!(args.len() > 4 => wa("namespace children", 4, args, "?name? ?pattern?"));
     let ns = if args.len() >= 3 {
         require_ns(interp, args[2].as_str())?
     } else {
-        interp
-            .syms
-            .borrow()
-            .get(interp.current_namespace)
-            .to_string()
+        current_ns(interp)
     };
-    let pattern = if args.len() >= 4 {
-        Some(args[3].as_str())
-    } else {
-        None
-    };
+    let pattern = args.get(3).map(Value::as_str);
 
-    let prefix = if ns == "::" {
-        "::".to_string()
-    } else {
-        format!("{}::", ns)
-    };
+    let prefix = ns_child_prefix(&ns);
+    let child_name = |tail: &str| format!("{prefix}{tail}");
     // tclsh matches a pattern containing `::` against the fully qualified
     // child name; a tail-only pattern (no separators) matches the tail.
     let matches = |full: &str, tail: &str| {
@@ -1555,8 +1361,7 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
                 .unwrap_or(false)
             && interp.ns.namespaces.contains_key(key)
     };
-    let mut seen: crate::interp::varmap::FxHashedMap<&str, usize> =
-        crate::interp::varmap::FxHashedMap::default();
+    let mut seen: FxHashedMap<&str, usize> = FxHashedMap::default();
     for (i, k) in interp.ns.ns_order.iter().enumerate() {
         if live(k) {
             seen.insert(k.as_str(), i);
@@ -1580,8 +1385,8 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
         let ordered = interp.oo.oo_ns_table.iteration_order_keys();
         let children: Vec<Value> = ordered
             .into_iter()
-            .filter(|tail| matches(&format!("{}{}", prefix, tail), tail))
-            .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
+            .filter(|tail| matches(&child_name(tail), tail))
+            .map(|tail| Value::from_str(&child_name(tail)))
             .collect();
         return Ok(Value::from_list(&children));
     } else if interp.oo.ns_has_delegate_child(&ns) {
@@ -1592,22 +1397,15 @@ fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
     }
     let children: Vec<Value> = crate::interp::tclhash::tcl_order(tails.iter().copied())
         .into_iter()
-        .filter(|tail| matches(&format!("{}{}", prefix, tail), tail))
-        .map(|tail| Value::from_str(&format!("{}{}", prefix, tail)))
+        .filter(|tail| matches(&child_name(tail), tail))
+        .map(|tail| Value::from_str(&child_name(tail)))
         .collect();
     Ok(Value::from_list(&children))
 }
 
 /// `namespace qualifiers string` — everything before the final colon run.
 fn ns_qualifiers(args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace qualifiers",
-            3,
-            args.len(),
-            "string",
-        ));
-    }
+    check!(args.len() != 3 => wa("namespace qualifiers", 3, args, "string"));
     Ok(Value::from_str(split_colon_pair(args[2].as_str()).0))
 }
 
@@ -1633,173 +1431,85 @@ fn split_colon_pair(name: &str) -> (&str, &str) {
 
 /// `namespace tail string` — everything after the final colon run.
 fn ns_tail(args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace tail",
-            3,
-            args.len(),
-            "string",
-        ));
-    }
+    check!(args.len() != 3 => wa("namespace tail", 3, args, "string"));
     Ok(Value::from_str(split_colon_pair(args[2].as_str()).1))
 }
 
 /// `namespace which ?-command|-variable? name`
 fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 || args.len() > 4 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace which",
-            3,
-            args.len(),
-            "?-command? ?-variable? name",
-        ));
-    }
-
+    check!(args.len() < 3 || args.len() > 4 => wa("namespace which", 3, args, "?-command? ?-variable? name"));
     let (kind, name) = if args.len() == 4 {
         let flag = args[2].as_str();
-        // Option prefix resolution (Tcl_GetIndexFromObj): `-var` uniquely
-        // selects `-variable`.
-        let matches: Vec<&str> = ["-command", "-variable"]
-            .into_iter()
-            .filter(|o| !flag.is_empty() && o.starts_with(flag))
-            .collect();
-        match matches.as_slice() {
-            [one] => (
-                if *one == "-command" {
-                    "command"
-                } else {
-                    "variable"
-                },
-                args[3].as_str(),
-            ),
+        let kind = match super::compat::prefix_hit(&["-command", "-variable"], flag).0 {
+            Some("-command") => "command",
+            Some("-variable") => "variable",
             _ => {
-                return Err(Error::wrong_args_with_usage(
+                return Err(wa(
                     "namespace which",
                     3,
-                    args.len(),
+                    args,
                     "?-command? ?-variable? name",
                 ))
             }
-        }
+        };
+        (kind, args[3].as_str())
     } else {
-        ("command", args[2].as_str()) // default is -command
+        ("command", args[2].as_str())
     };
-
-    let qualified = qualify(interp.syms.borrow().get(interp.current_namespace), name);
-
+    let qualified = qualify(&current_ns(interp), name);
     match kind {
         "command" => {
-            // 公共核单源（ARCH-TODO §5 step-2，2026-12-06）：which 委托
-            // [`lookup_command_key`]（= [`resolve_command_common`] 的
-            // ::-限定显示契约）——臂序 当前 ns → path → 全局双形 → 相
-            // 对限定 → abs-single。oracle 钉形（本批补口，矩阵探针第
-            // 10/11 段）：which 尊重 namespace path（`::wz::p`）、::
-            // 字面键裸名（`::ghist`）双返 ::形——旧手拼臂序缺 path 臂
-            // 与 :: 形臂。
             if let Some(key) = lookup_command_key(interp, name) {
-                Ok(Value::from_str(&key))
-            } else if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
+                return Ok(Value::from_str(&key));
+            }
+            if interp.oo.resolve_virtual_my_owner(&qualified).is_some()
                 || interp
                     .oo
                     .resolve_virtual_myclass_owner(&qualified)
                     .is_some()
             {
-                // Virtual lazy `::oo::ObjN::my` / `::oo::ObjN::myclass`.
-                Ok(Value::from_str(&qualified))
-            } else if !name.contains("::")
+                return Ok(Value::from_str(&qualified));
+            }
+            if !name.contains("::")
                 && matches!(name, "self" | "next" | "nextto" | "classvariable")
-                && interp
-                    .oo
-                    .is_object_ns(interp.syms.borrow().get(interp.current_namespace))
+                && interp.oo.is_object_ns(&current_ns(interp))
             {
-                // `::oo::Helpers` path for object namespaces (oo4 p12/p13):
-                // unqualified `self`/`next`/`nextto`/`classvariable` inside an
-                // object ns resolve to `::oo::Helpers::<name>`; explicit
-                // `::oo::ObjN::self` does not exist (falls through to empty).
                 let helper = format!("::oo::Helpers::{}", name);
                 if interp.cmd.builtin_contains(&helper) || interp.cmd.proc_contains(&helper) {
-                    Ok(Value::from_str(&helper))
-                } else {
-                    Ok(Value::empty())
+                    return Ok(Value::from_str(&helper));
                 }
-            } else {
-                Ok(Value::empty())
             }
+            Ok(Value::empty())
         }
         "variable" => {
-            // 变量面的 tclsh 分段键（trv_p11 ①）：相对 `:` 在当前 ns 的
-            // 名字就是 `:`——键 `tnv:::`、命中打印 `::tnv:::`（fullName
-            // + 名字，**无归一化**——tclsh 的 which 打印与解析本就
-            // 不闭环）；绝对 `::tnv:::` 查的是 tnv 的**空名**变量（键
-            // `tnv::`，split_global 同一分段）。
-            let key = if name.starts_with("::") {
-                let rest = name.trim_start_matches(':');
-                let (q, t) = split_ns_tail(rest);
-                join_var_key(q, t)
-            } else if name.contains("::") {
-                let (q, t) = split_ns_tail(name);
-                let ns_path = if q.is_empty() {
-                    interp
-                        .syms
-                        .borrow()
-                        .get(interp.current_namespace)
-                        .to_string()
-                } else {
-                    qualify(interp.syms.borrow().get(interp.current_namespace), q)
-                };
-                let base = ns_path.strip_prefix("::").unwrap_or(&ns_path);
-                if base.is_empty() {
-                    t.to_string()
-                } else {
-                    format!("{}::{}", base, t)
-                }
-            } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
-                name.to_string()
-            } else {
-                format!(
-                    "{}::{}",
-                    &interp.syms.borrow().get(interp.current_namespace)[2..],
-                    name
-                )
+            let cur = current_ns(interp);
+            let (key, _) = var_link_parts(&cur, name);
+            let cur_key = interp
+                .syms
+                .borrow()
+                .get(interp.current_namespace)
+                .to_string();
+            let declared_in = |ns: &str| {
+                interp
+                    .ns
+                    .namespaces
+                    .get(ns)
+                    .is_some_and(|info| info.variables.contains(&key))
             };
-            let declared = interp
-                .ns.namespaces
-                .get(interp.syms.borrow().get(interp.current_namespace))
-                .map(|info| info.variables.contains(&key))
-                .unwrap_or(false)
-                || {
-                    let key_ns = if key.contains("::") {
-                        match key.rfind("::") {
-                            Some(pos) => format!("::{}", &key[..pos]),
-                            None => "::".to_string(),
-                        }
-                    } else {
-                        "::".to_string()
-                    };
-                    interp
-                        .ns.namespaces
-                        .get(&key_ns)
-                        .map(|info| info.variables.contains(&key))
-                        .unwrap_or(false)
-                }
+            let declared = declared_in(&cur_key)
+                || key.rfind("::").is_some_and(|pos| declared_in(&format!("::{}", &key[..pos])))
+                || (key.rfind("::").is_none() && declared_in("::"))
                 || interp.frames.last().is_some_and(|f| {
                     f.upvars.values().any(|link| {
                         matches!(link, crate::interp::UpvarLink::Global(t) if interp.syms.borrow().get(*t) == key.as_str())
                     })
                 });
-            // D1 步骤 1：读经 arena。C1 链接 Var 化：在席判定含链接条
-            // 目与 phantom（`variable` 声明/别名 Var——oracle 的 Var 在
-            // 表即报，V1-V5/U13 钉形）。绝对名的声明检查按**键宿主 ns**
-            // （V4：which 在体外——当前 ns 不是键宿主）。
             if interp.var_arena.root().contains(&key)
                 || interp.var_nuke_pending.contains(&key)
                 || declared
             {
                 Ok(Value::from_str(&format!("::{}", key)))
             } else {
-                // No unqualified global fallback: `namespace which -variable`
-                // reports only the current namespace's (or explicitly
-                // qualified) variable table entry.
                 Ok(Value::empty())
             }
         }
@@ -1811,14 +1521,7 @@ fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// command.  Builtins report their `::`-qualified name; unknown commands
 /// raise `invalid command name "..."`.
 fn ns_origin(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace origin",
-            3,
-            args.len(),
-            "name",
-        ));
-    }
+    check!(args.len() != 3 => wa("namespace origin", 3, args, "name"));
     match origin_of(interp, args[2].as_str()) {
         Some(full) => Ok(Value::from_str(&full)),
         None => Err(Error::invalid_command(args[2].as_str())),
@@ -1828,14 +1531,7 @@ fn ns_origin(interp: &Interp, args: &[Value]) -> Result<Value> {
 /// `namespace code arg` — build `::namespace inscope <ns> <arg>` as a
 /// proper Tcl list (multi-word args get braced by the list formatting).
 fn ns_code(interp: &Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace code",
-            3,
-            args.len(),
-            "arg",
-        ));
-    }
+    check!(args.len() != 3 => wa("namespace code", 3, args, "arg"));
     // An already-scoped value passes through unchanged — deliberately
     // unforgiving, only [::namespace code]'s own output style qualifies
     // (tclsh bug 3202171).
@@ -1846,7 +1542,7 @@ fn ns_code(interp: &Interp, args: &[Value]) -> Result<Value> {
     Ok(Value::from_list(&[
         Value::from_str("::namespace"),
         Value::from_str("inscope"),
-        Value::from_str(interp.syms.borrow().get(interp.current_namespace)),
+        Value::from_str(&current_ns(interp)),
         args[2].clone(),
     ]))
 }
@@ -1865,13 +1561,10 @@ fn ns_export(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for arg in &args[i..] {
         let pat = arg.as_str();
         if pat.contains("::") {
-            return Err(Error::runtime(
-                format!(
-                    "invalid export pattern \"{}\": pattern can't specify a namespace",
-                    pat
-                ),
-                ErrorCode::InvalidOp,
-            ));
+            return Err(iv(format!(
+                "invalid export pattern \"{}\": pattern can't specify a namespace",
+                pat
+            )));
         }
         given.push(pat.to_string());
     }
@@ -1928,9 +1621,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .map(|s| s.to_string())
             .collect();
         names.sort();
-        return Ok(Value::from_list(
-            &names.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>(),
-        ));
+        return Ok(strs_value(names.iter()));
     }
 
     for pat in &args[i..] {
@@ -1941,14 +1632,8 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let call = [Value::from_str("auto_import"), Value::from_str(p)];
             interp.dispatch_values(&call)?;
         }
-        if p.is_empty() {
-            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_EMPTY);
-            return Err(Error::runtime(
-                "empty import pattern".to_string(),
-                ErrorCode::InvalidOp,
-            ));
-        }
-        let qualified = qualify(interp.syms.borrow().get(cur), p);
+        check!(p.is_empty() => coded(interp, ec::TCL_IMPORT_EMPTY, iv("empty import pattern")));
+        let (_, src, tail) = split_qualified_pattern(interp.syms.borrow().get(cur), p);
         // 无限定 pattern（oracle 钉形 2026-12-05，A2 实测三）：`namespace
         // import p` = "no namespace specified in import pattern "p""——
         // Tcl 要求 import pattern 带命名空间限定，先于一切 src 解析
@@ -1957,45 +1642,14 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // 限定（前导 :: = 根 ns 限定符，非"无限定"）——tclsh 接受全局
         // 命令导入（timer.test 10.1 的跨 interp 导出/import 链根）。
         // 无限定判定 = 不含任何冒号。
-        if !p.contains(':') {
-            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_ORIGIN);
-            return Err(Error::runtime(
-                format!("no namespace specified in import pattern \"{}\"", p),
-                ErrorCode::InvalidOp,
-            ));
-        }
-        let src = {
-            let q = ns_qualifiers_str(&qualified);
-            if q.is_empty() {
-                "::".to_string()
-            } else {
-                q.to_string()
-            }
-        };
+        check!(!p.contains(':') => coded(interp, ec::TCL_IMPORT_ORIGIN, iv(format!("no namespace specified in import pattern \"{p}\""))));
         // Tail comes from the pattern AS TYPED: `::e1::` has an empty tail
         // (imports nothing, silently) even though it resolves to `::e1`.
-        let tail = ns_tail_str(p).to_string();
 
-        if !interp.ns_exists(&src) {
-            crate::interp::commands::list::set_error_code(interp, &ec::lookup_namespace(&p));
-            return Err(Error::runtime(
-                format!("unknown namespace in import pattern \"{}\"", p),
-                ErrorCode::NotFound,
-            ));
-        }
+        check!(!interp.ns_exists(&src) => coded(interp, &ec::lookup_namespace(p), nf(format!("unknown namespace in import pattern \"{p}\""))));
         if src == interp.syms.borrow().get(cur) {
-            // 9.1 实测：自导入恒错——`-force` 也不例外（nsimp/nsi3 钉形；
-            // 8.6 的 force no-op 口径作废）。先于命令存在性检查
-            //（`::nosuchcmd` 也报 SELF）。
             let simple = ns_tail_str(&src).to_string();
-            crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_SELF);
-            return Err(Error::runtime(
-                format!(
-                    "import pattern \"{}\" tries to import from namespace \"{}\" into itself",
-                    p, simple
-                ),
-                ErrorCode::InvalidOp,
-            ));
+            code_ret!(interp, ec::TCL_IMPORT_SELF => iv(format!("import pattern \"{p}\" tries to import from namespace \"{simple}\" into itself")));
         }
 
         let exports = interp
@@ -2004,7 +1658,6 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             .get(&src)
             .map(|info| info.export_patterns.clone())
             .unwrap_or_default();
-        let _prefix = ns_child_prefix(&src);
         // Candidates: the source's own procs plus its imported aliases —
         // an imported command re-exported by the source (`namespace
         // export *`) is imported as a NEW alias on the ultimate origin
@@ -2017,15 +1670,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // trim 键——取其实际存储形为导入原点）；不通则非候选（与旧
         // strip_prefix 过滤同律——裸带 :: 键非任何 ns 候选）。
         // X13/timer-10.1 调试：候选清单现场
-        if std::env::var_os("RTCL_X13_DBG").is_some() {
-            eprintln!(
-                "X12DBG import src={} tail={} exports={:?} tails-has={}",
-                src,
-                tail,
-                exports,
-                interp.cmd.order_tails(&src).iter().any(|r| r == &tail)
-            );
-        }
+        dbg_env!("RTCL_X13_DBG" => "X12DBG import src={} tail={} exports={:?} tails-has={}", src, tail, exports, interp.cmd.order_tails(&src).iter().any(|r| r == &tail));
         let matching: Vec<(String, String)> = interp
             .cmd
             .order_tails(&src)
@@ -2036,30 +1681,15 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     && exports.iter().any(|e| crate::interp::glob_match(e, rest))
             })
             .filter_map(|rest| {
-                // X12 fq 拼接（src="::" 形防双冒号）：src 已以 :: 收尾
-                // 时直接续 tail（"::::after" 形 stored 双 miss → 静默
-                // 不绑——timer-10.1 钉形根因）。
-                let fq = if src.ends_with(':') {
-                    format!("{}{}", src, rest)
-                } else {
-                    format!("{}::{}", src, rest)
-                };
+                let fq = format!("{}{}{}", src, if src.ends_with(':') { "" } else { "::" }, rest);
                 let stored = |k: &str| interp.cmd.entries.contains_key(k);
-                if std::env::var_os("RTCL_X13_DBG").is_some() {
-                    eprintln!(
-                        "X12DBG cand rest={} fq={} stored-fq={} stored-bare={}",
-                        rest,
-                        fq,
-                        stored(&fq),
-                        stored(fq.strip_prefix("::").unwrap_or(&fq))
-                    );
-                }
-                if stored(&fq) {
-                    Some((rest.to_string(), fq))
+                dbg_env!("RTCL_X13_DBG" => "X12DBG cand rest={} fq={} stored-fq={} stored-bare={}", rest, fq, stored(&fq), stored(fq.strip_prefix("::").unwrap_or(&fq)));
+                let full = if stored(&fq) {
+                    fq
                 } else {
-                    let bare = fq.strip_prefix("::").unwrap_or(&fq).to_string();
-                    stored(&bare).then(|| (rest.to_string(), bare))
-                }
+                    fq.strip_prefix("::").unwrap_or(&fq).to_string()
+                };
+                stored(&full).then(|| (rest.to_string(), full))
             })
             .collect();
 
@@ -2070,6 +1700,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let mut binds: Vec<(String, String)> = Vec::new();
         let mut removes: Vec<String> = Vec::new();
         let mut conflict: Option<String> = None;
+        let at_global = interp.syms.borrow().get(cur) == "::";
         for (short_name, full_name) in &matching {
             let target = qualify(interp.syms.borrow().get(cur), short_name);
             // Importing a command whose alias chain already reaches the
@@ -2078,14 +1709,11 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let mut node = full_name.clone();
             for _ in 0..64 {
                 if node.trim_start_matches("::") == target_norm {
-                    crate::interp::commands::list::set_error_code(interp, ec::TCL_IMPORT_LOOP);
-                    return Err(Error::runtime(
-                        format!(
-                            "import pattern \"{}\" would create a loop containing command \"{}\"",
-                            p, target
-                        ),
-                        ErrorCode::InvalidOp,
-                    ));
+                    set_error_code(interp, ec::TCL_IMPORT_LOOP);
+                    return Err(iv(format!(
+                        "import pattern \"{}\" would create a loop containing command \"{}\"",
+                        p, target
+                    )));
                 }
                 match interp.cmd.alias_get(&node) {
                     Some(next) => node = next.to_string(),
@@ -2107,7 +1735,6 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // An existing command of that name in the target namespace
             // conflicts.  Procs defined at global scope are keyed by their
             // as-typed name ("cmd1", not "::cmd1").
-            let at_global = interp.syms.borrow().get(cur) == "::";
             let bare = target.trim_start_matches("::").to_string();
             let proc_hit =
                 interp.cmd.proc_contains(&target) || (at_global && interp.cmd.proc_contains(&bare));
@@ -2136,10 +1763,10 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             binds.push((target, full_name.clone()));
         }
         if let Some(name) = conflict {
-            return Err(Error::runtime(
-                format!("can't import command \"{}\": already exists", name),
-                ErrorCode::InvalidOp,
-            ));
+            return Err(iv(format!(
+                "can't import command \"{}\": already exists",
+                name
+            )));
         }
         for key in removes {
             interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
@@ -2151,9 +1778,7 @@ fn ns_import(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             interp.note_delete_command(&key);
         }
         for (target, full_name) in binds {
-            if std::env::var_os("RTCL_X12_DBG").is_some() {
-                eprintln!("X12DBG bind target={} full={}", target, full_name);
-            }
+            dbg_env!("RTCL_X12_DBG" => "X12DBG bind target={} full={}", target, full_name);
             interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &target });
             if interp.cmd.alias_insert(target.clone(), full_name).is_none() {
                 interp.note_new_command(&target);
@@ -2190,62 +1815,36 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             for alias in doomed {
                 interp.cmd_mutate(&alias, "")?;
             }
-            interp.invalidate(InvalidationReason::Sweep);
-            interp.invalidate(InvalidationReason::TableMutated);
-            continue;
-        }
-        let qualified = qualify(interp.syms.borrow().get(cur), p);
-        let src = {
-            let q = ns_qualifiers_str(&qualified);
-            if q.is_empty() {
-                "::".to_string()
-            } else {
-                q.to_string()
+        } else {
+            let (_, src, tail) = split_qualified_pattern(interp.syms.borrow().get(cur), p);
+            check!(!interp.ns_exists(&src) => nf(format!("unknown namespace in namespace forget pattern \"{p}\"")));
+            let src_prefix = ns_child_prefix(&src);
+            let doomed: Vec<String> = interp
+                .cmd
+                .alias_iter()
+                .filter(|(alias, origin)| {
+                    let alias_ns = ns_qualifiers_str(alias);
+                    let in_cur = if interp.syms.borrow().get(cur) == "::" {
+                        alias_ns.is_empty()
+                    } else {
+                        alias_ns == interp.syms.borrow().get(cur)
+                    };
+                    let matched = |k: &str| {
+                        k.strip_prefix(&src_prefix)
+                            .filter(|rest| {
+                                !rest.contains("::") && crate::interp::glob_match(&tail, rest)
+                            })
+                            .is_some()
+                    };
+                    let from_src = matched(origin.as_str())
+                        || origin_of(interp, alias).is_some_and(|full| matched(&full));
+                    in_cur && from_src
+                })
+                .map(|(alias, _)| alias.clone())
+                .collect();
+            for alias in doomed {
+                interp.cmd_mutate(&alias, "")?;
             }
-        };
-        let tail = ns_tail_str(p).to_string();
-        if !interp.ns_exists(&src) {
-            return Err(Error::runtime(
-                format!("unknown namespace in namespace forget pattern \"{}\"", p),
-                ErrorCode::NotFound,
-            ));
-        }
-        let src_prefix = ns_child_prefix(&src);
-        // 统一表序（§5 step-2）：forget 摘除的别名同走注销漏斗。
-        let doomed: Vec<String> = interp
-            .cmd
-            .alias_iter()
-            .filter(|(alias, origin)| {
-                let alias_ns = ns_qualifiers_str(alias);
-                let in_cur = if interp.syms.borrow().get(cur) == "::" {
-                    alias_ns.is_empty()
-                } else {
-                    alias_ns == interp.syms.borrow().get(cur)
-                };
-                // Tcl matches the *original* command and the *first link*
-                // of an import chain — not intermediate links
-                // (`forget ::link::cmd` keeps a my<-link2<-link<-origin
-                // import; `forget ::origin::cmd` removes it).
-                let matched = |k: &str| {
-                    k.strip_prefix(&src_prefix)
-                        .filter(|rest| {
-                            !rest.contains("::") && crate::interp::glob_match(&tail, rest)
-                        })
-                        .is_some()
-                };
-                let from_src = matched(origin.as_str())
-                    || origin_of(interp, alias).is_some_and(|full| matched(&full));
-                in_cur && from_src
-            })
-            .map(|(alias, _)| alias.clone())
-            .collect();
-        // X4：别名摘除逐条走 cmd_mutate 单咽喉（unlink + tier1 失效 +
-        // 世代老化 + 序摘链——别名命令随 forget 离表，解析缓存同律老
-        // 化；尾部粗粒度 sweep + 世代老化保留为面级护栏）。旧 retain
-        // 面被逐条摘除吸收——retain 先摘条目会让 cmd_mutate 对缺失键
-        // 早退、注销漏斗漏钩（order_pins 钉形抓出）。
-        for alias in doomed {
-            interp.cmd_mutate(&alias, "")?;
         }
         interp.invalidate(InvalidationReason::Sweep);
         interp.invalidate(InvalidationReason::TableMutated);
@@ -2259,14 +1858,7 @@ fn ns_forget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// (a `{}` extra argument stays one empty word: `inscope ns cb a {} b`
 /// calls `cb` with 3 args; `{a b}` stays one word).
 fn ns_inscope(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 4 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace inscope",
-            4,
-            args.len(),
-            "name arg ?arg...?",
-        ));
-    }
+    check!(args.len() < 4 => wa("namespace inscope", 4, args, "name arg ?arg...?"));
     require_ns(interp, args[2].as_str())?;
     let mut script = args[3].as_str().to_string();
     for a in &args[4..] {
@@ -2288,19 +1880,8 @@ fn ns_inscope(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// qualified entries in order.  Resolution walks it in
 /// lookup_command_key after the parent chain misses.
 fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace path",
-            2,
-            args.len(),
-            "?pathList?",
-        ));
-    }
-    let cur = interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string();
+    check!(args.len() > 3 => wa("namespace path", 2, args, "?pathList?"));
+    let cur = current_ns(interp);
     if args.len() == 2 {
         let path = interp
             .ns
@@ -2311,10 +1892,8 @@ fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str(&path));
     }
     // Setter: parse as a list, qualify + validate each entry, store.
-    let entries = crate::value::parse_list_full(args[2].as_str()).map_err(|e| {
-        crate::interp::commands::list::set_error_code(interp, e.code);
-        crate::interp::commands::list::tcl_err(e.message)
-    })?;
+    let entries = crate::value::parse_list_full(args[2].as_str())
+        .map_err(|e| coded(interp, e.code, tcl_err(e.message)))?;
     let mut path = Vec::with_capacity(entries.len());
     for e in &entries {
         path.push(require_ns(interp, e.as_str())?);
@@ -2331,21 +1910,13 @@ fn ns_path(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// Reading returns the namespace's own handler ("" when unset); the global
 /// namespace reports the default `::unknown`.
 fn ns_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() > 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace unknown",
-            3,
-            args.len(),
-            "?script?",
-        ));
-    }
+    check!(args.len() > 3 => wa("namespace unknown", 3, args, "?script?"));
     let cur = interp.current_namespace.clone();
     if args.len() == 3 {
         // The handler is a command prefix list; malformed list syntax
         // fails without replacing the current handler (namespace-52.12).
         if let Err(e) = crate::value::parse_list_full(args[2].as_str()) {
-            crate::interp::commands::list::set_error_code(interp, e.code);
-            return Err(crate::interp::commands::list::tcl_err(e.message));
+            return Err(coded(interp, e.code, tcl_err(e.message)));
         }
         let script = args[2].as_str().to_string();
         interp
@@ -2366,12 +1937,7 @@ fn ns_unknown(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `namespace upvar ns ?otherVar myVar ...?`
 fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 || !(args.len() - 3).is_multiple_of(2) {
-        return Err(Error::wrong_args_with_usage(
-            "namespace upvar",
-            3,
-            args.len(),
-            "ns ?otherVar myVar ...?",
-        ));
+        return Err(wa("namespace upvar", 3, args, "ns ?otherVar myVar ...?"));
     }
     let nsq = require_ns(interp, args[2].as_str())?;
     let mut i = 3;
@@ -2399,11 +1965,7 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 穿回源）。arena link 条目，键 = 当前 ns 的 my 全键
             // （与 eval 级 upvar 的 set_link 同面；原形无帧静默跳过
             // ——NS-1.1/1.7 六 fail 的根因）。
-            let cur_ns = interp
-                .syms
-                .borrow()
-                .get(interp.current_namespace)
-                .to_string();
+            let cur_ns = current_ns(interp);
             let my_key = interp.canonical_global_in(&cur_ns, my);
             interp.note_global_key(&target);
             let target_sym = interp.syms.borrow_mut().intern(&target);
@@ -2419,36 +1981,17 @@ fn ns_upvar(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 const ENS_SUBCOMMANDS: [&str; 3] = ["configure", "create", "exists"];
 
 fn resolve_ensemble_subcmd(sub: &str) -> Result<&'static str> {
-    if let Some(exact) = ENS_SUBCOMMANDS.iter().find(|s| **s == sub) {
-        return Ok(exact);
+    match super::compat::prefix_hit(&ENS_SUBCOMMANDS, sub) {
+        (Some(one), _) => Ok(one),
+        _ => Err(iv(format!(
+            "bad subcommand \"{sub}\": must be configure, create, or exists"
+        ))),
     }
-    let matches: Vec<&str> = ENS_SUBCOMMANDS
-        .iter()
-        .filter(|s| s.starts_with(sub))
-        .copied()
-        .collect();
-    if matches.len() == 1 {
-        return Ok(matches[0]);
-    }
-    Err(Error::runtime(
-        format!(
-            "bad subcommand \"{}\": must be configure, create, or exists",
-            sub
-        ),
-        ErrorCode::InvalidOp,
-    ))
 }
 
 /// `namespace ensemble subcommand ?arg ...?`
 fn ns_ensemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage(
-            "namespace ensemble",
-            3,
-            args.len(),
-            "subcommand ?arg ...?",
-        ));
-    }
+    check!(args.len() < 3 => wa("namespace ensemble", 3, args, "subcommand ?arg ...?"));
     match resolve_ensemble_subcmd(args[2].as_str())? {
         "configure" => ens_configure(interp, &args[3..]),
         "create" => ens_create(interp, &args[3..]),
@@ -2469,31 +2012,13 @@ fn ns_ensemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Options accepted by `namespace ensemble create` (tclsh order in the
 /// bad-option message).
-const ENS_CREATE_OPTIONS: [&str; 6] = [
-    "-command",
-    "-map",
-    "-parameters",
-    "-prefixes",
-    "-subcommands",
-    "-unknown",
-];
+const ENS_CREATE_OPTIONS: &str = "-command -map -parameters -prefixes -subcommands -unknown";
 
 /// Resolve an ensemble option by exact match or unique prefix (tclsh:
 /// `-subcomm` selects `-subcommands`).  `None` = no match or ambiguous.
 fn resolve_ens_opt(opt: &str) -> Option<&'static str> {
-    if let Some(exact) = ENS_CREATE_OPTIONS.iter().find(|o| **o == opt) {
-        return Some(exact);
-    }
-    let matches: Vec<&'static str> = ENS_CREATE_OPTIONS
-        .iter()
-        .copied()
-        .filter(|o| o.starts_with(opt))
-        .collect();
-    if matches.len() == 1 {
-        Some(matches[0])
-    } else {
-        None
-    }
+    let opts: Vec<&'static str> = ENS_CREATE_OPTIONS.split_whitespace().collect();
+    super::compat::prefix_hit(&opts, opt).0
 }
 
 /// Parse a boolean option value (`-prefixes 0`).
@@ -2505,10 +2030,10 @@ fn ens_bool(v: &Value, opt: &str) -> Result<bool> {
     match s {
         "true" | "yes" | "on" => Ok(true),
         "false" | "no" | "off" => Ok(false),
-        _ => Err(Error::runtime(
-            format!("expected boolean value but got \"{}\" for \"{}\"", s, opt),
-            ErrorCode::Generic,
-        )),
+        _ => Err(ge(format!(
+            "expected boolean value but got \"{}\" for \"{}\"",
+            s, opt
+        ))),
     }
 }
 
@@ -2518,18 +2043,10 @@ fn ens_bool(v: &Value, opt: &str) -> Result<bool> {
 /// `{b ::b}`); remaining words stay as typed.
 fn parse_ens_map(interp: &Interp, ns: &str, v: &Value) -> Result<Vec<(String, Vec<String>)>> {
     let _ = ns;
-    let items = v.as_list().ok_or_else(|| {
-        Error::runtime(
-            "missing value to go with key".to_string(),
-            ErrorCode::InvalidOp,
-        )
-    })?;
-    if items.len() % 2 != 0 {
-        return Err(Error::runtime(
-            "missing value to go with key".to_string(),
-            ErrorCode::InvalidOp,
-        ));
-    }
+    let items = v
+        .as_list()
+        .ok_or_else(|| iv("missing value to go with key".to_string()))?;
+    check!(items.len() % 2 != 0 => iv("missing value to go with key".to_string()));
     let mut map = Vec::new();
     let mut i = 0;
     while i < items.len() {
@@ -2542,9 +2059,8 @@ fn parse_ens_map(interp: &Interp, ns: &str, v: &Value) -> Result<Vec<(String, Ve
             .map(|w| w.as_str().to_string())
             .collect();
         if words.is_empty() {
-            return Err(Error::runtime(
+            return Err(iv(
                 "ensemble subcommand implementations must be non-empty lists".to_string(),
-                ErrorCode::InvalidOp,
             ));
         }
         // The implementation prefix's first word qualifies against the
@@ -2554,10 +2070,7 @@ fn parse_ens_map(interp: &Interp, ns: &str, v: &Value) -> Result<Vec<(String, Ve
         let first = if words[0].starts_with("::") {
             words[0].clone()
         } else {
-            qualify(
-                interp.syms.borrow().get(interp.current_namespace),
-                &words[0],
-            )
+            qualify(&current_ns(interp), &words[0])
         };
         let mut resolved = vec![first];
         resolved.extend_from_slice(&words[1..]);
@@ -2565,6 +2078,49 @@ fn parse_ens_map(interp: &Interp, ns: &str, v: &Value) -> Result<Vec<(String, Ve
         i += 2;
     }
     Ok(map)
+}
+
+/// String list from a Tcl list value (empty when malformed).  Used for
+/// ensemble option values and option tables.
+fn value_strings(v: &Value) -> Vec<String> {
+    v.as_list()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect()
+}
+
+fn ens_words_value(words: Option<&[String]>) -> Value {
+    strs_value(words.unwrap_or(&[]))
+}
+
+fn ens_map_value(def: &crate::interp::EnsembleDef) -> Value {
+    let items: Vec<Value> = def
+        .map
+        .iter()
+        .flat_map(|(k, words)| {
+            let mut v = vec![Value::from_str(k)];
+            v.push(ens_words_value(Some(words)));
+            v
+        })
+        .collect();
+    Value::from_list(&items)
+}
+
+fn ens_option_pool() -> Vec<&'static str> {
+    let mut pool: Vec<&'static str> = ENS_CREATE_OPTIONS.split_whitespace().collect();
+    pool.push("-namespace");
+    pool
+}
+
+fn ens_resolve_pool_opt(raw: &str) -> Option<&'static str> {
+    let pool = ens_option_pool();
+    if let Some(exact) = pool.iter().find(|o| **o == raw) {
+        return Some(exact);
+    }
+    let mut hits = pool.iter().copied().filter(|o| o.starts_with(raw));
+    let one = hits.next()?;
+    hits.next().is_none().then_some(one)
 }
 
 /// `namespace ensemble create ?option value ...?` — registers the current
@@ -2579,27 +2135,18 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
         ));
     }
     let ns = interp.current_namespace.clone();
-    // The ensemble command is named after the namespace and lives in its
-    // PARENT (tclsh: `namespace eval ns {namespace ensemble create}` yields
-    // the command `ns`, callable from the parent level).
-    let mut name = if interp.syms.borrow().get(ns) == "::" {
-        interp.syms.borrow().get(ns).to_string()
+    let cur = interp.syms.borrow().get(ns).to_string();
+    let mut name = if cur == "::" {
+        cur.clone()
     } else {
-        let tail = interp
-            .syms
-            .borrow()
-            .get(ns)
-            .rsplit("::")
-            .next()
-            .unwrap_or("")
-            .to_string();
-        match parent_of(interp.syms.borrow().get(ns)) {
-            p if p == "::" => tail,
+        let tail = cur.rsplit("::").next().unwrap_or("");
+        match parent_of(&cur) {
+            p if p == "::" => tail.to_string(),
             p => format!("{}::{}", p, tail),
         }
     };
     let mut def = crate::interp::EnsembleDef {
-        namespace: interp.syms.borrow().get(ns).to_string(),
+        namespace: cur.clone(),
         map: Vec::new(),
         map_vals: Vec::new(),
         prefixes: true,
@@ -2613,47 +2160,21 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
         let opt = match resolve_ens_opt(opts[i].as_str()) {
             Some(o) => o,
             None => {
-                let list: Vec<&str> = ENS_CREATE_OPTIONS.to_vec();
-                return Err(Error::runtime(
-                    format!(
-                        "bad option \"{}\": must be {}",
-                        opts[i].as_str(),
-                        join_or(&list)
-                    ),
-                    ErrorCode::InvalidOp,
-                ));
+                let list: Vec<&str> = ENS_CREATE_OPTIONS.split_whitespace().collect();
+                return Err(iv(format!(
+                    "bad option \"{}\": must be {}",
+                    opts[i].as_str(),
+                    join_or(&list)
+                )));
             }
         };
         match opt {
-            "-command" => name = qualify(interp.syms.borrow().get(ns), val.as_str()),
-            "-map" => def.set_map(parse_ens_map(interp, interp.syms.borrow().get(ns), val)?),
-            "-parameters" => {
-                def.parameters = val
-                    .as_list()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|s| s.as_str().to_string())
-                    .collect();
-            }
+            "-command" => name = qualify(&cur, val.as_str()),
+            "-map" => def.set_map(parse_ens_map(interp, &cur, val)?),
+            "-parameters" => def.parameters = value_strings(val),
             "-prefixes" => def.prefixes = ens_bool(val, opt)?,
-            "-subcommands" => {
-                def.subcommands = Some(
-                    val.as_list()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|s| s.as_str().to_string())
-                        .collect(),
-                );
-            }
-            "-unknown" => {
-                def.unknown = Some(
-                    val.as_list()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|s| s.as_str().to_string())
-                        .collect(),
-                );
-            }
+            "-subcommands" => def.subcommands = Some(value_strings(val)),
+            "-unknown" => def.unknown = Some(value_strings(val)),
             _ => unreachable!(),
         }
         i += 2;
@@ -2668,8 +2189,8 @@ fn ens_create(interp: &mut Interp, opts: &[Value]) -> Result<Value> {
     interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &name });
     // tclsh's ensemble create replaces an existing command of that name
     // (`proc e f {}` then `namespace ensemble create -command e`).
-    let bare = name.trim_start_matches("::").to_string();
-    for key in [name.as_str(), bare.as_str()] {
+    let bare = name.trim_start_matches("::");
+    for key in [name.as_str(), bare] {
         if !key.is_empty() && interp.cmd.entry_get(key).is_some() {
             interp.cmd_mutate(key, "")?;
         }
@@ -2695,16 +2216,15 @@ fn ens_matched_name(def: &crate::interp::EnsembleDef, sub: &str) -> String {
     if def.map.iter().any(|(k, _)| k == sub) {
         return sub.to_string();
     }
-    let hits: Vec<&String> = def
+    let mut hits = def
         .map
         .iter()
         .map(|(k, _)| k)
-        .filter(|k| k.starts_with(sub))
-        .collect();
-    if let [one] = hits.as_slice() {
-        return (*one).clone();
+        .filter(|k| k.starts_with(sub));
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => one.clone(),
+        _ => sub.to_string(),
     }
-    sub.to_string()
 }
 
 /// Resolve an ensemble command name — 公共核单源（ARCH-TODO §5 step-2，
@@ -2725,16 +2245,6 @@ pub(crate) fn find_ensemble_key(interp: &Interp, name: &str) -> Option<String> {
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn find_ensemble(
-    interp: &Interp,
-    name: &str,
-) -> Option<(String, Rc<crate::interp::EnsembleDef>)> {
-    let key = find_ensemble_key(interp, name)?;
-    let def = interp.cmd.ensemble_get(&key).cloned()?;
-    Some((key, def))
-}
-
 /// The ensemble's candidate subcommands: `-subcommands` when configured,
 /// otherwise the backing namespace's exported commands (procs and import
 /// aliases one level under the namespace matching its export patterns).
@@ -2744,7 +2254,7 @@ fn ens_subcommand_usage(def: &crate::interp::EnsembleDef) -> String {
         if !usage.is_empty() {
             usage.push(' ');
         }
-        usage.push_str(&crate::value::tcl_quote(p));
+        usage.push_str(&tcl_quote(p));
     }
     if !usage.is_empty() {
         usage.push(' ');
@@ -2843,14 +2353,11 @@ fn ens_resolve(
         }
         if matches.len() > 1 {
             let listed: Vec<&str> = matches.iter().map(|s| s.as_str()).collect();
-            return Err(Error::runtime(
-                format!(
-                    "unknown or ambiguous subcommand \"{}\": must be {}",
-                    sub,
-                    join_or(&listed)
-                ),
-                ErrorCode::InvalidOp,
-            ));
+            return Err(iv(format!(
+                "unknown or ambiguous subcommand \"{}\": must be {}",
+                sub,
+                join_or(&listed)
+            )));
         }
     }
     Ok(None)
@@ -2871,13 +2378,10 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
         }
     }
     if candidates.is_empty() {
-        return Error::runtime(
-            format!(
-                "unknown subcommand \"{}\": namespace {} does not export any commands",
-                sub, def.namespace
-            ),
-            ErrorCode::InvalidOp,
-        );
+        return iv(format!(
+            "unknown subcommand \"{}\": namespace {} does not export any commands",
+            sub, def.namespace
+        ));
     }
     // tclsh lists the candidates sorted, whatever order -subcommands
     // declared them in (tm.tcl's {add remove list} → "add, list, or
@@ -2889,10 +2393,12 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
     } else {
         "unknown subcommand"
     };
-    Error::runtime(
-        format!("{} \"{}\": must be {}", word, sub, join_or(&listed)),
-        ErrorCode::InvalidOp,
-    )
+    iv(format!(
+        "{} \"{}\": must be {}",
+        word,
+        sub,
+        join_or(&listed)
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2922,190 +2428,6 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
 
 /// oracle 9.1 `::string` 的 -map 子命令表（configure 实测）。rtcl 独有的
 /// `byterange` 不在表内——oracle 对其报 unknown subcommand，不发改写对。
-const ENS_STRING_SUBS: &[&str] = &[
-    "cat",
-    "compare",
-    "equal",
-    "first",
-    "index",
-    "insert",
-    "is",
-    "last",
-    "length",
-    "map",
-    "match",
-    "range",
-    "repeat",
-    "replace",
-    "reverse",
-    "tolower",
-    "totitle",
-    "toupper",
-    "trim",
-    "trimleft",
-    "trimright",
-    "wordend",
-    "wordstart",
-];
-const ENS_DICT_SUBS: &[&str] = &[
-    "append",
-    "create",
-    "exists",
-    "filter",
-    "for",
-    "get",
-    "getdef",
-    "getwithdefault",
-    "incr",
-    "info",
-    "keys",
-    "lappend",
-    "map",
-    "merge",
-    "remove",
-    "replace",
-    "set",
-    "size",
-    "unset",
-    "update",
-    "values",
-    "with",
-];
-const ENS_NAMESPACE_SUBS: &[&str] = &[
-    "children",
-    "code",
-    "current",
-    "delete",
-    "ensemble",
-    "eval",
-    "exists",
-    "export",
-    "forget",
-    "import",
-    "inscope",
-    "origin",
-    "parent",
-    "path",
-    "qualifiers",
-    "tail",
-    "unknown",
-    "upvar",
-    "which",
-];
-
-const ENS_FILE_SUBS: &[&str] = &[
-    "atime",
-    "attributes",
-    "channels",
-    "copy",
-    "delete",
-    "dirname",
-    "executable",
-    "exists",
-    "extension",
-    "home",
-    "isdirectory",
-    "isfile",
-    "join",
-    "link",
-    "lstat",
-    "mtime",
-    "mkdir",
-    "nativename",
-    "normalize",
-    "owned",
-    "pathtype",
-    "readable",
-    "readlink",
-    "rename",
-    "rootname",
-    "separator",
-    "size",
-    "split",
-    "stat",
-    "system",
-    "tail",
-    "tempdir",
-    "tempfile",
-    "tildeexpand",
-    "type",
-    "volumes",
-    "writable",
-];
-const ENS_CHAN_SUBS: &[&str] = &[
-    "blocked",
-    "close",
-    "copy",
-    "create",
-    "eof",
-    "event",
-    "flush",
-    "gets",
-    "isbinary",
-    "names",
-    "pending",
-    "pipe",
-    "pop",
-    "postevent",
-    "push",
-    "puts",
-    "read",
-    "seek",
-    "tell",
-    "truncate",
-    "configure",
-];
-const ENS_CLOCK_SUBS: &[&str] = &[
-    "add",
-    "clicks",
-    "format",
-    "microseconds",
-    "milliseconds",
-    "monotonic",
-    "scan",
-    "seconds",
-];
-const ENS_ARRAY_SUBS: &[&str] = &[
-    "anymore",
-    "default",
-    "donesearch",
-    "exists",
-    "for",
-    "get",
-    "names",
-    "nextelement",
-    "set",
-    "size",
-    "startsearch",
-    "statistics",
-    "unset",
-];
-const ENS_BINARY_SUBS: &[&str] = &["format", "scan", "encode", "decode"];
-const ENS_ENCODING_SUBS: &[&str] = &[
-    "convertfrom",
-    "convertto",
-    "dirs",
-    "names",
-    "profiles",
-    "system",
-    "user",
-];
-const ENS_ZLIB_SUBS: &[&str] = &[
-    "adler32",
-    "compress",
-    "crc32",
-    "decompress",
-    "deflate",
-    "gunzip",
-    "gzip",
-    "inflate",
-    "push",
-    "stream",
-];
-/// `::tcl::binary::encode` / `::tcl::binary::decode` 的 -map（级联第二级
-/// ：configure 实测，-prefixes **0**——仅精确名）。
-const ENS_BINARY_ENCDEC_SUBS: &[&str] = &["hex", "uuencode", "base64"];
-
 /// std 族改写目标通式 `::tcl::<family>::<sub>` 的例外（configure 实测钉
 /// 形）：chan configure → ::fconfigure；info object/class → ::oo:: 组。
 fn ens_family_target(fam: &str, sub: &str) -> String {
@@ -3117,47 +2439,53 @@ fn ens_family_target(fam: &str, sub: &str) -> String {
     }
 }
 
-pub(crate) fn ens_family_subs(fam: &str) -> Option<(&'static [&'static str], bool)> {
+/// Subcommand rosters of the standard ensemble families.  Each string is the
+/// whitespace-separated word list of one family's -map; `info` uses
+/// [`crate::interp::cmd_meta::INFO_ENSEMBLE`] and resolves it through its
+/// dedicated arm in the callers below.
+pub(crate) fn ens_family_subs(fam: &str) -> Option<(&'static str, bool)> {
     Some(match fam {
-        "string" => (ENS_STRING_SUBS, true),
-        "dict" => (ENS_DICT_SUBS, true),
-        "namespace" => (ENS_NAMESPACE_SUBS, true),
-        "info" => (crate::interp::cmd_meta::INFO_ENSEMBLE, true),
-        "file" => (ENS_FILE_SUBS, true),
-        "chan" => (ENS_CHAN_SUBS, true),
-        "clock" => (ENS_CLOCK_SUBS, true),
-        "array" => (ENS_ARRAY_SUBS, true),
-        "binary" => (ENS_BINARY_SUBS, true),
-        "encoding" => (ENS_ENCODING_SUBS, true),
-        "zlib" => (ENS_ZLIB_SUBS, true),
+        "string" => ("cat compare equal first index insert is last length map match range repeat replace reverse tolower totitle toupper trim trimleft trimright wordend wordstart", true),
+        "dict" => ("append create exists filter for get getdef getwithdefault incr info keys lappend map merge remove replace set size unset update values with", true),
+        "namespace" => ("children code current delete ensemble eval exists export forget import inscope origin parent path qualifiers tail unknown upvar which", true),
+        "file" => ("atime attributes channels copy delete dirname executable exists extension home isdirectory isfile join link lstat mtime mkdir nativename normalize owned pathtype readable readlink rename rootname separator size split stat system tail tempdir tempfile tildeexpand type volumes writable", true),
+        "chan" => ("blocked close copy create eof event flush gets isbinary names pending pipe pop postevent push puts read seek tell truncate configure", true),
+        "clock" => ("add clicks format microseconds milliseconds monotonic scan seconds", true),
+        "array" => ("anymore default donesearch exists for get names nextelement set size startsearch statistics unset", true),
+        "binary" => ("format scan encode decode", true),
+        "encoding" => ("convertfrom convertto dirs names profiles system user", true),
+        "zlib" => ("adler32 compress crc32 decompress deflate gunzip gzip inflate push stream", true),
+        "info" => ("", true),
         _ => return None,
     })
 }
 
 /// 子命令词解析（oracle 语义，Tcl_GetIndexFromObj）：精确名优先，其余在
 /// 表内唯一前缀（prefixes=false 时仅精确名）；无匹配/歧义 → None。
-fn ens_resolve_table_sub(
-    subs: &'static [&'static str],
+fn ens_resolve_table_sub<'a>(
+    subs: impl Iterator<Item = &'a str> + Clone,
     word: &str,
     prefixes: bool,
-) -> Option<&'static str> {
-    if let Some(hit) = subs.iter().find(|s| **s == word) {
+) -> Option<&'a str> {
+    if let Some(hit) = subs.clone().find(|s| *s == word) {
         return Some(hit);
     }
     if !prefixes || word.is_empty() {
         return None;
     }
-    let matches: Vec<&'static str> = subs
-        .iter()
-        .copied()
-        .filter(|s| s.starts_with(word))
-        .collect();
-    if matches.len() == 1 {
-        Some(matches[0])
-    } else {
-        None
+    let mut found = None;
+    for s in subs.filter(|s| s.starts_with(word)) {
+        if found.is_some() {
+            return None;
+        }
+        found = Some(s);
     }
+    found
 }
+
+/// `::tcl::binary::encode` / `::tcl::binary::decode` 的 -map（级联第二级
+/// ：configure 实测，-prefixes **0**——仅精确名）。
+const ENS_BINARY_ENCDEC_SUBS: &str = "hex uuencode base64";
 
 /// std 族 builtin 分派的改写形（步事件 cmdtext 的词向量）。`None` = 子命
 /// 令不解析（oracle 只发原词形对）或非 ensemble 族命令。binary
@@ -3169,15 +2497,26 @@ pub(crate) fn ens_step_rewrites(cmd_name: &str, args: &[Value]) -> Option<Vec<Ve
     // 族名 = 命令名末段（bare / ::qualified 同形——std 族都是顶层命令）。
     let fam = cmd_name.rsplit("::").next()?;
     let (subs, prefixes) = ens_family_subs(fam)?;
-    let sub = ens_resolve_table_sub(subs, args[1].as_str(), prefixes)?;
+    let sub = if fam == "info" {
+        ens_resolve_table_sub(
+            crate::interp::cmd_meta::INFO_ENSEMBLE.iter().copied(),
+            args[1].as_str(),
+            prefixes,
+        )?
+    } else {
+        ens_resolve_table_sub(subs.split_whitespace(), args[1].as_str(), prefixes)?
+    };
     let mut rw1: Vec<Value> = vec![Value::from_str(&ens_family_target(fam, sub))];
     rw1.extend(args[2..].iter().cloned());
     let mut out = vec![rw1];
     if fam == "binary" && (sub == "encode" || sub == "decode") {
         // 第二级：args[2] 是内层 ensemble 的子命令词（仅精确名）。
         if let Some(word2) = args.get(2) {
-            if let Some(sub2) = ens_resolve_table_sub(ENS_BINARY_ENCDEC_SUBS, word2.as_str(), false)
-            {
+            if let Some(sub2) = ens_resolve_table_sub(
+                ENS_BINARY_ENCDEC_SUBS.split_whitespace(),
+                word2.as_str(),
+                false,
+            ) {
                 let mut rw2: Vec<Value> = vec![Value::from_str(&format!(
                     "::tcl::binary::{}::{}",
                     sub, sub2
@@ -3302,6 +2641,86 @@ fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
     }
 }
 
+/// Build the nested ensemble rewrite memo for one dispatch.  `lazy_words` is
+/// the map fast path's lazy-view rendering; `replace_sub` stamps the
+/// resolved subcommand name into the root source word (impl-word path).
+fn build_ens_rewrite(
+    def: &crate::interp::EnsembleDef,
+    sub: &str,
+    args: &[Value],
+    params_n: usize,
+    new_i: usize,
+    saved: Option<&crate::error::EnsRewrite>,
+    lazy_words: bool,
+    replace_sub: bool,
+) -> crate::error::EnsRewrite {
+    let new_r = 2 + params_n;
+    let sub_pos = 1 + params_n;
+    match saved {
+        None => {
+            let mut src: Vec<String> = if lazy_words {
+                // lazy 视图实参（arithseries / lazy concat）：经临时规范
+                // 列表渲染（字节同形）——不得经 as_str 物化原值的字节
+                // 面（oracle sourceObjs 只取读不落 obj->bytes；lseq-3.14
+                // array for 钉形）。
+                args.iter()
+                    .map(|v| match v.lazy_len() {
+                        Some(len) => {
+                            let mut elems = Vec::with_capacity(len);
+                            for i in 0..len {
+                                elems.push(v.lazy_get(i).unwrap_or_else(Value::empty));
+                            }
+                            Value::from_list(&elems).as_str().to_string()
+                        }
+                        None => v.as_str().to_string(),
+                    })
+                    .collect()
+            } else {
+                args.iter().map(|v| v.as_str().to_string()).collect()
+            };
+            if replace_sub && sub_pos < src.len() {
+                src[sub_pos] = ens_matched_name(def, sub);
+            }
+            let mut positions: Vec<usize> = (1..1 + params_n).collect();
+            positions.extend(sub_pos + 1..args.len());
+            crate::error::EnsRewrite {
+                source: src,
+                removed: new_r,
+                inserted: new_i,
+                arg_positions: positions,
+            }
+        }
+        Some(rw) => {
+            let mut src = rw.source.clone();
+            if let Some(&pos) = rw.arg_positions.get(params_n) {
+                if pos < src.len() {
+                    src[pos] = ens_matched_name(def, sub);
+                }
+            }
+            let mut positions = Vec::with_capacity(rw.arg_positions.len());
+            positions.extend(rw.arg_positions.iter().take(params_n).copied());
+            positions.extend(rw.arg_positions.iter().skip(params_n + 1).copied());
+            let (removed, inserted) = if rw.inserted < new_r {
+                (rw.removed + new_r - rw.inserted, new_i)
+            } else {
+                (rw.removed, rw.inserted + new_i - new_r)
+            };
+            crate::error::EnsRewrite {
+                source: src,
+                removed,
+                inserted,
+                arg_positions: positions,
+            }
+        }
+    }
+}
+
+fn unknown_handler_bad_code(interp: &mut Interp, call_text: &str, code: &str) -> Error {
+    let msg = format!("unknown subcommand handler returned bad code: {code}");
+    ens_tag_handler_error(interp, &msg, call_text);
+    iv(msg)
+}
+
 fn dispatch_ensemble_resolved(
     interp: &mut Interp,
     ens_key: &str,
@@ -3349,100 +2768,38 @@ fn dispatch_ensemble_resolved(
         // new_i；否则 inserted += new_i-new_r。wrong-args 消息构建时消费，
         // 分发后 restore 外层状态。
         let saved = interp.ens_rewrite.take();
-        {
-            let params_n = def.parameters.len();
-            let (new_r, new_i) = (2 + params_n, def.map_vals[mi].len() + params_n);
-            let (src, r, i, arg_positions) = match saved.as_ref() {
-                None => {
-                    // oracle sourceObjs = **完整** objv——removed 只控消息
-                    // 头打印数（嵌套链 bump removed → 头扩到 "a b d"，
-                    // 50.3 钉形；全词留存供链上任意层取用）。
-                    let sub_pos = 1 + params_n;
-                    let mut positions: Vec<usize> = (1..1 + params_n).collect();
-                    positions.extend(sub_pos + 1..args.len());
-                    // lazy 视图实参（arithseries / lazy concat）：经**临时
-                    // 规范列表**渲染（字节同形）——不得经 as_str 物化原值
-                    // 的字节面（oracle sourceObjs 只取读不落 obj->bytes；
-                    // lseq-3.14 array for 钉形）。
-                    let words: Vec<String> = args
-                        .iter()
-                        .map(|v| match v.lazy_len() {
-                            Some(len) => {
-                                let mut elems = Vec::with_capacity(len);
-                                for i in 0..len {
-                                    elems.push(v.lazy_get(i).unwrap_or_else(Value::empty));
-                                }
-                                Value::from_list(&elems).as_str().to_string()
-                            }
-                            None => v.as_str().to_string(),
-                        })
-                        .collect();
-                    (words, new_r, new_i, positions)
-                }
-                Some(rw) => {
-                    let (s, r0, i0) = (&rw.source, rw.removed, rw.inserted);
-                    let mut src = s.clone();
-                    // This ensemble's subcommand is argument `params_n` of
-                    // the target call; map it back to the root source word
-                    // and record the resolved name (dynamic `$s` → `s2`).
-                    if let Some(&pos) = rw.arg_positions.get(params_n) {
-                        if pos < src.len() {
-                            src[pos] = ens_matched_name(def, sub);
-                        }
-                    }
-                    let mut positions = Vec::with_capacity(rw.arg_positions.len());
-                    positions.extend(rw.arg_positions.iter().take(params_n).copied());
-                    positions.extend(rw.arg_positions.iter().skip(params_n + 1).copied());
-                    if i0 < new_r {
-                        (src, r0 + new_r - i0, new_i, positions)
-                    } else {
-                        (src, r0, i0 + new_i - new_r, positions)
-                    }
-                }
-            };
-            interp.ens_rewrite = Some(crate::error::EnsRewrite {
-                source: src,
-                removed: r,
-                inserted: i,
-                arg_positions,
-            });
-        }
+        interp.ens_rewrite = Some(build_ens_rewrite(
+            def,
+            sub,
+            args,
+            def.parameters.len(),
+            def.map_vals[mi].len() + def.parameters.len(),
+            saved.as_ref(),
+            true,
+            false,
+        ));
         let out = if interp.trace.exec_traces.is_empty() {
             match def.map[mi].1.first() {
-                // Global proc fast path; a builtin/ensemble target falls
-                // through to ordinary dispatch *inside* the rewrite scope
-                // (dispatching after restore loses namespace-50.2's head).
-                Some(target) if target.starts_with("::") => {
-                    match interp
-                        .cmd
-                        .proc_get(target.as_str())
-                        .or_else(|| interp.cmd.proc_get(target.trim_start_matches("::")))
-                        .cloned()
-                    {
-                        Some(proc_def) => {
-                            interp.error_state.set_err_code_raised(false);
-                            Some(interp.call_proc(&proc_def, &call, target.as_str(), None))
-                        }
-                        None => Some(interp.dispatch_values(&call)),
+                Some(target) if target.starts_with("::") => match interp
+                    .cmd
+                    .proc_get(target.as_str())
+                    .or_else(|| interp.cmd.proc_get(target.trim_start_matches("::")))
+                    .cloned()
+                {
+                    Some(proc_def) => {
+                        interp.error_state.set_err_code_raised(false);
+                        interp.call_proc(&proc_def, &call, target.as_str(), None)
                     }
-                }
-                _ => Some(interp.dispatch_values(&call)),
+                    None => interp.dispatch_values(&call),
+                },
+                _ => interp.dispatch_values(&call),
             }
         } else {
-            // trace 在席路径统一经 ens_step_dispatch（置位
-            // step_frame_override = 改写形文本，供 errframe 专帧
-            // `(enter/leave trace on "::ue a")` 使用）。
-            Some(ens_step_dispatch(interp, &call))
+            ens_step_dispatch(interp, &call)
         };
-        // ARCH-TODO D2：wrong-args 作用域内即席渲染（原 Display take
-        // 副作用面）并固化为 WrongArgsMsg——ns_split 转发器族的预渲染
-        // WrongArgsMsg 原样通过（Display of WrongArgsMsg 本不消费状态）。
-        let out = out.map(|r| r.map_err(|e| render_ens_wrong_args(interp, e)));
+        let out = out.map_err(|e| render_ens_wrong_args(interp, e));
         interp.ens_rewrite = saved;
-        return match out {
-            Some(r) => r,
-            None => interp.dispatch_values(&call),
-        };
+        return out;
     }
 
     match ens_resolve(interp, def, sub) {
@@ -3464,8 +2821,7 @@ fn dispatch_ensemble_resolved(
                     let matched = impl_words[0]
                         .rsplit("::")
                         .next()
-                        .unwrap_or(impl_words[0].as_str())
-                        .to_string();
+                        .unwrap_or(impl_words[0].as_str());
                     let mut call: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
                     call.push(Value::from_str(&format!(
                         "{} {}",
@@ -3478,18 +2834,13 @@ fn dispatch_ensemble_resolved(
                     interp.enter_command_level()?;
                     let r = f(interp, &call);
                     interp.leave_command_level();
-                    // WrongNumArgs 预渲染固化（同 bare-call 律——外层
-                    // fill 不得用站点词改写调用形头；oracle 同形）。
                     return match r {
                         Err(Error::WrongNumArgs {
                             command,
                             expected,
-                            actual,
                             usage,
-                        }) => {
-                            let _ = actual;
-                            Err(Error::wrong_args_plain(&command, expected, &usage))
-                        }
+                            ..
+                        }) => Err(Error::wrong_args_plain(&command, expected, &usage)),
                         other => other,
                     };
                 }
@@ -3502,49 +2853,16 @@ fn dispatch_ensemble_resolved(
             // 子命令全名（50.5b 钉形：`launch ev` 的头 = "launch event"——
             // 缩写展开为匹配的注册名）。
             let saved = interp.ens_rewrite.take();
-            {
-                let params_n = def.parameters.len();
-                let (new_r, new_i) = (2 + params_n, impl_words.len() + params_n);
-                let (src, r, i, arg_positions) = match &saved {
-                    None => {
-                        // 全词留存（同 map 快路径），子命令位换解析后的
-                        // 注册名（50.5b 钉形：`launch ev` 头 = "launch
-                        // event"）。-parameters 形的子命令位 = 1+params_n
-                        // （ens3-C 钉形：p2 v1 v2 y 的 [1] 是参数非子命令）。
-                        let mut src: Vec<String> =
-                            args.iter().map(|v| v.as_str().to_string()).collect();
-                        let sub_pos = 1 + params_n;
-                        if sub_pos < src.len() {
-                            src[sub_pos] = ens_matched_name(def, sub);
-                        }
-                        let mut positions: Vec<usize> = (1..1 + params_n).collect();
-                        positions.extend(sub_pos + 1..args.len());
-                        (src, new_r, new_i, positions)
-                    }
-                    Some(rw) => {
-                        let mut src = rw.source.clone();
-                        if let Some(&pos) = rw.arg_positions.get(params_n) {
-                            if pos < src.len() {
-                                src[pos] = ens_matched_name(def, sub);
-                            }
-                        }
-                        let mut positions = Vec::with_capacity(rw.arg_positions.len());
-                        positions.extend(rw.arg_positions.iter().take(params_n).copied());
-                        positions.extend(rw.arg_positions.iter().skip(params_n + 1).copied());
-                        if rw.inserted < new_r {
-                            (src, rw.removed + new_r - rw.inserted, new_i, positions)
-                        } else {
-                            (src, rw.removed, rw.inserted + new_i - new_r, positions)
-                        }
-                    }
-                };
-                interp.ens_rewrite = Some(crate::error::EnsRewrite {
-                    source: src,
-                    removed: r,
-                    inserted: i,
-                    arg_positions,
-                });
-            }
+            interp.ens_rewrite = Some(build_ens_rewrite(
+                def,
+                sub,
+                args,
+                def.parameters.len(),
+                impl_words.len() + def.parameters.len(),
+                saved.as_ref(),
+                false,
+                true,
+            ));
             // D-39① ensstep 批：改写形步事件对（u1/u7 钉形——解析成功
             // 才发；ens_step_dispatch = 无 trace 直呼 / 有 trace 挂
             // exec_step_begin/end 括号）。wrong-args 即席渲染（D2）。
@@ -3568,7 +2886,7 @@ fn dispatch_ensemble_resolved(
         let ens_display = if ens_key.starts_with("::") {
             ens_key.to_string()
         } else {
-            qualify(interp.syms.borrow().get(interp.current_namespace), ens_key)
+            qualify(&current_ns(interp), ens_key)
         };
         call.push(Value::from_str(&ens_display));
         call.push(Value::from_str(sub));
@@ -3584,26 +2902,10 @@ fn dispatch_ensemble_resolved(
         // unknown-ok 钉形：`::ens::magic ::ens::u mul 20 22` 一步）。
         let handler_result = match ens_step_dispatch(interp, &call) {
             Err(e) if e.is_break() => {
-                ens_tag_handler_error(
-                    interp,
-                    "unknown subcommand handler returned bad code: break",
-                    &call_text,
-                );
-                return Err(Error::runtime(
-                    "unknown subcommand handler returned bad code: break".to_string(),
-                    ErrorCode::InvalidOp,
-                ));
+                return Err(unknown_handler_bad_code(interp, &call_text, "break"))
             }
             Err(e) if e.is_continue() => {
-                ens_tag_handler_error(
-                    interp,
-                    "unknown subcommand handler returned bad code: continue",
-                    &call_text,
-                );
-                return Err(Error::runtime(
-                    "unknown subcommand handler returned bad code: continue".to_string(),
-                    ErrorCode::InvalidOp,
-                ));
+                return Err(unknown_handler_bad_code(interp, &call_text, "continue"))
             }
             Err(e) => {
                 if interp.err_is_error(&e) {
@@ -3640,6 +2942,16 @@ fn dispatch_ensemble_resolved(
         let words2 = &args[1..];
         let nparams2 = retry_def.parameters.len().min(words2.len());
         let (params2, rest2) = words2.split_at(nparams2);
+        let run_prefix =
+            |interp: &mut Interp, prefix: Vec<Value>, extra: &[Value]| -> Result<Value> {
+                let mut call = prefix;
+                call.extend(params2.iter().cloned());
+                call.extend(extra.iter().cloned());
+                interp.enter_nested()?;
+                let r = ens_step_dispatch(interp, &call);
+                interp.leave_nested();
+                r
+            };
         if let Some(sub2_val) = rest2.first() {
             let sub2 = sub2_val.as_str();
             match ens_resolve(interp, retry_def, sub2) {
@@ -3656,29 +2968,18 @@ fn dispatch_ensemble_resolved(
                 Ok(None) => {}
             }
             if !prefix.is_empty() {
-                let mut call: Vec<Value> = prefix;
-                call.extend(params2.iter().cloned());
-                call.extend(rest2[1..].iter().cloned());
-                interp.enter_nested()?;
-                let r = ens_step_dispatch(interp, &call);
-                interp.leave_nested();
-                return r;
+                return run_prefix(interp, prefix, &rest2[1..]);
             }
             return Err(ens_miss_error(interp, retry_def, sub2));
         }
         // No subcommand remains after the refreshed parameter split.
         if !prefix.is_empty() {
-            let mut call: Vec<Value> = prefix;
-            call.extend(params2.iter().cloned());
-            interp.enter_nested()?;
-            let r = ens_step_dispatch(interp, &call);
-            interp.leave_nested();
-            return r;
+            return run_prefix(interp, prefix, &[]);
         }
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
             args[0].as_str(),
             2,
-            args.len(),
+            args,
             &ens_subcommand_usage(retry_def),
         ));
     }
@@ -3723,10 +3024,15 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
         return;
     }
     let ns = format!("::tcl::{}", fam);
-    let map: Vec<(String, Vec<String>)> = subs
-        .iter()
-        .map(|s| (s.to_string(), vec![format!("{}::{}", ns, s)]))
-        .collect();
+    let mk = |s: &str| (s.to_string(), vec![format!("{}::{}", ns, s)]);
+    let map: Vec<(String, Vec<String>)> = if fam == "info" {
+        crate::interp::cmd_meta::INFO_ENSEMBLE
+            .iter()
+            .map(|s| mk(s))
+            .collect()
+    } else {
+        subs.split_whitespace().map(mk).collect()
+    };
     let mut def = crate::interp::EnsembleDef {
         namespace: ns,
         map: Vec::new(),
@@ -3755,95 +3061,49 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // The ensemble command name — or the name of its backing namespace
     // (45.1: `namespace ensemble configure ::ns` inside `ns` names the
     // namespace whose attached ensemble is meant).
-    let key = match find_ensemble_key(interp, &typed).or_else(|| {
-        let ns = if typed.starts_with("::") {
-            normalise(&typed)
-        } else if interp.syms.borrow().get(interp.current_namespace) == "::" {
-            format!("::{}", typed)
+    let key = find_ensemble_key(interp, &typed)
+        .or_else(|| {
+            let ns = if typed.starts_with("::") {
+                normalise(&typed)
+            } else if current_ns(interp) == "::" {
+                format!("::{}", typed)
+            } else {
+                qualify(&current_ns(interp), &typed)
+            };
+            interp
+                .cmd
+                .entries
+                .iter()
+                .filter_map(|(k, e)| e.as_ensemble().map(|d| (k, d)))
+                .find(|(_, def)| def.namespace == ns)
+                .map(|(k, _)| k.clone())
+        })
+        .or_else(|| {
+            let k = family_root_key(interp, &typed)?;
+            materialize_family_ensemble(interp, &k);
+            Some(k)
+        });
+    let Some(key) = key else {
+        let msg = if command_exists(interp, &typed) {
+            iv(format!("\"{}\" is not an ensemble command", typed))
         } else {
-            qualify(interp.syms.borrow().get(interp.current_namespace), &typed)
+            nf(format!("unknown command \"{}\"", typed))
         };
-        interp
-            .cmd
-            .entries
-            .iter()
-            .filter_map(|(k, e)| e.as_ensemble().map(|d| (k, d)))
-            .find(|(_, def)| def.namespace == ns)
-            .map(|(k, _)| k.clone())
-    }) {
-        Some(k) => k,
-        // std family root（::dict 等）：configure 写把虚拟 ensemble 物化
-        // （X10）；此后读写走既有 cmd.ensembles 面。
-        None => match family_root_key(interp, &typed) {
-            Some(k) => {
-                materialize_family_ensemble(interp, &k);
-                k
-            }
-            None => {
-                return Err(if command_exists(interp, &typed) {
-                    Error::runtime(
-                        format!("\"{}\" is not an ensemble command", typed),
-                        ErrorCode::InvalidOp,
-                    )
-                } else {
-                    Error::runtime(
-                        format!("unknown command \"{}\"", typed),
-                        ErrorCode::NotFound,
-                    )
-                });
-            }
-        },
+        return Err(msg);
     };
     // Commands that exist as procs/builtins/aliases but not ensembles.
     if args.len() == 1 {
         // Full option list, tclsh's fixed order.
         let def = interp.cmd.ensemble_get(&key).unwrap();
-        let map_items: Vec<Value> = def
-            .map
-            .iter()
-            .flat_map(|(k, words)| {
-                let mut v = vec![Value::from_str(k)];
-                v.push(Value::from_list(
-                    &words
-                        .iter()
-                        .map(|w| Value::from_str(w.as_str()))
-                        .collect::<Vec<_>>(),
-                ));
-                v
-            })
-            .collect();
-        let unknown = Value::from_list(
-            &def.unknown
-                .as_ref()
-                .map(|u| {
-                    u.iter()
-                        .map(|w| Value::from_str(w.as_str()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-        );
-        let subcmds = Value::from_list(
-            &def.subcommands
-                .as_ref()
-                .map(|u| {
-                    u.iter()
-                        .map(|w| Value::from_str(w.as_str()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-        );
+        let unknown = ens_words_value(def.unknown.as_deref());
+        let subcmds = ens_words_value(def.subcommands.as_deref());
         return Ok(Value::from_list(&[
             Value::from_str("-map"),
-            Value::from_list(&map_items),
+            ens_map_value(&def),
             Value::from_str("-namespace"),
             Value::from_str(&def.namespace),
             Value::from_str("-parameters"),
-            Value::from_list(
-                &def.parameters
-                    .iter()
-                    .map(|w| Value::from_str(w.as_str()))
-                    .collect::<Vec<_>>(),
-            ),
+            ens_words_value(Some(&def.parameters)),
             Value::from_str("-prefixes"),
             Value::from_bool(def.prefixes),
             Value::from_str("-subcommands"),
@@ -3857,28 +3117,15 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // Configure accepts the create options (plus get-only -namespace)
         // by exact name or unique prefix.
         let raw = args[i].as_str();
-        let opt = {
-            let mut pool: Vec<&'static str> = ENS_CREATE_OPTIONS.to_vec();
-            pool.push("-namespace");
-            match pool.iter().find(|o| **o == raw).copied().or_else(|| {
-                let m: Vec<&'static str> = pool
-                    .iter()
-                    .copied()
-                    .filter(|o| o.starts_with(raw))
-                    .collect();
-                if m.len() == 1 {
-                    Some(m[0])
-                } else {
-                    None
-                }
-            }) {
-                Some(o) => o,
-                None => {
-                    return Err(Error::runtime(
-                        format!("bad option \"{}\": must be {}", raw, join_or(&pool)),
-                        ErrorCode::InvalidOp,
-                    ));
-                }
+        let opt = match ens_resolve_pool_opt(raw) {
+            Some(o) => o,
+            None => {
+                let pool = ens_option_pool();
+                return Err(iv(format!(
+                    "bad option \"{}\": must be {}",
+                    raw,
+                    join_or(&pool)
+                )));
             }
         };
         let get_only = opt == "-namespace";
@@ -3886,59 +3133,16 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // GET
             let def = interp.cmd.ensemble_get(&key).unwrap();
             return match opt {
-                "-map" => {
-                    let items: Vec<Value> = def
-                        .map
-                        .iter()
-                        .flat_map(|(k, words)| {
-                            let mut v = vec![Value::from_str(k)];
-                            v.push(Value::from_list(
-                                &words
-                                    .iter()
-                                    .map(|w| Value::from_str(w.as_str()))
-                                    .collect::<Vec<_>>(),
-                            ));
-                            v
-                        })
-                        .collect();
-                    Ok(Value::from_list(&items))
-                }
+                "-map" => Ok(ens_map_value(&def)),
                 "-namespace" => Ok(Value::from_str(&def.namespace)),
-                "-parameters" => Ok(Value::from_list(
-                    &def.parameters
-                        .iter()
-                        .map(|w| Value::from_str(w.as_str()))
-                        .collect::<Vec<_>>(),
-                )),
+                "-parameters" => Ok(ens_words_value(Some(&def.parameters))),
                 "-prefixes" => Ok(Value::from_bool(def.prefixes)),
-                "-subcommands" => Ok(Value::from_list(
-                    &def.subcommands
-                        .as_ref()
-                        .map(|u| {
-                            u.iter()
-                                .map(|w| Value::from_str(w.as_str()))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                )),
-                "-unknown" => Ok(Value::from_list(
-                    &def.unknown
-                        .as_ref()
-                        .map(|u| {
-                            u.iter()
-                                .map(|w| Value::from_str(w.as_str()))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                )),
-                other => {
-                    let mut list: Vec<&str> = ENS_CREATE_OPTIONS.to_vec();
-                    list.push("-namespace");
-                    Err(Error::runtime(
-                        format!("bad option \"{}\": must be {}", other, join_or(&list)),
-                        ErrorCode::InvalidOp,
-                    ))
-                }
+                "-subcommands" => Ok(ens_words_value(def.subcommands.as_deref())),
+                "-unknown" => Ok(ens_words_value(def.unknown.as_deref())),
+                other => Err(iv(format!(
+                    "bad option \"{other}\": must be {}",
+                    join_or(&ens_option_pool())
+                ))),
             };
         }
         let val = &args[i + 1];
@@ -3951,40 +3155,15 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             _ => {
                 let def = Rc::make_mut(interp.cmd.ensemble_get_mut(&key).unwrap());
                 match opt {
-                    "-parameters" => {
-                        def.parameters = val
-                            .as_list()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|s| s.as_str().to_string())
-                            .collect();
-                    }
+                    "-parameters" => def.parameters = value_strings(val),
                     "-prefixes" => def.prefixes = ens_bool(val, opt)?,
-                    "-subcommands" => {
-                        def.subcommands = Some(
-                            val.as_list()
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|s| s.as_str().to_string())
-                                .collect(),
-                        );
-                    }
-                    "-unknown" => {
-                        def.unknown = Some(
-                            val.as_list()
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|s| s.as_str().to_string())
-                                .collect(),
-                        );
-                    }
+                    "-subcommands" => def.subcommands = Some(value_strings(val)),
+                    "-unknown" => def.unknown = Some(value_strings(val)),
                     other => {
-                        let mut list: Vec<&str> = ENS_CREATE_OPTIONS.to_vec();
-                        list.push("-namespace");
-                        return Err(Error::runtime(
-                            format!("bad option \"{}\": must be {}", other, join_or(&list)),
-                            ErrorCode::InvalidOp,
-                        ));
+                        return Err(iv(format!(
+                            "bad option \"{other}\": must be {}",
+                            join_or(&ens_option_pool())
+                        )))
                     }
                 }
             }
@@ -4069,6 +3248,69 @@ fn ns_child_prefix(ns: &str) -> String {
     }
 }
 
+/// Split a `namespace import`/`forget` pattern into (qualified form,
+/// source namespace, typed tail).
+fn split_qualified_pattern(ns: &str, p: &str) -> (String, String, String) {
+    let qualified = qualify(ns, p);
+    let q = ns_qualifiers_str(&qualified);
+    let src = if q.is_empty() {
+        "::".to_string()
+    } else {
+        q.to_string()
+    };
+    (qualified, src, ns_tail_str(p).to_string())
+}
+
+/// Remember the command keys a self-deleting namespace could resurrect.
+fn record_resurrect_cmds(interp: &mut Interp, qualified: &str, prefix: &str) {
+    let mut keys: Vec<String> = interp
+        .cmd
+        .entries
+        .keys()
+        .filter(|k| *k == qualified || k.starts_with(prefix))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    if !keys.is_empty() {
+        interp
+            .ns
+            .ns_resurrect_cmds
+            .insert(qualified.to_string(), keys.into_iter().collect());
+    }
+}
+
+/// Consume the `delete` traces of command `key` before firing them.
+fn take_cmd_delete_scripts(interp: &mut Interp, key: &str) -> Vec<(String, String)> {
+    let scripts: Vec<(String, String)> = interp
+        .trace
+        .cmd_traces
+        .get(key)
+        .map(|v| {
+            v.iter()
+                .filter(|(ops, _, _)| ops.iter().any(|o| o == "delete"))
+                .map(|(_, s, ns)| (s.clone(), ns.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    interp.trace.cmd_traces.remove(key);
+    scripts
+}
+
+/// Fire the write traces for a `variable` declaration that set a value.
+fn fire_decl_write(interp: &mut Interp, raw_name: &str) -> Result<bool> {
+    interp
+        .fire_traces(raw_name, None, "write")
+        .map_err(|e| ge(format!("can't set \"{}\": {}", raw_name, e)))
+}
+
+/// Mark a freshly declared `variable` as an undefined namespace slot.
+fn note_phantom(interp: &mut Interp, qualified: perf_guard::SymId) {
+    let q_str = interp.syms.borrow().get(qualified).to_string();
+    let q_key = interp.follow_flat_key(q_str);
+    interp.global_note_phantom(&q_key);
+}
+
 /// 变量/命令**解析面**的名字分段（tclsh TclGetNamespaceForQualName
 /// 8.6.17，源码 + 双端实测钉死）：分隔符 = `::` 起的**整串冒号**
 /// （后续单冒号一并吞掉——`a::::b` → `("a", "b")`）；尾段不以 `::`
@@ -4133,7 +3375,7 @@ pub(crate) fn join_var_key(quals: &str, tail: &str) -> String {
 /// `::tcl::OptDesc(::safe::interpIC)` 读侧钉形，safe-Opt 链 N1
 /// 2026-12-14）。非元素形同 [`join_var_key`] 组合 [`split_ns_tail`]。
 pub(crate) fn split_ns_tail_elem(name: &str) -> String {
-    match crate::interp::util::split_array_ref(name) {
+    match util::split_array_ref(name) {
         Some((base, elem)) => {
             let (quals, tail) = split_ns_tail(base);
             format!("{}({})", join_var_key(quals, tail), elem)
@@ -4331,18 +3573,9 @@ pub(crate) fn command_facet_of(interp: &Interp, key: &str) -> Option<CmdFacet> {
 }
 
 pub(crate) fn resolve_command_common(interp: &Interp, name: &str) -> Option<(String, CmdFacet)> {
-    let cur = interp
-        .syms
-        .borrow()
-        .get(interp.current_namespace)
-        .to_string();
-    if std::env::var_os("RTCL_X12_DBG").is_some() && name.contains("foo") {
-        let al = interp.cmd.alias_contains("::foo::after");
-        let al2 = interp.cmd.alias_contains("foo::after");
-        eprintln!(
-            "X12DBG resolve name={} cur={} al-fq={} al-bare={}",
-            name, cur, al, al2
-        );
+    let cur = current_ns(interp);
+    if name.contains("foo") {
+        dbg_env!("RTCL_X12_DBG" => "X12DBG resolve name={} cur={} al-fq={} al-bare={}", name, cur, interp.cmd.alias_contains("::foo::after"), interp.cmd.alias_contains("foo::after"));
     }
     let cur_is_global = cur == "::";
     let simple = !name.contains("::");
@@ -4471,365 +3704,90 @@ mod tests {
         interp.eval(script).unwrap().as_str().to_string()
     }
 
-    #[test]
-    fn global_command_precedes_namespace_path() {
-        // The current namespace (here `::`) wins over `namespace path`;
-        // path entries only supply names the current namespace lacks.
-        assert_eq!(
-            eval(
-                "proc p {} { return globalp }
-                 namespace eval z { proc p {} { return pathp } }
-                 namespace path ::z
-                 p"
-            ),
-            "globalp"
-        );
-        assert_eq!(
-            eval(
-                "namespace eval z { proc q {} { return pathq } }
-                 namespace path ::z
-                 q"
-            ),
-            "pathq"
-        );
-    }
-
-    /// X-nsupvar-frame（oracle tnu2 钉形 2026-12-09）：proc 帧内的
-    /// `namespace upvar` 必须让位帧局部槽（degrade_frame_link——
-    /// `variable` 命令同律）。缺位时写落槽、读走链 → `set y 5` 后
-    /// `set y` 报 no such variable 的二元分裂（io-44.6 refchan
-    /// watch/post 的 namespace upvar c_$chan 全链依赖此律）。
-    #[test]
-    fn ns_upvar_frame_degrades_slot() {
-        assert_eq!(
-            eval(
-                "proc p1 {} {\n\
-                 namespace eval c9 {}\n\
-                 namespace upvar c9 x y\n\
-                 set y 5\n\
-                 set y\n\
-                 }\n\
-                 list [p1] [namespace eval c9 {set x}]"
-            ),
-            "5 5"
-        );
-        assert_eq!(
-            eval(
-                "namespace eval cA {variable w 7}\n\
-                 proc p2 {} { namespace upvar ::cA w ww ; set ww 8 ; set ww }\n\
-                 list [p2] [set ::cA::w]"
-            ),
-            "8 8"
-        );
-    }
-
     fn eval_err(script: &str) -> String {
         let mut interp = Interp::new();
         interp.eval(script).unwrap_err().to_string()
     }
 
-    // -- namespace variables share one flat key space with globals
-    //    (tclsh 8.6.17: `variable v` in `namespace eval n` stores n::v,
-    //    and `set ::n::v` from anywhere resolves to the same slot) --
-
-    #[test]
-    fn test_ns_variable_readable_as_qualified_global() {
-        assert_eq!(eval("namespace eval n { variable v 5 }; set ::n::v"), "5");
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(c) => out.push(c),
+                None => {}
+            }
+        }
+        out
     }
 
-    #[test]
-    fn test_ns_variable_readable_from_ns_scope() {
-        assert_eq!(
-            eval("namespace eval n { variable v 5 }; namespace eval n { set ::n::v }"),
-            "5"
-        );
+    const CASES: &str = include_str!("data/namespace_test_cases.txt");
+
+    fn run_named(name: &str) {
+        let mut ran = false;
+        for line in CASES.lines() {
+            let mut parts = line.split('\t');
+            if parts.next() != Some(name) {
+                continue;
+            }
+            let kind = parts.next().unwrap();
+            let script = unescape(parts.next().unwrap());
+            let expected = unescape(parts.next().unwrap());
+            match kind {
+                "e" => assert_eq!(eval(&script), expected, "case {name}"),
+                "r" => assert_eq!(eval_err(&script), expected, "case {name}"),
+                "m" => assert!(eval_err(&script).contains(&expected), "case {name}"),
+                _ => unreachable!(),
+            }
+            ran = true;
+        }
+        assert!(ran, "no cases for {name}");
     }
 
-    #[test]
-    fn test_ns_delete_removes_ns_variables() {
-        assert_eq!(
-            eval("namespace eval n { variable w 6 }; namespace delete n; info exists ::n::w"),
-            "0"
-        );
+    macro_rules! cases {
+        ($($name:ident),* $(,)?) => {
+            $(
+                #[test]
+                fn $name() {
+                    run_named(stringify!($name));
+                }
+            )*
+        };
     }
 
-    #[test]
-    fn test_ns_which_finds_ns_variable() {
-        assert_eq!(
-            eval("namespace eval m { variable v 7 }; namespace which -variable ::m::v"),
-            "::m::v"
-        );
-    }
-
-    #[test]
-    fn test_ns_which_finds_declared_but_unset_variable() {
-        // tclsh 8.6.17: a bare `variable x` registers the name in the
-        // namespace's variable table — `namespace which -variable` resolves
-        // it even though `info exists` is still 0.
-        assert_eq!(
-            eval("namespace eval n { variable martha; namespace which -variable martha }"),
-            "::n::martha"
-        );
-    }
-    // -- procs execute in their definition namespace (tclsh 8.6.17) --
-
-    #[test]
-    fn test_proc_runs_in_definition_namespace() {
-        assert_eq!(
-            eval("namespace eval foo {proc p {} {namespace current}}; foo::p"),
-            "::foo"
-        );
-    }
-
-    // -- Tcl scoping: a proc frame sees ONLY locals, upvar/variable links,
-    //    and `::`-qualified names.  No fallback to the definition
-    //    namespace's variables or to globals (tclsh 8.6.17: both
-    //    `proc foo::p {} {return $v}` and `proc p {} {return $x}` raise
-    //    "can't read" even with `variable v` / `set x` visible outside) --
-
-    #[test]
-    fn test_proc_cannot_read_global_without_declaration() {
-        let mut interp = Interp::new();
-        interp.eval("set x 40; proc p {} {return $x}").unwrap();
-        let err = interp.eval("p").unwrap_err().to_string();
-        assert!(err.contains("can't read \"x\""), "{err}");
-    }
-
-    #[test]
-    fn test_proc_cannot_read_ns_variable_without_declaration() {
-        let mut interp = Interp::new();
-        interp
-            .eval("namespace eval foo {variable v 5}; proc foo::p {} {return $v}")
-            .unwrap();
-        let err = interp.eval("foo::p").unwrap_err().to_string();
-        assert!(err.contains("can't read \"v\""), "{err}");
-    }
-
-    #[test]
-    fn test_proc_variable_declaration_links_ns_var() {
-        assert_eq!(
-            eval(
-                "namespace eval foo {variable v 5}; proc foo::p {} {variable v; return $v}; foo::p"
-            ),
-            "5"
-        );
-    }
-
-    #[test]
-    fn test_qualified_proc_callable_unqualified() {
-        assert_eq!(
-            eval("namespace eval foo {proc p {} {return 42}}; foo::p"),
-            "42"
-        );
-    }
-
-    #[test]
-    fn test_proc_at_global_sees_definition_ns_qualified() {
-        // tclsh: `proc test_ns_basic::cmd` defined at global scope runs in
-        // ::test_ns_basic — the definition namespace always renders with a
-        // leading `::`.
-        assert_eq!(
-            eval("namespace eval test_ns_basic {}; proc test_ns_basic::cmd {} {namespace current}; test_ns_basic::cmd"),
-            "::test_ns_basic"
-        );
-    }
-
-    // -- namespace existence validation (tclsh 8.6.17: relative names
-    //    report the context ns, absolute names the bare form) --
-
-    #[test]
-    fn test_ns_children_parent_inscope_require_existing() {
-        assert_eq!(
-            eval_err("namespace children xyzzy"),
-            "namespace \"xyzzy\" not found in \"::\""
-        );
-        assert_eq!(
-            eval_err("namespace parent xyzzy"),
-            "namespace \"xyzzy\" not found in \"::\""
-        );
-        assert_eq!(
-            eval_err("namespace inscope xyzzy {set a 1}"),
-            "namespace \"xyzzy\" not found in \"::\""
-        );
-        assert_eq!(
-            eval_err("namespace children ::xyzzy"),
-            "namespace \"::xyzzy\" not found"
-        );
-    }
-
-    #[test]
-    fn test_ns_code_builds_inscope_list() {
-        // tclsh: namespace code works even for nonexistent namespaces and
-        // renders as a proper Tcl list (multi-word args get braced).
-        assert_eq!(
-            eval("namespace code xyzzy::sub"),
-            "::namespace inscope :: xyzzy::sub"
-        );
-        assert_eq!(
-            eval("namespace code {a b c}"),
-            "::namespace inscope :: {a b c}"
-        );
-    }
-
-    // -- colon-run collapse (tclsh 8.6.17: `:::a::::b` == `::a::b`) --
-
-    #[test]
-    fn test_colon_run_collapse() {
-        assert_eq!(eval("namespace eval :::m1::: {namespace current}"), "::m1");
-        assert_eq!(
-            eval("namespace eval :::tnsB::::foo {namespace current}"),
-            "::tnsB::foo"
-        );
-        assert_eq!(eval("namespace eval m1 {}; namespace exists :::m1:::"), "1");
-        // Colon runs collapse for NAMESPACES, but `variable` still demands
-        // an existing parent (tclsh 8.6.17: `variable w:::x 9` in q errors
-        // `can't define "w:::x": parent namespace doesn't exist`).
-        assert_eq!(
-            eval_err("namespace eval q {variable w:::x 9}"),
-            "can't define \"w:::x\": parent namespace doesn't exist"
-        );
-        assert_eq!(eval("namespace tail a::::b"), "b");
-        assert_eq!(eval("namespace qualifiers a::::b"), "a");
-        assert_eq!(eval("namespace qualifiers :::x::y:::"), ":::x::y");
-        assert_eq!(eval("namespace tail :::x::y:::"), "");
-        assert_eq!(eval("namespace qualifiers ::"), "");
-    }
-
-    // -- import/forget/origin (tclsh 8.6.17) --
-
-    #[test]
-    fn test_import_alias_dispatches_to_origin_body() {
-        assert_eq!(
-            eval(
-                r#"
-                namespace eval e1 { namespace export c1; proc c1 {} {namespace current} }
-                namespace eval e2 { namespace import ::e1::c1 }
-                list [e2::c1] [namespace origin e2::c1] [info commands ::e2::*]
-            "#,
-            ),
-            "::e1 ::e1::c1 ::e2::c1"
-        );
-    }
-
-    #[test]
-    fn test_import_sees_redefined_origin() {
-        assert_eq!(
-            eval(
-                r#"
-                namespace eval e1 { namespace export cmd; proc cmd {} {return old} }
-                namespace eval e2 { namespace import ::e1::cmd }
-                proc e1::cmd {} {return new}
-                e2::cmd
-            "#,
-            ),
-            "new"
-        );
-    }
-
-    #[test]
-    fn test_import_errors() {
-        assert_eq!(eval_err("namespace import {}"), "empty import pattern");
-        assert_eq!(
-            eval_err("namespace import fred::x"),
-            "unknown namespace in import pattern \"fred::x\""
-        );
-        assert_eq!(
-            eval_err("namespace eval t {namespace import ::t::puts}"),
-            "import pattern \"::t::puts\" tries to import from namespace \"t\" into itself"
-        );
-        // only exported commands are imported; non-matching is silent
-        assert_eq!(
-            eval(
-                "namespace eval s1 {proc c2 {} {}}; namespace eval s2 {namespace import ::s1::c2}; info commands ::s2::*"
-            ),
-            ""
-        );
-    }
-
-    #[test]
-    fn test_forget_removes_matching_imports() {
-        assert_eq!(
-            eval(
-                r#"
-                namespace eval e1 {namespace export c*; proc c1 {} {}; proc c2 {} {}}
-                namespace eval e2 {namespace import ::e1::c*; namespace forget ::e1::c1}
-                info commands ::e2::*
-            "#,
-            ),
-            "::e2::c2"
-        );
-    }
-
-    #[test]
-    fn test_import_conflict() {
-        assert_eq!(
-            eval_err(
-                "namespace eval e1 {namespace export c1; proc c1 {} {}}; \
-                 namespace eval e2 {proc c1 {} {}}; \
-                 namespace eval e2 {namespace import ::e1::c1}",
-            ),
-            "can't import command \"c1\": already exists"
-        );
-    }
-
-    #[test]
-    fn test_parent_of_global_is_empty() {
-        assert_eq!(eval("namespace parent"), "");
-        assert_eq!(eval("namespace parent ::"), "");
-    }
-
-    #[test]
-    fn test_delete_unknown_message_and_global_teardown() {
-        assert_eq!(
-            eval_err("namespace delete ::nope"),
-            "unknown namespace \"::nope\" in namespace delete command"
-        );
-        assert_eq!(
-            eval_err("namespace delete nosuch"),
-            "unknown namespace \"nosuch\" in namespace delete command"
-        );
-        // Tcl 9.1 (`basic-10.1`): `namespace delete ::` tears down the global
-        // namespace and its commands (`set` becomes invalid).
-        assert_eq!(
-            eval_err("set x 5; namespace delete ::; set x"),
-            "invalid command name \"set\""
-        );
-    }
-
-    #[test]
-    fn test_subcommand_abbreviation_and_errors() {
-        assert_eq!(eval("namespace ch :: nosuch_*"), "");
-        assert_eq!(
-            eval_err("namespace zz"),
-            "unknown or ambiguous subcommand \"zz\": must be children, code, current, delete, ensemble, eval, exists, export, forget, import, inscope, origin, parent, path, qualifiers, tail, unknown, upvar, or which"
-        );
-        assert_eq!(
-            eval_err("namespace c"),
-            "unknown or ambiguous subcommand \"c\": must be children, code, or current"
-        );
-        assert_eq!(
-            eval_err("namespace"),
-            "wrong # args: should be \"namespace subcommand ?arg ...?\""
-        );
-    }
-
-    #[test]
-    fn test_unknown_handler_get_set() {
-        assert_eq!(eval("namespace unknown"), "::unknown");
-        assert_eq!(eval("namespace eval t {namespace unknown}"), "");
-        assert_eq!(
-            eval("namespace unknown myhandler; namespace unknown"),
-            "myhandler"
-        );
-        assert_eq!(
-            eval("namespace eval t {namespace unknown myh}; namespace eval t {namespace unknown}"),
-            "myh"
-        );
-    }
-
-    #[test]
-    fn test_qualified_builtin_command() {
-        assert_eq!(eval("::set x 7; ::set x"), "7");
-        assert_eq!(eval("::list 1 2 3"), "1 2 3");
-    }
+    cases!(
+        global_command_precedes_namespace_path,
+        ns_upvar_frame_degrades_slot,
+        test_ns_variable_readable_as_qualified_global,
+        test_ns_variable_readable_from_ns_scope,
+        test_ns_delete_removes_ns_variables,
+        test_ns_which_finds_ns_variable,
+        test_ns_which_finds_declared_but_unset_variable,
+        test_proc_runs_in_definition_namespace,
+        test_proc_cannot_read_global_without_declaration,
+        test_proc_cannot_read_ns_variable_without_declaration,
+        test_proc_variable_declaration_links_ns_var,
+        test_qualified_proc_callable_unqualified,
+        test_proc_at_global_sees_definition_ns_qualified,
+        test_ns_children_parent_inscope_require_existing,
+        test_ns_code_builds_inscope_list,
+        test_colon_run_collapse,
+        test_import_alias_dispatches_to_origin_body,
+        test_import_sees_redefined_origin,
+        test_import_errors,
+        test_forget_removes_matching_imports,
+        test_import_conflict,
+        test_parent_of_global_is_empty,
+        test_delete_unknown_message_and_global_teardown,
+        test_subcommand_abbreviation_and_errors,
+        test_unknown_handler_get_set,
+        test_qualified_builtin_command,
+    );
 }

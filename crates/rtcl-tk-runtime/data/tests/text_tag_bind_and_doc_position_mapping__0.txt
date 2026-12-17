@@ -1,0 +1,3 @@
+run	text .b; .b insert 1.0 "hello world"; .b tag add link 1.0 1.5;             .b tag bind link <Button-1> {set ::hit [%W get 1.0 1.5]};             .b tag bind link <Double-Button-1> {set ::double 1};             .b tag bind link <ButtonRelease-1> {set ::release 1};             .b tag bind link <Enter> {set ::enter 1};             .b tag bind link <Leave> {set ::leave 1};             .b tag bind link <Motion> {set ::motion "%x,%y"}
+eq	.b tag bind link	<Button-1> <ButtonRelease-1> <Double-Button-1> <Enter> <Leave> <Motion>
+eq	.b tag bind link <Button-1>	set ::hit [%W get 1.0 1.5]

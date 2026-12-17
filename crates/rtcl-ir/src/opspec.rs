@@ -156,153 +156,6 @@ impl OpSpec {
     }
 }
 
-/// Dense indices — stable handles for the lowers targets and consumers.
-pub mod ix {
-    use super::OpIdx;
-    pub const PUSH_CONST: OpIdx = 0;
-    pub const PUSH_CONST_WIDE: OpIdx = 1;
-    pub const PUSH_EMPTY: OpIdx = 2;
-    pub const PUSH_INT: OpIdx = 3;
-    pub const PUSH_FLOAT: OpIdx = 4;
-    pub const PUSH_TRUE: OpIdx = 5;
-    pub const PUSH_FALSE: OpIdx = 6;
-    pub const POP: OpIdx = 7;
-    pub const DUP: OpIdx = 8;
-    pub const LOAD_VAR: OpIdx = 9;
-    pub const STORE_VAR: OpIdx = 10;
-    pub const STORE_VAR_POP: OpIdx = 11;
-    pub const LOAD_LOCAL: OpIdx = 12;
-    pub const STORE_LOCAL: OpIdx = 13;
-    pub const STORE_LOCAL_POP: OpIdx = 14;
-    pub const LOAD_ARRAY_ELEM: OpIdx = 15;
-    pub const STORE_ARRAY_ELEM: OpIdx = 16;
-    pub const INCR_VAR: OpIdx = 17;
-    pub const INCR_VAR_POP: OpIdx = 18;
-    pub const INCR_LOCAL: OpIdx = 19;
-    pub const INCR_LOCAL_POP: OpIdx = 20;
-    pub const APPEND_VAR: OpIdx = 21;
-    pub const UNSET_VAR: OpIdx = 22;
-    pub const VAR_EXISTS: OpIdx = 23;
-    pub const PUSH_FRAME: OpIdx = 24;
-    pub const POP_FRAME: OpIdx = 25;
-    pub const UPVAR: OpIdx = 26;
-    pub const GLOBAL: OpIdx = 27;
-    pub const JUMP: OpIdx = 28;
-    pub const JUMP_TRUE: OpIdx = 29;
-    pub const JUMP_FALSE: OpIdx = 30;
-    pub const LOOP_ENTER: OpIdx = 31;
-    pub const LOOP_EXIT: OpIdx = 32;
-    pub const FOREACH_START: OpIdx = 33;
-    pub const FOREACH_NEXT: OpIdx = 34;
-    pub const FOREACH_COLLECT: OpIdx = 35;
-    pub const FOREACH_END: OpIdx = 36;
-    pub const BREAK: OpIdx = 37;
-    pub const CONTINUE: OpIdx = 38;
-    pub const RETURN: OpIdx = 39;
-    pub const RETURN_CODE: OpIdx = 40;
-    pub const EXIT: OpIdx = 41;
-    pub const ADD: OpIdx = 42;
-    pub const SUB: OpIdx = 43;
-    pub const LAPPEND_L: OpIdx = 44;
-    pub const LAPPEND_V: OpIdx = 45;
-    pub const LAPPEND_VV: OpIdx = 46;
-    pub const LAPPEND_SS: OpIdx = 47;
-    pub const BODY_MARK_FRAMED: OpIdx = 48;
-    pub const ADD_SS: OpIdx = 49;
-    pub const ADD_SI: OpIdx = 50;
-    pub const CMP_SS: OpIdx = 51;
-    pub const CMP_SI: OpIdx = 52;
-    pub const ADD_VV: OpIdx = 53;
-    pub const ADD_VI: OpIdx = 54;
-    pub const CMP_VV: OpIdx = 55;
-    pub const CMP_VI: OpIdx = 56;
-    pub const CMP_SS_JT: OpIdx = 57;
-    pub const CMP_SS_JF: OpIdx = 58;
-    pub const CMP_SI_JT: OpIdx = 59;
-    pub const CMP_SI_JF: OpIdx = 60;
-    pub const CMP_VV_JT: OpIdx = 61;
-    pub const CMP_VV_JF: OpIdx = 62;
-    pub const CMP_VI_JT: OpIdx = 63;
-    pub const CMP_VI_JF: OpIdx = 64;
-    pub const MUL: OpIdx = 65;
-    pub const DIV: OpIdx = 66;
-    pub const MOD: OpIdx = 67;
-    pub const POW: OpIdx = 68;
-    pub const NEG: OpIdx = 69;
-    pub const EQ: OpIdx = 70;
-    pub const NE: OpIdx = 71;
-    pub const LT: OpIdx = 72;
-    pub const GT: OpIdx = 73;
-    pub const LE: OpIdx = 74;
-    pub const GE: OpIdx = 75;
-    pub const STR_EQ: OpIdx = 76;
-    pub const STR_NE: OpIdx = 77;
-    pub const AND: OpIdx = 78;
-    pub const OR: OpIdx = 79;
-    pub const NOT: OpIdx = 80;
-    pub const BIT_AND: OpIdx = 81;
-    pub const BIT_OR: OpIdx = 82;
-    pub const BIT_XOR: OpIdx = 83;
-    pub const BIT_NOT: OpIdx = 84;
-    pub const SHL: OpIdx = 85;
-    pub const SHR: OpIdx = 86;
-    pub const CONCAT: OpIdx = 87;
-    pub const MAKE_LIST: OpIdx = 88;
-    pub const LIST_APPEND: OpIdx = 89;
-    pub const LIST_INDEX: OpIdx = 90;
-    pub const LIST_LENGTH: OpIdx = 91;
-    pub const STR_LEN: OpIdx = 92;
-    pub const STR_INDEX: OpIdx = 93;
-    pub const EXPAND_LIST: OpIdx = 94;
-    pub const EXPAND_MARK: OpIdx = 95;
-    pub const CALL: OpIdx = 96;
-    pub const CALL_EXPAND: OpIdx = 97;
-    pub const DYNCALL: OpIdx = 98;
-    pub const DYNCALL_EXPAND: OpIdx = 99;
-    pub const CALL_PROC: OpIdx = 100;
-    pub const TAIL_CALL_PROC: OpIdx = 101;
-    pub const EVAL_SCRIPT: OpIdx = 102;
-    pub const EVAL_EXPR: OpIdx = 103;
-    pub const CATCH_START: OpIdx = 104;
-    pub const CATCH_END: OpIdx = 105;
-    pub const LINE: OpIdx = 106;
-    pub const BEGIN_CMD: OpIdx = 107;
-    pub const BEGIN_CMD_SUB: OpIdx = 108;
-    pub const EXPR_MARK_BEGIN: OpIdx = 109;
-    pub const BEGIN_CMD_PUSH_CONST: OpIdx = 110;
-    pub const SUB_END_STORE_L_POP: OpIdx = 111;
-    pub const SUB_END_STORE_V_POP: OpIdx = 112;
-    pub const SUB_END_RETURN: OpIdx = 113;
-    pub const SWAP_TO_NEXT_MARK: OpIdx = 114;
-    pub const NEXT_MARK_BEGIN_CMD: OpIdx = 115;
-    pub const BEGIN_CMD_INCR_L_POP: OpIdx = 116;
-    pub const BEGIN_CMD_INCR_V_POP: OpIdx = 117;
-    pub const FOR_NEXT_INCR_L: OpIdx = 118;
-    pub const FOR_NEXT_INCR_V: OpIdx = 119;
-    pub const FOREACH_NEXT_CLOSE: OpIdx = 120;
-    pub const SET_SS_ADD: OpIdx = 121;
-    pub const SET_VV_ADD: OpIdx = 122;
-    pub const PUSH_CONST_SUB: OpIdx = 123;
-    pub const SUB_MARK_BEGIN: OpIdx = 124;
-    pub const EXPR_MARK_BEGIN_PUSH: OpIdx = 125;
-    pub const SUB_SI: OpIdx = 126;
-    pub const SUB_SS: OpIdx = 127;
-    pub const SUB_END_DYNCALL: OpIdx = 128;
-    pub const SUB_END_CALL: OpIdx = 129;
-    pub const SUB_END_ADD: OpIdx = 130;
-    pub const INCR_V_STACK: OpIdx = 131;
-    pub const SUB_END_INCR_V_STACK: OpIdx = 132;
-    pub const INCR_L_STACK: OpIdx = 133;
-    pub const SUB_END_INCR_L_STACK: OpIdx = 134;
-    pub const BODY_MARK: OpIdx = 135;
-    pub const NEXT_MARK: OpIdx = 136;
-    pub const SUB_MARK: OpIdx = 137;
-    pub const SUB_END: OpIdx = 138;
-    pub const EXPR_MARK: OpIdx = 139;
-    pub const NOP: OpIdx = 140;
-    pub const REVERSE: OpIdx = 147;
-}
-
 /// cc 值 → 比较算 op（`cmp_op_of` 的表形；越界归 !=）。
 static CMP_OPS: [OpIdx; 6] = [ix::LT, ix::GT, ix::LE, ix::GE, ix::EQ, ix::NE];
 
@@ -321,1997 +174,397 @@ macro_rules! op {
     };
 }
 
-pub static OPS: [OpSpec; 148] = [
-    op!(
-        "PUSH_CONST",
-        &[a(Opnd::Const16)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "PUSH_CONST_WIDE",
-        &[Arg {
-            pre: "[",
-            post: "]",
-            kind: Opnd::Const32
-        }],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!("PUSH_EMPTY", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "PUSH_INT",
-        &[a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "PUSH_FLOAT",
-        &[a(Opnd::F64)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!("PUSH_TRUE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("PUSH_FALSE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("POP", &[], OpClass::Pure, false, true, false, &[]),
-    op!("DUP", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "LOAD_VAR",
-        &[a(Opnd::Const32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_VAR",
-        &[a(Opnd::Const32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_VAR_POP",
-        &[a(Opnd::Const16)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "LOAD_LOCAL",
-        &[a(Opnd::Slot32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_LOCAL",
-        &[a(Opnd::Slot32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_LOCAL_POP",
-        &[a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::STORE_LOCAL),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "LOAD_ARRAY_ELEM",
-        &[a(Opnd::Const16)],
-        OpClass::FlushOnly,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_ARRAY_ELEM",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "INCR_VAR",
-        &[a(Opnd::Const32), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "INCR_VAR_POP",
-        &[a(Opnd::Const16), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::INCR_VAR),
-                args: &[LSel::F(0), LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "INCR_LOCAL",
-        &[a(Opnd::Slot32), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "INCR_LOCAL_POP",
-        &[a(Opnd::Slot16), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::INCR_LOCAL),
-                args: &[LSel::F(0), LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "APPEND_VAR",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "UNSET_VAR",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "VAR_EXISTS",
-        &[a(Opnd::Const16)],
-        OpClass::FlushOnly,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "PUSH_FRAME",
-        &[a(Opnd::Count16)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "POP_FRAME",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "UPVAR",
-        &[
-            p(Opnd::Level16, "level="),
-            p(Opnd::Const16, "src="),
-            p(Opnd::Slot16, "dst=")
-        ],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "GLOBAL",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "JUMP",
-        &[a(Opnd::Target32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "JUMP_TRUE",
-        &[a(Opnd::Target32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "JUMP_FALSE",
-        &[a(Opnd::Target32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "LOOP_ENTER",
-        &[p(Opnd::Target32, "cont="), p(Opnd::Target32, "brk=")],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!("LOOP_EXIT", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "FOREACH_START",
-        &[
-            p(Opnd::Info32, "info="),
-            p(Opnd::Target32, "next="),
-            p(Opnd::Target32, "end=")
-        ],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "FOREACH_NEXT",
-        &[p(Opnd::Info32, "info="), p(Opnd::Target32, "body=")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "FOREACH_COLLECT",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "FOREACH_END",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!("BREAK", &[], OpClass::Pure, false, true, false, &[]),
-    op!("CONTINUE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("RETURN", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "RETURN_CODE",
-        &[a(Opnd::Code32)],
-        OpClass::Pure,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "EXIT",
-        &[a(Opnd::Code32)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!("ADD", &[], OpClass::Pure, false, true, false, &[]),
-    op!("SUB", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "LAPPEND_L",
-        &[a(Opnd::Slot32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "LAPPEND_V",
-        &[a(Opnd::Const32)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "LAPPEND_VV",
-        &[a(Opnd::Const16), a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LAPPEND_V),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "LAPPEND_SS",
-        &[a(Opnd::Slot16), a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_LOCAL),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LAPPEND_L),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "BODY_MARK_FRAMED",
-        &[],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "ADD_SS",
-        &[a(Opnd::Slot16), a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "ADD_SI",
-        &[a(Opnd::Slot16), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "CMP_SS",
-        &[a(Opnd::Slot16), a(Opnd::Slot16), p(Opnd::Cc8, "cc=")],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "CMP_SI",
-        &[a(Opnd::Slot16), a(Opnd::Imm64), p(Opnd::Cc8, "cc=")],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "ADD_VV",
-        &[a(Opnd::Const16), a(Opnd::Const16)],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::ADD),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "ADD_VI",
-        &[a(Opnd::Const16), a(Opnd::Imm64)],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_INT),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::ADD),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VV",
-        &[a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Cc8, "cc=")],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VI",
-        &[a(Opnd::Const16), a(Opnd::Imm64), p(Opnd::Cc8, "cc=")],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_INT),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_SS_JT",
-        &[
-            a(Opnd::Slot16),
-            a(Opnd::Slot16),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::CMP_SS),
-                args: &[LSel::F(0), LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_TRUE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_SS_JF",
-        &[
-            a(Opnd::Slot16),
-            a(Opnd::Slot16),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::CMP_SS),
-                args: &[LSel::F(0), LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_FALSE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_SI_JT",
-        &[
-            a(Opnd::Slot16),
-            a(Opnd::Imm64),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::CMP_SI),
-                args: &[LSel::F(0), LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_TRUE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_SI_JF",
-        &[
-            a(Opnd::Slot16),
-            a(Opnd::Imm64),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::CMP_SI),
-                args: &[LSel::F(0), LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_FALSE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VV_JT",
-        &[
-            a(Opnd::Const16),
-            a(Opnd::Const16),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_TRUE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VV_JF",
-        &[
-            a(Opnd::Const16),
-            a(Opnd::Const16),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_FALSE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VI_JT",
-        &[
-            a(Opnd::Const16),
-            a(Opnd::Imm64),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_INT),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_TRUE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "CMP_VI_JF",
-        &[
-            a(Opnd::Const16),
-            a(Opnd::Imm64),
-            p(Opnd::Cc8, "cc="),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::FlushOnly,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_INT),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::CmpOf(2),
-                args: &[LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP_FALSE),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!("MUL", &[], OpClass::Pure, false, true, false, &[]),
-    op!("DIV", &[], OpClass::Pure, false, true, false, &[]),
-    op!("MOD", &[], OpClass::Pure, false, true, false, &[]),
-    op!("POW", &[], OpClass::Pure, false, true, false, &[]),
-    op!("NEG", &[], OpClass::Pure, false, true, false, &[]),
-    op!("EQ", &[], OpClass::Pure, false, true, false, &[]),
-    op!("NE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("LT", &[], OpClass::Pure, false, true, false, &[]),
-    op!("GT", &[], OpClass::Pure, false, true, false, &[]),
-    op!("LE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("GE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("STR_EQ", &[], OpClass::Pure, false, true, false, &[]),
-    op!("STR_NE", &[], OpClass::Pure, false, true, false, &[]),
-    op!("AND", &[], OpClass::Pure, false, false, false, &[]),
-    op!("OR", &[], OpClass::Pure, false, false, false, &[]),
-    op!("NOT", &[], OpClass::Pure, false, true, false, &[]),
-    op!("BIT_AND", &[], OpClass::Pure, false, true, false, &[]),
-    op!("BIT_OR", &[], OpClass::Pure, false, true, false, &[]),
-    op!("BIT_XOR", &[], OpClass::Pure, false, true, false, &[]),
-    op!("BIT_NOT", &[], OpClass::Pure, false, true, false, &[]),
-    op!("SHL", &[], OpClass::Pure, false, true, false, &[]),
-    op!("SHR", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "CONCAT",
-        &[a(Opnd::Count16)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "MAKE_LIST",
-        &[a(Opnd::Count16)],
-        OpClass::Pure,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!("LIST_APPEND", &[], OpClass::Pure, false, false, false, &[]),
-    op!("LIST_INDEX", &[], OpClass::Pure, false, false, false, &[]),
-    op!("LIST_LENGTH", &[], OpClass::Pure, false, false, false, &[]),
-    op!("STR_LEN", &[], OpClass::Pure, false, false, false, &[]),
-    op!("STR_INDEX", &[], OpClass::Pure, false, false, false, &[]),
-    op!("EXPAND_LIST", &[], OpClass::Pure, false, true, false, &[]),
-    op!("EXPAND_MARK", &[], OpClass::Pure, false, true, false, &[]),
-    op!(
-        "CALL",
-        &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "CALL_EXPAND",
-        &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "DYNCALL",
-        &[p(Opnd::Count32, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "DYNCALL_EXPAND",
-        &[p(Opnd::Count32, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "CALL_PROC",
-        &[p(Opnd::Count16, "proc="), p(Opnd::Count16, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "TAIL_CALL_PROC",
-        &[p(Opnd::Count16, "proc="), p(Opnd::Count16, "argc=")],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "EVAL_SCRIPT",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "EVAL_EXPR",
-        &[],
-        OpClass::FlushOnly,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "CATCH_START",
-        &[a(Opnd::Target32)],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "CATCH_END",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "LINE",
-        &[a(Opnd::Note32)],
-        OpClass::Pure,
-        false,
-        false,
-        false,
-        &[]
-    ),
-    op!(
-        "BEGIN_CMD",
-        &[a(Opnd::Site32)],
-        OpClass::Pure,
-        true,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "BEGIN_CMD_SUB",
-        &[a(Opnd::Site32)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_MARK),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "EXPR_MARK_BEGIN",
-        &[a(Opnd::Site32)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::EXPR_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "BEGIN_CMD_PUSH_CONST",
-        &[a(Opnd::Site32), a(Opnd::Const16)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_CONST),
-                args: &[LSel::F(1)]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_STORE_L_POP",
-        &[a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::STORE_LOCAL),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_STORE_V_POP",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::STORE_VAR_POP),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_RETURN",
-        &[],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::RETURN),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SWAP_TO_NEXT_MARK",
-        &[],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::NOP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::NEXT_MARK),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "NEXT_MARK_BEGIN_CMD",
-        &[a(Opnd::Site32)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::NEXT_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "BEGIN_CMD_INCR_L_POP",
-        &[a(Opnd::Site32), a(Opnd::Slot16), a(Opnd::Imm64)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_LOCAL),
-                args: &[LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "BEGIN_CMD_INCR_V_POP",
-        &[a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Imm64)],
-        OpClass::FlushInvalidate,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_VAR),
-                args: &[LSel::F(1), LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "FOR_NEXT_INCR_L",
-        &[
-            a(Opnd::Site32),
-            a(Opnd::Slot16),
-            a(Opnd::Imm32),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::NOP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::NEXT_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_LOCAL),
-                args: &[LSel::F(1), LSel::FI64(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "FOR_NEXT_INCR_V",
-        &[
-            a(Opnd::Site32),
-            a(Opnd::Const16),
-            a(Opnd::Imm32),
-            p(Opnd::Target32, "-> ")
-        ],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::NOP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::NEXT_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_VAR),
-                args: &[LSel::F(1), LSel::FI64(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::JUMP),
-                args: &[LSel::F(3)]
-            }
-        ]
-    ),
-    op!(
-        "FOREACH_NEXT_CLOSE",
-        &[a(Opnd::Info32), p(Opnd::Target32, "-> ")],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::NOP),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::FOREACH_NEXT),
-                args: &[LSel::F(0), LSel::F(1)]
-            }
-        ]
-    ),
-    op!(
-        "SET_SS_ADD",
-        &[
-            a(Opnd::Site32),
-            a(Opnd::Site32),
-            a(Opnd::Slot16),
-            a(Opnd::Slot16),
-            p(Opnd::Slot16, "-> ")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::ADD_SS),
-                args: &[LSel::F(2), LSel::F(3)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::STORE_LOCAL),
-                args: &[LSel::F(4)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::POP),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SET_VV_ADD",
-        &[
-            a(Opnd::Site32),
-            a(Opnd::Site32),
-            a(Opnd::Const16),
-            a(Opnd::Const16),
-            p(Opnd::Const16, "-> ")
-        ],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(2)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_VAR),
-                args: &[LSel::F(3)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::ADD),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::STORE_VAR_POP),
-                args: &[LSel::F(4)]
-            }
-        ]
-    ),
-    op!(
-        "PUSH_CONST_SUB",
-        &[a(Opnd::Const16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::PUSH_CONST),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB_MARK),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SUB_MARK_BEGIN",
-        &[a(Opnd::Site32)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "EXPR_MARK_BEGIN_PUSH",
-        &[a(Opnd::Site32), a(Opnd::Const16)],
-        OpClass::Pure,
-        true,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::EXPR_MARK),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::BEGIN_CMD),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_CONST),
-                args: &[LSel::F(1)]
-            }
-        ]
-    ),
-    op!(
-        "SUB_SI",
-        &[a(Opnd::Slot16), a(Opnd::Imm64)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_LOCAL),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::PUSH_INT),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SUB_SS",
-        &[a(Opnd::Slot16), a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::LOAD_LOCAL),
-                args: &[LSel::F(0)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::LOAD_LOCAL),
-                args: &[LSel::F(1)]
-            },
-            Lower {
-                op: OpSel::Idx(ix::SUB),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_DYNCALL",
-        &[a(Opnd::Count16)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::DYNCALL),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_CALL",
-        &[a(Opnd::Count16), a(Opnd::Count16)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::CALL),
-                args: &[LSel::F(0), LSel::F(1)]
-            }
-        ]
-    ),
-    op!(
-        "SUB_END_ADD",
-        &[],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::ADD),
-                args: &[]
-            }
-        ]
-    ),
-    op!(
-        "INCR_V_STACK",
-        &[a(Opnd::Const32)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "SUB_END_INCR_V_STACK",
-        &[a(Opnd::Const16)],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_V_STACK),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!(
-        "INCR_L_STACK",
-        &[a(Opnd::Slot32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "SUB_END_INCR_L_STACK",
-        &[a(Opnd::Slot16)],
-        OpClass::Pure,
-        false,
-        true,
-        true,
-        &[
-            Lower {
-                op: OpSel::Idx(ix::SUB_END),
-                args: &[]
-            },
-            Lower {
-                op: OpSel::Idx(ix::INCR_L_STACK),
-                args: &[LSel::F(0)]
-            }
-        ]
-    ),
-    op!("BODY_MARK", &[], OpClass::Pure, false, true, false, &[]),
-    op!("NEXT_MARK", &[], OpClass::Pure, false, true, false, &[]),
-    op!("SUB_MARK", &[], OpClass::Pure, false, true, false, &[]),
-    op!("SUB_END", &[], OpClass::Pure, false, true, false, &[]),
-    op!("EXPR_MARK", &[], OpClass::Pure, false, true, false, &[]),
-    op!("NOP", &[], OpClass::Pure, false, false, false, &[]),
-    op!(
-        "EVAL_EXPR_COND",
-        &[],
-        OpClass::FlushOnly,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "EXPR_FOLD_ERROR",
-        &[
-            a(Opnd::Const16),
-            p(Opnd::Const32, "c"),
-            p(Opnd::Const32, "c")
-        ],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "INCR_LOCAL_LOCAL",
-        &[a(Opnd::Slot32), a(Opnd::Slot32)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "STORE_VAR_STK",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "COND_MARK",
-        &[],
-        OpClass::FlushInvalidate,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "LOOP_COND",
-        &[p(Opnd::Target32, "start="), p(Opnd::Target32, "end=")],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-    op!(
-        "REVERSE",
-        &[a(Opnd::Count16)],
-        OpClass::Pure,
-        false,
-        true,
-        false,
-        &[]
-    ),
-];
+/// Common-default row forms: `op0!` = pure emittable non-fused op,
+/// `op2!` = non-fused op with explicit site/emit flags.
+macro_rules! op0 {
+    ($name:expr, $args:expr, $top:expr) => {
+        op!($name, $args, $top, false, true, false, &[])
+    };
+}
+macro_rules! op2 {
+    ($name:expr, $args:expr, $top:expr, $site:expr, $emit:expr) => {
+        op!($name, $args, $top, $site, $emit, false, &[])
+    };
+}
+
+macro_rules! ops_table {
+    ( $( $c:ident = $idx:literal : $row:expr, )* ) => {
+        /// Dense indices — stable handles for the lowers targets and consumers.
+        pub mod ix {
+            use super::OpIdx;
+            $( pub const $c: OpIdx = $idx; )*
+        }
+        pub static OPS: [OpSpec; 148] = [ $( $row, )* ];
+    };
+}
+ops_table! {
+    PUSH_CONST = 0 : op0!("PUSH_CONST", &[a(Opnd::Const16)], OpClass::Pure),
+    PUSH_CONST_WIDE = 1 : op0!("PUSH_CONST_WIDE", &[Arg { pre: "[", post: "]", kind: Opnd::Const32 }], OpClass::Pure),
+    PUSH_EMPTY = 2 : op0!("PUSH_EMPTY", &[], OpClass::Pure),
+    PUSH_INT = 3 : op0!("PUSH_INT", &[a(Opnd::Imm64)], OpClass::Pure),
+    PUSH_FLOAT = 4 : op0!("PUSH_FLOAT", &[a(Opnd::F64)], OpClass::Pure),
+    PUSH_TRUE = 5 : op0!("PUSH_TRUE", &[], OpClass::Pure),
+    PUSH_FALSE = 6 : op0!("PUSH_FALSE", &[], OpClass::Pure),
+    POP = 7 : op0!("POP", &[], OpClass::Pure),
+    DUP = 8 : op0!("DUP", &[], OpClass::Pure),
+    LOAD_VAR = 9 : op0!("LOAD_VAR", &[a(Opnd::Const32)], OpClass::Pure),
+    STORE_VAR = 10 : op0!("STORE_VAR", &[a(Opnd::Const32)], OpClass::Pure),
+    STORE_VAR_POP = 11 : op0!("STORE_VAR_POP", &[a(Opnd::Const16)], OpClass::Pure),
+    LOAD_LOCAL = 12 : op0!("LOAD_LOCAL", &[a(Opnd::Slot32)], OpClass::Pure),
+    STORE_LOCAL = 13 : op0!("STORE_LOCAL", &[a(Opnd::Slot32)], OpClass::Pure),
+    STORE_LOCAL_POP = 14 : op!("STORE_LOCAL_POP", &[a(Opnd::Slot16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::STORE_LOCAL), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    LOAD_ARRAY_ELEM = 15 : op2!("LOAD_ARRAY_ELEM", &[a(Opnd::Const16)], OpClass::FlushOnly, false, false),
+    STORE_ARRAY_ELEM = 16 : op2!("STORE_ARRAY_ELEM", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, false),
+    INCR_VAR = 17 : op0!("INCR_VAR", &[a(Opnd::Const32), a(Opnd::Imm64)], OpClass::Pure),
+    INCR_VAR_POP = 18 : op!("INCR_VAR_POP", &[a(Opnd::Const16), a(Opnd::Imm64)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::INCR_VAR), args: &[LSel::F(0), LSel::F(1)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    INCR_LOCAL = 19 : op0!("INCR_LOCAL", &[a(Opnd::Slot32), a(Opnd::Imm64)], OpClass::Pure),
+    INCR_LOCAL_POP = 20 : op!("INCR_LOCAL_POP", &[a(Opnd::Slot16), a(Opnd::Imm64)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::INCR_LOCAL), args: &[LSel::F(0), LSel::F(1)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    APPEND_VAR = 21 : op2!("APPEND_VAR", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, false),
+    UNSET_VAR = 22 : op2!("UNSET_VAR", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, false),
+    VAR_EXISTS = 23 : op2!("VAR_EXISTS", &[a(Opnd::Const16)], OpClass::FlushOnly, false, false),
+    PUSH_FRAME = 24 : op2!("PUSH_FRAME", &[a(Opnd::Count16)], OpClass::FlushInvalidate, false, false),
+    POP_FRAME = 25 : op2!("POP_FRAME", &[], OpClass::FlushInvalidate, false, false),
+    UPVAR = 26 : op2!("UPVAR", &[ p(Opnd::Level16, "level="), p(Opnd::Const16, "src="), p(Opnd::Slot16, "dst=") ], OpClass::FlushInvalidate, false, false),
+    GLOBAL = 27 : op2!("GLOBAL", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, false),
+    JUMP = 28 : op0!("JUMP", &[a(Opnd::Target32)], OpClass::Pure),
+    JUMP_TRUE = 29 : op0!("JUMP_TRUE", &[a(Opnd::Target32)], OpClass::Pure),
+    JUMP_FALSE = 30 : op0!("JUMP_FALSE", &[a(Opnd::Target32)], OpClass::Pure),
+    LOOP_ENTER = 31 : op0!("LOOP_ENTER", &[p(Opnd::Target32, "cont="), p(Opnd::Target32, "brk=")], OpClass::Pure),
+    LOOP_EXIT = 32 : op0!("LOOP_EXIT", &[], OpClass::Pure),
+    FOREACH_START = 33 : op0!("FOREACH_START", &[ p(Opnd::Info32, "info="), p(Opnd::Target32, "next="), p(Opnd::Target32, "end=") ], OpClass::FlushInvalidate),
+    FOREACH_NEXT = 34 : op0!("FOREACH_NEXT", &[p(Opnd::Info32, "info="), p(Opnd::Target32, "body=")], OpClass::FlushInvalidate),
+    FOREACH_COLLECT = 35 : op0!("FOREACH_COLLECT", &[], OpClass::FlushInvalidate),
+    FOREACH_END = 36 : op0!("FOREACH_END", &[], OpClass::FlushInvalidate),
+    BREAK = 37 : op0!("BREAK", &[], OpClass::Pure),
+    CONTINUE = 38 : op0!("CONTINUE", &[], OpClass::Pure),
+    RETURN = 39 : op0!("RETURN", &[], OpClass::Pure),
+    RETURN_CODE = 40 : op2!("RETURN_CODE", &[a(Opnd::Code32)], OpClass::Pure, false, false),
+    EXIT = 41 : op0!("EXIT", &[a(Opnd::Code32)], OpClass::FlushInvalidate),
+    ADD = 42 : op0!("ADD", &[], OpClass::Pure),
+    SUB = 43 : op0!("SUB", &[], OpClass::Pure),
+    LAPPEND_L = 44 : op0!("LAPPEND_L", &[a(Opnd::Slot32)], OpClass::Pure),
+    LAPPEND_V = 45 : op0!("LAPPEND_V", &[a(Opnd::Const32)], OpClass::FlushInvalidate),
+    LAPPEND_VV = 46 : op!("LAPPEND_VV", &[a(Opnd::Const16), a(Opnd::Const16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LAPPEND_V), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    LAPPEND_SS = 47 : op!("LAPPEND_SS", &[a(Opnd::Slot16), a(Opnd::Slot16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_LOCAL), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LAPPEND_L), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    BODY_MARK_FRAMED = 48 : op0!("BODY_MARK_FRAMED", &[], OpClass::Pure),
+    ADD_SS = 49 : op0!("ADD_SS", &[a(Opnd::Slot16), a(Opnd::Slot16)], OpClass::Pure),
+    ADD_SI = 50 : op0!("ADD_SI", &[a(Opnd::Slot16), a(Opnd::Imm64)], OpClass::Pure),
+    CMP_SS = 51 : op0!("CMP_SS", &[a(Opnd::Slot16), a(Opnd::Slot16), p(Opnd::Cc8, "cc=")], OpClass::Pure),
+    CMP_SI = 52 : op0!("CMP_SI", &[a(Opnd::Slot16), a(Opnd::Imm64), p(Opnd::Cc8, "cc=")], OpClass::Pure),
+    ADD_VV = 53 : op!("ADD_VV", &[a(Opnd::Const16), a(Opnd::Const16)], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::ADD), args: &[] } ]),
+    ADD_VI = 54 : op!("ADD_VI", &[a(Opnd::Const16), a(Opnd::Imm64)], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_INT), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::ADD), args: &[] } ]),
+    CMP_VV = 55 : op!("CMP_VV", &[a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Cc8, "cc=")], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] } ]),
+    CMP_VI = 56 : op!("CMP_VI", &[a(Opnd::Const16), a(Opnd::Imm64), p(Opnd::Cc8, "cc=")], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_INT), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] } ]),
+    CMP_SS_JT = 57 : op!("CMP_SS_JT", &[ a(Opnd::Slot16), a(Opnd::Slot16), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::CMP_SS), args: &[LSel::F(0), LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_TRUE), args: &[LSel::F(3)] } ]),
+    CMP_SS_JF = 58 : op!("CMP_SS_JF", &[ a(Opnd::Slot16), a(Opnd::Slot16), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::CMP_SS), args: &[LSel::F(0), LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_FALSE), args: &[LSel::F(3)] } ]),
+    CMP_SI_JT = 59 : op!("CMP_SI_JT", &[ a(Opnd::Slot16), a(Opnd::Imm64), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::CMP_SI), args: &[LSel::F(0), LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_TRUE), args: &[LSel::F(3)] } ]),
+    CMP_SI_JF = 60 : op!("CMP_SI_JF", &[ a(Opnd::Slot16), a(Opnd::Imm64), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::CMP_SI), args: &[LSel::F(0), LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_FALSE), args: &[LSel::F(3)] } ]),
+    CMP_VV_JT = 61 : op!("CMP_VV_JT", &[ a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_TRUE), args: &[LSel::F(3)] } ]),
+    CMP_VV_JF = 62 : op!("CMP_VV_JF", &[ a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_FALSE), args: &[LSel::F(3)] } ]),
+    CMP_VI_JT = 63 : op!("CMP_VI_JT", &[ a(Opnd::Const16), a(Opnd::Imm64), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_INT), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_TRUE), args: &[LSel::F(3)] } ]),
+    CMP_VI_JF = 64 : op!("CMP_VI_JF", &[ a(Opnd::Const16), a(Opnd::Imm64), p(Opnd::Cc8, "cc="), p(Opnd::Target32, "-> ") ], OpClass::FlushOnly, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_INT), args: &[LSel::F(1)] }, Lower { op: OpSel::CmpOf(2), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::JUMP_FALSE), args: &[LSel::F(3)] } ]),
+    MUL = 65 : op0!("MUL", &[], OpClass::Pure),
+    DIV = 66 : op0!("DIV", &[], OpClass::Pure),
+    MOD = 67 : op0!("MOD", &[], OpClass::Pure),
+    POW = 68 : op0!("POW", &[], OpClass::Pure),
+    NEG = 69 : op0!("NEG", &[], OpClass::Pure),
+    EQ = 70 : op0!("EQ", &[], OpClass::Pure),
+    NE = 71 : op0!("NE", &[], OpClass::Pure),
+    LT = 72 : op0!("LT", &[], OpClass::Pure),
+    GT = 73 : op0!("GT", &[], OpClass::Pure),
+    LE = 74 : op0!("LE", &[], OpClass::Pure),
+    GE = 75 : op0!("GE", &[], OpClass::Pure),
+    STR_EQ = 76 : op0!("STR_EQ", &[], OpClass::Pure),
+    STR_NE = 77 : op0!("STR_NE", &[], OpClass::Pure),
+    AND = 78 : op2!("AND", &[], OpClass::Pure, false, false),
+    OR = 79 : op2!("OR", &[], OpClass::Pure, false, false),
+    NOT = 80 : op0!("NOT", &[], OpClass::Pure),
+    BIT_AND = 81 : op0!("BIT_AND", &[], OpClass::Pure),
+    BIT_OR = 82 : op0!("BIT_OR", &[], OpClass::Pure),
+    BIT_XOR = 83 : op0!("BIT_XOR", &[], OpClass::Pure),
+    BIT_NOT = 84 : op0!("BIT_NOT", &[], OpClass::Pure),
+    SHL = 85 : op0!("SHL", &[], OpClass::Pure),
+    SHR = 86 : op0!("SHR", &[], OpClass::Pure),
+    CONCAT = 87 : op0!("CONCAT", &[a(Opnd::Count16)], OpClass::Pure),
+    MAKE_LIST = 88 : op2!("MAKE_LIST", &[a(Opnd::Count16)], OpClass::Pure, false, false),
+    LIST_APPEND = 89 : op2!("LIST_APPEND", &[], OpClass::Pure, false, false),
+    LIST_INDEX = 90 : op2!("LIST_INDEX", &[], OpClass::Pure, false, false),
+    LIST_LENGTH = 91 : op2!("LIST_LENGTH", &[], OpClass::Pure, false, false),
+    STR_LEN = 92 : op2!("STR_LEN", &[], OpClass::Pure, false, false),
+    STR_INDEX = 93 : op2!("STR_INDEX", &[], OpClass::Pure, false, false),
+    EXPAND_LIST = 94 : op0!("EXPAND_LIST", &[], OpClass::Pure),
+    EXPAND_MARK = 95 : op0!("EXPAND_MARK", &[], OpClass::Pure),
+    CALL = 96 : op0!("CALL", &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate),
+    CALL_EXPAND = 97 : op0!("CALL_EXPAND", &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate),
+    DYNCALL = 98 : op0!("DYNCALL", &[p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate),
+    DYNCALL_EXPAND = 99 : op0!("DYNCALL_EXPAND", &[p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate),
+    CALL_PROC = 100 : op2!("CALL_PROC", &[p(Opnd::Count16, "proc="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, false),
+    TAIL_CALL_PROC = 101 : op2!("TAIL_CALL_PROC", &[p(Opnd::Count16, "proc="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, false),
+    EVAL_SCRIPT = 102 : op0!("EVAL_SCRIPT", &[], OpClass::FlushInvalidate),
+    EVAL_EXPR = 103 : op0!("EVAL_EXPR", &[], OpClass::FlushOnly),
+    CATCH_START = 104 : op2!("CATCH_START", &[a(Opnd::Target32)], OpClass::FlushInvalidate, false, false),
+    CATCH_END = 105 : op2!("CATCH_END", &[], OpClass::FlushInvalidate, false, false),
+    LINE = 106 : op2!("LINE", &[a(Opnd::Note32)], OpClass::Pure, false, false),
+    BEGIN_CMD = 107 : op2!("BEGIN_CMD", &[a(Opnd::Site32)], OpClass::Pure, true, true),
+    BEGIN_CMD_SUB = 108 : op!("BEGIN_CMD_SUB", &[a(Opnd::Site32)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] } ]),
+    EXPR_MARK_BEGIN = 109 : op!("EXPR_MARK_BEGIN", &[a(Opnd::Site32)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::EXPR_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] } ]),
+    BEGIN_CMD_PUSH_CONST = 110 : op!("BEGIN_CMD_PUSH_CONST", &[a(Opnd::Site32), a(Opnd::Const16)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_CONST), args: &[LSel::F(1)] } ]),
+    SUB_END_STORE_L_POP = 111 : op!("SUB_END_STORE_L_POP", &[a(Opnd::Slot16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::STORE_LOCAL), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    SUB_END_STORE_V_POP = 112 : op!("SUB_END_STORE_V_POP", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::STORE_VAR_POP), args: &[LSel::F(0)] } ]),
+    SUB_END_RETURN = 113 : op!("SUB_END_RETURN", &[], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::RETURN), args: &[] } ]),
+    SWAP_TO_NEXT_MARK = 114 : op!("SWAP_TO_NEXT_MARK", &[], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::NOP), args: &[] }, Lower { op: OpSel::Idx(ix::NEXT_MARK), args: &[] } ]),
+    NEXT_MARK_BEGIN_CMD = 115 : op!("NEXT_MARK_BEGIN_CMD", &[a(Opnd::Site32)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::NEXT_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] } ]),
+    BEGIN_CMD_INCR_L_POP = 116 : op!("BEGIN_CMD_INCR_L_POP", &[a(Opnd::Site32), a(Opnd::Slot16), a(Opnd::Imm64)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::INCR_LOCAL), args: &[LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    BEGIN_CMD_INCR_V_POP = 117 : op!("BEGIN_CMD_INCR_V_POP", &[a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Imm64)], OpClass::FlushInvalidate, true, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::INCR_VAR), args: &[LSel::F(1), LSel::F(2)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    FOR_NEXT_INCR_L = 118 : op!("FOR_NEXT_INCR_L", &[ a(Opnd::Site32), a(Opnd::Slot16), a(Opnd::Imm32), p(Opnd::Target32, "-> ") ], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::NOP), args: &[] }, Lower { op: OpSel::Idx(ix::NEXT_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::INCR_LOCAL), args: &[LSel::F(1), LSel::FI64(2)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] }, Lower { op: OpSel::Idx(ix::JUMP), args: &[LSel::F(3)] } ]),
+    FOR_NEXT_INCR_V = 119 : op!("FOR_NEXT_INCR_V", &[ a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Imm32), p(Opnd::Target32, "-> ") ], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::NOP), args: &[] }, Lower { op: OpSel::Idx(ix::NEXT_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::INCR_VAR), args: &[LSel::F(1), LSel::FI64(2)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] }, Lower { op: OpSel::Idx(ix::JUMP), args: &[LSel::F(3)] } ]),
+    FOREACH_NEXT_CLOSE = 120 : op!("FOREACH_NEXT_CLOSE", &[a(Opnd::Info32), p(Opnd::Target32, "-> ")], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::NOP), args: &[] }, Lower { op: OpSel::Idx(ix::FOREACH_NEXT), args: &[LSel::F(0), LSel::F(1)] } ]),
+    SET_SS_ADD = 121 : op!("SET_SS_ADD", &[ a(Opnd::Site32), a(Opnd::Site32), a(Opnd::Slot16), a(Opnd::Slot16), p(Opnd::Slot16, "-> ") ], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::ADD_SS), args: &[LSel::F(2), LSel::F(3)] }, Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::STORE_LOCAL), args: &[LSel::F(4)] }, Lower { op: OpSel::Idx(ix::POP), args: &[] } ]),
+    SET_VV_ADD = 122 : op!("SET_VV_ADD", &[ a(Opnd::Site32), a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Const16, "-> ") ], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(3)] }, Lower { op: OpSel::Idx(ix::ADD), args: &[] }, Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::STORE_VAR_POP), args: &[LSel::F(4)] } ]),
+    PUSH_CONST_SUB = 123 : op!("PUSH_CONST_SUB", &[a(Opnd::Const16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::PUSH_CONST), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] } ]),
+    SUB_MARK_BEGIN = 124 : op!("SUB_MARK_BEGIN", &[a(Opnd::Site32)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] } ]),
+    EXPR_MARK_BEGIN_PUSH = 125 : op!("EXPR_MARK_BEGIN_PUSH", &[a(Opnd::Site32), a(Opnd::Const16)], OpClass::Pure, true, true, true, &[ Lower { op: OpSel::Idx(ix::EXPR_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_CONST), args: &[LSel::F(1)] } ]),
+    SUB_SI = 126 : op!("SUB_SI", &[a(Opnd::Slot16), a(Opnd::Imm64)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_LOCAL), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::PUSH_INT), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::SUB), args: &[] } ]),
+    SUB_SS = 127 : op!("SUB_SS", &[a(Opnd::Slot16), a(Opnd::Slot16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::LOAD_LOCAL), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::LOAD_LOCAL), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::SUB), args: &[] } ]),
+    SUB_END_DYNCALL = 128 : op!("SUB_END_DYNCALL", &[a(Opnd::Count16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::DYNCALL), args: &[LSel::F(0)] } ]),
+    SUB_END_CALL = 129 : op!("SUB_END_CALL", &[a(Opnd::Count16), a(Opnd::Count16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::CALL), args: &[LSel::F(0), LSel::F(1)] } ]),
+    SUB_END_ADD = 130 : op!("SUB_END_ADD", &[], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::ADD), args: &[] } ]),
+    INCR_V_STACK = 131 : op0!("INCR_V_STACK", &[a(Opnd::Const32)], OpClass::FlushInvalidate),
+    SUB_END_INCR_V_STACK = 132 : op!("SUB_END_INCR_V_STACK", &[a(Opnd::Const16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::INCR_V_STACK), args: &[LSel::F(0)] } ]),
+    INCR_L_STACK = 133 : op0!("INCR_L_STACK", &[a(Opnd::Slot32)], OpClass::Pure),
+    SUB_END_INCR_L_STACK = 134 : op!("SUB_END_INCR_L_STACK", &[a(Opnd::Slot16)], OpClass::Pure, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::INCR_L_STACK), args: &[LSel::F(0)] } ]),
+    BODY_MARK = 135 : op0!("BODY_MARK", &[], OpClass::Pure),
+    NEXT_MARK = 136 : op0!("NEXT_MARK", &[], OpClass::Pure),
+    SUB_MARK = 137 : op0!("SUB_MARK", &[], OpClass::Pure),
+    SUB_END = 138 : op0!("SUB_END", &[], OpClass::Pure),
+    EXPR_MARK = 139 : op0!("EXPR_MARK", &[], OpClass::Pure),
+    NOP = 140 : op2!("NOP", &[], OpClass::Pure, false, false),
+    EVAL_EXPR_COND = 141 : op0!("EVAL_EXPR_COND", &[], OpClass::FlushOnly),
+    EXPR_FOLD_ERROR = 142 : op0!("EXPR_FOLD_ERROR", &[ a(Opnd::Const16), p(Opnd::Const32, "c"), p(Opnd::Const32, "c") ], OpClass::Pure),
+    INCR_LOCAL_LOCAL = 143 : op0!("INCR_LOCAL_LOCAL", &[a(Opnd::Slot32), a(Opnd::Slot32)], OpClass::Pure),
+    STORE_VAR_STK = 144 : op0!("STORE_VAR_STK", &[], OpClass::FlushInvalidate),
+    COND_MARK = 145 : op0!("COND_MARK", &[], OpClass::FlushInvalidate),
+    LOOP_COND = 146 : op0!("LOOP_COND", &[p(Opnd::Target32, "start="), p(Opnd::Target32, "end=")], OpClass::Pure),
+    REVERSE = 147 : op0!("REVERSE", &[a(Opnd::Count16)], OpClass::Pure),
+}
 
 pub const OP_COUNT: usize = OPS.len();
 
-/// (dense index, payload fields as u64 — f64 rides `to_bits`).
-/// Exhaustive: a variant without an arm fails to compile.
-pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
-    match op {
-        OpCode::PushConst(a0) => (0, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::PushConstWide(a0) => (1, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::PushEmpty => (2, [0, 0, 0, 0, 0]),
-        OpCode::PushInt(a0) => (3, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::PushFloat(a0) => (4, [(*a0).to_bits(), 0, 0, 0, 0]),
-        OpCode::PushTrue => (5, [0, 0, 0, 0, 0]),
-        OpCode::PushFalse => (6, [0, 0, 0, 0, 0]),
-        OpCode::Pop => (7, [0, 0, 0, 0, 0]),
-        OpCode::Dup => (8, [0, 0, 0, 0, 0]),
-        OpCode::LoadVar(a0) => (9, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::StoreVar(a0) => (10, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::StoreVarPop(a0) => (11, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::LoadLocal(a0) => (12, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::StoreLocal(a0) => (13, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::StoreLocalPop(a0) => (14, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::LoadArrayElem(a0) => (15, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::StoreArrayElem(a0) => (16, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::IncrVar(a0, a1) => (17, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::IncrVarPop(a0, a1) => (18, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::IncrLocal(a0, a1) => (19, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::IncrLocalPop(a0, a1) => (20, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::IncrLocalLocal(a0, a1) => (143, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::StoreVarStk => (144, [0, 0, 0, 0, 0]),
-        OpCode::AppendVar(a0) => (21, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::UnsetVar(a0) => (22, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::VarExists(a0) => (23, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::PushFrame(a0) => (24, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::PopFrame => (25, [0, 0, 0, 0, 0]),
-        OpCode::UpVar { level, src, dst } => (26, [*level as u64, *src as u64, *dst as u64, 0, 0]),
-        OpCode::Global(a0) => (27, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::Jump(a0) => (28, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::JumpTrue(a0) => (29, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::JumpFalse(a0) => (30, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::LoopEnter { cont, brk } => (31, [*cont as u64, *brk as u64, 0, 0, 0]),
-        OpCode::LoopExit => (32, [0, 0, 0, 0, 0]),
-        OpCode::ForeachStart { info, next, end } => {
-            (33, [*info as u64, *next as u64, *end as u64, 0, 0])
-        }
-        OpCode::ForeachNext { info, body } => (34, [*info as u64, *body as u64, 0, 0, 0]),
-        OpCode::ForeachCollect => (35, [0, 0, 0, 0, 0]),
-        OpCode::ForeachEnd => (36, [0, 0, 0, 0, 0]),
-        OpCode::Break => (37, [0, 0, 0, 0, 0]),
-        OpCode::Continue => (38, [0, 0, 0, 0, 0]),
-        OpCode::Return => (39, [0, 0, 0, 0, 0]),
-        OpCode::ReturnCode(a0) => (40, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::Exit(a0) => (41, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::Add => (42, [0, 0, 0, 0, 0]),
-        OpCode::Sub => (43, [0, 0, 0, 0, 0]),
-        OpCode::LappendLocal(a0) => (44, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::LappendVar(a0) => (45, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::LappendVarVar(a0, a1) => (46, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::LappendSlotSlot(a0, a1) => (47, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::BodyMarkFramed => (48, [0, 0, 0, 0, 0]),
-        OpCode::AddSlotSlot(a0, a1) => (49, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::AddSlotImm(a0, a1) => (50, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::CmpSlotSlot(a0, a1, a2) => (51, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::CmpSlotImm(a0, a1, a2) => (52, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::AddVarVar(a0, a1) => (53, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::AddVarImm(a0, a1) => (54, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::CmpVarVar(a0, a1, a2) => (55, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::CmpVarImm(a0, a1, a2) => (56, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::CmpSlotSlotJumpTrue(a0, a1, a2, a3) => {
-            (57, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpSlotSlotJumpFalse(a0, a1, a2, a3) => {
-            (58, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpSlotImmJumpTrue(a0, a1, a2, a3) => {
-            (59, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpSlotImmJumpFalse(a0, a1, a2, a3) => {
-            (60, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpVarVarJumpTrue(a0, a1, a2, a3) => {
-            (61, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpVarVarJumpFalse(a0, a1, a2, a3) => {
-            (62, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpVarImmJumpTrue(a0, a1, a2, a3) => {
-            (63, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::CmpVarImmJumpFalse(a0, a1, a2, a3) => {
-            (64, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::Mul => (65, [0, 0, 0, 0, 0]),
-        OpCode::Div => (66, [0, 0, 0, 0, 0]),
-        OpCode::Mod => (67, [0, 0, 0, 0, 0]),
-        OpCode::Pow => (68, [0, 0, 0, 0, 0]),
-        OpCode::Neg => (69, [0, 0, 0, 0, 0]),
-        OpCode::Eq => (70, [0, 0, 0, 0, 0]),
-        OpCode::Ne => (71, [0, 0, 0, 0, 0]),
-        OpCode::Lt => (72, [0, 0, 0, 0, 0]),
-        OpCode::Gt => (73, [0, 0, 0, 0, 0]),
-        OpCode::Le => (74, [0, 0, 0, 0, 0]),
-        OpCode::Ge => (75, [0, 0, 0, 0, 0]),
-        OpCode::StrEq => (76, [0, 0, 0, 0, 0]),
-        OpCode::StrNe => (77, [0, 0, 0, 0, 0]),
-        OpCode::And => (78, [0, 0, 0, 0, 0]),
-        OpCode::Or => (79, [0, 0, 0, 0, 0]),
-        OpCode::Not => (80, [0, 0, 0, 0, 0]),
-        OpCode::BitAnd => (81, [0, 0, 0, 0, 0]),
-        OpCode::BitOr => (82, [0, 0, 0, 0, 0]),
-        OpCode::BitXor => (83, [0, 0, 0, 0, 0]),
-        OpCode::BitNot => (84, [0, 0, 0, 0, 0]),
-        OpCode::Shl => (85, [0, 0, 0, 0, 0]),
-        OpCode::Shr => (86, [0, 0, 0, 0, 0]),
-        OpCode::Concat(a0) => (87, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::MakeList(a0) => (88, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::ListAppend => (89, [0, 0, 0, 0, 0]),
-        OpCode::ListIndex => (90, [0, 0, 0, 0, 0]),
-        OpCode::ListLength => (91, [0, 0, 0, 0, 0]),
-        OpCode::StrLen => (92, [0, 0, 0, 0, 0]),
-        OpCode::StrIndex => (93, [0, 0, 0, 0, 0]),
-        OpCode::ExpandList => (94, [0, 0, 0, 0, 0]),
-        OpCode::ExpandMark => (95, [0, 0, 0, 0, 0]),
-        OpCode::Call { cmd_id, argc } => (96, [*cmd_id as u64, *argc as u64, 0, 0, 0]),
-        OpCode::CallExpand { cmd_id, argc } => (97, [*cmd_id as u64, *argc as u64, 0, 0, 0]),
-        OpCode::DynCall { argc } => (98, [*argc as u64, 0, 0, 0, 0]),
-        OpCode::DynCallExpand { argc } => (99, [*argc as u64, 0, 0, 0, 0]),
-        OpCode::CallProc { proc_id, argc } => (100, [*proc_id as u64, *argc as u64, 0, 0, 0]),
-        OpCode::TailCallProc { proc_id, argc } => (101, [*proc_id as u64, *argc as u64, 0, 0, 0]),
-        OpCode::EvalScript => (102, [0, 0, 0, 0, 0]),
-        OpCode::EvalExpr => (103, [0, 0, 0, 0, 0]),
-        OpCode::CatchStart(a0) => (104, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::CatchEnd => (105, [0, 0, 0, 0, 0]),
-        OpCode::Line(a0) => (106, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::BeginCmd(a0) => (107, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::BeginCmdSubMark(a0) => (108, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::ExprMarkBeginCmd(a0) => (109, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::BeginCmdPushConst(a0, a1) => (110, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::SubEndStoreLocalPop(a0) => (111, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubEndStoreVarPop(a0) => (112, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubEndReturn => (113, [0, 0, 0, 0, 0]),
-        OpCode::SwapToNextMark => (114, [0, 0, 0, 0, 0]),
-        OpCode::NextMarkBeginCmd(a0) => (115, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::BeginCmdIncrLocalPop(a0, a1, a2) => {
-            (116, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0])
-        }
-        OpCode::BeginCmdIncrVarPop(a0, a1, a2) => (117, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::ForNextIncrLocal(a0, a1, a2, a3) => {
-            (118, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::ForNextIncrVar(a0, a1, a2, a3) => {
-            (119, [*a0 as u64, *a1 as u64, *a2 as u64, *a3 as u64, 0])
-        }
-        OpCode::ForeachNextClose(a0, a1) => (120, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::SlotSetAddSS {
-            set_site,
-            expr_site,
-            a,
-            b,
-            dst,
-        } => (
-            121,
-            [
-                *set_site as u64,
-                *expr_site as u64,
-                *a as u64,
-                *b as u64,
-                *dst as u64,
-            ],
-        ),
-        OpCode::VarSetAddVV {
-            set_site,
-            expr_site,
-            a,
-            b,
-            dst,
-        } => (
-            122,
-            [
-                *set_site as u64,
-                *expr_site as u64,
-                *a as u64,
-                *b as u64,
-                *dst as u64,
-            ],
-        ),
-        OpCode::PushConstSubMark(a0) => (123, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubMarkBeginCmd(a0) => (124, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::ExprMarkBeginPushConst(a0, a1) => (125, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::SubSlotImm(a0, a1) => (126, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::SubSlotSlot(a0, a1) => (127, [*a0 as u64, *a1 as u64, 0, 0, 0]),
-        OpCode::SubEndDynCall(a0) => (128, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubEndCall { cmd_id, argc } => (129, [*cmd_id as u64, *argc as u64, 0, 0, 0]),
-        OpCode::SubEndAdd => (130, [0, 0, 0, 0, 0]),
-        OpCode::IncrVarStack(a0) => (131, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubEndIncrVarStack(a0) => (132, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::IncrLocalStack(a0) => (133, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::SubEndIncrLocalStack(a0) => (134, [*a0 as u64, 0, 0, 0, 0]),
-        OpCode::BodyMark => (135, [0, 0, 0, 0, 0]),
-        OpCode::NextMark => (136, [0, 0, 0, 0, 0]),
-        OpCode::SubMark => (137, [0, 0, 0, 0, 0]),
-        OpCode::SubEnd => (138, [0, 0, 0, 0, 0]),
-        OpCode::ExprMark => (139, [0, 0, 0, 0, 0]),
-        OpCode::CondMark => (145, [0, 0, 0, 0, 0]),
-        OpCode::LoopCond { start, end } => (146, [*start as u64, *end as u64, 0, 0, 0]),
-        OpCode::Nop => (140, [0, 0, 0, 0, 0]),
-        // D4/B1 追加（表尾 index = OPS.len()-2/-1 时的位置，见 OPS 声明处
-        // 的注释）：
-        OpCode::EvalExprCond => (141, [0, 0, 0, 0, 0]),
-        OpCode::ExprFoldError(a0, a1, a2) => (142, [*a0 as u64, *a1 as u64, *a2 as u64, 0, 0]),
-        OpCode::Reverse(a0) => (147, [*a0 as u64, 0, 0, 0, 0]),
-    }
+macro_rules! to_field_u64 {
+    ($f:ident, f64) => {
+        (*$f).to_bits()
+    };
+    ($f:ident, $t:tt) => {
+        *$f as u64
+    };
 }
 
-/// [`decompose`]'s inverse — round-trip verified by the census test.
-/// Exhaustive: a variant without an arm fails to compile.
-pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
-    let g = |k: usize| f.get(k).copied().unwrap_or(0);
-    Some(match idx {
-        0 => OpCode::PushConst(g(0) as u16),
-        1 => OpCode::PushConstWide(g(0) as u32),
-        2 => OpCode::PushEmpty,
-        3 => OpCode::PushInt(g(0) as i64),
-        4 => OpCode::PushFloat(f64::from_bits(g(0))),
-        5 => OpCode::PushTrue,
-        6 => OpCode::PushFalse,
-        7 => OpCode::Pop,
-        8 => OpCode::Dup,
-        9 => OpCode::LoadVar(g(0) as u32),
-        10 => OpCode::StoreVar(g(0) as u32),
-        11 => OpCode::StoreVarPop(g(0) as u16),
-        12 => OpCode::LoadLocal(g(0) as u32),
-        13 => OpCode::StoreLocal(g(0) as u32),
-        14 => OpCode::StoreLocalPop(g(0) as u16),
-        15 => OpCode::LoadArrayElem(g(0) as u16),
-        16 => OpCode::StoreArrayElem(g(0) as u16),
-        17 => OpCode::IncrVar(g(0) as u32, g(1) as i64),
-        18 => OpCode::IncrVarPop(g(0) as u16, g(1) as i64),
-        19 => OpCode::IncrLocal(g(0) as u32, g(1) as i64),
-        20 => OpCode::IncrLocalPop(g(0) as u16, g(1) as i64),
-        143 => OpCode::IncrLocalLocal(g(0) as u32, g(1) as u32),
-        144 => OpCode::StoreVarStk,
-        145 => OpCode::CondMark,
-        146 => OpCode::LoopCond {
-            start: g(0) as u32,
-            end: g(1) as u32,
-        },
-        21 => OpCode::AppendVar(g(0) as u16),
-        22 => OpCode::UnsetVar(g(0) as u16),
-        23 => OpCode::VarExists(g(0) as u16),
-        24 => OpCode::PushFrame(g(0) as u16),
-        25 => OpCode::PopFrame,
-        26 => OpCode::UpVar {
-            level: g(0) as u16,
-            src: g(1) as u16,
-            dst: g(2) as u16,
-        },
-        27 => OpCode::Global(g(0) as u16),
-        28 => OpCode::Jump(g(0) as u32),
-        29 => OpCode::JumpTrue(g(0) as u32),
-        30 => OpCode::JumpFalse(g(0) as u32),
-        31 => OpCode::LoopEnter {
-            cont: g(0) as u32,
-            brk: g(1) as u32,
-        },
-        32 => OpCode::LoopExit,
-        33 => OpCode::ForeachStart {
-            info: g(0) as u32,
-            next: g(1) as u32,
-            end: g(2) as u32,
-        },
-        34 => OpCode::ForeachNext {
-            info: g(0) as u32,
-            body: g(1) as u32,
-        },
-        35 => OpCode::ForeachCollect,
-        36 => OpCode::ForeachEnd,
-        37 => OpCode::Break,
-        38 => OpCode::Continue,
-        39 => OpCode::Return,
-        40 => OpCode::ReturnCode(g(0) as i32),
-        41 => OpCode::Exit(g(0) as i32),
-        42 => OpCode::Add,
-        43 => OpCode::Sub,
-        44 => OpCode::LappendLocal(g(0) as u32),
-        45 => OpCode::LappendVar(g(0) as u32),
-        46 => OpCode::LappendVarVar(g(0) as u16, g(1) as u16),
-        47 => OpCode::LappendSlotSlot(g(0) as u16, g(1) as u16),
-        48 => OpCode::BodyMarkFramed,
-        49 => OpCode::AddSlotSlot(g(0) as u16, g(1) as u16),
-        50 => OpCode::AddSlotImm(g(0) as u16, g(1) as i64),
-        51 => OpCode::CmpSlotSlot(g(0) as u16, g(1) as u16, g(2) as u8),
-        52 => OpCode::CmpSlotImm(g(0) as u16, g(1) as i64, g(2) as u8),
-        53 => OpCode::AddVarVar(g(0) as u16, g(1) as u16),
-        54 => OpCode::AddVarImm(g(0) as u16, g(1) as i64),
-        55 => OpCode::CmpVarVar(g(0) as u16, g(1) as u16, g(2) as u8),
-        56 => OpCode::CmpVarImm(g(0) as u16, g(1) as i64, g(2) as u8),
-        57 => OpCode::CmpSlotSlotJumpTrue(g(0) as u16, g(1) as u16, g(2) as u8, g(3) as u32),
-        58 => OpCode::CmpSlotSlotJumpFalse(g(0) as u16, g(1) as u16, g(2) as u8, g(3) as u32),
-        59 => OpCode::CmpSlotImmJumpTrue(g(0) as u16, g(1) as i64, g(2) as u8, g(3) as u32),
-        60 => OpCode::CmpSlotImmJumpFalse(g(0) as u16, g(1) as i64, g(2) as u8, g(3) as u32),
-        61 => OpCode::CmpVarVarJumpTrue(g(0) as u16, g(1) as u16, g(2) as u8, g(3) as u32),
-        62 => OpCode::CmpVarVarJumpFalse(g(0) as u16, g(1) as u16, g(2) as u8, g(3) as u32),
-        63 => OpCode::CmpVarImmJumpTrue(g(0) as u16, g(1) as i64, g(2) as u8, g(3) as u32),
-        64 => OpCode::CmpVarImmJumpFalse(g(0) as u16, g(1) as i64, g(2) as u8, g(3) as u32),
-        65 => OpCode::Mul,
-        66 => OpCode::Div,
-        67 => OpCode::Mod,
-        68 => OpCode::Pow,
-        69 => OpCode::Neg,
-        70 => OpCode::Eq,
-        71 => OpCode::Ne,
-        72 => OpCode::Lt,
-        73 => OpCode::Gt,
-        74 => OpCode::Le,
-        75 => OpCode::Ge,
-        76 => OpCode::StrEq,
-        77 => OpCode::StrNe,
-        78 => OpCode::And,
-        79 => OpCode::Or,
-        80 => OpCode::Not,
-        81 => OpCode::BitAnd,
-        82 => OpCode::BitOr,
-        83 => OpCode::BitXor,
-        84 => OpCode::BitNot,
-        85 => OpCode::Shl,
-        86 => OpCode::Shr,
-        87 => OpCode::Concat(g(0) as u16),
-        88 => OpCode::MakeList(g(0) as u16),
-        89 => OpCode::ListAppend,
-        90 => OpCode::ListIndex,
-        91 => OpCode::ListLength,
-        92 => OpCode::StrLen,
-        93 => OpCode::StrIndex,
-        94 => OpCode::ExpandList,
-        95 => OpCode::ExpandMark,
-        96 => OpCode::Call {
-            cmd_id: g(0) as u16,
-            argc: g(1) as u32,
-        },
-        97 => OpCode::CallExpand {
-            cmd_id: g(0) as u16,
-            argc: g(1) as u32,
-        },
-        98 => OpCode::DynCall { argc: g(0) as u32 },
-        99 => OpCode::DynCallExpand { argc: g(0) as u32 },
-        100 => OpCode::CallProc {
-            proc_id: g(0) as u16,
-            argc: g(1) as u16,
-        },
-        101 => OpCode::TailCallProc {
-            proc_id: g(0) as u16,
-            argc: g(1) as u16,
-        },
-        102 => OpCode::EvalScript,
-        103 => OpCode::EvalExpr,
-        104 => OpCode::CatchStart(g(0) as u32),
-        105 => OpCode::CatchEnd,
-        106 => OpCode::Line(g(0) as u32),
-        107 => OpCode::BeginCmd(g(0) as u32),
-        108 => OpCode::BeginCmdSubMark(g(0) as u32),
-        109 => OpCode::ExprMarkBeginCmd(g(0) as u32),
-        110 => OpCode::BeginCmdPushConst(g(0) as u32, g(1) as u16),
-        111 => OpCode::SubEndStoreLocalPop(g(0) as u16),
-        112 => OpCode::SubEndStoreVarPop(g(0) as u16),
-        113 => OpCode::SubEndReturn,
-        114 => OpCode::SwapToNextMark,
-        115 => OpCode::NextMarkBeginCmd(g(0) as u32),
-        116 => OpCode::BeginCmdIncrLocalPop(g(0) as u32, g(1) as u16, g(2) as i64),
-        117 => OpCode::BeginCmdIncrVarPop(g(0) as u32, g(1) as u16, g(2) as i64),
-        118 => OpCode::ForNextIncrLocal(g(0) as u32, g(1) as u16, g(2) as i32, g(3) as u32),
-        119 => OpCode::ForNextIncrVar(g(0) as u32, g(1) as u16, g(2) as i32, g(3) as u32),
-        120 => OpCode::ForeachNextClose(g(0) as u32, g(1) as u32),
-        121 => OpCode::SlotSetAddSS {
-            set_site: g(0) as u32,
-            expr_site: g(1) as u32,
-            a: g(2) as u16,
-            b: g(3) as u16,
-            dst: g(4) as u16,
-        },
-        122 => OpCode::VarSetAddVV {
-            set_site: g(0) as u32,
-            expr_site: g(1) as u32,
-            a: g(2) as u16,
-            b: g(3) as u16,
-            dst: g(4) as u16,
-        },
-        123 => OpCode::PushConstSubMark(g(0) as u16),
-        124 => OpCode::SubMarkBeginCmd(g(0) as u32),
-        125 => OpCode::ExprMarkBeginPushConst(g(0) as u32, g(1) as u16),
-        126 => OpCode::SubSlotImm(g(0) as u16, g(1) as i64),
-        127 => OpCode::SubSlotSlot(g(0) as u16, g(1) as u16),
-        128 => OpCode::SubEndDynCall(g(0) as u16),
-        129 => OpCode::SubEndCall {
-            cmd_id: g(0) as u16,
-            argc: g(1) as u16,
-        },
-        130 => OpCode::SubEndAdd,
-        131 => OpCode::IncrVarStack(g(0) as u32),
-        132 => OpCode::SubEndIncrVarStack(g(0) as u16),
-        133 => OpCode::IncrLocalStack(g(0) as u32),
-        134 => OpCode::SubEndIncrLocalStack(g(0) as u16),
-        135 => OpCode::BodyMark,
-        136 => OpCode::NextMark,
-        137 => OpCode::SubMark,
-        138 => OpCode::SubEnd,
-        139 => OpCode::ExprMark,
-        140 => OpCode::Nop,
-        141 => OpCode::EvalExprCond,
-        142 => OpCode::ExprFoldError(g(0) as u16, g(1) as u32, g(2) as u32),
-        147 => OpCode::Reverse(g(0) as u16),
-        _ => return None,
-    })
+macro_rules! from_field_u64 {
+    ($g:expr, f64) => {
+        f64::from_bits($g)
+    };
+    ($g:expr, $t:tt) => {
+        $g as $t
+    };
+}
+
+/// One row per variant: `(variant, dense index, fields)`. The same list
+/// drives [`decompose`] and [`compose`], so the join cannot drift.
+macro_rules! dense_op_tables {
+    (
+        tuple { $( ( $tv:ident, $ti:literal, [ $($tf:ident : $tt:tt),* ] ) )* }
+        struct { $( ( $sv:ident, $si:literal, { $($sf:ident : $st:tt),* } ) )* }
+        unit { $( ( $uv:ident, $ui:literal ) )* }
+    ) => {
+        /// (dense index, payload fields as u64 — f64 rides `to_bits`).
+        /// Exhaustive: a variant without an arm fails to compile.
+        pub fn decompose(op: &OpCode) -> (OpIdx, [u64; 5]) {
+            match op {
+                $( OpCode::$tv( $($tf),* ) => {
+                    let fields = [$( to_field_u64!($tf, $tt) ),*];
+                    let mut out = [0u64; 5];
+                    out[..fields.len()].copy_from_slice(&fields);
+                    ($ti, out)
+                } )*
+                $( OpCode::$sv { $($sf),* } => {
+                    let fields = [$( to_field_u64!($sf, $st) ),*];
+                    let mut out = [0u64; 5];
+                    out[..fields.len()].copy_from_slice(&fields);
+                    ($si, out)
+                } )*
+                $( OpCode::$uv => ($ui, [0, 0, 0, 0, 0]), )*
+            }
+        }
+
+        /// [`decompose`]'s inverse — round-trip verified by the census test.
+        /// Exhaustive: a variant without an arm fails to compile.
+        pub fn compose(idx: OpIdx, f: &[u64; 5]) -> Option<OpCode> {
+            let mut vals = f.iter().copied().chain([0; 5]);
+            Some(match idx {
+                $( $ti => OpCode::$tv($( from_field_u64!(vals.next().unwrap_or(0), $tt) ),*), )*
+                $( $si => OpCode::$sv { $($sf: from_field_u64!(vals.next().unwrap_or(0), $st)),* }, )*
+                $( $ui => OpCode::$uv, )*
+                _ => return None,
+            })
+        }
+    };
+}
+
+dense_op_tables! {
+    tuple {
+        (PushConst, 0, [a0: u16])
+        (PushConstWide, 1, [a0: u32])
+        (PushInt, 3, [a0: i64])
+        (PushFloat, 4, [a0: f64])
+        (LoadVar, 9, [a0: u32])
+        (StoreVar, 10, [a0: u32])
+        (StoreVarPop, 11, [a0: u16])
+        (LoadLocal, 12, [a0: u32])
+        (StoreLocal, 13, [a0: u32])
+        (StoreLocalPop, 14, [a0: u16])
+        (LoadArrayElem, 15, [a0: u16])
+        (StoreArrayElem, 16, [a0: u16])
+        (IncrVar, 17, [a0: u32, a1: i64])
+        (IncrVarPop, 18, [a0: u16, a1: i64])
+        (IncrLocal, 19, [a0: u32, a1: i64])
+        (IncrLocalPop, 20, [a0: u16, a1: i64])
+        (AppendVar, 21, [a0: u16])
+        (UnsetVar, 22, [a0: u16])
+        (VarExists, 23, [a0: u16])
+        (PushFrame, 24, [a0: u16])
+        (Global, 27, [a0: u16])
+        (Jump, 28, [a0: u32])
+        (JumpTrue, 29, [a0: u32])
+        (JumpFalse, 30, [a0: u32])
+        (ReturnCode, 40, [a0: i32])
+        (Exit, 41, [a0: i32])
+        (LappendLocal, 44, [a0: u32])
+        (LappendVar, 45, [a0: u32])
+        (LappendVarVar, 46, [a0: u16, a1: u16])
+        (LappendSlotSlot, 47, [a0: u16, a1: u16])
+        (AddSlotSlot, 49, [a0: u16, a1: u16])
+        (AddSlotImm, 50, [a0: u16, a1: i64])
+        (CmpSlotSlot, 51, [a0: u16, a1: u16, a2: u8])
+        (CmpSlotImm, 52, [a0: u16, a1: i64, a2: u8])
+        (AddVarVar, 53, [a0: u16, a1: u16])
+        (AddVarImm, 54, [a0: u16, a1: i64])
+        (CmpVarVar, 55, [a0: u16, a1: u16, a2: u8])
+        (CmpVarImm, 56, [a0: u16, a1: i64, a2: u8])
+        (CmpSlotSlotJumpTrue, 57, [a0: u16, a1: u16, a2: u8, a3: u32])
+        (CmpSlotSlotJumpFalse, 58, [a0: u16, a1: u16, a2: u8, a3: u32])
+        (CmpSlotImmJumpTrue, 59, [a0: u16, a1: i64, a2: u8, a3: u32])
+        (CmpSlotImmJumpFalse, 60, [a0: u16, a1: i64, a2: u8, a3: u32])
+        (CmpVarVarJumpTrue, 61, [a0: u16, a1: u16, a2: u8, a3: u32])
+        (CmpVarVarJumpFalse, 62, [a0: u16, a1: u16, a2: u8, a3: u32])
+        (CmpVarImmJumpTrue, 63, [a0: u16, a1: i64, a2: u8, a3: u32])
+        (CmpVarImmJumpFalse, 64, [a0: u16, a1: i64, a2: u8, a3: u32])
+        (Concat, 87, [a0: u16])
+        (MakeList, 88, [a0: u16])
+        (CatchStart, 104, [a0: u32])
+        (Line, 106, [a0: u32])
+        (BeginCmd, 107, [a0: u32])
+        (BeginCmdSubMark, 108, [a0: u32])
+        (ExprMarkBeginCmd, 109, [a0: u32])
+        (BeginCmdPushConst, 110, [a0: u32, a1: u16])
+        (SubEndStoreLocalPop, 111, [a0: u16])
+        (SubEndStoreVarPop, 112, [a0: u16])
+        (NextMarkBeginCmd, 115, [a0: u32])
+        (BeginCmdIncrLocalPop, 116, [a0: u32, a1: u16, a2: i64])
+        (BeginCmdIncrVarPop, 117, [a0: u32, a1: u16, a2: i64])
+        (ForNextIncrLocal, 118, [a0: u32, a1: u16, a2: i32, a3: u32])
+        (ForNextIncrVar, 119, [a0: u32, a1: u16, a2: i32, a3: u32])
+        (ForeachNextClose, 120, [a0: u32, a1: u32])
+        (PushConstSubMark, 123, [a0: u16])
+        (SubMarkBeginCmd, 124, [a0: u32])
+        (ExprMarkBeginPushConst, 125, [a0: u32, a1: u16])
+        (SubSlotImm, 126, [a0: u16, a1: i64])
+        (SubSlotSlot, 127, [a0: u16, a1: u16])
+        (SubEndDynCall, 128, [a0: u16])
+        (IncrVarStack, 131, [a0: u32])
+        (SubEndIncrVarStack, 132, [a0: u16])
+        (IncrLocalStack, 133, [a0: u32])
+        (SubEndIncrLocalStack, 134, [a0: u16])
+        (ExprFoldError, 142, [a0: u16, a1: u32, a2: u32])
+        (IncrLocalLocal, 143, [a0: u32, a1: u32])
+        (Reverse, 147, [a0: u16])
+    }
+    struct {
+        (UpVar, 26, {level: u16, src: u16, dst: u16})
+        (LoopEnter, 31, {cont: u32, brk: u32})
+        (ForeachStart, 33, {info: u32, next: u32, end: u32})
+        (ForeachNext, 34, {info: u32, body: u32})
+        (Call, 96, {cmd_id: u16, argc: u32})
+        (CallExpand, 97, {cmd_id: u16, argc: u32})
+        (DynCall, 98, {argc: u32})
+        (DynCallExpand, 99, {argc: u32})
+        (CallProc, 100, {proc_id: u16, argc: u16})
+        (TailCallProc, 101, {proc_id: u16, argc: u16})
+        (SlotSetAddSS, 121, {set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16})
+        (VarSetAddVV, 122, {set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16})
+        (SubEndCall, 129, {cmd_id: u16, argc: u16})
+        (LoopCond, 146, {start: u32, end: u32})
+    }
+    unit {
+        (PushEmpty, 2)
+        (PushTrue, 5)
+        (PushFalse, 6)
+        (Pop, 7)
+        (Dup, 8)
+        (PopFrame, 25)
+        (LoopExit, 32)
+        (ForeachCollect, 35)
+        (ForeachEnd, 36)
+        (Break, 37)
+        (Continue, 38)
+        (Return, 39)
+        (Add, 42)
+        (Sub, 43)
+        (BodyMarkFramed, 48)
+        (Mul, 65)
+        (Div, 66)
+        (Mod, 67)
+        (Pow, 68)
+        (Neg, 69)
+        (Eq, 70)
+        (Ne, 71)
+        (Lt, 72)
+        (Gt, 73)
+        (Le, 74)
+        (Ge, 75)
+        (StrEq, 76)
+        (StrNe, 77)
+        (And, 78)
+        (Or, 79)
+        (Not, 80)
+        (BitAnd, 81)
+        (BitOr, 82)
+        (BitXor, 83)
+        (BitNot, 84)
+        (Shl, 85)
+        (Shr, 86)
+        (ListAppend, 89)
+        (ListIndex, 90)
+        (ListLength, 91)
+        (StrLen, 92)
+        (StrIndex, 93)
+        (ExpandList, 94)
+        (ExpandMark, 95)
+        (EvalScript, 102)
+        (EvalExpr, 103)
+        (CatchEnd, 105)
+        (SubEndReturn, 113)
+        (SwapToNextMark, 114)
+        (SubEndAdd, 130)
+        (BodyMark, 135)
+        (NextMark, 136)
+        (SubMark, 137)
+        (SubEnd, 138)
+        (ExprMark, 139)
+        (Nop, 140)
+        (EvalExprCond, 141)
+        (StoreVarStk, 144)
+        (CondMark, 145)
+    }
 }
 
 /// The row for `op`.
@@ -2346,23 +599,22 @@ impl StackEffect {
     }
 }
 
+macro_rules! stack_rows {
+    ($op:expr, $($pat:pat => $body:expr),* $(,)?) => {
+        match $op {
+            $($pat => $body,)*
+        }
+    };
+}
+
 pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
     use OpCode as O;
     let e = |pops, pushes| Some(StackEffect::new(pops, pushes));
-    match op {
-        // Stack manipulation.
-        O::PushConst(_)
-        | O::PushConstWide(_)
-        | O::PushEmpty
-        | O::PushInt(_)
-        | O::PushFloat(_)
-        | O::PushTrue
-        | O::PushFalse => e(0, 1),
+    stack_rows!(op,
+        O::PushConst(_) | O::PushConstWide(_) | O::PushEmpty | O::PushInt(_) | O::PushFloat(_) | O::PushTrue | O::PushFalse => e(0, 1),
         O::Pop => e(1, 0),
         O::Dup => e(1, 2),
         O::Reverse(n) => e(u32::from(*n), u32::from(*n)),
-
-        // Variables.
         O::LoadVar(_) | O::LoadLocal(_) | O::LoadArrayElem(_) => e(0, 1),
         O::StoreVar(_) | O::StoreLocal(_) => e(1, 1),
         O::StoreVarPop(_) | O::StoreLocalPop(_) => e(1, 0),
@@ -2373,11 +625,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::AppendVar(_) => e(1, 1),
         O::VarExists(_) => e(0, 1),
         O::UnsetVar(_) => None,
-
-        // Scope / namespace: frame bookkeeping only.
         O::PushFrame(_) | O::PopFrame | O::UpVar { .. } | O::Global(_) => e(0, 0),
-
-        // Control flow.
         O::Jump(_) | O::LoopEnter { .. } | O::LoopCond { .. } | O::LoopExit => e(0, 0),
         O::JumpTrue(_) | O::JumpFalse(_) => e(1, 0),
         O::ForeachStart { .. } => None,
@@ -2387,67 +635,37 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::Break | O::Continue => e(0, 0),
         O::Return => e(1, 0),
         O::ReturnCode(_) | O::Exit(_) => e(0, 0),
-
-        // Arithmetic / lappend.  The statement-shaped lappend fusions read
-        // their operands from variables/slots directly, so they neither
-        // consume nor produce stack words.
         O::Add | O::Sub | O::Mul | O::Div | O::Mod | O::Pow => e(2, 1),
         O::LappendLocal(_) | O::LappendVar(_) => e(1, 1),
         O::LappendVarVar(_, _) | O::LappendSlotSlot(_, _) => e(0, 0),
         O::BodyMarkFramed => e(0, 0),
-        O::AddSlotSlot(_, _) | O::AddSlotImm(_, _) => e(0, 1),
-        O::CmpSlotSlot(_, _, _) | O::CmpSlotImm(_, _, _) => e(0, 1),
-        O::AddVarVar(_, _) | O::AddVarImm(_, _) => e(0, 1),
-        O::CmpVarVar(_, _, _) | O::CmpVarImm(_, _, _) => e(0, 1),
-        O::CmpSlotSlotJumpTrue(_, _, _, _)
-        | O::CmpSlotSlotJumpFalse(_, _, _, _)
-        | O::CmpSlotImmJumpTrue(_, _, _, _)
-        | O::CmpSlotImmJumpFalse(_, _, _, _)
-        | O::CmpVarVarJumpTrue(_, _, _, _)
-        | O::CmpVarVarJumpFalse(_, _, _, _)
-        | O::CmpVarImmJumpTrue(_, _, _, _)
-        | O::CmpVarImmJumpFalse(_, _, _, _) => e(0, 0),
+        O::AddSlotSlot(_, _) | O::AddSlotImm(_, _)
+        | O::CmpSlotSlot(_, _, _) | O::CmpSlotImm(_, _, _)
+        | O::AddVarVar(_, _) | O::AddVarImm(_, _)
+        | O::CmpVarVar(_, _, _) | O::CmpVarImm(_, _, _)
+        | O::SubSlotImm(_, _) | O::SubSlotSlot(_, _) => e(0, 1),
+        O::CmpSlotSlotJumpTrue(_, _, _, _) | O::CmpSlotSlotJumpFalse(_, _, _, _)
+        | O::CmpSlotImmJumpTrue(_, _, _, _) | O::CmpSlotImmJumpFalse(_, _, _, _)
+        | O::CmpVarVarJumpTrue(_, _, _, _) | O::CmpVarVarJumpFalse(_, _, _, _)
+        | O::CmpVarImmJumpTrue(_, _, _, _) | O::CmpVarImmJumpFalse(_, _, _, _) => e(0, 0),
         O::ExprFoldError(_, _, _) => e(0, 1),
         O::Neg => e(1, 1),
-
-        // Comparison / logical / bitwise.
-        O::Eq
-        | O::Ne
-        | O::Lt
-        | O::Gt
-        | O::Le
-        | O::Ge
-        | O::StrEq
-        | O::StrNe
-        | O::And
-        | O::Or
-        | O::BitAnd
-        | O::BitOr
-        | O::BitXor
-        | O::Shl
-        | O::Shr => e(2, 1),
+        O::Eq | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe
+        | O::And | O::Or | O::BitAnd | O::BitOr | O::BitXor | O::Shl | O::Shr => e(2, 1),
         O::Not | O::BitNot => e(1, 1),
-
-        // String / list primitives.
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),
         O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),
         O::ListLength | O::StrLen => e(1, 1),
         O::ExpandList => None,
         O::ExpandMark => e(0, 0),
-
-        // Calls.
         O::Call { argc, .. } | O::DynCall { argc } => e(*argc, 1),
         O::CallExpand { .. } | O::DynCallExpand { .. } => None,
         O::CallProc { argc, .. } => e(u32::from(*argc), 1),
         O::TailCallProc { argc, .. } => e(u32::from(*argc), 0),
-
-        // Evaluation.
         O::EvalScript | O::EvalExpr | O::EvalExprCond => e(1, 1),
         O::CatchStart(_) => e(0, 0),
         O::CatchEnd => None,
-
-        // Debug / meta.
         O::Line(_) | O::BeginCmd(_) | O::BeginCmdSubMark(_) | O::ExprMarkBeginCmd(_) => e(0, 0),
         O::BeginCmdPushConst(_, _) => e(0, 1),
         O::SubEndStoreLocalPop(_) | O::SubEndStoreVarPop(_) | O::SubEndReturn => e(1, 0),
@@ -2459,17 +677,11 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::PushConstSubMark(_) => e(0, 1),
         O::SubMarkBeginCmd(_) => e(0, 0),
         O::ExprMarkBeginPushConst(_, _) => e(0, 1),
-        O::SubSlotImm(_, _) | O::SubSlotSlot(_, _) => e(0, 1),
         O::SubEndDynCall(argc) | O::SubEndCall { argc, .. } => e(u32::from(*argc), 1),
         O::SubEndAdd => e(2, 1),
-        O::BodyMark | O::NextMark | O::CondMark | O::SubMark | O::SubEnd | O::ExprMark | O::Nop => {
-            e(0, 0)
-        }
-
-        // incr statement windows.
-        O::IncrVarStack(_) | O::IncrLocalStack(_) => e(1, 1),
-        O::SubEndIncrVarStack(_) | O::SubEndIncrLocalStack(_) => e(1, 1),
-    }
+        O::BodyMark | O::NextMark | O::CondMark | O::SubMark | O::SubEnd | O::ExprMark | O::Nop => e(0, 0),
+        O::IncrVarStack(_) | O::IncrLocalStack(_) | O::SubEndIncrVarStack(_) | O::SubEndIncrLocalStack(_) => e(1, 1),
+    )
 }
 
 /// Expand one fused op into its canonical window (the old `expand_into`);
@@ -2508,193 +720,10 @@ mod tests {
     use crate::opcode::OpCode;
 
     /// One representative per variant, in `ix` order (the census the
-    /// table invariant tests run over).
-    pub fn census() -> Vec<OpCode> {
-        vec![
-            OpCode::PushConst(7),
-            OpCode::PushConstWide(70001),
-            OpCode::PushEmpty,
-            OpCode::PushInt(-5),
-            OpCode::PushFloat(1.5),
-            OpCode::PushTrue,
-            OpCode::PushFalse,
-            OpCode::Pop,
-            OpCode::Dup,
-            OpCode::LoadVar(11),
-            OpCode::StoreVar(12),
-            OpCode::StoreVarPop(13),
-            OpCode::LoadLocal(14),
-            OpCode::StoreLocal(15),
-            OpCode::StoreLocalPop(16),
-            OpCode::LoadArrayElem(17),
-            OpCode::StoreArrayElem(18),
-            OpCode::IncrVar(19, -20),
-            OpCode::IncrVarPop(21, 22),
-            OpCode::IncrLocal(23, -24),
-            OpCode::IncrLocalLocal(27, 28),
-            OpCode::StoreVarStk,
-            OpCode::IncrLocalPop(25, 26),
-            OpCode::AppendVar(27),
-            OpCode::UnsetVar(28),
-            OpCode::VarExists(29),
-            OpCode::PushFrame(30),
-            OpCode::PopFrame,
-            OpCode::UpVar {
-                level: 31,
-                src: 32,
-                dst: 33,
-            },
-            OpCode::Global(34),
-            OpCode::Jump(35),
-            OpCode::JumpTrue(36),
-            OpCode::JumpFalse(37),
-            OpCode::LoopEnter { cont: 38, brk: 39 },
-            OpCode::LoopExit,
-            OpCode::ForeachStart {
-                info: 40,
-                next: 41,
-                end: 42,
-            },
-            OpCode::ForeachNext { info: 43, body: 44 },
-            OpCode::ForeachCollect,
-            OpCode::ForeachEnd,
-            OpCode::Break,
-            OpCode::Continue,
-            OpCode::Return,
-            OpCode::ReturnCode(45),
-            OpCode::Exit(3),
-            OpCode::Add,
-            OpCode::Sub,
-            OpCode::LappendLocal(46),
-            OpCode::LappendVar(47),
-            OpCode::LappendVarVar(48, 49),
-            OpCode::LappendSlotSlot(50, 51),
-            OpCode::BodyMarkFramed,
-            OpCode::AddSlotSlot(52, 53),
-            OpCode::AddSlotImm(54, -55),
-            OpCode::CmpSlotSlot(56, 57, 2),
-            OpCode::CmpSlotImm(58, -59, 4),
-            OpCode::AddVarVar(60, 61),
-            OpCode::AddVarImm(62, -63),
-            OpCode::CmpVarVar(64, 65, 1),
-            OpCode::CmpVarImm(66, -67, 5),
-            OpCode::CmpSlotSlotJumpTrue(68, 69, 3, 70),
-            OpCode::CmpSlotSlotJumpFalse(71, 72, 0, 73),
-            OpCode::CmpSlotImmJumpTrue(74, -75, 2, 76),
-            OpCode::CmpSlotImmJumpFalse(77, -78, 4, 79),
-            OpCode::CmpVarVarJumpTrue(80, 81, 1, 82),
-            OpCode::CmpVarVarJumpFalse(83, 84, 5, 85),
-            OpCode::CmpVarImmJumpTrue(86, -87, 0, 88),
-            OpCode::CmpVarImmJumpFalse(89, -90, 3, 91),
-            OpCode::Mul,
-            OpCode::Div,
-            OpCode::Mod,
-            OpCode::Pow,
-            OpCode::Neg,
-            OpCode::Eq,
-            OpCode::Ne,
-            OpCode::Lt,
-            OpCode::Gt,
-            OpCode::Le,
-            OpCode::Ge,
-            OpCode::StrEq,
-            OpCode::StrNe,
-            OpCode::And,
-            OpCode::Or,
-            OpCode::Not,
-            OpCode::BitAnd,
-            OpCode::BitOr,
-            OpCode::BitXor,
-            OpCode::BitNot,
-            OpCode::Shl,
-            OpCode::Shr,
-            OpCode::Concat(92),
-            OpCode::MakeList(93),
-            OpCode::ListAppend,
-            OpCode::ListIndex,
-            OpCode::ListLength,
-            OpCode::StrLen,
-            OpCode::StrIndex,
-            OpCode::ExpandList,
-            OpCode::ExpandMark,
-            OpCode::Call {
-                cmd_id: 94,
-                argc: 95,
-            },
-            OpCode::CallExpand {
-                cmd_id: 96,
-                argc: 97,
-            },
-            OpCode::DynCall { argc: 98 },
-            OpCode::DynCallExpand { argc: 99 },
-            OpCode::CallProc {
-                proc_id: 100,
-                argc: 101,
-            },
-            OpCode::TailCallProc {
-                proc_id: 102,
-                argc: 103,
-            },
-            OpCode::EvalScript,
-            OpCode::EvalExpr,
-            OpCode::CatchStart(104),
-            OpCode::CatchEnd,
-            OpCode::Line(105),
-            OpCode::BeginCmd(106),
-            OpCode::BeginCmdSubMark(107),
-            OpCode::ExprMarkBeginCmd(108),
-            OpCode::BeginCmdPushConst(109, 110),
-            OpCode::SubEndStoreLocalPop(111),
-            OpCode::SubEndStoreVarPop(112),
-            OpCode::SubEndReturn,
-            OpCode::SwapToNextMark,
-            OpCode::NextMarkBeginCmd(113),
-            OpCode::BeginCmdIncrLocalPop(114, 115, -116),
-            OpCode::BeginCmdIncrVarPop(117, 118, -119),
-            OpCode::ForNextIncrLocal(120, 121, -122, 123),
-            OpCode::ForNextIncrVar(124, 125, -126, 127),
-            OpCode::ForeachNextClose(128, 129),
-            OpCode::SlotSetAddSS {
-                set_site: 130,
-                expr_site: 131,
-                a: 132,
-                b: 133,
-                dst: 134,
-            },
-            OpCode::VarSetAddVV {
-                set_site: 135,
-                expr_site: 136,
-                a: 137,
-                b: 138,
-                dst: 139,
-            },
-            OpCode::PushConstSubMark(140),
-            OpCode::SubMarkBeginCmd(141),
-            OpCode::ExprMarkBeginPushConst(142, 143),
-            OpCode::SubSlotImm(144, -145),
-            OpCode::SubSlotSlot(146, 147),
-            OpCode::SubEndDynCall(148),
-            OpCode::SubEndCall {
-                cmd_id: 149,
-                argc: 150,
-            },
-            OpCode::SubEndAdd,
-            OpCode::IncrVarStack(151),
-            OpCode::SubEndIncrVarStack(152),
-            OpCode::IncrLocalStack(153),
-            OpCode::SubEndIncrLocalStack(154),
-            OpCode::BodyMark,
-            OpCode::NextMark,
-            OpCode::SubMark,
-            OpCode::SubEnd,
-            OpCode::ExprMark,
-            OpCode::CondMark,
-            OpCode::LoopCond { start: 1, end: 2 },
-            OpCode::Nop,
-            OpCode::EvalExprCond,
-            OpCode::ExprFoldError(1, 2, 3),
-            OpCode::Reverse(155),
-        ]
+    /// table invariant tests run over). Fixture rows are `(idx, 5 fields)`
+    /// in `data/ops_census.txt`, decoded through [`compose`].
+    fn census() -> Vec<OpCode> {
+        crate::bytecode::tests::parse_ops(include_str!("data/ops_census.txt"))
     }
 
     /// decompose/compose/OPS must agree three ways: every variant has a
@@ -2711,13 +740,7 @@ mod tests {
             assert!(!spec.name.is_empty());
             for k in 0..5 {
                 if fields[k] != 0 {
-                    assert!(
-                        k < spec.args.len(),
-                        "{}: field {} set but row declares {} args",
-                        spec.name,
-                        k,
-                        spec.args.len()
-                    );
+                    assert!(k < spec.args.len(), "{}: arg count", spec.name);
                 }
             }
             let back = compose(idx, &fields).expect("compose");
@@ -2731,156 +754,9 @@ mod tests {
     /// (captured at the D2 baseline; any delta is a formatting regression).
     #[test]
     fn display_golden() {
-        let golden: &[&str] = &[
-            "PUSH_CONST 7",
-            "PUSH_CONST_WIDE [70001]",
-            "PUSH_EMPTY",
-            "PUSH_INT -5",
-            "PUSH_FLOAT 1.5",
-            "PUSH_TRUE",
-            "PUSH_FALSE",
-            "POP",
-            "DUP",
-            "LOAD_VAR 11",
-            "STORE_VAR 12",
-            "STORE_VAR_POP 13",
-            "LOAD_LOCAL 14",
-            "STORE_LOCAL 15",
-            "STORE_LOCAL_POP 16",
-            "LOAD_ARRAY_ELEM 17",
-            "STORE_ARRAY_ELEM 18",
-            "INCR_VAR 19 -20",
-            "INCR_VAR_POP 21 22",
-            "INCR_LOCAL 23 -24",
-            "INCR_LOCAL_LOCAL 27 28",
-            "STORE_VAR_STK",
-            "INCR_LOCAL_POP 25 26",
-            "APPEND_VAR 27",
-            "UNSET_VAR 28",
-            "VAR_EXISTS 29",
-            "PUSH_FRAME 30",
-            "POP_FRAME",
-            "UPVAR level=31 src=32 dst=33",
-            "GLOBAL 34",
-            "JUMP 35",
-            "JUMP_TRUE 36",
-            "JUMP_FALSE 37",
-            "LOOP_ENTER cont=38 brk=39",
-            "LOOP_EXIT",
-            "FOREACH_START info=40 next=41 end=42",
-            "FOREACH_NEXT info=43 body=44",
-            "FOREACH_COLLECT",
-            "FOREACH_END",
-            "BREAK",
-            "CONTINUE",
-            "RETURN",
-            "RETURN_CODE 45",
-            "EXIT 3",
-            "ADD",
-            "SUB",
-            "LAPPEND_L 46",
-            "LAPPEND_V 47",
-            "LAPPEND_VV 48 49",
-            "LAPPEND_SS 50 51",
-            "BODY_MARK_FRAMED",
-            "ADD_SS 52 53",
-            "ADD_SI 54 -55",
-            "CMP_SS 56 57 cc=2",
-            "CMP_SI 58 -59 cc=4",
-            "ADD_VV 60 61",
-            "ADD_VI 62 -63",
-            "CMP_VV 64 65 cc=1",
-            "CMP_VI 66 -67 cc=5",
-            "CMP_SS_JT 68 69 cc=3 -> 70",
-            "CMP_SS_JF 71 72 cc=0 -> 73",
-            "CMP_SI_JT 74 -75 cc=2 -> 76",
-            "CMP_SI_JF 77 -78 cc=4 -> 79",
-            "CMP_VV_JT 80 81 cc=1 -> 82",
-            "CMP_VV_JF 83 84 cc=5 -> 85",
-            "CMP_VI_JT 86 -87 cc=0 -> 88",
-            "CMP_VI_JF 89 -90 cc=3 -> 91",
-            "MUL",
-            "DIV",
-            "MOD",
-            "POW",
-            "NEG",
-            "EQ",
-            "NE",
-            "LT",
-            "GT",
-            "LE",
-            "GE",
-            "STR_EQ",
-            "STR_NE",
-            "AND",
-            "OR",
-            "NOT",
-            "BIT_AND",
-            "BIT_OR",
-            "BIT_XOR",
-            "BIT_NOT",
-            "SHL",
-            "SHR",
-            "CONCAT 92",
-            "MAKE_LIST 93",
-            "LIST_APPEND",
-            "LIST_INDEX",
-            "LIST_LENGTH",
-            "STR_LEN",
-            "STR_INDEX",
-            "EXPAND_LIST",
-            "EXPAND_MARK",
-            "CALL cmd=94 argc=95",
-            "CALL_EXPAND cmd=96 argc=97",
-            "DYNCALL argc=98",
-            "DYNCALL_EXPAND argc=99",
-            "CALL_PROC proc=100 argc=101",
-            "TAIL_CALL_PROC proc=102 argc=103",
-            "EVAL_SCRIPT",
-            "EVAL_EXPR",
-            "CATCH_START 104",
-            "CATCH_END",
-            "LINE 105",
-            "BEGIN_CMD 106",
-            "BEGIN_CMD_SUB 107",
-            "EXPR_MARK_BEGIN 108",
-            "BEGIN_CMD_PUSH_CONST 109 110",
-            "SUB_END_STORE_L_POP 111",
-            "SUB_END_STORE_V_POP 112",
-            "SUB_END_RETURN",
-            "SWAP_TO_NEXT_MARK",
-            "NEXT_MARK_BEGIN_CMD 113",
-            "BEGIN_CMD_INCR_L_POP 114 115 -116",
-            "BEGIN_CMD_INCR_V_POP 117 118 -119",
-            "FOR_NEXT_INCR_L 120 121 -122 -> 123",
-            "FOR_NEXT_INCR_V 124 125 -126 -> 127",
-            "FOREACH_NEXT_CLOSE 128 -> 129",
-            "SET_SS_ADD 130 131 132 133 -> 134",
-            "SET_VV_ADD 135 136 137 138 -> 139",
-            "PUSH_CONST_SUB 140",
-            "SUB_MARK_BEGIN 141",
-            "EXPR_MARK_BEGIN_PUSH 142 143",
-            "SUB_SI 144 -145",
-            "SUB_SS 146 147",
-            "SUB_END_DYNCALL 148",
-            "SUB_END_CALL 149 150",
-            "SUB_END_ADD",
-            "INCR_V_STACK 151",
-            "SUB_END_INCR_V_STACK 152",
-            "INCR_L_STACK 153",
-            "SUB_END_INCR_L_STACK 154",
-            "BODY_MARK",
-            "NEXT_MARK",
-            "SUB_MARK",
-            "SUB_END",
-            "EXPR_MARK",
-            "COND_MARK",
-            "LOOP_COND start=1 end=2",
-            "NOP",
-            "EVAL_EXPR_COND",
-            "EXPR_FOLD_ERROR 1 c2 c3",
-            "REVERSE 155",
-        ];
+        let golden: Vec<&str> = include_str!("data/ops_display_golden.txt")
+            .lines()
+            .collect();
         let census = census();
         assert_eq!(census.len(), golden.len());
         for (op, want) in census.iter().zip(golden) {
@@ -2901,28 +777,14 @@ mod tests {
             if !spec.fused {
                 continue;
             }
-            let fused = stack_effect(&op)
-                .unwrap_or_else(|| panic!("{}: fused op has no static stack effect", spec.name));
+            let fused = stack_effect(&op).expect("fused op has a static stack effect");
             let mut window = Vec::new();
             assert!(expand_into(&op, &mut window), "{}: no expansion", spec.name);
-            let mut net = 0i64;
-            for low in window {
-                let effect = stack_effect(&low).unwrap_or_else(|| {
-                    panic!(
-                        "{}: expansion op {low} has no static stack effect",
-                        spec.name
-                    )
-                });
-                net += effect.net();
-            }
-            assert_eq!(
-                fused.net(),
-                net,
-                "{}: fused net {} != expansion net {}",
-                spec.name,
-                fused.net(),
-                net
-            );
+            let net: i64 = window
+                .iter()
+                .map(|low| stack_effect(low).expect("expansion op has effect").net())
+                .sum();
+            assert_eq!(fused.net(), net, "{}: fused vs expansion net", spec.name);
         }
     }
 }

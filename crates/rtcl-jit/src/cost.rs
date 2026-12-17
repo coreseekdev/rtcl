@@ -107,81 +107,30 @@ impl FnFeatures {
         let bare_self = proc_name.map(|n| n.trim_start_matches("::"));
 
         for (pc, op) in ops.iter().enumerate() {
-            match op {
+            let (op_idx, _) = rtcl_ir::opspec::decompose(op);
+            match op_idx {
                 // Metadata / zero-cost structural markers.
-                OpCode::Nop
-                | OpCode::Line(_)
-                | OpCode::BeginCmd(_)
-                | OpCode::BeginCmdSubMark(_)
-                | OpCode::ExprMarkBeginCmd(_)
-                | OpCode::BodyMark
-                | OpCode::BodyMarkFramed
-                | OpCode::NextMark
-                | OpCode::SubMark
-                | OpCode::ExprMark
-                | OpCode::SubEnd
-                | OpCode::LoopEnter { .. }
-                | OpCode::LoopExit => continue,
-
+                31 | 32 | 48 | 106..=109 | 135..=140 => continue,
                 // Pure Wasm inline fast-lane ops (including local-slot forms).
-                OpCode::PushInt(_)
-                | OpCode::PushTrue
-                | OpCode::PushFalse
-                | OpCode::PushEmpty
-                | OpCode::PushFloat(_)
-                | OpCode::PushConst(_)
-                | OpCode::PushConstWide(_)
-                | OpCode::Pop
-                | OpCode::Dup
-                | OpCode::LoadVar(_)
-                | OpCode::StoreVar(_)
-                | OpCode::StoreVarPop(_)
-                | OpCode::LoadLocal(_)
-                | OpCode::StoreLocal(_)
-                | OpCode::StoreLocalPop(_)
-                | OpCode::IncrVar(_, _)
-                | OpCode::IncrVarPop(_, _)
-                | OpCode::IncrLocal(_, _)
-                | OpCode::IncrLocalPop(_, _)
-                | OpCode::IncrLocalLocal(_, _)
-                | OpCode::Add
-                | OpCode::Sub
-                | OpCode::Mul
-                | OpCode::Neg
-                | OpCode::Not
-                | OpCode::And
-                | OpCode::Or
-                | OpCode::BitAnd
-                | OpCode::BitOr
-                | OpCode::BitXor
-                | OpCode::BitNot
-                | OpCode::Shl
-                | OpCode::Shr
-                | OpCode::Eq
-                | OpCode::Ne
-                | OpCode::Lt
-                | OpCode::Gt
-                | OpCode::Le
-                | OpCode::Ge
-                | OpCode::Return
-                | OpCode::Break
-                | OpCode::Continue => {
+                0..=14 | 17..=20 | 37..=39 | 42..=43 | 65 | 69..=75 | 78..=86 | 143 => {
                     f.total_ops += 1;
                     f.inline_fast_ops += 1;
                 }
-
                 // Control-flow jumps: detect backward edges (loops).
-                OpCode::Jump(target) | OpCode::JumpTrue(target) | OpCode::JumpFalse(target) => {
+                28..=30 => {
                     f.total_ops += 1;
                     f.inline_fast_ops += 1;
-                    if (*target as usize) <= pc {
+                    let target = match op {
+                        OpCode::Jump(t) | OpCode::JumpTrue(t) | OpCode::JumpFalse(t) => *t,
+                        _ => unreachable!(),
+                    };
+                    if (target as usize) <= pc {
                         f.backedge_count += 1;
                     }
                 }
-
                 // Static or dynamic command calls: inspect whether target is
                 // self or co-located inside the same Wasm module/app.
-                OpCode::Call { .. } | OpCode::DynCall { .. } => {
+                96 | 98 => {
                     f.total_ops += 1;
                     f.call_ops += 1;
                     let callee = callee_name_at(ops, pc, &unfused);
@@ -206,7 +155,6 @@ impl FnFeatures {
                         f.host_fallback_ops += 1;
                     }
                 }
-
                 // Ops that always cross the Wasm→host boundary.
                 _ => {
                     f.total_ops += 1;
@@ -226,12 +174,12 @@ impl FnFeatures {
 /// Stack effect `(pops, pushes)` for static callee-name scanning, covering
 /// both name-keyed and local-slot opcodes present in unfused `ByteCode`.
 fn op_stack_effect(op: &OpCode) -> (u32, u32) {
-    match op {
-        OpCode::LoadLocal(_) | OpCode::IncrLocal(_, _) | OpCode::IncrLocalLocal(_, _) => (0, 1),
-        OpCode::StoreLocal(_) => (1, 1),
-        OpCode::StoreLocalPop(_) => (1, 0),
-        OpCode::IncrVarPop(_, _) | OpCode::IncrLocalPop(_, _) => (0, 0),
-        OpCode::LappendLocal(_) => (1, 1),
+    let (idx, _) = rtcl_ir::opspec::decompose(op);
+    match idx {
+        12 | 19 | 143 => (0, 1),
+        13 | 44 => (1, 1),
+        14 => (1, 0),
+        18 | 20 => (0, 0),
         _ => crate::pass::stack_effect(op),
     }
 }
@@ -538,55 +486,40 @@ impl CostOracle {
         };
 
         let guard_rate = profile.guard_fallbacks_per_call();
-
-        // Explicit mode overrides (useful for A/B benchmarking & testing).
-        match mode {
-            JitMode::ForceInterpret => {
-                return CostEstimate {
-                    interp_cost,
-                    wasm_cost,
-                    compile_cost,
-                    saving_per_call,
-                    break_even_calls,
-                    guard_fallback_rate: guard_rate,
-                    recommended_tier: ExecTier::Interpret,
-                    should_compile: false,
-                    reason: "mode=interp",
-                };
-            }
-            JitMode::ForceWasm => {
-                return CostEstimate {
-                    interp_cost,
-                    wasm_cost,
-                    compile_cost,
-                    saving_per_call,
-                    break_even_calls,
-                    guard_fallback_rate: guard_rate,
-                    recommended_tier: if has_compiled_wasm {
-                        ExecTier::CallWasm
-                    } else {
-                        ExecTier::Interpret
-                    },
-                    should_compile: !has_compiled_wasm && features.total_ops > 0,
-                    reason: "mode=wasm",
-                };
-            }
-            JitMode::Auto => {}
-        }
-
-        // Reject trivial or strictly unprofitable bodies immediately.
-        if features.total_ops == 0 {
-            return CostEstimate {
+        let mk =
+            |recommended_tier: ExecTier, should_compile: bool, reason: &'static str| CostEstimate {
                 interp_cost,
                 wasm_cost,
                 compile_cost,
                 saving_per_call,
                 break_even_calls,
                 guard_fallback_rate: guard_rate,
-                recommended_tier: ExecTier::Interpret,
-                should_compile: false,
-                reason: "empty-body",
+                recommended_tier,
+                should_compile,
+                reason,
             };
+
+        // Explicit mode overrides (useful for A/B benchmarking & testing).
+        match mode {
+            JitMode::ForceInterpret => return mk(ExecTier::Interpret, false, "mode=interp"),
+            JitMode::ForceWasm => {
+                let tier = if has_compiled_wasm {
+                    ExecTier::CallWasm
+                } else {
+                    ExecTier::Interpret
+                };
+                return mk(
+                    tier,
+                    !has_compiled_wasm && features.total_ops > 0,
+                    "mode=wasm",
+                );
+            }
+            JitMode::Auto => {}
+        }
+
+        // Reject trivial or strictly unprofitable bodies immediately.
+        if features.total_ops == 0 {
+            return mk(ExecTier::Interpret, false, "empty-body");
         }
 
         // Apply hysteresis around the switching boundary to prevent tier thrashing.
@@ -640,17 +573,7 @@ impl CostOracle {
             }
         };
 
-        CostEstimate {
-            interp_cost,
-            wasm_cost,
-            compile_cost,
-            saving_per_call,
-            break_even_calls,
-            guard_fallback_rate: guard_rate,
-            recommended_tier,
-            should_compile,
-            reason,
-        }
+        mk(recommended_tier, should_compile, reason)
     }
 
     /// Namespace-to-`Module` promotion rule (analogous to `unkernel`'s region
@@ -673,18 +596,21 @@ mod tests {
         Compiler::compile_unit_locals(Rc::clone(&unit.source), &unit.commands, params)
     }
 
+    fn eval(feat: &FnFeatures, compiled: bool) -> CostEstimate {
+        CostOracle::default().evaluate(
+            feat,
+            &RuntimeProfile::default(),
+            compiled,
+            JitMode::Auto,
+            false,
+        )
+    }
+
     #[test]
     fn trivial_identity_proc_stays_interpreted() {
         let bc = compile_proc_body(&["x"], "return $x");
         let feat = FnFeatures::analyze(&bc, Some("id"), &[], true, None);
-        let oracle = CostOracle::default();
-        let est = oracle.evaluate(
-            &feat,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::Auto,
-            false,
-        );
+        let est = eval(&feat, true);
         assert_eq!(
             est.recommended_tier,
             ExecTier::Interpret,
@@ -697,14 +623,7 @@ mod tests {
     fn host_heavy_non_loop_proc_stays_interpreted() {
         let bc = compile_proc_body(&["s"], "string length [string trim $s]");
         let feat = FnFeatures::analyze(&bc, Some("slen"), &[], true, None);
-        let oracle = CostOracle::default();
-        let est = oracle.evaluate(
-            &feat,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::Auto,
-            false,
-        );
+        let est = eval(&feat, true);
         assert_eq!(
             est.recommended_tier,
             ExecTier::Interpret,
@@ -750,14 +669,7 @@ mod tests {
             "expected self_recursive detection: {feat:?}"
         );
         assert!(feat.intra_module_calls >= 2);
-        let oracle = CostOracle::default();
-        let est = oracle.evaluate(
-            &feat,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::Auto,
-            false,
-        );
+        let est = eval(&feat, true);
         assert_eq!(est.recommended_tier, ExecTier::CallWasm, "{est:?}");
     }
 
@@ -800,21 +712,8 @@ mod tests {
         assert_eq!(standalone.intra_module_calls, 0);
         assert_eq!(bundled.intra_module_calls, 2);
 
-        let oracle = CostOracle::default();
-        let est_single = oracle.evaluate(
-            &standalone,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::Auto,
-            false,
-        );
-        let est_mod = oracle.evaluate(
-            &bundled,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::Auto,
-            false,
-        );
+        let est_single = eval(&standalone, true);
+        let est_mod = eval(&bundled, true);
         assert!(
             est_mod.wasm_cost < est_single.wasm_cost,
             "module bundling must lower wasm_cost via direct calls: mod={} vs single={}",
@@ -828,20 +727,9 @@ mod tests {
         let bc = compile_proc_body(&["x"], "return $x");
         let feat = FnFeatures::analyze(&bc, Some("id"), &[], true, None);
         let oracle = CostOracle::default();
-        let fi = oracle.evaluate(
-            &feat,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::ForceInterpret,
-            false,
-        );
-        let fw = oracle.evaluate(
-            &feat,
-            &RuntimeProfile::default(),
-            true,
-            JitMode::ForceWasm,
-            false,
-        );
+        let prof = RuntimeProfile::default();
+        let fi = oracle.evaluate(&feat, &prof, true, JitMode::ForceInterpret, false);
+        let fw = oracle.evaluate(&feat, &prof, true, JitMode::ForceWasm, false);
         assert_eq!(fi.recommended_tier, ExecTier::Interpret);
         assert_eq!(fw.recommended_tier, ExecTier::CallWasm);
     }

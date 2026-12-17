@@ -55,6 +55,16 @@ use rtcl_vm::interp::commands::dynmod::DynAbi;
 use wasm_bindgen::prelude::*;
 
 #[cfg(not(target_os = "wasi"))]
+fn forbid_reentry(what: &str) -> Result<(), JsValue> {
+    if rtcl_vm::interp::jit_call_in_flight() {
+        return Err(JsValue::from_str(&format!(
+            "reentrant {what} during JIT call is not supported"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
 pub fn rtcl_abi_version() -> u32 {
     RTCL_ABI_VERSION
@@ -133,22 +143,17 @@ mod rtcl_handle {
             // stdlib.tcl）。宿主仍可经 interp() 显式 load_*（自行权衡面）。
             #[cfg(feature = "std-track")]
             {
-                handle
-                    .interp
-                    .load_ui()
-                    .map_err(|e| JsValue::from_str(&format!("ui.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_http()
-                    .map_err(|e| JsValue::from_str(&format!("http.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_log()
-                    .map_err(|e| JsValue::from_str(&format!("log.tcl failed to load: {e}")))?;
-                handle
-                    .interp
-                    .load_rules()
-                    .map_err(|e| JsValue::from_str(&format!("rules.tcl failed to load: {e}")))?;
+                macro_rules! load_layer {
+                    ($method:ident, $file:literal) => {
+                        handle.interp.$method().map_err(|e| {
+                            JsValue::from_str(&format!(concat!($file, " failed to load: {}"), e))
+                        })?;
+                    };
+                }
+                load_layer!(load_ui, "ui.tcl");
+                load_layer!(load_http, "http.tcl");
+                load_layer!(load_log, "log.tcl");
+                load_layer!(load_rules, "rules.tcl");
             }
             Ok(handle)
         }
@@ -161,11 +166,7 @@ mod rtcl_handle {
         pub fn exec(&mut self, code: &str) -> Result<JsValue, JsValue> {
             // ⑧ 重入哨兵：JIT wasm 调用进行中（JS 命令回调里再调 exec），
             // 外层 wasm 帧仍持有解释器——明确拒绝而非未定义行为。
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant execution during JIT call is not supported",
-                ));
-            }
+            forbid_reentry("execution")?;
             self.interp
                 .eval(code)
                 .map(|v| js_string::value_to_js(&v))
@@ -178,11 +179,7 @@ mod rtcl_handle {
             name: &str,
             callback: js_sys::Function,
         ) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant registration during JIT call is not supported",
-                ));
-            }
+            forbid_reentry("registration")?;
             if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
                 return Err(JsValue::from_str(
                     "register_command: the name cannot contain braces or backslashes",
@@ -209,11 +206,7 @@ mod rtcl_handle {
             name: &str,
             exports: js_sys::Object,
         ) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant registration during JIT call is not supported",
-                ));
-            }
+            forbid_reentry("registration")?;
             let mut commands: Vec<(String, Vec<String>)> = Vec::new();
             let keys = js_sys::Object::keys(&exports);
             for i in 0..keys.length() {
@@ -283,11 +276,7 @@ mod rtcl_handle {
 
         /// Remove a JS-registered command.
         pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant unregistration during JIT call is not supported",
-                ));
-            }
+            forbid_reentry("unregistration")?;
             Ok(js_command::unregister_js_command(
                 &mut self.interp,
                 self.id,
@@ -358,11 +347,7 @@ mod rtcl_handle {
         /// 不静默——收集后以 `Err` 抛给 JS，供 shell 呈现（对应
         /// docs/UI-DSL.md 的 bgerror 回路）。
         pub fn dispatch_event(&mut self, script: &str) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant dispatch during JIT call is not supported",
-                ));
-            }
+            forbid_reentry("dispatch")?;
             self.interp.post_event(script);
             let errors = self.interp.pump_events();
             if errors.is_empty() {

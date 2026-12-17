@@ -19,222 +19,100 @@
 //! catch_unwind 复用 Interp 的面更干净，正常路径逐字节不变。
 
 use super::Interp;
+use crate::types::{mut_methods, plain_fns, ref_methods};
 use std::ops::{Deref, DerefMut};
 
-/// eval 单元语境守卫：`lexical_body`（含 `next_eval_lexical` 武装位
-/// 消费）、`in_locals_unit`、`in_file_script`（含 `file_script_armed`
-/// 消费）三对——原 `eval_impl_cl` 入口快照 + 五臂助手逐出口恢复
-/// （6 处恢复点）收敛为单点 Drop。
-pub(crate) struct UnitCtxGuard<'a> {
+pub(crate) trait GuardKind {
+    type Saved;
+    fn arm(interp: &mut Interp) -> Self::Saved;
+    fn restore(interp: &mut Interp, saved: &mut Self::Saved);
+}
+
+pub(crate) struct CtxGuard<'a, K: GuardKind> {
     interp: &'a mut Interp,
-    saved_lexical: bool,
-    saved_inl: bool,
-    saved_file_ctx: bool,
+    saved: K::Saved,
 }
 
-impl<'a> UnitCtxGuard<'a> {
-    /// 原 `eval_impl_cl` 入口三对快照/消费，逐字保持。
+impl<'a, K: GuardKind> CtxGuard<'a, K> {
     pub(crate) fn arm(interp: &'a mut Interp) -> Self {
-        let saved_lexical = interp.lexical_body;
-        interp.lexical_body = std::mem::take(&mut interp.next_eval_lexical);
-        let saved_file_ctx = interp.in_file_script;
-        let was_file_armed = std::mem::take(&mut interp.file_script_armed);
-        interp.in_file_script = was_file_armed;
-        let saved_inl = interp.in_locals_unit;
-        interp.in_locals_unit = false;
-        Self {
-            interp,
-            saved_lexical,
-            saved_inl,
-            saved_file_ctx,
-        }
-    }
-}
-
-impl Deref for UnitCtxGuard<'_> {
-    type Target = Interp;
-    #[inline]
-    fn deref(&self) -> &Interp {
-        self.interp
-    }
-}
-
-impl DerefMut for UnitCtxGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Interp {
-        self.interp
-    }
-}
-
-impl Drop for UnitCtxGuard<'_> {
-    fn drop(&mut self) {
-        let i = &mut *self.interp;
-        i.lexical_body = self.saved_lexical;
-        i.in_locals_unit = self.saved_inl;
-        i.in_file_script = self.saved_file_ctx;
-    }
-}
-
-/// catch 词法体语境守卫：`in_file_script` → false（编译语境无文件级
-/// 逐命令帧）+ `eval_depth` +1——原 `eval_lexical_unit_cl` 入口对 +
-/// 两出口恢复收敛为单点 Drop。
-pub(crate) struct CatchBodyGuard<'a> {
-    interp: &'a mut Interp,
-    saved_file_ctx: bool,
-}
-
-impl<'a> CatchBodyGuard<'a> {
-    pub(crate) fn arm(interp: &'a mut Interp) -> Self {
-        let saved_file_ctx = interp.in_file_script;
-        interp.in_file_script = false;
-        interp.eval_depth += 1;
-        Self {
-            interp,
-            saved_file_ctx,
-        }
-    }
-}
-
-impl Deref for CatchBodyGuard<'_> {
-    type Target = Interp;
-    #[inline]
-    fn deref(&self) -> &Interp {
-        self.interp
-    }
-}
-
-impl DerefMut for CatchBodyGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Interp {
-        self.interp
-    }
-}
-
-impl Drop for CatchBodyGuard<'_> {
-    fn drop(&mut self) {
-        let i = &mut *self.interp;
-        i.in_file_script = self.saved_file_ctx;
-        i.eval_depth -= 1;
-    }
-}
-
-/// proc 体语境守卫：`line_offset` → 0（体首行即 line 1）、
-/// `in_file_script` → false（编译语境）、`ens_rewrite` take（tclsh
-/// TclClearRootEnsemble 律）——原 `call_proc` 体执行块的三对快照/
-/// 恢复收敛为块级单点 Drop。
-pub(crate) struct ProcBodyGuard<'a> {
-    interp: &'a mut Interp,
-    saved_body_offset: usize,
-    saved_file_ctx: bool,
-    saved_ens_rewrite: Option<crate::error::EnsRewrite>,
-}
-
-impl<'a> ProcBodyGuard<'a> {
-    pub(crate) fn arm(interp: &'a mut Interp) -> Self {
-        let saved_body_offset = interp.line_offset;
-        interp.line_offset = 0;
-        let saved_file_ctx = interp.in_file_script;
-        interp.in_file_script = false;
-        let saved_ens_rewrite = interp.ens_rewrite.take();
-        Self {
-            interp,
-            saved_body_offset,
-            saved_file_ctx,
-            saved_ens_rewrite,
-        }
-    }
-}
-
-impl Deref for ProcBodyGuard<'_> {
-    type Target = Interp;
-    #[inline]
-    fn deref(&self) -> &Interp {
-        self.interp
-    }
-}
-
-impl DerefMut for ProcBodyGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Interp {
-        self.interp
-    }
-}
-
-impl Drop for ProcBodyGuard<'_> {
-    fn drop(&mut self) {
-        let i = &mut *self.interp;
-        i.ens_rewrite = self.saved_ens_rewrite.take();
-        i.line_offset = self.saved_body_offset;
-        i.in_file_script = self.saved_file_ctx;
-    }
-}
-
-/// 根 ensemble 改写语境守卫：`ens_rewrite` take/restore 单对（原
-/// introspect/oo-dispatch/oo-lifecycle/registry 各手工对）。
-pub(crate) struct EnsRewriteGuard<'a> {
-    interp: &'a mut Interp,
-    saved: Option<crate::error::EnsRewrite>,
-}
-
-impl<'a> EnsRewriteGuard<'a> {
-    pub(crate) fn arm(interp: &'a mut Interp) -> Self {
-        let saved = interp.ens_rewrite.take();
+        let saved = K::arm(interp);
         Self { interp, saved }
     }
 }
 
-impl Deref for EnsRewriteGuard<'_> {
+impl<K: GuardKind> Deref for CtxGuard<'_, K> {
     type Target = Interp;
-    #[inline]
-    fn deref(&self) -> &Interp {
-        self.interp
+    ref_methods! {
+        #[inline]
+        fn deref(s) -> &Interp { s.interp }
     }
 }
 
-impl DerefMut for EnsRewriteGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Interp {
-        self.interp
+impl<K: GuardKind> DerefMut for CtxGuard<'_, K> {
+    mut_methods! {
+        #[inline]
+        fn deref_mut(s) -> &mut Interp { &mut *s.interp }
     }
 }
 
-impl Drop for EnsRewriteGuard<'_> {
-    fn drop(&mut self) {
-        self.interp.ens_rewrite = self.saved.take();
+impl<K: GuardKind> Drop for CtxGuard<'_, K> {
+    mut_methods! {
+        fn drop(s) -> () { K::restore(&mut *s.interp, &mut s.saved); }
     }
 }
 
-/// ns_split 转发头语境守卫：`ns_split_head` take/restore 单对（wrong
-/// args 拆分形构造窗）。
-pub(crate) struct NsSplitHeadGuard<'a> {
-    interp: &'a mut Interp,
-    saved: Option<String>,
-}
-
-impl<'a> NsSplitHeadGuard<'a> {
-    pub(crate) fn arm(interp: &'a mut Interp) -> Self {
-        let saved = interp.ns_split_head.take();
-        Self { interp, saved }
+pub(crate) struct UnitCtx;
+pub(crate) struct UnitSaved(bool, bool, bool);
+impl GuardKind for UnitCtx {
+    type Saved = UnitSaved;
+    plain_fns! {
+        fn arm(i: &mut Interp) -> UnitSaved { let saved = UnitSaved(i.lexical_body, i.in_locals_unit, i.in_file_script); i.lexical_body = std::mem::take(&mut i.next_eval_lexical); i.in_file_script = std::mem::take(&mut i.file_script_armed); i.in_locals_unit = false; saved }
+        fn restore(i: &mut Interp, s: &mut UnitSaved) -> () { i.lexical_body = s.0; i.in_locals_unit = s.1; i.in_file_script = s.2; }
     }
 }
 
-impl Deref for NsSplitHeadGuard<'_> {
-    type Target = Interp;
-    #[inline]
-    fn deref(&self) -> &Interp {
-        self.interp
+pub(crate) struct CatchBody;
+pub(crate) struct CatchSaved(bool);
+impl GuardKind for CatchBody {
+    type Saved = CatchSaved;
+    plain_fns! {
+        fn arm(i: &mut Interp) -> CatchSaved { let saved = CatchSaved(i.in_file_script); i.in_file_script = false; i.eval_depth += 1; saved }
+        fn restore(i: &mut Interp, s: &mut CatchSaved) -> () { i.in_file_script = s.0; i.eval_depth -= 1; }
     }
 }
 
-impl DerefMut for NsSplitHeadGuard<'_> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Interp {
-        self.interp
+pub(crate) struct ProcBody;
+pub(crate) struct ProcSaved(usize, bool, Option<crate::error::EnsRewrite>);
+impl GuardKind for ProcBody {
+    type Saved = ProcSaved;
+    plain_fns! {
+        fn arm(i: &mut Interp) -> ProcSaved { let saved = ProcSaved(i.line_offset, i.in_file_script, i.ens_rewrite.take()); i.line_offset = 0; i.in_file_script = false; saved }
+        fn restore(i: &mut Interp, s: &mut ProcSaved) -> () { i.ens_rewrite = s.2.take(); i.line_offset = s.0; i.in_file_script = s.1; }
     }
 }
 
-impl Drop for NsSplitHeadGuard<'_> {
-    fn drop(&mut self) {
-        self.interp.ns_split_head = self.saved.take();
+pub(crate) struct EnsRewrite;
+pub(crate) struct EnsSaved(Option<crate::error::EnsRewrite>);
+impl GuardKind for EnsRewrite {
+    type Saved = EnsSaved;
+    plain_fns! {
+        fn arm(i: &mut Interp) -> EnsSaved { EnsSaved(i.ens_rewrite.take()) }
+        fn restore(i: &mut Interp, s: &mut EnsSaved) -> () { i.ens_rewrite = s.0.take(); }
     }
 }
+
+pub(crate) struct NsSplitHead;
+pub(crate) struct NsSaved(Option<String>);
+impl GuardKind for NsSplitHead {
+    type Saved = NsSaved;
+    plain_fns! {
+        fn arm(i: &mut Interp) -> NsSaved { NsSaved(i.ns_split_head.take()) }
+        fn restore(i: &mut Interp, s: &mut NsSaved) -> () { i.ns_split_head = s.0.take(); }
+    }
+}
+
+pub(crate) type UnitCtxGuard<'a> = CtxGuard<'a, UnitCtx>;
+pub(crate) type CatchBodyGuard<'a> = CtxGuard<'a, CatchBody>;
+pub(crate) type ProcBodyGuard<'a> = CtxGuard<'a, ProcBody>;
+pub(crate) type EnsRewriteGuard<'a> = CtxGuard<'a, EnsRewrite>;
+pub(crate) type NsSplitHeadGuard<'a> = CtxGuard<'a, NsSplitHead>;

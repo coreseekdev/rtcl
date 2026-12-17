@@ -1,0 +1,30 @@
+run	ttk::treeview .tv -columns {size owner} -height 4; .tv heading #0 -text Folder; .tv heading size -text Size; .tv insert {} end -id root -text Project -open 1 -values {0 me}; .tv insert root end -id src -text src -values {3 me}; .tv insert root end -text README -values {1 me}
+eq	winfo class .tv	Treeview
+eq	.tv children {}	root
+eq	.tv children root	src I001
+eq	.tv item src -text	src
+eq	.tv item src -values	3 me
+eq	.tv parent src	root
+eq	.tv index src	0
+eq	.tv heading #0	Folder
+eq	.tv column #0 -width	200
+eq	.tv column size -anchor	w
+eq	.tv column #0 -stretch	1
+run	.tv column size -width 80
+eq	.tv column size -width	80
+eq	catch {.tv column nope}	1
+run	.tv tag configure hot -foreground red -background yellow
+eq	.tv tag names	hot
+eq	.tv tag cget hot -foreground	red
+run	.tv item src -tags {hot}
+eq	.tv item src -tags	hot
+eq	.tv tag has hot src	1
+eq	.tv tag has hot root	0
+run	.tv selection set src
+eq	.tv selection	src
+eq	.tv focus	src
+run	.tv delete src
+eq	winfo exists .tv	1
+eq	.tv children root	I001
+run	.tv tag delete hot
+eq	.tv tag names	

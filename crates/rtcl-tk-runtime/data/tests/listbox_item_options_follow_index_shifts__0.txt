@@ -1,0 +1,3 @@
+run	listbox .l -height 4; .l insert end one two three; .l selection set 1
+run	.l itemconfigure 1 -foreground red -background yellow
+eq	.l itemcget 1 -foreground	red

@@ -1,0 +1,9 @@
+-blocking
+-buffering
+-buffersize
+-encoding
+-eofchar
+-profile
+-translation
+-keepalive
+-nodelay

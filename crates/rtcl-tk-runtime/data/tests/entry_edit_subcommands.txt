@@ -1,0 +1,7 @@
+run	entry .e; set ::v abc; .e configure -textvariable ::v
+eq	.e get	abc
+run	.e insert end def
+eq	.e get	abcdef
+run	.e delete 0 3
+eq	.e get	def
+eq	.e index end	3

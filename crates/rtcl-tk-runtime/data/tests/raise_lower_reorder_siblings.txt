@@ -1,0 +1,6 @@
+run	frame .f; label .f.a -text A; label .f.b -text B
+eq	winfo children .f	.f.a .f.b
+run	raise .f.a
+eq	winfo children .f	.f.b .f.a
+run	lower .f.a
+eq	winfo children .f	.f.a .f.b

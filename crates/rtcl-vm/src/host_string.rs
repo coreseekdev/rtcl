@@ -112,9 +112,7 @@ pub fn register_host_string_backing(backing: Rc<dyn HostStringBacking>) {
 
 /// 是否已注册背板（开关探测：rtcl-wasm 的收益断言用）。
 pub fn host_string_backing_registered() -> bool {
-    BACKING
-        .try_with(|slot| slot.borrow().is_some())
-        .unwrap_or(false)
+    with_backing(|_| ()).is_some()
 }
 
 /// 以已注册背板运行 `f`；未注册（或线程 teardown 中）返回 `None`。
@@ -174,6 +172,7 @@ mod tests {
 
     /// 可观测 fake 池：语义 = 简化版 JsStringBacking（String 代替
     /// JsString；release 归零回收槽位进空闲栈）。
+    #[derive(Default)]
     struct FakePool {
         slots: std::cell::RefCell<Vec<Option<String>>>,
         rc: std::cell::RefCell<Vec<u32>>,
@@ -183,16 +182,29 @@ mod tests {
         concats: Cell<usize>,
     }
 
+    macro_rules! fake_case {
+        ($name:ident, |$pool:ident| $body:block) => {
+            #[test]
+            fn $name() {
+                let (_g, $pool) = with_fake();
+                $body
+            }
+        };
+    }
+
     impl FakePool {
         fn new() -> Rc<Self> {
-            Rc::new(FakePool {
-                slots: std::cell::RefCell::new(Vec::new()),
-                rc: std::cell::RefCell::new(Vec::new()),
-                free: std::cell::RefCell::new(Vec::new()),
-                transcodes: Cell::new(0),
-                inserts: Cell::new(0),
-                concats: Cell::new(0),
-            })
+            Rc::new(FakePool::default())
+        }
+        fn counts(&self) -> (usize, usize, usize) {
+            (
+                self.transcodes.get(),
+                self.inserts.get(),
+                self.concats.get(),
+            )
+        }
+        fn put(&self, s: &str) -> u32 {
+            self.insert_raw(s.to_string())
         }
         fn insert_raw(&self, s: String) -> u32 {
             self.inserts.set(self.inserts.get() + 1);
@@ -231,11 +243,13 @@ mod tests {
         }
         fn concat(&self, a: u32, b: u32) -> u32 {
             self.concats.set(self.concats.get() + 1);
+            let slots = self.slots.borrow();
             let s = format!(
                 "{}{}",
-                self.slots.borrow()[a as usize].as_ref().unwrap(),
-                self.slots.borrow()[b as usize].as_ref().unwrap()
+                slots[a as usize].as_ref().unwrap(),
+                slots[b as usize].as_ref().unwrap()
             );
+            drop(slots);
             self.insert_raw(s)
         }
         fn insert(&self, bytes: &[u8]) -> u32 {
@@ -268,233 +282,178 @@ mod tests {
         (guard, pool)
     }
 
+    fn val(pool: &FakePool, s: &str) -> Value {
+        Value::from_host_str(pool.put(s))
+    }
+
+    fn interp(vars: &[(&str, &Value)]) -> crate::interp::Interp {
+        let mut i = crate::interp::Interp::new();
+        for (name, v) in vars {
+            i.set_var(name, (*v).clone()).unwrap();
+        }
+        i
+    }
+
+    fn eval_int(i: &mut crate::interp::Interp, script: &str) -> Option<i64> {
+        i.eval(script).unwrap().as_int()
+    }
+
     #[test]
     fn no_backing_registered_by_default() {
-        // 每个测试线程的注册表初始为空（非 JS 宿主 = 运行期零构造）。
         assert!(!host_string_backing_registered());
-        // 原生值/立即数在无背板下没有宿主句柄。
         assert_eq!(Value::from_str("abc").host_str_handle(), None);
         assert_eq!(Value::from_int(7).host_str_handle(), None);
-        // 未注册时 to_host_str 也是 None（Tcl→JS 穿越关闭）。
         assert_eq!(Value::from_str("abc").to_host_str(), None);
     }
 
-    #[test]
-    fn js_only_materializes_once_choke_point() {
-        let (_g, pool) = with_fake();
-        let idx = pool.insert_raw("hello".to_string());
+    fake_case!(js_only_materializes_once_choke_point, |pool| {
+        let idx = pool.put("hello");
         let v = Value::from_host_str(idx);
-        // JsOnly：句柄可见，字节未物化。
         assert_eq!(v.host_str_handle(), Some(idx));
         assert_eq!(pool.transcodes.get(), 0);
         assert_eq!(v.as_str(), "hello");
-        assert_eq!(pool.transcodes.get(), 1); // JsOnly → Dual，恰好一次
+        assert_eq!(pool.transcodes.get(), 1);
         assert_eq!(v.as_str(), "hello");
-        assert_eq!(pool.transcodes.get(), 1); // Dual：字节缓存，零重复物化
-                                              // 白名单操作仍可用（Dual 态 equal 与字节缓存无关）。
+        assert_eq!(pool.transcodes.get(), 1);
         assert_eq!(v.as_str().len(), 5);
-    }
+    });
 
-    #[test]
-    fn is_empty_js_only_without_materialization() {
-        let (_g, pool) = with_fake();
-        let empty_idx = pool.insert_raw(String::new());
-        let v = Value::from_host_str(empty_idx);
+    fake_case!(is_empty_js_only_without_materialization, |pool| {
+        let v = Value::from_host_str(pool.put(""));
         assert!(v.is_empty());
-        assert_eq!(pool.transcodes.get(), 0); // 免物化问池
-        let idx = pool.insert_raw("x".to_string());
-        assert!(!Value::from_host_str(idx).is_empty());
-    }
+        assert_eq!(pool.transcodes.get(), 0);
+        assert!(!val(&pool, "x").is_empty());
+    });
 
-    #[test]
-    fn whitelist_eq_and_expr_eq_no_materialization() {
-        let (_g, pool) = with_fake();
-        let a = pool.insert_raw("abc".to_string());
-        let b = pool.insert_raw("abc".to_string());
-        let d = pool.insert_raw("xyz".to_string());
-        assert_ne!(a, b); // 独立槽位（内容相等≠同槽）
-        let va = Value::from_host_str(a);
-        let vb = Value::from_host_str(b);
-        let vd = Value::from_host_str(d);
+    fake_case!(whitelist_eq_and_expr_eq_no_materialization, |pool| {
+        let (a, b, d) = (pool.put("abc"), pool.put("abc"), pool.put("xyz"));
+        assert_ne!(a, b);
+        let (va, vb, vd) = (
+            Value::from_host_str(a),
+            Value::from_host_str(b),
+            Value::from_host_str(d),
+        );
         assert!(crate::types::expr_ops::op_str_eq(&va, &vb).as_int() == Some(1));
         assert!(crate::types::expr_ops::op_str_eq(&va, &vd).as_int() == Some(0));
         assert!(crate::types::expr_ops::op_str_ne(&va, &vd).as_int() == Some(1));
-        assert_eq!(pool.transcodes.get(), 0); // 白名单全程零物化
-
-        // 命令面：string equal 裸形同走免物化路径。
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("h1", va.clone()).unwrap();
-        interp.set_var("h2", vb.clone()).unwrap();
-        interp.set_var("h3", vd.clone()).unwrap();
-        assert_eq!(
-            interp.eval("string equal $h1 $h2").unwrap().as_int(),
-            Some(1)
-        );
-        assert_eq!(
-            interp.eval("string equal $h1 $h3").unwrap().as_int(),
-            Some(0)
-        );
-        assert_eq!(interp.eval("expr {$h1 eq $h3}").unwrap().as_int(), Some(0));
         assert_eq!(pool.transcodes.get(), 0);
-    }
+        let mut i = interp(&[("h1", &va), ("h2", &vb), ("h3", &vd)]);
+        assert_eq!(eval_int(&mut i, "string equal $h1 $h2"), Some(1));
+        assert_eq!(eval_int(&mut i, "string equal $h1 $h3"), Some(0));
+        assert_eq!(eval_int(&mut i, "expr {$h1 eq $h3}"), Some(0));
+        assert_eq!(pool.transcodes.get(), 0);
+    });
 
-    #[test]
-    fn mixed_eq_falls_back_to_materialization() {
-        let (_g, pool) = with_fake();
-        let a = pool.insert_raw("abc".to_string());
-        let va = Value::from_host_str(a);
+    fake_case!(mixed_eq_falls_back_to_materialization, |pool| {
+        let va = val(&pool, "abc");
         let native = Value::from_str("abc");
         assert!(crate::types::expr_ops::op_str_eq(&va, &native).as_int() == Some(1));
-        // 单侧物化（choke point 兜底——语义与免物化一致）。
         assert_eq!(pool.transcodes.get(), 1);
-    }
+    });
 
-    #[test]
-    fn string_cat_folds_on_host_side() {
-        let (_g, pool) = with_fake();
-        let a = pool.insert_raw("ab".to_string());
-        let b = pool.insert_raw("cd".to_string());
-        let c = pool.insert_raw("ef".to_string());
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("a", Value::from_host_str(a)).unwrap();
-        interp.set_var("b", Value::from_host_str(b)).unwrap();
-        interp.set_var("c", Value::from_host_str(c)).unwrap();
-        let out = interp.eval("string cat $a $b $c").unwrap();
-        // 计数断言放在内容验证之前——验证用的 as_str 本身会物化结果。
-        assert_eq!(pool.transcodes.get(), 0); // 全程免物化
-        assert_eq!(pool.concats.get(), 2);
-        // 中间槽已释放（折叠：a⊕b 产出 m1，m1⊕c 产出结果并释放 m1）。
-        // 三个原始槽 + m1 + 结果 = 5 次 insert_raw。
-        assert_eq!(pool.inserts.get(), 5);
-        assert_eq!(out.host_str_handle().is_some(), true); // 结果仍是宿主形态
+    fake_case!(string_cat_folds_on_host_side, |pool| {
+        let (a, b, c) = (pool.put("ab"), pool.put("cd"), pool.put("ef"));
+        let mut i = interp(&[
+            ("a", &Value::from_host_str(a)),
+            ("b", &Value::from_host_str(b)),
+            ("c", &Value::from_host_str(c)),
+        ]);
+        let out = i.eval("string cat $a $b $c").unwrap();
+        assert_eq!(pool.counts(), (0, 5, 2));
+        assert_eq!(out.host_str_handle().is_some(), true);
         assert_eq!(out.as_str(), "abcdef");
-    }
+    });
 
-    #[test]
-    fn string_cat_single_host_arg_shares_value() {
-        let (_g, pool) = with_fake();
-        let a = pool.insert_raw("ab".to_string());
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("a", Value::from_host_str(a)).unwrap();
-        let out = interp.eval("string cat $a").unwrap();
-        assert_eq!(pool.transcodes.get(), 0);
-        assert_eq!(pool.concats.get(), 0);
-        assert_eq!(pool.rc_of(a), 1); // 共享克隆 = 同一堆箱（Value 引用计数），池引用不变
-        assert_eq!(out.as_str(), "ab"); // 内容验证（物化此刻才发生）
-    }
+    fake_case!(string_cat_single_host_arg_shares_value, |pool| {
+        let a = pool.put("ab");
+        let v = Value::from_host_str(a);
+        let mut i = interp(&[("a", &v)]);
+        let out = i.eval("string cat $a").unwrap();
+        assert_eq!(pool.counts(), (0, 1, 0));
+        assert_eq!(pool.rc_of(a), 1);
+        assert_eq!(out.as_str(), "ab");
+    });
 
-    #[test]
-    fn forced_materialization_via_string_length() {
-        let (_g, pool) = with_fake();
-        let idx = pool.insert_raw("héllo".to_string()); // 6 字节 UTF-8
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("h", Value::from_host_str(idx)).unwrap();
-        // string length 刻意留在强制物化侧（三方语义分歧未裁决，§6）。
-        assert_eq!(interp.eval("string length $h").unwrap().as_int(), Some(5));
+    fake_case!(forced_materialization_via_string_length, |pool| {
+        let v = val(&pool, "héllo");
+        let mut i = interp(&[("h", &v)]);
+        assert_eq!(eval_int(&mut i, "string length $h"), Some(5));
         assert_eq!(pool.transcodes.get(), 1);
-        // 二次访问吃 Dual 字节缓存。
-        let _ = interp.eval("string length $h");
+        let _ = i.eval("string length $h");
         assert_eq!(pool.transcodes.get(), 1);
-    }
+    });
 
-    #[test]
-    fn list_parse_materializes() {
-        let (_g, pool) = with_fake();
-        let idx = pool.insert_raw("a b c".to_string());
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("h", Value::from_host_str(idx)).unwrap();
-        // 强制物化清单：list parse（lindex）必须走字节。
-        assert_eq!(interp.eval("lindex $h 1").unwrap().as_str(), "b");
+    fake_case!(list_parse_materializes, |pool| {
+        let v = val(&pool, "a b c");
+        let mut i = interp(&[("h", &v)]);
+        assert_eq!(i.eval("lindex $h 1").unwrap().as_str(), "b");
         assert_eq!(pool.transcodes.get(), 1);
-    }
+    });
 
-    #[test]
-    fn to_host_str_reverse_crossing_creates_dual_and_reuses() {
-        let (_g, pool) = with_fake();
-        let mut v = Value::from_str("native");
-        // 首次穿越：insert 入池 + rep 指向槽位（Dual：字节保留）。
-        let idx = v.to_host_str().expect("backing registered");
-        assert_eq!(pool.inserts.get(), 1);
-        assert_eq!(v.host_str_handle(), Some(idx));
-        assert_eq!(v.as_str(), "native"); // Dual 字节缓存，无二次物化
-                                          // 二次穿越零成本：同句柄、零新 insert。
-        assert_eq!(v.to_host_str(), Some(idx));
-        assert_eq!(pool.inserts.get(), 1);
-        // imm 值穿越：as_str 渲染后入池。
-        let mut n = Value::from_int(42);
-        let nidx = n.to_host_str().unwrap();
-        assert_eq!(n.as_str(), "42");
-        assert_eq!(pool.slots.borrow()[nidx as usize].as_deref(), Some("42"));
-    }
+    fake_case!(
+        to_host_str_reverse_crossing_creates_dual_and_reuses,
+        |pool| {
+            let mut v = Value::from_str("native");
+            let idx = v.to_host_str().expect("backing registered");
+            assert_eq!(pool.inserts.get(), 1);
+            assert_eq!(v.host_str_handle(), Some(idx));
+            assert_eq!(v.as_str(), "native");
+            assert_eq!(v.to_host_str(), Some(idx));
+            assert_eq!(pool.inserts.get(), 1);
+            let mut n = Value::from_int(42);
+            let nidx = n.to_host_str().unwrap();
+            assert_eq!(n.as_str(), "42");
+            assert_eq!(pool.slots.borrow()[nidx as usize].as_deref(), Some("42"));
+        }
+    );
 
-    #[test]
-    fn drop_releases_pool_ref_and_slot_is_reused() {
-        let (_g, pool) = with_fake();
+    fake_case!(drop_releases_pool_ref_and_slot_is_reused, |pool| {
         let idx;
         {
-            let v = Value::from_host_str(pool.insert_raw("tmp".to_string()));
+            let v = Value::from_host_str(pool.put("tmp"));
             idx = v.host_str_handle().unwrap();
             assert_eq!(pool.rc_of(idx), 1);
             drop(v);
         }
         assert_eq!(pool.rc_of(idx), 0);
-        assert!(!pool.live(idx)); // 归零回收
-                                  // 空闲栈复用同槽。
-        let idx2 = pool.insert_raw("next".to_string());
-        assert_eq!(idx2, idx);
-    }
+        assert!(!pool.live(idx));
+        assert_eq!(pool.put("next"), idx);
+    });
 
-    #[test]
-    fn cow_clone_acquires_and_each_side_releases_once() {
-        let (_g, pool) = with_fake();
-        let mut shared = Value::from_host_str(pool.insert_raw("s".to_string()));
+    fake_case!(cow_clone_acquires_and_each_side_releases_once, |pool| {
+        let mut shared = Value::from_host_str(pool.put("s"));
         let idx = shared.host_str_handle().unwrap();
-        let clone = shared.clone(); // Value 引用计数——不触碰池
+        let clone = shared.clone();
         assert_eq!(pool.rc_of(idx), 1);
-        // COW 变异（共享 → 深拷贝 acquire → rep 覆写 release 克隆侧）。
         shared.set_int_rep(5);
         assert_eq!(shared.as_str(), "5");
-        assert_eq!(pool.rc_of(idx), 1); // 克隆侧已释放，原值侧仍持有
-        assert_eq!(clone.as_str(), "s"); // 克隆保留宿主形态
+        assert_eq!(pool.rc_of(idx), 1);
+        assert_eq!(clone.as_str(), "s");
         assert_eq!(pool.rc_of(idx), 1);
         drop(clone);
         assert_eq!(pool.rc_of(idx), 0);
         assert!(!pool.live(idx));
-    }
+    });
 
-    #[test]
-    fn mutation_to_native_only_releases() {
-        let (_g, pool) = with_fake();
-        let mut v = Value::from_host_str(pool.insert_raw("7".to_string()));
+    fake_case!(mutation_to_native_only_releases, |pool| {
+        let mut v = Value::from_host_str(pool.put("7"));
         let idx = v.host_str_handle().unwrap();
-        v.set_int_rep(8); // ──mutation──→ NativeOnly
+        v.set_int_rep(8);
         assert_eq!(v.host_str_handle(), None);
         assert_eq!(v.as_str(), "8");
         assert_eq!(pool.rc_of(idx), 0);
         assert!(!pool.live(idx));
-    }
+    });
 
-    #[test]
-    fn string_compare_stays_materialized() {
-        // 白名单裁决记录：compare 不进白名单（UTF-16 码元序 ≠ rtcl 字节序，
-        // 见 host_string.rs 顶部表）——它必须物化。
-        let (_g, pool) = with_fake();
-        let a = pool.insert_raw("abc".to_string());
-        let b = pool.insert_raw("abd".to_string());
-        let mut interp = crate::interp::Interp::new();
-        interp.set_var("a", Value::from_host_str(a)).unwrap();
-        interp.set_var("b", Value::from_host_str(b)).unwrap();
-        assert_eq!(
-            interp.eval("string compare $a $b").unwrap().as_int(),
-            Some(-1)
-        );
-        assert!(pool.transcodes.get() >= 1); // 物化发生了
-    }
+    fake_case!(string_compare_stays_materialized, |pool| {
+        let (va, vb) = (val(&pool, "abc"), val(&pool, "abd"));
+        let mut i = interp(&[("a", &va), ("b", &vb)]);
+        assert_eq!(eval_int(&mut i, "string compare $a $b"), Some(-1));
+        assert!(pool.transcodes.get() >= 1);
+    });
 
     #[test]
     fn unregister_leaves_native_paths_untouched() {
-        // ScopedBacking 摘除后，新线程状态为 None——原生构建路径与注册前
-        // 逐字节一致（无背板 → HostStr 不可能出现）。
         let g_pool = with_fake();
         drop(g_pool);
         assert!(!host_string_backing_registered());

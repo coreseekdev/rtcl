@@ -1,0 +1,14 @@
+run	listbox .lb -height 3; foreach n {0 1 2 3 4 5 6 7 8 9} {.lb insert end $n}
+run	.lb see 8
+eq	lindex [.lb yview] 0	0.6
+run	.lb see 1
+eq	lindex [.lb yview] 0	0.1
+# A visible row does not scroll at all.
+run	.lb see 2
+eq	lindex [.lb yview] 0	0.1
+
+run	ttk::treeview .tw -height 2;              foreach n {a b c d e} {.tw insert {} end -id $n -text $n}
+run	.tw see d
+eq	lindex [.tw yview] 0	0.4
+run	.tw see a
+eq	lindex [.tw yview] 0	0.0

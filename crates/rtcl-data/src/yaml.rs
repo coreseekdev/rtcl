@@ -189,249 +189,133 @@ mod tests {
     fn interp() -> Interp {
         Interp::new()
     }
+    fn vals(a: &[&str]) -> Vec<Value> {
+        a.iter().map(|s| Value::from_str(s)).collect()
+    }
+    fn dec(i: &mut Interp, a: &[&str]) -> Value {
+        cmd_yaml_decode(i, &vals(a)).unwrap()
+    }
+    fn enc(i: &mut Interp, a: &[&str], v: Value) -> Value {
+        let mut av = vals(a);
+        av.push(v);
+        cmd_yaml_encode(i, &av).unwrap()
+    }
+    fn ens(i: &mut Interp, a: &[&str]) -> Value {
+        cmd_yaml(i, &vals(a)).unwrap()
+    }
+    fn ens_val(i: &mut Interp, a: &[&str], v: Value) -> Value {
+        let mut av = vals(a);
+        av.push(v);
+        cmd_yaml(i, &av).unwrap()
+    }
 
     #[test]
     fn decode_flat_dict_exact() {
         let mut i = interp();
-        let v = cmd_yaml_decode(
+        let v = dec(
             &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str("name: SAP\ncount: 3\nactive: true\n"),
-            ],
-        )
-        .unwrap();
-        // 平面 dict 的规范 Tcl 串 = "k v k v …"；bool→1（标量映射表约定）
+            &["yaml", "decode", "name: SAP\ncount: 3\nactive: true\n"],
+        );
         assert_eq!(v.as_str(), "name SAP count 3 active 1");
     }
 
     #[test]
     fn decode_null_option() {
         let mut i = interp();
-        let v = cmd_yaml_decode(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str("-null"),
-                Value::from_str(""),
-                Value::from_str("x: null\n"),
-            ],
-        )
-        .unwrap();
-        assert_eq!(v.as_str(), "x {}"); // 空串在 dict 值位以 {} 形式呈现
+        let v = dec(&mut i, &["yaml", "decode", "-null", "", "x: null\n"]);
+        assert_eq!(v.as_str(), "x {}");
     }
 
     #[test]
     fn encode_decode_roundtrip_nested() {
         let mut i = interp();
         let src = "a:\n  - 1\n  - two\nb: {c: d}\n";
-        let v = cmd_yaml_decode(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str(src),
-            ],
-        )
-        .unwrap();
-        let enc = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("encode"), v],
-        )
-        .unwrap();
-        let v2 = cmd_yaml_decode(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("decode"), enc],
-        )
-        .unwrap();
-        // 结构不变式：decode∘encode∘decode == decode（串形以 rtcl 规范形式为准）
-        let v1 = cmd_yaml_decode(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str(src),
-            ],
-        )
-        .unwrap();
-        let d1 = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("encode"), v1],
-        )
-        .unwrap();
-        let d2 = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("encode"), v2],
-        )
-        .unwrap();
+        let v = dec(&mut i, &["yaml", "decode", src]);
+        let enc_v = enc(&mut i, &["yaml", "encode"], v);
+        let v2 = dec(&mut i, &["yaml", "decode", enc_v.as_str()]);
+        // 结构不变式：decode∘encode∘decode == decode
+        let v1 = dec(&mut i, &["yaml", "decode", src]);
+        let d1 = enc(&mut i, &["yaml", "encode"], v1);
+        let d2 = enc(&mut i, &["yaml", "encode"], v2);
         assert_eq!(d1.as_str(), d2.as_str());
     }
 
     #[test]
     fn decode_bad_yaml_is_runtime_error() {
         let mut i = interp();
-        let r = cmd_yaml_decode(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str("a: [unclosed"),
-            ],
-        );
-        assert!(r.is_err());
+        assert!(cmd_yaml_decode(&mut i, &vals(&["yaml", "decode", "a: [unclosed"])).is_err());
     }
 
     #[test]
     fn ensemble_dispatch() {
         let mut i = interp();
-        let v = cmd_yaml(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str("k: v\n"),
-            ],
-        )
-        .unwrap();
+        let v = ens(&mut i, &["yaml", "decode", "k: v\n"]);
         assert_eq!(v.as_str(), "k v");
-        let e = cmd_yaml(
-            &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("encode"),
-                v.clone(),
-            ],
-        )
-        .unwrap();
+        let e = ens_val(&mut i, &["yaml", "encode"], v.clone());
         assert_eq!(e.as_str(), "k: v\n");
-        let again = cmd_yaml_decode(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("decode"), e],
-        )
-        .unwrap();
+        let again = dec(&mut i, &["yaml", "decode", e.as_str()]);
         assert_eq!(again.as_str(), v.as_str());
     }
 
     #[test]
     fn unknown_subcommand_is_error() {
         let mut i = interp();
-        let r = cmd_yaml(
-            &mut i,
-            &[Value::from_str("yaml"), Value::from_str("frobnicate")],
-        );
-        assert!(r.is_err());
+        assert!(cmd_yaml(&mut i, &vals(&["yaml", "frobnicate"])).is_err());
     }
-
-    // ── Task-4 评审遗留：直挂形态 / 顶层标量 / -null 非空替换 ──
 
     #[test]
     fn direct_mount_forms_skip_no_ensemble_word() {
-        // 直挂（宿主直接调 cmd_*，args[0] = 注册名）：start = 1 分支
         let mut i = interp();
-        let v = cmd_yaml_decode(
-            &mut i,
-            &[Value::from_str("yaml::decode"), Value::from_str("k: v\n")],
-        )
-        .unwrap();
+        let v = dec(&mut i, &["yaml::decode", "k: v\n"]);
         assert_eq!(v.as_str(), "k v");
-
-        let e = cmd_yaml_encode(&mut i, &[Value::from_str("yaml::encode"), v]).unwrap();
+        let e = enc(&mut i, &["yaml::encode"], v);
         assert_eq!(e.as_str(), "k: v\n");
-
-        // 直挂形态同样接受 -null 选项（start=1 之后照常解析）
-        let n = cmd_yaml_decode(
-            &mut i,
-            &[
-                Value::from_str("yaml::decode"),
-                Value::from_str("-null"),
-                Value::from_str("~"),
-                Value::from_str("k: null\n"),
-            ],
-        )
-        .unwrap();
+        let n = dec(&mut i, &["yaml::decode", "-null", "~", "k: null\n"]);
         assert_eq!(n.as_str(), "k ~");
     }
 
     #[test]
     fn encode_top_level_scalars() {
-        // 全部标量经 value_to_yaml 以字符串交给 serde_yaml；
-        // 平原串原样输出，会再解析为其他类型的串被单引号钉成字符串
         let mut i = interp();
-        let plain = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml::encode"), Value::from_str("hello")],
-        )
-        .unwrap();
+        let plain = enc(&mut i, &["yaml::encode"], Value::from_str("hello"));
         assert_eq!(plain.as_str(), "hello\n");
-
-        let numeric = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml::encode"), Value::from_str("3")],
-        )
-        .unwrap();
+        let numeric = enc(&mut i, &["yaml::encode"], Value::from_str("3"));
         assert_eq!(numeric.as_str(), "'3'\n", "钉死 serde_yaml 的实际引号行为");
     }
 
-    // ── Task-6.1 回归：直挂载荷恰为字面 "decode"/"encode" 时不得误判为 ensemble ──
-
     #[test]
     fn direct_mount_decode_payload_literal_decode() {
-        // 直挂形态 args[1] 已是载荷；载荷恰为字面 "decode"（合法 YAML 标量）
-        // 曾被 args[1] 哨兵误判成 ensemble 而报 wrong-args
         let mut i = interp();
-        let v = cmd_yaml_decode(
-            &mut i,
-            &[Value::from_str("yaml::decode"), Value::from_str("decode")],
-        )
-        .unwrap();
+        let v = dec(&mut i, &["yaml::decode", "decode"]);
         assert_eq!(v.as_str(), "decode");
     }
 
     #[test]
     fn direct_mount_encode_payload_literal_encode() {
         let mut i = interp();
-        let e = cmd_yaml_encode(
-            &mut i,
-            &[Value::from_str("yaml::encode"), Value::from_str("encode")],
-        )
-        .unwrap();
+        let e = enc(&mut i, &["yaml::encode"], Value::from_str("encode"));
         assert_eq!(e.as_str(), "encode\n");
     }
 
     #[test]
     fn decode_null_option_non_empty_replacement() {
         let mut i = interp();
-        let v = cmd_yaml_decode(
+        let v = dec(
             &mut i,
-            &[
-                Value::from_str("yaml"),
-                Value::from_str("decode"),
-                Value::from_str("-null"),
-                Value::from_str("NA"),
-                Value::from_str("a: null\nb: 1\n"),
-            ],
-        )
-        .unwrap();
+            &["yaml", "decode", "-null", "NA", "a: null\nb: 1\n"],
+        );
         assert_eq!(v.as_str(), "a NA b 1");
     }
-
-    // ── 评审回归：ensemble 更名后按新名调用，派发不得依赖注册名字面 ──
 
     #[test]
     fn ensemble_survives_rename() {
         let mut i = interp();
         crate::register::register(&mut i);
         i.eval("rename yaml y").unwrap();
-        // 更名后的 ensemble decode：位置派发，载荷自 args[2] 起
         let v = i.eval("y decode {k: v}").unwrap();
         assert_eq!(v.as_str(), "k v");
-        // 更名后的 ensemble encode：dict rep → mapping；标量按本命令约定
-        // 以字符串交给 serde_yaml，数字形的 "1" 须被单引号钉成字符串
         let e = i.eval("y encode [dict create a 1]").unwrap();
         assert_eq!(e.as_str(), "a: '1'\n");
-        // 直挂不受 ensemble 更名影响：yaml::decode 仍按直挂形态解析标量
         let d = i.eval("yaml::decode decode").unwrap();
         assert_eq!(d.as_str(), "decode");
     }

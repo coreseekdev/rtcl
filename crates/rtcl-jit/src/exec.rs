@@ -23,21 +23,17 @@
 // 本文件 Host 持 *mut Interp（M2 seam 的所有权交换）；unsafe 收敛于 irp()。
 #![allow(unsafe_code)]
 
-use crate::abi::{self, code, BinOp};
+use crate::abi::{self, code};
 use crate::emit;
-use crate::ir::FailInfo;
 use crate::pass::EmitConfig;
 use rtcl_core::value::Value;
 use rtcl_core::Error;
 use rtcl_core::Interp;
 use rtcl_parser::{ByteCode, Compiler, ScriptUnit};
-use rtcl_vm::VmContext;
 use std::rc::Rc;
 
 pub(crate) use crate::host::Host;
-pub(crate) use crate::host::{
-    arena_of, classify_control, FlowDecode, ForeachHost, Pending, STALE_MARK,
-};
+pub(crate) use crate::host::{arena_of, classify_control, FlowDecode, Pending, STALE_MARK};
 
 /// 顶层执行结果。
 pub enum Outcome {
@@ -70,74 +66,65 @@ pub struct JitRun {
     pub result: Option<Value>,
 }
 
+fn fallback_run() -> JitRun {
+    JitRun {
+        outcome: Outcome::Fallback,
+        driver_report: None,
+        eval_error: None,
+        result: None,
+    }
+}
+
+fn fallback(interp: Interp) -> (Interp, JitRun) {
+    (interp, fallback_run())
+}
+
 /// 顶层 fast 执行的结果 → JitRun（rc 语义 = finish() 同款）。
 pub(crate) fn map_fast_top_run(r: rtcl_core::Result<Value>) -> JitRun {
     match r {
-        Ok(v) => JitRun {
-            outcome: Outcome::Completed {
-                code: code::OK,
-                exit_code: None,
-            },
-            driver_report: None,
-            eval_error: None,
-            result: Some(v),
-        },
+        Ok(v) => completed(code::OK, None, Some(v), None),
         Err(e) => match &e {
             Error::ControlFlow {
                 kind: rtcl_vm::error::ControlFlow::Return,
                 value,
                 ..
-            } => JitRun {
-                outcome: Outcome::Completed {
-                    code: code::RETURN,
-                    exit_code: None,
-                },
-                driver_report: None,
-                eval_error: None,
-                result: value.clone(),
-            },
+            } => completed(code::RETURN, None, value.clone(), None),
             Error::ControlFlow {
                 kind: rtcl_vm::error::ControlFlow::Exit,
                 value,
                 ..
-            } => {
-                let exit_code = value.as_ref().and_then(|v| v.as_int()).map(|i| i as i32);
-                JitRun {
-                    outcome: Outcome::Completed {
-                        code: code::EXIT,
-                        exit_code,
-                    },
-                    driver_report: None,
-                    eval_error: None,
-                    result: None,
-                }
-            }
-            Error::ControlFlow { kind: k, .. } => {
-                let c = if matches!(k, rtcl_vm::error::ControlFlow::Break) {
+            } => completed(
+                code::EXIT,
+                value.as_ref().and_then(|v| v.as_int()).map(|i| i as i32),
+                None,
+                None,
+            ),
+            Error::ControlFlow { kind, .. } => completed(
+                if matches!(kind, rtcl_vm::error::ControlFlow::Break) {
                     code::BREAK
                 } else {
                     code::CONTINUE
-                };
-                JitRun {
-                    outcome: Outcome::Completed {
-                        code: c,
-                        exit_code: None,
-                    },
-                    driver_report: None,
-                    eval_error: Some(e),
-                    result: None,
-                }
-            }
-            _ => JitRun {
-                outcome: Outcome::Completed {
-                    code: code::ERROR,
-                    exit_code: None,
                 },
-                driver_report: None,
-                eval_error: Some(e),
-                result: None,
-            },
+                None,
+                None,
+                Some(e),
+            ),
+            _ => completed(code::ERROR, None, None, Some(e)),
         },
+    }
+}
+
+fn completed(
+    code: i32,
+    exit_code: Option<i32>,
+    result: Option<Value>,
+    eval_error: Option<Error>,
+) -> JitRun {
+    JitRun {
+        outcome: Outcome::Completed { code, exit_code },
+        driver_report: None,
+        eval_error,
+        result,
     }
 }
 
@@ -168,17 +155,7 @@ pub fn run_top_with(
 ) -> (Interp, JitRun) {
     let unit = match ScriptUnit::parse(script) {
         Ok(u) => u,
-        Err(_) => {
-            return (
-                interp,
-                JitRun {
-                    outcome: Outcome::Fallback,
-                    driver_report: None,
-                    eval_error: None,
-                    result: None,
-                },
-            )
-        }
+        Err(_) => return (interp, fallback_run()),
     };
     // 解释器原生超指令（rtcl-ir 的 fuse_pairs）先展开回规范窗口：JIT
     // 接受集/降级路径无需跟进修补（口径与替代方案见
@@ -191,15 +168,7 @@ pub fn run_top_with(
     // 由 `trace add execution` 的 epoch bump 在回边比对点接住，此处
     // 拦的是「trace 先于单元注册」的嵌入式窗口——h5 探针面）。
     if interp.has_exec_traces() {
-        return (
-            interp,
-            JitRun {
-                outcome: Outcome::Fallback,
-                driver_report: None,
-                eval_error: None,
-                result: None,
-            },
-        );
+        return fallback(interp);
     }
     // M3 入口失效 gate —— 与 rtcl-vm eval.rs 的 bytecode_cache gate
     // 逐条对齐（!fallback 由 emit::compile 的拒绝路径等价承担）：
@@ -212,29 +181,11 @@ pub fn run_top_with(
     // compile_proc_body 盖章），故 bump 后本 gate 恒失败——与
     // vm_exec 的「bump 后顶层 eval 全走树遍历」行为严格一致。
     if bc.epoch != interp.tier1_epoch() {
-        return (
-            interp,
-            JitRun {
-                outcome: Outcome::Fallback,
-                driver_report: None,
-                eval_error: None,
-                result: None,
-            },
-        );
+        return fallback(interp);
     }
     let module = match emit::compile(&bc, &EmitConfig::default()) {
         Ok(m) => m,
-        Err(_) => {
-            return (
-                interp,
-                JitRun {
-                    outcome: Outcome::Fallback,
-                    driver_report: None,
-                    eval_error: None,
-                    result: None,
-                },
-            )
-        }
+        Err(_) => return (interp, fallback_run()),
     };
     // v5 顶层同款：循环内命令分派（DynCall/Call）的经典 wasm 每迭代
     // 宿主协议（var 缓存失效 + 分派往返）远慢于解释器原生分派——
@@ -242,15 +193,7 @@ pub fn run_top_with(
     // classic 1.4-1.9× 赢。回落 interp.eval（jitsh main 的 Fallback
     // 分支）。aggressive（wasm32）：解释器基线 wasm 化，保留 classic。
     if !crate::aggressive_tier() && crate::pass::assemble::callsite_in_loop(&module.l3) {
-        return (
-            interp,
-            JitRun {
-                outcome: Outcome::Fallback,
-                driver_report: None,
-                eval_error: None,
-                result: None,
-            },
-        );
+        return fallback(interp);
     }
     // 顶层 fast tier（C4）：toplevel slot 单元走 fast 执行——exit flush
     // /分派边界 flush+resync 既有机制覆盖全局别名。None → classic 回落。
@@ -278,7 +221,7 @@ pub fn run_top_with(
 }
 
 /// 从实例 memory 读 n 个 u64（暂存区协议）。
-fn read_words(c: &wasmi::Caller<'_, Host>, base: i32, n: i32) -> Vec<u64> {
+pub(crate) fn read_words(c: &wasmi::Caller<'_, Host>, base: i32, n: i32) -> Vec<u64> {
     let n_words = n.max(0) as usize;
     let mut bytes = vec![0u8; n_words * 8];
     let mut words = vec![0u64; n_words];
@@ -305,21 +248,64 @@ pub fn execute_artifact_wasmi(
     // 产物回环入口与 run_top_with 同一门面（rtcl-towasm lib 同口径）：
     // 在册执行 trace 的世界折叠 op 不可观察——整单元回解释器。
     if interp.has_exec_traces() {
-        return (
-            interp,
-            JitRun {
-                outcome: Outcome::Fallback,
-                driver_report: None,
-                eval_error: None,
-                result: None,
-            },
-        );
+        return fallback(interp);
     }
     execute(interp, bc, module, file)
 }
 
+/// wasmi 常规宿主 linker 注册（顶层 execute 与 classic proc 池共用）：
+/// globals + fast stub imports + 全套 `rtcl.*` ABI 路由。
+pub(crate) fn wasmi_abi_linker(
+    mut store: &mut wasmi::Store<Host>,
+    epoch0: i64,
+) -> wasmi::Linker<Host> {
+    use wasmi::{Caller, Extern, Linker, Val};
+
+    let mut linker = <Linker<Host>>::new(store.engine());
+    // globals（fuel=0 触发首步充值；epoch 恒 0——驱动 M1' 不失效；
+    // caching=1 直到首次 rtcl.call）。句柄克隆进宿主闭包（wasm→宿主
+    // 直写 global，§3「宿主充值」）。
+    macro_rules! def {
+        ($($name:literal => $v:expr),* $(,)?) => {
+            $(linker.define("rtcl", $name, $v).unwrap();)*
+        };
+    }
+    let g_fuel = wasmi::Global::new(&mut store, wasmi::Val::I64(0), wasmi::Mutability::Var);
+    let g_epoch = wasmi::Global::new(&mut store, wasmi::Val::I64(epoch0), wasmi::Mutability::Var);
+    let g_caching = wasmi::Global::new(&mut store, wasmi::Val::I32(1), wasmi::Mutability::Var);
+    def!(
+        "fuel" => Extern::Global(g_fuel),
+        "epoch" => Extern::Global(g_epoch),
+        "caching" => Extern::Global(g_caching),
+    );
+    {
+        let mk_val = |v: i32| wasmi::Val::I32(v);
+        let mem = wasmi::Memory::new(&mut store, wasmi::MemoryType::new(1, None)).unwrap();
+        let tbl = wasmi::Table::new(
+            &mut store,
+            wasmi::TableType::new(wasmi::RefType::Func, 256, None),
+            wasmi::Ref::Func(wasmi::Nullable::Null),
+        )
+        .unwrap();
+        let g_cur = wasmi::Global::new(&mut store, mk_val(0), wasmi::Mutability::Var);
+        let g_scb = wasmi::Global::new(&mut store, mk_val(0), wasmi::Mutability::Var);
+        let g_fd = wasmi::Global::new(&mut store, mk_val(0), wasmi::Mutability::Var);
+        let g_dty = wasmi::Global::new(&mut store, mk_val(0), wasmi::Mutability::Var);
+        def!(
+            "memory" => Extern::Memory(mem),
+            "funs" => Extern::Table(tbl),
+            "cur_proc" => Extern::Global(g_cur),
+            "site_cache_base" => Extern::Global(g_scb),
+            "fast_depth" => Extern::Global(g_fd),
+            "dirty" => Extern::Global(g_dty),
+        );
+    }
+    crate::classic_host_imports!(linker, g_caching, g_fuel, Caller, Val, read_words);
+    linker
+}
+
 fn execute(interp: Interp, bc: &ByteCode, module: &emit::Module, file: &str) -> (Interp, JitRun) {
-    use wasmi::{Caller, Engine, Extern, Linker, Module, Store, TypedFunc};
+    use wasmi::{Engine, Module, Store, TypedFunc};
 
     // arena 预驻留：0=UNSET 1=哨兵保留 2=EMPTY 3..=常量池。
     // M3：epoch global 以解释器当前代初始化（替换 M1' 的硬编码 0）。
@@ -346,299 +332,7 @@ fn execute(interp: Interp, bc: &ByteCode, module: &emit::Module, file: &str) -> 
         Err(e) => panic!("jit: emitted module invalid: {e}"),
     };
     let mut store = Store::new(&engine, host);
-    let mut linker = <Linker<Host>>::new(&engine);
-
-    // globals（fuel=0 触发首步充值；epoch 恒 0——驱动 M1' 不失效；
-    // caching=1 直到首次 rtcl.call）。句柄克隆进宿主闭包（wasm→宿主
-    // 直写 global，§3「宿主充值」）。
-    let g_fuel = wasmi::Global::new(&mut store, wasmi::Val::I64(0), wasmi::Mutability::Var);
-    let g_epoch = wasmi::Global::new(&mut store, wasmi::Val::I64(epoch0), wasmi::Mutability::Var);
-    let g_caching = wasmi::Global::new(&mut store, wasmi::Val::I32(1), wasmi::Mutability::Var);
-    linker
-        .define("rtcl", "fuel", Extern::Global(g_fuel))
-        .unwrap();
-    linker
-        .define("rtcl", "epoch", Extern::Global(g_epoch))
-        .unwrap();
-    linker
-        .define("rtcl", "caching", Extern::Global(g_caching))
-        .unwrap();
-    // fast 模块的附加导入 stub（fast 门的模块经常规池运行时：proc_main
-    // 不被调用，这些定义只为实例化完整——共享 Store 驱动提供真实现）。
-    {
-        let mem = wasmi::Memory::new(&mut store, wasmi::MemoryType::new(1, None)).unwrap();
-        linker
-            .define("rtcl", "memory", Extern::Memory(mem))
-            .unwrap();
-        let tbl = wasmi::Table::new(
-            &mut store,
-            wasmi::TableType::new(wasmi::RefType::Func, 256, None),
-            wasmi::Ref::Func(wasmi::Nullable::Null),
-        )
-        .unwrap();
-        linker.define("rtcl", "funs", Extern::Table(tbl)).unwrap();
-        let g_cur = wasmi::Global::new(&mut store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker
-            .define("rtcl", "cur_proc", Extern::Global(g_cur))
-            .unwrap();
-        let g_scb = wasmi::Global::new(&mut store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker
-            .define("rtcl", "site_cache_base", Extern::Global(g_scb))
-            .unwrap();
-        let g_fd = wasmi::Global::new(&mut store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker
-            .define("rtcl", "fast_depth", Extern::Global(g_fd))
-            .unwrap();
-        let g_dty = wasmi::Global::new(&mut store, wasmi::Val::I32(0), wasmi::Mutability::Var);
-        linker
-            .define("rtcl", "dirty", Extern::Global(g_dty))
-            .unwrap();
-    }
-    linker
-        .func_wrap(
-            "rtcl",
-            "resolve_proc",
-            |_cmd: i32, _argc: i32, _base: i32| -> i64 {
-                unreachable!("resolve_proc stub (regular store)")
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "proc_exit_frame", |_slot: i32| {})
-        .unwrap();
-    let g_fuel_call = g_fuel;
-    let g_caching_call = g_caching;
-
-    linker
-        .func_wrap(
-            "rtcl",
-            "unbox_int",
-            |c: Caller<'_, Host>, h: i32| -> (i32, i64) { c.data().unbox_int_raw(h) },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "unbox_float",
-            |c: Caller<'_, Host>, h: i32| -> (i32, f64) { c.data().unbox_float_raw(h) },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "box", |mut c: Caller<'_, Host>, v: i64| -> i32 {
-            c.data_mut().box_raw(v)
-        })
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "box_float",
-            |mut c: Caller<'_, Host>, f: f64| -> i32 { c.data_mut().box_float_raw(f) },
-        )
-        .unwrap();
-    let g_caching_bin = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "binary_op",
-            move |mut c: Caller<'_, Host>, op: i32, a: i64, b: i64| -> i64 {
-                // 表达式可含 [cmd] 替换——缓存窗口关闭。
-                let _ = g_caching_bin.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().binary_op_raw(op, a, b)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "get_var",
-            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().get_var_raw(name_h) },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "set_var",
-            |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i32 {
-                c.data_mut().set_var_raw(name_h, v)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "incr_var",
-            |mut c: Caller<'_, Host>, name_h: i32, n: i64| -> i64 {
-                c.data_mut().incr_var_raw(name_h, n)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "call",
-            move |mut c: Caller<'_, Host>, cmd_id: i32, site: i32, argc: i32| -> i64 {
-                // 新进程不变量落地：首次命令调用即关闭变量缓存。
-                let _ = g_caching_call.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().call_raw(cmd_id, site, argc)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "set_result", |mut c: Caller<'_, Host>, v: i64| {
-            c.data_mut().set_result_raw(v);
-        })
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "sync_var",
-            |mut c: Caller<'_, Host>, name_h: i32| -> i64 { c.data_mut().sync_var_raw(name_h) },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "refuel", move |mut c: Caller<'_, Host>| -> i64 {
-            let chunk = c.data().refuel_chunk();
-            for _ in 0..chunk {
-                if let Err(e) = VmContext::charge_step(c.data_mut().interp_mut()) {
-                    c.data_mut().set_pending(e, false);
-                    return abi::ERR_SENTINEL;
-                }
-            }
-            let _ = g_fuel_call.set(&mut c, wasmi::Val::I64(chunk));
-            0
-        })
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "fail",
-            |mut c: Caller<'_, Host>, fail_id: i32| -> i32 { c.data_mut().fail_raw(fail_id) },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "bool_test",
-            |mut c: Caller<'_, Host>, v: i64| -> i64 { c.data_mut().bool_test_raw(v) },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "push_const",
-            |_c: Caller<'_, Host>, idx: i32| -> i64 { abi::const_handle(idx as u32) },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "concat_n",
-            |mut c: Caller<'_, Host>, base: i32, n: i32| -> i64 {
-                let mem = c.get_export("memory").and_then(|e| e.into_memory());
-                let n_words = n.max(0) as usize;
-                let mut bytes = vec![0u8; n_words * 8];
-                let mut words = vec![0u64; n_words];
-                if let Some(m) = mem {
-                    let _ = m.read(&c, base as usize, &mut bytes);
-                    for (i, w) in words.iter_mut().enumerate() {
-                        let mut b = [0u8; 8];
-                        b.copy_from_slice(&bytes[i * 8..i * 8 + 8]);
-                        *w = u64::from_le_bytes(b);
-                    }
-                }
-                c.data_mut().concat_raw(&words)
-            },
-        )
-        .unwrap();
-    let g_caching_fe = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "foreach_start",
-            move |mut c: Caller<'_, Host>, info: i32, base: i32, ngroups: i32| -> i64 {
-                let words = read_words(&c, base, ngroups);
-                let _ = g_caching_fe.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().foreach_start_raw(info, &words)
-            },
-        )
-        .unwrap();
-    let g_caching_bind = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "foreach_bind",
-            move |mut c: Caller<'_, Host>, info: i32, idx: i32| -> i64 {
-                let _ = g_caching_bind.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().foreach_bind_raw(info, idx)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap(
-            "rtcl",
-            "foreach_collect",
-            |mut c: Caller<'_, Host>, v: i64| {
-                c.data_mut().foreach_collect_raw(v);
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "foreach_end", |mut c: Caller<'_, Host>| -> i64 {
-            c.data_mut().foreach_end_raw()
-        })
-        .unwrap();
-    let g_caching_lap = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "lappend_var",
-            move |mut c: Caller<'_, Host>, name_h: i32, v: i64| -> i64 {
-                let _ = g_caching_lap.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().lappend_var_raw(name_h, v)
-            },
-        )
-        .unwrap();
-    let g_caching_cav = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "call_argv",
-            move |mut c: Caller<'_, Host>, base: i32, argc: i32, site: i32| -> i64 {
-                // 命令可写任意变量——缓存窗口关闭（与 call 同纪律）。
-                let _ = g_caching_cav.set(&mut c, wasmi::Val::I32(0));
-                let words = read_words(&c, base, argc);
-                c.data_mut().call_argv_raw(&words, site)
-            },
-        )
-        .unwrap();
-    let g_caching_es = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "eval_script",
-            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-                let _ = g_caching_es.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().eval_script_raw(v)
-            },
-        )
-        .unwrap();
-    let g_caching_ee = g_caching;
-    linker
-        .func_wrap(
-            "rtcl",
-            "eval_expr",
-            move |mut c: Caller<'_, Host>, v: i64| -> i64 {
-                let _ = g_caching_ee.set(&mut c, wasmi::Val::I32(0));
-                c.data_mut().eval_expr_raw(v)
-            },
-        )
-        .unwrap();
-    linker
-        .func_wrap("rtcl", "exit", |mut c: Caller<'_, Host>, code: i32| {
-            c.data_mut().exit_raw(code);
-        })
-        .unwrap();
-
+    let linker = wasmi_abi_linker(&mut store, epoch0);
     let instance = linker
         .instantiate_and_start(&mut store, &wmodule)
         .unwrap_or_else(|e| panic!("jit: instantiate failed: {e}"));
@@ -713,10 +407,7 @@ fn execute(interp: Interp, bc: &ByteCode, module: &emit::Module, file: &str) -> 
             // 错误帧已由树走查 harness 追加到 interp 累积器——以 case-a
             // 进 pending，finish 的 eval_error 路径交 jitsh error_report。
             Some((true, Err(e))) => {
-                store.data_mut().pending = Some(Pending {
-                    err: e,
-                    from_eval: true,
-                });
+                store.data_mut().set_pending(e, true);
                 code::ERROR
             }
             Some((false, _)) => code::OK, // 末条 bump：结果已暂存 host.result
@@ -816,10 +507,7 @@ pub(crate) fn finish(mut host: Host, outcome_code: i32, file: &str) -> JitRun {
         }
         code::RETURN => {
             let e = Error::ret(host.result.clone());
-            host.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            host.set_pending(e, false);
             let r = host.driver_report(file);
             (Some(r), None)
         }

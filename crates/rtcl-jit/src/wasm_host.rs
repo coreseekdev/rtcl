@@ -69,152 +69,26 @@ pub const SLOT_COUNT: usize = 128;
 /// Sentinel threshold: unpatched stub `i` returns `-(1000 + i as i32) < 0`.
 const STUB_SENTINEL_BASE: i32 = -1000;
 
-// Explicit 128 distinct stub functions without external macro dependencies.
-// Each stub returns a distinct negative sentinel via `black_box` so LLVM ICF /
-// `wasm-opt` cannot fold them into the same `__indirect_function_table` entry.
-macro_rules! gen_stubs {
-    ($($name:ident = $id:literal),* $(,)?) => {
-        $(
-            #[inline(never)]
-            extern "C" fn $name(_entry_idx: i32) -> i32 {
-                core::hint::black_box(STUB_SENTINEL_BASE - $id)
-            }
-        )*
-        static STUB_POOL: [extern "C" fn(i32) -> i32; SLOT_COUNT] = [
-            $($name),*
-        ];
+// Explicit 128 distinct stub functions: const-generic monomorphizations
+// instantiated from a literal table (distinct sentinel values per slot).
+#[inline(never)]
+extern "C" fn stub_at<const ID: i32>(_entry_idx: i32) -> i32 {
+    core::hint::black_box(STUB_SENTINEL_BASE - ID)
+}
+
+macro_rules! stub_pool {
+    ($($id:literal),* $(,)?) => {
+        [$(stub_at::<$id>),*]
     };
 }
 
-gen_stubs!(
-    stub_0 = 0,
-    stub_1 = 1,
-    stub_2 = 2,
-    stub_3 = 3,
-    stub_4 = 4,
-    stub_5 = 5,
-    stub_6 = 6,
-    stub_7 = 7,
-    stub_8 = 8,
-    stub_9 = 9,
-    stub_10 = 10,
-    stub_11 = 11,
-    stub_12 = 12,
-    stub_13 = 13,
-    stub_14 = 14,
-    stub_15 = 15,
-    stub_16 = 16,
-    stub_17 = 17,
-    stub_18 = 18,
-    stub_19 = 19,
-    stub_20 = 20,
-    stub_21 = 21,
-    stub_22 = 22,
-    stub_23 = 23,
-    stub_24 = 24,
-    stub_25 = 25,
-    stub_26 = 26,
-    stub_27 = 27,
-    stub_28 = 28,
-    stub_29 = 29,
-    stub_30 = 30,
-    stub_31 = 31,
-    stub_32 = 32,
-    stub_33 = 33,
-    stub_34 = 34,
-    stub_35 = 35,
-    stub_36 = 36,
-    stub_37 = 37,
-    stub_38 = 38,
-    stub_39 = 39,
-    stub_40 = 40,
-    stub_41 = 41,
-    stub_42 = 42,
-    stub_43 = 43,
-    stub_44 = 44,
-    stub_45 = 45,
-    stub_46 = 46,
-    stub_47 = 47,
-    stub_48 = 48,
-    stub_49 = 49,
-    stub_50 = 50,
-    stub_51 = 51,
-    stub_52 = 52,
-    stub_53 = 53,
-    stub_54 = 54,
-    stub_55 = 55,
-    stub_56 = 56,
-    stub_57 = 57,
-    stub_58 = 58,
-    stub_59 = 59,
-    stub_60 = 60,
-    stub_61 = 61,
-    stub_62 = 62,
-    stub_63 = 63,
-    stub_64 = 64,
-    stub_65 = 65,
-    stub_66 = 66,
-    stub_67 = 67,
-    stub_68 = 68,
-    stub_69 = 69,
-    stub_70 = 70,
-    stub_71 = 71,
-    stub_72 = 72,
-    stub_73 = 73,
-    stub_74 = 74,
-    stub_75 = 75,
-    stub_76 = 76,
-    stub_77 = 77,
-    stub_78 = 78,
-    stub_79 = 79,
-    stub_80 = 80,
-    stub_81 = 81,
-    stub_82 = 82,
-    stub_83 = 83,
-    stub_84 = 84,
-    stub_85 = 85,
-    stub_86 = 86,
-    stub_87 = 87,
-    stub_88 = 88,
-    stub_89 = 89,
-    stub_90 = 90,
-    stub_91 = 91,
-    stub_92 = 92,
-    stub_93 = 93,
-    stub_94 = 94,
-    stub_95 = 95,
-    stub_96 = 96,
-    stub_97 = 97,
-    stub_98 = 98,
-    stub_99 = 99,
-    stub_100 = 100,
-    stub_101 = 101,
-    stub_102 = 102,
-    stub_103 = 103,
-    stub_104 = 104,
-    stub_105 = 105,
-    stub_106 = 106,
-    stub_107 = 107,
-    stub_108 = 108,
-    stub_109 = 109,
-    stub_110 = 110,
-    stub_111 = 111,
-    stub_112 = 112,
-    stub_113 = 113,
-    stub_114 = 114,
-    stub_115 = 115,
-    stub_116 = 116,
-    stub_117 = 117,
-    stub_118 = 118,
-    stub_119 = 119,
-    stub_120 = 120,
-    stub_121 = 121,
-    stub_122 = 122,
-    stub_123 = 123,
-    stub_124 = 124,
-    stub_125 = 125,
-    stub_126 = 126,
-    stub_127 = 127,
+static STUB_POOL: [extern "C" fn(i32) -> i32; SLOT_COUNT] = stub_pool!(
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+    74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+    98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+    117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
 );
 
 /// On Wasm targets, a function pointer's numeric value IS its index inside
@@ -306,9 +180,6 @@ type BcKey = (usize, u64, u64);
 struct SlotRecord {
     in_use: bool,
     ref_bit: bool,
-    kind: UnitKind,
-    name: String,
-    bytes_len: usize,
     owners: Vec<BcKey>,
     /// Shared prelude/stdlib module: survives individual proc retirements and
     /// is preferred for retention under clock eviction.
@@ -320,9 +191,6 @@ impl SlotRecord {
         Self {
             in_use: false,
             ref_bit: false,
-            kind: UnitKind::Fn,
-            name: String::new(),
-            bytes_len: 0,
             owners: Vec::new(),
             pinned: false,
         }
@@ -334,8 +202,6 @@ struct CompiledBinding {
     slot: usize,
     entry_idx: i32,
     unit_kind: UnitKind,
-    unfused: Rc<ByteCode>,
-    fails: Rc<[crate::ir::FailInfo]>,
     /// `l2.vars` const-pool indices in cache-slot order (exit drain keys).
     l2_consts: Rc<[u32]>,
     /// Immutable per-binding session prelude (const arena preseed, name/
@@ -379,8 +245,6 @@ struct StdlibEntry {
 #[derive(Default)]
 struct StdlibAot {
     slot: usize,
-    /// 快照 bundle 的共享模板（统一表口径；全体成员同一份）。
-    tpl: Option<Rc<crate::wasm_abi::SessionTemplate>>,
     by_name: std::collections::HashMap<String, StdlibEntry>,
 }
 
@@ -416,6 +280,65 @@ pub struct CompileSummary {
     pub manifest: String,
 }
 
+/// Render routing mode for command/API replies.
+pub fn mode_name(mode: JitMode) -> &'static str {
+    match mode {
+        JitMode::Auto => "auto",
+        JitMode::ForceInterpret => "interp",
+        JitMode::ForceWasm => "wasm",
+    }
+}
+
+/// Parse a routing mode name.
+pub fn parse_mode_name(s: &str) -> Option<JitMode> {
+    match s {
+        "auto" => Some(JitMode::Auto),
+        "interp" => Some(JitMode::ForceInterpret),
+        "wasm" => Some(JitMode::ForceWasm),
+        _ => None,
+    }
+}
+
+/// Render `::rtcl::jit stats` / JS `jit_stats` line.
+pub fn stats_line(st: &RuntimeStats) -> String {
+    format!(
+        "available {} caps {} mode {} compiled_fns {} compiled_modules {}          compiled_apps {} compile_failures {} active_slots {} evictions {}          wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
+        u8::from((st.caps & CAP_AVAILABLE) != 0),
+        st.caps,
+        mode_name(st.mode),
+        st.compiled_fns,
+        st.compiled_modules,
+        st.compiled_apps,
+        st.compile_failures,
+        st.active_slots,
+        st.evictions,
+        st.wasm_calls,
+        st.interp_calls,
+        st.demotions,
+        st.total_bytes,
+        st.stdlib_procs,
+    )
+}
+
+/// Render fn/module compile summary reply.
+pub fn summary_line(sum: &CompileSummary) -> String {
+    let slot = sum.slot.map(|s| s as i64).unwrap_or(-1);
+    match sum.kind {
+        UnitKind::Fn => format!(
+            "unit fn name {} bytes {} entries {} slot {}",
+            sum.name, sum.bytes, sum.compiled_entries, slot
+        ),
+        UnitKind::Module => format!(
+            "unit module name {} bytes {} entries {} skipped {} slot {}",
+            sum.name, sum.bytes, sum.compiled_entries, sum.skipped_entries, slot
+        ),
+        UnitKind::App => format!(
+            "unit app name {} bytes {} entries {} skipped {} slot {}",
+            sum.name, sum.bytes, sum.compiled_entries, sum.skipped_entries, slot
+        ),
+    }
+}
+
 struct WasmJitRuntime {
     bridge: HostBridge,
     oracle: CostOracle,
@@ -429,7 +352,63 @@ struct WasmJitRuntime {
     stats: RuntimeStats,
 }
 
+struct RunTarget {
+    slot: usize,
+    entry_idx: i32,
+    tpl: Rc<crate::wasm_abi::SessionTemplate>,
+    l2_consts: Option<Rc<[u32]>>,
+    fast: Option<(i32, u32, Rc<Vec<String>>)>,
+}
+
 impl WasmJitRuntime {
+    fn ensure_fn_record(&mut self, key: BcKey, interp: &mut Interp, code: &Rc<ByteCode>) {
+        if self.fns.contains_key(&key) {
+            return;
+        }
+        let pname = interp.jit_proc_name_of(code);
+        let ns = pname.as_deref().and_then(namespace_of);
+        let features = FnFeatures::analyze(code, pname.as_deref(), &[], true, None);
+        self.fns.insert(
+            key,
+            FnRecord {
+                name: pname,
+                namespace: ns,
+                features,
+                profile: RuntimeProfile::default(),
+                binding: None,
+                rejected: false,
+                owner_interp: interp as *mut Interp as usize,
+            },
+        );
+    }
+
+    fn run_target(&mut self, key: BcKey) -> Option<RunTarget> {
+        let (slot, entry_idx, tpl, l2_consts, fast_nparams, param_names) = {
+            let b = self.fns.get(&key)?.binding.as_ref()?;
+            (
+                b.slot,
+                b.entry_idx,
+                Rc::clone(&b.tpl),
+                Rc::clone(&b.l2_consts),
+                b.fast_nparams,
+                Rc::clone(&b.param_names),
+            )
+        };
+        self.slots[slot].ref_bit = true;
+        let fast = (fast_nparams > 0).then(|| (entry_idx, fast_nparams, param_names));
+        Some(RunTarget {
+            slot,
+            entry_idx,
+            tpl,
+            l2_consts: if fast.is_some() {
+                None
+            } else {
+                Some(l2_consts)
+            },
+            fast,
+        })
+    }
+
     fn new() -> Self {
         Self {
             bridge: NOOP_BRIDGE,
@@ -447,6 +426,24 @@ impl WasmJitRuntime {
         let c = (self.bridge.caps)();
         self.stats.caps = c;
         c
+    }
+
+    /// 记一次解释器路由（可选已知 proc 记录）。
+    fn note_interp(&mut self, key: Option<BcKey>) {
+        if let Some(key) = key {
+            if let Some(rec) = self.fns.get_mut(&key) {
+                rec.profile.record_interp();
+            }
+        }
+        self.stats.interp_calls = self.stats.interp_calls.saturating_add(1);
+    }
+
+    /// 拒绝 proc 编译并记一次解释器路由。
+    fn reject_proc(&mut self, key: BcKey) {
+        if let Some(rec) = self.fns.get_mut(&key) {
+            rec.rejected = true;
+        }
+        self.note_interp(Some(key));
     }
 
     fn available(&mut self) -> bool {
@@ -555,9 +552,6 @@ impl WasmJitRuntime {
         self.slots[slot] = SlotRecord {
             in_use: true,
             ref_bit: true,
-            kind: bundle.kind,
-            name: bundle.name.clone(),
-            bytes_len: bundle.bytes.len(),
             owners,
             pinned,
         };
@@ -597,8 +591,7 @@ thread_local! {
 /// On non-Wasm native builds, `rtcl-vm` ignores proc-body hook registration so
 /// native embeds remain strictly on the interpreter failsafe path.
 pub fn install(bridge: HostBridge) {
-    RUNTIME.with(|rt| {
-        let mut rt = rt.borrow_mut();
+    with_rt(|rt| {
         rt.bridge = bridge;
         let _ = rt.caps();
     });
@@ -609,8 +602,7 @@ pub fn install(bridge: HostBridge) {
 
 /// Update routing mode (`Auto`, `ForceInterpret`, `ForceWasm`).
 pub fn set_mode(mode: JitMode) {
-    RUNTIME.with(|rt| {
-        let mut rt = rt.borrow_mut();
+    with_rt(|rt| {
         rt.mode = mode;
         rt.stats.mode = mode;
     });
@@ -618,14 +610,13 @@ pub fn set_mode(mode: JitMode) {
 
 /// Read current routing mode.
 pub fn mode() -> JitMode {
-    RUNTIME.with(|rt| rt.borrow().mode)
+    with_rt(|rt| rt.mode)
 }
 
 /// Read aggregate runtime JIT statistics.
 pub fn stats() -> RuntimeStats {
     let stdlib_procs = STD_LIB.with(|s| s.borrow().as_ref().map(|a| a.by_name.len()).unwrap_or(0));
-    RUNTIME.with(|rt| {
-        let mut rt = rt.borrow_mut();
+    with_rt(|rt| {
         let _ = rt.caps();
         rt.stats.stdlib_procs = stdlib_procs;
         rt.stats.clone()
@@ -633,7 +624,7 @@ pub fn stats() -> RuntimeStats {
 }
 
 fn retire_bytecode(code: *const ByteCode) {
-    RUNTIME.with(|rt| rt.borrow_mut().retire_bytecode(code as usize));
+    with_rt(|rt| rt.retire_bytecode(code as usize));
 }
 
 fn teardown_interp(interp: *mut Interp) {
@@ -692,16 +683,6 @@ pub(crate) fn jit_frame_ctx_tpl(slot: usize, entry_id: i32) -> Result<Rc<FrameCt
     })
 }
 
-/// bundle 统一表 → 共享 SessionTemplate（跨成员直连；None = 未统一）。
-fn bundle_shared_tpl(b: &bundle::WasmBundle) -> Option<Rc<crate::wasm_abi::SessionTemplate>> {
-    b.unified.as_ref().map(|u| {
-        Rc::new(crate::wasm_abi::SessionTemplate::from_unified(
-            u,
-            abi::REFUEL_CHUNK,
-        ))
-    })
-}
-
 /// entry 的 exit-drain 键表：统一表开启时经 RemapOff 映到统一池（与
 /// 发射端 name_handle 同口径）；否则原池相对索引。
 fn entry_l2_consts(entry: &bundle::CompiledEntry) -> Rc<[u32]> {
@@ -728,6 +709,14 @@ fn emit_config_for_wasm_host() -> EmitConfig {
     }
 }
 
+fn with_rt<R>(f: impl FnOnce(&mut WasmJitRuntime) -> R) -> R {
+    RUNTIME.with(|rt_cell| f(&mut rt_cell.borrow_mut()))
+}
+
+fn bc_key(bc: &Rc<ByteCode>) -> BcKey {
+    (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial)
+}
+
 fn namespace_of(proc_name: &str) -> Option<String> {
     let trimmed = proc_name.trim_start_matches("::");
     let pos = trimmed.rfind("::")?;
@@ -737,346 +726,137 @@ fn namespace_of(proc_name: &str) -> Option<String> {
 // ── Proc-body execution hook (dual-version CostOracle routing) ──────────────
 
 fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core::Result<Value>> {
-    // 1. Epoch & reentrancy sanity check.
     if code.epoch != interp.tier1_epoch() {
         return None;
     }
-
     let key: BcKey = (Rc::as_ptr(code) as usize, code.epoch, code.serial);
-
-    // 2. Consult CostOracle & decide whether to compile and/or run Wasm vs Interp.
     enum Action {
-        RunInterp,
-        RunWasm {
-            slot: usize,
-            entry_idx: i32,
-            tpl: Rc<crate::wasm_abi::SessionTemplate>,
-            l2_consts: Rc<[u32]>,
-        },
-        /// fast-eligible binding：经宿主 invoke_fast 直进 wrapper
-        ///（PARAMS 切片 + 多值返回），免 classic run 全链。
-        RunFast {
-            slot: usize,
-            entry_idx: i32,
-            tpl: Rc<crate::wasm_abi::SessionTemplate>,
-            nparams: u32,
-            param_names: Rc<Vec<String>>,
-        },
-        TryCompileThenMaybeRun {
+        Interp,
+        Run(RunTarget),
+        Compile {
             proc_name: Option<String>,
             ns: Option<String>,
         },
     }
 
-    let action = RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
+    let action = with_rt(|rt| {
         let caps = rt.caps();
         if (caps & CAP_AVAILABLE) == 0 || rt.mode == JitMode::ForceInterpret {
-            if let Some(rec) = rt.fns.get_mut(&key) {
-                rec.profile.record_interp();
-            }
-            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-            return Action::RunInterp;
+            rt.note_interp(Some(key));
+            return Action::Interp;
         }
         let eager = (caps & CAP_EAGER) != 0;
-
-        if !rt.fns.contains_key(&key) {
-            let pname = interp.jit_proc_name_of(code);
-            let ns = pname.as_deref().and_then(namespace_of);
-            let features = FnFeatures::analyze(code, pname.as_deref(), &[], true, None);
-            rt.fns.insert(
-                key,
-                FnRecord {
-                    name: pname,
-                    namespace: ns,
-                    features,
-                    profile: RuntimeProfile::default(),
-                    binding: None,
-                    rejected: false,
-                    owner_interp: interp as *mut Interp as usize,
-                },
-            );
-        }
-
-        let mode = rt.mode;
-        let oracle = rt.oracle;
-        // 深度镜像降档（在 rec 借用前读）：直连深度闸之上的嵌套层路由
-        // interp——JS 边界每层 2 次往返的交替会打穿宿主 nested-eval 守卫
-        //（rsum 150+ 实证）；一次降档后其余层纯 interp。
+        rt.ensure_fn_record(key, interp, code);
+        let (mode, oracle) = (rt.mode, rt.oracle);
         #[allow(unsafe_code)]
         let fast_depth: i32 = unsafe {
             core::ptr::read_unaligned(
                 (crate::wasm_abi::jit_mem_base() + abi::cache::FAST_DEPTH_MIRROR) as *const i32,
             )
         };
-        let depth_route_interp = fast_depth >= crate::pass::assemble::DIRECT_DEPTH_LIMIT;
-        let rec = rt.fns.get_mut(&key).unwrap();
-        if rec.rejected {
-            rec.profile.record_interp();
-            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-            return Action::RunInterp;
-        }
-
-        let has_wasm = rec.binding.is_some();
-        let est = oracle.evaluate(&rec.features, &rec.profile, has_wasm, mode, eager);
-
-        if est.should_compile && !has_wasm {
-            return Action::TryCompileThenMaybeRun {
-                proc_name: rec.name.clone(),
-                ns: rec.namespace.clone(),
-            };
-        }
-
-        // 深度镜像降档（rec 借用内判定、返回在 rt.slots 触碰前）：直连
-        // 深度闸之上的嵌套层路由 interp——JS 边界每层 2 次往返的交替会
-        // 打穿宿主 nested-eval 守卫（rsum 150+ 实证）；一次降档后其余
-        // 层纯 interp（interp 递归上限照常给规范错误）。
-        let fast_binding = rec
-            .binding
-            .as_ref()
-            .map(|b| b.fast_nparams > 0)
-            .unwrap_or(false);
-        if depth_route_interp && fast_binding {
-            rec.profile.record_interp();
-            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-            return Action::RunInterp;
-        }
-
-        match est.recommended_tier {
-            ExecTier::CallWasm => {
-                if let Some(b) = &rec.binding {
-                    let slot = b.slot;
-                    let entry_idx = b.entry_idx;
-                    let tpl = Rc::clone(&b.tpl);
-                    let l2_consts = Rc::clone(&b.l2_consts);
-                    let param_names = Rc::clone(&b.param_names);
-                    let fast = b.fast_nparams;
-                    rt.slots[slot].ref_bit = true;
-                    if fast > 0 {
-                        Action::RunFast {
-                            slot,
-                            entry_idx,
-                            tpl,
-                            nparams: fast,
-                            param_names,
-                        }
-                    } else {
-                        Action::RunWasm {
-                            slot,
-                            entry_idx,
-                            tpl,
-                            l2_consts,
-                        }
-                    }
-                } else {
-                    rec.profile.record_interp();
-                    rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                    Action::RunInterp
-                }
+        let depth_route = fast_depth >= crate::pass::assemble::DIRECT_DEPTH_LIMIT;
+        let (compile_now, tier, proc_name, ns) = {
+            let rec = rt.fns.get_mut(&key).unwrap();
+            if rec.rejected {
+                rt.note_interp(Some(key));
+                return Action::Interp;
             }
-            ExecTier::Interpret => {
-                rec.profile.record_interp();
-                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                Action::RunInterp
+            let has_wasm = rec.binding.is_some();
+            let est = oracle.evaluate(&rec.features, &rec.profile, has_wasm, mode, eager);
+            let fast_binding = rec.binding.as_ref().is_some_and(|b| b.fast_nparams > 0);
+            if depth_route && fast_binding {
+                rt.note_interp(Some(key));
+                return Action::Interp;
+            }
+            (
+                est.should_compile && !has_wasm,
+                est.recommended_tier,
+                rec.name.clone(),
+                rec.namespace.clone(),
+            )
+        };
+        if compile_now {
+            return Action::Compile { proc_name, ns };
+        }
+        if tier == ExecTier::CallWasm {
+            if let Some(target) = rt.run_target(key) {
+                return Action::Run(target);
             }
         }
+        rt.note_interp(Some(key));
+        Action::Interp
     });
 
-    // 3. Perform synchronous compilation if CostOracle triggered tier-up.
-    let run_target = match action {
-        Action::RunInterp => return None,
-        Action::RunWasm {
-            slot,
-            entry_idx,
-            tpl,
-            l2_consts,
-        } => (slot, entry_idx, tpl, Some(l2_consts), None),
-        Action::RunFast {
-            slot,
-            entry_idx,
-            tpl,
-            nparams,
-            param_names,
-        } => (
-            slot,
-            entry_idx,
-            tpl,
-            None,
-            Some((entry_idx, nparams, param_names)),
-        ),
-        Action::TryCompileThenMaybeRun { proc_name, ns } => {
-            // Build the shared prelude (stdlib) snapshot on the first compile
-            // trigger — no-op when already built, host unavailable, or
-            // negatively cached. `interp` is the only `&mut` here.
+    let target = match action {
+        Action::Interp => return None,
+        Action::Run(t) => t,
+        Action::Compile { proc_name, ns } => {
             ensure_stdlib(interp);
-
-            // Check namespace-to-Module promotion (unkernel region growth analog).
-            let promoted = if let Some(ref ns_name) = ns {
+            let promoted = ns.as_deref().is_some_and(|ns_name| {
                 let should_promote = RUNTIME.with(|rt_cell| {
                     let rt = rt_cell.borrow();
                     let hot_in_ns = rt
                         .fns
                         .values()
-                        .filter(|r| {
-                            r.namespace.as_deref() == Some(ns_name.as_str()) && r.profile.calls >= 1
-                        })
+                        .filter(|r| r.namespace.as_deref() == Some(ns_name) && r.profile.calls >= 1)
                         .count();
                     let edges: usize = rt
                         .fns
                         .values()
-                        .filter(|r| r.namespace.as_deref() == Some(ns_name.as_str()))
+                        .filter(|r| r.namespace.as_deref() == Some(ns_name))
                         .map(|r| r.features.call_ops as usize)
                         .sum();
                     rt.oracle.should_promote_module(hot_in_ns, edges)
                 });
-                if should_promote {
-                    compile_module_in_interp(interp, ns_name).is_ok()
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-
-            if !promoted {
-                // Prelude AOT first: fingerprint match binds into the shared
-                // pinned module with zero per-proc compilation.
-                if stdlib_try_bind(interp, code, key, proc_name.as_deref()) {
-                    // fall through to the shared binding re-fetch below.
-                } else {
-                    let pname = proc_name.as_deref().unwrap_or("anon");
-                    let cfg = emit_config_for_wasm_host();
-                    match bundle::compile_fn(pname, code, &cfg) {
-                        Ok(mut b) => {
-                            let entry = b.entries.remove(0);
-                            let install_res = RUNTIME.with(|rt_cell| {
-                                let mut rt = rt_cell.borrow_mut();
-                                let (slot, _) = rt.install_bundle(&b, vec![key], false)?;
-                                let unfused_rc = Rc::new(entry.unfused.clone());
-                                // 统一表（直连词柄）优先；回落 per-entry 原表。
-                                let tpl = bundle_shared_tpl(&b).unwrap_or_else(|| {
-                                    Rc::new(crate::wasm_abi::SessionTemplate::new(
-                                        &unfused_rc,
-                                        entry.l2.fails.clone().into(),
-                                        abi::REFUEL_CHUNK,
-                                    ))
-                                });
-                                let np = entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0);
-                                let param_names: Rc<Vec<String>> = if np > 0 {
-                                    Rc::new(
-                                        unfused_rc
-                                            .locals()
-                                            .iter()
-                                            .take(np as usize)
-                                            .cloned()
-                                            .collect(),
-                                    )
-                                } else {
-                                    Rc::new(Vec::new())
-                                };
-                                // C2a：内联 binding 同样登记槽位 ctx
-                                //（frame_enter 的 (slot, entry) 解析键——
-                                // 漏登记则直连帧 ctx MISS 永远回落）。
-                                let fc = Rc::new(FrameCtx {
-                                    tpl: Rc::clone(&tpl),
-                                    fast_slot_names: Rc::new(unfused_rc.locals().to_vec()),
-                                    nparams: np,
-                                });
-                                rt.slot_ctx
-                                    .entry(slot)
-                                    .or_default()
-                                    .insert(entry.id as i32, fc);
-                                if let Some(rec) = rt.fns.get_mut(&key) {
-                                    rec.owner_interp = interp as *mut Interp as usize;
-                                    rec.features.wasm_bytes = b.bytes.len() as u32;
-                                    rec.features.fast_eligible = entry.fast.is_some();
-                                    rec.binding = Some(CompiledBinding {
-                                        slot,
-                                        entry_idx: entry.id as i32,
-                                        unit_kind: UnitKind::Fn,
-                                        unfused: unfused_rc,
-                                        fails: entry.l2.fails.clone().into(),
-                                        l2_consts: entry_l2_consts(&entry),
-                                        tpl,
-                                        fast_nparams: np,
-                                        param_names,
-                                    });
-                                }
-                                Ok::<(), String>(())
-                            });
-                            if install_res.is_err() {
-                                RUNTIME.with(|rt_cell| {
-                                    let mut rt = rt_cell.borrow_mut();
-                                    if let Some(rec) = rt.fns.get_mut(&key) {
-                                        rec.rejected = true;
-                                        rec.profile.record_interp();
-                                    }
-                                    rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                                });
-                                return None;
-                            }
-                        }
-                        Err(_) => {
-                            RUNTIME.with(|rt_cell| {
-                                let mut rt = rt_cell.borrow_mut();
-                                if let Some(rec) = rt.fns.get_mut(&key) {
-                                    rec.rejected = true;
-                                    rec.profile.record_interp();
-                                }
-                                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                            });
-                            return None;
-                        }
-                    }
+                should_promote && compile_module_in_interp(interp, ns_name).is_ok()
+            });
+            if !promoted && !stdlib_try_bind(interp, code, key, proc_name.as_deref()) {
+                let pname = proc_name.as_deref().unwrap_or("anon");
+                let cfg = emit_config_for_wasm_host();
+                let Ok(mut b) = bundle::compile_fn(pname, code, &cfg) else {
+                    with_rt(|rt| rt.reject_proc(key));
+                    return None;
+                };
+                let entry = b.entries.remove(0);
+                let install_res = with_rt(|rt| {
+                    let (slot, _) = rt.install_bundle(&b, vec![key], false)?;
+                    let mut parts = entry_parts(&entry, Some(b.bytes.len() as u32));
+                    parts.features.fast_eligible = entry.fast.is_some();
+                    bind_entry(
+                        rt,
+                        key,
+                        proc_name.as_deref().unwrap_or(pname),
+                        slot,
+                        entry.id as i32,
+                        UnitKind::Fn,
+                        parts,
+                        interp as *mut Interp as usize,
+                    );
+                    Ok::<(), String>(())
+                });
+                if install_res.is_err() {
+                    with_rt(|rt| rt.reject_proc(key));
+                    return None;
                 }
             }
-
-            // Re-fetch newly installed binding (either Fn or promoted Module).
-            let binding = RUNTIME.with(|rt_cell| {
-                let mut rt = rt_cell.borrow_mut();
-                if let Some(rec) = rt.fns.get(&key) {
-                    if let Some(b) = &rec.binding {
-                        let slot = b.slot;
-                        let entry_idx = b.entry_idx;
-                        let tpl = Rc::clone(&b.tpl);
-                        let l2_consts = Rc::clone(&b.l2_consts);
-                        let param_names = Rc::clone(&b.param_names);
-                        let nparams = b.fast_nparams;
-                        rt.slots[slot].ref_bit = true;
-                        return Some((
-                            slot,
-                            entry_idx,
-                            tpl,
-                            if nparams > 0 { None } else { Some(l2_consts) },
-                            if nparams > 0 {
-                                Some((entry_idx, nparams, param_names))
-                            } else {
-                                None
-                            },
-                        ));
-                    }
-                }
-                rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-                None
-            });
-            match binding {
+            match with_rt(|rt| rt.run_target(key)) {
                 Some(t) => t,
-                None => return None,
+                None => {
+                    with_rt(|rt| {
+                        rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
+                    });
+                    return None;
+                }
             }
         }
     };
 
-    // 4. Execute with RAII session stack. Zero per-call derivation: tables
-    //    live in the binding's shared SessionTemplate; the value arena is
-    //    pooled (memcpy prefix refresh). fast_nparams = Some → wrapper 直呼
-    //    （invoke_fast：形参 tag 后写 SCRATCH argv，多值返回 rc 经 mailbox）。
-    let (slot, entry_idx, tpl, l2_consts, fast) = run_target;
-    let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&tpl));
-    session.slot = slot;
+    let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&target.tpl));
+    session.slot = target.slot;
     session.has_interp_frame = true;
     let mut guard = SessionGuard::push(session);
     let (rc, outcome);
-    if let Some((fast_entry, nparams, param_names)) = fast {
+    if let Some((fast_entry, nparams, param_names)) = target.fast {
         if let Err(e) = guard.marshal_fast_argv(&param_names, nparams) {
             let _ = guard.finish();
             RUNTIME.with(|rt_cell| {
@@ -1086,9 +866,8 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             });
             return Some(Err(e));
         }
-        let _ = entry_idx;
         let scratch = (crate::wasm_abi::jit_mem_base() + abi::cache::SCRATCH) as i32;
-        let slot_idx = slot_table_index(slot) as i32;
+        let slot_idx = slot_table_index(target.slot) as i32;
         match crate::wasm_abi::fast_invoke(fast_entry, slot_idx, nparams as i32 + 1, scratch) {
             Some(val) => {
                 rc = crate::wasm_abi::SessionGuard::fast_rc();
@@ -1100,33 +879,21 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             }
         }
     } else {
-        rc = call_compiled(slot, entry_idx);
-        // Classic-tier exit drain: write dirty var-cache slots back to the
-        // interp while the session arena is still alive.
-        if let Some(l2c) = &l2_consts {
+        rc = call_compiled(target.slot, target.entry_idx);
+        if let Some(l2c) = &target.l2_consts {
             guard.drain_var_cache(l2c);
         }
         outcome = guard.finish();
     }
 
-    // 5. Unpatched stub (<0) or stale epoch → safe failsafe fallback to interpreter.
     if rc < 0 || rc == code::STALE {
-        RUNTIME.with(|rt_cell| {
-            let mut rt = rt_cell.borrow_mut();
-            if let Some(rec) = rt.fns.get_mut(&key) {
-                rec.profile.record_interp();
-            }
-            rt.stats.interp_calls = rt.stats.interp_calls.saturating_add(1);
-        });
+        with_rt(|rt| rt.note_interp(Some(key)));
         return None;
     }
 
-    // 6. Feed live runtime telemetry back into CostOracle (demote on guard storm).
-    RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
+    with_rt(|rt| {
         rt.stats.wasm_calls = rt.stats.wasm_calls.saturating_add(1);
-        let mode = rt.mode;
-        let oracle = rt.oracle;
+        let (mode, oracle) = (rt.mode, rt.oracle);
         let mut demoted = false;
         if let Some(rec) = rt.fns.get_mut(&key) {
             rec.profile.record_wasm(
@@ -1146,8 +913,6 @@ fn exec_proc_body(interp: &mut Interp, code: &Rc<ByteCode>) -> Option<rtcl_core:
             rt.stats.demotions = rt.stats.demotions.saturating_add(1);
         }
     });
-
-    // 7. Decode Tcl return code back to `rtcl_core::Result<Value>`.
     Some(decode_outcome(rc, outcome))
 }
 
@@ -1174,39 +939,28 @@ pub fn compile_fn_in_interp(interp: &mut Interp, name: &str) -> Result<CompileSu
     let code = interp
         .jit_proc_code(name)
         .ok_or_else(|| format!("proc '{name}' not found or not JIT-eligible"))?;
-    let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+    let key = bc_key(&code);
     let cfg = emit_config_for_wasm_host();
     let mut b = bundle::compile_fn(name, &code, &cfg).map_err(|e| e.to_string())?;
     let entry = b.entries.remove(0);
-
-    let (slot, table_idx) = RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
-        if rt.available() {
-            let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
-            let u = Rc::new(entry.unfused.clone());
-            let f = entry.l2.fails.clone().into();
-            let c = entry_l2_consts(&entry);
-            bind_compiled_entry(
-                &mut rt,
-                key,
-                name,
-                s,
-                entry.id as i32,
-                UnitKind::Fn,
-                u,
-                f,
-                c,
-                entry.features,
-                interp as *mut Interp as usize,
-                entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
-                bundle_shared_tpl(&b),
-            );
-            Ok::<_, String>((Some(s), Some(tidx)))
-        } else {
-            Ok((None, None))
+    let (slot, table_idx) = with_rt(|rt| {
+        if !rt.available() {
+            return Ok((None, None));
         }
+        let (s, tidx) = rt.install_bundle(&b, vec![key], false)?;
+        let parts = entry_parts(&entry, None);
+        bind_entry(
+            rt,
+            key,
+            name,
+            s,
+            entry.id as i32,
+            UnitKind::Fn,
+            parts,
+            interp as *mut Interp as usize,
+        );
+        Ok::<_, String>((Some(s), Some(tidx)))
     })?;
-
     Ok(CompileSummary {
         kind: UnitKind::Fn,
         name: name.to_string(),
@@ -1239,62 +993,37 @@ pub fn compile_module_in_interp(
         .collect();
     let cfg = emit_config_for_wasm_host();
     let b = bundle::compile_module(namespace, &members, &cfg).map_err(|e| e.to_string())?;
-
     let code_by_name: HashMap<&str, &Rc<ByteCode>> =
         procs.iter().map(|(n, bc)| (n.as_str(), bc)).collect();
     let owners: Vec<BcKey> = b
         .entries
         .iter()
-        .filter_map(|e| {
-            code_by_name
-                .get(e.name.as_str())
-                .map(|bc| (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial))
-        })
+        .filter_map(|e| code_by_name.get(e.name.as_str()).map(|bc| bc_key(bc)))
         .collect();
-
-    let compiled_entries = b.entries.len();
-    let skipped_entries = b.skipped.len();
-    let bytes_len = b.bytes.len();
-    let manifest = b.manifest.clone();
-
-    let (slot, table_idx) = RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
-        if rt.available() {
-            let (s, tidx) = rt.install_bundle(&b, owners, false)?;
-            let owner = interp as *mut Interp as usize;
-            // 统一表：全体成员共享同一份模板 Rc（跨成员直连的名字柄
-            // /站点/info 一致性前提）。
-            let shared_tpl = bundle_shared_tpl(&b);
-            for entry in b.entries {
-                if let Some(bc) = code_by_name.get(entry.name.as_str()) {
-                    let key = (Rc::as_ptr(bc) as usize, bc.epoch, bc.serial);
-                    let ename = entry.name.clone();
-                    let u = Rc::new(entry.unfused.clone());
-                    let f = entry.l2.fails.clone().into();
-                    let c = entry_l2_consts(&entry);
-                    bind_compiled_entry(
-                        &mut rt,
-                        key,
-                        &ename,
-                        s,
-                        entry.id as i32,
-                        UnitKind::Module,
-                        u,
-                        f,
-                        c,
-                        entry.features,
-                        owner,
-                        entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
-                        shared_tpl.clone(),
-                    );
-                }
-            }
-            Ok::<_, String>((Some(s), Some(tidx)))
-        } else {
-            Ok((None, None))
+    let (compiled_entries, skipped_entries) = (b.entries.len(), b.skipped.len());
+    let (bytes_len, manifest) = (b.bytes.len(), b.manifest.clone());
+    let (slot, table_idx) = with_rt(|rt| {
+        if !rt.available() {
+            return Ok((None, None));
         }
+        let (s, tidx) = rt.install_bundle(&b, owners, false)?;
+        let owner = interp as *mut Interp as usize;
+        for entry in &b.entries {
+            if let Some(bc) = code_by_name.get(entry.name.as_str()) {
+                bind_entry(
+                    rt,
+                    bc_key(bc),
+                    &entry.name,
+                    s,
+                    entry.id as i32,
+                    UnitKind::Module,
+                    entry_parts(entry, None),
+                    owner,
+                );
+            }
+        }
+        Ok::<_, String>((Some(s), Some(tidx)))
     })?;
-
     Ok(CompileSummary {
         kind: UnitKind::Module,
         name: namespace.to_string(),
@@ -1321,39 +1050,30 @@ pub fn compile_and_run_app(
     let members = extract_static_procs(script, "")?;
     let cfg = emit_config_for_wasm_host();
     let b = bundle::compile_app(app_name, &top_bc, &members, &cfg).map_err(|e| e.to_string())?;
-
-    let compiled_entries = b.entries.len();
-    let skipped_entries = b.skipped.len();
-    let bytes_len = b.bytes.len();
-    let manifest = b.manifest.clone();
-    let (top_tpl, top_l2_consts) = match b.top {
-        Some((ref u, ref l2, _)) => (
-            Rc::new(crate::wasm_abi::SessionTemplate::new(
-                u,
-                l2.fails.clone().into(),
-                abi::REFUEL_CHUNK,
-            )),
-            l2.vars.iter().map(|v| v.const_idx).collect::<Vec<_>>(),
-        ),
-        None => return Err("app has no top-level unit".into()),
+    let (compiled_entries, skipped_entries) = (b.entries.len(), b.skipped.len());
+    let (bytes_len, manifest) = (b.bytes.len(), b.manifest.clone());
+    let Some((ref u, ref l2, _)) = b.top else {
+        return Err("app has no top-level unit".into());
     };
-
-    let installed = RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
+    let top_tpl = Rc::new(crate::wasm_abi::SessionTemplate::new(
+        u,
+        l2.fails.clone().into(),
+        abi::REFUEL_CHUNK,
+    ));
+    let top_l2_consts: Vec<u32> = l2.vars.iter().map(|v| v.const_idx).collect();
+    let installed = with_rt(|rt| {
         if rt.available() {
             rt.install_bundle(&b, Vec::new(), false).map(Some)
         } else {
             Ok(None)
         }
     })?;
-
     let val = if let Some((slot, _tidx)) = installed {
         let mut session = WasmSession::new(interp as *mut Interp, Rc::clone(&top_tpl));
         session.slot = slot;
         session.has_interp_frame = true;
         let mut guard = SessionGuard::push(session);
-        let rc = call_compiled(slot, -1); // -1 = top-level App entry
-                                          // Classic-tier exit drain (cross-unit var visibility).
+        let rc = call_compiled(slot, -1);
         guard.drain_var_cache(&top_l2_consts);
         let outcome = guard.finish();
         if rc < 0 || rc == code::STALE {
@@ -1367,7 +1087,6 @@ pub fn compile_and_run_app(
     } else {
         interp.eval(script).map_err(|e| e.to_string())?
     };
-
     Ok((
         CompileSummary {
             kind: UnitKind::App,
@@ -1439,48 +1158,79 @@ pub fn cost_report_for_proc(interp: &mut Interp, name: &str) -> Result<String, S
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bind_compiled_entry(
+/// 编译产物 → binding 原料（Rc 共享，跨调用复用）。
+#[derive(Clone)]
+struct EntryParts {
+    unfused: Rc<ByteCode>,
+    fails: Rc<[crate::ir::FailInfo]>,
+    l2_consts: Rc<[u32]>,
+    features: FnFeatures,
+    fast_nparams: u32,
+}
+
+fn entry_parts(entry: &bundle::CompiledEntry, wasm_bytes: Option<u32>) -> EntryParts {
+    let mut features = entry.features.clone();
+    if let Some(n) = wasm_bytes {
+        features.wasm_bytes = n;
+    }
+    EntryParts {
+        unfused: Rc::new(entry.unfused.clone()),
+        fails: entry.l2.fails.clone().into(),
+        l2_consts: entry_l2_consts(entry),
+        features,
+        fast_nparams: entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
+    }
+}
+
+fn stdlib_parts(e: &StdlibEntry) -> EntryParts {
+    EntryParts {
+        unfused: Rc::clone(&e.unfused),
+        fails: Rc::clone(&e.fails),
+        l2_consts: Rc::clone(&e.l2_consts),
+        features: e.features.clone(),
+        fast_nparams: 0,
+    }
+}
+
+fn bind_entry(
     rt: &mut WasmJitRuntime,
     key: BcKey,
     name: &str,
     slot: usize,
     entry_idx: i32,
     unit_kind: UnitKind,
-    unfused: Rc<ByteCode>,
-    fails: Rc<[crate::ir::FailInfo]>,
-    l2_consts: Rc<[u32]>,
-    features: FnFeatures,
+    parts: EntryParts,
     owner_interp: usize,
-    fast_nparams: u32,
-    _tpl_override: Option<Rc<crate::wasm_abi::SessionTemplate>>,
 ) {
+    let EntryParts {
+        unfused,
+        fails,
+        l2_consts,
+        features,
+        fast_nparams,
+    } = parts;
     let param_names: Rc<Vec<String>> = if fast_nparams > 0 {
-        let v = unfused
-            .locals()
-            .iter()
-            .take(fast_nparams as usize)
-            .cloned()
-            .collect();
-        Rc::new(v)
+        Rc::new(
+            unfused
+                .locals()
+                .iter()
+                .take(fast_nparams as usize)
+                .cloned()
+                .collect(),
+        )
     } else {
         Rc::new(Vec::new())
     };
-    // C2c：帧协议就位后每成员独立 tpl（直连帧按自身 ctx 解析——统一
-    // 池退役；tpl_override 参数保留占位待删）。
     let tpl = Rc::new(crate::wasm_abi::SessionTemplate::new(
         &unfused,
         Rc::clone(&fails),
         abi::REFUEL_CHUNK,
     ));
-    // C2b2：fast 槽名表 = locals() 表序（params 先、locals 后 = 槽序）。
     let fast_slot_names: Rc<Vec<String>> = Rc::new(unfused.locals().to_vec());
     let binding = CompiledBinding {
         slot,
         entry_idx,
         unit_kind,
-        unfused: Rc::clone(&unfused),
-        fails: Rc::clone(&fails),
         l2_consts,
         tpl: Rc::clone(&tpl),
         fast_nparams,
@@ -1491,7 +1241,6 @@ fn bind_compiled_entry(
         fast_slot_names,
         nparams: fast_nparams,
     });
-    // C2a：槽位级 ctx 索引（frame_enter 按 (slot, entry_id) O(1) 解析）。
     rt.slot_ctx.entry(slot).or_default().insert(entry_idx, fc);
     let ns = namespace_of(name);
     if let Some(rec) = rt.fns.get_mut(&key) {
@@ -1528,10 +1277,9 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
     if ready {
         return STD_LIB.with(|s| s.borrow().is_some());
     }
-    if !RUNTIME.with(|rt| rt.borrow_mut().available()) {
+    if !with_rt(|rt| rt.available()) {
         return false;
     }
-
     let members: Vec<BundleMember> = interp
         .jit_namespace_procs("")
         .into_iter()
@@ -1543,81 +1291,58 @@ pub fn ensure_stdlib(interp: &mut Interp) -> bool {
     if members.is_empty() {
         return false;
     }
-
     let cfg = emit_config_for_wasm_host();
-    match bundle::compile_module("::rtcl::prelude", &members, &cfg) {
-        Ok(b) => {
-            let install = RUNTIME.with(|rt_cell| {
-                let mut rt = rt_cell.borrow_mut();
-                rt.install_bundle(&b, Vec::new(), true)
-            });
-            match install {
-                Ok((slot, _table_idx)) => {
-                    let shared_tpl = bundle_shared_tpl(&b);
-                    let mut aot = StdlibAot {
+    let ok = bundle::compile_module("::rtcl::prelude", &members, &cfg)
+        .ok()
+        .and_then(|b| {
+            let install = with_rt(|rt| rt.install_bundle(&b, Vec::new(), true));
+            let (slot, _) = install.ok()?;
+            let mut aot = StdlibAot {
+                slot,
+                by_name: std::collections::HashMap::new(),
+            };
+            let owner = interp as *mut Interp as usize;
+            for entry in b.entries {
+                let Some(code) = interp.jit_proc_code(&entry.name) else {
+                    continue;
+                };
+                let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
+                let parts = entry_parts(&entry, Some(b.bytes.len() as u32));
+                RUNTIME.with(|rt_cell| {
+                    bind_entry(
+                        &mut rt_cell.borrow_mut(),
+                        key,
+                        &entry.name,
                         slot,
-                        tpl: shared_tpl.clone(),
-                        by_name: std::collections::HashMap::new(),
-                    };
-                    let owner = interp as *mut Interp as usize;
-                    for entry in b.entries {
-                        // Eager key binding for the snapshotting interp.
-                        if let Some(code) = interp.jit_proc_code(&entry.name) {
-                            let key: BcKey = (Rc::as_ptr(&code) as usize, code.epoch, code.serial);
-                            let l2_consts = entry_l2_consts(&entry);
-                            let fails_rc = entry.l2.fails.clone().into();
-                            let unfused_rc = Rc::new(entry.unfused.clone());
-                            let mut features = entry.features;
-                            features.wasm_bytes = b.bytes.len() as u32;
-                            let features_shared = features.clone();
-                            RUNTIME.with(|rt_cell| {
-                                let mut rt = rt_cell.borrow_mut();
-                                bind_compiled_entry(
-                                    &mut rt,
-                                    key,
-                                    &entry.name,
-                                    slot,
-                                    entry.id as i32,
-                                    UnitKind::Module,
-                                    Rc::clone(&unfused_rc),
-                                    Rc::clone(&fails_rc),
-                                    Rc::clone(&l2_consts),
-                                    features,
-                                    owner,
-                                    entry.fast.as_ref().map(|m| m.nparams as u32).unwrap_or(0),
-                                    shared_tpl.clone(),
-                                );
-                            });
-                            aot.by_name.insert(
-                                entry.name,
-                                StdlibEntry {
-                                    key,
-                                    entry_idx: entry.id as i32,
-                                    unfused: unfused_rc,
-                                    fails: fails_rc,
-                                    l2_consts,
-                                    features: features_shared,
-                                },
-                            );
-                        }
-                    }
-                    STD_LIB.with(|s| *s.borrow_mut() = Some(aot));
-                    RUNTIME.with(|rt_cell| {
-                        rt_cell.borrow_mut().stats.compiled_modules += 1;
-                    });
-                    true
-                }
-                Err(_) => {
-                    STD_LIB_FAILED.with(|f| f.set(true));
-                    false
-                }
+                        entry.id as i32,
+                        UnitKind::Module,
+                        parts.clone(),
+                        owner,
+                    );
+                });
+                aot.by_name.insert(
+                    entry.name,
+                    StdlibEntry {
+                        key,
+                        entry_idx: entry.id as i32,
+                        unfused: parts.unfused,
+                        fails: parts.fails,
+                        l2_consts: parts.l2_consts,
+                        features: parts.features,
+                    },
+                );
             }
-        }
-        Err(_) => {
-            STD_LIB_FAILED.with(|f| f.set(true));
-            false
-        }
+            STD_LIB.with(|s| *s.borrow_mut() = Some(aot));
+            RUNTIME.with(|rt_cell| {
+                rt_cell.borrow_mut().stats.compiled_modules += 1;
+            });
+            Some(())
+        })
+        .is_some();
+    if !ok {
+        STD_LIB_FAILED.with(|f| f.set(true));
     }
+    ok
 }
 
 /// Bind `key`/`name` to the shared prelude module when the runtime ByteCode
@@ -1629,57 +1354,49 @@ fn stdlib_try_bind(interp: &Interp, code: &Rc<ByteCode>, key: BcKey, name: Optio
     let Some(name) = name else { return false };
     let hit = STD_LIB.with(|s| {
         let s = s.borrow();
-        let Some(a) = s.as_ref() else {
-            return None;
-        };
+        let a = s.as_ref()?;
         let e = a.by_name.get(name)?;
         if e.key != key {
-            // Re-parsed copy: verify content fingerprint before sharing the
-            // compiled entry (a user redefinition with a different body must
-            // NOT be routed into the prelude module).
             let unfused = code.unfused();
             if unfused.ops() != e.unfused.ops() || unfused.constants() != e.unfused.constants() {
                 return None;
             }
         }
-        Some((
-            e.entry_idx,
-            Rc::clone(&e.unfused),
-            Rc::clone(&e.fails),
-            Rc::clone(&e.l2_consts),
-            e.features.clone(),
-        ))
+        Some((a.slot, e.entry_idx, stdlib_parts(e)))
     });
-    let Some((entry_idx, unfused, fails, l2_consts, features)) = hit else {
+    let Some((slot, entry_idx, parts)) = hit else {
         return false;
     };
-    let slot = STD_LIB.with(|s| s.borrow().as_ref().map(|a| a.slot));
-    let Some(slot) = slot else { return false };
     let owner = interp as *const Interp as usize;
-    RUNTIME.with(|rt_cell| {
-        let mut rt = rt_cell.borrow_mut();
+    with_rt(|rt| {
         if !rt.slots[slot].in_use {
             return false;
         }
         rt.slots[slot].ref_bit = true;
-        let tpl = STD_LIB.with(|st| st.borrow().as_ref().and_then(|a| a.tpl.clone()));
-        bind_compiled_entry(
-            &mut rt,
+        bind_entry(
+            rt,
             key,
             name,
             slot,
             entry_idx,
             UnitKind::Module,
-            unfused,
-            fails,
-            l2_consts,
-            features,
+            parts,
             owner,
-            0,
-            tpl,
         );
         true
     })
+}
+
+fn qualified_name(prefix: &str, name: &str) -> String {
+    if name.starts_with("::") || prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!(
+            "::{}::{}",
+            prefix.trim_matches(':'),
+            name.trim_start_matches(':')
+        )
+    }
 }
 
 fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMember>, String> {
@@ -1702,15 +1419,7 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
             else {
                 continue;
             };
-            let fq = if raw_name.starts_with("::") || ns_prefix.is_empty() {
-                raw_name.clone()
-            } else {
-                format!(
-                    "::{}::{}",
-                    ns_prefix.trim_matches(':'),
-                    raw_name.trim_start_matches(':')
-                )
-            };
+            let fq = qualified_name(ns_prefix, raw_name);
             let params: Vec<&str> = param_src.split_whitespace().collect();
             let body_unit =
                 ScriptUnit::parse(body_src).map_err(|e| format!("parse {fq}: {e:?}"))?;
@@ -1729,15 +1438,7 @@ fn extract_static_procs(script: &str, ns_prefix: &str) -> Result<Vec<BundleMembe
             ) = (cmd.words.get(1), cmd.words.get(2), cmd.words.get(3))
             {
                 if sub == "eval" {
-                    let child = if ns.starts_with("::") || ns_prefix.is_empty() {
-                        ns.clone()
-                    } else {
-                        format!(
-                            "::{}::{}",
-                            ns_prefix.trim_matches(':'),
-                            ns.trim_matches(':')
-                        )
-                    };
+                    let child = qualified_name(ns_prefix, ns);
                     out.extend(extract_static_procs(body_src, &child)?);
                 }
             }
@@ -1779,24 +1480,11 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
             match kind {
                 "fn" => {
                     let sum = compile_fn_in_interp(interp, target).map_err(Error::Msg)?;
-                    Ok(Value::from_str(&format!(
-                        "unit fn name {} bytes {} entries {} slot {}",
-                        sum.name,
-                        sum.bytes,
-                        sum.compiled_entries,
-                        sum.slot.map(|s| s as i64).unwrap_or(-1),
-                    )))
+                    Ok(Value::from_str(&summary_line(&sum)))
                 }
                 "module" => {
                     let sum = compile_module_in_interp(interp, target).map_err(Error::Msg)?;
-                    Ok(Value::from_str(&format!(
-                        "unit module name {} bytes {} entries {} skipped {} slot {}",
-                        sum.name,
-                        sum.bytes,
-                        sum.compiled_entries,
-                        sum.skipped_entries,
-                        sum.slot.map(|s| s as i64).unwrap_or(-1),
-                    )))
+                    Ok(Value::from_str(&summary_line(&sum)))
                 }
                 "app" => {
                     let app_name = args.get(4).map(|v| v.as_str()).unwrap_or("app");
@@ -1819,30 +1507,7 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
         }
         "stats" => {
             let st = stats();
-            let mode_s = match st.mode {
-                JitMode::Auto => "auto",
-                JitMode::ForceInterpret => "interp",
-                JitMode::ForceWasm => "wasm",
-            };
-            Ok(Value::from_str(&format!(
-                "available {} caps {} mode {} compiled_fns {} compiled_modules {} \
-                 compiled_apps {} compile_failures {} active_slots {} evictions {} \
-                 wasm_calls {} interp_calls {} demotions {} total_bytes {} stdlib_procs {}",
-                if (st.caps & CAP_AVAILABLE) != 0 { 1 } else { 0 },
-                st.caps,
-                mode_s,
-                st.compiled_fns,
-                st.compiled_modules,
-                st.compiled_apps,
-                st.compile_failures,
-                st.active_slots,
-                st.evictions,
-                st.wasm_calls,
-                st.interp_calls,
-                st.demotions,
-                st.total_bytes,
-                st.stdlib_procs,
-            )))
+            Ok(Value::from_str(&stats_line(&st)))
         }
         "tail" => {
             // C2d 尾调用运行时开关（wasm 轨唯一开启途径）
@@ -1860,23 +1525,15 @@ fn cmd_rtcl_jit(interp: &mut Interp, args: &[Value]) -> rtcl_core::Result<Value>
         }
         "mode" => {
             if let Some(m) = args.get(2) {
-                match m.as_str() {
-                    "auto" => set_mode(JitMode::Auto),
-                    "interp" => set_mode(JitMode::ForceInterpret),
-                    "wasm" => set_mode(JitMode::ForceWasm),
-                    other => {
-                        return Err(Error::Msg(format!(
-                            "unknown jit mode '{other}': expected auto, interp, or wasm"
-                        )));
-                    }
-                }
+                let Some(parsed) = parse_mode_name(m.as_str()) else {
+                    return Err(Error::Msg(format!(
+                        "unknown jit mode '{}': expected auto, interp, or wasm",
+                        m.as_str()
+                    )));
+                };
+                set_mode(parsed);
             }
-            let cur = match mode() {
-                JitMode::Auto => "auto",
-                JitMode::ForceInterpret => "interp",
-                JitMode::ForceWasm => "wasm",
-            };
-            Ok(Value::from_str(cur))
+            Ok(Value::from_str(mode_name(mode())))
         }
         _ => Err(Error::Msg(
             "usage: ::rtcl::jit compile|cost|stats|mode ...".into(),

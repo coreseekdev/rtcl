@@ -1,0 +1,4 @@
+eq	set ::v	c
+# Destroying the menubutton destroys its child menu by name.
+run	destroy .o
+err	.o.menu type 0

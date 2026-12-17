@@ -1,0 +1,2 @@
+eq	set ::pinch	150
+run	set ::touch 0

@@ -1,0 +1,4 @@
+# The second click runs both <Button-1> and <Double-Button-1>.
+eq	set ::log	lb lb lb2
+eq	.l curselection	1
+run	ttk::treeview .tv -height 3; .tv insert {} end -id a -text a;\n             .tv insert {} end -id b -text b; set ::log {};\n             bind .tv <Button-1> {lappend ::log tv}

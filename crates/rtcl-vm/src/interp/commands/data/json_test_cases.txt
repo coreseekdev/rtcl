@@ -1,0 +1,82 @@
+    dec_tests! {
+        test_decode_simple_object: r#"{"name":"Jim","age":30}"# => {
+            "dict get $r name" => "Jim", "dict get $r age" => "30",
+        }
+        test_decode_simple_array: "[1, 2, 3]" => {
+            "llength $r" => "3", "lindex $r 0" => "1", "lindex $r 2" => "3",
+        }
+        test_decode_string_values: r#"{"greeting":"hello world"}"# => { "dict get $r greeting" => "hello world", }
+        test_decode_nested_object: r#"{"a":{"x":10,"y":20}}"# => {
+            "dict get $r a x" => "10", "dict get $r a y" => "20",
+        }
+        test_decode_bool_values: r#"{"on":true,"off":false}"# => {
+            "dict get $r on" => "true", "dict get $r off" => "false",
+        }
+        test_decode_null_default: r#"{"val":null}"# => { "dict get $r val" => "null", }
+        test_decode_unicode_escape: r#"{"key":"\u2022"}"# => { "dict get $r key" => "\u{2022}", }
+        test_decode_backslash_escapes: r#"{"a":"line1\nline2","b":"tab\there"}"# => {
+            "dict get $r a" => "line1\nline2", "dict get $r b" => "tab\there",
+        }
+        test_decode_number_forms: "[1, 2, 3.0, 1e5, -1e-5]" => {
+            "lindex $r 0" => "1", "lindex $r 2" => "3.0",
+        }
+        test_decode_infinity_nan: "[Infinity, -Infinity, NaN]" => {
+            "lindex $r 0" => "Inf", "lindex $r 1" => "-Inf", "lindex $r 2" => "NaN",
+        }
+        test_decode_array_of_objects: r#"[{"a":1},{"b":2}]"# => {
+            "dict get [lindex $r 0] a" => "1", "dict get [lindex $r 1] b" => "2",
+        }
+        test_decode_deeply_nested: r#"{"a":{"b":{"c":42}}}"# => { "dict get $r a b c" => "42", }
+        test_decode_surrogate_pair: r#"{"emoji":"\uD83D\uDE00"}"# => { "dict get $r emoji" => "😀", }
+        test_decode_utf8_multibyte: r#"{"name":"你好世界"}"# => { "dict get $r name" => "你好世界", }
+        test_decode_complex_nested: r#"{"users":[{"name":"Alice","scores":[95,87,92]},{"name":"Bob","scores":[78,88]}]}"# => {
+            "dict get [lindex [dict get $r users] 0] name" => "Alice",
+            "lindex [dict get [lindex [dict get $r users] 0] scores] 2" => "92",
+        }
+        test_ensemble_decode: r#"{"a":1}"# => { "dict get $r a" => "1", }
+    }
+    eq_tests! {
+        test_encode_string_default: r#"::rtcl::json::encode "hello world""# => r#""hello world""#;
+        test_encode_num: "::rtcl::json::encode 42 num" => "42";
+        test_encode_list_of_strings: r#"::rtcl::json::encode {a b c} list"# => r#"["a", "b", "c"]"#;
+        test_encode_list_of_nums: r#"::rtcl::json::encode {1 2 3} {list num}"# => "[1, 2, 3]";
+        test_encode_object_simple: r#"::rtcl::json::encode {a 1 b hello} obj"# => r#"{"a": "1", "b": "hello"}"#;
+        test_encode_object_typed: r#"::rtcl::json::encode {a 1 b hello} {obj a num b str}"# => r#"{"a": 1, "b": "hello"}"#;
+        test_encode_object_wildcard: r#"::rtcl::json::encode {a 1 b 2 c hello} {obj c str * num}"# => r#"{"a": 1, "b": 2, "c": "hello"}"#;
+        test_encode_mixed: r#"::rtcl::json::encode {{a b c} 42} {mixed list num}"# => r#"[["a", "b", "c"], 42]"#;
+        test_encode_string_escapes: r#"set s "line1\nline2"; ::rtcl::json::encode $s str"# => r#""line1\nline2""#;
+        test_encode_null: "::rtcl::json::encode null num" => "null";
+        test_encode_booleans_list: r#"::rtcl::json::encode {1 0 yes no true false} {list bool}"# => "[true, false, true, false, true, false]";
+    }
+    eq_test! {
+        test_encode_bool_true {
+            "::rtcl::json::encode 1 bool" => "true",
+            "::rtcl::json::encode yes bool" => "true",
+        }
+        test_encode_bool_false {
+            "::rtcl::json::encode 0 bool" => "false",
+            "::rtcl::json::encode no bool" => "false",
+        }
+        test_encode_infinity {
+            "::rtcl::json::encode Inf num" => "Infinity",
+            "::rtcl::json::encode -Inf num" => "-Infinity",
+        }
+    }
+
+    dec_tests! {
+        test_decode_empty_object: "{}" => { "set r" => "", }
+        test_decode_empty_array: "[]" => { "set r" => "", }
+    }
+
+    dec_opts_tests! {
+        test_decode_null_custom: "-null NULL", r#"{"val":null}"# => "dict get $r val" => "NULL";
+        test_decode_schema_array_homogeneous: "-schema", "[1, 2, 3]" => "lindex $r 1" => "list num";
+        test_decode_schema_array_mixed: "-schema", r#"[1, "hello"]"# => "lindex $r 1" => "mixed num str";
+        test_decode_index_mode: "-index", "[10, 20, 30]" => "list [dict get $r 0] [dict get $r 1] [dict get $r 2]" => "10 20 30";
+    }
+
+    dec_err_tests! {
+        test_decode_error_empty: "";
+        test_decode_error_bare_value: "42";
+        test_decode_error_invalid: r#"{"key"}"#;
+    }

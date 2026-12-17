@@ -1,0 +1,2 @@
+eq	image width t	2
+eq	t get 0 1	0 0 255

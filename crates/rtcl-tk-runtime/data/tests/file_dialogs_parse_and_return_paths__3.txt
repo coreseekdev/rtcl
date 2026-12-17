@@ -1,0 +1,2 @@
+eq	tk_getSaveFile -defaultextension .tcl	/tmp/name.tcl
+eq	tk_chooseDirectory -title D	/tmp/name

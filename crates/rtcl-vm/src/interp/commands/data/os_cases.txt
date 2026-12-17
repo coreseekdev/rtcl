@@ -1,0 +1,8 @@
+test_pwd_returns_directory	n	pwd	
+test_sleep_zero	i	sleep 0	
+test_sleep_fractional	i	sleep 0.01	
+test_readdir_current	n	namespace import ::rtcl::*; readdir .	
+test_readdir_nocomplain	i	readdir -nocomplain /nonexistent_dir_xyz	
+test_readdir_error	x	readdir /nonexistent_dir_xyz	
+test_wait_no_args	i	wait	0 NONE 0
+test_wait_nohang_no_args	i	wait -nohang	0 NONE 0

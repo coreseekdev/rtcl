@@ -1,0 +1,5 @@
+run	frame .f; label .f.l -text Hello; pack .f.l
+eq	winfo class .f.l	Label
+eq	winfo parent .f.l	.f
+eq	winfo toplevel .f.l	.
+eq	winfo ismapped .f.l	1

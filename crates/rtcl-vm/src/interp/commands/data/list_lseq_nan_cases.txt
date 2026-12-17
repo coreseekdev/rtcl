@@ -1,0 +1,5 @@
+catch {lseq Inf count 5 by -Inf} m o; set ::errorCode|ARITH DOMAIN {domain error: argument not in valid range}
+catch {lseq Inf count 5 by -Inf} m o; dict getd $o -errorcode {}|ARITH DOMAIN {domain error: argument not in valid range}
+catch {lseq 0 .. NaN} m o; set m|cannot use non-numeric floating-point value "NaN" to estimate length of arith-series
+catch {lseq 0 .. NaN} m o; set ::errorCode|ARITH DOMAIN {domain error: argument not in valid range}
+catch {lseq NaN} m; set m|expected integer but got "NaN"

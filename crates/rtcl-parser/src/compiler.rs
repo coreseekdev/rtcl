@@ -88,6 +88,93 @@ impl CompileDepth {
     }
 }
 
+/// Compile-unit entry configuration: each public `compile_unit*` wrapper
+/// fills its few non-default fields and leaves the rest at [`UnitCfg::base`].
+struct UnitCfg<'a> {
+    locals_mode: bool,
+    params: &'a [&'a str],
+    toplevel_slots: bool,
+    skip_folds: &'a [String],
+    mathop_folds: &'a [String],
+    trace_mode: bool,
+    no_fuse: bool,
+    cl_locs: Option<Rc<[u32]>>,
+    depth: CompileDepth,
+    raw_strings: bool,
+}
+
+impl<'a> UnitCfg<'a> {
+    fn base() -> Self {
+        Self {
+            locals_mode: false,
+            params: &[],
+            toplevel_slots: false,
+            skip_folds: &[],
+            mathop_folds: &[],
+            trace_mode: false,
+            no_fuse: false,
+            cl_locs: None,
+            depth: CompileDepth::UNLIMITED,
+            raw_strings: false,
+        }
+    }
+
+    fn toplevel(self) -> Self {
+        Self {
+            locals_mode: true,
+            toplevel_slots: true,
+            ..self
+        }
+    }
+
+    fn locals(self, params: &'a [&'a str]) -> Self {
+        Self {
+            locals_mode: true,
+            params,
+            ..self
+        }
+    }
+
+    fn trace(self, trace_mode: bool) -> Self {
+        Self { trace_mode, ..self }
+    }
+
+    fn raw(self, raw_strings: bool) -> Self {
+        Self {
+            raw_strings,
+            ..self
+        }
+    }
+
+    fn folds(
+        self,
+        skip_folds: &'a [String],
+        mathop_folds: &'a [String],
+        trace_mode: bool,
+        no_fuse: bool,
+    ) -> Self {
+        Self {
+            skip_folds,
+            mathop_folds,
+            trace_mode,
+            no_fuse,
+            ..self
+        }
+    }
+
+    fn cl(self, cl_locs: Option<Rc<[u32]>>) -> Self {
+        Self { cl_locs, ..self }
+    }
+
+    fn depth_raw(self, depth: CompileDepth, raw_strings: bool) -> Self {
+        Self {
+            depth,
+            raw_strings,
+            ..self
+        }
+    }
+}
+
 /// Compiler state.
 pub struct Compiler {
     bytecode: ByteCode,
@@ -276,6 +363,94 @@ pub fn split_varlist_simple(value: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
+/// Parse the `foreach`/`lmap` varList/list/body shape into the per-group
+/// variable-name lists; arity, `{*}` legality, literal varlists (non-empty)
+/// and a literal trailing body all belong to the shared gate.
+fn foreach_var_groups(cmd: &Command) -> Option<Vec<Vec<&str>>> {
+    if cmd.words.len() < 4 || !cmd.words.len().is_multiple_of(2) {
+        return None;
+    }
+    if cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+        return None;
+    }
+    let ngroups = (cmd.words.len() - 2) / 2;
+    let mut groups = Vec::with_capacity(ngroups);
+    for g in 0..ngroups {
+        let Word::Literal(vl) = &cmd.words[1 + 2 * g] else {
+            return None;
+        };
+        let names = split_varlist_simple(vl)?;
+        if names.is_empty() {
+            return None;
+        }
+        groups.push(names);
+    }
+    matches!(cmd.words.last(), Some(Word::Literal(_))).then_some(groups)
+}
+
+fn lit_at(cmd: &Command, i: usize) -> Option<&str> {
+    match cmd.words.get(i) {
+        Some(Word::Literal(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// Parse the `if expr ?then? body ?elseif ...? ?else? body` arm grammar into
+/// `(expr_idx, body_idx)` pairs plus an optional else-body index.  Shared by
+/// the depth scan and the inline compiler so both accept the exact same
+/// shapes.
+///
+/// TclCompileIfCmd's all-words gate lives here: every word must be a
+/// TCL_TOKEN_SIMPLE_WORD (no substitution).  A quoted word like `"$j == 1"`
+/// is not simple in tclsh, so the whole `if` stays on runtime dispatch where
+/// words are substituted *before* TclNRIfObjCmd runs (if-10.2: elseif sees
+/// the pre-command `$j`).
+fn if_arms(cmd: &Command) -> Option<(Vec<(usize, usize)>, Option<usize>)> {
+    if !cmd
+        .words
+        .iter()
+        .all(|w| matches!(w, Word::Literal(_) | Word::ByteLiteral(_)))
+    {
+        return None;
+    }
+    let n = cmd.words.len();
+    let mut arms = Vec::new();
+    let mut else_body = None;
+    let mut i = 1usize;
+    loop {
+        if i >= n {
+            return None; // dangling keyword / no args
+        }
+        let expr_idx = i;
+        i += 1;
+        if let Some(Word::Literal(kw)) = cmd.words.get(i) {
+            if kw == "then" {
+                i += 1;
+            }
+        }
+        if i >= n {
+            return None; // condition without body
+        }
+        let body_idx = i;
+        arms.push((expr_idx, body_idx));
+        i += 1;
+        match cmd.words.get(i) {
+            None => break, // no else — false path pushes empty
+            Some(Word::Literal(kw)) if kw == "elseif" => i += 1,
+            Some(Word::Literal(kw)) if kw == "else" => {
+                i += 1;
+                if i + 1 != n {
+                    return None; // missing body / trailing words
+                }
+                else_body = Some(i);
+                break;
+            }
+            Some(_) => return None, // not a keyword
+        }
+    }
+    Some((arms, else_body))
+}
+
 impl Compiler {
     /// Compile a parsed unit together with its source text.  `commands`
     /// spans must point into `source` (as [`crate::ScriptUnit::parse`]
@@ -286,63 +461,21 @@ impl Compiler {
     /// （jitsh/towasm/inspect 工具）传 `false` 与旧行为同形。
     // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit(source: Rc<str>, commands: &[Command], trace_mode: bool) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            false,
-            &[],
-            false,
-            &[],
-            &[],
-            trace_mode,
-            false,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
-        )
+        Self::compile_impl(source, commands, UnitCfg::base().trace(trace_mode))
     }
-
     /// [`Self::compile_unit`] under the opt-in raw-string parser mode
     /// (`trace_mode = false`).
     pub fn compile_unit_raw(source: Rc<str>, commands: &[Command], raw_strings: bool) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            false,
-            &[],
-            false,
-            &[],
-            &[],
-            false,
-            false,
-            None,
-            CompileDepth::UNLIMITED,
-            raw_strings,
-        )
+        Self::compile_impl(source, commands, UnitCfg::base().raw(raw_strings))
     }
-
     /// 顶层 slot 单元（top-level slot 化 C1）：locals_mode 的槽位资格
     /// + 顶层语义保留——framed 错误帧、foreach/lmap 保持分派（bind 写
     /// 帧槽的顶层背衬 = C2）、运行时非 proc 语境信号
     ///（ByteCode.toplevel_slots）。
     // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub fn compile_unit_toplevel(source: Rc<str>, commands: &[Command]) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            true,
-            &[],
-            true,
-            &[],
-            &[],
-            false,
-            false,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
-        )
+        Self::compile_impl(source, commands, UnitCfg::base().toplevel())
     }
-
     /// [`Self::compile_unit`] + M3 遮蔽感知折叠。D3 F3 后 eval/顶层单元
     /// 的编译与失配重编译共用入口：epoch > 0 的世界里单元不再「恒空单
     /// + 恒 epoch 0」——当前被遮蔽的折叠名分派活绑定（编译产物与树遍历
@@ -358,19 +491,9 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            false,
-            &[],
-            false,
-            skip_folds,
-            &[],
-            trace_mode,
-            no_fuse,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base().folds(skip_folds, &[], trace_mode, no_fuse),
         )
     }
-
     /// TIP #280 variant of [`Self::compile_unit_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_skipping_cl(
@@ -386,19 +509,11 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            false,
-            &[],
-            false,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base()
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs),
         )
     }
-
     /// [`Self::compile_unit_toplevel`] + M3 遮蔽感知折叠（见
     /// [`Compiler::skip_folds`]）。
     pub fn compile_unit_toplevel_skipping(
@@ -412,19 +527,11 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            &[],
-            true,
-            skip_folds,
-            &[],
-            trace_mode,
-            no_fuse,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base()
+                .toplevel()
+                .folds(skip_folds, &[], trace_mode, no_fuse),
         )
     }
-
     /// TIP #280 variant of [`Self::compile_unit_toplevel_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_toplevel_skipping_cl(
@@ -440,49 +547,12 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            &[],
-            true,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base()
+                .toplevel()
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs),
         )
     }
-
-    /// Depth-aware [`Self::compile_unit_skipping_cl`] (interp eval units):
-    /// TclCompileScript nesting limit per [`CompileDepth`].
-    pub fn compile_unit_skipping_cl_depth(
-        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
-        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
-        source: Rc<str>,
-        commands: &[Command],
-        skip_folds: &[String],
-        mathop_folds: &[String],
-        trace_mode: bool,
-        no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>,
-        depth: CompileDepth,
-    ) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            false,
-            &[],
-            false,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            depth,
-            false,
-        )
-    }
-
     /// Expects explicit parser options for secondary parses.
     pub fn compile_unit_skipping_cl_depth_raw(
         source: Rc<str>,
@@ -498,49 +568,12 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            false,
-            &[],
-            false,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            depth,
-            raw_strings,
+            UnitCfg::base()
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs)
+                .depth_raw(depth, raw_strings),
         )
     }
-
-    /// Depth-aware [`Self::compile_unit_toplevel_skipping_cl`] (interp
-    /// top-level slot units).
-    pub fn compile_unit_toplevel_skipping_cl_depth(
-        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
-        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
-        source: Rc<str>,
-        commands: &[Command],
-        skip_folds: &[String],
-        mathop_folds: &[String],
-        trace_mode: bool,
-        no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>,
-        depth: CompileDepth,
-    ) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            true,
-            &[],
-            true,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            depth,
-            false,
-        )
-    }
-
     /// Expects explicit parser options for secondary parses.
     pub fn compile_unit_toplevel_skipping_cl_depth_raw(
         source: Rc<str>,
@@ -556,19 +589,13 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            &[],
-            true,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            depth,
-            raw_strings,
+            UnitCfg::base()
+                .toplevel()
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs)
+                .depth_raw(depth, raw_strings),
         )
     }
-
     /// [`Self::compile_unit`] for a procedure body: `param_names` seed the
     /// locals table (slot i = the i-th name) and plain-name variable ops
     /// of table names compile to slot form.  The frame-side caller binds
@@ -579,22 +606,8 @@ impl Compiler {
         commands: &[Command],
         param_names: &[&str],
     ) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            true,
-            param_names,
-            false,
-            &[],
-            &[],
-            false,
-            false,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
-        )
+        Self::compile_impl(source, commands, UnitCfg::base().locals(param_names))
     }
-
     /// [`Self::compile_unit_locals`] + M3 遮蔽感知折叠：`skip_folds`
     /// 里的叶名不内联折叠（分派活绑定）。见 [`Compiler::skip_folds`]。
     pub fn compile_unit_locals_skipping(
@@ -609,19 +622,11 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            param_names,
-            false,
-            skip_folds,
-            &[],
-            trace_mode,
-            no_fuse,
-            None,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base()
+                .locals(param_names)
+                .folds(skip_folds, &[], trace_mode, no_fuse),
         )
     }
-
     /// TIP #280 variant of [`Self::compile_unit_locals_skipping`] carrying
     /// continuation-line offsets `cl_locs`.
     pub fn compile_unit_locals_skipping_cl(
@@ -638,50 +643,12 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            param_names,
-            false,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            CompileDepth::UNLIMITED,
-            false,
+            UnitCfg::base()
+                .locals(param_names)
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs),
         )
     }
-
-    /// Depth-aware [`Self::compile_unit_locals_skipping_cl`] (proc bodies).
-    #[allow(clippy::too_many_arguments)]
-    pub fn compile_unit_locals_skipping_cl_depth(
-        // perf-lint:expect(PERF001, reason = "unbounded script text shared into single-cmd unit — Rc<str> correct for arbitrary text")
-        // perf-lint:expect(PERF009, reason = "clones shared script source Rc into single-cmd unit")
-        source: Rc<str>,
-        commands: &[Command],
-        param_names: &[&str],
-        skip_folds: &[String],
-        mathop_folds: &[String],
-        trace_mode: bool,
-        no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>,
-        depth: CompileDepth,
-    ) -> ByteCode {
-        Self::compile_impl(
-            source,
-            commands,
-            true,
-            param_names,
-            false,
-            skip_folds,
-            mathop_folds,
-            trace_mode,
-            no_fuse,
-            cl_locs,
-            depth,
-            false,
-        )
-    }
-
     /// Expects explicit parser options for secondary parses.
     #[allow(clippy::too_many_arguments)]
     pub fn compile_unit_locals_skipping_cl_depth_raw(
@@ -699,9 +666,19 @@ impl Compiler {
         Self::compile_impl(
             source,
             commands,
-            true,
-            param_names,
-            false,
+            UnitCfg::base()
+                .locals(param_names)
+                .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
+                .cl(cl_locs)
+                .depth_raw(depth, raw_strings),
+        )
+    }
+
+    fn compile_impl(source: Rc<str>, commands: &[Command], cfg: UnitCfg<'_>) -> ByteCode {
+        let UnitCfg {
+            locals_mode,
+            params,
+            toplevel_slots,
             skip_folds,
             mathop_folds,
             trace_mode,
@@ -709,25 +686,7 @@ impl Compiler {
             cl_locs,
             depth,
             raw_strings,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn compile_impl(
-        // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
-        source: Rc<str>,
-        commands: &[Command],
-        locals_mode: bool,
-        params: &[&str],
-        toplevel_slots: bool,
-        skip_folds: &[String],
-        mathop_folds: &[String],
-        trace_mode: bool,
-        no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>,
-        depth: CompileDepth,
-        raw_strings: bool,
-    ) -> ByteCode {
+        } = cfg;
         let line_index = LineIndex::build(&source, cl_locs.as_deref());
         let mut c = Compiler {
             bytecode: ByteCode::new(),
@@ -989,68 +948,14 @@ impl Compiler {
     }
 
     fn scan_foreach_shape(&self, cmd: &Command) -> bool {
-        if cmd.words.len() < 4 || !cmd.words.len().is_multiple_of(2) {
-            return false;
-        }
-        if cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
-            return false;
-        }
-        let ngroups = (cmd.words.len() - 2) / 2;
-        for g in 0..ngroups {
-            let Word::Literal(vl) = &cmd.words[1 + 2 * g] else {
-                return false;
-            };
-            match split_varlist_simple(vl) {
-                Some(names) if !names.is_empty() => {}
-                _ => return false,
-            }
-        }
-        matches!(cmd.words[cmd.words.len() - 1], Word::Literal(_))
+        foreach_var_groups(cmd).is_some()
     }
 
     fn scan_if(&mut self, cmd: &Command, line: u32) {
-        if !cmd
-            .words
-            .iter()
-            .all(|w| matches!(w, Word::Literal(_) | Word::ByteLiteral(_)))
-        {
+        let Some((arms, else_body)) = if_arms(cmd) else {
             return;
-        }
-        let n = cmd.words.len();
-        let mut bodies = Vec::new();
-        let mut i = 1usize;
-        loop {
-            if i >= n {
-                return;
-            }
-            i += 1;
-            if let Some(Word::Literal(kw)) = cmd.words.get(i) {
-                if kw == "then" {
-                    i += 1;
-                }
-            }
-            if i >= n {
-                return;
-            }
-            bodies.push(i);
-            i += 1;
-            match cmd.words.get(i) {
-                None => break,
-                Some(Word::Literal(kw)) if kw == "elseif" => {
-                    i += 1;
-                }
-                Some(Word::Literal(kw)) if kw == "else" => {
-                    i += 1;
-                    if i + 1 != n {
-                        return;
-                    }
-                    bodies.push(i);
-                    break;
-                }
-                Some(_) => return,
-            }
-        }
-        for bi in bodies {
+        };
+        for bi in arms.into_iter().map(|(_, bi)| bi).chain(else_body) {
             if let Word::Literal(s) = &cmd.words[bi] {
                 self.scan_script_text(s, line);
                 if self.compile_limit_hit {
@@ -1060,102 +965,83 @@ impl Compiler {
         }
     }
 
-    /// TclCompileTryCmd's compile gate + body/handler/finally scan.
-    fn scan_try(&mut self, cmd: &Command, line: u32) {
+    /// Validate the `try` word shape: returns `(handler body words,
+    /// finally body word)` or `None` when the command must dispatch.
+    fn try_plan(cmd: &Command) -> Option<(Vec<usize>, Option<usize>)> {
         let n = cmd.words.len();
         if n < 2 {
-            return;
+            return None;
         }
         let tail = n - 2;
         let nhandlers = tail / 4;
         let rem = tail - nhandlers * 4;
         if rem != 0 && rem != 2 {
-            return;
+            return None;
         }
-        // Validate the full shape before scanning any body.
         let mut i = 2usize;
-        let mut handler_bodies: Vec<(usize, bool)> = Vec::new();
-        let mut last_body_present = true;
+        let mut bodies = Vec::new();
+        let mut last_present = true;
         for _ in 0..nhandlers {
-            let Some(Word::Literal(kw)) = cmd.words.get(i) else {
-                return;
-            };
-            match kw.as_str() {
-                "trap" => {
-                    let Some(Word::Literal(pat)) = cmd.words.get(i + 1) else {
-                        return;
-                    };
-                    if pat.trim().is_empty() {
-                        return;
-                    }
-                }
+            let kw = lit_at(cmd, i)?;
+            let arg = lit_at(cmd, i + 1)?;
+            let ok = match kw {
+                "trap" => !arg.trim().is_empty(),
                 "on" => {
-                    let Some(Word::Literal(code)) = cmd.words.get(i + 1) else {
-                        return;
-                    };
-                    let valid = code.parse::<i64>().is_ok()
-                        || matches!(
-                            code.as_str(),
-                            "ok" | "error" | "return" | "break" | "continue"
-                        );
-                    if !valid {
-                        return;
-                    }
+                    arg.parse::<i64>().is_ok()
+                        || matches!(arg, "ok" | "error" | "return" | "break" | "continue")
                 }
-                _ => return,
-            }
-            let Some(Word::Literal(vars)) = cmd.words.get(i + 2) else {
-                return;
+                _ => false,
             };
+            if !ok {
+                return None;
+            }
+            let vars = lit_at(cmd, i + 2)?;
             if vars.contains("::") || vars.contains('(') || vars.split_whitespace().count() > 2 {
-                return;
+                return None;
             }
-            let Some(Word::Literal(body)) = cmd.words.get(i + 3) else {
-                return;
-            };
-            let present = body != "-";
-            if present {
-                handler_bodies.push((i + 3, true));
+            let body = lit_at(cmd, i + 3)?;
+            last_present = body != "-";
+            if last_present {
+                bodies.push(i + 3);
             }
-            last_body_present = present;
             i += 4;
         }
-        if nhandlers > 0 && !last_body_present {
-            return;
+        if nhandlers > 0 && !last_present {
+            return None;
         }
         let mut finally_idx = None;
         if rem == 2 {
-            let Some(Word::Literal(fin_kw)) = cmd.words.get(i) else {
-                return;
-            };
-            if fin_kw != "finally" {
-                return;
+            if lit_at(cmd, i)? != "finally" {
+                return None;
             }
-            let Some(Word::Literal(fin_body)) = cmd.words.get(i + 1) else {
-                return;
-            };
-            if !fin_body.is_empty() {
+            if !lit_at(cmd, i + 1)?.is_empty() {
                 finally_idx = Some(i + 1);
             }
         }
-        if let Word::Literal(body) = &cmd.words[1] {
+        Some((bodies, finally_idx))
+    }
+
+    /// TclCompileTryCmd's compile gate + body/handler/finally scan.
+    fn scan_try(&mut self, cmd: &Command, line: u32) {
+        let Some((bodies, finally_idx)) = Self::try_plan(cmd) else {
+            return;
+        };
+        if let Some(body) = lit_at(cmd, 1) {
             self.scan_script_text(body, line);
             if self.compile_limit_hit {
                 return;
             }
         }
-        for (idx, _) in handler_bodies {
-            if let Word::Literal(body) = &cmd.words[idx] {
-                if body != "-" {
-                    self.scan_script_text(body, line);
-                    if self.compile_limit_hit {
-                        return;
-                    }
+        for idx in bodies {
+            if let Some(body) = lit_at(cmd, idx) {
+                self.scan_script_text(body, line);
+                if self.compile_limit_hit {
+                    return;
                 }
             }
         }
         if let Some(idx) = finally_idx {
-            if let Word::Literal(body) = &cmd.words[idx] {
+            if let Some(body) = lit_at(cmd, idx) {
                 self.scan_script_text(body, line);
             }
         }
@@ -1303,22 +1189,11 @@ impl Compiler {
                 // command's links become frame-table hash entries).
                 // Execution stays the dispatched builtin.
                 "global" if self.in_proc_body() => {
-                    let tails: Vec<Option<String>> = cmd.words[1..].iter().map(link_tail).collect();
-                    if tails.iter().all(|t| t.is_some()) {
-                        for t in tails.into_iter().flatten() {
-                            self.bytecode.add_local(&t);
-                        }
-                    }
+                    self.register_linked_locals(cmd.words[1..].iter());
                     return self.compile_dyncall(cmd);
                 }
                 "variable" if self.in_proc_body() => {
-                    let names: Vec<&Word> = cmd.words[1..].iter().step_by(2).collect();
-                    let tails: Vec<Option<String>> = names.iter().map(|w| link_tail(w)).collect();
-                    if tails.iter().all(|t| t.is_some()) {
-                        for t in tails.into_iter().flatten() {
-                            self.bytecode.add_local(&t);
-                        }
-                    }
+                    self.register_linked_locals(cmd.words[1..].iter().step_by(2));
                     return self.compile_dyncall(cmd);
                 }
                 "upvar" if self.in_proc_body() => {
@@ -1337,13 +1212,7 @@ impl Compiler {
                             start = 2;
                         }
                     }
-                    let locals: Vec<&Word> = cmd.words[start..].iter().skip(1).step_by(2).collect();
-                    let tails: Vec<Option<String>> = locals.iter().map(|w| link_tail(w)).collect();
-                    if tails.iter().all(|t| t.is_some()) {
-                        for t in tails.into_iter().flatten() {
-                            self.bytecode.add_local(&t);
-                        }
-                    }
+                    self.register_linked_locals(cmd.words[start..].iter().skip(1).step_by(2));
                     return self.compile_dyncall(cmd);
                 }
                 // try/catch bodies are compiled recursively by tclsh's
@@ -1396,6 +1265,30 @@ impl Compiler {
         self.compile_dyncall(cmd);
     }
 
+    /// Rebase a word span from the current inline text into the unit's
+    /// source coordinates.
+    fn abs_word_span(&self, ws: &SrcSpan) -> SrcSpan {
+        SrcSpan {
+            start: ws.start + self.span_base,
+            end: ws.end + self.span_base,
+        }
+    }
+
+    /// Raw source text of a word span, rebased into `self.source`.
+    fn word_src(&self, ws: &SrcSpan) -> &str {
+        self.abs_word_span(ws).slice(&self.source)
+    }
+
+    fn save_ctx(&self) -> (u32, u32, u32) {
+        (self.span_base, self.line_base, self.line_ctx)
+    }
+
+    fn restore_ctx(&mut self, saved: (u32, u32, u32)) {
+        self.span_base = saved.0;
+        self.line_base = saved.1;
+        self.line_ctx = saved.2;
+    }
+
     /// Absolute (unit-relative) 1-based line of `cmd`, accounting for any
     /// inline body being compiled and TIP #280 continuation offsets.
     fn abs_line(&self, cmd: &Command) -> u32 {
@@ -1433,35 +1326,67 @@ impl Compiler {
         }
     }
 
-    fn emit_var_read(&mut self, name: &str, line: u32) {
-        self.note_array_base(name);
+    /// Register `name` in the locals table when this unit uses slots and
+    /// the name is slot-eligible; returns its slot.
+    fn local_slot(&mut self, name: &str) -> Option<u32> {
         if self.locals_mode && slot_candidate(name) {
-            // tclsh 的编译局部表对**读**也占槽（首次引用即登记）：
-            // 未定义名读取失败时操作码按槽号选 loadScalar1/4。运行期
-            // 未命中槽即报 can't read（proc 作用域无全局回落），链接
-            // 变量由槽 aliased 路径回落名解析。
-            let slot = self.bytecode.add_local(name);
-            self.bytecode.emit(OpCode::LoadLocal(slot), line);
-            return;
+            Some(self.bytecode.add_local(name))
+        } else {
+            None
         }
-        let idx = self.bytecode.add_const(name);
-        self.bytecode.emit(OpCode::LoadVar(idx), line);
     }
 
-    /// Emit a scalar store to `name`.  Writes *discover*: a plain-name
-    /// `set` target in a proc body gains a slot here (params seed the
-    /// first slots; `set` targets append in compilation order — the same
-    /// order the tree-walk would insert them at runtime).
-    #[allow(dead_code)]
-    fn emit_var_store(&mut self, name: &str, line: u32) {
+    fn emit_var_read(&mut self, name: &str, line: u32) {
         self.note_array_base(name);
-        if self.locals_mode && slot_candidate(name) {
-            let slot = self.bytecode.add_local(name);
-            self.bytecode.emit(OpCode::StoreLocal(slot), line);
-            return;
+        // tclsh 的编译局部表对**读**也占槽（首次引用即登记）：
+        // 未定义名读取失败时操作码按槽号选 loadScalar1/4。运行期
+        // 未命中槽即报 can't read（proc 作用域无全局回落），链接
+        // 变量由槽 aliased 路径回落名解析。
+        if let Some(slot) = self.local_slot(name) {
+            self.bytecode.emit(OpCode::LoadLocal(slot), line);
+        } else {
+            let idx = self.bytecode.add_const(name);
+            self.bytecode.emit(OpCode::LoadVar(idx), line);
         }
-        let idx = self.bytecode.add_const(name);
-        self.bytecode.emit(OpCode::StoreVar(idx), line);
+    }
+
+    /// `global`/`variable`/`upvar` link-name registration: all-or-nothing
+    /// slot registration of the command's literal tail names.
+    fn register_linked_locals<'a>(&mut self, words: impl Iterator<Item = &'a Word>) {
+        let tails: Vec<Option<String>> = words.map(link_tail).collect();
+        if tails.iter().all(Option::is_some) {
+            for t in tails.into_iter().flatten() {
+                self.bytecode.add_local(&t);
+            }
+        }
+    }
+
+    /// Compile a concatenation word in `Concat(n)` chunks (the opcode's
+    /// count is u16, so longer words are joined in stretches).
+    fn compile_concat_chunks(
+        &mut self,
+        parts: &[Word],
+        line: u32,
+        mut one: impl FnMut(&mut Self, &Word),
+    ) {
+        const MAX_PARTS: usize = u16::MAX as usize;
+        let chunks: Vec<&[Word]> = if parts.len() <= MAX_PARTS {
+            vec![parts]
+        } else {
+            parts.chunks(MAX_PARTS).collect()
+        };
+        for chunk in &chunks {
+            for p in chunk.iter() {
+                one(self, p);
+            }
+            if chunk.len() > 1 {
+                self.bytecode.emit(OpCode::Concat(chunk.len() as u16), line);
+            }
+        }
+        if chunks.len() > 1 {
+            self.bytecode
+                .emit(OpCode::Concat(chunks.len() as u16), line);
+        }
     }
 
     fn compile_word(&mut self, word: &Word, line: u32) {
@@ -1500,26 +1425,7 @@ impl Compiler {
                 self.bytecode.emit(OpCode::EvalScript, line);
             }
             Word::Concat(parts) => {
-                // `Concat(n)` counts with a u16: a longer word is joined
-                // in stretches (`n as u16` used to drop the rest).
-                const MAX_PARTS: usize = u16::MAX as usize;
-                let chunks: Vec<&[Word]> = if parts.len() <= MAX_PARTS {
-                    vec![parts.as_slice()]
-                } else {
-                    parts.chunks(MAX_PARTS).collect()
-                };
-                for chunk in &chunks {
-                    for p in chunk.iter() {
-                        self.compile_word(p, line);
-                    }
-                    if chunk.len() > 1 {
-                        self.bytecode.emit(OpCode::Concat(chunk.len() as u16), line);
-                    }
-                }
-                if chunks.len() > 1 {
-                    self.bytecode
-                        .emit(OpCode::Concat(chunks.len() as u16), line);
-                }
+                self.compile_concat_chunks(parts, line, |this, p| this.compile_word(p, line));
             }
             Word::Expand(inner) => {
                 self.compile_word(inner, line);
@@ -1559,45 +1465,38 @@ impl Compiler {
         let Some(ws) = cmd.word_srcs.get(word_idx) else {
             return self.compile_word(word, line);
         };
-        let abs = SrcSpan {
-            start: ws.start + self.span_base,
-            end: ws.end + self.span_base,
-        };
+        let abs = self.abs_word_span(ws);
         if (abs.end as usize) > self.source.len() || abs.start > abs.end {
             return self.compile_word(word, line);
         }
         match word {
             Word::Literal(s) => {
                 let src = abs.slice(&self.source);
-                if src.len() >= 2 && src.starts_with('{') && src.ends_with('}') {
-                    let inner_start = abs.start + 1;
-                    let inner_end = abs.end - 1;
+                let braced = src.len() >= 2 && src.starts_with('{') && src.ends_with('}');
+                let quoted = src.len() >= 2 && src.starts_with('"') && src.ends_with('"');
+                if braced || quoted {
+                    let (inner_start, inner_end) = (abs.start + 1, abs.end - 1);
                     let raw_inner = &self.source[inner_start as usize..inner_end as usize];
-                    let has_outer = self.has_cl_in_range(inner_start, inner_end);
-                    if raw_inner.contains('\\') || has_outer {
-                        let (cooked, cl) =
-                            crate::rd::escape::process_braced_backslash_newline_with_cl(
-                                raw_inner,
-                                inner_start,
-                                self.cl_locs.as_deref(),
-                            );
-                        if !cl.is_empty() && cooked == *s {
-                            self.bytecode.emit_push_const_with_cl(s, line, Rc::from(cl));
-                            return;
-                        }
-                    }
-                } else if src.len() >= 2 && src.starts_with('"') && src.ends_with('"') {
-                    let inner_start = abs.start + 1;
-                    let inner_end = abs.end - 1;
-                    let raw_inner = &self.source[inner_start as usize..inner_end as usize];
-                    let has_outer = self.has_cl_in_range(inner_start, inner_end);
-                    if raw_inner.contains('\\') || has_outer {
-                        let cl = crate::rd::escape::derive_quoted_literal_cl(
-                            raw_inner,
-                            inner_start,
-                            self.cl_locs.as_deref(),
-                        );
-                        if !cl.is_empty() {
+                    if raw_inner.contains('\\') || self.has_cl_in_range(inner_start, inner_end) {
+                        let (matches, cl) = if braced {
+                            let (cooked, cl) =
+                                crate::rd::escape::process_braced_backslash_newline_with_cl(
+                                    raw_inner,
+                                    inner_start,
+                                    self.cl_locs.as_deref(),
+                                );
+                            (cooked == *s, cl)
+                        } else {
+                            (
+                                true,
+                                crate::rd::escape::derive_quoted_literal_cl(
+                                    raw_inner,
+                                    inner_start,
+                                    self.cl_locs.as_deref(),
+                                ),
+                            )
+                        };
+                        if matches && !cl.is_empty() {
                             self.bytecode.emit_push_const_with_cl(s, line, Rc::from(cl));
                             return;
                         }
@@ -1626,35 +1525,21 @@ impl Compiler {
                 let word_src = abs.slice(&self.source);
                 let subs = crate::rd::scan::scan_concat_cmd_subs(word_src, abs.start);
                 let mut sub_i = 0usize;
-                const MAX_PARTS: usize = u16::MAX as usize;
-                let chunks: Vec<&[Word]> = if parts.len() <= MAX_PARTS {
-                    vec![parts.as_slice()]
-                } else {
-                    parts.chunks(MAX_PARTS).collect()
-                };
-                for chunk in &chunks {
-                    for p in chunk.iter() {
-                        if let Word::CommandSub(script) = p {
-                            if let Some(&(cs, ce)) = subs.get(sub_i) {
-                                sub_i += 1;
-                                if (ce as usize) <= self.source.len()
-                                    && &self.source[cs as usize..ce as usize] == script.as_str()
-                                {
-                                    self.emit_eval_script_at(script, cs, ce);
-                                    continue;
-                                }
+                let one = |this: &mut Self, p: &Word| {
+                    if let Word::CommandSub(script) = p {
+                        if let Some(&(cs, ce)) = subs.get(sub_i) {
+                            sub_i += 1;
+                            if (ce as usize) <= this.source.len()
+                                && &this.source[cs as usize..ce as usize] == script.as_str()
+                            {
+                                this.emit_eval_script_at(script, cs, ce);
+                                return;
                             }
                         }
-                        self.compile_word(p, line);
                     }
-                    if chunk.len() > 1 {
-                        self.bytecode.emit(OpCode::Concat(chunk.len() as u16), line);
-                    }
-                }
-                if chunks.len() > 1 {
-                    self.bytecode
-                        .emit(OpCode::Concat(chunks.len() as u16), line);
-                }
+                    this.compile_word(p, line);
+                };
+                self.compile_concat_chunks(parts, line, one);
             }
             _ => self.compile_word(word, line),
         }
@@ -1702,11 +1587,8 @@ impl Compiler {
         let Some(ws) = cmd.word_srcs.get(word_idx) else {
             return false;
         };
-        let abs = SrcSpan {
-            start: ws.start + self.span_base,
-            end: ws.end + self.span_base,
-        };
-        let src = abs.slice(&self.source);
+        let abs = self.abs_word_span(ws);
+        let src = self.word_src(ws);
         if !(src.len() >= 2
             && src.starts_with('[')
             && src.ends_with(']')
@@ -1719,7 +1601,7 @@ impl Compiler {
         };
         let content_start = abs.start + 1;
         self.sub_depth += 1;
-        let saved = (self.span_base, self.line_base, self.line_ctx);
+        let saved = self.save_ctx();
         self.span_base = content_start;
         // tclsh 行表：内联括号内容行 = **单元绝对行**（文件/proc 体皆然
         // ——oracle info frame -1 词行钉形 2026-12-07：probe4 line 5 /
@@ -1736,9 +1618,7 @@ impl Compiler {
             self.compile_commands(&commands);
         }
         self.bytecode.emit(OpCode::SubEnd, self.abs_line(cmd));
-        self.span_base = saved.0;
-        self.line_base = saved.1;
-        self.line_ctx = saved.2;
+        self.restore_ctx(saved);
         self.sub_depth -= 1;
         true
     }
@@ -1763,12 +1643,11 @@ impl Compiler {
             // q ahead of zzr in the compiled-locals table, the order
             // `info locals` lists them in).
             self.note_array_base(name);
-            if self.locals_mode && slot_candidate(name) {
-                let slot = self.bytecode.add_local(name);
-                self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+            let slot = self.local_slot(name);
+            self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+            if let Some(slot) = slot {
                 self.bytecode.emit(OpCode::StoreLocal(slot), line);
             } else {
-                self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
                 let idx = self.bytecode.add_const(name);
                 self.bytecode.emit(OpCode::StoreVar(idx), line);
             }
@@ -1809,69 +1688,18 @@ impl Compiler {
     /// `cmd_if` reproduces.  (The tree-walk path's old "implicit else"
     /// reading of unknown keywords was a deliberate divergence from tcl.)
     fn compile_if(&mut self, cmd: &Command) {
-        // TclCompileIfCmd's all-words gate: every word must be a
-        // TCL_TOKEN_SIMPLE_WORD (no substitution).  A quoted word like
-        // `"$j == 1"` is not simple in tclsh, so the whole `if` falls back
-        // to runtime dispatch where words are substituted *before*
-        // TclNRIfObjCmd runs (if-10.2: elseif sees the pre-command `$j`).
-        if !cmd
-            .words
-            .iter()
-            .all(|w| matches!(w, Word::Literal(_) | Word::ByteLiteral(_)))
-        {
+        // Structural validation (all-words gate included): any deviation
+        // from the Tcl grammar → DynCall of the real `if`, which owns the
+        // exact arity/syntax error.
+        let Some((arms, else_body)) = if_arms(cmd) else {
             return self.compile_dyncall(cmd);
-        }
-        // Structural validation: collect (expr_idx, body_idx) arms and an
-        // optional else-body index.  Any deviation → DynCall.
-        let n = cmd.words.len();
-        let mut arms: Vec<(usize, usize)> = Vec::new();
-        let mut else_body: Option<usize> = None;
-        let mut i = 1usize;
-        loop {
-            if i >= n {
-                return self.compile_dyncall(cmd); // dangling keyword / no args
-            }
-            let expr_idx = i;
-            i += 1;
-            if let Some(Word::Literal(kw)) = cmd.words.get(i) {
-                if kw == "then" {
-                    i += 1;
-                }
-            }
-            if i >= n {
-                return self.compile_dyncall(cmd); // condition without body
-            }
-            let body_idx = i;
-            arms.push((expr_idx, body_idx));
-            i += 1;
-            match cmd.words.get(i) {
-                None => break, // no else — false path pushes empty below
-                Some(Word::Literal(kw)) if kw == "elseif" => {
-                    i += 1;
-                }
-                Some(Word::Literal(kw)) if kw == "else" => {
-                    i += 1;
-                    if i + 1 != n {
-                        return self.compile_dyncall(cmd); // missing body / trailing words
-                    }
-                    else_body = Some(i);
-                    break;
-                }
-                Some(_) => return self.compile_dyncall(cmd), // not a keyword
-            }
-        }
-
+        };
         // Every arm body must inline verbatim; otherwise the real `if`
         // evaluates them (transparent-body error framing and all).
-        for (_, body_idx) in &arms {
-            if !self.body_inlinable(cmd, *body_idx) {
-                return self.compile_dyncall(cmd);
-            }
-        }
-        if let Some(bi) = else_body {
-            if !self.body_inlinable(cmd, bi) {
-                return self.compile_dyncall(cmd);
-            }
+        if arms.iter().any(|&(_, bi)| !self.body_inlinable(cmd, bi))
+            || else_body.is_some_and(|bi| !self.body_inlinable(cmd, bi))
+        {
+            return self.compile_dyncall(cmd);
         }
 
         let line = self.abs_line(cmd);
@@ -2142,36 +1970,17 @@ impl Compiler {
     /// `break` lands on END, which still materialises the lmap results
     /// collected so far (tclsh: `{10 30}` for break/continue skips).
     fn compile_foreach(&mut self, cmd: &Command, lmap: bool) {
-        // Arity: >= 4 words and even (varList/list pairs + body) — other
-        // shapes dispatch so the real command owns the wrong-#-args error.
-        if cmd.words.len() < 4 || !cmd.words.len().is_multiple_of(2) {
+        // Arity/expansion/literal-varList gates (wrong-#-args and the tclsh
+        // empty-varlist NEEDVARS error stay on runtime dispatch).
+        let Some(raw_groups) = foreach_var_groups(cmd) else {
             return self.compile_dyncall(cmd);
-        }
-        // `{*}` can change the argument count at runtime — dispatch.
-        if cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
-            return self.compile_dyncall(cmd);
-        }
-        let ngroups = (cmd.words.len() - 2) / 2;
+        };
+        let ngroups = raw_groups.len();
         let mut groups: Vec<Vec<VarTarget>> = Vec::with_capacity(ngroups);
-        for g in 0..ngroups {
-            let Word::Literal(vl) = &cmd.words[1 + 2 * g] else {
-                return self.compile_dyncall(cmd);
-            };
-            let Some(names) = split_varlist_simple(vl) else {
-                return self.compile_dyncall(cmd);
-            };
-            // tclsh: an empty varlist is a runtime error — dispatch so the
-            // command owns the exact NEEDVARS error and errorCode.
-            if names.is_empty() {
-                return self.compile_dyncall(cmd);
-            }
+        for names in raw_groups {
             let mut targets = Vec::with_capacity(names.len());
             for name in names {
-                let slot = if self.locals_mode && slot_candidate(name) {
-                    Some(self.bytecode.add_local(name))
-                } else {
-                    None
-                };
+                let slot = self.local_slot(name);
                 let name_idx = self.bytecode.add_const(name);
                 targets.push(VarTarget { slot, name_idx });
             }
@@ -2276,14 +2085,14 @@ impl Compiler {
         }
         if let Word::Literal(var_name) = &cmd.words[1] {
             self.note_array_base(var_name);
-            if self.locals_mode && slot_candidate(var_name) {
-                let slot = self.bytecode.add_local(var_name);
-                self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+            let slot = self.local_slot(var_name);
+            let name_idx = slot.is_none().then(|| self.bytecode.add_const(var_name));
+            self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+            if let Some(slot) = slot {
                 self.bytecode.emit(OpCode::LappendLocal(slot), line);
             } else {
-                let name_idx = self.bytecode.add_const(var_name);
-                self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
-                self.bytecode.emit(OpCode::LappendVar(name_idx), line);
+                self.bytecode
+                    .emit(OpCode::LappendVar(name_idx.unwrap()), line);
             }
         } else {
             self.compile_dyncall(cmd);
@@ -2313,20 +2122,13 @@ impl Compiler {
                     // leaves only the registration: the DynCall
                     // fallback's name-path ops consult the same slot.
                     self.note_array_base(var_name);
-                    let slot = if self.locals_mode && slot_candidate(var_name) {
-                        Some(self.bytecode.add_local(var_name))
-                    } else {
-                        None
-                    };
+                    let slot = self.local_slot(var_name);
                     if self.try_compile_sub(script, cmd, 2) {
-                        match slot {
-                            Some(slot) => {
-                                self.bytecode.emit(OpCode::IncrLocalStack(slot), line);
-                            }
-                            None => {
-                                let name_idx = self.bytecode.add_const(var_name);
-                                self.bytecode.emit(OpCode::IncrVarStack(name_idx), line);
-                            }
+                        if let Some(slot) = slot {
+                            self.bytecode.emit(OpCode::IncrLocalStack(slot), line);
+                        } else {
+                            let name_idx = self.bytecode.add_const(var_name);
+                            self.bytecode.emit(OpCode::IncrVarStack(name_idx), line);
                         }
                         return;
                     }
@@ -2368,8 +2170,7 @@ impl Compiler {
             // (writes discover, like `set`): the hot loop counter then
             // mutates the slot's int rep in place, no name probe at all.
             self.note_array_base(var_name);
-            if self.locals_mode && slot_candidate(var_name) {
-                let slot = self.bytecode.add_local(var_name);
+            if let Some(slot) = self.local_slot(var_name) {
                 self.bytecode.emit(OpCode::IncrLocal(slot, amount), line);
             } else {
                 let name_idx = self.bytecode.add_const(var_name);
@@ -2450,12 +2251,22 @@ impl Compiler {
         // D2 第二步：argc 宽形（u32）——65535+ 词的命令照常编译，F1 的
         // argc 截断旗标退役。
         let argc = cmd.words.len() as u32;
-        let has_expand = cmd.words.iter().any(|w| matches!(w, Word::Expand(_)));
+        if self.compile_arg_words(cmd, line) {
+            self.bytecode
+                .emit(OpCode::CallExpand { cmd_id, argc }, line);
+        } else {
+            self.bytecode.emit(OpCode::Call { cmd_id, argc }, line);
+        }
+    }
 
+    /// Compile every argument word (whole-word `[...]` spans inline, `{*}`
+    /// expands bracketed by ExpandMark/ExpandList).  Returns whether any
+    /// expand word was emitted.
+    fn compile_arg_words(&mut self, cmd: &Command, line: u32) -> bool {
+        let has_expand = cmd.words.iter().any(|w| matches!(w, Word::Expand(_)));
         if has_expand {
             self.bytecode.emit(OpCode::ExpandMark, line);
         }
-
         for (word_idx, word) in cmd.words.iter().enumerate() {
             match word {
                 Word::Expand(inner) => {
@@ -2465,12 +2276,7 @@ impl Compiler {
                 _ => self.compile_word_spanned(word, line, cmd, word_idx),
             }
         }
-        if has_expand {
-            self.bytecode
-                .emit(OpCode::CallExpand { cmd_id, argc }, line);
-        } else {
-            self.bytecode.emit(OpCode::Call { cmd_id, argc }, line);
-        }
+        has_expand
     }
 
     // -----------------------------------------------------------------------
@@ -2480,22 +2286,7 @@ impl Compiler {
     fn compile_dyncall(&mut self, cmd: &Command) {
         let line = self.abs_line(cmd);
         let argc = cmd.words.len() as u32;
-        let has_expand = cmd.words.iter().any(|w| matches!(w, Word::Expand(_)));
-
-        if has_expand {
-            self.bytecode.emit(OpCode::ExpandMark, line);
-        }
-
-        for (word_idx, word) in cmd.words.iter().enumerate() {
-            match word {
-                Word::Expand(inner) => {
-                    self.compile_word(inner, line);
-                    self.bytecode.emit(OpCode::ExpandList, line);
-                }
-                _ => self.compile_word_spanned(word, line, cmd, word_idx),
-            }
-        }
-        if has_expand {
+        if self.compile_arg_words(cmd, line) {
             self.bytecode.emit(OpCode::DynCallExpand { argc }, line);
         } else {
             self.bytecode.emit(OpCode::DynCall { argc }, line);
@@ -2542,12 +2333,7 @@ impl Compiler {
                 // 形 = 命令自身物理行）；raw 与 cooked 解析同 Word 树
                 //（bs-nl = 两 Parse 皆做的词内替换）。
                 let raw_content = {
-                    let ws = &cmd.word_srcs[word_idx];
-                    let abs = SrcSpan {
-                        start: ws.start + self.span_base,
-                        end: ws.end + self.span_base,
-                    };
-                    let src = abs.slice(&self.source);
+                    let src = self.word_src(&cmd.word_srcs[word_idx]);
                     src[1..src.len() - 1].to_string()
                 };
                 if let Ok(commands) = self.parse_text(&raw_content) {
@@ -2558,14 +2344,12 @@ impl Compiler {
                         // after the opening brace; its first line is the
                         // source line holding that byte.
                         let body_start = self.span_base + cmd.word_srcs[word_idx].start + 1;
-                        let saved = (self.span_base, self.line_base, self.line_ctx);
+                        let saved = self.save_ctx();
                         self.span_base = body_start;
                         self.line_base = self.line_index.line_of(body_start as usize);
                         self.line_ctx = self.line_base;
                         self.compile_commands(&commands);
-                        self.span_base = saved.0;
-                        self.line_base = saved.1;
-                        self.line_ctx = saved.2;
+                        self.restore_ctx(saved);
                     }
                     return;
                 }
@@ -2583,40 +2367,28 @@ impl Compiler {
     /// value equals its source text minus the braces — the condition under
     /// which body spans can be rebased into the enclosing unit.
     fn is_verbatim_braced(&self, cmd: &Command, word_idx: usize, value: &str) -> bool {
-        match cmd.word_srcs.get(word_idx) {
-            Some(ws) => {
-                let abs = SrcSpan {
-                    start: ws.start + self.span_base,
-                    end: ws.end + self.span_base,
-                };
-                let src = abs.slice(&self.source);
-                src.len() >= 2
-                    && src.starts_with('{')
-                    && src.ends_with('}')
-                    && cook_equiv(&src[1..src.len() - 1], value)
-            }
-            None => false,
-        }
+        let Some(ws) = cmd.word_srcs.get(word_idx) else {
+            return false;
+        };
+        let src = self.word_src(ws);
+        src.len() >= 2
+            && src.starts_with('{')
+            && src.ends_with('}')
+            && cook_equiv(&src[1..src.len() - 1], value)
     }
 
     /// True when `cmd.words[word_idx]` is a braced literal whose inner text is
     /// byte-for-byte identical to `value` (no `\<newline>` folding) — required
     /// when a sub-compiler rebases offsets of `value` directly into `source`.
     fn is_strict_verbatim_braced(&self, cmd: &Command, word_idx: usize, value: &str) -> bool {
-        match cmd.word_srcs.get(word_idx) {
-            Some(ws) => {
-                let abs = SrcSpan {
-                    start: ws.start + self.span_base,
-                    end: ws.end + self.span_base,
-                };
-                let src = abs.slice(&self.source);
-                src.len() >= 2
-                    && src.starts_with('{')
-                    && src.ends_with('}')
-                    && &src[1..src.len() - 1] == value
-            }
-            None => false,
-        }
+        let Some(ws) = cmd.word_srcs.get(word_idx) else {
+            return false;
+        };
+        let src = self.word_src(ws);
+        src.len() >= 2
+            && src.starts_with('{')
+            && src.ends_with('}')
+            && &src[1..src.len() - 1] == value
     }
 
     /// Compile a word that is an expression — evaluates via `eval_expr`.
@@ -2717,7 +2489,7 @@ impl crate::expr_compile::ExprSink for Compiler {
         let Ok(commands) = self.parse_text(script) else {
             return false;
         };
-        let saved = (self.span_base, self.line_base, self.line_ctx);
+        let saved = self.save_ctx();
         self.span_base = abs_start;
         if self.locals_mode && !self.toplevel_slots {
             self.line_base = self.line_index.line_of(abs_start as usize);
@@ -2729,9 +2501,7 @@ impl crate::expr_compile::ExprSink for Compiler {
             self.compile_commands(&commands);
         }
         self.bytecode.emit(OpCode::SubEnd, line);
-        self.span_base = saved.0;
-        self.line_base = saved.1;
-        self.line_ctx = saved.2;
+        self.restore_ctx(saved);
         true
     }
 }
@@ -2745,797 +2515,278 @@ mod tests {
     use super::*;
     use crate::opcode::OpCode;
 
-    #[test]
-    fn test_compile_set() {
-        let bc = Compiler::compile_script("set x 10").unwrap();
-        let ops = bc.ops();
-        // 字面量恒走常量池（堆 pure string——PushInt 折叠已撤，
-        // rep-shimmer 批 2026-12-15）。`set x <字面>` 的头是融合的
-        // BEGIN_CMD_PUSH_CONST（常量入池，无独立 PushConst op）。
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::PushInt(_))));
-        assert!(bc.constants().iter().any(|c| c == "10"));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::StoreVar(_))));
+    macro_rules! assert_has {
+        ($code:expr => $($pat:tt)+) => {{
+            assert!($code.ops().iter().any(|o| matches!(o, $($pat)+)));
+        }};
+    }
+    macro_rules! assert_no {
+        ($code:expr => $($pat:tt)+) => {{
+            assert!(!$code.ops().iter().any(|o| matches!(o, $($pat)+)));
+        }};
     }
 
-    #[test]
-    fn test_compile_puts_call() {
-        let bc = Compiler::compile_script("puts hello").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Call { .. })));
+    fn bc(src: &str) -> ByteCode {
+        Compiler::compile_script(src).unwrap()
     }
 
-    #[test]
-    fn test_compile_while_inline() {
-        let bc = Compiler::compile_script("while {$x < 10} { incr x }").unwrap();
-        let ops = bc.ops();
-        // Should have LoopEnter/LoopExit instead of EvalScript for body
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoopEnter { .. })));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoopExit)));
-        // Body is compiled inline — the statement `incr x` fuses to
-        // IncrVarPop; the condition's `LoadVar + PushInt + Lt + JumpFalse`
-        // chain fuses to a comparison branch (`CmpVarImmJumpFalse`).
-        assert!(ops.iter().any(|o| matches!(
+    fn any(src: &str, f: impl Fn(&OpCode) -> bool) -> bool {
+        bc(src).ops().iter().any(f)
+    }
+
+    fn has(code: &ByteCode, f: impl Fn(&OpCode) -> bool) -> bool {
+        code.ops().iter().any(f)
+    }
+
+    fn call(o: &OpCode) -> bool {
+        matches!(o, OpCode::Call { .. })
+    }
+    fn dyn_call(o: &OpCode) -> bool {
+        matches!(o, OpCode::DynCall { .. })
+    }
+    fn jump_false(o: &OpCode) -> bool {
+        matches!(o, OpCode::JumpFalse(_))
+    }
+    fn eval_expr(o: &OpCode) -> bool {
+        matches!(o, OpCode::EvalExpr)
+    }
+    fn eval_script(o: &OpCode) -> bool {
+        matches!(o, OpCode::EvalScript)
+    }
+    fn push_int(o: &OpCode) -> bool {
+        matches!(o, OpCode::PushInt(_))
+    }
+    fn ret(o: &OpCode) -> bool {
+        matches!(o, OpCode::Return)
+    }
+    fn incr1(o: &OpCode) -> bool {
+        matches!(
             o,
             OpCode::IncrVarPop(_, 1)
                 | OpCode::BeginCmdIncrVarPop(_, _, 1)
                 | OpCode::ForNextIncrVar(_, _, 1, _)
                 | OpCode::ForNextIncrLocal(_, _, 1, _)
-        )));
-        assert!(ops
-            .iter()
-            .any(|o| matches!(o, OpCode::CmpVarImmJumpFalse(..))));
-        // Should NOT have EvalExpr (expression was compiled inline)
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalExpr)));
+        )
     }
 
     #[test]
-    fn test_compile_for_inline() {
-        // `for` compiles inline like `while` (tclsh does the same): the
-        // test expression becomes native ops (no per-iteration ExprParser
-        // run), the next script opens a NEXT_MARK region so a `continue`
-        // there escapes the loop (for-8.2), and a literal continue inside
-        // that region emits LoopExit+Continue.
-        let bc = Compiler::compile_script("for {set i 0} {$i < 10} {incr i} { set x $i }").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoopEnter { .. })));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::LoopExit)));
-        // The next-script region marker may ride the whole-tail fusion
-        // (`ForNextIncrLocal/Var`) when the next script is a single incr.
-        assert!(ops.iter().any(|o| matches!(
-            o,
-            OpCode::NextMark
+    fn basic_compilation() {
+        let code = bc("set x 10");
+        assert!(!has(&code, push_int) && code.constants().iter().any(|c| c == "10"));
+        assert_has!(code => OpCode::StoreVar(_));
+        assert!(any("puts hello", call));
+        let code = bc("while {$x < 10} { incr x }");
+        assert_has!(code => OpCode::LoopEnter { .. });
+        assert_has!(code => OpCode::LoopExit);
+        assert!(code.ops().iter().any(incr1));
+        assert_has!(code => OpCode::CmpVarImmJumpFalse(..));
+        assert!(!has(&code, eval_expr));
+        assert!(any("string length hello", call));
+        assert!(any("$cmd arg1 arg2", dyn_call));
+        assert!(any("incr x", |o| matches!(o, OpCode::IncrVar(_, 1))));
+        let display = format!("{}", bc("set x 10\nputs $x"));
+        assert!(
+            display.contains("Instructions:")
+                && display.contains("10")
+                && !display.contains("PUSH_INT")
+        );
+        assert!(any("break", |o| matches!(o, OpCode::Break)));
+        assert!(any("continue", |o| matches!(o, OpCode::Continue)));
+        let code = bc("return 42");
+        assert!(
+            code.constants().iter().any(|c| c == "42") && !has(&code, push_int) && has(&code, ret)
+        );
+        assert_eq!(
+            bc("puts hello\nputs hello")
+                .constants()
+                .iter()
+                .filter(|c| *c == "hello")
+                .count(),
+            1
+        );
+        let mut c = crate::ByteCode::new();
+        c.emit_push_const("hello", 1);
+        assert!(matches!(c.ops()[0], OpCode::PushConst(0)) && c.get_const(0) == Some("hello"));
+        let mut c2 = crate::ByteCode::new();
+        assert_eq!(
+            (c2.add_const_wide("test"), c2.get_const_wide(0)),
+            (0, Some("test"))
+        );
+    }
+
+    #[test]
+    fn for_and_if_inline() {
+        let code = bc("for {set i 0} {$i < 10} {incr i} { set x $i }");
+        assert_has!(code => OpCode::LoopEnter { .. });
+        assert_has!(code => OpCode::LoopExit);
+        assert_has!(code => OpCode::NextMark
                 | OpCode::SwapToNextMark
                 | OpCode::NextMarkBeginCmd(_)
                 | OpCode::ForNextIncrLocal(..)
                 | OpCode::ForNextIncrVar(..)
-        )));
-        assert!(ops.iter().any(|o| matches!(
-            o,
-            OpCode::IncrVarPop(_, 1)
-                | OpCode::BeginCmdIncrVarPop(_, _, 1)
-                | OpCode::ForNextIncrVar(_, _, 1, _)
-                | OpCode::ForNextIncrLocal(_, _, 1, _)
-        )));
-        // Condition compiled inline — no EvalExpr fallback.
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalExpr)));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-
-        // Non-inlinable shapes (unbraced next script) still dispatch the
-        // real cmd_for.
-        let bc = Compiler::compile_script("for {set i 0} {$i < 10} $next { set x $i }").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-
-        // A literal `continue` in the next script leaves the loop first.
-        let bc =
-            Compiler::compile_script("for {set i 0} {$i < 10} {continue} { set x $i }").unwrap();
-        let ops = bc.ops();
+        );
+        assert!(code.ops().iter().any(incr1));
+        assert_no!(code => OpCode::EvalExpr | OpCode::DynCall { .. });
+        assert!(any("for {set i 0} {$i < 10} $next { set x $i }", dyn_call));
+        let code = bc("for {set i 0} {$i < 10} {continue} { set x $i }");
+        let ops = code.ops();
         let cont = ops
             .iter()
             .position(|o| matches!(o, OpCode::Continue))
             .unwrap();
-        assert!(
-            ops[..cont].iter().any(|o| matches!(o, OpCode::LoopExit)),
-            "continue in a next script must be preceded by LoopExit"
+        assert!(ops[..cont].iter().any(|o| matches!(o, OpCode::LoopExit)));
+        let code = bc("if {1} { puts yes } else { puts no }");
+        assert!(has(&code, jump_false));
+        assert_eq!(
+            code.ops()
+                .iter()
+                .filter(|o| matches!(o, OpCode::Call { .. }))
+                .count(),
+            2
         );
-    }
-
-    #[test]
-    fn test_compile_if_inline() {
-        let bc = Compiler::compile_script("if {1} { puts yes } else { puts no }").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
-        // Bodies should be compiled inline (Call for puts)
-        let call_count = ops
-            .iter()
-            .filter(|o| matches!(o, OpCode::Call { .. }))
-            .count();
-        assert_eq!(call_count, 2, "expected 2 Call for puts yes / puts no");
-    }
-
-    #[test]
-    fn test_compile_call_string() {
-        let bc = Compiler::compile_script("string length hello").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::Call { .. })));
-    }
-
-    #[test]
-    fn test_compile_dyncall() {
-        let bc = Compiler::compile_script("$cmd arg1 arg2").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_compile_incr() {
-        let bc = Compiler::compile_script("incr x").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::IncrVar(_, 1))));
-    }
-
-    #[test]
-    fn test_bytecode_display() {
-        let bc = Compiler::compile_script("set x 10\nputs $x").unwrap();
-        let display = format!("{}", bc);
-        assert!(display.contains("Instructions:"));
-        // 字面量恒走常量池（PushInt 折叠已撤，rep-shimmer 批）。
-        assert!(display.contains("10"));
-        assert!(!display.contains("PUSH_INT"));
-    }
-
-    #[test]
-    fn test_compile_break_continue() {
-        let bc = Compiler::compile_script("break").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::Break)));
-
-        let bc = Compiler::compile_script("continue").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::Continue)));
-    }
-
-    #[test]
-    fn test_compile_return() {
-        let bc = Compiler::compile_script("return 42").unwrap();
-        // 字面量恒走常量池（PushInt 折叠已撤——融合头或 PushConst）。
-        assert!(bc.constants().iter().any(|c| c == "42"));
-        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))));
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::Return)));
-    }
-
-    #[test]
-    fn test_constant_dedup() {
-        let bc = Compiler::compile_script("puts hello\nputs hello").unwrap();
-        // "hello" and "puts" should each appear only once in the constant pool
-        let hello_count = bc.constants().iter().filter(|c| *c == "hello").count();
-        assert_eq!(hello_count, 1);
-    }
-
-    #[test]
-    fn test_push_const_wide() {
-        // Verify emit_push_const uses PushConst for small indices
-        let mut bc = crate::ByteCode::new();
-        bc.emit_push_const("hello", 1);
-        assert!(matches!(bc.ops()[0], OpCode::PushConst(0)));
-        assert_eq!(bc.get_const(0), Some("hello"));
-
-        // Verify add_const_wide returns correct wide index
-        let mut bc2 = crate::ByteCode::new();
-        let idx = bc2.add_const_wide("test");
-        assert_eq!(idx, 0);
-        assert_eq!(bc2.get_const_wide(0), Some("test"));
-    }
-
-    // -- exactness gates ----------------------------------------------------
-
-    #[test]
-    fn test_if_no_else_pushes_empty() {
-        // `if 0 { set y 1 }` — false path must leave a value on the stack.
-        let bc = Compiler::compile_script("if 0 { set y 1 }").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
-        // The converge region after the arm's Jump pushes a value.
-        let jump_pos = ops
+        let code = bc("if 0 { set y 1 }");
+        let ops = code.ops();
+        let jump = ops
             .iter()
             .position(|o| matches!(o, OpCode::Jump(_)))
             .unwrap();
-        assert!(
-            ops[jump_pos + 1..]
-                .iter()
-                .any(|o| matches!(o, OpCode::PushEmpty)),
-            "expected PushEmpty after the then-arm Jump"
-        );
+        assert!(has(&code, jump_false));
+        assert!(ops[jump + 1..]
+            .iter()
+            .any(|o| matches!(o, OpCode::PushEmpty)));
+        assert!(!any("if 1 { puts a } { puts b }", jump_false));
+        for src in [
+            "if 1 { puts a } { puts b }",
+            "if 1 { puts a } else",
+            "if 1 { puts a } else { puts b } { puts c }",
+            "if 0 { puts a } elseif",
+            "if 0 { puts a } $kw { puts b }",
+        ] {
+            assert!(any(src, dyn_call), "{src}");
+        }
+        let code = bc("if 1 then { puts a } else { puts b }");
+        assert!(has(&code, jump_false) && !has(&code, dyn_call));
     }
 
     #[test]
-    fn test_if_implicit_else_degrades_to_dyncall() {
-        // tclsh does NOT read an unknown word as an implicit else body.
-        let bc = Compiler::compile_script("if 1 { puts a } { puts b }").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
-    }
-
-    #[test]
-    fn test_if_dangling_else_degrades_to_dyncall() {
-        let bc = Compiler::compile_script("if 1 { puts a } else").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_if_trailing_words_after_else_degrade_to_dyncall() {
-        let bc = Compiler::compile_script("if 1 { puts a } else { puts b } { puts c }").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_if_dangling_elseif_degrades_to_dyncall() {
-        let bc = Compiler::compile_script("if 0 { puts a } elseif").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_if_then_keyword_compiles() {
-        let bc = Compiler::compile_script("if 1 then { puts a } else { puts b }").unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(o, OpCode::JumpFalse(_))));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_if_dynamic_keyword_degrades_to_dyncall() {
-        // `$kw` could substitute to "else" at runtime — only the real
-        // command handles that.
-        let bc = Compiler::compile_script("if 0 { puts a } $kw { puts b }").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    #[test]
-    fn test_return_options_degrade_to_dyncall() {
+    fn literal_and_fallback_gates() {
         for src in [
             "return -code error foo",
             "return -code",
             "return -level 2 x",
         ] {
-            let bc = Compiler::compile_script(src).unwrap();
-            assert!(
-                bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })),
-                "{src} should dispatch the real return"
-            );
-            assert!(
-                !bc.ops().iter().any(|o| matches!(o, OpCode::Return)),
-                "{src} must not use the Return op"
-            );
+            let code = bc(src);
+            assert!(has(&code, dyn_call) && !has(&code, ret), "{src}");
         }
-    }
-
-    #[test]
-    fn test_exit_literal_gates() {
-        let bc = Compiler::compile_script("exit 2").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::Exit(2))));
-
-        // Non-canonical integer forms reach cmd_exit (tcl_get_int: 0x2 → 2,
-        // 010 → 8, and an empty/unparseable code has its own error).
+        assert!(any("exit 2", |o| matches!(o, OpCode::Exit(2))));
         for src in ["exit 0x2", "exit 010", "exit +2"] {
-            let bc = Compiler::compile_script(src).unwrap();
-            assert!(
-                !bc.ops().iter().any(|o| matches!(o, OpCode::Exit(_))),
-                "{src} must not fold the exit code"
-            );
+            assert!(!any(src, |o| matches!(o, OpCode::Exit(_))), "{src}");
         }
+        assert!(any("incr x 2", |o| matches!(o, OpCode::IncrVar(_, 2))));
+        assert!(!any("incr x 007", |o| matches!(o, OpCode::IncrVar(_, _))));
+        for src in ["set x 007", "set x +5", "set x 10"] {
+            assert!(!any(src, push_int), "{src}");
+        }
+        assert!(bc("set x 10").constants().iter().any(|c| c == "10"));
+        assert!(any("expr 1 + 2", dyn_call) && !any("expr {1 + 2}", dyn_call));
     }
 
     #[test]
-    fn test_incr_literal_gates() {
-        let bc = Compiler::compile_script("incr x 2").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::IncrVar(_, 2))));
-
-        // 007 is octal 7 to tcl_get_int — must not fold as decimal 7.
-        let bc = Compiler::compile_script("incr x 007").unwrap();
-        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::IncrVar(_, _))));
-    }
-
-    #[test]
-    fn test_non_canonical_int_literal_stays_const() {
-        let bc = Compiler::compile_script("set x 007").unwrap();
-        assert!(
-            !bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))),
-            "007 must not become PushInt(7)"
-        );
-        let bc = Compiler::compile_script("set x +5").unwrap();
-        assert!(
-            !bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))),
-            "+5 must not become PushInt(5)"
-        );
-        // PushInt 折叠已撤（rep-shimmer 批）：canonical 十进制字面量也
-        // 走常量池（oracle 对象模型 = 堆 pure string）。
-        let bc = Compiler::compile_script("set x 10").unwrap();
-        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::PushInt(_))));
-        assert!(bc.constants().iter().any(|c| c == "10"));
-    }
-
-    #[test]
-    fn test_multi_word_expr_degrades_to_dyncall() {
-        // `expr 1 + 2` joins with spaces (cmd_expr); Concat has no separator.
-        let bc = Compiler::compile_script("expr 1 + 2").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-        let bc = Compiler::compile_script("expr {1 + 2}").unwrap();
-        assert!(!bc.ops().iter().any(|o| matches!(o, OpCode::DynCall { .. })));
-    }
-
-    // -- sites ---------------------------------------------------------------
-
-    #[test]
-    fn test_sites_emitted_per_command() {
+    fn sites_and_inline_brackets() {
         let src = "set x 10\nputs $x";
-        let bc = Compiler::compile_script(src).unwrap();
-        assert_eq!(bc.sites.len(), 2);
-        assert_eq!(bc.sites[0].line, 1);
-        assert_eq!(bc.sites[1].line, 2);
-        assert_eq!(bc.sites[0].text.slice(&bc.source), "set x 10");
-        assert_eq!(bc.sites[1].text.slice(&bc.source), "puts $x");
-        // Word spans are shared (base 0) and slice against the unit source.
-        assert_eq!(bc.sites[0].word_srcs[0].slice(&bc.source), "set");
-    }
-
-    #[test]
-    fn test_compile_sub_inline() {
-        // A whole-word bracket compiles inline: SubMark/SubEnd bracket the
-        // script's own compiled commands, and the inner command's site
-        // points back into the unit source (rebased spans).
-        let src = "set s [expr {6 * 7}]";
-        let bc = Compiler::compile_script(src).unwrap();
-        let ops = bc.ops();
-        // The bracket opener fuses with the site set (BeginCmdSubMark) or
-        // stays a standalone SubMark.
-        assert!(ops
-            .iter()
-            .any(|o| matches!(o, OpCode::SubMark | OpCode::BeginCmdSubMark(_))));
-        assert!(ops.iter().any(|o| matches!(
-            o,
-            OpCode::SubEnd
+        let code = bc(src);
+        assert_eq!(
+            (code.sites.len(), code.sites[0].line, code.sites[1].line),
+            (2, 1, 2)
+        );
+        assert_eq!(code.sites[0].text.slice(&code.source), "set x 10");
+        assert_eq!(code.sites[1].text.slice(&code.source), "puts $x");
+        assert_eq!(code.sites[0].word_srcs[0].slice(&code.source), "set");
+        let code = bc("set s [expr {6 * 7}]");
+        assert_has!(code => OpCode::SubMark | OpCode::BeginCmdSubMark(_));
+        assert_has!(code => OpCode::SubEnd
                 | OpCode::SubEndStoreLocalPop(_)
                 | OpCode::SubEndStoreVarPop(_)
                 | OpCode::SubEndReturn
-        )));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalScript)));
-        let expr_site = bc
+        );
+        assert!(!has(&code, eval_script));
+        let site = |code: &ByteCode, text: &str| {
+            code.sites
+                .iter()
+                .find(|s| s.text.slice(&code.source) == text)
+                .unwrap()
+                .line
+        };
+        assert_eq!(site(&code, "expr {6 * 7}"), 1);
+        let code = bc("set x [\n    nosuch a\n]");
+        assert_eq!(site(&code, "nosuch a"), 2);
+        assert!(any("set x a[foo]b", eval_script));
+        let code = bc("set s [expr {[f 1] + [f 2]}]");
+        assert_has!(code => OpCode::ExprMark | OpCode::ExprMarkBeginCmd(_) | OpCode::ExprMarkBeginPushConst(_, _)
+        );
+        assert_has!(code => OpCode::Add | OpCode::SubEndAdd);
+        assert_no!(code => OpCode::EvalExpr | OpCode::EvalScript);
+        assert_eq!(site(&code, "f 1"), 1);
+        let code = bc("set x [expr {\n    [nosuch a]\n    + 1}]");
+        assert_eq!(site(&code, "nosuch a"), 1);
+        let code = bc("set q [expr {[f 1] && 0}]");
+        assert_no!(code => OpCode::ExprMark);
+        assert!(has(&code, eval_expr));
+        assert!(!code
             .sites
             .iter()
-            .find(|s| s.text.slice(&bc.source) == "expr {6 * 7}")
-            .expect("expr site with unit-resolvable text");
-        assert_eq!(expr_site.line, 1);
-
-        // Multi-line bracket: the inner command keeps its physical line.
-        let src = "set x [\n    nosuch a\n]";
-        let bc = Compiler::compile_script(src).unwrap();
-        let site = bc
-            .sites
-            .iter()
-            .find(|s| s.text.slice(&bc.source) == "nosuch a")
-            .expect("inner site");
-        assert_eq!(site.line, 2);
-
-        // Brackets embedded in a concatenation have no locatable span —
-        // they keep the runtime EvalScript.
-        let bc = Compiler::compile_script("set x a[foo]b").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::EvalScript)));
-    }
-
-    #[test]
-    fn test_compile_expr_bracket_inline() {
-        // Brackets as operands of a compiled expression inline too
-        // (ExprMark/SubEnd) — the classic fib recursion shape.
-        let src = "set s [expr {[f 1] + [f 2]}]";
-        let bc = Compiler::compile_script(src).unwrap();
-        let ops = bc.ops();
-        assert!(ops.iter().any(|o| matches!(
-            o,
-            OpCode::ExprMark | OpCode::ExprMarkBeginCmd(_) | OpCode::ExprMarkBeginPushConst(_, _)
-        )));
-        // The final `+` may ride a bracket-close fusion (SubEndAdd).
-        assert!(ops
-            .iter()
-            .any(|o| matches!(o, OpCode::Add | OpCode::SubEndAdd)));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalExpr)));
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::EvalScript)));
-
-        // Inner command sites rebase into the unit source.
-        let f_site = bc
-            .sites
-            .iter()
-            .find(|s| s.text.slice(&bc.source) == "f 1")
-            .expect("rebased inner site");
-        assert_eq!(f_site.line, 1);
-
-        // A bracket inside a multi-line expression: the collected script
-        // starts at `[` (no leading newline), so the inner command's line
-        // follows the enclosing command's line — exactly what the
-        // tree-walk's nested eval produces (line_base inherited).
-        let src = "set x [expr {\n    [nosuch a]\n    + 1}]";
-        let bc = Compiler::compile_script(src).unwrap();
-        let site = bc
-            .sites
-            .iter()
-            .find(|s| s.text.slice(&bc.source) == "nosuch a")
-            .expect("inner site");
-        assert_eq!(site.line, 1);
-
-        // Failure mid-expression rolls back the inlined bracket AND its
-        // sites before the EvalExpr fallback (the `&&` rejection leaves
-        // no orphan ops or sites behind).
-        let src = "set q [expr {[f 1] && 0}]";
-        let bc = Compiler::compile_script(src).unwrap();
-        let ops = bc.ops();
-        assert!(!ops.iter().any(|o| matches!(o, OpCode::ExprMark)));
-        assert!(ops.iter().any(|o| matches!(o, OpCode::EvalExpr)));
-        assert!(!bc.sites.iter().any(|s| s.text.slice(&bc.source) == "f 1"));
-
-        // A non-verbatim expr word (substitution) keeps the runtime eval.
-        let bc = Compiler::compile_script("set e {1 + 1}; expr $e").unwrap();
-        assert!(bc.ops().iter().any(|o| matches!(o, OpCode::EvalExpr)));
-    }
-
-    #[test]
-    fn test_inline_body_spans_rebased() {
-        let src = "while {$i < 2} {\n  incr i\n}";
-        let bc = Compiler::compile_script(src).unwrap();
-        // The inlined `incr i` command's site must point back into the unit
-        // source at its original position, with the original line number.
-        let incr_site = bc
-            .sites
-            .iter()
-            .find(|s| s.text.slice(&bc.source) == "incr i")
-            .expect("incr site with unit-resolvable text");
-        assert_eq!(incr_site.line, 2);
-        assert_eq!(incr_site.word_srcs[0].slice(&bc.source), "incr");
-        // The while command's own site keeps its top-level identity.
-        assert_eq!(bc.sites[0].line, 1);
+            .any(|s| s.text.slice(&code.source) == "f 1"));
+        assert!(any("set e {1 + 1}; expr $e", eval_expr));
+        let code = bc("while {$i < 2} {\n  incr i\n}");
+        assert_eq!(site(&code, "incr i"), 2);
+        assert_eq!(code.sites[0].line, 1);
         assert_eq!(
-            bc.sites[0].text.slice(&bc.source),
+            code.sites[0].text.slice(&code.source),
             "while {$i < 2} {\n  incr i\n}"
+        );
+        assert_eq!(
+            code.sites.iter().find(|s| s.line == 2).unwrap().word_srcs[0].slice(&code.source),
+            "incr"
         );
     }
 }
 
-// D2 第一步：白名单金样——`emittable` 行字段（现读
-// rtcl_ir::opspec::OPS）对 pre-table 穷举 match 的逐 op 判定，census
-// 全 141 变体捕获于 D2 基线。任何漂移都是回落面（fallback）回归。
 #[cfg(test)]
 mod whitelist_golden {
     use crate::OpCode as O;
     use rtcl_ir::opspec::spec_of;
 
     fn census() -> Vec<O> {
-        vec![
-            O::PushConst(7),
-            O::PushConstWide(70001),
-            O::PushEmpty,
-            O::PushInt(-5),
-            O::PushFloat(1.5),
-            O::PushTrue,
-            O::PushFalse,
-            O::Pop,
-            O::Dup,
-            O::LoadVar(11),
-            O::StoreVar(12),
-            O::StoreVarPop(13),
-            O::LoadLocal(14),
-            O::StoreLocal(15),
-            O::StoreLocalPop(16),
-            O::LoadArrayElem(17),
-            O::StoreArrayElem(18),
-            O::IncrVar(19, -20),
-            O::IncrVarPop(21, 22),
-            O::IncrLocal(23, -24),
-            O::IncrLocalLocal(27, 28),
-            O::IncrLocalPop(25, 26),
-            O::AppendVar(27),
-            O::UnsetVar(28),
-            O::VarExists(29),
-            O::PushFrame(30),
-            O::PopFrame,
-            O::UpVar {
-                level: 31,
-                src: 32,
-                dst: 33,
-            },
-            O::Global(34),
-            O::Jump(35),
-            O::JumpTrue(36),
-            O::JumpFalse(37),
-            O::LoopEnter { cont: 38, brk: 39 },
-            O::LoopExit,
-            O::ForeachStart {
-                info: 40,
-                next: 41,
-                end: 42,
-            },
-            O::ForeachNext { info: 43, body: 44 },
-            O::ForeachCollect,
-            O::ForeachEnd,
-            O::Break,
-            O::Continue,
-            O::Return,
-            O::ReturnCode(45),
-            O::Exit(3),
-            O::Add,
-            O::Sub,
-            O::LappendLocal(46),
-            O::LappendVar(47),
-            O::LappendVarVar(48, 49),
-            O::LappendSlotSlot(50, 51),
-            O::BodyMarkFramed,
-            O::AddSlotSlot(52, 53),
-            O::AddSlotImm(54, -55),
-            O::CmpSlotSlot(56, 57, 2),
-            O::CmpSlotImm(58, -59, 4),
-            O::AddVarVar(60, 61),
-            O::AddVarImm(62, -63),
-            O::CmpVarVar(64, 65, 1),
-            O::CmpVarImm(66, -67, 5),
-            O::CmpSlotSlotJumpTrue(68, 69, 3, 70),
-            O::CmpSlotSlotJumpFalse(71, 72, 0, 73),
-            O::CmpSlotImmJumpTrue(74, -75, 2, 76),
-            O::CmpSlotImmJumpFalse(77, -78, 4, 79),
-            O::CmpVarVarJumpTrue(80, 81, 1, 82),
-            O::CmpVarVarJumpFalse(83, 84, 5, 85),
-            O::CmpVarImmJumpTrue(86, -87, 0, 88),
-            O::CmpVarImmJumpFalse(89, -90, 3, 91),
-            O::Mul,
-            O::Div,
-            O::Mod,
-            O::Pow,
-            O::Neg,
-            O::Eq,
-            O::Ne,
-            O::Lt,
-            O::Gt,
-            O::Le,
-            O::Ge,
-            O::StrEq,
-            O::StrNe,
-            O::And,
-            O::Or,
-            O::Not,
-            O::BitAnd,
-            O::BitOr,
-            O::BitXor,
-            O::BitNot,
-            O::Shl,
-            O::Shr,
-            O::Concat(92),
-            O::MakeList(93),
-            O::ListAppend,
-            O::ListIndex,
-            O::ListLength,
-            O::StrLen,
-            O::StrIndex,
-            O::ExpandList,
-            O::ExpandMark,
-            O::Call {
-                cmd_id: 94,
-                argc: 95,
-            },
-            O::CallExpand {
-                cmd_id: 96,
-                argc: 97,
-            },
-            O::DynCall { argc: 98 },
-            O::DynCallExpand { argc: 99 },
-            O::CallProc {
-                proc_id: 100,
-                argc: 101,
-            },
-            O::TailCallProc {
-                proc_id: 102,
-                argc: 103,
-            },
-            O::EvalScript,
-            O::EvalExpr,
-            O::CatchStart(104),
-            O::CatchEnd,
-            O::Line(105),
-            O::BeginCmd(106),
-            O::BeginCmdSubMark(107),
-            O::ExprMarkBeginCmd(108),
-            O::BeginCmdPushConst(109, 110),
-            O::SubEndStoreLocalPop(111),
-            O::SubEndStoreVarPop(112),
-            O::SubEndReturn,
-            O::SwapToNextMark,
-            O::NextMarkBeginCmd(113),
-            O::BeginCmdIncrLocalPop(114, 115, -116),
-            O::BeginCmdIncrVarPop(117, 118, -119),
-            O::ForNextIncrLocal(120, 121, -122, 123),
-            O::ForNextIncrVar(124, 125, -126, 127),
-            O::ForeachNextClose(128, 129),
-            O::SlotSetAddSS {
-                set_site: 130,
-                expr_site: 131,
-                a: 132,
-                b: 133,
-                dst: 134,
-            },
-            O::VarSetAddVV {
-                set_site: 135,
-                expr_site: 136,
-                a: 137,
-                b: 138,
-                dst: 139,
-            },
-            O::PushConstSubMark(140),
-            O::SubMarkBeginCmd(141),
-            O::ExprMarkBeginPushConst(142, 143),
-            O::SubSlotImm(144, -145),
-            O::SubSlotSlot(146, 147),
-            O::SubEndDynCall(148),
-            O::SubEndCall {
-                cmd_id: 149,
-                argc: 150,
-            },
-            O::SubEndAdd,
-            O::IncrVarStack(151),
-            O::SubEndIncrVarStack(152),
-            O::IncrLocalStack(153),
-            O::SubEndIncrLocalStack(154),
-            O::BodyMark,
-            O::NextMark,
-            O::SubMark,
-            O::SubEnd,
-            O::ExprMark,
-            O::Nop,
-        ]
+        include_str!("data/compiler_whitelist_census.txt")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut it = line.split_whitespace();
+                let idx: rtcl_ir::opspec::OpIdx = it.next().expect("index").parse().expect("idx");
+                let mut fields = [0u64; 5];
+                for slot in &mut fields {
+                    *slot = it.next().expect("field").parse().expect("field");
+                }
+                assert!(it.next().is_none(), "extra census field");
+                rtcl_ir::opspec::compose(idx, &fields).expect("census op composes")
+            })
+            .collect()
     }
 
     #[test]
     fn whitelist_golden() {
-        let golden: &[&str] = &[
-            "WL|true|PUSH_CONST 7",
-            "WL|true|PUSH_CONST_WIDE [70001]",
-            "WL|true|PUSH_EMPTY",
-            "WL|true|PUSH_INT -5",
-            "WL|true|PUSH_FLOAT 1.5",
-            "WL|true|PUSH_TRUE",
-            "WL|true|PUSH_FALSE",
-            "WL|true|POP",
-            "WL|true|DUP",
-            "WL|true|LOAD_VAR 11",
-            "WL|true|STORE_VAR 12",
-            "WL|true|STORE_VAR_POP 13",
-            "WL|true|LOAD_LOCAL 14",
-            "WL|true|STORE_LOCAL 15",
-            "WL|true|STORE_LOCAL_POP 16",
-            "WL|false|LOAD_ARRAY_ELEM 17",
-            "WL|false|STORE_ARRAY_ELEM 18",
-            "WL|true|INCR_VAR 19 -20",
-            "WL|true|INCR_VAR_POP 21 22",
-            "WL|true|INCR_LOCAL 23 -24",
-            "WL|true|INCR_LOCAL_LOCAL 27 28",
-            "WL|true|INCR_LOCAL_POP 25 26",
-            "WL|false|APPEND_VAR 27",
-            "WL|false|UNSET_VAR 28",
-            "WL|false|VAR_EXISTS 29",
-            "WL|false|PUSH_FRAME 30",
-            "WL|false|POP_FRAME",
-            "WL|false|UPVAR level=31 src=32 dst=33",
-            "WL|false|GLOBAL 34",
-            "WL|true|JUMP 35",
-            "WL|true|JUMP_TRUE 36",
-            "WL|true|JUMP_FALSE 37",
-            "WL|true|LOOP_ENTER cont=38 brk=39",
-            "WL|true|LOOP_EXIT",
-            "WL|true|FOREACH_START info=40 next=41 end=42",
-            "WL|true|FOREACH_NEXT info=43 body=44",
-            "WL|true|FOREACH_COLLECT",
-            "WL|true|FOREACH_END",
-            "WL|true|BREAK",
-            "WL|true|CONTINUE",
-            "WL|true|RETURN",
-            "WL|false|RETURN_CODE 45",
-            "WL|true|EXIT 3",
-            "WL|true|ADD",
-            "WL|true|SUB",
-            "WL|true|LAPPEND_L 46",
-            "WL|true|LAPPEND_V 47",
-            "WL|true|LAPPEND_VV 48 49",
-            "WL|true|LAPPEND_SS 50 51",
-            "WL|true|BODY_MARK_FRAMED",
-            "WL|true|ADD_SS 52 53",
-            "WL|true|ADD_SI 54 -55",
-            "WL|true|CMP_SS 56 57 cc=2",
-            "WL|true|CMP_SI 58 -59 cc=4",
-            "WL|true|ADD_VV 60 61",
-            "WL|true|ADD_VI 62 -63",
-            "WL|true|CMP_VV 64 65 cc=1",
-            "WL|true|CMP_VI 66 -67 cc=5",
-            "WL|true|CMP_SS_JT 68 69 cc=3 -> 70",
-            "WL|true|CMP_SS_JF 71 72 cc=0 -> 73",
-            "WL|true|CMP_SI_JT 74 -75 cc=2 -> 76",
-            "WL|true|CMP_SI_JF 77 -78 cc=4 -> 79",
-            "WL|true|CMP_VV_JT 80 81 cc=1 -> 82",
-            "WL|true|CMP_VV_JF 83 84 cc=5 -> 85",
-            "WL|true|CMP_VI_JT 86 -87 cc=0 -> 88",
-            "WL|true|CMP_VI_JF 89 -90 cc=3 -> 91",
-            "WL|true|MUL",
-            "WL|true|DIV",
-            "WL|true|MOD",
-            "WL|true|POW",
-            "WL|true|NEG",
-            "WL|true|EQ",
-            "WL|true|NE",
-            "WL|true|LT",
-            "WL|true|GT",
-            "WL|true|LE",
-            "WL|true|GE",
-            "WL|true|STR_EQ",
-            "WL|true|STR_NE",
-            "WL|false|AND",
-            "WL|false|OR",
-            "WL|true|NOT",
-            "WL|true|BIT_AND",
-            "WL|true|BIT_OR",
-            "WL|true|BIT_XOR",
-            "WL|true|BIT_NOT",
-            "WL|true|SHL",
-            "WL|true|SHR",
-            "WL|true|CONCAT 92",
-            "WL|false|MAKE_LIST 93",
-            "WL|false|LIST_APPEND",
-            "WL|false|LIST_INDEX",
-            "WL|false|LIST_LENGTH",
-            "WL|false|STR_LEN",
-            "WL|false|STR_INDEX",
-            "WL|true|EXPAND_LIST",
-            "WL|true|EXPAND_MARK",
-            "WL|true|CALL cmd=94 argc=95",
-            "WL|true|CALL_EXPAND cmd=96 argc=97",
-            "WL|true|DYNCALL argc=98",
-            "WL|true|DYNCALL_EXPAND argc=99",
-            "WL|false|CALL_PROC proc=100 argc=101",
-            "WL|false|TAIL_CALL_PROC proc=102 argc=103",
-            "WL|true|EVAL_SCRIPT",
-            "WL|true|EVAL_EXPR",
-            "WL|false|CATCH_START 104",
-            "WL|false|CATCH_END",
-            "WL|false|LINE 105",
-            "WL|true|BEGIN_CMD 106",
-            "WL|true|BEGIN_CMD_SUB 107",
-            "WL|true|EXPR_MARK_BEGIN 108",
-            "WL|true|BEGIN_CMD_PUSH_CONST 109 110",
-            "WL|true|SUB_END_STORE_L_POP 111",
-            "WL|true|SUB_END_STORE_V_POP 112",
-            "WL|true|SUB_END_RETURN",
-            "WL|true|SWAP_TO_NEXT_MARK",
-            "WL|true|NEXT_MARK_BEGIN_CMD 113",
-            "WL|true|BEGIN_CMD_INCR_L_POP 114 115 -116",
-            "WL|true|BEGIN_CMD_INCR_V_POP 117 118 -119",
-            "WL|true|FOR_NEXT_INCR_L 120 121 -122 -> 123",
-            "WL|true|FOR_NEXT_INCR_V 124 125 -126 -> 127",
-            "WL|true|FOREACH_NEXT_CLOSE 128 -> 129",
-            "WL|true|SET_SS_ADD 130 131 132 133 -> 134",
-            "WL|true|SET_VV_ADD 135 136 137 138 -> 139",
-            "WL|true|PUSH_CONST_SUB 140",
-            "WL|true|SUB_MARK_BEGIN 141",
-            "WL|true|EXPR_MARK_BEGIN_PUSH 142 143",
-            "WL|true|SUB_SI 144 -145",
-            "WL|true|SUB_SS 146 147",
-            "WL|true|SUB_END_DYNCALL 148",
-            "WL|true|SUB_END_CALL 149 150",
-            "WL|true|SUB_END_ADD",
-            "WL|true|INCR_V_STACK 151",
-            "WL|true|SUB_END_INCR_V_STACK 152",
-            "WL|true|INCR_L_STACK 153",
-            "WL|true|SUB_END_INCR_L_STACK 154",
-            "WL|true|BODY_MARK",
-            "WL|true|NEXT_MARK",
-            "WL|true|SUB_MARK",
-            "WL|true|SUB_END",
-            "WL|true|EXPR_MARK",
-            "WL|false|NOP",
-        ];
+        let golden: Vec<&str> = include_str!("data/compiler_whitelist_golden.txt")
+            .lines()
+            .collect();
         let census = census();
         assert_eq!(census.len(), golden.len());
-        for (op, want) in census.iter().zip(golden) {
-            let got = format!("WL|{}|{}", spec_of(op).emittable, op);
-            assert_eq!(got, *want, "whitelist drifted for {}", op);
+        for (op, want) in census.iter().zip(&golden) {
+            assert_eq!(
+                format!("WL|{}|{}", spec_of(op).emittable, op),
+                *want,
+                "whitelist drifted for {}",
+                op
+            );
         }
     }
 }

@@ -1,0 +1,1 @@
+run	tk_popup .m 40 60

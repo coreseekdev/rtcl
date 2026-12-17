@@ -12,108 +12,81 @@
 //!   rtcl 返回 0；remainder 与上游同为带符号 NaN（印作 "-NaN"）。
 
 use super::super::Interp;
+use super::compat::{bail, plain_arity};
 use crate::error::{Error, ErrorCode, Result};
 use crate::types::bignum::{int_rep, to_value, IntRep};
 use crate::types::c99::sys;
-use crate::types::expr_funcs::{f64_arg, fp_classify_word};
+use crate::types::expr_funcs::{f64_arg, float_value, fp_classify_word};
 use crate::value::Value;
 
-fn wrong_args(cmd: &str, usage: &str) -> Error {
-    Error::wrong_args_msg(format!("wrong # args: should be \"{cmd} {usage}\""))
-}
-
 fn expected_number(v: &Value) -> Error {
-    Error::Msg(format!("expected number but got \"{}\"", v.as_str()))
+    crate::error::Error::Msg(format!("expected number but got \"{}\"", v.as_str()))
 }
 
 /// `fpclassify value` — 返回 zero/subnormal/normal/infinite/nan。
 pub fn cmd_fpclassify(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(wrong_args("fpclassify", "floatValue"));
-    }
+    plain_arity!(args.len() != 2, "fpclassify", "floatValue");
     Ok(Value::from_str(fp_classify_word(&args[1])?))
 }
 
 /// `frexp floatValue` — {fraction exponent}（frexp.n）。
 pub fn cmd_frexp(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(wrong_args("frexp", "floatValue"));
-    }
-    let d = f64_arg(&args[1])?;
-    let (frac, exp) = sys::frexp(d);
+    plain_arity!(args.len() != 2, "frexp", "floatValue");
+    let (frac, exp) = sys::frexp(f64_arg(&args[1])?);
     Ok(Value::from_list(&[
-        crate::types::expr_funcs::float_value(frac),
+        float_value(frac),
         Value::from_int(exp as i64),
     ]))
 }
 
 /// `modf floatValue` — {integralPart fractionalPart}（modf.n）。
 pub fn cmd_modf(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(wrong_args("modf", "floatValue"));
-    }
-    let d = f64_arg(&args[1])?;
-    let (int_part, frac_part) = sys::modf(d);
+    plain_arity!(args.len() != 2, "modf", "floatValue");
+    let (int_part, frac_part) = sys::modf(f64_arg(&args[1])?);
     Ok(Value::from_list(&[
-        crate::types::expr_funcs::float_value(int_part),
-        crate::types::expr_funcs::float_value(frac_part),
+        float_value(int_part),
+        float_value(frac_part),
     ]))
 }
 
 /// `remquo dividend divisor` — {remainder quotient-bits}（remquo.n）。
 pub fn cmd_remquo(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wrong_args("remquo", "dividend divisor"));
-    }
-    let d1 = f64_arg(&args[1])?;
-    let d2 = f64_arg(&args[2])?;
-    let (mut rem, mut quo) = sys::remquo(d1, d2);
+    plain_arity!(args.len() != 3, "remquo", "dividend divisor");
+    let (mut rem, mut quo) = sys::remquo(f64_arg(&args[1])?, f64_arg(&args[2])?);
     if rem.is_nan() {
         // 上游域错误的 NaN 带符号位（印作 "-NaN"）；quo 是垃圾，给 0。
         rem = f64::from_bits(0xfff8_0000_0000_0000u64);
         quo = 0;
     }
     Ok(Value::from_list(&[
-        crate::types::expr_funcs::float_value(rem),
+        float_value(rem),
         Value::from_int(quo as i64),
     ]))
 }
 
 /// `divmod dividend divisor` — {quotient remainder}（divmod.n）。
 pub fn cmd_divmod(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(wrong_args("divmod", "dividend divisor"));
-    }
+    plain_arity!(args.len() != 3, "divmod", "dividend divisor");
     let (x, y) = (&args[1], &args[2]);
     // GetNumberFromObj 口径：先看是不是数字（浮点也算），再要求整数。
     let number = |v: &Value| int_rep(v).is_some() || v.as_float().is_some();
     if !number(x) {
         return Err(expected_number(x));
     }
-    let rep_x = int_rep(x);
-    if rep_x.is_none() {
-        return Err(Error::runtime(
-            "dividend must be an integer",
-            ErrorCode::Generic,
-        ));
-    }
+    let Some(rep_x) = int_rep(x) else {
+        bail!("dividend must be an integer");
+    };
     if !number(y) {
         return Err(expected_number(y));
     }
-    let rep_y = int_rep(y);
-    if rep_y.is_none() {
-        return Err(Error::runtime(
-            "divisor must be an integer",
-            ErrorCode::Generic,
-        ));
-    }
-
+    let Some(rep_y) = int_rep(y) else {
+        bail!("divisor must be an integer");
+    };
     // bignum 参与即走大数路径（9.1 的 typeX/typeY BIG 分支）：真正的
     // floor 除法——商向 -inf 取整，余数与除数同号。
-    if matches!(rep_x, Some(IntRep::Big(_))) || matches!(rep_y, Some(IntRep::Big(_))) {
+    if matches!(rep_x, IntRep::Big(_)) || matches!(rep_y, IntRep::Big(_)) {
         use num_integer::Integer;
-        let bx = rep_x.as_ref().unwrap().to_big();
-        let by = rep_y.as_ref().unwrap().to_big();
+        let (bx, by) = (rep_x.to_big(), rep_y.to_big());
         if by == num_bigint::BigInt::from(0i8) {
             return Err(divide_by_zero());
         }
@@ -121,24 +94,14 @@ pub fn cmd_divmod(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let r = Integer::mod_floor(&bx, &by);
         return Ok(Value::from_list(&[to_value(IntRep::Big(q)), big_value(r)]));
     }
-
-    // 宽整路径：C 截断商 + 上游 quirk 调整（(q*y) != y），余数按
-    // Tcl_WideUInt 回绕算术计算。
-    let (xi, yi) = (
-        match rep_x {
-            Some(IntRep::I64(i)) => i,
-            _ => unreachable!("i64 path pre-checked"),
-        },
-        match rep_y {
-            Some(IntRep::I64(i)) => i,
-            _ => unreachable!("i64 path pre-checked"),
-        },
-    );
+    let (IntRep::I64(xi), IntRep::I64(yi)) = (rep_x, rep_y) else {
+        unreachable!("i64 path pre-checked")
+    };
     if yi == 0 {
         return Err(divide_by_zero());
     }
-    // MIN / -1 上游 SIGFPE（有符号溢出）；这里 wrapping 兜住不崩
-    // （该输入在 oracle 上无钉形——crash-gate 禁复刻崩溃）。
+    // 宽整路径：C 截断商 + 上游 quirk 调整（(q*y) != y），余数按
+    // Tcl_WideUInt 回绕算术计算。MIN / -1 上游 SIGFPE；wrapping 兜住不崩。
     let mut q = xi.wrapping_div(yi);
     let adjust = q < 0 || (q == 0 && ((xi < 0 && yi > 0) || (xi > 0 && yi < 0)));
     if adjust && q.wrapping_mul(yi) != yi {

@@ -1,0 +1,28 @@
+run	text .t; .t insert end {one two three four}
+
+# cget reports Tk defaults for known-but-unset options.
+run	.t tag add hidden 1.4 1.8
+eq	.t tag cget hidden -elide	0
+eq	.t tag cget hidden -offset	0
+eq	.t tag cget hidden -overstrike	0
+eq	.t tag cget hidden -lmargin1	0
+eq	.t tag cget hidden -spacing3	0
+eq	.t tag cget hidden -justify	left
+eq	.t tag cget hidden -tabstyle	tabular
+eq	.t tag cget hidden -tabs	
+
+# Extended options store and read back.
+run	.t tag configure big -offset 2 -overstrike 1 -lmargin1 4 -spacing3 6 -tabs {2c 4c}
+eq	.t tag cget big -offset	2
+eq	.t tag cget big -tabs	2c 4c
+
+# Elided text is skipped unless -elide is given ("hidden" covers
+# chars 4..8: "two ").
+run	.t tag configure hidden -elide 1
+eq	.t search two 1.0	
+eq	.t search -elide two 1.0	1.4
+eq	.t search -elide -count n two 1.0	1.4
+eq	set n	3
+# -all respects the same rule ("o" at 1.0, 1.5, 1.15; 1.5 elided).
+eq	.t search -all o 1.0	1.0 1.15
+eq	.t search -all -elide o 1.0	1.0 1.6 1.15

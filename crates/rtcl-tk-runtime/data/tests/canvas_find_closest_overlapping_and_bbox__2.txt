@@ -1,0 +1,7 @@
+eq	.k find overlapping 31 41 49 49	
+# Hidden items keep existing and are still found by tag, but take
+# no part in bbox/closest/overlapping and receive no presses.
+run	set ::pressed 0; .k bind $a <Button-1> {incr ::pressed}
+run	.k itemconfigure $a -state hidden
+eq	.k bbox $a	
+eq	.k bbox all	49 49 91 91

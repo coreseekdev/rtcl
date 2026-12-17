@@ -1,0 +1,2 @@
+set d3 [dict create pods 9]; catch {dict set d3 pods 0 status zz} m; set m|missing value to go with key
+set d3|pods 9

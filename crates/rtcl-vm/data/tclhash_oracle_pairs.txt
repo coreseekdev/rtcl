@@ -1,0 +1,6 @@
+b a c z y|y a z b c
+a b c d e|d e a b c
+one two three four five six seven eight nine ten|six four three eight seven nine five two one ten
+q w e r t y u i o p a s d f g h j k l z x c v b n m|p q a b r c s d t e u v f g w x h y i z j k l m n o
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen|three fifteen seven one two thirteen four eleven fourteen eight five nine six ten twelve
+alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi|xi delta nu gamma zeta iota kappa alpha theta lambda epsilon eta mu beta

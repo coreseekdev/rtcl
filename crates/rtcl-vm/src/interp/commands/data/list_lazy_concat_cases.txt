@@ -1,0 +1,9 @@
+set a [linsert $s 2 X]; list [llength $a] [lrange $a 0 3] [lindex $a 3]|100001 {0 1 X 2} 2
+lsearch $a X|2
+lsearch -exact $a 2|3
+lmap x $a {if {$x eq {X}} break; set x}|0 1
+foreach x $a {break}; set x|0
+list [lindex [lreverse $a] 0] [llength [lreverse $a]]|99999 100001
+set b [lreplace $s 1 2 X Y]; list [llength $b] [lrange $b 0 4] [lindex $b end]|100000 {0 X Y 3 4} 99999
+set c [linsert $s end Z]; lindex $c end|Z
+set d [lreplace $s 0 0]; list [llength $d] [lindex $d 0]|99999 1

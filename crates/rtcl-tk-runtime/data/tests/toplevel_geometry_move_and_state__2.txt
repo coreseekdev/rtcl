@@ -1,0 +1,2 @@
+eq	wm geometry .d	200x100+60+80
+run	wm withdraw .d

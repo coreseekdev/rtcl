@@ -1,0 +1,8 @@
+run	frame .f; set ::log {};\n             bind .f <Map> {lappend ::log map};\n             bind .f <Unmap> {lappend ::log unmap};\n             bind .f <Destroy> {lappend ::log destroy};\n             pack .f
+eq	set ::log	map
+run	pack forget .f
+eq	set ::log	map unmap
+run	pack .f
+eq	set ::log	map unmap map
+run	destroy .f
+eq	set ::log	map unmap map unmap destroy

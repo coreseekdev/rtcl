@@ -1,0 +1,3 @@
+set x [expr {$a($k) + [format %d 7]}]
+subst {[a"b;c"d]}; puts ${a{b}c} [# c]
+list {*}{a b} [llength a"b] "$x(a]b)"

@@ -1,0 +1,8 @@
+eq	.p tag ranges red	
+eq	.t tag names 1.2	strong
+eq	.t tag names 1.7	
+eq	.t tag cget strong -foreground	red
+run	.t tag remove strong 1.0 1.2
+eq	.t tag ranges strong	1.2 1.5
+run	.t tag delete strong
+eq	.t tag names	

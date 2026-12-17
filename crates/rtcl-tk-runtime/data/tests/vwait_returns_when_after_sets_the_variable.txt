@@ -1,0 +1,6 @@
+run	set done 0; after 30 {set done 1}; vwait done
+eq	set done	1
+# Any re-entrant eval inside the loop returns the wait too —
+# here an `after` script plays the role of a click.
+run	set go 0; after 30 {set go clicked}; vwait go
+eq	set go	clicked

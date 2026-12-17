@@ -7,13 +7,12 @@
 // 本文件 Host 持 *mut Interp（M2 seam 的所有权交换）；unsafe 收敛于 irp()。
 #![allow(unsafe_code)]
 
-use crate::abi::{self, code, BinOp};
+use crate::abi;
 use crate::emit;
 use crate::ir::FailInfo;
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
 use rtcl_parser::ByteCode;
-use rtcl_vm::VmContext;
 use std::rc::Rc;
 
 pub(crate) struct Pending {
@@ -68,10 +67,6 @@ pub(crate) struct Host {
     /// 自首次任意宿主命令求值后置位——此后 var_traces/链接记录可能
     /// 非空（take_var_fast 的守卫集），LappendVar 等保守路径据此分支。
     pub(crate) commands_ran: bool,
-    /// 池复用时的 global 重置句柄（register 时存入）。
-    pub(crate) g_fuel_h: Option<wasmi::Global>,
-    pub(crate) g_epoch_h: Option<wasmi::Global>,
-    pub(crate) g_caching_h: Option<wasmi::Global>,
 }
 
 impl Host {
@@ -136,8 +131,6 @@ impl Host {
     }
 }
 
-const HARNESS_MAX: usize = 150;
-
 /// tcl_log_excerpt 的逐字节复刻（eval.rs:14）。
 fn log_excerpt(text: &str) -> String {
     let len = text.chars().count();
@@ -183,95 +176,27 @@ impl Host {
 
     /// unwind_subs 复刻（Sub → defer 最外层；Expr → append；
     /// Body/Next → 无）。
+    fn frames_of(
+        &self,
+        bodies: &[(crate::ir::BodyKind, u32)],
+    ) -> Vec<(String, usize, Option<String>, usize)> {
+        bodies
+            .iter()
+            .map(|(_, site)| {
+                (
+                    self.site_text(*site).to_string(),
+                    self.lines_of(*site),
+                    self.site_first_word(*site),
+                    self.body_open_line(*site),
+                )
+            })
+            .collect()
+    }
+
     fn unwind(&mut self, bodies: &[(crate::ir::BodyKind, u32)], e: &Error) {
-        // vm_exec unwind_subs 是 **LIFO**（st.bodies.pop()——栈顶先弹）：
-        // Sub 先于 BodyFramed（pending_top 随后被 BodyFramed 的
-        // harness_frame 清除——外层帧吞掉词括号的 defer）；FIFO 顺序会
-        // 反过来让 pending_top 存活到终局、exit_frame 行号取错源
-        // （fuzz f000200 簇：尾部多 puts 帧 + ("foreach" body) 行差 1）。
-        for (i, (kind, site)) in bodies.iter().enumerate().rev() {
-            let text = self.site_text(*site).to_string();
-            let line = self.lines.get(*site as usize).copied().unwrap_or(0) as usize;
-            match kind {
-                crate::ir::BodyKind::Sub => {
-                    self.pending_top = Some(text);
-                    self.err_line = line;
-                }
-                crate::ir::BodyKind::Expr => {
-                    let msg = e.message_text();
-                    self.harness_frame(&msg, &text, line);
-                }
-                crate::ir::BodyKind::BodyFramed(lmap) => {
-                    // vm_exec unwind_subs 的 BodyFramed 复刻：
-                    // ("foreach"/"lmap" body line N) + 站点 harness 帧。
-                    let tag = if *lmap {
-                        "\"lmap\" body"
-                    } else {
-                        "\"foreach\" body"
-                    };
-                    self.exit_frame(tag);
-                    let msg = e.message_text();
-                    self.harness_frame(&msg, &text, line);
-                }
-                crate::ir::BodyKind::Body | crate::ir::BodyKind::Next => {
-                    // vm unwind_subs 的文件语境体帧（fuzz f000022 族）：
-                    // 顶层 while/for/if 体错误的 ("while" body line N) /
-                    // ("for" loop-end command) / 站点 harness 帧。仅
-                    // **最外层**体区（下方无其他体区——vm 的 st.bodies
-                    // any 检查）且文件执行语境（proc 体 = 编译语境，
-                    // call.rs:468 强制 false——jit_err_in_file_script 同
-                    // 一旗标，宿主侧自动对齐）。
-                    let is_next = matches!(kind, crate::ir::BodyKind::Next);
-                    let outermost = !bodies[..i].iter().any(|(k, _)| {
-                        matches!(
-                            k,
-                            crate::ir::BodyKind::Body
-                                | crate::ir::BodyKind::Next
-                                | crate::ir::BodyKind::BodyFramed(_)
-                        )
-                    });
-                    if !outermost || !self.irp().jit_err_in_file_script() {
-                        continue;
-                    }
-                    let Some(first_word) = self.site_first_word(*site) else {
-                        continue;
-                    };
-                    let msg = e.message_text();
-                    match first_word.as_str() {
-                        "while" if !is_next => {
-                            let n = self
-                                .err_line
-                                .saturating_sub(self.body_open_line(*site).saturating_sub(1));
-                            if let Some(info) = &mut self.info {
-                                info.push_str(&format!("\n    (\"while\" body line {n})"));
-                            }
-                            self.harness_frame(&msg, &text, line);
-                        }
-                        "for" => {
-                            if is_next {
-                                // tclsh loop-end 出口帧无行号（p20a）。
-                                if let Some(info) = &mut self.info {
-                                    info.push_str("\n    (\"for\" loop-end command)");
-                                }
-                            } else {
-                                let n = self
-                                    .err_line
-                                    .saturating_sub(self.body_open_line(*site).saturating_sub(1));
-                                if let Some(info) = &mut self.info {
-                                    info.push_str(&format!("\n    (\"for\" body line {n})"));
-                                }
-                            }
-                            self.harness_frame(&msg, &text, line);
-                        }
-                        "if" => {
-                            // if 无体帧（Tcl_IfObjCmd 无 body appender）。
-                            self.harness_frame(&msg, &text, line);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
+        let frames = self.frames_of(bodies);
+        let mut sink = UnwindSink::Host(self);
+        unwind_common(&mut sink, e, bodies, &frames, false);
     }
 
     /// 站点命令首词（vm 的 word_srcs.first 判别——while/for/if）。
@@ -296,6 +221,25 @@ impl Host {
             .unwrap_or(1)
     }
 
+    fn sub_line(&self, fi: &FailInfo) -> usize {
+        let mut line = self.lines.get(fi.site as usize).copied().unwrap_or(0) as usize;
+        if let Some((crate::ir::BodyKind::Sub, psite)) = fi.bodies.last() {
+            if *psite != fi.site {
+                line = self.lines.get(*psite as usize).copied().unwrap_or(0) as usize;
+            }
+        }
+        line
+    }
+
+    fn append_invoked(&mut self, text: &str) {
+        if let Some(info) = &mut self.info {
+            info.push_str(&format!(
+                "\n    invoked from within\n\"{}\"",
+                log_excerpt(text)
+            ));
+        }
+    }
+
     /// case b 的 fail 处置：分类 + （错误时）帧追加。返回 kind。
     pub(crate) fn take_fail(&mut self, fail_id: u32) -> i32 {
         let Some(p) = self.pending.take() else {
@@ -313,12 +257,7 @@ impl Host {
             // 行号（rp3：line 1 应为 2）。取 fail 站点行（Sub 外围同规则）。
             if let Some(fi) = self.fails.get(fail_id as usize) {
                 if fi.site != u32::MAX {
-                    let mut line = self.lines.get(fi.site as usize).copied().unwrap_or(0) as usize;
-                    if let Some((crate::ir::BodyKind::Sub, psite)) = fi.bodies.last() {
-                        if *psite != fi.site {
-                            line = self.lines.get(*psite as usize).copied().unwrap_or(0) as usize;
-                        }
-                    }
+                    let line = self.sub_line(fi);
                     if line > 0 {
                         self.irp().jit_err_set_line(line);
                     }
@@ -346,10 +285,7 @@ impl Host {
             // deferred return（classify 恒 0）也落此：帧已由嵌套 eval
             // 的 defer 链种好（外层胜），无帧机械——原样回 pending
             // （finish 顶层解码转错/透传）。
-            self.pending = Some(Pending {
-                err: e,
-                from_eval: true,
-            });
+            self.set_pending(e, true);
             return 0;
         }
         let e = match classify_control(&e) {
@@ -369,10 +305,7 @@ impl Host {
             // 无错误帧机械（harness/基底抽取都只属于真错误）；帧归属
             // 由 finish 的 decode_top_flow 以 last_fail 快照种。这里仅
             // 原样回置 pending + rc 0（wasm 落 ERROR 出口）。
-            self.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            self.set_pending(e, false);
             return 0;
         }
         let fi = self.fails.get(fail_id as usize).cloned();
@@ -398,12 +331,7 @@ impl Host {
                     // 括号内子命令的 site.line 是**括号相对**行（rp2 实证：
                     // lines_vec=[2,1,3]——expr 站点 1 而 oracle 2）——帧行号
                     // 取外围 Sub 站点的绝对行。
-                    let mut line = self.lines.get(fi.site as usize).copied().unwrap_or(0) as usize;
-                    if let Some((crate::ir::BodyKind::Sub, psite)) = fi.bodies.last() {
-                        if *psite != fi.site {
-                            line = self.lines.get(*psite as usize).copied().unwrap_or(0) as usize;
-                        }
-                    }
+                    let line = self.sub_line(fi);
                     let msg = e.message_text();
                     self.irp().jit_err_set_line(line);
                     self.irp().jit_err_harness_frame(&msg, &text, line);
@@ -415,88 +343,10 @@ impl Host {
                 // ctx-append 之后又 set_pending 一次，最终 error_report
                 // 把它追加）。
                 let appended_here = fi.site != u32::MAX && !frameless;
-                for (i, (kind, site)) in fi.bodies.iter().enumerate().rev() {
-                    let text = self.site_text(*site).to_string();
-                    let line = self.lines.get(*site as usize).copied().unwrap_or(0) as usize;
-                    match kind {
-                        crate::ir::BodyKind::Sub => {
-                            // 本层已 harness append → Sub defer 帧 superseded
-                            // （vm eval.rs:279 同款；dp2 双帧实证）。
-                            if !appended_here {
-                                self.irp().jit_err_set_pending(&text, line);
-                            }
-                        }
-                        crate::ir::BodyKind::Expr => {
-                            let msg = e.message_text();
-                            self.irp().jit_err_harness_frame(&msg, &text, line);
-                        }
-                        crate::ir::BodyKind::BodyFramed(lmap) => {
-                            let tag = if *lmap {
-                                "\"lmap\" body"
-                            } else {
-                                "\"foreach\" body"
-                            };
-                            self.irp().jit_err_exit_frame(tag);
-                            let msg = e.message_text();
-                            self.irp().jit_err_harness_frame(&msg, &text, line);
-                        }
-                        crate::ir::BodyKind::Body | crate::ir::BodyKind::Next => {
-                            // 文件语境体帧（vm unwind_subs 同臂；仅最外层
-                            // 体区。proc 体 = 编译语境——call_proc 已强制
-                            // in_file_script=false，此臂自然不触发）。
-                            let is_next = matches!(kind, crate::ir::BodyKind::Next);
-                            let outermost = !fi.bodies[..i].iter().any(|(k, _)| {
-                                matches!(
-                                    k,
-                                    crate::ir::BodyKind::Body
-                                        | crate::ir::BodyKind::Next
-                                        | crate::ir::BodyKind::BodyFramed(_)
-                                )
-                            });
-                            if !outermost || !self.irp().jit_err_in_file_script() {
-                                continue;
-                            }
-                            let Some(w) = self.site_first_word(*site) else {
-                                continue;
-                            };
-                            let msg = e.message_text();
-                            match w.as_str() {
-                                "while" if !is_next => {
-                                    let n = self.irp().jit_err_line().saturating_sub(
-                                        self.body_open_line(*site).saturating_sub(1),
-                                    );
-                                    self.irp().jit_err_append_info_raw(&format!(
-                                        "\n    (\"while\" body line {n})"
-                                    ));
-                                    self.irp().jit_err_harness_frame(&msg, &text, line);
-                                }
-                                "for" => {
-                                    if is_next {
-                                        self.irp()
-                                            .jit_err_exit_frame_raw("\"for\" loop-end command");
-                                    } else {
-                                        let n = self.irp().jit_err_line().saturating_sub(
-                                            self.body_open_line(*site).saturating_sub(1),
-                                        );
-                                        self.irp().jit_err_append_info_raw(&format!(
-                                            "\n    (\"for\" body line {n})"
-                                        ));
-                                    }
-                                    self.irp().jit_err_harness_frame(&msg, &text, line);
-                                }
-                                "if" => {
-                                    self.irp().jit_err_harness_frame(&msg, &text, line);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+                let frames = self.frames_of(&fi.bodies);
+                unwind_proc_bodies(self.irp(), &e, fi, appended_here, &frames);
             }
-            self.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            self.set_pending(e, false);
             return 0;
         }
         // 字符串路径的基底：宿主原语错误也可能已在 interp 累积帧（如
@@ -513,27 +363,8 @@ impl Host {
             }
         }
         {
-            const SENT: &str = "\u{0}j";
-            let raw = self.irp().error_report(&e, SENT);
-            let tail = format!("\n    (file \"{}\" line ", SENT);
-            let base = match raw.rfind(&tail) {
-                // 裸消息守卫（与 build_case_a_report 同款，fuzz f001026
-                // 首帧分支）：base == 裸消息 ⇒ 累积器为空——info 置
-                // None 让 harness_frame 走首帧分支（f9：deferred
-                // `-code error` 的 "boom / while executing / p"，裸消息
-                // 入 info 会把站点帧打成 invoked-from-within）。
-                Some(i) => {
-                    let b = raw[..i].to_string();
-                    if b.is_empty() || b == e.to_string() {
-                        None
-                    } else {
-                        Some(b)
-                    }
-                }
-                None if raw != e.to_string() => Some(raw),
-                None => None,
-            };
-            if let Some(b) = base {
+            let b = self.report_base(&e);
+            if !b.is_empty() && b != e.to_string() {
                 self.info = Some(b);
             }
         }
@@ -547,11 +378,18 @@ impl Host {
             }
             self.unwind(&fi.bodies, &e);
         }
-        self.pending = Some(Pending {
-            err: e,
-            from_eval: false,
-        });
+        self.set_pending(e, false);
         0
+    }
+
+    fn report_base(&mut self, e: &Error) -> String {
+        const SENT: &str = "\u{0}j";
+        let raw = self.irp().error_report(e, SENT);
+        let tail = format!("\n    (file \"{}\" line ", SENT);
+        match raw.rfind(&tail) {
+            Some(i) => raw[..i].to_string(),
+            None => raw,
+        }
     }
 
     /// case-a 帧构建：interp 累积器（经哨兵标签 error_report 取出——
@@ -564,13 +402,7 @@ impl Host {
         e: &Error,
         file: &str,
     ) -> String {
-        const SENT: &str = "\u{0}j";
-        let raw = self.irp().error_report(e, SENT);
-        let tail = format!("\n    (file \"{}\" line ", SENT);
-        let base = match raw.rfind(&tail) {
-            Some(i) => raw[..i].to_string(),
-            None => raw,
-        };
+        let base = self.report_base(e);
         // base == 裸消息（e.to_string()）⇒ interp 累积器为空（无任何
         // 帧 append 过）——保持 info=None，让驱动补帧走 harness_frame
         // 的**首帧**分支（"msg\n    while executing\n…"）；把裸消息
@@ -614,11 +446,8 @@ impl Host {
             pending_final = Some((t, l));
         }
         if let Some((t, l)) = pending_final {
-            if let Some(info) = &mut self.info {
-                info.push_str(&format!(
-                    "\n    invoked from within\n\"{}\"",
-                    log_excerpt(&t)
-                ));
+            self.append_invoked(&t);
+            if self.info.is_some() {
                 self.err_line = l;
             }
         }
@@ -634,12 +463,7 @@ impl Host {
         match e {
             Some(e) if is_real_error(&e) => {
                 if let Some(text) = self.pending_top.take() {
-                    if let Some(info) = &mut self.info {
-                        info.push_str(&format!(
-                            "\n    invoked from within\n\"{}\"",
-                            log_excerpt(&text)
-                        ));
-                    }
+                    self.append_invoked(&text);
                 }
                 let tag = format!("file \"{}\"", file);
                 if let Some(info) = &mut self.info {
@@ -727,71 +551,149 @@ pub(crate) fn classify_control(e: &Error) -> i32 {
     }
 }
 
-/// expr 操作数的 canonical 引用（braced 优先，双引号转义兜底）。
-fn expr_quote(s: &str) -> String {
-    // 数值字面量裸写——expr 里 {} 是**字符串字面量**，数值操作数
-    // braced 会让算术报 "can't use non-numeric string"（fuzz f002484：
-    // Neg 慢路径的 -2^62 → bignum 宽化）。仅数值形态裸写（数字开头，
-    // 含 dec/hex/oct/bin/科学计数/小数）；标识符/布尔词裸写会踩 expr
-    // 的 bareword 门槛（"abc + 1" 报 invalid bareword 而非
-    // non-numeric——错误文本走样），维持 braced（字符串语义）。
-    let numeric = {
-        let body = s.strip_prefix(['+', '-']).unwrap_or(s);
-        !body.is_empty()
-            && body
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_digit())
-                .unwrap_or(false)
-            && body.chars().all(|c| {
-                c.is_ascii_hexdigit()
-                    || matches!(
-                        c,
-                        '.' | 'x' | 'X' | 'o' | 'O' | 'b' | 'B' | 'e' | 'E' | '+' | '-'
-                    )
-            })
-    };
-    if numeric {
-        return s.to_string();
+enum UnwindSink<'a> {
+    Host(&'a mut Host),
+    Interp(&'a mut Interp),
+}
+
+enum SinkEvt<'a> {
+    Pending(&'a str, usize),
+    Harness(&'a str, &'a str, usize),
+    Exit(&'a str),
+    While(usize),
+    ForBody(usize),
+    ForEnd,
+}
+
+fn sink_apply(s: &mut UnwindSink<'_>, ev: SinkEvt<'_>) {
+    match (s, ev) {
+        (UnwindSink::Host(h), SinkEvt::Pending(t, l)) => {
+            h.pending_top = Some(t.to_string());
+            h.err_line = l;
+        }
+        (UnwindSink::Host(h), SinkEvt::Harness(m, t, l)) => h.harness_frame(m, t, l),
+        (UnwindSink::Host(h), SinkEvt::Exit(tag)) => h.exit_frame(tag),
+        (UnwindSink::Host(h), SinkEvt::While(n)) => {
+            if let Some(info) = &mut h.info {
+                info.push_str(&format!("\n    (\"while\" body line {n})"));
+            }
+        }
+        (UnwindSink::Host(h), SinkEvt::ForBody(n)) => {
+            if let Some(info) = &mut h.info {
+                info.push_str(&format!("\n    (\"for\" body line {n})"));
+            }
+        }
+        (UnwindSink::Host(h), SinkEvt::ForEnd) => {
+            if let Some(info) = &mut h.info {
+                info.push_str("\n    (\"for\" loop-end command)");
+            }
+        }
+        (UnwindSink::Interp(i), SinkEvt::Pending(t, l)) => i.jit_err_set_pending(t, l),
+        (UnwindSink::Interp(i), SinkEvt::Harness(m, t, l)) => i.jit_err_harness_frame(m, t, l),
+        (UnwindSink::Interp(i), SinkEvt::Exit(tag)) => i.jit_err_exit_frame(tag),
+        (UnwindSink::Interp(i), SinkEvt::While(n)) => {
+            i.jit_err_append_info_raw(&format!("\n    (\"while\" body line {n})"));
+        }
+        (UnwindSink::Interp(i), SinkEvt::ForBody(n)) => {
+            i.jit_err_append_info_raw(&format!("\n    (\"for\" body line {n})"));
+        }
+        (UnwindSink::Interp(i), SinkEvt::ForEnd) => {
+            i.jit_err_exit_frame_raw("\"for\" loop-end command");
+        }
     }
-    let braced_ok = {
-        let mut depth: i32 = 0;
-        let mut ok = true;
-        for c in s.chars() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth < 0 {
-                        ok = false;
-                        break;
+}
+
+fn sink_in_file(s: &UnwindSink<'_>) -> bool {
+    match s {
+        UnwindSink::Host(h) => h.irp().jit_err_in_file_script(),
+        UnwindSink::Interp(i) => i.jit_err_in_file_script(),
+    }
+}
+
+fn sink_line(s: &UnwindSink<'_>) -> usize {
+    match s {
+        UnwindSink::Host(h) => h.err_line,
+        UnwindSink::Interp(i) => i.jit_err_line(),
+    }
+}
+
+fn unwind_common(
+    sink: &mut UnwindSink<'_>,
+    e: &Error,
+    bodies: &[(crate::ir::BodyKind, u32)],
+    frames: &[(String, usize, Option<String>, usize)],
+    appended_here: bool,
+) {
+    use crate::ir::BodyKind;
+    for (i, (kind, _)) in bodies.iter().enumerate().rev() {
+        let (text, line, first_word, open_line) = &frames[i];
+        let line = *line;
+        match kind {
+            BodyKind::Sub => {
+                if !appended_here {
+                    sink_apply(sink, SinkEvt::Pending(text, line));
+                }
+            }
+            BodyKind::Expr => {
+                let msg = e.message_text();
+                sink_apply(sink, SinkEvt::Harness(&msg, text, line));
+            }
+            BodyKind::BodyFramed(lmap) => {
+                let tag = if *lmap {
+                    "\"lmap\" body"
+                } else {
+                    "\"foreach\" body"
+                };
+                sink_apply(sink, SinkEvt::Exit(tag));
+                let msg = e.message_text();
+                sink_apply(sink, SinkEvt::Harness(&msg, text, line));
+            }
+            BodyKind::Body | BodyKind::Next => {
+                let is_next = matches!(kind, BodyKind::Next);
+                let outermost = !bodies[..i].iter().any(|(k, _)| {
+                    matches!(k, BodyKind::Body | BodyKind::Next | BodyKind::BodyFramed(_))
+                });
+                if !outermost || !sink_in_file(sink) {
+                    continue;
+                }
+                let Some(first_word) = first_word else {
+                    continue;
+                };
+                let msg = e.message_text();
+                match first_word.as_str() {
+                    "while" if !is_next => {
+                        let n = sink_line(sink).saturating_sub(open_line.saturating_sub(1));
+                        sink_apply(sink, SinkEvt::While(n));
+                        sink_apply(sink, SinkEvt::Harness(&msg, text, line));
                     }
+                    "for" => {
+                        if is_next {
+                            sink_apply(sink, SinkEvt::ForEnd);
+                        } else {
+                            let n = sink_line(sink).saturating_sub(open_line.saturating_sub(1));
+                            sink_apply(sink, SinkEvt::ForBody(n));
+                        }
+                        sink_apply(sink, SinkEvt::Harness(&msg, text, line));
+                    }
+                    "if" => sink_apply(sink, SinkEvt::Harness(&msg, text, line)),
+                    _ => {}
                 }
-                '\\' | '[' | '$' | '"' | ';' => {}
-                _ => {}
             }
         }
-        ok && depth == 0 && !s.ends_with('\\')
-    };
-    if braced_ok {
-        format!("{{{}}}", s)
-    } else {
-        let mut out = String::from("\"");
-        for c in s.chars() {
-            match c {
-                '\\' | '"' => {
-                    out.push('\\');
-                    out.push(c);
-                }
-                '\n' => out.push_str("\\n"),
-                '\t' => out.push_str("\\t"),
-                '\r' => out.push_str("\\r"),
-                _ => out.push(c),
-            }
-        }
-        out.push('"');
-        out
     }
+}
+
+/// proc 语境 unwind 的 VM 帧机械（Host::take_fail 与 fast/shared::sh_take_fail
+/// 共用的单一实现）：逐体区逆序调 jit_err_* 累积器。
+pub(crate) fn unwind_proc_bodies(
+    irp: &mut Interp,
+    e: &Error,
+    fi: &crate::ir::FailInfo,
+    appended_here: bool,
+    frames: &[(String, usize, Option<String>, usize)],
+) {
+    let mut sink = UnwindSink::Interp(irp);
+    unwind_common(&mut sink, e, &fi.bodies, frames, appended_here);
 }
 
 /// arena 预驻留：0=UNSET 1=哨兵保留 2=EMPTY 3..=常量池，随后 =
@@ -835,21 +737,12 @@ impl Host {
             pending_top: None,
             refuel_chunk: abi::REFUEL_CHUNK,
             foreaches: Vec::new(),
-            infos: {
-                let mut v = Vec::new();
-                let mut i = 0u32;
-                while let Some(f) = bc.foreach_info(i) {
-                    v.push(f.clone());
-                    i += 1;
-                }
-                v
-            },
+            infos: (0..bc.foreach_info_len())
+                .filter_map(|i| bc.foreach_info(i).cloned())
+                .collect(),
             last_fail: None,
             proc_ctx: false,
             commands_ran: false,
-            g_fuel_h: None,
-            g_epoch_h: None,
-            g_caching_h: None,
             epoch_at_entry: unsafe { (*interp).tier1_epoch() },
             stale_site: None,
         }
@@ -915,10 +808,7 @@ impl Host {
         // op_rel 直接 from_bool（imm）；eval_expr 路由可能产出字符串
         // 形态（"0"/"1"），下游 BoolOfBool/BoolTest 的 tagged-0/1 假设
         // 依赖 imm 形状。
-        const BOOL_OPS: &[i32] = &[
-            14, 15, 16, 17, 18, 19, 20, 21, 22, 23, // Eq Ne Lt Gt Le Ge StrEq StrNe And Or
-        ];
-        if BOOL_OPS.contains(&op) {
+        if (14..=23).contains(&op) {
             if let Ok(v) = self.value_of_result(r) {
                 if let Some(i) = v.as_int() {
                     return abi::tag_imm(i.clamp(0, 1));
@@ -939,10 +829,7 @@ impl Host {
         match self.binary_op(op, a, b) {
             Ok(v) => self.tag_value(&v),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -956,10 +843,17 @@ impl Host {
         match self.irp().jit_read_var_ref(&name) {
             Ok(v) => self.tag_value(&v),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
+                abi::ERR_SENTINEL
+            }
+        }
+    }
+
+    fn set_var_tagged(&mut self, name: &str, nv: Value) -> i64 {
+        match self.irp().set_var(name, nv.clone()) {
+            Ok(_) => self.tag_value(&nv),
+            Err(e) => {
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -971,10 +865,7 @@ impl Host {
         match self.irp().set_var(&name, val) {
             Ok(_) => 0,
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 1
             }
         }
@@ -985,10 +876,7 @@ impl Host {
         match self.irp().incr_var(&name, abi::untag(n)) {
             Ok(v) => self.tag_value(&v),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -1004,10 +892,7 @@ impl Host {
         match self.irp().eval(&script) {
             Ok(v) => self.tag_value(&v),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: true,
-                });
+                self.set_pending(e, true);
                 abi::ERR_SENTINEL
             }
         }
@@ -1021,10 +906,7 @@ impl Host {
             args.push(self.value_of(*w as i64));
         }
         if let Err(e) = rtcl_vm::VmContext::charge_step(self.irp()) {
-            self.pending = Some(Pending {
-                err: e,
-                from_eval: false,
-            });
+            self.set_pending(e, false);
             return abi::ERR_SENTINEL;
         }
         // 架构合并（2026-12-10）：JIT 直调不再有独立 proc 实现——统一
@@ -1040,10 +922,7 @@ impl Host {
                 if self.irp().tier1_epoch() != self.epoch_at_entry {
                     self.stale_site = Some(site.max(0) as u32);
                     self.result = Some(v);
-                    self.pending = Some(Pending {
-                        err: Error::Msg(STALE_MARK.to_string()),
-                        from_eval: false,
-                    });
+                    self.set_pending(Error::Msg(STALE_MARK.to_string()), false);
                     return abi::ERR_SENTINEL;
                 }
                 self.tag_value(&v)
@@ -1051,10 +930,7 @@ impl Host {
             Err(e) => {
                 // case-b：帧由 wasm 侧哨兵 → rtcl.fail(fail_id) →
                 // take_fail 用 fail 表的 site 补（vm_exec exec_inner 同款）。
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -1079,10 +955,7 @@ impl Host {
         match self.bool_test(v) {
             Ok(b) => abi::tag_imm(b as i64),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -1166,10 +1039,7 @@ impl Host {
                     Ok(items) => lists.push(items),
                     Err(e) => {
                         let _ = self.irp().set_var("errorCode", Value::from_str(e.code));
-                        self.pending = Some(Pending {
-                            err: Error::Msg(e.message),
-                            from_eval: false,
-                        });
+                        self.set_pending(Error::Msg(e.message), false);
                         return abi::ERR_SENTINEL;
                     }
                 },
@@ -1233,10 +1103,7 @@ impl Host {
                             }
                         }
                     }
-                    self.pending = Some(Pending {
-                        err: e,
-                        from_eval: false,
-                    });
+                    self.set_pending(e, false);
                     return Err(());
                 }
             }
@@ -1280,74 +1147,33 @@ impl Host {
         let name = self.const_name(name_h);
         let val = self.value_of(v);
         if self.irp().var_exists(&name) {
-            match self.irp().get_var(&name) {
-                Ok(cur) => match cur.as_list() {
-                    Some(mut items) => {
-                        items.push(val);
-                        let nv = Value::from_list(&items);
-                        match self.irp().set_var(&name, nv.clone()) {
-                            Ok(_) => self.tag_value(&nv),
-                            Err(e) => {
-                                self.pending = Some(Pending {
-                                    err: e,
-                                    from_eval: false,
-                                });
-                                abi::ERR_SENTINEL
-                            }
-                        }
-                    }
-                    None => {
-                        // 非 list rep：cmd_lappend 的 strict 错误。
-                        let s = cur.as_str().to_string();
-                        let probe = Value::from_str(&s);
-                        match probe.as_list_strict() {
-                            Ok(items) => {
-                                // as_list 宽松失败但 strict 成功（罕见形状）
-                                let mut items = items;
-                                items.push(val);
-                                let nv = Value::from_list(&items);
-                                match self.irp().set_var(&name, nv.clone()) {
-                                    Ok(_) => self.tag_value(&nv),
-                                    Err(e) => {
-                                        self.pending = Some(Pending {
-                                            err: e,
-                                            from_eval: false,
-                                        });
-                                        abi::ERR_SENTINEL
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                let _ = self.irp().set_var("errorCode", Value::from_str(e.code));
-                                self.pending = Some(Pending {
-                                    err: Error::Msg(e.message),
-                                    from_eval: false,
-                                });
-                                abi::ERR_SENTINEL
-                            }
-                        }
-                    }
-                },
+            let cur = match self.irp().get_var(&name) {
+                Ok(c) => c,
                 Err(e) => {
-                    self.pending = Some(Pending {
-                        err: e,
-                        from_eval: false,
-                    });
-                    abi::ERR_SENTINEL
+                    self.set_pending(e, false);
+                    return abi::ERR_SENTINEL;
                 }
-            }
+            };
+            let mut items = match cur.as_list() {
+                Some(items) => items,
+                None => {
+                    let probe = Value::from_str(&cur.as_str().to_string());
+                    match probe.as_list_strict() {
+                        Ok(items) => items,
+                        Err(e) => {
+                            let _ = self.irp().set_var("errorCode", Value::from_str(e.code));
+                            self.set_pending(Error::Msg(e.message), false);
+                            return abi::ERR_SENTINEL;
+                        }
+                    }
+                }
+            };
+            items.push(val);
+            let nv = Value::from_list(&items);
+            self.set_var_tagged(&name, nv)
         } else {
             let nv = Value::from_list(&[val]);
-            match self.irp().set_var(&name, nv.clone()) {
-                Ok(_) => self.tag_value(&nv),
-                Err(e) => {
-                    self.pending = Some(Pending {
-                        err: e,
-                        from_eval: false,
-                    });
-                    abi::ERR_SENTINEL
-                }
-            }
+            self.set_var_tagged(&name, nv)
         }
     }
 
@@ -1360,10 +1186,7 @@ impl Host {
         match self.irp().eval(&script) {
             Ok(r) => self.tag_value(&r),
             Err(e) => {
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: true,
-                });
+                self.set_pending(e, true);
                 abi::ERR_SENTINEL
             }
         }
@@ -1380,10 +1203,7 @@ impl Host {
                 // 物 = take_fail 的 case-b 站点帧（vm:779 同款）。
                 // from_eval=true 会走 case-a「解释器已累积」早退——
                 // 帧就此丢失（rd3：内层 expr 帧被外层 call 帧顶替）。
-                self.pending = Some(Pending {
-                    err: e,
-                    from_eval: false,
-                });
+                self.set_pending(e, false);
                 abi::ERR_SENTINEL
             }
         }
@@ -1406,68 +1226,15 @@ impl Host {
         }
     }
 
-    /// binary_op：宿主完整 Tcl 语义（§3）——`types::eval_expr` 原文路由。
+    /// binary_op：宿主完整 Tcl 语义（§3）——共享值与 op 映射。
     fn binary_op(&mut self, op: i32, a: i64, b: i64) -> Result<Value, Error> {
         // 表达式可含命令替换（eval_expr 求值 [..]）——置位。（直呼
         // expr_ops 不跑命令，置位是保守态——既有 take_var_fast 守卫集
         // 维持激活，与旧文本路径同世界。）
         self.commands_ran = true;
-        let kind = op;
         let va = self.value_of(a);
         let vb = self.value_of(b);
-        // 慢路径直呼 expr_ops（rtcl_vm::types::expr_ops——解释器 expr
-        // 解析器与 vm_exec 字节码共用的单点语义源：「one implementation,
-        // two consumers」，JIT 宿主回退是第三个消费者）。旧实现把操作
-        // 数 expr_quote 进文本再 eval_expr 全量重解析——每次宿主算术
-        // 一轮 ExprParser（Vec<char> 物化 + 词法 + 递归下降），
-        // oo_bench2 画像 ~25% cycles；语义等价由「解析器逐层就是这些
-        // 函数的薄调用」构造保证（And/Or 短路两侧均为已求值字面量，
-        // 跳过/求值的可观察面 = strict_bool 错误，直呼实现同构复刻）。
-        use rtcl_vm::types::expr_funcs::strict_bool;
-        use rtcl_vm::types::expr_ops as eo;
-        match kind {
-            x if x == BinOp::Add as i32 => eo::numeric_binop(&va, &vb, '+'),
-            x if x == BinOp::Sub as i32 => eo::numeric_binop(&va, &vb, '-'),
-            x if x == BinOp::Mul as i32 => eo::numeric_binop(&va, &vb, '*'),
-            x if x == BinOp::Div as i32 => eo::numeric_binop(&va, &vb, '/'),
-            x if x == BinOp::Mod as i32 => eo::int_mod(&va, &vb),
-            x if x == BinOp::Pow as i32 => eo::op_pow(va, vb),
-            // -(sa)：旧文本路径对负字面量的保护（"- -5"）在直呼形态下
-            // 不存在——op_neg 直接作用于已求值操作数。
-            x if x == BinOp::Neg as i32 => eo::op_neg(&va),
-            x if x == BinOp::Not as i32 => eo::op_not(&va),
-            x if x == BinOp::BitNot as i32 => eo::op_bitnot(&va),
-            x if x == BinOp::BitAnd as i32 => eo::int_bitop(&va, &vb, '&'),
-            x if x == BinOp::BitOr as i32 => eo::int_bitop(&va, &vb, '|'),
-            x if x == BinOp::BitXor as i32 => eo::int_bitop(&va, &vb, '^'),
-            x if x == BinOp::Shl as i32 => eo::int_shift(&va, &vb, true),
-            x if x == BinOp::Shr as i32 => eo::int_shift(&va, &vb, false),
-            x if x == BinOp::Eq as i32 => Ok(eo::op_eq(&va, &vb)),
-            x if x == BinOp::Ne as i32 => Ok(eo::op_ne(&va, &vb)),
-            x if x == BinOp::Lt as i32 => Ok(eo::op_rel(&va, &vb, "<")),
-            x if x == BinOp::Gt as i32 => Ok(eo::op_rel(&va, &vb, ">")),
-            x if x == BinOp::Le as i32 => Ok(eo::op_rel(&va, &vb, "<=")),
-            x if x == BinOp::Ge as i32 => Ok(eo::op_rel(&va, &vb, ">=")),
-            x if x == BinOp::StrEq as i32 => Ok(eo::op_str_eq(&va, &vb)),
-            x if x == BinOp::StrNe as i32 => Ok(eo::op_str_ne(&va, &vb)),
-            // &&/||：两侧均已求值（wasm 局部），短路的可观察面只剩
-            // strict_bool 错误——左假/左真即右不查，解析器同构。
-            x if x == BinOp::And as i32 => {
-                if !strict_bool(&va)? {
-                    Ok(Value::from_bool(false))
-                } else {
-                    Ok(Value::from_bool(strict_bool(&vb)?))
-                }
-            }
-            x if x == BinOp::Or as i32 => {
-                if strict_bool(&va)? {
-                    Ok(Value::from_bool(true))
-                } else {
-                    Ok(Value::from_bool(strict_bool(&vb)?))
-                }
-            }
-            _ => Err(Error::Msg("jit: bad binary_op".into())),
-        }
+        crate::ops_shared::binary_op_values(op, &va, &vb)
     }
 
     /// strict_bool 复刻（expr_funcs::strict_bool 的公共 API 重实现：
@@ -1482,12 +1249,10 @@ impl Host {
         }
         let lower = val.as_str().trim().to_ascii_lowercase();
         if !lower.is_empty() {
-            let candidates = ["true", "false", "yes", "no", "on", "off"]
+            let mut it = ["true", "false", "yes", "no", "on", "off"]
                 .into_iter()
                 .filter(|w| w.starts_with(&lower));
-            let mut it = candidates;
-            let first = it.next();
-            if let Some(first) = first {
+            if let Some(first) = it.next() {
                 if it.next().is_none() {
                     return Ok(matches!(first, "true" | "yes" | "on"));
                 }
@@ -1498,4 +1263,133 @@ impl Host {
             val.as_str()
         )))
     }
+}
+
+/// 生成一个简单的 classic 宿主路由闭包（Host method 直转）。
+#[macro_export]
+macro_rules! classic_route {
+    ($linker:expr, $caller:ident, $name:literal, $ret:ty, $method:ident, ($($arg:ident : $ty:ty),*)) => {
+        $linker
+            .func_wrap(
+                "rtcl",
+                $name,
+                |mut c: $caller<'_, $crate::host::Host>, $($arg: $ty),*| -> $ret {
+                    c.data_mut().$method($($arg),*)
+                },
+            )
+            .unwrap();
+    };
+}
+
+/// 带 caching=0 前置的路由闭包（impure 宿主交互）。
+#[macro_export]
+macro_rules! classic_route_cached {
+    ($linker:expr, $caching:expr, $caller:ident, $val:ident, $name:literal, $ret:ty, $method:ident, ($($arg:ident : $ty:ty),*)) => {
+        {
+            let cg = $caching.clone();
+            $linker
+                .func_wrap(
+                    "rtcl",
+                    $name,
+                    move |mut c: $caller<'_, $crate::host::Host>, $($arg: $ty),*| -> $ret {
+                        let _ = cg.set(&mut c, $val::I32(0));
+                        c.data_mut().$method($($arg),*)
+                    },
+                )
+                .unwrap();
+        }
+    };
+}
+
+/// classic 宿主 ABI 路由注册（wasmi / wasmtime 共用闭包体；`$read_words`
+/// 为各自引擎的暂存区读函数，`$caching`/`$fuel` 为可变 global 句柄）。
+#[macro_export]
+macro_rules! classic_host_imports {
+    ($linker:expr, $caching:ident, $fuel:ident, $caller:ident, $val:ident, $read_words:ident) => {
+        $crate::classic_route!($linker, $caller, "unbox_int", (i32, i64), unbox_int_raw, (h: i32));
+        $crate::classic_route!($linker, $caller, "unbox_float", (i32, f64), unbox_float_raw, (h: i32));
+        $crate::classic_route!($linker, $caller, "box", i32, box_raw, (v: i64));
+        $crate::classic_route!($linker, $caller, "box_float", i32, box_float_raw, (f: f64));
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "binary_op", i64, binary_op_raw, (op: i32, a: i64, b: i64));
+        $crate::classic_route!($linker, $caller, "get_var", i64, get_var_raw, (name_h: i32));
+        $crate::classic_route!($linker, $caller, "set_var", i32, set_var_raw, (name_h: i32, v: i64));
+        $crate::classic_route!($linker, $caller, "incr_var", i64, incr_var_raw, (name_h: i32, n: i64));
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "call", i64, call_raw, (cmd_id: i32, site: i32, argc: i32));
+        $crate::classic_route!($linker, $caller, "set_result", (), set_result_raw, (v: i64));
+        $crate::classic_route!($linker, $caller, "sync_var", i64, sync_var_raw, (name_h: i32));
+        let fuel_g = $fuel;
+        $linker
+            .func_wrap(
+                "rtcl",
+                "refuel",
+                move |mut c: $caller<'_, $crate::host::Host>| -> i64 {
+                    let chunk = c.data().refuel_chunk();
+                    for _ in 0..chunk {
+                        if let Err(e) = rtcl_vm::VmContext::charge_step(c.data_mut().interp_mut()) {
+                            c.data_mut().set_pending(e, false);
+                            return $crate::abi::ERR_SENTINEL;
+                        }
+                    }
+                    let _ = fuel_g.set(&mut c, $val::I64(chunk));
+                    0
+                },
+            )
+            .unwrap();
+        $crate::classic_route!($linker, $caller, "fail", i32, fail_raw, (fail_id: i32));
+        $crate::classic_route!($linker, $caller, "bool_test", i64, bool_test_raw, (v: i64));
+        $linker
+            .func_wrap(
+                "rtcl",
+                "push_const",
+                |_c: $caller<'_, $crate::host::Host>, idx: i32| -> i64 {
+                    $crate::abi::const_handle(idx as u32)
+                },
+            )
+            .unwrap();
+        $linker
+            .func_wrap(
+                "rtcl",
+                "concat_n",
+                |mut c: $caller<'_, $crate::host::Host>, base: i32, n: i32| -> i64 {
+                    let words = $read_words(&mut c, base, n);
+                    c.data_mut().concat_raw(&words)
+                },
+            )
+            .unwrap();
+        {
+            let cg = $caching.clone();
+            $linker
+                .func_wrap(
+                    "rtcl",
+                    "foreach_start",
+                    move |mut c: $caller<'_, $crate::host::Host>, info: i32, base: i32, ngroups: i32| -> i64 {
+                        let words = $read_words(&mut c, base, ngroups);
+                        let _ = cg.set(&mut c, $val::I32(0));
+                        c.data_mut().foreach_start_raw(info, &words)
+                    },
+                )
+                .unwrap();
+        }
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "foreach_bind", i64, foreach_bind_raw, (info: i32, idx: i32));
+        $crate::classic_route!($linker, $caller, "foreach_collect", (), foreach_collect_raw, (v: i64));
+        $crate::classic_route!($linker, $caller, "foreach_end", i64, foreach_end_raw, ());
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "lappend_var", i64, lappend_var_raw, (name_h: i32, v: i64));
+        {
+            let cg = $caching.clone();
+            $linker
+                .func_wrap(
+                    "rtcl",
+                    "call_argv",
+                    move |mut c: $caller<'_, $crate::host::Host>, base: i32, argc: i32, site: i32| -> i64 {
+                        let _ = cg.set(&mut c, $val::I32(0));
+                        let words = $read_words(&mut c, base, argc);
+                        c.data_mut().call_argv_raw(&words, site)
+                    },
+                )
+                .unwrap();
+        }
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "eval_script", i64, eval_script_raw, (v: i64));
+        $crate::classic_route_cached!($linker, $caching, $caller, $val, "eval_expr", i64, eval_expr_raw, (v: i64));
+        $crate::classic_route!($linker, $caller, "exit", (), exit_raw, (code: i32));
+    };
 }

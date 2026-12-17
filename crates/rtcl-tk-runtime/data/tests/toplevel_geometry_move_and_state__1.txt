@@ -1,0 +1,1 @@
+run	wm geometry .d 200x100+30+40

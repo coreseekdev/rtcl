@@ -98,6 +98,15 @@ pub struct ScanFail {
     pub incomplete: bool,
 }
 
+fn fail(message: &'static str, offset: usize, end: usize, incomplete: bool) -> ScanFail {
+    ScanFail {
+        message,
+        offset,
+        end,
+        incomplete,
+    }
+}
+
 /// How a single command inside a bracket region ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmdEnd {
@@ -158,12 +167,7 @@ pub fn skip_raw_string<S: ScanSrc>(
         }
         j += 1;
     }
-    Err(ScanFail {
-        message: "missing close-raw-string",
-        offset: open,
-        end: b.len(),
-        incomplete: true,
-    })
+    Err(fail("missing close-raw-string", open, b.len(), true))
 }
 
 /// Skip a `{...}` region from its opening `{`, returning the index just
@@ -192,12 +196,7 @@ pub fn skip_braced<S: ScanSrc>(
         }
         i += 1;
     }
-    Err(ScanFail {
-        message: missing,
-        offset: open,
-        end: b.len(),
-        incomplete: true,
-    })
+    Err(fail(missing, open, b.len(), true))
 }
 
 /// Skip a `"..."` region from its opening `"`, returning the index just
@@ -236,12 +235,7 @@ fn skip_quoted_raw<S: ScanSrc>(
         }
         i += 1;
     }
-    Err(ScanFail {
-        message: "missing \"",
-        offset: open,
-        end: b.len(),
-        incomplete: true,
-    })
+    Err(fail("missing \"", open, b.len(), true))
 }
 
 /// Skip a `#` comment starting at `hash` (a command-start position),
@@ -251,12 +245,9 @@ fn skip_quoted_raw<S: ScanSrc>(
 pub fn skip_comment<S: ScanSrc>(b: S, hash: usize) -> usize {
     let mut i = hash + 1;
     while i < b.len() {
-        if b.at(i) == b'\\'
-            && i + 1 < b.len()
-            && (b.at(i + 1) == b'\n'
-                || (b.at(i + 1) == b'\r' && i + 2 < b.len() && b.at(i + 2) == b'\n'))
-        {
-            i += if b.at(i + 1) == b'\r' { 3 } else { 2 };
+        let cont = bsnl_len(b, i);
+        if cont > 0 {
+            i += cont;
             continue;
         }
         if b.at(i) == b'\n' || b.at(i) == b'\r' {
@@ -265,6 +256,19 @@ pub fn skip_comment<S: ScanSrc>(b: S, hash: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// Length of a backslash-newline continuation starting at `i` (2 for
+/// `\n`, 3 for `\r\n`, 0 otherwise).
+fn bsnl_len<S: ScanSrc>(b: S, i: usize) -> usize {
+    if i + 1 >= b.len() || b.at(i) != b'\\' {
+        return 0;
+    }
+    match b.at(i + 1) {
+        b'\n' => 2,
+        b'\r' if i + 2 < b.len() && b.at(i + 2) == b'\n' => 3,
+        _ => 0,
+    }
 }
 
 /// May the byte at `i` follow a closed word inside a bracket?  Mirrors
@@ -279,13 +283,9 @@ fn is_word_trailer<S: ScanSrc>(b: S, i: usize) -> bool {
     }
     match b.at(i) {
         b' ' | b'\t' | 0x0b | 0x0c | b'\r' | b'\n' | b';' | b']' => true,
-        b'\\' => {
-            // Line continuation right after the closer is whitespace
-            // (parseOld-7.11).
-            i + 1 < b.len()
-                && (b.at(i + 1) == b'\n'
-                    || (b.at(i + 1) == b'\r' && i + 2 < b.len() && b.at(i + 2) == b'\n'))
-        }
+        // Line continuation right after the closer is whitespace
+        // (parseOld-7.11).
+        b'\\' => bsnl_len(b, i) > 0,
         _ => false,
     }
 }
@@ -420,23 +420,18 @@ fn skip_var_index_raw<S: ScanSrc>(
                 continue;
             }
             b'(' | b'"' | b'{' | b'}' => {
-                return Err(ScanFail {
-                    message: "invalid character in array index",
-                    offset: paren,
-                    end: i + 1,
-                    incomplete: false,
-                });
+                return Err(fail(
+                    "invalid character in array index",
+                    paren,
+                    i + 1,
+                    false,
+                ));
             }
             _ => {}
         }
         i += 1;
     }
-    Err(ScanFail {
-        message: "missing )",
-        offset: paren,
-        end: b.len(),
-        incomplete: true,
-    })
+    Err(fail("missing )", paren, b.len(), true))
 }
 
 /// Walk one command of a bracket region from `start`, with the full
@@ -480,33 +475,23 @@ fn skip_command_raw<S: ScanSrc>(
             }
             b'"' if at_word_start => {
                 at_cmd_start = false;
-                let raw_open = if raw_strings {
-                    raw_opener_at(b, i)
+                let raw = raw_strings.then(|| raw_opener_at(b, i)).flatten();
+                let (after, msg) = if let Some((hashes, open_len)) = raw {
+                    (
+                        skip_raw_string(b, i, hashes, open_len)?,
+                        "extra characters after close-raw-string",
+                    )
                 } else {
-                    None
+                    (
+                        skip_quoted_raw(b, i, depth, raw_strings)?,
+                        // tclParse.c:279 — 每条命令的解析在 braced/quoted 词闭合
+                        // 而无终止符跟随时报 extra characters（audit-A a10 钉形）。
+                        "extra characters after close-quote",
+                    )
                 };
-                if let Some((hashes, open_len)) = raw_open {
-                    i = skip_raw_string(b, i, hashes, open_len)?;
-                    if !is_word_trailer(b, i) {
-                        return Err(ScanFail {
-                            message: "extra characters after close-raw-string",
-                            offset: i,
-                            end: i,
-                            incomplete: false,
-                        });
-                    }
-                } else {
-                    i = skip_quoted_raw(b, i, depth, raw_strings)?;
-                    // tclParse.c:279 — 每条命令的解析在 braced/quoted 词闭合
-                    // 而无终止符跟随时报 extra characters（audit-A a10 钉形）。
-                    if !is_word_trailer(b, i) {
-                        return Err(ScanFail {
-                            message: "extra characters after close-quote",
-                            offset: i,
-                            end: i,
-                            incomplete: false,
-                        });
-                    }
+                i = after;
+                if !is_word_trailer(b, i) {
+                    return Err(fail(msg, i, i, false));
                 }
                 at_word_start = false;
             }
@@ -519,12 +504,7 @@ fn skip_command_raw<S: ScanSrc>(
                 }
                 i = skip_braced(b, i, "missing close-brace")?;
                 if !is_word_trailer(b, i) {
-                    return Err(ScanFail {
-                        message: "extra characters after close-brace",
-                        offset: i,
-                        end: i,
-                        incomplete: false,
-                    });
+                    return Err(fail("extra characters after close-brace", i, i, false));
                 }
                 at_word_start = false;
             }
@@ -542,18 +522,15 @@ fn skip_command_raw<S: ScanSrc>(
             }
             b'\\' => {
                 at_cmd_start = false;
-                i += 1;
                 // backslash-newline is whitespace (line continuation):
                 // the next token starts a fresh word (`list a\<NL>{b]}` 钉形).
-                let continuation = i < b.len()
-                    && (b.at(i) == b'\n'
-                        || (b.at(i) == b'\r' && i + 1 < b.len() && b.at(i + 1) == b'\n'));
-                if continuation {
-                    i += if b.at(i) == b'\r' { 2 } else { 1 };
-                } else if i < b.len() {
-                    i += 1;
-                }
-                at_word_start = continuation;
+                let cont = bsnl_len(b, i);
+                at_word_start = cont > 0;
+                i += if cont > 0 {
+                    cont
+                } else {
+                    1 + usize::from(i + 1 < b.len())
+                };
             }
             b']' => return Ok(CmdEnd::Close(i)),
             _ => {
@@ -563,12 +540,7 @@ fn skip_command_raw<S: ScanSrc>(
             }
         }
     }
-    Err(ScanFail {
-        message: "missing close-bracket",
-        offset: bracket_open,
-        end: b.len(),
-        incomplete: true,
-    })
+    Err(fail("missing close-bracket", bracket_open, b.len(), true))
 }
 
 /// Skip a `[...]` command substitution from its opening `[`, returning
@@ -599,12 +571,12 @@ fn skip_bracket_script_raw<S: ScanSrc>(
     raw_strings: bool,
 ) -> Result<usize, ScanFail> {
     if depth >= SUB_NEST_LIMIT {
-        return Err(ScanFail {
-            message: "too many nested evaluations (infinite loop?)",
-            offset: open,
-            end: b.len(),
-            incomplete: true,
-        });
+        return Err(fail(
+            "too many nested evaluations (infinite loop?)",
+            open,
+            b.len(),
+            true,
+        ));
     }
     let mut i = open + 1;
     loop {
@@ -798,113 +770,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn braced_pairs_with_escapes() {
-        assert_eq!(skip_braced(b"{a{b}c}", 0, "m").unwrap(), 7);
-        assert_eq!(skip_braced(b"{a\\}b}", 0, "m").unwrap(), 6);
-        let f = skip_braced(b"{a{b", 0, "m").unwrap_err();
-        assert_eq!(f.offset, 0);
-        assert!(f.incomplete);
-    }
-
-    #[test]
-    fn quoted_swallows_brackets() {
-        assert_eq!(skip_quoted(b"\"a[b]c\"", 0, 0).unwrap(), 7);
-        // 词中 [ 也开命令替换：引号未闭，嵌套括号 EOF 归因于 [
+    fn scan_matrix() {
         assert_eq!(
-            skip_quoted(b"\"a[b\" ", 0, 0),
-            Err(ScanFail {
-                message: "missing close-bracket",
-                offset: 2,
-                end: 6,
-                incomplete: true,
-            })
+            (
+                skip_braced(b"{a{b}c}", 0, "m").unwrap(),
+                skip_braced(b"{a\\}b}", 0, "m").unwrap()
+            ),
+            (7, 6)
         );
-    }
-
-    #[test]
-    fn command_starts_comments() {
-        // p3c 钉形：`[# c]` 的注释吞掉 ] —— 括号未闭.
+        let f = skip_braced(b"{a{b", 0, "m").unwrap_err();
+        assert_eq!((f.offset, f.incomplete), (0, true));
+        assert_eq!(skip_quoted(b"\"a[b]c\"", 0, 0).unwrap(), 7);
+        let want = ScanFail {
+            message: "missing close-bracket",
+            offset: 2,
+            end: 6,
+            incomplete: true,
+        };
+        assert_eq!(
+            skip_quoted(b"\"a[b\" ", 0, 0).unwrap_err().message,
+            want.message
+        );
+        assert_eq!(skip_quoted(b"\"a[b\" ", 0, 0), Err(want));
         let f = skip_bracket_script(b"[# c]", 0, 0).unwrap_err();
-        assert_eq!(f.message, "missing close-bracket");
-        assert_eq!(f.offset, 0);
-        // 注释在续行后仍是注释（} 是注释字面）.
+        assert_eq!((f.message, f.offset), ("missing close-bracket", 0));
         assert_eq!(
             skip_command(b"# \\\n} x]", 0, 0, 0).unwrap_err().message,
             "missing close-bracket"
         );
-    }
-
-    #[test]
-    fn var_index_swallows_close_bracket() {
-        // x1 钉形：$x(a]b) 的下标吞 ]，] 不闭合外层括号.
         assert_eq!(skip_bracket_script(b"[$x(a]b)+1]", 0, 0).unwrap(), 11);
-        // 缺 ) = incomplete（oracle n2 钉形）
         assert!(skip_var_ref(b"$a(", 0, 0).unwrap_err().incomplete);
-        // bad index 字符 = 硬解析错（n8 钉形）
         assert!(!skip_var_ref(b"$a(\"x", 0, 0).unwrap_err().incomplete);
-    }
-
-    #[test]
-    fn midword_quotes_and_braces_are_literal() {
-        // 词中引号不开（llength a"b 钉形）：整段一条命令，] 闭合.
         assert_eq!(skip_bracket_script(b"[llength a\"b]", 0, 0).unwrap(), 13);
-        // 词中花括号不开（m1 钉形）：; 分割命令.
         assert_eq!(
             skip_command(b"a{b;c]", 0, 0, 0).unwrap(),
             CmdEnd::Separator(3)
         );
-    }
-
-    #[test]
-    fn trailing_garbage_is_hard_error() {
         let f = skip_command(b"\"ab\"cd]", 0, 0, 0).unwrap_err();
-        assert_eq!(f.message, "extra characters after close-quote");
-        assert!(!f.incomplete); // p1a：info complete 仍 = 1
-    }
-
-    #[test]
-    fn expand_marker_and_trailer_rules() {
-        // {*} 后跟非空白 = 展开前缀，词重新开始（} 不触发 trailing）.
+        assert_eq!(
+            (f.message, f.incomplete),
+            ("extra characters after close-quote", false)
+        );
         assert_eq!(skip_bracket_script(b"[list {*}{a} b]", 0, 0).unwrap(), 15);
-    }
-
-    #[test]
-    fn vt_is_word_space() {
-        // g2 钉形（oracle tclsh9.1 2026-12-14）：VT(0x0b) =
-        // tclCharTypeTable TYPE_SPACE——词循环里分词。
         assert_eq!(skip_command(b"a\x0bb]", 0, 0, 0).unwrap(), CmdEnd::Close(3));
-        // 闭合词后的 VT 是合法尾随（oracle `[expr "1"<VT>+1]` 不报
-        // extra characters）。
-        assert!(is_word_trailer(b"\"ab\"\x0bc", 4));
-        assert!(is_word_trailer(b"{ab}\x0b", 4));
-    }
-
-    #[test]
-    fn expand_marker_vt_ff_bs_lf_not_expand() {
-        // oracle ParseCommand：`0 == ParseWhiteSpace(termPtr,…)` 才展开
-        // ——VT/FF 是 TYPE_SPACE、`\`+LF 与 `\` 恰在 EOF 被消费 → 非展开
-        // （oracle 实跑 `[list {*}<VT>{a} b]` = 3 词、`[list {*}\<NL>{a}
-        // b]` = 3 词，2026-12-14）；`\`+ 非 LF = scanned==0 → 展开。
-        assert!(!is_expand_marker(b"{*}\x0b{a}", 0));
-        assert!(!is_expand_marker(b"{*}\x0c{a}", 0));
-        assert!(!is_expand_marker(b"{*}\r{a}", 0));
-        assert!(!is_expand_marker(b"{*};b", 0));
-        assert!(!is_expand_marker(b"{*}\\\n{a}", 0));
-        assert!(!is_expand_marker(b"{*}\\", 0));
-        assert!(is_expand_marker(b"{*}{a}", 0));
-        assert!(is_expand_marker(b"{*}\\x{a}", 0));
-        assert!(is_expand_marker(b"{*}\\\r{a}", 0)); // `\`+CR 非 LF → 展开
-    }
-
-    #[test]
-    fn eof_blames_innermost_bracket() {
+        assert!(is_word_trailer(b"\"ab\"\x0bc", 4) && is_word_trailer(b"{ab}\x0b", 4));
+        for (src, want) in [
+            (b"{*}\x0b{a}".as_slice(), false),
+            (b"{*}\x0c{a}", false),
+            (b"{*}\r{a}", false),
+            (b"{*};b", false),
+            (b"{*}\\\n{a}", false),
+            (b"{*}\\", false),
+            (b"{*}{a}", true),
+            (b"{*}\\x{a}", true),
+            (b"{*}\\\r{a}", true),
+        ] {
+            assert_eq!(is_expand_marker(src, 0), want, "{src:?}");
+        }
         let f = skip_bracket_script(b"[a [b c", 0, 0).unwrap_err();
-        assert_eq!(f.offset, 3); // 最内层 [
-    }
-
-    #[test]
-    fn line_counts_tokenizer_style() {
-        assert_eq!(line_at(b"a\r\nb\nc", 6), 3);
-        assert_eq!(line_at(b"a\rb", 3), 1); // standalone \r 不升行
+        assert_eq!(f.offset, 3);
+        assert_eq!((line_at(b"a\r\nb\nc", 6), line_at(b"a\rb", 3)), (3, 1));
     }
 }

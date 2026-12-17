@@ -162,56 +162,28 @@ mod tests {
         bc
     }
 
-    #[test]
-    fn valid_simple_sequence() {
-        let code = make_code(vec![OpCode::PushEmpty, OpCode::Pop]);
-        assert!(validate(&code).is_empty());
-    }
-
-    #[test]
-    fn valid_loop_nesting() {
-        let code = make_code(vec![
-            OpCode::LoopEnter { cont: 1, brk: 3 },
-            OpCode::Nop,
-            OpCode::LoopExit,
-        ]);
-        assert!(validate(&code).is_empty());
-    }
-
-    #[test]
-    fn unbalanced_loop_exit() {
-        let code = make_code(vec![OpCode::LoopExit]);
-        let errs = validate(&code);
+    fn err_msg(src: &[OpCode]) -> String {
+        let errs = validate(&make_code(src.to_vec()));
         assert!(!errs.is_empty());
-        assert!(errs[0].message.contains("without matching LoopEnter"));
+        errs[0].message.clone()
     }
 
     #[test]
-    fn unclosed_loop_enter() {
-        let code = make_code(vec![OpCode::LoopEnter { cont: 0, brk: 1 }]);
-        let errs = validate(&code);
-        assert!(!errs.is_empty());
-        assert!(errs[0].message.contains("unclosed"));
-    }
-
-    #[test]
-    fn jump_out_of_bounds() {
-        let code = make_code(vec![OpCode::Jump(999)]);
-        let errs = validate(&code);
-        assert!(!errs.is_empty());
-        assert!(errs[0].message.contains("out of bounds"));
-    }
-
-    #[test]
-    fn const_pool_out_of_range() {
-        let code = make_code(vec![OpCode::PushConst(42)]);
-        let errs = validate(&code);
-        assert!(!errs.is_empty());
-        assert!(errs[0].message.contains("constant pool index"));
-    }
-
-    #[test]
-    fn valid_with_constants() {
+    fn validation_matrix() {
+        for src in [
+            vec![OpCode::PushEmpty, OpCode::Pop],
+            vec![
+                OpCode::LoopEnter { cont: 1, brk: 3 },
+                OpCode::Nop,
+                OpCode::LoopExit,
+            ],
+        ] {
+            assert!(validate(&make_code(src)).is_empty());
+        }
+        assert!(err_msg(&[OpCode::LoopExit]).contains("without matching LoopEnter"));
+        assert!(err_msg(&[OpCode::LoopEnter { cont: 0, brk: 1 }]).contains("unclosed"));
+        assert!(err_msg(&[OpCode::Jump(999)]).contains("out of bounds"));
+        assert!(err_msg(&[OpCode::PushConst(42)]).contains("constant pool index"));
         let mut bc = ByteCode::new();
         let idx = bc.add_const("hello");
         bc.emit(OpCode::PushConst(u16::try_from(idx).unwrap()), 0);

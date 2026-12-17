@@ -1,0 +1,14 @@
+Tcl Commands:
+  set <var> <value>          Set a variable
+  puts <string>              Print a string
+  expr <expression>          Evaluate expression
+  proc <name> <args> {{body}} Define procedure
+  info exists <var>          Check variable
+
+REPL Commands:
+  .help                      Show this help
+  .exit / .quit              Exit REPL
+  .vars                      List global variables
+  .commands                  List commands
+  .history                   Show input history
+

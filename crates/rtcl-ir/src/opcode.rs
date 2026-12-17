@@ -27,174 +27,111 @@ use core::fmt;
 // Command-ID enumeration — shared between compiler and VM
 // ---------------------------------------------------------------------------
 
-/// Unified command IDs for built-in commands dispatched via `Call`.
-///
-/// IDs `0..127` are standard library commands (always available).
-/// IDs `128..` are extension / platform commands (may be gated by features).
-///
-/// **Do not reorder** existing entries without updating the interpreter's
-/// registration code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u16)]
-pub enum CmdId {
-    // === Standard library (0..127) ==========================================
+macro_rules! cmd_ids {
+    ($( $variant:ident = $id:literal => $name:literal, )*) => {
+        /// Unified command IDs for built-in commands dispatched via `Call`.
+        ///
+        /// IDs `0..127` are standard library commands (always available).
+        /// IDs `128..` are extension / platform commands (may be gated by features).
+        ///
+        /// **Do not reorder** existing entries without updating the interpreter's
+        /// registration code.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(u16)]
+        pub enum CmdId {
+            $( $variant = $id, )*
+        }
 
-    // -- Language commands (complex, still need interp callback) --------------
-    Foreach = 0,
-    Switch = 1,
-    Try = 2,
-    Catch = 3,
-    Proc = 4,
-    Rename = 5,
-    Eval = 6,
-    Apply = 7,
-    Uplevel = 8,
-    Upvar = 9,
-    Global = 10,
-    Unset = 11,
-    Subst = 12,
-    Info = 13,
-    Error = 14,
-    Tailcall = 15,
-    Append = 16,
-    // -- Standard data-manipulation commands ----------------------------------
-    StringCmd = 32,
-    List = 33,
-    Llength = 34,
-    Lindex = 35,
-    Lappend = 36,
-    Lrange = 37,
-    Lsearch = 38,
-    Lsort = 39,
-    Linsert = 40,
-    Lreplace = 41,
-    Lassign = 42,
-    Lrepeat = 43,
-    Lreverse = 44,
-    Concat = 45,
-    Split = 46,
-    Join = 47,
-    Lmap = 48,
-    Lset = 49,
-    Dict = 50,
-    Array = 51,
-    Format = 52,
-    Scan = 53,
-    Range = 54,
-    Time = 55,
-    Timerate = 56,
-    Clock = 57,
-    Package = 58,
+        impl CmdId {
+            /// Whether this ID refers to an extension / platform command (ID >= 128).
+            pub fn is_extension(self) -> bool {
+                (self as u16) >= 128
+            }
 
-    // === Extension / platform (128..) =======================================
-    Puts = 128,
-    Source = 129,
-    File = 130,
-    Glob = 131,
-    Regexp = 132,
-    Regsub = 133,
-    Disassemble = 134,
-    Open = 135,
-    Close = 136,
-    Read = 137,
-    Gets = 138,
-    Seek = 139,
-    Tell = 140,
-    Eof = 141,
-    Flush = 142,
-    Fconfigure = 143,
-    Pid = 144,
-    Exec = 145,
-    Namespace = 59,
-    Variable = 60,
-    After = 61,
-    Vwait = 62,
-    Update = 63,
-    InterpCmd = 64,
+            /// Try to map a command name to its numeric ID.
+            pub fn from_name(name: &str) -> Option<Self> {
+                Some(match name {
+                    $( $name => Self::$variant, )*
+                    _ => return None,
+                })
+            }
+        }
+    };
 }
 
-impl CmdId {
-    /// Whether this ID refers to an extension / platform command (ID >= 128).
-    pub fn is_extension(self) -> bool {
-        (self as u16) >= 128
-    }
-
-    /// Try to map a command name to its numeric ID.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            // -- Standard library ---
-            "foreach" => Self::Foreach,
-            "switch" => Self::Switch,
-            "try" => Self::Try,
-            "catch" => Self::Catch,
-            "proc" => Self::Proc,
-            "rename" => Self::Rename,
-            "eval" => Self::Eval,
-            "apply" => Self::Apply,
-            "uplevel" => Self::Uplevel,
-            "upvar" => Self::Upvar,
-            "global" => Self::Global,
-            "unset" => Self::Unset,
-            "subst" => Self::Subst,
-            "info" => Self::Info,
-            "error" => Self::Error,
-            "tailcall" => Self::Tailcall,
-            "append" => Self::Append,
-            "string" => Self::StringCmd,
-            "list" => Self::List,
-            "llength" => Self::Llength,
-            "lindex" => Self::Lindex,
-            "lappend" => Self::Lappend,
-            "lrange" => Self::Lrange,
-            "lsearch" => Self::Lsearch,
-            "lsort" => Self::Lsort,
-            "linsert" => Self::Linsert,
-            "lreplace" => Self::Lreplace,
-            "lassign" => Self::Lassign,
-            "lrepeat" => Self::Lrepeat,
-            "lreverse" => Self::Lreverse,
-            "concat" => Self::Concat,
-            "split" => Self::Split,
-            "join" => Self::Join,
-            "lmap" => Self::Lmap,
-            "lset" => Self::Lset,
-            "dict" => Self::Dict,
-            "array" => Self::Array,
-            "format" => Self::Format,
-            "scan" => Self::Scan,
-            "range" => Self::Range,
-            "time" => Self::Time,
-            "timerate" => Self::Timerate,
-            "clock" => Self::Clock,
-            "package" => Self::Package,
-            // -- Extension / platform ---
-            "puts" => Self::Puts,
-            "source" => Self::Source,
-            "file" => Self::File,
-            "glob" => Self::Glob,
-            "regexp" => Self::Regexp,
-            "regsub" => Self::Regsub,
-            "disassemble" => Self::Disassemble,
-            "open" => Self::Open,
-            "close" => Self::Close,
-            "read" => Self::Read,
-            "gets" => Self::Gets,
-            "seek" => Self::Seek,
-            "tell" => Self::Tell,
-            "eof" => Self::Eof,
-            "flush" => Self::Flush,
-            "fconfigure" => Self::Fconfigure,
-            "pid" => Self::Pid,
-            "exec" => Self::Exec,
-            "namespace" => Self::Namespace,
-            "variable" => Self::Variable,
-            "after" => Self::After,
-            "vwait" => Self::Vwait,
-            "update" => Self::Update,
-            "interp" => Self::InterpCmd,
-            _ => return None,
-        })
-    }
+cmd_ids! {
+    // === Standard library (0..127) ==========================================
+    // -- Language commands (complex, still need interp callback) --------------
+    Foreach = 0 => "foreach",
+    Switch = 1 => "switch",
+    Try = 2 => "try",
+    Catch = 3 => "catch",
+    Proc = 4 => "proc",
+    Rename = 5 => "rename",
+    Eval = 6 => "eval",
+    Apply = 7 => "apply",
+    Uplevel = 8 => "uplevel",
+    Upvar = 9 => "upvar",
+    Global = 10 => "global",
+    Unset = 11 => "unset",
+    Subst = 12 => "subst",
+    Info = 13 => "info",
+    Error = 14 => "error",
+    Tailcall = 15 => "tailcall",
+    Append = 16 => "append",
+    // -- Standard data-manipulation commands ----------------------------------
+    StringCmd = 32 => "string",
+    List = 33 => "list",
+    Llength = 34 => "llength",
+    Lindex = 35 => "lindex",
+    Lappend = 36 => "lappend",
+    Lrange = 37 => "lrange",
+    Lsearch = 38 => "lsearch",
+    Lsort = 39 => "lsort",
+    Linsert = 40 => "linsert",
+    Lreplace = 41 => "lreplace",
+    Lassign = 42 => "lassign",
+    Lrepeat = 43 => "lrepeat",
+    Lreverse = 44 => "lreverse",
+    Concat = 45 => "concat",
+    Split = 46 => "split",
+    Join = 47 => "join",
+    Lmap = 48 => "lmap",
+    Lset = 49 => "lset",
+    Dict = 50 => "dict",
+    Array = 51 => "array",
+    Format = 52 => "format",
+    Scan = 53 => "scan",
+    Range = 54 => "range",
+    Time = 55 => "time",
+    Timerate = 56 => "timerate",
+    Clock = 57 => "clock",
+    Package = 58 => "package",
+    // === Extension / platform (128..) =======================================
+    Puts = 128 => "puts",
+    Source = 129 => "source",
+    File = 130 => "file",
+    Glob = 131 => "glob",
+    Regexp = 132 => "regexp",
+    Regsub = 133 => "regsub",
+    Disassemble = 134 => "disassemble",
+    Open = 135 => "open",
+    Close = 136 => "close",
+    Read = 137 => "read",
+    Gets = 138 => "gets",
+    Seek = 139 => "seek",
+    Tell = 140 => "tell",
+    Eof = 141 => "eof",
+    Flush = 142 => "flush",
+    Fconfigure = 143 => "fconfigure",
+    Pid = 144 => "pid",
+    Exec = 145 => "exec",
+    Namespace = 59 => "namespace",
+    Variable = 60 => "variable",
+    After = 61 => "after",
+    Vwait = 62 => "vwait",
+    Update = 63 => "update",
+    InterpCmd = 64 => "interp",
 }
 
 // ---------------------------------------------------------------------------

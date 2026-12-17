@@ -1,0 +1,14 @@
+set r [lseq 5]
+set r [lseq 0]
+set r [lseq 0.0]
+set r [lseq 3 count 0]
+set r [lrange [lseq 1 100] 10 20]
+set r [lassign [lseq 15] a b]; set _ $a; set _ $b
+set r [lreverse [lseq 15 0]]
+set r [lseq 3]; join $r ,; set _ $r
+set r [lseq 15 0]; lsort $r; set _ $r
+set r [lseq 15 0]; lreplace $r 3 5 A B C; set _ $r
+set r [lseq 8 15 2]; concat x $r y; set _ $r
+set r [lseq 3]; foreach i $r {}; set _ $r
+set r [lseq 15 0]; lsearch $r 9; set _ $r
+set r [lseq 9]; expr {7 in $r}; set _ $r

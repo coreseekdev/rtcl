@@ -1,0 +1,23 @@
+test_trace_add_info_remove	s	proc cb {a b c} {}; trace add variable x {read write} cb; trace info variable x	{{read write} cb}
+test_trace_add_info_remove	s	trace remove variable x {write read} cb; trace info variable x	
+test_trace_write_read_fire_order	e	set log {}\nproc cb {args} {lappend ::log [list [lindex $args 0] [lindex $args 1] [lindex $args 2]]}\ncatch {unset x}\ntrace add variable x {read write} cb\nset x 5\nset x\nset log	{x {} write} {x {} read}
+test_trace_write_error_propagates	e	catch {unset x}; trace add variable x write {error boom;#}; catch {set x 6} m; list $m [info exists x]	{can't set "x": boom} 1
+test_trace_ops_errors	e	catch {trace add variable y rw cb} m; set m	bad operation "rw": must be array, read, unset, or write
+test_trace_ops_errors	e	catch {trace add variable y {} cb} m; set m	bad operation list "": must be one or more of array, read, unset, or write
+test_trace_ops_errors	e	catch {trace add variable z} m; set m	wrong # args: should be "trace add variable name opList command"
+test_trace_element_phantom	e	catch {unset a}; set a(x) 3; trace add var a(y) write {}; list [array get a] [array size a] [info exists a] [catch {set a(y)} m] $m	{x 3} 1 1 1 {can't read "a(y)": no such element in array}
+test_trace_phantom_invalidates_searches	e	catch {unset a}; set a(a) 1; set x [array startsearch a]; trace add var a(b) read {}; list [catch {array next a $x} m] $m	1 {couldn't find search "s-1-a"}
+test_trace_phantom_invalidates_searches	e	catch {unset b2}; set b2(a) 1; set x [array startsearch b2]; trace add var b2(a) read {}; array next b2 $x	a
+test_trace_array_op_fires_on_creation	e	set log {}; proc at {n1 n2 op} {lappend ::log $op}; trace add variable g7 array at; array set g7 {k 1}; set log	array
+test_trace_unset_fires_after_delete	e	set log {}; proc u {n1 n2 op} {lappend ::log [list $n1 $n2 $op]}; set g8 5; trace add variable g8 unset u; unset g8; list $log [info exists g8] [catch {unset g8} m] $m	{{g8 {} unset}} 0 1 {can't unset "g8": no such variable}
+test_cmd_trace_fires_on_rename_and_delete	e	set log {}; proc foo {} {}; trace add command foo rename {append ::log R;#}; trace add command foo delete {error boom}; rename foo bar; rename bar {}; list $log [info commands bar]	R {}
+cmd_traces_follow_rename	e	set log {}; proc foo {} {}; trace add command foo rename {append ::log R;#}; rename foo bar; rename bar baz; list $log [trace info command baz]	RR {{rename {append ::log R;#}}}
+cmd_traces_follow_rename	r	trace info command neverexisted	unknown command "neverexisted"
+cmd_trace_callback_receives_old_and_new_names	e	set got {}; proc foo {} {}; trace add command foo rename {lappend ::got}; trace add command foo delete {lappend ::got}; rename foo bar; rename bar {}; set got	::foo ::bar rename ::bar {} delete
+test_trace_most_recent_fires_first	e	set log {}; catch {unset x}; trace add variable x write {append ::log T1;#}; trace add variable x write {append ::log T2;#}; set x 1; set log	T2T1
+test_trace_info_reverse_order	e	catch {unset x}; trace add variable x write {traceTag 1}; trace add variable x write traceProc; trace add variable x write {traceTag 2}; trace info variable x	{write {traceTag 2}} {write traceProc} {write {traceTag 1}}
+test_trace_names_on_missing_fires_array	e	catch {unset x}; trace add variable x array {set x(foo) 1 ;#}; set res "names: [array names x]"; set res	names: foo
+test_trace_add_command_requires_existing	e	catch {trace add command nosuchname rename tc} m; set m	unknown command "nosuchname"
+test_trace_read_fires_on_missing_scalar_not_elem	e	set log {}; proc rf {a b c} {lappend ::log $a}; catch {unset g5}; trace add variable g5 read rf; catch {set g5}; set a1 $log; set log {}; catch {set g5(3)}; list $a1 $log [catch {info exists g5} x]	g5 {} 0
+upvar_alias_elem_trace_lands_on_target	e	array set P {k 0}\nproc proc1 args { set ::t2(alias) 1 }\nnamespace eval zz {}\nproc zz::setup {} { upvar #0 ::P(k) m2 ; trace add variable m2 read [namespace code {proc1 ;#}] }\nzz::setup\nproc readP {} { global P ; return $P(k) }\nset _ [readP]\nset out [list [info exists ::t2(alias)] [trace info variable P(k)]]\nexpr {[string range $out 0 2] eq "1 [format %c 123]"}	1
+upvar_alias_elem_trace_lands_on_target	e	proc proc1 args { set ::t3(v) 1 }\nproc setup2 {} { upvar #0 ::V m ; trace add variable m write {proc1 ;#} }\nsetup2\nset V 5\nset ::t3(v)	1

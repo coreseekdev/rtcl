@@ -18,7 +18,8 @@
 //! error below instead of suspending.  Bytecode-level yields (proc
 //! bodies, loop bodies, `if` arms) suspend at any depth.
 
-use crate::error::{Error, ErrorCode, Result};
+use super::compat::{bail, err, wa};
+use crate::error::{Error, Result};
 use crate::interp::{Interp, InvalidationReason};
 use crate::value::Value;
 
@@ -139,24 +140,12 @@ pub(crate) fn take_rust_loop_resume(
 pub(crate) struct CoroCtx {
     #[allow(dead_code)]
     pub name: String,
-    /// `interp.frames.len()` when the coroutine's (or the resume's) body
-    /// started — frames above belong to the coroutine and move into the
-    /// record on suspension.
-    #[allow(dead_code)]
-    pub frames_base: usize,
     /// `interp.cmd_frames.len()` at the same boundary — the coroutine's
     /// CmdFrames live above this line (oo-22.3-6/X15 冻结面).
     pub cmd_base: usize,
     /// resumer 语境的 current_namespace（边界入口捕获——ns eval 体不推
     /// CallFrame，帧下方的 ns 不可靠；挂起/终态边界按此复位）。
     pub resumer_ns: perf_guard::SymId,
-    /// `interp.limits.call_depth` at the same boundary — the suspension moves
-    /// the outstanding chain's depth units off the stack into the
-    /// record (memory audit 2026-11-20: a suspended-forever coroutine
-    /// used to leak its whole call_depth contribution, exhausting the
-    /// recursion budget after ~1000 create/suspend cycles).
-    #[allow(dead_code)]
-    pub depth_base: usize,
     pub pending: Option<Pending>,
 }
 
@@ -231,13 +220,8 @@ use std::rc::Rc;
 /// that case, tclsh coro-2.7).
 pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage(
-            "coroutine",
-            3,
-            args.len(),
-            "name cmd ?arg ...?",
-        ));
-    }
+        return Err(wa(args.len(), "coroutine", 3, "name cmd ?arg ...?"));
+    };
     let raw_name = args[1].as_str();
     let name = super::namespace::qualify(
         &interp.syms.borrow().get(interp.current_namespace),
@@ -392,10 +376,8 @@ fn run_coro_entry(
     let floor = coro_floor_take(interp);
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
-        frames_base: 0,
         cmd_base: interp.cmd_frames.len(),
         resumer_ns: interp.current_namespace,
-        depth_base: 0,
         pending: None,
     });
     let code = build_entry_unit(interp, &invocation, &entry_text);
@@ -433,6 +415,115 @@ fn drain_cmd_above(interp: &mut Interp, cmd_base: usize) -> Vec<crate::interp::t
 /// the record on completion or error.  `floor` (the resumer's popped
 /// state) comes back at every exit — before the pending yieldto
 /// dispatch, which runs in the resumer's context.
+/// Park a suspension into the coroutine record: drain the frozen frames,
+/// move the frame chain / OO and CmdFrame contexts into the record, restore
+/// the resumer's floor, and deliver the pending result.  `replace_levels`
+/// replaces the continuation entries (entry-run path) instead of appending
+/// to them (resume replay); `promote` runs the mem_epoch park guards on the
+/// entry-run path.
+#[allow(clippy::too_many_arguments)]
+fn park_suspend(
+    interp: &mut Interp,
+    name: &str,
+    floor: CoroFloor,
+    ctx: CoroCtx,
+    mut chain: Vec<(
+        Rc<rtcl_parser::ByteCode>,
+        crate::interp::vm_exec::SuspendedState,
+    )>,
+    allow_empty_chain: bool,
+    replace_levels: bool,
+    promote: bool,
+) -> Result<Value> {
+    let pending = ctx.pending;
+    let parked = interp.coro.coro_suspend_park.take();
+    let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
+    let mut frozen_cf = interp
+        .cmd_frames
+        .drain(interp.cmd_frames.len() - above..)
+        .collect::<Vec<_>>();
+    if let Some(mut p) = parked {
+        p.reverse();
+        frozen_cf.extend(p);
+    }
+    let oo_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
+    if chain.is_empty() && !allow_empty_chain {
+        let dead = std::mem::take(&mut interp.frames);
+        interp.limits.call_depth = 0;
+        interp.coro.coro_ctx = None;
+        coro_floor_restore(interp, floor);
+        destroy_coro_frames(interp, dead);
+        destroy_record(interp, name);
+        bail!(@s Generic, "yield cannot suspend across an eval boundary");
+    }
+    let mut coro_frames = std::mem::take(&mut interp.frames);
+    if promote {
+        // mem_epoch park 守卫（census 提升规则——floor 坐标下全栈 = 协程帧链）：
+        // 帧链 slots/level0 判别提升。
+        for f in coro_frames.iter_mut() {
+            for v in f.slots.iter_mut() {
+                v.promote_if_region();
+            }
+            for v in f.level0.as_mut_slice() {
+                v.promote_if_region();
+            }
+        }
+    }
+    let coro_depth = std::mem::take(&mut interp.limits.call_depth);
+    interp.coro.coro_ctx = None;
+    coro_floor_restore(interp, floor);
+    let Some(record) = interp.coro.coroutines.get_mut(name) else {
+        return match pending {
+            Some(Pending::Yield(v)) => Ok(v),
+            Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
+            None => Ok(Value::empty()),
+        };
+    };
+    record.suspend_cmd = match &pending {
+        Some(Pending::Yield(_)) => "yield".to_string(),
+        Some(Pending::YieldTo(_)) => "yieldto".to_string(),
+        None => String::new(),
+    };
+    record.resume_arity = match &pending {
+        Some(Pending::Yield(_)) | None => ResumeArity::SingleOptional,
+        Some(Pending::YieldTo(_)) => ResumeArity::Arbitrary,
+    };
+    chain.reverse();
+    if promote {
+        // mem_epoch park 守卫（census R5/§4.1 族 5——冷路径批量提升）：
+        // 帧链 + 冻结执行状态移出 interp.frames 寿命不定——slots/
+        // level0/冻结栈四面判别提升（vt 值已由写守卫族提升；Pending
+        // 的 Value 经外层漏斗 settle 提升）。
+        for (_, st) in chain.iter_mut() {
+            st.promote_region_values();
+        }
+    }
+    let levels: Vec<LevelEntry> = chain
+        .into_iter()
+        .map(|(c, st)| LevelEntry::Code(c, st))
+        .collect();
+    if replace_levels {
+        record.levels = levels;
+    } else {
+        record.levels.extend(levels);
+    }
+    record.oo_active = oo_moved;
+    record.cmd_frames_frozen = frozen_cf;
+    record.frames = coro_frames;
+    record.depth = coro_depth;
+    record.on_stack = false;
+    match pending {
+        Some(Pending::Yield(v)) => Ok(v),
+        Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
+        None => Ok(Value::empty()),
+    }
+}
+
+/// Common suspend/completion/error collector for the entry run:
+/// converts [`Error::Suspend`] into the resumer's result and finalizes
+/// the record on completion or error.  `floor` (the resumer's popped
+/// state) comes back at every exit — before the pending yieldto
+/// dispatch, which runs in the resumer's context.
 fn collect_suspend(
     interp: &mut Interp,
     name: &str,
@@ -444,123 +535,11 @@ fn collect_suspend(
         Err(e) if e.is_suspend() => {
             let ctx = ctx.expect("suspend without context");
             let chain = std::mem::take(&mut interp.coro.coro_chain);
-            let pending = ctx.pending;
-            // 挂起展开结束：停放栈（内顶先弹）反转 + cmd_base 之上的
-            // 残余帧（首挂起 = 空——全部在展开途中弹出停放）= 协程帧链
-            // 的完整 CmdFrame 集（底→顶序），随记录冻结（oo-22.3-6/X15
-            // ——tclsh 的 CmdFrame 随 ExecEnv 冻结同构）。
-            let parked = interp.coro.coro_suspend_park.take();
-            let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
-            let mut frozen_cf = interp
-                .cmd_frames
-                .drain(interp.cmd_frames.len() - above..)
-                .collect::<Vec<_>>();
-            if let Some(mut p) = parked {
-                p.reverse();
-                frozen_cf.extend(p);
-            }
-            // OO 活跃方法语境随帧链冻结（oo-22.3-6）；ns 语境复位
-            // （boundary_ctx 在帧离栈前读下方栈顶帧——floor 坐标：
-            // frames_base = 0）。
-            let oo_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
-            if chain.is_empty() {
-                // No bytecode level froze (a yield with no bytecode
-                // boundary in flight): the continuation is unrecoverable.
-                let dead = std::mem::take(&mut interp.frames);
-                interp.limits.call_depth = 0;
-                coro_floor_restore(interp, floor);
-                destroy_coro_frames(interp, dead);
-                destroy_record(interp, name);
-                return Err(Error::runtime(
-                    "yield cannot suspend across an eval boundary",
-                    ErrorCode::Generic,
-                ));
-            }
-            // The coroutine's own frames move into the record (the floor
-            // coordinate makes that everything on the stack), then the
-            // resumer's state comes back for the pending dispatch.
-            let mut coro_frames = std::mem::take(&mut interp.frames);
-            // mem_epoch park 守卫（census 提升规则——floor 坐标下全栈 = 协程帧链）：
-            // 帧链 slots/level0 判别提升。
-            for f in coro_frames.iter_mut() {
-                for v in f.slots.iter_mut() {
-                    v.promote_if_region();
-                }
-                for v in f.level0.as_mut_slice() {
-                    v.promote_if_region();
-                }
-            }
-            let coro_depth = std::mem::take(&mut interp.limits.call_depth);
-            coro_floor_restore(interp, floor);
-            let Some(record) = interp.coro.coroutines.get_mut(name) else {
-                // Coroutine deleted itself (e.g. `rename foo {}`) before
-                // yielding (`coroutine-2.6`): discard its frames/continuation,
-                // restore call depth, and return the yielded value.
-                return match pending {
-                    Some(Pending::Yield(v)) => Ok(v),
-                    Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
-                    None => Ok(Value::empty()),
-                };
-            };
-            record.suspend_cmd = match &pending {
-                Some(Pending::Yield(_)) => "yield".to_string(),
-                Some(Pending::YieldTo(_)) => "yieldto".to_string(),
-                None => String::new(),
-            };
-            record.resume_arity = match &pending {
-                Some(Pending::Yield(_)) | None => ResumeArity::SingleOptional,
-                Some(Pending::YieldTo(_)) => ResumeArity::Arbitrary,
-            };
-            // The chain unwound innermost-first; store outermost-first so
-            // resume pops the INNERMOST from the tail.
-            let mut chain = chain;
-            chain.reverse();
-            // mem_epoch park 守卫（census R5/§4.1 族 5——冷路径批量提升）：
-            // 帧链 + 冻结执行状态移出 interp.frames 寿命不定——slots/
-            // level0/冻结栈四面判别提升（vt 值已由写守卫族提升；Pending
-            // 的 Value 经外层漏斗 settle 提升）。
-            for (_, s) in chain.iter_mut() {
-                s.promote_region_values();
-            }
-            record.levels = chain
-                .into_iter()
-                .map(|(c, s)| LevelEntry::Code(c, s))
-                .collect();
-            record.oo_active = oo_moved;
-            record.cmd_frames_frozen = frozen_cf;
-            record.frames = coro_frames;
-            // 深度位随帧走（内存审计 2026-11-20）：挂起链的 call_depth
-            // 单元移交 record（floor 坐标：栈上的深度单元全部属于协程
-            // 帧链），floor 恢复已把 resumer 的深度位放回。
-            record.depth = coro_depth;
-            record.on_stack = false;
-            match pending {
-                Some(Pending::Yield(v)) => Ok(v),
-                Some(Pending::YieldTo(vals)) => {
-                    // tclsh: the yieldto command runs in the OUTER
-                    // context right now; its result is what the
-                    // invoking/resuming command returns.
-                    interp.dispatch_values(&vals)
-                }
-                None => Ok(Value::empty()),
-            }
+            park_suspend(interp, name, floor, ctx, chain, false, true, true)
         }
-        Ok(v) => {
-            // Body completed: the coroutine is done, its command deleted
-            // (tclsh coro-2.7).
-            interp.coro.coro_suspend_park = None;
-            let dead = std::mem::take(&mut interp.frames);
-            interp.limits.call_depth = 0;
-            if let Some(ctx) = ctx {
-                drain_cmd_above(interp, ctx.cmd_base);
-                let _ = boundary_ctx(interp, 0, ctx.resumer_ns);
-            }
-            coro_floor_restore(interp, floor);
-            destroy_coro_frames(interp, dead);
-            destroy_record(interp, name);
-            Ok(v)
-        }
-        Err(e) => {
+        other => {
+            // Body completed or errored: the coroutine is gone, its command
+            // deleted (tclsh coro-2.7).
             interp.coro.coro_suspend_park = None;
             let dead = std::mem::take(&mut interp.frames);
             interp.limits.call_depth = 0;
@@ -573,7 +552,7 @@ fn collect_suspend(
             coro_floor_restore(interp, floor);
             destroy_coro_frames(interp, dead);
             destroy_record(interp, name);
-            Err(e)
+            other
         }
     }
 }
@@ -814,7 +793,6 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
         let rec = interp.coro.coroutines.get_mut(name).unwrap();
         (rec.frames.drain(..).collect::<Vec<_>>(), rec.depth)
     };
-    let _depth_base = 0;
     interp.limits.call_depth = depth;
     let frames_base = 0;
     interp.frames.extend(frames);
@@ -851,10 +829,8 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
     interp.current_namespace = interp.frames.last().and_then(|f| f.ns).unwrap_or(body_ns);
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.to_string(),
-        frames_base: 0,
         cmd_base,
         resumer_ns,
-        depth_base: 0,
         pending: None,
     });
     // TIP383 coroinject：注入命令于恢复时在协程语境执行（栈序——后
@@ -901,14 +877,15 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             // completion — impossible (the innermost run either
             // suspends, errors, or completes).  Treat as done-empty.
             // 回栈帧随终态丢弃（防残留帧钉住作用域/深度）。
-            let ctx_ref = interp.coro.coro_ctx.as_ref();
-            let (cb, rns) = ctx_ref
-                .map(|c| (Some(c.cmd_base), c.resumer_ns))
-                .unwrap_or((None, interp.ns_root));
-            if let Some(cb) = cb {
-                drain_cmd_above(interp, cb);
+            if let Some(ctx) = interp
+                .coro
+                .coro_ctx
+                .as_ref()
+                .map(|c| (c.cmd_base, c.resumer_ns))
+            {
+                return finish_coro_run(interp, name, floor, Some(ctx), false, Ok(Value::empty()));
             }
-            let _ = boundary_ctx(interp, 0, rns);
+            let _ = boundary_ctx(interp, 0, interp.ns_root);
             let dead = std::mem::take(&mut interp.frames);
             interp.limits.call_depth = 0;
             interp.coro.coro_ctx = None;
@@ -1033,24 +1010,20 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
                     // 终态：回放的 CmdFrame 弹出（协程帧链已终）、OO 活跃
                     // 方法语境摘出丢弃，ns 语境复位（oo-22.3-6——resumer
                     // 在自己的语境里继续）。
-                    drain_cmd_above(interp, cmd_base);
-                    let _ = boundary_ctx(interp, 0, resumer_ns);
-                    let dead = std::mem::take(&mut interp.frames);
-                    interp.limits.call_depth = 0;
-                    interp.coro.coro_ctx = None;
-                    coro_floor_restore(interp, floor);
                     // floor 归还把深度计数覆写为 resumer 基线（协程
                     // 单元随 own-pop/覆写离账）——on_stack 在席标记随
                     // 之清零：destroy_record 的单元返还只属于「链在栈
                     // 上、无 floor 覆写」的 destruction，不清位会二次
                     // 递减（debug 构建下 call_depth 下溢——unit 测试
                     // probe_dual_facet_keys 钉形）。
-                    if let Some(rec) = interp.coro.coroutines.get_mut(name) {
-                        rec.on_stack = false;
-                    }
-                    destroy_coro_frames(interp, dead);
-                    destroy_record(interp, name);
-                    return Ok(v);
+                    return finish_coro_run(
+                        interp,
+                        name,
+                        floor,
+                        Some((cmd_base, resumer_ns)),
+                        false,
+                        Ok(v),
+                    );
                 }
                 feed = v;
             }
@@ -1059,6 +1032,35 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
             }
         }
     }
+}
+
+/// Tear down a running coroutine with the frozen CmdFrame base restored.
+fn finish_coro_run(
+    interp: &mut Interp,
+    name: &str,
+    floor: CoroFloor,
+    ctx: Option<(usize, perf_guard::SymId)>,
+    clear_park: bool,
+    result: Result<Value>,
+) -> Result<Value> {
+    if clear_park {
+        interp.coro.coro_suspend_park = None;
+    }
+    let mut dead: Vec<Box<crate::interp::CallFrame>> = Vec::new();
+    if let Some((cmd_base, resumer_ns)) = ctx {
+        drain_cmd_above(interp, cmd_base);
+        let _ = boundary_ctx(interp, 0, resumer_ns);
+        dead = std::mem::take(&mut interp.frames);
+        interp.limits.call_depth = 0;
+    }
+    interp.coro.coro_ctx = None;
+    coro_floor_restore(interp, floor);
+    if let Some(rec) = interp.coro.coroutines.get_mut(name) {
+        rec.on_stack = false;
+    }
+    destroy_coro_frames(interp, dead);
+    destroy_record(interp, name);
+    result
 }
 
 /// Finalize a coroutine whose body completed normally with result `v`.
@@ -1070,18 +1072,14 @@ fn finish_coro_done(
     resumer_ns: perf_guard::SymId,
     v: Value,
 ) -> Result<Value> {
-    drain_cmd_above(interp, cmd_base);
-    let _ = boundary_ctx(interp, 0, resumer_ns);
-    let dead = std::mem::take(&mut interp.frames);
-    interp.limits.call_depth = 0;
-    interp.coro.coro_ctx = None;
-    coro_floor_restore(interp, floor);
-    if let Some(rec) = interp.coro.coroutines.get_mut(name) {
-        rec.on_stack = false;
-    }
-    destroy_coro_frames(interp, dead);
-    destroy_record(interp, name);
-    Ok(v)
+    finish_coro_run(
+        interp,
+        name,
+        floor,
+        Some((cmd_base, resumer_ns)),
+        false,
+        Ok(v),
+    )
 }
 
 /// Re-suspend a running coroutine (its frozen levels have just unwound
@@ -1096,86 +1094,52 @@ fn finish_resuspend(
     let ctx = interp.coro.coro_ctx.take();
     let ctx = ctx.expect("suspend without context");
     let chain = std::mem::take(&mut interp.coro.coro_chain);
-    let pending = ctx.pending;
-    let oo_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
-    let parked = interp.coro.coro_suspend_park.take();
-    let above = interp.cmd_frames.len().saturating_sub(ctx.cmd_base);
-    let mut frozen_cf = interp
-        .cmd_frames
-        .drain(interp.cmd_frames.len() - above..)
-        .collect::<Vec<_>>();
-    if let Some(mut p) = parked {
-        p.reverse();
-        frozen_cf.extend(p);
-    }
-    if chain.is_empty() && !allow_empty_chain {
-        let dead = std::mem::take(&mut interp.frames);
-        interp.limits.call_depth = 0;
-        interp.coro.coro_ctx = None;
-        coro_floor_restore(interp, floor);
-        destroy_coro_frames(interp, dead);
-        destroy_record(interp, name);
-        return Err(Error::runtime(
-            "yield cannot suspend across an eval boundary",
-            ErrorCode::Generic,
-        ));
-    }
-    let coro_frames = std::mem::take(&mut interp.frames);
-    let coro_depth = std::mem::take(&mut interp.limits.call_depth);
-    interp.coro.coro_ctx = None;
-    coro_floor_restore(interp, floor);
-    let Some(record) = interp.coro.coroutines.get_mut(name) else {
-        return match pending {
-            Some(Pending::Yield(v)) => Ok(v),
-            Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
-            None => Ok(Value::empty()),
-        };
-    };
-    record.suspend_cmd = match &pending {
-        Some(Pending::Yield(_)) => "yield".to_string(),
-        Some(Pending::YieldTo(_)) => "yieldto".to_string(),
-        None => String::new(),
-    };
-    record.resume_arity = match &pending {
-        Some(Pending::Yield(_)) | None => ResumeArity::SingleOptional,
-        Some(Pending::YieldTo(_)) => ResumeArity::Arbitrary,
-    };
-    let mut chain = chain;
-    chain.reverse();
-    record
-        .levels
-        .extend(chain.into_iter().map(|(c, s)| LevelEntry::Code(c, s)));
-    record.oo_active = oo_moved;
-    record.cmd_frames_frozen = frozen_cf;
-    record.frames = coro_frames;
-    record.depth = coro_depth;
-    record.on_stack = false;
-    match pending {
-        Some(Pending::Yield(v)) => Ok(v),
-        Some(Pending::YieldTo(vals)) => interp.dispatch_values(&vals),
-        None => Ok(Value::empty()),
-    }
+    park_suspend(
+        interp,
+        name,
+        floor,
+        ctx,
+        chain,
+        allow_empty_chain,
+        false,
+        false,
+    )
 }
 
 /// Tear down a coroutine whose running body (or injected command)
 /// raised a real error; the error propagates to the resumer.
 fn finish_coro_error(interp: &mut Interp, name: &str, floor: CoroFloor, e: Error) -> Result<Value> {
-    let mut dead: Vec<Box<crate::interp::CallFrame>> = Vec::new();
-    if let Some(c) = interp.coro.coro_ctx.as_ref() {
-        let (cb, rns) = (c.cmd_base, c.resumer_ns);
-        drain_cmd_above(interp, cb);
-        let _ = boundary_ctx(interp, 0, rns);
-        dead = std::mem::take(&mut interp.frames);
-        interp.limits.call_depth = 0;
+    let ctx = interp
+        .coro
+        .coro_ctx
+        .as_ref()
+        .map(|c| (c.cmd_base, c.resumer_ns));
+    finish_coro_run(interp, name, floor, ctx, false, Err(e))
+}
+
+/// Arm the pending yield/yieldto suspension: reject non-yieldable C
+/// contexts, record the pending value, and start parking CmdFrames.
+fn yield_suspend(interp: &mut Interp, name: &str, pending: Pending) -> Result<Value> {
+    match interp.coro.coro_ctx.as_mut() {
+        Some(ctx) => {
+            // TIP 558（ooProp-5.1-5.4 钉形）+ c_stack_busy 同律
+            // （coroutine-7.4）：非 yieldable 语境（configure 属性帧/无
+            // 续体的 Rust 回调——lsort -command 比较器等）禁 yield——
+            // 普通错误，可 catch。判序 = 协程语境在先（无协程时 oracle
+            // 报 can only be called in a coroutine）。
+            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
+                return Err(Error::Msg("cannot yield: C stack busy".to_string()));
+            }
+            ctx.pending = Some(pending);
+            // 挂起展开开始：停放位就位——展开途中各边界的 pop_cmd_frame
+            // 改道入停放栈（协程帧链的 CmdFrame 随记录冻结，oo-22.3-6）。
+            if interp.coro.coro_suspend_park.is_none() {
+                interp.coro.coro_suspend_park = Some(Vec::new());
+            }
+            Err(Error::Suspend)
+        }
+        None => Err(err!("{name} can only be called in a coroutine")),
     }
-    interp.coro.coro_ctx = None;
-    coro_floor_restore(interp, floor);
-    if let Some(rec) = interp.coro.coroutines.get_mut(name) {
-        rec.on_stack = false;
-    }
-    destroy_coro_frames(interp, dead);
-    destroy_record(interp, name);
-    Err(e)
 }
 
 /// `yield ?value?` — suspend; returns the next resume's single argument.
@@ -1192,29 +1156,7 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ));
         }
     };
-    match interp.coro.coro_ctx.as_mut() {
-        Some(ctx) => {
-            // TIP 558（ooProp-5.1-5.4 钉形）+ c_stack_busy 同律
-            // （coroutine-7.4）：非 yieldable 语境（configure 属性
-            // 帧/无续体的 Rust 回调——lsort -command 比较器等）禁
-            // yield——普通错误，可 catch。判序 = 协程语境在先（无
-            // 协程时 oracle 报 can only be called in a coroutine）。
-            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
-                return Err(Error::Msg("cannot yield: C stack busy".to_string()));
-            }
-            ctx.pending = Some(Pending::Yield(value));
-            // 挂起展开开始：停放位就位——展开途中各边界的 pop_cmd_frame
-            // 改道入停放栈（协程帧链的 CmdFrame 随记录冻结，oo-22.3-6）。
-            if interp.coro.coro_suspend_park.is_none() {
-                interp.coro.coro_suspend_park = Some(Vec::new());
-            }
-            Err(Error::Suspend)
-        }
-        None => Err(Error::runtime(
-            "yield can only be called in a coroutine",
-            ErrorCode::Generic,
-        )),
-    }
+    yield_suspend(interp, "yield", Pending::Yield(value))
 }
 
 /// `yieldto command ?arg ...?` — suspend; `command` runs in the outer
@@ -1222,18 +1164,10 @@ pub fn cmd_yield(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// resume argument becomes `yieldto`'s return value.
 pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
-        return Err(Error::wrong_args_with_usage(
-            "yieldto",
-            2,
-            args.len(),
-            "command ?arg ...?",
-        ));
-    }
+        return Err(wa(args.len(), "yieldto", 2, "command ?arg ...?"));
+    };
     if interp.coro.coro_ctx.is_none() {
-        return Err(Error::runtime(
-            "yieldto can only be called in a coroutine",
-            ErrorCode::Generic,
-        ));
+        bail!(@s Generic, "yieldto can only be called in a coroutine");
     }
     if interp.current_ns_dying() {
         super::list::set_error_code(interp, ec::TCL_COROUTINE_YIELDTO_IN_DELETED);
@@ -1242,25 +1176,7 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let vals: Vec<Value> = args[1..].to_vec();
-    match interp.coro.coro_ctx.as_mut() {
-        Some(ctx) => {
-            // TIP 558 同律（configure 非 yieldable C 帧——ooProp-5.x
-            // 面）；c_stack_busy 同（coroutine-7.4）。判序同 cmd_yield。
-            if interp.oo.prop_cfg_busy || interp.coro.c_stack_busy > 0 {
-                return Err(Error::Msg("cannot yield: C stack busy".to_string()));
-            }
-            ctx.pending = Some(Pending::YieldTo(vals));
-            // 挂起展开开始：停放位就位（与 cmd_yield 同律）。
-            if interp.coro.coro_suspend_park.is_none() {
-                interp.coro.coro_suspend_park = Some(Vec::new());
-            }
-            Err(Error::Suspend)
-        }
-        None => Err(Error::runtime(
-            "yieldto can only be called in a coroutine",
-            ErrorCode::Generic,
-        )),
-    }
+    yield_suspend(interp, "yieldto", Pending::YieldTo(vals))
 }
 
 /// `coroprobe coroName cmd ?arg ...?`（TIP383）——于**活挂起协程**
@@ -1276,13 +1192,8 @@ pub fn cmd_yieldto(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// 其余形态 → "unknown coroutine type"。
 pub fn cmd_coro_type(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
-        return Err(Error::wrong_args_with_usage(
-            args[0].as_str(),
-            2,
-            args.len(),
-            "coroName",
-        ));
-    }
+        return Err(wa(args.len(), args[0].as_str(), 2, "coroName"));
+    };
     let raw = args[1].as_str();
     // 协程注册表键 = 限定名——resume 同源规范化（resolve_record）。
     let Some(key) = resolve_record(interp, raw) else {
@@ -1305,22 +1216,17 @@ pub fn cmd_coro_type(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "coroprobe",
             3,
-            args.len(),
             "coroName cmd ?arg1 arg2 ...?",
         ));
-    }
+    };
     let raw_name = args[1].as_str();
     let name = match resolve_record(interp, raw_name) {
         Some(n) if !interp.coro.coroutines.get(&n).unwrap().levels.is_empty() => n,
-        _ => {
-            return Err(Error::runtime(
-                "can only inject a probe command into a coroutine",
-                ErrorCode::Generic,
-            ))
-        }
+        _ => return Err(err!(@s Generic, "can only inject a probe command into a coroutine")),
     };
     let cmd_vals: Vec<Value> = args[2..].to_vec();
     // 冻结帧回栈（不触 levels/on_stack——非 resume，重放状态原样）。
@@ -1356,10 +1262,8 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // COR_IS_SUSPENDED 探针语境同形）+ 栈顶帧的 ns（帧推进器维护）。
     interp.coro.coro_ctx = Some(CoroCtx {
         name: name.clone(),
-        frames_base: 0,
         cmd_base: 0,
         resumer_ns: interp.current_namespace,
-        depth_base: 0,
         pending: None,
     });
     let saved_ns = interp.current_namespace;
@@ -1392,22 +1296,17 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// yieldto 的返回值。注入一次性，执行后不保留。
 pub fn cmd_coroinject(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 3 {
-        return Err(Error::wrong_args_with_usage(
+        return Err(wa(
+            args.len(),
             "coroinject",
             3,
-            args.len(),
             "coroName cmd ?arg1 arg2 ...?",
         ));
-    }
+    };
     let raw_name = args[1].as_str();
     let name = match resolve_record(interp, raw_name) {
         Some(n) if !interp.coro.coroutines.get(&n).unwrap().levels.is_empty() => n,
-        _ => {
-            return Err(Error::runtime(
-                "can only inject a command into a coroutine",
-                ErrorCode::Generic,
-            ))
-        }
+        _ => return Err(err!(@s Generic, "can only inject a command into a coroutine")),
     };
     let rec = interp.coro.coroutines.get_mut(&name).unwrap();
     rec.injections.push(args[2..].to_vec());

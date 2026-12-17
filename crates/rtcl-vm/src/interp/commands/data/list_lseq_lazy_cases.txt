@@ -1,0 +1,10 @@
+llength [lseq 0x7fffffff]|2147483647
+lindex [lseq 0x7fffffff] 0x80000000|
+lindex [lseq 0x7fffffff] 5|5
+lrange [lseq 0x7fffffff] 3 5|3 4 5
+lrange [lseq 0x7fffffff] end-1 end|2147483645 2147483646
+set r [lreverse [lseq 0x7fffffff]]; list [lindex $r 0] [lindex $r end]|2147483646 0
+set rest [lassign [lseq 0x7fffffff] a b]; list $a $b [lrange $rest 0 2] [llength $rest]|0 1 {2 3 4} 2147483645
+lmap x [lseq 0x7fffffff] {if {$x > 2} break; set x}|0 1 2
+lfilter x [lseq 0x7fffffff] {if {$x > 2} break; expr 1}|0 1 2
+foreach x [lseq 0x7fffffff] {if {$x > 2} break; set x}; set x|3

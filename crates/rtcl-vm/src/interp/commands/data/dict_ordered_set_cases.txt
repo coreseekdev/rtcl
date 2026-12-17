@@ -1,0 +1,3 @@
+set d [dict create z 1 a 2 m 3]; list ok|ok
+dict set d a 99; dict keys $d|z a m
+dict get $d a|99

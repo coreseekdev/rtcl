@@ -134,6 +134,10 @@ out.append("    bc::OTHER")  # cp >= 0x110000 and unmapped
 out.append("}")
 out.append("")
 
-dest = os.path.join(_ROOT, "crates/rtcl-unicode/src/grapheme_tables.rs")
-open(dest, "w").write("\n".join(out))
+import struct
+dest = os.path.join(_ROOT, "crates/rtcl-unicode/data/gcb.bin")
+os.makedirs(os.path.dirname(dest), exist_ok=True)
+with open(dest, "wb") as fh:
+    for start, end, cls in ranges:
+        fh.write(struct.pack("<IIB", start, end, cls))
 print(f"ranges={len(ranges)} props={len(props)} stage1={len(stage1)} stage2={len(stage2)} -> {dest}")

@@ -1,0 +1,2 @@
+dict filter {a b} script \{k v {expr 1}|unmatched open brace in list
+dict map \{k {a 1} {set x 1}|unmatched open brace in list

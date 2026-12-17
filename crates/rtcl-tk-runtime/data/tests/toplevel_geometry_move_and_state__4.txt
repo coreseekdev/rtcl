@@ -1,0 +1,2 @@
+# The close button runs the WM protocol when set.
+run	set ::closed 0; wm protocol .d WM_DELETE_WINDOW {set ::closed 1; destroy .d}

@@ -1,0 +1,3 @@
+set d {a b}|a b
+catch {dict unset d c d} m; set m|key "c" not known in dictionary
+dict unset d c|a b

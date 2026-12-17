@@ -1,0 +1,44 @@
+# An empty widget still has Tk's implicit trailing newline.
+run	text .e
+eq	.e index end	2.0
+eq	.e get 1.0 end	
+eq	.e count 1.0 end	1
+eq	.e dlineinfo end	
+
+run	text .a; .a insert 1.0 abc
+eq	.a index end	2.0
+eq	.a index end-1c	1.3
+eq	.a get 1.0 end	abc
+# `count 1.0 end` includes the implicit newline; ranges ending at
+# `end` omit it from `get`.
+eq	.a count 1.0 end	4
+eq	.a count 1.0 {end -1c}	3
+eq	.a get {end -1c} end	
+eq	.a get end	
+eq	.a index 2.0	2.0
+eq	.a index 9.9	2.0
+# The implicit newline cannot be deleted and is not searchable.
+run	.a delete {end -1c} end
+eq	.a get 1.0 end	abc
+run	.a delete end-1c
+eq	.a get 1.0 end	abc
+eq	.a search -forward {\n} 1.0	
+# `dump` shows it; `insert end` inserts before it; a mark at end
+# stays at end.
+eq	.a dump -text 1.0 end	text abc 1.0 text {\n} 1.3
+run	.a mark set m end; .a insert end X
+eq	.a get 1.0 end	abcX
+eq	.a index m	2.0
+eq	.a index end	2.0
+run	.a insert {end -1c} "\\n"
+eq	.a get 1.0 end	abcX\n
+eq	.a count -lines 1.0 end	2
+
+# User-inserted trailing newlines are real content: `get 1.0 end`
+# keeps them and only the implicit one is stripped.
+run	text .b; .b insert 1.0 "x\\n"
+eq	.b get 1.0 end	x\n
+eq	.b index end	3.0
+eq	.b count 1.0 end	3
+eq	.b count -lines 1.0 end	2
+eq	.b get {end -1c} end	

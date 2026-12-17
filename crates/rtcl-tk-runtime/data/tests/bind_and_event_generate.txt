@@ -1,0 +1,18 @@
+run	button .b -text X; set ::n 0; bind .b <Button-1> {incr ::n}; event generate .b <Button-1>; set ::n
+eq	set ::n	1
+eq	bind .b	<Button-1>
+run	bind all <Return> {incr ::n}
+run	entry .e; event generate .e <Key-Return>
+eq	set ::n	2
+# Class and toplevel tag bindings run in bindtags order.
+run	bind Entry <KeyPress> {incr ::n}
+run	event generate .e <KeyPress>
+eq	set ::n	3
+run	bind . <FocusIn> {incr ::n}
+run	event generate .e <FocusIn>
+eq	set ::n	4
+eq	bind Entry	<KeyPress>
+# Event fields: %W path, %x/%y widget coords, %X/%Y root coords,
+# %w/%h event size (0 for synthetic events).
+run	bind .b <ButtonRelease-1> {set ::ev "%W %x %y %X %Y %w %h"}; event generate .b <ButtonRelease-1> -x 2 -y 3
+eq	set ::ev	.b 2 3 2 3 ?? ??

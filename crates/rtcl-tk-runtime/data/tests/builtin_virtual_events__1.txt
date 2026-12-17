@@ -1,0 +1,2 @@
+eq	set ::log	lb
+run	ttk::treeview .tv; .tv insert {} end -id root -text R;\n             set ::log {};\n             bind .tv <<TreeviewOpen>> {lappend ::log open};\n             bind .tv <<TreeviewClose>> {lappend ::log close};\n             bind .tv <<TreeviewSelect>> {lappend ::log sel}

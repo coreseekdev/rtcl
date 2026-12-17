@@ -1,0 +1,2 @@
+eq	.s get	10
+run	.s configure -wrap 1

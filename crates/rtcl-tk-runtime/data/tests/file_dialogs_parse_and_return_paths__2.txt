@@ -1,0 +1,3 @@
+eq	tk_getOpenFile -multiple 1	/tmp/a.txt /tmp/b.txt
+# Save keeps an existing extension and appends a missing one.
+eq	tk_getSaveFile -defaultextension .tcl	/tmp/a.txt

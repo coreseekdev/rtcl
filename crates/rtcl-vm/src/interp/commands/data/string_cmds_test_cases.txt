@@ -1,0 +1,26 @@
+    eq_tests! {
+        test_string_equal_length: r#"string equal -length 3 "abcdef" "abcxyz""# => "1";
+        test_string_equal_length_nocase: r#"string equal -nocase -length 3 "ABCdef" "abcxyz""# => "1";
+        test_string_equal_length_mismatch: r#"string equal -length 4 "abcdef" "abcxyz""# => "0";
+        test_string_compare_nocase_length: r#"string compare -nocase -length 5 "Hello World" "HELLO THERE""# => "0";
+        test_string_byterange: r#"string byterange "hello" 0 2"# => "hel";
+        test_string_byterange_end: r#"string byterange "hello" 2 end"# => "llo";
+        test_string_wordstart: r#"string wordstart "hello world foo" 6"# => "6";
+        test_string_wordstart_at_word_begin: r#"string wordstart "hello world" 0"# => "0";
+        test_string_wordend: r#"string wordend "hello world foo" 6"# => "11";
+        test_string_wordend_at_end: r#"string wordend "hello" 0"# => "5";
+    }
+    eq_test! {
+        test_string_compare_length {
+            r#"string compare -length 2 "abc" "abd""# => "0",
+            r#"string compare -length 3 "abc" "abd""# => "-1",
+        }
+    }
+    eq_test! {
+        test_string_case_index_range {
+            "string toupper abcdef 2" => "abCdef",
+            "string toupper abcdef 2 end+5" => "abCDEF",
+            "string toupper abcdef -1" => "Abcdef",
+            "string totitle abcdef 2 4" => "abCdef",
+        }
+    }

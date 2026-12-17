@@ -2,7 +2,6 @@
 //!
 //! Inspired by Molt (Rust) and jimtcl (C). Produces the same
 //! [`Command`] / [`Word`] AST as the PEG backend.
-#![allow(dead_code)]
 
 mod cursor;
 pub(crate) mod escape;

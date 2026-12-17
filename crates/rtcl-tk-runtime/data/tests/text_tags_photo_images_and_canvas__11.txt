@@ -1,0 +1,7 @@
+eq	set ::hit	1
+run	.c move $id 5 5
+eq	.c coords $id	6 7 35 45
+run	.c scale $id 0 0 2 2
+eq	.c coords $id	12 14 70 90
+run	.c delete $id
+eq	.c find	

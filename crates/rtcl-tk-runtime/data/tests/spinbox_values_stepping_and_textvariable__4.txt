@@ -1,0 +1,5 @@
+eq	.s get	0
+eq	.s index end	1
+# -values cycles through the list; -wrap decides at the ends.
+run	spinbox .v -values {a b c}
+eq	.v get	a

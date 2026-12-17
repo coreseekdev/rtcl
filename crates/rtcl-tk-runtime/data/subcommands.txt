@@ -1,0 +1,15 @@
+Button	cget, configure, destroy, flash, invoke
+Menubutton	cget, configure, destroy
+Checkbutton	cget, configure, deselect, destroy, invoke, select, toggle
+Radiobutton	cget, configure, deselect, destroy, invoke, select
+Entry	cget, configure, delete, destroy, get, icursor, index, insert, selection, validate, xview
+Spinbox	cget, configure, delete, destroy, get, icursor, index, insert, selection, set, validate, xview
+Text	cget, configure, dlineinfo, delete, destroy, edit, get, index, insert, mark, see, tag, xview, yview
+Listbox	activate, bbox, cget, configure, curselection, delete, destroy, get, index, insert, itemcget, itemconfigure, nearest, see, selection, size, xview, yview
+Scale	cget, configure, coords, destroy, get, identify, set
+Scrollbar	activate, cget, configure, delta, destroy, fraction, get, identify, set
+Progressbar	cget, configure, destroy, start, step, stop
+Notebook	add, cget, configure, destroy, forget, index, insert, select, tab, tabs
+Combobox	cget, configure, current, destroy, get, post, set, unpost, values
+Treeview	bbox, children, cget, column, configure, delete, detach, drag, drop, exists, focus, heading, identify, index, insert, instate, item, move, next, parent, prev, see, selection, set, state, tag, xview, yview
+Canvas	bbox, bind, coords, create, delete, find, itemcget, itemconfigure, move, scale, xview, yview

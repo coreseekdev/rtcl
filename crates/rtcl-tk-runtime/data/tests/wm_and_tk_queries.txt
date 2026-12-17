@@ -1,0 +1,13 @@
+run	wm title . Hello
+eq	wm title .	Hello
+eq	tk patchlevel	8.6
+eq	wm state .	normal
+# The 96 dpi logical display: 4/3 pixels per point, as Tk reports.
+eq	tk scaling	1.3333333333333333
+eq	winfo fpixels . 1i	96
+run	tk scaling 2
+eq	tk scaling	2
+eq	winfo fpixels . 1i	144
+eq	winfo fpixels . 10	10
+run	tk appname MyApp
+eq	tk appname	MyApp

@@ -1,0 +1,2 @@
+eq	.v get	c
+run	.v configure -wrap 1

@@ -1,0 +1,9 @@
+eq	.c find withtag other	
+run	.c delete g
+eq	.c find withtag g	
+run	canvas .sv -width 100 -height 100 -scrollregion {0 0 400 400}; .sv create rectangle 0 0 400 400
+eq	.sv xview	0.0 0.25
+run	.sv xview moveto 1
+eq	lindex [.sv xview] 0	0.75
+eq	.sv yview	0.0 0.25
+run	.sv yview scroll 1 pages

@@ -1,0 +1,75 @@
+    eq_tests! {
+        test_dict_with_writeback_updates_current_dict: fx("writeback") => "ok {a 2 c 3}";
+        test_dict_with_break_writes_back: fx("break") => "5 2 2 {a 5 b 2}";
+        test_dict_with_vars_persist_no_restore: fx("vars_persist") => "1,2";
+        test_dict_with_error_no_writeback: fx("error_writeback") => "1 {a 1 b 2}";
+        test_dict_set_and_get: "dict set d name Jim; dict get $d name" => "Jim";
+        test_dict_size: "dict size {a 1 b 2 c 3}" => "3";
+        test_dict_merge: "dict get [dict merge {a 1 b 2} {c 3 d 4}] c" => "3";
+        test_dict_replace: "dict get [dict replace {a 1 b 2} b 99] b" => "99";
+        test_dict_incr: "set d [dict create count 5]; dict incr d count; dict get $d count" => "6";
+        test_dict_for_basic: "set result {}; dict for {k v} {a 1 b 2} { lappend result $k=$v }; set result" => "a=1 b=2";
+        test_dict_getwithdefault_found: r#"dict getwithdefault {a 1 b 2} a "default""# => "1";
+        test_dict_getwithdefault_fallback: r#"dict getwithdefault {a 1 b 2} c "default""# => "default";
+        test_dict_getwithdefault_nested: r#"dict getwithdefault {a {x 10 y 20} b 2} a y "nope""# => "20";
+        test_dict_update_return_body: r#"set d {x 10}; dict update d x v { expr {$v + 5} }"# => "15";
+        test_dict_filter_key: "dict keys [dict filter {abc 1 abd 2 xyz 3} key ab*]" => "abc abd";
+        test_dict_merge_no_args: "dict merge" => "";
+        test_dict_filter_zero_patterns_empty: "dict filter {a b c d} key" => "";
+        test_dict_filter_multi_pattern_or: "dict keys [dict filter {abc 1 abd 2 xyz 3} key xy* ab*]" => "abc abd xyz";
+        test_dict_map_basic: "dict get [dict map {k v} {a 1 b 2} { expr {$v * 10} }] b" => "20";
+        test_dict_nested_set_get: "set d [dict create]; dict set d a b 42; dict get $d a b" => "42";
+        test_dict_preserves_insertion_order: "dict keys [dict create z 1 a 2 m 3]" => "z a m";
+        test_dict_ordered_for_preserves_order: "set result {}; dict for {k v} [dict create z 1 a 2 m 3] { lappend result $k }; set result" => "z a m";
+        test_dict_ordered_replace_preserves_order: "dict keys [dict replace [dict create z 1 a 2 m 3] a 99]" => "z a m";
+        test_dict_ordered_merge_preserves_order: "dict keys [dict merge [dict create z 1 a 2] [dict create m 3 b 4]]" => "z a m b";
+        test_dict_ordered_remove_preserves_order: "dict keys [dict remove [dict create z 1 a 2 m 3] a]" => "z m";
+        test_dict_ordered_filter_preserves_order: "dict keys [dict filter [dict create bz 1 aa 2 ba 3 ab 4] key a*]" => "aa ab";
+        test_dict_ordered_map_preserves_order: "dict keys [dict map {k v} [dict create z 1 a 2 m 3] { expr {$v * 10} }]" => "z a m";
+        test_dict_nested_set_via_variable_link: fx("var_link") => "21 1 {p {alpha 21 seen 1 beta 5}}";
+        test_dict_nested_set_qualified_name: fx("qualified") => "99 {x 99} 1";
+        test_dict_nested_set_namespace_eval_bare_and_relative: fx("ns_eval") => "{pods {0 {v 1 w 3} 1 {v 2}}} {pods {0 {x 1} 1 {x 2} 9 {x 9}}}";
+    }
+    eq_test! {
+        test_dict_create_and_get {
+            "dict get {a 1 b 2} a" => "1",
+            "dict get {a 1 b 2} b" => "2",
+            "dict get [dict create x 10 y 20] y" => "20",
+        }
+        test_dict_exists {
+            "dict exists {a 1 b 2} a" => "1",
+            "dict exists {a 1 b 2} c" => "0",
+        }
+        test_dict_keys_values {
+            "dict keys {a 1 b 2 c 3}" => "a b c",
+            "dict values {a 1 b 2 c 3}" => "1 2 3",
+        }
+        test_dict_remove {
+            "dict get [dict remove {a 1 b 2 c 3} b] a" => "1",
+            "dict size [dict remove {a 1 b 2 c 3} b]" => "2",
+        }
+        test_dict_parse_junk_errorcode {
+            "catch {dict replace { a b {}c d }} -> opt; dict get $opt -errorcode" => "TCL VALUE DICTIONARY JUNK",
+            r#"catch {dict replace " a b \"c d "} -> opt; dict get $opt -errorcode"# => "TCL VALUE DICTIONARY QUOTE",
+        }
+        test_dict_merge_preserves_first_string {
+            "dict merge { a b c d }" => " a b c d ",
+            "dict merge { a b c d } {}" => " a b c d ",
+            "dict merge { a b c d } { e f }" => "a b c d e f",
+            "dict merge {} { a b c d }" => "a b c d",
+        }
+        test_return_level0_in_command_bodies {
+            "dict map {k v} {a 1 b 2} {return -level 0 \"$k,$v\"}" => "a a,1 b b,2",
+            "apply {{} {dict map {k v} {a 1} {return -level 0 X}}}" => "a X",
+            "apply {{} {dict map {k v} {a 1} {return X}}} " => "X",
+            "catch {return -level 0 xyz} m; set m" => "xyz",
+            "set L {}; catch {return -level 0 xyz; lappend L tail}; set L" => "tail",
+        }
+        test_tcl_dict_ensemble {
+            "apply {{} {tcl::dict::lappend foo bar [format baz]}}" => "bar baz",
+            "apply {{} {tcl::dict::incr foo2 [format bar]}}" => "bar 1",
+        }
+    }
+    err_eq_tests! {
+        test_dict_filter_script_requires_boolean: "dict filter {a 1 b 2} script {k v} {list $k $v}" => "expected boolean value but got a list";
+    }

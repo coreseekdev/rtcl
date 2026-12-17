@@ -1,0 +1,5 @@
+catch {unset a}; catch {array anymore a b} m; set m|"a" isn't an array
+catch {unset a}; catch {array donesearch a b} m; set m|"a" isn't an array
+catch {unset a}; catch {array nextelement a b} m; set m|"a" isn't an array
+catch {unset a}; catch {array startsearch a} m; set m|"a" isn't an array
+set a 44; catch {array startsearch a} m; set m|"a" isn't an array

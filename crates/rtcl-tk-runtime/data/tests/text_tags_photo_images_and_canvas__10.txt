@@ -1,0 +1,1 @@
+run	set ::hit 0; .c bind $id <Button-1> {incr ::hit}

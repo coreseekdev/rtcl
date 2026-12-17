@@ -1,0 +1,2 @@
+# `text see` records a pending position for the rich renderer.
+run	.b see 1.2

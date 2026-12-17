@@ -179,6 +179,11 @@ fn main() {
 /// 顶层出口（exit N 的携带形）——错误路径直接进程退出。
 struct TopExit(i32);
 
+fn finish_interp(interp: Session, code: i32) -> ! {
+    drop(interp);
+    alloc_stats_exit(code)
+}
+
 /// 脚本模式（tclMain.c `Tcl_FSEvalFileEx` 语义）：读文件（-encoding 或
 /// 缺省 utf-8，`\x1A` 为文件尾标记）、argv0/argc/argv/tcl_interactive
 /// 种子、不 source tclshrc、错误 = 完整 errorInfo 落 stderr + rc 1、
@@ -208,8 +213,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
                 _ => e.to_string(),
             };
             eprintln!("couldn't read file \"{}\": {}", path_s, msg);
-            drop(interp);
-            std::process::exit(1);
+            finish_interp(interp, 1);
         }
     };
     let enc = encoding.unwrap_or("utf-8");
@@ -217,8 +221,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
         Ok(s) => s,
         Err(msg) => {
             eprintln!("couldn't read file \"{}\": {}", path_s, msg);
-            drop(interp);
-            std::process::exit(1);
+            finish_interp(interp, 1);
         }
     };
     // \x1A（^Z）= 文件结束标记：其后的内容不执行（E5）。
@@ -232,10 +235,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
     let result = interp.eval(&script);
 
     match finish_toplevel(&mut interp, result, &path_s) {
-        FlowEnd::Exit(code) => {
-            drop(interp);
-            alloc_stats_exit(code);
-        }
+        FlowEnd::Exit(code) => finish_interp(interp, code),
         FlowEnd::Quiet => {
             // 跑完：tclMain.c:608 求值 `exit %d`（重定义的 exit 再被调）。
             match interp.eval("exit 0") {
@@ -247,8 +247,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
                     } else {
                         0
                     };
-                    drop(interp);
-                    alloc_stats_exit(code);
+                    finish_interp(interp, code);
                 }
             }
             alloc_stats_exit(0);
@@ -258,8 +257,7 @@ fn run_script(path: &Path, encoding: Option<&str>, script_args: &[String]) -> Re
             // channel: `close stderr` in the script leaves the output
             // empty (main-3.3).
             interp.std_channel_write("stderr", &format!("{}\n", report));
-            drop(interp);
-            alloc_stats_exit(1);
+            finish_interp(interp, 1);
         }
     }
 }
@@ -385,25 +383,28 @@ fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
             Err(_) => return Err(TopExit(1)),
         };
         if input.is_empty() && live && ext_on {
-            match line.trim() {
+            let handled = match line.trim() {
                 ".exit" | ".quit" => return Ok(()),
                 ".help" => {
                     print_help();
-                    continue;
+                    true
                 }
                 ".vars" => {
                     show_vars(interp);
-                    continue;
+                    true
                 }
                 ".commands" => {
                     show_commands(interp);
-                    continue;
+                    true
                 }
                 ".history" => {
                     show_history(&rl);
-                    continue;
+                    true
                 }
-                _ => {}
+                _ => false,
+            };
+            if handled {
+                continue;
             }
         }
         match input.feed_with_options(
@@ -640,10 +641,6 @@ fn finish_toplevel(interp: &mut Session, result: Result<Value, Error>, file: &st
 fn decode_script(bytes: &[u8], enc: &str) -> Result<String, String> {
     let lower = enc.to_ascii_lowercase().replace('-', "");
     match lower.as_str() {
-        "utf8" | "cp1252" if lower == "utf8" => {}
-        _ => {}
-    }
-    match lower.as_str() {
         "utf8" | "unicode" => Ok(String::from_utf8_lossy(bytes).into_owned()),
         "iso88591" | "latin1" | "cp1252" => Ok(bytes.iter().map(|&b| b as char).collect()),
         "ascii" => Ok(bytes
@@ -665,34 +662,22 @@ fn tcl_list_quote(words: &[String]) -> String {
 }
 
 fn print_help() {
-    println!("Tcl Commands:");
-    println!("  set <var> <value>          Set a variable");
-    println!("  puts <string>              Print a string");
-    println!("  expr <expression>          Evaluate expression");
-    println!("  proc <name> <args> {{body}} Define procedure");
-    println!("  info exists <var>          Check variable");
-    println!();
-    println!("REPL Commands:");
-    println!("  .help                      Show this help");
-    println!("  .exit / .quit              Exit REPL");
-    println!("  .vars                      List global variables");
-    println!("  .commands                  List commands");
-    println!("  .history                   Show input history");
-    println!();
+    print!("{}", include_str!("help.txt"));
+}
+
+fn show_info(interp: &mut Interp, script: &str) {
+    match interp.eval(script) {
+        Ok(v) => println!("{}", v),
+        Err(e) => eprintln!("{}", e),
+    }
 }
 
 fn show_vars(interp: &mut Interp) {
-    match interp.eval("lsort [info globals]") {
-        Ok(v) => println!("{}", v),
-        Err(e) => eprintln!("{}", e),
-    }
+    show_info(interp, "lsort [info globals]");
 }
 
 fn show_commands(interp: &mut Interp) {
-    match interp.eval("lsort [info commands]") {
-        Ok(v) => println!("{}", v),
-        Err(e) => eprintln!("{}", e),
-    }
+    show_info(interp, "lsort [info commands]");
 }
 
 fn show_history(rl: &Editor<(), DefaultHistory>) {

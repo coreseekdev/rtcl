@@ -269,32 +269,10 @@ impl<'a> Bt<'a> {
     }
 
     fn char_eq(&self, a: char, b: char) -> bool {
-        if a == b {
-            return true;
-        }
-        if !self.prog.icase {
-            return false;
-        }
-        a == b.to_lowercase().next().unwrap_or(b) || a == b.to_uppercase().next().unwrap_or(b)
+        super::char_eq(self.prog.icase, a, b)
     }
 }
 
 fn zap(n: &Node, caps: &mut Caps) {
-    match &n.kind {
-        NodeKind::Capture { subno, node } => {
-            if *subno < caps.len() {
-                caps[*subno] = None;
-            }
-            zap(node, caps);
-        }
-        NodeKind::Concat(v) | NodeKind::Alt(v) => {
-            for x in v {
-                zap(x, caps);
-            }
-        }
-        NodeKind::Repeat { node, .. } | NodeKind::NoRecord(node) | NodeKind::Look { node, .. } => {
-            zap(node, caps)
-        }
-        _ => {}
-    }
+    super::zap_captures(n, caps);
 }

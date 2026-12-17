@@ -1,0 +1,53 @@
+# simple wasm opcodes: verb hex-bytes...
+block 02 40
+loop 03 40
+if 04 40
+else 05
+end 0b
+return 0f
+drop 1a
+i32.eqz 45
+i32.eq 46
+i32.ne 47
+i32.lt_s 48
+i32.gt_s 4a
+i32.le_s 4c
+i32.ge_s 4e
+i32.add 6a
+i32.sub 6b
+i32.mul 6c
+i32.and 71
+i32.or 72
+i64.eqz 50
+i64.eq 51
+i64.ne 52
+i64.lt_s 53
+i64.gt_s 55
+i64.le_s 57
+i64.ge_s 59
+i64.add 7c
+i64.sub 7d
+i64.mul 7e
+i64.div_s 7f
+i64.rem_s 81
+i64.shl 86
+i64.shr_s 87
+i64.shr_u 88
+i64.and 83
+i64.or 84
+i64.xor 85
+i64.extend_i32_u ad
+i32.wrap_i64 a7
+f64.convert_i64_s b9
+f64.neg 9a
+f64.add a0
+f64.sub a1
+f64.mul a2
+f64.div a3
+f64.eq 61
+f64.ne 62
+f64.lt 63
+f64.gt 64
+f64.le 65
+f64.ge 66
+i32.gt_u 4b

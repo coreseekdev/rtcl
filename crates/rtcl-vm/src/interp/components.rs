@@ -24,6 +24,7 @@ use std::rc::Rc;
 /// 六字段一体（同一 `#[cfg(feature = "package")]` 门、同一命令文件
 /// 读写面——耦合族清单第 6 条）。
 #[cfg(feature = "package")]
+#[derive(Default)]
 pub(crate) struct PackageState {
     /// Package registry: name → version string.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
@@ -51,33 +52,10 @@ pub(crate) struct PackageState {
     pub(crate) package_inprogress: HashMap<String, String>,
 }
 
-#[cfg(feature = "package")]
-impl Default for PackageState {
-    fn default() -> Self {
-        Self {
-            packages: HashMap::default(),
-            packages_ifneeded: HashMap::default(),
-            pkg_sourcing_pkgindex: None,
-            // TIP #268（tclBasic.c:929，final release 臂）：TCL_PKG_PREFER_LATEST
-            // 在席（值无关，getenv 非 NULL 即 latest）→ 新 interp 默认 latest；
-            // 缺席 → stable。oracle 在**每个** interp 创建时重读（tclBasic.c
-            // TclCreateInterp），子 interp 不继承父的显式设置——本 Default 经
-            // Interp::new* 单点为父/子共享构造路径，同律。
-            package_prefer: if std::env::var_os("TCL_PKG_PREFER_LATEST").is_some() {
-                "latest".to_string()
-            } else {
-                "stable".to_string()
-            },
-            package_files: HashMap::default(),
-            package_unknown_handler: None,
-            package_inprogress: HashMap::default(),
-        }
-    }
-}
-
 /// `zlib stream` 对象面（勘定报告批次 B-1，2026-12-14 自 Interp 迁入）。
 /// 流表 + 命名序号一体（耦合族清单第 8 条：名字 = `streamcmd_{seq}`
 /// 由同族计数器产出）。
+#[derive(Default)]
 pub(crate) struct ZlibState {
     /// `zlib stream` objects keyed by their instance command name
     /// (`::tcl::zlib::streamcmd_N`); `close` removes both the entry and
@@ -88,15 +66,6 @@ pub(crate) struct ZlibState {
     /// `zlib stream` creation counter — names run streamcmd_1, _2, ...
     /// (oracle-pinned: the first stream in an interp is streamcmd_1).
     pub(crate) zlib_stream_seq: u64,
-}
-
-impl Default for ZlibState {
-    fn default() -> Self {
-        Self {
-            zlib_streams: HashMap::default(),
-            zlib_stream_seq: 0,
-        }
-    }
 }
 
 /// 宿主服务接缝面（勘定报告批次 B-2，2026-12-14 自 Interp 迁入）。
@@ -145,23 +114,20 @@ pub(crate) struct HostServices {
 
 impl Default for HostServices {
     fn default() -> Self {
+        #[cfg(feature = "std")]
+        let console: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
+        #[cfg(not(feature = "std"))]
+        let console: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
         Self {
             #[cfg(feature = "std")]
             host_fs: Box::new(crate::host::NativeFs),
-            console: {
-                #[cfg(feature = "std")]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
-                #[cfg(not(feature = "std"))]
-                let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NullConsole);
-                c
-            },
+            console,
             http: Box::new(crate::host::NullHttp),
             exec: None,
             fd_fs: None,
             jobs: None,
             #[cfg(feature = "std")]
             clock: Rc::new(crate::host::NativeClock),
-            // No instance: a value no host hands out.
             host_instance_id: u64::MAX,
         }
     }
@@ -172,6 +138,7 @@ impl Default for HostServices {
 /// 预算 + 常量池 + 循环体 memo + F3 重编译 memo + lambda 缓存 +
 /// expr 校验 memo + `variable` 链接解析 memo——清理与预算必须同族
 /// 同步（`clear_compile_caches` 单点），缓存键共享 `Rc<str>` 源分配。
+#[derive(Default)]
 pub(crate) struct CompileCache {
     /// `variable`-link resolution memo: current namespace → declared name →
     /// (canonical variable key, parent-namespace part).  The resolution is
@@ -258,32 +225,12 @@ pub(crate) struct CompileCache {
     pub(crate) shadow_fold_cache: std::cell::RefCell<Vec<(u64, Option<String>, Vec<String>)>>,
 }
 
-impl Default for CompileCache {
-    fn default() -> Self {
-        Self {
-            var_link_cache: VarMap::default(),
-            parse_cache: HashMap::default(),
-            bytecode_cache: varmap::FxHashedMap::default(),
-            parse_cache_bytes: 0,
-            bytecode_cache_bytes: 0,
-            const_pool_bytes: 0,
-            lambda_code_cache_bytes: 0,
-            expr_check_cache_bytes: 0,
-            body_memo: std::collections::VecDeque::new(),
-            stale_recompiles: std::collections::VecDeque::new(),
-            lambda_code_cache: HashMap::default(),
-            const_pool: HashMap::default(),
-            expr_check_cache: varmap::FxHashedMap::default(),
-            shadow_fold_cache: std::cell::RefCell::new(Vec::new()),
-        }
-    }
-}
-
 /// 递归深度、原生栈量规与步数预算面（勘定报告批次 D，2026-12-14 自 Interp 迁入）。
 /// 九字段一体（耦合族清单第 2 条）：`call_depth` / `max_call_depth` /
 /// `nest_depth` / `gauge_base` / `gauge_tls_addr` / `gauge_budget` /
 /// `no_limit_dbg` / `steps` / `max_steps`。子解释器经 `inherit_from`
 /// 共享 `steps` 的 `Rc` 与预算上限。
+#[derive(Default)]
 pub(crate) struct LimitState {
     /// Call stack depth (for recursion limit).
     pub(crate) call_depth: usize,
@@ -311,33 +258,11 @@ pub(crate) struct LimitState {
     pub(crate) max_steps: Option<u64>,
 }
 
-impl LimitState {
-    pub(crate) fn new(max_call_depth: usize) -> Self {
-        Self {
-            call_depth: 0,
-            max_call_depth,
-            nest_depth: 0,
-            gauge_base: Cell::new(super::stack_ptr()),
-            gauge_tls_addr: Cell::new(super::tls_sentinel_addr()),
-            gauge_budget: if cfg!(target_arch = "wasm32") {
-                // wasm32 shadow stack is 576KiB (-zstack-size in
-                // .cargo/config.toml); keep a departure margin for frames
-                // added after the last probe.
-                448 * 1024
-            } else {
-                1024 * 1024
-            },
-            no_limit_dbg: std::env::var_os("RTCL_NO_LIMITS").is_some(),
-            steps: Rc::new(Cell::new(0)),
-            max_steps: None,
-        }
-    }
-}
-
 /// 子解释器面（勘定报告批次 E，2026-12-14 自 Interp 迁入）。
 /// 八字段一体（耦合族清单第 3 条）：`interp` 命令族的子表、隐藏
 /// 命令、safe 旗、跨解释器别名、父指针、别名 token 映射、路径名
 /// 映射、默认名单调计数器——生命周期/树形关系一体维护。
+#[derive(Default)]
 pub(crate) struct ChildInterpState {
     /// Child interpreter table for `interp` command, keyed by the
     /// interpreter's name.  `None` while the interpreter is
@@ -396,30 +321,11 @@ pub(crate) struct ChildInterpState {
     pub(crate) deleted_check_armed: bool,
 }
 
-impl Default for ChildInterpState {
-    fn default() -> Self {
-        Self {
-            #[cfg(feature = "std")]
-            child_interps: HashMap::default(),
-            hidden_cmds: HashMap::default(),
-            is_safe: false,
-            cross_aliases: HashMap::default(),
-            #[cfg(feature = "std")]
-            owner: std::ptr::null_mut(),
-            alias_tokens: HashMap::default(),
-            #[cfg(feature = "std")]
-            interp_path_names: HashMap::default(),
-            interp_name_counter: Cell::new(0),
-            deleted: false,
-            deleted_check_armed: false,
-        }
-    }
-}
-
 /// `interp limit` 资源限制（oracle tclInterp.c 的 `Interp.limit` 律，
 /// γ2 批 2026-12-15）：命令数限制 + 墙钟时限，各带 granularity ticker
 /// 与回调脚本（回调**归设置方 interp 所有**——`iPtr->limit.callbacks`
 /// 键 = (target, type)，脚本在设置方全局语境求值）。
+#[derive(Default)]
 pub(crate) struct InterpResourceLimits {
     /// 活跃位：bit0 = commands、bit1 = time（TCL_LIMIT_COMMANDS/TIME）。
     pub active: u8,
@@ -445,27 +351,12 @@ pub(crate) struct InterpResourceLimits {
     pub time_handlers: Vec<(*mut super::Interp, String)>,
 }
 
-impl Default for InterpResourceLimits {
-    fn default() -> Self {
-        Self {
-            active: 0,
-            exceeded: 0,
-            ticker: 0,
-            cmd_value: None,
-            cmd_granularity: 1,
-            cmd_handlers: Vec::new(),
-            time_moment_ms: 0,
-            time_granularity: 10,
-            time_handlers: Vec::new(),
-        }
-    }
-}
-
 /// 协程面（勘定报告批次 F，2026-12-14 自 Interp 迁入）。
 /// 四字段一体（耦合族清单第 4 条）：在册协程表（`coroutines`）、
 /// 运行中协程上下文（`coro_ctx`）、挂起展开链（`coro_chain`）、
 /// 挂起展开的 CmdFrame 停放位（`coro_suspend_park`）——suspend/
 /// resume 一体搬运。
+#[derive(Default)]
 pub(crate) struct CoroState {
     /// Live coroutines (`coroutine name cmd` → record).  A suspended
     /// record owns the coroutine's frames and the frozen bytecode-level
@@ -507,24 +398,11 @@ pub(crate) struct CoroState {
     pub(crate) rust_resume: Option<super::commands::coro::RustLoopResume>,
 }
 
-impl Default for CoroState {
-    fn default() -> Self {
-        Self {
-            coroutines: VarMap::default(),
-            coro_ctx: None,
-            coro_chain: Vec::new(),
-            coro_suspend_park: None,
-            unit_frame_pending: false,
-            rust_resume: None,
-            c_stack_busy: 0,
-        }
-    }
-}
-
 /// trace 面（勘定报告批次 G，2026-12-14 自 Interp 迁入）。
 /// 七字段一体（耦合族清单第 5 条）：变量 trace 宿主计数（快径守卫
 /// 真源）+ 重入守卫 + 命令/执行 trace 注册表 + ID 计数器 + 元素
 /// 别名 name1 覆盖 + xtrace 回调脚本——注册/摘除/在册判定同族。
+#[derive(Default)]
 pub(crate) struct TraceState {
     /// 持有 trace 集（`Var.traces: Option<Box<TraceSet>>` 在席）的宿主
     /// Var 数——「任意变量 trace 在册」的 O(1) 真源（D1 步骤 4）。
@@ -552,20 +430,6 @@ pub(crate) struct TraceState {
     pub(crate) xtrace_callback: String,
 }
 
-impl Default for TraceState {
-    fn default() -> Self {
-        Self {
-            n_trace_hosts: 0,
-            trace_guards: trace_invoke::TraceGuards::default(),
-            cmd_traces: HashMap::default(),
-            exec_traces: HashMap::default(),
-            exec_trace_ids: 0,
-            trace_name1: None,
-            xtrace_callback: String::new(),
-        }
-    }
-}
-
 /// 命名空间生命周期面（勘定报告批次 H，2026-12-14 自 Interp 迁入）。
 /// 十三字段一体（耦合族清单第 9 条 = ns 平行四向量 + 表/拆除窗口）：
 /// ns 表（`namespaces`）、创建序（`ns_order`）、两阶段拆除
@@ -578,6 +442,7 @@ impl Default for TraceState {
 ///
 /// 注意：`current_namespace`/`ns_root` 两个 SymId 热路径字段留置
 /// Interp 直挂（勘定报告 §1.2，205/9 处访问零间接红线）。
+#[derive(Default)]
 pub(crate) struct NsState {
     /// Known namespaces ("::" always present).
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
@@ -650,38 +515,4 @@ pub(crate) struct NsState {
     /// 每个活动 `namespace eval` 的调用词重建文本（CALL 条目载荷；
     /// 与 ns_stack 平行），不是 ns_level0 的源文本。
     pub(crate) ns_call_text: Vec<String>,
-}
-
-impl Default for NsState {
-    fn default() -> Self {
-        Self {
-            namespaces: {
-                let mut ns = varmap::FxHashedMap::default();
-                ns.insert(
-                    "::".to_string(),
-                    commands::namespace::NamespaceInfo::default(),
-                );
-                ns
-            },
-            ns_order: vec!["::".to_string()],
-            ns_dying: FxHashedSet::default(),
-            ns_deferred_delete: Vec::new(),
-            ns_deferred_inside: FxHashedSet::default(),
-            ns_force_inside_name: None,
-            ns_delete_busy: false,
-            ns_force_teardown: false,
-            ns_epochs: HashMap::default(),
-            ns_frame_epochs: HashMap::default(),
-            ns_resurrect_cmds: HashMap::default(),
-            ns_zombie_children: Vec::new(),
-            ns_unknown: HashMap::default(),
-            ns_command_path: HashMap::default(),
-            ns_eval_keep: Vec::new(),
-            ns_eval_keep_rebuild: Vec::new(),
-            ns_level0: Vec::new(),
-            ns_stack: Vec::new(),
-            ns_frame_ids: Vec::new(),
-            ns_call_text: Vec::new(),
-        }
-    }
 }

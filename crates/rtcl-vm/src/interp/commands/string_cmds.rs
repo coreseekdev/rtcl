@@ -1,7 +1,10 @@
 //! String commands: string subcommands.
 
 use crate::error::{Error, Result};
-use crate::interp::commands::list::{bad_index, parse_tcl_index, parse_tcl_index_end};
+use crate::interp::commands::list::{
+    bad_index, code_err, data_words, generic_err, idx_or_bad, lookup_prefix, must_be,
+    parse_tcl_index, parse_tcl_index_end, set_error_code, tcl_err,
+};
 use crate::interp::error_code as ec;
 use crate::interp::unicode;
 use crate::interp::{glob_match, Interp};
@@ -10,34 +13,8 @@ use crate::value::{char_len_of, count_continuations, Value, INLINE_STR_MAX};
 /// tclsh's `string` ensemble in canonical order (used verbatim in the
 /// unknown-subcommand message). `byterange` is an rtcl extension and is
 /// matched exactly only, so it never shows up in that message.
-const STRING_SUBCMDS: &[&str] = &[
-    "cat",
-    "compare",
-    "equal",
-    "first",
-    "index",
-    "insert",
-    "is",
-    "last",
-    "length",
-    "map",
-    "match",
-    "range",
-    "repeat",
-    "replace",
-    "reverse",
-    "tolower",
-    "totitle",
-    "toupper",
-    "trim",
-    "trimleft",
-    "trimright",
-    "wordend",
-    "wordstart",
-];
-// 可分发但不入 oracle 的 "must be ..." 消息面（byterange 同）。9.1 已
-// 移除 bytelength（oracle 实测 byt/bytelength 一律 unknown subcommand）
-// ——rtcl 的 8.6 兼容面随之删除。
+static STRING_SUBCMDS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| data_words(include_str!("data/string_subcmds.txt")));
 const STRING_EXTRA_SUBCMDS: &[&str] = &["byterange"];
 
 /// `string trim/trimleft/trimright` 的默认字符集——tclCmdMZ.c
@@ -47,113 +24,94 @@ const STRING_EXTRA_SUBCMDS: &[&str] = &["byterange"];
 /// ETHIOPIC wordspace 已出表）。
 const DEFAULT_TRIM_SET: &str = "\t\n\u{0b}\u{0c}\r \u{0}\u{85}\u{a0}\u{1680}\u{180e}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{200b}\u{2028}\u{2029}\u{202f}\u{205f}\u{2060}\u{3000}\u{feff}";
 
-/// Resolve a (possibly abbreviated) `string` subcommand the way
-/// Tcl_GetIndexFromObj does: exact match wins, a unique prefix resolves,
-/// anything else is "unknown or ambiguous".
-fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
-    if let Some(exact) = STRING_EXTRA_SUBCMDS
-        .iter()
-        .chain(STRING_SUBCMDS.iter())
-        .find(|s| **s == raw)
-    {
-        return Ok(exact);
-    }
-    let mut hit = None;
-    for &cand in STRING_SUBCMDS {
-        if cand.starts_with(raw) {
-            if hit.is_some() {
-                hit = None;
-                break;
-            }
-            hit = Some(cand);
+/// tclsh's `string <sub>` wrong-args error.
+fn string_wa(sub: &str, expected: usize, actual: usize, usage: &str) -> Error {
+    Error::wrong_args_with_usage(format!("string {sub}"), expected, actual, usage)
+}
+
+/// Bad option error with the TCL LOOKUP INDEX option errorCode.
+fn bad_option_err(interp: &mut Interp, word: &str, must: &str) -> Error {
+    set_error_code(interp, &ec::lookup_index_option(word));
+    Error::Msg(format!("bad option \"{}\": must be {}", word, must))
+}
+
+fn each_arg(args: &[Value], idxs: &[usize], f: fn(&Value)) {
+    for &idx in idxs {
+        if let Some(v) = args.get(idx) {
+            f(v);
         }
     }
-    match hit {
-        Some(one) => Ok(one),
+}
+
+/// Parse a Tcl integer for `-length`/`string repeat` (bignum overflow
+/// reports ARITH IOVERFLOW, non-numbers TCL VALUE NUMBER).
+fn generic_int_count(interp: &mut Interp, v: &Value) -> Result<i64> {
+    use crate::types::bignum::{parse_int, IntRep};
+    match parse_int(v.as_str().trim()) {
+        Some(IntRep::I64(n)) => Ok(n),
+        Some(_) => {
+            set_error_code(
+                interp,
+                ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
+            );
+            Err(generic_err("integer value too large to represent"))
+        }
         None => {
-            let list = STRING_SUBCMDS
-                .join(", ")
-                .replacen(", wordstart", ", or wordstart", 1);
-            Err(Error::Msg(format!(
-                "unknown or ambiguous subcommand \"{}\": must be {}",
-                raw, list
+            set_error_code(interp, ec::TCL_VALUE_NUMBER);
+            Err(generic_err(format!(
+                "expected integer but got \"{}\"",
+                v.as_str()
             )))
         }
     }
 }
 
+/// Resolve a (possibly abbreviated) `string` subcommand the way
+/// Tcl_GetIndexFromObj does: exact match wins, a unique prefix resolves,
+/// anything else is "unknown or ambiguous".
+fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
+    if let Some(exact) = STRING_EXTRA_SUBCMDS.iter().find(|s| **s == raw) {
+        return Ok(exact);
+    }
+    let table = STRING_SUBCMDS.as_slice();
+    match lookup_prefix(table, raw) {
+        (Some(one), _) => Ok(one),
+        _ => Err(Error::Msg(format!(
+            "unknown or ambiguous subcommand \"{}\": {}",
+            raw,
+            must_be(table.iter().copied())
+        ))),
+    }
+}
+
 /// tclsh's `string is` class names, in the exact order used by its
 /// "must be ..." message (which is not alphabetical).
-const STRING_IS_CLASSES: &[&str] = &[
-    "alnum",
-    "alpha",
-    "ascii",
-    "control",
-    "boolean",
-    "dict",
-    "digit",
-    "double",
-    "entier",
-    "false",
-    "graph",
-    "integer",
-    "list",
-    "lower",
-    "print",
-    "punct",
-    "space",
-    "true",
-    "upper",
-    "wideinteger",
-    "wordchar",
-    "xdigit",
-];
+static STRING_IS_CLASSES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| data_words(include_str!("data/string_is_classes.txt")));
 /// char 级类别（逐字符判定的子集）——仅这些把主体转成 string 型
 ///（pin11 oracle 钉形：alpha/ascii/xdigit 主体 string 1；
 /// integer/double/boolean/entier/wideinteger/list/dict 走数值/结构
 /// 解析，主体保持原 rep）。
-const STRING_IS_CHAR_CLASSES: &[&str] = &[
-    "alnum", "alpha", "ascii", "control", "digit", "graph", "lower", "print", "punct", "space",
-    "upper", "wordchar", "xdigit",
-];
-
-fn string_is_class_list() -> String {
-    STRING_IS_CLASSES
-        .join(", ")
-        .replacen(", xdigit", ", or xdigit", 1)
-}
+static STRING_IS_CHAR_CLASSES: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| data_words(include_str!("data/string_is_char_classes.txt")));
 
 fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<&'static str> {
-    if let Some(exact) = STRING_IS_CLASSES.iter().find(|s| **s == raw) {
-        return Ok(exact);
-    }
-    let mut hit = None;
-    let mut ambiguous = false;
-    for &cand in STRING_IS_CLASSES {
-        if cand.starts_with(raw) {
-            if hit.is_some() {
-                ambiguous = true;
-                break;
-            }
-            hit = Some(cand);
+    let table = STRING_IS_CLASSES.as_slice();
+    match lookup_prefix(table, raw) {
+        (Some(one), _) => Ok(one),
+        (None, ambiguous) => {
+            set_error_code(
+                interp,
+                &ec::lookup_index_class(&crate::value::tcl_quote(raw)),
+            );
+            Err(Error::Msg(format!(
+                "{} class \"{}\": {}",
+                if ambiguous { "ambiguous" } else { "bad" },
+                raw,
+                must_be(table.iter().copied())
+            )))
         }
     }
-    if !ambiguous {
-        if let Some(one) = hit {
-            return Ok(one);
-        }
-    }
-    let kind = if hit.is_some() { "ambiguous" } else { "bad" };
-    super::list::set_error_code(
-        interp,
-        &ec::lookup_index_class(&crate::value::tcl_quote(raw)),
-    );
-    Err(Error::Msg(format!(
-        "{} class \"{}\": must be {}",
-        kind,
-        raw,
-        string_is_class_list()
-    )))
 }
 
 /// Evaluate `string is class` over a non-empty/empty string. Returns the
@@ -195,35 +153,37 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
         "upper" => char_class(unicode::is_lu),
         "wordchar" => char_class(unicode::is_word),
         "xdigit" => char_class(|c| c.is_ascii_hexdigit()),
-        "boolean" => match tcl_boolean_value(s) {
-            Some(_) => (true, None),
-            None => (false, Some(0)),
-        },
-        "false" => match tcl_boolean_value(s) {
-            Some(false) => (true, None),
-            _ => (false, Some(0)),
-        },
-        "true" => match tcl_boolean_value(s) {
-            Some(true) => (true, None),
-            _ => (false, Some(0)),
-        },
+        "boolean" | "false" | "true" => {
+            let b = tcl_boolean_value(s);
+            let ok = match class {
+                "boolean" => b.is_some(),
+                "true" => b == Some(true),
+                _ => b == Some(false),
+            };
+            if ok {
+                (true, None)
+            } else {
+                (false, Some(0))
+            }
+        }
         // 9.1 重钉（digits91 批，oracle 实测）：`string is integer`
         // 接受任意宽度整数（bignum 含——Tcl 9 的 integer 类不再是 8.6
         // 的 32 位口径）；`wideinteger` 是带符号 64 位界
         //（-2^63..2^63-1，-9223372036854775808 合法）；`entier` 无界。
-        "integer" => match scan_tcl_integer(s) {
+        "integer" | "entier" => match scan_tcl_integer(s) {
             Ok(_) => (true, None),
             Err(pos) => (false, Some(pos)),
         },
-        "wideinteger" => match scan_tcl_integer(s) {
-            Ok((_, neg, mag)) if signed_i64_fits(neg, mag) => (true, None),
-            Ok(_) => (false, Some(usize::MAX)),
-            Err(pos) => (false, Some(pos)),
-        },
-        "entier" => match scan_tcl_integer(s) {
-            Ok(_) => (true, None),
-            Err(pos) => (false, Some(pos)),
-        },
+        "wideinteger" => scan_tcl_integer(s).map_or_else(
+            |pos| (false, Some(pos)),
+            |(_, neg, mag)| {
+                if signed_i64_fits(neg, mag) {
+                    (true, None)
+                } else {
+                    (false, Some(usize::MAX))
+                }
+            },
+        ),
         "double" => match scan_tcl_double(s) {
             Ok(()) => (true, None),
             Err(pos) => (false, Some(pos)),
@@ -259,11 +219,7 @@ fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
 /// Signed i64 fit: -2^63 through 2^63-1 (`-9223372036854775808` is
 /// legal, `9223372036854775808` is not — oracle pins).
 fn signed_i64_fits(neg: bool, mag: u128) -> bool {
-    if neg {
-        mag <= (i64::MAX as u128) + 1
-    } else {
-        mag <= i64::MAX as u128
-    }
+    mag <= (i64::MAX as u128) + u128::from(neg)
 }
 
 /// Scan Tcl integer syntax (9.1 grammar — decimal leading zeros, `0d`
@@ -293,10 +249,7 @@ fn scan_tcl_integer(s: &str) -> std::result::Result<(bool, bool, u128), usize> {
     }
     let mut mag: u128 = 0;
     let mut overflow = false;
-    for &c in digits.as_bytes() {
-        if c == b'_' {
-            continue;
-        }
+    for c in digits.bytes().filter(|&c| c != b'_') {
         let d = crate::types::bignum::digit_value(c) as u128;
         match mag
             .checked_mul(radix as u128)
@@ -306,11 +259,7 @@ fn scan_tcl_integer(s: &str) -> std::result::Result<(bool, bool, u128), usize> {
             None => overflow = true,
         }
     }
-    if overflow {
-        // Saturated: callers treat this as out of range (-1 failindex).
-        return Ok((true, scan.neg, u128::MAX));
-    }
-    Ok((true, scan.neg, mag))
+    Ok((true, scan.neg, if overflow { u128::MAX } else { mag }))
 }
 
 /// Scan Tcl double syntax (9.1 grammar): Inf/NaN, any Tcl integer form,
@@ -446,8 +395,8 @@ fn string_map_nocase(input: &str, sources: &[&str], targets: &[&str]) -> String 
 }
 
 /// parse trailing words as options, so they have no maximum here.
-fn string_subcmd_usage(sub: &str) -> Option<(usize, Option<usize>, &'static str)> {
-    Some(match sub {
+fn string_subcmd_usage(sub: &str) -> (usize, Option<usize>, &'static str) {
+    match sub {
         "cat" => (2, None, "?string ...?"),
         "length" | "reverse" => (3, Some(3), "string"),
         "compare" | "equal" => (4, None, "?-nocase? ?-length int? string1 string2"),
@@ -469,8 +418,8 @@ fn string_subcmd_usage(sub: &str) -> Option<(usize, Option<usize>, &'static str)
         "trim" | "trimleft" | "trimright" => (3, Some(4), "string ?chars?"),
         "wordend" | "wordstart" => (4, Some(4), "string index"),
         "byterange" => (5, Some(5), "string first last"),
-        _ => return None,
-    })
+        _ => unreachable!("resolved string subcommand"),
+    }
 }
 
 pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -482,21 +431,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             "subcommand ?arg ...?",
         ));
     }
-
     let subcmd = resolve_string_subcmd(args[1].as_str())?;
-    if let Some((min, max, usage)) = string_subcmd_usage(subcmd) {
-        if args.len() < min || max.is_some_and(|m| args.len() > m) {
-            // D1 argv 契约（2026-12-06）：头 = 平面形「string <sub>」；
-            // split 形（::tcl::string::<sub>）的头由 ns_split 转发器的
-            // EnsRewrite 统一还原为调用名（原 ends_with 判别式退役——
-            // 集中化后字面位点同步生效，见本文件各字面头位点）。
-            return Err(Error::wrong_args_with_usage(
-                format!("string {}", subcmd),
-                min,
-                args.len(),
-                usage,
-            ));
-        }
+    let (min, max, usage) = string_subcmd_usage(subcmd);
+    if args.len() < min || max.is_some_and(|m| args.len() > m) {
+        return Err(string_wa(subcmd, min, args.len(), usage));
     }
     // Execution traces on a member (`trace add execution
     // ::tcl::string::equal …`) require the member to be a real dispatch:
@@ -506,13 +444,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // the traced dispatch.
     let invoked_leaf = args[0].as_str().rsplit("::").next().unwrap_or("");
     if invoked_leaf == "string" && !interp.trace.exec_traces.is_empty() {
-        let member = format!("::tcl::string::{}", subcmd);
-        let member_bare = member.trim_start_matches("::");
-        let traced_member = interp.trace.exec_traces.contains_key(&member)
-            || interp.trace.exec_traces.contains_key(member_bare);
-        if traced_member {
-            let mut call: Vec<Value> = Vec::with_capacity(args.len() - 1);
-            call.push(Value::from_str(&member));
+        let member = format!("::tcl::string::{subcmd}");
+        let traces = &interp.trace.exec_traces;
+        if traces.contains_key(&member) || traces.contains_key(member.trim_start_matches("::")) {
+            let mut call = vec![Value::from_str(&member)];
             call.extend(args[2..].iter().cloned());
             return interp.dispatch_values(&call);
         }
@@ -534,39 +469,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // - 字节级子命令把无字节表示的主体落地（oracle TclGetString 族）。
     match subcmd {
         "index" | "length" | "range" | "wordend" | "wordstart" | "reverse" => {
-            if let Some(v) = args.get(2) {
-                v.set_string_from_any();
-            }
+            each_arg(args, &[2], Value::set_string_from_any);
         }
-        // first/last：针与主体都转型（firstNeedle/firstHay oracle 钉形），
-        // 但都不落地（firstNeedleNoRep/firstHayNoRep = string 0）。
-        "first" | "last" => {
-            if let Some(v) = args.get(2) {
-                v.set_string_from_any();
-            }
-            if let Some(v) = args.get(3) {
-                v.set_string_from_any();
-            }
-        }
-        "compare" | "equal" => {
-            // 纯 bytearray × 纯 bytearray：字节比较快径——两侧都不落地
-            // （oracle 2026-12-15 钉形 cmp-same/eq-same = no string
-            // representation）。混合形（任一侧非纯 bytearray）走串比较
-            // ——两侧落地（cmp-mixed = string representation）。
-            let both_bytes = args.len() > 3 && args[2].has_bytes_rep() && args[3].has_bytes_rep();
-            if !both_bytes {
-                if let Some(v) = args.get(2) {
-                    v.materialize_str_rep();
-                }
-                if let Some(v) = args.get(3) {
-                    v.materialize_str_rep();
-                }
-            }
+        "first" | "last" => each_arg(args, &[2, 3], Value::set_string_from_any),
+        "compare" | "equal"
+            if !(args.len() > 3 && args[2].has_bytes_rep() && args[3].has_bytes_rep()) =>
+        {
+            each_arg(args, &[2, 3], Value::materialize_str_rep);
         }
         "trim" | "trimleft" | "trimright" | "toupper" | "tolower" | "totitle" | "split" => {
-            if let Some(v) = args.get(2) {
-                v.materialize_str_rep();
-            }
+            each_arg(args, &[2], Value::materialize_str_rep);
         }
         _ => {}
     }
@@ -578,56 +490,25 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "tolower" => string_case_range(interp, str_val, args, CaseMode::Lower),
         "toupper" => string_case_range(interp, str_val, args, CaseMode::Upper),
         "totitle" => string_case_range(interp, str_val, args, CaseMode::Title),
-        "trim" => {
+        "trim" | "trimleft" | "trimright" => {
             let chars = if args.len() > 3 {
                 args[3].as_str()
             } else {
                 DEFAULT_TRIM_SET
             };
-            Ok(substring_view_or_copy(
-                &args[2],
-                str_val,
-                str_val.trim_matches(|c| chars.contains(c)),
-            ))
-        }
-        "trimleft" => {
-            let chars = if args.len() > 3 {
-                args[3].as_str()
-            } else {
-                DEFAULT_TRIM_SET
+            let pred = |c: char| chars.contains(c);
+            let part = match subcmd {
+                "trim" => str_val.trim_matches(pred),
+                "trimleft" => str_val.trim_start_matches(pred),
+                _ => str_val.trim_end_matches(pred),
             };
-            Ok(substring_view_or_copy(
-                &args[2],
-                str_val,
-                str_val.trim_start_matches(|c| chars.contains(c)),
-            ))
-        }
-        "trimright" => {
-            let chars = if args.len() > 3 {
-                args[3].as_str()
-            } else {
-                DEFAULT_TRIM_SET
-            };
-            Ok(substring_view_or_copy(
-                &args[2],
-                str_val,
-                str_val.trim_end_matches(|c| chars.contains(c)),
-            ))
+            Ok(substring_view_or_copy(&args[2], str_val, part))
         }
         "range" => {
-            if args.len() != 5 {
-                return Err(Error::wrong_args("string range", 5, args.len()));
-            }
             // D4：字符长度缓存（命中 O(1)）；两端的字节偏移从近的一端数。
             let len = args[2].char_len();
-            let start_raw = match parse_tcl_index(args[3].as_str(), len) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[3].as_str())),
-            };
-            let end_raw = match parse_tcl_index(args[4].as_str(), len) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[4].as_str())),
-            };
+            let start_raw = idx_or_bad!(interp, args[3].as_str(), len);
+            let end_raw = idx_or_bad!(interp, args[4].as_str(), len);
             // Tcl clamps: start < 0 → 0; end >= len → len-1; empty when
             // the range is backwards or starts past the end.
             let start = start_raw.max(0);
@@ -655,9 +536,6 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "index" => {
-            if args.len() != 4 {
-                return Err(Error::wrong_args("string index", 4, args.len()));
-            }
             // D4：字符长度缓存后 total 命中 O(1)——end 口径的解析与
             // 非 ASCII 定位（char_byte_offset 从近的一端走）都拿它当
             // 全长基准；ASCII 仍一步到位。
@@ -713,15 +591,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 空串（免物化判定）时另一侧不落地——eq 判定只依赖空性
             // （-nocase 对空串无影响）。-length 0 把两侧都截成空串
             // （恒相等）——不走快径，交给通用截断路径。
-            if length != Some(0) {
-                if let (Some(le), Some(re)) = (
-                    v1.str_empty_nonmaterializing(),
-                    v2.str_empty_nonmaterializing(),
-                ) {
-                    if le || re {
-                        return Ok(Value::from_bool(le == re));
-                    }
-                }
+            if let Some(ord) = empty_cmp_ord(v1, v2, length) {
+                return Ok(Value::from_bool(ord == std::cmp::Ordering::Equal));
             }
             let s1 = v1.as_str();
             let s2 = v2.as_str();
@@ -744,19 +615,12 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 字典序全局最小——比较结果由两侧空性决定，另一侧不落地。
             // -length 0 把两侧都截成空串（恒等）——不走快径，交通用
             // 截断路径（equal 同律守卫）。
-            if length != Some(0) {
-                if let (Some(le), Some(re)) = (
-                    v1.str_empty_nonmaterializing(),
-                    v2.str_empty_nonmaterializing(),
-                ) {
-                    if le || re {
-                        return Ok(Value::from_int(match (le, re) {
-                            (true, true) => 0,
-                            (true, false) => -1,
-                            _ => 1,
-                        }));
-                    }
-                }
+            if let Some(ord) = empty_cmp_ord(v1, v2, length) {
+                return Ok(Value::from_int(match ord {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }));
             }
             let s1 = v1.as_str();
             let s2 = v2.as_str();
@@ -782,8 +646,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （`string match -* $opt` 合法，ui.tcl 依赖）。
             let npos = args.len().saturating_sub(2);
             if !(2..=3).contains(&npos) {
-                return Err(Error::wrong_args_with_usage(
-                    "string match",
+                return Err(string_wa(
+                    "match",
                     4,
                     args.len(),
                     "?-nocase? pattern string",
@@ -796,46 +660,29 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     // tclsh：Tcl_GetIndexFromObj 系前缀匹配失败 →
                     // TCL LOOKUP INDEX option <word>。
-                    super::list::set_error_code(interp, &ec::lookup_index_option(&word));
-                    return Err(Error::Msg(format!(
-                        "bad option \"{}\": must be -nocase",
-                        word
-                    )));
+                    return Err(bad_option_err(interp, word, "-nocase"));
                 }
             } else {
                 (false, 2)
             };
             let pattern = args[i].as_str();
             let text = args[i + 1].as_str();
-            // D-22②：-nocase 逐字符简单折叠（原整串 to_lowercase——
-            // İ 两字符展开与 tclsh 的单字符折叠相悖）。
-            let fold = |s: &str| -> String {
-                // 简单折叠：单字符（tclsh 的 İ→i；Rust 全折叠会出
-                // i̇ 两字符——串 match 的逐字语义不兼容）。
-                s.chars()
-                    .map(|c| c.to_lowercase().next().unwrap_or(c))
-                    .collect()
-            };
+            // D-22②：-nocase 逐字符简单折叠（to_lower_simple）。
             if nocase {
+                let fold = |s: &str| s.chars().map(to_lower_simple).collect::<String>();
                 Ok(Value::from_bool(glob_match(&fold(pattern), &fold(text))))
             } else {
                 Ok(Value::from_bool(glob_match(pattern, text)))
             }
         }
         "first" => {
-            if args.len() < 4 {
-                return Err(Error::wrong_args("string first", 4, args.len()));
-            }
             // string first needleString haystackString ?startIndex?
             let needle = args[2].as_str();
             let haystack = args[3].as_str();
             // D4：缓存命中 O(1)（未命中 SWAR 重算一次落箱）。
             let len = args[3].char_len();
             let start = if args.len() > 4 {
-                match parse_tcl_index(args[4].as_str(), len) {
-                    Some(v) => v.max(0) as usize,
-                    None => return Err(bad_index(interp, args[4].as_str())),
-                }
+                idx_or_bad!(interp, args[4].as_str(), len).max(0) as usize
             } else {
                 0
             };
@@ -858,9 +705,6 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_int(pos.map_or(-1, |i| i as i64)))
         }
         "last" => {
-            if args.len() < 4 {
-                return Err(Error::wrong_args("string last", 4, args.len()));
-            }
             // string last needleString haystackString ?lastIndex?
             let needle = args[2].as_str();
             let haystack = args[3].as_str();
@@ -873,18 +717,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let total = args[3].char_len();
             let upto = if args.len() > 4 {
                 let ascii = haystack.is_ascii();
-                match parse_tcl_index(args[4].as_str(), total) {
-                    // Negative index: no character is at or before it.
-                    Some(i) if i < 0 => return Ok(Value::from_int(-1)),
-                    Some(i) => {
-                        let last = (i as usize).min(total.saturating_sub(1));
-                        if ascii {
-                            (last + 1).min(total)
-                        } else {
-                            char_byte_offset(haystack, last + 1, total)
-                        }
-                    }
-                    None => return Err(bad_index(interp, args[4].as_str())),
+                let i = idx_or_bad!(interp, args[4].as_str(), total);
+                // Negative index: no character is at or before it.
+                if i < 0 {
+                    return Ok(Value::from_int(-1));
+                }
+                let last = (i as usize).min(total.saturating_sub(1));
+                if ascii {
+                    (last + 1).min(total)
+                } else {
+                    char_byte_offset(haystack, last + 1, total)
                 }
             } else {
                 // No index: the whole string (a byte offset).
@@ -898,32 +740,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::from_int(pos.map_or(-1, |i| i as i64)))
         }
         "map" => {
-            if args.len() < 4 || args.len() > 5 {
-                return Err(Error::wrong_args_with_usage(
-                    // D1 argv 契约（2026-12-06）：头 = 平面形；split 形
-                    // 的头由 ns_split 转发器的 EnsRewrite 统一还原为调
-                    // 用名（原 ends_with 判别式退役）。
-                    "string map",
-                    4,
-                    args.len(),
-                    crate::interp::usage::U_NOCASE_MAPPING_STRING,
-                ));
-            }
             let (nocase, idx) = if args.len() == 5 {
                 // Tcl_GetIndexFromObj prefix form (`-no`... spells -nocase).
                 let opt = args[2].as_str();
                 if !(opt.len() > 1 && "-nocase".starts_with(opt)) {
-                    super::list::set_error_code(
-                        interp,
-                        &format!(
-                            "TCL LOOKUP INDEX option {}",
-                            crate::value::tcl_quote(args[2].as_str())
-                        ),
-                    );
-                    return Err(Error::Msg(format!(
-                        "bad option \"{}\": must be -nocase",
-                        args[2].as_str()
-                    )));
+                    return Err(bad_option_err(interp, args[2].as_str(), "-nocase"));
                 }
                 (true, 3)
             } else {
@@ -937,15 +758,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // elements.
             let mapping = super::list::strict_list(interp, &args[idx])?;
             if mapping.len() % 2 != 0 {
-                super::list::set_error_code(interp, ec::TCL_OPERATION_MAP_UNBALANCED);
-                return Err(Error::Msg("char map list unbalanced".to_string()));
+                set_error_code(interp, ec::TCL_OPERATION_MAP_UNBALANCED);
+                return Err(tcl_err("char map list unbalanced"));
             }
-            let sources: Vec<&str> = (0..mapping.len() / 2)
-                .map(|k| mapping[2 * k].as_str())
-                .collect();
-            let targets: Vec<&str> = (0..mapping.len() / 2)
-                .map(|k| mapping[2 * k + 1].as_str())
-                .collect();
+            let sources: Vec<&str> = mapping.chunks_exact(2).map(|c| c[0].as_str()).collect();
+            let targets: Vec<&str> = mapping.chunks_exact(2).map(|c| c[1].as_str()).collect();
             // 空映射表 = 主体原值（oracle mapEmpty 钉形：共享主体，报告
             // 主体自身状态——纯字面量 → pure 1）。
             if sources.is_empty() {
@@ -962,40 +779,13 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             Ok(Value::new_string_no_rep(&result))
         }
         "repeat" => {
-            if args.len() != 4 {
-                return Err(Error::wrong_args("string repeat", 4, args.len()));
-            }
             // 9.1 的 count 是 Tcl_Size（64 位）：有效整数超 i64（bignum）
             // 报 `integer value too large to represent` + ARITH IOVERFLOW，
             // 不是数字报 `expected integer but got "…"` + TCL VALUE
             // NUMBER（`string repeat ab 1+2` 仍是后者，实测钉形）——都在
             // 分配之前。
-            let count = match crate::types::bignum::parse_int(args[3].as_str().trim()) {
-                Some(crate::types::bignum::IntRep::I64(n)) => n,
-                Some(_) => {
-                    super::list::set_error_code(
-                        interp,
-                        ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
-                    );
-                    return Err(Error::runtime(
-                        "integer value too large to represent".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                None => {
-                    super::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
-                    return Err(Error::runtime(
-                        format!("expected integer but got \"{}\"", args[3].as_str()),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-            };
-            if count < 0 {
-                return Ok(Value::empty());
-            }
-            // 空串的任意次重复是空串（TclStringRepeat 的 length == 0
-            // 早退；也免去 4G 次空 push 的空转）。
-            if str_val.is_empty() {
+            let count = generic_int_count(interp, &args[3])?;
+            if count < 0 || str_val.is_empty() {
                 return Ok(Value::empty());
             }
             // tclsh 9.1（TclStringRepeat）：count 超过 `TCL_SIZE_MAX-1`
@@ -1004,32 +794,24 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // `string size overflow: unable to alloc N bytes` + TCL
             // MEMORY。rtcl 急切物化，2 GiB 的预算之下按后者的形状拒绝
             // （预算内的分配仍可失败——fallible reserve，绝不中止进程）。
-            let total = match (count as u128).checked_mul(str_val.len() as u128) {
-                Some(t) if t > (i64::MAX - 1) as u128 => {
-                    super::list::set_error_code(interp, ec::TCL_MEMORY);
-                    return Err(Error::runtime(
-                        format!("max size for a Tcl value ({} bytes) exceeded", i64::MAX),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                Some(t) => t,
-                None => {
-                    super::list::set_error_code(interp, ec::TCL_MEMORY);
-                    return Err(Error::runtime(
-                        format!("max size for a Tcl value ({} bytes) exceeded", i64::MAX),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-            };
+            let total = (count as u128).checked_mul(str_val.len() as u128);
+            if total.is_none_or(|t| t > (i64::MAX - 1) as u128) {
+                return Err(code_err(
+                    interp,
+                    ec::TCL_MEMORY,
+                    format!("max size for a Tcl value ({} bytes) exceeded", i64::MAX),
+                ));
+            }
+            let total = total.unwrap_or(0);
             // S21 wasm32 兼容：预算比较留在 u128 域（usize=u32 时
             // `t as usize` 先窄化会把 2^32 截成 0、守卫被绕过，随后逐
             // push 撑爆线性内存 → 不可捕获 trap）。预算内再窄化（≤
             // i32::MAX 两个目标都放得下）。
             if total > super::list::MAX_VALUE_BYTES as u128 {
-                super::list::set_error_code(interp, ec::TCL_MEMORY);
-                return Err(Error::runtime(
+                return Err(code_err(
+                    interp,
+                    ec::TCL_MEMORY,
                     format!("string size overflow: unable to alloc {total} bytes"),
-                    crate::error::ErrorCode::Generic,
                 ));
             }
             let total = total as usize;
@@ -1046,27 +828,14 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &str_val.chars().rev().collect::<String>(),
         )),
         "replace" => {
-            if args.len() < 5 {
-                return Err(crate::interp::usage::wrong_args(
-                    "string replace",
-                    5,
-                    args.len(),
-                ));
-            }
             // 主体转 string 型（pin7 replSubj 钉形）。结果的无字节态取
             // 决于源的 obj->bytes 位（lacks_str_rep 与本位独立，先后无涉）。
             // list/dict 等非串内部表示整对象 shimmer 为 string。
             args[2].set_string_from_any();
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len() as i64;
-            let first_raw = match parse_tcl_index(args[3].as_str(), chars.len()) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[3].as_str())),
-            };
-            let last_raw = match parse_tcl_index(args[4].as_str(), chars.len()) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[4].as_str())),
-            };
+            let first_raw = idx_or_bad!(interp, args[3].as_str(), chars.len());
+            let last_raw = idx_or_bad!(interp, args[4].as_str(), chars.len());
             // tclCmdMZ.c StringRplcCmd: the empty-substring screen uses
             // the raw indices; an empty ORIGINAL string is the documented
             // exception (`first <= end < 0 <= last`) and still replaces.
@@ -1078,7 +847,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let first = first_raw.max(0).min(len) as usize;
             let tail = (last_raw.min(end) + 1).max(0).min(len) as usize;
-            let new_str = if args.len() > 5 { args[5].as_str() } else { "" };
+            let new_str = args.get(5).map_or("", Value::as_str);
             let mut result: String = chars[..first].iter().collect();
             result.push_str(new_str);
             result.extend(&chars[tail..]);
@@ -1111,26 +880,18 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         strict = true;
                         i += 1;
                     } else if word.len() > 1 && "-failindex".starts_with(word) {
-                        i += 1;
-                        if i + 1 >= n {
-                            return Err(Error::wrong_args_with_usage(
-                                format!("string is {}", class),
+                        if i + 2 >= n {
+                            return Err(string_wa(
+                                &format!("is {}", class),
                                 5,
                                 n,
                                 "?-strict? ?-failindex var? str",
                             ));
                         }
-                        failvar = Some(args[i].as_str().to_string());
-                        i += 1;
+                        failvar = Some(args[i + 1].as_str().to_string());
+                        i += 2;
                     } else {
-                        super::list::set_error_code(
-                            interp,
-                            &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(word)),
-                        );
-                        return Err(Error::Msg(format!(
-                            "bad option \"{}\": must be -strict or -failindex",
-                            word
-                        )));
+                        return Err(bad_option_err(interp, word, "-strict or -failindex"));
                     }
                 }
             }
@@ -1160,10 +921,8 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // （1 引用起算，所有权移交 from_host_str）。单参数宿主形退化为
             // 共享原值的克隆（Value 引用计数，不转手池引用）。其余形态走
             // 既有物化路径。
-            if args.len() == 3 {
-                if args[2].host_str_handle().is_some() {
-                    return Ok(args[2].clone());
-                }
+            if args.len() == 3 && args[2].host_str_handle().is_some() {
+                return Ok(args[2].clone());
             } else if args.len() > 3 {
                 let handles: Option<Vec<u32>> =
                     args[2..].iter().map(Value::host_str_handle).collect();
@@ -1197,26 +956,20 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // non-empty object itself is returned (preserving its internal
             // representation; string-29.5..29.9/29.11..29.15).  Empty string
             // arguments are skipped for this check.
-            let mut non_empty: Option<&Value> = None;
-            let mut count_non_empty = 0usize;
-            for arg in &args[2..] {
-                // Avoid materializing a list/bytearray operand's string rep
-                // just to test emptiness (string-29.5..9 expect the returned
-                // sole non-empty object to keep "no string representation").
-                let empty = if let Some(list) = arg.as_list_ref() {
-                    list.is_empty()
+            // Avoid materializing a list/bytearray operand's string rep
+            // just to test emptiness (string-29.5..9 expect the returned
+            // sole non-empty object to keep "no string representation").
+            let mut non_empty = args[2..].iter().filter(|arg| {
+                if let Some(list) = arg.as_list_ref() {
+                    !list.is_empty()
                 } else if let Some(b) = arg.bytes_rep() {
-                    b.is_empty()
+                    !b.is_empty()
                 } else {
-                    arg.as_str().is_empty()
-                };
-                if !empty {
-                    count_non_empty += 1;
-                    non_empty = Some(arg);
+                    !arg.as_str().is_empty()
                 }
-            }
-            if count_non_empty <= 1 {
-                if let Some(only) = non_empty {
+            });
+            if let Some(only) = non_empty.next() {
+                if non_empty.next().is_none() {
                     return Ok(only.clone());
                 }
             }
@@ -1234,24 +987,10 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             })
         }
         "byterange" => {
-            if args.len() != 5 {
-                return Err(Error::wrong_args_with_usage(
-                    "string byterange",
-                    5,
-                    args.len(),
-                    "string first last",
-                ));
-            }
             let bytes = str_val.as_bytes();
             let len = bytes.len() as i64;
-            let first_raw = match parse_tcl_index(args[3].as_str(), bytes.len()) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[3].as_str())),
-            };
-            let last_raw = match parse_tcl_index(args[4].as_str(), bytes.len()) {
-                Some(v) => v,
-                None => return Err(bad_index(interp, args[4].as_str())),
-            };
+            let first_raw = idx_or_bad!(interp, args[3].as_str(), bytes.len());
+            let last_raw = idx_or_bad!(interp, args[4].as_str(), bytes.len());
             let first = first_raw.max(0);
             let last = last_raw.min(len - 1);
             if first <= last && first < len {
@@ -1263,28 +1002,16 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "wordstart" => {
-            if args.len() != 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "string wordstart",
-                    4,
-                    args.len(),
-                    "string index",
-                ));
-            }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len();
             // tclCmdMZ.c StringStartCmd: index >= length clamps to the
             // last char; a NON-word char at the index is returned as-is
             // (the backward scan starts only from a word char).
-            let idx = match parse_tcl_index(args[3].as_str(), len) {
-                Some(v) => {
-                    if len == 0 {
-                        0
-                    } else {
-                        v.max(0).min(len as i64 - 1) as usize
-                    }
-                }
-                None => return Err(bad_index(interp, args[3].as_str())),
+            let raw = idx_or_bad!(interp, args[3].as_str(), len);
+            let idx = if len == 0 {
+                0
+            } else {
+                raw.max(0).min(len as i64 - 1) as usize
             };
             if idx > 0 && !is_word_char(chars[idx]) {
                 return Ok(Value::from_int(idx as i64));
@@ -1318,10 +1045,9 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let len = chars.len() as i64;
             // StringInsertCmd resolves the index with endValue = length
             // (`insert 0123 end-2 _` = 01_23, not end-1's 0_123).
-            let idx = match parse_tcl_index_end(args[3].as_str(), len) {
-                Some(v) => v.clamp(0, len),
-                None => return Err(bad_index(interp, args[3].as_str())),
-            };
+            let idx = parse_tcl_index_end(args[3].as_str(), len)
+                .ok_or_else(|| bad_index(interp, args[3].as_str()))?
+                .clamp(0, len);
             let at = idx as usize;
             let ins_val = &args[4];
             if at == 0 {
@@ -1351,22 +1077,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
         "wordend" => {
-            if args.len() != 4 {
-                return Err(Error::wrong_args_with_usage(
-                    "string wordend",
-                    4,
-                    args.len(),
-                    "string index",
-                ));
-            }
             let chars: Vec<char> = str_val.chars().collect();
             let len = chars.len();
             // tclCmdMZ.c StringEndCmd: an index at/past the end is the
             // string length; a non-word char at the index advances one.
-            let idx = match parse_tcl_index(args[3].as_str(), len) {
-                Some(v) => v.max(0),
-                None => return Err(bad_index(interp, args[3].as_str())),
-            };
+            let idx = idx_or_bad!(interp, args[3].as_str(), len).max(0);
             if idx >= len as i64 {
                 return Ok(Value::from_int(len as i64));
             }
@@ -1379,10 +1094,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_int(end as i64))
         }
-        _ => Err(Error::runtime(
-            format!("unknown string subcommand: {}", subcmd),
-            crate::error::ErrorCode::InvalidOp,
-        )),
+        _ => unreachable!("resolved string subcommand"),
     }
 }
 
@@ -1390,6 +1102,24 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// tclsh's C loop: with exactly two words left after the subcommand no
 /// option parsing happens at all (`string compare -nocase a` compares the
 /// literal strings), and with more words every word before the final two
+/// Empty-operand fast path for `string equal/compare` (expr-52.1):
+/// returns None when the generic path must run.
+fn empty_cmp_ord(v1: &Value, v2: &Value, length: Option<usize>) -> Option<std::cmp::Ordering> {
+    if length == Some(0) {
+        return None;
+    }
+    let le = v1.str_empty_nonmaterializing()?;
+    let re = v2.str_empty_nonmaterializing()?;
+    if !le && !re {
+        return None;
+    }
+    Some(match (le, re) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Less,
+        _ => std::cmp::Ordering::Greater,
+    })
+}
+
 #[cold]
 #[inline(never)]
 fn unicode_eq_nocase(a: &str, b: &str) -> bool {
@@ -1405,12 +1135,12 @@ fn parse_compare_args<'a>(
     name: &str,
 ) -> Result<(bool, Option<usize>, &'a Value, &'a Value)> {
     let n = args.len();
-    // tclCmdMZ.c StringCmpCmd/StringEqualCmd: `objc < 3 || objc > 6` is
-    // the wrong-#-args form, checked BEFORE any option parsing (a 7th
-    // word is never read as an option).
-    if n < 4 || n > 7 {
-        return Err(Error::wrong_args_with_usage(
-            format!("string {}", name),
+    // tclCmdMZ.c StringCmpCmd/StringEqualCmd: too many words is the
+    // wrong-#-args form, checked BEFORE any option parsing (a 7th word is
+    // never read as an option; fewer than four were rejected by the caller).
+    if n > 7 {
+        return Err(string_wa(
+            name,
             4,
             n,
             "?-nocase? ?-length int? string1 string2",
@@ -1430,8 +1160,8 @@ fn parse_compare_args<'a>(
             i += 1;
             // The value must still leave two positional strings.
             if i >= n - 2 {
-                return Err(Error::wrong_args_with_usage(
-                    format!("string {}", name),
+                return Err(string_wa(
+                    name,
                     4,
                     n,
                     "?-nocase? ?-length int? string1 string2",
@@ -1439,38 +1169,12 @@ fn parse_compare_args<'a>(
             }
             // TclGetWideIntFromObj: a parsed bignum outside i64 is the
             // ARITH IOVERFLOW face, not "expected integer".
-            let v = match crate::types::bignum::parse_int(args[i].as_str().trim()) {
-                Some(crate::types::bignum::IntRep::I64(v)) => v,
-                Some(_) => {
-                    crate::interp::commands::list::set_error_code(
-                        interp,
-                        ec::ARITH_IOVERFLOW_INTEGER_VALUE_TOO_LARGE_TO_REPRESENT,
-                    );
-                    return Err(Error::runtime(
-                        "integer value too large to represent".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                None => {
-                    crate::interp::commands::list::set_error_code(interp, ec::TCL_VALUE_NUMBER);
-                    return Err(Error::runtime(
-                        format!("expected integer but got \"{}\"", args[i].as_str()),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-            };
+            let v = generic_int_count(interp, &args[i])?;
             // Negative lengths mean "compare the whole string".
             length = if v < 0 { None } else { Some(v as usize) };
             i += 1;
         } else {
-            crate::interp::commands::list::set_error_code(
-                interp,
-                &format!("TCL LOOKUP INDEX option {}", crate::value::tcl_quote(word)),
-            );
-            return Err(Error::runtime(
-                format!("bad option \"{}\": must be -nocase or -length", word),
-                crate::error::ErrorCode::InvalidOp,
-            ));
+            return Err(bad_option_err(interp, word, "-nocase or -length"));
         }
     }
     // 串引用**不物化**（equal/compare 臂的空操作数快径先于 as_str——
@@ -1648,12 +1352,6 @@ fn char_byte_offset(s: &str, ci: usize, total: usize) -> usize {
     }
 }
 
-/// `s` from character `start` up to (not including) character `end`.
-#[allow(dead_code)]
-fn char_slice(s: &str, start: usize, end: usize, total: usize) -> &str {
-    &s[char_byte_offset(s, start, total)..char_byte_offset(s, end, total)]
-}
-
 /// trim 族结果的视图形（P3 表示层共享）：裁剪结果 = 源串连续子切片 →
 /// 子串视图（父堆串可共享时零拷贝；内联父/append 过的缓冲回落拷贝）。
 /// trim 族不置 string-type 位（REP_FLAG_STRING_TYPE 注的既有裁决——
@@ -1744,48 +1442,25 @@ fn string_case_range(
         CaseMode::Title => "totitle",
     };
     if args.len() > 5 {
-        return Err(Error::wrong_args_with_usage(
-            format!("string {}", name),
-            1,
-            args.len(),
-            "string ?first? ?last?",
-        ));
+        return Err(string_wa(name, 1, args.len(), "string ?first? ?last?"));
     }
     if args.len() == 3 {
         let out = match mode {
             CaseMode::Lower => s.to_lowercase(),
             CaseMode::Upper => s.to_uppercase(),
-            CaseMode::Title => {
-                let mut chars = s.chars();
-                match chars.next() {
-                    Some(first) => {
-                        let mut out = String::new();
-                        out.push(to_titlecase(first));
-                        for c in chars {
-                            if ('\u{1C90}'..='\u{1CBF}').contains(&c) {
-                                out.push(c);
-                            } else {
-                                out.push(to_lower_simple(c));
-                            }
-                        }
-                        out
-                    }
-                    None => String::new(),
-                }
-            }
+            CaseMode::Title => s.chars().next().map_or(String::new(), |first| {
+                let mut out = String::new();
+                out.push(to_titlecase(first));
+                out.extend(s.chars().skip(1).map(title_rest));
+                out
+            }),
         };
         return Ok(Value::from_str(&out));
     }
     let chars: Vec<char> = s.chars().collect();
-    let first = match parse_tcl_index(args[3].as_str(), chars.len()) {
-        Some(v) => v,
-        None => return Err(bad_index(interp, args[3].as_str())),
-    };
+    let first = idx_or_bad!(interp, args[3].as_str(), chars.len());
     let last_raw = match args.get(4) {
-        Some(v) => match parse_tcl_index(v.as_str(), chars.len()) {
-            Some(v) => v,
-            None => return Err(bad_index(interp, v.as_str())),
-        },
+        Some(v) => idx_or_bad!(interp, v.as_str(), chars.len()),
         None => first.max(0),
     };
     let len = chars.len() as i64;
@@ -1804,15 +1479,11 @@ fn string_case_range(
         match mode {
             CaseMode::Lower => out.extend(c.to_lowercase()),
             CaseMode::Upper => out.extend(c.to_uppercase()),
-            CaseMode::Title => {
-                if i == start {
-                    out.push(to_titlecase(*c));
-                } else if ('\u{1C90}'..='\u{1CBF}').contains(c) {
-                    out.push(*c);
-                } else {
-                    out.push(to_lower_simple(*c));
-                }
-            }
+            CaseMode::Title => out.push(if i == start {
+                to_titlecase(*c)
+            } else {
+                title_rest(*c)
+            }),
         }
     }
     // mem_epoch 归区面（string toupper/tolower/totitle 结果）。
@@ -1855,21 +1526,25 @@ fn to_lower_simple(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+fn title_rest(c: char) -> char {
+    if ('\u{1C90}'..='\u{1CBF}').contains(&c) {
+        c
+    } else {
+        to_lower_simple(c)
+    }
+}
+
 /// Tcl boolean: 0/1 or an unambiguous prefix of true/false/yes/no/on/off
 /// (case-insensitive).
 fn tcl_boolean_value(s: &str) -> Option<bool> {
-    if s == "0" {
-        return Some(false);
-    }
-    if s == "1" {
-        return Some(true);
-    }
-    if s.is_empty() {
-        return None;
+    match s {
+        "0" => return Some(false),
+        "1" => return Some(true),
+        "" => return None,
+        _ => {}
     }
     let lower = s.to_lowercase();
-    const WORDS: [&str; 6] = ["true", "false", "yes", "no", "on", "off"];
-    let hits: Vec<&str> = WORDS
+    let hits: Vec<&str> = ["true", "false", "yes", "no", "on", "off"]
         .iter()
         .copied()
         .filter(|w| w.starts_with(lower.as_str()))
@@ -1883,195 +1558,24 @@ fn tcl_boolean_value(s: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use crate::interp::commands::list::test_helpers::{
+        check_ev_lines, check_lines, check_starts_lines, eq_fresh, eq_test, eq_tests,
+    };
     use crate::interp::Interp;
-
-    // -- subcommand resolution / arity / string is --
 
     #[test]
     fn test_string_subcmd_prefix_and_arity() {
-        let mut interp = Interp::new();
-        assert_eq!(interp.eval("string len abc").unwrap().as_str(), "3");
-        // 9.1 移除 bytelength（oracle 钉形）——unknown subcommand
-        let msg = interp.eval(r#"catch {string byt abc} m; set m"#).unwrap();
-        assert!(msg
-            .as_str()
-            .starts_with("unknown or ambiguous subcommand \"byt\""));
-        assert_eq!(interp.eval("string cat").unwrap().as_str(), "");
-        let msg = interp.eval(r#"catch {string to abc} m; set m"#).unwrap();
-        assert_eq!(
-            msg.as_str(),
-            // oracle string-1.1 钉形列表（insert 入列，bytelength 不入）
-            "unknown or ambiguous subcommand \"to\": must be cat, compare, equal, first, index, insert, is, last, length, map, match, range, repeat, replace, reverse, tolower, totitle, toupper, trim, trimleft, trimright, wordend, or wordstart"
-        );
-        let msg = interp
-            .eval(r#"catch {string trim a b c d} m; set m"#)
-            .unwrap();
-        assert_eq!(
-            msg.as_str(),
-            r#"wrong # args: should be "string trim string ?chars?""#
-        );
+        check_lines(include_str!("data/string_subcmd_cases.txt"));
+        check_starts_lines(include_str!("data/string_subcmd_prefix.txt"));
     }
 
     #[test]
     fn test_string_is_prefix_strict_failindex() {
-        let mut interp = Interp::new();
-        // Class prefixes resolve; ambiguous/bad classes use tclsh wording.
-        assert_eq!(interp.eval("string is ent 123").unwrap().as_str(), "1");
-        assert_eq!(interp.eval("string is wor a_b").unwrap().as_str(), "1");
-        let msg = interp.eval(r#"catch {string is d 5} m; set m"#).unwrap();
-        assert!(msg.as_str().starts_with("ambiguous class \"d\":"));
-        // Empty strings pass unless -strict (list stays valid).
-        assert_eq!(interp.eval("string is integer {}").unwrap().as_str(), "1");
-        assert_eq!(
-            interp
-                .eval("string is integer -strict {}")
-                .unwrap()
-                .as_str(),
-            "0"
-        );
-        assert_eq!(
-            interp.eval("string is list -strict {}").unwrap().as_str(),
-            "1"
-        );
-        // -failindex is written on failure only, at the failing char.
-        let r = interp
-            .eval("unset -nocomplain ix; string is alpha -failindex ix ab1")
-            .unwrap();
-        assert_eq!(r.as_str(), "0");
-        assert_eq!(interp.eval("set ix").unwrap().as_str(), "2");
-        let r = interp
-            .eval("unset -nocomplain ix; string is digit -failindex ix 123")
-            .unwrap();
-        assert_eq!(r.as_str(), "1");
-        assert_eq!(interp.eval("info exists ix").unwrap().as_str(), "0");
+        check_lines(include_str!("data/string_is_cases.txt"));
+        check_starts_lines(include_str!("data/string_is_prefix.txt"));
+        let mut i = Interp::new();
+        check_ev_lines(&mut i, include_str!("data/string_is_failindex_cases.txt"));
     }
 
-    // -- string equal -length --
-
-    #[test]
-    fn test_string_equal_length() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string equal -length 3 "abcdef" "abcxyz""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "1");
-    }
-
-    #[test]
-    fn test_string_equal_length_nocase() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string equal -nocase -length 3 "ABCdef" "abcxyz""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "1");
-    }
-
-    #[test]
-    fn test_string_equal_length_mismatch() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string equal -length 4 "abcdef" "abcxyz""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "0");
-    }
-
-    // -- string compare -length --
-
-    #[test]
-    fn test_string_compare_length() {
-        let mut interp = Interp::new();
-        // First 2 chars of "abc" and "abd" are both "ab" → equal
-        let r = interp
-            .eval(r#"string compare -length 2 "abc" "abd""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "0");
-        // First 3 chars differ: "abc" < "abd"
-        let r2 = interp
-            .eval(r#"string compare -length 3 "abc" "abd""#)
-            .unwrap();
-        assert_eq!(r2.as_str(), "-1");
-    }
-
-    #[test]
-    fn test_string_compare_nocase_length() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string compare -nocase -length 5 "Hello World" "HELLO THERE""#)
-            .unwrap();
-        assert_eq!(r.as_str(), "0");
-    }
-
-    // -- string byterange --
-
-    #[test]
-    fn test_string_byterange() {
-        let mut interp = Interp::new();
-        let r = interp.eval(r#"string byterange "hello" 0 2"#).unwrap();
-        assert_eq!(r.as_str(), "hel");
-    }
-
-    #[test]
-    fn test_string_byterange_end() {
-        let mut interp = Interp::new();
-        let r = interp.eval(r#"string byterange "hello" 2 end"#).unwrap();
-        assert_eq!(r.as_str(), "llo");
-    }
-
-    // -- string wordstart / wordend --
-
-    #[test]
-    fn test_string_wordstart() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string wordstart "hello world foo" 6"#)
-            .unwrap();
-        assert_eq!(r.as_str(), "6");
-    }
-
-    #[test]
-    fn test_string_wordstart_at_word_begin() {
-        let mut interp = Interp::new();
-        let r = interp.eval(r#"string wordstart "hello world" 0"#).unwrap();
-        assert_eq!(r.as_str(), "0");
-    }
-
-    #[test]
-    fn test_string_wordend() {
-        let mut interp = Interp::new();
-        let r = interp
-            .eval(r#"string wordend "hello world foo" 6"#)
-            .unwrap();
-        assert_eq!(r.as_str(), "11");
-    }
-
-    #[test]
-    fn test_string_wordend_at_end() {
-        let mut interp = Interp::new();
-        let r = interp.eval(r#"string wordend "hello" 0"#).unwrap();
-        assert_eq!(r.as_str(), "5");
-    }
-
-    #[test]
-    fn test_string_case_index_range() {
-        let mut interp = Interp::new();
-        assert_eq!(
-            interp.eval("string toupper abcdef 2").unwrap().as_str(),
-            "abCdef"
-        );
-        assert_eq!(
-            interp
-                .eval("string toupper abcdef 2 end+5")
-                .unwrap()
-                .as_str(),
-            "abCDEF"
-        );
-        assert_eq!(
-            interp.eval("string toupper abcdef -1").unwrap().as_str(),
-            "Abcdef"
-        );
-        assert_eq!(
-            interp.eval("string totitle abcdef 2 4").unwrap().as_str(),
-            "abCdef"
-        );
-    }
+    include!("data/string_cmds_test_cases.txt");
 }

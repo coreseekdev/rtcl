@@ -8,32 +8,36 @@
 //! preference order (matching what the fast engine produces for the
 //! patterns both accept).
 
+use super::compat::ReOpts;
 use crate::interp::unicode;
 
 /// Character-class predicate.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Pred {
     Lit(char),
     Range(char, char),
-    Digit,
-    NotDigit,
-    Word,
-    NotWord,
-    Space,
-    NotSpace,
-    Alpha,
-    Alnum,
-    Upper,
-    Lower,
-    XDigit,
-    Punct,
-    Print,
-    Graph,
-    Cntrl,
-    Blank,
+    Simple(fn(char) -> bool, bool),
 }
 
+#[allow(non_upper_case_globals)]
 impl Pred {
+    const Digit: Self = Self::Simple(unicode::is_digit, false);
+    const NotDigit: Self = Self::Simple(unicode::is_digit, true);
+    const Word: Self = Self::Simple(unicode::is_word, false);
+    const NotWord: Self = Self::Simple(unicode::is_word, true);
+    const Space: Self = Self::Simple(unicode::is_space, false);
+    const NotSpace: Self = Self::Simple(unicode::is_space, true);
+    const Alpha: Self = Self::Simple(unicode::is_alpha, false);
+    const Alnum: Self = Self::Simple(unicode::is_alnum, false);
+    const Upper: Self = Self::Simple(|c| c.is_uppercase(), false);
+    const Lower: Self = Self::Simple(|c| c.is_lowercase(), false);
+    const XDigit: Self = Self::Simple(unicode::is_xdigit, false);
+    const Punct: Self = Self::Simple(unicode::is_punct, false);
+    const Print: Self = Self::Simple(unicode::is_print_re, false);
+    const Graph: Self = Self::Simple(unicode::is_graph, false);
+    const Cntrl: Self = Self::Simple(unicode::is_control, false);
+    const Blank: Self = Self::Simple(unicode::is_blank, false);
+
     fn has(&self, c: char, nocase: bool) -> bool {
         match self {
             Pred::Lit(x) => *x == c || (nocase && lower_eq(*x, c)),
@@ -42,22 +46,7 @@ impl Pred {
             }
             // Class membership follows tclsh's Unicode category tables
             // (see crate::interp::unicode), not Rust's char predicates.
-            Pred::Digit => unicode::is_digit(c),
-            Pred::NotDigit => !unicode::is_digit(c),
-            Pred::Word => unicode::is_word(c),
-            Pred::NotWord => !unicode::is_word(c),
-            Pred::Space => unicode::is_space(c),
-            Pred::NotSpace => !unicode::is_space(c),
-            Pred::Alpha => unicode::is_alpha(c),
-            Pred::Alnum => unicode::is_alnum(c),
-            Pred::Upper => c.is_uppercase(),
-            Pred::Lower => c.is_lowercase(),
-            Pred::XDigit => unicode::is_xdigit(c),
-            Pred::Punct => unicode::is_punct(c),
-            Pred::Print => unicode::is_print_re(c),
-            Pred::Graph => unicode::is_graph(c),
-            Pred::Cntrl => unicode::is_control(c),
-            Pred::Blank => unicode::is_blank(c),
+            Pred::Simple(f, neg) => f(c) != *neg,
         }
     }
 }
@@ -69,10 +58,6 @@ fn lower_eq(a: char, b: char) -> bool {
 /// Lowercased form of `c` if it has one, else `c` itself.
 fn lower_var(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
-}
-
-fn is_word(c: char) -> bool {
-    unicode::is_word(c)
 }
 
 enum Node {
@@ -135,23 +120,17 @@ struct Parser {
     linestop: bool,
 }
 
-pub(crate) fn bt_compile(
-    pattern: &str,
-    nocase: bool,
-    expanded: bool,
-    lineanchor: bool,
-    linestop: bool,
-) -> Result<BtProg, String> {
+pub(crate) fn bt_compile(pattern: &str, o: ReOpts) -> Result<BtProg, String> {
     let mut p = Parser {
         p: pattern.chars().collect(),
         i: 0,
         ngroups: 0,
-        expanded,
+        expanded: o.expanded,
         bre: false,
         literal: false,
-        nocase,
-        lineanchor,
-        linestop,
+        nocase: o.nocase,
+        lineanchor: o.lineanchor,
+        linestop: o.linestop,
     };
     let root = p.parse_alt()?;
     if p.i != p.p.len() {
@@ -173,6 +152,39 @@ impl Parser {
     }
     fn at(&self, j: usize) -> Option<char> {
         self.p.get(j).copied()
+    }
+    fn class(pred: Pred) -> Node {
+        Node::Class {
+            neg: false,
+            preds: vec![pred],
+        }
+    }
+    fn hex(&mut self, max: usize) -> Result<char, String> {
+        let (mut v, mut n) = (0u32, 0);
+        while n < max {
+            let Some(d) = self.peek().and_then(|h| h.to_digit(16)) else {
+                break;
+            };
+            v = v * 16 + d;
+            self.i += 1;
+            n += 1;
+        }
+        if n == 0 {
+            return Err("invalid hex escape".to_string());
+        }
+        Ok(rtcl_unicode::surrogate_to_internal(v))
+    }
+    /// Read up to `max` decimal digits at `j`, returning the text.
+    fn digits_at(&self, j: &mut usize, max: usize) -> String {
+        let mut out = String::new();
+        while let Some(c) = self
+            .at(*j)
+            .filter(|c| c.is_ascii_digit() && out.len() < max)
+        {
+            out.push(c);
+            *j += 1;
+        }
+        out
     }
 
     /// -expanded: whitespace and `#`-to-end-of-line comments are ignored
@@ -201,32 +213,24 @@ impl Parser {
         let mut branches = vec![self.parse_cat()?];
         loop {
             self.skip_x();
-            if !self.bre {
-                if self.peek() == Some('|') {
-                    self.i += 1;
-                    branches.push(self.parse_cat()?);
-                } else {
-                    break;
-                }
-            } else {
+            if self.bre || self.peek() != Some('|') {
                 break;
             }
+            self.i += 1;
+            branches.push(self.parse_cat()?);
         }
-        if branches.len() == 1 {
-            Ok(branches.pop().unwrap())
+        Ok(if branches.len() == 1 {
+            branches.pop().unwrap()
         } else {
-            Ok(Node::Alt(branches))
-        }
+            Node::Alt(branches)
+        })
     }
 
     fn parse_cat(&mut self) -> Result<Node, String> {
         let mut items: Vec<Node> = Vec::new();
         loop {
             self.skip_x();
-            let c = match self.peek() {
-                None => break,
-                Some(c) => c,
-            };
+            let Some(c) = self.peek() else { break };
             if !self.bre && (c == '|' || c == ')') {
                 break;
             }
@@ -300,44 +304,29 @@ impl Parser {
     /// returns (min, max, index-after-`}`).
     fn scan_bound(&self, at: usize) -> Option<(u32, Option<u32>, usize)> {
         let mut j = at + 1;
-        let mut min_s = String::new();
-        while let Some(c) = self.at(j) {
-            if c.is_ascii_digit() && min_s.len() < 9 {
-                min_s.push(c);
-                j += 1;
-            } else {
-                break;
-            }
-        }
-        match self.at(j) {
-            Some('}') => {
-                if min_s.is_empty() {
-                    return None; // `{}` or `{,}`-ish: literal brace
-                }
+        let min_s = self.digits_at(&mut j, 9);
+        let comma = match self.at(j) {
+            Some('}') if !min_s.is_empty() => {
                 let m: u32 = min_s.parse().ok()?;
                 return Some((m, Some(m), j + 1));
             }
-            Some(',') => j += 1,
-            _ => return None,
-        }
-        let mut mx = String::new();
-        while let Some(c) = self.at(j) {
-            if c.is_ascii_digit() && mx.len() < 9 {
-                mx.push(c);
+            Some(',') => {
                 j += 1;
-            } else {
-                break;
+                true
             }
-        }
+            _ => return None,
+        };
+        let mx = self.digits_at(&mut j, 9);
         if self.at(j) != Some('}') {
             return None;
         }
-        let m: u32 = if min_s.is_empty() {
-            0
-        } else {
-            min_s.parse().ok()?
-        };
-        let n: Option<u32> = if mx.is_empty() {
+        let m: u32 = (!min_s.is_empty())
+            .then(|| min_s.parse().ok())
+            .flatten()
+            .unwrap_or(0);
+        let n = if !comma {
+            Some(m)
+        } else if mx.is_empty() {
             None
         } else {
             Some(mx.parse().ok()?)
@@ -351,37 +340,20 @@ impl Parser {
             return None;
         }
         let mut j = at + 2;
-        let mut min_s = String::new();
-        while let Some(c) = self.at(j) {
-            if c.is_ascii_digit() && min_s.len() < 9 {
-                min_s.push(c);
-                j += 1;
-            } else {
-                break;
-            }
-        }
+        let min_s = self.digits_at(&mut j, 9);
         let comma = self.at(j) == Some(',');
         if comma {
             j += 1;
         }
-        let mut mx = String::new();
-        while let Some(c) = self.at(j) {
-            if c.is_ascii_digit() && mx.len() < 9 {
-                mx.push(c);
-                j += 1;
-            } else {
-                break;
-            }
-        }
+        let mx = self.digits_at(&mut j, 9);
         if self.at(j) != Some('\\') || self.at(j + 1) != Some('}') {
             return None;
         }
-        let m: u32 = if min_s.is_empty() {
-            0
-        } else {
-            min_s.parse().ok()?
-        };
-        let n: Option<u32> = if !comma {
+        let m: u32 = (!min_s.is_empty())
+            .then(|| min_s.parse().ok())
+            .flatten()
+            .unwrap_or(0);
+        let n = if !comma {
             Some(m)
         } else if mx.is_empty() {
             None
@@ -416,30 +388,30 @@ impl Parser {
         };
         match c {
             '(' if !self.bre => self.parse_paren(),
-            '(' if self.bre => {
-                self.i += 1;
-                Ok(Node::Char('('))
-            }
             '[' => self.parse_class(),
-            '.' => {
-                self.i += 1;
-                Ok(Node::Dot)
-            }
-            '^' => {
-                self.i += 1;
-                Ok(Node::Bol)
-            }
-            '$' => {
-                self.i += 1;
-                Ok(Node::Eol)
-            }
-            '*' | '+' | '?' => Err("quantifier with nothing to repeat".to_string()),
             '\\' => self.parse_escape(),
+            '*' | '+' | '?' => Err("quantifier with nothing to repeat".to_string()),
             _ => {
                 self.i += 1;
-                Ok(Node::Char(c))
+                Ok(match c {
+                    '(' => Node::Char('('),
+                    '.' => Node::Dot,
+                    '^' => Node::Bol,
+                    '$' => Node::Eol,
+                    _ => Node::Char(c),
+                })
             }
         }
+    }
+
+    fn finish_look(&mut self, neg: bool, behind: bool) -> Result<Node, String> {
+        let sub = self.parse_alt()?;
+        self.expect(')')?;
+        Ok(Node::Look {
+            neg,
+            behind,
+            sub: Box::new(sub),
+        })
     }
 
     /// `(` — embedded flags `(?flags)` / `(?flags:...)`, non-capturing
@@ -449,39 +421,20 @@ impl Parser {
         {
             let neg = self.at(self.i + 2) == Some('!');
             self.i += 3;
-            let sub = self.parse_alt()?;
-            self.expect(')')?;
-            return Ok(Node::Look {
-                neg,
-                behind: true,
-                sub: Box::new(sub),
-            });
+            return self.finish_look(neg, true);
         }
         if self.at(self.i + 1) == Some('?') {
             let mut j = self.i + 2;
             let mut flags = String::new();
-            while let Some(f) = self.at(j) {
-                if f == ':' || f == ')' {
-                    break;
-                }
-                if f.is_ascii_alphabetic() {
-                    flags.push(f);
-                    j += 1;
-                } else {
-                    break;
-                }
+            while let Some(f) = self.at(j).filter(|f| f.is_ascii_alphabetic()) {
+                flags.push(f);
+                j += 1;
             }
             match self.at(j) {
                 Some('=') | Some('!') if flags.is_empty() => {
                     let neg = self.at(j) == Some('!');
                     self.i = j + 1;
-                    let sub = self.parse_alt()?;
-                    self.expect(')')?;
-                    return Ok(Node::Look {
-                        neg,
-                        behind: false,
-                        sub: Box::new(sub),
-                    });
+                    return self.finish_look(neg, false);
                 }
                 Some(':') => {
                     self.i = j + 1;
@@ -548,23 +501,8 @@ impl Parser {
             return Ok(Node::Char(unescape_char(c)?));
         }
         if c == 'x' {
-            let mut v = 0u32;
-            let mut n = 0;
-            while n < 2 {
-                match self.peek().and_then(|h| h.to_digit(16)) {
-                    Some(d) => {
-                        v = v * 16 + d;
-                        self.i += 1;
-                        n += 1;
-                    }
-                    None => break,
-                }
-            }
-            if n == 0 {
-                return Err("invalid hex escape".to_string());
-            }
             // \u/\U 孤立代理码点经桥（与主体侧同一恒等面）。
-            return Ok(Node::Char(rtcl_unicode::surrogate_to_internal(v)));
+            return self.hex(2).map(Node::Char);
         }
         if c.is_ascii_digit() {
             let mut run = String::new();
@@ -579,39 +517,21 @@ impl Parser {
             }
             return Ok(Node::Digits(run));
         }
-        match c {
-            'd' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::Digit],
-            }),
-            'D' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::NotDigit],
-            }),
-            'w' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::Word],
-            }),
-            'W' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::NotWord],
-            }),
-            's' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::Space],
-            }),
-            'S' => Ok(Node::Class {
-                neg: false,
-                preds: vec![Pred::NotSpace],
-            }),
-            'm' => Ok(Node::WordStart),
-            'M' => Ok(Node::WordEnd),
-            'y' => Ok(Node::WordB),
-            'Y' => Ok(Node::NotWordB),
-            'A' => Ok(Node::Bos),
-            'z' | 'Z' => Ok(Node::Eos),
-            _ => Ok(Node::Char(unescape_char(c)?)),
-        }
+        Ok(match c {
+            'd' => Self::class(Pred::Digit),
+            'D' => Self::class(Pred::NotDigit),
+            'w' => Self::class(Pred::Word),
+            'W' => Self::class(Pred::NotWord),
+            's' => Self::class(Pred::Space),
+            'S' => Self::class(Pred::NotSpace),
+            'm' => Node::WordStart,
+            'M' => Node::WordEnd,
+            'y' => Node::WordB,
+            'Y' => Node::NotWordB,
+            'A' => Node::Bos,
+            'z' | 'Z' => Node::Eos,
+            _ => Node::Char(unescape_char(c)?),
+        })
     }
 
     fn parse_class(&mut self) -> Result<Node, String> {
@@ -636,19 +556,15 @@ impl Parser {
             // POSIX class [:name:]
             if c == '[' && self.at(self.i + 1) == Some(':') {
                 let mut j = self.i + 2;
-                let mut negp = false;
-                if self.at(j) == Some('^') {
-                    negp = true;
+                let negp = self.at(j) == Some('^');
+                if negp {
                     j += 1;
                 }
-                let mut name = String::new();
-                while let Some(n) = self.at(j) {
-                    if n == ':' {
-                        break;
-                    }
-                    name.push(n);
+                let start = j;
+                while self.at(j).is_some_and(|n| n != ':') {
                     j += 1;
                 }
+                let name: String = self.p[start..j].iter().collect();
                 if self.at(j) == Some(':') && self.at(j + 1) == Some(']') {
                     if let Some(pred) = posix_pred(&name) {
                         preds.push(if negp { negate(pred) } else { pred });
@@ -702,24 +618,7 @@ impl Parser {
         };
         self.i += 1;
         Ok(match e {
-            'x' => {
-                let mut v = 0u32;
-                let mut n = 0;
-                while n < 2 {
-                    match self.peek().and_then(|h| h.to_digit(16)) {
-                        Some(d) => {
-                            v = v * 16 + d;
-                            self.i += 1;
-                            n += 1;
-                        }
-                        None => break,
-                    }
-                }
-                if n == 0 {
-                    return Err("invalid hex escape".to_string());
-                }
-                ClassItem::One(rtcl_unicode::surrogate_to_internal(v))
-            }
+            'x' => ClassItem::One(self.hex(2)?),
             'd' => ClassItem::Set(vec![Pred::Digit]),
             'D' => ClassItem::Set(vec![Pred::NotDigit]),
             'w' => ClassItem::Set(vec![Pred::Word]),
@@ -761,12 +660,7 @@ fn posix_pred(name: &str) -> Option<Pred> {
 
 fn negate(p: Pred) -> Pred {
     match p {
-        Pred::Digit => Pred::NotDigit,
-        Pred::NotDigit => Pred::Digit,
-        Pred::Word => Pred::NotWord,
-        Pred::NotWord => Pred::Word,
-        Pred::Space => Pred::NotSpace,
-        Pred::NotSpace => Pred::Space,
+        Pred::Simple(f, neg) => Pred::Simple(f, !neg),
         other => other,
     }
 }
@@ -797,48 +691,22 @@ fn resolve_digits(n: Node, ngroups: usize) -> Node {
             // Tcl ARE 启发式（Spencer）：**整个数字串**作为一个数——
             // 若为非零且 ≤ 组数 → 反向引用；否则按最多 3 位八进制
             // 转义 + 其余字面（`\12` 在 1 组时是换行，不是 \1+'2'）。
-            let mut best: Option<(usize, usize)> = None; // (num, digits_used)
-            if chars[0] != '0' {
-                let mut num = 0usize;
-                let mut overflow = false;
-                for c in &chars {
-                    match c.to_digit(10) {
-                        Some(d) => {
-                            num = num.saturating_mul(10).saturating_add(d as usize);
-                            if num == usize::MAX {
-                                overflow = true;
-                            }
-                        }
-                        None => break,
-                    }
-                }
-                if !overflow && num >= 1 && num <= ngroups {
-                    best = Some((num, chars.len()));
-                }
-            }
+            let num: usize = run.parse().ok().unwrap_or(usize::MAX);
             let mut items: Vec<Node> = Vec::new();
-            match best {
-                Some((num, used)) => {
-                    items.push(Node::Backref(num));
-                    for c in &chars[used..] {
-                        items.push(Node::Char(*c));
-                    }
+            if chars[0] != '0' && (1..=ngroups).contains(&num) {
+                items.push(Node::Backref(num));
+                items.extend(chars.iter().map(|c| Node::Char(*c)));
+            } else {
+                let oct_take = chars.iter().take(3).take_while(|c| c.is_digit(8)).count();
+                let oct: u32 = chars[..oct_take]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0);
+                if let Some(c) = char::from_u32(oct) {
+                    items.push(Node::Char(c));
                 }
-                None => {
-                    // Octal: up to three leading digits.
-                    let oct_take = chars.iter().take(3).take_while(|c| c.is_digit(8)).count();
-                    let oct: u32 = chars[..oct_take]
-                        .iter()
-                        .collect::<String>()
-                        .parse()
-                        .unwrap_or(0);
-                    if let Some(c) = char::from_u32(oct) {
-                        items.push(Node::Char(c));
-                    }
-                    for c in &chars[oct_take..] {
-                        items.push(Node::Char(*c));
-                    }
-                }
+                items.extend(chars[oct_take..].iter().map(|c| Node::Char(*c)));
             }
             match items.len() {
                 0 => Node::Empty,
@@ -883,8 +751,8 @@ struct Cx<'a> {
 }
 
 fn word_boundary(cx: &Cx, pos: usize) -> bool {
-    let before = pos > 0 && is_word(cx.s[pos - 1]);
-    let after = pos < cx.s.len() && is_word(cx.s[pos]);
+    let before = pos > 0 && unicode::is_word(cx.s[pos - 1]);
+    let after = pos < cx.s.len() && unicode::is_word(cx.s[pos]);
     before != after
 }
 
@@ -927,25 +795,18 @@ fn mnd(
         Node::NotWordB => !word_boundary(cx, pos) && k(caps, pos),
         Node::WordStart => {
             pos < cx.s.len()
-                && is_word(cx.s[pos])
-                && (pos == 0 || !is_word(cx.s[pos - 1]))
+                && unicode::is_word(cx.s[pos])
+                && !(pos > 0 && unicode::is_word(cx.s[pos - 1]))
                 && k(caps, pos)
         }
         Node::WordEnd => {
             pos > 0
-                && is_word(cx.s[pos - 1])
-                && (pos == cx.s.len() || !is_word(cx.s[pos]))
+                && unicode::is_word(cx.s[pos - 1])
+                && !(pos < cx.s.len() && unicode::is_word(cx.s[pos]))
                 && k(caps, pos)
         }
         Node::Cat(items) => mcat(cx, items, 0, pos, caps, k),
-        Node::Alt(bs) => {
-            for b in bs {
-                if mnd(cx, b, pos, caps, k) {
-                    return true;
-                }
-            }
-            false
-        }
+        Node::Alt(bs) => bs.iter().any(|b| mnd(cx, b, pos, caps, k)),
         Node::Cap { idx, sub } => {
             let start = pos;
             mnd(cx, sub, pos, caps, &mut |caps, p| {
@@ -1071,12 +932,7 @@ pub(crate) fn bt_caps_at(prog: &BtProg, slice: &str) -> Option<Caps> {
         linestop: prog.linestop,
     };
     // char index -> byte offset (with sentinel for end).
-    let mut bmap: Vec<usize> = Vec::with_capacity(chars.len() + 1);
-    let mut b = 0usize;
-    for c in &chars {
-        bmap.push(b);
-        b += c.len_utf8();
-    }
+    let mut bmap: Vec<usize> = slice.char_indices().map(|(b, _)| b).collect();
     bmap.push(slice.len());
     for start in 0..=chars.len() {
         let mut caps: Caps = vec![None; prog.ngroups + 1];

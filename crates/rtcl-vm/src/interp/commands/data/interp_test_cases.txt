@@ -1,0 +1,138 @@
+test_interp_create	s	interp create	interp0
+test_interp_create	s	interp create	interp1
+test_interp_create	s	interp create foo	foo
+test_interp_create	s	interp create bar -safe	bar
+test_interp_create	s	interp issafe bar	1
+test_interp_create	E	interp create x y	wrong # args: should be "interp create ?-safe? ?--? ?path?"
+test_interp_create	m	interp	wrong # args
+test_interp_eval	p	interp create foo	
+test_interp_eval	s	interp eval foo {expr 1 + 2}	3
+test_interp_eval	s	foo eval {expr 1 + 2}	3
+test_interp_eval	E	interp eval foo {error boom}	boom
+test_interp_isolation	p	set parentvar hello	
+test_interp_isolation	p	interp create foo	
+test_interp_isolation	s	expr {[string first parentvar [foo eval {catch {set parentvar} e; set e}]] >= 0}	1
+test_interp_isolation	s	foo eval {set childvar world}	world
+test_interp_isolation	X	set childvar	
+test_interp_delete	p	interp create foo	
+test_interp_delete	p	interp delete foo	
+test_interp_delete	s	interp exists foo	0
+test_interp_delete	X	foo eval {set x 1}	
+test_interp_delete	E	interp delete {}	cannot delete the current interpreter
+test_interp_delete	s	catch {interp delete nope} e; set ::errorCode	TCL LOOKUP INTERP nope
+hidden_command_is_not_callable	p	interp create foo; interp hide foo clock	
+hidden_command_is_not_callable	s	foo eval {catch {clock seconds} e; set e}	invalid command name "clock"
+hidden_command_is_not_callable	s	interp hidden foo	clock
+hidden_command_is_not_callable	s	interp eval foo {info commands clock}	
+hidden_command_is_not_callable	s	string is integer -strict [interp invokehidden foo clock seconds]	1
+hidden_command_is_not_callable	p	interp expose foo clock	
+hidden_command_is_not_callable	s	interp hidden foo	
+hidden_command_is_not_callable	s	string is integer -strict [foo eval {clock seconds}]	1
+hiding_is_thorough	p	interp create c	
+hiding_is_thorough	p	interp eval c {clock seconds}	
+hiding_is_thorough	p	interp eval c {proc f {} {set x 1}}; interp eval c {f}	
+hiding_is_thorough	p	interp hide c set	
+hiding_is_thorough	p	interp eval c {proc g {} {set y 2}}	
+hiding_is_thorough	p	interp hide c list	
+hiding_is_thorough	s	interp eval c {catch {f} e}; interp invokehidden c set e	invalid command name "set"
+hiding_is_thorough	s	catch {interp hide c list} e; list $e $::errorCode	{unknown command "list"} {TCL LOOKUP COMMAND list}
+hiding_is_thorough	s	interp eval c {catch {g} e}; interp invokehidden c set e	invalid command name "set"
+hiding_is_thorough	s	catch {interp expose c set puts} e; list $e $::errorCode	{exposed command "puts" already exists} {TCL EXPOSE COMMAND_EXISTS}
+hiding_is_thorough	s	interp eval c {catch {set z 3} e}; interp invokehidden c set e	invalid command name "set"
+hiding_is_thorough	s	catch {interp hide c clock a::b} e; list $e $::errorCode	{cannot use namespace qualifiers in hidden command token (rename)} {TCL VALUE HIDDENTOKEN}
+hiding_is_thorough	p	interp hide c clock ck	
+hiding_is_thorough	s	catch {interp hide c incr ck} e; list $e $::errorCode	{hidden command named "ck" already exists} {TCL HIDE ALREADY_HIDDEN}
+hiding_is_thorough	s	interp hidden c	ck list set
+hiding_is_thorough	s	expr {[interp invokehidden c ck seconds] > 0}	1
+hiding_is_thorough	s	interp eval c {info commands ck}	
+hiding_is_thorough	p	interp expose c ck	
+hiding_is_thorough	s	expr {[interp eval c {ck seconds}] > 0}	1
+hiding_is_thorough	p	interp expose c set; interp expose c list	
+hiding_is_thorough	s	interp eval c {list [f] [g] [set z 3]}	1 2 3
+safe_interpreter_cannot_exec	p	interp create foo -safe	
+safe_interpreter_cannot_exec	s	interp issafe foo	1
+safe_interpreter_cannot_exec	s	foo eval {catch {exec echo hi} e; set e}	invalid command name "exec"
+safe_interpreter_cannot_exec	s	foo eval {interp create bar}	bar
+safe_interpreter_cannot_exec	s	foo eval {interp issafe bar}	1
+safe_interpreter_cannot_exec	s	foo eval {catch {interp expose bar exec} e; set ::e}	permission denied: safe interpreter cannot expose commands
+safe_interpreter_cannot_exec	s	foo eval {set ::errorCode}	TCL OPERATION INTERP UNSAFE
+safe_interpreter_cannot_exec	s	foo eval {catch {interp invokehidden bar exec ls} e; set ::e}	not allowed to invoke hidden commands from safe interpreter
+safe_interpreter_cannot_exec	s	interp eval foo {info exists env}	0
+safe_interpreter_cannot_exec	s	foo eval {catch {set env(PATH)} e; set e}	can't read "env(PATH)": no such variable
+safe_interpreter_cannot_exec	s	foo eval {catch {puts hi} e; set e}	can not find channel named "stdout"
+safe_interpreter_cannot_exec	s	foo eval {expr 1 + 1}	2
+safe_interpreter_cannot_exec	s	foo eval {set x 5}	5
+safe_interpreter_cannot_exec	s	string is integer -strict [foo eval {clock seconds}]	1
+safe_interpreter_cannot_exec	s	lsort [interp aliases foo]	clock
+safe_interpreter_cannot_exec	p	interp marktrusted foo	
+safe_interpreter_cannot_exec	s	interp issafe foo	0
+safe_interpreter_cannot_exec	s	foo eval {catch {exec echo hi} e; set e}	invalid command name "exec"
+alias_into_the_parent	p	interp create foo	
+alias_into_the_parent	p	interp alias foo pv {} set ::parentvar	
+alias_into_the_parent	p	interp alias foo add {} expr {2 + 3}	
+alias_into_the_parent	s	interp eval foo {pv hello}	hello
+alias_into_the_parent	s	set ::parentvar	hello
+alias_into_the_parent	s	interp eval foo {add}	5
+alias_into_the_parent	s	interp aliases foo	add pv
+alias_into_the_parent	s	interp alias foo add	expr {2 + 3}
+alias_into_the_parent	p	interp alias foo pv {}	
+alias_into_the_parent	s	interp aliases foo	add
+alias_into_the_parent	s	catch {interp alias foo pv {}} e; list $e $::errorCode	{alias "pv" not found} {TCL LOOKUP ALIAS pv}
+alias_between_any_two	p	interp create a; interp create b	
+alias_between_any_two	p	interp alias a up {} set ::v	
+alias_between_any_two	s	interp eval a {up 7}	7
+alias_between_any_two	s	set ::v	7
+alias_between_any_two	p	interp alias a in a list	
+alias_between_any_two	s	interp eval a {in 1 2}	1 2
+alias_between_any_two	p	interp alias a side b set y	
+alias_between_any_two	s	interp eval a {side 5}	5
+alias_between_any_two	s	interp eval b {set y}	5
+alias_between_any_two	p	interp alias {} down a set q	
+alias_between_any_two	s	down 3	3
+alias_between_any_two	s	interp eval a {set q}	3
+alias_between_any_two	s	list [interp target a up] [interp target a in] [interp target a side] [interp target {} down]	{} a b a
+alias_between_any_two	s	interp eval a {interp target {} in}	
+alias_between_any_two	s	interp eval a {catch {interp target {} up} m o; dict get $o -errorcode}	TCL OPERATION INTERP TARGETSHROUDED
+alias_between_any_two	p	interp alias a boom {} error deep	
+alias_between_any_two	s	interp eval a {catch {boom} m o; dict get $o -errorinfo}	deep\n    invoked from within\n"boom"
+alias_between_any_two	s	interp eval a {catch {boom} m o; dict get $o -errorcode}	NONE
+alias_between_any_two	p	interp delete b	
+alias_between_any_two	s	interp aliases a	boom in up
+alias_between_any_two	s	interp eval a {catch {side} e; set e}	invalid command name "side"
+alias_loops_are_refused	E	interp alias {} z {} z	cannot define or rename alias "z": would create a loop
+alias_loops_are_refused	p	interp create l4; interp alias l4 x {} y	
+alias_loops_are_refused	E	interp alias {} y l4 x	cannot define or rename alias "y": would create a loop
+alias_loops_are_refused	p	interp create m1; interp create m2; interp alias m1 a m2 b	
+alias_loops_are_refused	E	interp alias m2 b m1 a	cannot define or rename alias "b": would create a loop
+alias_loops_are_refused	p	interp create l5; interp alias l5 x l5 y	
+alias_loops_are_refused	E	interp alias l5 y l5 x	cannot define or rename alias "y": would create a loop
+alias_loops_are_refused	p	interp alias {} y l4 z	
+alias_loops_are_refused	s	interp eval l4 {catch {x} e; set ::e}	invalid command name "z"
+alias_loops_are_refused	p	interp create l8; interp alias l8 p {} w; interp alias {} w2 l8 p	
+alias_loops_are_refused	E	rename w2 w	cannot define or rename alias "w": would create a loop
+alias_loops_are_refused	X	w2	
+alias_loops_are_refused	p	rename w2 w3	
+alias_loops_are_refused	s	interp eval l8 {catch {p} e; set ::e}	invalid command name "w"
+alias_loops_are_refused	s	interp aliases	w2 y
+renamed_and_nested	p	interp create s1; interp alias s1 a1 {} list	
+renamed_and_nested	s	rename s1 s1r	
+renamed_and_nested	s	s1r eval {a1 1 2}	1 2
+renamed_and_nested	s	interp eval s1 {a1 3}	3
+renamed_and_nested	s	interp exists s1	1
+renamed_and_nested	p	interp eval s1 {interp create g}	
+renamed_and_nested	s	interp eval {s1 g} {set x 1}	1
+renamed_and_nested	s	interp alias {s1 g} ga {} set ::gg 8	ga
+renamed_and_nested	s	interp eval {s1 g} {ga}	8
+renamed_and_nested	s	set ::gg	8
+renamed_and_nested	s	interp alias {s1 g} ga	set ::gg 8
+renamed_and_nested	s	interp target {s1 g} ga	
+renamed_and_nested	s	interp slaves s1	g
+renamed_and_nested	s	catch {interp eval {s1 nope} x} e; list $e $::errorCode	{could not find interpreter "s1 nope"} {TCL LOOKUP INTERP {s1 nope}}
+renamed_and_nested	p	interp delete s1	
+renamed_and_nested	s	interp exists {s1 g}	0
+renamed_and_nested	s	info commands s1r	
+interp_multiple	p	interp create h1; interp create h2	
+interp_multiple	p	h1 eval {set x 1}; h2 eval {set x 2}	
+interp_multiple	s	h1 eval {set x}	1
+interp_multiple	s	h2 eval {set x}	2
+interp_multiple	s	lsort [interp slaves]	h1 h2

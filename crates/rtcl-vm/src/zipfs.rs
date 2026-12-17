@@ -59,6 +59,29 @@ fn dos_time_date(dos_date: u16, dos_time: u16) -> i64 {
 }
 
 #[cfg(not(all(unix, feature = "clock")))]
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+#[cfg(not(all(unix, feature = "clock")))]
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + (m <= 2) as i64, m, d)
+}
+
+#[cfg(not(all(unix, feature = "clock")))]
 fn dos_time_date(dos_date: u16, dos_time: u16) -> i64 {
     let year = (((dos_date & 0xfe00) >> 9) as i64) + 1980;
     let mon = ((dos_date & 0x01e0) >> 5) as i64;
@@ -66,7 +89,7 @@ fn dos_time_date(dos_date: u16, dos_time: u16) -> i64 {
     let hour = ((dos_time & 0xf800) >> 11) as i64;
     let min = ((dos_time & 0x07e0) >> 5) as i64;
     let sec = ((dos_time & 0x001f) as i64) << 1;
-    ym_d_hms_to_epoch(year, mon, day, hour, min, sec).unwrap_or(315_532_800)
+    days_from_civil(year, mon, day) * 86400 + hour * 3600 + min * 60 + sec
 }
 
 #[cfg(all(unix, feature = "clock"))]
@@ -89,43 +112,15 @@ fn to_dos_time_date(when: i64) -> (u16, u16) {
 
 #[cfg(not(all(unix, feature = "clock")))]
 fn to_dos_time_date(when: i64) -> (u16, u16) {
-    let (year, mon, day, hour, min, sec) = epoch_to_ymdhms(when);
-    let dos_time = ((hour as u16) << 11) | ((min as u16) << 5) | ((sec as u16) >> 1);
+    let days = when.div_euclid(86400);
+    let rem = when.rem_euclid(86400);
+    let (year, mon, day) = civil_from_days(days);
+    let dos_time =
+        ((rem / 3600) as u16) << 11 | (((rem % 3600) / 60) as u16) << 5 | ((rem % 60) as u16) >> 1;
     let dos_date = (((year.saturating_sub(1980) as u16) & 0x7f) << 9)
         | (((mon as u16) & 0xf) << 5)
         | (day as u16 & 0x1f);
     (dos_time, dos_date)
-}
-
-// Fallback civil-date helpers for non-unix / wasm builds.
-#[allow(dead_code)]
-fn ym_d_hms_to_epoch(year: i64, mon: i64, day: i64, hour: i64, min: i64, sec: i64) -> Option<i64> {
-    // Days from civil algorithm (Howard Hinnant).
-    let y = if mon <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (mon + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    Some(days * 86400 + hour * 3600 + min * 60 + sec)
-}
-
-#[allow(dead_code)]
-fn epoch_to_ymdhms(when: i64) -> (i64, i64, i64, i64, i64, i64) {
-    let days = when.div_euclid(86400);
-    let rem = when.rem_euclid(86400);
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
 // ── ZipCrypto ───────────────────────────────────────────────────────
@@ -159,6 +154,33 @@ fn rotate_password_byte(byte: u8) -> u8 {
         0xF0,
     ];
     (byte & 0x0f) | PWROT[((byte >> 4) & 0x0f) as usize]
+}
+
+fn check_password(pw: &[u8]) -> Result<(), String> {
+    if pw.len() > 255 || pw.contains(&0xff) {
+        Err("illegal password".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn password_trailer(pw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + pw.len() + 4);
+    for &b in pw.iter().rev() {
+        out.push(rotate_password_byte(b));
+    }
+    out.push(pw.len() as u8);
+    out.extend_from_slice(&0x5a5a_4b50u32.to_le_bytes());
+    out
+}
+
+fn pass_buf_from_password(pw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + pw.len());
+    out.push(pw.len() as u8);
+    for &b in pw.iter().rev() {
+        out.push(rotate_password_byte(b));
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -287,7 +309,7 @@ pub fn map_path_to_zipfs(mountpoint: &str, path: &str) -> String {
 
 // ── ZIP parsing & archive model ─────────────────────────────────────
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ZipEntryData {
     pub name: String,
     pub mount_id: u64,
@@ -302,6 +324,32 @@ pub struct ZipEntryData {
     pub encrypted: bool,
     /// Written/in-memory content.  When Some, reading returns this directly.
     pub data: Option<Vec<u8>>,
+}
+
+impl ZipEntryData {
+    fn empty(name: String, mount_id: u64, is_dir: bool, mtime: i64) -> Self {
+        Self {
+            name,
+            mount_id,
+            is_dir,
+            mtime,
+            ..Self::default()
+        }
+    }
+
+    fn set_volatile(&mut self, data: Vec<u8>, mtime: i64) {
+        let len = data.len() as i64;
+        self.data = Some(data);
+        self.size = len;
+        self.comp_size = len;
+        self.method = 0;
+        self.crc32 = 0;
+        self.offset = 0;
+        self.encrypted = false;
+        self.is_dir = false;
+        self.is_vol_prefix = false;
+        self.mtime = mtime;
+    }
 }
 
 #[derive(Clone)]
@@ -336,7 +384,7 @@ impl Default for ZipFs {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ZipStat {
     pub is_dir: bool,
     pub is_vol_prefix: bool,
@@ -392,9 +440,7 @@ impl ZipFs {
         let s = self.lock();
         let e = s.entries.get(path)?;
         let target = s
-            .mounts
-            .iter()
-            .find(|m| m.id == e.mount_id)
+            .mount_for(e.mount_id)
             .map(|m| m.target.clone())
             .unwrap_or_default();
         Some((target, e.size, e.comp_size, e.offset))
@@ -504,78 +550,29 @@ impl ZipFs {
         };
         s.mounts.push(mount);
         if !s.entries.contains_key(&norm) {
-            s.entries.insert(
-                norm.clone(),
-                ZipEntryData {
-                    name: norm.clone(),
-                    mount_id: id,
-                    is_dir: true,
-                    is_vol_prefix: false,
-                    offset: 0,
-                    size: 0,
-                    comp_size: 0,
-                    method: 0,
-                    crc32: 0,
-                    mtime: now,
-                    encrypted: false,
-                    data: None,
-                },
-            );
+            let name = norm.clone();
+            s.entries
+                .insert(norm.clone(), ZipEntryData::empty(name, id, true, now));
         }
         for (k, bytes) in files.iter() {
-            let full = if norm == "//zipfs:/" {
-                normalize_zipfs_path(&format!("//zipfs:/{}", k.trim_start_matches('/')))
-            } else {
-                normalize_zipfs_path(&format!("{}/{}", norm, k.trim_start_matches('/')))
-            };
+            let full = normalize_zipfs_path(&format!(
+                "{}/{}",
+                norm.trim_end_matches('/'),
+                k.trim_start_matches('/')
+            ));
             if !s.entries.contains_key(&full) {
+                let len = bytes.len() as i64;
                 s.entries.insert(
                     full.clone(),
                     ZipEntryData {
-                        name: full.clone(),
-                        mount_id: id,
-                        is_dir: false,
-                        is_vol_prefix: false,
-                        offset: 0,
-                        size: bytes.len() as i64,
-                        comp_size: bytes.len() as i64,
-                        method: 0,
-                        crc32: 0,
-                        mtime: now,
-                        encrypted: false,
+                        size: len,
+                        comp_size: len,
                         data: Some(bytes.to_vec()),
+                        ..ZipEntryData::empty(full.clone(), id, false, now)
                     },
                 );
             }
-            // Implicit parent directories.
-            let mut parent = full.as_str();
-            while let Some(idx) = parent.rfind('/') {
-                if idx <= 9 {
-                    break;
-                }
-                parent = &parent[..idx];
-                if s.entries.contains_key(parent) {
-                    break;
-                }
-                let name = parent.to_string();
-                s.entries.insert(
-                    name.clone(),
-                    ZipEntryData {
-                        name,
-                        mount_id: id,
-                        is_dir: true,
-                        is_vol_prefix: false,
-                        offset: 0,
-                        size: 0,
-                        comp_size: 0,
-                        method: 0,
-                        crc32: 0,
-                        mtime: now,
-                        encrypted: false,
-                        data: None,
-                    },
-                );
-            }
+            s.ensure_parent_dirs(&full, id, 0, now);
         }
     }
 
@@ -616,17 +613,12 @@ impl ZipFs {
         let mut out = Vec::new();
         for p in cands {
             let rel = if base == "//zipfs:/" {
-                match p.strip_prefix("//zipfs:/") {
-                    Some(r) if !r.is_empty() => r,
-                    _ => continue,
-                }
-            } else if p == base {
-                continue;
+                p.strip_prefix(base)
             } else {
-                match p.strip_prefix(base).and_then(|r| r.strip_prefix('/')) {
-                    Some(r) if !r.is_empty() => r,
-                    _ => continue,
-                }
+                p.strip_prefix(base).and_then(|r| r.strip_prefix('/'))
+            };
+            let Some(rel) = rel.filter(|r| !r.is_empty()) else {
+                continue;
             };
             let segs: Vec<&str> = rel.split('/').collect();
             if segs.len() != pat_segs.len() {
@@ -675,17 +667,7 @@ impl ZipFs {
         let Some(e) = s.entries.get_mut(&norm) else {
             return Err("operation not supported".to_string());
         };
-        let len = bytes.len() as i64;
-        e.data = Some(bytes);
-        e.size = len;
-        e.comp_size = len;
-        e.method = 0;
-        e.crc32 = 0;
-        e.offset = 0;
-        e.encrypted = false;
-        e.is_dir = false;
-        e.is_vol_prefix = false;
-        e.mtime = now_secs();
+        e.set_volatile(bytes, now_secs());
         Ok(())
     }
 
@@ -716,25 +698,16 @@ impl ZipFs {
         wrmax: i64,
     ) -> Result<Box<dyn crate::channel::Channel>, String> {
         let norm = normalize_zipfs_path(path);
-        let mut trunc = false;
-        let mut append_initial = false;
-        let mut append_every = false;
         let m = mode.to_ascii_lowercase();
         let m = m.trim_end_matches(|c| c == 'b' || c == 't');
         let plus = m.contains('+');
-        let (readable, writable) = match m.chars().next().unwrap_or('r') {
-            'r' => (true, plus),
-            'w' => {
-                trunc = true;
-                (plus, true)
-            }
-            'a' => {
-                append_initial = true;
-                append_every = !plus;
-                (plus, true)
-            }
-            _ => return Err(format!("invalid access mode \"{}\"", mode)),
-        };
+        let (readable, writable, trunc, append_initial, append_every) =
+            match m.chars().next().unwrap_or('r') {
+                'r' => (true, plus, false, false, false),
+                'w' => (plus, true, true, false, false),
+                'a' => (plus, true, false, true, !plus),
+                _ => return Err(format!("invalid access mode \"{}\"", mode)),
+            };
         if writable && wrmax <= 0 {
             return Err("writes not permitted: permission denied".to_string());
         }
@@ -747,12 +720,8 @@ impl ZipFs {
             });
         };
         let mount_idx = s.mounts.iter().position(|m| m.id == e.mount_id);
-        let (archive_len, pass_buf, base_offset) = match mount_idx {
-            Some(i) => (
-                s.mounts[i].data.len(),
-                s.mounts[i].pass_buf.clone(),
-                s.mounts[i].base_offset,
-            ),
+        let (archive_len, pass_buf, base_offset) = match mount_idx.map(|i| &s.mounts[i]) {
+            Some(m) => (m.data.len(), m.pass_buf.clone(), m.base_offset),
             None => (0, Vec::new(), 0),
         };
         if e.size < 0
@@ -763,9 +732,6 @@ impl ZipFs {
                 && archive_len > 0
                 && !e.is_vol_prefix)
         {
-            return Err("file size error (may be zip64)".to_string());
-        }
-        if e.data.is_none() && e.size < 0 || e.comp_size < 0 {
             return Err("file size error (may be zip64)".to_string());
         }
         if writable && e.is_dir {
@@ -789,70 +755,44 @@ impl ZipFs {
                     validate_crypt_header(&e, &s, &pass_buf)?;
                 }
             }
-            let mut data = if trunc {
+        }
+        let is_vol_prefix = !writable && e.is_vol_prefix;
+        let data = if writable {
+            if trunc {
                 Vec::new()
             } else if let Some(d) = &e.data {
                 d.clone()
             } else {
                 decode_entry(&s, &e)?
-            };
-            if trunc {
-                data.clear();
             }
-            let num_bytes = data.len();
-            let cursor = if append_initial { num_bytes } else { 0 };
-            let chan = ZipChannel {
-                state: Arc::clone(&self.inner),
-                entry_name: norm,
-                mount_id: e.mount_id,
-                data,
-                cursor,
-                num_bytes,
-                max_write: wrmax,
-                readable,
-                writable: true,
-                append_every,
-                done: false,
-                at_eof: false,
-                is_dir: false,
-                is_vol_prefix: false,
-            };
-            if let Some(i) = mount_idx {
-                s.mounts[i].num_open += 1;
-            }
-            return Ok(Box::new(chan));
-        }
-        // read-only open
-        let mut data;
-        let mut is_vol_prefix = false;
-        if e.is_vol_prefix {
+        } else if e.is_vol_prefix {
             let base = base_offset.min(archive_len);
-            data = if let Some(mi) = mount_idx {
-                s.mounts[mi].data[..base].to_vec()
-            } else {
-                Vec::new()
-            };
-            is_vol_prefix = true;
+            match mount_idx {
+                Some(mi) => s.mounts[mi].data[..base].to_vec(),
+                None => Vec::new(),
+            }
         } else if e.is_dir {
-            data = Vec::new();
+            Vec::new()
         } else {
-            data = decode_entry(&s, &e)?;
-        }
+            decode_entry(&s, &e)?
+        };
         let num_bytes = data.len();
-        if e.is_dir && !is_vol_prefix {
-            // Keep directory open semantics simple: reads fail later.
-        }
+        let cursor = if writable && append_initial {
+            num_bytes
+        } else {
+            0
+        };
         let chan = ZipChannel {
             state: Arc::clone(&self.inner),
             entry_name: norm,
             mount_id: e.mount_id,
-            data: std::mem::take(&mut data),
-            cursor: 0,
+            data,
+            cursor,
             num_bytes,
             max_write: wrmax,
-            readable: true,
-            writable: false,
-            append_every: false,
+            readable,
+            writable,
+            append_every,
             done: false,
             at_eof: false,
             is_dir: e.is_dir,
@@ -866,6 +806,29 @@ impl ZipFs {
 }
 
 impl ZipFsState {
+    fn ensure_parent_dirs(&mut self, full: &str, mount_id: u64, offset: i64, mtime: i64) {
+        let mut parent = full;
+        while let Some(idx) = parent.rfind('/') {
+            if idx <= 9 {
+                break;
+            }
+            parent = &parent[..idx];
+            if self.entries.contains_key(parent) {
+                break;
+            }
+            let name = parent.to_string();
+            let entry = ZipEntryData {
+                offset,
+                ..ZipEntryData::empty(name.clone(), mount_id, true, mtime)
+            };
+            self.entries.insert(name, entry);
+        }
+    }
+
+    fn mount_for(&self, id: u64) -> Option<&Mount> {
+        self.mounts.iter().find(|m| m.id == id)
+    }
+
     fn exists(&self, path: &str) -> bool {
         self.entries.contains_key(path) || self.contains_mount_point(path)
     }
@@ -894,7 +857,7 @@ impl ZipFsState {
     }
     fn stat(&self, path: &str) -> Option<ZipStat> {
         if let Some(e) = self.entries.get(path) {
-            let m = self.mounts.iter().find(|m| m.id == e.mount_id);
+            let m = self.mount_for(e.mount_id);
             return Some(ZipStat {
                 is_dir: e.is_dir,
                 is_vol_prefix: e.is_vol_prefix,
@@ -905,109 +868,55 @@ impl ZipFsState {
                 mtime: e.mtime,
                 archive: m.map(|m| m.target.clone()).unwrap_or_default(),
                 mount: m.map(|m| m.mount_point.clone()).unwrap_or_default(),
-                synthetic: false,
+                ..Default::default()
             });
         }
-        if self.contains_mount_point(path) {
-            return Some(ZipStat {
-                is_dir: true,
-                is_vol_prefix: false,
-                size: 0,
-                comp_size: 0,
-                offset: 0,
-                crc32: 0,
-                mtime: now_secs(),
-                archive: String::new(),
-                mount: String::new(),
-                synthetic: true,
-            });
-        }
-        None
+        self.contains_mount_point(path).then(|| ZipStat {
+            is_dir: true,
+            mtime: now_secs(),
+            synthetic: true,
+            ..Default::default()
+        })
     }
 
     fn catalog(&mut self, parsed: ParsedArchive, mount: Mount) {
         let mp = mount.mount_point.clone();
         let id = mount.id;
-        let archive = Arc::clone(&mount.data);
         let mut names_in_archive = BTreeSet::new();
         // Insert mount point root entry if not already present.
         if !self.entries.contains_key(&mp) {
+            let name = mp.clone();
             self.entries.insert(
                 mp.clone(),
                 ZipEntryData {
-                    name: mp.clone(),
-                    mount_id: id,
-                    is_dir: true,
                     is_vol_prefix: parsed.base_offset != 0,
                     offset: parsed.base_offset as i64,
-                    size: 0,
-                    comp_size: 0,
-                    method: 0,
-                    crc32: 0,
-                    mtime: now_secs(),
-                    encrypted: false,
-                    data: None,
+                    ..ZipEntryData::empty(name, id, true, now_secs())
                 },
             );
         }
         self.mounts.push(mount);
-        let _ = archive;
         for ent in parsed.entries {
             let full = map_path_to_zipfs(&mp, &ent.path);
-            if !names_in_archive.insert(full.clone()) {
-                continue;
-            }
-            if self.entries.contains_key(&full) {
+            if !names_in_archive.insert(full.clone()) || self.entries.contains_key(&full) {
                 continue;
             }
             let depth = full.matches('/').count();
             self.entries.insert(
                 full.clone(),
                 ZipEntryData {
-                    name: full.clone(),
-                    mount_id: id,
-                    is_dir: ent.is_dir,
-                    is_vol_prefix: false,
                     offset: ent.offset as i64,
                     size: ent.size,
                     comp_size: ent.comp_size,
                     method: ent.method,
                     crc32: ent.crc32,
-                    mtime: ent.mtime,
                     encrypted: ent.encrypted,
-                    data: None,
+                    ..ZipEntryData::empty(full.clone(), id, ent.is_dir, ent.mtime)
                 },
             );
             // Implicit directories.
             if !ent.is_dir && depth > 3 {
-                let mut p = full.as_str();
-                while let Some(idx) = p.rfind('/') {
-                    if idx <= 9 {
-                        break;
-                    }
-                    p = &p[..idx];
-                    if self.entries.contains_key(p) {
-                        break;
-                    }
-                    let name = p.to_string();
-                    self.entries.insert(
-                        name.clone(),
-                        ZipEntryData {
-                            name,
-                            mount_id: id,
-                            is_dir: true,
-                            is_vol_prefix: false,
-                            offset: ent.offset as i64,
-                            size: 0,
-                            comp_size: 0,
-                            method: 0,
-                            crc32: 0,
-                            mtime: ent.mtime,
-                            encrypted: false,
-                            data: None,
-                        },
-                    );
-                }
+                self.ensure_parent_dirs(&full, id, ent.offset as i64, ent.mtime);
             }
         }
     }
@@ -1079,45 +988,36 @@ fn find_eocd(data: &[u8]) -> Option<usize> {
 fn parsed_archive_find_toc(
     data: &[u8],
     need_zip: bool,
-) -> Result<(usize, usize, usize, usize, usize, Vec<u8>), String> {
-    // returns (base_offset, pass_offset, dir_offset, num_files, has_zip, pass_buf)
-    let eocd = match find_eocd(data) {
-        Some(e) => e,
-        None => {
-            if !need_zip {
-                return Ok((data.len(), data.len(), data.len(), 0, 0, Vec::new()));
-            }
-            return Err("archive directory end signature not found".to_string());
-        }
+) -> Result<(usize, usize, usize, usize, Vec<u8>), String> {
+    let empty = || (data.len(), data.len(), data.len(), 0, Vec::new());
+    macro_rules! bail_toc {
+        ($msg:literal) => {
+            return if need_zip {
+                Err($msg.to_string())
+            } else {
+                Ok(empty())
+            };
+        };
+    }
+    let Some(eocd) = find_eocd(data) else {
+        bail_toc!("archive directory end signature not found");
     };
     let num_files = u16le(data, eocd + 8) as usize;
     if num_files == 0 {
-        if !need_zip {
-            return Ok((data.len(), data.len(), data.len(), 0, 0, Vec::new()));
-        }
-        return Err("empty archive".to_string());
+        bail_toc!("empty archive");
     }
     let cdir_size = u32le(data, eocd + 12) as usize;
     let cdir_offset = u32le(data, eocd + 16) as usize;
     if !(cdir_offset <= eocd && cdir_size <= eocd - cdir_offset) {
-        if !need_zip {
-            return Ok((data.len(), data.len(), data.len(), 0, 0, Vec::new()));
-        }
-        return Err("archive directory truncated".to_string());
+        bail_toc!("archive directory truncated");
     }
-    let base_offset = if eocd - cdir_size > cdir_offset {
-        eocd - cdir_size - cdir_offset
-    } else {
-        0
-    };
-    let pass_off0 = base_offset;
+    let base_offset = (eocd - cdir_size).saturating_sub(cdir_offset);
     let dir_offset = cdir_offset + base_offset;
-    let dir_size = cdir_size;
     let cdir_start = eocd - cdir_size;
     let mut dir_entry = cdir_start;
     let mut minoff = data.len();
     for _ in 0..num_files {
-        if dir_entry + 46 > cdir_start + dir_size {
+        if dir_entry + 46 > cdir_start + cdir_size {
             return Err("truncated directory".to_string());
         }
         if u32le(data, dir_entry) != 0x0201_4b50 {
@@ -1135,20 +1035,17 @@ fn parsed_archive_find_toc(
         {
             return Err("Failed to find local header".to_string());
         }
-        if localhdr_off < minoff {
-            minoff = localhdr_off;
-        }
+        minoff = minoff.min(localhdr_off);
         dir_entry += 46 + pathlen + comlen + extra;
     }
-    if dir_entry < cdir_start + dir_size {
+    if dir_entry < cdir_start + cdir_size {
         return Err("short file count".to_string());
     }
-    let pass_offset0 = minoff + base_offset;
-    let mut pass_offset = pass_offset0;
+    let mut pass_offset = minoff + base_offset;
     let mut pass_buf = Vec::new();
     if pass_offset >= 6
         && pass_offset - 4 > 0
-        && pass_offset - 4 + 4 <= data.len()
+        && pass_offset <= data.len()
         && u32le(data, pass_offset - 4) == 0x5a5a_4b50
     {
         let i = data[pass_offset - 5] as usize;
@@ -1157,24 +1054,13 @@ fn parsed_archive_find_toc(
             if pass_start + i < data.len() {
                 pass_buf.push(i as u8);
                 pass_buf.extend_from_slice(&data[pass_start..pass_start + i]);
-                pass_offset = if i != 0 {
-                    pass_offset - 5 - i
-                } else {
-                    pass_offset
-                };
+                if i != 0 {
+                    pass_offset -= 5 + i;
+                }
             }
         }
     }
-    let _ = pass_off0;
-    Ok(
-        (base_offset, pass_offset, dir_offset, num_files, dir_size, {
-            let mut v = pass_buf;
-            if v.is_empty() {
-                v.clear();
-            }
-            v
-        }),
-    )
+    Ok((base_offset, pass_offset, dir_offset, num_files, pass_buf))
 }
 
 fn parse_archive(
@@ -1182,7 +1068,7 @@ fn parse_archive(
     need_zip: bool,
     password: Option<&str>,
 ) -> Result<ParsedArchive, String> {
-    let (base_offset, pass_offset, dir_offset, num_files, _dir_size, mut pass_buf) =
+    let (base_offset, pass_offset, dir_offset, num_files, mut pass_buf) =
         parsed_archive_find_toc(data, need_zip)?;
     if !need_zip && num_files == 0 {
         return Ok(ParsedArchive {
@@ -1194,16 +1080,9 @@ fn parse_archive(
     if need_zip {
         if let Some(pw) = password {
             let pwbytes = pw.as_bytes();
-            if pwbytes.len() > 255 || pwbytes.contains(&0xff) {
-                return Err("illegal password".to_string());
-            }
+            check_password(pwbytes)?;
             if !pwbytes.is_empty() && pass_buf.first().copied().unwrap_or(0) == 0 {
-                let mut pb = Vec::with_capacity(1 + pwbytes.len());
-                pb.push(pwbytes.len() as u8);
-                for &b in pwbytes.iter().rev() {
-                    pb.push(rotate_password_byte(b));
-                }
-                pass_buf = pb;
+                pass_buf = pass_buf_from_password(pwbytes);
             }
         }
     }
@@ -1214,23 +1093,12 @@ fn parse_archive(
     }
     let mut entries = Vec::new();
     if num_files > 0 && dir_offset < data.len() {
-        let eocd = find_eocd(data).unwrap_or(data.len().saturating_sub(22));
-        let cdir_size = if eocd >= data.len() - 22 {
-            u32le(data, eocd + 12) as usize
-        } else {
-            0
-        };
-        let _ = cdir_size;
         // Walk central directory entries from dir_offset (== cdir_start + baseOffset).
         let mut q = dir_offset;
         for _ in 0..num_files {
-            if q + 46 > data.len() {
+            if q + 46 > data.len() || u32le(data, q) != 0x0201_4b50 {
                 break;
             }
-            if u32le(data, q) != 0x0201_4b50 {
-                break;
-            }
-            let flags_c = u16le(data, q + 8);
             let method_c = u16le(data, q + 10);
             let mtime_c = u16le(data, q + 12);
             let mdate_c = u16le(data, q + 14);
@@ -1241,7 +1109,8 @@ fn parse_archive(
             let extra = u16le(data, q + 30) as usize;
             let comlen = u16le(data, q + 32) as usize;
             let localhdr_off = u32le(data, q + 42) as usize;
-            if q + 46 + pathlen + extra + comlen > data.len() {
+            let entry_len = 46 + pathlen + extra + comlen;
+            if q + entry_len > data.len() {
                 break;
             }
             let mut path = decode_name(&data[q + 46..q + 46 + pathlen]);
@@ -1251,12 +1120,12 @@ fn parse_archive(
                 isdir = true;
             }
             if path == "." || path == ".." {
-                q += 46 + pathlen + extra + comlen;
+                q += entry_len;
                 continue;
             }
             let lq = base_offset.saturating_add(localhdr_off);
             if lq + 30 > data.len() {
-                q += 46 + pathlen + extra + comlen;
+                q += entry_len;
                 continue;
             }
             let lflags = u16le(data, lq + 6);
@@ -1281,7 +1150,7 @@ fn parse_archive(
                 .saturating_add(lpathlen)
                 .saturating_add(lextra);
             if offs.saturating_add(nbcompr.max(0) as usize) > data.len() {
-                q += 46 + pathlen + extra + comlen;
+                q += entry_len;
                 continue;
             }
             let encrypted = (lflags & 1) != 0 && nbcompr > 12;
@@ -1297,12 +1166,9 @@ fn parse_archive(
                 mtime,
                 encrypted,
             });
-            let _ = flags_c;
-            q += 46 + pathlen + extra + comlen;
+            q += entry_len;
         }
     }
-    let _ = dir_offset;
-    let _ = (pass_offset, dir_offset);
     Ok(ParsedArchive {
         base_offset,
         pass_buf,
@@ -1369,6 +1235,19 @@ fn validate_crypt_header(e: &ZipEntryData, s: &ZipFsState, pass_buf: &[u8]) -> R
     decode_zip_header(e, pass_buf, raw).map(|_| ())
 }
 
+fn zdecode_all(keys: &mut ZipCrypto, data: &[u8]) -> Vec<u8> {
+    data.iter().map(|&b| keys.zdecode(b)).collect()
+}
+
+fn inflate_checked(data: &[u8], size: i64) -> Result<Vec<u8>, String> {
+    let out = miniz_oxide::inflate::decompress_to_vec(data)
+        .map_err(|_| "decompression error".to_string())?;
+    if out.len() as i64 != size {
+        return Err("decompression error".to_string());
+    }
+    Ok(out)
+}
+
 fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
     if let Some(d) = &e.data {
         return Ok(d.clone());
@@ -1399,48 +1278,33 @@ fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
         return Err("decompression error".to_string());
     }
     let raw = &m.data[offs..end];
-    let mut out: Vec<u8>;
-    if e.encrypted {
+    let out = if e.encrypted {
         if raw.len() < 12 {
             return Err("decryption failed: truncated decryption header".to_string());
         }
         let mut keys = decode_zip_header(e, &m.pass_buf, raw)?;
+        let dec = zdecode_all(&mut keys, &raw[12..]);
         if e.method == 8 {
-            let mut dec = Vec::with_capacity(raw.len() - 12);
-            for &b in &raw[12..] {
-                dec.push(keys.zdecode(b));
-            }
-            out = miniz_oxide::inflate::decompress_to_vec(&dec)
-                .map_err(|_| "decompression error".to_string())?;
-            if out.len() as i64 != e.size {
-                return Err("decompression error".to_string());
-            }
+            inflate_checked(&dec, e.size)?
         } else {
             if comp_size <= 12 || (comp_size - 12) != e.size as usize {
                 return Err("decompression error".to_string());
             }
-            out = Vec::with_capacity(comp_size - 12);
-            for &b in &raw[12..] {
-                out.push(keys.zdecode(b));
-            }
+            dec
         }
     } else if e.method == 8 {
         if comp_size == 0 && e.size == 0 {
-            out = Vec::new();
+            Vec::new()
         } else {
-            out = miniz_oxide::inflate::decompress_to_vec(raw)
-                .map_err(|_| "decompression error".to_string())?;
-            if out.len() as i64 != e.size {
-                return Err("decompression error".to_string());
-            }
+            inflate_checked(raw, e.size)?
         }
     } else {
         let size = e.size as usize;
         if size > raw.len() {
             return Err("decompression error".to_string());
         }
-        out = raw[..size].to_vec();
-    }
+        raw[..size].to_vec()
+    };
     if e.crc32 != 0 {
         let c = crc32(&out, 0);
         if c != e.crc32 {
@@ -1500,6 +1364,11 @@ impl ZipChannel {
                 m.num_open -= 1;
             }
         }
+    }
+    fn finish(mut self: Box<Self>) -> io::Result<()> {
+        self.write_commit();
+        self.release();
+        Ok(())
     }
 }
 
@@ -1598,11 +1467,7 @@ impl crate::channel::Channel for ZipChannel {
         if self.is_dir && !self.is_vol_prefix {
             return Err(io::Error::from_raw_os_error(22));
         }
-        let end = if self.is_vol_prefix {
-            self.num_bytes
-        } else {
-            self.num_bytes
-        };
+        let end = self.num_bytes;
         let pos = match whence {
             io::SeekFrom::Start(o) => o as i128,
             io::SeekFrom::End(o) => end as i128 + o as i128,
@@ -1642,15 +1507,11 @@ impl crate::channel::Channel for ZipChannel {
     fn set_at_eof(&mut self) {
         self.at_eof = true;
     }
-    fn close(mut self: Box<Self>) -> io::Result<()> {
-        self.write_commit();
-        self.release();
-        Ok(())
+    fn close(self: Box<Self>) -> io::Result<()> {
+        self.finish()
     }
-    fn close_at_exit(mut self: Box<Self>) -> io::Result<()> {
-        self.write_commit();
-        self.release();
-        Ok(())
+    fn close_at_exit(self: Box<Self>) -> io::Result<()> {
+        self.finish()
     }
     fn is_readable(&self) -> bool {
         self.readable
@@ -1696,6 +1557,65 @@ pub fn deflate_raw(data: &[u8]) -> Vec<u8> {
     crate::interp::commands::zlib::deflate_raw(data, 9)
 }
 
+struct CenRec {
+    name: String,
+    crc: u32,
+    comp_size: usize,
+    size: usize,
+    method: u16,
+    flags: u16,
+    dos_time: u16,
+    dos_date: u16,
+    header_pos: usize,
+}
+
+fn local_header(r: &CenRec, extra: u16) -> [u8; 30] {
+    let mut h = [0u8; 30];
+    h[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+    h[4..6].copy_from_slice(&20u16.to_le_bytes());
+    h[6..8].copy_from_slice(&r.flags.to_le_bytes());
+    h[8..10].copy_from_slice(&r.method.to_le_bytes());
+    h[10..12].copy_from_slice(&r.dos_time.to_le_bytes());
+    h[12..14].copy_from_slice(&r.dos_date.to_le_bytes());
+    h[14..18].copy_from_slice(&r.crc.to_le_bytes());
+    h[18..22].copy_from_slice(&(r.comp_size as u32).to_le_bytes());
+    h[22..26].copy_from_slice(&(r.size as u32).to_le_bytes());
+    h[26..28].copy_from_slice(&(r.name.len() as u16).to_le_bytes());
+    h[28..30].copy_from_slice(&extra.to_le_bytes());
+    h
+}
+
+fn finish_zip(out: &mut Vec<u8>, recs: &[CenRec], data_start: usize) {
+    let dir_start = out.len();
+    for r in recs {
+        let nb = r.name.as_bytes();
+        let mut h = [0u8; 46];
+        h[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+        h[4..6].copy_from_slice(&20u16.to_le_bytes());
+        h[6..8].copy_from_slice(&20u16.to_le_bytes());
+        h[8..10].copy_from_slice(&r.flags.to_le_bytes());
+        h[10..12].copy_from_slice(&r.method.to_le_bytes());
+        h[12..14].copy_from_slice(&r.dos_time.to_le_bytes());
+        h[14..16].copy_from_slice(&r.dos_date.to_le_bytes());
+        h[16..20].copy_from_slice(&r.crc.to_le_bytes());
+        h[20..24].copy_from_slice(&(r.comp_size as u32).to_le_bytes());
+        h[24..28].copy_from_slice(&(r.size as u32).to_le_bytes());
+        h[28..30].copy_from_slice(&(nb.len() as u16).to_le_bytes());
+        h[42..46].copy_from_slice(&((r.header_pos - data_start) as u32).to_le_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(nb);
+    }
+    let dir_size = (out.len() - dir_start) as u32;
+    let count = recs.len() as u16;
+    let mut h = [0u8; 22];
+    h[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+    h[8..10].copy_from_slice(&count.to_le_bytes());
+    h[10..12].copy_from_slice(&count.to_le_bytes());
+    h[12..16].copy_from_slice(&dir_size.to_le_bytes());
+    h[16..20].copy_from_slice(&((dir_start - data_start) as u32).to_le_bytes());
+    out.extend_from_slice(&h);
+}
+
 /// Build a full archive (optionally as an image with prefix bytes and
 /// password trailer) using Tcl's zipfs layout.
 pub fn build_archive(
@@ -1704,9 +1624,7 @@ pub fn build_archive(
     image_prefix: &[u8],
 ) -> Result<Vec<u8>, String> {
     if let Some(pw) = password {
-        if pw.len() > 255 || pw.contains(&0xff) {
-            return Err("illegal password".to_string());
-        }
+        check_password(pw)?;
     }
     let pw: Option<&[u8]> = password.filter(|p| !p.is_empty());
     let mut out: Vec<u8> = Vec::new();
@@ -1715,13 +1633,7 @@ pub fn build_archive(
     }
     if let Some(p) = pw {
         // Password trailer as written by ZipFSMkZipOrImg.
-        let mut passbuf: Vec<u8> = Vec::new();
-        for &b in p.iter().rev() {
-            passbuf.push(rotate_password_byte(b));
-        }
-        passbuf.push(p.len() as u8);
-        passbuf.extend_from_slice(&0x5a5a_4b50u32.to_le_bytes());
-        out.extend_from_slice(&passbuf);
+        out.extend_from_slice(&password_trailer(p));
     }
     let data_start = out.len();
     let mut records: Vec<CenRec> = Vec::new();
@@ -1741,8 +1653,7 @@ pub fn build_archive(
         out.extend_from_slice(&[0u8; 30]);
         out.extend_from_slice(name_bytes);
         let mut align: u16 = 0;
-        let len_so_far = 30 + name_bytes.len();
-        let misalign = (len_so_far + header_pos) & 3;
+        let misalign = (30 + name_bytes.len() + header_pos) & 3;
         if misalign != 0 {
             let a = 4 + misalign;
             align = a as u16;
@@ -1761,12 +1672,11 @@ pub fn build_archive(
             let mut seed = (crc as u64).wrapping_mul(0x9E3779B97F4A7C15)
                 ^ (header_pos as u64).wrapping_mul(0xBF58476D1CE4E5B9)
                 ^ (name_bytes.len() as u64);
-            for i in 0..10 {
+            for h in hdr.iter_mut().take(10) {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
-                let plain = (seed & 0xff) as u8;
-                hdr[i] = keys.zencode(plain);
+                *h = keys.zencode((seed & 0xff) as u8);
             }
             hdr[10] = keys.zencode(((crc >> 16) & 0xff) as u8);
             hdr[11] = keys.zencode(((crc >> 24) & 0xff) as u8);
@@ -1774,153 +1684,60 @@ pub fn build_archive(
             keys_after_hdr = Some(keys);
             encrypted = true;
         }
-        let payload_start = out.len();
         let deflated = deflate_raw(&src.data);
-        let use_deflate = !deflated.is_empty() && deflated.len() < src.data.len();
-        let (method, payload): (u16, Vec<u8>) = if use_deflate {
-            (8, deflated)
-        } else {
-            (0, src.data.clone())
-        };
+        let (method, payload): (u16, Vec<u8>) =
+            if !deflated.is_empty() && deflated.len() < src.data.len() {
+                (8, deflated)
+            } else {
+                (0, src.data.clone())
+            };
         let comp_size = payload.len() + if encrypted { 12 } else { 0 };
-        if encrypted {
-            let keys = keys_after_hdr.as_mut().unwrap();
-            for &b in &payload {
-                let e = keys.zencode(b);
-                out.push(e);
-            }
+        if let Some(keys) = keys_after_hdr.as_mut() {
+            out.extend(payload.iter().map(|&b| keys.zencode(b)));
         } else {
             out.extend_from_slice(&payload);
         }
-        let _ = payload_start;
         let (dos_time, dos_date) = to_dos_time_date(src.mtime);
-        // Fill local header.
-        let flags: u16 = 0x0800 | if encrypted { 1 } else { 0 };
-        let mut lh = [0u8; 30];
-        lh[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
-        lh[4..6].copy_from_slice(&20u16.to_le_bytes());
-        lh[6..8].copy_from_slice(&flags.to_le_bytes());
-        lh[8..10].copy_from_slice(&method.to_le_bytes());
-        lh[10..12].copy_from_slice(&dos_time.to_le_bytes());
-        lh[12..14].copy_from_slice(&dos_date.to_le_bytes());
-        lh[14..18].copy_from_slice(&crc.to_le_bytes());
-        lh[18..22].copy_from_slice(&(comp_size as u32).to_le_bytes());
-        lh[22..26].copy_from_slice(&(src.data.len() as u32).to_le_bytes());
-        lh[26..28].copy_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        lh[28..30].copy_from_slice(&align.to_le_bytes());
-        out[header_pos..header_pos + 30].copy_from_slice(&lh);
-        records.push(CenRec {
+        let rec = CenRec {
             name,
             crc,
             comp_size,
             size: src.data.len(),
             method,
-            encrypted,
+            flags: 0x0800 | encrypted as u16,
+            dos_time,
+            dos_date,
             header_pos,
-            mtime: src.mtime,
-        });
+        };
+        out[header_pos..header_pos + 30].copy_from_slice(&local_header(&rec, align));
+        records.push(rec);
     }
-    let dir_start = out.len();
-    for r in &records {
-        let nb = r.name.as_bytes();
-        let (dt, dd) = to_dos_time_date(r.mtime);
-        let mut ch = [0u8; 46];
-        ch[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
-        ch[4..6].copy_from_slice(&20u16.to_le_bytes());
-        ch[6..8].copy_from_slice(&20u16.to_le_bytes());
-        let flags: u16 = 0x0800 | if r.encrypted { 1 } else { 0 };
-        ch[8..10].copy_from_slice(&flags.to_le_bytes());
-        ch[10..12].copy_from_slice(&r.method.to_le_bytes());
-        ch[12..14].copy_from_slice(&dt.to_le_bytes());
-        ch[14..16].copy_from_slice(&dd.to_le_bytes());
-        ch[16..20].copy_from_slice(&r.crc.to_le_bytes());
-        ch[20..24].copy_from_slice(&(r.comp_size as u32).to_le_bytes());
-        ch[24..28].copy_from_slice(&(r.size as u32).to_le_bytes());
-        ch[28..30].copy_from_slice(&(nb.len() as u16).to_le_bytes());
-        ch[42..46].copy_from_slice(&((r.header_pos - data_start) as u32).to_le_bytes());
-        out.extend_from_slice(&ch);
-        out.extend_from_slice(nb);
-    }
-    let dir_size = out.len() - dir_start;
-    let count = records.len() as u16;
-    let mut eocd = [0u8; 22];
-    eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
-    eocd[8..10].copy_from_slice(&count.to_le_bytes());
-    eocd[10..12].copy_from_slice(&count.to_le_bytes());
-    eocd[12..16].copy_from_slice(&(dir_size as u32).to_le_bytes());
-    eocd[16..20].copy_from_slice(&((dir_start - data_start) as u32).to_le_bytes());
-    out.extend_from_slice(&eocd);
+    finish_zip(&mut out, &records, data_start);
     Ok(out)
-}
-
-struct CenRec {
-    name: String,
-    crc: u32,
-    comp_size: usize,
-    size: usize,
-    method: u16,
-    encrypted: bool,
-    header_pos: usize,
-    mtime: i64,
 }
 
 /// Build a simple stored ZIP (used for the embedded stdlib container).
 pub fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
-    struct R {
-        name: String,
-        crc: u32,
-        size: usize,
-        off: usize,
-    }
     let mut recs = Vec::new();
     for (name, data) in entries {
-        let off = out.len();
-        let crc = crc32(data, 0);
-        let nb = name.as_bytes();
-        let mut lh = [0u8; 30];
-        lh[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
-        lh[4..6].copy_from_slice(&20u16.to_le_bytes());
-        lh[6..8].copy_from_slice(&0x0800u16.to_le_bytes());
-        lh[14..18].copy_from_slice(&crc.to_le_bytes());
-        lh[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        lh[22..26].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        lh[26..28].copy_from_slice(&(nb.len() as u16).to_le_bytes());
-        out.extend_from_slice(&lh);
-        out.extend_from_slice(nb);
-        out.extend_from_slice(data);
-        recs.push(R {
+        let rec = CenRec {
             name: name.clone(),
-            crc,
+            crc: crc32(data, 0),
+            comp_size: data.len(),
             size: data.len(),
-            off,
-        });
+            method: 0,
+            flags: 0x0800,
+            dos_time: 0,
+            dos_date: 0,
+            header_pos: out.len(),
+        };
+        out.extend_from_slice(&local_header(&rec, 0));
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        recs.push(rec);
     }
-    let dir_start = out.len();
-    for r in &recs {
-        let nb = r.name.as_bytes();
-        let mut ch = [0u8; 46];
-        ch[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
-        ch[4..6].copy_from_slice(&20u16.to_le_bytes());
-        ch[6..8].copy_from_slice(&20u16.to_le_bytes());
-        ch[8..10].copy_from_slice(&0x0800u16.to_le_bytes());
-        ch[16..20].copy_from_slice(&r.crc.to_le_bytes());
-        ch[20..24].copy_from_slice(&(r.size as u32).to_le_bytes());
-        ch[24..28].copy_from_slice(&(r.size as u32).to_le_bytes());
-        ch[28..30].copy_from_slice(&(nb.len() as u16).to_le_bytes());
-        ch[42..46].copy_from_slice(&(r.off as u32).to_le_bytes());
-        out.extend_from_slice(&ch);
-        out.extend_from_slice(nb);
-    }
-    let dir_size = out.len() - dir_start;
-    let count = recs.len() as u16;
-    let mut eocd = [0u8; 22];
-    eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
-    eocd[8..10].copy_from_slice(&count.to_le_bytes());
-    eocd[10..12].copy_from_slice(&count.to_le_bytes());
-    eocd[12..16].copy_from_slice(&(dir_size as u32).to_le_bytes());
-    eocd[16..20].copy_from_slice(&(dir_start as u32).to_le_bytes());
-    out.extend_from_slice(&eocd);
+    finish_zip(&mut out, &recs, 0);
     out
 }
 
@@ -1930,23 +1747,15 @@ pub fn mkkey(password: &str) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    if bytes.len() > 255 || bytes.contains(&0xff) {
-        return Err("illegal password".to_string());
-    }
-    let mut out = Vec::with_capacity(1 + bytes.len() + 4);
-    for &b in bytes.iter().rev() {
-        out.push(rotate_password_byte(b));
-    }
-    out.push(out.len() as u8);
-    out.extend_from_slice(&0x5a5a_4b50u32.to_le_bytes());
-    Ok(out)
+    check_password(bytes)?;
+    Ok(password_trailer(bytes))
 }
 
 /// Extract the plain (non-zip) prefix of an image file, plus any password
 /// trailer (tclZipfs.c ZipFSFindTOC needZip=0 semantics).
 pub fn image_prefix_of(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
     match parsed_archive_find_toc(data, false) {
-        Ok((_base, pass_off, _dir, num_files, _ds, pass_buf)) => {
+        Ok((_base, pass_off, _dir, num_files, pass_buf)) => {
             if num_files == 0 {
                 (data.to_vec(), pass_buf)
             } else {
@@ -1955,158 +1764,5 @@ pub fn image_prefix_of(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
             }
         }
         Err(_) => (data.to_vec(), Vec::new()),
-    }
-}
-
-// ── legacy helper compatibility ─────────────────────────────────────
-
-/// Parse raw ZIP bytes into (path, content) pairs (kept for legacy callers).
-pub fn parse_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let parsed = parse_archive(data, true, None)?;
-    let s = ZipFsState::default();
-    // Build a temporary state with an empty archive-like mount target.
-    let mut st = s;
-    st.mounts.push(Mount {
-        id: 0,
-        mount_point: "//zipfs:/".to_string(),
-        target: String::new(),
-        data: Arc::new(data.to_vec()),
-        pass_buf: parsed.pass_buf.clone(),
-        base_offset: parsed.base_offset,
-        num_open: 0,
-    });
-    let mut out = Vec::new();
-    for e in parsed.entries {
-        let full = map_path_to_zipfs("//zipfs:/", &format!("/{}", e.path));
-        let ent = ZipEntryData {
-            name: full.clone(),
-            mount_id: 0,
-            is_dir: e.is_dir,
-            is_vol_prefix: false,
-            offset: e.offset as i64,
-            size: e.size,
-            comp_size: e.comp_size,
-            method: e.method,
-            crc32: e.crc32,
-            mtime: e.mtime,
-            encrypted: e.encrypted,
-            data: None,
-        };
-        if let Ok(bytes) = decode_entry(&st, &ent) {
-            out.push((e.path, bytes));
-        }
-    }
-    Ok(out)
-}
-
-/// Construct ZIP container with stored entries (legacy helper).
-pub fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    build_stored_zip(files)
-}
-
-// Keep a public alias for old callers constructing read-only channels.
-pub struct InMemChannel {
-    data: &'static [u8],
-    pos: usize,
-    at_eof: bool,
-}
-
-impl InMemChannel {
-    pub fn new(data: &'static [u8]) -> Self {
-        Self {
-            data,
-            pos: 0,
-            at_eof: false,
-        }
-    }
-}
-
-impl crate::channel::Channel for InMemChannel {
-    fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.data.len() {
-            self.at_eof = true;
-            return Ok(0);
-        }
-        let n = buf.len().min(self.data.len() - self.pos);
-        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-        self.pos += n;
-        if self.pos >= self.data.len() {
-            self.at_eof = true;
-        }
-        Ok(n)
-    }
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        if self.pos >= self.data.len() {
-            self.at_eof = true;
-            return Ok(None);
-        }
-        let rest = &self.data[self.pos..];
-        let nl = rest.iter().position(|&b| b == b'\n');
-        let (line, consumed) = match nl {
-            Some(i) => (&rest[..i], i + 1),
-            None => (rest, rest.len()),
-        };
-        self.pos += consumed;
-        if self.pos >= self.data.len() {
-            self.at_eof = true;
-        }
-        let mut s = String::from_utf8_lossy(line).to_string();
-        if s.ends_with('\r') {
-            s.pop();
-        }
-        Ok(Some(s))
-    }
-    fn read_all(&mut self) -> io::Result<String> {
-        let s = String::from_utf8_lossy(&self.data[self.pos..]).to_string();
-        self.pos = self.data.len();
-        self.at_eof = true;
-        Ok(s)
-    }
-    fn write_bytes(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::Error::new(
-            io::ErrorKind::ReadOnlyFilesystem,
-            "zipfs channel is read-only",
-        ))
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-    fn seek(&mut self, whence: io::SeekFrom) -> io::Result<u64> {
-        let len = self.data.len() as i64;
-        let pos = match whence {
-            io::SeekFrom::Start(o) => o as i64,
-            io::SeekFrom::End(o) => len + o,
-            io::SeekFrom::Current(o) => self.pos as i64 + o,
-        };
-        if pos < 0 || pos > len {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid seek offset",
-            ));
-        }
-        self.pos = pos as usize;
-        self.at_eof = self.pos as i64 >= len;
-        Ok(self.pos as u64)
-    }
-    fn tell(&mut self) -> io::Result<u64> {
-        Ok(self.pos as u64)
-    }
-    fn eof(&self) -> bool {
-        self.at_eof
-    }
-    fn set_at_eof(&mut self) {
-        self.at_eof = true;
-    }
-    fn close(self: Box<Self>) -> io::Result<()> {
-        Ok(())
-    }
-    fn is_readable(&self) -> bool {
-        true
-    }
-    fn is_writable(&self) -> bool {
-        false
-    }
-    fn channel_type(&self) -> &'static str {
-        "zipfs"
     }
 }

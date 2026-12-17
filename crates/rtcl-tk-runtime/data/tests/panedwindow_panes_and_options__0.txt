@@ -1,0 +1,12 @@
+run	ttk::panedwindow .p -orient horizontal;             label .p.a -text A; label .p.b -text B;             .p add .p.a .p.b
+eq	winfo class .p	TPanedwindow
+eq	.p panes	.p.a .p.b
+run	.p pane .p.a -minsize 20
+eq	.p pane .p.a -minsize	20
+eq	.p panecget .p.a -minsize	20
+run	label .p.c -text C; .p insert 0 .p.c
+eq	.p panes	.p.c .p.a .p.b
+eq	.p sashpos 1	0
+# Dragging a sash (or `sashpos i new`) records real pane sizes.
+run	.p sashpos 0 30
+eq	.p sashpos 0	30

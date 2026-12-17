@@ -1,0 +1,4 @@
+set d [dict create name "Jim" age 30]; list ok|ok
+dict update d name n age a { set n "Updated"; set a 31 }; list ok|ok
+dict get $d name|Updated
+dict get $d age|31

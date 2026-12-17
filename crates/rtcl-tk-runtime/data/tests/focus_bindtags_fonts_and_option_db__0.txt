@@ -1,0 +1,2 @@
+run	frame .f; entry .f.a; entry .f.b; focus .f.b; bindtags .f.a
+eq	focus	.f.b

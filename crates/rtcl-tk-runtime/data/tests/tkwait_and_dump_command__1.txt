@@ -1,0 +1,8 @@
+run	toplevel .v; label .v.l; pack .v.l
+# tkwait visibility returns once packed.
+run	tkwait visibility .v.l
+# tkwait window with a window that never goes away hits the deadline
+# (we don't test that — it would block for 300s).
+# text dump -command invokes the script per element.
+run	text .t; .t insert 1.0 abc; .t tag add t 1.0 1.2
+run	set ::log {}; .t dump -command {lappend ::log} -all 1.0 end

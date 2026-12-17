@@ -1,0 +1,14 @@
+E	exponentiation of zero by negative power	ARITH DOMAIN {exponentiation of zero by negative power}
+E	floating point value is Not a Number	TCL VALUE DOUBLE NAN
+P	cannot use non-numeric string	ARITH DOMAIN {non-numeric string}
+P	cannot use non-numeric floating-point value	ARITH DOMAIN {non-numeric floating-point value}
+P	cannot use floating-point value	ARITH DOMAIN {floating-point value}
+P	cannot use a list	ARITH DOMAIN list
+P	expected boolean value but got	TCL VALUE NUMBER
+P	expected number but got	TCL VALUE NUMBER
+P	expected floating-point number but got	TCL VALUE NUMBER
+P	expected integer but got	TCL VALUE NUMBER
+P	wrong # args	TCL WRONGARGS
+R	domain error	ARITH DOMAIN {domain error: argument not in valid range}
+R	tailcall can only be called	TCL TAILCALL ILLEGAL
+R	wrong # args	TCL WRONGARGS

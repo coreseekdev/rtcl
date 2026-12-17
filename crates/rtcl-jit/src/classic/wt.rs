@@ -15,22 +15,15 @@ type WtPoolEntry = (
     wasmtime::TypedFunc<(), i32>,
 );
 
-use crate::abi::{self, code};
+use crate::abi::code;
 use crate::classic::wasmi::code_epoch_key;
 use crate::classic::PoolKey;
 use crate::emit;
 use crate::exec::Host;
-use crate::fast::shared::{
-    sh_binary_op, sh_bool_test, sh_call_dispatch, sh_fail, sh_get_var, sh_incr_var,
-    sh_proc_exit_frame, sh_rc_to_i64, sh_set_var, sh_sync_var,
-};
-use crate::pass::EmitConfig;
 use rtcl_core::value::Value;
 use rtcl_core::{Error, Interp};
 use rtcl_ir::ByteCode;
-use rtcl_vm::interp::set_proc_body_executor;
 use std::rc::Rc;
-use wasmi::Caller;
 
 thread_local! {
     /// Cranelift Module 缓存（key 同 wasmi 池：interp / body / epoch /

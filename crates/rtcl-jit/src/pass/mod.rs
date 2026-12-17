@@ -73,76 +73,14 @@ pub enum Flow {
 /// M1' 接受集内的 op 分类；`None` = 编译拒绝（整个单元回解释器）。
 pub fn classify(op: &rtcl_ir::opcode::OpCode) -> Option<Flow> {
     use rtcl_ir::opcode::OpCode as O;
+    let (idx, _) = rtcl_ir::opspec::decompose(op);
     Some(match op {
-        O::Nop
-        | O::Line(_)
-        | O::BeginCmd(_)
-        | O::BodyMark
-        | O::NextMark
-        | O::CondMark
-        | O::SubMark
-        | O::ExprMark
-        | O::SubEnd
-        | O::LoopEnter { .. }
-        | O::LoopCond { .. }
-        | O::LoopExit => Flow::Fall,
-        O::PushInt(_)
-        | O::PushTrue
-        | O::PushFalse
-        | O::PushEmpty
-        | O::PushFloat(_)
-        | O::PushConst(_)
-        | O::PushConstWide(_)
-        | O::Pop
-        | O::Dup
-        | O::LoadVar(_)
-        | O::StoreVar(_)
-        | O::StoreVarPop(_)
-        | O::IncrVar(_, _)
-        | O::Add
-        | O::Sub
-        | O::Mul
-        | O::Div
-        | O::Mod
-        | O::Pow
-        | O::Neg
-        | O::Not
-        | O::And
-        | O::Or
-        | O::BitAnd
-        | O::BitOr
-        | O::BitXor
-        | O::BitNot
-        | O::Shl
-        | O::Shr
-        | O::Eq
-        | O::Ne
-        | O::Lt
-        | O::Gt
-        | O::Le
-        | O::Ge
-        | O::StrEq
-        | O::StrNe
-        | O::Call { .. }
-        | O::DynCall { .. }
-        | O::Concat(_)
-        | O::EvalScript
-        | O::EvalExpr
-        | O::EvalExprCond
-        | O::LappendVar(_)
-        | O::ForeachStart { .. }
-        | O::ForeachNext { .. }
-        | O::ForeachCollect
-        | O::ForeachEnd
-        | O::BodyMarkFramed => Flow::Fall,
         O::Jump(t) => Flow::Jump(*t),
         O::JumpTrue(t) => Flow::Cond(*t, true),
         O::JumpFalse(t) => Flow::Cond(*t, false),
-        O::Return | O::Exit(_) => Flow::Leave,
-        O::Break | O::Continue => {
-            // 目标由 alloc_locals 的循环栈解析（LoopEnter 的 brk/cont）；
-            // 无循环时 = Leave。classify 只给类别。
-            Flow::Leave
+        O::Return | O::Exit(_) | O::Break | O::Continue => Flow::Leave,
+        _ if matches!(idx, 0..=11 | 17 | 31..=36 | 42..=43 | 45 | 48 | 65..=87 | 96 | 98 | 102..=103 | 106..=107 | 135..=141 | 145..=146) => {
+            Flow::Fall
         }
         _ => return None,
     })

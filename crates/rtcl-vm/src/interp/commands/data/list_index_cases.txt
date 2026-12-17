@@ -1,0 +1,55 @@
+plain|0|5|0
+plain|3|5|3
+plain| 3 |5|3
+plain|0x0|5|0
+plain|-0x0|5|0
+plain|01|5|1
+plain|007|8|7
+plain|0b10|8|2
+plain|0o3|8|3
+plain|+1|5|1
+plain|-1|5|-1
+chains_ok|0+0|8|0
+chains_ok|1+1|8|2
+chains_ok|1-1|8|0
+chains_ok|1++1|8|2
+chains_ok|-1+2|8|1
+chains_ok|-1--2|8|1
+chains_ok|end+-1|4|2
+chains_ok|end--1|4|4
+chains_ok|end+1|4|4
+chains_ok|end-1|4|2
+chains_bad|1 + 1|8|None
+chains_bad| 1+ 1 |8|None
+chains_bad|1+1+1|8|None
+chains_bad|end - 1|8|None
+chains_bad|1+|8|None
+chains_bad|++1|8|None
+chains_bad|x+1|8|None
+chains_bad|end1|8|None
+chains_bad|END|8|None
+chains_bad||8|None
+octal_ok|008|8|8
+octal_ok|08|8|8
+octal_ok|+008|8|8
+octal_ok|009|8|9
+octal_ok|0d1|8|1
+octal_ok|1_0|8|10
+octal_bad|0x|8|None
+octal_bad|0b2|8|None
+octal_bad|0o8|8|None
+octal_bad|1.5|8|None
+wide|4294967295|8|4294967295
+wide|4294967296|8|4294967296
+wide|-4294967295|8|-4294967295
+wide|9223372036854775807|8|9223372036854775807
+wide|9223372036854775808|8|9223372036854775807
+wide|-9223372036854775808|8|-9223372036854775808
+wide|9223372036854775807+1|8|9223372036854775807
+wide|2147483647+1|8|2147483648
+wide|end+4294967295|8|4294967302
+wide|4294967295-4294967295|8|0
+wide|0x10000000000000000|8|9223372036854775807
+wide|99999999999999999999-99999999999999999999|8|0
+wide|0d100000000000+0|8|100000000000
+wide|end+2305843009213693950|8|2305843009213693957

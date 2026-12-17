@@ -1,0 +1,8 @@
+run	ttk::button .b -text Go; ttk::label .l -text Hi; button .c -text C
+# ttk widgets carry Tk's T* class names (bind_class("TButton")).
+eq	winfo class .b	TButton
+eq	winfo class .l	TLabel
+eq	winfo class .c	Button
+eq	bindtags .b	.b TButton . all
+run	set ::n 0; bind TButton <Button-1> {incr ::n}; event generate .b <Button-1>
+eq	set ::n	1

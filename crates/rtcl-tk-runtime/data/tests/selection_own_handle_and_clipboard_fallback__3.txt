@@ -1,0 +1,8 @@
+# The CLIPBOARD selection falls back to the clipboard text.
+run	clipboard clear; clipboard append sys
+eq	selection get -selection CLIPBOARD	sys
+# `own -command` registers the handler in one step.
+run	proc ownedSel {offset maxChars} {string range owned $offset [expr {$offset + $maxChars - 1}]};             selection own -selection CLIPBOARD -command ownedSel .
+eq	selection get -selection CLIPBOARD	owned
+run	selection handle -selection CLIPBOARD -type STRING . {}
+eq	selection get -selection CLIPBOARD	sys

@@ -1,0 +1,1 @@
+run	ttk::combobox .cb -values {A B}; set ::log {};\n             bind .cb <<ComboboxSelected>> {lappend ::log picked}

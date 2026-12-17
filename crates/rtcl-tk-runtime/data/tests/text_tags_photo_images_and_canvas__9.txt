@@ -1,0 +1,6 @@
+eq	.c coords $id	0 0 10 20
+eq	.c itemcget $id -fill	red
+run	.c itemconfigure $id -fill green
+eq	.c itemcget $id -fill	green
+run	.c coords $id 1 2 30 40
+eq	.c coords $id	1 2 30 40

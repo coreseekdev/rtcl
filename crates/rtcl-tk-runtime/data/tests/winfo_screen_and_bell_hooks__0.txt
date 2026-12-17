@@ -1,0 +1,3 @@
+# Defaults without a backend.
+eq	winfo screenwidth	1920
+eq	winfo screenheight	1080

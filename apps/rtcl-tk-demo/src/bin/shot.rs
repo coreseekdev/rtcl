@@ -26,17 +26,15 @@ fn snapshot(window: &gtk4::Window) -> Result<Vec<u8>, String> {
     snapshot.scale(scale as f32, scale as f32);
     paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
     let (pw, ph) = ((f64::from(w) * scale) as f32, (f64::from(h) * scale) as f32);
+    let bounds = gtk4::graphene::Rect::new(0.0, 0.0, pw, ph);
     let node = snapshot.to_node().unwrap_or_else(|| {
-        gtk4::gsk::ColorNode::new(
-            &gtk4::gdk::RGBA::TRANSPARENT,
-            &gtk4::graphene::Rect::new(0.0, 0.0, pw, ph),
-        )
-        .upcast()
+        gtk4::gsk::ColorNode::new(&gtk4::gdk::RGBA::TRANSPARENT, &bounds).upcast()
     });
     let renderer = window.renderer().ok_or("the window has no renderer")?;
-    let bounds = gtk4::graphene::Rect::new(0.0, 0.0, pw, ph);
-    let texture = renderer.render_texture(&node, Some(&bounds));
-    Ok(texture.save_to_png_bytes().to_vec())
+    Ok(renderer
+        .render_texture(&node, Some(&bounds))
+        .save_to_png_bytes()
+        .to_vec())
 }
 
 /// Snapshot once the window's next frame is painted, then quit the app.
@@ -61,19 +59,14 @@ fn capture_once(path: std::path::PathBuf, done: std::sync::Arc<std::sync::Mutex<
 
     let once = Rc::new(Cell::new(false));
     let finish = {
-        let window = window.clone();
-        let path = path.clone();
-        let done = done.clone();
-        let once = once.clone();
+        let (window, path, done, once) = (window.clone(), path.clone(), done.clone(), once.clone());
         Rc::new(move || {
             if once.replace(true) {
                 return;
             }
-            match snapshot(&window) {
-                Ok(png) => match std::fs::write(&path, png) {
-                    Ok(()) => eprintln!("wrote {}", path.display()),
-                    Err(e) => eprintln!("cannot write {}: {e}", path.display()),
-                },
+            match snapshot(&window).map(|png| std::fs::write(&path, png)) {
+                Ok(Ok(())) => eprintln!("wrote {}", path.display()),
+                Ok(Err(e)) => eprintln!("cannot write {}: {e}", path.display()),
                 Err(e) => eprintln!("screenshot: {e}"),
             }
             *done.lock().unwrap() = true;
@@ -82,11 +75,9 @@ fn capture_once(path: std::path::PathBuf, done: std::sync::Arc<std::sync::Mutex<
             }
         })
     };
-
     // An occluded Wayland window gets no frames; raise it before waiting.
     window.present();
-    // Let GTK paint what the last Tk re-render dirtied; a snapshot taken
-    // in the same turn as the change renders an empty texture.
+    // Let GTK paint what the last Tk re-render dirtied.
     let fallback = finish.clone();
     gtk4::glib::timeout_add_local_once(Duration::from_millis(500), move || fallback());
 }
@@ -109,20 +100,13 @@ fn main() {
 
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let classic = args.iter().any(|a| a == "--classic");
-    let script_arg = args
-        .iter()
-        .position(|a| a == "--script")
-        .and_then(|at| args.get(at + 1).cloned());
+    let script_at = args.iter().position(|a| a == "--script");
+    let script_arg = script_at.and_then(|at| args.get(at + 1).cloned());
     let out = args
         .iter()
-        .find(|a| {
-            !a.starts_with("--")
-                && script_arg
-                    .as_deref()
-                    .map(|path| path != a.as_str())
-                    .unwrap_or(true)
-        })
-        .cloned()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && Some(*i) != script_at.map(|at| at + 1))
+        .map(|(_, out)| out.clone())
         .unwrap_or_else(|| "tk-demo.png".to_string());
     let path = std::path::PathBuf::from(out);
     if let Some(script) = &script_arg {
@@ -140,9 +124,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(delay));
         let done = std::sync::Arc::new(std::sync::Mutex::new(false));
         let done_for_main = done.clone();
-        gtk4::glib::MainContext::default().invoke(move || {
-            capture_once(path, done_for_main);
-        });
+        gtk4::glib::MainContext::default().invoke(move || capture_once(path, done_for_main));
         for _ in 0..100 {
             if *done.lock().unwrap() {
                 break;
@@ -152,13 +134,11 @@ fn main() {
     });
 
     platform::set_ui_sets(vec![nsh_base::registry()]);
-    let source = if script_arg.is_some() {
-        platform::AppSource::Rust(platform::Root::of::<ScriptApp>())
-    } else if classic {
-        platform::AppSource::Rust(platform::Root::of::<rtcl_tk_demo::ClassicApp>())
-    } else {
-        platform::AppSource::Rust(platform::Root::of::<rtcl_tk_demo::DemoApp>())
-    };
+    let source = platform::AppSource::Rust(match (script_arg.is_some(), classic) {
+        (true, _) => platform::Root::of::<ScriptApp>(),
+        (_, true) => platform::Root::of::<rtcl_tk_demo::ClassicApp>(),
+        _ => platform::Root::of::<rtcl_tk_demo::DemoApp>(),
+    });
     let size = std::env::var("RTCL_SHOT_SIZE")
         .ok()
         .and_then(|v| {

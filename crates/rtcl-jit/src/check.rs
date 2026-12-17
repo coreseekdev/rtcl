@@ -87,24 +87,19 @@ pub fn check_l3(l3: &L3, max_regs: u32, max_bregs: u32) -> Result<(), CheckError
         }
         Ok(())
     })?;
-    let mut regs = 0u32;
-    let mut bregs = 0u32;
     walk_l3(l3, 0, &mut |node, _| {
         for r in instr_regs(node) {
             if r.0 >= max_regs {
                 return err(format!("value register r{} out of bounds", r.0));
             }
-            regs += 1;
         }
         for b in instr_bregs(node) {
             if b.0 >= max_bregs {
                 return err(format!("bool register b{} out of bounds", b.0));
             }
-            bregs += 1;
         }
         Ok(())
     })?;
-    let _ = (regs, bregs);
     Ok(())
 }
 

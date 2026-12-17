@@ -1,0 +1,19 @@
+run	text .s; .s insert 1.0 "one two one\nthree ONE"
+eq	.s search one 1.0	1.0
+eq	.s search one 1.1	1.8
+eq	.s search -backward one 1.9	1.8
+# Without an explicit stop the search wraps around.
+eq	.s search -backward one 1.0	1.8
+eq	.s search one 1.9	1.0
+eq	.s search -nocase ONE 1.0	1.0
+eq	.s search -all one 1.0	1.0 1.8
+eq	.s search -all one 1.9	1.0 1.8
+eq	.s search -regexp {t[a-z]+} 1.0	1.4
+eq	.s search -all -regexp {o\\w} 1.0	1.0 1.8
+eq	set n 0; .s search -count n one 1.0	1.0
+eq	set n	3
+eq	.s search {} 1.0	1.0
+eq	.s search zzz 1.0	
+eq	.s search one 1.0 1.1	1.0
+eq	.s search one 1.9 1.1	
+eq	.s search -backward one 1.9 1.4	1.8

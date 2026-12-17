@@ -1,0 +1,1 @@
+catch {string byt abc} m; set m|unknown or ambiguous subcommand "byt"

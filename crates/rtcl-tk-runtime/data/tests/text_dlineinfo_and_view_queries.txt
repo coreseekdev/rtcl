@@ -1,0 +1,12 @@
+run	text .t -width 20 -height 5; .t insert 1.0 "one\\ntwo\\nthree"
+# Headless: no font metrics, so the line's characters at the 8 px
+# approximation over the border-plus-padding origin.
+eq	.t dlineinfo 1.0	3 3 24 18 17
+eq	.t dlineinfo 2.1	3 21 24 18 35
+eq	.t dlineinfo 5.0	
+eq	.t yview	0.0 1.0
+eq	.t xview	0.0 1.0
+run	entry .e; listbox .l
+eq	.e xview	0.0 1.0
+eq	.l xview	0.0 1.0
+eq	.l yview	0.0 1.0

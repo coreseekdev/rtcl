@@ -1,0 +1,14 @@
+canonical
+exists
+find
+info
+list
+lmkimg
+lmkzip
+mkimg
+mkkey
+mkzip
+mount
+mountdata
+root
+unmount

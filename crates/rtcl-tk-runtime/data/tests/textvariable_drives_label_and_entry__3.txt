@@ -1,0 +1,2 @@
+eq	set ::name	Rust
+eq	.e get	Rust

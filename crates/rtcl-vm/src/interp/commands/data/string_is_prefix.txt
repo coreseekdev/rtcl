@@ -1,0 +1,1 @@
+catch {string is d 5} m; set m|ambiguous class "d":

@@ -1,0 +1,27 @@
+run	text .rp; .rp insert 1.0 abcdef; .rp tag add hot 1.0 1.2
+run	.rp mark set m 1.4
+run	.rp replace 1.1 1.3 XY
+eq	.rp get 1.0 end	aXYdef
+eq	.rp tag ranges hot	1.0 1.1
+eq	.rp index m	1.4
+eq	.rp index insert	1.6
+run	.rp replace 1.0 1.2 ZZ hot
+eq	.rp get 1.0 end	ZZYdef
+eq	.rp tag ranges hot	1.0 1.2
+run	.rp replace 1.2 1.2 Q
+eq	.rp get 1.0 end	ZZQYdef
+
+# The insert mark is a right-gravity mark: edits before it shift it.
+run	text .cu; .cu insert 1.0 abcdef
+run	.cu mark set insert 1.4; .cu insert 1.1 X
+eq	.cu index insert	1.5
+run	.cu mark set insert 1.1; .cu insert 1.1 Y
+eq	.cu index insert	1.2
+run	.cu mark gravity insert left
+run	.cu mark set insert 1.1; .cu insert 1.1 Z
+eq	.cu index insert	1.1
+run	.cu mark gravity insert right
+run	.cu mark set insert 1.2; .cu delete 1.0 1.1
+eq	.cu index insert	1.1
+run	.cu mark set insert 1.1; .cu delete 1.1 1.3
+eq	.cu index insert	1.1

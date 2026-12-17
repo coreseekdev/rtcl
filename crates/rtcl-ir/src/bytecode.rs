@@ -495,21 +495,6 @@ fn cmp_cc_of(op: &OpCode) -> Option<u8> {
     }
 }
 
-/// Inverse of [`cmp_cc_of`] — the comparison op for a `cc` value (cc is
-/// compiler-generated, 0..=5; anything else degrades to `Ne`, whose only
-/// reachable source is corruption the validator would have rejected).
-#[allow(dead_code)]
-fn cmp_op_of(cc: u8) -> OpCode {
-    match cc {
-        0 => OpCode::Lt,
-        1 => OpCode::Gt,
-        2 => OpCode::Le,
-        3 => OpCode::Ge,
-        4 => OpCode::Eq,
-        _ => OpCode::Ne,
-    }
-}
-
 /// Swapped-operand comparison encoding: `a < b` ⇔ `b > a`, `a <= b` ⇔
 /// `b >= a` (eq/ne are symmetric).
 fn cmp_cc_mirror(cc: u8) -> u8 {
@@ -520,6 +505,125 @@ fn cmp_cc_mirror(cc: u8) -> u8 {
         3 => 2,
         other => other,
     }
+}
+
+/// Apply `$f` to every jump/handler target field of `$op` (the single list
+/// of target-carrying variants shared by fusion retargeting, target
+/// collection and `strip_nops` remapping — keep in step with the
+/// `Target32` rows in [`opspec::OPS`]).
+macro_rules! visit_targets {
+    ($op:expr, $f:expr) => {
+        match $op {
+            OpCode::Jump(t)
+            | OpCode::JumpTrue(t)
+            | OpCode::JumpFalse(t)
+            | OpCode::CatchStart(t)
+            | OpCode::CmpSlotSlotJumpTrue(_, _, _, t)
+            | OpCode::CmpSlotSlotJumpFalse(_, _, _, t)
+            | OpCode::CmpSlotImmJumpTrue(_, _, _, t)
+            | OpCode::CmpSlotImmJumpFalse(_, _, _, t)
+            | OpCode::CmpVarVarJumpTrue(_, _, _, t)
+            | OpCode::CmpVarVarJumpFalse(_, _, _, t)
+            | OpCode::CmpVarImmJumpTrue(_, _, _, t)
+            | OpCode::CmpVarImmJumpFalse(_, _, _, t)
+            | OpCode::ForNextIncrLocal(_, _, _, t)
+            | OpCode::ForNextIncrVar(_, _, _, t) => $f(t),
+            OpCode::LoopEnter { cont, brk } => {
+                $f(cont);
+                $f(brk);
+            }
+            OpCode::LoopCond { start, end } => {
+                $f(start);
+                $f(end);
+            }
+            OpCode::ForeachStart { next, end, .. } => {
+                $f(next);
+                $f(end);
+            }
+            OpCode::ForeachNext { body, .. } => $f(body),
+            OpCode::ForeachNextClose(_, body) => $f(body),
+            _ => {}
+        }
+    };
+}
+
+/// Match one fusion window: rows are `pattern if guard => body`; default None.
+macro_rules! fuse_window {
+    ($ops:expr, $i:expr, $($arms:tt)*) => {
+        match (&$ops[$i], &$ops[$i + 1]) {
+            $($arms)*
+            _ => None,
+        }
+    };
+}
+
+fn pop_at(op: Option<&OpCode>) -> bool {
+    matches!(op, Some(OpCode::Pop))
+}
+
+fn sub_at(op: Option<&OpCode>) -> bool {
+    matches!(op, Some(OpCode::Sub))
+}
+
+fn fuse_var_imm(a: u32, k: i64, op: &OpCode) -> Option<(OpCode, usize)> {
+    if matches!(op, OpCode::Add) {
+        Some((OpCode::AddVarImm(a as u16, k), 3))
+    } else {
+        cmp_cc_of(op).map(|cc| (OpCode::CmpVarImm(a as u16, k, cc), 3))
+    }
+}
+
+fn fuse_var_var(a: u32, b: u32, op: &OpCode) -> Option<(OpCode, usize)> {
+    if matches!(op, OpCode::Add) {
+        Some((OpCode::AddVarVar(a as u16, b as u16), 3))
+    } else {
+        cmp_cc_of(op).map(|cc| (OpCode::CmpVarVar(a as u16, b as u16, cc), 3))
+    }
+}
+
+fn fuse_set_add(s1: u32, s2: u32, a: &OpCode, b: &OpCode) -> Option<(OpCode, usize)> {
+    match (a, b) {
+        (OpCode::AddSlotSlot(a, b), OpCode::SubEndStoreLocalPop(d)) => Some((
+            OpCode::SlotSetAddSS {
+                set_site: s1,
+                expr_site: s2,
+                a: *a,
+                b: *b,
+                dst: *d,
+            },
+            4,
+        )),
+        (OpCode::AddVarVar(a, b), OpCode::SubEndStoreVarPop(d)) => Some((
+            OpCode::VarSetAddVV {
+                set_site: s1,
+                expr_site: s2,
+                a: *a,
+                b: *b,
+                dst: *d,
+            },
+            4,
+        )),
+        _ => None,
+    }
+}
+
+fn fuse_for_next(
+    site: u32,
+    x: u16,
+    k: i64,
+    third: Option<&OpCode>,
+    var: bool,
+) -> Option<(OpCode, usize)> {
+    let Some(OpCode::Jump(t)) = third else {
+        return None;
+    };
+    let k32 = i32::try_from(k).ok()?;
+    let op = if var {
+        OpCode::ForNextIncrVar(site, x, k32, *t)
+    } else {
+        OpCode::ForNextIncrLocal(site, x, k32, *t)
+    };
+    Some((op, 3))
 }
 
 impl ByteCode {
@@ -819,15 +923,7 @@ impl ByteCode {
     ///
     /// Runs iteratively until no further changes are made.
     pub fn peephole(&mut self) {
-        // Iterate: fold → strip nops → fold again (for chained constant
-        // expressions).
-        for _ in 0..8 {
-            let changed = self.peephole_pass() | self.fuse_pairs();
-            self.strip_nops();
-            if !changed {
-                break;
-            }
-        }
+        self.peephole_rounds(true);
     }
 
     /// F4 诊断模式的不融合形状：常量折叠与 nop 清理照跑（语义中性），
@@ -836,8 +932,14 @@ impl ByteCode {
     /// BeginCmd 站点结构上不同形，sweep p47 族实证 errorInfo 帧面有
     /// 分歧——展开路径不是本诊断位的载体）。
     pub fn peephole_no_fuse(&mut self) {
+        self.peephole_rounds(false);
+    }
+
+    /// Iterate: fold → strip nops → fold again (for chained constant
+    /// expressions), optionally running producer/consumer pair fusion.
+    fn peephole_rounds(&mut self, fuse: bool) {
         for _ in 0..8 {
-            let changed = self.peephole_pass();
+            let changed = self.peephole_pass() | (fuse && self.fuse_pairs());
             self.strip_nops();
             if !changed {
                 break;
@@ -881,25 +983,9 @@ impl ByteCode {
         let len = self.ops.len();
         let targets = self.collect_jump_targets();
         // Class-A fusions ([Jump trampoline, NextMark/ForeachNext]) move
-        // the consumed op's semantics *into the head* (the fused executor
-        // helper normalizes both entries, so entry at the tail is
-        // equivalent).  Targets that pointed at the consumed op must
-        // follow it to the head — `strip_nops`' forward map would land
-        // them *past* the fused op (the op after it).  The retarget is
-        // step-charge faithful: for every just-before continue the
-        // comparison `cont < pc` keeps its verdict (the head index is
-        // exactly the consumed op's index minus one, and both sides shift
-        // with the same compaction).
-        // Retarget map: consumed window tail index → fused head index.
-        // A HashMap, not a Vec of pairs: the apply pass below matches
-        // every target-carrying op against it, and both sides grow with
-        // the unit — a Vec made the apply pass O(targets x retargets)
-        // (4.7% of a 5000-loop unit's compile; quadratic form). `from`
-        // values are distinct per round (one fusion per consumed index,
-        // `i` advances past each window), so map lookup ≡ the old
-        // single-pass sequential match.
-        // Flat O(1) retarget table indexed by source PC (u32::MAX = unmapped),
-        // allocated lazily on the first retargeting fusion (zero hashing / SipHash).
+        // the consumed op's semantics into the head; targets that pointed
+        // at the consumed op follow it to the head. `retargets` is a flat
+        // source-PC → head table, allocated lazily on the first such fusion.
         let mut retargets: Vec<u32> = Vec::new();
         let mut set_retarget = |from: u32, to: u32| {
             if retargets.is_empty() {
@@ -910,252 +996,76 @@ impl ByteCode {
         let mut changed = false;
         let mut i = 0;
         while i + 1 < len {
-            // Window tails must not be jump targets.
             let tail_free = |w: usize| (1..w).all(|k| i + k < len && !targets[i + k]);
-            let fused: Option<(OpCode, usize)> = match (&self.ops[i], &self.ops[i + 1]) {
-                // ── fused comparison branches ───────────────────────────
-                (OpCode::CmpSlotSlot(a, b, cc), OpCode::JumpTrue(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpSlotSlotJumpTrue(*a, *b, *cc, *t), 2))
+            let (free2, free3, free4) = (!targets[i + 1], tail_free(3), tail_free(4));
+            let fused: Option<(OpCode, usize)> = fuse_window!(&self.ops, i,
+                // fused comparison branches
+                (OpCode::CmpSlotSlot(a, b, cc), OpCode::JumpTrue(t)) if free2 => Some((OpCode::CmpSlotSlotJumpTrue(*a, *b, *cc, *t), 2)),
+                (OpCode::CmpSlotSlot(a, b, cc), OpCode::JumpFalse(t)) if free2 => Some((OpCode::CmpSlotSlotJumpFalse(*a, *b, *cc, *t), 2)),
+                (OpCode::CmpSlotImm(a, k, cc), OpCode::JumpTrue(t)) if free2 => Some((OpCode::CmpSlotImmJumpTrue(*a, *k, *cc, *t), 2)),
+                (OpCode::CmpSlotImm(a, k, cc), OpCode::JumpFalse(t)) if free2 => Some((OpCode::CmpSlotImmJumpFalse(*a, *k, *cc, *t), 2)),
+                (OpCode::CmpVarVar(a, b, cc), OpCode::JumpTrue(t)) if free2 => Some((OpCode::CmpVarVarJumpTrue(*a, *b, *cc, *t), 2)),
+                (OpCode::CmpVarVar(a, b, cc), OpCode::JumpFalse(t)) if free2 => Some((OpCode::CmpVarVarJumpFalse(*a, *b, *cc, *t), 2)),
+                (OpCode::CmpVarImm(a, k, cc), OpCode::JumpTrue(t)) if free2 => Some((OpCode::CmpVarImmJumpTrue(*a, *k, *cc, *t), 2)),
+                (OpCode::CmpVarImm(a, k, cc), OpCode::JumpFalse(t)) if free2 => Some((OpCode::CmpVarImmJumpFalse(*a, *k, *cc, *t), 2)),
+                // name-keyed superinstructions
+                (OpCode::LoadVar(a), OpCode::PushInt(k)) if free3 && fits16(*a) => fuse_var_imm(*a, *k, &self.ops[i + 2]),
+                (OpCode::PushInt(k), OpCode::LoadVar(b)) if free3 && fits16(*b) => {
+                    cmp_cc_of(&self.ops[i + 2]).map(|cc| (OpCode::CmpVarImm(*b as u16, *k, cmp_cc_mirror(cc)), 3))
                 }
-                (OpCode::CmpSlotSlot(a, b, cc), OpCode::JumpFalse(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpSlotSlotJumpFalse(*a, *b, *cc, *t), 2))
+                (OpCode::LoadVar(a), OpCode::LoadVar(b)) if free3 && fits16(*a) && fits16(*b) => {
+                    fuse_var_var(*a, *b, &self.ops[i + 2])
                 }
-                (OpCode::CmpSlotImm(a, k, cc), OpCode::JumpTrue(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpSlotImmJumpTrue(*a, *k, *cc, *t), 2))
+                // name/slot lappend statements
+                (OpCode::LoadVar(s), OpCode::LappendVar(d)) if free3 && fits16(*s) && fits16(*d) && pop_at(self.ops.get(i + 2)) => Some((OpCode::LappendVarVar(*s as u16, *d as u16), 3)),
+                (OpCode::LoadLocal(s), OpCode::LappendLocal(d)) if free3 && fits16(*s) && fits16(*d) && pop_at(self.ops.get(i + 2)) => Some((OpCode::LappendSlotSlot(*s as u16, *d as u16), 3)),
+                // dead pushes: value is never observed
+                (OpCode::PushEmpty | OpCode::PushTrue | OpCode::PushFalse, OpCode::Pop)
+                | (OpCode::PushInt(_) | OpCode::PushFloat(_) | OpCode::PushConst(_) | OpCode::PushConstWide(_), OpCode::Pop) if free2 => Some((OpCode::Nop, 2)),
+                // meta/site/region pairs
+                (OpCode::BeginCmd(site), OpCode::SubMark) if free2 => Some((OpCode::BeginCmdSubMark(*site), 2)),
+                (OpCode::ExprMark, OpCode::BeginCmd(site)) if free2 => Some((OpCode::ExprMarkBeginCmd(*site), 2)),
+                (OpCode::BeginCmd(site), OpCode::PushConst(idx)) if free2 => Some((OpCode::BeginCmdPushConst(*site, *idx), 2)),
+                (OpCode::SubEnd, OpCode::StoreLocalPop(slot)) if free2 => Some((OpCode::SubEndStoreLocalPop(*slot), 2)),
+                (OpCode::SubEnd, OpCode::StoreVarPop(idx)) if free2 => Some((OpCode::SubEndStoreVarPop(*idx), 2)),
+                (OpCode::SubEnd, OpCode::Return) if free2 => Some((OpCode::SubEndReturn, 2)),
+                (OpCode::PushConst(idx), OpCode::SubMark) if free2 => Some((OpCode::PushConstSubMark(*idx), 2)),
+                (OpCode::SubMark, OpCode::BeginCmd(site)) if free2 => Some((OpCode::SubMarkBeginCmd(*site), 2)),
+                (OpCode::ExprMarkBeginCmd(site), OpCode::PushConst(idx)) if free2 => Some((OpCode::ExprMarkBeginPushConst(*site, *idx), 2)),
+                (OpCode::LoadLocal(a), OpCode::PushInt(k)) if free3 && fits16(*a) && sub_at(self.ops.get(i + 2)) => Some((OpCode::SubSlotImm(*a as u16, *k), 3)),
+                (OpCode::LoadLocal(a), OpCode::LoadLocal(b)) if free3 && fits16(*a) && fits16(*b) && sub_at(self.ops.get(i + 2)) => Some((OpCode::SubSlotSlot(*a as u16, *b as u16), 3)),
+                (OpCode::SubEnd, OpCode::DynCall { argc }) if free2 && fits16(*argc) => Some((OpCode::SubEndDynCall(*argc as u16), 2)),
+                (OpCode::SubEnd, OpCode::Call { cmd_id, argc }) if free2 && fits16(*argc) => Some((OpCode::SubEndCall { cmd_id: *cmd_id, argc: *argc as u16 }, 2)),
+                (OpCode::SubEnd, OpCode::Add) if free2 => Some((OpCode::SubEndAdd, 2)),
+                (OpCode::SubEnd, OpCode::IncrVarStack(idx)) if free2 && fits16(*idx) => Some((OpCode::SubEndIncrVarStack(*idx as u16), 2)),
+                (OpCode::SubEnd, OpCode::IncrLocalStack(slot)) if free2 && fits16(*slot) => Some((OpCode::SubEndIncrLocalStack(*slot as u16), 2)),
+                // four-op set-add statement window
+                (OpCode::BeginCmdSubMark(s1), OpCode::BeginCmd(s2)) if free4 => {
+                    fuse_set_add(*s1, *s2, &self.ops[i + 2], &self.ops[i + 3])
                 }
-                (OpCode::CmpSlotImm(a, k, cc), OpCode::JumpFalse(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpSlotImmJumpFalse(*a, *k, *cc, *t), 2))
+                // loop-control meta pairs
+                (OpCode::SwapToNextMark, OpCode::BeginCmdIncrLocalPop(site, x, k)) if free3 => {
+                    fuse_for_next(*site, *x, *k, self.ops.get(i + 2), false)
                 }
-                (OpCode::CmpVarVar(a, b, cc), OpCode::JumpTrue(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpVarVarJumpTrue(*a, *b, *cc, *t), 2))
-                }
-                (OpCode::CmpVarVar(a, b, cc), OpCode::JumpFalse(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpVarVarJumpFalse(*a, *b, *cc, *t), 2))
-                }
-                (OpCode::CmpVarImm(a, k, cc), OpCode::JumpTrue(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpVarImmJumpTrue(*a, *k, *cc, *t), 2))
-                }
-                (OpCode::CmpVarImm(a, k, cc), OpCode::JumpFalse(t)) if !targets[i + 1] => {
-                    Some((OpCode::CmpVarImmJumpFalse(*a, *k, *cc, *t), 2))
-                }
-                // ── name-keyed superinstructions ────────────────────────
-                (OpCode::LoadVar(a), OpCode::PushInt(k)) if tail_free(3) && fits16(*a) => {
-                    match self.ops[i + 2].clone() {
-                        OpCode::Add => Some((OpCode::AddVarImm(*a as u16, *k), 3)),
-                        op => cmp_cc_of(&op).map(|cc| (OpCode::CmpVarImm(*a as u16, *k, cc), 3)),
-                    }
-                }
-                (OpCode::PushInt(k), OpCode::LoadVar(b)) if tail_free(3) && fits16(*b) => {
-                    cmp_cc_of(&self.ops[i + 2])
-                        .map(|cc| (OpCode::CmpVarImm(*b as u16, *k, cmp_cc_mirror(cc)), 3))
-                }
-                (OpCode::LoadVar(a), OpCode::LoadVar(b))
-                    if tail_free(3) && fits16(*a) && fits16(*b) =>
-                {
-                    match self.ops[i + 2].clone() {
-                        OpCode::Add => Some((OpCode::AddVarVar(*a as u16, *b as u16), 3)),
-                        op => cmp_cc_of(&op)
-                            .map(|cc| (OpCode::CmpVarVar(*a as u16, *b as u16, cc), 3)),
-                    }
-                }
-                // ── name-keyed lappend statement ────────────────────────
-                (OpCode::LoadVar(s), OpCode::LappendVar(d))
-                    if tail_free(3) && fits16(*s) && fits16(*d) =>
-                {
-                    match self.ops[i + 2] {
-                        OpCode::Pop => Some((OpCode::LappendVarVar(*s as u16, *d as u16), 3)),
-                        _ => None,
-                    }
-                }
-                // ── slot lappend statement ──────────────────────────────
-                (OpCode::LoadLocal(s), OpCode::LappendLocal(d))
-                    if tail_free(3) && fits16(*s) && fits16(*d) =>
-                {
-                    match self.ops[i + 2] {
-                        OpCode::Pop => Some((OpCode::LappendSlotSlot(*s as u16, *d as u16), 3)),
-                        _ => None,
-                    }
-                }
-                // ── dead pushes (a pushed-and-discarded literal) ────────
-                // `[Push*, Pop]`: the value is never observed (Tcl has no
-                // way to see a discarded result; the push itself has no
-                // side effect beyond the stack word, and the pop's drop is
-                // the inverse).  The empty/constant body shape of every
-                // `for`/`if`-arm emits it.
-                (OpCode::PushEmpty, OpCode::Pop)
-                | (OpCode::PushTrue, OpCode::Pop)
-                | (OpCode::PushFalse, OpCode::Pop)
-                | (OpCode::PushInt(_), OpCode::Pop)
-                | (OpCode::PushFloat(_), OpCode::Pop)
-                | (OpCode::PushConst(_), OpCode::Pop)
-                | (OpCode::PushConstWide(_), OpCode::Pop)
-                    if !targets[i + 1] =>
-                {
-                    Some((OpCode::Nop, 2))
-                }
-                // ── meta-op pairs (site/region bookkeeping) ──────────────
-                (OpCode::BeginCmd(site), OpCode::SubMark) if !targets[i + 1] => {
-                    Some((OpCode::BeginCmdSubMark(*site), 2))
-                }
-                (OpCode::ExprMark, OpCode::BeginCmd(site)) if !targets[i + 1] => {
-                    Some((OpCode::ExprMarkBeginCmd(*site), 2))
-                }
-                (OpCode::BeginCmd(site), OpCode::PushConst(idx)) if !targets[i + 1] => {
-                    Some((OpCode::BeginCmdPushConst(*site, *idx), 2))
-                }
-                (OpCode::SubEnd, OpCode::StoreLocalPop(slot)) if !targets[i + 1] => {
-                    Some((OpCode::SubEndStoreLocalPop(*slot), 2))
-                }
-                (OpCode::SubEnd, OpCode::StoreVarPop(idx)) if !targets[i + 1] => {
-                    Some((OpCode::SubEndStoreVarPop(*idx), 2))
-                }
-                (OpCode::SubEnd, OpCode::Return) if !targets[i + 1] => {
-                    Some((OpCode::SubEndReturn, 2))
-                }
-                // ── fib-family windows (arg brackets, sub exprs) ────────
-                (OpCode::PushConst(idx), OpCode::SubMark) if !targets[i + 1] => {
-                    Some((OpCode::PushConstSubMark(*idx), 2))
-                }
-                (OpCode::SubMark, OpCode::BeginCmd(site)) if !targets[i + 1] => {
-                    Some((OpCode::SubMarkBeginCmd(*site), 2))
-                }
-                (OpCode::ExprMarkBeginCmd(site), OpCode::PushConst(idx)) if !targets[i + 1] => {
-                    Some((OpCode::ExprMarkBeginPushConst(*site, *idx), 2))
-                }
-                (OpCode::LoadLocal(a), OpCode::PushInt(k)) if tail_free(3) && fits16(*a) => {
-                    match self.ops[i + 2] {
-                        OpCode::Sub => Some((OpCode::SubSlotImm(*a as u16, *k), 3)),
-                        _ => None,
-                    }
-                }
-                (OpCode::LoadLocal(a), OpCode::LoadLocal(b))
-                    if tail_free(3) && fits16(*a) && fits16(*b) =>
-                {
-                    match self.ops[i + 2] {
-                        OpCode::Sub => Some((OpCode::SubSlotSlot(*a as u16, *b as u16), 3)),
-                        _ => None,
-                    }
-                }
-                (OpCode::SubEnd, OpCode::DynCall { argc }) if !targets[i + 1] && fits16(*argc) => {
-                    Some((OpCode::SubEndDynCall(*argc as u16), 2))
-                }
-                (OpCode::SubEnd, OpCode::Call { cmd_id, argc })
-                    if !targets[i + 1] && fits16(*argc) =>
-                {
-                    Some((
-                        OpCode::SubEndCall {
-                            cmd_id: *cmd_id,
-                            argc: *argc as u16,
-                        },
-                        2,
-                    ))
-                }
-                (OpCode::SubEnd, OpCode::Add) if !targets[i + 1] => Some((OpCode::SubEndAdd, 2)),
-                // ── incr statement window (`incr var [script]`) ─────────
-                (OpCode::SubEnd, OpCode::IncrVarStack(idx)) if !targets[i + 1] && fits16(*idx) => {
-                    Some((OpCode::SubEndIncrVarStack(*idx as u16), 2))
-                }
-                (OpCode::SubEnd, OpCode::IncrLocalStack(slot))
-                    if !targets[i + 1] && fits16(*slot) =>
-                {
-                    Some((OpCode::SubEndIncrLocalStack(*slot as u16), 2))
-                }
-                // ── statement windows (4-op) ────────────────────────────
-                (OpCode::BeginCmdSubMark(s1), OpCode::BeginCmd(s2)) if tail_free(4) => {
-                    match (&self.ops[i + 2], &self.ops[i + 3]) {
-                        (OpCode::AddSlotSlot(a, b), OpCode::SubEndStoreLocalPop(d)) => Some((
-                            OpCode::SlotSetAddSS {
-                                set_site: *s1,
-                                expr_site: *s2,
-                                a: *a,
-                                b: *b,
-                                dst: *d,
-                            },
-                            4,
-                        )),
-                        (OpCode::AddVarVar(a, b), OpCode::SubEndStoreVarPop(d)) => Some((
-                            OpCode::VarSetAddVV {
-                                set_site: *s1,
-                                expr_site: *s2,
-                                a: *a,
-                                b: *b,
-                                dst: *d,
-                            },
-                            4,
-                        )),
-                        _ => None,
-                    }
-                }
-                // ── loop-control meta pairs ─────────────────────────────
-                // Trampoline tabs: the jump's target is the mark itself.
-                // The fused op normalizes the region stack to the loop
-                // frame's entry depth (the fused executor helper), so a
-                // `continue` landing on the same (consumed) instruction
-                // arrives with the same state either way — no target guard
-                // is needed here, unlike the value-window fusions.
-                // The whole `for` next-script tail in one op (the common
-                // `incr` shape; `k` must fit i32).
-                (OpCode::SwapToNextMark, OpCode::BeginCmdIncrLocalPop(site, x, k))
-                    if tail_free(3) =>
-                {
-                    match &self.ops[i + 2] {
-                        OpCode::Jump(t) => i32::try_from(*k)
-                            .ok()
-                            .map(|k32| (OpCode::ForNextIncrLocal(*site, *x, k32, *t), 3)),
-                        _ => None,
-                    }
-                }
-                (OpCode::SwapToNextMark, OpCode::BeginCmdIncrVarPop(site, x, k))
-                    if tail_free(3) =>
-                {
-                    match &self.ops[i + 2] {
-                        OpCode::Jump(t) => i32::try_from(*k)
-                            .ok()
-                            .map(|k32| (OpCode::ForNextIncrVar(*site, *x, k32, *t), 3)),
-                        _ => None,
-                    }
+                (OpCode::SwapToNextMark, OpCode::BeginCmdIncrVarPop(site, x, k)) if free3 => {
+                    fuse_for_next(*site, *x, *k, self.ops.get(i + 2), true)
                 }
                 (OpCode::Jump(t), OpCode::NextMark) if *t as usize == i + 1 => {
                     set_retarget((i + 1) as u32, i as u32);
                     Some((OpCode::SwapToNextMark, 2))
                 }
-                // The body-mark folding requires the body entry to be a
-                // BODY_MARK (the inlined foreach shape): the fused op owns
-                // the per-iteration region open and the target skips the
-                // mark (first-iteration entry still runs it, via
-                // ForeachStart's fall-through); foreign shapes keep the
-                // plain pair.
-                (OpCode::Jump(t), OpCode::ForeachNext { info, body })
-                    if *t as usize == i + 1
-                        && matches!(
-                            self.ops.get(*body as usize),
-                            Some(OpCode::BodyMark | OpCode::BodyMarkFramed)
-                        ) =>
-                {
+                (OpCode::Jump(t), OpCode::ForeachNext { info, body }) if *t as usize == i + 1 && matches!(self.ops.get(*body as usize), Some(OpCode::BodyMark | OpCode::BodyMarkFramed)) => {
                     set_retarget((i + 1) as u32, i as u32);
                     Some((OpCode::ForeachNextClose(*info, *body + 1), 2))
                 }
-                (OpCode::NextMark, OpCode::BeginCmd(site)) if !targets[i + 1] => {
-                    Some((OpCode::NextMarkBeginCmd(*site), 2))
-                }
-                (OpCode::BeginCmd(site), OpCode::IncrLocalPop(x, k)) if !targets[i + 1] => {
-                    Some((OpCode::BeginCmdIncrLocalPop(*site, *x, *k), 2))
-                }
-                (OpCode::BeginCmd(site), OpCode::IncrVarPop(x, k)) if !targets[i + 1] => {
-                    Some((OpCode::BeginCmdIncrVarPop(*site, *x, *k), 2))
-                }
-                // ── statement-result discards ───────────────────────────
-                (OpCode::IncrVar(x, k), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
-                    Some((OpCode::IncrVarPop(*x as u16, *k), 2))
-                }
-                (OpCode::IncrLocal(x, k), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
-                    Some((OpCode::IncrLocalPop(*x as u16, *k), 2))
-                }
-                (OpCode::StoreLocal(x), OpCode::Pop) if !targets[i + 1] && fits16(*x) => {
-                    Some((OpCode::StoreLocalPop(*x as u16), 2))
-                }
-                _ => None,
-            };
+                (OpCode::NextMark, OpCode::BeginCmd(site)) if free2 => Some((OpCode::NextMarkBeginCmd(*site), 2)),
+                (OpCode::BeginCmd(site), OpCode::IncrLocalPop(x, k)) if free2 => Some((OpCode::BeginCmdIncrLocalPop(*site, *x, *k), 2)),
+                (OpCode::BeginCmd(site), OpCode::IncrVarPop(x, k)) if free2 => Some((OpCode::BeginCmdIncrVarPop(*site, *x, *k), 2)),
+                // statement-result discards
+                (OpCode::IncrVar(x, k), OpCode::Pop) if free2 && fits16(*x) => Some((OpCode::IncrVarPop(*x as u16, *k), 2)),
+                (OpCode::IncrLocal(x, k), OpCode::Pop) if free2 && fits16(*x) => Some((OpCode::IncrLocalPop(*x as u16, *k), 2)),
+                (OpCode::StoreLocal(x), OpCode::Pop) if free2 && fits16(*x) => Some((OpCode::StoreLocalPop(*x as u16), 2)),
+            );
             if let Some((op, width)) = fused {
                 self.ops[i] = op;
                 for slot in self.ops[i + 1..i + width].iter_mut() {
@@ -1177,51 +1087,7 @@ impl ByteCode {
                 }
             };
             for op in self.ops.iter_mut() {
-                match op {
-                    OpCode::Jump(t)
-                    | OpCode::JumpTrue(t)
-                    | OpCode::JumpFalse(t)
-                    | OpCode::CatchStart(t)
-                    | OpCode::CmpSlotSlotJumpTrue(_, _, _, t)
-                    | OpCode::CmpSlotSlotJumpFalse(_, _, _, t)
-                    | OpCode::CmpSlotImmJumpTrue(_, _, _, t)
-                    | OpCode::CmpSlotImmJumpFalse(_, _, _, t)
-                    | OpCode::CmpVarVarJumpTrue(_, _, _, t)
-                    | OpCode::CmpVarVarJumpFalse(_, _, _, t)
-                    | OpCode::CmpVarImmJumpTrue(_, _, _, t)
-                    | OpCode::CmpVarImmJumpFalse(_, _, _, t)
-                    // Same obligation as above: every target-carrying op
-                    // must ride the retarget pass (Round T's lesson —
-                    // unreachable under today's compiler shapes, closed
-                    // by invariant rather than by reachability).
-                    | OpCode::ForNextIncrLocal(_, _, _, t)
-                    | OpCode::ForNextIncrVar(_, _, _, t) => {
-                        remap(t);
-                    }
-                    OpCode::LoopEnter { cont, brk } => {
-                        remap(cont);
-                        remap(brk);
-                    }
-                    // X13/for-6.17：LoopCond 的 start/end 是条件域边界
-                    //（back-jump 与 JumpFalse 的落点）——与 cont/brk 同
-                    // 待遇 rides 重映射（peephole 移位后 pc 范围判定才
-                    // 对得上——leaktest3/f19 域误路由根因）。
-                    OpCode::LoopCond { start, end } => {
-                        remap(start);
-                        remap(end);
-                    }
-                    OpCode::ForeachStart { next, end, .. } => {
-                        remap(next);
-                        remap(end);
-                    }
-                    OpCode::ForeachNext { body, .. } => {
-                        remap(body);
-                    }
-                    OpCode::ForeachNextClose(_, body) => {
-                        remap(body);
-                    }
-                    _ => {}
-                }
+                visit_targets!(op, remap);
             }
         }
         changed
@@ -1294,44 +1160,13 @@ impl ByteCode {
     /// complete set `strip_nops` remaps (keep the two in agreement).
     fn collect_jump_targets(&self) -> Vec<bool> {
         let mut targets = vec![false; self.ops.len() + 1];
-        let mut mark = |t: u32| {
-            if (t as usize) < targets.len() {
-                targets[t as usize] = true;
+        let mut mark = |t: &u32| {
+            if (*t as usize) < targets.len() {
+                targets[*t as usize] = true;
             }
         };
         for op in &self.ops {
-            match op {
-                OpCode::Jump(t)
-                | OpCode::JumpTrue(t)
-                | OpCode::JumpFalse(t)
-                | OpCode::CatchStart(t)
-                | OpCode::CmpSlotSlotJumpTrue(_, _, _, t)
-                | OpCode::CmpSlotSlotJumpFalse(_, _, _, t)
-                | OpCode::CmpSlotImmJumpTrue(_, _, _, t)
-                | OpCode::CmpSlotImmJumpFalse(_, _, _, t)
-                | OpCode::CmpVarVarJumpTrue(_, _, _, t)
-                | OpCode::CmpVarVarJumpFalse(_, _, _, t)
-                | OpCode::CmpVarImmJumpTrue(_, _, _, t)
-                | OpCode::CmpVarImmJumpFalse(_, _, _, t) => mark(*t),
-                OpCode::LoopEnter { cont, brk } => {
-                    mark(*cont);
-                    mark(*brk);
-                }
-                OpCode::LoopCond { start, end } => {
-                    mark(*start);
-                    mark(*end);
-                }
-                OpCode::ForeachStart { next, end, .. } => {
-                    mark(*next);
-                    mark(*end);
-                }
-                OpCode::ForeachNext { body, .. } => mark(*body),
-                OpCode::ForeachNextClose(_, body) => mark(*body),
-                OpCode::ForNextIncrLocal(_, _, _, t) | OpCode::ForNextIncrVar(_, _, _, t) => {
-                    mark(*t)
-                }
-                _ => {}
-            }
+            visit_targets!(op, mark);
         }
         targets
     }
@@ -1644,50 +1479,14 @@ impl ByteCode {
         }
 
         for op in self.ops.iter_mut() {
-            match op {
-                OpCode::Jump(t) => *t = forward[*t as usize],
-                OpCode::JumpTrue(t) => *t = forward[*t as usize],
-                OpCode::JumpFalse(t) => *t = forward[*t as usize],
-                OpCode::CmpSlotSlotJumpTrue(_, _, _, t)
-                | OpCode::CmpSlotSlotJumpFalse(_, _, _, t)
-                | OpCode::CmpSlotImmJumpTrue(_, _, _, t)
-                | OpCode::CmpSlotImmJumpFalse(_, _, _, t)
-                | OpCode::CmpVarVarJumpTrue(_, _, _, t)
-                | OpCode::CmpVarVarJumpFalse(_, _, _, t)
-                | OpCode::CmpVarImmJumpTrue(_, _, _, t)
-                | OpCode::CmpVarImmJumpFalse(_, _, _, t) => *t = forward[*t as usize],
-                OpCode::LoopEnter { cont, brk } => {
-                    *cont = forward[*cont as usize];
-                    *brk = forward[*brk as usize];
-                }
-                OpCode::LoopCond { start, end } => {
-                    *start = forward[*start as usize];
-                    *end = forward[*end as usize];
-                }
-                OpCode::CatchStart(t) => *t = forward[*t as usize],
-                // The inline foreach's targets bake pre-compaction
-                // indices: ForeachNext jumps back to the body,
-                // ForeachStart's next/end land on the iteration step and
-                // the exit.  Without this remap, ANY nop strip (a
-                // constant fold) earlier in the unit shifted the loop's
-                // entry by the strip count — latent since the inline
-                // foreach landed (proc bodies never folded ahead of a
-                // loop; the global-scope inline hit it on day one).
-                OpCode::ForeachStart { next, end, .. } => {
-                    *next = forward[*next as usize];
-                    *end = forward[*end as usize];
-                }
-                OpCode::ForeachNext { body, .. } => {
-                    *body = forward[*body as usize];
-                }
-                OpCode::ForeachNextClose(_, body) => {
-                    *body = forward[*body as usize];
-                }
-                OpCode::ForNextIncrLocal(_, _, _, t) | OpCode::ForNextIncrVar(_, _, _, t) => {
-                    *t = forward[*t as usize];
-                }
-                _ => {}
-            }
+            // The inline foreach's targets bake pre-compaction indices:
+            // ForeachNext jumps back to the body, ForeachStart's next/end
+            // land on the iteration step and the exit.  Without this remap,
+            // ANY nop strip (a constant fold) earlier in the unit shifted
+            // the loop's entry by the strip count — latent since the inline
+            // foreach landed (proc bodies never folded ahead of a loop; the
+            // global-scope inline hit it on day one).
+            visit_targets!(op, |t: &mut u32| *t = forward[*t as usize]);
         }
 
         // Compact ops and line_map
@@ -1728,7 +1527,7 @@ impl fmt::Display for ByteCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn bc(ops: &[OpCode], locals_mode: bool) -> ByteCode {
@@ -1740,236 +1539,71 @@ mod tests {
         c
     }
 
-    /// The producer/consumer windows collapse to one op each, and the
-    /// `strip_nops` compaction leaves no residue.
-    #[test]
-    fn fuses_slot_pair_windows() {
-        let mut code = bc(
-            &[
-                OpCode::CmpSlotSlot(1, 2, 0),
-                OpCode::JumpFalse(8),
-                OpCode::Nop,
-                OpCode::LoadLocal(1),
-                OpCode::LappendLocal(2),
-                OpCode::Pop,
-                OpCode::IncrLocal(3, 1),
-                OpCode::Pop,
-                OpCode::StoreLocal(4),
-                OpCode::Pop,
-                OpCode::Return,
-            ],
-            true,
-        );
-        code.peephole();
-        assert_eq!(
-            code.ops(),
-            &[
-                OpCode::CmpSlotSlotJumpFalse(1, 2, 0, 3),
-                OpCode::LappendSlotSlot(1, 2),
-                OpCode::IncrLocalPop(3, 1),
-                OpCode::StoreLocalPop(4),
-                OpCode::Return,
-            ]
-        );
+    pub(crate) fn parse_ops(data: &str) -> Vec<OpCode> {
+        data.lines()
+            .map(str::trim)
+            .filter(|line| line.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            .map(|line| {
+                let mut it = line.split_whitespace();
+                let idx: opspec::OpIdx = it.next().expect("index").parse().expect("idx");
+                let mut fields = [0u64; 5];
+                for slot in &mut fields {
+                    *slot = it.next().expect("field").parse().expect("field");
+                }
+                assert!(it.next().is_none(), "extra census field");
+                opspec::compose(idx, &fields).expect("census op composes")
+            })
+            .collect()
     }
 
-    /// A jump targeting the consumer inside the window refuses the
-    /// fusion: the fused op replaces the whole window, and an entry
-    /// point on the consumer would lose its producer.
-    #[test]
-    fn refuses_fusion_when_target_inside_window() {
-        let mut code = bc(
-            &[
-                OpCode::JumpTrue(2),
-                OpCode::LoadLocal(1),
-                OpCode::LappendLocal(2),
-                OpCode::Pop,
-                OpCode::Return,
-            ],
-            true,
-        );
-        code.peephole();
-        assert!(code
-            .ops()
-            .iter()
-            .any(|o| matches!(o, OpCode::LappendLocal(_))));
-        assert!(code.ops().iter().any(|o| matches!(o, OpCode::Pop)));
+    fn seqs() -> Vec<Vec<OpCode>> {
+        include_str!("data/bytecode_sequences.txt")
+            .split("\n\n")
+            .map(parse_ops)
+            .collect()
     }
 
-    /// Name-keyed (eval-level) windows fuse too — the chain
-    /// `[LoadVar, PushInt, Lt, JumpFalse]` becomes one op over two rounds
-    /// of the driver.  The op-set delta this creates for the JIT's accept
-    /// set is chronicled in `docs/JIT-OPCODE-DELTA.md`.
-    #[test]
-    fn fuses_name_keyed_windows() {
-        let mut code = bc(
-            &[
-                OpCode::LoadVar(1),
-                OpCode::PushInt(200000),
-                OpCode::Lt,
-                OpCode::JumpFalse(5),
-                OpCode::Nop,
-                OpCode::Return,
-            ],
-            false,
-        );
+    fn peep(ops: &[OpCode], locals: bool) -> Vec<OpCode> {
+        let mut code = bc(ops, locals);
         code.peephole();
-        assert_eq!(
-            code.ops(),
-            &[OpCode::CmpVarImmJumpFalse(1, 200000, 0, 1), OpCode::Return,]
-        );
+        code.ops().to_vec()
     }
 
-    /// `unfused()` is the exact inverse of the fusions — expansion
-    /// re-creates the canonical windows, jump targets included — and
-    /// re-fusing the result yields the identical unit (round trip).  The
-    /// JIT/`rtcl-vm` boundary relies on this to keep its accepted set
-    /// untouched (see `docs/JIT-OPCODE-DELTA.md`).
     #[test]
-    fn unfused_expands_windows() {
-        let mut code = bc(
-            &[
-                OpCode::LoadVar(1),
-                OpCode::PushInt(200000),
-                OpCode::Lt,
-                OpCode::JumpFalse(5),
-                OpCode::Nop,
-                OpCode::Return,
-            ],
-            false,
-        );
+    fn peephole_and_unfused_windows() {
+        let s = seqs();
+        assert_eq!(peep(&s[0], true), s[1]);
+        let ops = peep(&s[2], true);
+        assert!(ops.iter().any(|o| matches!(o, OpCode::LappendLocal(_))));
+        assert!(ops.iter().any(|o| matches!(o, OpCode::Pop)));
+        let mut code = bc(&s[3], false);
         code.peephole();
-        assert_eq!(code.ops()[0], OpCode::CmpVarImmJumpFalse(1, 200000, 0, 1));
+        assert_eq!(code.ops(), s[4].as_slice());
         let back = code.unfused();
-        assert!(!back.has_fused_ops());
-        assert_eq!(
-            back.ops(),
-            &[
-                OpCode::LoadVar(1),
-                OpCode::PushInt(200000),
-                OpCode::Lt,
-                OpCode::JumpFalse(4),
-                OpCode::Return,
-            ]
-        );
+        assert!(!back.has_fused_ops() && back.ops() == s[5].as_slice());
         let mut again = back;
         again.peephole();
         assert_eq!(again.ops(), code.ops());
-    }
-
-    /// The for-tail window REALLY fires from the canonical pre-fusion
-    /// sequence (trampoline jump → next-region mark → begin/incr/pop →
-    /// backedge): `[Jump(i+1), NextMark, BeginCmd, IncrLocalPop, Jump]`
-    /// collapses through both passes to the single fused op.  Guards
-    /// against the window silently dying to a future peephole change —
-    /// unlike the compiler-side OR-pattern asserts, this one is exact.
-    /// The expansion is canonical (no fused ops); note it does NOT
-    /// round-trip to the same fused op — the retired trampoline expands
-    /// to a `Nop`, so re-fusing yields a different, equivalent form (see
-    /// `unfused`'s doc).
-    #[test]
-    fn fuses_for_tail_window() {
-        let mut code = bc(
-            &[
-                OpCode::Jump(1),
-                OpCode::NextMark,
-                OpCode::BeginCmd(1),
-                OpCode::IncrLocalPop(0, 1),
-                OpCode::Jump(0),
-            ],
-            true,
-        );
+        let mut code = bc(&s[6], true);
         code.peephole();
-        assert_eq!(code.ops(), &[OpCode::ForNextIncrLocal(1, 0, 1, 0)]);
-        let back = code.unfused();
-        assert!(!back.has_fused_ops());
+        assert_eq!(code.ops(), s[7].as_slice());
+        assert!(!code.unfused().has_fused_ops());
     }
 
-    /// Every fused/superinstruction family expands — `unfused()` leaves no
-    /// op outside the pre-fusion set (the JIT/`rtcl-vm` boundary contract).
     #[test]
     fn unfused_covers_every_family() {
-        let code = bc(
-            &[
-                OpCode::CmpSlotSlotJumpTrue(1, 2, 0, 12),
-                OpCode::CmpSlotSlotJumpFalse(1, 2, 0, 12),
-                OpCode::CmpSlotImmJumpTrue(1, 9, 0, 12),
-                OpCode::CmpSlotImmJumpFalse(1, 9, 0, 12),
-                OpCode::CmpVarVarJumpTrue(1, 2, 0, 12),
-                OpCode::CmpVarVarJumpFalse(1, 2, 0, 12),
-                OpCode::CmpVarImmJumpTrue(1, 9, 0, 12),
-                OpCode::CmpVarImmJumpFalse(1, 9, 0, 12),
-                OpCode::LappendSlotSlot(1, 2),
-                OpCode::LappendVarVar(1, 2),
-                OpCode::IncrLocalPop(1, 1),
-                OpCode::IncrVarPop(1, 1),
-                OpCode::StoreLocalPop(1),
-                OpCode::CmpVarImm(1, 9, 0),
-                OpCode::CmpVarVar(1, 2, 0),
-                OpCode::AddVarImm(1, 9),
-                OpCode::AddVarVar(1, 2),
-                OpCode::BeginCmdSubMark(1),
-                OpCode::ExprMarkBeginCmd(1),
-                OpCode::BeginCmdPushConst(1, 2),
-                OpCode::SubEndStoreLocalPop(1),
-                OpCode::SubEndStoreVarPop(1),
-                OpCode::SubEndReturn,
-                OpCode::SwapToNextMark,
-                OpCode::ForNextIncrLocal(1, 2, 1, 3),
-                OpCode::ForNextIncrVar(1, 2, 1, 3),
-                OpCode::NextMarkBeginCmd(1),
-                OpCode::BeginCmdIncrLocalPop(1, 2, 1),
-                OpCode::BeginCmdIncrVarPop(1, 2, 1),
-                OpCode::ForeachNextClose(1, 2),
-                OpCode::SlotSetAddSS {
-                    set_site: 1,
-                    expr_site: 2,
-                    a: 3,
-                    b: 4,
-                    dst: 5,
-                },
-                OpCode::VarSetAddVV {
-                    set_site: 1,
-                    expr_site: 2,
-                    a: 3,
-                    b: 4,
-                    dst: 5,
-                },
-                OpCode::PushConstSubMark(1),
-                OpCode::SubMarkBeginCmd(1),
-                OpCode::ExprMarkBeginPushConst(1, 2),
-                OpCode::SubSlotImm(1, 2),
-                OpCode::SubSlotSlot(1, 2),
-                OpCode::SubEndDynCall(2),
-                OpCode::SubEndCall { cmd_id: 1, argc: 2 },
-                OpCode::SubEndAdd,
-                OpCode::SubEndIncrVarStack(2),
-                OpCode::SubEndIncrLocalStack(3),
-                OpCode::Return,
-            ],
-            false,
-        );
+        let mut code = bc(&parse_ops(include_str!("data/bytecode_census.txt")), false);
+        code.emit(OpCode::Return, 0);
         assert!(code.has_fused_ops());
         let back = code.unfused();
         assert!(!back.has_fused_ops());
         assert_eq!(back.ops().last(), Some(&OpCode::Return));
     }
 
-    /// `strip_nops` remaps the fused op's own jump target like the
-    /// dispatched jump ops' (a compaction ahead of the window must not
-    /// shift the branch landing).
     #[test]
     fn strip_remaps_fused_targets() {
-        let mut code = bc(
-            &[
-                OpCode::Nop,
-                OpCode::CmpSlotSlot(1, 2, 0),
-                OpCode::JumpFalse(4),
-                OpCode::Nop,
-                OpCode::Return,
-            ],
-            true,
-        );
+        let s = seqs();
+        let mut code = bc(&s[8], true);
         code.peephole();
         let target = code
             .ops()
@@ -1983,554 +1617,12 @@ mod tests {
     }
 }
 
-/// D2 第一步：`unfused()`（表驱动展开）逐 op 金样——pre-table 实现
-/// 的 fused 判定与展开序列（含展开后目标重定位），census 全 141 变
-/// 体捕获于 D2 基线。任何漂移都是展开语义回归。
 #[test]
 fn unfused_expansion_golden() {
-    let census: Vec<OpCode> = vec![
-        OpCode::PushConst(7),
-        OpCode::PushConstWide(70001),
-        OpCode::PushEmpty,
-        OpCode::PushInt(-5),
-        OpCode::PushFloat(1.5),
-        OpCode::PushTrue,
-        OpCode::PushFalse,
-        OpCode::Pop,
-        OpCode::Dup,
-        OpCode::LoadVar(11),
-        OpCode::StoreVar(12),
-        OpCode::StoreVarPop(13),
-        OpCode::LoadLocal(14),
-        OpCode::StoreLocal(15),
-        OpCode::StoreLocalPop(16),
-        OpCode::LoadArrayElem(17),
-        OpCode::StoreArrayElem(18),
-        OpCode::IncrVar(19, -20),
-        OpCode::IncrVarPop(21, 22),
-        OpCode::IncrLocal(23, -24),
-        OpCode::IncrLocalPop(25, 26),
-        OpCode::AppendVar(27),
-        OpCode::UnsetVar(28),
-        OpCode::VarExists(29),
-        OpCode::PushFrame(30),
-        OpCode::PopFrame,
-        OpCode::UpVar {
-            level: 31,
-            src: 32,
-            dst: 33,
-        },
-        OpCode::Global(34),
-        OpCode::Jump(35),
-        OpCode::JumpTrue(36),
-        OpCode::JumpFalse(37),
-        OpCode::LoopEnter { cont: 38, brk: 39 },
-        OpCode::LoopExit,
-        OpCode::ForeachStart {
-            info: 40,
-            next: 41,
-            end: 42,
-        },
-        OpCode::ForeachNext { info: 43, body: 44 },
-        OpCode::ForeachCollect,
-        OpCode::ForeachEnd,
-        OpCode::Break,
-        OpCode::Continue,
-        OpCode::Return,
-        OpCode::ReturnCode(45),
-        OpCode::Exit(3),
-        OpCode::Add,
-        OpCode::Sub,
-        OpCode::LappendLocal(46),
-        OpCode::LappendVar(47),
-        OpCode::LappendVarVar(48, 49),
-        OpCode::LappendSlotSlot(50, 51),
-        OpCode::BodyMarkFramed,
-        OpCode::AddSlotSlot(52, 53),
-        OpCode::AddSlotImm(54, -55),
-        OpCode::CmpSlotSlot(56, 57, 2),
-        OpCode::CmpSlotImm(58, -59, 4),
-        OpCode::AddVarVar(60, 61),
-        OpCode::AddVarImm(62, -63),
-        OpCode::CmpVarVar(64, 65, 1),
-        OpCode::CmpVarImm(66, -67, 5),
-        OpCode::CmpSlotSlotJumpTrue(68, 69, 3, 70),
-        OpCode::CmpSlotSlotJumpFalse(71, 72, 0, 73),
-        OpCode::CmpSlotImmJumpTrue(74, -75, 2, 76),
-        OpCode::CmpSlotImmJumpFalse(77, -78, 4, 79),
-        OpCode::CmpVarVarJumpTrue(80, 81, 1, 82),
-        OpCode::CmpVarVarJumpFalse(83, 84, 5, 85),
-        OpCode::CmpVarImmJumpTrue(86, -87, 0, 88),
-        OpCode::CmpVarImmJumpFalse(89, -90, 3, 91),
-        OpCode::Mul,
-        OpCode::Div,
-        OpCode::Mod,
-        OpCode::Pow,
-        OpCode::Neg,
-        OpCode::Eq,
-        OpCode::Ne,
-        OpCode::Lt,
-        OpCode::Gt,
-        OpCode::Le,
-        OpCode::Ge,
-        OpCode::StrEq,
-        OpCode::StrNe,
-        OpCode::And,
-        OpCode::Or,
-        OpCode::Not,
-        OpCode::BitAnd,
-        OpCode::BitOr,
-        OpCode::BitXor,
-        OpCode::BitNot,
-        OpCode::Shl,
-        OpCode::Shr,
-        OpCode::Concat(92),
-        OpCode::MakeList(93),
-        OpCode::ListAppend,
-        OpCode::ListIndex,
-        OpCode::ListLength,
-        OpCode::StrLen,
-        OpCode::StrIndex,
-        OpCode::ExpandList,
-        OpCode::ExpandMark,
-        OpCode::Call {
-            cmd_id: 94,
-            argc: 95,
-        },
-        OpCode::CallExpand {
-            cmd_id: 96,
-            argc: 97,
-        },
-        OpCode::DynCall { argc: 98 },
-        OpCode::DynCallExpand { argc: 99 },
-        OpCode::CallProc {
-            proc_id: 100,
-            argc: 101,
-        },
-        OpCode::TailCallProc {
-            proc_id: 102,
-            argc: 103,
-        },
-        OpCode::EvalScript,
-        OpCode::EvalExpr,
-        OpCode::CatchStart(104),
-        OpCode::CatchEnd,
-        OpCode::Line(105),
-        OpCode::BeginCmd(106),
-        OpCode::BeginCmdSubMark(107),
-        OpCode::ExprMarkBeginCmd(108),
-        OpCode::BeginCmdPushConst(109, 110),
-        OpCode::SubEndStoreLocalPop(111),
-        OpCode::SubEndStoreVarPop(112),
-        OpCode::SubEndReturn,
-        OpCode::SwapToNextMark,
-        OpCode::NextMarkBeginCmd(113),
-        OpCode::BeginCmdIncrLocalPop(114, 115, -116),
-        OpCode::BeginCmdIncrVarPop(117, 118, -119),
-        OpCode::ForNextIncrLocal(120, 121, -122, 123),
-        OpCode::ForNextIncrVar(124, 125, -126, 127),
-        OpCode::ForeachNextClose(128, 129),
-        OpCode::SlotSetAddSS {
-            set_site: 130,
-            expr_site: 131,
-            a: 132,
-            b: 133,
-            dst: 134,
-        },
-        OpCode::VarSetAddVV {
-            set_site: 135,
-            expr_site: 136,
-            a: 137,
-            b: 138,
-            dst: 139,
-        },
-        OpCode::PushConstSubMark(140),
-        OpCode::SubMarkBeginCmd(141),
-        OpCode::ExprMarkBeginPushConst(142, 143),
-        OpCode::SubSlotImm(144, -145),
-        OpCode::SubSlotSlot(146, 147),
-        OpCode::SubEndDynCall(148),
-        OpCode::SubEndCall {
-            cmd_id: 149,
-            argc: 150,
-        },
-        OpCode::SubEndAdd,
-        OpCode::IncrVarStack(151),
-        OpCode::SubEndIncrVarStack(152),
-        OpCode::IncrLocalStack(153),
-        OpCode::SubEndIncrLocalStack(154),
-        OpCode::BodyMark,
-        OpCode::NextMark,
-        OpCode::SubMark,
-        OpCode::SubEnd,
-        OpCode::ExprMark,
-        OpCode::Nop,
-    ];
-    let golden: &[&str] = &[
-        "FUSED|false|PUSH_CONST 7",
-        "  EXP|0|PUSH_CONST 7",
-        "FUSED|false|PUSH_CONST_WIDE [70001]",
-        "  EXP|0|PUSH_CONST_WIDE [70001]",
-        "FUSED|false|PUSH_EMPTY",
-        "  EXP|0|PUSH_EMPTY",
-        "FUSED|false|PUSH_INT -5",
-        "  EXP|0|PUSH_INT -5",
-        "FUSED|false|PUSH_FLOAT 1.5",
-        "  EXP|0|PUSH_FLOAT 1.5",
-        "FUSED|false|PUSH_TRUE",
-        "  EXP|0|PUSH_TRUE",
-        "FUSED|false|PUSH_FALSE",
-        "  EXP|0|PUSH_FALSE",
-        "FUSED|false|POP",
-        "  EXP|0|POP",
-        "FUSED|false|DUP",
-        "  EXP|0|DUP",
-        "FUSED|false|LOAD_VAR 11",
-        "  EXP|0|LOAD_VAR 11",
-        "FUSED|false|STORE_VAR 12",
-        "  EXP|0|STORE_VAR 12",
-        "FUSED|false|STORE_VAR_POP 13",
-        "  EXP|0|STORE_VAR_POP 13",
-        "FUSED|false|LOAD_LOCAL 14",
-        "  EXP|0|LOAD_LOCAL 14",
-        "FUSED|false|STORE_LOCAL 15",
-        "  EXP|0|STORE_LOCAL 15",
-        "FUSED|true|STORE_LOCAL_POP 16",
-        "  EXP|0|STORE_LOCAL 16",
-        "  EXP|1|POP",
-        "FUSED|false|LOAD_ARRAY_ELEM 17",
-        "  EXP|0|LOAD_ARRAY_ELEM 17",
-        "FUSED|false|STORE_ARRAY_ELEM 18",
-        "  EXP|0|STORE_ARRAY_ELEM 18",
-        "FUSED|false|INCR_VAR 19 -20",
-        "  EXP|0|INCR_VAR 19 -20",
-        "FUSED|true|INCR_VAR_POP 21 22",
-        "  EXP|0|INCR_VAR 21 22",
-        "  EXP|1|POP",
-        "FUSED|false|INCR_LOCAL 23 -24",
-        "  EXP|0|INCR_LOCAL 23 -24",
-        "FUSED|true|INCR_LOCAL_POP 25 26",
-        "  EXP|0|INCR_LOCAL 25 26",
-        "  EXP|1|POP",
-        "FUSED|false|APPEND_VAR 27",
-        "  EXP|0|APPEND_VAR 27",
-        "FUSED|false|UNSET_VAR 28",
-        "  EXP|0|UNSET_VAR 28",
-        "FUSED|false|VAR_EXISTS 29",
-        "  EXP|0|VAR_EXISTS 29",
-        "FUSED|false|PUSH_FRAME 30",
-        "  EXP|0|PUSH_FRAME 30",
-        "FUSED|false|POP_FRAME",
-        "  EXP|0|POP_FRAME",
-        "FUSED|false|UPVAR level=31 src=32 dst=33",
-        "  EXP|0|UPVAR level=31 src=32 dst=33",
-        "FUSED|false|GLOBAL 34",
-        "  EXP|0|GLOBAL 34",
-        "FUSED|false|JUMP 35",
-        "  EXP|0|JUMP 35",
-        "FUSED|false|JUMP_TRUE 36",
-        "  EXP|0|JUMP_TRUE 36",
-        "FUSED|false|JUMP_FALSE 37",
-        "  EXP|0|JUMP_FALSE 37",
-        "FUSED|false|LOOP_ENTER cont=38 brk=39",
-        "  EXP|0|LOOP_ENTER cont=38 brk=39",
-        "FUSED|false|LOOP_EXIT",
-        "  EXP|0|LOOP_EXIT",
-        "FUSED|false|FOREACH_START info=40 next=41 end=42",
-        "  EXP|0|FOREACH_START info=40 next=41 end=42",
-        "FUSED|false|FOREACH_NEXT info=43 body=44",
-        "  EXP|0|FOREACH_NEXT info=43 body=44",
-        "FUSED|false|FOREACH_COLLECT",
-        "  EXP|0|FOREACH_COLLECT",
-        "FUSED|false|FOREACH_END",
-        "  EXP|0|FOREACH_END",
-        "FUSED|false|BREAK",
-        "  EXP|0|BREAK",
-        "FUSED|false|CONTINUE",
-        "  EXP|0|CONTINUE",
-        "FUSED|false|RETURN",
-        "  EXP|0|RETURN",
-        "FUSED|false|RETURN_CODE 45",
-        "  EXP|0|RETURN_CODE 45",
-        "FUSED|false|EXIT 3",
-        "  EXP|0|EXIT 3",
-        "FUSED|false|ADD",
-        "  EXP|0|ADD",
-        "FUSED|false|SUB",
-        "  EXP|0|SUB",
-        "FUSED|false|LAPPEND_L 46",
-        "  EXP|0|LAPPEND_L 46",
-        "FUSED|false|LAPPEND_V 47",
-        "  EXP|0|LAPPEND_V 47",
-        "FUSED|true|LAPPEND_VV 48 49",
-        "  EXP|0|LOAD_VAR 48",
-        "  EXP|1|LAPPEND_V 49",
-        "  EXP|2|POP",
-        "FUSED|true|LAPPEND_SS 50 51",
-        "  EXP|0|LOAD_LOCAL 50",
-        "  EXP|1|LAPPEND_L 51",
-        "  EXP|2|POP",
-        "FUSED|false|BODY_MARK_FRAMED",
-        "  EXP|0|BODY_MARK_FRAMED",
-        "FUSED|false|ADD_SS 52 53",
-        "  EXP|0|ADD_SS 52 53",
-        "FUSED|false|ADD_SI 54 -55",
-        "  EXP|0|ADD_SI 54 -55",
-        "FUSED|false|CMP_SS 56 57 cc=2",
-        "  EXP|0|CMP_SS 56 57 cc=2",
-        "FUSED|false|CMP_SI 58 -59 cc=4",
-        "  EXP|0|CMP_SI 58 -59 cc=4",
-        "FUSED|true|ADD_VV 60 61",
-        "  EXP|0|LOAD_VAR 60",
-        "  EXP|1|LOAD_VAR 61",
-        "  EXP|2|ADD",
-        "FUSED|true|ADD_VI 62 -63",
-        "  EXP|0|LOAD_VAR 62",
-        "  EXP|1|PUSH_INT -63",
-        "  EXP|2|ADD",
-        "FUSED|true|CMP_VV 64 65 cc=1",
-        "  EXP|0|LOAD_VAR 64",
-        "  EXP|1|LOAD_VAR 65",
-        "  EXP|2|GT",
-        "FUSED|true|CMP_VI 66 -67 cc=5",
-        "  EXP|0|LOAD_VAR 66",
-        "  EXP|1|PUSH_INT -67",
-        "  EXP|2|NE",
-        "FUSED|true|CMP_SS_JT 68 69 cc=3 -> 70",
-        "  EXP|0|CMP_SS 68 69 cc=3",
-        "  EXP|1|JUMP_TRUE 2",
-        "FUSED|true|CMP_SS_JF 71 72 cc=0 -> 73",
-        "  EXP|0|CMP_SS 71 72 cc=0",
-        "  EXP|1|JUMP_FALSE 2",
-        "FUSED|true|CMP_SI_JT 74 -75 cc=2 -> 76",
-        "  EXP|0|CMP_SI 74 -75 cc=2",
-        "  EXP|1|JUMP_TRUE 2",
-        "FUSED|true|CMP_SI_JF 77 -78 cc=4 -> 79",
-        "  EXP|0|CMP_SI 77 -78 cc=4",
-        "  EXP|1|JUMP_FALSE 2",
-        "FUSED|true|CMP_VV_JT 80 81 cc=1 -> 82",
-        "  EXP|0|LOAD_VAR 80",
-        "  EXP|1|LOAD_VAR 81",
-        "  EXP|2|GT",
-        "  EXP|3|JUMP_TRUE 4",
-        "FUSED|true|CMP_VV_JF 83 84 cc=5 -> 85",
-        "  EXP|0|LOAD_VAR 83",
-        "  EXP|1|LOAD_VAR 84",
-        "  EXP|2|NE",
-        "  EXP|3|JUMP_FALSE 4",
-        "FUSED|true|CMP_VI_JT 86 -87 cc=0 -> 88",
-        "  EXP|0|LOAD_VAR 86",
-        "  EXP|1|PUSH_INT -87",
-        "  EXP|2|LT",
-        "  EXP|3|JUMP_TRUE 4",
-        "FUSED|true|CMP_VI_JF 89 -90 cc=3 -> 91",
-        "  EXP|0|LOAD_VAR 89",
-        "  EXP|1|PUSH_INT -90",
-        "  EXP|2|GE",
-        "  EXP|3|JUMP_FALSE 4",
-        "FUSED|false|MUL",
-        "  EXP|0|MUL",
-        "FUSED|false|DIV",
-        "  EXP|0|DIV",
-        "FUSED|false|MOD",
-        "  EXP|0|MOD",
-        "FUSED|false|POW",
-        "  EXP|0|POW",
-        "FUSED|false|NEG",
-        "  EXP|0|NEG",
-        "FUSED|false|EQ",
-        "  EXP|0|EQ",
-        "FUSED|false|NE",
-        "  EXP|0|NE",
-        "FUSED|false|LT",
-        "  EXP|0|LT",
-        "FUSED|false|GT",
-        "  EXP|0|GT",
-        "FUSED|false|LE",
-        "  EXP|0|LE",
-        "FUSED|false|GE",
-        "  EXP|0|GE",
-        "FUSED|false|STR_EQ",
-        "  EXP|0|STR_EQ",
-        "FUSED|false|STR_NE",
-        "  EXP|0|STR_NE",
-        "FUSED|false|AND",
-        "  EXP|0|AND",
-        "FUSED|false|OR",
-        "  EXP|0|OR",
-        "FUSED|false|NOT",
-        "  EXP|0|NOT",
-        "FUSED|false|BIT_AND",
-        "  EXP|0|BIT_AND",
-        "FUSED|false|BIT_OR",
-        "  EXP|0|BIT_OR",
-        "FUSED|false|BIT_XOR",
-        "  EXP|0|BIT_XOR",
-        "FUSED|false|BIT_NOT",
-        "  EXP|0|BIT_NOT",
-        "FUSED|false|SHL",
-        "  EXP|0|SHL",
-        "FUSED|false|SHR",
-        "  EXP|0|SHR",
-        "FUSED|false|CONCAT 92",
-        "  EXP|0|CONCAT 92",
-        "FUSED|false|MAKE_LIST 93",
-        "  EXP|0|MAKE_LIST 93",
-        "FUSED|false|LIST_APPEND",
-        "  EXP|0|LIST_APPEND",
-        "FUSED|false|LIST_INDEX",
-        "  EXP|0|LIST_INDEX",
-        "FUSED|false|LIST_LENGTH",
-        "  EXP|0|LIST_LENGTH",
-        "FUSED|false|STR_LEN",
-        "  EXP|0|STR_LEN",
-        "FUSED|false|STR_INDEX",
-        "  EXP|0|STR_INDEX",
-        "FUSED|false|EXPAND_LIST",
-        "  EXP|0|EXPAND_LIST",
-        "FUSED|false|EXPAND_MARK",
-        "  EXP|0|EXPAND_MARK",
-        "FUSED|false|CALL cmd=94 argc=95",
-        "  EXP|0|CALL cmd=94 argc=95",
-        "FUSED|false|CALL_EXPAND cmd=96 argc=97",
-        "  EXP|0|CALL_EXPAND cmd=96 argc=97",
-        "FUSED|false|DYNCALL argc=98",
-        "  EXP|0|DYNCALL argc=98",
-        "FUSED|false|DYNCALL_EXPAND argc=99",
-        "  EXP|0|DYNCALL_EXPAND argc=99",
-        "FUSED|false|CALL_PROC proc=100 argc=101",
-        "  EXP|0|CALL_PROC proc=100 argc=101",
-        "FUSED|false|TAIL_CALL_PROC proc=102 argc=103",
-        "  EXP|0|TAIL_CALL_PROC proc=102 argc=103",
-        "FUSED|false|EVAL_SCRIPT",
-        "  EXP|0|EVAL_SCRIPT",
-        "FUSED|false|EVAL_EXPR",
-        "  EXP|0|EVAL_EXPR",
-        "FUSED|false|CATCH_START 104",
-        "  EXP|0|CATCH_START 104",
-        "FUSED|false|CATCH_END",
-        "  EXP|0|CATCH_END",
-        "FUSED|false|LINE 105",
-        "  EXP|0|LINE 105",
-        "FUSED|false|BEGIN_CMD 106",
-        "  EXP|0|BEGIN_CMD 106",
-        "FUSED|true|BEGIN_CMD_SUB 107",
-        "  EXP|0|BEGIN_CMD 107",
-        "  EXP|1|SUB_MARK",
-        "FUSED|true|EXPR_MARK_BEGIN 108",
-        "  EXP|0|EXPR_MARK",
-        "  EXP|1|BEGIN_CMD 108",
-        "FUSED|true|BEGIN_CMD_PUSH_CONST 109 110",
-        "  EXP|0|BEGIN_CMD 109",
-        "  EXP|1|PUSH_CONST 110",
-        "FUSED|true|SUB_END_STORE_L_POP 111",
-        "  EXP|0|SUB_END",
-        "  EXP|1|STORE_LOCAL 111",
-        "  EXP|2|POP",
-        "FUSED|true|SUB_END_STORE_V_POP 112",
-        "  EXP|0|SUB_END",
-        "  EXP|1|STORE_VAR_POP 112",
-        "FUSED|true|SUB_END_RETURN",
-        "  EXP|0|SUB_END",
-        "  EXP|1|RETURN",
-        "FUSED|true|SWAP_TO_NEXT_MARK",
-        "  EXP|0|NOP",
-        "  EXP|1|NEXT_MARK",
-        "FUSED|true|NEXT_MARK_BEGIN_CMD 113",
-        "  EXP|0|NEXT_MARK",
-        "  EXP|1|BEGIN_CMD 113",
-        "FUSED|true|BEGIN_CMD_INCR_L_POP 114 115 -116",
-        "  EXP|0|BEGIN_CMD 114",
-        "  EXP|1|INCR_LOCAL 115 -116",
-        "  EXP|2|POP",
-        "FUSED|true|BEGIN_CMD_INCR_V_POP 117 118 -119",
-        "  EXP|0|BEGIN_CMD 117",
-        "  EXP|1|INCR_VAR 118 -119",
-        "  EXP|2|POP",
-        "FUSED|true|FOR_NEXT_INCR_L 120 121 -122 -> 123",
-        "  EXP|0|NOP",
-        "  EXP|1|NEXT_MARK",
-        "  EXP|2|BEGIN_CMD 120",
-        "  EXP|3|INCR_LOCAL 121 -122",
-        "  EXP|4|POP",
-        "  EXP|5|JUMP 6",
-        "FUSED|true|FOR_NEXT_INCR_V 124 125 -126 -> 127",
-        "  EXP|0|NOP",
-        "  EXP|1|NEXT_MARK",
-        "  EXP|2|BEGIN_CMD 124",
-        "  EXP|3|INCR_VAR 125 -126",
-        "  EXP|4|POP",
-        "  EXP|5|JUMP 6",
-        "FUSED|true|FOREACH_NEXT_CLOSE 128 -> 129",
-        "  EXP|0|NOP",
-        "  EXP|1|FOREACH_NEXT info=128 body=2",
-        "FUSED|true|SET_SS_ADD 130 131 132 133 -> 134",
-        "  EXP|0|BEGIN_CMD 130",
-        "  EXP|1|SUB_MARK",
-        "  EXP|2|BEGIN_CMD 131",
-        "  EXP|3|ADD_SS 132 133",
-        "  EXP|4|SUB_END",
-        "  EXP|5|STORE_LOCAL 134",
-        "  EXP|6|POP",
-        "FUSED|true|SET_VV_ADD 135 136 137 138 -> 139",
-        "  EXP|0|BEGIN_CMD 135",
-        "  EXP|1|SUB_MARK",
-        "  EXP|2|BEGIN_CMD 136",
-        "  EXP|3|LOAD_VAR 137",
-        "  EXP|4|LOAD_VAR 138",
-        "  EXP|5|ADD",
-        "  EXP|6|SUB_END",
-        "  EXP|7|STORE_VAR_POP 139",
-        "FUSED|true|PUSH_CONST_SUB 140",
-        "  EXP|0|PUSH_CONST 140",
-        "  EXP|1|SUB_MARK",
-        "FUSED|true|SUB_MARK_BEGIN 141",
-        "  EXP|0|SUB_MARK",
-        "  EXP|1|BEGIN_CMD 141",
-        "FUSED|true|EXPR_MARK_BEGIN_PUSH 142 143",
-        "  EXP|0|EXPR_MARK",
-        "  EXP|1|BEGIN_CMD 142",
-        "  EXP|2|PUSH_CONST 143",
-        "FUSED|true|SUB_SI 144 -145",
-        "  EXP|0|LOAD_LOCAL 144",
-        "  EXP|1|PUSH_INT -145",
-        "  EXP|2|SUB",
-        "FUSED|true|SUB_SS 146 147",
-        "  EXP|0|LOAD_LOCAL 146",
-        "  EXP|1|LOAD_LOCAL 147",
-        "  EXP|2|SUB",
-        "FUSED|true|SUB_END_DYNCALL 148",
-        "  EXP|0|SUB_END",
-        "  EXP|1|DYNCALL argc=148",
-        "FUSED|true|SUB_END_CALL 149 150",
-        "  EXP|0|SUB_END",
-        "  EXP|1|CALL cmd=149 argc=150",
-        "FUSED|true|SUB_END_ADD",
-        "  EXP|0|SUB_END",
-        "  EXP|1|ADD",
-        "FUSED|false|INCR_V_STACK 151",
-        "  EXP|0|INCR_V_STACK 151",
-        "FUSED|true|SUB_END_INCR_V_STACK 152",
-        "  EXP|0|SUB_END",
-        "  EXP|1|INCR_V_STACK 152",
-        "FUSED|false|INCR_L_STACK 153",
-        "  EXP|0|INCR_L_STACK 153",
-        "FUSED|true|SUB_END_INCR_L_STACK 154",
-        "  EXP|0|SUB_END",
-        "  EXP|1|INCR_L_STACK 154",
-        "FUSED|false|BODY_MARK",
-        "  EXP|0|BODY_MARK",
-        "FUSED|false|NEXT_MARK",
-        "  EXP|0|NEXT_MARK",
-        "FUSED|false|SUB_MARK",
-        "  EXP|0|SUB_MARK",
-        "FUSED|false|SUB_END",
-        "  EXP|0|SUB_END",
-        "FUSED|false|EXPR_MARK",
-        "  EXP|0|EXPR_MARK",
-        "FUSED|false|NOP",
-        "  EXP|0|NOP",
-    ];
+    let census = tests::parse_ops(include_str!("data/bytecode_census.txt"));
+    let golden: Vec<&str> = include_str!("data/unfused_expansion_golden.txt")
+        .lines()
+        .collect();
     let mut lines: Vec<String> = Vec::new();
     for op in census {
         let mut c = ByteCode::new();
@@ -2541,9 +1633,8 @@ fn unfused_expansion_golden() {
             lines.push(format!("  EXP|{}|{}", i, uo));
         }
     }
-    let want: Vec<&str> = golden.to_vec();
-    assert_eq!(lines.len(), want.len(), "golden line count drifted");
-    for (got, want) in lines.iter().zip(want) {
+    assert_eq!(lines.len(), golden.len(), "golden line count drifted");
+    for (got, want) in lines.iter().zip(&golden) {
         assert_eq!(got, want, "unfused expansion drifted");
     }
 }

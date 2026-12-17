@@ -1,0 +1,4 @@
+run	destroy .more
+eq	winfo exists .more	0
+run	.file delete 2
+eq	.file index end	3

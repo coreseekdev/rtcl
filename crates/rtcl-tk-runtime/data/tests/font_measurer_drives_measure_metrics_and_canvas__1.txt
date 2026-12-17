@@ -1,0 +1,8 @@
+# `font measure font ?-displayof win? text` uses the real width.
+eq	font measure {Helvetica 10} ab	20
+eq	font measure {Helvetica 10} -displayof . abc	30
+err	font measure {Helvetica 10}
+# `font metrics` returns named values and the full Tk list.
+eq	font metrics {Helvetica 8} -ascent	8
+eq	font metrics {Helvetica 8} -descent	2
+eq	font metrics {Helvetica 8} -linespace	10

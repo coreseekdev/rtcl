@@ -1,0 +1,4 @@
+lrange $s 2 4|4 6 8
+lreverse $s|18 16 14 12 10 8 6 4 2 0
+lsearch $s 6|3
+set rest [lassign $s a b]; list $a $b $rest|0 2 {4 6 8 10 12 14 16 18}

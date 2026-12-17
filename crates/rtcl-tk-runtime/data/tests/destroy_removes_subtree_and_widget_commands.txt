@@ -1,0 +1,4 @@
+run	frame .f; button .f.b -text X
+run	destroy .f
+eq	winfo exists .f	0
+eq	catch {.f.b cget -text}	1

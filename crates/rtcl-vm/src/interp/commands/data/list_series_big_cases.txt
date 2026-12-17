@@ -1,0 +1,4 @@
+lrange $b 0 3|0 1 2 3
+llength [lrange $b 0 end]|100000
+lindex [lrange $b 0 end] 99999|99999
+list [lindex [lreverse $b] 0] [llength [lreverse $b]]|99999 100000

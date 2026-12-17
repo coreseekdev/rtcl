@@ -1,0 +1,4 @@
+eq	.v get	c
+# -textvariable is written on steps and -command runs.
+run	set ::n 1; spinbox .t -textvariable ::n -from 0 -to 5 -format %.2f -command {set ::ran 1}
+eq	.t get	1

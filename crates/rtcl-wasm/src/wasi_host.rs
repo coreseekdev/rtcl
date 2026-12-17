@@ -22,6 +22,12 @@ mod imports {
     }
 }
 
+fn parse_i32(bytes: Option<&Vec<u8>>, default: i32) -> i32 {
+    bytes
+        .and_then(|b| String::from_utf8_lossy(b).parse().ok())
+        .unwrap_or(default)
+}
+
 /// 解析宿主应答帧（与请求同格式）：`[u32 n][u32 len + bytes]...`。
 fn parse_frame(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let rd = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
@@ -114,125 +120,19 @@ fn call_unit(usage: &str, fields: &[&[u8]]) -> TclResult<Value> {
         .map_err(|e| terr(format!("{usage}: {e}")))
 }
 
-/// `host::fs::read <path>` —— 读 p-root 文件（UTF-8 lossy，与 native 同）。
-pub fn cmd_fs_read(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_text("host::fs::read <path>", &[b"fs.read", path.as_bytes()])
+fn host_reply(fields: &[&[u8]], usage: &str) -> TclResult<Vec<u8>> {
+    host_call(fields).map_err(|e| terr(format!("{usage}: {e}")))
 }
 
-/// `host::fs::write <path> <text>` —— 原子写（native `rogo::fs::write` 同语义）。
-pub fn cmd_fs_write(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    let data = arg(args, 2);
-    call_unit(
-        "host::fs::write <path> <text>",
-        &[b"fs.write", path.as_bytes(), data.as_bytes()],
-    )
+fn reply_parts(reply: &[u8], usage: &str) -> TclResult<Vec<Vec<u8>>> {
+    parse_frame(reply).map_err(|e| terr(format!("{usage}: {e}")))
 }
 
-/// `host::fs::append <path> <text>` —— 追加写。
-pub fn cmd_fs_append(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    let data = arg(args, 2);
-    call_unit(
-        "host::fs::append <path> <text>",
-        &[b"fs.append", path.as_bytes(), data.as_bytes()],
-    )
-}
-
-/// `host::fs::list <dir>` —— 目录项名（换行分隔，排序）。
-pub fn cmd_fs_list(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_text("host::fs::list <dir>", &[b"fs.list", path.as_bytes()])
-}
-
-/// `host::fs::stat <path> ?field?` —— `type X size N` dict 或单字段。
-pub fn cmd_fs_stat(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    let field = arg(args, 2);
-    call_text(
-        "host::fs::stat <path> ?field?",
-        &[b"fs.stat", path.as_bytes(), field.as_bytes()],
-    )
-}
-
-/// `host::fs::exists <path>` —— "1"/"0"。
-pub fn cmd_fs_exists(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_text("host::fs::exists <path>", &[b"fs.exists", path.as_bytes()])
-}
-
-/// `host::fs::mkdir <dir>`。
-pub fn cmd_fs_mkdir(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_unit("host::fs::mkdir <dir>", &[b"fs.mkdir", path.as_bytes()])
-}
-
-/// `host::fs::remove <path>`。
-pub fn cmd_fs_remove(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_unit("host::fs::remove <path>", &[b"fs.remove", path.as_bytes()])
-}
-
-/// `host::env::get <name>` —— 宿主环境变量（空 = 未设置）。
-pub fn cmd_env_get(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let name = arg(args, 1);
-    call_text("host::env::get <name>", &[b"env.get", name.as_bytes()])
-}
-
-/// `host::clock::now-ms` —— Unix 毫秒。
-pub fn cmd_clock_now_ms(_i: &mut Interp, _args: &[Value]) -> TclResult<Value> {
-    call_text("host::clock::now-ms", &[b"clock.now-ms"])
-}
-
-/// `host::fs::sha256 <path>` —— 小写十六进制。
-pub fn cmd_fs_sha256(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_text("host::fs::sha256 <path>", &[b"fs.sha256", path.as_bytes()])
-}
-
-/// `host::yaml::load <path>` —— YAML 文件 → Tcl dict/list 字符串。
-pub fn cmd_yaml_load(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let path = arg(args, 1);
-    call_text("host::yaml::load <path>", &[b"yaml.load", path.as_bytes()])
-}
-
-/// `host::http::start <method> <url> <body> <opts> <headers_encoded>`
-/// （headers 编码：每行 `k\tv`；见 wasi 桥）。
-pub fn cmd_http_start(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let method = arg(args, 1);
-    let url = arg(args, 2);
-    let body = arg(args, 3);
-    let opts = arg(args, 4);
-    let headers = arg(args, 5);
-    call_unit(
-        "host::http::start <method> <url> <body> <opts> <headers>",
-        &[
-            b"http.start",
-            method.as_bytes(),
-            url.as_bytes(),
-            body.as_bytes(),
-            opts.as_bytes(),
-            headers.as_bytes(),
-        ],
-    )
-}
-
-/// `host::http::next` —— 拉取下一个事件：`chunk <text>` / `done <status>` /
-/// `error <msg>`。
-pub fn cmd_http_next(_i: &mut Interp, _args: &[Value]) -> TclResult<Value> {
-    call_text("host::http::next", &[b"http.next"])
-}
-
-/// `host::http::body` —— 已累积响应体（字节精确、lossy 转文本）。
-pub fn cmd_http_body(_i: &mut Interp, _args: &[Value]) -> TclResult<Value> {
-    call_text("host::http::body", &[b"http.body"])
-}
-
-/// `host::http::cancel <id>` —— 协作取消（下一事件以 `error cancelled` 收尾）。
-pub fn cmd_http_cancel(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    call_unit("host::http::cancel <id>", &[b"http.cancel", id.as_bytes()])
+fn stash_wait_result(interp: &mut Interp, parts: &[Vec<u8>]) -> TclResult<Value> {
+    let code = parse_i32(parts.first(), 1);
+    let err = parts.get(1).cloned().unwrap_or_default();
+    set_exec_result(interp, code, &err)?;
+    Ok(Value::from_str(&code.to_string()))
 }
 
 /// `host::exec::pipeline <stage-list> <stdin>` —— 宿主按 stage 连接有界管道；
@@ -290,13 +190,14 @@ fn pipeline_call(method: &[u8], args: &[Value]) -> TclResult<Value> {
 
 /// `host::exec::pipeline.read <id> ?max?` —— 读最后 stage stdout（空 = EOF）。
 pub fn cmd_exec_pipeline_read(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    let max = arg(args, 2);
+    let (id, max) = (arg(args, 1), arg(args, 2));
     if id.is_empty() {
         return Err(terr("host::exec::pipeline.read <id> ?max?"));
     }
-    let reply = host_call(&[b"exec.pipeline.read", id.as_bytes(), max.as_bytes()])
-        .map_err(|e| terr(format!("host::exec::pipeline.read: {e}")))?;
+    let reply = host_reply(
+        &[b"exec.pipeline.read", id.as_bytes(), max.as_bytes()],
+        "host::exec::pipeline.read",
+    )?;
     Ok(text_of(reply))
 }
 
@@ -306,73 +207,12 @@ pub fn cmd_exec_pipeline_wait(interp: &mut Interp, args: &[Value]) -> TclResult<
     if id.is_empty() {
         return Err(terr("host::exec::pipeline.wait <id>"));
     }
-    let reply = host_call(&[b"exec.pipeline.wait", id.as_bytes()])
-        .map_err(|e| terr(format!("host::exec::pipeline.wait: {e}")))?;
-    let parts = parse_frame(&reply).map_err(|e| terr(format!("host::exec::pipeline.wait: {e}")))?;
-    let code: i32 = parts
-        .first()
-        .and_then(|b| String::from_utf8_lossy(b).parse().ok())
-        .unwrap_or(1);
-    let err = parts.get(1).cloned().unwrap_or_default();
-    let _ = interp.eval("namespace eval ::host::exec {}");
-    interp.set_var("::host::exec::code", Value::from_str(&code.to_string()))?;
-    interp.set_var(
-        "::host::exec::stderr",
-        Value::from_str(&String::from_utf8_lossy(&err)),
+    let reply = host_reply(
+        &[b"exec.pipeline.wait", id.as_bytes()],
+        "host::exec::pipeline.wait",
     )?;
-    Ok(Value::from_str(&code.to_string()))
-}
-
-/// `host::exec::pipeline.kill <id>` —— 删除会话并关闭宿主侧句柄。
-pub fn cmd_exec_pipeline_kill(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.kill <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.kill",
-        &[id.as_bytes()],
-        "host::exec::pipeline.kill",
-    )
-}
-
-/// `host::exec::pipeline.stop <id>` —— 请求协作式挂起。
-pub fn cmd_exec_pipeline_stop(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.stop <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.stop",
-        &[id.as_bytes()],
-        "host::exec::pipeline.stop",
-    )
-}
-
-/// `host::exec::pipeline.resume <id>`。
-pub fn cmd_exec_pipeline_resume(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.resume <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.resume",
-        &[id.as_bytes()],
-        "host::exec::pipeline.resume",
-    )
-}
-
-/// `host::exec::pipeline.foreground <id>` —— Ctrl-Z 只作用于该会话。
-pub fn cmd_exec_pipeline_foreground(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.foreground <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.foreground",
-        &[id.as_bytes()],
-        "host::exec::pipeline.foreground",
-    )
+    let parts = reply_parts(&reply, "host::exec::pipeline.wait")?;
+    stash_wait_result(interp, &parts)
 }
 
 /// `host::exec::pipeline.clear-foreground`。
@@ -384,76 +224,10 @@ pub fn cmd_exec_pipeline_clear_foreground(_i: &mut Interp, _args: &[Value]) -> T
     )
 }
 
-/// `host::exec::pipeline.detach <id>` —— 前台转后台，宿主继续 drain stdout。
-pub fn cmd_exec_pipeline_detach(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.detach <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.detach",
-        &[id.as_bytes()],
-        "host::exec::pipeline.detach",
-    )
-}
-
-/// `host::ts::load <lang> <p-root path.wasm>` —— 显式加载 grammar（rogo 扩展）。
-pub fn cmd_ts_load(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let lang = arg(args, 1);
-    let path = arg(args, 2);
-    call_text(
-        "host::ts::load <lang> <path>",
-        &[b"ts.load", lang.as_bytes(), path.as_bytes()],
-    )
-}
-
-/// `host::ts::parse <lang> <text>` → S 表达式。
-pub fn cmd_ts_parse(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let lang = arg(args, 1);
-    let text = arg(args, 2);
-    call_text(
-        "host::ts::parse <lang> <text>",
-        &[b"ts.parse", lang.as_bytes(), text.as_bytes()],
-    )
-}
-
-/// `host::ts::query <lang> <query> <text>` → capture Tcl 列表。
-pub fn cmd_ts_query(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let lang = arg(args, 1);
-    let query = arg(args, 2);
-    let text = arg(args, 3);
-    call_text(
-        "host::ts::query <lang> <query> <text>",
-        &[
-            b"ts.query",
-            lang.as_bytes(),
-            query.as_bytes(),
-            text.as_bytes(),
-        ],
-    )
-}
-
-/// `host::ts::grammars` → 已安装 grammar 插件（换行分隔）。
-pub fn cmd_ts_grammars(_i: &mut Interp, _args: &[Value]) -> TclResult<Value> {
-    call_text("host::ts::grammars", &[b"ts.grammars"])
-}
-
-/// `host::term::completions <newline-separated-words>` —— 更新行编辑器的
-/// Tab 补全快照。词表由 tcl app 用 `info commands`/`info vars` 生成；宿主
-/// 只保存与做前缀过滤，不解释 Tcl。
-pub fn cmd_term_completions(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let words = arg(args, 1);
-    call_text(
-        "host::term::completions <words>",
-        &[b"term.completions", words.as_bytes()],
-    )
-}
-
 /// `host::term::readline <prompt> ?history?` —— 读一行；可选 history 文件
 /// 由宿主行编辑器加载/保存（app 决定路径，宿主不解释 Tcl）。
 pub fn cmd_term_readline(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let prompt = arg(args, 1);
-    let history = arg(args, 2);
+    let (prompt, history) = (arg(args, 1), arg(args, 2));
     if history.is_empty() {
         call_text(
             "host::term::readline <prompt>",
@@ -467,19 +241,6 @@ pub fn cmd_term_readline(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
     }
 }
 
-/// `host::exec::pipeline.state <id>` → running/stopping/stopped/killed。
-pub fn cmd_exec_pipeline_state(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::pipeline.state <id>"));
-    }
-    exec_call(
-        b"exec.pipeline.state",
-        &[id.as_bytes()],
-        "host::exec::pipeline.state",
-    )
-}
-
 /// `host::exec::run <prog> ?arg ...?` —— 经宿主 PATH 执行 wasm 命令。
 /// v0 聚合形态：stdin 为空；stdout 作为结果返回；`::host::exec::code` /
 /// `::host::exec::stderr` 存退出码与 stderr（文本，lossy）。
@@ -490,24 +251,13 @@ pub fn cmd_exec_run(interp: &mut Interp, args: &[Value]) -> TclResult<Value> {
     }
     let argbuf: Vec<String> = (2..args.len()).map(|i| arg(args, i)).collect();
     let mut fields: Vec<&[u8]> = vec![b"exec.run", prog.as_bytes(), b""];
-    for a in &argbuf {
-        fields.push(a.as_bytes());
-    }
-    let reply = host_call(&fields).map_err(|e| terr(format!("host::exec::run: {e}")))?;
-    let parts = parse_frame(&reply).map_err(|e| terr(format!("host::exec::run: {e}")))?;
-    let out = parts.first().cloned().unwrap_or_default();
+    fields.extend(argbuf.iter().map(String::as_bytes));
+    let reply = host_reply(&fields, "host::exec::run")?;
+    let parts = reply_parts(&reply, "host::exec::run")?;
     let err = parts.get(1).cloned().unwrap_or_default();
-    let code: i32 = parts
-        .get(2)
-        .and_then(|b| String::from_utf8_lossy(b).parse().ok())
-        .unwrap_or(0);
-    let _ = interp.eval("namespace eval ::host::exec {}");
-    interp.set_var("::host::exec::code", Value::from_str(&code.to_string()))?;
-    interp.set_var(
-        "::host::exec::stderr",
-        Value::from_str(&String::from_utf8_lossy(&err)),
-    )?;
-    Ok(Value::from_str(&String::from_utf8_lossy(&out)))
+    let code = parse_i32(parts.get(2), 0);
+    set_exec_result(interp, code, &err)?;
+    Ok(text_of(parts.first().cloned().unwrap_or_default()))
 }
 
 fn exec_call(method: &[u8], fields: &[&[u8]], usage: &str) -> TclResult<Value> {
@@ -518,6 +268,27 @@ fn exec_call(method: &[u8], fields: &[&[u8]], usage: &str) -> TclResult<Value> {
         .map_err(|e| terr(format!("{usage}: {e}")))
 }
 
+/// `<id>` 形 exec 命令：空 id 报 usage，否则转发 `exec_call`。
+fn exec_id_call(method: &[u8], args: &[Value], usage: &str) -> TclResult<Value> {
+    let id = arg(args, 1);
+    if id.is_empty() {
+        return Err(terr(usage));
+    }
+    let base = usage.strip_suffix(" <id>").unwrap_or(usage);
+    exec_call(method, &[id.as_bytes()], base)
+}
+
+/// 写 `::host::exec::code` / `stderr`（exec 类命令公共结果槽）。
+fn set_exec_result(interp: &mut Interp, code: i32, err: &[u8]) -> TclResult<()> {
+    let _ = interp.eval("namespace eval ::host::exec {}");
+    interp.set_var("::host::exec::code", Value::from_str(&code.to_string()))?;
+    interp.set_var(
+        "::host::exec::stderr",
+        Value::from_str(&String::from_utf8_lossy(err)),
+    )?;
+    Ok(())
+}
+
 /// `host::exec::open <prog> ?arg ...?` → 会话 id（分块流式）。
 pub fn cmd_exec_open(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
     let prog = arg(args, 1);
@@ -526,16 +297,12 @@ pub fn cmd_exec_open(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
     }
     let argbuf: Vec<String> = (2..args.len()).map(|i| arg(args, i)).collect();
     let mut fields: Vec<&[u8]> = vec![prog.as_bytes()];
-    for a in &argbuf {
-        fields.push(a.as_bytes());
-    }
+    fields.extend(argbuf.iter().map(String::as_bytes));
     exec_call(b"exec.open", &fields, "host::exec::open")
 }
 
-/// `host::exec::write <id> <data>` → 写入字节数（0 = 写端已关/EPIPE）。
 pub fn cmd_exec_write(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    let data = arg(args, 2);
+    let (id, data) = (arg(args, 1), arg(args, 2));
     if id.is_empty() {
         return Err(terr("host::exec::write <id> <data>"));
     }
@@ -546,10 +313,8 @@ pub fn cmd_exec_write(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
     )
 }
 
-/// `host::exec::read <id> ?max?` → stdout 分块（空 = EOF）。
 pub fn cmd_exec_read(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    let max = arg(args, 2);
+    let (id, max) = (arg(args, 1), arg(args, 2));
     if id.is_empty() {
         return Err(terr("host::exec::read <id> ?max?"));
     }
@@ -560,96 +325,151 @@ pub fn cmd_exec_read(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
     )
 }
 
-/// `host::exec::close-stdin <id>` → 子进程见 EOF。
-pub fn cmd_exec_close_stdin(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::close-stdin <id>"));
-    }
-    exec_call(
-        b"exec.close-stdin",
-        &[id.as_bytes()],
-        "host::exec::close-stdin",
-    )
-}
-
 /// `host::exec::wait <id>` → 退出码；`::host::exec::stderr` 存放 stderr。
 pub fn cmd_exec_wait(interp: &mut Interp, args: &[Value]) -> TclResult<Value> {
     let id = arg(args, 1);
     if id.is_empty() {
         return Err(terr("host::exec::wait <id>"));
     }
-    let reply = host_call(&[b"exec.wait", id.as_bytes()])
-        .map_err(|e| terr(format!("host::exec::wait: {e}")))?;
-    let parts = parse_frame(&reply).map_err(|e| terr(format!("host::exec::wait: {e}")))?;
-    let code: i32 = parts
-        .first()
-        .and_then(|b| String::from_utf8_lossy(b).parse().ok())
-        .unwrap_or(1);
-    let err = parts.get(1).cloned().unwrap_or_default();
-    let _ = interp.eval("namespace eval ::host::exec {}");
-    interp.set_var("::host::exec::code", Value::from_str(&code.to_string()))?;
-    interp.set_var(
-        "::host::exec::stderr",
-        Value::from_str(&String::from_utf8_lossy(&err)),
-    )?;
-    Ok(Value::from_str(&code.to_string()))
+    let reply = host_reply(&[b"exec.wait", id.as_bytes()], "host::exec::wait")?;
+    let parts = reply_parts(&reply, "host::exec::wait")?;
+    stash_wait_result(interp, &parts)
 }
 
-/// `host::exec::kill <id>` → 关闭宿主侧句柄（v0 无法强制终止运行中的 wasm）。
-pub fn cmd_exec_kill(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
-    let id = arg(args, 1);
-    if id.is_empty() {
-        return Err(terr("host::exec::kill <id>"));
-    }
-    exec_call(b"exec.kill", &[id.as_bytes()], "host::exec::kill")
+macro_rules! simple_host_cmds {
+    ($(
+        $(#[$meta:meta])*
+        fn $name:ident($args:ident) -> $kind:ident($usage:literal, $method:literal $(, $idx:literal)*);
+    )*) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(_i: &mut Interp, $args: &[Value]) -> TclResult<Value> {
+                $kind($usage, &[$method $(, arg($args, $idx).as_bytes())*])
+            }
+        )*
+        fn register_simple(interp: &mut Interp) {
+            $(
+                interp.register_command(
+                    $usage.split_whitespace().next().unwrap_or($usage),
+                    $name,
+                );
+            )*
+        }
+    };
 }
+
+simple_host_cmds!(
+/// `host::fs::read <path>` —— 读 p-root 文件（UTF-8 lossy，与 native 同）。
+fn cmd_fs_read(args) -> call_text("host::fs::read <path>", b"fs.read", 1);
+/// `host::fs::write <path> <text>` —— 原子写（native `rogo::fs::write` 同语义）。
+fn cmd_fs_write(args) -> call_unit("host::fs::write <path> <text>", b"fs.write", 1, 2);
+/// `host::fs::append <path> <text>` —— 追加写。
+fn cmd_fs_append(args) -> call_unit("host::fs::append <path> <text>", b"fs.append", 1, 2);
+/// `host::fs::list <dir>` —— 目录项名（换行分隔，排序）。
+fn cmd_fs_list(args) -> call_text("host::fs::list <dir>", b"fs.list", 1);
+/// `host::fs::stat <path> ?field?` —— `type X size N` dict 或单字段。
+fn cmd_fs_stat(args) -> call_text("host::fs::stat <path> ?field?", b"fs.stat", 1, 2);
+/// `host::fs::exists <path>` —— "1"/"0"。
+fn cmd_fs_exists(args) -> call_text("host::fs::exists <path>", b"fs.exists", 1);
+/// `host::fs::mkdir <dir>`。
+fn cmd_fs_mkdir(args) -> call_unit("host::fs::mkdir <dir>", b"fs.mkdir", 1);
+/// `host::fs::remove <path>`。
+fn cmd_fs_remove(args) -> call_unit("host::fs::remove <path>", b"fs.remove", 1);
+/// `host::env::get <name>` —— 宿主环境变量（空 = 未设置）。
+fn cmd_env_get(args) -> call_text("host::env::get <name>", b"env.get", 1);
+/// `host::clock::now-ms` —— Unix 毫秒。
+fn cmd_clock_now_ms(_args) -> call_text("host::clock::now-ms", b"clock.now-ms");
+/// `host::fs::sha256 <path>` —— 小写十六进制。
+fn cmd_fs_sha256(args) -> call_text("host::fs::sha256 <path>", b"fs.sha256", 1);
+/// `host::yaml::load <path>` —— YAML 文件 → Tcl dict/list 字符串。
+fn cmd_yaml_load(args) -> call_text("host::yaml::load <path>", b"yaml.load", 1);
+/// `host::http::start <method> <url> <body> <opts> <headers_encoded>`
+/// （headers 编码：每行 `k\tv`；见 wasi 桥）。
+fn cmd_http_start(args) -> call_unit("host::http::start <method> <url> <body> <opts> <headers>", b"http.start", 1, 2, 3, 4, 5);
+/// `host::http::next` —— 拉取下一个事件：`chunk <text>` / `done <status>` /
+/// `error <msg>`。
+fn cmd_http_next(_args) -> call_text("host::http::next", b"http.next");
+/// `host::http::body` —— 已累积响应体（字节精确、lossy 转文本）。
+fn cmd_http_body(_args) -> call_text("host::http::body", b"http.body");
+/// `host::http::cancel <id>` —— 协作取消（下一事件以 `error cancelled` 收尾）。
+fn cmd_http_cancel(args) -> call_unit("host::http::cancel <id>", b"http.cancel", 1);
+/// `host::ts::load <lang> <p-root path.wasm>` —— 显式加载 grammar（rogo 扩展）。
+fn cmd_ts_load(args) -> call_text("host::ts::load <lang> <path>", b"ts.load", 1, 2);
+/// `host::ts::parse <lang> <text>` → S 表达式。
+fn cmd_ts_parse(args) -> call_text("host::ts::parse <lang> <text>", b"ts.parse", 1, 2);
+/// `host::ts::query <lang> <query> <text>` → capture Tcl 列表。
+fn cmd_ts_query(args) -> call_text("host::ts::query <lang> <query> <text>", b"ts.query", 1, 2, 3);
+/// `host::ts::grammars` → 已安装 grammar 插件（换行分隔）。
+fn cmd_ts_grammars(_args) -> call_text("host::ts::grammars", b"ts.grammars");
+/// `host::term::completions <newline-separated-words>` —— 更新行编辑器的
+/// Tab 补全快照。词表由 tcl app 用 `info commands`/`info vars` 生成；宿主
+/// 只保存与做前缀过滤，不解释 Tcl。
+fn cmd_term_completions(args) -> call_text("host::term::completions <words>", b"term.completions", 1);
+);
+
+macro_rules! exec_id_cmds {
+    ($(
+        $(#[$meta:meta])*
+        fn $name:ident => $method:literal, $usage:literal;
+    )*) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(_i: &mut Interp, args: &[Value]) -> TclResult<Value> {
+                exec_id_call($method.as_bytes(), args, $usage)
+            }
+        )*
+        fn register_exec_ids(interp: &mut Interp) {
+            $(
+                interp.register_command(
+                    $usage.split_whitespace().next().unwrap_or($usage),
+                    $name,
+                );
+            )*
+        }
+    };
+}
+
+exec_id_cmds!(
+/// `host::exec::pipeline.kill <id>` —— 删除会话并关闭宿主侧句柄。
+fn cmd_exec_pipeline_kill => "exec.pipeline.kill", "host::exec::pipeline.kill <id>";
+/// `host::exec::pipeline.stop <id>` —— 请求协作式挂起。
+fn cmd_exec_pipeline_stop => "exec.pipeline.stop", "host::exec::pipeline.stop <id>";
+/// `host::exec::pipeline.resume <id>`。
+fn cmd_exec_pipeline_resume => "exec.pipeline.resume", "host::exec::pipeline.resume <id>";
+/// `host::exec::pipeline.foreground <id>` —— Ctrl-Z 只作用于该会话。
+fn cmd_exec_pipeline_foreground => "exec.pipeline.foreground", "host::exec::pipeline.foreground <id>";
+/// `host::exec::pipeline.detach <id>` —— 前台转后台，宿主继续 drain stdout。
+fn cmd_exec_pipeline_detach => "exec.pipeline.detach", "host::exec::pipeline.detach <id>";
+/// `host::exec::pipeline.state <id>` → running/stopping/stopped/killed。
+fn cmd_exec_pipeline_state => "exec.pipeline.state", "host::exec::pipeline.state <id>";
+/// `host::exec::close-stdin <id>` → 子进程见 EOF。
+fn cmd_exec_close_stdin => "exec.close-stdin", "host::exec::close-stdin <id>";
+/// `host::exec::kill <id>` → 关闭宿主侧句柄（v0 无法强制终止运行中的 wasm）。
+fn cmd_exec_kill => "exec.kill", "host::exec::kill <id>";
+);
 
 pub fn register(interp: &mut Interp) {
-    interp.register_command("host::fs::read", cmd_fs_read);
-    interp.register_command("host::fs::write", cmd_fs_write);
-    interp.register_command("host::fs::append", cmd_fs_append);
-    interp.register_command("host::fs::list", cmd_fs_list);
-    interp.register_command("host::fs::stat", cmd_fs_stat);
-    interp.register_command("host::fs::exists", cmd_fs_exists);
-    interp.register_command("host::fs::mkdir", cmd_fs_mkdir);
-    interp.register_command("host::fs::remove", cmd_fs_remove);
-    interp.register_command("host::fs::sha256", cmd_fs_sha256);
-    interp.register_command("host::env::get", cmd_env_get);
-    interp.register_command("host::clock::now-ms", cmd_clock_now_ms);
-    interp.register_command("host::yaml::load", cmd_yaml_load);
-    interp.register_command("host::http::start", cmd_http_start);
-    interp.register_command("host::http::next", cmd_http_next);
-    interp.register_command("host::http::body", cmd_http_body);
-    interp.register_command("host::http::cancel", cmd_http_cancel);
-    interp.register_command("host::exec::pipeline", cmd_exec_pipeline);
-    interp.register_command("host::exec::pipeline.bg", cmd_exec_pipeline_bg);
-    interp.register_command("host::exec::pipeline.read", cmd_exec_pipeline_read);
-    interp.register_command("host::exec::pipeline.wait", cmd_exec_pipeline_wait);
-    interp.register_command("host::exec::pipeline.kill", cmd_exec_pipeline_kill);
-    interp.register_command("host::exec::pipeline.stop", cmd_exec_pipeline_stop);
-    interp.register_command("host::exec::pipeline.resume", cmd_exec_pipeline_resume);
-    interp.register_command("host::exec::pipeline.state", cmd_exec_pipeline_state);
-    interp.register_command(
-        "host::exec::pipeline.foreground",
-        cmd_exec_pipeline_foreground,
-    );
-    interp.register_command(
-        "host::exec::pipeline.clear-foreground",
-        cmd_exec_pipeline_clear_foreground,
-    );
-    interp.register_command("host::exec::pipeline.detach", cmd_exec_pipeline_detach);
-    interp.register_command("host::ts::load", cmd_ts_load);
-    interp.register_command("host::ts::parse", cmd_ts_parse);
-    interp.register_command("host::ts::query", cmd_ts_query);
-    interp.register_command("host::ts::grammars", cmd_ts_grammars);
-    interp.register_command("host::term::completions", cmd_term_completions);
-    interp.register_command("host::term::readline", cmd_term_readline);
-    interp.register_command("host::exec::run", cmd_exec_run);
-    interp.register_command("host::exec::open", cmd_exec_open);
-    interp.register_command("host::exec::write", cmd_exec_write);
-    interp.register_command("host::exec::read", cmd_exec_read);
-    interp.register_command("host::exec::close-stdin", cmd_exec_close_stdin);
-    interp.register_command("host::exec::wait", cmd_exec_wait);
-    interp.register_command("host::exec::kill", cmd_exec_kill);
+    register_simple(interp);
+    register_exec_ids(interp);
+    for (name, f) in [
+        (
+            "host::exec::pipeline",
+            cmd_exec_pipeline as fn(&mut Interp, &[Value]) -> TclResult<Value>,
+        ),
+        ("host::exec::pipeline.bg", cmd_exec_pipeline_bg),
+        ("host::exec::pipeline.read", cmd_exec_pipeline_read),
+        ("host::exec::pipeline.wait", cmd_exec_pipeline_wait),
+        (
+            "host::exec::pipeline.clear-foreground",
+            cmd_exec_pipeline_clear_foreground,
+        ),
+        ("host::term::readline", cmd_term_readline),
+        ("host::exec::run", cmd_exec_run),
+        ("host::exec::open", cmd_exec_open),
+        ("host::exec::write", cmd_exec_write),
+        ("host::exec::read", cmd_exec_read),
+        ("host::exec::wait", cmd_exec_wait),
+    ] {
+        interp.register_command(name, f);
+    }
 }

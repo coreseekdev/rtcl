@@ -50,6 +50,7 @@ pub(crate) mod components;
 pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
 pub(crate) mod debug;
+pub(crate) mod runtime;
 pub(crate) mod tclhash;
 pub(crate) mod tip280;
 pub(crate) mod vararena;
@@ -911,6 +912,9 @@ pub struct Interp {
     /// jobs/clock/host_instance_id 八字段一体迁入
     /// [`components::HostServices`]，字段文档随迁）。
     pub(crate) host: components::HostServices,
+    /// 解释器树共享运行时（OO 计数器 + 启动蓝图模板；子解释器由
+    /// `Interp::fork_child` 复用，不重放标准库脚本）。
+    pub(crate) shared: Rc<runtime::RuntimeShared>,
     /// Command-name resolution cache (tclsh's resolved-command tokens):
     /// outer key = the namespace the resolution ran in, inner key = the
     /// invocation name as written.  Both levels probe with `&str`, so a
@@ -1367,6 +1371,48 @@ impl Interp {
         oo_counter: Rc<Cell<usize>>,
         host_fs: Option<Box<dyn crate::host::HostFs>>,
     ) -> Self {
+        let shared = Rc::new(runtime::RuntimeShared::new(Rc::clone(&oo_counter)));
+        let mut interp = Self::new_bare_with_shared(shared, host_fs);
+        let boot_pre = runtime::BootPre::capture(&interp);
+        // ARCH-TODO F2：装载失败回落「仅内建、无标准库」——错误记录
+        // 在案（stdlib_load_error），不 panic（库 crate 构造函数无
+        // panic 面）；「失败即拒绝」语义走 [`Interp::try_new`]。
+        if let Err(e) = interp.load_stdlib() {
+            interp.stdlib_load_error = Some(e.clone());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "启动期一次性降级诊断（boot-time，进程级一次）"
+            )]
+            if std::env::var("RTCL_QUIET")
+                .map(|v| v != "1" && !v.is_empty())
+                .unwrap_or(true)
+            {
+                eprintln!(
+                    "rtcl: stdlib load failed — continuing builtins-only: {e} (set RTCL_QUIET=1 to silence)"
+                );
+            }
+        }
+        // Seed the Tcl iteration-order logs AFTER stdlib: the canonical
+        // tclsh surface (101 visible commands, startup globals) must
+        // include the stdlib-defined init.tcl ports (unknown, auto_load,
+        // history, …) at their tclsh registration positions.
+        interp.seed_command_order();
+        if interp.stdlib_load_error.is_none() {
+            if let Some(bp) = runtime::BootBlueprint::capture(boot_pre, &interp) {
+                interp.shared.set_boot(Rc::new(bp));
+            }
+        }
+        interp
+    }
+
+    /// Construct the pre-stdlib interpreter skeleton (builtins, special
+    /// variables, OO core) around a shared runtime; `fork_child` reuses the
+    /// parent's startup blueprint instead of re-evaluating stdlib scripts.
+    fn new_bare_with_shared(
+        shared: Rc<runtime::RuntimeShared>,
+        host_fs: Option<Box<dyn crate::host::HostFs>>,
+    ) -> Self {
+        let oo_counter = Rc::clone(&shared.oo_counter);
         let mut syms = perf_guard::StringArena::new();
         let root_ns_init = syms.intern("::");
         let _current_ns_init = root_ns_init;
@@ -1441,6 +1487,7 @@ impl Interp {
             cmd_lookup_in: None,
             sub: components::ChildInterpState::default(),
             host: components::HostServices::default(),
+            shared,
             syms: std::cell::RefCell::new(syms),
             ns_root: root_ns_init,
             ns: components::NsState::default(),
@@ -1537,30 +1584,26 @@ impl Interp {
         interp.ensure_ns_path("::zlib");
         interp.register_builtins();
         interp.init_special_vars();
-        // ARCH-TODO F2：装载失败回落「仅内建、无标准库」——错误记录
-        // 在案（stdlib_load_error），不 panic（库 crate 构造函数无
-        // panic 面）；「失败即拒绝」语义走 [`Interp::try_new`]。
-        if let Err(e) = interp.load_stdlib() {
-            interp.stdlib_load_error = Some(e.clone());
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "启动期一次性降级诊断（boot-time，进程级一次）"
-            )]
-            if std::env::var("RTCL_QUIET")
-                .map(|v| v != "1" && !v.is_empty())
-                .unwrap_or(true)
-            {
-                eprintln!(
-                    "rtcl: stdlib load failed — continuing builtins-only: {e} (set RTCL_QUIET=1 to silence)"
-                );
-            }
-        }
-        // Seed the Tcl iteration-order logs AFTER stdlib: the canonical
-        // tclsh surface (101 visible commands, startup globals) must
-        // include the stdlib-defined init.tcl ports (unknown, auto_load,
-        // history, …) at their tclsh registration positions.
-        interp.seed_command_order();
         interp
+    }
+
+    /// Fork a child interpreter from `parent`: shares host services, limits
+    /// and the startup blueprint (`Rc<ProcDef>`/`Rc<ByteCode>` templates)
+    /// while keeping all mutable interpreter state child-local.
+    pub fn fork_child(parent: &Interp) -> Self {
+        let mut child = Self::new_bare_with_shared(Rc::clone(&parent.shared), None);
+        child.inherit_from(parent);
+        if let Some(bp) = parent.shared.boot() {
+            bp.apply(&mut child);
+        } else {
+            // Boot failed at parent construction: replay the same degraded
+            // path so the child sees the identical builtins-only state.
+            if let Err(e) = child.load_stdlib() {
+                child.stdlib_load_error = Some(e);
+            }
+            child.seed_command_order();
+        }
+        child
     }
 
     /// Load the Tcl-level standard library (embedded at compile time).

@@ -45,6 +45,7 @@ use crate::interp::error_code as ec;
 /// 恰一条目——facet 即条目身份（解析 facet 优先序 Proc > Alias >
 /// Ensemble > Object > Builtin 由「单条目」构造性保证，不再靠多表
 /// 探查序）。
+#[derive(Clone)]
 pub(crate) enum CmdEntry {
     Proc(Rc<ProcDef>),
     Builtin(CommandFunc),
@@ -124,6 +125,7 @@ pub(crate) fn split_ns_tail(key: &str) -> (String, String) {
 }
 
 /// 统一命令表（见模块注）。
+#[derive(Clone)]
 pub(crate) struct CommandTable {
     /// X4 物理合并的单一值表：键 = 注册原形（proc 全局裸键 / 命名
     /// 空间限定键；builtin 裸键为主；object/alias 键恒全限定；

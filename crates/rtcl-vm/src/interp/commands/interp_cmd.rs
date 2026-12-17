@@ -3093,17 +3093,13 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     let safe = safe || parent_safe;
 
-    let oo_counter = unsafe { Rc::clone(&(*holder).oo.ns_counter) };
-    let mut child = Box::new(Interp::new_with_oo_counter(oo_counter));
+    // SAFETY: `holder` follows the pointer discipline note.
+    let mut child = Box::new(unsafe { Interp::fork_child(&*holder) });
     // Tcl 9.1 `Tcl_CreateInterp` (ARCH-TODO N7.2): child interpreters do NOT
     // inherit CLI globals (`argc`, `argv`, `argv0`, `tcl_rcFileName`) — those
     // are seeded only by `Tcl_Main` on the primary CLI interpreter.
     for cli_var in ["argc", "argv", "argv0", "tcl_rcFileName"] {
         child.global_remove(cli_var);
-    }
-    // SAFETY: see the pointer discipline note.
-    unsafe {
-        child.inherit_from(&*holder);
     }
     // Tcl_CreateInterp + Tcl_Init for an unsafe child (tclInterp.c:2836):
     // LocatePreInitScript checks `env(TCL_LIBRARY)` before the embedded

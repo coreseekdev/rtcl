@@ -170,3 +170,39 @@ HostNet 传输，并接通注入的 `HostNet`。
   `cargo test -p rtcl-vm --lib` **956/956**；misc 单元 80/80、debug/trace
   单元 17/17；wasm32 cargo check 通过；40 个含 trace/info 探针与 base
   二进制逐字节对比仅进程号差异（无行为回归）。
+
+## 9. Phase 3：RuntimeShared + fork_child 启动蓝图复用
+
+子解释器不再重放标准库脚本，改为主解释器启动模板共享：
+
+- 新增 `interp/runtime.rs`：
+  - `RuntimeShared` 挂在 `Interp.shared: Rc<RuntimeShared>`：解释器树共享
+    同一 `oo_counter` 与一份不可变 `BootBlueprint`。
+  - 根解释器构造时在 `load_stdlib` 前捕获 `BootPre`（命名空间注册序/
+    unknown/path 基线），`load_stdlib` + `seed_command_order` 后捕获
+    `BootBlueprint`：标准库完成后的 `CommandTable`（克隆共享
+    `Rc<ProcDef>`/`Rc<EnsembleDef>`/已编译 `Rc<ByteCode>`；命令/元数据
+    表精确保持 tclsh 启动序）、非 `::oo*` 命名空间元数据与新增注册序、
+    namespace unknown/path 增量、`PackageState`、全局 VarArena（克隆值
+    共享 Rc 字符串；应用时保留子解释器新读的 `env`/`tcl_platform` 数组）、
+    `command_categories`/`command_meta`、`tier1_epoch`。
+  - `BootBlueprint::apply` 把这些模板套到子解释器骨架：命令表/变量表等
+    可变状态 child-local，`ProcDef`/`ByteCode`/Ensemble 模板 Rc 共享；
+    `::oo::ObjN` 动态命名空间由子解释器自己的 `oo::init` 按共享计数器
+    生成（模板只合并非 `::oo*` 命名空间，避免基址串扰）。
+- `Interp` 构造拆分：`new_bare_with_shared` 构造 pre-stdlib 骨架
+  （builtins/特殊变量/OO core）；`new_with_oo_counter_and_host` 负责
+  完整启动并发布蓝图；新增 `Interp::fork_child(parent)`：骨架 →
+  `inherit_from`（宿主服务/限额/zipfs/raw_strings 共享）→ 套用父树蓝图，
+  蓝图缺失（父启动失败）时退回完整启动路径。
+- `interp create`（`commands/interp_cmd.rs`）改用 `Interp::fork_child`，
+  删除重复 `inherit_from`；CLI 变量清理、`TCL_LIBRARY` 预初始化脚本与
+  `-safe` 隐藏面保持原序。
+- 新增 `runtime::tests::fork_child_shares_blueprint_and_isolates_state`：
+  验证 stdlib `ProcDef` Rc 共享（`Rc::ptr_eq`）、子解释器只继承纯净
+  启动面（不继承父用户 proc）、子修改不泄漏父、OO creationid 继续共享
+  计数序列。
+- 验证：`cargo test -p rtcl-vm --lib` 956/956（切 fork_child 后全量）；
+  runtime 单测 1/1；wasm32/reduced feature check 通过；debug rtcl
+  `interp create` 冒烟（子命令/命名空间/全局变量/package/tcl_library/
+  OO class 创建调用）与 100 次 create/delete ≈0.93s 通过。

@@ -23,6 +23,7 @@ use std::rc::Rc;
 /// 六字段一体（同一 `#[cfg(feature = "package")]` 门、同一命令文件
 /// 读写面——耦合族清单第 6 条）。
 #[cfg(feature = "package")]
+#[derive(Clone)]
 pub(crate) struct PackageState {
     /// Package registry: name → version string.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
@@ -552,6 +553,7 @@ impl Default for CoroState {
 ///
 /// 注意：`current_namespace`/`ns_root` 两个 SymId 热路径字段留置
 /// Interp 直挂（勘定报告 §1.2，205/9 处访问零间接红线）。
+#[derive(Clone)]
 pub(crate) struct NsState {
     /// Known namespaces ("::" always present).
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")

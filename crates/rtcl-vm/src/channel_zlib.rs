@@ -632,11 +632,11 @@ impl Channel for ZlibTransformChannel {
         self.inner.pids()
     }
 
-    fn sock_peer_addr(&mut self) -> Option<io::Result<std::net::SocketAddr>> {
+    fn sock_peer_addr(&mut self) -> Option<io::Result<crate::host::NetAddr>> {
         self.inner.sock_peer_addr()
     }
 
-    fn sock_local_addr(&self) -> Option<io::Result<std::net::SocketAddr>> {
+    fn sock_local_addr(&self) -> Option<io::Result<crate::host::NetAddr>> {
         self.inner.sock_local_addr()
     }
 
@@ -685,11 +685,13 @@ impl Channel for ZlibTransformChannel {
         self.buffering != crate::channel::Buffering::None || self.inner.flush_deferred()
     }
 
-    fn accept_pending(&mut self) -> Vec<io::Result<(std::net::TcpStream, std::net::SocketAddr)>> {
+    fn accept_pending(
+        &mut self,
+    ) -> Vec<io::Result<(Box<dyn crate::host::NetStream>, crate::host::NetAddr)>> {
         self.inner.accept_pending()
     }
 
-    fn sock_local_addrs(&self) -> Option<io::Result<Vec<std::net::SocketAddr>>> {
+    fn sock_local_addrs(&self) -> Option<io::Result<Vec<crate::host::NetAddr>>> {
         self.inner.sock_local_addrs()
     }
 

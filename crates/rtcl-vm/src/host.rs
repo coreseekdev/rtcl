@@ -1352,40 +1352,275 @@ unsafe fn libc_getuid_impl() -> i64 {
 // 网络服务（SQLite-VFS 的网络对应物）：连接/监听句柄由启动时注入的实例提供
 // ---------------------------------------------------------------------------
 
+/// 实现无关的网络地址（等价于 Tcl `-sockname`/`-peername` 三元组）。
+/// `ip` 是数字地址串，`hostname` 由后端提供（native 用 getnameinfo 反解，
+/// 虚拟/JS 后端可直接给出名字或与 ip 相同）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetAddr {
+    pub ip: String,
+    pub hostname: String,
+    pub port: u16,
+}
+
+impl NetAddr {
+    pub fn new(ip: impl Into<String>, hostname: impl Into<String>, port: u16) -> Self {
+        Self {
+            ip: ip.into(),
+            hostname: hostname.into(),
+            port,
+        }
+    }
+
+    pub fn numeric(ip: impl Into<String>, port: u16) -> Self {
+        let ip = ip.into();
+        Self {
+            hostname: ip.clone(),
+            ip,
+            port,
+        }
+    }
+}
+
+/// getnameinfo 的主机名（127.0.0.1 → "localhost"——tclsh -peername/-sockname
+/// 第二元素）。flags=0：反解失败自动落数字地址（与 tclsh 对未反解地址
+/// 的行为一致）。串行化：getnameinfo 非线程安全（POSIX 明示）。
+#[cfg(feature = "std")]
+fn sock_hostname(addr: &std::net::SocketAddr) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::raw::c_char;
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+        let (sa_ptr, sa_len): (*const libc::sockaddr, libc::socklen_t) = match addr {
+            std::net::SocketAddr::V4(a) => {
+                sin.sin_family = libc::AF_INET as libc::sa_family_t;
+                sin.sin_port = a.port().to_be();
+                sin.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+                (
+                    std::ptr::addr_of!(sin) as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            }
+            std::net::SocketAddr::V6(a) => {
+                sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                sin6.sin6_port = a.port().to_be();
+                sin6.sin6_flowinfo = a.flowinfo();
+                sin6.sin6_addr.s6_addr = a.ip().octets();
+                sin6.sin6_scope_id = a.scope_id();
+                (
+                    std::ptr::addr_of!(sin6) as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                )
+            }
+        };
+        let mut host = [0u8; 1025];
+        let rc = unsafe {
+            libc::getnameinfo(
+                sa_ptr,
+                sa_len,
+                host.as_mut_ptr() as *mut c_char,
+                host.len() as libc::socklen_t,
+                std::ptr::null_mut() as *mut c_char,
+                0,
+                0,
+            )
+        };
+        if rc == 0 {
+            let s = unsafe { std::ffi::CStr::from_ptr(host.as_ptr() as *const c_char) };
+            if let Ok(s) = s.to_str() {
+                if !s.is_empty() {
+                    return s.to_string();
+                }
+            }
+        }
+        addr.ip().to_string()
+    }
+    #[cfg(not(unix))]
+    {
+        addr.ip().to_string()
+    }
+}
+
+#[cfg(feature = "std")]
+fn net_addr_from_std(addr: std::net::SocketAddr) -> NetAddr {
+    NetAddr {
+        ip: addr.ip().to_string(),
+        hostname: sock_hostname(&addr),
+        port: addr.port(),
+    }
+}
+
 /// 网络连接选项（Tcl `socket` 的客户端面映射）。
 #[derive(Debug, Clone, Default)]
 pub struct NetConnectOptions {
     pub myaddr: Option<String>,
-    pub myport: Option<u16>,
-    pub nonblocking: bool,
+    pub myport: Option<i32>,
+    /// `socket -async`：发起非阻塞连接，`connect_state` 推进完成/失败态。
+    pub async_connect: bool,
 }
 
 /// 网络监听选项（`socket -server` 面映射）。
 #[derive(Debug, Clone, Default)]
 pub struct NetListenOptions {
     pub myaddr: Option<String>,
+    pub backlog: i32,
     pub reuseaddr: bool,
+    pub reuseport: bool,
     pub nonblocking: bool,
 }
 
-/// 一条已建立的字节流连接（TCP/虚拟网络由宿主实现）。
+/// HostNet 打开失败：`message` 用于解析/语义错误，`os` 用于 errno 映射。
+#[derive(Debug)]
+pub struct NetOpenError {
+    pub message: String,
+    pub os: Option<std::io::Error>,
+}
+
+impl NetOpenError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            os: None,
+        }
+    }
+
+    pub fn os(error: std::io::Error) -> Self {
+        Self {
+            message: String::new(),
+            os: Some(error),
+        }
+    }
+}
+
+impl std::fmt::Display for NetOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.message.is_empty() {
+            f.write_str(&self.message)
+        } else if let Some(e) = &self.os {
+            e.fmt(f)
+        } else {
+            f.write_str("network error")
+        }
+    }
+}
+
+/// 异步连接状态（`socket -async`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectState {
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// 一条字节流连接（TCP/虚拟网络由宿主实现）。所有 socket 通道语义
+/// （缓冲/编码/EOL/事件）留在解释器，本 trait 只暴露裸字节与少量
+/// 连接状态/选项能力；没有 OS fd 的后端也可完整实现。
 pub trait NetStream: Send {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>;
     fn flush(&mut self) -> std::io::Result<()>;
     fn shutdown(&mut self) -> std::io::Result<()>;
+    /// 半关（Tcl `close chan write|read`）：默认整条 shutdown。
+    fn shutdown_side(&mut self, _write: bool) -> std::io::Result<()> {
+        self.shutdown()
+    }
     fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()>;
-    fn peer_addr(&self) -> std::io::Result<String>;
-    fn local_addr(&self) -> std::io::Result<String>;
+    fn peer_addr(&self) -> std::io::Result<NetAddr>;
+    fn local_addr(&self) -> std::io::Result<NetAddr>;
     fn close(&mut self) -> std::io::Result<()>;
+    /// 推进/查询连接状态：`timeout_ms < 0` 阻塞至完成，`0` 非阻塞探测，
+    /// `>0` 有界等待。已连接流默认恒 Connected。
+    fn connect_state(&mut self, _timeout_ms: i64) -> ConnectState {
+        ConnectState::Connected
+    }
+    /// 取走 async connect 失败保存的 errno（`fconfigure -error` 首次查询）。
+    fn take_connect_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    /// 查询并清空 socket 待决错误（SO_ERROR）。
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_keepalive(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_nodelay(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    /// 就绪探测（事件泵）。`timeout_ms`：0 非阻塞，-1 永等，>0 毫秒。
+    fn poll_ready(
+        &mut self,
+        want_read: bool,
+        want_write: bool,
+        _timeout_ms: i32,
+    ) -> std::io::Result<HandleReadiness> {
+        if want_read || want_write {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "stream does not support readiness polling",
+            ))
+        } else {
+            Ok(HandleReadiness::default())
+        }
+    }
+    /// 供 vwait/update 等待的可轮询句柄（无 fd 后端可返回自定义句柄）。
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        Vec::new()
+    }
+    /// 子进程重定向用的句柄复制（无 OS fd 后端返回 None）。
+    fn dup_handle(&self) -> std::io::Result<Option<Box<dyn HostHandle>>> {
+        Ok(None)
+    }
 }
 
-/// 监听套接字。
+fn unsupported_sockopt() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "socket option is not supported by this network backend",
+    )
+}
+
+/// 监听套接字。一次 `listen` 可对应多个内部侦听端点（native wildcard
+/// v4+v6 双侦听），`local_addrs` 按序返回。
 pub trait NetListener: Send {
-    fn accept(&self) -> std::io::Result<Box<dyn NetStream>>;
+    fn accept(&self) -> std::io::Result<(Box<dyn NetStream>, NetAddr)>;
     fn set_nonblocking(&self, yes: bool) -> std::io::Result<()>;
-    fn local_addr(&self) -> std::io::Result<String>;
+    fn local_addr(&self) -> std::io::Result<NetAddr>;
+    fn local_addrs(&self) -> std::io::Result<Vec<NetAddr>> {
+        self.local_addr().map(|a| vec![a])
+    }
     fn close(&mut self) -> std::io::Result<()>;
+    /// accept 就绪探测（任一侦听端点可读）。
+    fn poll_ready(&self, _timeout_ms: i32) -> std::io::Result<bool> {
+        Ok(false)
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        Vec::new()
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_keepalive(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        Err(unsupported_sockopt())
+    }
+    fn set_nodelay(&mut self, _enable: bool) -> std::io::Result<()> {
+        Err(unsupported_sockopt())
+    }
 }
 
 /// 网络服务实例：与 HostFs 一样在解释器启动时给出并由子解释器共享；
@@ -1396,13 +1631,13 @@ pub trait HostNet: Send {
         host: &str,
         port: u16,
         opts: &NetConnectOptions,
-    ) -> Result<Box<dyn NetStream>, String>;
+    ) -> Result<Box<dyn NetStream>, NetOpenError>;
     fn listen(
         &self,
-        host: &str,
+        host: Option<&str>,
         port: u16,
         opts: &NetListenOptions,
-    ) -> Result<Box<dyn NetListener>, String>;
+    ) -> Result<Box<dyn NetListener>, NetOpenError>;
 }
 
 pub struct NullNet;
@@ -1413,20 +1648,25 @@ impl HostNet for NullNet {
         _host: &str,
         _port: u16,
         _opts: &NetConnectOptions,
-    ) -> Result<Box<dyn NetStream>, String> {
-        Err("network service is not available in this host".to_string())
+    ) -> Result<Box<dyn NetStream>, NetOpenError> {
+        Err(NetOpenError::message(
+            "network service is not available in this host",
+        ))
     }
     fn listen(
         &self,
-        _host: &str,
+        _host: Option<&str>,
         _port: u16,
         _opts: &NetListenOptions,
-    ) -> Result<Box<dyn NetListener>, String> {
-        Err("network service is not available in this host".to_string())
+    ) -> Result<Box<dyn NetListener>, NetOpenError> {
+        Err(NetOpenError::message(
+            "network service is not available in this host",
+        ))
     }
 }
 
-/// 原生 std::net 网络后端（阻塞 TCP；选项按宿主能力尽力实现）。
+/// 原生 std::net 网络后端。unix 上保留 tclsh 对齐的 async 连接、本地 bind、
+/// wildcard 双族侦听与 socket 选项；其它平台退化为阻塞 std TCP。
 #[cfg(feature = "std")]
 pub struct NativeNet;
 
@@ -1437,52 +1677,72 @@ impl HostNet for NativeNet {
         host: &str,
         port: u16,
         opts: &NetConnectOptions,
-    ) -> Result<Box<dyn NetStream>, String> {
-        let stream = if opts.myaddr.is_some() || opts.myport.is_some() {
-            let mut last = None;
-            for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-                .map_err(|e| e.to_string())?
-            {
-                match std::net::TcpStream::connect_timeout(
-                    &addr,
-                    std::time::Duration::from_secs(30),
-                ) {
-                    Ok(s) => {
-                        last = Some(Ok(s));
-                        break;
-                    }
-                    Err(e) => last = Some(Err(e)),
-                }
+    ) -> Result<Box<dyn NetStream>, NetOpenError> {
+        #[cfg(unix)]
+        {
+            if opts.async_connect {
+                let stream = native_async_connect(host, port, opts).map_err(NetOpenError::os)?;
+                return Ok(Box::new(NativeNetStream {
+                    stream,
+                    state: ConnectState::Connecting,
+                    last_error: None,
+                }));
             }
-            last.transpose()
-                .map_err(|e: std::io::Error| e.to_string())?
-                .ok_or_else(|| "no address for host".to_string())?
-        } else {
-            std::net::TcpStream::connect((host, port)).map_err(|e| e.to_string())?
-        };
-        if opts.nonblocking {
-            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+            if opts.myaddr.is_some() || opts.myport.is_some() {
+                let stream = native_sync_connect(host, port, opts).map_err(NetOpenError::os)?;
+                return Ok(Box::new(NativeNetStream::connected(stream)));
+            }
         }
-        Ok(Box::new(NativeNetStream { stream }))
+        #[cfg(not(unix))]
+        let _ = opts;
+        let stream = std::net::TcpStream::connect((host, port)).map_err(NetOpenError::os)?;
+        Ok(Box::new(NativeNetStream::connected(stream)))
     }
+
     fn listen(
         &self,
-        host: &str,
+        host: Option<&str>,
         port: u16,
         opts: &NetListenOptions,
-    ) -> Result<Box<dyn NetListener>, String> {
-        let bind = if host.is_empty() { "0.0.0.0" } else { host };
-        let listener = std::net::TcpListener::bind((bind, port)).map_err(|e| e.to_string())?;
-        if opts.nonblocking {
-            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    ) -> Result<Box<dyn NetListener>, NetOpenError> {
+        #[cfg(unix)]
+        {
+            return native_listen(host, port, opts);
         }
-        Ok(Box::new(NativeNetListener { listener }))
+        #[cfg(not(unix))]
+        {
+            let bind_host = host.unwrap_or("0.0.0.0");
+            let listener =
+                std::net::TcpListener::bind((bind_host, port)).map_err(NetOpenError::os)?;
+            let _ = (
+                opts.backlog,
+                opts.reuseaddr,
+                opts.reuseport,
+                opts.nonblocking,
+            );
+            Ok(Box::new(NativeNetListener {
+                listeners: vec![listener],
+            }))
+        }
     }
 }
 
 #[cfg(feature = "std")]
 struct NativeNetStream {
     stream: std::net::TcpStream,
+    state: ConnectState,
+    last_error: Option<i32>,
+}
+
+#[cfg(feature = "std")]
+impl NativeNetStream {
+    fn connected(stream: std::net::TcpStream) -> Self {
+        Self {
+            stream,
+            state: ConnectState::Connected,
+            last_error: None,
+        }
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1499,41 +1759,942 @@ impl NetStream for NativeNetStream {
     fn shutdown(&mut self) -> std::io::Result<()> {
         self.stream.shutdown(std::net::Shutdown::Both)
     }
+    fn shutdown_side(&mut self, write: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let how = if write { libc::SHUT_WR } else { libc::SHUT_RD };
+            if unsafe { libc::shutdown(self.stream.as_raw_fd(), how) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            self.stream.shutdown(if write {
+                std::net::Shutdown::Write
+            } else {
+                std::net::Shutdown::Read
+            })
+        }
+    }
     fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()> {
         self.stream.set_nonblocking(yes)
     }
-    fn peer_addr(&self) -> std::io::Result<String> {
-        self.stream.peer_addr().map(|a| a.to_string())
+    fn peer_addr(&self) -> std::io::Result<NetAddr> {
+        self.stream.peer_addr().map(net_addr_from_std)
     }
-    fn local_addr(&self) -> std::io::Result<String> {
-        self.stream.local_addr().map(|a| a.to_string())
+    fn local_addr(&self) -> std::io::Result<NetAddr> {
+        self.stream.local_addr().map(net_addr_from_std)
     }
     fn close(&mut self) -> std::io::Result<()> {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
         Ok(())
     }
+    fn connect_state(&mut self, timeout_ms: i64) -> ConnectState {
+        if self.state != ConnectState::Connecting {
+            return self.state;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = self.stream.as_raw_fd();
+            let timeout = if timeout_ms < 0 {
+                -1
+            } else {
+                timeout_ms.min(i32::MAX as i64) as i32
+            };
+            let rc = poll_once(fd, libc::POLLOUT, timeout);
+            if rc == 0 {
+                return ConnectState::Connecting;
+            }
+            if rc < 0 {
+                self.state = ConnectState::Failed;
+                self.last_error = std::io::Error::last_os_error().raw_os_error();
+                return ConnectState::Failed;
+            }
+            let mut err: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_ERROR,
+                    &mut err as *mut _ as *mut libc::c_void,
+                    &mut len,
+                );
+            }
+            if err != 0 {
+                self.state = ConnectState::Failed;
+                self.last_error = Some(err);
+            } else {
+                // 连接成功：恢复阻塞语义（-blocking 1 的通道默认面）。
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+                if flags >= 0 {
+                    unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+                }
+                self.state = ConnectState::Connected;
+            }
+            self.state
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = timeout_ms;
+            self.state = ConnectState::Connected;
+            self.state
+        }
+    }
+    fn take_connect_error(&mut self) -> Option<std::io::Error> {
+        self.last_error
+            .take()
+            .map(std::io::Error::from_raw_os_error)
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_error(self.stream.as_raw_fd())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(false)
+        }
+    }
+    fn set_keepalive(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            setsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_KEEPALIVE,
+                enable,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+            Ok(())
+        }
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            getsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(false)
+        }
+    }
+    fn set_nodelay(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            setsockopt_bool(
+                self.stream.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+                enable,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+            Ok(())
+        }
+    }
+    fn poll_ready(
+        &mut self,
+        want_read: bool,
+        want_write: bool,
+        timeout_ms: i32,
+    ) -> std::io::Result<HandleReadiness> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let mut events = 0;
+            if want_read {
+                events |= libc::POLLIN;
+            }
+            if want_write {
+                events |= libc::POLLOUT;
+            }
+            if events == 0 {
+                return Ok(HandleReadiness::default());
+            }
+            let fd = self.stream.as_raw_fd();
+            let mut pfd = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let re = if rc > 0 { pfd.revents } else { 0 };
+            Ok(HandleReadiness {
+                readable: re & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
+                writable: re & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (want_read, want_write, timeout_ms);
+            Ok(HandleReadiness::default())
+        }
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            vec![Box::new(BorrowedFdHandle::new(self.stream.as_raw_fd())) as Box<dyn HostHandle>]
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
+    }
+    fn dup_handle(&self) -> std::io::Result<Option<Box<dyn HostHandle>>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = self.stream.as_raw_fd();
+            let owned = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+            Ok(Some(Box::new(OwnedFdHandle::new(owned))))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(feature = "std")]
 struct NativeNetListener {
-    listener: std::net::TcpListener,
+    listeners: Vec<std::net::TcpListener>,
 }
 
 #[cfg(feature = "std")]
 impl NetListener for NativeNetListener {
-    fn accept(&self) -> std::io::Result<Box<dyn NetStream>> {
-        let (stream, _) = self.listener.accept()?;
-        Ok(Box::new(NativeNetStream { stream }))
+    fn accept(&self) -> std::io::Result<(Box<dyn NetStream>, NetAddr)> {
+        for listener in &self.listeners {
+            match listener.accept() {
+                Ok((stream, addr)) => {
+                    let _ = stream.set_nonblocking(false);
+                    return Ok((
+                        Box::new(NativeNetStream::connected(stream)),
+                        net_addr_from_std(addr),
+                    ));
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "no pending connection",
+        ))
     }
     fn set_nonblocking(&self, yes: bool) -> std::io::Result<()> {
-        self.listener.set_nonblocking(yes)
-    }
-    fn local_addr(&self) -> std::io::Result<String> {
-        self.listener.local_addr().map(|a| a.to_string())
-    }
-    fn close(&mut self) -> std::io::Result<()> {
+        for listener in &self.listeners {
+            listener.set_nonblocking(yes)?;
+        }
         Ok(())
     }
+    fn local_addr(&self) -> std::io::Result<NetAddr> {
+        self.listeners
+            .first()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "no listener"))?
+            .local_addr()
+            .map(net_addr_from_std)
+    }
+    fn local_addrs(&self) -> std::io::Result<Vec<NetAddr>> {
+        let mut out = Vec::with_capacity(self.listeners.len());
+        for listener in &self.listeners {
+            out.push(net_addr_from_std(listener.local_addr()?));
+        }
+        Ok(out)
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        self.listeners.clear();
+        Ok(())
+    }
+    fn poll_ready(&self, timeout_ms: i32) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if self.listeners.is_empty() {
+                return Ok(false);
+            }
+            let mut fds: Vec<libc::pollfd> = self
+                .listeners
+                .iter()
+                .map(|l| libc::pollfd {
+                    fd: l.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(rc > 0)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = timeout_ms;
+            Ok(false)
+        }
+    }
+    fn watch_handles(&self) -> Vec<Box<dyn HostHandle>> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            self.listeners
+                .iter()
+                .map(|l| Box::new(BorrowedFdHandle::new(l.as_raw_fd())) as Box<dyn HostHandle>)
+                .collect()
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
+    }
+    fn socket_error(&mut self) -> Option<std::io::Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_error(l.as_raw_fd());
+            }
+        }
+        None
+    }
+    fn keepalive(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE);
+            }
+        }
+        Ok(false)
+    }
+    fn set_keepalive(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            for l in &self.listeners {
+                setsockopt_bool(l.as_raw_fd(), libc::SOL_SOCKET, libc::SO_KEEPALIVE, enable)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+        }
+        Ok(())
+    }
+    fn nodelay(&self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if let Some(l) = self.listeners.first() {
+                return getsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY);
+            }
+        }
+        Ok(false)
+    }
+    fn set_nodelay(&mut self, enable: bool) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            for l in &self.listeners {
+                setsockopt_bool(l.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_NODELAY, enable)?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = enable;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn poll_once(fd: std::os::fd::RawFd, events: std::os::raw::c_short, timeout_ms: i32) -> i32 {
+    let mut pfd = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut pfd as *mut _, 1, timeout_ms) }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn getsockopt_error(fd: std::os::fd::RawFd) -> Option<std::io::Error> {
+    let mut err: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            &mut err as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 && err != 0 {
+        Some(std::io::Error::from_raw_os_error(err))
+    } else {
+        None
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn getsockopt_bool(
+    fd: std::os::fd::RawFd,
+    level: libc::c_int,
+    optname: libc::c_int,
+) -> std::io::Result<bool> {
+    let mut val: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            level,
+            optname,
+            &mut val as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(val != 0)
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn setsockopt_bool(
+    fd: std::os::fd::RawFd,
+    level: libc::c_int,
+    optname: libc::c_int,
+    enable: bool,
+) -> std::io::Result<()> {
+    let val: libc::c_int = if enable { 1 } else { 0 };
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            optname,
+            &val as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "std", unix))]
+fn sockaddr_storage(addr: &std::net::SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let len = match addr {
+        std::net::SocketAddr::V4(a) => {
+            let sin = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in) };
+            sin.sin_family = libc::AF_INET as libc::sa_family_t;
+            sin.sin_port = a.port().to_be();
+            sin.sin_addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(a.ip().octets()),
+            };
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
+        }
+        std::net::SocketAddr::V6(a) => {
+            let sin6 = unsafe { &mut *(std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr_in6) };
+            sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sin6.sin6_port = a.port().to_be();
+            sin6.sin6_flowinfo = a.flowinfo();
+            sin6.sin6_addr = libc::in6_addr {
+                s6_addr: a.ip().octets(),
+            };
+            sin6.sin6_scope_id = a.scope_id();
+            std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
+        }
+    };
+    (ss, len)
+}
+
+#[cfg(all(feature = "std", unix))]
+fn bind_fd(fd: i32, addr: &std::net::SocketAddr) -> std::io::Result<()> {
+    let (ss, len) = sockaddr_storage(addr);
+    let rc = unsafe { libc::bind(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Resolve local bind address for `-myaddr`/`-myport`: wildcard of target's
+/// family when only myport is given; resolved myaddr in matching family.
+#[cfg(all(feature = "std", unix))]
+fn client_bind_addr(
+    target: &std::net::SocketAddr,
+    myaddr: Option<&str>,
+    myport: Option<i32>,
+) -> std::io::Result<Option<std::net::SocketAddr>> {
+    if myaddr.is_none() && myport.is_none() {
+        return Ok(None);
+    }
+    let bind_port = myport.unwrap_or(0).clamp(0, 65535) as u16;
+    let want_v4 = matches!(target, std::net::SocketAddr::V4(_));
+    if let Some(host) = myaddr {
+        let mut last = None;
+        if let Ok(it) = std::net::ToSocketAddrs::to_socket_addrs(&(host, bind_port)) {
+            for a in it {
+                if matches!(a, std::net::SocketAddr::V4(_)) == want_v4 {
+                    return Ok(Some(a));
+                }
+                last = Some(a);
+            }
+        }
+        if let Some(a) = last {
+            return Ok(Some(a));
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no address for host",
+        ));
+    }
+    Ok(Some(if want_v4 {
+        std::net::SocketAddr::from(([0, 0, 0, 0], bind_port))
+    } else {
+        std::net::SocketAddr::from(([0u16; 8], bind_port))
+    }))
+}
+
+/// unix: socket() + nonblocking connect() (EINPROGRESS starts async connect).
+#[cfg(all(feature = "std", unix))]
+fn native_async_connect(
+    host: &str,
+    port: u16,
+    opts: &NetConnectOptions,
+) -> std::io::Result<std::net::TcpStream> {
+    use std::os::fd::FromRawFd;
+    let myaddr = opts.myaddr.as_deref();
+    let myport = opts.myport;
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no address for host",
+        ));
+    }
+    let mut last_err: Option<std::io::Error> = None;
+    for addr in addrs {
+        let bind_addr = client_bind_addr(&addr, myaddr, myport)?;
+        let fd = unsafe {
+            libc::socket(
+                match addr {
+                    std::net::SocketAddr::V4(_) => libc::AF_INET,
+                    std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                },
+                libc::SOCK_STREAM | libc::SOCK_NONBLOCK,
+                0,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if let Some(ba) = &bind_addr {
+            let one: libc::c_int = 1;
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    &one as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+            if let Err(e) = bind_fd(fd, ba) {
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+        }
+        let (ss, len) = sockaddr_storage(&addr);
+        let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+        if rc < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EINPROGRESS) {
+                unsafe { libc::close(fd) };
+                last_err = Some(e);
+                continue;
+            }
+        }
+        return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no address for host")
+    }))
+}
+
+/// unix blocking client connect with explicit local bind.
+#[cfg(all(feature = "std", unix))]
+fn native_sync_connect(
+    host: &str,
+    port: u16,
+    opts: &NetConnectOptions,
+) -> std::io::Result<std::net::TcpStream> {
+    use std::os::fd::FromRawFd;
+    let myaddr = opts.myaddr.as_deref();
+    let myport = opts.myport;
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no address for host",
+        ));
+    }
+    let mut last_err: Option<std::io::Error> = None;
+    for addr in addrs {
+        let bind_addr = client_bind_addr(&addr, myaddr, myport)?;
+        let fd = unsafe {
+            libc::socket(
+                match addr {
+                    std::net::SocketAddr::V4(_) => libc::AF_INET,
+                    std::net::SocketAddr::V6(_) => libc::AF_INET6,
+                },
+                libc::SOCK_STREAM,
+                0,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        if let Some(ba) = &bind_addr {
+            let one: libc::c_int = 1;
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    &one as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                );
+            }
+            if let Err(e) = bind_fd(fd, ba) {
+                unsafe { libc::close(fd) };
+                return Err(e);
+            }
+        }
+        let (ss, len) = sockaddr_storage(&addr);
+        let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len) };
+        if rc < 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            last_err = Some(e);
+            continue;
+        }
+        return Ok(unsafe { std::net::TcpStream::from_raw_fd(fd) });
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no address for host")
+    }))
+}
+
+#[cfg(all(feature = "std", unix))]
+fn resolve_server_addrs(
+    myaddr: Option<&str>,
+    port: u16,
+) -> std::result::Result<Vec<std::net::SocketAddr>, String> {
+    use std::ffi::CString;
+    let host_c = match myaddr {
+        Some(h) if h != "*" => match CString::new(h) {
+            Ok(c) => Some(c),
+            Err(_) => return Err("couldn't open socket: invalid address".to_string()),
+        },
+        _ => None,
+    };
+    let port_c = CString::new(port.to_string()).unwrap();
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = libc::AF_UNSPEC;
+    hints.ai_socktype = libc::SOCK_STREAM;
+    hints.ai_flags = libc::AI_PASSIVE;
+    let mut list: *mut libc::addrinfo = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getaddrinfo(
+            host_c
+                .as_ref()
+                .map(|c| c.as_ptr())
+                .unwrap_or(std::ptr::null()),
+            port_c.as_ptr(),
+            &hints,
+            &mut list,
+        )
+    };
+    if rc != 0 {
+        let msg = if rc == libc::EAI_SYSTEM {
+            std::io::Error::last_os_error().to_string()
+        } else {
+            let p = unsafe { libc::gai_strerror(rc) };
+            unsafe { std::ffi::CStr::from_ptr(p) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        return Err(format!("couldn't open socket: {}", msg));
+    }
+    let mut out = Vec::new();
+    let mut cur = list;
+    while !cur.is_null() {
+        let ai = unsafe { &*cur };
+        let addr = match ai.ai_family {
+            libc::AF_INET => {
+                let sin = unsafe { *(ai.ai_addr as *const libc::sockaddr_in) };
+                Some(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+                    std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)),
+                    u16::from_be(sin.sin_port),
+                )))
+            }
+            libc::AF_INET6 => {
+                let sin6 = unsafe { *(ai.ai_addr as *const libc::sockaddr_in6) };
+                Some(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                    std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr),
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )))
+            }
+            _ => None,
+        };
+        if let Some(addr) = addr {
+            out.push(addr);
+        }
+        cur = unsafe { *cur }.ai_next;
+    }
+    unsafe { libc::freeaddrinfo(list) };
+    out.sort_by_key(|a| matches!(a, std::net::SocketAddr::V6(_)) as u8);
+    Ok(out)
+}
+
+/// unix `socket -server`: one listener per address family (wildcard binds
+/// v4+v6, partial failure degrades, port 0 synchronized across families).
+#[cfg(all(feature = "std", unix))]
+fn native_listen(
+    myaddr: Option<&str>,
+    port_n: u16,
+    opts: &NetListenOptions,
+) -> Result<Box<dyn NetListener>, NetOpenError> {
+    let addrs = resolve_server_addrs(myaddr, port_n).map_err(NetOpenError::message)?;
+    const MAXRETRY: usize = 10;
+    let mut listeners: Vec<std::net::TcpListener> = Vec::new();
+    #[allow(unused_assignments)]
+    let mut worst = 0u8; // 0=LOOKUP 1=SOCKET 2=BIND 3=LISTEN
+    let mut my_errno: libc::c_int = 0;
+    for retry in 0..=MAXRETRY {
+        listeners.clear();
+        worst = 0;
+        my_errno = 0;
+        let mut chosenport: u16 = 0;
+        let mut need_retry = false;
+        for sa in &addrs {
+            let family = match sa {
+                std::net::SocketAddr::V4(_) => libc::AF_INET,
+                std::net::SocketAddr::V6(_) => libc::AF_INET6,
+            };
+            let fd = unsafe {
+                libc::socket(
+                    family,
+                    libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    0,
+                )
+            };
+            if fd < 0 {
+                if worst < 1 {
+                    worst = 1;
+                    my_errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                }
+                continue;
+            }
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            if opts.reuseaddr {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            if opts.reuseport {
+                let one: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEPORT,
+                        &one as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            if family == libc::AF_INET6 {
+                let v6only: libc::c_int = 1;
+                unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::IPPROTO_IPV6,
+                        libc::IPV6_V6ONLY,
+                        &v6only as *const _ as *const libc::c_void,
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    );
+                }
+            }
+            let mut sa = *sa;
+            if port_n == 0 && chosenport != 0 {
+                sa.set_port(chosenport);
+            }
+            let bind_rc = unsafe {
+                {
+                    let (ss, len) = sockaddr_storage(&sa);
+                    libc::bind(fd, std::ptr::addr_of!(ss) as *const libc::sockaddr, len)
+                }
+            };
+            if bind_rc < 0 {
+                let e = std::io::Error::last_os_error();
+                let raw = e.raw_os_error().unwrap_or(0);
+                if port_n == 0 && chosenport != 0 && raw == libc::EADDRINUSE && retry < MAXRETRY {
+                    unsafe { libc::close(fd) };
+                    need_retry = true;
+                    break;
+                }
+                if worst < 2 {
+                    worst = 2;
+                    my_errno = raw;
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            if port_n == 0 && chosenport == 0 {
+                let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+                let mut slen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+                if unsafe {
+                    libc::getsockname(fd, &mut ss as *mut _ as *mut libc::sockaddr, &mut slen)
+                } == 0
+                {
+                    let port_be = (ss.ss_family as libc::c_int == libc::AF_INET)
+                        .then(|| unsafe {
+                            (*(&ss as *const _ as *const libc::sockaddr_in)).sin_port
+                        })
+                        .unwrap_or(unsafe {
+                            (*(&ss as *const _ as *const libc::sockaddr_in6)).sin6_port
+                        });
+                    chosenport = u16::from_be(port_be);
+                }
+            }
+            let backlog = if opts.backlog < 0 {
+                libc::SOMAXCONN
+            } else {
+                opts.backlog
+            };
+            if unsafe { libc::listen(fd, backlog) } < 0 {
+                let e = std::io::Error::last_os_error();
+                if worst < 3 {
+                    worst = 3;
+                    my_errno = e.raw_os_error().unwrap_or(0);
+                }
+                unsafe { libc::close(fd) };
+                continue;
+            }
+            let listener = unsafe {
+                use std::os::fd::FromRawFd;
+                std::net::TcpListener::from_raw_fd(fd)
+            };
+            listeners.push(listener);
+        }
+        if !need_retry {
+            break;
+        }
+    }
+    if listeners.is_empty() {
+        return Err(NetOpenError::os(std::io::Error::from_raw_os_error(
+            my_errno,
+        )));
+    }
+    Ok(Box::new(NativeNetListener { listeners }))
+}
+
+/// 把继承的 std fd 包装为已连接流（Tcl_MakeFileChannel 的 AF_INET/AF_INET6
+/// 判定；非 inet socket 返回 None）。只在 unix + std 提供。
+#[cfg(all(unix, feature = "net"))]
+pub(crate) fn wrap_std_inet_stream(fd: std::os::fd::RawFd) -> Option<Box<dyn NetStream>> {
+    use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd};
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return None;
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFSOCK {
+        return None;
+    }
+    let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    if unsafe {
+        libc::getsockname(
+            fd,
+            std::ptr::addr_of_mut!(ss) as *mut libc::sockaddr,
+            &mut len,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let family = ss.ss_family as i32;
+    if family != libc::AF_INET && family != libc::AF_INET6 {
+        return None;
+    }
+    let dup = (unsafe { BorrowedFd::borrow_raw(fd) })
+        .try_clone_to_owned()
+        .ok()?;
+    let raw = dup.into_raw_fd();
+    let stream = unsafe { std::net::TcpStream::from_raw_fd(raw) };
+    Some(Box::new(NativeNetStream::connected(stream)))
 }
 
 // ---------------------------------------------------------------------------
@@ -2243,5 +3404,113 @@ mod vfs_tests {
             std::fs::canonicalize(&tmp).unwrap().to_string_lossy()
         );
         assert_eq!(b.pwd(), orig_b);
+    }
+}
+
+#[cfg(all(test, feature = "net"))]
+mod net_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct MockNet {
+        connects: Arc<std::sync::Mutex<Vec<(String, u16)>>>,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    struct MockStream {
+        data: Vec<u8>,
+        pos: usize,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl NetStream for MockStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn shutdown(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn set_nonblocking(&mut self, _yes: bool) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn peer_addr(&self) -> std::io::Result<NetAddr> {
+            Ok(NetAddr::numeric("127.0.0.9", 5555))
+        }
+        fn local_addr(&self) -> std::io::Result<NetAddr> {
+            Ok(NetAddr::numeric("127.0.0.1", 1234))
+        }
+        fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl HostNet for MockNet {
+        fn connect(
+            &self,
+            host: &str,
+            port: u16,
+            _opts: &NetConnectOptions,
+        ) -> Result<Box<dyn NetStream>, NetOpenError> {
+            self.connects.lock().unwrap().push((host.to_string(), port));
+            Ok(Box::new(MockStream {
+                data: b"hello\n".to_vec(),
+                pos: 0,
+                written: Arc::clone(&self.written),
+            }))
+        }
+        fn listen(
+            &self,
+            _host: Option<&str>,
+            _port: u16,
+            _opts: &NetListenOptions,
+        ) -> Result<Box<dyn NetListener>, NetOpenError> {
+            Err(NetOpenError::message("mock listen unsupported"))
+        }
+    }
+
+    #[test]
+    fn socket_commands_use_injected_net_and_child_shares_it() {
+        let connects = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let net = MockNet {
+            connects: Arc::clone(&connects),
+            written: Arc::clone(&written),
+        };
+        let mut interp =
+            crate::Interp::new_with_host_fs_and_net(Box::new(NativeFs::new()), Box::new(net));
+        let r = interp
+            .eval(
+                r#"
+            set s [socket mock 1234]
+            set line [gets $s]
+            puts -nonewline $s pong
+            flush $s
+            set peer [fconfigure $s -peername]
+            list $line $peer
+            "#,
+            )
+            .expect("mock net eval");
+        assert_eq!(r.as_str(), "hello {127.0.0.9 127.0.0.9 5555}");
+        assert_eq!(&written.lock().unwrap()[..], b"pong");
+        assert_eq!(&connects.lock().unwrap()[..], &[("mock".to_string(), 1234)]);
+        interp.eval("interp create child").expect("create child");
+        let r = interp
+            .eval("child eval {set s [socket mock 1234]; gets $s}")
+            .expect("child mock socket");
+        assert_eq!(r.as_str(), "hello");
+        assert_eq!(connects.lock().unwrap().len(), 2);
     }
 }

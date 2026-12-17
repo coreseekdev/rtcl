@@ -111,3 +111,31 @@ NetStream/NetListener，再接通 wasm/JS 网络桥）。
 
 下一增量：socket 元数据（`SocketAddr`/`TcpStream`）抽象为 `NetAddr` /
 HostNet 传输，并接通注入的 `HostNet`。
+
+## 7. Phase 1b：socket 传输抽象为 NetAddr / NetStream / NetListener 并注入
+
+- `NetAddr { ip, hostname, port }` 取代 `std::net::SocketAddr` 作为通道
+  元数据（`Channel::sock_peer_addr/sock_local_addr/sock_local_addrs`、
+  `accept_pending` 返回 `NetAddr`）；`-peername/-sockname` 的渲染不再依赖
+  native getnameinfo（由后端在 NetAddr 中给出 hostname）。
+- `NetStream`/`NetListener` 扩展为完整传输契约：连接状态
+  `connect_state(ConnectState)` / `take_connect_error` / `socket_error` /
+  `shutdown_side` / `poll_ready` / `watch_handles` / `dup_handle` /
+  keepalive/nodelay；`HostNet::connect/listen` 返回 `NetOpenError`
+  （message 或 errno），`listen` 支持 wildcard 多端点 `local_addrs`。
+- `TcpChannel` 只持有 `Option<Box<dyn NetStream>>`，`TcpServerChannel` 只
+  持有 `Box<dyn NetListener>`；缓冲/编码/EOL/async 补齐/半关/事件泵逻辑
+  留在解释器通道层。原 native raw socket 实现（async connect、本地
+  bind、wildcard 双族 listen、端口 0 跨族同步、SO_ERROR/keepalive/
+  nodelay）收进 `host.rs::NativeNet`；`std::net` 不再外泄到 channel/命令层。
+- `ChannelTable` 持有 `Rc<dyn HostNet>` 并随 `Interp::new*` 注入；默认
+  native 构建选 `NativeNet`，wasm/自定义宿主可注入自己的 HostNet；
+  `set_host_net` 与子解释器 `inherit_from` 同步更新通道表（共享实例）。
+- 新增 `host::net_tests::socket_commands_use_injected_net_and_child_shares_it`：
+  MockNet 上完成 `socket`/`gets`/`puts`/`flush`/`-peername` 且子解释器共享
+  同一 MockNet；不触达 OS socket。
+- 验证：`cargo test -p rtcl-vm --lib` 954/954（HostNet 改造后）+ net_tests
+  1/1；`cargo check -p rtcl-wasm --target wasm32-unknown-unknown`、
+  reduced features（无 net / net+exec）、`rtcl-native --features net` 通过；
+  debug rtcl 对 sockev_* / chan_io_p23 / g2_buffered_readevent / x13_interp_share
+  / pushchan_pipe 探针 smoke 全部 rc=0 且行为保持。

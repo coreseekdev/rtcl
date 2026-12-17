@@ -165,7 +165,16 @@ impl Default for HostServices {
                 c
             },
             console_override: false,
-            net: Rc::new(crate::host::NullNet),
+            net: {
+                #[cfg(all(feature = "std", feature = "net"))]
+                {
+                    Rc::new(crate::host::NativeNet) as Rc<dyn crate::host::HostNet>
+                }
+                #[cfg(not(all(feature = "std", feature = "net")))]
+                {
+                    Rc::new(crate::host::NullNet)
+                }
+            },
             http: Rc::new(crate::host::NullHttp),
             exec: None,
             fd_fs: None,

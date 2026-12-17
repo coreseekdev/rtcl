@@ -1496,6 +1496,8 @@ impl Interp {
         }
         #[cfg(not(feature = "std"))]
         let _ = host_fs;
+        #[cfg(all(feature = "std", feature = "net"))]
+        interp.channels.set_host_net(Rc::clone(&interp.host.net));
         commands::oo::init(&mut interp);
         // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——
         // specs/package.allium PackageRequireTcl* 族 + TODO T10-5）。
@@ -1829,6 +1831,8 @@ impl Interp {
     /// Inject the network service instance at startup (or replace it).
     pub fn set_host_net(&mut self, net: Box<dyn crate::host::HostNet>) {
         self.host.net = Rc::from(net);
+        #[cfg(all(feature = "std", feature = "net"))]
+        self.channels.set_host_net(Rc::clone(&self.host.net));
     }
 
     /// Inject the network service instance before boot (embedded hosts).
@@ -1836,9 +1840,8 @@ impl Interp {
         fs: Box<dyn crate::host::HostFs>,
         net: Box<dyn crate::host::HostNet>,
     ) -> Self {
-        let interp = Self::new_with_host_fs(fs);
-        let mut interp = interp;
-        interp.host.net = Rc::from(net);
+        let mut interp = Self::new_with_host_fs(fs);
+        interp.set_host_net(net);
         interp
     }
 
@@ -1901,6 +1904,8 @@ impl Interp {
         self.host.console_override = parent.host.console_override;
         self.host.http = Rc::clone(&parent.host.http);
         self.host.net = Rc::clone(&parent.host.net);
+        #[cfg(all(feature = "std", feature = "net"))]
+        self.channels.set_host_net(Rc::clone(&parent.host.net));
         #[cfg(feature = "std")]
         {
             self.host.clock = Rc::clone(&parent.host.clock);

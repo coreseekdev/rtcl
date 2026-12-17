@@ -1809,29 +1809,29 @@ const FCONFIGURE_SOCKET_SET_OPTIONS: &[&str] = &[
 ///（127.0.0.1 → localhost）。`addrs.len()>1` 为侦听通道的多组形
 ///（tclsh 9.1：wildcard 侦听 v4+v6 → 六元组平铺单列表）。
 #[cfg(feature = "net")]
-fn sock_addr_value_multi(addrs: &[std::net::SocketAddr]) -> Value {
+fn sock_addr_value_multi(addrs: &[crate::host::NetAddr]) -> Value {
     let mut elems = Vec::with_capacity(addrs.len() * 3);
     for addr in addrs {
-        elems.push(Value::from_str(&addr.ip().to_string()));
-        elems.push(Value::from_str(&crate::channel::sock_hostname(addr)));
-        elems.push(Value::from_int(addr.port() as i64));
+        elems.push(Value::from_str(&addr.ip));
+        elems.push(Value::from_str(&addr.hostname));
+        elems.push(Value::from_int(addr.port as i64));
     }
     Value::from_list(&elems)
 }
 
 #[cfg(feature = "net")]
-fn sock_addr_value(addr: &std::net::SocketAddr) -> Value {
+fn sock_addr_value(addr: &crate::host::NetAddr) -> Value {
     sock_addr_value_multi(std::slice::from_ref(addr))
 }
 
 /// 非 net 构建：socket 通道不存在（sock_local_addrs 恒 None），不可达。
 #[cfg(not(feature = "net"))]
-fn sock_addr_value_multi(_addrs: &[std::net::SocketAddr]) -> Value {
+fn sock_addr_value_multi(_addrs: &[crate::host::NetAddr]) -> Value {
     Value::empty()
 }
 
 #[cfg(not(feature = "net"))]
-fn sock_addr_value(_addr: &std::net::SocketAddr) -> Value {
+fn sock_addr_value(_addr: &crate::host::NetAddr) -> Value {
     Value::empty()
 }
 
@@ -5050,8 +5050,8 @@ fn fire_own_channel_events(interp: &mut Interp, mut errors: Option<&mut Vec<Stri
                 continue;
             };
             fired += 1;
-            let host = peer_addr.ip().to_string();
-            let port = peer_addr.port().to_string();
+            let host = peer_addr.ip;
+            let port = peer_addr.port.to_string();
             let invocation = handler_script(&prefix, &[&chan_id, &host, &port]);
             crate::interp::eventloop::enqueue_channel_event(
                 interp,

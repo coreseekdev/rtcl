@@ -292,7 +292,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 编译，现状不变。
     let shadows = interp.shadowed_tier1_folds();
     let mathop_folds = interp.mathop_fold_heads();
-    let trace_mode = !interp.trace.exec_traces.is_empty();
+    let trace_mode = !interp.debug.exec_traces.is_empty();
     let compiled = if body_cl.is_none() && interp.boot_snapshot_eligible() {
         let params_key = super::super::boot_snapshot::proc_params_key(&defaults);
         match super::super::boot_snapshot::proc_body_lookup(&params_key, &body, interp.tier1_epoch)
@@ -698,7 +698,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 interp.tier1_epoch,
                 &shadows,
                 &mathop_folds,
-                !interp.trace.exec_traces.is_empty(),
+                !interp.debug.exec_traces.is_empty(),
                 body_cl.clone(),
                 rtcl_parser::CompileDepth {
                     base_levels: interp.num_levels,

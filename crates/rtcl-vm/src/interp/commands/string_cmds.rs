@@ -505,11 +505,11 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // the split-form entry (args[0] = `::tcl::string::<sub>`) is already
     // the traced dispatch.
     let invoked_leaf = args[0].as_str().rsplit("::").next().unwrap_or("");
-    if invoked_leaf == "string" && !interp.trace.exec_traces.is_empty() {
+    if invoked_leaf == "string" && !interp.debug.exec_traces.is_empty() {
         let member = format!("::tcl::string::{}", subcmd);
         let member_bare = member.trim_start_matches("::");
-        let traced_member = interp.trace.exec_traces.contains_key(&member)
-            || interp.trace.exec_traces.contains_key(member_bare);
+        let traced_member = interp.debug.exec_traces.contains_key(&member)
+            || interp.debug.exec_traces.contains_key(member_bare);
         if traced_member {
             let mut call: Vec<Value> = Vec::with_capacity(args.len() - 1);
             call.push(Value::from_str(&member));

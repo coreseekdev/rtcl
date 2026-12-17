@@ -49,6 +49,7 @@ pub(crate) mod components;
 /// 单点 Drop 收敛）。
 pub(crate) mod ctx_guard;
 pub(crate) mod dbgtrace;
+pub(crate) mod debug;
 pub(crate) mod tclhash;
 pub(crate) mod tip280;
 pub(crate) mod vararena;
@@ -1033,9 +1034,9 @@ pub struct Interp {
     /// trace 面（P2 批次 G 组件——勘定报告
     /// specs/P2-INTERP-COMPONENTS.md §1.3；n_trace_hosts/trace_guards/
     /// cmd_traces/exec_traces/exec_trace_ids/trace_name1/
-    /// xtrace_callback 七字段一体迁入 [`components::TraceState`]，
+    /// xtrace_callback 七字段一体迁入 [`debug::DebugState`]，
     /// 字段文档随迁——耦合族清单第 5 条）。
-    pub(crate) trace: components::TraceState,
+    pub(crate) debug: debug::DebugState,
     /// 步骤 6b（C 面）：当前单元是 catch 词法体（ByteCode.lexical_ctx
     /// 置位）——循环族分派 reader 的 same_unit 门据此取 frameless 形
     /// （编译等价 tclsh 的 catch 体 inline 语义）。exec_bytecode 按
@@ -1379,7 +1380,7 @@ impl Interp {
             array_searches: HashMap::default(),
             array_stamps: HashMap::default(),
             array_generation: 0,
-            trace: components::TraceState::default(),
+            debug: debug::DebugState::default(),
             lexical_ctx_unit: false,
             tier1_epoch: 0,
             error_state: ErrorState::new(),
@@ -2177,7 +2178,7 @@ impl Interp {
     /// 的首个门同口径。JIT 顶层驱动在单元入口以此回退解释器
     /// （M3：trace 先于单元注册的嵌入式窗口，h2/h5 探针面）。
     pub fn has_exec_traces(&self) -> bool {
-        !self.trace.exec_traces.is_empty()
+        !self.debug.exec_traces.is_empty()
     }
 
     /// JIT/嵌入式执行器的错误帧写入口（case-b：宿主原语错误不在嵌套

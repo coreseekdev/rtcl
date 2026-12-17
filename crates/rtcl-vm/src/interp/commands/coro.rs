@@ -588,7 +588,7 @@ fn destroy_coro_frames(interp: &mut Interp, frames: Vec<Box<crate::interp::CallF
     for (pos, mut f) in frames.into_iter().enumerate().rev() {
         // Trace 宿主快照（帧还在手时取走 TraceSet——fire 在弃置后）。
         let traced: Vec<(String, String, Box<crate::interp::vararena::TraceSet>, bool)> =
-            if interp.trace.n_trace_hosts != 0 {
+            if interp.debug.n_trace_hosts != 0 {
                 let keys: Vec<Rc<str>> =
                     f.vt.order_entries()
                         .filter(|(_, v)| v.traces.is_some())
@@ -606,7 +606,7 @@ fn destroy_coro_frames(interp: &mut Interp, frames: Vec<Box<crate::interp::CallF
                         out.push((k.to_string(), stamp, t, is_local));
                     }
                 }
-                interp.trace.n_trace_hosts -= out.len();
+                interp.debug.n_trace_hosts -= out.len();
                 out
             } else {
                 Vec::new()

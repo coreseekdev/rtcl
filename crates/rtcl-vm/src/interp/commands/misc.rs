@@ -312,7 +312,7 @@ pub fn cmd_xtrace(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(crate::interp::usage::wrong_args("xtrace", 2, args.len()));
     }
-    interp.trace.xtrace_callback = args[1].as_str().to_string();
+    interp.debug.xtrace_callback = args[1].as_str().to_string();
     Ok(Value::empty())
 }
 
@@ -1687,47 +1687,10 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
 
     let subcmd = resolve_info_subcmd(args[1].as_str())?;
+    if let Some(r) = super::debug::info::try_dispatch(interp, args, subcmd.as_str()) {
+        return r;
+    }
     match subcmd.as_str() {
-        "cmdcount" => {
-            if args.len() != 2 {
-                return Err(Error::wrong_args_with_usage(
-                    "info cmdcount",
-                    2,
-                    args.len(),
-                    "",
-                ));
-            }
-            Ok(Value::from_int(interp.cmd_count as i64))
-        }
-        // `info errorstack ?interp?`（9.1 TIP 482）：当前/子解释器最近
-        // 一次错误的内核错误栈，形与 -errorstack 选项同源。
-        "errorstack" => {
-            if args.len() > 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "info errorstack",
-                    2,
-                    args.len(),
-                    "?interp?",
-                ));
-            }
-            match args.get(2).map(|v| v.as_str()) {
-                None => Ok(Value::from_str(&interp.error_stack_render())),
-                Some(name) if name.is_empty() => Ok(Value::from_str(&interp.error_stack_render())),
-                Some(name) => match interp.sub.child_interps.get(name) {
-                    Some(Some(child)) => Ok(Value::from_str(&child.error_stack_render())),
-                    _ => {
-                        crate::interp::commands::list::set_error_code(
-                            interp,
-                            &ec::lookup_interp(&name),
-                        );
-                        Err(Error::runtime(
-                            format!("could not find interpreter \"{name}\""),
-                            crate::error::ErrorCode::NotFound,
-                        ))
-                    }
-                },
-            }
-        }
         "commands" => {
             if args.len() > 3 {
                 return Err(Error::wrong_args_with_usage(
@@ -2227,100 +2190,6 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 )
             })
         }
-        "level" => {
-            if args.len() > 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "info level",
-                    1,
-                    args.len(),
-                    "?number?",
-                ));
-            }
-            if args.len() == 2 {
-                // tclsh's level count includes live `namespace eval`
-                // varFrames as well as proc calls (`namespace eval x
-                // {info level}` → 1).
-                let depth = interp
-                    .frames
-                    .iter()
-                    .filter(|f| !f.is_ns_frame && !f.level_transparent)
-                    .count()
-                    + interp.ns.ns_level0.len();
-                return Ok(Value::from_int(depth as i64));
-            }
-            let raw = args[2].as_str();
-            let n = tcl_get_int(raw).ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", raw),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            // `info level 0` = the current frame itself even when it is a
-            // level-transparent `next` frame (oo-7.6：体面仍是 "next")。
-            // 若最内层作用域是 `namespace eval` / `oo::define`（`ns_stack.len() >
-            // top_frame.ns_depth`，同 eval.rs:871 err_log_call 判据），先取
-            // `ns_level0.last()`（2b 钉形：Meta 构造器 `next` 驱动定义脚本内
-            // `info level 0` = `::oo::define ::D {...}`）。
-            if n == 0 {
-                let frame_ns_depth = interp.frames.last().map(|f| f.ns_depth).unwrap_or(0);
-                if interp.ns.ns_stack.len() > frame_ns_depth {
-                    if let Some(s) = interp.ns.ns_level0.last() {
-                        return Ok(Value::from_str(s));
-                    }
-                }
-                if let Some(f) = interp.frames.iter().rev().find(|f| !f.is_ns_frame) {
-                    return Ok(Value::from_str(&crate::interp::frame_level0(f)));
-                }
-            }
-            let depth = (interp
-                .frames
-                .iter()
-                .filter(|f| !f.is_ns_frame && !f.level_transparent)
-                .count()
-                + interp.ns.ns_level0.len()) as i64;
-            // Resolve n to a 1-based position: positive is absolute;
-            // negative counts back from the current level; 0 is the
-            // current level itself.  At the bare global level (depth 0)
-            // every explicit number is out of range.
-            let pos = if n > 0 {
-                n
-            } else if n == 0 {
-                depth
-            } else {
-                depth + n
-            };
-            if pos < 1 || pos > depth {
-                return Err(Error::runtime(
-                    format!("bad level \"{}\"", raw),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            // Rebuild the combined chronological stack: proc frames
-            // interleave with the namespace evals that enclose them —
-            // each frame's ns_depth marks how many were live at its push
-            // (`info level N` yields the proc's invocation words, 47.1,
-            // or the ns-eval command's source, 25.9).  Frame entries
-            // render lazily from the stored invocation words.
-            let mut entries: Vec<String> = Vec::with_capacity(depth as usize);
-            let mut consumed = 0usize;
-            for f in &interp.frames {
-                // X15/B 批：ns 真帧自身不入渲染（其调用词 = ns_level0
-                // 条目——交错 while/尾循环按 consumed 位补发，序不变）。
-                if f.is_ns_frame {
-                    continue;
-                }
-                while consumed < f.ns_depth && consumed < interp.ns.ns_level0.len() {
-                    entries.push(interp.ns.ns_level0[consumed].clone());
-                    consumed += 1;
-                }
-                entries.push(crate::interp::frame_level0(f));
-            }
-            while consumed < interp.ns.ns_level0.len() {
-                entries.push(interp.ns.ns_level0[consumed].clone());
-                consumed += 1;
-            }
-            Ok(Value::from_str(&entries[(pos - 1) as usize]))
-        }
         "complete" => {
             if args.len() != 3 {
                 return Err(Error::wrong_args_with_usage(
@@ -2692,195 +2561,6 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::NotFound,
                 )),
             }
-        }
-        "frame" => {
-            if args.len() > 3 {
-                // ua2 钉形：`info frame xx yy zz` = wrong-args 先于整数
-                // 解析（上限 2 = cmd + level）。
-                return Err(Error::wrong_args_with_usage(
-                    "info frame",
-                    3,
-                    args.len(),
-                    "?number?",
-                ));
-            }
-            // info frame ?level?——9.1 oracle 钉形（2026-12-04）：裸形 =
-            // 层计数（顶层 1、proc 内 2——frames.len() + 1）；带层数 = 该
-            // 层 dict；越界 `bad level "N"`（含层数）。
-            let _depth = interp.frames.len();
-            // X15/info-frame 全谱律（oracle 9.1，2026-12-07 重写——栈位
-            // 模型）：位 1 = 顶层伪帧（无 CallFrame——provenance =
-            // script_name），位 p ≥ 2 = frames[p-2]；当前位 c =
-            // TIP #280 (`InfoFrameCmd` / `TclInfoFrame` in `tclCmdIL.c`):
-            // reads `interp.cmd_frames` (1-based: 1 = outermost, top_level =
-            // innermost; 0 = innermost, -k = top_level - k; `level` key is
-            // emitted iff `cf.call_frame_id` is present in the currently
-            // visible `varFrame` chain).
-            if args.len() > 3 {
-                return Err(Error::wrong_args_with_usage(
-                    "info frame",
-                    2,
-                    args.len(),
-                    "?number?",
-                ));
-            }
-            let top_level = interp.cmd_frames.len().max(1);
-            if args.len() == 2 {
-                return Ok(Value::from_int(top_level as i64));
-            }
-            let n = args[2].as_int().ok_or_else(|| {
-                Error::runtime(
-                    format!("expected integer but got \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                )
-            })?;
-            if n > top_level as i64 || n <= -(top_level as i64) {
-                super::list::set_error_code(
-                    interp,
-                    &ec::lookup_level(&crate::value::tcl_quote(args[2].as_str())),
-                );
-                return Err(Error::runtime(
-                    format!("bad level \"{}\"", args[2].as_str()),
-                    crate::error::ErrorCode::Generic,
-                ));
-            }
-            let pos = if n > 0 {
-                n as usize
-            } else {
-                (top_level as i64 + n) as usize
-            };
-            let cf = interp.cmd_frames.get(pos - 1);
-            // Tcl 9.1 `TclInfoFrame` (`tclCmdIL.c:1253`, `info-41.0`): when
-            // invoked directly via `interp invokehidden` with no active
-            // `CmdFrame`, `info frame 0`/`1` reports `type precompiled`.
-            let Some(cf_ref) = cf else {
-                return Ok(Value::from_str("type precompiled"));
-            };
-            let (kind, file, base_line, call_frame_id, proc_name, lambda_term) = (
-                cf_ref.kind,
-                cf_ref.file.clone(),
-                cf_ref.base_line,
-                cf_ref.call_frame_id,
-                cf_ref.proc_name.clone(),
-                cf_ref.lambda_term.clone(),
-            );
-            let (rel_line, cmd_rendered) = if pos == top_level {
-                if let Some(val) = cf_ref.saved_cmd_val.as_ref() {
-                    (1usize, crate::value::tcl_quote(val.as_str()))
-                } else {
-                    let cmd_span = interp.cur_cmd_text;
-                    let src = interp.cur_source.clone();
-                    let start = (cmd_span.start as usize).min(src.len());
-                    let end = (cmd_span.end as usize).min(src.len());
-                    (
-                        interp.cur_cmd_line_abs.max(1),
-                        crate::value::tcl_quote(src[start..end].trim()),
-                    )
-                }
-            } else if let Some(val) = &cf_ref.saved_cmd_val {
-                (1usize, crate::value::tcl_quote(val.as_str()))
-            } else {
-                let cmd = cf_ref
-                    .saved_cmd_src
-                    .as_ref()
-                    .map(|src| {
-                        let a = (cf_ref.saved_cmd_span.start as usize).min(src.len());
-                        let b = (cf_ref.saved_cmd_span.end as usize).min(src.len());
-                        crate::value::tcl_quote(src[a..b].trim())
-                    })
-                    .unwrap_or_default();
-                (cf_ref.saved_line.max(1), cmd)
-            };
-            let line = base_line + rel_line.max(1) - 1;
-            let type_str = match kind {
-                crate::interp::tip280::CmdFrameKind::Source => "source",
-                crate::interp::tip280::CmdFrameKind::Eval => "eval",
-                crate::interp::tip280::CmdFrameKind::Proc => "proc",
-            };
-            let mut out = String::new();
-            out.push_str("type ");
-            out.push_str(type_str);
-            out.push_str(&format!(" line {}", line));
-            if kind == crate::interp::tip280::CmdFrameKind::Source {
-                if let Some(f) = &file {
-                    // file 键单点绝对化（oracle TclEvalEx 的
-                    // Tcl_FSGetNormalizedPath 律，2026-12-10 探针钉形：
-                    // 相对路径脚本/source 的 file 键恒绝对路径）。
-                    // errorInfo 的 (file "..." line N) 帧走 script_name
-                    // 原样，不经此点——两面对拍钉定各自形态。
-                    let shown = if f.starts_with('/') {
-                        f.to_string()
-                    } else {
-                        {
-                            let cwd = interp.host.host_fs.pwd();
-                            if cwd.is_empty() {
-                                f.to_string()
-                            } else {
-                                format!("{}/{}", cwd, f)
-                            }
-                        }
-                    };
-                    out.push_str(&format!(" file {}", crate::value::tcl_quote(&shown)));
-                }
-            }
-            out.push_str(&format!(" cmd {}", cmd_rendered));
-            // oo-22 机制映射（tclCmdIL.c TclInfoFrame 的 OO 帧）：方法
-            // 体帧 = `method <名>` + `class <定义类>` / `object <对象>`
-            // 键（替换 proc 键位——oracle 22.1 钉形无 proc 键）。内层帧
-            // （pos == top_level）= ActiveMethod 顶条（oo_method_frame
-            // 同构判据）；深层帧 = 帧位 p 的 CallFrame（frames[p-2]）
-            // 所属方法语境——tclsh 的 ExtraFrameInfo 挂在方法体帧上，
-            // 任意帧位逐帧产出（oo-22.3-6 的 `info frame -1` 面）。
-            let oo_keys = if pos == top_level {
-                crate::interp::commands::oo::oo_frame_keys(interp)
-            } else if pos >= 2 {
-                // 深层帧 = 该命令帧的 call_frame_id 反查 CallFrame 栈位
-                // （p-2 算术在事件回调 Eval 根帧在场时错位——回调根帧
-                // 无 CallFrame；oracle 的 CmdFrame 自带 framePtr）。
-                interp
-                    .frames
-                    .iter()
-                    .rposition(|f| f.frame_id == call_frame_id)
-                    .and_then(|idx| crate::interp::commands::oo::oo_frame_keys_at(interp, idx))
-            } else {
-                None
-            };
-            if let Some(term) = &lambda_term {
-                out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
-            } else if let Some(pn) = &proc_name {
-                // D4（oo_del1 d7 钉形）：定义脚本体帧不产 proc 键——
-                // oracle 的 oo::define 语境帧（FRAME_IS_OO_DEFINE 栈帧）
-                // 非 proc 帧；脚本内调用的 proc 有独立帧（帧深差），照常
-                // 出 proc 键。
-                let in_define_body = !interp.oo.define_frame_depths.is_empty()
-                    && interp.oo.define_frame_depths.last() == Some(&interp.frames.len());
-                if oo_keys.is_none() && !in_define_body {
-                    out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
-                }
-            }
-            if let Some((method, kind, owner)) = oo_keys {
-                out.push_str(&format!(" method {}", crate::value::tcl_quote(&method)));
-                out.push_str(&format!(" {} {}", kind, crate::value::tcl_quote(&owner)));
-            }
-            let vis = interp.visible_var_frame_ids();
-            let top_vis = vis.len().saturating_sub(1);
-            if let Some(c) = vis.iter().rposition(|&id| id == call_frame_id) {
-                out.push_str(&format!(" level {}", top_vis - c));
-            }
-            Ok(Value::from_str(&out))
-        }
-        "stacktrace" => {
-            // info stacktrace — reuse the stacktrace command logic
-            let depth = interp.frames.len();
-            let mut entries = Vec::new();
-            for i in (0..depth).rev() {
-                // perf-lint:expect(PERF012, reason = "introspection report builder (info command, once per invocation)")
-                let frame_info = format!("frame{}", i);
-                entries.push(Value::from_str(&frame_info));
-                entries.push(Value::from_str(""));
-                entries.push(Value::from_int(0));
-            }
-            Ok(Value::from_list(&entries))
         }
         "references" => {
             // info references — list active reference IDs
@@ -3747,7 +3427,7 @@ pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some((array_name, elem_index)) = crate::interp::util::split_array_ref(var_name) {
         // C1：基名带链接（含死链）→ 回通用重建（链接改写解析落点）。
         if !crate::interp::util::has_ns_sep(var_name)
-            && interp.trace.n_trace_hosts == 0
+            && interp.debug.n_trace_hosts == 0
             && interp.var_arena.root().link_of(array_name).is_none()
         {
             let array_sym = interp.syms.borrow().lookup(array_name);

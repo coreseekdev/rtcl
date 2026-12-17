@@ -808,7 +808,7 @@ pub(super) fn memoised_proc_def(
                         interp.tier1_epoch,
                         &shadows,
                         &mathop_folds,
-                        !interp.trace.exec_traces.is_empty(),
+                        !interp.debug.exec_traces.is_empty(),
                         None,
                         rtcl_parser::CompileDepth {
                             base_levels: interp.num_levels,

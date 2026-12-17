@@ -46,6 +46,7 @@ pub(crate) fn chan_not_found(interp: &mut super::Interp, id: &str) -> crate::err
         crate::error::ErrorCode::Io,
     )
 }
+pub mod debug;
 #[cfg(feature = "std")]
 pub mod event;
 #[cfg(feature = "exec")]
@@ -59,7 +60,7 @@ pub mod namespace;
 pub mod oo;
 #[cfg(any(feature = "file", feature = "signal", feature = "exec"))]
 pub mod os;
-pub mod trace;
+pub use debug::trace;
 /// Retired under `tcl-stdlib` (Constraint ②): Tcl 9.1 provides `word.tcl`
 /// (`tcl_endOfWord`, `tcl_startOfNextWord`, `tcl_startOfPreviousWord`,
 /// `tcl_wordBreakAfter`, `tcl_wordBreakBefore`); keep the Rust fallback only

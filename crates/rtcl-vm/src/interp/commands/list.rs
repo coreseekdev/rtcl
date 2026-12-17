@@ -474,7 +474,7 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     // lappend 是 read-modify-write：读阶段触发 read trace（tclsh 实测；
     // append 不触发——trace-3.1/3.2 钉形）。
-    if interp.trace.n_trace_hosts != 0 {
+    if interp.debug.n_trace_hosts != 0 {
         let (base, elem) = match crate::interp::util::split_array_ref(var_name) {
             Some((b, i)) => (b.to_string(), i.to_string()),
             None => (var_name.to_string(), String::new()),

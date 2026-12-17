@@ -139,3 +139,34 @@ HostNet 传输，并接通注入的 `HostNet`。
   reduced features（无 net / net+exec）、`rtcl-native --features net` 通过；
   debug rtcl 对 sockev_* / chan_io_p23 / g2_buffered_readevent / x13_interp_share
   / pushchan_pipe 探针 smoke 全部 rc=0 且行为保持。
+
+## 8. Phase 2：DebugState/DebugView 与 trace/info 命令视图解耦
+
+按“调试寄存器”边界拆分核心状态记录与命令解析/渲染：
+
+- 新增 `interp/debug.rs`:
+  - `DebugState` 接管原 `TraceState`（变量 trace 宿主计数、重入守卫、
+    command/execution trace 注册表、xtrace 回调等），`Interp.trace`
+    字段更名为 `Interp.debug`；核心仍直访字段保持热路径零间接。
+  - `DebugView<'a>` / `DebugSnapshot` / `DebugFrameRegister` /
+    `TraceRegisters` 只读寄存器视图：命令计数、当前源/行、TIP #280
+    命令帧寄存器（类型/文件绝对化/行/命令文本/level 键/proc/lambda）、
+    错误状态（errorInfo/errorCode/errorStack）、trace 注册摘要。
+    `Interp::debug_snapshot()` 提供稳定只读快照供宿主/未来调试模块读取。
+  - `DebugState` 提供命令视图唯一写入 API：`register_command_trace` /
+    `unregister_command_trace` / `command_traces` / `register_exec_trace` /
+    `unregister_exec_trace` / `exec_traces`，视图层不再 take/restore 内部表。
+  - 原 `commands/trace.rs` 中的 trace 触发引擎（exec_fire_*、
+    exec_step_begin/end、fire_cmd_traces、rekey/wipe 等）迁入
+    `interp/debug.rs`，核心触发逻辑与命令解析彻底分离。
+- 新增 `commands/debug/` 命令视图层：
+  - `debug/trace.rs`（原 commands/trace.rs）只保留 trace 命令参数解析、
+    错误文案/渲染，通过 DebugState 注册/查询 API 操作 trace；模块经
+    `commands::trace` 重新导出保持注册/引用路径兼容。
+  - `debug/info.rs` 提取 `info cmdcount/errorstack/level/frame/stacktrace`
+    五个调试寄存器子命令，经 `DebugView` 读状态并渲染；`misc::cmd_info`
+    在子命令解析后先转发该视图层（其余 info 子命令保持原位）。
+- 验证：新增 `debug::tests::debug_snapshot_reads_trace_and_error_registers`；
+  `cargo test -p rtcl-vm --lib` **956/956**；misc 单元 80/80、debug/trace
+  单元 17/17；wasm32 cargo check 通过；40 个含 trace/info 探针与 base
+  二进制逐字节对比仅进程号差异（无行为回归）。

@@ -332,7 +332,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // 不触发 vwait 停旗 → gaveup；tbg 钉形 = oracle 双
             // TRACE-FIRED）。键面写 + 显式 write trace 火（set_var 的
             // ns 再解析会 mangling 尾单冒号名——var-7.13 的 tnv:::）。
-            if interp.trace.n_trace_hosts != 0 {
+            if interp.debug.n_trace_hosts != 0 {
                 interp.fire_traces(raw_name, None, "write").map_err(|e| {
                     crate::error::Error::runtime(
                         format!("can't set \"{}\": {}", raw_name, e),
@@ -445,7 +445,7 @@ pub fn cmd_variable(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // vwait 停旗 → gaveup；tbg 钉形 = oracle 双 TRACE-FIRED）。
         // 火点在链接/槽位安置**之后**（proc 帧内 resolve_loc 经链落
         // 全局，::x 上的 trace 方可见——tbg 单命令钉形）。
-        if init_value.is_some() && interp.trace.n_trace_hosts != 0 {
+        if init_value.is_some() && interp.debug.n_trace_hosts != 0 {
             interp.fire_traces(raw_name, None, "write").map_err(|e| {
                 crate::error::Error::runtime(
                     format!("can't set \"{}\": {}", raw_name, e),
@@ -1182,7 +1182,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             // the registration before the callback runs, so a nested delete
             // inside the callback (`namespace-56.2`) cannot re-fire it.
             let scripts: Vec<(String, String)> = interp
-                .trace
+                .debug
                 .cmd_traces
                 .get(key)
                 .map(|v| {
@@ -1192,14 +1192,14 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         .collect()
                 })
                 .unwrap_or_default();
-            interp.trace.cmd_traces.remove(key);
+            interp.debug.cmd_traces.remove(key);
             interp.fire_cmd_traces_scripts(key, key, "", "delete", scripts);
         }
         // 别名/ensemble 同样是命令：命名空间 teardown 前按统一删除漏斗
         // 触发其 delete trace（56.6 的导入别名、55.2 的 ensemble）。
         {
             let mut traced: Vec<String> = interp
-                .trace
+                .debug
                 .cmd_traces
                 .keys()
                 .filter(|k| k.starts_with(&prefix) || *k == &qualified)
@@ -1212,7 +1212,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     continue; // 已在上方 proc 循环消费
                 }
                 let scripts: Vec<(String, String)> = interp
-                    .trace
+                    .debug
                     .cmd_traces
                     .get(&key)
                     .map(|v| {
@@ -1222,7 +1222,7 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                             .collect()
                     })
                     .unwrap_or_default();
-                interp.trace.cmd_traces.remove(&key);
+                interp.debug.cmd_traces.remove(&key);
                 if !scripts.is_empty() {
                     interp.fire_cmd_traces_scripts(&key, &key, "", "delete", scripts);
                 }
@@ -1245,11 +1245,11 @@ fn ns_delete(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // commands that disappeared with the namespace (including
         // non-proc command keys that fire_cmd_traces never visits).
         interp
-            .trace
+            .debug
             .exec_traces
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         interp
-            .trace
+            .debug
             .cmd_traces
             .retain(|k, _| k != &qualified && !k.starts_with(&prefix));
         for def in &dead_defs {
@@ -3218,12 +3218,12 @@ pub(crate) fn dispatch_ensemble(
 ) -> Result<Value> {
     // 无 trace 会话零成本早退（ensloop 红线）——exec_step_running 的
     // 装载也省掉。
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         return dispatch_ensemble_resolved(interp, ens_key, &def, args);
     }
-    let traced = interp.trace.trace_guards.step_running() == 0;
+    let traced = interp.debug.trace_guards.step_running() == 0;
     let (exec_key, cmdtext) = if traced {
-        if interp.trace.exec_traces.contains_key(ens_key) {
+        if interp.debug.exec_traces.contains_key(ens_key) {
             let t = Value::from_list(args).as_str().to_string();
             (Some(ens_key.to_string()), Some(t))
         } else {
@@ -3236,7 +3236,7 @@ pub(crate) fn dispatch_ensemble(
         interp.exec_fire_enter(k, t, None)?;
     }
     let step_key = if let Some(k) = exec_key.as_ref() {
-        if interp.trace.exec_traces.get(k).is_some_and(|v| {
+        if interp.debug.exec_traces.get(k).is_some_and(|v| {
             v.iter()
                 .any(|t| t.ops.iter().any(|o| o == "enterstep" || o == "leavestep"))
         }) {
@@ -3249,7 +3249,7 @@ pub(crate) fn dispatch_ensemble(
     };
     if let Some(k) = &step_key {
         let ids: Vec<u64> = interp
-            .trace
+            .debug
             .exec_traces
             .get(k)
             .map(|v| {
@@ -3259,11 +3259,11 @@ pub(crate) fn dispatch_ensemble(
                     .collect()
             })
             .unwrap_or_default();
-        interp.trace.trace_guards.push_step((k.clone(), ids));
+        interp.debug.trace_guards.push_step((k.clone(), ids));
     }
     let result = dispatch_ensemble_resolved(interp, ens_key, &def, args);
     if step_key.is_some() {
-        interp.trace.trace_guards.pop_step();
+        interp.debug.trace_guards.pop_step();
     }
     if let (Some(k), Some(t)) = (&exec_key, &cmdtext) {
         let (code, res) = match &result {
@@ -3288,7 +3288,7 @@ pub(crate) fn dispatch_ensemble(
 /// 括号，cmdtext = 改写形词向量）。
 #[inline]
 fn ens_step_dispatch(interp: &mut Interp, call: &[Value]) -> Result<Value> {
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         interp.dispatch_values(call)
     } else {
         // 改写形分派窗（errframe 批）：被派发词向量是改写形，step fire
@@ -3407,7 +3407,7 @@ fn dispatch_ensemble_resolved(
                 arg_positions,
             });
         }
-        let out = if interp.trace.exec_traces.is_empty() {
+        let out = if interp.debug.exec_traces.is_empty() {
             match def.map[mi].1.first() {
                 // Global proc fast path; a builtin/ensemble target falls
                 // through to ordinary dispatch *inside* the rewrite scope

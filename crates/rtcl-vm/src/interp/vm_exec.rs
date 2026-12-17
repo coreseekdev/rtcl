@@ -156,7 +156,7 @@ pub(crate) fn recompile_stale_body(
         interp.tier1_epoch,
         &shadows,
         &mathop_folds,
-        !interp.trace.exec_traces.is_empty(),
+        !interp.debug.exec_traces.is_empty(),
         stale.cl_locs.clone(),
         depth,
         interp.raw_strings,
@@ -1552,10 +1552,10 @@ fn exec_bytecode_with(
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
         && interp.interactive_link.is_none()
-        && interp.trace.n_trace_hosts == 0
+        && interp.debug.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.trace.exec_traces.is_empty()
+        && interp.debug.exec_traces.is_empty()
         // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
         && interp.var_arena.root().link_count() == 0;
     if top_active {
@@ -1694,10 +1694,10 @@ fn top_slots_setup(interp: &mut Interp, code: &ByteCode) -> bool {
         && interp.frames.is_empty()
         && interp.syms.borrow().get(interp.current_namespace) == "::"
         && interp.interactive_link.is_none()
-        && interp.trace.n_trace_hosts == 0
+        && interp.debug.n_trace_hosts == 0
         // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
         // 降级名路径，与变量 trace 宿主同一守卫面。
-        && interp.trace.exec_traces.is_empty()
+        && interp.debug.exec_traces.is_empty()
         // C1：eval 级链接（根表条目 Var.link）在席 → 槽装配降级名路径。
         && interp.var_arena.root().link_count() == 0;
     if !top_active {
@@ -1873,8 +1873,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // 此处兜残局）→ flush + 永久降级（ts 写绕过 trace 触发不可
         // 接受）。
         if interp.top_slots.is_some() {
-            if interp.trace.n_trace_hosts != 0
-                || !interp.trace.exec_traces.is_empty()
+            if interp.debug.n_trace_hosts != 0
+                || !interp.debug.exec_traces.is_empty()
                 || interp.var_arena.root().link_count() != 0
             {
                 interp.top_flush();
@@ -4051,7 +4051,7 @@ fn op_begin_cmd(
     }
     st.cur_site = site_idx as usize;
     st.pending_site = site_idx as usize;
-    if interp.trace.n_trace_hosts != 0 {
+    if interp.debug.n_trace_hosts != 0 {
         sync_interp_site(interp, code, st);
     }
     Ok(())
@@ -4700,7 +4700,7 @@ fn dispatch_site(
     // the tree-walk's `eval_command`).
     interp.charge_step()?;
     let pc = (st.pc - 1) as u32;
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         if let Some(slots) = st.cmd_sites.clone() {
             // scratch 空 = 畸形序列（{*} 展开 error 路径 basic-48.7 钉形）
             // ——防御性直落 full 分发，不 panic。
@@ -4810,7 +4810,7 @@ fn dispatch_site(
     let r = full(interp, &st.scratch);
     // Backfill the token from the resolution the full path just cached
     // (proc/builtin wins only — matching cmd_cache's policy).
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         if let Some(target) = interp.cmd_cache_get(name) {
             // A proc verdict carries its def: the probe runs on the miss
             // path only (cold), while every hit skips it forever.
@@ -4858,7 +4858,7 @@ fn dispatch_site(
 /// keyed by the invoked name, a strictly stronger identity check than
 /// the `CmdId` string match it replaced.
 fn dispatch_call(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if interp.trace.exec_traces.is_empty() {
+    if interp.debug.exec_traces.is_empty() {
         let hit = match interp.cmd_cache_get(args[0].as_str()) {
             Some(super::ResolvedCmd::Builtin(f)) => Some(f),
             _ => None,
@@ -6133,7 +6133,7 @@ impl Interp {
             && !self.raw_strings
             && !vm_diag_mode()
             && self.tier1_epoch == 0
-            && self.trace.exec_traces.is_empty()
+            && self.debug.exec_traces.is_empty()
             && !super::boot_snapshot::jit_precompile_hook_registered()
     }
 

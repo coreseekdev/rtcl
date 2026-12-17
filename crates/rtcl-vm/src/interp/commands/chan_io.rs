@@ -260,38 +260,40 @@ pub fn cmd_open(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         let enc = interp.channels.system_encoding.clone();
         super::io::path_to_host_enc(path, &enc)
     };
-    let (chan, binary) = interp
-        .host
-        .host_fs
-        .open(&host_path_owned, mode, permissions.unwrap_or(0o666))
-        .map_err(|e| {
-            // 访问串解析错误面（AccessError 随 io::Error 承载）：EC 与
-            // errorInfo 装饰按形（tclIOUtil.c invAccessMode / TclGetOpenMode）。
-            if e.kind() == std::io::ErrorKind::InvalidInput {
-                if let Some(acc) = e
-                    .get_ref()
-                    .and_then(|r| r.downcast_ref::<crate::channel::OpenAccessError>())
-                {
-                    if let crate::channel::AccessError::SplitList(msg) = &acc.0 {
-                        // 12.6 钉形：errorInfo = 消息 + while-processing 行
-                        //（命令帧装饰随后由 eval 层补）。
-                        let info = format!(
-                            "{}\n    while processing open access modes \"{}\"",
-                            msg, mode
-                        );
-                        interp.error_state.set_err_info(Some(info));
-                        interp.error_state.set_err_fresh(false);
-                    }
-                    if acc.0.has_ec() {
-                        super::list::set_error_code(interp, ec::TCL_OPENMODE_INVALID);
-                    } else {
-                        super::list::set_error_code(interp, ec::NONE);
-                    }
-                    return Error::Msg(acc.0.message());
+    let (chan, binary) = crate::channel::open_file_channel_vfs(
+        interp.host.host_fs.as_ref(),
+        &host_path_owned,
+        mode,
+        permissions.unwrap_or(0o666),
+    )
+    .map_err(|e| {
+        // 访问串解析错误面（AccessError 随 io::Error 承载）：EC 与
+        // errorInfo 装饰按形（tclIOUtil.c invAccessMode / TclGetOpenMode）。
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            if let Some(acc) = e
+                .get_ref()
+                .and_then(|r| r.downcast_ref::<crate::channel::OpenAccessError>())
+            {
+                if let crate::channel::AccessError::SplitList(msg) = &acc.0 {
+                    // 12.6 钉形：errorInfo = 消息 + while-processing 行
+                    //（命令帧装饰随后由 eval 层补）。
+                    let info = format!(
+                        "{}\n    while processing open access modes \"{}\"",
+                        msg, mode
+                    );
+                    interp.error_state.set_err_info(Some(info));
+                    interp.error_state.set_err_fresh(false);
                 }
+                if acc.0.has_ec() {
+                    super::list::set_error_code(interp, ec::TCL_OPENMODE_INVALID);
+                } else {
+                    super::list::set_error_code(interp, ec::NONE);
+                }
+                return Error::Msg(acc.0.message());
             }
-            super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
-        })?;
+        }
+        super::io::posix_error(interp, format!("couldn't open \"{}\"", path), &e)
+    })?;
     let id = interp
         .channels
         .install_opened(chan, binary)
@@ -2114,40 +2116,37 @@ pub fn cmd_fconfigure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 // atime mtime ctime mode type（实值——iocmd-13.12 钉形：
                 // type/size 随打开路径活取；非文件通道 = 零值定形）。
                 let iv = |v: i64| Value::from_int(v);
-                #[cfg(unix)]
-                let stat_md: Option<std::fs::Metadata> = interp
+                if let Some(st) = interp
                     .channels
                     .channel_path(chan_id)
-                    .and_then(|p| std::fs::metadata(p).ok());
-                #[cfg(unix)]
-                if let Some(md) = stat_md.clone() {
-                    use std::os::unix::fs::MetadataExt;
-                    let ftype = if md.is_dir() { "directory" } else { "file" };
+                    .and_then(|p| interp.host.host_fs.stat_full(p, true).ok())
+                {
+                    let ftype = if st.is_dir { "directory" } else { "file" };
                     return Ok(Value::from_list(&[
                         Value::from_str("dev"),
-                        iv(md.dev() as i64),
+                        iv(st.dev),
                         Value::from_str("ino"),
-                        iv(md.ino() as i64),
+                        iv(st.ino),
                         Value::from_str("nlink"),
-                        iv(md.nlink() as i64),
+                        iv(st.nlink),
                         Value::from_str("uid"),
-                        iv(md.uid() as i64),
+                        iv(st.uid),
                         Value::from_str("gid"),
-                        iv(md.gid() as i64),
+                        iv(st.gid),
                         Value::from_str("size"),
-                        iv(md.size() as i64),
+                        iv(st.size),
                         Value::from_str("blocks"),
-                        iv(md.blocks() as i64),
+                        iv(st.blocks),
                         Value::from_str("blksize"),
-                        iv(md.blksize() as i64),
+                        iv(st.blksize),
                         Value::from_str("atime"),
-                        iv(md.atime() as i64),
+                        iv(st.atime),
                         Value::from_str("mtime"),
-                        iv(md.mtime() as i64),
+                        iv(st.mtime),
                         Value::from_str("ctime"),
-                        iv(md.ctime() as i64),
+                        iv(st.ctime),
                         Value::from_str("mode"),
-                        iv(md.mode() as i64),
+                        iv(st.mode),
                         Value::from_str("type"),
                         Value::from_str(ftype),
                     ]));

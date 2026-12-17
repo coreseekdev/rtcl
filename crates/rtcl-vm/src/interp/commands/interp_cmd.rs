@@ -3121,7 +3121,9 @@ fn interp_create(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 } else {
                     format!("{}/init.tcl", dir)
                 };
-                if let Ok(script) = std::fs::read_to_string(&path) {
+                // SAFETY: `holder` follows the pointer discipline noted above.
+                let script = unsafe { (*holder).host.host_fs.read_file(&path) };
+                if let Ok(script) = script {
                     child.global_insert("tcl_library".to_string(), Value::from_str(&dir));
                     child.eval(&script)?;
                 }

@@ -538,16 +538,60 @@ pub struct FsStat {
     pub owned: bool,
 }
 
+/// SQLite-VFS 风格的文件打开描述（解析自 Tcl access 串）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VfsOpenSpec {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub seek_to_end: bool,
+    pub create: bool,
+    pub truncate: bool,
+    pub exclusive: bool,
+    pub binary: bool,
+}
+
+/// 裸字节文件句柄（SQLite `sqlite3_file` 的 Rust 对应物）。
+///
+/// VFS 只暴露字节流/定位/截断/关闭能力；Tcl 通道的缓冲、编码、EOL
+/// 翻译、zlib 变换全部在解释器内部 `channel` 子系统完成。
+pub trait VfsFile: Send {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>;
+    fn flush(&mut self) -> std::io::Result<()>;
+    fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64>;
+    fn tell(&mut self) -> std::io::Result<u64>;
+    fn truncate(&mut self, len: u64) -> std::io::Result<()>;
+    fn size(&self) -> std::io::Result<u64>;
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.flush()
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        self.flush()
+    }
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+}
+
+/// 文件系统 VFS 服务：`file`/`open`/`source`/`glob`/`cd`/`pwd` 等全部
+/// 经本接口。VFS 实例在解释器启动时由宿主给出（`HostServices`），
+/// native 与 wasm 共用同一契约；子解释器共享同一实例。所有方法接收
+/// `&self`（cwd 等会话状态由实现内部可变性维护），便于按 `Rc` 共享。
+///
+/// `open` 返回 [`VfsFile`] 裸句柄，不再返回 Tcl `Channel`；卷/挂载
+/// 或虚拟文件系统（zipfs）可在实现侧按路径前缀派发。
 pub trait HostFs: Send {
-    /// 打开文件通道。`mode` 为 Tcl access 串（r/w/a/r+/w+/a+ 及
-    /// PLATFORM 兼容的 RB/WB 组合变体）；`permissions` = O_CREAT 的
-    /// mode 位（3 参 open 形）。返回 (通道, 是否二进制)。
+    /// 打开文件句柄；`mode` 为 Tcl access 串原形，`spec` 为其解析结果
+    /// （native VFS 按 spec 走 OpenOptions；JS VFS 可继续消费 mode 文本）。
     fn open(
-        &mut self,
+        &self,
         path: &str,
         mode: &str,
+        spec: &VfsOpenSpec,
         permissions: u32,
-    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)>;
+    ) -> std::io::Result<Box<dyn VfsFile>>;
     fn exists(&self, path: &str) -> bool;
     fn is_file(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
@@ -557,114 +601,294 @@ pub trait HostFs: Send {
     fn readable(&self, path: &str) -> bool;
     fn writable(&self, path: &str) -> bool;
     fn executable(&self, path: &str) -> bool;
-    fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()>;
-    fn delete(&mut self, path: &str) -> std::io::Result<()>;
-    fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()>;
-    fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()>;
+    fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()>;
+    fn delete(&self, path: &str) -> std::io::Result<()>;
+    fn rename(&self, src: &str, dst: &str) -> std::io::Result<()>;
+    fn copy(&self, src: &str, dst: &str) -> std::io::Result<()>;
     /// 目录列举（不含 `.`/`..`；glob 与 readdir 共用）。
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>>;
     fn pwd(&self) -> String;
-    fn cd(&mut self, path: &str) -> std::io::Result<()>;
+    fn cd(&self, path: &str) -> std::io::Result<()>;
     /// `source`/`file tempfile` 的整文件读取与临时路径。
-    fn read_file(&mut self, path: &str) -> std::io::Result<String>;
+    fn read_file(&self, path: &str) -> std::io::Result<String>;
     /// `source -encoding` 的字节读取面（解码前置）。默认经文本面
     /// （lossy UTF-8——宿主未覆写时 `-encoding` 退化为字节直转）；
     /// 原生实现覆写为真字节读。
-    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        self.read_file(path).map(|s| s.into_bytes())
+    fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.read_file(path).map(String::into_bytes)
     }
-    fn tempfile(&mut self, prefix: &str) -> std::io::Result<String>;
+    fn tempfile(&self, prefix: &str) -> std::io::Result<String>;
     /// `file stat`/`lstat` 全形（follow=false 为 lstat 语义）。
     /// NotFound 错误 = 不存在。
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat>;
     /// `file mtime name time` / `file atime name time`（None = 不变）。
-    /// 宿主实现不支持时如实报错（OPFS 无 utimes API）。
-    fn set_times(
-        &mut self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> std::io::Result<()>;
-    /// `file readlink`（无 symlink 概念的实现报 invalid argument）。
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()>;
+    /// `file readlink`。
     fn read_link(&self, path: &str) -> std::io::Result<String>;
+    /// Create a symbolic link (`link` -> `target`).
+    fn symlink(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are not supported",
+        ))
+    }
+    /// Create a hard link.
+    fn hard_link(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let _ = (target, link);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "hard links are not supported",
+        ))
+    }
+    /// Create a FIFO special file (native only; default unsupported).
+    fn make_fifo(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = (path, mode);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "fifos are not supported",
+        ))
+    }
+    /// chmod (mode uses POSIX permission bits).
+    fn chmod(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = (path, mode);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "chmod is not supported",
+        ))
+    }
+    /// chown (uid/gid None = unchanged).
+    fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+        let _ = (path, uid, gid);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "chown is not supported",
+        ))
+    }
+    /// Create a directory with an explicit mode (mkdtemp mkdir 0700).
+    fn mkdir_mode(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let _ = mode;
+        self.mkdir(path, false)
+    }
+    /// Host temporary directory base.
+    fn temp_dir(&self) -> String {
+        "/tmp".to_string()
+    }
+    /// Whole-file write helper through the raw VFS handle.
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        let spec = VfsOpenSpec {
+            write: true,
+            create: true,
+            truncate: true,
+            ..Default::default()
+        };
+        let mut f = self.open(path, "w", &spec, 0o666)?;
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let n = f.write(&data[pos..])?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            pos += n;
+        }
+        f.flush()?;
+        f.close()
+    }
 }
 
-/// std 原生实现：逐字保留路由前的 std::fs 行为。
+/// 原生 std::fs 文件句柄（VfsFile 的默认后端）。
 #[cfg(feature = "std")]
-pub struct NativeFs;
+struct NativeVfsFile {
+    file: std::fs::File,
+    size_hint_path: Option<std::path::PathBuf>,
+}
+
+#[cfg(feature = "std")]
+impl VfsFile for NativeVfsFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.file, buf)
+    }
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.file, buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.file)
+    }
+    fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.file, whence)
+    }
+    fn tell(&mut self) -> std::io::Result<u64> {
+        std::io::Seek::stream_position(&mut self.file)
+    }
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.file.set_len(len)
+    }
+    fn size(&self) -> std::io::Result<u64> {
+        if let Some(p) = &self.size_hint_path {
+            return Ok(std::fs::metadata(p)?.len());
+        }
+        self.file.metadata().map(|m| m.len())
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.file.sync_all()
+    }
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        Some(self.file.as_raw_fd())
+    }
+}
+
+/// std 原生 VFS：std::fs 直接实现同一 SQLite-VFS 契约。
+///
+/// 会话 cwd 存在实例内（不再依赖进程全局 `std::env::set_current_dir`），
+/// 因此独立解释器/world 的 `cd` 互不干扰；创建时继承进程当前目录。
+#[cfg(feature = "std")]
+pub struct NativeFs {
+    cwd: std::cell::RefCell<std::path::PathBuf>,
+}
+
+#[cfg(feature = "std")]
+impl NativeFs {
+    pub fn new() -> Self {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+        Self {
+            cwd: std::cell::RefCell::new(cwd),
+        }
+    }
+
+    fn resolve(&self, path: &str) -> std::path::PathBuf {
+        let p = std::path::Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.cwd.borrow().join(p)
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl Default for NativeFs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "std")]
 impl HostFs for NativeFs {
     fn open(
-        &mut self,
+        &self,
         path: &str,
-        mode: &str,
+        _mode: &str,
+        spec: &VfsOpenSpec,
         permissions: u32,
-    ) -> std::io::Result<(Box<dyn crate::channel::Channel>, bool)> {
-        crate::channel::open_file_channel(path, mode, permissions)
+    ) -> std::io::Result<Box<dyn VfsFile>> {
+        let p = self.resolve(path);
+        #[cfg(not(unix))]
+        let _ = permissions;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(spec.read).write(spec.write);
+        if spec.append {
+            opts.append(true);
+        }
+        if spec.create {
+            opts.create(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, permissions);
+        }
+        if spec.truncate {
+            opts.truncate(true);
+        }
+        if spec.exclusive && spec.create {
+            opts.create_new(true);
+        }
+        let mut f = opts.open(&p)?;
+        if spec.seek_to_end {
+            let _ = std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Tcl user-opened channels are inheritable by child processes.
+            unsafe {
+                libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0);
+            }
+        }
+        Ok(Box::new(NativeVfsFile {
+            file: f,
+            size_hint_path: Some(p),
+        }))
     }
     fn exists(&self, path: &str) -> bool {
-        std::path::Path::new(path).exists()
+        self.resolve(path).exists()
     }
     fn is_file(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_file()
+        self.resolve(path).is_file()
     }
     fn is_dir(&self, path: &str) -> bool {
-        std::path::Path::new(path).is_dir()
+        self.resolve(path).is_dir()
     }
     fn size(&self, path: &str) -> std::io::Result<u64> {
-        Ok(std::fs::metadata(path)?.len())
+        Ok(std::fs::metadata(self.resolve(path))?.len())
     }
     fn mtime(&self, path: &str) -> std::io::Result<i64> {
-        let t = std::fs::metadata(path)?.modified()?;
+        let t = std::fs::metadata(self.resolve(path))?.modified()?;
         Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64)
     }
     fn atime(&self, path: &str) -> std::io::Result<i64> {
-        let t = std::fs::metadata(path)?.accessed()?;
+        let t = std::fs::metadata(self.resolve(path))?.accessed()?;
         Ok(t.duration_since(std::time::SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64)
     }
     fn readable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Read)
+        crate::interp::commands::io::fs_access(
+            &self.resolve(path).to_string_lossy(),
+            crate::interp::commands::io::AccessCheck::Read,
+        )
     }
     fn writable(&self, path: &str) -> bool {
         crate::interp::commands::io::fs_access(
-            path,
+            &self.resolve(path).to_string_lossy(),
             crate::interp::commands::io::AccessCheck::Write,
         )
     }
     fn executable(&self, path: &str) -> bool {
-        crate::interp::commands::io::fs_access(path, crate::interp::commands::io::AccessCheck::Exec)
+        crate::interp::commands::io::fs_access(
+            &self.resolve(path).to_string_lossy(),
+            crate::interp::commands::io::AccessCheck::Exec,
+        )
     }
-    fn mkdir(&mut self, path: &str, all: bool) -> std::io::Result<()> {
+    fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()> {
+        let p = self.resolve(path);
         if all {
-            std::fs::create_dir_all(path)
+            std::fs::create_dir_all(p)
         } else {
-            std::fs::create_dir(path)
+            std::fs::create_dir(p)
         }
     }
-    fn delete(&mut self, path: &str) -> std::io::Result<()> {
-        // A symbolic link goes as itself: the thing it points at stays
-        // (tclsh deletes `lnk` to a directory without touching the
-        // directory).
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(path),
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-            _ => std::fs::remove_file(path),
+    fn delete(&self, path: &str) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        match std::fs::symlink_metadata(&p) {
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&p),
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&p),
+            _ => std::fs::remove_file(&p),
         }
     }
-    fn rename(&mut self, src: &str, dst: &str) -> std::io::Result<()> {
-        std::fs::rename(src, dst)
+    fn rename(&self, src: &str, dst: &str) -> std::io::Result<()> {
+        std::fs::rename(self.resolve(src), self.resolve(dst))
     }
-    fn copy(&mut self, src: &str, dst: &str) -> std::io::Result<()> {
-        std::fs::copy(src, dst).map(|_| ())
+    fn copy(&self, src: &str, dst: &str) -> std::io::Result<()> {
+        std::fs::copy(self.resolve(src), self.resolve(dst)).map(|_| ())
     }
     fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
         let mut out = Vec::new();
-        for entry in std::fs::read_dir(path)? {
+        for entry in std::fs::read_dir(self.resolve(path))? {
             let entry = entry?;
             if let Some(s) = entry.file_name().to_str() {
                 out.push(s.to_string());
@@ -673,21 +897,31 @@ impl HostFs for NativeFs {
         Ok(out)
     }
     fn pwd(&self) -> String {
-        std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
+        self.cwd.borrow().to_string_lossy().to_string()
     }
-    fn cd(&mut self, path: &str) -> std::io::Result<()> {
-        std::env::set_current_dir(path)
+    fn cd(&self, path: &str) -> std::io::Result<()> {
+        let target = self.resolve(path);
+        let meta = std::fs::metadata(&target)?;
+        if !meta.is_dir() {
+            #[cfg(unix)]
+            return Err(std::io::Error::from_raw_os_error(libc::ENOTDIR));
+            #[cfg(not(unix))]
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "not a directory",
+            ));
+        }
+        let canon = std::fs::canonicalize(&target)?;
+        *self.cwd.borrow_mut() = canon;
+        Ok(())
     }
-    fn read_file(&mut self, path: &str) -> std::io::Result<String> {
-        std::fs::read_to_string(path)
+    fn read_file(&self, path: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(self.resolve(path))
     }
-    fn read_file_bytes(&mut self, path: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path)
+    fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        std::fs::read(self.resolve(path))
     }
-    fn tempfile(&mut self, prefix: &str) -> std::io::Result<String> {
-        // 与路由前 file_tempfile 同形：temp 目录 + <prefix><纳秒时间戳>。
+    fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
         let dir = std::env::temp_dir();
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -697,12 +931,12 @@ impl HostFs for NativeFs {
         std::fs::File::create(&path)?;
         Ok(path.to_string_lossy().to_string())
     }
-
     fn stat_full(&self, path: &str, follow: bool) -> std::io::Result<FsStat> {
+        let p = self.resolve(path);
         let meta = if follow {
-            std::fs::metadata(path)?
+            std::fs::metadata(&p)?
         } else {
-            std::fs::symlink_metadata(path)?
+            std::fs::symlink_metadata(&p)?
         };
         let secs = |t: std::io::Result<std::time::SystemTime>| {
             t.ok()
@@ -711,6 +945,7 @@ impl HostFs for NativeFs {
                 .unwrap_or(0)
         };
         let ft = meta.file_type();
+        let p_str = p.to_string_lossy();
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut s = FsStat {
             size: meta.len() as i64,
@@ -720,21 +955,19 @@ impl HostFs for NativeFs {
             is_file: ft.is_file(),
             is_link: ft.is_symlink(),
             readable: crate::interp::commands::io::fs_access(
-                path,
+                &p_str,
                 crate::interp::commands::io::AccessCheck::Read,
             ),
             writable: crate::interp::commands::io::fs_access(
-                path,
+                &p_str,
                 crate::interp::commands::io::AccessCheck::Write,
             ),
             executable: crate::interp::commands::io::fs_access(
-                path,
+                &p_str,
                 crate::interp::commands::io::AccessCheck::Exec,
             ),
             ..Default::default()
         };
-        // `file stat` 的 13 键全形：unix 扩展键取 MetadataExt 真值
-        //（与路由前逐字一致）；非 unix 全 0（行为同路由前 cfg(not(unix))）。
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -751,17 +984,13 @@ impl HostFs for NativeFs {
         }
         Ok(s)
     }
-
-    fn set_times(
-        &mut self,
-        path: &str,
-        atime: Option<i64>,
-        mtime: Option<i64>,
-    ) -> std::io::Result<()> {
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        let path = p.to_string_lossy();
         #[cfg(unix)]
         {
-            let c =
-                std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(22))?;
+            let c = std::ffi::CString::new(path.as_ref())
+                .map_err(|_| std::io::Error::from_raw_os_error(22))?;
             let omit = libc::timespec {
                 tv_sec: 0,
                 tv_nsec: libc::UTIME_OMIT,
@@ -800,16 +1029,161 @@ impl HostFs for NativeFs {
             }
             std::fs::OpenOptions::new()
                 .write(true)
-                .open(path)
+                .open(&*path)
                 .and_then(|f| f.set_times(ft))
         }
     }
 
     fn read_link(&self, path: &str) -> std::io::Result<String> {
-        let t = std::fs::read_link(path)?;
+        let t = std::fs::read_link(self.resolve(path))?;
         Ok(t.to_string_lossy().to_string())
     }
+    fn symlink(&self, target: &str, link: &str) -> std::io::Result<()> {
+        let link_path = self.resolve(link);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link_path)
+        }
+        #[cfg(windows)]
+        {
+            let target_path = self.resolve(target);
+            if target_path.is_dir() {
+                std::os::windows::fs::symlink_dir(target, link_path)
+            } else {
+                std::os::windows::fs::symlink_file(target, link_path)
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link_path);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "symbolic links are not supported",
+            ))
+        }
+    }
+    fn hard_link(&self, target: &str, link: &str) -> std::io::Result<()> {
+        std::fs::hard_link(self.resolve(target), self.resolve(link))
+    }
+    fn make_fifo(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
+            }
+            let p = self.resolve(path);
+            let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path")
+            })?;
+            let _ = std::fs::remove_file(&p);
+            let rc = unsafe { mkfifo(c.as_ptr(), mode & 0o7777) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "fifos are not supported",
+            ))
+        }
+    }
+    fn chmod(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (p, mode);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "chmod is not supported",
+            ))
+        }
+    }
+    fn chown(&self, path: &str, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn chown(
+                    path: *const std::os::raw::c_char,
+                    uid: u32,
+                    gid: u32,
+                ) -> std::os::raw::c_int;
+            }
+            let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path")
+            })?;
+            let rc = unsafe { chown(c.as_ptr(), uid.unwrap_or(u32::MAX), gid.unwrap_or(u32::MAX)) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (p, uid, gid);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "chown is not supported",
+            ))
+        }
+    }
+    fn mkdir_mode(&self, path: &str, mode: u32) -> std::io::Result<()> {
+        let p = self.resolve(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(mode);
+            b.create(p)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+            std::fs::create_dir(p)
+        }
+    }
+    fn temp_dir(&self) -> String {
+        fn writable_dir(p: &str) -> bool {
+            std::fs::metadata(p)
+                .map(|md| {
+                    md.is_dir() && {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            md.permissions().mode() & 0o222 != 0
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            true
+                        }
+                    }
+                })
+                .unwrap_or(false)
+        }
+        if let Some(d) = std::env::var_os("TMPDIR") {
+            let d = d.to_string_lossy().into_owned();
+            if !d.is_empty() && writable_dir(&d) {
+                return d;
+            }
+        }
+        "/tmp".to_string()
+    }
+    fn write_file_bytes(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        std::fs::write(self.resolve(path), data)
+    }
 }
+
+/// 兼容别名：HostVfs = SQLite-VFS 风格接口 HostFs。
+pub use HostFs as HostVfs;
 
 /// getuid without pulling libc into non-unix builds.
 #[cfg(unix)]
@@ -824,6 +1198,194 @@ unsafe fn libc_getuid_impl() -> i64 {
         fn getuid() -> u32;
     }
     getuid() as i64
+}
+
+// ---------------------------------------------------------------------------
+// 网络服务（SQLite-VFS 的网络对应物）：连接/监听句柄由启动时注入的实例提供
+// ---------------------------------------------------------------------------
+
+/// 网络连接选项（Tcl `socket` 的客户端面映射）。
+#[derive(Debug, Clone, Default)]
+pub struct NetConnectOptions {
+    pub myaddr: Option<String>,
+    pub myport: Option<u16>,
+    pub nonblocking: bool,
+}
+
+/// 网络监听选项（`socket -server` 面映射）。
+#[derive(Debug, Clone, Default)]
+pub struct NetListenOptions {
+    pub myaddr: Option<String>,
+    pub reuseaddr: bool,
+    pub nonblocking: bool,
+}
+
+/// 一条已建立的字节流连接（TCP/虚拟网络由宿主实现）。
+pub trait NetStream: Send {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize>;
+    fn flush(&mut self) -> std::io::Result<()>;
+    fn shutdown(&mut self) -> std::io::Result<()>;
+    fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()>;
+    fn peer_addr(&self) -> std::io::Result<String>;
+    fn local_addr(&self) -> std::io::Result<String>;
+    fn close(&mut self) -> std::io::Result<()>;
+}
+
+/// 监听套接字。
+pub trait NetListener: Send {
+    fn accept(&self) -> std::io::Result<Box<dyn NetStream>>;
+    fn set_nonblocking(&self, yes: bool) -> std::io::Result<()>;
+    fn local_addr(&self) -> std::io::Result<String>;
+    fn close(&mut self) -> std::io::Result<()>;
+}
+
+/// 网络服务实例：与 HostFs 一样在解释器启动时给出并由子解释器共享；
+/// native/wasm 共用契约。未注入时 [`NullNet`] 明确报不可用。
+pub trait HostNet: Send {
+    fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, String>;
+    fn listen(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, String>;
+}
+
+pub struct NullNet;
+
+impl HostNet for NullNet {
+    fn connect(
+        &self,
+        _host: &str,
+        _port: u16,
+        _opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, String> {
+        Err("network service is not available in this host".to_string())
+    }
+    fn listen(
+        &self,
+        _host: &str,
+        _port: u16,
+        _opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, String> {
+        Err("network service is not available in this host".to_string())
+    }
+}
+
+/// 原生 std::net 网络后端（阻塞 TCP；选项按宿主能力尽力实现）。
+#[cfg(feature = "std")]
+pub struct NativeNet;
+
+#[cfg(feature = "std")]
+impl HostNet for NativeNet {
+    fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetConnectOptions,
+    ) -> Result<Box<dyn NetStream>, String> {
+        let stream = if opts.myaddr.is_some() || opts.myport.is_some() {
+            let mut last = None;
+            for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+                .map_err(|e| e.to_string())?
+            {
+                match std::net::TcpStream::connect_timeout(
+                    &addr,
+                    std::time::Duration::from_secs(30),
+                ) {
+                    Ok(s) => {
+                        last = Some(Ok(s));
+                        break;
+                    }
+                    Err(e) => last = Some(Err(e)),
+                }
+            }
+            last.transpose()
+                .map_err(|e: std::io::Error| e.to_string())?
+                .ok_or_else(|| "no address for host".to_string())?
+        } else {
+            std::net::TcpStream::connect((host, port)).map_err(|e| e.to_string())?
+        };
+        if opts.nonblocking {
+            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+        }
+        Ok(Box::new(NativeNetStream { stream }))
+    }
+    fn listen(
+        &self,
+        host: &str,
+        port: u16,
+        opts: &NetListenOptions,
+    ) -> Result<Box<dyn NetListener>, String> {
+        let bind = if host.is_empty() { "0.0.0.0" } else { host };
+        let listener = std::net::TcpListener::bind((bind, port)).map_err(|e| e.to_string())?;
+        if opts.nonblocking {
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        }
+        Ok(Box::new(NativeNetListener { listener }))
+    }
+}
+
+#[cfg(feature = "std")]
+struct NativeNetStream {
+    stream: std::net::TcpStream,
+}
+
+#[cfg(feature = "std")]
+impl NetStream for NativeNetStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.stream, buf)
+    }
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.stream, buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.stream)
+    }
+    fn shutdown(&mut self) -> std::io::Result<()> {
+        self.stream.shutdown(std::net::Shutdown::Both)
+    }
+    fn set_nonblocking(&mut self, yes: bool) -> std::io::Result<()> {
+        self.stream.set_nonblocking(yes)
+    }
+    fn peer_addr(&self) -> std::io::Result<String> {
+        self.stream.peer_addr().map(|a| a.to_string())
+    }
+    fn local_addr(&self) -> std::io::Result<String> {
+        self.stream.local_addr().map(|a| a.to_string())
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "std")]
+struct NativeNetListener {
+    listener: std::net::TcpListener,
+}
+
+#[cfg(feature = "std")]
+impl NetListener for NativeNetListener {
+    fn accept(&self) -> std::io::Result<Box<dyn NetStream>> {
+        let (stream, _) = self.listener.accept()?;
+        Ok(Box::new(NativeNetStream { stream }))
+    }
+    fn set_nonblocking(&self, yes: bool) -> std::io::Result<()> {
+        self.listener.set_nonblocking(yes)
+    }
+    fn local_addr(&self) -> std::io::Result<String> {
+        self.listener.local_addr().map(|a| a.to_string())
+    }
+    fn close(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,5 +1639,461 @@ mod job_state_tests {
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr, b"err\n");
         assert_eq!(out.code, 3);
+    }
+}
+
+#[cfg(test)]
+mod vfs_tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MockState {
+        files: BTreeMap<String, Vec<u8>>,
+        dirs: BTreeSet<String>,
+        cwd: String,
+    }
+
+    #[derive(Clone)]
+    struct MockVfs {
+        state: Arc<Mutex<MockState>>,
+    }
+
+    struct MockFile {
+        state: Arc<Mutex<MockState>>,
+        path: String,
+        pos: usize,
+        readable: bool,
+        writable: bool,
+        append: bool,
+    }
+
+    impl MockVfs {
+        fn new() -> Self {
+            let mut st = MockState::default();
+            st.dirs.insert("/".to_string());
+            st.cwd = "/".to_string();
+            Self {
+                state: Arc::new(Mutex::new(st)),
+            }
+        }
+        fn norm(st: &MockState, path: &str) -> String {
+            let raw = if path.starts_with('/') {
+                path.to_string()
+            } else if st.cwd == "/" {
+                format!("/{}", path)
+            } else {
+                format!("{}/{}", st.cwd.trim_end_matches('/'), path)
+            };
+            let mut out: Vec<&str> = Vec::new();
+            for c in raw.split('/') {
+                match c {
+                    "" | "." => {}
+                    ".." => {
+                        out.pop();
+                    }
+                    x => out.push(x),
+                }
+            }
+            format!("/{}", out.join("/"))
+        }
+    }
+
+    impl HostFs for MockVfs {
+        fn open(
+            &self,
+            path: &str,
+            _mode: &str,
+            spec: &VfsOpenSpec,
+            _permissions: u32,
+        ) -> std::io::Result<Box<dyn VfsFile>> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "is a directory",
+                ));
+            }
+            if !st.files.contains_key(&p) {
+                if spec.exclusive && spec.create {
+                    // exclusive + absent: create below
+                } else if !spec.create {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such file",
+                    ));
+                }
+            } else if spec.exclusive && spec.create {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "file exists",
+                ));
+            }
+            if spec.create && !st.files.contains_key(&p) {
+                st.files.insert(p.clone(), Vec::new());
+            }
+            if spec.truncate {
+                if let Some(v) = st.files.get_mut(&p) {
+                    v.clear();
+                }
+            }
+            Ok(Box::new(MockFile {
+                state: Arc::clone(&self.state),
+                path: p,
+                pos: 0,
+                readable: spec.read,
+                writable: spec.write,
+                append: spec.append,
+            }))
+        }
+        fn exists(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files.contains_key(&p) || st.dirs.contains(&p)
+        }
+        fn is_file(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files.contains_key(&p)
+        }
+        fn is_dir(&self, path: &str) -> bool {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.dirs.contains(&p)
+        }
+        fn size(&self, path: &str) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files
+                .get(&p)
+                .map(|v| v.len() as u64)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+        }
+        fn mtime(&self, _path: &str) -> std::io::Result<i64> {
+            Ok(0)
+        }
+        fn atime(&self, _path: &str) -> std::io::Result<i64> {
+            Ok(0)
+        }
+        fn readable(&self, path: &str) -> bool {
+            self.exists(path)
+        }
+        fn writable(&self, path: &str) -> bool {
+            self.exists(path)
+        }
+        fn executable(&self, _path: &str) -> bool {
+            false
+        }
+        fn mkdir(&self, path: &str, all: bool) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "file exists",
+                ));
+            }
+            if !all {
+                let parent = std::path::Path::new(&p)
+                    .parent()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "/".to_string());
+                if parent != "/" && !st.dirs.contains(&parent) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "no such file",
+                    ));
+                }
+            } else {
+                let mut cur = String::new();
+                for seg in p.split('/').filter(|s| !s.is_empty()) {
+                    cur.push('/');
+                    cur.push_str(seg);
+                    st.dirs.insert(cur.clone());
+                }
+            }
+            st.dirs.insert(p);
+            Ok(())
+        }
+        fn delete(&self, path: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if st.files.remove(&p).is_some() {
+                return Ok(());
+            }
+            if st.dirs.remove(&p) {
+                return Ok(());
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such file",
+            ))
+        }
+        fn rename(&self, src: &str, dst: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let s = Self::norm(&st, src);
+            let d = Self::norm(&st, dst);
+            let v = st
+                .files
+                .remove(&s)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
+            st.files.insert(d, v);
+            Ok(())
+        }
+        fn copy(&self, src: &str, dst: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let s = Self::norm(&st, src);
+            let d = Self::norm(&st, dst);
+            let v =
+                st.files.get(&s).cloned().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")
+                })?;
+            st.files.insert(d, v);
+            Ok(())
+        }
+        fn list_dir(&self, path: &str) -> std::io::Result<Vec<String>> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if !st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ));
+            }
+            let prefix = if p == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", p)
+            };
+            let mut out = Vec::new();
+            for k in st.files.keys().chain(st.dirs.iter()) {
+                if let Some(rest) = k.strip_prefix(&prefix) {
+                    if !rest.is_empty() {
+                        let first = rest.split('/').next().unwrap_or(rest);
+                        if !out.iter().any(|x| x == first) {
+                            out.push(first.to_string());
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn pwd(&self) -> String {
+            self.state.lock().unwrap().cwd.clone()
+        }
+        fn cd(&self, path: &str) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if !st.dirs.contains(&p) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ));
+            }
+            st.cwd = p;
+            Ok(())
+        }
+        fn read_file(&self, path: &str) -> std::io::Result<String> {
+            let b = self.read_file_bytes(path)?;
+            String::from_utf8(b)
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not utf8"))
+        }
+        fn read_file_bytes(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            st.files
+                .get(&p)
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+        }
+        fn tempfile(&self, prefix: &str) -> std::io::Result<String> {
+            Ok(format!("/tmp/{prefix}1"))
+        }
+        fn stat_full(&self, path: &str, _follow: bool) -> std::io::Result<FsStat> {
+            let st = self.state.lock().unwrap();
+            let p = Self::norm(&st, path);
+            if let Some(v) = st.files.get(&p) {
+                Ok(FsStat {
+                    size: v.len() as i64,
+                    is_file: true,
+                    readable: true,
+                    writable: true,
+                    ..Default::default()
+                })
+            } else if st.dirs.contains(&p) {
+                Ok(FsStat {
+                    is_dir: true,
+                    readable: true,
+                    writable: true,
+                    ..Default::default()
+                })
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no such file",
+                ))
+            }
+        }
+        fn set_times(
+            &self,
+            _path: &str,
+            _atime: Option<i64>,
+            _mtime: Option<i64>,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn read_link(&self, _path: &str) -> std::io::Result<String> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no symlinks",
+            ))
+        }
+        fn temp_dir(&self) -> String {
+            "/tmp".to_string()
+        }
+        fn mkdir_mode(&self, path: &str, _mode: u32) -> std::io::Result<()> {
+            self.mkdir(path, false)
+        }
+    }
+
+    impl VfsFile for MockFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.readable {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "not readable",
+                ));
+            }
+            let st = self.state.lock().unwrap();
+            let data = match st.files.get(&self.path) {
+                Some(v) => v,
+                None => return Ok(0),
+            };
+            if self.pos >= data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(data.len() - self.pos);
+            buf[..n].copy_from_slice(&data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.writable {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "not writable",
+                ));
+            }
+            let mut st = self.state.lock().unwrap();
+            let data = st.files.entry(self.path.clone()).or_default();
+            if self.append {
+                self.pos = data.len();
+            }
+            if self.pos > data.len() {
+                data.resize(self.pos, 0);
+            }
+            if self.pos == data.len() {
+                data.extend_from_slice(buf);
+            } else {
+                let end = (self.pos + buf.len()).min(data.len());
+                data[self.pos..end].copy_from_slice(&buf[..end - self.pos]);
+                if self.pos + buf.len() > data.len() {
+                    data.extend_from_slice(&buf[end - self.pos..]);
+                }
+            }
+            self.pos += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn seek(&mut self, whence: std::io::SeekFrom) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            let len = st
+                .files
+                .get(&self.path)
+                .map(|v| v.len() as i64)
+                .unwrap_or(0);
+            let next = match whence {
+                std::io::SeekFrom::Start(p) => p as i64,
+                std::io::SeekFrom::Current(o) => self.pos as i64 + o,
+                std::io::SeekFrom::End(o) => len + o,
+            };
+            if next < 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "negative seek",
+                ));
+            }
+            self.pos = next as usize;
+            Ok(self.pos as u64)
+        }
+        fn tell(&mut self) -> std::io::Result<u64> {
+            Ok(self.pos as u64)
+        }
+        fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            if let Some(v) = st.files.get_mut(&self.path) {
+                v.resize(len as usize, 0);
+            }
+            Ok(())
+        }
+        fn size(&self) -> std::io::Result<u64> {
+            let st = self.state.lock().unwrap();
+            Ok(st
+                .files
+                .get(&self.path)
+                .map(|v| v.len() as u64)
+                .unwrap_or(0))
+        }
+    }
+
+    #[test]
+    fn commands_use_injected_vfs_and_child_shares_it() {
+        let vfs = MockVfs::new();
+        let mut interp = crate::Interp::new_with_host_fs(Box::new(vfs));
+        let r = interp
+            .eval(
+                r#"
+            file mkdir /data
+            set f [open /data/x w]
+            puts -nonewline $f hello
+            close $f
+            set g [open /data/x r]
+            set s [read $g]
+            close $g
+            list [file exists /data/x] [file size /data/x] $s [file isdirectory /data]
+            "#,
+            )
+            .expect("mock vfs eval");
+        assert_eq!(r.as_str(), "1 5 hello 1");
+        // Sub-interpreter shares the parent's HostFs handle.
+        interp.eval("interp create child").expect("create child");
+        interp
+            .eval("child eval {file mkdir /childdir}")
+            .expect("child mkdir");
+        assert_eq!(
+            interp.eval("file isdirectory /childdir").unwrap().as_str(),
+            "1"
+        );
+        assert_eq!(interp.eval("pwd").unwrap().as_str(), "/");
+        interp.eval("child eval {cd /data}").expect("child cd");
+        assert_eq!(interp.eval("pwd").unwrap().as_str(), "/data");
+    }
+
+    #[test]
+    fn native_vfs_cwd_is_per_instance() {
+        let a = NativeFs::new();
+        let b = NativeFs::new();
+        let tmp = std::env::temp_dir();
+        let orig_b = b.pwd();
+        a.cd(&tmp.to_string_lossy()).expect("cd temp");
+        assert_eq!(
+            a.pwd(),
+            std::fs::canonicalize(&tmp).unwrap().to_string_lossy()
+        );
+        assert_eq!(b.pwd(), orig_b);
     }
 }

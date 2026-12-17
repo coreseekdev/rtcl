@@ -746,7 +746,7 @@ pub fn cmd_zipfs(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     )
                 })?
             } else {
-                match std::fs::read(&src_norm) {
+                match interp.host.host_fs.read_file_bytes(&src_norm) {
                     Ok(d) => d,
                     Err(e) => {
                         let text = super::io::io_error_text(&e, "no such file or directory");
@@ -962,7 +962,7 @@ fn make_zip_or_img(
             (bytes, mt, false)
         } else {
             let p = super::io::normalize_file_path(interp, &path);
-            let meta = match std::fs::metadata(&p) {
+            let meta = match interp.host.host_fs.stat_full(&p, true) {
                 Ok(m) => m,
                 Err(e) => {
                     let text = super::io::io_error_text(&e, "no such file or directory");
@@ -972,22 +972,17 @@ fn make_zip_or_img(
                     ));
                 }
             };
-            if meta.is_dir() {
+            if meta.is_dir {
                 continue;
             }
-            let bytes = std::fs::read(&p).map_err(|e| {
+            let bytes = interp.host.host_fs.read_file_bytes(&p).map_err(|e| {
                 let text = super::io::io_error_text(&e, "i/o error");
                 Error::runtime(
                     format!("couldn't read \"{}\": {}", path, text),
                     ErrorCode::Io,
                 )
             })?;
-            let mt = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
+            let mt = meta.mtime;
             (bytes, mt, false)
         };
         let _ = is_dir;
@@ -1005,7 +1000,7 @@ fn make_zip_or_img(
                     interp.zipfs.read_file(&zp).unwrap_or_default()
                 } else {
                     let pn = super::io::normalize_file_path(interp, p);
-                    std::fs::read(&pn).map_err(|e| {
+                    interp.host.host_fs.read_file_bytes(&pn).map_err(|e| {
                         let text = super::io::io_error_text(&e, "no such file or directory");
                         Error::runtime(format!("couldn't open \"{}\": {}", p, text), ErrorCode::Io)
                     })?
@@ -1015,7 +1010,11 @@ fn make_zip_or_img(
                 let exe = std::env::current_exe()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
-                std::fs::read(&exe).unwrap_or_default()
+                interp
+                    .host
+                    .host_fs
+                    .read_file_bytes(&exe)
+                    .unwrap_or_default()
             }
         };
         let (pre, _old_pass) = crate::zipfs::image_prefix_of(&img);
@@ -1033,20 +1032,40 @@ fn make_zip_or_img(
     } else {
         super::io::normalize_file_path(interp, outfile)
     };
-    use std::io::Write;
-    let mut f = std::fs::File::create(&out_path).map_err(|e| {
-        let text = super::io::io_error_text(&e, "i/o error");
-        let msg = format!("couldn't open \"{}\": {}", outfile, text);
-        if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
-            set_error_code(interp, &ec::posix(name, &text));
+    let spec = crate::host::VfsOpenSpec {
+        write: true,
+        create: true,
+        truncate: true,
+        ..Default::default()
+    };
+    let mut f = interp
+        .host
+        .host_fs
+        .open(&out_path, "w", &spec, 0o666)
+        .map_err(|e| {
+            let text = super::io::io_error_text(&e, "i/o error");
+            let msg = format!("couldn't open \"{}\": {}", outfile, text);
+            if let Some((_, name)) = e.raw_os_error().and_then(super::io::errno_text) {
+                set_error_code(interp, &ec::posix(name, &text));
+            }
+            Error::runtime(msg, ErrorCode::Io)
+        })?;
+    let mut pos = 0usize;
+    while pos < blob.len() {
+        let n = f.write(&blob[pos..]).map_err(|e| {
+            let text = super::io::io_error_text(&e, "i/o error");
+            Error::runtime(format!("write error: {}", text), ErrorCode::Io)
+        })?;
+        if n == 0 {
+            return Err(Error::runtime(
+                "write error: short write".to_string(),
+                ErrorCode::Io,
+            ));
         }
-        Error::runtime(msg, ErrorCode::Io)
-    })?;
-    f.write_all(&blob).map_err(|e| {
-        let text = super::io::io_error_text(&e, "i/o error");
-        Error::runtime(format!("write error: {}", text), ErrorCode::Io)
-    })?;
+        pos += n;
+    }
     let _ = f.flush();
+    let _ = f.close();
     Ok(Value::empty())
 }
 
@@ -2792,9 +2811,13 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     let shown = if f.starts_with('/') {
                         f.to_string()
                     } else {
-                        match std::env::current_dir() {
-                            Ok(cwd) => format!("{}/{}", cwd.to_string_lossy(), f),
-                            Err(_) => f.to_string(),
+                        {
+                            let cwd = interp.host.host_fs.pwd();
+                            if cwd.is_empty() {
+                                f.to_string()
+                            } else {
+                                format!("{}/{}", cwd, f)
+                            }
                         }
                     };
                     out.push_str(&format!(" file {}", crate::value::tcl_quote(&shown)));

@@ -608,25 +608,23 @@ pub fn cmd_source(_interp: &mut Interp, _args: &[Value]) -> Result<Value> {
 /// 原权限失败（fCmd-20.1：mode 0 的子目录使 delete 报 EACCES）。
 /// 尽力而为：宿主非本地文件系统时 metadata 失败即跳过。
 #[cfg(feature = "file")]
-fn force_make_tree_writable(path: &str) {
+fn force_make_tree_writable(host: &dyn crate::host::HostFs, path: &str) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(md) = std::fs::symlink_metadata(path) else {
+        let Ok(st) = host.stat_full(path, false) else {
             return;
         };
-        let ft = md.file_type();
-        if ft.is_symlink() || !ft.is_dir() {
+        if st.is_link || !st.is_dir {
             return;
         }
-        let mode = md.permissions().mode();
+        let mode = st.mode as u32;
         if mode & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700));
+            let _ = host.chmod(path, mode | 0o700);
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (host, path);
     }
 }
 
@@ -741,79 +739,21 @@ fn nul_efault(interp: &mut Interp, prefix: String) -> Error {
     posix_error(interp, prefix, &std::io::Error::from_raw_os_error(14))
 }
 
-#[allow(dead_code)]
-fn file_type_name(path: &str) -> &'static str {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        if let Ok(md) = std::fs::symlink_metadata(path) {
-            let ft = md.file_type();
-            if ft.is_symlink() {
-                return "link";
-            }
-            if ft.is_dir() {
-                return "directory";
-            }
-            if ft.is_char_device() {
-                return "characterSpecial";
-            }
-            if ft.is_block_device() {
-                return "blockSpecial";
-            }
-            if ft.is_fifo() {
-                return "fifo";
-            }
-            if ft.is_socket() {
-                return "socket";
-            }
-        }
-        return "file";
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        "file"
-    }
-}
-
 /// FIFO 复制（tclUnixFCmd.c TclpCopyFile S_IFIFO：mkfifo 重建特殊文件，
 /// 不打开读——直接 open/read 会永久阻塞，是 unixFCmd.test 挂死根因）。
 #[cfg(all(feature = "file", unix))]
-fn copy_fifo(src_mode: u32, dst: &str) -> std::io::Result<()> {
-    extern "C" {
-        fn mkfifo(path: *const std::os::raw::c_char, mode: u32) -> std::os::raw::c_int;
-    }
-    let c = std::ffi::CString::new(dst.as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?;
-    let _ = std::fs::remove_file(dst);
-    let rc = unsafe { mkfifo(c.as_ptr(), src_mode & 0o7777) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+fn copy_fifo(host: &dyn crate::host::HostFs, src_mode: u32, dst: &str) -> std::io::Result<()> {
+    host.make_fifo(dst, src_mode & 0o7777)
 }
 
 /// 复制一个符号链接（保留链接文本；目标可悬空）。
 #[cfg(feature = "file")]
-fn copy_one_symlink(target: &str, dst: &str) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, dst)?;
-        Ok(())
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(target, dst)?;
-        Ok(())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (target, dst);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "symbolic links are not supported",
-        ))
-    }
+fn copy_one_symlink(
+    host: &dyn crate::host::HostFs,
+    target: &str,
+    dst: &str,
+) -> std::io::Result<()> {
+    host.symlink(target, dst)
 }
 
 #[cfg(feature = "file")]
@@ -839,7 +779,7 @@ fn copy_dir_recursive(
         let s = format!("{}/{}", src.trim_end_matches('/'), name);
         let d = format!("{}/{}", dst.trim_end_matches('/'), name);
         if let Ok(link_target) = interp.host.host_fs.read_link(&s) {
-            copy_one_symlink(&link_target, &d).map_err(|e| (d, e))?;
+            copy_one_symlink(interp.host.host_fs.as_ref(), &link_target, &d).map_err(|e| (d, e))?;
         } else if interp
             .host
             .host_fs
@@ -855,7 +795,7 @@ fn copy_dir_recursive(
                     .stat_full(&s, false)
                     .map(|st| st.mode as u32)
                     .unwrap_or(0o644);
-                copy_fifo(mode, &d).map_err(|e| (d, e))?;
+                copy_fifo(interp.host.host_fs.as_ref(), mode, &d).map_err(|e| (d, e))?;
             }
         } else if interp.host.host_fs.is_dir(&s) {
             copy_dir_recursive(interp, &s, &d)?;
@@ -1484,7 +1424,10 @@ fn zipfs_copy_into(
                 ));
             }
             if st.is_dir {
-                std::fs::create_dir_all(dst)
+                interp
+                    .host
+                    .host_fs
+                    .mkdir(dst, true)
                     .map_err(|e| posix_error(interp, format!("error copying \"{}\"", src), &e))?;
                 let prefix = if szp == "//zipfs:/" {
                     szp.to_string()
@@ -1495,10 +1438,10 @@ fn zipfs_copy_into(
                     let rel = name.strip_prefix(&prefix).unwrap_or(&name);
                     let target = format!("{}/{}", dst.trim_end_matches('/'), rel);
                     if is_dir {
-                        let _ = std::fs::create_dir_all(&target);
+                        let _ = interp.host.host_fs.mkdir(&target, true);
                     } else {
                         if let Some(parent) = std::path::Path::new(&target).parent() {
-                            let _ = std::fs::create_dir_all(parent);
+                            let _ = interp.host.host_fs.mkdir(&parent.to_string_lossy(), true);
                         }
                         let bytes = interp.zipfs.read_file(&name).map_err(|e| {
                             Error::runtime(
@@ -1506,13 +1449,17 @@ fn zipfs_copy_into(
                                 crate::error::ErrorCode::Io,
                             )
                         })?;
-                        std::fs::write(&target, bytes).map_err(|e| {
-                            posix_error(
-                                interp,
-                                format!("error copying \"{}\" to \"{}\"", src, dst),
-                                &e,
-                            )
-                        })?;
+                        interp
+                            .host
+                            .host_fs
+                            .write_file_bytes(&target, &bytes)
+                            .map_err(|e| {
+                                posix_error(
+                                    interp,
+                                    format!("error copying \"{}\" to \"{}\"", src, dst),
+                                    &e,
+                                )
+                            })?;
                     }
                 }
                 return Ok(());
@@ -1521,13 +1468,17 @@ fn zipfs_copy_into(
                 .zipfs
                 .read_file(szp)
                 .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))?;
-            std::fs::write(dst, bytes).map_err(|e| {
-                posix_error(
-                    interp,
-                    format!("error copying \"{}\" to \"{}\"", src, dst),
-                    &e,
-                )
-            })?;
+            interp
+                .host
+                .host_fs
+                .write_file_bytes(dst, &bytes)
+                .map_err(|e| {
+                    posix_error(
+                        interp,
+                        format!("error copying \"{}\" to \"{}\"", src, dst),
+                        &e,
+                    )
+                })?;
             Ok(())
         }
         (Some(_), Some(_)) => Err(zipfs_unsupported_op(
@@ -2521,7 +2472,7 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     ));
                 }
                 if force && !is_link && interp.host.host_fs.is_dir(p_host) {
-                    force_make_tree_writable(p);
+                    force_make_tree_writable(interp.host.host_fs.as_ref(), p);
                 }
                 interp
                     .host
@@ -2775,14 +2726,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     if force && interp.host.host_fs.exists(&dst) {
                         let _ = interp.host.host_fs.delete(&dst);
                     }
-                    copy_one_symlink(&link_target, &dst)
+                    copy_one_symlink(interp.host.host_fs.as_ref(), &link_target, &dst)
                         .map_err(|e| copy_rename_error(interp, "copying", src, &dst, &dst, &e))?;
                     continue;
                 }
                 // FIFO 等特殊文件按类型重建（TclpCopyFile），绝不 open 读。
                 #[cfg(unix)]
                 if src_stat.mode & 0o170000 == 0o010000 {
-                    copy_fifo(src_stat.mode as u32, &dst)
+                    copy_fifo(interp.host.host_fs.as_ref(), src_stat.mode as u32, &dst)
                         .map_err(|e| copy_rename_error(interp, "copying", src, &dst, &dst, &e))?;
                     continue;
                 }
@@ -2895,10 +2846,10 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 let qname = args[2].as_str();
                 #[cfg(unix)]
                 {
-                    let got = std::fs::read_link(qname).map_err(|e| {
+                    let got = interp.host.host_fs.read_link(qname).map_err(|e| {
                         posix_error(interp, format!("could not read link \"{}\"", qname), &e)
                     })?;
-                    return Ok(Value::from_str(&got.to_string_lossy()));
+                    return Ok(Value::from_str(&got));
                 }
                 #[cfg(windows)]
                 {
@@ -2951,7 +2902,14 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ));
             }
-            if interp.host.host_fs.exists(new_name) || std::path::Path::new(new_name).is_symlink() {
+            if interp.host.host_fs.exists(new_name)
+                || interp
+                    .host
+                    .host_fs
+                    .stat_full(new_name, false)
+                    .map(|st| st.is_link)
+                    .unwrap_or(false)
+            {
                 return Err(Error::runtime(
                     format!(
                         "could not create new link \"{}\": that path already exists",
@@ -2961,27 +2919,13 @@ pub fn cmd_file(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 ));
             }
             let try_sym = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
-                #[cfg(not(any(unix, windows)))]
-                let _ = (i, nn, t);
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(t, nn).map_err(|e| {
+                i.host.host_fs.symlink(t, nn).map_err(|e| {
                     posix_error(i, format!("could not create new link \"{}\"", nn), &e)
                 })?;
-                #[cfg(windows)]
-                {
-                    if std::path::Path::new(t).is_dir() {
-                        std::os::windows::fs::symlink_dir(t, nn)
-                    } else {
-                        std::os::windows::fs::symlink_file(t, nn)
-                    }
-                    .map_err(|e| {
-                        posix_error(i, format!("could not create new link \"{}\"", nn), &e)
-                    })?;
-                }
                 Ok(())
             };
             let try_hard = |i: &mut Interp, nn: &str, t: &str| -> std::result::Result<(), Error> {
-                std::fs::hard_link(t, nn).map_err(|e| {
+                i.host.host_fs.hard_link(t, nn).map_err(|e| {
                     posix_error(i, format!("could not create new link \"{}\"", nn), &e)
                 })
             };
@@ -3081,7 +3025,7 @@ fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 引擎层模板构建（tclUnixFCmd.c:2506-2538）
     let mut templ = match base_dir {
         Some(d) => d,
-        None => default_temp_dir(),
+        None => interp.host.host_fs.temp_dir(),
     };
     if !templ.ends_with('/') {
         templ.push('/');
@@ -3093,24 +3037,7 @@ fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut last_err: Option<std::io::Error> = None;
     for _ in 0..1000 {
         let candidate = format!("{}{}", &templ[..templ.len() - 6], random_suffix());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut b = std::fs::DirBuilder::new();
-            b.mode(0o700);
-            match b.create(&candidate) {
-                Ok(()) => return Ok(Value::from_str(&candidate)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    last_err = Some(e);
-                }
-                Err(e) => {
-                    last_err = Some(e);
-                    break;
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        match std::fs::create_dir(&candidate) {
+        match interp.host.host_fs.mkdir_mode(&candidate, 0o700) {
             Ok(()) => return Ok(Value::from_str(&candidate)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 last_err = Some(e);
@@ -3129,34 +3056,6 @@ fn file_tempdir(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     ))
 }
 
-/// tclUnixFCmd.c DefaultTempDir（:2445-2471）：TMPDIR（非空、存在、
-/// 目录、可写）→ P_tmpdir（glibc = /tmp）→ TCL_TEMPORARY_FILE_DIRECTORY
-/// （/tmp）。access(W_OK) 以 mode 写位近似（ACL/属主语义的边缘偏离
-/// 见注释——mkdtemp 的真实失败路径最终兜底报 posix 文本）。
-#[cfg(feature = "std")]
-fn default_temp_dir() -> String {
-    #[cfg(unix)]
-    fn stat_dir_writable(path: &str) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|md| md.is_dir() && md.permissions().mode() & 0o222 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    fn stat_dir_writable(path: &str) -> bool {
-        std::fs::metadata(path)
-            .map(|md| md.is_dir())
-            .unwrap_or(false)
-    }
-    if let Some(d) = std::env::var_os("TMPDIR") {
-        let d = d.to_string_lossy().into_owned();
-        if !d.is_empty() && stat_dir_writable(&d) {
-            return d;
-        }
-    }
-    "/tmp".to_string()
-}
-
 #[cfg(feature = "file")]
 fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() > 4 {
@@ -3168,26 +3067,31 @@ fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         ));
     }
     let mut path = std::path::PathBuf::new();
+    let mut opened: Option<Box<dyn crate::host::VfsFile>> = None;
     let template = args.get(3).map(|v| v.as_str());
+    let temp_base = interp.host.host_fs.temp_dir();
     let make_name = || match template {
-        None => std::env::temp_dir().join(format!("tcl_{}", random_suffix())),
-        Some(t) => tempfile_name(t),
+        None => std::path::PathBuf::from(&temp_base).join(format!("tcl_{}", random_suffix())),
+        Some(t) => tempfile_name(&temp_base, t),
     };
-    let mut created = None;
+    let spec = crate::host::VfsOpenSpec {
+        read: true,
+        write: true,
+        create: true,
+        exclusive: true,
+        ..Default::default()
+    };
     // The name only has to vary: whether the file is this one is the
     // file system's answer to an exclusive create.
     for _ in 0..1000 {
         let candidate = make_name();
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true).write(true).create_new(true);
-        #[cfg(unix)]
+        match interp
+            .host
+            .host_fs
+            .open(&candidate.to_string_lossy(), "r+", &spec, 0o600)
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            open.mode(0o600);
-        }
-        match open.open(&candidate) {
             Ok(f) => {
-                created = Some(f);
+                opened = Some(f);
                 path = candidate;
                 break;
             }
@@ -3201,12 +3105,19 @@ fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
     }
-    let _ = created;
+    let file = opened.ok_or_else(|| {
+        posix_error(
+            interp,
+            "can't create temporary file".to_string(),
+            &std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        )
+    })?;
     // Opened through the channel table, like any `open`: one place for
     // the naming and the default configuration.
+    let chan = crate::channel::file_channel_from_vfs(file, true, true, false);
     let id = interp
         .channels
-        .open_file(&path.to_string_lossy(), "r+")
+        .install_opened(chan, false)
         .map_err(|e| posix_error(interp, "can't create temporary file".to_string(), &e))?;
     if let Some(var) = args.get(2) {
         let var = var.as_str();
@@ -3224,11 +3135,11 @@ fn file_tempfile(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// are not substituted (`pre` → `/tmp/pre_jojzKs`, `a.bXc.d` →
 /// `a.bXc_qdxLoE.d`).
 #[cfg(feature = "file")]
-fn tempfile_name(template: &str) -> std::path::PathBuf {
+fn tempfile_name(temp_base: &str, template: &str) -> std::path::PathBuf {
     use std::path::Path;
     let full = Path::new(template);
     let full = if full.components().count() == 1 {
-        std::env::temp_dir().join(full)
+        Path::new(temp_base).join(full)
     } else {
         full.to_path_buf()
     };
@@ -3369,7 +3280,6 @@ mod pw {
         pub fn getpwuid(uid: u32) -> *mut Passwd;
         pub fn getgrnam(name: *const c_char) -> *mut Group;
         pub fn getgrgid(gid: u32) -> *mut Group;
-        pub fn chown(path: *const c_char, owner: u32, group: u32) -> i32;
     }
 
     /// NUL 结尾的 Rust 串 → C 串的临时视图（查询函数不保存指针）。
@@ -3626,13 +3536,7 @@ fn chown_one(
 ) -> Result<()> {
     #[cfg(unix)]
     {
-        let c = pw::cstr(path);
-        // (uid_t)-1 = 不变。
-        let u = uid.unwrap_or(u32::MAX);
-        let g = gid.unwrap_or(u32::MAX);
-        let rc = unsafe { pw::chown(c.as_ptr(), u, g) };
-        if rc != 0 {
-            let e = std::io::Error::last_os_error();
+        if let Err(e) = interp.host.host_fs.chown(path, uid, gid) {
             return Err(posix_error(
                 interp,
                 format!("could not set {} for file \"{}\"", what, path),
@@ -3725,9 +3629,7 @@ fn set_permissions_attr(interp: &mut Interp, path: &str, value: &str) -> Result<
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let set = std::fs::set_permissions(path, std::fs::Permissions::from_mode(new_mode));
-        if let Err(e) = set {
+        if let Err(e) = interp.host.host_fs.chmod(path, new_mode) {
             return Err(posix_error(
                 interp,
                 format!("could not set permissions for file \"{}\"", path),

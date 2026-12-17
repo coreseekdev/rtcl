@@ -111,7 +111,7 @@ pub(crate) struct HostServices {
     /// 走宿主）。默认 NativeFs（std::fs，行为与路由前逐字一致）；
     /// wasm 宿主经 set_host_fs 注入 JS 实现。
     #[cfg(feature = "std")]
-    pub(crate) host_fs: Box<dyn crate::host::HostFs>,
+    pub(crate) host_fs: Rc<dyn crate::host::HostFs>,
     /// 宿主控制台服务：无 `io` 特性构建里 `puts` 的 stdout/stderr 落点
     /// （原生 stdio，或 wasm 宿主注入的 JS 实现）。
     /// `Rc`: a child interpreter shares its parent's (a child with the
@@ -124,10 +124,12 @@ pub(crate) struct HostServices {
     /// observable and isolatable. Default NativeConsole keeps the interpreter's
     /// historical channel-stack behavior (judge parity).
     pub(crate) console_override: bool,
+    /// 网络服务实例（HostNet，与 HostFs 同生命周期；子解释器共享）。
+    pub(crate) net: Rc<dyn crate::host::HostNet>,
     /// 宿主 HTTP 服务：`http::*` 词表层的 native 落点（缺省
     /// [`crate::host::NullHttp`]——请求即报"网络服务不可用"；rtcl-cli 的
     /// `net` feature 注入 reqwest 实现；wasm 走 JS 桥，不经此处）。
-    pub(crate) http: Box<dyn crate::host::HostHttp>,
+    pub(crate) http: Rc<dyn crate::host::HostHttp>,
     /// 进程执行服务（wasm 外部命令）：`None` → 该宿主不提供 exec。
     pub(crate) exec: Option<Box<dyn crate::host::HostExec>>,
     /// 宿主文件 fd 源（[`crate::host::HostFdFs`]）：exec 重定向把路径
@@ -154,7 +156,7 @@ impl Default for HostServices {
     fn default() -> Self {
         Self {
             #[cfg(feature = "std")]
-            host_fs: Box::new(crate::host::NativeFs),
+            host_fs: Rc::new(crate::host::NativeFs::new()),
             console: {
                 #[cfg(feature = "std")]
                 let c: Rc<dyn crate::host::HostConsole> = Rc::new(crate::host::NativeConsole);
@@ -163,7 +165,8 @@ impl Default for HostServices {
                 c
             },
             console_override: false,
-            http: Box::new(crate::host::NullHttp),
+            net: Rc::new(crate::host::NullNet),
+            http: Rc::new(crate::host::NullHttp),
             exec: None,
             fd_fs: None,
             jobs: None,

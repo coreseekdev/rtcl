@@ -111,6 +111,7 @@ fn check_url(url: &str) -> Result<(), String> {
 
 /// 装载 native HTTP 宿主：注入 `NativeHttp` + 注册桥命令 + 加载 `http.tcl` 词表。
 pub fn install(interp: &mut Interp) {
+    interp.set_host_net(Box::new(rtcl_core::host::NativeNet));
     interp.set_http(Box::new(NativeHttp));
     interp.register_command("__rtcl_http", bridge);
     interp.register_command("__rtcl_http_cancel", bridge_cancel);

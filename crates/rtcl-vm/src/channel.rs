@@ -2618,6 +2618,21 @@ pub(crate) struct PosixAccess {
     binary: bool,
 }
 
+impl PosixAccess {
+    pub(crate) fn to_vfs_spec(&self) -> crate::host::VfsOpenSpec {
+        crate::host::VfsOpenSpec {
+            read: self.read,
+            write: self.write,
+            append: self.append,
+            seek_to_end: self.seek_to_end,
+            create: self.create,
+            truncate: self.truncate,
+            exclusive: self.exclusive,
+            binary: self.binary,
+        }
+    }
+}
+
 /// 访问串解析错误（tclIOUtil.c TclGetOpenMode 的错误面，逐形）：
 /// * Illegal —— 字母简写形坏串：`illegal access mode "X"`；
 /// * SplitList —— 模式**列表**本身坏（Tcl_SplitList 失败）：消息 =
@@ -5917,10 +5932,53 @@ impl Channel for OsStderr {
 //  FileChannel
 // ═══════════════════════════════════════════════════════════════════════
 
+/// Read/Write/Seek adapter over the VFS raw file handle so FileChannel's
+/// buffering/line logic stays byte-for-byte identical for any HostFs backend.
+struct VfsIo {
+    file: Box<dyn crate::host::VfsFile>,
+}
+
+impl VfsIo {
+    fn size(&self) -> io::Result<u64> {
+        self.file.size()
+    }
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.file.truncate(len)
+    }
+    fn close(&mut self) -> io::Result<()> {
+        self.file.close()
+    }
+    #[cfg(unix)]
+    fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.file.raw_fd()
+    }
+}
+
+impl Read for VfsIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Write for VfsIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for VfsIo {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
 enum FileMode {
-    Read(BufReader<std::fs::File>),
-    Write(std::fs::File),
-    ReadWrite(BufReader<std::fs::File>),
+    Read(BufReader<VfsIo>),
+    Write(VfsIo),
+    ReadWrite(BufReader<VfsIo>),
 }
 
 struct FileChannel {
@@ -5960,57 +6018,36 @@ impl FileChannel {
             FileMode::Read(_) => Ok(()),
         }
     }
-    /// append 面的文件长（tell/rw_pos 初始化——所有权移入前取）。
-    #[allow(dead_code)]
+    /// append 面的文件长（tell/rw_pos 初始化）。
     fn append_file_len(&self) -> u64 {
         match &self.mode {
-            FileMode::Write(f) => f.metadata().map(|m| m.len()).unwrap_or(0),
-            FileMode::ReadWrite(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
-            FileMode::Read(r) => r.get_ref().metadata().map(|m| m.len()).unwrap_or(0),
+            FileMode::Write(f) => f.size().unwrap_or(0),
+            FileMode::ReadWrite(r) => r.get_ref().size().unwrap_or(0),
+            FileMode::Read(r) => r.get_ref().size().unwrap_or(0),
         }
     }
 
-    fn clear_cloexec(f: &std::fs::File) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // Tcl user-opened channels are inheritable by child processes
-            // (e.g. when a channel takes over a std slot after close stdout
-            // and a later `exec cmd &` inherits fd 1).  Rust opens files
-            // with O_CLOEXEC, so clear it here.
-            unsafe {
-                libc::fcntl(f.as_raw_fd(), libc::F_SETFD, 0);
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = f;
-        }
-    }
-    fn new_read(f: std::fs::File) -> Self {
-        Self::clear_cloexec(&f);
+    fn new_read(f: Box<dyn crate::host::VfsFile>) -> Self {
         FileChannel {
-            mode: FileMode::Read(BufReader::new(f)),
+            mode: FileMode::Read(BufReader::new(VfsIo { file: f })),
             at_eof: false,
             rw_pos: None,
             out_buf: Vec::new(),
             append_opened: false,
         }
     }
-    fn new_write(f: std::fs::File) -> Self {
-        Self::clear_cloexec(&f);
+    fn new_write(f: Box<dyn crate::host::VfsFile>) -> Self {
         FileChannel {
-            mode: FileMode::Write(f),
+            mode: FileMode::Write(VfsIo { file: f }),
             at_eof: false,
             rw_pos: None,
             out_buf: Vec::new(),
             append_opened: false,
         }
     }
-    fn new_readwrite(f: std::fs::File) -> Self {
-        Self::clear_cloexec(&f);
+    fn new_readwrite(f: Box<dyn crate::host::VfsFile>) -> Self {
         FileChannel {
-            mode: FileMode::ReadWrite(BufReader::new(f)),
+            mode: FileMode::ReadWrite(BufReader::new(VfsIo { file: f })),
             at_eof: false,
             rw_pos: Some(0),
             out_buf: Vec::new(),
@@ -6019,10 +6056,9 @@ impl FileChannel {
     }
     /// 'a+'/'ab+' 初定位形：逻辑位 = open 时的 seek-to-EOF 位
     ///（ioCmd-13.11——a+ 不落 O_APPEND，读/写共享逻辑位从 EOF 起）。
-    fn new_readwrite_at(f: std::fs::File, pos: u64) -> Self {
-        Self::clear_cloexec(&f);
+    fn new_readwrite_at(f: Box<dyn crate::host::VfsFile>, pos: u64) -> Self {
         FileChannel {
-            mode: FileMode::ReadWrite(BufReader::new(f)),
+            mode: FileMode::ReadWrite(BufReader::new(VfsIo { file: f })),
             at_eof: false,
             rw_pos: Some(pos),
             out_buf: Vec::new(),
@@ -6155,12 +6191,7 @@ impl Channel for FileChannel {
             if let Some(pos) = self.rw_pos {
                 return Ok(pos);
             }
-            let f = match &self.mode {
-                FileMode::Write(f) => f,
-                FileMode::ReadWrite(r) => r.get_ref(),
-                FileMode::Read(r) => r.get_ref(),
-            };
-            return f.metadata().map(|m| m.len());
+            return Ok(self.append_file_len());
         }
         // ReadWrite 的逻辑位由 rw_pos 记账（BufReader 预读使 fd 位超前，
         // seek(Current 0) 探到的是 fd 位而非 tclsh 语义的通道位）。
@@ -6249,25 +6280,31 @@ impl Channel for FileChannel {
         // X13/chan-16.13：close 前排空 pending output（oracle 全缓冲
         // 语义——未 flush 的内容必须落盘）。
         let _ = self.drain_out_buffer();
-        Ok(())
+        match &mut self.mode {
+            FileMode::Read(r) => r.get_mut().close(),
+            FileMode::Write(f) => f.close(),
+            FileMode::ReadWrite(r) => r.get_mut().close(),
+        }
     }
     #[cfg(unix)]
     fn dup_for_child(&mut self, _write: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         // A duplicate shares the file's position: what the child writes
         // lands where this channel would write it.
-        let file = match &self.mode {
-            FileMode::Read(reader) => reader.get_ref(),
-            FileMode::Write(file) => file,
-            FileMode::ReadWrite(reader) => reader.get_ref(),
+        let fd = match &self.mode {
+            FileMode::Read(reader) => reader.get_ref().raw_fd(),
+            FileMode::Write(file) => file.raw_fd(),
+            FileMode::ReadWrite(reader) => reader.get_ref().raw_fd(),
         };
         #[cfg(unix)]
         {
-            use std::os::unix::io::AsRawFd;
-            dup_raw(file.as_raw_fd()).map(Some)
+            match fd {
+                Some(fd) => dup_raw(fd).map(Some),
+                None => Ok(None),
+            }
         }
         #[cfg(not(unix))]
         {
-            let _ = file;
+            let _ = fd;
             Ok(None)
         }
     }
@@ -6279,8 +6316,8 @@ impl Channel for FileChannel {
     }
     fn set_length(&mut self, len: u64) -> io::Result<()> {
         match &mut self.mode {
-            FileMode::Write(f) => f.set_len(len),
-            FileMode::ReadWrite(r) => r.get_mut().set_len(len),
+            FileMode::Write(f) => f.truncate(len),
+            FileMode::ReadWrite(r) => r.get_mut().truncate(len),
             FileMode::Read(_) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "channel wasn't opened for writing",
@@ -6292,21 +6329,19 @@ impl Channel for FileChannel {
     }
     #[cfg(all(feature = "net", unix))]
     fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
-        use std::os::unix::io::AsRawFd;
         let fd = match &self.mode {
-            FileMode::Read(r) => r.get_ref().as_raw_fd(),
-            FileMode::Write(f) => f.as_raw_fd(),
-            FileMode::ReadWrite(r) => r.get_ref().as_raw_fd(),
+            FileMode::Read(r) => r.get_ref().raw_fd(),
+            FileMode::Write(f) => f.raw_fd(),
+            FileMode::ReadWrite(r) => r.get_ref().raw_fd(),
         };
-        vec![fd]
+        fd.into_iter().collect()
     }
     #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, want_write: bool) -> Option<Readiness> {
-        use std::os::unix::io::AsRawFd;
         let (fd, has_buf) = match &self.mode {
-            FileMode::Read(r) => (r.get_ref().as_raw_fd(), !r.buffer().is_empty()),
-            FileMode::Write(f) => (f.as_raw_fd(), false),
-            FileMode::ReadWrite(r) => (r.get_ref().as_raw_fd(), !r.buffer().is_empty()),
+            FileMode::Read(r) => (r.get_ref().raw_fd()?, !r.buffer().is_empty()),
+            FileMode::Write(f) => (f.raw_fd()?, false),
+            FileMode::ReadWrite(r) => (r.get_ref().raw_fd()?, !r.buffer().is_empty()),
         };
         let mut events: libc::c_short = 0;
         if want_read && !has_buf {
@@ -7574,61 +7609,56 @@ mod tests {
 
 /// std::fs file-channel constructor — the NativeFs data plane (extracted
 /// from the former inline `open_file` body; behavior identical).
+/// 经解释器注入的 HostFs/VFS 打开文件通道：Tcl access 串解析留在通道层，
+/// 宿主 VFS 只收结构化 flags 并返回裸 `VfsFile`；通道缓冲/编码/翻译由
+/// [`FileChannel`] 包装。
+pub(crate) fn open_file_channel_vfs(
+    host: &dyn crate::host::HostFs,
+    path: &str,
+    mode: &str,
+    permissions: u32,
+) -> io::Result<(Box<dyn Channel>, bool)> {
+    let acc = parse_open_access(mode)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, OpenAccessError(e)))?;
+    let spec = acc.to_vfs_spec();
+    let file = host.open(path, mode, &spec, permissions)?;
+    let channel = file_channel_from_vfs(file, acc.read, acc.write, acc.seek_to_end);
+    Ok((channel, acc.binary))
+}
+
+/// Wrap a raw VFS handle in the interpreter's Tcl file channel stack
+/// (buffering, encoding, EOL translation, seek/tell semantics).
+pub(crate) fn file_channel_from_vfs(
+    file: Box<dyn crate::host::VfsFile>,
+    read: bool,
+    write: bool,
+    seek_to_end: bool,
+) -> Box<dyn Channel> {
+    match (read, write) {
+        (true, true) => {
+            if seek_to_end {
+                let mut file = file;
+                let end = file.seek(io::SeekFrom::End(0)).unwrap_or(0);
+                Box::new(FileChannel::new_readwrite_at(file, end))
+            } else {
+                Box::new(FileChannel::new_readwrite(file))
+            }
+        }
+        (true, false) => Box::new(FileChannel::new_read(file)),
+        (false, true) => Box::new(FileChannel::new_write(file)),
+        _ => Box::new(FileChannel::new_readwrite(file)),
+    }
+}
+
+/// Backwards-compatible constructor over the default native VFS.
+#[allow(dead_code)]
 pub(crate) fn open_file_channel(
     path: &str,
     mode: &str,
     permissions: u32,
 ) -> io::Result<(Box<dyn Channel>, bool)> {
-    #[cfg(not(unix))]
-    let _ = permissions;
-    // 访问串解析（tclIOUtil.c TclGetOpenMode 单源：字母简写形 + POSIX
-    // 旗标列表形——错误面逐形，见 [`AccessError`]）。
-    #[cfg(not(unix))]
-    let _ = permissions;
-    let acc = parse_open_access(mode)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, OpenAccessError(e)))?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(acc.read).write(acc.write);
-    if acc.append {
-        opts.append(true);
-    }
-    if acc.create {
-        opts.create(true);
-        // O_CREAT 的 mode 位（3 参 open 的 permissions；umask 语义随
-        // OS open(2)——与 tcl 传 prot 同面）。
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, permissions);
-    }
-    if acc.truncate {
-        opts.truncate(true);
-    }
-    if acc.exclusive && acc.create {
-        opts.create_new(true);
-    }
-    let mut f = opts.open(path)?;
-    // tcl modeFlags |= 1（'a' 字母形与 APPEND）：open 后定位 EOF。
-    // ioCmd-13.11（ab+ 不落 O_APPEND——Bug 1773127）：r+ 形的**逻辑位**
-    // 必须随初定位走（rw_pos = EOF——否则首写回卷 fd 到 0 覆盖旧内容）。
-    let seek_to_end = acc.seek_to_end;
-    if seek_to_end {
-        let _ = f.seek(io::SeekFrom::End(0));
-    }
-    // 方向位随访问面（FileMode 驱动 is_readable/is_writable——oracle
-    // `RDONLY 后 puts 报 wasn't opened for writing` 钉形）。
-    let file: Box<dyn Channel> = match (acc.read, acc.write) {
-        (true, true) => {
-            if seek_to_end {
-                let end = f.stream_position().unwrap_or(0);
-                Box::new(FileChannel::new_readwrite_at(f, end))
-            } else {
-                Box::new(FileChannel::new_readwrite(f))
-            }
-        }
-        (true, false) => Box::new(FileChannel::new_read(f)),
-        (false, true) => Box::new(FileChannel::new_write(f)),
-        _ => Box::new(FileChannel::new_readwrite(f)),
-    };
-    Ok((file, acc.binary))
+    let host = crate::host::NativeFs::new();
+    open_file_channel_vfs(&host, path, mode, permissions)
 }
 
 /// 访问串解析错误包装（io::Error 承载 + kind 识别——cmd_open 的错误

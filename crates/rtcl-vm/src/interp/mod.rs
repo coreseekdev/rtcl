@@ -1349,10 +1349,23 @@ impl Interp {
         Self::new_with_oo_counter(Rc::new(Cell::new(0)))
     }
 
+    /// Create an interpreter whose VFS instance is attached **before**
+    /// startup/boot scripts run (both native and wasm hosts use this).
+    pub fn new_with_host_fs(fs: Box<dyn crate::host::HostFs>) -> Self {
+        Self::new_with_oo_counter_and_host(Rc::new(Cell::new(0)), Some(fs))
+    }
+
     /// Create a new interpreter sharing `oo_counter` with its parent tree
     /// (tclOO.c `tsdPtr->nsCount`: child interpreters advance the same
     /// `::oo::ObjN` / `creationid` sequence).
     pub(crate) fn new_with_oo_counter(oo_counter: Rc<Cell<usize>>) -> Self {
+        Self::new_with_oo_counter_and_host(oo_counter, None)
+    }
+
+    fn new_with_oo_counter_and_host(
+        oo_counter: Rc<Cell<usize>>,
+        host_fs: Option<Box<dyn crate::host::HostFs>>,
+    ) -> Self {
         let mut syms = perf_guard::StringArena::new();
         let root_ns_init = syms.intern("::");
         let _current_ns_init = root_ns_init;
@@ -1477,6 +1490,12 @@ impl Interp {
             raw_strings: false,
             stdlib_load_error: None,
         };
+        #[cfg(feature = "std")]
+        if let Some(fs) = host_fs {
+            interp.host.host_fs = Rc::from(fs);
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = host_fs;
         commands::oo::init(&mut interp);
         // 内建 provide（oracle 9.1.0 启动面，`package names` 6 项——
         // specs/package.allium PackageRequireTcl* 族 + TODO T10-5）。
@@ -1804,7 +1823,23 @@ impl Interp {
     /// 注入宿主 HTTP 实现（native `net` feature 由 rtcl-cli 注入 reqwest
     /// 实现；wasm 宿主不经此路径——走 JS `__rtcl_http` 桥 + 事件回灌）。
     pub fn set_http(&mut self, http: Box<dyn crate::host::HostHttp>) {
-        self.host.http = http;
+        self.host.http = Rc::from(http);
+    }
+
+    /// Inject the network service instance at startup (or replace it).
+    pub fn set_host_net(&mut self, net: Box<dyn crate::host::HostNet>) {
+        self.host.net = Rc::from(net);
+    }
+
+    /// Inject the network service instance before boot (embedded hosts).
+    pub fn new_with_host_fs_and_net(
+        fs: Box<dyn crate::host::HostFs>,
+        net: Box<dyn crate::host::HostNet>,
+    ) -> Self {
+        let interp = Self::new_with_host_fs(fs);
+        let mut interp = interp;
+        interp.host.net = Rc::from(net);
+        interp
     }
 
     /// 注入进程执行服务（宿主实现 `HostExec::spawn`；不注入 = exec 不可用）。
@@ -1864,9 +1899,12 @@ impl Interp {
         self.zip_cwd = parent.zip_cwd.clone();
         self.host.console = Rc::clone(&parent.host.console);
         self.host.console_override = parent.host.console_override;
+        self.host.http = Rc::clone(&parent.host.http);
+        self.host.net = Rc::clone(&parent.host.net);
         #[cfg(feature = "std")]
         {
             self.host.clock = Rc::clone(&parent.host.clock);
+            self.host.host_fs = Rc::clone(&parent.host.host_fs);
         }
         self.limits.steps = Rc::clone(&parent.limits.steps);
         self.limits.max_steps = parent.limits.max_steps;
@@ -2410,7 +2448,20 @@ impl Interp {
     /// 数据面接到 JS——内存 fs / OPFS worker）。默认 NativeFs。
     #[cfg(feature = "std")]
     pub fn set_host_fs(&mut self, fs: Box<dyn crate::host::HostFs>) {
+        self.host.host_fs = Rc::from(fs);
+    }
+
+    /// Share an already-constructed VFS instance (e.g. host embeds one VFS
+    /// across multiple interpreters/worlds).  Must be set before boot when
+    /// construction-time boot IO should see it (see [`Self::new_with_host_fs`]).
+    pub fn set_host_vfs(&mut self, fs: Rc<dyn crate::host::HostFs>) {
         self.host.host_fs = fs;
+    }
+
+    /// Access the VFS instance attached to this interpreter.
+    #[cfg(feature = "std")]
+    pub fn host_vfs(&self) -> Rc<dyn crate::host::HostFs> {
+        Rc::clone(&self.host.host_fs)
     }
 
     /// Hide a command from `info commands` (oracle `interp hide`

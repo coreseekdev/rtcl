@@ -48,8 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use rtcl_vm::channel::Channel;
-use rtcl_vm::host::HostFs;
+use rtcl_vm::host::{HostFs, VfsFile, VfsOpenSpec};
 
 thread_local! {
     // rustc-hash 本版 FxHashMap::default 非 const——lint 的 const 化建议
@@ -140,14 +139,13 @@ fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
 
 impl HostFs for JsFs {
     fn open(
-        &mut self,
+        &self,
         path: &str,
         mode: &str,
+        _spec: &VfsOpenSpec,
         _permissions: u32,
-    ) -> io::Result<(Box<dyn Channel>, bool)> {
+    ) -> io::Result<Box<dyn VfsFile>> {
         let obj = fs_obj(self.id)?;
-        let binary =
-            mode.to_ascii_lowercase().contains("binary") || mode.to_ascii_lowercase().contains('b');
         let handle = call_ret(
             &obj,
             "open",
@@ -164,7 +162,7 @@ impl HostFs for JsFs {
             m.borrow_mut()
                 .insert(fid, handle.dyn_into::<js_sys::Object>().unwrap())
         });
-        Ok((Box::new(JsChannel { fid }), binary))
+        Ok(Box::new(JsVfsFile { fid }))
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -259,7 +257,7 @@ impl HostFs for JsFs {
         false
     }
 
-    fn mkdir(&mut self, path: &str, all: bool) -> io::Result<()> {
+    fn mkdir(&self, path: &str, all: bool) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         call_unit(
             &obj,
@@ -267,11 +265,11 @@ impl HostFs for JsFs {
             &[&JsValue::from_str(path), &JsValue::from_bool(all)],
         )
     }
-    fn delete(&mut self, path: &str) -> io::Result<()> {
+    fn delete(&self, path: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         call_unit(&obj, "delete", &[&JsValue::from_str(path)])
     }
-    fn rename(&mut self, src: &str, dst: &str) -> io::Result<()> {
+    fn rename(&self, src: &str, dst: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         call_unit(
             &obj,
@@ -279,7 +277,7 @@ impl HostFs for JsFs {
             &[&JsValue::from_str(src), &JsValue::from_str(dst)],
         )
     }
-    fn copy(&mut self, src: &str, dst: &str) -> io::Result<()> {
+    fn copy(&self, src: &str, dst: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         call_unit(
             &obj,
@@ -310,11 +308,11 @@ impl HostFs for JsFs {
             .and_then(|v| v.as_string())
             .unwrap_or_else(|| "/".to_string())
     }
-    fn cd(&mut self, path: &str) -> io::Result<()> {
+    fn cd(&self, path: &str) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         call_unit(&obj, "cd", &[&JsValue::from_str(path)])
     }
-    fn read_file(&mut self, path: &str) -> io::Result<String> {
+    fn read_file(&self, path: &str) -> io::Result<String> {
         let obj = fs_obj(self.id)?;
         call_ret(&obj, "readfile", &[&JsValue::from_str(path)])?
             .as_string()
@@ -322,7 +320,7 @@ impl HostFs for JsFs {
                 io::Error::new(io::ErrorKind::Other, "fs.readfile did not return a string")
             })
     }
-    fn tempfile(&mut self, prefix: &str) -> io::Result<String> {
+    fn tempfile(&self, prefix: &str) -> io::Result<String> {
         let obj = fs_obj(self.id)?;
         call_ret(&obj, "tempfile", &[&JsValue::from_str(prefix)])?
             .as_string()
@@ -385,7 +383,7 @@ impl HostFs for JsFs {
         })
     }
 
-    fn set_times(&mut self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+    fn set_times(&self, path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
         let obj = fs_obj(self.id)?;
         let av = atime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
         let mv = mtime.map(|t| JsValue::from(t)).unwrap_or(JsValue::NULL);
@@ -409,13 +407,15 @@ fn file_obj(fid: u64) -> io::Result<js_sys::Object> {
     })
 }
 
-/// JS-backed channel: the handle object's methods ARE the data plane.
-pub struct JsChannel {
+/// JS-backed raw file handle (VfsFile).  Tcl buffering/encoding/EOL stay in
+/// the interpreter's FileChannel; this only forwards byte operations to the
+/// JS handle object's methods.
+pub struct JsVfsFile {
     fid: u64,
 }
 
-impl Channel for JsChannel {
-    fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl VfsFile for JsVfsFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let obj = file_obj(self.fid)?;
         let v = call_ret(&obj, "read", &[&JsValue::from(buf.len() as u32)])?;
         let Some(s) = v.as_string() else { return Ok(0) };
@@ -429,23 +429,7 @@ impl Channel for JsChannel {
         Ok(n)
     }
 
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        let obj = file_obj(self.fid)?;
-        let v = call_ret(&obj, "readline", &[])?;
-        if v.is_null() || v.is_undefined() {
-            return Ok(None);
-        }
-        Ok(v.as_string())
-    }
-
-    fn read_all(&mut self) -> io::Result<String> {
-        let obj = file_obj(self.fid)?;
-        call_ret(&obj, "readall", &[])?
-            .as_string()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "readall did not return a string"))
-    }
-
-    fn write_bytes(&mut self, data: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let obj = file_obj(self.fid)?;
         let s: String = data.iter().map(|&b| b as char).collect();
         call_unit(&obj, "write", &[&JsValue::from_str(&s)])?;
@@ -474,30 +458,41 @@ impl Channel for JsChannel {
         Ok(v.as_f64().unwrap_or(0.0) as u64)
     }
 
-    fn eof(&self) -> bool {
-        let Ok(obj) = file_obj(self.fid) else {
-            return true;
-        };
-        matches!(
-            call_ret(&obj, "eof", &[]),
-            Ok(v) if v.is_truthy()
-        )
+    fn truncate(&mut self, _len: u64) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "truncate is not supported by this filesystem",
+        ))
     }
 
-    fn close(self: Box<Self>) -> io::Result<()> {
+    fn size(&self) -> io::Result<u64> {
+        let obj = file_obj(self.fid)?;
+        let old = call_ret(&obj, "tell", &[])?.as_f64().unwrap_or(0.0);
+        let end = call_ret(
+            &obj,
+            "seek",
+            &[&JsValue::from(0.0), &JsValue::from_str("end")],
+        )?
+        .as_f64()
+        .unwrap_or(0.0);
+        let _ = call_ret(
+            &obj,
+            "seek",
+            &[&JsValue::from(old), &JsValue::from_str("set")],
+        );
+        Ok(end.max(0.0) as u64)
+    }
+
+    fn close(&mut self) -> io::Result<()> {
         let obj = file_obj(self.fid)?;
         call_unit(&obj, "close", &[])?;
         FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
         Ok(())
     }
+}
 
-    fn is_readable(&self) -> bool {
-        true
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-    fn channel_type(&self) -> &'static str {
-        "jsfs"
+impl Drop for JsVfsFile {
+    fn drop(&mut self) {
+        FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
     }
 }

@@ -405,12 +405,29 @@ mod rtcl_handle {
     /// std-track word layers (ui/http/log/rules) so a World can source them
     /// from its separately built stdlib wasm package.
     pub(crate) fn build_handle(load_layers: bool) -> Result<RtclHandle, JsValue> {
+        build_handle_with_fs(load_layers, None)
+    }
+
+    /// Startup VFS injection: when the host supplies its JS fs object, the
+    /// JsFs/HostVfs instance is attached *before* Interp construction/boot
+    /// (native hosts use Interp::new_with_host_fs the same way).
+    pub(crate) fn build_handle_with_fs(
+        load_layers: bool,
+        host_fs: Option<js_sys::Object>,
+    ) -> Result<RtclHandle, JsValue> {
         // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
         // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
         // 默认 on 的开关即此注册。
         js_string::ensure_backing();
+        let interp = match host_fs {
+            Some(obj) => {
+                let jsfs = fs_bridge::JsFs::register(obj);
+                Interp::new_with_host_fs(Box::new(jsfs))
+            }
+            None => Interp::new(),
+        };
         let mut handle = RtclHandle {
-            interp: Interp::new(),
+            interp,
             id: js_command::next_interp_id(),
             world_baseline: None,
         };
@@ -465,6 +482,23 @@ mod rtcl_handle {
 #[wasm_bindgen]
 pub fn rtcl_new_handle_bare() -> Result<RtclHandle, JsValue> {
     rtcl_handle::build_handle(false)
+}
+
+/// Construct a handle with the JS VFS instance attached before interpreter
+/// boot (startup-injected VFS instance; equivalent to native
+/// `Interp::new_with_host_fs`).  Pass the same fs object contract as
+/// `RtclHandle.set_fs`.
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen]
+pub fn rtcl_new_handle_with_fs(fs: js_sys::Object) -> Result<RtclHandle, JsValue> {
+    rtcl_handle::build_handle_with_fs(true, Some(fs))
+}
+
+/// Bare handle variant with a startup-injected JS VFS (world host / worker).
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen]
+pub fn rtcl_new_handle_bare_with_fs(fs: js_sys::Object) -> Result<RtclHandle, JsValue> {
+    rtcl_handle::build_handle_with_fs(false, Some(fs))
 }
 
 #[cfg(not(target_os = "wasi"))]

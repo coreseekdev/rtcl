@@ -15,7 +15,7 @@ stdlib, interpreter, or any JS bindings inside the module.
   Flags: `debug` (emits `name` + `rtcl.debug` sections). Errors are tag-1
   values (`EPARSE`/`EEMIT`/`EUSAGE`/`EINTERNAL`), never traps.
 - **Size budget**: built with `opt-level="z"`, LTO, panic=abort, strip,
-  `wasm-opt -Oz --all-features`; `build.sh` fails above **300,000 B**
+  `wasm-opt -Oz --all-features`; `build.sh` fails above **400,000 B**
   (override `RTCL_COMPILER_BUDGET_BYTES` only for experiments).
 
 ## Build
@@ -23,7 +23,7 @@ stdlib, interpreter, or any JS bindings inside the module.
 ```bash
 cd crates/rtcl-compiler-module
 ./build.sh
-# -> pkg/rtcl_compiler.wasm  (release, ~297 KB, zero imports)
+# -> pkg/rtcl_compiler.wasm  (release, ~300 KB, zero imports)
 # -> pkg/rtcl_compiler.zip   (optional rtcl-package v1 module package)
 # options: --no-opt, --no-pack, --out <wasm>, --zip <zip>
 ```

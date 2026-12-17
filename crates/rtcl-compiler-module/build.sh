@@ -47,7 +47,7 @@ GZ_SIZE=$(gzip -c9 "$OUT" | wc -c)
 # Strict artifact budget for the optional compiler module (raw release
 # before Binaryen is informational; the delivered -Oz wasm must stay under
 # the cap — see README.md/specs).
-BUDGET_BYTES=${RTCL_COMPILER_BUDGET_BYTES:-300000}
+BUDGET_BYTES=${RTCL_COMPILER_BUDGET_BYTES:-400000}
 echo "rtcl compiler module: raw=$RAW_SIZE opt=$OPT_SIZE gzip=$GZ_SIZE budget=$BUDGET_BYTES ($OUT)"
 if [[ $OPT == 1 && $OPT_SIZE -gt $BUDGET_BYTES ]]; then
     echo "error: compiler module exceeds size budget: $OPT_SIZE > $BUDGET_BYTES bytes" >&2

@@ -121,7 +121,7 @@ Ops：
   `codegen-units=1`、`panic="abort"`、`strip=true`。
 - 强制 Binaryen：`wasm-opt -Oz --all-features`（缺 wasm-opt 直接报错；
   不存在 `--fast` 跳过 Binaryen 的路径）。
-- **严格体积预算**：默认 `RTCL_COMPILER_BUDGET_BYTES=300000`，超限退出 1
+- **严格体积预算**：默认 `RTCL_COMPILER_BUDGET_BYTES=400000`，超限退出 1
   （仅实验可显式覆盖）。
 - 输出 `pkg/rtcl_compiler.wasm` 与 `pkg/rtcl_compiler.zip`；
   `crates/rtcl-wasm/build.sh --compiler` 只是把独立轨产物复制到
@@ -134,14 +134,13 @@ Ops：
 | 构建变体 | raw | wasm-opt -Oz | gzip |
 |---|---:|---:|---:|
 | 完整 `aot`（含 wasmparser 校验 + imports/exports manifest；对照） | 965,184 B | 817,499 B | — |
-| **独立编译器模块（`aot-core`，本次交付）** | 352,789 B | **297,298 B** | **127,848 B** |
+| **独立编译器模块（`aot-core`，本次交付）** | 356,576 B | **300,720 B** | **128,978 B** |
 
-- 与全量 `aot` 编译器对照：**−63.6%**（2.75× smaller）；`aot-core` 去掉
+- 与全量 `aot` 编译器对照：**−63.2%**（2.72× smaller）；`aot-core` 去掉
   wasmparser 的验证/字节解析后由 LTO + gc-sections + wasm-opt -Oz 做
-  依赖级 DCE；raw-only 模式另跳过内部 L1/L2/L3 verifier pass（native
-  `aot` 仍全跑；输出字节不变，金哈希 + wasmi/wasmtime 执行门禁覆盖），
-  再省 ~3.4KB。
-- 体积预算 300,000 B（实际 297,298 B，余量 ~0.9%）；`imports=0`；
+  依赖级 DCE。内部 L1/L2/L3 verifier pass 在 native 与 wasm 编译器模块
+  中均保留执行（不跳过编译期自检）。
+- 体积预算 400,000 B（实际 300,720 B，余量 ~25%；用户裁定放开自检相关体积）；`imports=0`；
   导出：`memory, alloc, res_len, res_ptr, rtcl_compiler_abi,
   rtcl_mod_exec, rtcl_module_abi`。
 

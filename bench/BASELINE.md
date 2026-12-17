@@ -3558,9 +3558,10 @@ Node v22.23.2，release 引擎 3,579,644 B，共享机 load ~20–33，启动/�
 `crates/rtcl-compiler-module`（零 imports、数值 envelope ABI、仅依赖
 `rtcl-jit/aot-core`）。
 
-- **体积**：raw 352,789 B → wasm-opt -Oz **297,298 B** / gzip 127,848 B；
-  严格预算 300,000 B（超限构建失败）。对照全量 `aot`（含 wasmparser 校验+
-  清单解析）965,184 → 817,499 B：**−63.6%**（2.75× 更小）；零 imports。
+- **体积**：raw 356,576 B → wasm-opt -Oz **300,720 B** / gzip 128,978 B；
+  预算 400,000 B（超限构建失败；内部 L1/L2/L3 verifier pass 保留执行）。
+  对照全量 `aot`（含 wasmparser 校验+清单解析）965,184 → 817,499 B：
+  **−63.2%**（2.72× 更小）；零 imports。
 - **编译延迟**（`bench/scripts/compiler_perf.mjs`，Node v22.23.2，warm
   median）：script_loop 0.33 ms / 2,101 B、fn_fib 0.42 ms / 4,481 B、
   module_math 0.60 ms / 6,682 B、app_demo 0.21 ms / 2,760 B（均

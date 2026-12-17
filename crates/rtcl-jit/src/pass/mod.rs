@@ -185,30 +185,17 @@ pub(crate) fn lower_to_l3(code: &ByteCode, cfg: &EmitConfig) -> Result<(L2, L3),
     mark!("escape");
     let l1 = plan_guards::run(l1);
     mark!("plan_guards");
-    // Raw standalone compiler wasm (aot-core without native aot): the
-    // internal L1/L2/L3 verifier passes are native/JIT-test diagnostics.
-    // Skipping them in the size-limited optional module trims ~3.4KB; the
-    // emitted bytes are identical (raw golden hashes + wasmi/wasmtime
-    // execution tests cover the raw path). Native `aot` still runs all
-    // three checks.
-    let raw_only = cfg!(all(feature = "aot-core", not(feature = "aot")));
-    if !raw_only {
-        check::check_l1(&l1).map_err(|e| Unsupported(e.to_string()))?;
-    }
+    check::check_l1(&l1).map_err(|e| Unsupported(e.to_string()))?;
     mark!("check_l1");
     let l2 = alloc_locals::run(l1, code)?;
     mark!("alloc_locals");
-    if !raw_only {
-        check::check_l2(&l2).map_err(|e| Unsupported(e.to_string()))?;
-    }
+    check::check_l2(&l2).map_err(|e| Unsupported(e.to_string()))?;
     mark!("check_l2");
     let (mut l3, bregs) = lower::run(&l2, code)?;
     mark!("lower");
     l3 = instrument::run(l3, cfg);
     mark!("instrument");
-    if !raw_only {
-        check::check_l3(&l3, l2.max_depth + 1, bregs).map_err(|e| Unsupported(e.to_string()))?;
-    }
+    check::check_l3(&l3, l2.max_depth + 1, bregs).map_err(|e| Unsupported(e.to_string()))?;
     mark!("check_l3");
     let _ = t0;
     Ok((l2, l3))

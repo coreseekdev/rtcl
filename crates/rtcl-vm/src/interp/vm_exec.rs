@@ -3753,12 +3753,15 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::ExprSyntaxError => {
             let expr = st.pop_val();
             let text = expr.as_str().to_string();
-            let msg = crate::types::expr_check::check_expr_with_options(
-                &text,
-                interp.raw_strings(),
-            )
-            .err()
-            .unwrap_or_else(|| "invalid expression".to_string());
+            let msg = crate::types::expr::expr_parser_rewrite_error(&text)
+                .or_else(|| {
+                    crate::types::expr_check::check_expr_with_options(
+                        &text,
+                        interp.raw_strings(),
+                    )
+                    .err()
+                })
+                .unwrap_or_else(|| "invalid expression".to_string());
             crate::types::expr::apply_expr_syntax_error(interp, &text, &msg);
             return Err(Error::Msg(msg));
         }

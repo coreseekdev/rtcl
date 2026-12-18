@@ -498,6 +498,24 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             }
         }
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            // C99 nan(n-char-sequence) literal (Tcl 9.1): valid payloads stay
+            // a raw string value (parsed as NaN by Value numeric conversion).
+            if i + 3 < len
+                && chars[i].eq_ignore_ascii_case(&'n')
+                && chars[i + 1].eq_ignore_ascii_case(&'a')
+                && chars[i + 2].eq_ignore_ascii_case(&'n')
+                && chars[i + 3] == '('
+            {
+                let mut j = i + 4;
+                while j < len && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+                    j += 1;
+                }
+                if j > i + 4 && j < len && chars[j] == ')' {
+                    tokens.push(Token::Str(text(i, j + 1)));
+                    i = j + 1;
+                    continue;
+                }
+            }
             let start = i;
             i = eat_while(&chars, i, |c| c.is_ascii_alphanumeric() || c == '_');
             let word = text(start, i);
@@ -863,7 +881,8 @@ impl<'a> ExprCodegen<'a> {
                 // call shape on the runtime evaluator.  Bare `nan`/`inf`
                 // push their string constant — CANON_EXPR / numeric ops own
                 // the exact domain / non-numeric-float errors.
-                if name == "nan" || name == "inf" {
+                let low = name.to_ascii_lowercase();
+                if matches!(low.as_str(), "nan" | "inf" | "infinity") {
                     if self.peek() == Some(&Token::LParen) {
                         return Err(());
                     }

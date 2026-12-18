@@ -67,6 +67,46 @@ plain_fns! {
     }
 }
 
+pub(crate) fn expr_parser_rewrite_error(expr: &str) -> Option<String> {
+    let b = expr.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        if !(b[i].is_ascii_alphabetic() || b[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+        }
+        let word = &expr[start..i];
+        let low = word.to_ascii_lowercase();
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_whitespace() { j += 1; }
+        if j < b.len() && b[j] == b'(' {
+            let bad = if low == "inf" || low == "infinity" {
+                true
+            } else if low == "nan" {
+                let mut k = j + 1;
+                while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') { k += 1; }
+                !(k > j + 1 && k < b.len() && b[k] == b')')
+            } else { false };
+            if bad {
+                let mut marked = String::with_capacity(expr.len() + 3);
+                marked.push_str(&expr[..start]);
+                marked.push_str(word);
+                marked.push_str("_@_");
+                marked.push_str(&expr[start + word.len()..]);
+                return Some(format!(
+                    "missing operator at _@_\nin expression \"{}\"",
+                    marked
+                ));
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn apply_expr_syntax_error(interp: &mut Interp, expr: &str, msg: &str) {
     let info = format!("{msg}\n{}", super::expr_check::parsing_frame(expr));
     interp.error_state.set_err_info(Some(info));

@@ -1740,36 +1740,39 @@ impl Interp {
         let mut bc = rtcl_parser::ByteCode::new();
         bc.kind = rtcl_ir::UnitKind::Expr;
         bc.source = Rc::from(expr);
-        if crate::types::expr_check::check_expr_with_options(expr, interp.raw_strings()).is_err() {
-            let idx = bc.add_const(expr);
-            if idx <= u16::MAX as u32 {
-                bc.emit(rtcl_parser::OpCode::PushConst(idx as u16), 1);
-                bc.emit(rtcl_parser::OpCode::ExprSyntaxError, 1);
-                return Some(bc);
-            }
-        }
-        if !rtcl_parser::expr_compile::try_compile_expr_with_options(
+        if rtcl_parser::expr_compile::try_compile_expr_with_options(
             &mut bc,
             expr,
             1,
             Some(0),
             interp.raw_strings(),
-        ) {
-            return None;
+        ) && !bc.ops().is_empty()
+        {
+            let len = u32::try_from(expr.len()).ok()?;
+            bc.sites.push(rtcl_ir::CmdSite {
+                text: rtcl_ir::SrcSpan { start: 0, end: len },
+                line: 1,
+                line_rel: 1,
+                line_delta: 0,
+                word_srcs: Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
+                count_cmd: false,
+            });
+            return Some(bc);
         }
-        if bc.ops().is_empty() {
-            return None;
+        if crate::types::expr_check::check_expr_with_options(expr, interp.raw_strings()).is_err()
+            || crate::types::expr::expr_parser_rewrite_error(expr).is_some()
+        {
+            let mut err_bc = rtcl_parser::ByteCode::new();
+            err_bc.kind = rtcl_ir::UnitKind::Expr;
+            err_bc.source = Rc::from(expr);
+            let idx = err_bc.add_const(expr);
+            if idx <= u16::MAX as u32 {
+                err_bc.emit(rtcl_parser::OpCode::PushConst(idx as u16), 1);
+                err_bc.emit(rtcl_parser::OpCode::ExprSyntaxError, 1);
+                return Some(err_bc);
+            }
         }
-        let len = u32::try_from(expr.len()).ok()?;
-        bc.sites.push(rtcl_ir::CmdSite {
-            text: rtcl_ir::SrcSpan { start: 0, end: len },
-            line: 1,
-            line_rel: 1,
-            line_delta: 0,
-            word_srcs: Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
-            count_cmd: false,
-        });
-        Some(bc)
+        None
     }
 
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {

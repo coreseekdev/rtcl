@@ -72,10 +72,6 @@ pub struct ExtensionHooks {
     /// 预链接 Direct 帧的命名空间名。
     pub prelink_ns_name: Option<fn(&Interp, u32) -> String>,
 
-    /// 字节码/反汇编扩展查询。
-    pub bytecode_resolve_type: Option<fn(&mut Interp, &str, bool) -> Result<String>>,
-    pub bytecode_member_body: Option<fn(&Interp, &str, &str, bool) -> Option<String>>,
-    pub bytecode_ctor_dtor_body: Option<fn(&Interp, &str, bool) -> Option<String>>,
 
     /// 命令入口拦截：info / namespace（None = 核心默认实现）。
     pub info_entry: Option<fn(&mut Interp, &[Value]) -> Option<Result<Value>>>,
@@ -131,9 +127,6 @@ impl ExtensionHooks {
             suspended_busy,
             next_frame_active,
             prelink_ns_name,
-            bytecode_resolve_type,
-            bytecode_member_body,
-            bytecode_ctor_dtor_body,
             info_entry,
             info_subcommands,
             namespace_entry,
@@ -174,9 +167,6 @@ impl ExtensionHooks {
             && self.suspended_busy.is_none()
             && self.next_frame_active.is_none()
             && self.prelink_ns_name.is_none()
-            && self.bytecode_resolve_type.is_none()
-            && self.bytecode_member_body.is_none()
-            && self.bytecode_ctor_dtor_body.is_none()
             && self.info_entry.is_none()
             && self.info_subcommands.is_none()
             && self.namespace_entry.is_none()
@@ -384,13 +374,19 @@ pub fn prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
         .unwrap_or_default()
 }
 
+const SVC_BYTECODE_RESOLVE_TYPE: &str = "ext.bytecode.resolve_type";
+const SVC_BYTECODE_MEMBER_BODY: &str = "ext.bytecode.member_body";
+const SVC_BYTECODE_CTOR_DTOR_BODY: &str = "ext.bytecode.ctor_dtor_body";
+
 pub fn bytecode_resolve_type(
     interp: &mut Interp,
     typed: &str,
     on_object: bool,
 ) -> Result<String> {
-    if let Some(f) = interp.extensions.bytecode_resolve_type {
-        return f(interp, typed, on_object);
+    if interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
+        let args = [Value::from_str(typed), Value::from_bool(on_object)];
+        let v = interp.call_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE, &args)?;
+        return Ok(v.as_str().to_string());
     }
     Err(if on_object {
         crate::error::Error::Msg(format!("{typed} does not refer to an object"))
@@ -402,21 +398,41 @@ pub fn bytecode_resolve_type(
     })
 }
 pub fn bytecode_member_body(
-    interp: &Interp,
+    interp: &mut Interp,
     key: &str,
     method: &str,
     on_object: bool,
 ) -> Option<String> {
-    let f = interp.extensions.bytecode_member_body?;
-    f(interp, key, method, on_object)
+    if !interp.has_dynamic_service(SVC_BYTECODE_MEMBER_BODY) {
+        return None;
+    }
+    let args = [
+        Value::from_str(key),
+        Value::from_str(method),
+        Value::from_bool(on_object),
+    ];
+    let v = interp.call_dynamic_service(SVC_BYTECODE_MEMBER_BODY, &args).ok()?;
+    let elems = v.as_list()?;
+    (elems.first().is_some_and(|f| f.as_str() == "1"))
+        .then(|| elems.get(1).map(|b| b.as_str().to_string()))
+        .flatten()
 }
 pub fn bytecode_ctor_dtor_body(
-    interp: &Interp,
+    interp: &mut Interp,
     key: &str,
     ctor: bool,
 ) -> Option<String> {
-    let f = interp.extensions.bytecode_ctor_dtor_body?;
-    f(interp, key, ctor)
+    if !interp.has_dynamic_service(SVC_BYTECODE_CTOR_DTOR_BODY) {
+        return None;
+    }
+    let args = [Value::from_str(key), Value::from_bool(ctor)];
+    let v = interp
+        .call_dynamic_service(SVC_BYTECODE_CTOR_DTOR_BODY, &args)
+        .ok()?;
+    let elems = v.as_list()?;
+    (elems.first().is_some_and(|f| f.as_str() == "1"))
+        .then(|| elems.get(1).map(|b| b.as_str().to_string()))
+        .flatten()
 }
 
 pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {

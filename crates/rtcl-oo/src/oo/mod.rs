@@ -1279,9 +1279,6 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         suspended_busy: Some(h_suspended_busy),
         next_frame_active: Some(h_next_frame_active),
         prelink_ns_name: Some(h_prelink_ns_name),
-        bytecode_resolve_type: Some(h_bytecode_resolve_type),
-        bytecode_member_body: Some(h_bytecode_member_body),
-        bytecode_ctor_dtor_body: Some(h_bytecode_ctor_dtor_body),
         info_entry: Some(h_info_entry),
         info_subcommands: Some(h_info_subcommands),
         namespace_entry: Some(h_namespace_entry),
@@ -1340,6 +1337,52 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                 Value::from_str("TclOO"),
                 Value::from_str("1.3.1"),
             ]))
+        }),
+    );
+    // S2：字节码/反汇编扩展查询经通用动态服务表，不再占 ExtensionHooks 具名槽。
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.bytecode.resolve_type".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let typed = args.first().map(Value::as_str).unwrap_or("");
+            let on_object = args.get(1).is_some_and(|v| v.as_str() == "1");
+            h_bytecode_resolve_type(interp, typed, on_object).map(|s| Value::from_str(&s))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.bytecode.member_body".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let key = args.first().map(Value::as_str).unwrap_or("");
+            let meth = args.get(1).map(Value::as_str).unwrap_or("");
+            let on_object = args.get(2).is_some_and(|v| v.as_str() == "1");
+            let out = match h_bytecode_member_body(interp, key, meth, on_object) {
+                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.bytecode.ctor_dtor_body".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let key = args.first().map(Value::as_str).unwrap_or("");
+            let ctor = args.get(1).is_some_and(|v| v.as_str() == "1");
+            let out = match h_bytecode_ctor_dtor_body(interp, key, ctor) {
+                Some(body) => vec![Value::from_int(1), Value::from_str(&body)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
         }),
     );
     Ok(())

@@ -214,6 +214,7 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     row! { "::tcl::Bgerror" => misc::cmd_tcl_bgerror, Standard, None, "msg options", "Default background error handler" },
     // ::tcl::unsupported::assemble — tclsh 8.6's bytecode assembler
     // (assemble-52.1 exception-range pattern; stack-machine interpreter).
+    #[cfg(feature = "unsupported-assemble")]
     row! { "::tcl::unsupported::assemble" => misc::cmd_assemble, Extension, None, "bytecodeList", "Assemble and execute bytecode instructions" },
     // ::tcl::unsupported::corotype — tclBasic.c:9662 CoroTypeObjCmd
     // （9.1 新增；挂起形态面，coroinject 的注入定位依赖）。

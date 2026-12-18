@@ -897,6 +897,11 @@ impl Interp {
         self.runtime_modules.service_capabilities(name)
     }
 
+    /// 是否已注册某动态服务（缺失时不报错，走扩展回退）。
+    pub fn has_dynamic_service(&self, name: &str) -> bool {
+        self.runtime_modules.service_handler(name).is_some()
+    }
+
     pub fn call_dynamic_service(&mut self, name: &str, args: &[Value]) -> Result<Value> {
         let Some(handler) = self.runtime_modules.service_handler(name) else {
             return Err(Error::runtime(

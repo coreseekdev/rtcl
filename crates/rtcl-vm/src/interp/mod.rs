@@ -90,6 +90,7 @@ pub mod components;
 pub mod ctx_guard;
 pub mod dbgtrace;
 pub mod debug;
+pub mod diag_codec;
 pub mod extensions;
 pub mod runtime_modules;
 pub mod runtime;
@@ -101,9 +102,12 @@ pub mod vararena;
 pub use util::{glob_match, split_array_ref};
 pub use varmap::VarMap;
 
+pub use diag_codec::DiagnosticRecordOwned;
 pub use vm_exec::{
-    add_interp_teardown_hook, diagnostic_mode, set_diagnostic_hook, set_diagnostic_mode,
-    set_bytecode_retire_hook, DiagnosticHook, DiagnosticRecord,
+    add_interp_teardown_hook, clear_diagnostic_breakpoints, diagnostic_mode,
+    diagnostic_source_fnv, emit_disassemble_records, set_diagnostic_breakpoints,
+    set_diagnostic_hook, set_diagnostic_mode, set_bytecode_retire_hook, DiagnosticBreakpoint,
+    DiagnosticHook, DiagnosticRecord,
     set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
     InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook,
 };

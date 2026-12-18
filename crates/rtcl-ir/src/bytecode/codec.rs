@@ -689,6 +689,86 @@ pub fn decode_unit(bytes: &[u8]) -> Result<ByteCode, String> {
     Ok(bc)
 }
 
+/// ByteCode stream container magic/version: an append-only log of v1 units
+/// for REPL sessions and debugger snapshots (BYTECODE-SPEC §3.3).  The 8-byte
+/// header is written once; each appended unit is a `RTBU` frame carrying the
+/// unchanged `RTBC` unit bytes, so an existing stream prefix stays
+/// byte-identical across appends.
+const STREAM_MAGIC: [u8; 4] = *b"RTBS";
+const STREAM_FRAME_MAGIC: [u8; 4] = *b"RTBU";
+const STREAM_VERSION: u16 = 1;
+
+fn write_stream_header(out: &mut Vec<u8>) {
+    out.extend_from_slice(&STREAM_MAGIC);
+    out.extend_from_slice(&STREAM_VERSION.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+}
+
+/// Encode a non-empty sequence of units as an append-only `RTBS` stream.
+pub fn encode_stream(units: &[&ByteCode]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    write_stream_header(&mut out);
+    for u in units {
+        append_unit_stream(&mut out, u)?;
+    }
+    Ok(out)
+}
+
+/// Append one unit frame to an `RTBS` stream (empty starts a fresh header).
+/// Existing bytes are never rewritten — the REPL can append each completed
+/// input line's unit without re-encoding earlier units.
+pub fn append_unit_stream(stream: &mut Vec<u8>, unit: &ByteCode) -> Result<(), String> {
+    if stream.is_empty() {
+        write_stream_header(stream);
+    } else {
+        if stream.len() < 8 || stream[..4] != STREAM_MAGIC {
+            return Err("bad stream magic (expected RTBS)".to_string());
+        }
+        let ver = u16::from_le_bytes([stream[4], stream[5]]);
+        if ver != STREAM_VERSION {
+            return Err(format!("unsupported stream version {ver}"));
+        }
+    }
+    let encoded = encode_unit(unit)?;
+    let len = u32::try_from(encoded.len()).map_err(|_| "unit too large for stream".to_string())?;
+    stream.extend_from_slice(&STREAM_FRAME_MAGIC);
+    stream.extend_from_slice(&len.to_le_bytes());
+    stream.extend_from_slice(&encoded);
+    Ok(())
+}
+
+/// Decode an `RTBS` stream into its unit sequence (validating each v1 unit).
+pub fn decode_stream(bytes: &[u8]) -> Result<Vec<ByteCode>, String> {
+    if bytes.len() < 8 || bytes[..4] != STREAM_MAGIC {
+        return Err("bad stream magic (expected RTBS)".to_string());
+    }
+    let ver = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if ver != STREAM_VERSION {
+        return Err(format!("unsupported stream version {ver}"));
+    }
+    if u16::from_le_bytes([bytes[6], bytes[7]]) != 0 {
+        return Err("reserved stream header flags must be zero".to_string());
+    }
+    let mut units = Vec::new();
+    let mut p = 8usize;
+    while p < bytes.len() {
+        let hdr = bytes
+            .get(p..p + 8)
+            .ok_or_else(|| format!("truncated stream frame header at offset {p}"))?;
+        if hdr[..4] != STREAM_FRAME_MAGIC {
+            return Err(format!("bad stream frame magic at offset {p}"));
+        }
+        let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        p += 8;
+        let unit = bytes
+            .get(p..p + len)
+            .ok_or_else(|| format!("truncated stream frame body at offset {p}"))?;
+        p += len;
+        units.push(decode_unit(unit)?);
+    }
+    Ok(units)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,5 +872,30 @@ mod tests {
         let mut fb = sample_unit();
         fb.fallback = true;
         assert!(validate_unit(&fb).is_err());
+    }
+
+    #[test]
+    fn stream_append_preserves_prefix_and_roundtrips() {
+        let a = sample_unit();
+        let mut b = sample_unit();
+        b.kind = UnitKind::Script;
+        b.epoch = 7;
+        let mut stream = Vec::new();
+        append_unit_stream(&mut stream, &a).expect("append a");
+        let prefix = stream.clone();
+        append_unit_stream(&mut stream, &b).expect("append b");
+        assert_eq!(&stream[..prefix.len()], prefix.as_slice());
+        assert_eq!(&stream[..4], b"RTBS");
+        let units = decode_stream(&stream).expect("decode stream");
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].kind, UnitKind::ProcBody);
+        assert_eq!(units[1].kind, UnitKind::Script);
+        assert_eq!(units[1].epoch, 7);
+        assert_eq!(units[1].ops(), b.ops());
+        // Corrupt/truncated streams fail closed.
+        assert!(decode_stream(&stream[..stream.len() - 1]).is_err());
+        let mut bad = stream.clone();
+        bad[8] ^= 0xff;
+        assert!(decode_stream(&bad).is_err());
     }
 }

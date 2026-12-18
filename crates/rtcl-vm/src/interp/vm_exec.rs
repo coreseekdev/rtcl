@@ -28,7 +28,7 @@ use rtcl_parser::{ByteCode, Compiler, OpCode};
 
 use crate::interp::error_code as ec;
 use core::fmt::Write as _;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 fn_block! {
     /// TIP #280 variant of proc-body compilation accepting invisible
@@ -153,10 +153,12 @@ pub fn diagnostic_mode() -> bool {
     })
 }
 
-/// 诊断/调试观察记录（BYTECODE-SPEC §3.4.3 v1；step 事件）。字段与源码
-/// 关联全部来自当前 ByteCodeUnit 的调试段（sites/line_map/source）。
+/// 诊断/调试观察记录（BYTECODE-SPEC §3.4.3 v1；step/breakpoint/trace/
+/// disassemble/error 事件）。字段与源码关联全部来自当前 ByteCodeUnit 的
+/// 调试段（sites/line_map/source）。
 #[derive(Debug)]
 pub struct DiagnosticRecord<'a> {
+    pub version: u16,
     pub kind: &'static str,
     pub unit_id: u64,
     pub unit_kind: rtcl_ir::UnitKind,
@@ -175,14 +177,167 @@ pub struct DiagnosticRecord<'a> {
 /// 诊断记录回调（无分配；仅诊断模式且注册钩子时调用）。
 pub type DiagnosticHook = for<'a> fn(&DiagnosticRecord<'a>);
 
-static DIAG_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// 断点地址（BYTECODE-SPEC §3.4.3）：`source_fnv` = 单元源码 FNV-1a 64，
+/// `line` = 源码绝对 1-based 行；可选 `word_index` 要求该行命令站点含该词。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagnosticBreakpoint {
+    pub source_fnv: u64,
+    pub line: u32,
+    pub word_index: Option<u32>,
+}
 
-/// 注册/清除诊断 step 钩子（进程级；解释器单线程）。
+/// 源码文本的诊断摘要（与 codec source_fnv64 同式）。
+pub fn diagnostic_source_fnv(source: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in source.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+static DIAG_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static DIAG_BREAKPOINTS: OnceLock<Mutex<Vec<DiagnosticBreakpoint>>> = OnceLock::new();
+
+/// 注册/清除诊断钩子（进程级；解释器单线程）。
 pub fn set_diagnostic_hook(hook: Option<DiagnosticHook>) {
     DIAG_HOOK.store(
         hook.map_or(0, |f| f as usize),
         core::sync::atomic::Ordering::Relaxed,
     );
+}
+
+/// 设置断点集合（诊断模式下按源码摘要+行解析；空集合清除）。
+pub fn set_diagnostic_breakpoints(breakpoints: Vec<DiagnosticBreakpoint>) {
+    let m = DIAG_BREAKPOINTS.get_or_init(|| Mutex::new(Vec::new()));
+    match m.lock() {
+        Ok(mut g) => *g = breakpoints,
+        Err(p) => *p.into_inner() = breakpoints,
+    }
+}
+
+/// 清除全部诊断断点。
+pub fn clear_diagnostic_breakpoints() {
+    set_diagnostic_breakpoints(Vec::new());
+}
+
+fn diag_hook_active() -> Option<DiagnosticHook> {
+    if !diagnostic_mode() {
+        return None;
+    }
+    let p = DIAG_HOOK.load(core::sync::atomic::Ordering::Relaxed);
+    if p == 0 {
+        None
+    } else {
+        Some(unsafe { core::mem::transmute::<usize, DiagnosticHook>(p) })
+    }
+}
+
+fn diag_breakpoints_for(source: &str) -> Vec<DiagnosticBreakpoint> {
+    let Some(m) = DIAG_BREAKPOINTS.get() else {
+        return Vec::new();
+    };
+    let g = match m.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if g.is_empty() {
+        return Vec::new();
+    }
+    let h = diagnostic_source_fnv(source);
+    g.iter().copied().filter(|b| b.source_fnv == h).collect()
+}
+
+struct DiagLoc {
+    opcode: &'static str,
+    site: Option<u32>,
+    line: u32,
+    line_rel: u32,
+    line_delta: u32,
+    cmd_span: Option<(u32, u32)>,
+}
+
+fn diag_loc_at(code: &ByteCode, op: &OpCode, pc: u32, cur_site: usize) -> DiagLoc {
+    let (opidx, fields) = rtcl_ir::opspec::decompose(op);
+    let spec = rtcl_ir::opspec::OPS.get(opidx as usize);
+    let opcode = spec.map_or("?", |sp| sp.name);
+    let site = if spec.is_some_and(|sp| sp.site_open) {
+        Some(fields[0] as u32)
+    } else if cur_site != usize::MAX {
+        Some(cur_site as u32)
+    } else {
+        None
+    };
+    let line = code.line_at(pc as usize);
+    let (line_rel, line_delta, cmd_span) =
+        match site.and_then(|si| code.sites.get(si as usize)) {
+            Some(site_rec) => (
+                site_rec.line_rel,
+                site_rec.line_delta,
+                Some((site_rec.text.start, site_rec.text.end)),
+            ),
+            None => (line, 0, None),
+        };
+    DiagLoc {
+        opcode,
+        site,
+        line,
+        line_rel,
+        line_delta,
+        cmd_span,
+    }
+}
+
+fn emit_diag_record(
+    hook: DiagnosticHook,
+    kind: &'static str,
+    code: &ByteCode,
+    pc: u32,
+    loc: &DiagLoc,
+    stack_depth: u32,
+    frame_depth: u32,
+) {
+    let rec = DiagnosticRecord {
+        version: 1,
+        kind,
+        unit_id: code.serial,
+        unit_kind: code.kind,
+        pc,
+        opcode: loc.opcode,
+        site: loc.site,
+        line: loc.line,
+        line_rel: loc.line_rel,
+        line_delta: loc.line_delta,
+        cmd_span: loc.cmd_span,
+        stack_depth,
+        frame_depth,
+        source: code.source.as_ref(),
+    };
+    hook(&rec);
+}
+
+fn diag_breakpoint_hits(bps: &[DiagnosticBreakpoint], code: &ByteCode, loc: &DiagLoc) -> bool {
+    bps.iter().any(|b| {
+        b.line == loc.line
+            && b.word_index.map_or(true, |wi| {
+                loc.site
+                    .and_then(|si| code.sites.get(si as usize))
+                    .is_some_and(|s| (wi as usize) < s.word_srcs.len())
+            })
+    })
+}
+
+/// 发出 `disassemble` 诊断记录（逐指令；诊断模式且注册钩子时）。
+/// 与 vm_exec 的 step/breakpoint/error 共用同一 bytecode+site+line 映射。
+pub fn emit_disassemble_records(code: &ByteCode) {
+    let Some(hook) = diag_hook_active() else {
+        return;
+    };
+    for (i, op) in code.ops().iter().enumerate() {
+        let pc = i as u32;
+        let loc = diag_loc_at(code, op, pc, usize::MAX);
+        emit_diag_record(hook, "disassemble", code, pc, &loc, 0, 0);
+    }
 }
 
 expr_fns! {
@@ -1502,16 +1657,8 @@ expr_fns! {
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
     let ops = code.ops();
-    let diag_hook: Option<DiagnosticHook> = if diagnostic_mode() {
-        let p = DIAG_HOOK.load(core::sync::atomic::Ordering::Relaxed);
-        if p != 0 {
-            Some(unsafe { core::mem::transmute::<usize, DiagnosticHook>(p) })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let diag_hook = diag_hook_active();
+    let diag_breakpoints = diag_hook.map_or_else(Vec::new, |_| diag_breakpoints_for(&code.source));
 
     let result = loop {
         // ── interp limit 指令级检查（oracle ASYNC_CHECK_COUNT=64 律）────
@@ -1539,44 +1686,24 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         let cur_pc = st.pc as u32;
         let op = unsafe { ops.get_unchecked(st.pc) };
         st.pc += 1;
-        if let Some(hook) = diag_hook {
-            let (opidx, fields) = rtcl_ir::opspec::decompose(op);
-            let spec = rtcl_ir::opspec::OPS.get(opidx as usize);
-            let opcode = spec.map_or("?", |sp| sp.name);
-            let site = if spec.is_some_and(|sp| sp.site_open) {
-                Some(fields[0] as u32)
-            } else if st.cur_site != usize::MAX {
-                Some(st.cur_site as u32)
-            } else {
-                None
-            };
-            let line = code.line_at(cur_pc as usize);
-            let (line_rel, line_delta, cmd_span) =
-                match site.and_then(|si| code.sites.get(si as usize).map(|sr| (si, sr))) {
-                    Some((_, site_rec)) => (
-                        site_rec.line_rel,
-                        site_rec.line_delta,
-                        Some((site_rec.text.start, site_rec.text.end)),
-                    ),
-                    None => (line, 0, None),
-                };
-            let _ = line_rel;
-            let rec = DiagnosticRecord {
-                kind: "step",
-                unit_id: code.serial,
-                unit_kind: code.kind,
-                pc: cur_pc,
-                opcode,
-                site,
-                line,
-                line_rel,
-                line_delta,
-                cmd_span,
-                stack_depth: st.stack.len() as u32,
-                frame_depth: interp.frames.len() as u32,
-                source: code.source.as_ref(),
-            };
-            hook(&rec);
+        let diag_loc = diag_hook.map(|_| diag_loc_at(code, op, cur_pc, st.cur_site));
+        if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
+            let stack_depth = st.stack.len() as u32;
+            let frame_depth = interp.frames.len() as u32;
+            if !diag_breakpoints.is_empty()
+                && diag_breakpoint_hits(&diag_breakpoints, code, loc)
+            {
+                emit_diag_record(
+                    hook,
+                    "breakpoint",
+                    code,
+                    cur_pc,
+                    loc,
+                    stack_depth,
+                    frame_depth,
+                );
+            }
+            emit_diag_record(hook, "step", code, cur_pc, loc, stack_depth, frame_depth);
         }
         // ④ Tier1 中途重定义（e1-e3 探针）：bump 后本单元的折叠 op 失效
         // ——从当前命令起改走树走查（上下文保持：namespace/词法/
@@ -1632,8 +1759,48 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // largest single item on the loop benches.  Each arm runs its
         // shared helper directly; every other op, and every fallback inside
         // a helper, funnels through `exec_op` exactly as before.
+        let diag_call_trace = diag_loc.is_some() && is_call_op(op);
+        if diag_call_trace {
+            if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
+                emit_diag_record(
+                    hook,
+                    "trace_enter",
+                    code,
+                    cur_pc,
+                    loc,
+                    st.stack.len() as u32,
+                    interp.frames.len() as u32,
+                );
+            }
+        }
         let r: Result<()> = include!("../../data/op_hot_lane.inc");
+        if diag_call_trace {
+            if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
+                emit_diag_record(
+                    hook,
+                    "trace_leave",
+                    code,
+                    cur_pc,
+                    loc,
+                    st.stack.len() as u32,
+                    interp.frames.len() as u32,
+                );
+            }
+        }
         if let Err(e) = r {
+            if interp.err_is_error(&e) {
+                if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
+                    emit_diag_record(
+                        hook,
+                        "error",
+                        code,
+                        cur_pc,
+                        loc,
+                        st.stack.len() as u32,
+                        interp.frames.len() as u32,
+                    );
+                }
+            }
             sync_interp_site(interp, code, st);
             // Control-flow completions propagate framelessly — except
             // break/continue that crossed a *dispatched command* or

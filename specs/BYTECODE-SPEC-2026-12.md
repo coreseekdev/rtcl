@@ -109,6 +109,12 @@ D2 宽操作数落地后事实上不可达。
   覆盖内容变化、遮蔽/trace/深度改变）时按需重新编译为同一 ByteCode 单元。
   OO 相关 stdlib 包（msgcat/cookiejar/auto_mkindex 钩子）不进入无条件
   boot AOT。
+- **追加式单元流（`RTBS` v1，REPL/调试快照）**：`magic "RTBS"` +
+  `u16 version=1` + `u16 flags=0`；随后为可变数量的 `RTBU` 帧（`"RTBU"` +
+  `u32 len` + 该帧完整 `RTBC` 单元字节）。帧可只追加（append-only）：已有
+  前缀字节不重写，REPL 每完成一条输入把新单元追加到流尾；解码逐帧复用
+  `decode_unit` 校验（拒绝截断/坏 magic/尾字节）。实现：
+  `rtcl_ir::{encode_stream, append_unit_stream, decode_stream}`。
 - **融合（peephole/superinstruction）**：是单元之上的可选改写 pass；语义
   必须与未融合形一致；诊断模式 MUST 可获取未融合形或等价的 site/line 映射
   （融合指令继承组成指令的 site/line 范围，至少首指令的 site 可达）。
@@ -217,7 +223,15 @@ dict 呈现，键同名）：
   Locals、Source 摘要）不得因 AOT/wasm 体积裁剪而删除（可外置 Source 文本，
   但摘要/ID 必在）。
 - 诊断记录（§3.4.3）是运行时派生数据，不落盘；调试器快照若序列化，使用同一
-  记录版本与字段名。
+  记录版本与字段名。观察记录的稳定交换帧为 `RTDR` v1（`DiagnosticRecordOwned`
+  encode/decode：version/kind/unit_id/unit_kind/pc/opcode/site/line/line_rel/
+  line_delta/cmd_span/stack_depth/frame_depth/source；实现
+  `rtcl_vm::interp::diag_codec`）。
+- 已接入的运行时事件：`step`（每指令前）、`breakpoint`（按
+  `(source_fnv, line[, word_index])` 匹配当前单元/站点）、`trace_enter` /
+  `trace_leave`（CALL 类指令分派前后）、`error`（指令返回 Tcl error 时携带
+  出错 pc/site/line）、`disassemble`（单元逐指令观察记录）；全部共用同一
+  site/line/source 映射且仅在诊断模式+注册钩子时产生。
 
 ### 3.5 诊断/调试模式（替代 `--no-bytecode`）
 

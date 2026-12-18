@@ -57,12 +57,24 @@ pub fn try_compile_expr_with_options(
             Token::StrEq | Token::StrNe => flags[1] = true,
             Token::Str(_) => flags[2] = true,
             Token::Var(_) | Token::Cmd(_, _) => flags[3] = true,
+            Token::InterpStr(parts) => {
+                for p in parts {
+                    match p {
+                        StrPart::Lit(s) if s.is_empty() => {}
+                        StrPart::Lit(_) => flags[2] = true,
+                        StrPart::Var(_) | StrPart::Cmd(_, _) => flags[3] = true,
+                    }
+                }
+            }
             _ => {}
         }
     }
     // `eq`/`ne` with numeric literals, single-token operands, and
     // all-constant string expressions stay on the runtime evaluator.
-    if tokens.len() == 1 || (flags[0] && flags[1]) || (flags[2] && !flags[3]) {
+    if (tokens.len() == 1 && !matches!(tokens[0], Token::InterpStr(_)))
+        || (flags[0] && flags[1])
+        || (flags[2] && !flags[3])
+    {
         return false;
     }
     let mut parser = ExprCodegen {
@@ -83,6 +95,13 @@ pub fn try_compile_expr_with_options(
 // ---------------------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum StrPart {
+    Lit(String),
+    Var(String),
+    Cmd(String, usize),
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
@@ -125,6 +144,8 @@ enum Token {
     /// Simple literal string (double-quoted or braced with no
     /// substitution/escape characters).
     Str(String),
+    /// Double-quoted string with variable/command/escape substitutions.
+    InterpStr(Vec<StrPart>),
     LParen,
     RParen,
     Question,
@@ -143,6 +164,7 @@ impl Token {
                 | Token::Float(_)
                 | Token::Var(_)
                 | Token::Str(_)
+                | Token::InterpStr(_)
                 | Token::Cmd(_, _)
                 | Token::Ident(_)
                 | Token::RParen
@@ -319,18 +341,80 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                 continue;
             }
         }
-        if matches!(chars[i], '"' | '{') {
-            let (open, close) = (chars[i], if chars[i] == '"' { '"' } else { '}' });
+        if chars[i] == '"' {
+            let mut j = i + 1;
+            let mut parts: Vec<StrPart> = Vec::new();
+            let mut lit = String::new();
+            let mut closed = false;
+            while j < len {
+                let c = chars[j];
+                if c == '"' {
+                    closed = true;
+                    j += 1;
+                    break;
+                }
+                if c == '\\' {
+                    if j + 1 >= len {
+                        return None;
+                    }
+                    let (ch, used) = crate::decode_backslash_chars(&chars[j + 1..]);
+                    lit.push(ch);
+                    j += 1 + used;
+                    continue;
+                }
+                if c == '$' {
+                    if let Some((Token::Var(name), after)) =
+                        scan_var(&chars, j + 1, raw_strings)
+                    {
+                        if !lit.is_empty() {
+                            parts.push(StrPart::Lit(std::mem::take(&mut lit)));
+                        }
+                        parts.push(StrPart::Var(name));
+                        j = after;
+                        continue;
+                    }
+                    lit.push('$');
+                    j += 1;
+                    continue;
+                }
+                if c == '[' {
+                    let after = crate::rd::scan::skip_bracket_script_with_options(
+                        chars.as_slice(),
+                        j,
+                        0,
+                        raw_strings,
+                    )
+                    .ok()?;
+                    if !lit.is_empty() {
+                        parts.push(StrPart::Lit(std::mem::take(&mut lit)));
+                    }
+                    parts.push(StrPart::Cmd(text(j + 1, after - 1), boff[j + 1]));
+                    j = after;
+                    continue;
+                }
+                lit.push(c);
+                j += 1;
+            }
+            if !closed {
+                return None;
+            }
+            if parts.is_empty() {
+                tokens.push(Token::Str(lit));
+            } else {
+                if !lit.is_empty() {
+                    parts.push(StrPart::Lit(lit));
+                }
+                tokens.push(Token::InterpStr(parts));
+            }
+            i = j;
+            continue;
+        }
+        if chars[i] == '{' {
             let start = i + 1;
             let mut j = start;
-            while j < len && chars[j] != close {
+            while j < len && chars[j] != '}' {
                 let c = chars[j];
-                let bad = if open == '"' {
-                    matches!(c, '$' | '[' | '\\')
-                } else {
-                    matches!(c, '{' | '\\')
-                };
-                if bad {
+                if matches!(c, '{' | '\\') {
                     return None;
                 }
                 j += 1;
@@ -498,6 +582,19 @@ impl<'a> ExprCodegen<'a> {
         r
     }
 
+    fn emit_literal_str(&mut self, s: &str) -> CResult {
+        if s.is_empty() {
+            self.sink.emit(OpCode::PushEmpty, self.line);
+        } else {
+            let idx = self.sink.add_const(s);
+            if idx > u16::MAX as u32 {
+                return Err(());
+            }
+            self.sink.emit(OpCode::PushConst(idx as u16), self.line);
+        }
+        Ok(())
+    }
+
     // -- Precedence levels (lowest to highest) --
 
     /// Ternary `cond ? a : b` (right-associative, short-circuit).
@@ -653,14 +750,33 @@ impl<'a> ExprCodegen<'a> {
             }
             Some(Token::Str(s)) => {
                 let s = s.clone();
-                if s.is_empty() {
-                    self.sink.emit(OpCode::PushEmpty, self.line);
-                } else {
-                    let idx = self.sink.add_const(&s);
-                    if idx > u16::MAX as u32 {
-                        return Err(());
+                self.emit_literal_str(&s)
+            }
+            Some(Token::InterpStr(parts)) => {
+                let parts = parts.clone();
+                let mut n: u16 = 0;
+                for part in parts {
+                    match part {
+                        StrPart::Lit(s) => self.emit_literal_str(&s)?,
+                        StrPart::Var(name) => self.sink.var_read(&name, self.line),
+                        StrPart::Cmd(script, off) => match self.expr_base {
+                            Some(base) => {
+                                if !self.sink.emit_sub(&script, base + off as u32, self.line) {
+                                    return Err(());
+                                }
+                            }
+                            None => return Err(()),
+                        },
                     }
-                    self.sink.emit(OpCode::PushConst(idx as u16), self.line);
+                    n = match n.checked_add(1) {
+                        Some(v) => v,
+                        None => return Err(()),
+                    };
+                }
+                if n == 0 {
+                    self.sink.emit(OpCode::PushEmpty, self.line);
+                } else if n > 1 {
+                    self.sink.emit(OpCode::Concat(n), self.line);
                 }
                 Ok(())
             }

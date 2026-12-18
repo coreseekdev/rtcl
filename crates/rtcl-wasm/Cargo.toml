@@ -71,6 +71,10 @@ core = ["rtcl-vm/std", "rtcl-vm/io", "rtcl-vm/dynmod"]
 # 宿主服务经 host.call 帧协议提供）。
 wasi = ["rtcl-vm/std", "rtcl-vm/regexp-lite", "rtcl-vm/clock"]
 jit = ["dep:rtcl-jit"]
+# 可选恢复 jimtcl 兼容命令面（::rtcl::range/exists/local/upcall/defer/
+# stacktrace/pack/unpack/loop/lsubst/rand）；默认关以节省 wasm 体积，
+# 需要兼容面的宿主可 --features ext_jimtcl 构建。
+ext_jimtcl = ["rtcl-vm/ext_jimtcl"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

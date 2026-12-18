@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 160], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 161], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 160], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 160]) -> [OpSpec; 160] {
-    let mut out = [rows[0].1; 160];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 161]) -> [OpSpec; 161] {
+    let mut out = [rows[0].1; 161];
     let mut i = 0;
-    while i < 160 {
+    while i < 161 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 160] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 161] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 160] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 161] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -314,6 +314,7 @@ ops_table! {
         JUMP_TRUE_RAW = 153 : JumpTrueRaw ( a0: u32 ) : op0!("JUMP_TRUE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
         JUMP_FALSE_RAW = 154 : JumpFalseRaw ( a0: u32 ) : op0!("JUMP_FALSE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
         STR_REL = 159 : StrRel ( a0: u8 ) : op0!("STR_REL", &[p(Opnd::Cc8, "cc=")], OpClass::Pure);
+        EXPR_MATCH = 160 : ExprMatch ( a0: u8 ) : op0!("EXPR_MATCH", &[p(Opnd::Cc8, "kind=")], OpClass::FlushInvalidate);
         RETURN_CODE = 40 : ReturnCode ( a0: i32 ) : op2!("RETURN_CODE", &[a(Opnd::Code32)], OpClass::Pure, false, false);
         EXIT = 41 : Exit ( a0: i32 ) : op0!("EXIT", &[a(Opnd::Code32)], OpClass::FlushInvalidate);
         LAPPEND_L = 44 : LappendLocal ( a0: u32 ) : op0!("LAPPEND_L", &[a(Opnd::Slot32)], OpClass::Pure);
@@ -543,6 +544,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::Not | O::BitNot => e(1, 1),
         O::CanonExpr => e(1, 1),
         O::StrRel(_) => e(2, 1),
+        O::ExprMatch(_) => e(2, 1),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),
         O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),

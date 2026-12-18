@@ -132,6 +132,8 @@ enum Token {
     Shr,
     StrEq,
     StrNe,
+    GlobEq,
+    RegexpEq,
     StrLt,
     StrLe,
     StrGt,
@@ -440,6 +442,8 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             let two = match (chars[i], chars[i + 1]) {
                 ('*', '*') => Some(Token::StarStar),
                 ('=', '=') => Some(Token::Eq),
+                ('=', '*') => Some(Token::GlobEq),
+                ('=', '~') => Some(Token::RegexpEq),
                 ('!', '=') => Some(Token::Ne),
                 ('<', '=') => Some(Token::Le),
                 ('>', '=') => Some(Token::Ge),
@@ -660,17 +664,27 @@ impl<'a> ExprCodegen<'a> {
     parse_infix!(parse_bitxor, parse_bitand, BitXor => BitXor);
     // Bitwise AND `&`
     parse_infix!(parse_bitand, parse_equality, BitAnd => BitAnd);
-    // Equality: `==`, `!=`, `eq`, `ne`
-    parse_infix!(
-        parse_equality,
-        parse_relational,
-        Eq => Eq,
-        Ne => Ne,
-        StrEq => StrEq,
-        StrNe => StrNe,
-        In => In,
-        Ni => Ni
-    );
+    // Equality: `==`, `!=`, `eq`, `ne`, `in`, `ni`, `=*`, `=~`
+    fn parse_equality(&mut self) -> CResult {
+        self.parse_relational()?;
+        loop {
+            let op = match self.peek() {
+                Some(Token::Eq) => OpCode::Eq,
+                Some(Token::Ne) => OpCode::Ne,
+                Some(Token::StrEq) => OpCode::StrEq,
+                Some(Token::StrNe) => OpCode::StrNe,
+                Some(Token::In) => OpCode::In,
+                Some(Token::Ni) => OpCode::Ni,
+                Some(Token::GlobEq) => OpCode::ExprMatch(0),
+                Some(Token::RegexpEq) => OpCode::ExprMatch(1),
+                _ => break,
+            };
+            self.pos += 1;
+            self.parse_relational()?;
+            self.sink.emit(op, self.line);
+        }
+        Ok(())
+    }
     // Relational: numeric `<`/`>`/`<=`/`>=` and lexical `lt`/`le`/`gt`/`ge`.
     fn parse_relational(&mut self) -> CResult {
         self.parse_shift()?;

@@ -1602,6 +1602,32 @@ fn op_in_ni(interp: &mut Interp, st: &mut VmState, want_in: bool) -> Result<()> 
     push_ok(st, Value::from_bool(want_in == found))
 }
 
+#[cfg(feature = "regexp")]
+fn expr_regexp_match(interp: &mut Interp, pattern: &str, text: &str) -> Result<bool> {
+    Ok(crate::interp::commands::regexp_cmds::compile_engine_cached(
+        interp, pattern, false, false, false, false,
+    )
+    .map(|engine| engine.is_match(text))
+    .unwrap_or(false))
+}
+
+#[cfg(not(feature = "regexp"))]
+fn expr_regexp_match(_interp: &mut Interp, _pattern: &str, _text: &str) -> Result<bool> {
+    Err(Error::runtime(
+        "=~ operator requires 'regexp' feature",
+        crate::error::ErrorCode::InvalidOp,
+    ))
+}
+
+fn op_expr_match(interp: &mut Interp, st: &mut VmState, kind: u8) -> Result<()> {
+    let (left, right) = pop_pair(st);
+    let matched = match kind {
+        0 => crate::interp::util::glob_match(right.as_str(), left.as_str()),
+        _ => expr_regexp_match(interp, right.as_str(), left.as_str())?,
+    };
+    push_ok(st, Value::from_bool(matched))
+}
+
 fn op_str_rel(st: &mut VmState, cc: u8) -> Result<()> {
     let (a, b) = pop_pair(st);
     let (l, r) = (a.as_str(), b.as_str());

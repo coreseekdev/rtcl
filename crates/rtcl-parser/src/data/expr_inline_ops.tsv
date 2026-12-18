@@ -24,3 +24,5 @@ min($x, 2)	EXPR_FUNC
 $x lt $y	STR_REL
 $x ge $y	STR_REL
 "a$x"	CONCAT	LOAD_VAR
+$x =* "a*"	EXPR_MATCH
+$x =~ "a+"	EXPR_MATCH

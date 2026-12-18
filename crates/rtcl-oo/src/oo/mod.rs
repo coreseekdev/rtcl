@@ -1284,11 +1284,7 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         command_hidden: Some(h_command_hidden),
         command_name_augment: Some(h_command_name_augment),
         family_target_override: Some(h_family_target_override),
-        frame_metadata: Some(h_frame_metadata),
-        error_frame_label: Some(h_error_frame_label),
-        define_body_active: Some(h_define_body_active),
         define_prefix_active: Some(h_define_prefix_active),
-        suspended_busy: Some(h_suspended_busy),
         next_frame_active: Some(h_next_frame_active),
         prelink_ns_name: Some(h_prelink_ns_name),
         info_entry: Some(h_info_entry),
@@ -1430,6 +1426,62 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let q = args.first().map(Value::as_str).unwrap_or("");
             h_command_replaced(interp, q).map(|_| Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.frame.metadata".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let want = args.first().and_then(|v| v.as_int()) == Some(1);
+            let idx = args.get(1).and_then(|v| v.as_int()).map(|i| i as usize);
+            let out = match h_frame_metadata(interp, if want { idx } else { None }) {
+                Some((method, kind, owner)) => vec![
+                    Value::from_int(1),
+                    Value::from_str(&method),
+                    Value::from_str(kind),
+                    Value::from_str(&owner),
+                ],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.error.frame_label".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, _args| {
+            let out = match h_error_frame_label(interp) {
+                Some(tag) => vec![Value::from_int(1), Value::from_str(&tag)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.define.body_active".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let n = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            Ok(Value::from_bool(h_define_body_active(interp, n)))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.coro.suspended_busy".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, _args| {
+            Ok(Value::from_bool(h_suspended_busy(interp)))
         }),
     );
     interp.register_dynamic_service(

@@ -47,16 +47,8 @@ pub struct ExtensionHooks {
     pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
 
 
-    /// 帧元数据扩展：None = 顶层方法帧查询，Some(idx) = 指定 CallFrame 下标。
-    pub frame_metadata: Option<fn(&Interp, Option<usize>) -> Option<(String, &'static str, String)>>,
-    /// 错误出口帧标签扩展。
-    pub error_frame_label: Option<fn(&Interp) -> Option<String>>,
-    /// define 脚本体帧判定。
-    pub define_body_active: Option<fn(&Interp, usize) -> bool>,
     /// 错误文案中 define 前缀保留判定。
     pub define_prefix_active: Option<fn(&Interp) -> bool>,
-    /// 协程挂起禁用判定（宿主/扩展忙）。
-    pub suspended_busy: Option<fn(&Interp) -> bool>,
     /// 帧是否为扩展活跃方法帧。
     pub next_frame_active: Option<fn(&Interp, usize) -> bool>,
     /// 预链接 Direct 帧的命名空间名。
@@ -105,11 +97,7 @@ impl ExtensionHooks {
             command_hidden,
             command_name_augment,
             family_target_override,
-            frame_metadata,
-            error_frame_label,
-            define_body_active,
             define_prefix_active,
-            suspended_busy,
             next_frame_active,
             prelink_ns_name,
             info_entry,
@@ -140,11 +128,7 @@ impl ExtensionHooks {
             && self.command_hidden.is_none()
             && self.command_name_augment.is_none()
             && self.family_target_override.is_none()
-            && self.frame_metadata.is_none()
-            && self.error_frame_label.is_none()
-            && self.define_body_active.is_none()
             && self.define_prefix_active.is_none()
-            && self.suspended_busy.is_none()
             && self.next_frame_active.is_none()
             && self.prelink_ns_name.is_none()
             && self.info_entry.is_none()
@@ -326,23 +310,54 @@ pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
         .map(|_| ())
 }
 
+const SVC_FRAME_METADATA: &str = "ext.frame.metadata";
+const SVC_ERROR_FRAME_LABEL: &str = "ext.error.frame_label";
+const SVC_DEFINE_BODY_ACTIVE: &str = "ext.define.body_active";
+const SVC_SUSPENDED_BUSY: &str = "ext.coro.suspended_busy";
+
 pub fn frame_metadata(
-    interp: &Interp,
+    interp: &mut Interp,
     frame_idx: Option<usize>,
 ) -> Option<(String, &'static str, String)> {
-    let f = interp.extensions.frame_metadata?;
-    f(interp, frame_idx)
+    if !interp.has_dynamic_service(SVC_FRAME_METADATA) {
+        return None;
+    }
+    let args = match frame_idx {
+        Some(idx) => vec![Value::from_int(1), Value::from_int(idx as i64)],
+        None => vec![Value::from_int(0)],
+    };
+    let v = interp.call_dynamic_service(SVC_FRAME_METADATA, &args).ok()?;
+    let elems = v.as_list()?;
+    if elems.first().and_then(|x| x.as_int()) != Some(1) {
+        return None;
+    }
+    let method = elems.get(1)?.as_str().to_string();
+    let kind = match elems.get(2)?.as_str() {
+        "class" => "class",
+        _ => "object",
+    };
+    Some((method, kind, elems.get(3)?.as_str().to_string()))
 }
-pub fn error_frame_label(interp: &Interp) -> Option<String> {
-    let f = interp.extensions.error_frame_label?;
-    f(interp)
+pub fn error_frame_label(interp: &mut Interp) -> Option<String> {
+    if !interp.has_dynamic_service(SVC_ERROR_FRAME_LABEL) {
+        return None;
+    }
+    let v = interp
+        .call_dynamic_service(SVC_ERROR_FRAME_LABEL, &[])
+        .ok()?;
+    let elems = v.as_list()?;
+    (elems.first().and_then(|x| x.as_int()) == Some(1))
+        .then(|| elems.get(1).map(|x| x.as_str().to_string()))
+        .flatten()
 }
-pub fn define_body_active(interp: &Interp, frame_len: usize) -> bool {
+pub fn define_body_active(interp: &mut Interp, frame_len: usize) -> bool {
+    if !interp.has_dynamic_service(SVC_DEFINE_BODY_ACTIVE) {
+        return false;
+    }
+    let args = [Value::from_int(frame_len as i64)];
     interp
-        .extensions
-        .define_body_active
-        .map(|f| f(interp, frame_len))
-        .unwrap_or(false)
+        .call_dynamic_service(SVC_DEFINE_BODY_ACTIVE, &args)
+        .is_ok_and(|v| v.as_str() == "1")
 }
 pub fn define_prefix_active(interp: &Interp) -> bool {
     interp
@@ -351,12 +366,13 @@ pub fn define_prefix_active(interp: &Interp) -> bool {
         .map(|f| f(interp))
         .unwrap_or(false)
 }
-pub fn suspended_busy(interp: &Interp) -> bool {
+pub fn suspended_busy(interp: &mut Interp) -> bool {
+    if !interp.has_dynamic_service(SVC_SUSPENDED_BUSY) {
+        return false;
+    }
     interp
-        .extensions
-        .suspended_busy
-        .map(|f| f(interp))
-        .unwrap_or(false)
+        .call_dynamic_service(SVC_SUSPENDED_BUSY, &[])
+        .is_ok_and(|v| v.as_str() == "1")
 }
 pub fn next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
     interp

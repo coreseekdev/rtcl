@@ -12,16 +12,6 @@ use crate::value::Value;
 /// 模块动态注册的扩展点处理器表（全部可缺省）。
 #[derive(Clone, Default)]
 pub struct ExtensionHooks {
-    /// 当前命名空间内的虚拟/词法命令解析（核心完成本地 proc/builtin 优先检查后调用）。
-    pub local_virtual_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
-    /// 限定名虚拟命令解析（`...::my` / `...::myclass` 等）。
-    pub qualified_virtual_command: Option<fn(&Interp, &str) -> Option<CommandFunc>>,
-    /// 公共解析失败后的扩展兜底命令解析（cur_ns, cmd_name）。
-    pub fallback_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
-
-
-
-
 
 
     /// 协程扩展上下文快照（随帧链冻结/恢复，不透明）：
@@ -42,9 +32,6 @@ impl ExtensionHooks {
             };
         }
         overlay!(
-            local_virtual_command,
-            qualified_virtual_command,
-            fallback_command,
             coro_take,
             coro_restore,
             coro_suspend,
@@ -53,10 +40,7 @@ impl ExtensionHooks {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.local_virtual_command.is_none()
-            && self.qualified_virtual_command.is_none()
-            && self.fallback_command.is_none()
-            && self.coro_take.is_none()
+        self.coro_take.is_none()
             && self.coro_restore.is_none()
             && self.coro_suspend.is_none()
             && self.coro_resume.is_none()
@@ -148,25 +132,47 @@ fn service_entry_hook(
     }
 }
 
+const SVC_VIRTUAL_LOCAL: &str = "ext.virtual.local";
+const SVC_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
+const SVC_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
+
+/// Resolve a peeled module's virtual command answer: the query service returns
+/// `[1, builtinName]` (or `[0]` / no service), and the core looks the builtin
+/// command up in its own table.
+fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<CommandFunc> {
+    if !interp.has_dynamic_query_service(svc) {
+        return None;
+    }
+    let v = interp.call_dynamic_query_service(svc, args).ok()?;
+    let elems = v.as_list()?;
+    if elems.first().and_then(|x| x.as_int()) != Some(1) {
+        return None;
+    }
+    let name = elems.get(1)?.as_str();
+    interp
+        .virtual_command(name)
+        .or_else(|| interp.cmd.builtin_get(name))
+}
+
 pub fn local_virtual_command(
     interp: &Interp,
     cur_ns: &str,
     cmd_name: &str,
 ) -> Option<CommandFunc> {
-    let f = interp.extensions.local_virtual_command?;
-    f(interp, cur_ns, cmd_name)
+    let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
+    query_virtual_command(interp, SVC_VIRTUAL_LOCAL, &args)
 }
 pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<CommandFunc> {
-    let f = interp.extensions.qualified_virtual_command?;
-    f(interp, cmd_name)
+    let args = [Value::from_str(cmd_name)];
+    query_virtual_command(interp, SVC_VIRTUAL_QUALIFIED, &args)
 }
 pub fn fallback_command(
     interp: &Interp,
     cur_ns: &str,
     cmd_name: &str,
 ) -> Option<CommandFunc> {
-    let f = interp.extensions.fallback_command?;
-    f(interp, cur_ns, cmd_name)
+    let args = [Value::from_str(cur_ns), Value::from_str(cmd_name)];
+    query_virtual_command(interp, SVC_VIRTUAL_FALLBACK, &args)
 }
 pub fn helper_command_name(
     interp: &mut Interp,

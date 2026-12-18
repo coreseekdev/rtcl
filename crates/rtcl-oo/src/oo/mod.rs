@@ -723,8 +723,12 @@ mod tests {
         let mut interp = Interp::new();
         crate::register_and_load(&mut interp).unwrap();
         assert!(interp.has_dynamic_query_service("ext.namespace.virtual"));
+        assert!(interp.has_dynamic_query_service("ext.virtual.local"));
+        assert!(interp.virtual_command("oo.my").is_some());
         assert!(interp.unload_runtime_module("oo").unwrap());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
+        assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
+        assert!(interp.virtual_command("oo.my").is_none());
         assert!(interp.module_state::<OoState>("oo").is_none());
     }
 
@@ -967,7 +971,7 @@ fn h_local_virtual_command(
     interp: &Interp,
     cur_ns: &str,
     cmd_name: &str,
-) -> Option<rtcl_vm::command::CommandFunc> {
+) -> Option<&'static str> {
     if !matches!(
         cmd_name,
         "my" | "myclass" | "self" | "next" | "nextto" | "classvariable"
@@ -976,19 +980,16 @@ fn h_local_virtual_command(
         return None;
     }
     match cmd_name {
-        "my" => oo!(interp).has_virtual_my(cur_ns).then(|| cmd_oo_my_fn()),
-        "myclass" => Some(cmd_oo_myclass_fn()),
-        "self" => interp.cmd.builtin_get("::oo::Helpers::self"),
-        "next" => interp.cmd.builtin_get("::oo::Helpers::next"),
-        "nextto" => interp.cmd.builtin_get("::oo::Helpers::nextto"),
-        _ => interp.cmd.builtin_get("::oo::Helpers::classvariable"),
+        "my" => oo!(interp).has_virtual_my(cur_ns).then_some("oo.my"),
+        "myclass" => Some("oo.myclass"),
+        "self" => Some("::oo::Helpers::self"),
+        "next" => Some("::oo::Helpers::next"),
+        "nextto" => Some("::oo::Helpers::nextto"),
+        _ => Some("::oo::Helpers::classvariable"),
     }
 }
 
-fn h_qualified_virtual_command(
-    interp: &Interp,
-    cmd_name: &str,
-) -> Option<rtcl_vm::command::CommandFunc> {
+fn h_qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<&'static str> {
     if !(cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass")) {
         return None;
     }
@@ -1005,19 +1006,15 @@ fn h_qualified_virtual_command(
         }
     };
     if oo!(interp).resolve_virtual_my_owner(&norm).is_some() {
-        Some(cmd_oo_my_fn())
+        Some("oo.my")
     } else if oo!(interp).resolve_virtual_myclass_owner(&norm).is_some() {
-        Some(cmd_oo_myclass_fn())
+        Some("oo.myclass")
     } else {
         None
     }
 }
 
-fn h_fallback_command(
-    interp: &Interp,
-    _cur_ns: &str,
-    cmd_name: &str,
-) -> Option<rtcl_vm::command::CommandFunc> {
+fn h_fallback_command(interp: &Interp, _cur_ns: &str, cmd_name: &str) -> Option<String> {
     if rtcl_vm::interp::util::has_double_colon(cmd_name)
         || !matches!(
             cmd_name,
@@ -1028,7 +1025,7 @@ fn h_fallback_command(
         return None;
     }
     let helper = format!("::oo::Helpers::{}", cmd_name);
-    interp.cmd.builtin_get(&helper)
+    interp.cmd.builtin_contains(&helper).then_some(helper)
 }
 
 fn h_helper_command_name(interp: &Interp, cur_ns: &str, name: &str) -> Option<String> {
@@ -1250,9 +1247,6 @@ fn h_coro_resume(
 
 pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
     rtcl_vm::interp::extensions::ExtensionHooks {
-        local_virtual_command: Some(h_local_virtual_command),
-        qualified_virtual_command: Some(h_qualified_virtual_command),
-        fallback_command: Some(h_fallback_command),
         coro_take: Some(h_coro_take),
         coro_restore: Some(h_coro_restore),
         coro_suspend: Some(h_coro_suspend),
@@ -1463,6 +1457,55 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             }),
         );
     }
+    interp.register_virtual_command("oo.my", cmd_oo_my_fn());
+    interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
+    interp.register_dynamic_query_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.virtual.local".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let cur = args.first().map(Value::as_str).unwrap_or("");
+            let name = args.get(1).map(Value::as_str).unwrap_or("");
+            let out = match h_local_virtual_command(interp, cur, name) {
+                Some(target) => vec![Value::from_int(1), Value::from_str(target)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_query_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.virtual.qualified".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let name = args.first().map(Value::as_str).unwrap_or("");
+            let out = match h_qualified_virtual_command(interp, name) {
+                Some(target) => vec![Value::from_int(1), Value::from_str(target)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_query_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.virtual.fallback".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let cur = args.first().map(Value::as_str).unwrap_or("");
+            let name = args.get(1).map(Value::as_str).unwrap_or("");
+            let out = match h_fallback_command(interp, cur, name) {
+                Some(target) => vec![Value::from_int(1), Value::from_str(&target)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
     // Hooks must be live during init so boot subnamespaces (::oo::define,
     // ::oo::Helpers, ...) are recorded in the ::oo child table.
     interp.install_extension_hooks(extension_hooks());

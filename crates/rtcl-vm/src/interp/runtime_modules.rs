@@ -5,6 +5,7 @@
 //! 命名服务供模块与宿主在运行时动态协商能力，不预置固定服务清单。
 
 use crate::error::{Error, ErrorCode, Result};
+use crate::command::CommandFunc;
 use crate::interp::ext_registry::ExtRegistryEntry;
 use rtcl_parser::CommandEmitter;
 use crate::interp::extensions::ExtensionHooks;
@@ -130,6 +131,9 @@ pub struct RuntimeModuleState {
     services: FxHashedMap<String, ServiceEntry>,
     /// Read-only query services (`&Interp` handlers for `&self` callers).
     query_services: FxHashedMap<String, QueryServiceEntry>,
+    /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
+    /// command-table entry; owner cleaned on module unload).
+    virtual_commands: FxHashedMap<String, (Option<String>, CommandFunc)>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -158,6 +162,7 @@ impl RuntimeModuleState {
             loaded: FxHashedMap::default(),
             services: self.services.clone(),
             query_services: self.query_services.clone(),
+            virtual_commands: self.virtual_commands.clone(),
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
             prefix_emitters: self.prefix_emitters.clone(),
@@ -323,6 +328,15 @@ impl RuntimeModuleState {
         for svc in owned_queries {
             self.query_services.remove(&svc);
         }
+        let owned_virtual: Vec<String> = self
+            .virtual_commands
+            .iter()
+            .filter(|(_, (owner, _))| owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for tok in owned_virtual {
+            self.virtual_commands.remove(&tok);
+        }
         let owned_ext: Vec<u16> = self
             .ext_registry
             .iter()
@@ -426,6 +440,15 @@ impl RuntimeModuleState {
 
     pub fn query_service_handler(&self, name: &str) -> Option<QueryServiceHandler> {
         self.query_services.get(name).map(|e| Rc::clone(&e.handler))
+    }
+
+    pub fn register_virtual_command(&mut self, token: &str, func: CommandFunc) {
+        self.virtual_commands
+            .insert(token.to_string(), (self.loading.clone(), func));
+    }
+
+    pub fn virtual_command(&self, token: &str) -> Option<CommandFunc> {
+        self.virtual_commands.get(token).map(|(_, f)| *f)
     }
 
     pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
@@ -913,6 +936,15 @@ impl Interp {
         self.runtime_modules.query_service_handler(name).is_some()
     }
 
+    /// Register an opaque virtual-command token (no Tcl visible command).
+    pub fn register_virtual_command(&mut self, token: &str, func: CommandFunc) {
+        self.runtime_modules.register_virtual_command(token, func);
+    }
+
+    pub fn virtual_command(&self, token: &str) -> Option<CommandFunc> {
+        self.runtime_modules.virtual_command(token)
+    }
+
     pub fn call_dynamic_query_service(&self, name: &str, args: &[Value]) -> Result<Value> {
         let Some(handler) = self.runtime_modules.query_service_handler(name) else {
             return Err(Error::runtime(
@@ -1114,7 +1146,7 @@ mod tests {
             Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
         );
         interp.install_extension_hooks(ExtensionHooks {
-            fallback_command: Some(|_, _, _| None),
+            coro_take: Some(|_| None),
             ..Default::default()
         });
         Ok(())
@@ -1157,7 +1189,7 @@ mod tests {
             Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
         );
         interp.install_extension_hooks(ExtensionHooks {
-            fallback_command: Some(|_, _, _| None),
+            coro_take: Some(|_| None),
             ..Default::default()
         });
         Err("boom".into())
@@ -1183,7 +1215,7 @@ mod tests {
         assert!(interp.module_state::<u8>("fail").is_none());
         assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("fail.query"));
-        assert!(interp.extension_hooks().fallback_command.is_none());
+        assert!(interp.extension_hooks().coro_take.is_none());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),
@@ -1227,7 +1259,7 @@ mod tests {
         assert!(interp.unload_runtime_module("base").unwrap());
         assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("ok.query"));
-        assert!(interp.extension_hooks().fallback_command.is_none());
+        assert!(interp.extension_hooks().coro_take.is_none());
         assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
 
         // Version negotiation rejects a too-new ABI requirement.

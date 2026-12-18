@@ -1628,16 +1628,35 @@ fn op_in_ni(interp: &mut Interp, st: &mut VmState, want_in: bool) -> Result<()> 
 }
 
 #[cfg(feature = "regexp")]
-fn expr_regexp_match(interp: &mut Interp, pattern: &str, text: &str) -> Result<bool> {
-    Ok(crate::interp::commands::regexp_cmds::compile_engine_cached(
-        interp, pattern, false, false, false, false,
-    )
-    .map(|engine| engine.is_match(text))
-    .unwrap_or(false))
+fn expr_regexp_match(
+    interp: &mut Interp,
+    pattern: &str,
+    text: &str,
+    nocase: bool,
+    strict: bool,
+) -> Result<bool> {
+    match crate::interp::commands::regexp_cmds::compile_engine_cached(
+        interp, pattern, nocase, false, false, false,
+    ) {
+        Ok(engine) => Ok(engine.is_match(text)),
+        Err(msg) if strict => Err(Error::Msg(msg)),
+        Err(_) => Ok(false),
+    }
 }
 
 #[cfg(not(feature = "regexp"))]
-fn expr_regexp_match(_interp: &mut Interp, _pattern: &str, _text: &str) -> Result<bool> {
+fn expr_regexp_match(
+    _interp: &mut Interp,
+    _pattern: &str,
+    _text: &str,
+    _nocase: bool,
+    strict: bool,
+) -> Result<bool> {
+    if strict {
+        return Err(Error::Msg(
+            "switch -regexp requires 'regexp' feature".to_string(),
+        ));
+    }
     Err(Error::runtime(
         "=~ operator requires 'regexp' feature",
         crate::error::ErrorCode::InvalidOp,
@@ -1646,9 +1665,19 @@ fn expr_regexp_match(_interp: &mut Interp, _pattern: &str, _text: &str) -> Resul
 
 fn op_expr_match(interp: &mut Interp, st: &mut VmState, kind: u8) -> Result<()> {
     let (left, right) = pop_pair(st);
+    let l = left.as_str();
+    let r = right.as_str();
     let matched = match kind {
-        0 => crate::interp::util::glob_match(right.as_str(), left.as_str()),
-        _ => expr_regexp_match(interp, right.as_str(), left.as_str())?,
+        0 => crate::interp::util::glob_match(r, l),
+        1 => expr_regexp_match(interp, r, l, false, false)?,
+        2 => l.to_ascii_lowercase() == r.to_ascii_lowercase(),
+        3 => {
+            let (ll, rr) = (l.to_ascii_lowercase(), r.to_ascii_lowercase());
+            crate::interp::util::glob_match(&rr, &ll)
+        }
+        4 => expr_regexp_match(interp, r, l, false, true)?,
+        5 => expr_regexp_match(interp, r, l, true, true)?,
+        _ => false,
     };
     push_ok(st, Value::from_bool(matched))
 }

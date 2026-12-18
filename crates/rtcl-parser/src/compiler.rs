@@ -422,9 +422,28 @@ fn dict_for_vars(cmd: &Command) -> Option<Vec<&str>> {
     (names.len() == 2 && names.iter().all(|n| !n.is_empty())).then_some(names)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwitchMode {
+    Exact,
+    Glob,
+    Regexp,
+}
+
+fn switch_match_op(mode: SwitchMode, nocase: bool) -> OpCode {
+    match (mode, nocase) {
+        (SwitchMode::Exact, false) => OpCode::StrEq,
+        (SwitchMode::Exact, true) => OpCode::ExprMatch(2),
+        (SwitchMode::Glob, false) => OpCode::ExprMatch(0),
+        (SwitchMode::Glob, true) => OpCode::ExprMatch(3),
+        (SwitchMode::Regexp, false) => OpCode::ExprMatch(4),
+        (SwitchMode::Regexp, true) => OpCode::ExprMatch(5),
+    }
+}
+
 struct SwitchListShape {
     value_idx: usize,
-    glob: bool,
+    mode: SwitchMode,
+    nocase: bool,
     list_idx: usize,
     groups: Vec<(Vec<String>, String, usize)>,
     default_body: Option<(String, usize)>,
@@ -488,7 +507,8 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
         return None;
     }
     let mut i = 1usize;
-    let mut glob = false;
+    let mut mode = SwitchMode::Exact;
+    let mut nocase = false;
     let mut mode_set = false;
     while i + 2 < cmd.words.len() {
         let Word::Literal(w) = &cmd.words[i] else {
@@ -498,12 +518,22 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
             i += 1;
             break;
         }
-        if w == "-exact" || w == "-glob" {
+        if let Some(next_mode) = match w.as_str() {
+            "-exact" => Some(SwitchMode::Exact),
+            "-glob" => Some(SwitchMode::Glob),
+            "-regexp" => Some(SwitchMode::Regexp),
+            _ => None,
+        } {
             if mode_set {
                 return None;
             }
             mode_set = true;
-            glob = w == "-glob";
+            mode = next_mode;
+            i += 1;
+            continue;
+        }
+        if w == "-nocase" {
+            nocase = true;
             i += 1;
             continue;
         }
@@ -552,7 +582,8 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
     }
     Some(SwitchListShape {
         value_idx,
-        glob,
+        mode,
+        nocase,
         list_idx,
         groups,
         default_body,
@@ -561,7 +592,8 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
 
 struct SwitchShape<'a> {
     value_idx: usize,
-    glob: bool,
+    mode: SwitchMode,
+    nocase: bool,
     groups: Vec<(Vec<&'a str>, usize)>,
     default_body: Option<usize>,
 }
@@ -577,7 +609,8 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
         return None;
     }
     let mut i = 1usize;
-    let mut glob = false;
+    let mut mode = SwitchMode::Exact;
+    let mut nocase = false;
     let mut mode_set = false;
     while i + 2 < cmd.words.len() {
         let Word::Literal(w) = &cmd.words[i] else {
@@ -587,12 +620,22 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
             i += 1;
             break;
         }
-        if w == "-exact" || w == "-glob" {
+        if let Some(next_mode) = match w.as_str() {
+            "-exact" => Some(SwitchMode::Exact),
+            "-glob" => Some(SwitchMode::Glob),
+            "-regexp" => Some(SwitchMode::Regexp),
+            _ => None,
+        } {
             if mode_set {
                 return None;
             }
             mode_set = true;
-            glob = w == "-glob";
+            mode = next_mode;
+            i += 1;
+            continue;
+        }
+        if w == "-nocase" {
+            nocase = true;
             i += 1;
             continue;
         }
@@ -638,7 +681,8 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
     }
     Some(SwitchShape {
         value_idx,
-        glob,
+        mode,
+        nocase,
         groups,
         default_body,
     })
@@ -2231,14 +2275,8 @@ impl<'a> Compiler<'a> {
                 self.bytecode.emit(OpCode::Dup, line);
                 let idx = self.bytecode.add_const(pat) as u16;
                 self.bytecode.emit(OpCode::PushConst(idx), line);
-                self.bytecode.emit(
-                    if shape.glob {
-                        OpCode::ExprMatch(0)
-                    } else {
-                        OpCode::StrEq
-                    },
-                    line,
-                );
+                let match_op = switch_match_op(shape.mode, shape.nocase);
+                self.bytecode.emit(match_op, line);
                 test_jumps.push(self.bytecode.emit(OpCode::JumpTrueRaw(0), line));
             }
             let no_match_jump = self.bytecode.emit(OpCode::JumpRaw(0), line);
@@ -2339,14 +2377,8 @@ impl<'a> Compiler<'a> {
                 self.bytecode.emit(OpCode::Dup, line);
                 let idx = self.bytecode.add_const(pat) as u16;
                 self.bytecode.emit(OpCode::PushConst(idx), line);
-                self.bytecode.emit(
-                    if shape.glob {
-                        OpCode::ExprMatch(0)
-                    } else {
-                        OpCode::StrEq
-                    },
-                    line,
-                );
+                let match_op = switch_match_op(shape.mode, shape.nocase);
+                self.bytecode.emit(match_op, line);
                 test_jumps.push(self.bytecode.emit(OpCode::JumpTrueRaw(0), line));
             }
             let no_match_jump = self.bytecode.emit(OpCode::JumpRaw(0), line);

@@ -581,31 +581,70 @@ mod rtcl_handle {
     /// std-track word layers (ui/http/log/rules) so a World can source them
     /// from its separately built stdlib wasm package.
     pub(crate) fn build_handle(load_layers: bool) -> Result<RtclHandle, JsValue> {
-        build_handle_with_fs(load_layers, None)
+        build_handle_with_interp_options(load_layers, rtcl_vm::interp::InterpOptions::default())
     }
 
-    /// Startup VFS injection: when the host supplies its JS fs object, the
-    /// JsFs/HostVfs instance is mounted at `/` *before* Interp boot via
-    /// `InterpOptions` (native hosts use the same options entry point).
-    pub(crate) fn build_handle_with_fs(
+    /// Build `InterpOptions` from the JS options object:
+    /// `{ mounts: [{ prefix: string, fs: object }, ...] }`.  The mount table
+    /// is fixed for the handle's lifetime (no runtime mount modification).
+    pub(crate) fn build_handle_with_js_options(
         load_layers: bool,
-        host_fs: Option<js_sys::Object>,
+        options: js_sys::Object,
+    ) -> Result<RtclHandle, JsValue> {
+        js_string::ensure_backing();
+        let mounts_val = js_sys::Reflect::get(&options, &JsValue::from_str("mounts"))
+            .map_err(|_| JsValue::from_str("rtcl options: failed to read mounts"))?;
+        let mut mounts: Vec<(String, Box<dyn rtcl_vm::host::HostFs>)> = Vec::new();
+        if !mounts_val.is_undefined() && !mounts_val.is_null() {
+            if !js_sys::Array::is_array(&mounts_val) {
+                return Err(JsValue::from_str(
+                    "rtcl options: mounts must be an array of { prefix, fs }",
+                ));
+            }
+            let arr = js_sys::Array::from(&mounts_val);
+            for idx in 0..arr.length() {
+                let entry = arr.get(idx);
+                if !entry.is_object() {
+                    return Err(JsValue::from_str(
+                        "rtcl options: mount entry must be an object { prefix, fs }",
+                    ));
+                }
+                let entry_obj: js_sys::Object = entry.into();
+                let prefix_val = js_sys::Reflect::get(&entry_obj, &JsValue::from_str("prefix"))
+                    .map_err(|_| JsValue::from_str("rtcl options: failed to read mount.prefix"))?;
+                let prefix = prefix_val.as_string().ok_or_else(|| {
+                    JsValue::from_str("rtcl options: mount.prefix must be a string")
+                })?;
+                let fs_val = js_sys::Reflect::get(&entry_obj, &JsValue::from_str("fs"))
+                    .map_err(|_| JsValue::from_str("rtcl options: failed to read mount.fs"))?;
+                if !fs_val.is_object() {
+                    return Err(JsValue::from_str(
+                        "rtcl options: mount.fs must be a filesystem object",
+                    ));
+                }
+                let fs_obj: js_sys::Object = fs_val.into();
+                let jsfs = fs_bridge::JsFs::register(fs_obj);
+                mounts.push((prefix, Box::new(jsfs)));
+            }
+        }
+        build_handle_with_interp_options(
+            load_layers,
+            rtcl_vm::interp::InterpOptions {
+                mounts,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn build_handle_with_interp_options(
+        load_layers: bool,
+        options: rtcl_vm::interp::InterpOptions,
     ) -> Result<RtclHandle, JsValue> {
         // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
         // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
         // 默认 on 的开关即此注册。
         js_string::ensure_backing();
         let _ = load_layers;
-        let options = match host_fs {
-            Some(obj) => {
-                let jsfs = fs_bridge::JsFs::register(obj);
-                rtcl_vm::interp::InterpOptions {
-                    mounts: vec![("/".to_string(), Box::new(jsfs))],
-                    ..Default::default()
-                }
-            }
-            None => rtcl_vm::interp::InterpOptions::default(),
-        };
         let interp = Interp::new_with_options(options)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         #[cfg(feature = "oo")]
@@ -670,21 +709,20 @@ pub fn rtcl_new_handle_bare() -> Result<RtclHandle, JsValue> {
     rtcl_handle::build_handle(false)
 }
 
-/// Construct a handle with the JS VFS instance attached before interpreter
-/// boot (startup-injected VFS instance; equivalent to native
-/// `InterpOptions::mounts`).  Pass the same fs object contract as
-/// `RtclHandle.set_fs`.
+/// Construct a handle from a JS options object
+/// (`{ mounts: [{ prefix, fs }, ...] }`).  Mounts are attached before
+/// interpreter boot; the mount table is fixed for the handle's lifetime.
 #[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
-pub fn rtcl_new_handle_with_fs(fs: js_sys::Object) -> Result<RtclHandle, JsValue> {
-    rtcl_handle::build_handle_with_fs(true, Some(fs))
+pub fn rtcl_new_handle_with_options(options: js_sys::Object) -> Result<RtclHandle, JsValue> {
+    rtcl_handle::build_handle_with_js_options(true, options)
 }
 
-/// Bare handle variant with a startup-injected JS VFS (world host / worker).
+/// Bare handle variant of [`rtcl_new_handle_with_options`].
 #[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]
-pub fn rtcl_new_handle_bare_with_fs(fs: js_sys::Object) -> Result<RtclHandle, JsValue> {
-    rtcl_handle::build_handle_with_fs(false, Some(fs))
+pub fn rtcl_new_handle_bare_with_options(options: js_sys::Object) -> Result<RtclHandle, JsValue> {
+    rtcl_handle::build_handle_with_js_options(false, options)
 }
 
 #[cfg(not(target_os = "wasi"))]

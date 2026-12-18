@@ -36,8 +36,10 @@
   `new_with_host_fs`/`new_with_mounts`/`new_with_mounts_and_net` 等）。
   **mount 表在构造时固定，当前不支持运行时修改**（无 `set_mounts`；
   `MountTable` 的 `mount/umount` 为内部私有面）。native 已落地
-  （host::MountTable）；wasm 侧 options 入口（`rtcl_new_handle_with_options`）
-  待接入。
+  （host::MountTable）；wasm 侧 options 入口已接入：
+  `rtcl_new_handle_with_options({ mounts: [{ prefix, fs }, ...] })` /
+  `rtcl_new_handle_bare_with_options`（旧 `rtcl_new_handle_with_fs` 单实例
+  构造变体已删除；`RtclHandle::set_fs` 运行期 VFS 替换仍保留）。
 - `HostServices`：`host_fs: Rc<dyn HostFs>`、`http: Rc<dyn HostHttp>`、
   `net: Rc<dyn HostNet>`、console/clock 已 Rc；`Interp::inherit_from`
   现在共享 VFS/HTTP/Net 实例（此前子解释器会重建 NativeFs、丢失宿主 VFS）。

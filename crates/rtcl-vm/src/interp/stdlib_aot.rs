@@ -1,4 +1,6 @@
-//! 标准库 boot 脚本的构建期 ByteCodeUnit v1 AOT 容器（`RTBA`）。
+//! 标准库脚本的构建期 ByteCodeUnit v1 AOT 容器（`RTBA`）：boot 4 脚本
+//! （shape 0，toplevel 形）与 tcl-stdlib 通用脚本（shape 1，source/eval
+//! 普通单元形；OO 相关 msgcat/cookiejar/auto_mkindex 不入包）。
 //!
 //! build.rs 以与 boot 期 `compile_eval_unit` 相同的形状（全局命名空间、
 //! 无遮蔽/trace、非诊断、raw_strings=false、每脚本顶层/普通单元选择）
@@ -56,7 +58,7 @@ fn read_u64(b: &[u8], p: &mut usize) -> Option<u64> {
 }
 
 /// 按源文本匹配容器条目，返回 (index, 单元字节)。
-fn find_entry(script: &str) -> Option<(usize, &'static [u8])> {
+fn find_entry(script: &str, kind: u8) -> Option<(usize, &'static [u8])> {
     if BLOB.get(0..4) != Some(b"RTBA") {
         return None;
     }
@@ -72,12 +74,14 @@ fn find_entry(script: &str) -> Option<(usize, &'static [u8])> {
     for i in 0..count {
         let nl = read_u16(BLOB, &mut p)? as usize;
         p = p.checked_add(nl)?;
+        let k = *BLOB.get(p)?;
+        p += 1;
         let sl = read_u32(BLOB, &mut p)? as usize;
         let sf = read_u64(BLOB, &mut p)?;
         let ul = read_u32(BLOB, &mut p)? as usize;
         let unit = BLOB.get(p..p.checked_add(ul)?)?;
         p += ul;
-        if sl == len && sf == hash {
+        if k == kind && sl == len && sf == hash {
             return Some((i, unit));
         }
     }
@@ -119,8 +123,38 @@ fn shape_matches(interp: &Interp) -> bool {
 /// 预置窗口内按源文本查 AOT 单元；只在形状完全匹配时返回（epoch 由
 /// 调用方的 boot_snapshot_eligible + 校验覆盖）。
 pub(crate) fn lookup(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
-    let (idx, unit) = find_entry(script)?;
+    let (idx, unit) = find_entry(script, 0)?;
     if !shape_matches(interp) {
+        return None;
+    }
+    let code = decode_cached(idx, unit, script)?;
+    if code.source.as_ref() != script || code.epoch != interp.tier1_epoch {
+        return None;
+    }
+    #[cfg(test)]
+    AOT_HITS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    Some(code)
+}
+
+/// General stdlib unit (compiled in the normal non-toplevel shape): used by
+/// `source`/`eval` of vendored stdlib files after boot.
+fn shape_matches_general(interp: &Interp) -> bool {
+    if interp.raw_strings
+        || super::vm_exec::diagnostic_mode()
+        || !interp.debug.exec_traces.is_empty()
+        || interp.limits.max_call_depth != super::default_max_call_depth()
+        || !interp.shadowed_tier1_folds().is_empty()
+    {
+        return false;
+    }
+    let folds = interp.mathop_fold_heads();
+    folds.len() == AOT_MATHOP_FOLDS.len()
+        && folds.iter().zip(AOT_MATHOP_FOLDS).all(|(a, b)| a == b)
+}
+
+pub(crate) fn lookup_general(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
+    let (idx, unit) = find_entry(script, 1)?;
+    if !shape_matches_general(interp) {
         return None;
     }
     let code = decode_cached(idx, unit, script)?;
@@ -137,6 +171,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn general_stdlib_aot_hits_on_source() {
+        let mut interp = Interp::new();
+        let before = AOT_HITS.load(core::sync::atomic::Ordering::Relaxed);
+        interp
+            .eval("source //zipfs:/app/tcl_library/parray.tcl")
+            .expect("source parray.tcl");
+        let after = AOT_HITS.load(core::sync::atomic::Ordering::Relaxed);
+        assert!(after > before, "expected general stdlib AOT hit on source");
+    }
+
+    #[test]
     fn boot_aot_units_decode_and_register() {
         // 触发一次 boot，确认 AOT 条目被实际命中。
         let mut interp = Interp::new();
@@ -150,21 +195,35 @@ mod tests {
         let _ = read_u16(BLOB, &mut p);
         let count = read_u32(BLOB, &mut p).unwrap() as usize;
         assert!(count >= 4);
+        let mut general = 0usize;
         for _ in 0..count {
             let nl = read_u16(BLOB, &mut p).unwrap() as usize;
             let name = std::str::from_utf8(&BLOB[p..p + nl]).unwrap();
             p += nl;
+            let kind = BLOB[p];
+            p += 1;
             let sl = read_u32(BLOB, &mut p).unwrap() as usize;
             let sf = read_u64(BLOB, &mut p).unwrap();
             let ul = read_u32(BLOB, &mut p).unwrap() as usize;
             let unit = &BLOB[p..p + ul];
             p += ul;
-            let src = match name {
-                "init.tcl" => include_str!("../../tcl-stdlib/init.tcl"),
-                "history.tcl" => include_str!("../../tcl-stdlib/history.tcl"),
-                "zipfs_procs.tcl" => include_str!("../../tcl-stdlib/zipfs_procs.tcl"),
-                "rtcl_ext.tcl" => include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl")),
-                other => panic!("unexpected AOT entry {other}"),
+            let owned;
+            let src: &str = match (kind, name) {
+                (0, "init.tcl") => include_str!("../../tcl-stdlib/init.tcl"),
+                (0, "history.tcl") => include_str!("../../tcl-stdlib/history.tcl"),
+                (0, "zipfs_procs.tcl") => include_str!("../../tcl-stdlib/zipfs_procs.tcl"),
+                (0, "rtcl_ext.tcl") => include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl")),
+                (1, other) => {
+                    general += 1;
+                    owned = std::fs::read_to_string(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("tcl-stdlib")
+                            .join(other),
+                    )
+                    .unwrap();
+                    &owned
+                }
+                _ => panic!("unexpected AOT entry kind={kind} {name}"),
             };
             assert!(rtcl_ir::decode_unit(unit).is_err(), "source is external");
             let code = rtcl_ir::decode_unit_with_source(unit, src).expect("decode AOT unit");
@@ -172,5 +231,6 @@ mod tests {
             assert_eq!(fnv1a64(code.source.as_bytes()), sf);
             assert!(!code.fallback);
         }
+        assert!(general > 0, "expected general stdlib AOT entries");
     }
 }

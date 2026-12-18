@@ -263,6 +263,9 @@ impl Interp {
                     super::boot_snapshot::unit_lookup(script, unit_ctx.tier1_epoch)
                         .or_else(|| super::stdlib_aot::lookup(script, &unit_ctx))
                 }
+                None if unit_ctx.eval_depth != 1 || !unit_ctx.frames.is_empty() => {
+                    super::stdlib_aot::lookup_general(script, &unit_ctx)
+                }
                 None => None,
             };
             if let Some(code) = code {

@@ -848,10 +848,20 @@ impl<'a> ExprCodegen<'a> {
             Some(Token::Ident(name)) => {
                 let name = name.clone();
                 // `nan`/`inf` are literal-like forms with parser-level error
-                // rewriting (`missing operator at _@_`); keep them on the
-                // runtime evaluator.
+                // rewriting when followed by `(` (`inf_@_(...)`); keep the
+                // call shape on the runtime evaluator.  Bare `nan`/`inf`
+                // push their string constant — CANON_EXPR / numeric ops own
+                // the exact domain / non-numeric-float errors.
                 if name == "nan" || name == "inf" {
-                    return Err(());
+                    if self.peek() == Some(&Token::LParen) {
+                        return Err(());
+                    }
+                    let idx = self.sink.add_const(&name);
+                    if idx > u16::MAX as u32 {
+                        return Err(());
+                    }
+                    self.sink.emit(OpCode::PushConst(idx as u16), self.line);
+                    return Ok(());
                 }
                 if self.match_tok(&Token::LParen) {
                     let mut argc = 0usize;
@@ -956,6 +966,15 @@ mod tests {
                 assert!(has(&ops, want), "{expr}: missing {want}");
             }
         }
+    }
+
+    #[test]
+    fn nan_inf_bare_compile_function_shape_falls_back() {
+        assert!(has(&compile_expr("nan == nan").unwrap(), "PUSH_CONST"));
+        assert!(has(&compile_expr("inf + 1").unwrap(), "PUSH_CONST"));
+        assert!(compile_expr("nan").is_none());
+        assert!(compile_expr("nan(1)").is_none());
+        assert!(compile_expr("inf(1)").is_none());
     }
 
     #[test]

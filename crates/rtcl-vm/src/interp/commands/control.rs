@@ -1745,6 +1745,7 @@ mod switch_tests {
         test_switch_default_pattern_literal_match,
         test_switch_dash_body_fallthrough,
         test_switch_integer,
+        test_switch_dynamic_pattern,
         test_switch_arg_count_errors,
         test_switch_option_prefixes_and_restrictions,
         test_switch_comment_heuristic_in_list_form,

@@ -92,6 +92,7 @@ hot_lane!(op;
                 let v = st.pop_val();
                 push_ok(st, crate::types::expr::canonicalize_result(v)?)
             },
+            OpCode::StrRel(cc) => op_str_rel(st, *cc),
             OpCode::Concat(n) => { op_concat(st, *n); Ok(()) },
             // ── Control flow ────────────────────────────────────────
             OpCode::Jump(t) => op_jump(interp, st, *t),

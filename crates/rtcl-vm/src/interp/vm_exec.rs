@@ -1602,6 +1602,20 @@ fn op_in_ni(interp: &mut Interp, st: &mut VmState, want_in: bool) -> Result<()> 
     push_ok(st, Value::from_bool(want_in == found))
 }
 
+fn op_str_rel(st: &mut VmState, cc: u8) -> Result<()> {
+    let (a, b) = pop_pair(st);
+    let (l, r) = (a.as_str(), b.as_str());
+    let res = match cc {
+        0 => l < r,
+        1 => l > r,
+        2 => l <= r,
+        3 => l >= r,
+        4 => l == r,
+        _ => l != r,
+    };
+    push_ok(st, Value::from_bool(res))
+}
+
 fn op_expr_func(
     interp: &mut Interp,
     code: &ByteCode,

@@ -113,6 +113,10 @@ enum Token {
     Shr,
     StrEq,
     StrNe,
+    StrLt,
+    StrLe,
+    StrGt,
+    StrGe,
     In,
     Ni,
     /// Identifier (math function call name; bare identifiers fall back).
@@ -374,6 +378,10 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             tokens.push(match word.as_str() {
                 "eq" => Token::StrEq,
                 "ne" => Token::StrNe,
+                "lt" => Token::StrLt,
+                "le" => Token::StrLe,
+                "gt" => Token::StrGt,
+                "ge" => Token::StrGe,
                 "in" => Token::In,
                 "ni" => Token::Ni,
                 _ => Token::Ident(word),
@@ -566,15 +574,27 @@ impl<'a> ExprCodegen<'a> {
         In => In,
         Ni => Ni
     );
-    // Relational: `<`, `>`, `<=`, `>=`
-    parse_infix!(
-        parse_relational,
-        parse_shift,
-        Lt => Lt,
-        Gt => Gt,
-        Le => Le,
-        Ge => Ge
-    );
+    // Relational: numeric `<`/`>`/`<=`/`>=` and lexical `lt`/`le`/`gt`/`ge`.
+    fn parse_relational(&mut self) -> CResult {
+        self.parse_shift()?;
+        loop {
+            let op = match self.peek() {
+                Some(Token::Lt) => OpCode::Lt,
+                Some(Token::Gt) => OpCode::Gt,
+                Some(Token::Le) => OpCode::Le,
+                Some(Token::Ge) => OpCode::Ge,
+                Some(Token::StrLt) => OpCode::StrRel(0),
+                Some(Token::StrGt) => OpCode::StrRel(1),
+                Some(Token::StrLe) => OpCode::StrRel(2),
+                Some(Token::StrGe) => OpCode::StrRel(3),
+                _ => break,
+            };
+            self.pos += 1;
+            self.parse_shift()?;
+            self.sink.emit(op, self.line);
+        }
+        Ok(())
+    }
     // Shift: `<<`, `>>`
     parse_infix!(parse_shift, parse_add, Shl => Shl, Shr => Shr);
     // Additive: `+`, `-`
@@ -652,34 +672,35 @@ impl<'a> ExprCodegen<'a> {
                 if name == "nan" || name == "inf" {
                     return Err(());
                 }
-                if !self.match_tok(&Token::LParen) {
-                    return Err(());
-                }
-                let mut argc = 0usize;
-                if !self.match_tok(&Token::RParen) {
-                    loop {
-                        self.nested(|p| p.parse_ternary())?;
-                        argc += 1;
-                        if self.match_tok(&Token::Comma) {
-                            continue;
+                if self.match_tok(&Token::LParen) {
+                    let mut argc = 0usize;
+                    if !self.match_tok(&Token::RParen) {
+                        loop {
+                            self.nested(|p| p.parse_ternary())?;
+                            argc += 1;
+                            if self.match_tok(&Token::Comma) {
+                                continue;
+                            }
+                            if self.match_tok(&Token::RParen) {
+                                break;
+                            }
+                            return Err(());
                         }
-                        if self.match_tok(&Token::RParen) {
-                            break;
-                        }
+                    }
+                    let idx = self.sink.add_const(&name);
+                    if idx > u16::MAX as u32 || argc > u16::MAX as usize {
                         return Err(());
                     }
-                }
-                let idx = self.sink.add_const(&name);
-                if idx > u16::MAX as u32 || argc > u16::MAX as usize {
+                    self.sink.emit(
+                        OpCode::ExprFunc {
+                            func: idx as u16,
+                            argc: argc as u16,
+                        },
+                        self.line,
+                    );
+                } else {
                     return Err(());
                 }
-                self.sink.emit(
-                    OpCode::ExprFunc {
-                        func: idx as u16,
-                        argc: argc as u16,
-                    },
-                    self.line,
-                );
                 Ok(())
             }
             Some(Token::LParen) => {

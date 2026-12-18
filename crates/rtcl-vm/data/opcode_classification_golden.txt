@@ -150,3 +150,4 @@ CLS|0|false|None|IN
 CLS|0|false|None|NI
 CLS|2|false|None|EXPR_FUNC func=1 argc=1
 CLS|0|false|None|CANON_EXPR
+CLS|0|false|None|STR_REL cc=2

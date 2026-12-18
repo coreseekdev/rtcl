@@ -21,3 +21,5 @@ $x in $y	IN
 $x ni $y	NI
 abs($x)	EXPR_FUNC
 min($x, 2)	EXPR_FUNC
+$x lt $y	STR_REL
+$x ge $y	STR_REL

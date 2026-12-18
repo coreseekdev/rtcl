@@ -703,6 +703,33 @@ mod tests {
     }
 
     #[test]
+    fn method_and_next_bodies_are_procbody_units() {
+        let mut interp = new_interp();
+        interp
+            .eval(
+                "oo::class create Base { method m {} { return base } }\n\
+                 oo::class create Sub { superclass Base; method m {} { next } }\n\
+                 set o [Sub new]\n\
+                 $o m",
+            )
+            .expect("base/next method chain");
+        let st = interp.module_state::<OoState>("oo").expect("oo state");
+        for cls in ["::Base", "::Sub"] {
+            let c = st.class_of(cls).expect("class");
+            let md = &c
+                .methods
+                .iter()
+                .find(|(n, _)| n == "m")
+                .expect("method m")
+                .1;
+            let memo = md.proc_memo.borrow();
+            assert!(!memo.is_empty(), "{cls} method body not compiled");
+            let code = memo[0].def.compiled.as_ref().expect("compiled proc body");
+            assert_eq!(code.kind, rtcl_vm::UnitKind::ProcBody, "{cls}");
+        }
+    }
+
+    #[test]
     fn dual_facet_groups_with_oo() {
         for script in [
             include_str!("../data/probe_dual_facet_2.tcl"),

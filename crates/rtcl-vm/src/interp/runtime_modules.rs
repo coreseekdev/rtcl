@@ -14,6 +14,11 @@ use crate::value::Value;
 use std::rc::Rc;
 
 pub type ServiceHandler = Rc<dyn Fn(&mut Interp, &[Value]) -> Result<Value>>;
+/// Read-only query handler: receives `&Interp` only (no state mutation /
+/// evaluation), so `&self` hot-path queries can consult a module without
+/// taking `&mut Interp`.  The generic `&self` query entry for peeled
+/// modules (e.g. OO namespace classification).
+pub type QueryServiceHandler = Rc<dyn Fn(&Interp, &[Value]) -> Result<Value>>;
 
 #[derive(Clone, Debug)]
 pub struct ServiceRequirement {
@@ -96,6 +101,14 @@ struct ServiceEntry {
 }
 
 #[derive(Clone)]
+struct QueryServiceEntry {
+    descriptor: ServiceDescriptor,
+    handler: QueryServiceHandler,
+    /// Module that registered this service while loading (`None` = host).
+    owner: Option<String>,
+}
+
+#[derive(Clone)]
 struct RegisteredEmitter {
     ext_id: u16,
     owner: Option<String>,
@@ -115,6 +128,8 @@ pub struct RuntimeModuleState {
     modules: FxHashedMap<String, RuntimeModuleDef>,
     loaded: FxHashedMap<String, ()>,
     services: FxHashedMap<String, ServiceEntry>,
+    /// Read-only query services (`&Interp` handlers for `&self` callers).
+    query_services: FxHashedMap<String, QueryServiceEntry>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -142,6 +157,7 @@ impl RuntimeModuleState {
             modules: self.modules.clone(),
             loaded: FxHashedMap::default(),
             services: self.services.clone(),
+            query_services: self.query_services.clone(),
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
             prefix_emitters: self.prefix_emitters.clone(),
@@ -298,6 +314,15 @@ impl RuntimeModuleState {
         for svc in owned_services {
             self.services.remove(&svc);
         }
+        let owned_queries: Vec<String> = self
+            .query_services
+            .iter()
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for svc in owned_queries {
+            self.query_services.remove(&svc);
+        }
         let owned_ext: Vec<u16> = self
             .ext_registry
             .iter()
@@ -378,6 +403,36 @@ impl RuntimeModuleState {
 
     pub fn unregister_service(&mut self, name: &str) -> bool {
         self.services.remove(name).is_some()
+    }
+
+    pub fn register_query_service(
+        &mut self,
+        desc: ServiceDescriptor,
+        handler: QueryServiceHandler,
+    ) {
+        self.query_services.insert(
+            desc.name.clone(),
+            QueryServiceEntry {
+                descriptor: desc,
+                handler,
+                owner: self.loading.clone(),
+            },
+        );
+    }
+
+    pub fn unregister_query_service(&mut self, name: &str) -> bool {
+        self.query_services.remove(name).is_some()
+    }
+
+    pub fn query_service_handler(&self, name: &str) -> Option<QueryServiceHandler> {
+        self.query_services.get(name).map(|e| Rc::clone(&e.handler))
+    }
+
+    pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
+        self.query_services
+            .values()
+            .map(|e| e.descriptor.clone())
+            .collect()
     }
 
     /// 登记/替换扩展命令表项（owner = 当前 loading 模块）。
@@ -840,6 +895,34 @@ impl Interp {
         self.runtime_modules.unregister_service(name)
     }
 
+    /// Register a read-only dynamic query service (`&Interp` handler).
+    pub fn register_dynamic_query_service(
+        &mut self,
+        descriptor: ServiceDescriptor,
+        handler: QueryServiceHandler,
+    ) {
+        self.runtime_modules
+            .register_query_service(descriptor, handler);
+    }
+
+    pub fn unregister_dynamic_query_service(&mut self, name: &str) -> bool {
+        self.runtime_modules.unregister_query_service(name)
+    }
+
+    pub fn has_dynamic_query_service(&self, name: &str) -> bool {
+        self.runtime_modules.query_service_handler(name).is_some()
+    }
+
+    pub fn call_dynamic_query_service(&self, name: &str, args: &[Value]) -> Result<Value> {
+        let Some(handler) = self.runtime_modules.query_service_handler(name) else {
+            return Err(Error::runtime(
+                format!("dynamic query service \"{}\" is not registered", name),
+                ErrorCode::Generic,
+            ));
+        };
+        handler(self, args)
+    }
+
     /// 登记/替换编译期扩展命令 emitter（name -> ExtCall ext_id）。
     pub fn register_command_emitter(&mut self, name: &str, ext_id: u16) {
         self.runtime_modules.register_command_emitter(name, ext_id);
@@ -1022,8 +1105,16 @@ mod tests {
             },
             Rc::new(|_interp, _args| Ok(Value::from_str("ok"))),
         );
+        interp.register_dynamic_query_service(
+            ServiceDescriptor {
+                name: "ok.query".into(),
+                abi_version: 1,
+                capabilities: Vec::new(),
+            },
+            Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
+        );
         interp.install_extension_hooks(ExtensionHooks {
-            namespace_virtual: Some(|_interp, ns| ns == "::virt"),
+            fallback_command: Some(|_, _, _| None),
             ..Default::default()
         });
         Ok(())
@@ -1057,8 +1148,16 @@ mod tests {
             },
             Rc::new(|_interp, _args| Ok(Value::empty())),
         );
+        interp.register_dynamic_query_service(
+            ServiceDescriptor {
+                name: "fail.query".into(),
+                abi_version: 1,
+                capabilities: Vec::new(),
+            },
+            Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
+        );
         interp.install_extension_hooks(ExtensionHooks {
-            namespace_virtual: Some(|_interp, _ns| true),
+            fallback_command: Some(|_, _, _| None),
             ..Default::default()
         });
         Err("boom".into())
@@ -1083,7 +1182,8 @@ mod tests {
         assert!(!interp.runtime_module_loaded("fail"));
         assert!(interp.module_state::<u8>("fail").is_none());
         assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
-        assert!(interp.extension_hooks().namespace_virtual.is_none());
+        assert!(!interp.has_dynamic_query_service("fail.query"));
+        assert!(interp.extension_hooks().fallback_command.is_none());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),
@@ -1110,6 +1210,7 @@ mod tests {
             }),
         });
         assert!(interp.load_runtime_module("base").unwrap());
+        assert!(interp.has_dynamic_query_service("ok.query"));
         assert_eq!(
             interp.dynamic_service_capabilities("ok.svc"),
             Some(vec!["cap".to_string()])
@@ -1125,7 +1226,8 @@ mod tests {
         assert!(interp.unload_runtime_module("dep").unwrap());
         assert!(interp.unload_runtime_module("base").unwrap());
         assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
-        assert!(interp.extension_hooks().namespace_virtual.is_none());
+        assert!(!interp.has_dynamic_query_service("ok.query"));
+        assert!(interp.extension_hooks().fallback_command.is_none());
         assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
 
         // Version negotiation rejects a too-new ABI requirement.

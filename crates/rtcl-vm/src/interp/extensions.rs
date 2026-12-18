@@ -12,13 +12,6 @@ use crate::value::Value;
 /// 模块动态注册的扩展点处理器表（全部可缺省）。
 #[derive(Clone, Default)]
 pub struct ExtensionHooks {
-    /// namespace 分类：虚拟/惰性命名空间。
-    pub namespace_virtual: Option<fn(&Interp, &str) -> bool>,
-    /// namespace 分类：委托父命名空间。
-    pub namespace_alias_parent: Option<fn(&Interp, &str) -> bool>,
-    /// namespace 分类：是否存在委托子节点。
-    pub namespace_alias_child: Option<fn(&Interp, &str) -> bool>,
-
     /// 当前命名空间内的虚拟/词法命令解析（核心完成本地 proc/builtin 优先检查后调用）。
     pub local_virtual_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
     /// 限定名虚拟命令解析（`...::my` / `...::myclass` 等）。
@@ -49,9 +42,6 @@ impl ExtensionHooks {
             };
         }
         overlay!(
-            namespace_virtual,
-            namespace_alias_parent,
-            namespace_alias_child,
             local_virtual_command,
             qualified_virtual_command,
             fallback_command,
@@ -63,10 +53,7 @@ impl ExtensionHooks {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.namespace_virtual.is_none()
-            && self.namespace_alias_parent.is_none()
-            && self.namespace_alias_child.is_none()
-            && self.local_virtual_command.is_none()
+        self.local_virtual_command.is_none()
             && self.qualified_virtual_command.is_none()
             && self.fallback_command.is_none()
             && self.coro_take.is_none()
@@ -76,22 +63,30 @@ impl ExtensionHooks {
     }
 }
 
-fn invoke<'a, T, R>(
-    interp: &'a Interp,
-    pick: impl FnOnce(&ExtensionHooks) -> Option<fn(&Interp, T) -> R>,
-    arg: T,
-) -> Option<R> {
-    pick(&interp.extensions).map(|f| f(interp, arg))
+const SVC_NAMESPACE_VIRTUAL: &str = "ext.namespace.virtual";
+const SVC_NAMESPACE_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
+const SVC_NAMESPACE_ALIAS_CHILD: &str = "ext.namespace.alias_child";
+
+/// Read-only dynamic query (`&Interp`) asking a peeled module whether `ns`
+/// has the named classification.  Absent service = false (no extension).
+fn namespace_predicate(interp: &Interp, svc: &str, ns: &str) -> bool {
+    if !interp.has_dynamic_query_service(svc) {
+        return false;
+    }
+    let args = [Value::from_str(ns)];
+    interp
+        .call_dynamic_query_service(svc, &args)
+        .is_ok_and(|v| v.as_str() == "1")
 }
 
 pub fn namespace_virtual(interp: &Interp, ns: &str) -> bool {
-    invoke(interp, |h| h.namespace_virtual, ns).unwrap_or(false)
+    namespace_predicate(interp, SVC_NAMESPACE_VIRTUAL, ns)
 }
 pub fn namespace_alias_parent(interp: &Interp, ns: &str) -> bool {
-    invoke(interp, |h| h.namespace_alias_parent, ns).unwrap_or(false)
+    namespace_predicate(interp, SVC_NAMESPACE_ALIAS_PARENT, ns)
 }
 pub fn namespace_alias_child(interp: &Interp, ns: &str) -> bool {
-    invoke(interp, |h| h.namespace_alias_child, ns).unwrap_or(false)
+    namespace_predicate(interp, SVC_NAMESPACE_ALIAS_CHILD, ns)
 }
 const SVC_NAMESPACE_INSERTED: &str = "ext.namespace.inserted";
 const SVC_NAMESPACE_DELETED: &str = "ext.namespace.deleted";

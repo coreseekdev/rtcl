@@ -722,9 +722,9 @@ mod tests {
     fn module_unload_removes_extension_hooks_and_state() {
         let mut interp = Interp::new();
         crate::register_and_load(&mut interp).unwrap();
-        assert!(interp.extension_hooks().namespace_virtual.is_some());
+        assert!(interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(interp.unload_runtime_module("oo").unwrap());
-        assert!(interp.extension_hooks().namespace_virtual.is_none());
+        assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(interp.module_state::<OoState>("oo").is_none());
     }
 
@@ -910,7 +910,7 @@ mod tests {
             .to_string();
         let mut child = Interp::fork_child(&parent);
         assert!(child.runtime_module_loaded("oo"));
-        assert!(child.extension_hooks().namespace_virtual.is_some());
+        assert!(child.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(child.module_state::<OoState>("oo").is_some());
         assert_eq!(
             child.eval("info commands ::P").unwrap().as_str(),
@@ -1250,9 +1250,6 @@ fn h_coro_resume(
 
 pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
     rtcl_vm::interp::extensions::ExtensionHooks {
-        namespace_virtual: Some(|i, ns| oo!(i).is_object_ns(ns)),
-        namespace_alias_parent: Some(|i, ns| oo!(i).is_delegate_parent_ns(ns)),
-        namespace_alias_child: Some(|i, ns| oo!(i).ns_has_delegate_child(ns)),
         local_virtual_command: Some(h_local_virtual_command),
         qualified_virtual_command: Some(h_qualified_virtual_command),
         fallback_command: Some(h_fallback_command),
@@ -1437,6 +1434,35 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&words))
         }),
     );
+    for (name, pred) in [
+        (
+            "ext.namespace.virtual",
+            (|i: &Interp, ns: &str| oo!(i).is_object_ns(ns))
+                as fn(&Interp, &str) -> bool,
+        ),
+        (
+            "ext.namespace.alias_parent",
+            (|i: &Interp, ns: &str| oo!(i).is_delegate_parent_ns(ns))
+                as fn(&Interp, &str) -> bool,
+        ),
+        (
+            "ext.namespace.alias_child",
+            (|i: &Interp, ns: &str| oo!(i).ns_has_delegate_child(ns))
+                as fn(&Interp, &str) -> bool,
+        ),
+    ] {
+        interp.register_dynamic_query_service(
+            rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+                name: name.to_string(),
+                abi_version: 1,
+                capabilities: Vec::new(),
+            },
+            std::rc::Rc::new(move |i, args| {
+                let ns = args.first().map(Value::as_str).unwrap_or("");
+                Ok(Value::from_bool(pred(i, ns)))
+            }),
+        );
+    }
     // Hooks must be live during init so boot subnamespaces (::oo::define,
     // ::oo::Helpers, ...) are recorded in the ::oo child table.
     interp.install_extension_hooks(extension_hooks());

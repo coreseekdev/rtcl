@@ -25,12 +25,16 @@ const FL_LEXICAL_CTX: u16 = 1 << 2;
 const FL_HAS_PARAMS_ALIGNED: u16 = 1 << 3;
 const FL_HAS_CL_LOCS: u16 = 1 << 4;
 const FL_HAS_BYTE_CONSTS: u16 = 1 << 5;
+/// Source bytes omitted from the unit; decoder must supply them by digest
+/// (AOT payloads reuse the already-embedded script text, BYTECODE-SPEC §3.4.1).
+const FL_SOURCE_EXTERNAL: u16 = 1 << 6;
 const FL_ALL: u16 = FL_LOCALS_MODE
     | FL_TOPLEVEL_SLOTS
     | FL_LEXICAL_CTX
     | FL_HAS_PARAMS_ALIGNED
     | FL_HAS_CL_LOCS
-    | FL_HAS_BYTE_CONSTS;
+    | FL_HAS_BYTE_CONSTS
+    | FL_SOURCE_EXTERNAL;
 
 fn fnv1a64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -363,6 +367,17 @@ fn read_field(r: &mut R<'_>, kind: Opnd) -> Result<u64, String> {
 
 /// Encode a ByteCodeUnit to the canonical v1 byte stream.
 pub fn encode_unit(bc: &ByteCode) -> Result<Vec<u8>, String> {
+    encode_unit_inner(bc, false)
+}
+
+/// Encode a unit with the source text externally referenced (header keeps
+/// source_len + FNV-1a 64; source bytes are omitted).  The decoder must use
+/// [`decode_unit_with_source`] with matching text (AOT size reduction).
+pub fn encode_unit_external_source(bc: &ByteCode) -> Result<Vec<u8>, String> {
+    encode_unit_inner(bc, true)
+}
+
+fn encode_unit_inner(bc: &ByteCode, external_source: bool) -> Result<Vec<u8>, String> {
     validate_unit(bc)?;
     let mut flags: u16 = 0;
     if bc.locals_mode {
@@ -383,6 +398,9 @@ pub fn encode_unit(bc: &ByteCode) -> Result<Vec<u8>, String> {
     if !bc.byte_consts.is_empty() {
         flags |= FL_HAS_BYTE_CONSTS;
     }
+    if external_source {
+        flags |= FL_SOURCE_EXTERNAL;
+    }
     let mut w = W(Vec::new());
     w.bytes(&MAGIC);
     w.u16(VERSION_MAJOR);
@@ -402,7 +420,9 @@ pub fn encode_unit(bc: &ByteCode) -> Result<Vec<u8>, String> {
     w.u32(bc.cl_locs.as_ref().map_or(0, |c| c.len()) as u32);
     w.u32(bc.const_cls.len() as u32);
     w.u32(bc.byte_consts.len() as u32);
-    w.bytes(bc.source.as_bytes());
+    if !external_source {
+        w.bytes(bc.source.as_bytes());
+    }
     for c in &bc.constants {
         w.string(c);
     }
@@ -468,6 +488,16 @@ pub fn encode_unit(bc: &ByteCode) -> Result<Vec<u8>, String> {
 
 /// Decode a v1 byte stream, validate it and rebuild a ByteCodeUnit.
 pub fn decode_unit(bytes: &[u8]) -> Result<ByteCode, String> {
+    decode_unit_inner(bytes, None)
+}
+
+/// Decode a unit whose source bytes were externalized at encode time
+/// (`encode_unit_external_source`): supplied text must match source_len + FNV.
+pub fn decode_unit_with_source(bytes: &[u8], source: &str) -> Result<ByteCode, String> {
+    decode_unit_inner(bytes, Some(source))
+}
+
+fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<ByteCode, String> {
     let mut r = R { b: bytes, p: 0 };
     let magic = r.take(4)?;
     if magic != MAGIC {
@@ -521,12 +551,30 @@ pub fn decode_unit(bytes: &[u8]) -> Result<ByteCode, String> {
     if (flags & FL_HAS_BYTE_CONSTS != 0) != (byte_const_count > 0) {
         return Err("byte_consts flag/count mismatch".to_string());
     }
-    let source_bytes = r.take(source_len)?;
-    if fnv1a64(source_bytes) != source_fnv {
-        return Err("source FNV-1a 64 digest mismatch".to_string());
-    }
-    let source = String::from_utf8(source_bytes.to_vec())
-        .map_err(|_| "source is not valid UTF-8".to_string())?;
+    let source = if flags & FL_SOURCE_EXTERNAL != 0 {
+        let Some(ext) = external_source else {
+            return Err("unit requires external source (FL_SOURCE_EXTERNAL set)".to_string());
+        };
+        let ext_bytes = ext.as_bytes();
+        if ext_bytes.len() != source_len {
+            return Err(format!(
+                "external source length {} != header {}",
+                ext_bytes.len(),
+                source_len
+            ));
+        }
+        if fnv1a64(ext_bytes) != source_fnv {
+            return Err("source FNV-1a 64 digest mismatch".to_string());
+        }
+        ext.to_string()
+    } else {
+        let source_bytes = r.take(source_len)?;
+        if fnv1a64(source_bytes) != source_fnv {
+            return Err("source FNV-1a 64 digest mismatch".to_string());
+        }
+        String::from_utf8(source_bytes.to_vec())
+            .map_err(|_| "source is not valid UTF-8".to_string())?
+    };
     let mut constants: Vec<String> = Vec::new();
     for _ in 0..const_count {
         constants.push(r.string()?);
@@ -872,6 +920,20 @@ mod tests {
         let mut fb = sample_unit();
         fb.fallback = true;
         assert!(validate_unit(&fb).is_err());
+    }
+
+    #[test]
+    fn external_source_encoding_roundtrips_and_checks_digest() {
+        let bc = sample_unit();
+        let full = encode_unit(&bc).unwrap();
+        let ext = encode_unit_external_source(&bc).expect("encode external");
+        assert!(ext.len() < full.len(), "external source must shrink the unit");
+        assert!(decode_unit(&ext).is_err(), "external unit requires source");
+        let d = decode_unit_with_source(&ext, bc.source.as_ref()).expect("decode external");
+        assert_eq!(d.source, bc.source);
+        assert_eq!(d.ops(), bc.ops());
+        assert_eq!(encode_unit_external_source(&d).unwrap(), ext);
+        assert!(decode_unit_with_source(&ext, "wrong source").is_err());
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub mod opspec;
 
 pub use bytecode::{ByteCode, CmdSite, SrcSpan, UnitKind};
 pub use bytecode::codec::{
-    append_unit_stream, decode_stream, decode_unit, encode_stream, encode_unit, validate_unit,
+    append_unit_stream, decode_stream, decode_unit, decode_unit_with_source, encode_stream,
+    encode_unit, encode_unit_external_source, validate_unit,
 };
 pub use opcode::{CmdId, OpCode};

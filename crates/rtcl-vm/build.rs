@@ -139,7 +139,7 @@ fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> 
             source, &commands, &[], &folds, false, false, None, depth, false, &[],
         )
     };
-    rtcl_ir::encode_unit(&code)
+    rtcl_ir::encode_unit_external_source(&code)
 }
 
 /// 构建期 AOT：stdlib boot 脚本（init/history/zipfs_procs/rtcl_ext）直接

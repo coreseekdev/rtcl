@@ -84,7 +84,7 @@ fn find_entry(script: &str) -> Option<(usize, &'static [u8])> {
     None
 }
 
-fn decode_cached(idx: usize, unit: &'static [u8]) -> Option<Rc<ByteCode>> {
+fn decode_cached(idx: usize, unit: &'static [u8], script: &str) -> Option<Rc<ByteCode>> {
     DECODED.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.len() <= idx {
@@ -93,7 +93,7 @@ fn decode_cached(idx: usize, unit: &'static [u8]) -> Option<Rc<ByteCode>> {
         if let Some(code) = &cache[idx] {
             return Some(Rc::clone(code));
         }
-        let code = rtcl_ir::decode_unit(unit).ok()?;
+        let code = rtcl_ir::decode_unit_with_source(unit, script).ok()?;
         let rc = Rc::new(code);
         cache[idx] = Some(Rc::clone(&rc));
         Some(rc)
@@ -123,7 +123,7 @@ pub(crate) fn lookup(script: &str, interp: &Interp) -> Option<Rc<ByteCode>> {
     if !shape_matches(interp) {
         return None;
     }
-    let code = decode_cached(idx, unit)?;
+    let code = decode_cached(idx, unit, script)?;
     if code.source.as_ref() != script || code.epoch != interp.tier1_epoch {
         return None;
     }
@@ -152,13 +152,22 @@ mod tests {
         assert!(count >= 4);
         for _ in 0..count {
             let nl = read_u16(BLOB, &mut p).unwrap() as usize;
+            let name = std::str::from_utf8(&BLOB[p..p + nl]).unwrap();
             p += nl;
             let sl = read_u32(BLOB, &mut p).unwrap() as usize;
             let sf = read_u64(BLOB, &mut p).unwrap();
             let ul = read_u32(BLOB, &mut p).unwrap() as usize;
             let unit = &BLOB[p..p + ul];
             p += ul;
-            let code = rtcl_ir::decode_unit(unit).expect("decode AOT unit");
+            let src = match name {
+                "init.tcl" => include_str!("../../tcl-stdlib/init.tcl"),
+                "history.tcl" => include_str!("../../tcl-stdlib/history.tcl"),
+                "zipfs_procs.tcl" => include_str!("../../tcl-stdlib/zipfs_procs.tcl"),
+                "rtcl_ext.tcl" => include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl")),
+                other => panic!("unexpected AOT entry {other}"),
+            };
+            assert!(rtcl_ir::decode_unit(unit).is_err(), "source is external");
+            let code = rtcl_ir::decode_unit_with_source(unit, src).expect("decode AOT unit");
             assert_eq!(code.source.len(), sl);
             assert_eq!(fnv1a64(code.source.as_bytes()), sf);
             assert!(!code.fallback);

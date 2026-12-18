@@ -226,7 +226,11 @@ dict 呈现，键同名）：
   必须一致，否则拒绝装载）。
 - Header flags 必须包含 `debug_present`；所有语义必需映射（Site、LineMap、
   Locals、Source 摘要）不得因 AOT/wasm 体积裁剪而删除（可外置 Source 文本，
-  但摘要/ID 必在）。
+  但摘要/ID 必在）。具体编码：`FL_SOURCE_EXTERNAL`（header flags bit6）表示
+  source 字节段省略、header 的 `source_len/source_fnv64` 保留；装载必须由
+  调用方以匹配长度+FNV 的文本供给（`encode_unit_external_source` /
+  `decode_unit_with_source`；普通 `decode_unit` 遇该标志拒绝装载）。stdlib
+  boot AOT 用此形复用已内嵌脚本源，容器 53,633→24,289 B（−29,344 B）。
 - 诊断记录（§3.4.3）是运行时派生数据，不落盘；调试器快照若序列化，使用同一
   记录版本与字段名。观察记录的稳定交换帧为 `RTDR` v1（`DiagnosticRecordOwned`
   encode/decode：version/kind/unit_id/unit_kind/pc/opcode/site/line/line_rel/

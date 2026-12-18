@@ -56,7 +56,7 @@ plain_fns! {
             None => Ok(None),
         }
     }
-    fn canonicalize_result(v: Value) -> Result<Value> {
+    pub(crate) fn canonicalize_result(v: Value) -> Result<Value> {
         if !v.has_str_rep() { return Ok(v); }
         match v.type_name() {
             "int" => Ok(int_canon(&v)?.unwrap_or(v)),

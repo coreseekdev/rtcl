@@ -2238,6 +2238,9 @@ impl<'a> Compiler<'a> {
                     expr_base,
                     raw_strings,
                 ) {
+                    if !cond {
+                        self.bytecode.emit(OpCode::CanonExpr, line);
+                    }
                     return;
                 }
                 self.bytecode.truncate_ops(ops_mark);

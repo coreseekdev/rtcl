@@ -113,6 +113,11 @@ enum Token {
     Shr,
     StrEq,
     StrNe,
+    In,
+    Ni,
+    /// Identifier (math function call name; bare identifiers fall back).
+    Ident(String),
+    Comma,
     /// Simple literal string (double-quoted or braced with no
     /// substitution/escape characters).
     Str(String),
@@ -135,6 +140,7 @@ impl Token {
                 | Token::Var(_)
                 | Token::Str(_)
                 | Token::Cmd(_, _)
+                | Token::Ident(_)
                 | Token::RParen
         )
     }
@@ -361,19 +367,23 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                 continue;
             }
         }
-        if chars[i].is_ascii_alphabetic() {
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
             let start = i;
-            i = eat_while(&chars, i, |c| c.is_ascii_alphabetic());
-            match text(start, i).as_str() {
-                "eq" => tokens.push(Token::StrEq),
-                "ne" => tokens.push(Token::StrNe),
-                _ => return None,
-            }
+            i = eat_while(&chars, i, |c| c.is_ascii_alphanumeric() || c == '_');
+            let word = text(start, i);
+            tokens.push(match word.as_str() {
+                "eq" => Token::StrEq,
+                "ne" => Token::StrNe,
+                "in" => Token::In,
+                "ni" => Token::Ni,
+                _ => Token::Ident(word),
+            });
             continue;
         }
         tokens.push(match chars[i] {
             '?' => Token::Question,
             ':' => Token::Colon,
+            ',' => Token::Comma,
             '+' => Token::Plus,
             '-' => Token::Minus,
             '*' => Token::Star,
@@ -552,7 +562,9 @@ impl<'a> ExprCodegen<'a> {
         Eq => Eq,
         Ne => Ne,
         StrEq => StrEq,
-        StrNe => StrNe
+        StrNe => StrNe,
+        In => In,
+        Ni => Ni
     );
     // Relational: `<`, `>`, `<=`, `>=`
     parse_infix!(
@@ -630,6 +642,44 @@ impl<'a> ExprCodegen<'a> {
                     }
                     self.sink.emit(OpCode::PushConst(idx as u16), self.line);
                 }
+                Ok(())
+            }
+            Some(Token::Ident(name)) => {
+                let name = name.clone();
+                // `nan`/`inf` are literal-like forms with parser-level error
+                // rewriting (`missing operator at _@_`); keep them on the
+                // runtime evaluator.
+                if name == "nan" || name == "inf" {
+                    return Err(());
+                }
+                if !self.match_tok(&Token::LParen) {
+                    return Err(());
+                }
+                let mut argc = 0usize;
+                if !self.match_tok(&Token::RParen) {
+                    loop {
+                        self.nested(|p| p.parse_ternary())?;
+                        argc += 1;
+                        if self.match_tok(&Token::Comma) {
+                            continue;
+                        }
+                        if self.match_tok(&Token::RParen) {
+                            break;
+                        }
+                        return Err(());
+                    }
+                }
+                let idx = self.sink.add_const(&name);
+                if idx > u16::MAX as u32 || argc > u16::MAX as usize {
+                    return Err(());
+                }
+                self.sink.emit(
+                    OpCode::ExprFunc {
+                        func: idx as u16,
+                        argc: argc as u16,
+                    },
+                    self.line,
+                );
                 Ok(())
             }
             Some(Token::LParen) => {

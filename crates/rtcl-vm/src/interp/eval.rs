@@ -1728,7 +1728,13 @@ impl Interp {
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
         crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
         let r = if let Some(unit) = Self::compile_runtime_expr_unit(interp, expr) {
-            crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit))
+            crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)).and_then(|v| {
+                if cond {
+                    Ok(v)
+                } else {
+                    crate::types::expr::canonicalize_result(v)
+                }
+            })
         } else if cond {
             crate::types::expr::eval_expr_cond(interp, expr)
         } else {

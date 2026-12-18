@@ -1595,6 +1595,35 @@ fn push_binop(st: &mut VmState, op: fn(&Value, &Value) -> Value) -> Result<()> {
     push_ok(st, op(&a, &b))
 }
 
+fn op_in_ni(interp: &mut Interp, st: &mut VmState, want_in: bool) -> Result<()> {
+    let (left, right) = pop_pair(st);
+    let elems = crate::interp::commands::list::strict_list(interp, &right)?;
+    let found = elems.iter().any(|v| v.as_str() == left.as_str());
+    push_ok(st, Value::from_bool(want_in == found))
+}
+
+fn op_expr_func(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    func: u16,
+    argc: u16,
+) -> Result<()> {
+    let argc = argc as usize;
+    if argc > st.stack.len() {
+        return Err(Error::runtime(
+            "stack underflow",
+            crate::error::ErrorCode::Generic,
+        ));
+    }
+    let base = st.stack.len() - argc;
+    let args: Vec<Value> = st.stack.drain(base..).collect();
+    let name = code.get_const(u32::from(func)).unwrap_or("");
+    let rand_seed = interp as *const Interp as usize;
+    let v = crate::types::expr_funcs::call_math_func(name, args, rand_seed)?;
+    push_ok(st, v)
+}
+
 fn op_loop_cond(st: &mut VmState, start: u32, end: u32) -> Result<()> {
     if let Some(l) = st.loops.last_mut() {
         l.cond_start = start;

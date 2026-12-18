@@ -85,6 +85,13 @@ hot_lane!(op;
             OpCode::Ge => rel(st, ">="),
             OpCode::StrEq => push_binop(st, crate::types::expr_ops::op_str_eq),
             OpCode::StrNe => push_binop(st, crate::types::expr_ops::op_str_ne),
+            OpCode::In => op_in_ni(interp, st, true),
+            OpCode::Ni => op_in_ni(interp, st, false),
+            OpCode::ExprFunc { func, argc } => op_expr_func(interp, code, st, *func, *argc),
+            OpCode::CanonExpr => {
+                let v = st.pop_val();
+                push_ok(st, crate::types::expr::canonicalize_result(v)?)
+            },
             OpCode::Concat(n) => { op_concat(st, *n); Ok(()) },
             // ── Control flow ────────────────────────────────────────
             OpCode::Jump(t) => op_jump(interp, st, *t),

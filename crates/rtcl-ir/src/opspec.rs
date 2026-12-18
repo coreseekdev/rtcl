@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 155], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 159], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 155], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 155]) -> [OpSpec; 155] {
-    let mut out = [rows[0].1; 155];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 159]) -> [OpSpec; 159] {
+    let mut out = [rows[0].1; 159];
     let mut i = 0;
-    while i < 155 {
+    while i < 159 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 155] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 159] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 155] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 159] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -381,6 +381,7 @@ ops_table! {
         SUB_END_CALL = 129 : SubEndCall { cmd_id: u16, argc: u16 } : op!("SUB_END_CALL", &[a(Opnd::Count16), a(Opnd::Count16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::CALL), args: &[LSel::F(0), LSel::F(1)] } ]);
         LOOP_COND = 146 : LoopCond { start: u32, end: u32 } : op0!("LOOP_COND", &[p(Opnd::Target32, "start="), p(Opnd::Target32, "end=")], OpClass::Pure);
         EXT_CALL = 148 : ExtCall { ext_id: u16, argc: u16 } : op2!("EXT_CALL", &[p(Opnd::Count16, "ext="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, true);
+        EXPR_FUNC = 157 : ExprFunc { func: u16, argc: u16 } : op2!("EXPR_FUNC", &[p(Opnd::Const16, "func="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, true);
         OVER = 149 : Over { depth: u16 } : op2!("OVER", &[p(Opnd::Count16, "depth=")], OpClass::Pure, false, true);
     }
     unit {
@@ -411,6 +412,9 @@ ops_table! {
         LE = 74 : Le : op0!("LE", &[], OpClass::Pure);
         GE = 75 : Ge : op0!("GE", &[], OpClass::Pure);
         STR_EQ = 76 : StrEq : op0!("STR_EQ", &[], OpClass::Pure);
+        IN = 155 : In : op0!("IN", &[], OpClass::Pure);
+        CANON_EXPR = 158 : CanonExpr : op0!("CANON_EXPR", &[], OpClass::Pure);
+        NI = 156 : Ni : op0!("NI", &[], OpClass::Pure);
         STR_NE = 77 : StrNe : op0!("STR_NE", &[], OpClass::Pure);
         AND = 78 : And : op2!("AND", &[], OpClass::Pure, false, false);
         OR = 79 : Or : op2!("OR", &[], OpClass::Pure, false, false);
@@ -533,9 +537,10 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         | O::CmpVarImmJumpTrue(_, _, _, _) | O::CmpVarImmJumpFalse(_, _, _, _) => e(0, 0),
         O::ExprFoldError(_, _, _) => e(0, 1),
         O::Neg => e(1, 1),
-        O::Eq | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe
+        O::Eq | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe | O::In | O::Ni
         | O::And | O::Or | O::BitAnd | O::BitOr | O::BitXor | O::Shl | O::Shr => e(2, 1),
         O::Not | O::BitNot => e(1, 1),
+        O::CanonExpr => e(1, 1),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),
         O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),
@@ -545,6 +550,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::Call { argc, .. } | O::DynCall { argc } => e(*argc, 1),
         O::CallExpand { .. } | O::DynCallExpand { .. } => None,
         O::CallProc { argc, .. } => e(u32::from(*argc), 1),
+        O::ExprFunc { argc, .. } => e(u32::from(*argc), 1),
         O::TailCallProc { argc, .. } => e(u32::from(*argc), 0),
         O::ExtCall { argc, .. } => e(u32::from(*argc), 1),
         O::Over { .. } => None,

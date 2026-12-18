@@ -73,7 +73,7 @@ pub fn try_compile_expr_with_options(
         expr_base,
         nest: 0,
     };
-    if parser.parse_bitor().is_err() {
+    if parser.parse_ternary().is_err() {
         return false;
     }
     // Must have consumed all tokens
@@ -118,6 +118,8 @@ enum Token {
     Str(String),
     LParen,
     RParen,
+    Question,
+    Colon,
     /// `[script]` command substitution — the script text and the byte
     /// offset of its content within the expression string (for span
     /// rebasing into the enclosing unit).
@@ -146,6 +148,10 @@ pub trait ExprSink {
     fn emit(&mut self, op: OpCode, line: u32);
     fn add_const(&mut self, name: &str) -> u32;
     fn emit_sub(&mut self, script: &str, abs_start: u32, line: u32) -> bool;
+    /// Emit a jump placeholder and return its instruction index for patching.
+    fn emit_jump(&mut self, op: OpCode, line: u32) -> usize;
+    fn patch_jump(&mut self, idx: usize, target: u32);
+    fn current_offset(&self) -> u32;
     /// Emit a variable read of `name` (a `$var` operand).  The default is
     /// the plain name-keyed op; the Compiler sink overrides it to use a
     /// compiled local slot when the unit's locals table holds the name.
@@ -164,6 +170,15 @@ impl ExprSink for ByteCode {
     }
     fn emit_sub(&mut self, _script: &str, _abs_start: u32, _line: u32) -> bool {
         false
+    }
+    fn emit_jump(&mut self, op: OpCode, line: u32) -> usize {
+        ByteCode::emit(self, op, line)
+    }
+    fn patch_jump(&mut self, idx: usize, target: u32) {
+        ByteCode::patch_jump(self, idx, target);
+    }
+    fn current_offset(&self) -> u32 {
+        self.ops().len() as u32
     }
 }
 
@@ -357,6 +372,8 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             continue;
         }
         tokens.push(match chars[i] {
+            '?' => Token::Question,
+            ':' => Token::Colon,
             '+' => Token::Plus,
             '-' => Token::Minus,
             '*' => Token::Star,
@@ -464,6 +481,63 @@ impl<'a> ExprCodegen<'a> {
     }
 
     // -- Precedence levels (lowest to highest) --
+
+    /// Ternary `cond ? a : b` (right-associative, short-circuit).
+    fn parse_ternary(&mut self) -> CResult {
+        self.parse_or()?;
+        if self.match_tok(&Token::Question) {
+            let false_jump = self.sink.emit_jump(OpCode::JumpFalseRaw(0), self.line);
+            self.nested(|p| p.parse_ternary())?;
+            let end_jump = self.sink.emit_jump(OpCode::JumpRaw(0), self.line);
+            let else_pc = self.sink.current_offset();
+            self.sink.patch_jump(false_jump, else_pc);
+            if !self.match_tok(&Token::Colon) {
+                return Err(());
+            }
+            self.nested(|p| p.parse_ternary())?;
+            let end_pc = self.sink.current_offset();
+            self.sink.patch_jump(end_jump, end_pc);
+        }
+        Ok(())
+    }
+
+    /// Logical OR `||` (short-circuit, result normalized to 0/1).
+    fn parse_or(&mut self) -> CResult {
+        self.parse_and()?;
+        while self.match_tok(&Token::Or) {
+            let true_jump = self.sink.emit_jump(OpCode::JumpTrueRaw(0), self.line);
+            self.parse_and()?;
+            let true_jump2 = self.sink.emit_jump(OpCode::JumpTrueRaw(0), self.line);
+            self.sink.emit(OpCode::PushFalse, self.line);
+            let end_jump = self.sink.emit_jump(OpCode::JumpRaw(0), self.line);
+            let true_pc = self.sink.current_offset();
+            self.sink.patch_jump(true_jump, true_pc);
+            self.sink.patch_jump(true_jump2, true_pc);
+            self.sink.emit(OpCode::PushTrue, self.line);
+            let end_pc = self.sink.current_offset();
+            self.sink.patch_jump(end_jump, end_pc);
+        }
+        Ok(())
+    }
+
+    /// Logical AND `&&` (short-circuit, result normalized to 0/1).
+    fn parse_and(&mut self) -> CResult {
+        self.parse_bitor()?;
+        while self.match_tok(&Token::And) {
+            let false_jump = self.sink.emit_jump(OpCode::JumpFalseRaw(0), self.line);
+            self.parse_bitor()?;
+            let false_jump2 = self.sink.emit_jump(OpCode::JumpFalseRaw(0), self.line);
+            self.sink.emit(OpCode::PushTrue, self.line);
+            let end_jump = self.sink.emit_jump(OpCode::JumpRaw(0), self.line);
+            let false_pc = self.sink.current_offset();
+            self.sink.patch_jump(false_jump, false_pc);
+            self.sink.patch_jump(false_jump2, false_pc);
+            self.sink.emit(OpCode::PushFalse, self.line);
+            let end_pc = self.sink.current_offset();
+            self.sink.patch_jump(end_jump, end_pc);
+        }
+        Ok(())
+    }
 
     // Bitwise OR `|`
     parse_infix!(parse_bitor, parse_bitxor, BitOr => BitOr);

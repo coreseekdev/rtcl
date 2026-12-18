@@ -2938,6 +2938,29 @@ fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16
 expr_fns! {
     #[inline] fn op_jump(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> =
         op_jump_from(interp, st, t, st.pc - 1);
+    #[inline] fn op_jump_raw(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> =
+        op_jump_raw_from(interp, st, t, st.pc - 1);
+}
+
+/// 无区域栈副作用的表达式内部跳转（`&&`/`||`/`?:` 代码生成）：不 pop_region、
+/// 不把未取分支当 inline body 开启 Body region，只做布尔归约/跳转与回边计步。
+#[inline]
+fn op_jump_raw_from(interp: &mut Interp, st: &mut VmState, t: u32, jump_pc: usize) -> Result<()> {
+    if i64::from(t) < (jump_pc + 1) as i64 {
+        interp.charge_step()?;
+    }
+    st.pc = t as usize;
+    Ok(())
+}
+
+#[inline]
+fn op_jump_if_raw(interp: &mut Interp, st: &mut VmState, t: u32, want: bool) -> Result<()> {
+    let v = st.pop_val();
+    let cond = crate::types::expr_funcs::strict_bool(&v)?;
+    if cond == want {
+        op_jump_raw_from(interp, st, t, st.pc - 1)?;
+    }
+    Ok(())
 }
 
 /// [`op_jump`] with the jump's *original* op index supplied: a fused

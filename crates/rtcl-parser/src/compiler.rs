@@ -2270,6 +2270,18 @@ impl<'a> crate::expr_compile::ExprSink for Compiler<'a> {
         self.bytecode.add_const(name)
     }
 
+    fn emit_jump(&mut self, op: OpCode, line: u32) -> usize {
+        self.bytecode.emit(op, line)
+    }
+
+    fn patch_jump(&mut self, idx: usize, target: u32) {
+        self.bytecode.patch_jump(idx, target);
+    }
+
+    fn current_offset(&self) -> u32 {
+        self.bytecode.ops().len() as u32
+    }
+
     /// A `$var` operand of a compiled expression reads through the slot
     /// when the locals table holds it — the loop-condition counter case.
     fn var_read(&mut self, name: &str, line: u32) {

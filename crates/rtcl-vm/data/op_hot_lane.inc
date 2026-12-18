@@ -90,6 +90,9 @@ hot_lane!(op;
             OpCode::Jump(t) => op_jump(interp, st, *t),
             OpCode::JumpTrue(t) => op_jump_if(interp, code, st, *t, true),
             OpCode::JumpFalse(t) => op_jump_if(interp, code, st, *t, false),
+            OpCode::JumpRaw(t) => op_jump_raw(interp, st, *t),
+            OpCode::JumpTrueRaw(t) => op_jump_if_raw(interp, st, *t, true),
+            OpCode::JumpFalseRaw(t) => op_jump_if_raw(interp, st, *t, false),
             // ── Loops / regions ─────────────────────────────────────
             OpCode::LoopEnter { cont, brk } => { op_loop_enter(st, *cont, *brk); Ok(()) },
             OpCode::LoopCond { start, end } => op_loop_cond(st, *start, *end),

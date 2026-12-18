@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 152], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 155], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 152], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 152]) -> [OpSpec; 152] {
-    let mut out = [rows[0].1; 152];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 155]) -> [OpSpec; 155] {
+    let mut out = [rows[0].1; 155];
     let mut i = 0;
-    while i < 152 {
+    while i < 155 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 152] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 155] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 152] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 155] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -310,6 +310,9 @@ ops_table! {
         JUMP = 28 : Jump ( a0: u32 ) : op0!("JUMP", &[a(Opnd::Target32)], OpClass::Pure);
         JUMP_TRUE = 29 : JumpTrue ( a0: u32 ) : op0!("JUMP_TRUE", &[a(Opnd::Target32)], OpClass::Pure);
         JUMP_FALSE = 30 : JumpFalse ( a0: u32 ) : op0!("JUMP_FALSE", &[a(Opnd::Target32)], OpClass::Pure);
+        JUMP_RAW = 152 : JumpRaw ( a0: u32 ) : op0!("JUMP_RAW", &[a(Opnd::Target32)], OpClass::Pure);
+        JUMP_TRUE_RAW = 153 : JumpTrueRaw ( a0: u32 ) : op0!("JUMP_TRUE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
+        JUMP_FALSE_RAW = 154 : JumpFalseRaw ( a0: u32 ) : op0!("JUMP_FALSE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
         RETURN_CODE = 40 : ReturnCode ( a0: i32 ) : op2!("RETURN_CODE", &[a(Opnd::Code32)], OpClass::Pure, false, false);
         EXIT = 41 : Exit ( a0: i32 ) : op0!("EXIT", &[a(Opnd::Code32)], OpClass::FlushInvalidate);
         LAPPEND_L = 44 : LappendLocal ( a0: u32 ) : op0!("LAPPEND_L", &[a(Opnd::Slot32)], OpClass::Pure);
@@ -506,8 +509,8 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::VarExists(_) => e(0, 1),
         O::UnsetVar(_) => None,
         O::PushFrame(_) | O::PopFrame | O::UpVar { .. } | O::Global(_) => e(0, 0),
-        O::Jump(_) | O::LoopEnter { .. } | O::LoopCond { .. } | O::LoopExit => e(0, 0),
-        O::JumpTrue(_) | O::JumpFalse(_) => e(1, 0),
+        O::Jump(_) | O::JumpRaw(_) | O::LoopEnter { .. } | O::LoopCond { .. } | O::LoopExit => e(0, 0),
+        O::JumpTrue(_) | O::JumpFalse(_) | O::JumpTrueRaw(_) | O::JumpFalseRaw(_) => e(1, 0),
         O::ForeachStart { .. } => None,
         O::ForeachNext { .. } => e(0, 0),
         O::ForeachCollect => e(1, 0),

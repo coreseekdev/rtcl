@@ -512,6 +512,9 @@ macro_rules! visit_targets {
             OpCode::Jump(t)
             | OpCode::JumpTrue(t)
             | OpCode::JumpFalse(t)
+            | OpCode::JumpRaw(t)
+            | OpCode::JumpTrueRaw(t)
+            | OpCode::JumpFalseRaw(t)
             | OpCode::CatchStart(t)
             | OpCode::CmpSlotSlotJumpTrue(_, _, _, t)
             | OpCode::CmpSlotSlotJumpFalse(_, _, _, t)
@@ -832,9 +835,11 @@ impl ByteCode {
     /// Patch the operand of a jump instruction at `idx`.
     pub fn patch_jump(&mut self, idx: usize, target: u32) {
         match &mut self.ops[idx] {
-            OpCode::Jump(off) => *off = target,
-            OpCode::JumpTrue(off) => *off = target,
-            OpCode::JumpFalse(off) => *off = target,
+            OpCode::Jump(off) | OpCode::JumpRaw(off) => *off = target,
+            OpCode::JumpTrue(off)
+            | OpCode::JumpFalse(off)
+            | OpCode::JumpTrueRaw(off)
+            | OpCode::JumpFalseRaw(off) => *off = target,
             OpCode::CatchStart(off) => *off = target,
             _ => panic!("patch_jump on non-jump instruction at {}", idx),
         }

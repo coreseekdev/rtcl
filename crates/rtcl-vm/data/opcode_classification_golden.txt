@@ -143,3 +143,6 @@ CLS|2|false|None|EXT_CALL ext=1 argc=2
 CLS|0|false|None|OVER depth=2
 CLS|0|false|None|CHECK_STACK
 CLS|0|false|None|SWAP
+CLS|0|false|None|JUMP_RAW 35
+CLS|0|false|None|JUMP_TRUE_RAW 36
+CLS|0|false|None|JUMP_FALSE_RAW 37

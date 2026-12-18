@@ -197,7 +197,7 @@ pub struct Coroutine {
     /// 机制映射：tclOOMethod.c 的 procPtr->cmdPtr（ExtraFrameInfo）随
     /// 协程帧走——resume 回放时 `my`/`next` 私有语境与 info frame 的
     /// method/class 键照常可见。
-    pub oo_active: Option<Box<dyn std::any::Any>>,
+    pub oo_active: Option<String>,
     /// 协程帧链的 CmdFrame（tip280，底→顶序）。挂起展开经各边界弹出时
     /// 由 coro_suspend_park 改道收集——tclsh 的 CmdFrame 随 ExecEnv 冻结
     /// 同构：resume 回放压回 cmd_frames，info frame 的 type/file/line 面
@@ -299,7 +299,7 @@ pub struct CoroFloor {
     depth: usize,
     /// Resumer's active OO method contexts — hidden while the coroutine
     /// runs (they belong to the outer frame chain) and restored on exit.
-    oo_active: Option<Box<dyn std::any::Any>>,
+    oo_active: Option<String>,
     /// Resumer's physical proc-frame identity.
     phys: (u64, Option<Rc<str>>, Option<Rc<str>>),
 }
@@ -393,7 +393,7 @@ fn boundary_ctx(
     interp: &mut Interp,
     frames_base: usize,
     resumer_ns: perf_guard::SymId,
-) -> Option<Box<dyn std::any::Any>> {
+) -> Option<String> {
     let moved = crate::interp::extensions::coro_suspend(interp, frames_base);
     interp.current_namespace = resumer_ns;
     moved

@@ -467,6 +467,10 @@ pub(crate) struct OoState {
     pub prop_cfg_busy: bool,
     /// OO object-command extension dispatch id (ExtCall service entry).
     pub obj_ext_id: u16,
+    /// Coroutine snapshot tokens → saved ActiveMethod stacks (owned by
+    /// module state; core only carries opaque token strings across freeze).
+    pub coro_states: std::collections::HashMap<u64, Vec<ActiveMethod>>,
+    pub coro_token: u64,
 }
 
 impl OoState {

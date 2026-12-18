@@ -9,41 +9,16 @@ use crate::error::Result;
 use crate::interp::Interp;
 use crate::value::Value;
 
-/// 模块动态注册的扩展点处理器表（全部可缺省）。
+/// Generic extension hook table (kept as an empty compatibility shell:
+/// OO no longer installs any named hook; namespace/virtual/coro queries use
+/// `ext.*` dynamic services).
 #[derive(Clone, Default)]
-pub struct ExtensionHooks {
-
-
-    /// 协程扩展上下文快照（随帧链冻结/恢复，不透明）：
-    /// take/restore 用于切换协程环境，suspend/resume 用于帧栈边界裁剪。
-    pub coro_take: Option<fn(&mut Interp) -> Option<Box<dyn std::any::Any>>>,
-    pub coro_restore: Option<fn(&mut Interp, Option<Box<dyn std::any::Any>>)>,
-    pub coro_suspend: Option<fn(&mut Interp, usize) -> Option<Box<dyn std::any::Any>>>,
-    pub coro_resume:
-        Option<fn(&mut Interp, usize, Option<Box<dyn std::any::Any>>)>,
-}
+pub struct ExtensionHooks {}
 
 impl ExtensionHooks {
-    /// Overlay non-`None` slots from an earlier/lower-precedence table.
-    pub fn overlay_from(&mut self, other: &ExtensionHooks) {
-        macro_rules! overlay {
-            ($($field:ident),* $(,)?) => {
-                $(if other.$field.is_some() { self.$field = other.$field; })*
-            };
-        }
-        overlay!(
-            coro_take,
-            coro_restore,
-            coro_suspend,
-            coro_resume,
-        );
-    }
-
+    pub fn overlay_from(&mut self, _other: &ExtensionHooks) {}
     pub fn is_empty(&self) -> bool {
-        self.coro_take.is_none()
-            && self.coro_restore.is_none()
-            && self.coro_suspend.is_none()
-            && self.coro_resume.is_none()
+        true
     }
 }
 
@@ -498,29 +473,45 @@ pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value>
     crate::interp::commands::namespace::cmd_namespace(interp, args)
 }
 
-pub fn coro_take(interp: &mut Interp) -> Option<Box<dyn std::any::Any>> {
-    interp.extensions.coro_take.and_then(|f| f(interp))
+const SVC_CORO_TAKE: &str = "ext.coro.take";
+const SVC_CORO_RESTORE: &str = "ext.coro.restore";
+const SVC_CORO_SUSPEND: &str = "ext.coro.suspend";
+const SVC_CORO_RESUME: &str = "ext.coro.resume";
+
+fn coro_token_reply(v: Value) -> Option<String> {
+    let elems = v.as_list()?;
+    if elems.first()?.as_int() != Some(1) {
+        return None;
+    }
+    elems.get(1).map(|x| x.as_str().to_string())
 }
-pub fn coro_restore(interp: &mut Interp, state: Option<Box<dyn std::any::Any>>) {
-    if let Some(f) = interp.extensions.coro_restore {
-        f(interp, state);
+
+pub fn coro_take(interp: &mut Interp) -> Option<String> {
+    if !interp.has_dynamic_service(SVC_CORO_TAKE) {
+        return None;
+    }
+    let v = interp.call_dynamic_service(SVC_CORO_TAKE, &[]).ok()?;
+    coro_token_reply(v)
+}
+pub fn coro_restore(interp: &mut Interp, state: Option<String>) {
+    let Some(tok) = state else { return };
+    if interp.has_dynamic_service(SVC_CORO_RESTORE) {
+        let args = [Value::from_str(&tok)];
+        let _ = interp.call_dynamic_service(SVC_CORO_RESTORE, &args);
     }
 }
-pub fn coro_suspend(
-    interp: &mut Interp,
-    frames_base: usize,
-) -> Option<Box<dyn std::any::Any>> {
-    interp
-        .extensions
-        .coro_suspend
-        .and_then(|f| f(interp, frames_base))
+pub fn coro_suspend(interp: &mut Interp, frames_base: usize) -> Option<String> {
+    if !interp.has_dynamic_service(SVC_CORO_SUSPEND) {
+        return None;
+    }
+    let args = [Value::from_int(frames_base as i64)];
+    let v = interp.call_dynamic_service(SVC_CORO_SUSPEND, &args).ok()?;
+    coro_token_reply(v)
 }
-pub fn coro_resume(
-    interp: &mut Interp,
-    frames_base: usize,
-    state: Option<Box<dyn std::any::Any>>,
-) {
-    if let Some(f) = interp.extensions.coro_resume {
-        f(interp, frames_base, state);
+pub fn coro_resume(interp: &mut Interp, frames_base: usize, state: Option<String>) {
+    let Some(tok) = state else { return };
+    if interp.has_dynamic_service(SVC_CORO_RESUME) {
+        let args = [Value::from_int(frames_base as i64), Value::from_str(&tok)];
+        let _ = interp.call_dynamic_service(SVC_CORO_RESUME, &args);
     }
 }

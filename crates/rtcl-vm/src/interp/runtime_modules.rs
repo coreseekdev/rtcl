@@ -1145,10 +1145,6 @@ mod tests {
             },
             Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
         );
-        interp.install_extension_hooks(ExtensionHooks {
-            coro_take: Some(|_| None),
-            ..Default::default()
-        });
         Ok(())
     }
 
@@ -1188,10 +1184,6 @@ mod tests {
             },
             Rc::new(|_interp, _args| Ok(Value::from_str("q"))),
         );
-        interp.install_extension_hooks(ExtensionHooks {
-            coro_take: Some(|_| None),
-            ..Default::default()
-        });
         Err("boom".into())
     }
 
@@ -1215,7 +1207,7 @@ mod tests {
         assert!(interp.module_state::<u8>("fail").is_none());
         assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("fail.query"));
-        assert!(interp.extension_hooks().coro_take.is_none());
+        assert!(interp.extension_hooks().is_empty());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),
@@ -1259,7 +1251,7 @@ mod tests {
         assert!(interp.unload_runtime_module("base").unwrap());
         assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("ok.query"));
-        assert!(interp.extension_hooks().coro_take.is_none());
+        assert!(interp.extension_hooks().is_empty());
         assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
 
         // Version negotiation rejects a too-new ABI requirement.

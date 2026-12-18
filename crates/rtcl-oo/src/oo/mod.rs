@@ -1217,41 +1217,16 @@ fn h_info_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
 fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value>> {
     Some(cmd_namespace_entry(interp, args))
 }
-fn h_coro_take(interp: &mut Interp) -> Option<Box<dyn std::any::Any>> {
-    Some(Box::new(std::mem::take(&mut oo!(interp).active)))
+fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
+    let st = oo!(interp);
+    let tok = st.coro_token;
+    st.coro_token += 1;
+    st.coro_states.insert(tok, state);
+    tok.to_string()
 }
-fn h_coro_restore(interp: &mut Interp, state: Option<Box<dyn std::any::Any>>) {
-    if let Some(b) = state {
-        if let Ok(v) = b.downcast::<Vec<ActiveMethod>>() {
-            oo!(interp).active = *v;
-        }
-    }
-}
-fn h_coro_suspend(
-    interp: &mut Interp,
-    frames_base: usize,
-) -> Option<Box<dyn std::any::Any>> {
-    Some(Box::new(oo_ctx_suspend(interp, frames_base)))
-}
-fn h_coro_resume(
-    interp: &mut Interp,
-    frames_base: usize,
-    state: Option<Box<dyn std::any::Any>>,
-) {
-    if let Some(b) = state {
-        if let Ok(v) = b.downcast::<Vec<ActiveMethod>>() {
-            oo_ctx_resume(interp, frames_base, *v);
-        }
-    }
-}
-
-pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
-    rtcl_vm::interp::extensions::ExtensionHooks {
-        coro_take: Some(h_coro_take),
-        coro_restore: Some(h_coro_restore),
-        coro_suspend: Some(h_coro_suspend),
-        coro_resume: Some(h_coro_resume),
-    }
+fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>> {
+    let tok: u64 = token.parse().ok()?;
+    oo!(interp).coro_states.remove(&tok)
 }
 
 
@@ -1506,9 +1481,66 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::from_list(&out))
         }),
     );
-    // Hooks must be live during init so boot subnamespaces (::oo::define,
-    // ::oo::Helpers, ...) are recorded in the ::oo child table.
-    interp.install_extension_hooks(extension_hooks());
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.coro.take".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, _args| {
+            let state = std::mem::take(&mut oo!(interp).active);
+            let token = coro_store(interp, state);
+            Ok(Value::from_list(&[
+                Value::from_int(1),
+                Value::from_str(&token),
+            ]))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.coro.restore".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let token = args.first().map(Value::as_str).unwrap_or("");
+            if let Some(state) = coro_take_state(interp, token) {
+                oo!(interp).active = state;
+            }
+            Ok(Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.coro.suspend".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let base = args.first().and_then(Value::as_int).unwrap_or(0).max(0) as usize;
+            let state = oo_ctx_suspend(interp, base);
+            let token = coro_store(interp, state);
+            Ok(Value::from_list(&[
+                Value::from_int(1),
+                Value::from_str(&token),
+            ]))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.coro.resume".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let base = args.first().and_then(Value::as_int).unwrap_or(0).max(0) as usize;
+            let token = args.get(1).map(Value::as_str).unwrap_or("");
+            if let Some(state) = coro_take_state(interp, token) {
+                oo_ctx_resume(interp, base, state);
+            }
+            Ok(Value::empty())
+        }),
+    );
     init(interp);
     for name in ["TclOO", "tcl::oo"] {
         interp.pkg.packages.insert(name.to_string(), "1.3.1".to_string());

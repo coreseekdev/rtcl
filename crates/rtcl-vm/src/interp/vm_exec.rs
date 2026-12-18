@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 fn_block! {
     /// TIP #280 variant of proc-body compilation accepting invisible
     /// continuation-line offsets `cl_locs`.
-    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool,) -> Option<Rc<ByteCode>> {
+    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool, kind: rtcl_ir::UnitKind,) -> Option<Rc<ByteCode>> {
         let unit = rtcl_parser::ScriptUnit::parse_with_options(
             body,
             rtcl_parser::ParseOptions { raw_strings },
@@ -72,6 +72,7 @@ fn_block! {
             );
         }
         code.epoch = epoch;
+        code.kind = kind;
         Some(Rc::new(code))
     }
 
@@ -110,6 +111,7 @@ fn_block! {
             stale.cl_locs.clone(),
             depth,
             interp.raw_strings,
+            stale.kind,
         )?;
         crate::interp::dbgtrace::event("recompile_body", "");
         match interp.cc.stale_recompiles.iter_mut().find(|(s, _)| Rc::ptr_eq(s, stale)) {

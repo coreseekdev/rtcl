@@ -693,7 +693,10 @@ impl Compiler {
             }
             if i > 0 {
                 // Discard intermediate results (only the last result matters).
-                self.bytecode.emit(OpCode::Pop, 0);
+                // Line = previous command's line: every instruction must map
+                // into the unit source (BYTECODE-SPEC §3.4, line_map >= 1).
+                let prev_line = self.abs_line(&commands[i - 1]);
+                self.bytecode.emit(OpCode::Pop, prev_line);
             }
             // TclCompileScript: `iPtr->numLevels++` around compiling each
             // command (restored afterwards) — this is what nested body
@@ -1416,6 +1419,10 @@ impl Compiler {
             return false;
         };
         let content_start = abs.start + 1;
+        // Outer command line captured BEFORE switching to the bracket body's
+        // line_base/span_base: SubMark/SubEnd belong to the outer command
+        // (abs_line(cmd) after the switch doubled the inner base).
+        let outer_line = self.abs_line(cmd);
         self.sub_depth += 1;
         let saved = self.save_ctx();
         self.span_base = content_start;
@@ -1427,13 +1434,13 @@ impl Compiler {
         // 语境括号行坍缩为括号相对 1（upvar-10.1 OBOE 根因）。line_ctx
         //（嵌套独立单元继承的行上下文）两语境都保持外层值。
         self.line_base = self.line_index.line_of(content_start as usize);
-        self.bytecode.emit(OpCode::SubMark, self.abs_line(cmd));
+        self.bytecode.emit(OpCode::SubMark, outer_line);
         if commands.is_empty() {
-            self.bytecode.emit(OpCode::PushEmpty, self.abs_line(cmd));
+            self.bytecode.emit(OpCode::PushEmpty, outer_line);
         } else {
             self.compile_commands(&commands);
         }
-        self.bytecode.emit(OpCode::SubEnd, self.abs_line(cmd));
+        self.bytecode.emit(OpCode::SubEnd, outer_line);
         self.restore_ctx(saved);
         self.sub_depth -= 1;
         true

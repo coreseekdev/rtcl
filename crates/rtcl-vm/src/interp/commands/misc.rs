@@ -3713,6 +3713,12 @@ pub fn cmd_disassemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let script = args[1].as_str();
     let code = Compiler::compile_script_with_options(script, interp.raw_strings())
         .map_err(|e| Error::syntax(e.to_string(), 0, 0))?;
+    // BYTECODE-SPEC P1: disassemble consumes the canonical unit encoding
+    // (encode -> validate/decode), the same v1 format as caches/AOT/JIT.
+    let bytes = rtcl_ir::encode_unit(&code)
+        .map_err(|e| Error::runtime(format!("bytecode encode failed: {e}"), crate::error::ErrorCode::Generic))?;
+    let code = rtcl_ir::decode_unit(&bytes)
+        .map_err(|e| Error::runtime(format!("bytecode decode failed: {e}"), crate::error::ErrorCode::Generic))?;
     Ok(Value::from_str(&code.to_string()))
 }
 

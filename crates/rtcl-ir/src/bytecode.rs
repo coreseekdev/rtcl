@@ -227,6 +227,32 @@ pub fn slice_cl(cl: Option<&[u32]>, start: u32, end: u32) -> Vec<u32> {
 /// against [`ByteCode::source`].
 ///
 /// The three line fields mirror the tree-walk's bookkeeping exactly:
+/// 单元种类（BYTECODE-SPEC §3.1）：编码 Header 的 kind 字段，区分脚本/过程体/
+/// lambda 体/表达式/汇编产物；语义由消费者仅做诊断/装载路由，不改变执行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum UnitKind {
+    Script = 0,
+    ProcBody = 1,
+    LambdaBody = 2,
+    Expr = 3,
+    Assembled = 4,
+}
+
+impl UnitKind {
+    pub fn as_u8(self) -> u8 { self as u8 }
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => UnitKind::Script,
+            1 => UnitKind::ProcBody,
+            2 => UnitKind::LambdaBody,
+            3 => UnitKind::Expr,
+            4 => UnitKind::Assembled,
+            _ => return None,
+        })
+    }
+}
+
 /// `line` is the unit-absolute line (harness frames add the ambient
 /// offset captured at unit entry), `line_rel` is the text-relative line
 /// the AST carried (`cur_cmd_line` parity — loop constructs read it to
@@ -317,6 +343,8 @@ pub struct ByteCode {
     /// the executor installs it as the "current command" source.
     // perf-lint:expect(PERF001, reason = "unbounded script text shared across ByteCode clones — Rc<str> is the correct shared-ownership structure; SymId interning applies to bounded identifier sets, not arbitrary text")
     pub source: Rc<str>,
+    /// 单元种类（编码 Header.kind；默认 Script）。
+    pub kind: UnitKind,
     /// Set when the compiler met a construct it cannot compile without
     /// changing semantics (unusual `if` shapes, `return` options, …).
     /// The consumer must fall back to AST evaluation for the whole unit.
@@ -395,6 +423,7 @@ impl Default for ByteCode {
             foreach_infos: Vec::new(),
             sites: Vec::new(),
             source: Rc::from(""),
+            kind: UnitKind::Script,
             fallback: false,
             lexical_ctx: false,
             params_aligned: None,
@@ -426,6 +455,7 @@ impl Clone for ByteCode {
             foreach_infos: self.foreach_infos.clone(),
             sites: self.sites.clone(),
             source: Rc::clone(&self.source),
+            kind: self.kind,
             fallback: self.fallback,
             lexical_ctx: self.lexical_ctx,
             params_aligned: self.params_aligned,
@@ -860,6 +890,8 @@ impl ByteCode {
     }
 
     /// Read-only view of the instruction list.
+    pub fn line_map(&self) -> &[u32] { &self.line_map }
+
     pub fn ops(&self) -> &[OpCode] {
         &self.ops
     }
@@ -1500,3 +1532,4 @@ fn unfused_expansion_golden() {
         assert_eq!(got, want, "unfused expansion drifted");
     }
 }
+pub mod codec;

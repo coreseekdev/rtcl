@@ -69,4 +69,4 @@ pub use interp::Interp;
 pub use value::Value;
 
 // Re-export IR types from rtcl-ir for convenience
-pub use rtcl_ir::{ByteCode, CmdId, OpCode};
+pub use rtcl_ir::{ByteCode, CmdId, OpCode, UnitKind};

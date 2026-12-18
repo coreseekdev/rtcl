@@ -124,6 +124,7 @@ fn compile_body_cl(
     body: &str,
     shadows: &[String],
     cl: Option<Rc<[u32]>>,
+    kind: rtcl_ir::UnitKind,
 ) -> Option<Rc<rtcl_parser::ByteCode>> {
     let mathop_folds = interp.mathop_fold_heads();
     super::super::vm_exec::compile_proc_body_cl(
@@ -139,6 +140,7 @@ fn compile_body_cl(
             max_depth: interp.limits.max_call_depth,
         },
         interp.raw_strings,
+        kind,
     )
 }
 
@@ -269,14 +271,14 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         {
             Some(code)
         } else {
-            let code = compile_body_cl(interp, &defaults, &body, &shadows, None);
+            let code = compile_body_cl(interp, &defaults, &body, &shadows, None, rtcl_ir::UnitKind::ProcBody);
             if let Some(code) = &code {
                 super::super::boot_snapshot::proc_body_insert(&params_key, &body, code);
             }
             code
         }
     } else {
-        compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone())
+        compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone(), rtcl_ir::UnitKind::ProcBody)
     };
     if let Some(code) = &compiled {
         interp.const_pool_insert(code);
@@ -607,7 +609,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         Some(c) => Some(Rc::clone(c)),
         None => {
             let shadows = interp.shadowed_tier1_folds_any_ns();
-            let c = compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone());
+            let c = compile_body_cl(interp, &defaults, &body, &shadows, body_cl.clone(), rtcl_ir::UnitKind::LambdaBody);
             if cacheable {
                 if let Some(code) = &c {
                     // F4 诊断模式：编译即用，不驻 lambda_code_cache。

@@ -3,7 +3,7 @@ use rtcl_vm::error::{Error, ErrorCode, Result};
 use rtcl_vm::interp::commands::list::set_error_code;
 use rtcl_vm::interp::commands::misc;
 use rtcl_vm::interp::commands::namespace::{normalise, qualify};
-use rtcl_vm::interp::{Interp, InvalidationReason, ProcDef};
+use rtcl_vm::interp::{ExtRegistryEntry, Interp, InvalidationReason, ProcDef};
 use std::rc::Rc;
 use rtcl_vm::value::Value;
 use core::cell::RefCell;
@@ -185,7 +185,37 @@ fn reg_obj(interp: &mut Interp, key: &str, func: CommandFunc) {
     if interp.cmd.object_insert(key.clone(), func).is_none() {
         interp.note_new_command(&key);
     }
+    register_object_emitter(interp, &key);
     interp.invalidate(InvalidationReason::TableMutated);
+}
+
+/// 对象命令 ExtCall 服务入口：按当前命令表重新分派（对象卸载/改名/被
+/// proc 覆盖后自动落到当前解析，缓存中的 ExtCall 不悬垂）。
+fn oo_object_ext_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    interp.dispatch_values(args)
+}
+
+/// 编译期守卫：仅当该名字此刻解析为 OO 对象/内建命令 facet 时才把 emitter
+/// 给编译器（被 proc/alias 覆盖或已卸载时回落 DynCall/正常分派）。
+fn object_command_guard(interp: &Interp, name: &str) -> bool {
+    use rtcl_vm::interp::commands::namespace::{resolve_command_common, CmdFacet};
+    matches!(
+        resolve_command_common(interp, name),
+        Some((_, CmdFacet::Object | CmdFacet::Builtin))
+    )
+}
+
+/// 为对象命令登记 ExtCall emitter（按名 guard；模块卸载随 owner 撤销）。
+pub(super) fn register_object_emitter(interp: &mut Interp, key: &str) {
+    let ext_id = oo!(interp).obj_ext_id;
+    if ext_id == 0 {
+        return;
+    }
+    interp.register_command_emitter_guarded("oo", key, ext_id, object_command_guard);
+    let bare = key.trim_start_matches(':');
+    if !bare.is_empty() && bare != key {
+        interp.register_command_emitter_guarded("oo", bare, ext_id, object_command_guard);
+    }
 }
 
 fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc) {
@@ -193,6 +223,7 @@ fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc
     if interp.cmd.builtin_insert(key.clone(), func).is_none() {
         interp.note_new_command(&key);
     }
+    register_object_emitter(interp, &key);
     interp
         .command_categories
         .insert(key.clone(), rtcl_vm::command::CommandCategory::Extension);
@@ -631,6 +662,24 @@ mod tests {
         assert!(interp.runtime_module_loaded("oo"));
         let amb = interp.eval("info com").unwrap_err().to_string();
         assert!(amb.contains("class") && amb.contains("object"), "{amb}");
+    }
+
+    #[test]
+    fn object_commands_register_guarded_extcall_emitters() {
+        let mut interp = new_interp();
+        interp.eval("oo::object create ob_demo").unwrap();
+        let emitters = interp.command_emitters();
+        assert!(
+            emitters.iter().any(|e| e.name == "::ob_demo") && emitters.iter().any(|e| e.name == "ob_demo"),
+            "object command emitter registered in canonical and bare forms"
+        );
+        // Object command call still routes through the same OO dispatch.
+        interp.eval("oo::objdefine ob_demo method ping {} { return pong }").unwrap();
+        assert_eq!(interp.eval("ob_demo ping").unwrap().as_str(), "pong");
+        interp.eval("ob_demo destroy").unwrap();
+        let after = interp.command_emitters();
+        assert!(!after.iter().any(|e| e.name == "ob_demo" || e.name == "::ob_demo"));
+        assert!(interp.eval("ob_demo ping").is_err());
     }
 
     #[test]
@@ -1251,6 +1300,12 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::cell::Cell::new(0)
     });
     interp.set_module_state("oo", OoState::new_with_counter(counter));
+    let ext_id = interp
+        .alloc_ext_dispatch(ExtRegistryEntry::Service(std::rc::Rc::new(
+            oo_object_ext_dispatch,
+        )))
+        .map_err(|e| format!("oo: {e}"))?;
+    oo!(interp).obj_ext_id = ext_id;
     // Hooks must be live during init so boot subnamespaces (::oo::define,
     // ::oo::Helpers, ...) are recorded in the ::oo child table.
     interp.install_extension_hooks(extension_hooks());

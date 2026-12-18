@@ -102,6 +102,7 @@ fn_block! {
             base_levels: interp.num_levels,
             max_depth: interp.limits.max_call_depth,
         };
+        let emitters = interp.command_emitters();
         let fresh = compile_proc_body_cl(
             params,
             body,
@@ -113,7 +114,7 @@ fn_block! {
             depth,
             interp.raw_strings,
             stale.kind,
-            interp.command_emitters(),
+            &emitters,
         )?;
         crate::interp::dbgtrace::event("recompile_body", "");
         match interp.cc.stale_recompiles.iter_mut().find(|(s, _)| Rc::ptr_eq(s, stale)) {
@@ -3500,11 +3501,7 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             st.collect_args_into_scratch(base);
             interp.charge_step()?;
             let result = bracket_command(interp, false, |interp| {
-                if argc > 0 {
-                    interp.call_ext_dispatch(*ext_id, &st.scratch[1..])
-                } else {
-                    interp.call_ext_dispatch(*ext_id, &[])
-                }
+                interp.call_ext_dispatch(*ext_id, &st.scratch)
             })?;
             st.scratch.clear();
             st.stack.push(result);

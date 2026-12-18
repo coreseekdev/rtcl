@@ -31,6 +31,13 @@ impl Interp {
         self.runtime_modules.register_ext(ext_id, entry);
     }
 
+    /// 分配空闲 ext_id 并登记（owner = 当前 loading 模块）。
+    pub fn alloc_ext_dispatch(&mut self, entry: ExtRegistryEntry) -> std::result::Result<u16, String> {
+        self.runtime_modules
+            .alloc_ext(entry)
+            .ok_or_else(|| "extension dispatch table full".to_string())
+    }
+
     /// 撤销一个扩展命令表项。
     pub fn unregister_ext_dispatch(&mut self, ext_id: u16) -> Option<ExtRegistryEntry> {
         self.runtime_modules.unregister_ext(ext_id)
@@ -96,7 +103,7 @@ mod tests {
         );
         let out = crate::interp::vm_exec::exec_bytecode(&mut interp, &Rc::new(bc))
             .expect("ExtCall executes");
-        assert_eq!(out.as_str(), "n=1");
+        assert_eq!(out.as_str(), "n=2");
 
         // Bytecode entry runs on the same VM; missing id fails closed.
         let mut script = rtcl_parser::Compiler::compile_script("set __ext_bc 42").unwrap();
@@ -133,12 +140,12 @@ mod tests {
         );
         interp.register_command_emitter("myextcmd", 11);
         let out = interp.eval("myextcmd a b").expect("ExtCall command");
-        assert_eq!(out.as_str(), "a|b");
+        assert_eq!(out.as_str(), "myextcmd|a|b");
         // proc body compile path carries the same emitter table.
         let out = interp
             .eval("proc pe {x} {myextcmd $x z}\npe q")
             .expect("ExtCall in proc body");
-        assert_eq!(out.as_str(), "q|z");
+        assert_eq!(out.as_str(), "myextcmd|q|z");
         assert!(interp.unregister_command_emitter("myextcmd"));
         assert!(interp.eval("myextcmd a").is_err());
     }

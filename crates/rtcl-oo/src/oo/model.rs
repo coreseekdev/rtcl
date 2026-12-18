@@ -466,6 +466,8 @@ pub(crate) struct OoState {
     pub myclass_detached: FxMapK<u32, ()>,
     pub caches: OoCaches,
     pub prop_cfg_busy: bool,
+    /// OO object-command extension dispatch id (ExtCall service entry).
+    pub obj_ext_id: u16,
 }
 
 impl OoState {

@@ -117,6 +117,11 @@ pub struct RuntimeModuleState {
     /// 编译期扩展命令 emitter 表（name -> ext_id）+ 各名字 owner 模块。
     command_emitters: Vec<CommandEmitter>,
     emitter_owners: FxHashedMap<String, Option<String>>,
+    /// Optional compile-time guards for emitters (name -> guard); a guarded
+    /// emitter is only exposed to the compiler while the current command
+    /// table still resolves the name to the guarded facet (e.g. dynamic OO
+    /// object commands).
+    emitter_guards: FxHashedMap<String, Option<fn(&Interp, &str) -> bool>>,
 }
 
 impl RuntimeModuleState {
@@ -128,6 +133,7 @@ impl RuntimeModuleState {
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
             emitter_owners: self.emitter_owners.clone(),
+            emitter_guards: self.emitter_guards.clone(),
             loading: None,
             unloading: None,
             base_hooks: self.base_hooks.clone(),
@@ -301,6 +307,7 @@ impl RuntimeModuleState {
                 self.command_emitters.remove(pos);
             }
             self.emitter_owners.remove(&n);
+            self.emitter_guards.remove(&n);
         }
         self.module_hooks.remove(name);
         self.hook_order.retain(|n| n != name);
@@ -369,6 +376,17 @@ impl RuntimeModuleState {
         self.ext_registry.insert(ext_id, (self.loading.clone(), entry));
     }
 
+    /// 分配一个空闲的扩展命令 id 并登记（owner = 当前 loading 模块）。
+    pub fn alloc_ext(&mut self, entry: ExtRegistryEntry) -> Option<u16> {
+        for id in 1..=u16::MAX {
+            if !self.ext_registry.contains_key(&id) {
+                self.ext_registry.insert(id, (self.loading.clone(), entry));
+                return Some(id);
+            }
+        }
+        None
+    }
+
     /// 撤销扩展命令表项。
     pub fn unregister_ext(&mut self, ext_id: u16) -> Option<ExtRegistryEntry> {
         self.ext_registry.remove(&ext_id).map(|(_, e)| e)
@@ -381,6 +399,27 @@ impl RuntimeModuleState {
 
     /// 登记/替换编译期命令 emitter（owner = 当前 loading 模块）。
     pub fn register_command_emitter(&mut self, name: &str, ext_id: u16) {
+        self.put_command_emitter(name, ext_id, self.loading.clone(), None);
+    }
+
+    /// 登记带解析守卫的 emitter（owner = 指定模块；不 bump epoch）。
+    pub fn register_command_emitter_guarded(
+        &mut self,
+        module: &str,
+        name: &str,
+        ext_id: u16,
+        guard: fn(&Interp, &str) -> bool,
+    ) {
+        self.put_command_emitter(name, ext_id, Some(module.to_string()), Some(guard));
+    }
+
+    fn put_command_emitter(
+        &mut self,
+        name: &str,
+        ext_id: u16,
+        owner: Option<String>,
+        guard: Option<fn(&Interp, &str) -> bool>,
+    ) {
         if let Some(e) = self.command_emitters.iter_mut().find(|e| e.name == name) {
             e.ext_id = ext_id;
         } else {
@@ -389,7 +428,8 @@ impl RuntimeModuleState {
                 ext_id,
             });
         }
-        self.emitter_owners.insert(name.to_string(), self.loading.clone());
+        self.emitter_owners.insert(name.to_string(), owner);
+        self.emitter_guards.insert(name.to_string(), guard);
     }
 
     /// 移除编译期命令 emitter。
@@ -399,12 +439,20 @@ impl RuntimeModuleState {
         };
         self.command_emitters.remove(pos);
         self.emitter_owners.remove(name);
+        self.emitter_guards.remove(name);
         true
     }
 
-    /// 当前编译期命令 emitter 表（只读切片）。
-    pub fn command_emitters(&self) -> &[CommandEmitter] {
-        &self.command_emitters
+    /// 当前编译期命令 emitter 表（经守卫过滤；调用方按需传给编译器）。
+    pub fn resolve_command_emitters(&self, interp: &Interp) -> Vec<CommandEmitter> {
+        self.command_emitters
+            .iter()
+            .filter(|e| match self.emitter_guards.get(&e.name) {
+                Some(Some(guard)) => guard(interp, &e.name),
+                _ => true,
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {
@@ -768,9 +816,21 @@ impl Interp {
         removed
     }
 
-    /// 当前编译期扩展命令 emitter 表。
-    pub fn command_emitters(&self) -> &[CommandEmitter] {
-        self.runtime_modules.command_emitters()
+    /// 登记带解析守卫的 emitter（模块拥有；不 bump epoch；编译期过滤）。
+    pub fn register_command_emitter_guarded(
+        &mut self,
+        module: &str,
+        name: &str,
+        ext_id: u16,
+        guard: fn(&Interp, &str) -> bool,
+    ) {
+        self.runtime_modules
+            .register_command_emitter_guarded(module, name, ext_id, guard);
+    }
+
+    /// 当前解析有效的编译期扩展命令 emitter 表。
+    pub fn command_emitters(&self) -> Vec<CommandEmitter> {
+        self.runtime_modules.resolve_command_emitters(self)
     }
 
     pub fn dynamic_service_descriptors(&self) -> Vec<ServiceDescriptor> {

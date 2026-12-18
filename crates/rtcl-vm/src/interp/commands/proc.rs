@@ -127,6 +127,7 @@ fn compile_body_cl(
     kind: rtcl_ir::UnitKind,
 ) -> Option<Rc<rtcl_parser::ByteCode>> {
     let mathop_folds = interp.mathop_fold_heads();
+    let emitters = interp.command_emitters();
     super::super::vm_exec::compile_proc_body_cl(
         defaults,
         body,
@@ -141,7 +142,7 @@ fn compile_body_cl(
         },
         interp.raw_strings,
         kind,
-        interp.command_emitters(),
+        &emitters,
     )
 }
 

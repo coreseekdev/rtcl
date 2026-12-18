@@ -53,7 +53,7 @@ pub fn try_compile_expr_with_options(
     let mut flags = [false; 4];
     for t in &tokens {
         match t {
-            Token::Int(_, _) | Token::Float(_, _) => flags[0] = true,
+            Token::Int(_, _) | Token::BigInt(_) | Token::Float(_, _) => flags[0] = true,
             Token::StrEq | Token::StrNe => flags[1] = true,
             Token::Str(_) => flags[2] = true,
             Token::Var(_) | Token::Cmd(_, _) => flags[3] = true,
@@ -76,10 +76,17 @@ pub fn try_compile_expr_with_options(
             Token::InterpStr(_)
             | Token::Str(_)
             | Token::Int(_, _)
+            | Token::BigInt(_)
             | Token::Float(_, _)
             | Token::Var(_)
             | Token::Cmd(_, _) => true,
-            Token::Ident(name) => is_bool_word(name),
+            Token::Ident(name) => {
+                is_bool_word(name)
+                    || matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "nan" | "inf" | "infinity"
+                    )
+            }
             _ => false,
         };
     if tokens.len() == 1 && !single_value {
@@ -101,6 +108,46 @@ pub fn try_compile_expr_with_options(
     parser.pos == parser.tokens.len()
 }
 
+/// Whether the expression contains no runtime events (variables, command
+/// substitutions, or function calls) — every operand is a compile-time
+/// literal. Used by the compiler for fold-error frame classification.
+pub fn expr_is_constant(expr: &str, raw_strings: bool) -> bool {
+    let Some(tokens) = tokenize(expr, raw_strings) else {
+        return false;
+    };
+    tokens_are_constant(&tokens)
+}
+
+fn tokens_are_constant(tokens: &[Token]) -> bool {
+    for (idx, t) in tokens.iter().enumerate() {
+        match t {
+            Token::Var(_) | Token::Cmd(_, _) => return false,
+            Token::InterpStr(parts) => {
+                for p in parts {
+                    match p {
+                        StrPart::Lit(_) => {}
+                        StrPart::Var(_) | StrPart::Cmd(_, _) => return false,
+                    }
+                }
+            }
+            Token::Ident(name) => {
+                let call = matches!(tokens.get(idx + 1), Some(Token::LParen));
+                if call {
+                    return false;
+                }
+                let low = name.to_ascii_lowercase();
+                if !is_bool_word(name)
+                    && !matches!(low.as_str(), "nan" | "inf" | "infinity")
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Tokenizer
 // ---------------------------------------------------------------------------
@@ -115,6 +162,7 @@ enum StrPart {
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Int(i64, String),
+    BigInt(String),
     Float(f64, String),
     Var(String),
     // Operators
@@ -165,22 +213,6 @@ enum Token {
     /// offset of its content within the expression string (for span
     /// rebasing into the enclosing unit).
     Cmd(String, usize),
-}
-
-impl Token {
-    fn is_operator(&self) -> bool {
-        !matches!(
-            self,
-            Token::Int(_, _)
-                | Token::Float(_, _)
-                | Token::Var(_)
-                | Token::Str(_)
-                | Token::InterpStr(_)
-                | Token::Cmd(_, _)
-                | Token::Ident(_)
-                | Token::RParen
-        )
-    }
 }
 
 /// Where a compiled expression emits its ops.  A bare [`ByteCode`] takes
@@ -241,46 +273,89 @@ fn eat_while(chars: &[char], mut i: usize, pred: impl Fn(char) -> bool) -> usize
 fn radix_digits(c: char) -> Option<(u32, fn(char) -> bool)> {
     match c {
         'x' | 'X' => Some((16, |c: char| c.is_ascii_hexdigit())),
-        'o' | 'O' => Some((8, |c: char| c.is_ascii_digit())),
+        'o' | 'O' => Some((8, |c: char| matches!(c, '0'..='7'))),
         'b' | 'B' => Some((2, |c: char| c == '0' || c == '1')),
+        'd' | 'D' => Some((10, |c: char| c.is_ascii_digit())),
         _ => None,
     }
+}
+
+/// Scan a digit run allowing single/multiple `_` separators between digits
+/// (Tcl 9.1: `1_000`, `1__0`, `0xff_ff` — never leading/trailing).  Returns
+/// the position just after the last digit and whether any digit was seen.
+fn scan_digit_run(chars: &[char], start: usize, pred: impl Fn(char) -> bool) -> (usize, bool) {
+    let len = chars.len();
+    let mut i = start;
+    let mut last_digit = start;
+    while i < len {
+        let c = chars[i];
+        if pred(c) {
+            i += 1;
+            last_digit = i;
+        } else if c == '_' && last_digit > start {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (last_digit, last_digit > start)
 }
 
 fn scan_number(chars: &[char], start: usize) -> Option<(Token, usize)> {
     let len = chars.len();
     let mut i = start;
-    if chars[i] == '-' {
-        i += 1;
-    }
+    // Radix-prefixed integer (0x/0o/0b/0d).  A leading `_` after the prefix
+    // is rejected (not a number), leaving the caller's bareword path.
     if i + 1 < len && chars[i] == '0' {
         if let Some((radix, digit)) = radix_digits(chars[i + 1]) {
-            i = eat_while(chars, i + 2, digit);
-            let s: String = chars[start..i].iter().collect();
-            let body = s.trim_start_matches('-');
-            let val = i64::from_str_radix(&body[2..], radix).ok()?;
-            let val = if chars[start] == '-' { -val } else { val };
-            return Some((Token::Int(val, s), i));
-        }
-    }
-    i = eat_while(chars, i, |c| c.is_ascii_digit());
-    if i < len && chars[i] == '.' {
-        i = eat_while(chars, i + 1, |c| c.is_ascii_digit());
-        if i < len && matches!(chars[i], 'e' | 'E') {
-            let mut j = i + 1;
-            if j < len && matches!(chars[j], '+' | '-') {
-                j += 1;
+            let digits_start = i + 2;
+            let (end, any) = scan_digit_run(chars, digits_start, digit);
+            if !any {
+                return None;
             }
-            i = eat_while(chars, j, |c| c.is_ascii_digit());
+            i = end;
+            let s: String = chars[start..i].iter().collect();
+            let digits: String = s[2..].chars().filter(|&c| c != '_').collect();
+            return match i64::from_str_radix(&digits, radix) {
+                Ok(mag) if mag <= i64::MAX => Some((Token::Int(mag, s), i)),
+                _ => Some((Token::BigInt(s), i)),
+            };
         }
-        let s: String = chars[start..i].iter().collect();
-        return Some((Token::Float(s.parse().ok()?, s), i));
     }
-    let s: String = chars[start..i].iter().collect();
-    // Tcl 9 treats leading-zero integers as decimal (`017` = 17); the raw
-    // spelling still matters only for string `eq/ne`, which keeps those
-    // numeric-literal comparisons on the runtime evaluator.
-    Some((Token::Int(s.parse().ok()?, s), i))
+    let mut is_float = false;
+    if i < len && chars[i].is_ascii_digit() {
+        let (end, _) = scan_digit_run(chars, i, |c| c.is_ascii_digit());
+        i = end;
+    }
+    if i < len && chars[i] == '.' {
+        i += 1;
+        if i < len && chars[i].is_ascii_digit() {
+            let (end, _) = scan_digit_run(chars, i, |c| c.is_ascii_digit());
+            i = end;
+        }
+        is_float = true;
+    }
+    if i < len && matches!(chars[i], 'e' | 'E') {
+        let mut j = i + 1;
+        if j < len && matches!(chars[j], '+' | '-') {
+            j += 1;
+        }
+        if j < len && chars[j].is_ascii_digit() {
+            let (end, _) = scan_digit_run(chars, j, |c| c.is_ascii_digit());
+            i = end;
+            is_float = true;
+        }
+    }
+    let raw: String = chars[start..i].iter().collect();
+    let clean: String = raw.chars().filter(|&c| c != '_').collect();
+    if is_float {
+        Some((Token::Float(clean.parse().ok()?, raw), i))
+    } else if let Ok(n) = clean.parse::<i64>() {
+        Some((Token::Int(n, raw), i))
+    } else {
+        // Decimal literal beyond i64: exact bignum via raw string constant.
+        Some((Token::BigInt(raw), i))
+    }
 }
 
 fn scan_var(chars: &[char], mut i: usize, raw_strings: bool) -> Option<(Token, usize)> {
@@ -325,6 +400,13 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
     while i < len {
         if chars[i].is_ascii_whitespace() {
             i += 1;
+            continue;
+        }
+        if chars[i] == '#' {
+            i += 1;
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
             continue;
         }
         if chars[i] == '[' {
@@ -386,6 +468,16 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
                         parts.push(StrPart::Var(name));
                         j = after;
                         continue;
+                    }
+                    if j + 1 < len
+                        && (chars[j + 1].is_ascii_alphabetic()
+                            || chars[j + 1] == '_'
+                            || chars[j + 1] == ':'
+                            || chars[j + 1] == '{')
+                    {
+                        // Malformed variable/array-index syntax inside the
+                        // quoted word: leave it to the syntax-error unit.
+                        return None;
                     }
                     lit.push('$');
                     j += 1;
@@ -466,11 +558,10 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             i = j;
             continue;
         }
-        let neg = chars[i] == '-'
+        let dot_float = chars[i] == '.'
             && i + 1 < len
-            && chars[i + 1].is_ascii_digit()
-            && tokens.last().map_or(true, Token::is_operator);
-        if chars[i].is_ascii_digit() || neg {
+            && chars[i + 1].is_ascii_digit();
+        if chars[i].is_ascii_digit() || dot_float {
             let (tok, after) = scan_number(&chars, i)?;
             tokens.push(tok);
             i = after;
@@ -498,6 +589,30 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             }
         }
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            // Two-letter word operators (`eq`, `ne`, `lt`, `le`, `gt`, `ge`,
+            // `in`, `ni`) apply when the next byte is not an ASCII letter
+            // (Tcl ParseLexeme: `3eq2` = `3 eq 2`, `3in{...}` works, while
+            // `int(...)` / `inf` stay identifiers).
+            if i + 1 < len {
+                let word = match (chars[i], chars[i + 1]) {
+                    ('e', 'q') => Some(Token::StrEq),
+                    ('n', 'e') => Some(Token::StrNe),
+                    ('l', 't') => Some(Token::StrLt),
+                    ('l', 'e') => Some(Token::StrLe),
+                    ('g', 't') => Some(Token::StrGt),
+                    ('g', 'e') => Some(Token::StrGe),
+                    ('i', 'n') => Some(Token::In),
+                    ('n', 'i') => Some(Token::Ni),
+                    _ => None,
+                };
+                if let Some(tok) = word {
+                    if i + 2 >= len || !chars[i + 2].is_ascii_alphabetic() {
+                        tokens.push(tok);
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
             // C99 nan(n-char-sequence) literal (Tcl 9.1): valid payloads stay
             // a raw string value (parsed as NaN by Value numeric conversion).
             if i + 3 < len
@@ -807,7 +922,7 @@ impl<'a> ExprCodegen<'a> {
             Some(Token::Minus) => OpCode::Neg,
             Some(Token::Not) => OpCode::Not,
             Some(Token::BitNot) => OpCode::BitNot,
-            Some(Token::Plus) => return Err(()),
+            Some(Token::Plus) => OpCode::Pos,
             _ => return self.parse_primary(),
         };
         self.pos += 1;
@@ -827,6 +942,10 @@ impl<'a> ExprCodegen<'a> {
                     self.sink.emit(OpCode::PushInt(n), self.line);
                     Ok(())
                 }
+            }
+            Some(Token::BigInt(raw)) => {
+                let raw = raw.clone();
+                self.emit_literal_str(&raw)
             }
             Some(Token::Float(n, raw)) => {
                 let (n, raw) = (*n, raw.clone());
@@ -931,7 +1050,7 @@ impl<'a> ExprCodegen<'a> {
                 Ok(())
             }
             Some(Token::LParen) => {
-                self.nested(|p| p.parse_bitor())?;
+                self.nested(|p| p.parse_ternary())?;
                 if !self.match_tok(&Token::RParen) {
                     return Err(());
                 }
@@ -1008,7 +1127,21 @@ mod tests {
         assert!(compile_expr("tr").is_some());
         assert!(compile_expr("01 eq 1").is_some());
         assert!(compile_expr("$x eq 02").is_some());
-        assert!(compile_expr("01eq1").is_none());
+        assert!(compile_expr("01eq1").is_some());
+        assert!(compile_expr("3eq2").is_some());
+        assert!(compile_expr("2.0eq2").is_some());
+        assert!(compile_expr("0xff>=+0x3").is_some());
+        assert!(compile_expr("+--++36").is_some());
+        assert!(compile_expr("1e2147483647").is_some());
+        assert!(compile_expr("0b1[string]").is_none());
+        assert!(compile_expr("1 # + 2").is_some());
+        assert!(compile_expr("max(1,# comment\n 2)").is_some());
+        assert!(compile_expr("0b1").is_some());
+        assert!(compile_expr("(1?0:4)||1").is_some());
+        assert!(compile_expr("cos(.1)").is_some());
+        assert!(compile_expr("- .1").is_some());
+        assert!(compile_expr(r#""foo$bar(abc""#).is_none());
+        assert!(compile_expr("-668336881543038127783364011867").is_some());
         assert!(compile_expr("1").is_some());
         assert!(compile_expr("$x").is_some());
         assert!(compile_expr("017 + $x").is_some());
@@ -1019,7 +1152,7 @@ mod tests {
     fn nan_inf_bare_compile_function_shape_falls_back() {
         assert!(has(&compile_expr("nan == nan").unwrap(), "PUSH_CONST"));
         assert!(has(&compile_expr("inf + 1").unwrap(), "PUSH_CONST"));
-        assert!(compile_expr("nan").is_none());
+        assert!(compile_expr("nan").is_some());
         assert!(compile_expr("nan(1)").is_some());
         assert!(compile_expr("nan(abc)").is_some());
         assert!(compile_expr("nan()").is_none());

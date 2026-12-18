@@ -1647,6 +1647,11 @@ expr_fns! {
         crate::types::expr_ops::op_neg(&st.pop_val()).map(|v| st.stack.push(v));
 }
 
+expr_fns! {
+    fn op_pos_stack(st: &mut VmState) -> Result<()> =
+        crate::types::expr_ops::op_pos(&st.pop_val()).map(|v| st.stack.push(v));
+}
+
 fn push_binop(st: &mut VmState, op: fn(&Value, &Value) -> Value) -> Result<()> {
     let (a, b) = pop_pair(st);
     push_ok(st, op(&a, &b))
@@ -2027,6 +2032,16 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             }
         }
         if let Err(e) = r {
+            let was_expr_pure = st.expr_pure;
+            st.expr_pure = false;
+            if was_expr_pure
+                && interp.err_is_error(&e)
+                && interp.error_state.info_is_none()
+            {
+                interp.error_state.set_err_info(Some(e.message_text()));
+                interp.error_state.set_err_fresh(false);
+                interp.error_state.set_err_force_inner(true);
+            }
             if interp.err_is_error(&e) {
                 if let Some((handler, depth)) = st.asm_catches.pop() {
                     st.stack.truncate(depth);
@@ -2167,6 +2182,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
 #[derive(Default)]
 pub struct VmState {
     pub stack: Vec<Value>,
+    pub expr_pure: bool,
     /// Whether the unit that owns this state was entered with a
     /// [`CallFrame`] pushed for it (a proc/lambda/method body via
     /// `call_proc`).  A coroutine suspension freezes the outstanding
@@ -3761,7 +3777,12 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                     )
                     .err()
                 })
-                .unwrap_or_else(|| "invalid expression".to_string());
+                .unwrap_or_else(|| {
+                    format!(
+                        "expression nested more than {} levels",
+                        rtcl_parser::expr_compile::EXPR_NEST_LIMIT
+                    )
+                });
             crate::types::expr::apply_expr_syntax_error(interp, &text, &msg);
             return Err(Error::Msg(msg));
         }

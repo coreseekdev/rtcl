@@ -3691,6 +3691,10 @@ impl<'a> Compiler<'a> {
                     .is_strict_verbatim_braced(cmd, word_idx, s)
                     .then(|| self.span_base + cmd.word_srcs[word_idx].start + 1);
                 let raw_strings = self.raw_strings;
+                let pure_const = crate::expr_compile::expr_is_constant(s, raw_strings);
+                if pure_const {
+                    self.bytecode.emit(OpCode::ExprPureBegin, line);
+                }
                 if crate::expr_compile::try_compile_expr_with_options(
                     self,
                     s,
@@ -3698,6 +3702,9 @@ impl<'a> Compiler<'a> {
                     expr_base,
                     raw_strings,
                 ) {
+                    if pure_const {
+                        self.bytecode.emit(OpCode::ExprPureEnd, line);
+                    }
                     if !cond {
                         self.bytecode.emit(OpCode::CanonExpr, line);
                     }

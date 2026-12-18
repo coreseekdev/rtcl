@@ -1736,7 +1736,7 @@ impl Interp {
     fn compile_runtime_expr_unit(
         interp: &Interp,
         expr: &str,
-    ) -> Option<rtcl_parser::ByteCode> {
+    ) -> rtcl_parser::ByteCode {
         let mut bc = rtcl_parser::ByteCode::new();
         bc.kind = rtcl_ir::UnitKind::Expr;
         bc.source = Rc::from(expr);
@@ -1748,7 +1748,7 @@ impl Interp {
             interp.raw_strings(),
         ) && !bc.ops().is_empty()
         {
-            let len = u32::try_from(expr.len()).ok()?;
+            let len = u32::try_from(expr.len()).unwrap_or(u32::MAX);
             bc.sites.push(rtcl_ir::CmdSite {
                 text: rtcl_ir::SrcSpan { start: 0, end: len },
                 line: 1,
@@ -1757,49 +1757,44 @@ impl Interp {
                 word_srcs: Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
                 count_cmd: false,
             });
-            return Some(bc);
+            return bc;
         }
-        if crate::types::expr_check::check_expr_with_options(expr, interp.raw_strings()).is_err()
-            || crate::types::expr::expr_parser_rewrite_error(expr).is_some()
-        {
-            let mut err_bc = rtcl_parser::ByteCode::new();
-            err_bc.kind = rtcl_ir::UnitKind::Expr;
-            err_bc.source = Rc::from(expr);
-            let idx = err_bc.add_const(expr);
-            if idx <= u16::MAX as u32 {
-                err_bc.emit(rtcl_parser::OpCode::PushConst(idx as u16), 1);
-                err_bc.emit(rtcl_parser::OpCode::ExprSyntaxError, 1);
-                return Some(err_bc);
-            }
-        }
-        None
+        let mut err_bc = rtcl_parser::ByteCode::new();
+        err_bc.kind = rtcl_ir::UnitKind::Expr;
+        err_bc.source = Rc::from(expr);
+        let idx = err_bc.add_const(expr);
+        err_bc.emit(rtcl_parser::OpCode::PushConst(idx as u16), 1);
+        err_bc.emit(rtcl_parser::OpCode::ExprSyntaxError, 1);
+        err_bc
     }
 
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
         crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
-        let r = if let Some(unit) = Self::compile_runtime_expr_unit(interp, expr) {
-            match crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)) {
-                Ok(v) => {
-                    if cond {
-                        Ok(v)
-                    } else {
-                        crate::types::expr::canonicalize_result(v)
-                    }
-                }
-                Err(e) => {
-                    // Dynamic expr units are dispatched from the enclosing
-                    // command: a bracket-origin error keeps its inner frame
-                    // but does not suppress the enclosing expr command frame.
-                    interp.error_state.set_err_from_subst(false);
-                    Err(e)
+        let unit = Self::compile_runtime_expr_unit(interp, expr);
+        let r = match crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)) {
+            Ok(v) => {
+                if cond {
+                    Ok(v)
+                } else {
+                    crate::types::expr::canonicalize_result(v)
                 }
             }
-        } else if cond {
-            crate::types::expr::eval_expr_cond(interp, expr)
-        } else {
-            crate::types::expr::eval_expr(interp, expr)
+            Err(e) => {
+                // Dynamic expr units are dispatched from the enclosing
+                // command: a bracket-origin error keeps its inner frame
+                // but does not suppress the enclosing expr command frame.
+                interp.error_state.set_err_from_subst(false);
+                Err(e)
+            }
         };
         if let Err(e) = &r {
+            if interp.error_state.info_is_none()
+                && rtcl_parser::expr_compile::expr_is_constant(expr, interp.raw_strings())
+            {
+                interp.error_state.set_err_info(Some(e.message_text()));
+                interp.error_state.set_err_fresh(false);
+                interp.error_state.set_err_force_inner(true);
+            }
             interp.arm_expr_syntax_inner(e);
         }
         r

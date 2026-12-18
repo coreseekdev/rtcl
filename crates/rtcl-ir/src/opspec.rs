@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 167], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 170], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 167], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 167]) -> [OpSpec; 167] {
-    let mut out = [rows[0].1; 167];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 170]) -> [OpSpec; 170] {
+    let mut out = [rows[0].1; 170];
     let mut i = 0;
-    while i < 167 {
+    while i < 170 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 167] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 170] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 167] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 170] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -396,6 +396,8 @@ ops_table! {
         PUSH_TRUE = 5 : PushTrue : op0!("PUSH_TRUE", &[], OpClass::Pure);
         PUSH_FALSE = 6 : PushFalse : op0!("PUSH_FALSE", &[], OpClass::Pure);
         EXPR_SYNTAX_ERROR = 166 : ExprSyntaxError : op0!("EXPR_SYNTAX_ERROR", &[], OpClass::FlushInvalidate);
+        EXPR_PURE_BEGIN = 168 : ExprPureBegin : op0!("EXPR_PURE_BEGIN", &[], OpClass::Pure);
+        EXPR_PURE_END = 169 : ExprPureEnd : op0!("EXPR_PURE_END", &[], OpClass::Pure);
         POP = 7 : Pop : op0!("POP", &[], OpClass::Pure);
         DUP = 8 : Dup : op0!("DUP", &[], OpClass::Pure);
         POP_FRAME = 25 : PopFrame : op2!("POP_FRAME", &[], OpClass::FlushInvalidate, false, false);
@@ -413,6 +415,7 @@ ops_table! {
         MOD = 67 : Mod : op0!("MOD", &[], OpClass::Pure);
         POW = 68 : Pow : op0!("POW", &[], OpClass::Pure);
         NEG = 69 : Neg : op0!("NEG", &[], OpClass::Pure);
+        POS = 167 : Pos : op0!("POS", &[], OpClass::Pure);
         EQ = 70 : Eq : op0!("EQ", &[], OpClass::Pure);
         NE = 71 : Ne : op0!("NE", &[], OpClass::Pure);
         LT = 72 : Lt : op0!("LT", &[], OpClass::Pure);
@@ -546,7 +549,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         | O::CmpVarVarJumpTrue(_, _, _, _) | O::CmpVarVarJumpFalse(_, _, _, _)
         | O::CmpVarImmJumpTrue(_, _, _, _) | O::CmpVarImmJumpFalse(_, _, _, _) => e(0, 0),
         O::ExprFoldError(_, _, _) => e(0, 1),
-        O::Neg => e(1, 1),
+        O::Neg | O::Pos => e(1, 1),
         O::Eq | O::Ne | O::Lt | O::Gt | O::Le | O::Ge | O::StrEq | O::StrNe | O::In | O::Ni
         | O::And | O::Or | O::BitAnd | O::BitOr | O::BitXor | O::Shl | O::Shr => e(2, 1),
         O::Not | O::BitNot => e(1, 1),
@@ -556,6 +559,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::ExprMatchVars { .. } => e(2, 1),
         O::SubstBracket(_) => None,
         O::ExprSyntaxError => e(1, 1),
+        O::ExprPureBegin | O::ExprPureEnd => e(0, 0),
         O::SwitchArmMarkDyn { .. } => e(1, 0),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),

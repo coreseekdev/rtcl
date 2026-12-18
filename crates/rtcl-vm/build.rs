@@ -226,10 +226,13 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     }
     if !stdlib_on && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
         let root = Path::new(manifest_dir).join("tcl-stdlib");
-        for name in ["parray.tcl", "readfile.tcl"] {
+        for name in ["parray.tcl", "readfile.tcl", "writefile.tcl", "foreachline.tcl"] {
             if let Ok(src) = fs::read_to_string(root.join(name)) {
                 mini_sources.push(src.clone());
-                sources.push((name.to_string(), src, 0));
+                // General (non-toplevel) AOT shape: the wasm mini prelude is
+                // executed through the same general stdlib lookup/decoder
+                // path as native source/eval'd stdlib units.
+                sources.push((name.to_string(), src, 1));
             }
         }
     }

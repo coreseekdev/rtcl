@@ -317,10 +317,9 @@ pub struct ByteCode {
     /// index handed to a `u16` opcode, a local slot past `u16::MAX`, an
     /// argument count likewise.
     /// The ops then hold truncated numbers, so the unit must not run
-    /// compiled: the compiler turns this into [`ByteCode::fallback`].
+    /// compiled: the compiler must reject it explicitly (no silent fallback).
     /// (`as u16` used to wrap silently instead: a body with 70,000
     /// distinct literals read the wrong variable.)
-    index_overflow: bool,
     /// Instruction sequence.
     ops: Vec<OpCode>,
     /// Local variable names (index = slot number).
@@ -345,10 +344,6 @@ pub struct ByteCode {
     pub source: Rc<str>,
     /// 单元种类（编码 Header.kind；默认 Script）。
     pub kind: UnitKind,
-    /// Set when the compiler met a construct it cannot compile without
-    /// changing semantics (unusual `if` shapes, `return` options, …).
-    /// The consumer must fall back to AST evaluation for the whole unit.
-    pub fallback: bool,
     /// Compile-time verdict of the E2 slot-gate's param/table alignment
     /// (`Some(params.len())`: every compile-time param was a slot
     /// candidate and was appended in order — the table's first
@@ -415,7 +410,6 @@ impl Default for ByteCode {
         Self {
             constants: Vec::new(),
             const_index: FxMap::default(),
-            index_overflow: false,
             ops: Vec::new(),
             locals: Vec::new(),
             local_index: FxMap::default(),
@@ -424,7 +418,6 @@ impl Default for ByteCode {
             sites: Vec::new(),
             source: Rc::from(""),
             kind: UnitKind::Script,
-            fallback: false,
             lexical_ctx: false,
             params_aligned: None,
             toplevel_slots: false,
@@ -447,7 +440,6 @@ impl Clone for ByteCode {
         Self {
             constants: self.constants.clone(),
             const_index: self.const_index.clone(),
-            index_overflow: self.index_overflow,
             ops: self.ops.clone(),
             locals: self.locals.clone(),
             local_index: self.local_index.clone(),
@@ -456,7 +448,6 @@ impl Clone for ByteCode {
             sites: self.sites.clone(),
             source: Rc::clone(&self.source),
             kind: self.kind,
-            fallback: self.fallback,
             lexical_ctx: self.lexical_ctx,
             params_aligned: self.params_aligned,
             toplevel_slots: self.toplevel_slots,
@@ -527,6 +518,10 @@ macro_rules! visit_targets {
             | OpCode::ForNextIncrLocal(_, _, _, t)
             | OpCode::ForNextIncrVar(_, _, _, t)
             | OpCode::SubstBracket(t) => $f(t),
+            OpCode::SubstIndexBracket(ret, brk, _) => {
+                $f(ret);
+                $f(brk);
+            }
             OpCode::LoopEnter { cont, brk } => {
                 $f(cont);
                 $f(brk);
@@ -722,8 +717,7 @@ impl ByteCode {
     /// If the string already exists, reuse the existing index.
     ///
     /// D2 第二步（消 C55/F1）：返回 `u32`——名字键 op 的操作数已宽化，
-    /// 65535+ 条名字引用照常编译，不再置 [`ByteCode::index_overflow`]
-    /// 回落（旧 u16 截断旗标随 F1 退役）。
+    /// 65535+ 条名字引用照常编译。
     pub fn add_const(&mut self, s: &str) -> u32 {
         self.add_const_wide(s)
     }
@@ -766,20 +760,6 @@ impl ByteCode {
     pub fn emit_push_bytes_const(&mut self, s: &str, line: u32) -> usize {
         let idx = self.add_bytes_const(s);
         self.emit_push_idx(idx, line)
-    }
-
-    /// An operand the instruction set cannot carry (see
-    /// [`ByteCode::index_overflow`]).  D2 第二步后操作数全部宽化，三个
-    /// u16 来源（常量/局部/argc）已关——此旗标仅保留给未来的真上限
-    /// （资源上限语义不变），当前无发射点会置位。
-    pub fn mark_index_overflow(&mut self) {
-        self.index_overflow = true;
-    }
-
-    /// Whether any operand passed what the opcodes can carry: such a unit
-    /// must not run compiled.
-    pub fn index_overflow(&self) -> bool {
-        self.index_overflow
     }
 
     /// Emit a `PushConst` or `PushConstWide` instruction for the given string.
@@ -843,7 +823,23 @@ impl ByteCode {
             | OpCode::JumpTrueRaw(off)
             | OpCode::JumpFalseRaw(off) => *off = target,
             OpCode::CatchStart(off) | OpCode::SubstBracket(off) => *off = target,
+            OpCode::SubstIndexBracket(_, brk, _) => *brk = target,
             _ => panic!("patch_jump on non-jump instruction at {}", idx),
+        }
+    }
+
+    /// Patch the return/break targets of `SUBST_INDEX_BRACKET`.
+    pub fn patch_subst_index(&mut self, idx: usize, ret: Option<u32>, brk: Option<u32>) {
+        match &mut self.ops[idx] {
+            OpCode::SubstIndexBracket(r, b, _) => {
+                if let Some(t) = ret {
+                    *r = t;
+                }
+                if let Some(t) = brk {
+                    *b = t;
+                }
+            }
+            _ => panic!("patch_subst_index on non-index-bracket instruction at {}", idx),
         }
     }
 

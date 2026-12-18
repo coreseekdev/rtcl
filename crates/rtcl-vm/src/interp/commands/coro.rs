@@ -107,10 +107,6 @@ pub enum RustLoopKind {
     /// on replay the handler's completion result feeds the unknown-step
     /// completion path.
     PkgUnknown { name: String, reqs: Vec<String> },
-    /// `subst` suspended inside a bracketed command substitution: on
-    /// replay the bracket segment's result feeds the saved template scan
-    /// state.
-    Subst(Box<super::misc::SubstResume>),
 }
 
 /// Arm the in-flight loop resume (called by the loop command right

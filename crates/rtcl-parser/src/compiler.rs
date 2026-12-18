@@ -437,6 +437,10 @@ fn dict_for_shape(cmd: &Command) -> Option<DictForShape<'_>> {
 enum SubstPart {
     Lit(String),
     Var(String),
+    VarIndex {
+        name: String,
+        idx: Vec<SubstPart>,
+    },
     Cmd {
         script: String,
         cs: u32,
@@ -444,14 +448,56 @@ enum SubstPart {
     },
 }
 
-/// Compile-time `subst` template scanner: variables and backslash decoding
-/// only (bracket command substitution is left to the runtime command).
+struct SubstTemplate {
+    parts: Vec<SubstPart>,
+    error: Option<String>,
+}
+
+fn subst_flush_lit(parts: &mut Vec<SubstPart>, lit: &mut String) {
+    if !lit.is_empty() {
+        parts.push(SubstPart::Lit(std::mem::take(lit)));
+    }
+}
+
+fn subst_split_bracket_segments(
+    chars: &[char],
+    content_start: usize,
+    open: usize,
+) -> (Vec<String>, Option<String>) {
+    let mut ci = content_start;
+    let mut segs = Vec::new();
+    loop {
+        let seg_start = ci;
+        match crate::rd::scan::skip_command(chars, ci, open, 0) {
+            Ok(crate::rd::scan::CmdEnd::Separator(j)) => {
+                let seg: String = chars[seg_start..j].iter().collect();
+                if !seg.trim().is_empty() {
+                    segs.push(seg);
+                }
+                ci = j + 1;
+            }
+            Ok(crate::rd::scan::CmdEnd::Close(j)) => {
+                let seg: String = chars[seg_start..j].iter().collect();
+                if !seg.trim().is_empty() {
+                    segs.push(seg);
+                }
+                return (segs, None);
+            }
+            Err(f) => return (segs, Some(f.message.to_string())),
+        }
+    }
+}
+
+/// Compile-time subst template scanner: variables and backslash decoding
+/// plus bracket segmentation (valid commands compile as one part; incomplete
+/// or syntactically-broken bracket scripts compile their completed segments
+/// and then a trailing error op, matching tclsh sequential subst scan).
 fn parse_subst_template(
     template: &str,
     backslashes: bool,
     variables: bool,
     commands: bool,
-) -> Option<Vec<SubstPart>> {
+) -> SubstTemplate {
     let chars: Vec<char> = template.chars().collect();
     let c2b: Vec<usize> = template
         .char_indices()
@@ -472,18 +518,25 @@ fn parse_subst_template(
         if c == '$' && variables && i + 1 < chars.len() {
             let nxt = i + 1;
             if chars[nxt] == '{' {
-                let after = crate::rd::scan::skip_braced(
+                match crate::rd::scan::skip_braced(
                     &chars[..],
                     nxt,
                     "missing close-brace for variable name",
-                )
-                .ok()?;
-                if !lit.is_empty() {
-                    parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
+                ) {
+                    Ok(after) => {
+                        subst_flush_lit(&mut parts, &mut lit);
+                        parts.push(SubstPart::Var(chars[nxt + 1..after - 1].iter().collect()));
+                        i = after;
+                        continue;
+                    }
+                    Err(f) => {
+                        subst_flush_lit(&mut parts, &mut lit);
+                        return SubstTemplate {
+                            parts,
+                            error: Some(f.message.to_string()),
+                        };
+                    }
                 }
-                parts.push(SubstPart::Var(chars[nxt + 1..after - 1].iter().collect()));
-                i = after;
-                continue;
             }
             let mut nci = nxt;
             let mut name = String::new();
@@ -500,151 +553,219 @@ fn parse_subst_template(
                 }
             }
             if nci < chars.len() && chars[nci] == '(' {
-                let after = crate::rd::scan::skip_var_index(&chars[..], nci, 0).ok()?;
-                let idx: String = chars[nci + 1..after - 1].iter().collect();
-                if idx.contains('[') {
-                    return None;
+                match crate::rd::scan::skip_var_index(&chars[..], nci, 0) {
+                    Ok(after) => {
+                        let idx: String = chars[nci + 1..after - 1].iter().collect();
+                        subst_flush_lit(&mut parts, &mut lit);
+                        let sub = parse_subst_template(&idx, backslashes, variables, true);
+                        if sub.error.is_some() {
+                            return SubstTemplate {
+                                parts,
+                                error: sub.error,
+                            };
+                        }
+                        parts.push(SubstPart::VarIndex {
+                            name,
+                            idx: sub.parts,
+                        });
+                        i = after;
+                        continue;
+                    }
+                    Err(f) => {
+                        subst_flush_lit(&mut parts, &mut lit);
+                        return SubstTemplate {
+                            parts,
+                            error: Some(f.message.to_string()),
+                        };
+                    }
                 }
-                if !lit.is_empty() {
-                    parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
-                }
-                parts.push(SubstPart::Var(format!("{name}({idx})")));
-                i = after;
-                continue;
             }
             if name.is_empty() {
                 lit.push('$');
                 i = nxt;
                 continue;
             }
-            if !lit.is_empty() {
-                parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
-            }
+            subst_flush_lit(&mut parts, &mut lit);
             parts.push(SubstPart::Var(name));
             i = nci;
             continue;
         }
         if c == '[' && commands {
             let open_b = c2b[i];
-            let after_b = crate::rd::scan::skip_bracket_script(
-                template.as_bytes(),
-                open_b,
-                0,
-            )
-            .ok()?;
-            let close_b = after_b - 1;
-            let script = &template[open_b + 1..close_b];
-            if crate::parse(script).is_err() {
-                return None;
+            match crate::rd::scan::skip_bracket_script(template.as_bytes(), open_b, 0) {
+                Ok(after_b) => {
+                    let close_b = after_b - 1;
+                    let script = &template[open_b + 1..close_b];
+                    if crate::parse(script).is_ok() {
+                        let mut after_i = i;
+                        while after_i < chars.len() && c2b[after_i] < after_b {
+                            after_i += 1;
+                        }
+                        subst_flush_lit(&mut parts, &mut lit);
+                        parts.push(SubstPart::Cmd {
+                            script: script.to_string(),
+                            cs: (open_b + 1) as u32,
+                            ce: close_b as u32,
+                        });
+                        i = after_i;
+                        continue;
+                    }
+                    subst_flush_lit(&mut parts, &mut lit);
+                    let (segs, split_err) = subst_split_bracket_segments(&chars, i + 1, i);
+                    for seg in segs {
+                        parts.push(SubstPart::Cmd {
+                            script: seg,
+                            cs: 0,
+                            ce: 0,
+                        });
+                    }
+                    let msg = split_err
+                        .or_else(|| crate::parse(script).err().map(|e| e.message))
+                        .unwrap_or_else(|| "extra characters after close-brace".to_string());
+                    return SubstTemplate {
+                        parts,
+                        error: Some(msg),
+                    };
+                }
+                Err(_) => {
+                    subst_flush_lit(&mut parts, &mut lit);
+                    let (segs, split_err) = subst_split_bracket_segments(&chars, i + 1, i);
+                    for seg in segs {
+                        parts.push(SubstPart::Cmd {
+                            script: seg,
+                            cs: 0,
+                            ce: 0,
+                        });
+                    }
+                    return SubstTemplate {
+                        parts,
+                        error: Some(split_err.unwrap_or_else(|| "missing close-bracket".to_string())),
+                    };
+                }
             }
-            if !lit.is_empty() {
-                parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
-            }
-            parts.push(SubstPart::Cmd {
-                script: script.to_string(),
-                cs: (open_b + 1) as u32,
-                ce: close_b as u32,
-            });
-            // Advance past the closing bracket (find its char index).
-            while i < chars.len() && c2b[i] < after_b {
-                i += 1;
-            }
-            continue;
         }
         lit.push(c);
         i += 1;
     }
-    if !lit.is_empty() {
-        parts.push(SubstPart::Lit(lit));
-    }
-    Some(parts)
+    subst_flush_lit(&mut parts, &mut lit);
+    SubstTemplate { parts, error: None }
 }
 
-/// Compile a runtime `subst` template value (variable/backslash shape; no
-/// bracket command substitution) into a ByteCode unit for the same VM.
+struct SubstEmitter<'a> {
+    bc: &'a mut ByteCode,
+    depth: i32,
+    brk_jumps: Vec<usize>,
+}
+
+impl<'a> SubstEmitter<'a> {
+    fn push_const(&mut self, s: &str) {
+        let idx = self.bc.add_const(s);
+        if idx <= u16::MAX as u32 {
+            self.bc.emit(OpCode::PushConst(idx as u16), 1);
+        } else {
+            self.bc.emit(OpCode::PushConstWide(idx), 1);
+        }
+        self.depth += 1;
+    }
+    fn push_empty(&mut self) {
+        self.bc.emit(OpCode::PushEmpty, 1);
+        self.depth += 1;
+    }
+    fn emit(&mut self, op: OpCode) -> usize {
+        self.bc.emit(op, 1)
+    }
+    fn concat(&mut self, n: u32) {
+        if n > 1 {
+            let opn = n as u16;
+            self.bc.emit(OpCode::Concat(opn), 1);
+            self.depth -= opn as i32 - 1;
+        }
+    }
+}
+
+fn emit_subst_value(
+    em: &mut SubstEmitter,
+    parts: &[SubstPart],
+    in_index: bool,
+    ret_jumps: &mut Vec<usize>,
+) {
+    em.push_empty();
+    for part in parts {
+        match part {
+            SubstPart::Lit(s) => {
+                if s.is_empty() {
+                    continue;
+                }
+                em.push_const(s);
+            }
+            SubstPart::Var(name) => {
+                let idx = em.bc.add_const(name);
+                em.emit(OpCode::LoadVar(idx));
+                em.depth += 1;
+            }
+            SubstPart::VarIndex { name, idx } => {
+                em.push_const(&format!("{name}("));
+                let mut inner_ret = Vec::new();
+                emit_subst_value(em, idx, true, &mut inner_ret);
+                em.push_const(")");
+                em.concat(3);
+                em.emit(OpCode::LoadVarDyn);
+                let target = em.bc.ops().len() as u32;
+                for j in inner_ret {
+                    em.bc.patch_subst_index(j, Some(target), None);
+                }
+            }
+            SubstPart::Cmd { script, .. } => {
+                em.push_const(script);
+                if in_index {
+                    let unwind = (em.depth - 2).max(0) as u16;
+                    let j = em.emit(OpCode::SubstIndexBracket(0, 0, unwind));
+                    ret_jumps.push(j);
+                    em.brk_jumps.push(j);
+                } else {
+                    let j = em.emit(OpCode::SubstBracket(0));
+                    em.brk_jumps.push(j);
+                }
+            }
+        }
+        em.concat(2);
+    }
+}
+
+/// Compile a runtime subst template into a ByteCode unit for the same VM.
 pub fn compile_subst_unit(
     template: &str,
     backslashes: bool,
     variables: bool,
     commands: bool,
-) -> Option<ByteCode> {
-    let parts = parse_subst_template(template, backslashes, variables, commands)?;
-    if parts.len() > u16::MAX as usize {
-        return None;
-    }
+) -> ByteCode {
+    let tmpl = parse_subst_template(template, backslashes, variables, commands);
     let mut bc = ByteCode::new();
     bc.source = Rc::from(template);
-    if parts.is_empty() {
-        bc.emit(OpCode::PushEmpty, 1);
-        return Some(bc);
+    if tmpl.parts.len() > u16::MAX as usize {
+        let idx = bc.add_const("too many substitutions");
+        bc.emit(OpCode::PushConst(idx as u16), 1);
+        bc.emit(OpCode::SubstError, 1);
+        return bc;
     }
-    let has_cmd = parts.iter().any(|p| matches!(p, SubstPart::Cmd { .. }));
-    if has_cmd {
-        bc.emit(OpCode::PushEmpty, 1);
-        let mut break_jumps = Vec::new();
-        for part in &parts {
-            match part {
-                SubstPart::Lit(s) => {
-                    if s.is_empty() {
-                        continue;
-                    }
-                    let idx = bc.add_const(s);
-                    if idx > u16::MAX as u32 {
-                        return None;
-                    }
-                    bc.emit(OpCode::PushConst(idx as u16), 1);
-                }
-                SubstPart::Var(name) => {
-                    let idx = bc.add_const(name);
-                    if idx > u16::MAX as u32 {
-                        return None;
-                    }
-                    bc.emit(OpCode::LoadVar(idx), 1);
-                }
-                SubstPart::Cmd { script, .. } => {
-                    let idx = bc.add_const(script);
-                    if idx > u16::MAX as u32 {
-                        return None;
-                    }
-                    bc.emit(OpCode::PushConst(idx as u16), 1);
-                    break_jumps.push(bc.emit(OpCode::SubstBracket(0), 1));
-                }
-            }
-            bc.emit(OpCode::Concat(2), 1);
+    {
+        let mut em = SubstEmitter {
+            bc: &mut bc,
+            depth: 0,
+            brk_jumps: Vec::new(),
+        };
+        let mut dummy = Vec::new();
+        emit_subst_value(&mut em, &tmpl.parts, false, &mut dummy);
+        if let Some(err) = tmpl.error {
+            em.push_const(&err);
+            em.emit(OpCode::SubstError);
         }
-        let end = bc.ops().len() as u32;
-        for j in break_jumps {
-            bc.patch_jump(j, end);
-        }
-        return Some(bc);
-    }
-    for part in &parts {
-        match part {
-            SubstPart::Lit(s) => {
-                if s.is_empty() {
-                    bc.emit(OpCode::PushEmpty, 1);
-                } else {
-                    let idx = bc.add_const(s);
-                    if idx > u16::MAX as u32 {
-                        return None;
-                    }
-                    bc.emit(OpCode::PushConst(idx as u16), 1);
-                }
-            }
-            SubstPart::Var(name) => {
-                let idx = bc.add_const(name);
-                if idx > u16::MAX as u32 {
-                    return None;
-                }
-                bc.emit(OpCode::LoadVar(idx), 1);
-            }
-            SubstPart::Cmd { .. } => unreachable!(),
+        let end = em.bc.ops().len() as u32;
+        for j in em.brk_jumps {
+            em.bc.patch_jump(j, end);
         }
     }
-    if parts.len() > 1 {
-        bc.emit(OpCode::Concat(parts.len() as u16), 1);
-    }
-    Some(bc)
+    bc
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1361,20 +1482,6 @@ impl<'a> Compiler<'a> {
         }
         c.bytecode.source = source;
         c.bytecode.cl_locs = cl_locs;
-        // An operand the opcodes cannot carry makes the ops above
-        // untrustworthy wherever it appears: the whole unit goes to the
-        // tree-walk, which has no such limits.
-        //
-        // D2 第一步：白名单改读 [`rtcl_ir::opspec::OPS`] 的 `emittable`
-        // 行字段——「编译器可发射」是每 op 一行的码表元数据，不再各持
-        // 一份 match（旧的穷举-编译失败约束由 opspec 普查测试承接）。
-        let overflow = c.bytecode.index_overflow();
-        c.bytecode.fallback = overflow
-            || !c
-                .bytecode
-                .ops()
-                .iter()
-                .all(|op| rtcl_ir::opspec::spec_of(op).emittable);
         c.bytecode
     }
 
@@ -2920,14 +3027,21 @@ impl<'a> Compiler<'a> {
         let Word::Literal(template) = &cmd.words[template_idx] else {
             return self.compile_dyncall(cmd);
         };
-        let Some(parts) = parse_subst_template(
+        let tmpl = parse_subst_template(
             template,
             !nobackslashes,
             !novariables,
             !nocommands,
-        ) else {
+        );
+        if tmpl.error.is_some()
+            || tmpl
+                .parts
+                .iter()
+                .any(|p| matches!(p, SubstPart::VarIndex { .. }))
+        {
             return self.compile_dyncall(cmd);
-        };
+        }
+        let parts = tmpl.parts;
         if parts.len() > u16::MAX as usize {
             return self.compile_dyncall(cmd);
         }
@@ -2958,6 +3072,7 @@ impl<'a> Compiler<'a> {
                         self.bytecode.emit_push_const(s, line);
                     }
                     SubstPart::Var(name) => self.emit_var_read(name, line),
+                    SubstPart::VarIndex { .. } => unreachable!("prechecked"),
                     SubstPart::Cmd { script, cs, ce } => {
                         let cs_abs = base + *cs;
                         let ce_abs = base + *ce;
@@ -3000,6 +3115,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 SubstPart::Var(name) => self.emit_var_read(name, line),
+                SubstPart::VarIndex { .. } => unreachable!("prechecked"),
                 SubstPart::Cmd { .. } => unreachable!(),
             }
         }
@@ -3837,10 +3953,10 @@ mod tests {
 
     #[test]
     fn subst_runtime_unit_compiles_dynamic_templates() {
-        assert!(compile_subst_unit("a $x", true, true, true).is_some());
-        assert!(compile_subst_unit("a [set x]", true, true, true).is_some());
-        assert!(compile_subst_unit("a [return x]", true, true, true).is_some());
-        let unit = compile_subst_unit("x $y", true, true, true).unwrap();
+        let _ = compile_subst_unit("a $x", true, true, true);
+        let _ = compile_subst_unit("a [set x]", true, true, true);
+        let _ = compile_subst_unit("a [return x]", true, true, true);
+        let unit = compile_subst_unit("x $y", true, true, true);
         assert!(ops_match(&unit, "LoadVar|Concat"));
     }
 

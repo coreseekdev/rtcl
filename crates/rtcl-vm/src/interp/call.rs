@@ -202,7 +202,7 @@ impl Interp {
                 // 重编译拒绝（理论不达）——全部落树 = 旧行为。重编译 memo
                 // 见 [`Interp::stale_recompiles`]（每世代一次，非每调用）。
                 let effective: Option<Rc<rtcl_parser::ByteCode>> = match &def.compiled {
-                    Some(code) if !code.fallback && super::vm_exec::bytecode_applicable(self) => {
+                    Some(code) if super::vm_exec::bytecode_applicable(self) => {
                         if code.epoch == self.tier1_epoch {
                             Some(Rc::clone(code))
                         } else {
@@ -232,7 +232,7 @@ impl Interp {
                     frame.slot_table = None;
                     // frame.compiled 只服务 compiled-locals 语义面（info
                     // locals 名单/排序），与执行引擎无关。
-                    frame.compiled = def.compiled.as_ref().filter(|c| !c.fallback).cloned();
+                    frame.compiled = def.compiled.as_ref().cloned();
                     false
                 };
 

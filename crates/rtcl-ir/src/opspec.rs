@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 170], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 173], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 170], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 170]) -> [OpSpec; 170] {
-    let mut out = [rows[0].1; 170];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 173]) -> [OpSpec; 173] {
+    let mut out = [rows[0].1; 173];
     let mut i = 0;
-    while i < 170 {
+    while i < 173 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 170] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 173] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 170] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 173] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -316,6 +316,7 @@ ops_table! {
         STR_REL = 159 : StrRel ( a0: u8 ) : op0!("STR_REL", &[p(Opnd::Cc8, "cc=")], OpClass::Pure);
         EXPR_MATCH = 160 : ExprMatch ( a0: u8 ) : op0!("EXPR_MATCH", &[p(Opnd::Cc8, "kind=")], OpClass::FlushInvalidate);
         SUBST_BRACKET = 164 : SubstBracket ( a0: u32 ) : op0!("SUBST_BRACKET", &[p(Opnd::Target32, "-> ")], OpClass::FlushInvalidate);
+        SUBST_INDEX_BRACKET = 172 : SubstIndexBracket ( a0: u32, a1: u32, a2: u16 ) : op0!("SUBST_INDEX_BRACKET", &[p(Opnd::Target32, "ret-> "), p(Opnd::Target32, "brk-> "), p(Opnd::Count16, "unwind=")], OpClass::FlushInvalidate);
         RETURN_CODE = 40 : ReturnCode ( a0: i32 ) : op2!("RETURN_CODE", &[a(Opnd::Code32)], OpClass::Pure, false, false);
         EXIT = 41 : Exit ( a0: i32 ) : op0!("EXIT", &[a(Opnd::Code32)], OpClass::FlushInvalidate);
         LAPPEND_L = 44 : LappendLocal ( a0: u32 ) : op0!("LAPPEND_L", &[a(Opnd::Slot32)], OpClass::Pure);
@@ -398,6 +399,8 @@ ops_table! {
         EXPR_SYNTAX_ERROR = 166 : ExprSyntaxError : op0!("EXPR_SYNTAX_ERROR", &[], OpClass::FlushInvalidate);
         EXPR_PURE_BEGIN = 168 : ExprPureBegin : op0!("EXPR_PURE_BEGIN", &[], OpClass::Pure);
         EXPR_PURE_END = 169 : ExprPureEnd : op0!("EXPR_PURE_END", &[], OpClass::Pure);
+        LOAD_VAR_DYN = 170 : LoadVarDyn : op0!("LOAD_VAR_DYN", &[], OpClass::FlushOnly);
+        SUBST_ERROR = 171 : SubstError : op0!("SUBST_ERROR", &[], OpClass::FlushInvalidate);
         POP = 7 : Pop : op0!("POP", &[], OpClass::Pure);
         DUP = 8 : Dup : op0!("DUP", &[], OpClass::Pure);
         POP_FRAME = 25 : PopFrame : op2!("POP_FRAME", &[], OpClass::FlushInvalidate, false, false);
@@ -557,9 +560,11 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::StrRel(_) => e(2, 1),
         O::ExprMatch(_) => e(2, 1),
         O::ExprMatchVars { .. } => e(2, 1),
-        O::SubstBracket(_) => None,
+        O::SubstBracket(_) | O::SubstIndexBracket(_, _, _) => None,
         O::ExprSyntaxError => e(1, 1),
         O::ExprPureBegin | O::ExprPureEnd => e(0, 0),
+        O::LoadVarDyn => e(1, 1),
+        O::SubstError => e(1, 1),
         O::SwitchArmMarkDyn { .. } => e(1, 0),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),

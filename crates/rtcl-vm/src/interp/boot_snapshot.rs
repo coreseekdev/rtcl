@@ -69,15 +69,12 @@ macro_rules! snapshot_lookup {
         $cell.with(|m| {
             let m = m.borrow();
             let code = m.get($key)?;
-            (!code.fallback && code.epoch == $epoch).then(|| Rc::clone(code))
+            (code.epoch == $epoch).then(|| Rc::clone(code))
         })
     };
 }
 macro_rules! snapshot_insert {
     ($cell:ident, $key:expr, $code:ident) => {
-        if $code.fallback {
-            return;
-        }
         $cell.with(|m| {
             let mut m = m.borrow_mut();
             if m.len() >= SNAPSHOT_MAX_ENTRIES || m.contains_key(&$key) {

@@ -229,7 +229,6 @@ mod tests {
             let code = rtcl_ir::decode_unit_with_source(unit, src).expect("decode AOT unit");
             assert_eq!(code.source.len(), sl);
             assert_eq!(fnv1a64(code.source.as_bytes()), sf);
-            assert!(!code.fallback);
         }
         assert!(general > 0, "expected general stdlib AOT entries");
     }

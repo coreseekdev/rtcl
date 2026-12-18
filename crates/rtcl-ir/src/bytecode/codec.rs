@@ -107,12 +107,6 @@ impl<'a> R<'a> {
 
 /// Validate a ByteCodeUnit against spec invariants (sections 3.3-3.4).
 pub fn validate_unit(bc: &ByteCode) -> Result<(), String> {
-    if bc.fallback {
-        return Err("unit has fallback=true (forbidden: compile must not fall back)".to_string());
-    }
-    if bc.index_overflow {
-        return Err("unit has index_overflow=true (operand cannot fit encoding)".to_string());
-    }
     let n_ops = bc.ops().len();
     if bc.line_map.len() != n_ops {
         return Err(format!(
@@ -712,7 +706,6 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
     let bc = ByteCode {
         constants,
         const_index,
-        index_overflow: false,
         ops,
         locals,
         local_index,
@@ -721,7 +714,6 @@ fn decode_unit_inner(bytes: &[u8], external_source: Option<&str>) -> Result<Byte
         sites,
         source: Rc::from(source),
         kind,
-        fallback: false,
         params_aligned,
         toplevel_slots: flags & FL_TOPLEVEL_SLOTS != 0,
         locals_mode: flags & FL_LOCALS_MODE != 0,
@@ -916,10 +908,6 @@ mod tests {
         let mut nosites = ByteCode::new();
         nosites.emit(OpCode::PushInt(1), 1);
         assert!(validate_unit(&nosites).is_err());
-        // fallback is forbidden
-        let mut fb = sample_unit();
-        fb.fallback = true;
-        assert!(validate_unit(&fb).is_err());
     }
 
     #[test]

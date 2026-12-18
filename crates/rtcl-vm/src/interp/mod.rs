@@ -1704,8 +1704,13 @@ impl Interp {
         //     均从 boot AOT 单元直接执行。
         #[cfg(all(not(feature = "tcl-stdlib"), target_family = "wasm"))]
         for src in stdlib_aot::AOT_MINI_SCRIPTS {
-            self.eval(src)
-                .map_err(|e| format!("embedded stdlib script failed to load: {e}"))?;
+            if let Some(code) = stdlib_aot::lookup_general(src, self) {
+                crate::interp::vm_exec::exec_bytecode(self, &code)
+                    .map_err(|e| format!("embedded stdlib AOT failed to load: {e}"))?;
+            } else {
+                self.eval(src)
+                    .map_err(|e| format!("embedded stdlib script failed to load: {e}"))?;
+            }
         }
         // ② rtcl 专属扩展层（throw/lambda/curry/function/ensemble/
         //    popen/{file copy}/{file delete force}/stackdump/errorInfo

@@ -14,9 +14,6 @@ pub const MAX_DEPTH: u32 = 128;
 pub const MAX_BODIES: usize = 16;
 
 pub fn run(l1: &L1, code: &ByteCode) -> Result<(), Unsupported> {
-    if code.fallback {
-        return Err(Unsupported("unit has fallback=true".into()));
-    }
     // 数组元素引用（名字含 '('）：eval_var_ref 需做下标替换/解析，
     // read_var 公共入口不等价——编译拒绝（M2 经 LoadArrayElem 接管）。
     // v4：locals_mode FOREACH 收紧解除（ae44a98 曾拒）——ae44a98 同

@@ -1223,8 +1223,7 @@ pub fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
         let _ = (interp, code);
         return;
     }
-    if code.fallback
-        || code.epoch != interp.tier1_epoch
+    if code.epoch != interp.tier1_epoch
         || !bytecode_applicable(interp)
         // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
         || diagnostic_mode()
@@ -1869,6 +1868,8 @@ const WORD_FAILURE_OPS: &[&str] = &[
     "LAPPEND_VV",
     "EVAL_SCRIPT",
     "SUBST_BRACKET",
+    "SUBST_INDEX_BRACKET",
+    "LOAD_VAR_DYN",
     "EVAL_EXPR",
     "EVAL_EXPR_COND",
 ];
@@ -3760,6 +3761,67 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                     kind: crate::error::ControlFlow::Continue,
                     ..
                 }) => st.stack.push(Value::empty()),
+                Err(e) => {
+                    interp.error_state.set_err_from_subst(true);
+                    return Err(e);
+                }
+            }
+        }
+        OpCode::LoadVarDyn => {
+            let name = st.pop_val();
+            let v = interp.eval_var_ref_at(name.as_str(), st.pc as u32)?;
+            st.stack.push(v);
+        }
+        OpCode::SubstError => {
+            let msg = st.pop_val();
+            return Err(Error::Msg(msg.as_str().to_string()));
+        }
+        OpCode::SubstIndexBracket(ret, brk, unwind) => {
+            let script = st.pop_val();
+            let saved_offset = interp.line_offset;
+            let op_line = code.line_at(st.pc.saturating_sub(1)) as usize;
+            let base = if op_line > 0 {
+                st.entry_offset + op_line
+            } else {
+                interp.cur_cmd_line_abs.max(1)
+            };
+            interp.line_offset = base.saturating_sub(1);
+            let sub_cl = script.cl_locs();
+            interp.enter_nested()?;
+            let nested = interp.eval_bracket_with_cl(script.as_str(), sub_cl);
+            interp.leave_nested();
+            interp.line_offset = saved_offset;
+            let unwind = *unwind as usize;
+            let abort_to_accum = |st: &mut VmState| {
+                let keep = st.stack.len().saturating_sub(unwind);
+                st.stack.truncate(keep);
+            };
+            match nested {
+                Ok(v) => st.stack.push(v),
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Return,
+                    value,
+                    ..
+                }) => {
+                    abort_to_accum(st);
+                    st.stack.push(value.unwrap_or_else(Value::empty));
+                    st.pc = *ret as usize;
+                }
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Break,
+                    ..
+                }) => {
+                    abort_to_accum(st);
+                    st.pc = *brk as usize;
+                }
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Continue,
+                    ..
+                }) => {
+                    abort_to_accum(st);
+                    st.stack.push(Value::empty());
+                    st.pc = *ret as usize;
+                }
                 Err(e) => {
                     interp.error_state.set_err_from_subst(true);
                     return Err(e);

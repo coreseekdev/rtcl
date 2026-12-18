@@ -53,6 +53,13 @@ async function test() {
     assertEq(rtcl.exec("set sum 0; for {set i 1} {$i <= 10} {incr i} { incr sum $i }; set sum"), "55", "exec: for loop");
     assertThrows(() => rtcl.exec("expr {1 / 0}"), "divide by zero", "exec: error propagates to JS");
 
+    // ── stdlib general AOT mini prelude (parray/readfile/writefile/foreachline)
+    assertEq(rtcl.exec("namespace which -command parray"), "::parray", "stdlib AOT: parray");
+    assertEq(rtcl.exec("namespace which -command readFile"), "::readFile", "stdlib AOT: readFile");
+    assertEq(rtcl.exec("namespace which -command writeFile"), "::writeFile", "stdlib AOT: writeFile");
+    assertEq(rtcl.exec("namespace which -command foreachLine"), "::foreachLine", "stdlib AOT: foreachLine");
+    assertEq(rtcl.exec("info args foreachLine"), "varName filename body", "stdlib AOT: foreachLine proc body");
+
     // ── JS-registered commands ───────────────────────────────────────────
     rtcl.register_command("greet", (name) => `Hello ${name} from JS!`);
     assertEq(rtcl.exec("greet World"), "Hello World from JS!", "js command: single arg");

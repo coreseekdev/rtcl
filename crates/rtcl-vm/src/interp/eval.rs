@@ -255,7 +255,7 @@ impl Interp {
         if script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode() {
             let cached = unit_ctx.cc.bytecode_cache.get(script).cloned();
             let code = match cached
-                .filter(|c| !c.fallback && super::vm_exec::bytecode_applicable(&mut *unit_ctx))
+                .filter(|_| super::vm_exec::bytecode_applicable(&mut *unit_ctx))
             {
                 Some(code) if code.epoch == unit_ctx.tier1_epoch => Some(code),
                 Some(code) => return unit_ctx.eval_impl_recompile(script, code),
@@ -453,8 +453,7 @@ impl Interp {
         // 与原流逐字一致）；fallback/诊断/大单元落 F5 尾。
         if cacheable {
             let hit = self.cc.bytecode_cache.get(script).cloned().filter(|code| {
-                !code.fallback
-                    && super::vm_exec::bytecode_applicable(self)
+                super::vm_exec::bytecode_applicable(self)
                     && code.epoch == self.tier1_epoch
             });
             if let Some(code) = hit {
@@ -544,7 +543,7 @@ impl Interp {
                 .body_memo
                 .iter()
                 .find(|(v, c)| {
-                    v.same_allocation(body) && !c.fallback && c.epoch == self.tier1_epoch
+                    v.same_allocation(body) && c.epoch == self.tier1_epoch
                 })
                 .map(|(_, c)| Rc::clone(c))
         };

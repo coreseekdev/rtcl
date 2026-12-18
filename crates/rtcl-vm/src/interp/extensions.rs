@@ -18,9 +18,6 @@ pub struct ExtensionHooks {
     pub namespace_alias_parent: Option<fn(&Interp, &str) -> bool>,
     /// namespace 分类：是否存在委托子节点。
     pub namespace_alias_child: Option<fn(&Interp, &str) -> bool>,
-    /// 覆盖/增强 `namespace children` 的尾名列表（None = 用核心列表）。
-    pub namespace_children_override:
-        Option<fn(&Interp, &str, &[String]) -> Option<Vec<String>>>,
 
     /// 当前命名空间内的虚拟/词法命令解析（核心完成本地 proc/builtin 优先检查后调用）。
     pub local_virtual_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
@@ -44,12 +41,9 @@ pub struct ExtensionHooks {
 
 
 
-    /// 命令入口拦截：info / namespace（None = 核心默认实现）。
-    pub info_entry: Option<fn(&mut Interp, &[Value]) -> Option<Result<Value>>>,
     /// 模块向核心 `info` 子命令词表补充的词（如 class/object）；核心只做
     /// 通用合并/排序/歧义渲染，不解释其语义。
     pub info_subcommands: Option<fn(&Interp) -> Vec<&'static str>>,
-    pub namespace_entry: Option<fn(&mut Interp, &[Value]) -> Option<Result<Value>>>,
 
     /// 协程扩展上下文快照（随帧链冻结/恢复，不透明）：
     /// take/restore 用于切换协程环境，suspend/resume 用于帧栈边界裁剪。
@@ -72,7 +66,6 @@ impl ExtensionHooks {
             namespace_virtual,
             namespace_alias_parent,
             namespace_alias_child,
-            namespace_children_override,
             local_virtual_command,
             qualified_virtual_command,
             fallback_command,
@@ -83,9 +76,7 @@ impl ExtensionHooks {
             command_hidden,
             command_name_augment,
             family_target_override,
-            info_entry,
             info_subcommands,
-            namespace_entry,
             coro_take,
             coro_restore,
             coro_suspend,
@@ -97,7 +88,6 @@ impl ExtensionHooks {
         self.namespace_virtual.is_none()
             && self.namespace_alias_parent.is_none()
             && self.namespace_alias_child.is_none()
-            && self.namespace_children_override.is_none()
             && self.local_virtual_command.is_none()
             && self.qualified_virtual_command.is_none()
             && self.fallback_command.is_none()
@@ -108,9 +98,7 @@ impl ExtensionHooks {
             && self.command_hidden.is_none()
             && self.command_name_augment.is_none()
             && self.family_target_override.is_none()
-            && self.info_entry.is_none()
             && self.info_subcommands.is_none()
-            && self.namespace_entry.is_none()
             && self.coro_take.is_none()
             && self.coro_restore.is_none()
             && self.coro_suspend.is_none()
@@ -151,13 +139,48 @@ pub fn namespace_deleted(interp: &mut Interp, ns: &str) {
         let _ = interp.call_dynamic_service(SVC_NAMESPACE_DELETED, &args);
     }
 }
+const SVC_NAMESPACE_CHILDREN: &str = "ext.namespace.children";
+const SVC_INFO_ENTRY: &str = "ext.info.entry";
+const SVC_NAMESPACE_ENTRY: &str = "ext.namespace.entry";
+
 pub fn namespace_children_override(
-    interp: &Interp,
+    interp: &mut Interp,
     ns: &str,
     normal: &[String],
 ) -> Option<Vec<String>> {
-    let f = interp.extensions.namespace_children_override?;
-    f(interp, ns, normal)
+    if !interp.has_dynamic_service(SVC_NAMESPACE_CHILDREN) {
+        return None;
+    }
+    let list_val = Value::from_list(&normal.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>());
+    let args = [Value::from_str(ns), list_val];
+    let v = interp.call_dynamic_service(SVC_NAMESPACE_CHILDREN, &args).ok()?;
+    let elems = v.as_list()?;
+    if elems.first().and_then(|x| x.as_int()) != Some(1) {
+        return None;
+    }
+    let out = elems.get(1)?.as_list().unwrap_or_default();
+    Some(out.iter().map(|x| x.as_str().to_string()).collect())
+}
+
+fn service_entry_hook(
+    interp: &mut Interp,
+    service: &str,
+    args: &[Value],
+) -> Option<Result<Value>> {
+    if !interp.has_dynamic_service(service) {
+        return None;
+    }
+    match interp.call_dynamic_service(service, args) {
+        Ok(v) => {
+            let elems = v.as_list().unwrap_or_default();
+            if elems.first().and_then(|x| x.as_int()) == Some(1) {
+                Some(Ok(elems.get(1).cloned().unwrap_or_else(Value::empty)))
+            } else {
+                None
+            }
+        }
+        Err(e) => Some(Err(e)),
+    }
 }
 
 pub fn local_virtual_command(
@@ -453,18 +476,14 @@ pub fn bytecode_ctor_dtor_body(
 }
 
 pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if let Some(f) = interp.extensions.info_entry {
-        if let Some(r) = f(interp, args) {
-            return r;
-        }
+    if let Some(r) = service_entry_hook(interp, SVC_INFO_ENTRY, args) {
+        return r;
     }
     if args.len() >= 2 {
         match interp.try_autoload_info_subcommand(args[1].as_str()) {
             Ok(true) => {
-                if let Some(f) = interp.extensions.info_entry {
-                    if let Some(r) = f(interp, args) {
-                        return r;
-                    }
+                if let Some(r) = service_entry_hook(interp, SVC_INFO_ENTRY, args) {
+                    return r;
                 }
             }
             Ok(false) => {}
@@ -484,10 +503,8 @@ pub fn info_subcommands(interp: &Interp) -> Option<Vec<&'static str>> {
 }
 
 pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    if let Some(f) = interp.extensions.namespace_entry {
-        if let Some(r) = f(interp, args) {
-            return r;
-        }
+    if let Some(r) = service_entry_hook(interp, SVC_NAMESPACE_ENTRY, args) {
+        return r;
     }
     crate::interp::commands::namespace::cmd_namespace(interp, args)
 }

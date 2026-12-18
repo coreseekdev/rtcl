@@ -1270,7 +1270,6 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         namespace_virtual: Some(|i, ns| oo!(i).is_object_ns(ns)),
         namespace_alias_parent: Some(|i, ns| oo!(i).is_delegate_parent_ns(ns)),
         namespace_alias_child: Some(|i, ns| oo!(i).ns_has_delegate_child(ns)),
-        namespace_children_override: Some(h_namespace_children_override),
         local_virtual_command: Some(h_local_virtual_command),
         qualified_virtual_command: Some(h_qualified_virtual_command),
         fallback_command: Some(h_fallback_command),
@@ -1281,9 +1280,7 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         command_hidden: Some(h_command_hidden),
         command_name_augment: Some(h_command_name_augment),
         family_target_override: Some(h_family_target_override),
-        info_entry: Some(h_info_entry),
         info_subcommands: Some(h_info_subcommands),
-        namespace_entry: Some(h_namespace_entry),
         coro_take: Some(h_coro_take),
         coro_restore: Some(h_coro_restore),
         coro_suspend: Some(h_coro_suspend),
@@ -1345,6 +1342,61 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             let name = args.get(1).map(Value::as_str).unwrap_or("");
             let out = match h_helper_command_name(interp, cur, name) {
                 Some(helper) => vec![Value::from_int(1), Value::from_str(&helper)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.namespace.children".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let ns = args.first().map(Value::as_str).unwrap_or("");
+            let normal: Vec<String> = args
+                .get(1)
+                .and_then(|v| v.as_list())
+                .unwrap_or_default()
+                .iter()
+                .map(|v| v.as_str().to_string())
+                .collect();
+            let out = match h_namespace_children_override(interp, ns, &normal) {
+                Some(list) => vec![
+                    Value::from_int(1),
+                    Value::from_list(&list.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()),
+                ],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.info.entry".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let out = match h_info_entry(interp, args) {
+                Some(Ok(v)) => vec![Value::from_int(1), v],
+                Some(Err(e)) => return Err(e),
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.namespace.entry".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let out = match h_namespace_entry(interp, args) {
+                Some(Ok(v)) => vec![Value::from_int(1), v],
+                Some(Err(e)) => return Err(e),
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))

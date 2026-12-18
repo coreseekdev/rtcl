@@ -1240,7 +1240,7 @@ fn ns_parent(interp: &Interp, args: &[Value]) -> Result<Value> {
 ///
 /// The pattern matches the child's *simple name* (tclsh: `namespace
 /// children foo b*` lists foo's children whose tail starts with b).
-fn ns_children(interp: &Interp, args: &[Value]) -> Result<Value> {
+fn ns_children(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     check!(args.len() > 4 => wa("namespace children", 4, args, "?name? ?pattern?"));
     let ns = if args.len() >= 3 {
         require_ns(interp, args[2].as_str())?

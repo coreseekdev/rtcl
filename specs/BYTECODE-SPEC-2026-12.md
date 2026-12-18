@@ -100,6 +100,15 @@ D2 宽操作数落地后事实上不可达。
   具体位宽由 opspec 操作数模式决定。该编码是缓存、AOT、JIT、`assemble`/
   `disassemble`、调试器快照的唯一交换格式（运行时内存表示可另设加速形，
   但 MUST 与编码往返等价）。
+- **AOT 使用（2026-12-18 落地）**：stdlib boot 脚本（init/history/
+  zipfs_procs/rtcl_ext）由 `rtcl-vm/build.rs` 按 boot 编译形状（全局 ns、
+  空遮蔽/无 trace/非诊断、默认深度、`raw_strings=false`）编成 v1 单元并
+  装入构建期 `RTBA` 容器（`OUT_DIR/tcl_stdlib_aot.bin`）；运行时按源文本
+  长度+FNV64 匹配、校验编译形状/源文本/epoch 后 decode 直交同一 VM。
+  容器只含单元（无第二解释器）；形状不匹配（诊断模式、`RTCL_TCL_LIBRARY`
+  覆盖内容变化、遮蔽/trace/深度改变）时按需重新编译为同一 ByteCode 单元。
+  OO 相关 stdlib 包（msgcat/cookiejar/auto_mkindex 钩子）不进入无条件
+  boot AOT。
 - **融合（peephole/superinstruction）**：是单元之上的可选改写 pass；语义
   必须与未融合形一致；诊断模式 MUST 可获取未融合形或等价的 site/line 映射
   （融合指令继承组成指令的 site/line 范围，至少首指令的 site 可达）。

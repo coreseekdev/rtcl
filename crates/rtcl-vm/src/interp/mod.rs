@@ -58,6 +58,7 @@ pub mod error_state;
 pub mod eval_site;
 pub mod registry;
 pub mod return_opts;
+pub mod stdlib_aot;
 pub mod stdlib_data;
 pub mod trace_invoke;
 pub mod usage;

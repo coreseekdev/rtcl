@@ -13,6 +13,10 @@ categories = ["parser-implementations"]
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+rtcl-ir.workspace = true
+rtcl-parser.workspace = true
+
 [dependencies]
 rtcl-ir.workspace = true
 rtcl-parser.workspace = true

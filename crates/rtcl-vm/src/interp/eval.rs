@@ -260,6 +260,7 @@ impl Interp {
                 Some(code) => return unit_ctx.eval_impl_recompile(script, code),
                 None if unit_ctx.boot_snapshot_eligible() => {
                     super::boot_snapshot::unit_lookup(script, unit_ctx.tier1_epoch)
+                        .or_else(|| super::stdlib_aot::lookup(script, &unit_ctx))
                 }
                 None => None,
             };

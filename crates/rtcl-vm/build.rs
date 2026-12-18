@@ -86,6 +86,119 @@ fn main() {
         fs::write(&dst_path, stripped)
             .unwrap_or_else(|e| panic!("failed to write {}: {}", dst_path.display(), e));
     }
+
+    build_stdlib_aot(&out_dir, &manifest_dir);
+}
+
+/// FNV-1a 64 (与 rtcl-ir codec 的源码指纹同式).
+fn aot_fnv1a64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// boot 脚本编译形状的 mathop 折叠集（与 runtime `mathop_fold_heads`
+/// 在全局命名空间的输出一致：qualified + relative 两形）。
+fn canonical_mathop_folds() -> Vec<String> {
+    let mut v = Vec::new();
+    for &h in rtcl_parser::compiler::ASSOC_MATHOP_HEADS {
+        v.push(format!("::tcl::mathop::{h}"));
+        v.push(format!("tcl::mathop::{h}"));
+    }
+    v.sort();
+    v
+}
+
+/// 编译一个 boot 脚本为 v1 单元字节码（形状与 boot 期 `compile_eval_unit`
+/// 相同：无遮蔽/无 trace/非诊断/raw_strings=false/默认深度；非 foreach
+/// 脚本走顶层 slot 形）。
+fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> {
+    use rtcl_parser::{CompileDepth, Compiler, ParseOptions, ScriptUnit, Word};
+    let unit = ScriptUnit::parse_with_options(source, ParseOptions { raw_strings: false })
+        .map_err(|e| format!("parse error: {e}"))?;
+    let folds = canonical_mathop_folds();
+    let has_foreach = unit.commands.iter().any(|c| {
+        c.words.first()
+            .map(|w| matches!(w, Word::Literal(n) if n == "foreach" || n == "lmap"))
+            == Some(true)
+    });
+    let ScriptUnit { source, commands } = unit;
+    let depth = CompileDepth {
+        base_levels: 0,
+        max_depth,
+    };
+    let code = if has_foreach {
+        Compiler::compile_unit_skipping_cl_depth_raw(
+            source, &commands, &[], &folds, false, false, None, depth, false,
+        )
+    } else {
+        Compiler::compile_unit_toplevel_skipping_cl_depth_raw(
+            source, &commands, &[], &folds, false, false, None, depth, false,
+        )
+    };
+    rtcl_ir::encode_unit(&code)
+}
+
+/// 构建期 AOT：stdlib boot 脚本（init/history/zipfs_procs/rtcl_ext）直接
+/// 编译成 ByteCodeUnit v1 容器（`RTBA`）内嵌产物——运行时按源文本指纹
+/// 直取并执行同一 VM，不经 parse/compile。OO 相关 stdlib 包不在此列。
+fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
+    let stdlib_on = env::var("CARGO_FEATURE_TCL_STDLIB").is_ok();
+    let ext_on = env::var("CARGO_FEATURE_EXT_RTCL").is_ok();
+    let mut sources: Vec<(String, String)> = Vec::new();
+    if stdlib_on {
+        let root = Path::new(manifest_dir).join("tcl-stdlib");
+        for name in ["init.tcl", "history.tcl", "zipfs_procs.tcl"] {
+            if let Ok(src) = fs::read_to_string(root.join(name)) {
+                sources.push((name.to_string(), src));
+            }
+        }
+    }
+    if ext_on {
+        let p = Path::new(out_dir).join("rtcl_ext.tcl");
+        if let Ok(src) = fs::read_to_string(&p) {
+            sources.push(("rtcl_ext.tcl".to_string(), src));
+        }
+    }
+    let max_depth = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("wasm32") => 150usize,
+        _ => 1000usize,
+    };
+    let mut blob: Vec<u8> = Vec::new();
+    blob.extend_from_slice(b"RTBA");
+    blob.extend_from_slice(&1u16.to_le_bytes());
+    blob.extend_from_slice(&0u16.to_le_bytes());
+    blob.extend_from_slice(&(sources.len() as u32).to_le_bytes());
+    for (name, src) in &sources {
+        let unit = compile_boot_unit(src, max_depth)
+            .unwrap_or_else(|e| panic!("stdlib AOT compile failed for {name}: {e}"));
+        let nb = name.as_bytes();
+        blob.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        blob.extend_from_slice(nb);
+        blob.extend_from_slice(&(src.len() as u32).to_le_bytes());
+        blob.extend_from_slice(&aot_fnv1a64(src.as_bytes()).to_le_bytes());
+        blob.extend_from_slice(&(unit.len() as u32).to_le_bytes());
+        blob.extend_from_slice(&unit);
+    }
+    fs::write(Path::new(out_dir).join("tcl_stdlib_aot.bin"), &blob)
+        .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_aot.bin: {e}"));
+    let mut meta = String::from("pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n");
+    for f in canonical_mathop_folds() {
+        #[expect(
+            clippy::format_push_string,
+            reason = "build script 一次性元数据生成——可读性优先，热路径规则不适用"
+        )]
+        meta.push_str(&format!("    {:?},\n", f));
+    }
+    meta.push_str("];\n");
+    fs::write(Path::new(out_dir).join("tcl_stdlib_aot_meta.rs"), meta)
+        .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_aot_meta.rs: {e}"));
+    if !sources.is_empty() {
+        println!("cargo:rerun-if-changed={}", Path::new(manifest_dir).join("tcl-stdlib").display());
+    }
 }
 
 /// tcl-stdlib feature：vendored 真实 Tcl 标准库（../tcl-stdlib/）打包为

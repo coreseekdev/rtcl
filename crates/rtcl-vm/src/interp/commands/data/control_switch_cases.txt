@@ -43,3 +43,9 @@ test_switch_integer	e	switch -integer 05 {5 {set r list}}	list
 test_switch_integer	e	catch {switch -integer 1.5 {1 {set E}}} m; set m	expected integer but got "1.5"
 test_switch_integer	e	catch {switch -integer -glob Foo Foo {set r OK}} m; set m	bad option "-glob": -integer option already found
 test_switch_integer	e	catch {switch -integer -nocase Foo Foo {set r OK}} m; set m	-nocase option cannot be used with -integer option
+test_switch_dynamic_pattern	e	set p abc; switch abc $p {set r HIT}; set r	HIT
+test_switch_dynamic_pattern	e	set n 0; set r [switch a a {expr {1}} [incr n] {expr {2}}]; list $r $n	1 1
+test_switch_dynamic_pattern	e	set p abc; switch zzz $p {set r HIT}	
+test_switch_dynamic_pattern	e	set p [string cat a b]; switch ab $p {set r DYN} default {set r D}	DYN
+test_switch_dynamic_pattern	e	set p a*; switch -glob abc $p {set r G} default {set r N}	G
+test_switch_dynamic_pattern	e	set p {a(b)c}; switch -regexp -matchvar mv abc $p {set mv} default {set r D}	abc b

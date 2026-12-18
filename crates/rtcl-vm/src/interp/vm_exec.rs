@@ -488,6 +488,8 @@ pub enum Region {
     BodyFramed(usize, u8),
     /// Compiled multi-word `switch` arm body: (site, pattern const idx, body word source offset).
     SwitchArm(usize, u32, u32),
+    /// Dynamic-pattern switch arm: (site, dyn pattern table idx, line base).
+    SwitchArmDyn(usize, u32, u32),
     Next(usize),
     /// A for/while loop's *condition* script region (X13 for-6.17)：
     /// break/continue raised inside it escape the loop entirely (the
@@ -504,6 +506,7 @@ impl Region {
             Region::Body(s)
             | Region::BodyFramed(s, _)
             | Region::SwitchArm(s, _, _)
+            | Region::SwitchArmDyn(s, _, _)
             | Region::Next(s)
             | Region::Cond(s)
             | Region::Sub(s)
@@ -526,7 +529,7 @@ fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
 
 #[inline]
 fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: Region) {
-    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _) | Region::SwitchArm(_, _, _));
+    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _) | Region::SwitchArm(_, _, _) | Region::SwitchArmDyn(_, _, _));
     // The region ops are pure and normally skip the lazy site sync; a
     // file-context body frame snapshots the construct command, so flush
     // the pending site first (only on the rare outermost-body edge).
@@ -551,6 +554,9 @@ pub fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region> {
         interp.pop_inline_body_frame();
     }
     if let Some(r) = region {
+        if matches!(r, Region::SwitchArmDyn(_, _, _)) {
+            st.dyn_pats.pop();
+        }
         if region_owns_tcl_level(interp, r) {
             interp.num_levels = interp.num_levels.saturating_sub(1);
         }
@@ -916,7 +922,13 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
     // ——其后所有 Sub 越界提交跳过（tclsh 对替换源错误不落 expr 帧，
     // 其内层/外层替换帧一并抑制——E 钉形）。
     let mut suppressed = false;
-    while let Some(region) = pop_region(interp, st) {
+    loop {
+        let dyn_pat = match st.bodies.last() {
+            Some(Region::SwitchArmDyn(_, idx, _)) => st.dyn_pats.get(*idx as usize).cloned(),
+            _ => None,
+        };
+        let Some(region) = pop_region(interp, st) else { break };
+        let _ = &dyn_pat;
         let site_idx = region.site();
         let site = &code.sites[site_idx];
         let text = site.text.slice(&code.source);
@@ -992,6 +1004,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                                 | Region::Next(_)
                                 | Region::BodyFramed(_, _)
                                 | Region::SwitchArm(_, _, _)
+                                | Region::SwitchArmDyn(_, _, _)
                         )
                     })
                 {
@@ -1023,6 +1036,22 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     defer_site_top(interp, code, site_idx, line);
                 } else {
                     let pat = code.get_const(pat_idx).unwrap_or("");
+                    let n = interp
+                        .error_state
+                        .err_line()
+                        .saturating_sub(st.entry_offset)
+                        .saturating_sub(line_base as usize)
+                        .max(1);
+                    let tag = format!("\"{pat}\" arm");
+                    interp.err_exit_frame_at(&tag, n);
+                    log_body_harness(interp, e, text, line);
+                }
+            }
+            Region::SwitchArmDyn(_, _, line_base) => {
+                if flow {
+                    defer_site_top(interp, code, site_idx, line);
+                } else {
+                    let pat = dyn_pat.unwrap_or_default();
                     let n = interp
                         .error_state
                         .err_line()
@@ -2160,6 +2189,8 @@ pub struct VmState {
     /// script).  Pushed by not-taken condition jumps and the region marks,
     /// popped by the plain `Jump` that ends every body.
     pub bodies: Vec<Region>,
+    /// Dynamic switch-arm pattern strings (indexed by Region::SwitchArmDyn).
+    dyn_pats: Vec<String>,
     /// Active assembled-unit catch ranges: `(handler_pc, stack_len_at_beginCatch)`.
     /// Used only by `kind=assembled` units (`CatchStart`/`CatchEnd`).
     asm_catches: Vec<(u32, usize)>,

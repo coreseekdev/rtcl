@@ -111,7 +111,14 @@ hot_lane!(op;
             OpCode::LoopExit => op_loop_exit(interp, st),
             OpCode::BodyMark => mark_region(interp, code, st, Region::Body(st.cur_site)),
             OpCode::SwitchArmMark { pat, line } => {
-                mark_region(interp, code, st, Region::SwitchArm(st.cur_site, *pat, *line));
+                let _ = mark_region(interp, code, st, Region::SwitchArm(st.cur_site, *pat, *line));
+                Ok(())
+            },
+            OpCode::SwitchArmMarkDyn { line } => {
+                let pat = st.pop_val().as_str().to_string();
+                let idx = st.dyn_pats.len() as u32;
+                st.dyn_pats.push(pat);
+                let _ = mark_region(interp, code, st, Region::SwitchArmDyn(st.cur_site, idx, *line));
                 Ok(())
             },
             OpCode::BodyMarkFramed => { op_body_mark_framed(interp, code, st); Ok(()) },

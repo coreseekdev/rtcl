@@ -210,6 +210,9 @@ pub struct CommandTable {
     /// 每命名空间的 Tcl 力学序表（键 = 尾名）。ns 键与
     /// `namespaces` 表的键形一致（"::" / "::n1"）。
     pub order: FxHashedMap<String, TclTableOwned>,
+    /// 模块登记的内部隐藏命令键（如 `::oo::define::property`）：
+    /// `info commands/procs` 枚举过滤用，模块卸载时按键撤销。
+    hidden_keys: FxHashedSet<String>,
     /// 表世代：一切解析结果缓存（cmd_cache / CmdSite token）的老化
     /// 代数——任何解析面突变 +1（与旧 `cmd_generation` 同义迁入）。
     pub generation: u64,
@@ -245,6 +248,29 @@ pub struct CommandTable {
 impl CommandTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 登记/撤销隐藏命令键（模块拥有；数据表，不回调）。
+    pub fn insert_hidden(&mut self, key: String) {
+        self.hidden_keys.insert(key);
+    }
+    pub fn remove_hidden(&mut self, key: &str) {
+        self.hidden_keys.remove(key);
+    }
+    pub fn is_hidden(&self, key: &str) -> bool {
+        self.hidden_keys.contains(key)
+            || (!key.starts_with("::") && self.hidden_keys.contains(&format!("::{key}")))
+            || (key.starts_with("::") && self.hidden_keys.contains(&key[2..]))
+    }
+    pub fn hidden_keys(&self) -> impl Iterator<Item = &String> {
+        self.hidden_keys.iter()
+    }
+
+    /// Object facet 命令键查询（兼容 `::` 双形）。
+    pub fn object_key_contains(&self, name: &str) -> bool {
+        self.object_contains(name)
+            || (!name.starts_with("::") && self.object_contains(&format!("::{name}")))
+            || (name.starts_with("::") && self.object_contains(&name[2..]))
     }
 
     /// 引擎内权威活性律：键（或其 `::` 双形变体）在表在席。
@@ -295,7 +321,7 @@ impl CommandTable {
     /// 身份（`proc`/`import`/`ensemble`/`object`/`privateObject`/`alias`/
     /// `interp`/`zlibStream`/`coroutine`/`native`），供 `info cmdtype`
     /// 直接委托，不再在命令层手拼多表探查链。
-    pub fn resolve_cmd_type(interp: &super::Interp, name: &str) -> Option<&'static str> {
+    pub fn resolve_cmd_type(interp: &mut super::Interp, name: &str) -> Option<String> {
         use super::commands::namespace::{
             ens_family_subs, qualify, resolve_command_common, CmdFacet,
         };
@@ -329,7 +355,7 @@ impl CommandTable {
                         "native"
                     }
                 }
-            });
+            }.to_string());
         }
         let fq = qualify(&interp.current_ns_name(), name);
         crate::interp::extensions::command_type_fallback(interp, &fq)

@@ -758,10 +758,10 @@ impl Interp {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.usage.to_string());
         }
-        // OO object commands omit per-instance command_meta entries to
-        // avoid O(instances) metadata memory overhead.
-        if let Some(extra) = crate::interp::extensions::command_usage_fallback(self, name) {
-            return Some(extra);
+        // Object facet commands derive metadata from the command table facet
+        // (no per-instance meta map / no module callback).
+        if self.cmd.object_key_contains(name) {
+            return Some("methodName ?arg ...?".to_string());
         }
         // Command exists but has no metadata
         if self.cmd.builtin_contains(name) {
@@ -777,8 +777,8 @@ impl Interp {
         if let Some(meta) = self.command_meta.get(name) {
             return Some(meta.help.to_string());
         }
-        if let Some(extra) = crate::interp::extensions::command_help_fallback(self, name) {
-            return Some(extra);
+        if self.cmd.object_key_contains(name) {
+            return Some("Object command".to_string());
         }
         (self.cmd.builtin_contains(name) || self.cmd.proc_contains(name)).then(|| String::new())
     }
@@ -801,10 +801,10 @@ impl Interp {
         if let Some(c) = self.command_categories.get(name).copied() {
             return Some(c);
         }
-        // OO object commands omit per-instance command_categories entries
-        // (task/oomem) — they are TclOO Extension commands.
-        if let Some(cat) = crate::interp::extensions::command_category_fallback(self, name) {
-            return Some(cat);
+        // Object facet commands report the Extension category from the
+        // command table facet (no per-instance category map / callback).
+        if self.cmd.object_key_contains(name) {
+            return Some(CommandCategory::Extension);
         }
         None
     }

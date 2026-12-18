@@ -496,8 +496,7 @@ fn init_define_words(interp: &mut Interp, ns: &str, words: &str, slots: &str) {
         }
     }
     // perf-lint:expect(PERF012, reason = "once-per-command dispatch key construction")
-    oo!(interp).oo_hidden_ns_cmds
-        .insert(format!("{ns}::property"));
+    interp.cmd.insert_hidden(format!("{ns}::property"));
 }
 
 fn register_define_word(interp: &mut Interp, key: &str, word: &str) {
@@ -1048,22 +1047,6 @@ fn h_command_type_fallback(interp: &Interp, fq: &str) -> Option<&'static str> {
         .is_some()
         .then_some("privateObject")
 }
-
-fn h_command_usage_fallback(interp: &Interp, name: &str) -> Option<String> {
-    is_object_command_key(interp, name).then(|| "methodName ?arg ...?".to_string())
-}
-fn h_command_help_fallback(interp: &Interp, name: &str) -> Option<String> {
-    is_object_command_key(interp, name).then(|| "Object command".to_string())
-}
-fn h_command_category_fallback(
-    interp: &Interp,
-    name: &str,
-) -> Option<rtcl_vm::command::CommandCategory> {
-    is_object_command_key(interp, name).then_some(rtcl_vm::command::CommandCategory::Extension)
-}
-fn h_command_hidden(interp: &Interp, key: &str) -> bool {
-    oo!(interp).oo_hidden_ns_cmds.contains(key)
-}
 fn h_command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
     let mut out = Vec::new();
     if oo!(interp).has_virtual_my(ns) {
@@ -1273,14 +1256,6 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         local_virtual_command: Some(h_local_virtual_command),
         qualified_virtual_command: Some(h_qualified_virtual_command),
         fallback_command: Some(h_fallback_command),
-        command_type_fallback: Some(h_command_type_fallback),
-        command_usage_fallback: Some(h_command_usage_fallback),
-        command_help_fallback: Some(h_command_help_fallback),
-        command_category_fallback: Some(h_command_category_fallback),
-        command_hidden: Some(h_command_hidden),
-        command_name_augment: Some(h_command_name_augment),
-        family_target_override: Some(h_family_target_override),
-        info_subcommands: Some(h_info_subcommands),
         coro_take: Some(h_coro_take),
         coro_restore: Some(h_coro_restore),
         coro_suspend: Some(h_coro_suspend),
@@ -1400,6 +1375,66 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.command.type_fallback".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let fq = args.first().map(Value::as_str).unwrap_or("");
+            let out = match h_command_type_fallback(interp, fq) {
+                Some(kind) => vec![Value::from_int(1), Value::from_str(kind)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.command.name_augment".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let ns = args.first().map(Value::as_str).unwrap_or("");
+            let names: Vec<Value> = h_command_name_augment(interp, ns)
+                .into_iter()
+                .map(|s| Value::from_str(&s))
+                .collect();
+            Ok(Value::from_list(&names))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.ensemble.target_override".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|_interp, args| {
+            let fam = args.first().map(Value::as_str).unwrap_or("");
+            let sub = args.get(1).map(Value::as_str).unwrap_or("");
+            let out = match h_family_target_override(fam, sub) {
+                Some(target) => vec![Value::from_int(1), Value::from_str(&target)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.info.subcommands".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, _args| {
+            let words: Vec<Value> = h_info_subcommands(interp)
+                .into_iter()
+                .map(Value::from_str)
+                .collect();
+            Ok(Value::from_list(&words))
         }),
     );
     // Hooks must be live during init so boot subnamespaces (::oo::define,
@@ -1704,9 +1739,9 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         for k in state.myclass_commands.keys() {
             keys.insert(k.clone());
         }
-        for k in state.oo_hidden_ns_cmds.iter() {
-            keys.insert(k.clone());
-        }
+    }
+    for k in interp.cmd.hidden_keys() {
+        keys.insert(k.clone());
     }
     let dead_aliases: Vec<String> = interp
         .aliases
@@ -1720,6 +1755,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     }
     for k in &keys {
         let _ = interp.cmd_mutate(k, "");
+        interp.cmd.remove_hidden(k);
         interp.command_categories.remove(k);
         interp.command_meta.remove(k);
         if alias_keys.contains(k) {

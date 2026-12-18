@@ -441,7 +441,6 @@ pub(crate) struct OoState {
     pub constructing: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub torn_down: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub stillborn: rtcl_vm::interp::varmap::FxHashedSet<String>,
-    pub oo_hidden_ns_cmds: rtcl_vm::interp::varmap::FxHashedSet<String>,
     pub objects: FxMapK<u32, OoObject>,
     pub creation_order: Vec<u32>,
     pub oo_ns_table: rtcl_vm::interp::tclhash::TclTableOwned,

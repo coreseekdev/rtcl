@@ -1058,7 +1058,7 @@ mod tests {
             Rc::new(|_interp, _args| Ok(Value::empty())),
         );
         interp.install_extension_hooks(ExtensionHooks {
-            command_hidden: Some(|_interp, _key| true),
+            namespace_virtual: Some(|_interp, _ns| true),
             ..Default::default()
         });
         Err("boom".into())
@@ -1083,8 +1083,7 @@ mod tests {
         assert!(!interp.runtime_module_loaded("fail"));
         assert!(interp.module_state::<u8>("fail").is_none());
         assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
-        assert!(!crate::interp::extensions::command_hidden(&interp, "x"));
-        assert!(interp.extension_hooks().command_hidden.is_none());
+        assert!(interp.extension_hooks().namespace_virtual.is_none());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),

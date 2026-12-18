@@ -1609,7 +1609,7 @@ fn resolve_info_pattern(interp: &Interp, pat: &str) -> Option<(String, Option<St
 /// the simple pattern), rendered fully-qualified when the pattern contains
 /// `::` and unqualified otherwise; non-global effective namespaces also
 /// merge in non-hidden global commands.
-fn list_commands(interp: &Interp, pattern: Option<&str>) -> Result<Value> {
+fn list_commands(interp: &mut Interp, pattern: Option<&str>) -> Result<Value> {
     list_commands_in(interp, pattern, true, true)
 }
 
@@ -1617,7 +1617,7 @@ fn list_commands(interp: &Interp, pattern: Option<&str>) -> Result<Value> {
 /// the builtin command table participates, `merge_globals` whether a
 /// non-global effective namespace also lists unhidden global commands.
 fn list_commands_in(
-    interp: &Interp,
+    interp: &mut Interp,
     pattern: Option<&str>,
     builtins: bool,
     merge_globals: bool,
@@ -1657,7 +1657,7 @@ fn list_commands_in(
                         // X5：对象/类命令面（oracle V2 钉形——`info
                         // commands` 列对象命令，`info procs` 不列）。
                         || interp.cmd.object_contains(k))))
-                && !crate::interp::extensions::command_hidden(interp, k)
+                && !interp.cmd.is_hidden(k)
         };
         hit(full) || (full.starts_with("::") && hit(&full[2..]))
     };
@@ -1792,7 +1792,7 @@ fn list_commands_in(
 /// jimtflavored extras rtcl supports), otherwise a unique prefix of
 /// tclsh's canonical set resolves; anything else is tclsh's
 /// unknown-or-ambiguous error.
-fn resolve_info_subcmd(interp: &Interp, sub_raw: &str) -> Result<String> {
+fn resolve_info_subcmd(interp: &mut Interp, sub_raw: &str) -> Result<String> {
     const EXACT_KNOWN: &[&str] = &[
         "args",
         "body",
@@ -1831,7 +1831,10 @@ fn resolve_info_subcmd(interp: &Interp, sub_raw: &str) -> Result<String> {
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
     }
-    let mut candidates: Vec<&str> = crate::interp::cmd_meta::INFO_CANONICAL.to_vec();
+    let mut candidates: Vec<String> = crate::interp::cmd_meta::INFO_CANONICAL
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     if let Some(extra) = crate::interp::extensions::info_subcommands(interp) {
         for word in extra {
             if !candidates.contains(&word) {
@@ -1840,14 +1843,14 @@ fn resolve_info_subcmd(interp: &Interp, sub_raw: &str) -> Result<String> {
         }
         candidates.sort_unstable();
     }
+    if let Some(exact) = candidates.iter().find(|s| s.as_str() == sub_raw) {
+        return Ok(exact.clone());
+    }
     let matches: Vec<&str> = candidates
         .iter()
-        .copied()
+        .map(|s| s.as_str())
         .filter(|s| s.starts_with(sub_raw))
         .collect();
-    if let Some(exact) = candidates.iter().copied().find(|s| *s == sub_raw) {
-        return Ok(exact.to_string());
-    }
     match matches.as_slice() {
         [one] => Ok((*one).to_string()),
         _ => {
@@ -2601,7 +2604,7 @@ pub fn cmd_info(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             let name = args[2].as_str();
             match crate::interp::cmd_table::CommandTable::resolve_cmd_type(interp, name) {
-                Some(kind) => Ok(Value::from_str(kind)),
+                Some(kind) => Ok(Value::from_str(&kind)),
                 None => {
                     set_error_code(interp, ec::TCL_LOOKUP_COMMAND);
                     Err(tcl_err(format!("unknown command \"{}\"", name)))

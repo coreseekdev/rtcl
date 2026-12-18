@@ -4,7 +4,7 @@
 //! 卸载时取回/清空。未装载时全部槽位为 `None`，核心调用点退化为原有的
 //! 无扩展行为（只付一次 Option 判空）。
 
-use crate::command::{CommandCategory, CommandFunc};
+use crate::command::CommandFunc;
 use crate::error::Result;
 use crate::interp::Interp;
 use crate::value::Value;
@@ -26,24 +26,10 @@ pub struct ExtensionHooks {
     /// 公共解析失败后的扩展兜底命令解析（cur_ns, cmd_name）。
     pub fallback_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
 
-    /// 命令类型扩展（`info cmdtype` 等）。
-    pub command_type_fallback: Option<fn(&Interp, &str) -> Option<&'static str>>,
-    pub command_usage_fallback: Option<fn(&Interp, &str) -> Option<String>>,
-    pub command_help_fallback: Option<fn(&Interp, &str) -> Option<String>>,
-    pub command_category_fallback: Option<fn(&Interp, &str) -> Option<CommandCategory>>,
-    /// 列表过滤：隐藏命令。
-    pub command_hidden: Option<fn(&Interp, &str) -> bool>,
-    /// `info commands` 在每个命名空间追加的虚拟尾名（按返回序插入）。
-    pub command_name_augment: Option<fn(&Interp, &str) -> Vec<String>>,
-    /// 标准 ensemble 子命令改写的目标覆盖（`info object` 等）。
-    pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
 
 
 
 
-    /// 模块向核心 `info` 子命令词表补充的词（如 class/object）；核心只做
-    /// 通用合并/排序/歧义渲染，不解释其语义。
-    pub info_subcommands: Option<fn(&Interp) -> Vec<&'static str>>,
 
     /// 协程扩展上下文快照（随帧链冻结/恢复，不透明）：
     /// take/restore 用于切换协程环境，suspend/resume 用于帧栈边界裁剪。
@@ -69,14 +55,6 @@ impl ExtensionHooks {
             local_virtual_command,
             qualified_virtual_command,
             fallback_command,
-            command_type_fallback,
-            command_usage_fallback,
-            command_help_fallback,
-            command_category_fallback,
-            command_hidden,
-            command_name_augment,
-            family_target_override,
-            info_subcommands,
             coro_take,
             coro_restore,
             coro_suspend,
@@ -91,14 +69,6 @@ impl ExtensionHooks {
             && self.local_virtual_command.is_none()
             && self.qualified_virtual_command.is_none()
             && self.fallback_command.is_none()
-            && self.command_type_fallback.is_none()
-            && self.command_usage_fallback.is_none()
-            && self.command_help_fallback.is_none()
-            && self.command_category_fallback.is_none()
-            && self.command_hidden.is_none()
-            && self.command_name_augment.is_none()
-            && self.family_target_override.is_none()
-            && self.info_subcommands.is_none()
             && self.coro_take.is_none()
             && self.coro_restore.is_none()
             && self.coro_suspend.is_none()
@@ -220,34 +190,42 @@ pub fn helper_command_name(
         .then(|| elems.get(1).map(|x| x.as_str().to_string()))
         .flatten()
 }
-pub fn command_type_fallback(interp: &Interp, name: &str) -> Option<&'static str> {
-    let f = interp.extensions.command_type_fallback?;
-    f(interp, name)
+const SVC_COMMAND_TYPE_FALLBACK: &str = "ext.command.type_fallback";
+const SVC_COMMAND_NAME_AUGMENT: &str = "ext.command.name_augment";
+const SVC_FAMILY_TARGET_OVERRIDE: &str = "ext.ensemble.target_override";
+const SVC_INFO_SUBCOMMANDS: &str = "ext.info.subcommands";
+
+fn tagged_string_result(v: Value) -> Option<String> {
+    let elems = v.as_list()?;
+    if elems.first().and_then(|x| x.as_int()) == Some(1) {
+        elems.get(1).map(|x| x.as_str().to_string())
+    } else {
+        None
+    }
 }
-pub fn command_usage_fallback(interp: &Interp, name: &str) -> Option<String> {
-    let f = interp.extensions.command_usage_fallback?;
-    f(interp, name)
+
+pub fn command_type_fallback(interp: &mut Interp, name: &str) -> Option<String> {
+    if !interp.has_dynamic_service(SVC_COMMAND_TYPE_FALLBACK) {
+        return None;
+    }
+    let args = [Value::from_str(name)];
+    let v = interp.call_dynamic_service(SVC_COMMAND_TYPE_FALLBACK, &args).ok()?;
+    tagged_string_result(v)
 }
-pub fn command_help_fallback(interp: &Interp, name: &str) -> Option<String> {
-    let f = interp.extensions.command_help_fallback?;
-    f(interp, name)
-}
-pub fn command_category_fallback(
-    interp: &Interp,
-    name: &str,
-) -> Option<CommandCategory> {
-    let f = interp.extensions.command_category_fallback?;
-    f(interp, name)
-}
-pub fn command_hidden(interp: &Interp, key: &str) -> bool {
-    invoke(interp, |h| h.command_hidden, key).unwrap_or(false)
-}
-pub fn command_name_augment(interp: &Interp, ns: &str) -> Vec<String> {
-    interp
-        .extensions
-        .command_name_augment
-        .map(|f| f(interp, ns))
+pub fn command_name_augment(interp: &mut Interp, ns: &str) -> Vec<String> {
+    if !interp.has_dynamic_service(SVC_COMMAND_NAME_AUGMENT) {
+        return Vec::new();
+    }
+    let args = [Value::from_str(ns)];
+    let v = match interp.call_dynamic_service(SVC_COMMAND_NAME_AUGMENT, &args) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    v.as_list()
         .unwrap_or_default()
+        .iter()
+        .map(|x| x.as_str().to_string())
+        .collect()
 }
 pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     // family rewrite has no &Interp at the pure formatting helper; see
@@ -256,12 +234,18 @@ pub fn family_target_override(fam: &str, sub: &str) -> Option<String> {
     None
 }
 pub fn family_target_override_interp(
-    interp: &Interp,
+    interp: &mut Interp,
     fam: &str,
     sub: &str,
 ) -> Option<String> {
-    let f = interp.extensions.family_target_override?;
-    f(fam, sub)
+    if !interp.has_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE) {
+        return None;
+    }
+    let args = [Value::from_str(fam), Value::from_str(sub)];
+    let v = interp
+        .call_dynamic_service(SVC_FAMILY_TARGET_OVERRIDE, &args)
+        .ok()?;
+    tagged_string_result(v)
 }
 
 const SVC_RENAME_PREPARE: &str = "ext.rename.prepare";
@@ -497,9 +481,13 @@ pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     crate::interp::commands::misc::cmd_info(interp, args)
 }
-pub fn info_subcommands(interp: &Interp) -> Option<Vec<&'static str>> {
-    let f = interp.extensions.info_subcommands?;
-    Some(f(interp))
+pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
+    if !interp.has_dynamic_service(SVC_INFO_SUBCOMMANDS) {
+        return None;
+    }
+    let v = interp.call_dynamic_service(SVC_INFO_SUBCOMMANDS, &[]).ok()?;
+    let elems = v.as_list()?;
+    Some(elems.iter().map(|x| x.as_str().to_string()).collect())
 }
 
 pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {

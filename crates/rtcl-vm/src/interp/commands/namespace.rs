@@ -2312,7 +2312,7 @@ fn ens_miss_error(interp: &Interp, def: &crate::interp::EnsembleDef, sub: &str) 
 /// `byterange` 不在表内——oracle 对其报 unknown subcommand，不发改写对。
 /// std 族改写目标通式 `::tcl::<family>::<sub>` 的例外（configure 实测钉
 /// 形）：chan configure → ::fconfigure；info object/class → ::oo:: 组。
-fn ens_family_target(interp: &Interp, fam: &str, sub: &str) -> String {
+fn ens_family_target(interp: &mut Interp, fam: &str, sub: &str) -> String {
     if let Some(over) = crate::interp::extensions::family_target_override_interp(interp, fam, sub) {
         return over;
     }
@@ -2415,8 +2415,11 @@ const ENS_BINARY_ENCDEC_SUBS: &str = "hex uuencode base64";
 /// std 族 builtin 分派的改写形（步事件 cmdtext 的词向量）。`None` = 子命
 /// 令不解析（oracle 只发原词形对）或非 ensemble 族命令。binary
 /// encode/decode 返回两级改写（级联，i_rewritten 钉形）。
-fn info_ensemble_words(interp: &Interp) -> Vec<&'static str> {
-    let mut words: Vec<&'static str> = crate::interp::cmd_meta::INFO_ENSEMBLE.to_vec();
+fn info_ensemble_words(interp: &mut Interp) -> Vec<String> {
+    let mut words: Vec<String> = crate::interp::cmd_meta::INFO_ENSEMBLE
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     if let Some(extra) = crate::interp::extensions::info_subcommands(interp) {
         for word in extra {
             if !words.contains(&word) {
@@ -2427,20 +2430,21 @@ fn info_ensemble_words(interp: &Interp) -> Vec<&'static str> {
     words
 }
 
-pub fn ens_step_rewrites(interp: &Interp, cmd_name: &str, args: &[Value]) -> Option<Vec<Vec<Value>>> {
+pub fn ens_step_rewrites(interp: &mut Interp, cmd_name: &str, args: &[Value]) -> Option<Vec<Vec<Value>>> {
     if args.len() < 2 {
         return None;
     }
     // 族名 = 命令名末段（bare / ::qualified 同形——std 族都是顶层命令）。
     let fam = cmd_name.rsplit("::").next()?;
     let (subs, prefixes) = ens_family_subs(fam)?;
-    let sub = if fam == "info" {
+    let sub: String = if fam == "info" {
         let words = info_ensemble_words(interp);
-        ens_resolve_table_sub(words.iter().copied(), args[1].as_str(), prefixes)?
+        ens_resolve_table_sub(words.iter().map(|s| s.as_str()), args[1].as_str(), prefixes)?
+            .to_string()
     } else {
-        ens_resolve_table_sub(subs.split_whitespace(), args[1].as_str(), prefixes)?
+        ens_resolve_table_sub(subs.split_whitespace(), args[1].as_str(), prefixes)?.to_string()
     };
-    let mut rw1: Vec<Value> = vec![Value::from_str(&ens_family_target(interp, fam, sub))];
+    let mut rw1: Vec<Value> = vec![Value::from_str(&ens_family_target(interp, fam, &sub))];
     rw1.extend(args[2..].iter().cloned());
     let mut out = vec![rw1];
     if fam == "binary" && (sub == "encode" || sub == "decode") {
@@ -2970,7 +2974,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
     let map: Vec<(String, Vec<String>)> = if fam == "info" {
         info_ensemble_words(interp)
             .iter()
-            .map(|s| mk(s))
+            .map(|s| mk(s.as_str()))
             .collect()
     } else {
         subs.split_whitespace().map(mk).collect()

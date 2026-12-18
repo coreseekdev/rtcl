@@ -101,6 +101,12 @@ struct ServiceEntry {
 }
 
 #[derive(Clone)]
+struct BytecodeUnitEntry {
+    owner: Option<String>,
+    unit: Rc<rtcl_parser::ByteCode>,
+}
+
+#[derive(Clone)]
 struct QueryServiceEntry {
     descriptor: ServiceDescriptor,
     handler: QueryServiceHandler,
@@ -133,6 +139,9 @@ pub struct RuntimeModuleState {
     /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
     /// command-table entry; owner cleaned on module unload).
     virtual_commands: FxHashedMap<String, (Option<String>, CommandFunc)>,
+    /// Module-owned bytecode units (unit name → Rc<ByteCode>; owner cleaned
+    /// on unload).  Generic module bytecode-package payload table.
+    bytecode_units: FxHashedMap<String, BytecodeUnitEntry>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -159,6 +168,7 @@ impl RuntimeModuleState {
             services: self.services.clone(),
             query_services: self.query_services.clone(),
             virtual_commands: self.virtual_commands.clone(),
+            bytecode_units: self.bytecode_units.clone(),
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
             prefix_emitters: self.prefix_emitters.clone(),
@@ -295,6 +305,15 @@ impl RuntimeModuleState {
         for tok in owned_virtual {
             self.virtual_commands.remove(&tok);
         }
+        let owned_units: Vec<String> = self
+            .bytecode_units
+            .iter()
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for u in owned_units {
+            self.bytecode_units.remove(&u);
+        }
         let owned_ext: Vec<u16> = self
             .ext_registry
             .iter()
@@ -405,6 +424,24 @@ impl RuntimeModuleState {
 
     pub fn virtual_command(&self, token: &str) -> Option<CommandFunc> {
         self.virtual_commands.get(token).map(|(_, f)| *f)
+    }
+
+    pub fn register_bytecode_unit(&mut self, name: &str, unit: Rc<rtcl_parser::ByteCode>) {
+        self.bytecode_units.insert(
+            name.to_string(),
+            BytecodeUnitEntry {
+                owner: self.loading.clone(),
+                unit,
+            },
+        );
+    }
+
+    pub fn bytecode_unit(&self, name: &str) -> Option<Rc<rtcl_parser::ByteCode>> {
+        self.bytecode_units.get(name).map(|e| Rc::clone(&e.unit))
+    }
+
+    pub fn bytecode_unit_names(&self) -> Vec<String> {
+        self.bytecode_units.keys().cloned().collect()
     }
 
     pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
@@ -886,6 +923,29 @@ impl Interp {
 
     pub fn has_dynamic_query_service(&self, name: &str) -> bool {
         self.runtime_modules.query_service_handler(name).is_some()
+    }
+
+    /// Register a module-owned bytecode unit (owner = loading module).
+    pub fn register_module_bytecode_unit(
+        &mut self,
+        name: &str,
+        unit: Rc<rtcl_parser::ByteCode>,
+    ) {
+        self.runtime_modules.register_bytecode_unit(name, unit);
+    }
+
+    pub fn module_bytecode_unit(&self, name: &str) -> Option<Rc<rtcl_parser::ByteCode>> {
+        self.runtime_modules.bytecode_unit(name)
+    }
+
+    pub fn module_bytecode_unit_names(&self) -> Vec<String> {
+        self.runtime_modules.bytecode_unit_names()
+    }
+
+    /// Execute a registered module bytecode unit on the same VM.
+    pub fn eval_module_bytecode_unit(&mut self, name: &str) -> Option<Result<Value>> {
+        let unit = self.runtime_modules.bytecode_unit(name)?;
+        Some(crate::interp::vm_exec::exec_bytecode(self, &unit))
     }
 
     /// Register an opaque virtual-command token (no Tcl visible command).

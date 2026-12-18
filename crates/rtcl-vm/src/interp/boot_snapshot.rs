@@ -18,7 +18,7 @@
 //! O(1) 探测，见 [`Interp::boot_snapshot_eligible`]）：
 //! - 预置窗口（`in_rt_prelude`）：快照面 = 标准库预置层，用户脚本永不
 //!   进出快照（内存面以预置层为界）；
-//! - 字节码未诊断旁路（`vm_diag_mode` = RTCL_NO_BYTECODE）；
+//! - 字节码未诊断旁路（`diagnostic_mode` = RTCL_DIAG）；
 //! - 形状指纹固定：`tier1_epoch == 0`（M3 单源纪律：一切 Tier1 遮蔽
 //!   登记——proc 定义/rename 双键/alias/hide/import/ensemble/清扫——
 //!   都 bump epoch，故新 Interp 的 epoch 0 ⟹ 无遮蔽、无 rename-away

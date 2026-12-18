@@ -12,7 +12,7 @@ bash judge/audit-cases/rr.sh judge/audit-cases/<脚本>.tcl
 `rr.sh` 用四个解释器各跑一遍，每个一行：`86` 是系统的 tclsh 8.6.17，
 `91` 是仓内构建的 tclsh 9.1.0（`.refer/tcl910/inst/bin/tclsh9.1`，
 **现在的 oracle**），`vm` 是 rtcl 字节码引擎，`tree` 是
-`rtcl --no-bytecode`。两个 tclsh 不一致的行是 8.6 与 9.1 的语义差，
+`rtcl diagnostic-mode(RTCL_DIAG)`。两个 tclsh 不一致的行是 8.6 与 9.1 的语义差，
 不是 rtcl 的缺陷；rtcl 与 `91` 不一致的行才是。
 
 | 脚本 | 审计编号 | 看什么 |

@@ -260,7 +260,7 @@ fn resolve_proc_key_direct(interp: &Interp, name: &str) -> Option<String> {
 // ---------- env ----------
 
 /// X13/sweep（oracle 差分不变式 2026-12-09）：`RTCL_` 前缀 = 解释器
-/// **实现旋钮**命名空间（RTCL_NO_BYTECODE/RTCL_P17/RTCL_X13_DBG…）。
+/// **实现旋钮**命名空间（RTCL_DIAG/RTCL_P17/RTCL_X13_DBG…）。
 /// oracle 的进程环境无此族——脚本可见的 $env 面必须遮蔽（单规则：
 /// 任何现存/未来实现旋钮自动覆盖，differential sweep 的 tree 臂由此
 /// 差分干净；进程级读取走 std::env::var_os，不经本面，旋钮功能不受

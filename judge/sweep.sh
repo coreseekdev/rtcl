@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# two-engine differential sweep: bytecode vs tree-walk (rtcl vs rtcl
-# --no-bytecode).  Every probe must agree byte-exactly between the
-# engines — this is the standing gate for any executor-side change.
-#
-# Excluded: pw/pw2/bnprobe2/objmech/objsec (interactive/security perf
-# scripts), objtime/objquad (they PRINT measured wall time — an
-# engine-vs-engine diff there is load noise, not semantics; objquad's
-# 80k list-nest loop sits near its 1s print boundary and flapped 5/8
-# rounds under sustained load, both directions, 2026-10-05).
-#
-# The tree arm is selected by the CLI --no-bytecode FLAG, not the
-# RTCL_NO_BYTECODE env var — the env var materialises into $env(*) and
-# polluted every variable-enumeration probe.
+# differential sweep: default VM (cached/fused) vs diagnostic VM (RTCL_DIAG=1,
+# same bytecode engine, uncached/unfused). Every probe must agree byte-exactly
+# between the two runs — the standing gate for executor/compiler changes.
+# Excluded: pw/pw2/bnprobe2/objmech/objsec/objtime/objquad (interactive/
+# wall-clock perf scripts; see git history).
+# The diagnostic arm is selected by the RTCL_DIAG env var (CLI keeps the
+# tclsh argv contract, no flag); probes must not echo RTCL_DIAG itself.
 set -u
 cd "$(dirname "$0")/.."
 export LC_ALL=C.utf8  # 引擎窗编码钉定（同 run.sh/probes 门——locale 泄漏防墙）
@@ -35,7 +29,7 @@ for f in judge/probes/*.tcl; do
     # uutils timeout 不受裸 VAR=val 前缀（execvp 失败 exit 127）——
     # env(1) 承载旋钮；旋钮对脚本面已由 env() 的 RTCL_* 遮蔽规则差分
     # 隔离（misc.rs is_impl_knob），$env(*) 两臂同视。
-    { timeout 120 env RTCL_NO_BYTECODE=1 "$RTCL" "$f" </dev/null 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
+    { timeout 120 env RTCL_DIAG=1 "$RTCL" "$f" </dev/null 2>&1; printf '\nEXIT=%d\n' "$?"; } > "$te"
     if ! cmp -s "$ta" "$te"; then
         echo "DIFF: $b"
         diffs=$((diffs+1))

@@ -42,7 +42,7 @@ pub fn tcl_log_excerpt(text: &str) -> String {
 /// parse-cache/bytecode **缓存**快路径，改为按请求编译执行（F5 后
 /// 不再落树；D3 前这里就是大单元的落树点）。默认 1MiB（256KB 旧值
 /// 是 C55 的触发门）；env `RTCL_PARSE_CACHE_MAX_SCRIPT` 显式字节值
-/// 优先（OnceLock 一次读——进程内 env 语义不变，同 RTCL_NO_BYTECODE
+/// 优先（OnceLock 一次读——进程内 env 语义不变，同 RTCL_DIAG
 /// 口径）。
 fn parse_cache_max_script() -> usize {
     static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -104,7 +104,7 @@ impl Interp {
             });
             // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状，
             // 非 fused→unfused 展开形——见 compile_proc_body 同注）。
-            let no_fuse = super::vm_exec::vm_diag_mode();
+            let no_fuse = super::vm_exec::diagnostic_mode();
             // C1 门加 frames.is_empty()：步骤 6c 余段器（D 面）在 proc 帧
             // 内放弃时 eval_depth 恰为 1，但余段裸名的槽读**按位置**落进
             // 外层 proc 帧的槽表（p9g/p10 钉形：$r2 读到 label="d1"）——
@@ -251,7 +251,7 @@ impl Interp {
         // eval 先 clone 的 parse_cache Rc 不再驻留热帧。
         // F4 诊断模式：小单元同样旁路 bytecode_cache，落到
         // eval_impl_uncached 按请求编译即弃。
-        if script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode() {
+        if script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode() {
             let cached = unit_ctx.cc.bytecode_cache.get(script).cloned();
             let code = match cached
                 .filter(|c| !c.fallback && super::vm_exec::bytecode_applicable(&mut *unit_ctx))
@@ -344,7 +344,7 @@ impl Interp {
         // `RTCL_PARSE_CACHE_MAX_SCRIPT` 可配（字节）。F1 的 u16 操作数
         // 上限已由宽操作数关闭；F5 落地后超门单元按请求编译，这里只剩
         // 「是否进缓存」的语义。
-        let cacheable = script.len() <= parse_cache_max_script() && !super::vm_exec::vm_diag_mode();
+        let cacheable = script.len() <= parse_cache_max_script() && !super::vm_exec::diagnostic_mode();
         let cached = cacheable
             .then(|| self.cc.parse_cache.get(script).cloned())
             .flatten();
@@ -502,7 +502,7 @@ impl Interp {
         // 关断。即「挤出后下次遇到同 body 重新编译」，不再因挤出回落。
         // F4 诊断模式：memo 全旁路（查取+回填）——体文本走 eval 按请求
         // 编译。
-        let hit = if super::vm_exec::vm_diag_mode() {
+        let hit = if super::vm_exec::diagnostic_mode() {
             None
         } else {
             self.cc
@@ -521,7 +521,7 @@ impl Interp {
         self.next_eval_lexical = armed;
         let text = body.as_str();
         let r = self.eval(text);
-        if r.is_ok() && !super::vm_exec::vm_diag_mode() {
+        if r.is_ok() && !super::vm_exec::diagnostic_mode() {
             if let Some(code) = self.cc.bytecode_cache.get(text) {
                 const BODY_MEMO_MAX: usize = 32;
                 if self.cc.body_memo.len() == BODY_MEMO_MAX {
@@ -1062,7 +1062,7 @@ impl Interp {
             // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
             // 每层只有 proc 调用 +1，9.1 实测到 ~998 层；每次分派 +1 会让
             // 字节码语境的循环体递归在 500 层翻车。
-            // 仅字节码语境豁免：纯树走查（RTCL_NO_BYTECODE/回退语境）的
+            // 仅字节码语境豁免：纯树走查（诊断/回退语境）的
             // 每层 Rust 栈 ≈ 8KB+，998 层会爆 8MB 栈——那里保留 per-dispatch
             // 计数当栈防线（资源上限机制不动；树走查循环体递归停在资源
             // 界 ~499，记账到 D3 树引擎删除时随根消掉）。其他 builtin 分派

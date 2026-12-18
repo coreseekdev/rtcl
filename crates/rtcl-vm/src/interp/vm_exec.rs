@@ -43,7 +43,7 @@ fn_block! {
         // F4 诊断模式：no_fuse——编译期跳过超指令融合（规范窗口形状）；
         // 不用 fused→unfused 的展开产物（展开形与编译期不融合在 BeginCmd
         // 站点结构上不同形，sweep p47 族实证 errorInfo 帧面分歧）。
-        let no_fuse = vm_diag_mode();
+        let no_fuse = diagnostic_mode();
         let mut code = Compiler::compile_unit_locals_skipping_cl_depth_raw(
             Rc::clone(&unit.source),
             &unit.commands,
@@ -128,32 +128,61 @@ fn_block! {
 }
 
 expr_fns! {
-    /// Programmatic engine switch (the CLI's `--no-bytecode`, embedders'
-    /// escape hatch): same effect as the `RTCL_NO_BYTECODE` env var without
-    /// setting a process env var — the env var materialises into `$env(*)`
-    /// at startup and shows up in every variable enumeration, which
-    /// differential probes compare byte-exactly.  Call before the first
-    /// `Interp::new` (stdlib loading already consults it).
-    pub fn set_bytecode_disabled(disabled: bool) -> () =
-        BYTECODE_FORCED_OFF.store(disabled, core::sync::atomic::Ordering::Relaxed);
+    /// 诊断/调试模式开关（BYTECODE-SPEC §3.5）：关闭单元缓存复用与超指令
+    /// 融合（按请求编译同一 v1 编码单元），JIT/预编译钩子关；不改变语义、
+    /// 不引入第二解释器。也可用 RTCL_DIAG=1 环境变量打开。
+    pub fn set_diagnostic_mode(on: bool) -> () =
+        DIAG_ON.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
-static BYTECODE_FORCED_OFF: core::sync::atomic::AtomicBool =
+static DIAG_ON: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// F4 诊断模式位（`--no-bytecode` / `RTCL_NO_BYTECODE` / 宿主
-/// programmatic 关断的同族信号）：不再是「钉回树引擎」——字节码 VM
-/// 的一种运行方式：不缓存（parse_cache/bytecode_cache/body_memo/
-/// lambda_code_cache 全旁路，eval 单元按请求编译即弃）+ 不融合
-/// （编译产物 `unfused()` 展开回规范窗口）+ JIT 关（预编译钩子与
-/// Site A 执行器探针拒绝）。诊断用途保留：sweep 的差分轴从
-/// 「树 vs 字节码」变为「VM 默认 vs VM 诊断」（缓存/融合失效面）。
-pub fn vm_diag_mode() -> bool {
-    if BYTECODE_FORCED_OFF.load(core::sync::atomic::Ordering::Relaxed) {
+/// 诊断/调试模式位（RTCL_DIAG / set_diagnostic_mode）：字节码 VM 的一种
+/// 运行方式——不缓存（parse_cache/bytecode_cache/body_memo/lambda_code_cache
+/// 全旁路，eval 单元按请求编译即弃）+ 不融合（规范窗口形）+ JIT 关（预编译
+/// 钩子与 Site A 执行器探针拒绝）。sweep 差分轴 = VM 默认(缓存/融合) vs
+/// VM 诊断(按请求/未融合)，同一字节码引擎。
+pub fn diagnostic_mode() -> bool {
+    if DIAG_ON.load(core::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     static DIAG: OnceLock<bool> = OnceLock::new();
-    *DIAG.get_or_init(|| std::env::var_os("RTCL_NO_BYTECODE").is_some())
+    *DIAG.get_or_init(|| {
+        std::env::var_os("RTCL_DIAG").is_some_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
+/// 诊断/调试观察记录（BYTECODE-SPEC §3.4.3 v1；step 事件）。字段与源码
+/// 关联全部来自当前 ByteCodeUnit 的调试段（sites/line_map/source）。
+#[derive(Debug)]
+pub struct DiagnosticRecord<'a> {
+    pub kind: &'static str,
+    pub unit_id: u64,
+    pub unit_kind: rtcl_ir::UnitKind,
+    pub pc: u32,
+    pub opcode: &'static str,
+    pub site: Option<u32>,
+    pub line: u32,
+    pub line_rel: u32,
+    pub line_delta: u32,
+    pub cmd_span: Option<(u32, u32)>,
+    pub stack_depth: u32,
+    pub frame_depth: u32,
+    pub source: &'a str,
+}
+
+/// 诊断记录回调（无分配；仅诊断模式且注册钩子时调用）。
+pub type DiagnosticHook = for<'a> fn(&DiagnosticRecord<'a>);
+
+static DIAG_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// 注册/清除诊断 step 钩子（进程级；解释器单线程）。
+pub fn set_diagnostic_hook(hook: Option<DiagnosticHook>) {
+    DIAG_HOOK.store(
+        hook.map_or(0, |f| f as usize),
+        core::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 expr_fns! {
@@ -172,7 +201,7 @@ expr_fns! {
     /// `dispatch_dynamic` 的 exec_step_begin/end 括号，per-invocation 面 =
     /// dispatch_values → invoke_builtin_traced 的 enter/leave 括号 + 在册
     /// builtin 的 step 栈推入，见 DIVERGENCES.md D-39①）；F4 后手动关
-    /// 断不再是钉回面（`vm_diag_mode` 承接为 no-cache/no-fusion 运行方
+    /// 断不再是钉回面（`diagnostic_mode` 承接为 no-cache/no-fusion 运行方
     /// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
     /// 名单与 epoch 失配由各消费门自理）。
     pub fn bytecode_applicable(_interp: &Interp) -> bool = true;
@@ -984,7 +1013,7 @@ pub fn run_proc_precompile_hook(interp: &mut Interp, code: &Rc<ByteCode>) {
         || code.epoch != interp.tier1_epoch
         || !bytecode_applicable(interp)
         // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
-        || vm_diag_mode()
+        || diagnostic_mode()
         // 预置层（stdlib/ui.tcl）排除：每进程重放的同批定义，预发射是
         // 纯启动税（见 in_rt_prelude 字段注）。字段在 Interp 构造器与
         // 两个加载器之外无写点。
@@ -1008,7 +1037,7 @@ fn_block! {
             return None;
         }
         // F4 诊断模式：JIT 关（诊断面 = 纯字节码 VM）。
-        if vm_diag_mode() {
+        if diagnostic_mode() {
             return None;
         }
         let f = (*PROC_BODY_EXECUTOR.get().unwrap_or(&None))?;
@@ -1473,6 +1502,16 @@ expr_fns! {
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
     let ops = code.ops();
+    let diag_hook: Option<DiagnosticHook> = if diagnostic_mode() {
+        let p = DIAG_HOOK.load(core::sync::atomic::Ordering::Relaxed);
+        if p != 0 {
+            Some(unsafe { core::mem::transmute::<usize, DiagnosticHook>(p) })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let result = loop {
         // ── interp limit 指令级检查（oracle ASYNC_CHECK_COUNT=64 律）────
@@ -1497,8 +1536,48 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             break st.pop_val();
         }
         // SAFETY: the check above proves `st.pc` in-bounds.
+        let cur_pc = st.pc as u32;
         let op = unsafe { ops.get_unchecked(st.pc) };
         st.pc += 1;
+        if let Some(hook) = diag_hook {
+            let (opidx, fields) = rtcl_ir::opspec::decompose(op);
+            let spec = rtcl_ir::opspec::OPS.get(opidx as usize);
+            let opcode = spec.map_or("?", |sp| sp.name);
+            let site = if spec.is_some_and(|sp| sp.site_open) {
+                Some(fields[0] as u32)
+            } else if st.cur_site != usize::MAX {
+                Some(st.cur_site as u32)
+            } else {
+                None
+            };
+            let line = code.line_at(cur_pc as usize);
+            let (line_rel, line_delta, cmd_span) =
+                match site.and_then(|si| code.sites.get(si as usize).map(|sr| (si, sr))) {
+                    Some((_, site_rec)) => (
+                        site_rec.line_rel,
+                        site_rec.line_delta,
+                        Some((site_rec.text.start, site_rec.text.end)),
+                    ),
+                    None => (line, 0, None),
+                };
+            let _ = line_rel;
+            let rec = DiagnosticRecord {
+                kind: "step",
+                unit_id: code.serial,
+                unit_kind: code.kind,
+                pc: cur_pc,
+                opcode,
+                site,
+                line,
+                line_rel,
+                line_delta,
+                cmd_span,
+                stack_depth: st.stack.len() as u32,
+                frame_depth: interp.frames.len() as u32,
+                source: code.source.as_ref(),
+            };
+            hook(&rec);
+        }
         // ④ Tier1 中途重定义（e1-e3 探针）：bump 后本单元的折叠 op 失效
         // ——从当前命令起改走树走查（上下文保持：namespace/词法/
         // line_offset 已由 exec_bytecode 就位；083537a 实验的
@@ -2973,7 +3052,7 @@ expr_fns! {
 
 /// 诊断门（RTCL_CONCAT_DBG）进程级缓存——原形每次 concat 一发
 /// `env::var_os`（走一遍 environ），大循环面（k$i/v$i 每迭代两发）
-/// 在剖析里占 ~3.6%。进程内 env 不变，OnceLock 同 RTCL_NO_BYTECODE 形。
+/// 在剖析里占 ~3.6%。进程内 env 不变，OnceLock 同 RTCL_DIAG 形。
 #[inline]
 fn concat_dbg_enabled() -> bool {
     static CONCAT_DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3859,7 +3938,7 @@ impl Interp {
     pub fn boot_snapshot_eligible(&self) -> bool {
         self.in_rt_prelude
             && !self.raw_strings
-            && !vm_diag_mode()
+            && !diagnostic_mode()
             && self.tier1_epoch == 0
             && self.debug.exec_traces.is_empty()
             && !super::boot_snapshot::jit_precompile_hook_registered()

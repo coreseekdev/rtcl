@@ -53,10 +53,11 @@ run_one() {
     # child is gone — the clock would then time the child, not the probe
     # (`exit` next to `open "|sleep 3"` measured 3s with the interpreter
     # gone in 30ms).
-    local capture
+    local capture deny=()
+    [ "$eng" = diag ] && deny=(env RTCL_DIAG=1)
     capture=$(mktemp) || exit 2
     t0=$(date +%s%N)
-    "${pre[@]}" bash -c "ulimit -v 3000000; ulimit -c 0; timeout 30 $RTCL $eng -f '$f'" > "$capture" 2>&1; rc=$?
+    "${pre[@]}" "${deny[@]}" bash -c "ulimit -v 3000000; ulimit -c 0; timeout 30 $RTCL -f '$f'" > "$capture" 2>&1; rc=$?
     t1=$(date +%s%N)
     out=$(head -c 200000 "$capture")
     rm -f "$capture"
@@ -72,13 +73,13 @@ run_one() {
 pass=0; fail=0; failed=()
 for f in judge/crash-probes/${PREFIX}*.tcl; do
     case "$(basename "$f")" in _*) continue ;; esac
-    engines=("" "--no-bytecode")
+    engines=("" "diag")
     grep -q '^# gate: skip-tree' "$f" && engines=("")
     for eng in "${engines[@]}"; do
         if run_one "$f" "$eng"; then
             pass=$((pass + 1))
         else
-            fail=$((fail + 1)); failed+=("$(basename "$f" .tcl)${eng:+(tree)}")
+            fail=$((fail + 1)); failed+=("$(basename "$f" .tcl)${eng:+(diag)}")
         fi
     done
 done

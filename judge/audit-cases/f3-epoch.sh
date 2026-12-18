@@ -9,7 +9,7 @@
 #   - recompile_body / recompile_eval 计数 > 0（每失配体每世代一次）；
 #   - unit 计数 > 0（exec_bytecode 单元进入——重编译产物真跑了）；
 #   - tf_proc / tf_eval 计数为 0（无回落）；
-#   - 行为输出与 --no-bytecode 树遍历逐字节一致（两引擎同形）。
+#   - 行为输出与 diagnostic-mode(RTCL_DIAG) 树遍历逐字节一致（两引擎同形）。
 # 无 dbg 构建下本脚本仍验证行为面（输出一致 + 语义形状）。
 # usage: bash judge/audit-cases/f3-epoch.sh [rtcl 路径]
 cd "$(dirname "$0")/../.."
@@ -39,7 +39,7 @@ puts [set q]
 EOF
 
 "$RTCL" "$t/f3.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
-RTCL_NO_BYTECODE=1 "$RTCL" "$t/f3.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
+RTCL_DIAG=1 "$RTCL" "$t/f3.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
 
 if [ "$bc_rc" != 0 ] || [ "$tree_rc" != 0 ]; then
     echo "F3 FAIL: exit bc=$bc_rc tree=$tree_rc"; exit 1

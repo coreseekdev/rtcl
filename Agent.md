@@ -31,9 +31,10 @@ judge/run.sh` 当场给数；探针既有 DIFF 基线 =
   比对（stdout + 退出码 + errorInfo/errorCode）。语料由 9.1.0 官方
   测试套件机械提取（`judge/extract/`；8.6 时代历史基线经
   `JUDGE_ORACLE=tclsh` 复跑），期望运行期求值，对任意 oracle 可运行。
-- **双引擎**：字节码 VM（`vm_exec.rs`，主）+ 树遍历（`loops.rs`/
-  `eval.rs` 等，回退 + `RTCL_NO_BYTECODE`）。两引擎必须逐字节一致 —
-  `judge/sweep.sh` 是差分门槛（0 分歧）。
+- **单一字节码 VM + 诊断模式**：所有执行走 `Tcl → Bytecode → vm_exec.rs`
+  （`specs/BYTECODE-SPEC-2026-12.md`）；诊断模式 `RTCL_DIAG=1` 只关闭缓存/融合，
+  仍跑同一 VM（不引入第二解释器）。`judge/sweep.sh` 对照「默认 vs 诊断」两形，
+  必须逐字节一致（0 分歧）。
 - **Value 表示**：8 字节标记字（`rtcl-vm/src/value.rs`）— bit0=1 为
   i63 立即整数（算术/比较零分配），bit0=0 为堆箱（freelist 回收 +
   COW）；`bits==0` 是槽哨兵（UNSET）。**Drop/Clone/访问器对三种状态

@@ -168,10 +168,10 @@ fn main() {
     let raw: Vec<String> = std::env::args().collect();
     let cli = parse_cli(&raw[1..]);
 
-    // RTCL_NO_BYTECODE 环境变量（--no-bytecode 旗标的非冲突等价物，
+    // RTCL_DIAG 环境变量（诊断模式；CLI 不新增旗标以保 tclsh argv 契约，
     // X1 裁定：旗标占 tclsh 参数空间 → 移除，env 承载）。
-    if std::env::var_os("RTCL_NO_BYTECODE").is_some_and(|v| !v.is_empty() && v != "0") {
-        rtcl_core::interp::set_bytecode_disabled(true);
+    if std::env::var_os("RTCL_DIAG").is_some_and(|v| !v.is_empty() && v != "0") {
+        rtcl_core::interp::set_diagnostic_mode(true);
     }
 
     let interactive = std::io::stdin().is_terminal();

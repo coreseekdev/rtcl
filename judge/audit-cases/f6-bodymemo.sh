@@ -8,7 +8,7 @@
 # ~576KB，远超旧 4 槽）在嵌套循环 + 动态体词里轮转——
 #   - unit 计数 > 0（体单元字节码执行）；
 #   - tf_eval / tf_big / tf_proc = 0（零回落——挤出后同体照常字节码执行）；
-#   - 结果与 --no-bytecode 树遍历逐字节一致。
+#   - 结果与 diagnostic-mode(RTCL_DIAG) 树遍历逐字节一致。
 # memo 容量 >4 的驻集断言在 rtcl-vm lib 测
 # test_f6_body_memo_capacity_nested_loops（进程内可读 memo）。
 # usage: bash judge/audit-cases/f6-bodymemo.sh [rtcl 路径]
@@ -35,7 +35,7 @@ puts $acc
 EOF
 
 "$RTCL" "$t/f6.tcl" > "$t/bc.out" 2>&1; bc_rc=$?
-RTCL_NO_BYTECODE=1 "$RTCL" "$t/f6.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
+RTCL_DIAG=1 "$RTCL" "$t/f6.tcl" > "$t/tree.out" 2>&1; tree_rc=$?
 if [ "$bc_rc" != 0 ] || [ "$tree_rc" != 0 ]; then
     echo "F6 FAIL: exit bc=$bc_rc tree=$tree_rc"; head -3 "$t/bc.out" "$t/tree.out"; exit 1
 fi

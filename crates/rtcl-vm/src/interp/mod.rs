@@ -101,7 +101,8 @@ pub use util::{glob_match, split_array_ref};
 pub use varmap::VarMap;
 
 pub use vm_exec::{
-    add_interp_teardown_hook, set_bytecode_disabled, set_bytecode_retire_hook,
+    add_interp_teardown_hook, diagnostic_mode, set_diagnostic_hook, set_diagnostic_mode,
+    set_bytecode_retire_hook, DiagnosticHook, DiagnosticRecord,
     set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
     InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook,
 };

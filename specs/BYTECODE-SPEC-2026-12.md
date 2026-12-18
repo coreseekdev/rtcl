@@ -219,11 +219,13 @@ dict 呈现，键同名）：
   frame chain, locals)` 的只读数据视图；单步/断点/进入-离开跟踪经该视图
   驱动，与正常执行共用 `exec_bytecode` 分派循环（调试钩子检查必须数据化，
   例如单元头 `debug_watch` 位而非每命令特判代码）。
-- **删除**：CLI `--no-bytecode` 旗标、`RTCL_NO_BYTECODE` 环境变量及
-  `BYTECODE_FORCED_OFF`。替换为显式诊断模式入口（CLI 如 `--diag[=step]`、
-  API `Interp::set_diagnostic_mode(...)`）；原“双变体/sweep 对照”改为
-  “正常融合形 vs 诊断未融合形（同一单元编码、同一 VM）”的等价门禁，并
-  保留 golden 单元往返（encode→decode→disassemble）校验。
+- **删除**：旧 `--no-bytecode` 旗标名、`RTCL_NO_BYTECODE` 环境变量及
+  `BYTECODE_FORCED_OFF` 静态；替换为 `RTCL_DIAG=1` 环境变量与
+  `Interp::set_diagnostic_mode(bool)`（CLI 参数空间保持 tclsh 契约，不新增
+  位置敏感的旗标）；step 观察通过 `set_diagnostic_hook(Some(fn(&DiagnosticRecord)))`
+  （§3.4.3 记录字段，零分配回调，诊断模式且注册钩子时才触发）。原“双变体/
+  sweep 对照”改为“正常融合形 vs 诊断未融合形（同一单元编码、同一 VM）”的
+  等价门禁，并保留 golden 单元往返（encode→decode→disassemble）校验。
 - `Agent.md`、`judge/sweep.sh` 等“tree arm/双引擎”表述同步改为诊断模式。
 
 ## 4. 统一执行链（必须收敛的路径）

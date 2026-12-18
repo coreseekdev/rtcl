@@ -485,7 +485,7 @@ impl Interp {
                 // A named proc's body compiled once at `proc` time runs
                 // op-by-op here — same errors, same frames, no per-call
                 // re-parse.  Everything else (non-parsing bodies, trace-
-                // observed frames, `RTCL_NO_BYTECODE`, non-whitelisted ops,
+                // observed frames, `RTCL_DIAG`, non-whitelisted ops,
                 // a recompile the same-text re-parse refused) stays on the
                 // tree-walk.  D3 F3: a Tier1 command shadowed since
                 // compilation no longer pins here — the stale unit was

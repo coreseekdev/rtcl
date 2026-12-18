@@ -539,7 +539,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let memo_ok = prov_file.is_none()
         && term_cl.is_none()
         && lambda.len() == 2
-        && !super::super::vm_exec::vm_diag_mode();
+        && !super::super::vm_exec::diagnostic_mode();
     let mut ns_override: Option<String> = None;
     let proc_def: Rc<ProcDef> = match memo_ok.then(|| interp.cc.lambda_def_cache.get(term).cloned()).flatten() {
         Some(def) => def,
@@ -586,7 +586,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // the term IS the lambda's identity — and gated per call by the same
     // epoch/trace checks as proc bodies in `call_proc`.
     // F4 诊断模式：lambda_code_cache 全旁路——每 apply 重新编译
-    // （unfused 形由 compile_proc_body 按 vm_diag_mode 取形）。
+    // （unfused 形由 compile_proc_body 按 diagnostic_mode 取形）。
     let term = args[1].as_str();
     let term_cl = args[1].cl_locs();
     let body_off = rtcl_parser::scan::list_element_byte_span(term, 1)
@@ -601,7 +601,7 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         );
         (!sliced.is_empty()).then(|| Rc::from(sliced))
     };
-    let cacheable = body_cl.is_none() && !super::super::vm_exec::vm_diag_mode();
+    let cacheable = body_cl.is_none() && !super::super::vm_exec::diagnostic_mode();
     let compiled = match cacheable
         .then(|| interp.cc.lambda_code_cache.get(term))
         .flatten()

@@ -16,7 +16,7 @@
 # 证据：
 #   - 20 场景（proc/嵌套/循环/动态名/顶层/中途 add/remove 对称/
 #     enterstep 动态域/leave 错误码）三引擎逐字节一致：
-#     tclsh 9.1 oracle == rtcl 字节码 == rtcl --no-bytecode 树；
+#     tclsh 9.1 oracle == rtcl 字节码 == rtcl diagnostic-mode(RTCL_DIAG) 树；
 #   - rtcl-dbg 构建：trace 在册时 unit 计数 > 0（字节码真跑了）、
 #     tf_proc/tf_eval = 0（无钉回）、recompile_eval > 0（trace 态重盖形）。
 # usage: bash judge/audit-cases/f2-exectrace.sh [rtcl 路径]
@@ -57,7 +57,7 @@ for sc in "${scenarios[@]}"; do
     printf '%s\n' "$snippet" > "$t/s.tcl"
     "$TCLSH" "$t/s.tcl" > "$t/o.out" 2>&1
     "$RTCL" "$t/s.tcl" > "$t/b.out" 2>&1; b_rc=$?
-    RTCL_NO_BYTECODE=1 "$RTCL" "$t/s.tcl" > "$t/tr.out" 2>&1; tr_rc=$?
+    RTCL_DIAG=1 "$RTCL" "$t/s.tcl" > "$t/tr.out" 2>&1; tr_rc=$?
     if ! diff -q "$t/o.out" "$t/b.out" >/dev/null; then
         echo "F2 FAIL [$tag]: oracle vs bytecode"; diff "$t/o.out" "$t/b.out" | head -6
         fails=$((fails+1)); continue

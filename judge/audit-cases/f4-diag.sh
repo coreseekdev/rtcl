@@ -1,8 +1,8 @@
 #!/bin/bash
-# D3 F4: --no-bytecode 摘钉——诊断模式位（no-cache/no-fusion 运行方式）。
+# D3 F4: diagnostic-mode(RTCL_DIAG) 摘钉——诊断模式位（no-cache/no-fusion 运行方式）。
 #
 # 机制（ARCH-DESIGN §D3 步骤 5）：
-#   - vm_diag_mode()（BYTECODE_FORCED_OFF 静态 ∪ RTCL_NO_BYTECODE env）：
+#   - vm_diag_mode()（BYTECODE_FORCED_OFF 静态 ∪ RTCL_DIAG env）：
 #     不再钉回树引擎——字节码 VM 的一种运行方式；
 #   - 不缓存：parse_cache/bytecode_cache 查取+存入全旁路、body_memo
 #     全旁路、lambda_code_cache 全旁路——eval 单元每 eval 重新 parse+
@@ -14,11 +14,11 @@
 #     执行器探针）在诊断模式拒绝。
 #
 # 证据：
-#   1) 语义面：judge 全语料在 RTCL_NO_BYTECODE=1 下与 tclsh 9.1 逐字
+#   1) 语义面：judge 全语料在 RTCL_DIAG=1 下与 tclsh 9.1 逐字
 #      节一致（unfused/uncached 形 = fused/cached 形 = oracle）；
-#   2) 真字节码面（dbg 构建）：RTCL_NO_BYTECODE=1 下 unit 计数 > 0、
+#   2) 真字节码面（dbg 构建）：RTCL_DIAG=1 下 unit 计数 > 0、
 #      tf_proc/tf_eval = 0（F4 前关断把整面压进树——unit=0）；
-#   3) 旗标等价面：--no-bytecode 与 RTCL_NO_BYTECODE 输出逐字节同；
+#   3) 旗标等价面：diagnostic-mode(RTCL_DIAG) 与 RTCL_DIAG 输出逐字节同；
 #   4) 缓存旁路面：循环体（body_memo 旁路）+ apply（lambda memo 旁
 #      路）+ trace 态组合在诊断模式语义不变。
 # usage: bash judge/audit-cases/f4-diag.sh [rtcl 路径]
@@ -33,7 +33,7 @@ fails=0
 pass=0; fail=0
 for f in $(find judge/corpus -name "*.tcl"); do
     "$TCLSH" "$f" > "$t/o.out" 2>&1
-    RTCL_NO_BYTECODE=1 "$RTCL" "$f" > "$t/r.out" 2>&1
+    RTCL_DIAG=1 "$RTCL" "$f" > "$t/r.out" 2>&1
     if diff -q "$t/o.out" "$t/r.out" >/dev/null; then
         pass=$((pass+1))
     else
@@ -57,7 +57,7 @@ puts [p]
 apply {{x y} {expr {$x + $y}}} 2 3
 puts [list $s [apply {{x y} {expr {$x * $y}}} 3 4]]
 EOF
-    dbg=$(RTCL_DBG=1 RTCL_NO_BYTECODE=1 "$RTCL" "$t/dbg.tcl" 2>&1 | grep -E "^T ")
+    dbg=$(RTCL_DBG=1 RTCL_DIAG=1 "$RTCL" "$t/dbg.tcl" 2>&1 | grep -E "^T ")
     units=$(echo "$dbg" | awk '$2=="unit" {s+=$3} END{print s+0}')
     tf=$(echo "$dbg" | awk '$2=="tf_proc" || $2=="tf_eval" || $2=="tf_big" {s+=$3} END{print s+0}')
     if [ "$units" -eq 0 ]; then
@@ -82,12 +82,12 @@ lappend out $s
 lappend out [apply {{x} {incr x}} 41]
 puts [join $out ,]
 EOF
-RTCL_NO_BYTECODE=1 "$RTCL" "$t/eq.tcl" > "$t/flag.out" 2>&1
-RTCL_NO_BYTECODE=1 "$RTCL" "$t/eq.tcl" > "$t/env.out" 2>&1
+RTCL_DIAG=1 "$RTCL" "$t/eq.tcl" > "$t/flag.out" 2>&1
+RTCL_DIAG=1 "$RTCL" "$t/eq.tcl" > "$t/env.out" 2>&1
 if diff -q "$t/flag.out" "$t/env.out" >/dev/null; then
     echo "F4 OK  [flag==env]"
 else
-    echo "F4 FAIL: --no-bytecode vs RTCL_NO_BYTECODE diverge"; diff "$t/flag.out" "$t/env.out" | head -4
+    echo "F4 FAIL: diagnostic-mode(RTCL_DIAG) vs RTCL_DIAG diverge"; diff "$t/flag.out" "$t/env.out" | head -4
     fails=$((fails+1))
 fi
 
@@ -103,7 +103,7 @@ trace add execution p enter {append ::f E}
 set r3 [p]
 puts [list $r1 $r2 $r3 [set f]]
 EOF
-for mode in "" "RTCL_NO_BYTECODE=1"; do
+for mode in "" "RTCL_DIAG=1"; do
     o=$(env $mode "$TCLSH" "$t/combo.tcl" 2>&1)
     r=$(env $mode "$RTCL" "$t/combo.tcl" 2>&1)
     if [ "$o" = "$r" ]; then

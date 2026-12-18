@@ -147,15 +147,16 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // `CmdFrame`, `info frame 0`/`1` reports `type precompiled`.
         return Ok(Value::from_str("type precompiled"));
     };
+    use std::fmt::Write as _;
     let mut out = String::new();
     out.push_str("type ");
     out.push_str(info.kind);
-    out.push_str(&format!(" line {}", info.line));
+    let _ = write!(out, " line {}", info.line);
     if let Some(f) = &info.file {
-        out.push_str(&format!(" file {}", crate::value::tcl_quote(f)));
+        let _ = write!(out, " file {}", crate::value::tcl_quote(f));
     }
     if let Some(cmd) = &info.cmd_text {
-        out.push_str(&format!(" cmd {}", crate::value::tcl_quote(cmd)));
+        let _ = write!(out, " cmd {}", crate::value::tcl_quote(cmd));
     } else {
         out.push_str(" cmd ");
     }
@@ -173,20 +174,20 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None
     };
     if let Some(term) = &info.lambda_term {
-        out.push_str(&format!(" lambda {}", crate::value::tcl_quote(term)));
+        let _ = write!(out, " lambda {}", crate::value::tcl_quote(term));
     } else if let Some(pn) = &info.proc_name {
         let in_define_body =
             crate::interp::extensions::define_body_active(interp, interp.frames.len());
         if oo_keys.is_none() && !in_define_body {
-            out.push_str(&format!(" proc {}", crate::value::tcl_quote(pn)));
+            let _ = write!(out, " proc {}", crate::value::tcl_quote(pn));
         }
     }
     if let Some((method, kind, owner)) = oo_keys {
-        out.push_str(&format!(" method {}", crate::value::tcl_quote(&method)));
-        out.push_str(&format!(" {} {}", kind, crate::value::tcl_quote(&owner)));
+        let _ = write!(out, " method {}", crate::value::tcl_quote(&method));
+        let _ = write!(out, " {} {}", kind, crate::value::tcl_quote(&owner));
     }
     if let Some(level_key) = info.level_key {
-        out.push_str(&format!(" level {}", level_key));
+        let _ = write!(out, " level {}", level_key);
     }
     Ok(Value::from_str(&out))
 }

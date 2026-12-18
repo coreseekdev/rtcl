@@ -70,8 +70,21 @@ fn generic_int_count(interp: &mut Interp, v: &Value) -> Result<i64> {
 /// Tcl_GetIndexFromObj does: exact match wins, a unique prefix resolves,
 /// anything else is "unknown or ambiguous".
 fn resolve_string_subcmd(raw: &str) -> Result<&'static str> {
-    if let Some(exact) = STRING_EXTRA_SUBCMDS.iter().find(|s| **s == raw) {
-        return Ok(exact);
+    // 精确名一次建索引（表是静态数据；原先每次子命令调用线性扫表 +
+    // 逐字符串比较）。前缀/未知回落下方的前缀解析（语义不变）。
+    static EXACT: std::sync::LazyLock<crate::interp::varmap::FxHashedMap<&'static str, &'static str>> =
+        std::sync::LazyLock::new(|| {
+            let mut m = crate::interp::varmap::FxHashedMap::default();
+            for s in STRING_EXTRA_SUBCMDS.iter().copied() {
+                m.insert(s, s);
+            }
+            for s in data_words(include_str!("data/string_subcmds.txt")) {
+                m.insert(s, s);
+            }
+            m
+        });
+    if let Some(exact) = EXACT.get(raw) {
+        return Ok(*exact);
     }
     let table = STRING_SUBCMDS.as_slice();
     match lookup_prefix(table, raw) {
@@ -295,7 +308,27 @@ fn scan_tcl_double(s: &str) -> std::result::Result<(), usize> {
 /// so no match can split one. `nocase` maps through simple lowercase chars.
 fn string_map(input: &str, sources: &[&str], targets: &[&str], nocase: bool) -> String {
     if !nocase && sources.len() == 1 && sources[0].len() == 1 {
-        return input.replace(sources[0], targets[0]);
+        // 单字节键：ASCII 字节边界即字符边界，直接扫字节（`str::replace`
+        // 走通用 Pattern/TwoWay searcher，每次调用建 searcher 在短串上
+        // 占比很高——string 负载 cmd_string 外最大热点）。语义同 replace。
+        let needle = sources[0].as_bytes()[0];
+        let to = targets[0];
+        let bytes = input.as_bytes();
+        let mut out = String::with_capacity(input.len());
+        let mut start = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == needle {
+                out.push_str(&input[start..i]);
+                out.push_str(to);
+                i += 1;
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        out.push_str(&input[start..]);
+        return out;
     }
     if nocase {
         let chars: Vec<char> = input.chars().collect();
@@ -379,25 +412,24 @@ fn lower_char(c: char) -> char {
 
 /// parse trailing words as options, so they have no maximum here.
 fn string_subcmd_usage(sub: &str) -> (usize, Option<usize>, &'static str) {
-    static TABLE: std::sync::LazyLock<Vec<(&'static str, usize, Option<usize>, &'static str)>> =
-        std::sync::LazyLock::new(|| {
-            include_str!("data/string_subcmd_usage.txt")
-                .lines()
-                .map(|l| {
-                    let mut p = l.splitn(4, '|');
-                    (
-                        p.next().unwrap(),
-                        p.next().unwrap().parse().unwrap(),
-                        p.next().unwrap().parse().ok(),
-                        p.next().unwrap(),
-                    )
-                })
-                .collect()
-        });
-    TABLE
-        .iter()
-        .find(|row| row.0 == sub)
-        .map_or((0, None, ""), |&(_, min, max, usage)| (min, max, usage))
+    static TABLE: std::sync::LazyLock<
+        crate::interp::varmap::FxHashedMap<&'static str, (usize, Option<usize>, &'static str)>,
+    > = std::sync::LazyLock::new(|| {
+        include_str!("data/string_subcmd_usage.txt")
+            .lines()
+            .map(|l| {
+                let mut p = l.splitn(4, '|');
+                (
+                    p.next().unwrap(),
+                    p.next().unwrap().parse().unwrap(),
+                    p.next().unwrap().parse().ok(),
+                    p.next().unwrap(),
+                )
+            })
+            .map(|(name, min, max, usage)| (name, (min, max, usage)))
+            .collect()
+    });
+    TABLE.get(sub).copied().unwrap_or((0, None, ""))
 }
 
 pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -420,7 +452,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // command of its own (trace-39.1).  Only the family form re-routes;
     // the split-form entry (args[0] = `::tcl::string::<sub>`) is already
     // the traced dispatch.
-    let invoked_leaf = args[0].as_str().rsplit("::").next().unwrap_or("");
+    let invoked_leaf = crate::interp::util::ns_leaf(args[0].as_str());
     if invoked_leaf == "string" && !interp.debug.exec_traces.is_empty() {
         let member = format!("::tcl::string::{subcmd}");
         let traces = &interp.debug.exec_traces;

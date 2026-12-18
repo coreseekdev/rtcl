@@ -143,7 +143,7 @@ Tcl call site --(compiled ExtCall/InvokeMethod op)--> VM
 
 | 阶段 | 内容 | 门禁 |
 |---|---|---|
-| S0 | `OpCode::ExtCall` + opspec 单源/编码校验；`ext_registry` 表（Bytecode/Service 两项）；`EmitterTable` 编译期数据查询 | opspec census/编解码往返、judge/sweep |
+| S0（部分已落，2026-12-18） | **已落**：`OpCode::ExtCall { ext_id, argc }`（opspec 单源/census/display/stack-effect/编解码路径）+ `ext_registry`（`Bytecode`/`Service` 两项，owner=loading 模块，卸载自动清表）+ VM `EXT_CALL` 执行 + 缺表项报 unknown id；**待**：编译期 `EmitterTable` 名字→emitter 查询与发射路径 | opspec census/编解码往返、ext_registry 单测、judge/sweep |
 | S1 | 把 `rtcl-oo` 的 `CommandFunc` 对象命令/方法分派改为 `ExtCall` + 方法 ByteCodeUnit；保留单一 `oo.dispatch` 服务给对象表/生命周期 | oo 372/0、unload 可逆、错误帧/TIP280 |
 | S2 | 清理 `ExtensionHooks`：命令元数据/namespace 虚拟性/frame/error 标签/bytecode 查询改为数据表或通用服务；核心调用点删除具名 OO 分支 | judge/sweep、oo、tcl-stdlib、wasm build |
 | S3 | OO 脚本/辅助逻辑迁到模块字节码包并支持 AOT；核心无条件 boot AOT 只留语言核心脚本；OO 包卸载释放单元表 | stdlib AOT 启动/体积、crash-gate、wasm 三轨 |

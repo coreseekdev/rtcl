@@ -115,6 +115,11 @@ D2 宽操作数落地后事实上不可达。
   前缀字节不重写，REPL 每完成一条输入把新单元追加到流尾；解码逐帧复用
   `decode_unit` 校验（拒绝截断/坏 magic/尾字节）。实现：
   `rtcl_ir::{encode_stream, append_unit_stream, decode_stream}`。
+- **扩展命令 opcode（`EXT_CALL`）**：`ExtCall { ext_id: u16, argc: u16 }`
+  从操作数栈取下 `argc` 个词（首词为命令词），经 `ext_registry[ext_id]`
+  分派给模块的 `ByteCodeUnit`（同一 VM 执行）或通用服务入口；未登记/
+  已卸载表项显式报 unknown extension id，不进入第二解释器。核心并不认识
+  OO 名字；OO 模块剥离见 `specs/OO-BYTECODE-PEEL-2026-12.md`。
 - **融合（peephole/superinstruction）**：是单元之上的可选改写 pass；语义
   必须与未融合形一致；诊断模式 MUST 可获取未融合形或等价的 site/line 映射
   （融合指令继承组成指令的 site/line 范围，至少首指令的 site 可达）。

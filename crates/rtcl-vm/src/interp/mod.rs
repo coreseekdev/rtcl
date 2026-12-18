@@ -91,6 +91,8 @@ pub mod ctx_guard;
 pub mod dbgtrace;
 pub mod debug;
 pub mod diag_codec;
+pub mod ext_registry;
+pub use ext_registry::ExtRegistryEntry;
 pub mod extensions;
 pub mod runtime_modules;
 pub mod runtime;

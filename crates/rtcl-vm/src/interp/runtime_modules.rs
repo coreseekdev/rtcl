@@ -5,6 +5,7 @@
 //! 命名服务供模块与宿主在运行时动态协商能力，不预置固定服务清单。
 
 use crate::error::{Error, ErrorCode, Result};
+use crate::interp::ext_registry::ExtRegistryEntry;
 use crate::interp::extensions::ExtensionHooks;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
@@ -110,6 +111,8 @@ pub struct RuntimeModuleState {
     module_commands: FxHashedMap<String, Vec<String>>,
     /// Command-table backend definitions/installed wrappers (JS/wasm modules).
     command_modules: FxHashedMap<String, CommandModuleEntry>,
+    /// 通用扩展命令表（S0：ext_id -> (owner module, 字节码/服务表项)）。
+    ext_registry: FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>,
 }
 
 impl RuntimeModuleState {
@@ -118,6 +121,7 @@ impl RuntimeModuleState {
             modules: self.modules.clone(),
             loaded: FxHashedMap::default(),
             services: self.services.clone(),
+            ext_registry: self.ext_registry.clone(),
             loading: None,
             unloading: None,
             base_hooks: self.base_hooks.clone(),
@@ -271,6 +275,15 @@ impl RuntimeModuleState {
         for svc in owned_services {
             self.services.remove(&svc);
         }
+        let owned_ext: Vec<u16> = self
+            .ext_registry
+            .iter()
+            .filter(|(_, (owner, _))| owner.as_deref() == Some(name))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in owned_ext {
+            self.ext_registry.remove(&id);
+        }
         self.module_hooks.remove(name);
         self.hook_order.retain(|n| n != name);
         if self.loading.as_deref() == Some(name) {
@@ -331,6 +344,21 @@ impl RuntimeModuleState {
 
     pub fn unregister_service(&mut self, name: &str) -> bool {
         self.services.remove(name).is_some()
+    }
+
+    /// 登记/替换扩展命令表项（owner = 当前 loading 模块）。
+    pub fn register_ext(&mut self, ext_id: u16, entry: ExtRegistryEntry) {
+        self.ext_registry.insert(ext_id, (self.loading.clone(), entry));
+    }
+
+    /// 撤销扩展命令表项。
+    pub fn unregister_ext(&mut self, ext_id: u16) -> Option<ExtRegistryEntry> {
+        self.ext_registry.remove(&ext_id).map(|(_, e)| e)
+    }
+
+    /// 查询扩展命令表项（克隆 Rc；不存在 = None）。
+    pub fn ext_entry(&self, ext_id: u16) -> Option<ExtRegistryEntry> {
+        self.ext_registry.get(&ext_id).map(|(_, e)| e.clone())
     }
 
     pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {

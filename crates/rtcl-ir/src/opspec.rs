@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 148], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 149], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 148], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 148]) -> [OpSpec; 148] {
-    let mut out = [rows[0].1; 148];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 149]) -> [OpSpec; 149] {
+    let mut out = [rows[0].1; 149];
     let mut i = 0;
-    while i < 148 {
+    while i < 149 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 148] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 149] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 148] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 149] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -377,6 +377,7 @@ ops_table! {
         SET_VV_ADD = 122 : VarSetAddVV { set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16 } : op!("SET_VV_ADD", &[ a(Opnd::Site32), a(Opnd::Site32), a(Opnd::Const16), a(Opnd::Const16), p(Opnd::Const16, "-> ") ], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(0)] }, Lower { op: OpSel::Idx(ix::SUB_MARK), args: &[] }, Lower { op: OpSel::Idx(ix::BEGIN_CMD), args: &[LSel::F(1)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(2)] }, Lower { op: OpSel::Idx(ix::LOAD_VAR), args: &[LSel::F(3)] }, Lower { op: OpSel::Idx(ix::ADD), args: &[] }, Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::STORE_VAR_POP), args: &[LSel::F(4)] } ]);
         SUB_END_CALL = 129 : SubEndCall { cmd_id: u16, argc: u16 } : op!("SUB_END_CALL", &[a(Opnd::Count16), a(Opnd::Count16)], OpClass::FlushInvalidate, false, true, true, &[ Lower { op: OpSel::Idx(ix::SUB_END), args: &[] }, Lower { op: OpSel::Idx(ix::CALL), args: &[LSel::F(0), LSel::F(1)] } ]);
         LOOP_COND = 146 : LoopCond { start: u32, end: u32 } : op0!("LOOP_COND", &[p(Opnd::Target32, "start="), p(Opnd::Target32, "end=")], OpClass::Pure);
+        EXT_CALL = 148 : ExtCall { ext_id: u16, argc: u16 } : op2!("EXT_CALL", &[p(Opnd::Count16, "ext="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, true);
     }
     unit {
         PUSH_EMPTY = 2 : PushEmpty : op0!("PUSH_EMPTY", &[], OpClass::Pure);
@@ -539,6 +540,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::CallExpand { .. } | O::DynCallExpand { .. } => None,
         O::CallProc { argc, .. } => e(u32::from(*argc), 1),
         O::TailCallProc { argc, .. } => e(u32::from(*argc), 0),
+        O::ExtCall { argc, .. } => e(u32::from(*argc), 1),
         O::EvalScript | O::EvalExpr | O::EvalExprCond => e(1, 1),
         O::CatchStart(_) => e(0, 0),
         O::CatchEnd => None,

@@ -139,3 +139,4 @@ CLS|0|false|None|SUB_MARK
 CLS|0|false|None|SUB_END
 CLS|0|false|None|EXPR_MARK
 CLS|0|false|None|NOP
+CLS|2|false|None|EXT_CALL ext=1 argc=2

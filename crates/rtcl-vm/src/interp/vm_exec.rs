@@ -1645,6 +1645,7 @@ const CALL_OPS: &[&str] = &[
     "DYNCALL_EXPAND",
     "SUB_END_DYNCALL",
     "SUB_END_CALL",
+    "EXT_CALL",
 ];
 
 expr_fns! {
@@ -3401,6 +3402,24 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::BitXor => bits(st, '^')?,
         OpCode::Shl => shift(st, true)?,
         OpCode::Shr => shift(st, false)?,
+        OpCode::ExtCall { ext_id, argc } => {
+            let argc = *argc as usize;
+            if argc > st.stack.len() {
+                return Err(Error::runtime(
+                    "stack underflow",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let base = st.stack.len() - argc;
+            st.collect_args_into_scratch(base);
+            let result = if argc > 0 {
+                interp.call_ext_dispatch(*ext_id, &st.scratch[1..])?
+            } else {
+                interp.call_ext_dispatch(*ext_id, &[])?
+            };
+            st.scratch.clear();
+            st.stack.push(result);
+        }
         _ => {
             return Err(Error::runtime(
                 "bytecode op not supported by the interpreter executor",

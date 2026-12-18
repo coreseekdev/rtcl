@@ -31,6 +31,9 @@ test_switch_default_zeroes_match_vars	e	switch a {a - default {subst 7} z {subst
 test_switch_matchvar_indexvar	e	switch -regexp -matchvar x -- abc {.(.). {set x}}	abc b
 test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -- abc {.(.). {set x}}	{0 2} {1 1}
 test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -matchvar y abc {. {list $x $y}}	{{0 0}} a
+test_switch_matchvar_indexvar	e	switch -regexp -matchvar x -indexvar y abc {a(b)c {list $x $y}}	{abc b} {{0 2} {1 1}}
+test_switch_matchvar_indexvar	e	switch -regexp -nocase -matchvar x ABC {a(b)c {set x}}	ABC B
+test_switch_matchvar_indexvar	e	switch -regexp -matchvar x abc {a(b)c {set x} default {set x}}	abc b
 test_switch_integer	e	switch -integer 05 {5 {set r B}}	B
 test_switch_integer	e	switch -integer 0x1 01 {string cat ok}	ok
 test_switch_integer	e	switch -integer 007 {7 {set r G}}	G

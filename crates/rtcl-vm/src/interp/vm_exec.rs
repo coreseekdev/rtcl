@@ -1690,6 +1690,47 @@ fn op_expr_match(interp: &mut Interp, st: &mut VmState, kind: u8) -> Result<()> 
     push_ok(st, Value::from_bool(matched))
 }
 
+/// `switch -regexp -matchvar/-indexvar` arm match in VM: `kind` bits are
+/// bit0 = -nocase, bit1 = write matchvar, bit2 = write indexvar.  Stack is
+/// `[text, pattern]` → bool; on a hit the capture lists are stored with the
+/// same order/errors as the runtime switch arm.
+fn op_expr_match_vars(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    kind: u8,
+    matchvar: u16,
+    indexvar: u16,
+) -> Result<()> {
+    #[cfg(feature = "regexp")]
+    {
+        let (left, right) = pop_pair(st);
+        let l = left.as_str();
+        let r = right.as_str();
+        let nocase = kind & 1 != 0;
+        let engine = crate::interp::commands::regexp_cmds::compile_engine_cached(
+            interp, r, nocase, false, false, false,
+        )
+        .map_err(Error::Msg)?;
+        let matched = engine.is_match(l);
+        if matched {
+            let mv = (kind & 2 != 0)
+                .then(|| code.get_const(u32::from(matchvar)).unwrap_or("").to_string());
+            let iv = (kind & 4 != 0)
+                .then(|| code.get_const(u32::from(indexvar)).unwrap_or("").to_string());
+            crate::interp::commands::control::set_regexp_match_vars(interp, &mv, &iv, &engine, l)?;
+        }
+        push_ok(st, Value::from_bool(matched))
+    }
+    #[cfg(not(feature = "regexp"))]
+    {
+        let _ = (interp, code, st, kind, matchvar, indexvar);
+        Err(Error::Msg(
+            "switch -regexp requires 'regexp' feature".to_string(),
+        ))
+    }
+}
+
 fn op_str_rel(st: &mut VmState, cc: u8) -> Result<()> {
     let (a, b) = pop_pair(st);
     let (l, r) = (a.as_str(), b.as_str());

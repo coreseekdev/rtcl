@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 163], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 164], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 163], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 163]) -> [OpSpec; 163] {
-    let mut out = [rows[0].1; 163];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 164]) -> [OpSpec; 164] {
+    let mut out = [rows[0].1; 164];
     let mut i = 0;
-    while i < 163 {
+    while i < 164 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 163] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 164] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 163] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 164] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -387,6 +387,7 @@ ops_table! {
         EXT_CALL = 148 : ExtCall { ext_id: u16, argc: u16 } : op2!("EXT_CALL", &[p(Opnd::Count16, "ext="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, true);
         EXPR_FUNC = 157 : ExprFunc { func: u16, argc: u16 } : op2!("EXPR_FUNC", &[p(Opnd::Const16, "func="), p(Opnd::Count16, "argc=")], OpClass::FlushInvalidate, false, true);
         OVER = 149 : Over { depth: u16 } : op2!("OVER", &[p(Opnd::Count16, "depth=")], OpClass::Pure, false, true);
+        EXPR_MATCH_VARS = 163 : ExprMatchVars { kind: u8, matchvar: u16, indexvar: u16 } : op0!("EXPR_MATCH_VARS", &[p(Opnd::Cc8, "kind="), p(Opnd::Const16, "matchvar="), p(Opnd::Const16, "indexvar=")], OpClass::FlushInvalidate);
     }
     unit {
         PUSH_EMPTY = 2 : PushEmpty : op0!("PUSH_EMPTY", &[], OpClass::Pure);
@@ -549,6 +550,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::CanonExpr => e(1, 1),
         O::StrRel(_) => e(2, 1),
         O::ExprMatch(_) => e(2, 1),
+        O::ExprMatchVars { .. } => e(2, 1),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),
         O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),

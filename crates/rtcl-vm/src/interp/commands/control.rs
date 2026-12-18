@@ -483,7 +483,7 @@ fn extra_pattern_error(split: bool, patterns: &[String]) -> Error {
 /// variable gets one {start end} pair (inclusive character indices) per
 /// group.
 #[cfg(feature = "regexp")]
-fn set_regexp_match_vars(
+pub(crate) fn set_regexp_match_vars(
     interp: &mut Interp,
     matchvar: &Option<String>,
     indexvar: &Option<String>,

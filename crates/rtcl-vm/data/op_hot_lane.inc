@@ -94,6 +94,9 @@ hot_lane!(op;
             },
             OpCode::StrRel(cc) => op_str_rel(st, *cc),
             OpCode::ExprMatch(kind) => op_expr_match(interp, st, *kind),
+            OpCode::ExprMatchVars { kind, matchvar, indexvar } => {
+                op_expr_match_vars(interp, code, st, *kind, *matchvar, *indexvar)
+            },
             OpCode::Concat(n) => { op_concat(st, *n); Ok(()) },
             // ── Control flow ────────────────────────────────────────
             OpCode::Jump(t) => op_jump(interp, st, *t),

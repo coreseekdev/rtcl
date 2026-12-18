@@ -161,3 +161,4 @@ STR_REL cc=2
 EXPR_MATCH kind=0
 DICT_FOR_START info=40 next=41 end=42
 SWITCH_ARM_MARK pat=1 line=2
+EXPR_MATCH_VARS kind=7 matchvar=1 indexvar=2

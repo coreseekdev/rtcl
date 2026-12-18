@@ -459,6 +459,8 @@ struct SwitchListShape {
     value_idx: usize,
     mode: SwitchMode,
     nocase: bool,
+    matchvar: Option<String>,
+    indexvar: Option<String>,
     list_idx: usize,
     groups: Vec<(Vec<String>, String, usize)>,
     default_body: Option<(String, usize)>,
@@ -524,6 +526,8 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
     let mut i = 1usize;
     let mut mode = SwitchMode::Exact;
     let mut nocase = false;
+    let mut matchvar: Option<String> = None;
+    let mut indexvar: Option<String> = None;
     let mut mode_set = false;
     while i + 2 < cmd.words.len() {
         let Word::Literal(w) = &cmd.words[i] else {
@@ -553,12 +557,27 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
             i += 1;
             continue;
         }
+        if w == "-matchvar" || w == "-indexvar" {
+            let Word::Literal(name) = &cmd.words[i + 1] else {
+                return None;
+            };
+            if w == "-matchvar" {
+                matchvar = Some(name.clone());
+            } else {
+                indexvar = Some(name.clone());
+            }
+            i += 2;
+            continue;
+        }
         if w.starts_with('-') {
             return None;
         }
         break;
     }
     if mode == SwitchMode::Integer && nocase {
+        return None;
+    }
+    if (matchvar.is_some() || indexvar.is_some()) && mode != SwitchMode::Regexp {
         return None;
     }
     let value_idx = i;
@@ -575,7 +594,7 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
     }
     let mut pairs: Vec<(String, String, usize, usize)> = Vec::with_capacity(items.len() / 2);
     for k in (0..items.len()).step_by(2) {
-        let (pat, poff) = &items[k];
+        let (pat, _poff) = &items[k];
         let (body, boff) = &items[k + 1];
         if body == "-" && k + 2 >= items.len() {
             return None;
@@ -603,6 +622,8 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
         value_idx,
         mode,
         nocase,
+        matchvar,
+        indexvar,
         list_idx,
         groups,
         default_body,
@@ -613,6 +634,8 @@ struct SwitchShape<'a> {
     value_idx: usize,
     mode: SwitchMode,
     nocase: bool,
+    matchvar: Option<String>,
+    indexvar: Option<String>,
     groups: Vec<(Vec<&'a str>, usize)>,
     default_body: Option<usize>,
 }
@@ -630,6 +653,8 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
     let mut i = 1usize;
     let mut mode = SwitchMode::Exact;
     let mut nocase = false;
+    let mut matchvar: Option<String> = None;
+    let mut indexvar: Option<String> = None;
     let mut mode_set = false;
     while i + 2 < cmd.words.len() {
         let Word::Literal(w) = &cmd.words[i] else {
@@ -659,12 +684,27 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
             i += 1;
             continue;
         }
+        if w == "-matchvar" || w == "-indexvar" {
+            let Word::Literal(name) = &cmd.words[i + 1] else {
+                return None;
+            };
+            if w == "-matchvar" {
+                matchvar = Some(name.clone());
+            } else {
+                indexvar = Some(name.clone());
+            }
+            i += 2;
+            continue;
+        }
         if w.starts_with('-') {
             return None;
         }
         break;
     }
     if mode == SwitchMode::Integer && nocase {
+        return None;
+    }
+    if (matchvar.is_some() || indexvar.is_some()) && mode != SwitchMode::Regexp {
         return None;
     }
     let value_idx = i;
@@ -706,6 +746,8 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
         value_idx,
         mode,
         nocase,
+        matchvar,
+        indexvar,
         groups,
         default_body,
     })
@@ -2305,9 +2347,32 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        let mut matchvar_idx: Option<u16> = None;
+        if let Some(name) = &shape.matchvar {
+            let idx = self.bytecode.add_const(name);
+            if idx > u16::MAX as u32 {
+                return self.compile_dyncall(cmd);
+            }
+            matchvar_idx = Some(idx as u16);
+        }
+        let mut indexvar_idx: Option<u16> = None;
+        if let Some(name) = &shape.indexvar {
+            let idx = self.bytecode.add_const(name);
+            if idx > u16::MAX as u32 {
+                return self.compile_dyncall(cmd);
+            }
+            indexvar_idx = Some(idx as u16);
+        }
+        let regexp_vars =
+            shape.mode == SwitchMode::Regexp && (matchvar_idx.is_some() || indexvar_idx.is_some());
+        let vars_kind = u8::from(shape.nocase)
+            | (u8::from(matchvar_idx.is_some()) << 1)
+            | (u8::from(indexvar_idx.is_some()) << 2);
         let list_base = self.span_base + cmd.word_srcs[shape.list_idx].start + 1;
         let line = self.abs_line(cmd);
-        let framed = !self.locals_mode || self.toplevel_slots;
+        // `-matchvar/-indexvar` shapes are an interpreted switch in tclsh:
+        // even in a proc they carry the arm frame / command line.
+        let framed = !self.locals_mode || self.toplevel_slots || regexp_vars;
         let value_word = cmd.words[shape.value_idx].clone();
         self.compile_word_spanned(&value_word, line, cmd, shape.value_idx);
         let mut end_jumps = Vec::new();
@@ -2317,8 +2382,19 @@ impl<'a> Compiler<'a> {
                 self.bytecode.emit(OpCode::Dup, line);
                 let idx = self.bytecode.add_const(pat) as u16;
                 self.bytecode.emit(OpCode::PushConst(idx), line);
-                let match_op = switch_match_op(shape.mode, shape.nocase);
-                self.bytecode.emit(match_op, line);
+                if regexp_vars {
+                    self.bytecode.emit(
+                        OpCode::ExprMatchVars {
+                            kind: vars_kind,
+                            matchvar: matchvar_idx.unwrap_or(0),
+                            indexvar: indexvar_idx.unwrap_or(0),
+                        },
+                        line,
+                    );
+                } else {
+                    let match_op = switch_match_op(shape.mode, shape.nocase);
+                    self.bytecode.emit(match_op, line);
+                }
                 test_jumps.push(self.bytecode.emit(OpCode::JumpTrueRaw(0), line));
             }
             let no_match_jump = self.bytecode.emit(OpCode::JumpRaw(0), line);
@@ -2362,6 +2438,16 @@ impl<'a> Compiler<'a> {
         }
         if let Some((body, body_rel)) = shape.default_body {
             let body_start = list_base + body_rel as u32;
+            if regexp_vars {
+                if let Some(iv) = indexvar_idx {
+                    self.bytecode.emit(OpCode::PushEmpty, line);
+                    self.bytecode.emit(OpCode::StoreVarPop(iv), line);
+                }
+                if let Some(mv) = matchvar_idx {
+                    self.bytecode.emit(OpCode::PushEmpty, line);
+                    self.bytecode.emit(OpCode::StoreVarPop(mv), line);
+                }
+            }
             if framed {
                 let arm_line = self.line_index.line_of(body_start as usize);
                 let pidx = self.bytecode.add_const("default");
@@ -2408,6 +2494,27 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+        let mut matchvar_idx: Option<u16> = None;
+        if let Some(name) = &shape.matchvar {
+            let idx = self.bytecode.add_const(name);
+            if idx > u16::MAX as u32 {
+                return self.compile_dyncall(cmd);
+            }
+            matchvar_idx = Some(idx as u16);
+        }
+        let mut indexvar_idx: Option<u16> = None;
+        if let Some(name) = &shape.indexvar {
+            let idx = self.bytecode.add_const(name);
+            if idx > u16::MAX as u32 {
+                return self.compile_dyncall(cmd);
+            }
+            indexvar_idx = Some(idx as u16);
+        }
+        let regexp_vars =
+            shape.mode == SwitchMode::Regexp && (matchvar_idx.is_some() || indexvar_idx.is_some());
+        let vars_kind = u8::from(shape.nocase)
+            | (u8::from(matchvar_idx.is_some()) << 1)
+            | (u8::from(indexvar_idx.is_some()) << 2);
         let line = self.abs_line(cmd);
         let cmd_site_idx = self.bytecode.sites.len() - 1;
         let value_word = cmd.words[shape.value_idx].clone();
@@ -2419,8 +2526,19 @@ impl<'a> Compiler<'a> {
                 self.bytecode.emit(OpCode::Dup, line);
                 let idx = self.bytecode.add_const(pat) as u16;
                 self.bytecode.emit(OpCode::PushConst(idx), line);
-                let match_op = switch_match_op(shape.mode, shape.nocase);
-                self.bytecode.emit(match_op, line);
+                if regexp_vars {
+                    self.bytecode.emit(
+                        OpCode::ExprMatchVars {
+                            kind: vars_kind,
+                            matchvar: matchvar_idx.unwrap_or(0),
+                            indexvar: indexvar_idx.unwrap_or(0),
+                        },
+                        line,
+                    );
+                } else {
+                    let match_op = switch_match_op(shape.mode, shape.nocase);
+                    self.bytecode.emit(match_op, line);
+                }
                 test_jumps.push(self.bytecode.emit(OpCode::JumpTrueRaw(0), line));
             }
             let no_match_jump = self.bytecode.emit(OpCode::JumpRaw(0), line);
@@ -2458,6 +2576,16 @@ impl<'a> Compiler<'a> {
             self.bytecode.patch_jump(no_match_jump, next_pc);
         }
         if let Some(bidx) = shape.default_body {
+            if regexp_vars {
+                if let Some(iv) = indexvar_idx {
+                    self.bytecode.emit(OpCode::PushEmpty, line);
+                    self.bytecode.emit(OpCode::StoreVarPop(iv), line);
+                }
+                if let Some(mv) = matchvar_idx {
+                    self.bytecode.emit(OpCode::PushEmpty, line);
+                    self.bytecode.emit(OpCode::StoreVarPop(mv), line);
+                }
+            }
             let arm_off = self.bytecode.sites[cmd_site_idx]
                 .word_srcs
                 .get(bidx)

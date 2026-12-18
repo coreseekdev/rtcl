@@ -33,7 +33,7 @@ use std::sync::{Mutex, OnceLock};
 fn_block! {
     /// TIP #280 variant of proc-body compilation accepting invisible
     /// continuation-line offsets `cl_locs`.
-    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool, kind: rtcl_ir::UnitKind,) -> Option<Rc<ByteCode>> {
+    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool, kind: rtcl_ir::UnitKind, ext_emitters: &[rtcl_parser::CommandEmitter],) -> Option<Rc<ByteCode>> {
         let unit = rtcl_parser::ScriptUnit::parse_with_options(
             body,
             rtcl_parser::ParseOptions { raw_strings },
@@ -55,6 +55,7 @@ fn_block! {
             cl_locs,
             depth,
             raw_strings,
+            ext_emitters,
         );
         if std::env::var_os("JIT_FT").is_some() {
             eprintln!(
@@ -112,6 +113,7 @@ fn_block! {
             depth,
             interp.raw_strings,
             stale.kind,
+            interp.command_emitters(),
         )?;
         crate::interp::dbgtrace::event("recompile_body", "");
         match interp.cc.stale_recompiles.iter_mut().find(|(s, _)| Rc::ptr_eq(s, stale)) {
@@ -3412,11 +3414,14 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
             }
             let base = st.stack.len() - argc;
             st.collect_args_into_scratch(base);
-            let result = if argc > 0 {
-                interp.call_ext_dispatch(*ext_id, &st.scratch[1..])?
-            } else {
-                interp.call_ext_dispatch(*ext_id, &[])?
-            };
+            interp.charge_step()?;
+            let result = bracket_command(interp, false, |interp| {
+                if argc > 0 {
+                    interp.call_ext_dispatch(*ext_id, &st.scratch[1..])
+                } else {
+                    interp.call_ext_dispatch(*ext_id, &[])
+                }
+            })?;
             st.scratch.clear();
             st.stack.push(result);
         }

@@ -6,6 +6,7 @@
 
 use crate::error::{Error, ErrorCode, Result};
 use crate::interp::ext_registry::ExtRegistryEntry;
+use rtcl_parser::CommandEmitter;
 use crate::interp::extensions::ExtensionHooks;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
@@ -113,6 +114,9 @@ pub struct RuntimeModuleState {
     command_modules: FxHashedMap<String, CommandModuleEntry>,
     /// 通用扩展命令表（S0：ext_id -> (owner module, 字节码/服务表项)）。
     ext_registry: FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>,
+    /// 编译期扩展命令 emitter 表（name -> ext_id）+ 各名字 owner 模块。
+    command_emitters: Vec<CommandEmitter>,
+    emitter_owners: FxHashedMap<String, Option<String>>,
 }
 
 impl RuntimeModuleState {
@@ -122,6 +126,8 @@ impl RuntimeModuleState {
             loaded: FxHashedMap::default(),
             services: self.services.clone(),
             ext_registry: self.ext_registry.clone(),
+            command_emitters: self.command_emitters.clone(),
+            emitter_owners: self.emitter_owners.clone(),
             loading: None,
             unloading: None,
             base_hooks: self.base_hooks.clone(),
@@ -284,6 +290,18 @@ impl RuntimeModuleState {
         for id in owned_ext {
             self.ext_registry.remove(&id);
         }
+        let owned_emitters: Vec<String> = self
+            .emitter_owners
+            .iter()
+            .filter(|(_, owner)| owner.as_deref() == Some(name))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for n in owned_emitters {
+            if let Some(pos) = self.command_emitters.iter().position(|e| e.name == n) {
+                self.command_emitters.remove(pos);
+            }
+            self.emitter_owners.remove(&n);
+        }
         self.module_hooks.remove(name);
         self.hook_order.retain(|n| n != name);
         if self.loading.as_deref() == Some(name) {
@@ -359,6 +377,34 @@ impl RuntimeModuleState {
     /// 查询扩展命令表项（克隆 Rc；不存在 = None）。
     pub fn ext_entry(&self, ext_id: u16) -> Option<ExtRegistryEntry> {
         self.ext_registry.get(&ext_id).map(|(_, e)| e.clone())
+    }
+
+    /// 登记/替换编译期命令 emitter（owner = 当前 loading 模块）。
+    pub fn register_command_emitter(&mut self, name: &str, ext_id: u16) {
+        if let Some(e) = self.command_emitters.iter_mut().find(|e| e.name == name) {
+            e.ext_id = ext_id;
+        } else {
+            self.command_emitters.push(CommandEmitter {
+                name: name.to_string(),
+                ext_id,
+            });
+        }
+        self.emitter_owners.insert(name.to_string(), self.loading.clone());
+    }
+
+    /// 移除编译期命令 emitter。
+    pub fn unregister_command_emitter(&mut self, name: &str) -> bool {
+        let Some(pos) = self.command_emitters.iter().position(|e| e.name == name) else {
+            return false;
+        };
+        self.command_emitters.remove(pos);
+        self.emitter_owners.remove(name);
+        true
+    }
+
+    /// 当前编译期命令 emitter 表（只读切片）。
+    pub fn command_emitters(&self) -> &[CommandEmitter] {
+        &self.command_emitters
     }
 
     pub fn service_descriptors(&self) -> Vec<ServiceDescriptor> {
@@ -705,6 +751,26 @@ impl Interp {
 
     pub fn unregister_dynamic_service(&mut self, name: &str) -> bool {
         self.runtime_modules.unregister_service(name)
+    }
+
+    /// 登记/替换编译期扩展命令 emitter（name -> ExtCall ext_id）。
+    pub fn register_command_emitter(&mut self, name: &str, ext_id: u16) {
+        self.runtime_modules.register_command_emitter(name, ext_id);
+        self.invalidate(crate::interp::InvalidationReason::Sweep);
+    }
+
+    /// 移除编译期扩展命令 emitter。
+    pub fn unregister_command_emitter(&mut self, name: &str) -> bool {
+        let removed = self.runtime_modules.unregister_command_emitter(name);
+        if removed {
+            self.invalidate(crate::interp::InvalidationReason::Sweep);
+        }
+        removed
+    }
+
+    /// 当前编译期扩展命令 emitter 表。
+    pub fn command_emitters(&self) -> &[CommandEmitter] {
+        self.runtime_modules.command_emitters()
     }
 
     pub fn dynamic_service_descriptors(&self) -> Vec<ServiceDescriptor> {

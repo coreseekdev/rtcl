@@ -141,6 +141,7 @@ fn compile_body_cl(
         },
         interp.raw_strings,
         kind,
+        interp.command_emitters(),
     )
 }
 

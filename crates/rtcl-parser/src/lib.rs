@@ -33,6 +33,7 @@ pub mod validate;
 // Re-exports
 pub use bytecode::ByteCode;
 pub use compiler::split_varlist_simple;
+pub use compiler::CommandEmitter;
 pub use compiler::CompileDepth;
 pub use compiler::Compiler;
 pub use opcode::CmdId;

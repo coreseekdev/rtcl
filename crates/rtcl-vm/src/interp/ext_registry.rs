@@ -118,6 +118,32 @@ mod tests {
     }
 
     #[test]
+    fn command_emitter_compiles_to_extcall() {
+        let mut interp = Interp::new();
+        interp.register_ext_dispatch(
+            11,
+            ExtRegistryEntry::Service(Rc::new(|_i, args| {
+                let joined = args
+                    .iter()
+                    .map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|");
+                Ok(Value::from_str(&joined))
+            })),
+        );
+        interp.register_command_emitter("myextcmd", 11);
+        let out = interp.eval("myextcmd a b").expect("ExtCall command");
+        assert_eq!(out.as_str(), "a|b");
+        // proc body compile path carries the same emitter table.
+        let out = interp
+            .eval("proc pe {x} {myextcmd $x z}\npe q")
+            .expect("ExtCall in proc body");
+        assert_eq!(out.as_str(), "q|z");
+        assert!(interp.unregister_command_emitter("myextcmd"));
+        assert!(interp.eval("myextcmd a").is_err());
+    }
+
+    #[test]
     fn ext_entry_removed_with_owning_module() {
         let mut interp = Interp::new();
         interp.register_runtime_module(RuntimeModuleDef {

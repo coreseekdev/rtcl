@@ -127,6 +127,7 @@ impl Interp {
                         cl_locs,
                         depth,
                         interp.raw_strings,
+                        interp.command_emitters(),
                     )
                 };
             }

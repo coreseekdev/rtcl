@@ -132,11 +132,11 @@ fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> 
     };
     let code = if has_foreach {
         Compiler::compile_unit_skipping_cl_depth_raw(
-            source, &commands, &[], &folds, false, false, None, depth, false,
+            source, &commands, &[], &folds, false, false, None, depth, false, &[],
         )
     } else {
         Compiler::compile_unit_toplevel_skipping_cl_depth_raw(
-            source, &commands, &[], &folds, false, false, None, depth, false,
+            source, &commands, &[], &folds, false, false, None, depth, false, &[],
         )
     };
     rtcl_ir::encode_unit(&code)

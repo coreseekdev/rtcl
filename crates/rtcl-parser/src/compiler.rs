@@ -90,6 +90,14 @@ impl CompileDepth {
 
 /// Compile-unit entry configuration: each public `compile_unit*` wrapper
 /// fills its few non-default fields and leaves the rest at [`UnitCfg::base`].
+/// 编译期扩展命令发射条目：首词为该名字的命令编译为 `OpCode::ExtCall`。
+/// 由运行时模块在装载时登记（数据表；核心不含任何模块命令名）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandEmitter {
+    pub name: String,
+    pub ext_id: u16,
+}
+
 struct UnitCfg<'a> {
     locals_mode: bool,
     params: &'a [&'a str],
@@ -101,6 +109,7 @@ struct UnitCfg<'a> {
     cl_locs: Option<Rc<[u32]>>,
     depth: CompileDepth,
     raw_strings: bool,
+    ext_emitters: &'a [CommandEmitter],
 }
 
 impl<'a> UnitCfg<'a> {
@@ -116,6 +125,7 @@ impl<'a> UnitCfg<'a> {
             cl_locs: None,
             depth: CompileDepth::UNLIMITED,
             raw_strings: false,
+            ext_emitters: &[],
         }
     }
 }
@@ -142,6 +152,7 @@ unit_cfg_setters! {
     ];
     fn cl(cl_locs: Option<Rc<[u32]>>) -> [cl_locs: cl_locs];
     fn depth_raw(depth: CompileDepth, raw_strings: bool) -> [depth: depth, raw_strings: raw_strings];
+    fn ext(ext_emitters: &'a [CommandEmitter]) -> [ext_emitters: ext_emitters];
 }
 
 macro_rules! emit_slot_or_var {
@@ -242,6 +253,8 @@ pub struct Compiler {
     /// Set once the nesting limit was reported; further compilation in this
     /// unit stops (the emitted error call terminates the script at runtime).
     compile_limit_hit: bool,
+    /// 扩展命令 emitter 表（名字 -> ExtCall ext_id；由运行时模块登记）。
+    ext_emitters: Vec<CommandEmitter>,
 }
 
 /// Unit source's line-start prefix index: byte offset of each 0-based
@@ -498,21 +511,25 @@ compile_wrappers! {
     compile_unit_skipping_cl_depth_raw(
         source: Rc<str>, commands: &[Command], skip_folds: &[String],
         mathop_folds: &[String], trace_mode: bool, no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool
+        cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool,
+        ext_emitters: &[CommandEmitter]
     ) => UnitCfg::base()
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
         .cl(cl_locs)
-        .depth_raw(depth, raw_strings);
+        .depth_raw(depth, raw_strings)
+        .ext(ext_emitters);
     /// Explicit parser options for secondary parses (top-level variant).
     compile_unit_toplevel_skipping_cl_depth_raw(
         source: Rc<str>, commands: &[Command], skip_folds: &[String],
         mathop_folds: &[String], trace_mode: bool, no_fuse: bool,
-        cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool
+        cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool,
+        ext_emitters: &[CommandEmitter]
     ) => UnitCfg::base()
         .toplevel()
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
         .cl(cl_locs)
-        .depth_raw(depth, raw_strings);
+        .depth_raw(depth, raw_strings)
+        .ext(ext_emitters);
     /// [`Self::compile_unit`] for a procedure body.
     compile_unit_locals(
         source: Rc<str>, commands: &[Command], param_names: &[&str]
@@ -537,12 +554,13 @@ compile_wrappers! {
         source: Rc<str>, commands: &[Command], param_names: &[&str],
         skip_folds: &[String], mathop_folds: &[String], trace_mode: bool,
         no_fuse: bool, cl_locs: Option<Rc<[u32]>>, depth: CompileDepth,
-        raw_strings: bool
+        raw_strings: bool, ext_emitters: &[CommandEmitter]
     ) => UnitCfg::base()
         .locals(param_names)
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
         .cl(cl_locs)
-        .depth_raw(depth, raw_strings);
+        .depth_raw(depth, raw_strings)
+        .ext(ext_emitters);
 }
 
 impl Compiler {
@@ -558,6 +576,7 @@ impl Compiler {
             cl_locs,
             depth,
             raw_strings,
+            ext_emitters,
         } = cfg;
         let line_index = LineIndex::build(&source, cl_locs.as_deref());
         let mut c = Compiler {
@@ -581,6 +600,7 @@ impl Compiler {
             depth,
             nest_levels: depth.base_levels,
             compile_limit_hit: false,
+            ext_emitters: ext_emitters.to_vec(),
         };
         if locals_mode {
             // Track the slot-gate's param/table alignment here, where the
@@ -1013,6 +1033,15 @@ impl Compiler {
             // 与树走查逐字节同发（D-39① 精化项的缺口由此闭合）。
             if self.trace_mode && TIER1_FOLD_LEAVES.contains(&name.as_str()) {
                 self.compile_dyncall(cmd);
+                return;
+            }
+            let ext_id = self
+                .ext_emitters
+                .iter()
+                .find(|e| e.name == *name)
+                .map(|e| e.ext_id);
+            if let Some(ext_id) = ext_id {
+                self.compile_ext_call(cmd, ext_id);
                 return;
             }
             match name.as_str() {
@@ -2001,6 +2030,19 @@ impl Compiler {
         let line = self.abs_line(cmd);
         let cmd_id = CmdId::from_name(name).unwrap() as u16;
         self.compile_call_by_id(cmd, cmd_id, line);
+    }
+
+    fn compile_ext_call(&mut self, cmd: &Command, ext_id: u16) {
+        let line = self.abs_line(cmd);
+        if cmd.words.len() > u16::MAX as usize
+            || cmd.words.iter().any(|w| matches!(w, Word::Expand(_)))
+        {
+            self.compile_dyncall(cmd);
+            return;
+        }
+        let argc = cmd.words.len() as u16;
+        self.compile_arg_words(cmd, line);
+        self.bytecode.emit(OpCode::ExtCall { ext_id, argc }, line);
     }
 
     fn compile_call_by_id(&mut self, cmd: &Command, cmd_id: u16, line: u32) {

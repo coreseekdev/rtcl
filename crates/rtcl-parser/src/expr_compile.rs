@@ -53,7 +53,7 @@ pub fn try_compile_expr_with_options(
     let mut flags = [false; 4];
     for t in &tokens {
         match t {
-            Token::Int(_) | Token::Float(_) => flags[0] = true,
+            Token::Int(_, _) | Token::Float(_, _) => flags[0] = true,
             Token::StrEq | Token::StrNe => flags[1] = true,
             Token::Str(_) => flags[2] = true,
             Token::Var(_) | Token::Cmd(_, _) => flags[3] = true,
@@ -73,11 +73,15 @@ pub fn try_compile_expr_with_options(
     // all-constant string expressions stay on the runtime evaluator.
     let single_value = tokens.len() == 1
         && match &tokens[0] {
-            Token::InterpStr(_) | Token::Str(_) => true,
+            Token::InterpStr(_)
+            | Token::Str(_)
+            | Token::Int(_, _)
+            | Token::Float(_, _)
+            | Token::Var(_) => true,
             Token::Ident(name) => is_bool_word(name),
             _ => false,
         };
-    if (tokens.len() == 1 && !single_value) || (flags[0] && flags[1]) {
+    if tokens.len() == 1 && !single_value {
         return false;
     }
     let mut parser = ExprCodegen {
@@ -87,6 +91,7 @@ pub fn try_compile_expr_with_options(
         line,
         expr_base,
         nest: 0,
+        raw_numeric: flags[1],
     };
     if parser.parse_ternary().is_err() {
         return false;
@@ -108,8 +113,8 @@ enum StrPart {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
-    Int(i64),
-    Float(f64),
+    Int(i64, String),
+    Float(f64, String),
     Var(String),
     // Operators
     Plus,
@@ -165,8 +170,8 @@ impl Token {
     fn is_operator(&self) -> bool {
         !matches!(
             self,
-            Token::Int(_)
-                | Token::Float(_)
+            Token::Int(_, _)
+                | Token::Float(_, _)
                 | Token::Var(_)
                 | Token::Str(_)
                 | Token::InterpStr(_)
@@ -248,7 +253,7 @@ fn scan_number(chars: &[char], start: usize) -> Option<(Token, usize)> {
             let body = s.trim_start_matches('-');
             let val = i64::from_str_radix(&body[2..], radix).ok()?;
             let val = if chars[start] == '-' { -val } else { val };
-            return Some((Token::Int(val), i));
+            return Some((Token::Int(val, s), i));
         }
     }
     i = eat_while(chars, i, |c| c.is_ascii_digit());
@@ -262,13 +267,13 @@ fn scan_number(chars: &[char], start: usize) -> Option<(Token, usize)> {
             i = eat_while(chars, j, |c| c.is_ascii_digit());
         }
         let s: String = chars[start..i].iter().collect();
-        return Some((Token::Float(s.parse().ok()?), i));
+        return Some((Token::Float(s.parse().ok()?, s), i));
     }
     let s: String = chars[start..i].iter().collect();
     // Tcl 9 treats leading-zero integers as decimal (`017` = 17); the raw
     // spelling still matters only for string `eq/ne`, which keeps those
     // numeric-literal comparisons on the runtime evaluator.
-    Some((Token::Int(s.parse().ok()?), i))
+    Some((Token::Int(s.parse().ok()?, s), i))
 }
 
 fn scan_var(chars: &[char], mut i: usize, raw_strings: bool) -> Option<(Token, usize)> {
@@ -539,6 +544,9 @@ struct ExprCodegen<'a> {
     expr_base: Option<u32>,
     /// Levels of recursive descent open (see [`EXPR_NEST_LIMIT`]).
     nest: u32,
+    /// `eq/ne` present: push numeric literals by their raw spelling so
+    /// string comparison sees the original text (e.g. `01`, `0x10`).
+    raw_numeric: bool,
 }
 
 type CResult = Result<(), ()>;
@@ -786,15 +794,23 @@ impl<'a> ExprCodegen<'a> {
     /// Primary: integer, float, variable, `(expr)`
     fn parse_primary(&mut self) -> CResult {
         match self.advance() {
-            Some(Token::Int(n)) => {
-                let n = *n;
-                self.sink.emit(OpCode::PushInt(n), self.line);
-                Ok(())
+            Some(Token::Int(n, raw)) => {
+                let (n, raw) = (*n, raw.clone());
+                if self.raw_numeric {
+                    self.emit_literal_str(&raw)
+                } else {
+                    self.sink.emit(OpCode::PushInt(n), self.line);
+                    Ok(())
+                }
             }
-            Some(Token::Float(n)) => {
-                let n = *n;
-                self.sink.emit(OpCode::PushFloat(n), self.line);
-                Ok(())
+            Some(Token::Float(n, raw)) => {
+                let (n, raw) = (*n, raw.clone());
+                if self.raw_numeric {
+                    self.emit_literal_str(&raw)
+                } else {
+                    self.sink.emit(OpCode::PushFloat(n), self.line);
+                    Ok(())
+                }
             }
             Some(Token::Var(name)) => {
                 let name = name.clone();
@@ -964,7 +980,11 @@ mod tests {
         assert!(compile_expr("true").is_some());
         assert!(compile_expr("true + 1").is_some());
         assert!(compile_expr("tr").is_some());
-        assert!(compile_expr("01 eq 1").is_none());
+        assert!(compile_expr("01 eq 1").is_some());
+        assert!(compile_expr("$x eq 02").is_some());
+        assert!(compile_expr("01eq1").is_none());
+        assert!(compile_expr("1").is_some());
+        assert!(compile_expr("$x").is_some());
         assert!(compile_expr("017 + $x").is_some());
         assert!(compile_expr("08 + 2").is_some());
     }

@@ -1425,6 +1425,28 @@ impl Interp {
         Self::new_with_host_fs_opt(Some(fs))
     }
 
+    /// Create an interpreter with **multiple VFS instances mounted by
+    /// absolute prefix** (Linux mount semantics: `/`, `/llm`, `/tmp` can
+    /// coexist; longest prefix routes).  Root `"/"` is optional and is
+    /// synthesized as an empty directory when absent.
+    pub fn new_with_mounts(
+        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
+    ) -> crate::error::Result<Self> {
+        let table = crate::host::MountTable::new(mounts)
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+        Ok(Self::new_with_host_fs(Box::new(table)))
+    }
+
+    /// Multi-mount variant with a host network service injected before boot.
+    pub fn new_with_mounts_and_net(
+        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
+        net: Box<dyn crate::host::HostNet>,
+    ) -> crate::error::Result<Self> {
+        let mut interp = Self::new_with_mounts(mounts)?;
+        interp.set_host_net(net);
+        Ok(interp)
+    }
+
     /// Install (replace) the generic extension hook table.
     pub fn install_extension_hooks(&mut self, hooks: extensions::ExtensionHooks) {
         let module = self.runtime_modules.loading_module();
@@ -2575,6 +2597,17 @@ impl Interp {
     #[cfg(feature = "std")]
     pub fn set_host_fs(&mut self, fs: Box<dyn crate::host::HostFs>) {
         self.host.host_fs = Rc::from(fs);
+    }
+
+    /// Replace the whole mount table with a new set of `(prefix, VFS)` mounts.
+    pub fn set_mounts(
+        &mut self,
+        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
+    ) -> crate::error::Result<()> {
+        let table = crate::host::MountTable::new(mounts)
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+        self.host.host_fs = Rc::new(table);
+        Ok(())
     }
 
     /// Share an already-constructed VFS instance (e.g. host embeds one VFS

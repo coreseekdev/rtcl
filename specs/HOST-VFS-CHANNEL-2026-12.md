@@ -34,7 +34,9 @@
   `rtcl_new_handle_bare_with_mounts(mounts)`。**不保留旧单实例
   `new_with_host_fs`/`rtcl_new_handle_with_fs`/`set_host_fs`/`set_fs`
   兼容别名**（本版本无需兼容）；替换/运行期挂载统一走 `set_mounts` /
-  `mount` / `umount`。`Interp::new()` 默认挂载 `NativeFs::new()` 于 `/`。
+  `mount` / `umount`。`Interp::new()` 默认挂载 `NativeFs::new()` 于 `/`。native `Interp::new_with_mounts` /
+  `new_with_mounts_and_net` / `set_mounts` 已落地（host::MountTable）；wasm
+  `rtcl_new_handle_with_mounts` 待接入。
 - `HostServices`：`host_fs: Rc<dyn HostFs>`、`http: Rc<dyn HostHttp>`、
   `net: Rc<dyn HostNet>`、console/clock 已 Rc；`Interp::inherit_from`
   现在共享 VFS/HTTP/Net 实例（此前子解释器会重建 NativeFs、丢失宿主 VFS）。

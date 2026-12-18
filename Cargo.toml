@@ -150,7 +150,7 @@ opt-level = "z"
 [profile.wasm-perf.package.rtcl-world]
 opt-level = "z"
 [profile.wasm-perf.package.rtcl-oo]
-opt-level = "s"
+opt-level = "z"
 
 [profile.wasm-fast]
 inherits = "release"

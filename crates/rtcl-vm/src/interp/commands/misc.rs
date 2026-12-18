@@ -3725,10 +3725,13 @@ pub fn cmd_disassemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 // ── ::tcl::unsupported::assemble ────────────────────────────────────
 //
-// A stack-machine interpreter for tclsh's assembler.  The corpus
-// pins the exception-range pattern of assemble-52.1 (six nested
-// beginCatch/push/invokeStk/jump/label/endCatch sequences) plus the
-// assembler's own error strings, all probed against tclsh 8.6.17
+// tclsh assembler front-end producing a ByteCodeUnit.  P3 (BYTECODE-SPEC
+// §4 R4): instructions translate to the same opcodes/VM executor
+// (PushConst/Pop/Swap/Over/DynCall/Jump/CatchStart/CatchEnd/CheckStack),
+// encode→decode through the canonical v1 format, and run via exec_bytecode;
+// there is no private instruction executor loop.  The corpus pins the
+// exception-range pattern of assemble-52.1 (six nested beginCatch/push/
+// invokeStk/jump/label/endCatch sequences) plus assembler error strings
 // (judge/probes/unsupported_assemble.tcl).
 //
 // 诚实面（ARCH-TODO 2.2 E4 / KNOWN-STUBS K15，2026-12-06）：小栈机
@@ -4019,97 +4022,72 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
-    // Execute.
-    let mut stack: Vec<Value> = Vec::new();
-    // Catch frames: (handler pc, operand-stack depth at beginCatch).
-    let mut catches: Vec<(usize, usize)> = Vec::new();
-    let mut pc = 0usize;
-    while pc < code.len() {
-        // A `nop`/`jump` loop invokes no command: without this it outran
-        // an armed step budget.
-        interp.charge_step()?;
-        let cur = pc;
-        pc += 1;
-        match &code[cur] {
-            AsmIns::Push(v) => stack.push(v.clone()),
-            AsmIns::Pop => {
-                if stack.pop().is_none() {
-                    return Err(Error::runtime(
-                        "stack underflow".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-            }
-            AsmIns::Swap => {
-                let n = stack.len();
-                if n < 2 {
-                    return Err(Error::runtime(
-                        "stack underflow".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                stack.swap(n - 1, n - 2);
-            }
-            AsmIns::Nop | AsmIns::Label => {}
-            AsmIns::Over(depth) => {
-                // INST_OVER：操作数为立即数，压入栈顶下方 depth 处的
-                // 副本（0 = 复制栈顶；cmp_assemble a_over）。
-                let d = *depth;
-                if d < 0 || (d as usize) >= stack.len() {
-                    return Err(Error::runtime(
-                        "stack underflow".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                let v = stack[stack.len() - 1 - d as usize].clone();
-                stack.push(v);
-            }
-            AsmIns::Jump(target) => pc = *target,
-            AsmIns::BeginCatch(handler) => catches.push((*handler, stack.len())),
-            AsmIns::EndCatch => {
-                catches.pop();
-            }
-            AsmIns::Invoke(n) => {
-                if stack.len() < *n {
-                    return Err(Error::runtime(
-                        "stack underflow".to_string(),
-                        crate::error::ErrorCode::Generic,
-                    ));
-                }
-                let split = stack.len() - n;
-                let call: Vec<Value> = stack.drain(split..).collect();
-                match interp.dispatch_values(&call) {
-                    Ok(v) => stack.push(v),
-                    Err(e) => {
-                        if !interp.err_is_error(&e) {
-                            return Err(e);
-                        }
-                        // An exception unwinds to the innermost active
-                        // range: resume at its label with the stack back
-                        // at the depth where the range began.  The catch
-                        // consumes the error (nothing leaks into
-                        // errorInfo from inside the assembled program).
-                        match catches.pop() {
-                            Some((handler, depth)) => {
-                                stack.truncate(depth);
-                                pc = handler;
-                            }
-                            None => return Err(e),
-                        }
-                    }
-                }
-            }
-        }
+    // P3：同一 ByteCodeUnit/Executor 执行汇编产物（不再有独立 AsmIns 栈机）。
+    if code.is_empty() {
+        return Ok(Value::empty());
     }
-    match stack.len() {
-        0 => Ok(Value::empty()),
-        1 => Ok(stack.pop().unwrap()),
-        n => {
-            set_error_code(interp, ec::TCL_ASSEM_BADSTACK);
-            Err(Error::runtime(
-                format!("stack is unbalanced on exit from the code (depth={})", n),
-                crate::error::ErrorCode::Generic,
-            ))
+    let mut bc = rtcl_parser::ByteCode::new();
+    bc.kind = rtcl_ir::UnitKind::Assembled;
+    bc.source = std::rc::Rc::from(script.as_str());
+    let src_len = u32::try_from(script.len()).unwrap_or(u32::MAX);
+    bc.sites.push(rtcl_ir::CmdSite {
+        text: rtcl_ir::SrcSpan {
+            start: 0,
+            end: src_len,
+        },
+        line: 1,
+        line_rel: 1,
+        line_delta: 0,
+        word_srcs: std::rc::Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
+        count_cmd: false,
+    });
+    for ins in &code {
+        let op = match ins {
+            AsmIns::Push(v) => {
+                let c = bc.add_const(v.as_str());
+                if c <= u16::MAX as u32 {
+                    rtcl_parser::OpCode::PushConst(c as u16)
+                } else {
+                    rtcl_parser::OpCode::PushConstWide(c)
+                }
+            }
+            AsmIns::Pop => rtcl_parser::OpCode::Pop,
+            AsmIns::Swap => rtcl_parser::OpCode::Swap,
+            AsmIns::Nop | AsmIns::Label => rtcl_parser::OpCode::Nop,
+            AsmIns::Over(depth) => {
+                if *depth < 0 || *depth > u16::MAX as i64 {
+                    return Err(Error::runtime(
+                        "stack underflow".to_string(),
+                        crate::error::ErrorCode::Generic,
+                    ));
+                }
+                rtcl_parser::OpCode::Over {
+                    depth: *depth as u16,
+                }
+            }
+            AsmIns::Jump(t) => rtcl_parser::OpCode::Jump(*t as u32),
+            AsmIns::BeginCatch(t) => rtcl_parser::OpCode::CatchStart(*t as u32),
+            AsmIns::EndCatch => rtcl_parser::OpCode::CatchEnd,
+            AsmIns::Invoke(n) => rtcl_parser::OpCode::DynCall {
+                argc: *n as u32,
+            },
+        };
+        bc.emit(op, 1);
+    }
+    bc.emit(rtcl_parser::OpCode::CheckStack, 1);
+    let bytes = rtcl_ir::encode_unit(&bc)
+        .map_err(|e| Error::runtime(format!("bytecode encode failed: {e}"), crate::error::ErrorCode::Generic))?;
+    let unit = std::rc::Rc::new(
+        rtcl_ir::decode_unit(&bytes)
+            .map_err(|e| Error::runtime(format!("bytecode decode failed: {e}"), crate::error::ErrorCode::Generic))?,
+    );
+    match crate::interp::vm_exec::exec_bytecode(interp, &unit) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if interp.err_is_error(&e) && e.message_text().starts_with("stack is unbalanced") {
+                set_error_code(interp, ec::TCL_ASSEM_BADSTACK);
+            }
+            Err(e)
         }
     }
 }

@@ -6,7 +6,13 @@ hot_lane!(op;
             OpCode::PushInt(n) => { st.stack.push(Value::from_int(*n)); Ok(()) },
             OpCode::PushTrue => { st.stack.push(Value::from_bool(true)); Ok(()) },
             OpCode::PushFalse => { st.stack.push(Value::from_bool(false)); Ok(()) },
-            OpCode::Pop => { st.stack.pop(); Ok(()) },
+            OpCode::Pop => {
+                if st.stack.pop().is_some() {
+                    Ok(())
+                } else {
+                    Err(Error::runtime("stack underflow", crate::error::ErrorCode::Generic))
+                }
+            },
             OpCode::Dup => op_dup(st),
             // ── Variables ───────────────────────────────────────────
             OpCode::LoadVar(idx) => op_load_var(interp, code, st, *idx),

@@ -1792,6 +1792,15 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         }
         if let Err(e) = r {
             if interp.err_is_error(&e) {
+                if let Some((handler, depth)) = st.asm_catches.pop() {
+                    st.stack.truncate(depth);
+                    st.scratch.clear();
+                    st.pc = handler as usize;
+                    let _ = interp.error_state.take_info();
+                    interp.error_state.clear_pending_top();
+                    interp.error_state.clear_pending_chain();
+                    continue;
+                }
                 if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
                     emit_diag_record(
                         hook,
@@ -1943,6 +1952,9 @@ pub struct VmState {
     /// script).  Pushed by not-taken condition jumps and the region marks,
     /// popped by the plain `Jump` that ends every body.
     pub bodies: Vec<Region>,
+    /// Active assembled-unit catch ranges: `(handler_pc, stack_len_at_beginCatch)`.
+    /// Used only by `kind=assembled` units (`CatchStart`/`CatchEnd`).
+    asm_catches: Vec<(u32, usize)>,
     /// Parallel to [`Self::bodies`]: whether that region pushed a TIP #280
     /// body CmdFrame (file-script inline bodies only).  Pop/truncate must
     /// retire exactly the frames the matching push created.
@@ -2059,6 +2071,7 @@ impl VmPool {
         st.bodies.clear();
         st.region_frames.clear();
         st.scratch.clear();
+        st.asm_catches.clear();
         // consts/cmd_sites/consts_code deliberately stay: the next
         // execution of the SAME unit reuses them without touching the
         // const pool (the recursion hot path).
@@ -3271,6 +3284,12 @@ fn_block! {
             st.expand_base = st.expand_base_stack.pop().unwrap_or(0);
             base
         } else {
+            if argc > st.stack.len() {
+                return Err(Error::runtime(
+                    "stack underflow",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
             st.stack.len() - argc
         };
         st.collect_args_into_scratch(base);
@@ -3404,6 +3423,44 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
         OpCode::BitXor => bits(st, '^')?,
         OpCode::Shl => shift(st, true)?,
         OpCode::Shr => shift(st, false)?,
+        OpCode::Over { depth } => {
+            let d = *depth as usize;
+            if d >= st.stack.len() {
+                return Err(Error::runtime(
+                    "stack underflow",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            let v = st.stack[st.stack.len() - 1 - d].clone();
+            st.stack.push(v);
+        }
+        OpCode::Swap => {
+            let n = st.stack.len();
+            if n < 2 {
+                return Err(Error::runtime(
+                    "stack underflow",
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+            st.stack.swap(n - 1, n - 2);
+        }
+        OpCode::CheckStack => {
+            if st.stack.len() > 1 {
+                return Err(Error::runtime(
+                    format!(
+                        "stack is unbalanced on exit from the code (depth={})",
+                        st.stack.len()
+                    ),
+                    crate::error::ErrorCode::Generic,
+                ));
+            }
+        }
+        OpCode::CatchStart(handler) => {
+            st.asm_catches.push((*handler, st.stack.len()));
+        }
+        OpCode::CatchEnd => {
+            st.asm_catches.pop();
+        }
         OpCode::ExtCall { ext_id, argc } => {
             let argc = *argc as usize;
             if argc > st.stack.len() {

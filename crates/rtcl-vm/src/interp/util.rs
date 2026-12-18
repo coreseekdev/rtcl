@@ -39,7 +39,23 @@ plain_fns! {
     pub fn is_array_element_name(name: &str) -> bool { name.rsplit("::").next().is_some_and(|last| last.contains('(')) }
     /// Does `name` contain a `::` namespace separator?
     #[inline]
-    pub fn has_ns_sep(name: &str) -> bool { strip_paren(name).as_bytes().windows(2).any(|w| w == b"::") }
+    pub fn has_ns_sep(name: &str) -> bool {
+        // Fused single pass over the prefix before the first '(' (what
+        // `strip_paren(name)` keeps): no separate find_paren scan and no
+        // windows iterator overhead on the per-variable-access hot path.
+        let b = name.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'(' {
+                return false;
+            }
+            if b[i] == b':' && i + 1 < b.len() && b[i + 1] == b':' {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
     /// Leaf name after the last `::` separator.  Byte scan instead of
 /// `rsplit("::")`: the builtin ensemble count hook runs on every
 /// `dict`/`string`/`info` subcommand dispatch (short unqualified names).

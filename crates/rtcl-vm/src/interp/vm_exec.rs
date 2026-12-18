@@ -1834,6 +1834,7 @@ const WORD_FAILURE_OPS: &[&str] = &[
     "LAPPEND_V",
     "LAPPEND_VV",
     "EVAL_SCRIPT",
+    "SUBST_BRACKET",
     "EVAL_EXPR",
     "EVAL_EXPR_COND",
 ];
@@ -3679,6 +3680,44 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 e
             })?;
             st.stack.push(v);
+        }
+        OpCode::SubstBracket(target) => {
+            let script = st.pop_val();
+            let saved_offset = interp.line_offset;
+            let op_line = code.line_at(st.pc.saturating_sub(1)) as usize;
+            let base = if op_line > 0 {
+                st.entry_offset + op_line
+            } else {
+                interp.cur_cmd_line_abs.max(1)
+            };
+            interp.line_offset = base.saturating_sub(1);
+            let sub_cl = script.cl_locs();
+            interp.enter_nested()?;
+            let nested = interp.eval_bracket_with_cl(script.as_str(), sub_cl);
+            interp.leave_nested();
+            interp.line_offset = saved_offset;
+            match nested {
+                Ok(v) => st.stack.push(v),
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Return,
+                    value,
+                    ..
+                }) => st.stack.push(value.unwrap_or_else(Value::empty)),
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Break,
+                    ..
+                }) => {
+                    st.pc = *target as usize;
+                }
+                Err(Error::ControlFlow {
+                    kind: crate::error::ControlFlow::Continue,
+                    ..
+                }) => st.stack.push(Value::empty()),
+                Err(e) => {
+                    interp.error_state.set_err_from_subst(true);
+                    return Err(e);
+                }
+            }
         }
         OpCode::EvalExprCond => eval_expr_op(interp, st, true)?,
         OpCode::ExprFoldError(op, a, b) => op_expr_fold_error(interp, code, st, *op, *a, *b)?,

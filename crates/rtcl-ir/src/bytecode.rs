@@ -525,7 +525,8 @@ macro_rules! visit_targets {
             | OpCode::CmpVarImmJumpTrue(_, _, _, t)
             | OpCode::CmpVarImmJumpFalse(_, _, _, t)
             | OpCode::ForNextIncrLocal(_, _, _, t)
-            | OpCode::ForNextIncrVar(_, _, _, t) => $f(t),
+            | OpCode::ForNextIncrVar(_, _, _, t)
+            | OpCode::SubstBracket(t) => $f(t),
             OpCode::LoopEnter { cont, brk } => {
                 $f(cont);
                 $f(brk);
@@ -841,7 +842,7 @@ impl ByteCode {
             | OpCode::JumpFalse(off)
             | OpCode::JumpTrueRaw(off)
             | OpCode::JumpFalseRaw(off) => *off = target,
-            OpCode::CatchStart(off) => *off = target,
+            OpCode::CatchStart(off) | OpCode::SubstBracket(off) => *off = target,
             _ => panic!("patch_jump on non-jump instruction at {}", idx),
         }
     }

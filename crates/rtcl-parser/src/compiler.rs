@@ -534,25 +534,7 @@ fn parse_subst_template(
             .ok()?;
             let close_b = after_b - 1;
             let script = &template[open_b + 1..close_b];
-            let parsed = crate::parse(script).ok()?;
-            if parsed.len() != 1 {
-                return None;
-            }
-            let Some(Word::Literal(head)) = parsed[0].words.first() else {
-                return None;
-            };
-            if matches!(
-                head.as_str(),
-                "return" | "break" | "continue" | "yield" | "yieldto" | "tailcall"
-            ) || script
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|w| {
-                    matches!(
-                        w,
-                        "return" | "break" | "continue" | "yield" | "yieldto" | "tailcall"
-                    )
-                })
-            {
+            if crate::parse(script).is_err() {
                 return None;
             }
             if !lit.is_empty() {
@@ -2549,6 +2531,51 @@ impl<'a> Compiler<'a> {
             self.bytecode.emit(OpCode::PushEmpty, line);
             return;
         }
+        if has_cmd {
+            let base = expr_base.expect("cmd part checked above");
+            self.bytecode.emit(OpCode::PushEmpty, line);
+            let mut break_jumps = Vec::new();
+            for part in &parts {
+                match part {
+                    SubstPart::Lit(s) => {
+                        if s.is_empty() {
+                            continue;
+                        }
+                        self.bytecode.emit_push_const(s, line);
+                    }
+                    SubstPart::Var(name) => self.emit_var_read(name, line),
+                    SubstPart::Cmd { script, cs, ce } => {
+                        let cs_abs = base + *cs;
+                        let ce_abs = base + *ce;
+                        let sub_line = self.line_index.line_of(cs_abs as usize) + 1;
+                        let sub_cl = rtcl_ir::bytecode::slice_cl(
+                            self.cl_locs.as_deref(),
+                            cs_abs,
+                            ce_abs,
+                        );
+                        if sub_cl.is_empty() {
+                            self.bytecode.emit_push_const(script, sub_line);
+                        } else {
+                            self.bytecode.emit_push_const_with_cl(
+                                script,
+                                sub_line,
+                                Rc::from(sub_cl),
+                            );
+                        }
+                        let idx = self
+                            .bytecode
+                            .emit(OpCode::SubstBracket(0), sub_line);
+                        break_jumps.push(idx);
+                    }
+                }
+                self.bytecode.emit(OpCode::Concat(2), line);
+            }
+            let end = self.bytecode.current_offset();
+            for j in break_jumps {
+                self.bytecode.patch_jump(j, end);
+            }
+            return;
+        }
         for part in &parts {
             match part {
                 SubstPart::Lit(s) => {
@@ -2559,10 +2586,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 SubstPart::Var(name) => self.emit_var_read(name, line),
-                SubstPart::Cmd { script, cs, ce } => {
-                    let base = expr_base.expect("cmd part checked above");
-                    self.emit_eval_script_at(script, base + *cs, base + *ce);
-                }
+                SubstPart::Cmd { .. } => unreachable!(),
             }
         }
         if parts.len() > 1 {
@@ -3397,9 +3421,9 @@ mod tests {
         // Single simple bracket command compiles; control flow / dynamic
         // template stay on runtime dispatch.
         let code = bc("subst {[set x]}");
-        assert!(ops_match(&code, "EvalScript"));
+        assert!(ops_match(&code, "SubstBracket"));
         let code = bc("subst {[return x]}");
-        assert!(ops_match(&code, "DynCall"));
+        assert!(ops_match(&code, "SubstBracket"));
         let code = bc("subst $t");
         assert!(ops_match(&code, "DynCall"));
     }

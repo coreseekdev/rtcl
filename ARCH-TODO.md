@@ -80,6 +80,7 @@
 | 默认 wasm 丢 OO（已修） | `f04fa3bf` 去 OO 后 `rtcl-wasm` 无 `rtcl-oo` 依赖、`test-core.js` 仅核心面无 OO，但 `judge/crash-wasm.mjs` 仍按默认可 OO 断言 → 4 例 `invalid command name "oo::class"` 失败（该提交未跑 crash-wasm） | **[x] 已修（本轮）**：`rtcl-wasm` 加 feature `oo`（`std-track` 默认含，`core`/`wasi` 不含）→ `rtcl_oo::register_and_load`；`crash-wasm` 52/52。同管线体积（release+wasm-opt -Oz）：默认 raw 4,473,060→opt 3,514,891→gzip 1,401,215（无 OO 时 3,982,912→3,103,691→1,239,641；含 OO 净增量 raw +490 KB / opt +411 KB）；独立侧模块 `rtcl_oo` 构建与装载仍待做 |
 | 扩展钩子接口（36 字段 / 51 调用点） | `interp/extensions.rs` 全部走 `Option<fn>` + 薄分发 helper，空载每点一条判空；不在热点 | 记录：当前设计无需“寄存器/栈帧数值约定”改造；O 的耦合是 crate 源码级边界（见 `specs/LLM-VFS` 外放讨论），热替换按共享内存方案另案 |
 | 剖析方法提醒 | `perf report` 合并图会把内联帧归到错误调用者（曾把 fib 热路径误显示为 `dispatch_dynamic`）；按 `perf script` 原始栈确认 | 记录 |
+| 本轮验证（诊断/RTBS/RTDR/ExtCall/外置源 AOT，2026-12-18） | bytecode 诊断事件 + 记录/流序列化 + OO S0 `ExtCall`/CommandEmitter + AOT 外置 source | 门禁：judge 97/0、sweep 0、crash-gate 134/134、rtcl-vm lib 957+、rtcl-ir 12、diag_hook 2、tcl-stdlib 21/21、boundaries ok、allium 0 诊断；native 启动 `instructions:u` 37,766,436（前 43.62M，−13.4%）；AOT 载荷 24,289 B（外置源后）；wasm perf 轨 raw 4,512,074 / opt 3,546,905 / gzip 1,417,520 B（`crates/rtcl-wasm/build.sh`；诊断/ExtCall 代码增量约 +8 KB opt，后续 S2 清 `ExtensionHooks` 回收） |
 
 ### 收官轮一行账（2026-12-13/15；详证见对应提交注与 specs/）
 

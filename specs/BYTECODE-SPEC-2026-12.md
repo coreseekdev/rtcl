@@ -81,7 +81,7 @@ D2 宽操作数落地后事实上不可达。
 | Constants | 字符串常量池（去重，索引引用） | 可序列化；顺序不参与语义（仅索引） |
 | Locals | 局部槽名表（索引=槽号） | 槽号顺序即声明序；`params_aligned` 与表一致 |
 | ForeachInfos | foreach/lmap 循环形态元数据 | 仅被 `Foreach*` 类指令引用 |
-| Debug（强制最小集） | `line_map`、Sites、Locals、Source | 与执行段同生共存；调试/诊断/错误帧都只读这份数据 |
+| Debug（强制段，见 §3.4） | Source 摘要/文本、Sites（含 word_spans/line_delta/count_cmd）、LineMap、Locals 名表、`cl_locs`、`const_cls` | 与执行段同生共存，逐字段校验（§3.4.1）；调试/诊断/错误帧/info frame/TIP280 都只读这份数据 |
 
 ### 3.3 指令与编码
 
@@ -104,16 +104,111 @@ D2 宽操作数落地后事实上不可达。
   必须与未融合形一致；诊断模式 MUST 可获取未融合形或等价的 site/line 映射
   （融合指令继承组成指令的 site/line 范围，至少首指令的 site 可达）。
 
-### 3.4 源关联（诊断信息的最小集）
+### 3.4 调试信息格式（Debug Info Format，规范性）
 
-每个单元 MUST 满足：
+调试信息不是可选附属物：errorInfo/TIP280/info frame 语义已经依赖它，因此
+**静态调试段是每个单元编码的强制段**；诊断/调试模式只读同一段数据。
 
-1. 每条指令有 1-based 源行；命令边界指令有合法 site 索引。
-2. site 的 `text`/`word_srcs` 是 Source 内合法 span，`line`/`line_rel` 可
-   还原错误帧/TIP280/`info frame` 行号；`count_cmd` 参与命令计数。
-3. 源文本缺失的单元（纯 AOT 装载）MUST 通过外置 source（`source_id` +
-   摘要）还原同样的 span 文本与行号，不得让错误帧/`info frame` 退化。
-4. 反汇编、断点、单步、trace、变量槽名查询都只读 §3.2 的 Debug 段。
+#### 3.4.1 静态调试段（随单元编码）
+
+| 记录 | 字段（逻辑布局） | 语义与 MUST 约束 |
+|---|---|---|
+| Source | `source_len: u32`，`source_fnv64: u64`，`bytes[source_len]`（或 `source_id` + 摘要引用） | UTF-8 源文本；所有 span 是半开字节区间 `[start, end)`、0-based、落在 `[0, source_len]`；FNV-1a 64 摘要必须匹配（AOT/外部 source 用 `source_id` 解析到同一文本） |
+| Site × N | `text_start: u32`，`text_end: u32`，`line: u32`，`line_rel: u32`，`line_delta: u32`，`word_count: u32`，`word_spans[word_count]: (start:u32,end:u32)`，`flags: u8`（bit0=`count_cmd`） | 站点 i 的文本跨度指向 Source；`line` = 单元绝对 1-based 行；`line_rel` = 当前编译文本相对行（inline body 基址 1）；`line_delta` = 该命令分派期间安装的 `line_offset` 基（顶层 0，内联体为其基行）；`word_spans` 为按词序、互不重叠、位于 Source 内（通常位于 `text` 内）的原始词跨度（braced 词含定界符）；`count_cmd` 参与 `info cmdcount`/命令数 limit |
+| LineMap | `u32[instruction_count]` | 第 i 项 = 指令 i 的 1-based 源行；长度 MUST 等于指令数；融合指令继承组成指令的行（至少首组成指令的行/站点可达） |
+| Locals | `local_count: u32`，逐项 `name_len: u16 + name_utf8` | 下标即槽号；顺序=声明序（参数在前）；`params_aligned` 与表前缀一致；调试器显示槽名只读此表 |
+| `cl_locs`（TIP280） | `count: u32` + `u32[count]` | `source` 内不可见续行（反斜杠换行折叠）的字节偏移，升序、每个小于 `source_len`；行号算法见 §3.4.2 |
+| `const_cls`（TIP280） | 逐项 `const_idx: u32`，`count: u32`，`u32[count]` | 仅对自带续行映射的常量池字面量稀疏登记；`const_idx < constant_count`，偏移升序且在其字面量文本范围内 |
+| ForeachInfo × M | 逻辑字段：groups（循环变量的槽/名目标表）、`lmap: bool`、`framed: bool` | 被 `Foreach*` 指令按索引引用；具体二进制布局随 §3.3 指令编码由 `opspec` 固定并在 P1 校验码表 |
+
+**调试段校验（装载/编译时否定即拒绝，不允许执行期猜测）**：
+
+- `line_map.len == instruction_count`；每个 `BeginCmd(site)` 及所有带
+  站点语义的指令，其 site 索引必须小于 `site_count`。
+- 每个 Site：`text_end >= text_start` 且不超过 `source_len`；`line >= 1`；
+  `line_rel >= 0`（正常命令从 1 起，合成站点可为 0）；`line_delta >= 0`；
+  `word_spans` 的每对 `start <= end <= source_len` 且按 `start` 单调。
+- 每条指令都有 `line_map[i] >= 1` 且不超过该 source 总行数（物理换行 +
+  `cl_locs` 增量）。
+- `source_fnv64` 必须等于 Source 字节串的 FNV-1a 64；外部 source 需
+  `source_id` 可解析且摘要相同。
+- 单元编码**不得**剥离上述静态调试段（`errorInfo`、TIP280、`info frame`
+  是语义面）；只有可由 `opspec::OPS` 重建的助记符/反汇编文本不落盘。
+
+#### 3.4.2 源定位算法（规范性）
+
+- **站点安装**（对应 `BeginCmd`）：分派命令时安装
+  `cur_source = unit.source`；`cur_cmd_text = text 跨度`；
+  `cur_cmd_line = line_rel`；`line_offset = entry_offset + line_delta`；
+  `cur_cmd_line_abs = entry_offset + line`；`cur_cmd_base_pos = text.start`；
+  `cur_cmd_base_line = entry_offset + line`；`cur_cmd_word_srcs = word_spans`。
+- **行号计算**：`lines_in(a, b) = count('\n' in source[a..b]) + (cl_locs 落在 (a, b] 的条数)`；
+  `line_of(pos) = base_line + lines_in(unit_start, pos)`；顶级 unit 的
+  `line = 1 + lines_in(0, text.start)`；内联体的
+  `line = 1 + lines_in(body_start, text.start)`；`line_rel` 由当前编译文本
+  起点计算；`line_delta` 记录该文本起点对应的 `line_offset` 值。
+- **错误/帧**：帧行号 = `base_line + rel_line - 1`；`CmdFrame` 快照
+  `(file, base_line, line, line_rel, line_delta, text span, word spans)` 全部由
+  Site/Source 派生；`info frame` 字典键（`type line file cmd proc lambda
+  method level`）是该记录的 Tcl 视图；`info level 0` 的词序列来自
+  `word_spans` 对 Source 的切片渲染。
+- **TIP280 参数溯源**：字面量参数的行由 `word_spans[word_idx]` 的起点经
+  `line_of`（含 `cl_locs` / 该常量的 `const_cls`）计算；`line_la`
+  登记与传播只消费该映射。
+
+#### 3.4.3 运行时诊断/观察记录（DiagnosticRecord v1）
+
+诊断模式对外暴露的记录为统一结构（字段名即 API/序列化键；Tcl 侧可用
+dict 呈现，键同名）：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `version` | u16 | 记录格式版本（=1） |
+| `kind` | enum | `step` / `breakpoint` / `trace_enter` / `trace_enterstep` / `trace_leave` / `trace_leavestep` / `disassemble` / `error` |
+| `unit_id` | u64 | 单元 identity（现有 `serial`）+ `unit_kind`（script/proc_body/lambda_body/expr/assembled） |
+| `pc` | u32 | 指令下标（`disassemble` 记录为被列下标） |
+| `opcode` | u16 + ascii 助记符 | 来自 `opspec::OPS`；解码操作数按该行操作数模式一并给出 |
+| `site` | u32? | 当前命令站点索引；无站点语义的指令为缺省 |
+| `line` / `line_rel` / `line_delta` | u32 | 当前指令行（LineMap）与所属 site 的 `line_rel` / `line_delta` |
+| `cmd_span` / `word_spans` | 可选 | 当前 site 的 `text` 与词跨度（或由 `site` 查表） |
+| `stack_depth` / `frame_depth` | u32 | 操作数栈深度 / 调用帧深度（只读寄存器视图） |
+| `frames` | 列表 | 当前调用帧摘要：`id, kind(source/eval/proc), file?, base_line, line, proc_name?, lambda_term?, level`（与 `info frame` 同源） |
+| `locals` | 列表 | `(slot, name, state: set/unset, value_text?)`；`name` 来自 Locals 表；值为可选呈现，不改变执行语义 |
+| `source_ref` / `source_excerpt` | 可选 | 单元 Source 引用/摘要，或当前行文本片段（供显示） |
+
+**模式定义（全部复用同一 Executor/单元）**：
+
+- **step**：正常逐 pc 执行，每条指令执行前（或后）发出
+  `DiagnosticRecord{kind=step}`；必须给出 `pc`、`line`、`site`（若有）与
+  栈/帧深度。
+- **breakpoint**：断点地址为 `(source_id, line[, word_index])`，装载/设置时按
+  `line_map` / `site.line` 解析为 `{(unit_id, pc)}` 集合；命中在指令执行前
+  报告并暂停；`source_id` 解析不到或行不存在 MUST 显式报错。
+- **trace**：`enter` / `enterstep` / `leave` / `leavestep` 记录与上述字段
+  同源（命令级事件带 site/line/cmd_span；步级事件带 pc/line/site）；Tcl 侧
+  `trace add execution` 的观察文本/行号从同一条记录派生，不得另算。
+- **disassemble**：输出单元头（kind、各计数、source 摘要）+ 每条指令的
+  `(pc, opcode 助记符, 解码操作数, line, site?, cmd_span?)`；与编码器往返
+  等价（decode→disassemble→encode 可重现）；`assemble` 消费同一格式（§4 R4）。
+- **error**：错误事件携带出错 pc 的 `line`、site 与帧列表（`errorInfo` 帧
+  的生成只读这些字段）。
+
+记录中任何 `pc` 必须小于 `instruction_count`、`site` 必须小于
+`site_count`、`line` 必须与 `line_map[pc]`（带 site 时与
+`site.line` 派生值）一致；诊断模式 MUST 不改变正常执行的观测结果
+（关闭融合/缓存除外）。
+
+#### 3.4.4 调试信息在单元编码中的位置与完整性
+
+- 调试段作为单元编码的段表项（段 tag `DBG1` + `u32 length`）包含：
+  Source 摘要、Site 表、LineMap、Locals 名表、`cl_locs`、`const_cls`；
+  顺序与计数以 Header 为准（`site_count/instruction_count/local_count` 与段内容
+  必须一致，否则拒绝装载）。
+- Header flags 必须包含 `debug_present`；所有语义必需映射（Site、LineMap、
+  Locals、Source 摘要）不得因 AOT/wasm 体积裁剪而删除（可外置 Source 文本，
+  但摘要/ID 必在）。
+- 诊断记录（§3.4.3）是运行时派生数据，不落盘；调试器快照若序列化，使用同一
+  记录版本与字段名。
 
 ### 3.5 诊断/调试模式（替代 `--no-bytecode`）
 
@@ -148,7 +243,7 @@ D2 宽操作数落地后事实上不可达。
 | 阶段 | 内容 | 门禁 |
 |---|---|---|
 | P0（本轮） | 规范文档 + `specs/bytecode.allium` + ARCH-TODO 记账 | `allium check specs/interp.allium specs/bytecode.allium` |
-| P1 | 单元格式 v1 编码/解码 + 校验（`rtcl-ir` encoder/decoder，`disassemble` 走同一路径）+ census 四表测试；`ByteCode` 内部字段不改语义 | encode/decode 往返对拍所有单元 golden；vm-lib/judge/sweep |
+| P1 | 单元格式 v1 编码/解码（含 §3.4 调试段：Sites/LineMap/Locals/cl_locs/const_cls/Source 摘要）+ 装载校验（§3.4.1 全部 MUST；`rtcl-ir` encoder/decoder，`disassemble` 走同一路径）+ census 四表测试；`ByteCode` 内部字段不改语义 | encode/decode 往返对拍所有单元 golden；vm-lib/judge/sweep |
 | P2 | 诊断模式：删 `--no-bytecode`/`RTCL_NO_BYTECODE`，加 `--diag`/`Interp` API；`no_fuse` 归入诊断模式；sweep 改为诊断未融合形对照 | sweep 0 分歧；judge；crash-gate/crash-wasm |
 | P3 | `assemble` 改产 ByteCodeUnit（删 AsmIns 执行器）；`disassemble` 同源 | assemble.test/unsupported 套件、judge |
 | P4 | expr 编译补全；`cmd_expr`/条件走单元；`types/expr` 退出直接执行 | judge/sweep、expr 套件、fib/apply/args bench 不回退 |

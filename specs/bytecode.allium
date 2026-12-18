@@ -1,53 +1,75 @@
 -- allium: 3
 -- bytecode.allium
--- Behaviour/format spec: the unified Tcl -> ByteCode -> Executor contract.
+-- Behaviour/format spec: the unified Tcl -> ByteCode -> Executor contract
+-- and the bytecode debug/source-info format.
 -- Companion document: specs/BYTECODE-SPEC-2026-12.md (normative wording,
--- unit layout, opcode taxonomy and migration phases).
+-- unit layout, opcode taxonomy, debug section encoding and migration).
 --
--- Scope: every observable execution of a Tcl statement/expression/body
--- is carried out by executing a ByteCodeUnit on the VM; source correlation
--- and diagnostic observation are properties of that same unit.
--- Non-normative: concrete memory representation, Rust types, opcode
--- numeric assignment (tracked in rtcl-ir opspec.rs).
+-- Scope: every observable execution of a Tcl statement/expression/body is
+-- carried out by executing a ByteCodeUnit on the VM; source correlation,
+-- disassembly and diagnostic observation are properties of that same unit.
 
 use "./interp.allium" as interp
 
--- ── Domain entities ────────────────────────────────────────────────
+-- ── Domain value types ─────────────────────────────────────────────
 
-entity ByteCodeUnit {
-    -- What the unit represents.
-    kind: script | proc_body | lambda_body | expr | assembled
-    -- Source text is attached verbatim; spans in sites point into it.
-    source_text: String
-    source_attached: Boolean
-    instruction_count: Integer
-    sites: List<SourceSite>
-    constant_count: Integer
-    local_count: Integer
-    -- Every instruction is reachable from a source site/line.
-    instructions_with_site: Integer
-    -- Self-contained: pools/sites/locals live on the unit.
-    self_contained: Boolean
-    -- Diagnostic capability is a mode of this unit/executor, never a
-    -- second interpreter.
-    diagnostic_mode: off | step | trace | disassemble
+value SourceSpan {
+    start: Integer
+    end: Integer
 }
 
 value SourceSite {
-    text_start: Integer
-    text_end: Integer
+    -- Byte spans into ByteCodeUnit.source_text (0-based, end > start).
+    text: SourceSpan
+    -- Unit-absolute line (1-based), AST-relative line, and the line_offset
+    -- delta installed while this command dispatches (inline-body base).
     line: Integer
     line_rel: Integer
-    word_count: Integer
+    line_delta: Integer
+    -- Raw source span of each word (braced words keep delimiters).
+    word_spans: List<SourceSpan>
+    -- Whether this site counts toward info cmdcount / the command limit.
     counts_command: Boolean
 }
 
 value DiagnosticObservation {
     at_pc: Integer
-    at_line: Integer
     at_site: Integer
+    at_line: Integer
+    at_line_rel: Integer
+    at_line_delta: Integer
     stack_depth: Integer
+    frame_depth: Integer
     source_text: String
+}
+
+-- ── Domain entity ──────────────────────────────────────────────────
+
+entity ByteCodeUnit {
+    kind: script | proc_body | lambda_body | expr | assembled
+    -- Source text is attached verbatim (or via source_id + digest for AOT);
+    -- every span in sites/word_spans points into this text.
+    source_text: String
+    source_len: Integer
+    source_attached: Boolean
+    -- Static debug section (mandatory on every unit):
+    instruction_count: Integer
+    sites: List<SourceSite>
+    line_map_entries: Integer
+    local_names: List<String>
+    local_count: Integer
+    -- TIP #280 invisible continuation-line byte offsets (unit source and
+    -- sparse per-constant tables).
+    continuation_line_count: Integer
+    const_continuation_count: Integer
+    constant_count: Integer
+    debug_section_present: Boolean
+    -- Every instruction maps back to a source site/line.
+    instructions_with_site: Integer
+    self_contained: Boolean
+    -- Diagnostic capability is a mode of this unit/executor, never a
+    -- second interpreter.
+    diagnostic_mode: off | step | trace | disassemble
 }
 
 surface BytecodeRuntime {
@@ -55,7 +77,7 @@ surface BytecodeRuntime {
 
     exposes:
         unit.instruction_count
-        unit.sites.count
+        unit.sites
         unit.source_attached
         unit.diagnostic_mode
 
@@ -64,6 +86,8 @@ surface BytecodeRuntime {
         Executes(unit)
         ExecutesDiagnostic(unit)
         ObservesStep(unit)
+        Disassembles(unit)
+        Serializes(unit)
         Assembles(unit)
 }
 
@@ -83,15 +107,16 @@ given {
 -- ── Pipeline: Tcl -> ByteCode -> Executor ──────────────────────────
 
 rule EveryExecutionHasACompiledUnit {
-    -- No execution path bypasses a compiled unit: script, proc body,
-    -- lambda body, expression, or assembled code is always a unit.
     when: Executes(unit)
     ensures: unit.instruction_count >= 1
     ensures: unit.self_contained = true
     ensures: unit.source_attached = true
     ensures: unit.source_text != ""
+    ensures: unit.source_len >= 0
     ensures: unit.constant_count >= 0
-    ensures: unit.local_count >= 0
+    ensures: unit.local_count = unit.local_names.count
+    ensures: unit.instruction_count = unit.line_map_entries
+    ensures: unit.debug_section_present = true
 }
 
 rule CompileProducesAWholeUnit {
@@ -99,24 +124,23 @@ rule CompileProducesAWholeUnit {
     ensures: unit.source_attached = true
     ensures: unit.sites.count >= 1
     ensures: unit.instruction_count >= 1
+    ensures: unit.line_map_entries = unit.instruction_count
+    ensures: unit.debug_section_present = true
 }
 
 rule DynamicScriptCompilesBeforeRunning {
-    -- eval/uplevel/namespace eval/source/control-flow bodies supplied as
-    -- data compile to their own unit first; the VM then executes it.
     when: EvaluatesNested(unit)
     ensures: unit.instruction_count >= 1
     ensures: unit.self_contained = true
+    ensures: unit.debug_section_present = true
 }
 
 rule ExpressionAlsoExecutesAsUnit {
-    -- expr (static inline or dynamic text) evaluates through unit
-    -- instructions on the VM; no separate character-level evaluator is
-    -- observable as an alternate execution engine.
     when: EvaluatesExpression(unit)
     ensures: unit.kind = expr
     ensures: unit.instruction_count >= 1
     ensures: unit.diagnostic_mode = off
+    ensures: unit.debug_section_present = true
 }
 
 rule AssembledCodeUsesTheSameUnitShape {
@@ -124,53 +148,102 @@ rule AssembledCodeUsesTheSameUnitShape {
     ensures: unit.kind = assembled
     ensures: unit.instruction_count >= 1
     ensures: unit.self_contained = true
+    ensures: unit.debug_section_present = true
 }
 
--- ── Source correlation (bytecode -> source line/span) ──────────────
+-- ── Source correlation (bytecode -> debug section -> source) ───────
 
 rule EveryInstructionMapsToSource {
-    -- Each instruction carries a line and (directly or via its command
-    -- site) a source span in the unit text.
     when: Executes(unit)
     ensures: unit.instructions_with_site = unit.instruction_count
+    ensures: unit.line_map_entries = unit.instruction_count
     ensures: unit.sites.count >= 1
 }
 
+rule SitesMapIntoSource {
+    when: Compiles(unit)
+    ensures:
+        for s in unit.sites:
+            s.text.end > s.text.start
+            s.line >= 1
+            s.line_rel >= 0
+            s.line_delta >= 0
+            s.counts_command = true or s.counts_command = false
+}
+
+rule Tip280ContinuationTablesTravelWithUnit {
+    when: Executes(unit)
+    ensures: unit.continuation_line_count >= 0
+    ensures: unit.const_continuation_count >= 0
+    ensures: unit.continuation_line_count <= unit.source_len
+}
+
+rule SerializedUnitsKeepDebugInfo {
+    when: Serializes(unit)
+    ensures: unit.debug_section_present = true
+    ensures: unit.line_map_entries = unit.instruction_count
+    ensures: unit.sites.count >= 1
+    ensures: unit.source_attached = true
+    ensures: unit.local_count = unit.local_names.count
+    ensures: unit.continuation_line_count >= 0
+    ensures: unit.const_continuation_count >= 0
+}
+
+rule DisassembleShowsSameUnit {
+    when: Disassembles(unit)
+    ensures: unit.debug_section_present = true
+    ensures: unit.line_map_entries = unit.instruction_count
+    ensures: unit.sites.count >= 1
+    ensures: unit.source_attached = true
+}
+
+-- ── Diagnostic / debugging mode (replaces alternate engines) ───────
+
 rule DiagnosticModeIsABytecodeMode {
-    -- Diagnostic/debug execution is the same unit on the same VM with a
-    -- diagnostic_mode set; it must not select an alternate interpreter.
     when: ExecutesDiagnostic(unit)
     ensures: unit.diagnostic_mode = step | trace | disassemble
     ensures: unit.instruction_count >= 1
     ensures: unit.source_attached = true
+    ensures: unit.debug_section_present = true
 }
 
 rule DiagnosticObservationLinksToSource {
-    -- A step/trace/breakpoint observation reports the current pc together
-    -- with its site and source line/text from the unit being executed.
     when: ObservesStep(unit)
     ensures: unit.source_attached = true
     ensures: unit.diagnostic_mode = step | trace | disassemble
     ensures: unit.sites.count >= 1
     ensures: observation.at_pc >= 0
+    ensures: observation.at_pc < unit.instruction_count
+    ensures: observation.at_site >= 0
+    ensures: observation.at_site < unit.sites.count
     ensures: observation.at_line >= 1
+    ensures: observation.at_line_rel >= 0
+    ensures: observation.at_line_delta >= 0
     ensures: observation.stack_depth >= 0
+    ensures: observation.frame_depth >= 0
     ensures: observation.source_text = unit.source_text
-}
-
-invariant SitesAreWellFormed {
-    for unit in ByteCodeUnits:
-        for site in unit.sites:
-            site.text_end >= site.text_start
-            site.line >= 1
-            site.line_rel >= 0
-            site.word_count >= 1
-            site.counts_command = true or site.counts_command = false
 }
 
 invariant UnitsAreSelfContained {
     for unit in ByteCodeUnits:
         unit.self_contained = true
+}
+
+invariant UnitsCarryDebugSection {
+    for unit in ByteCodeUnits:
+        unit.debug_section_present = true
+        unit.line_map_entries = unit.instruction_count
+        unit.local_count = unit.local_names.count
+}
+
+invariant SitesAreWellFormed {
+    for unit in ByteCodeUnits:
+        for site in unit.sites:
+            site.text.end >= site.text.start
+            site.line >= 1
+            site.line_rel >= 0
+            site.line_delta >= 0
+            site.counts_command = true or site.counts_command = false
 }
 
 invariant DiagnosticNeverNeedsAlternateEngine {

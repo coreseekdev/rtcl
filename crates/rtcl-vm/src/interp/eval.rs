@@ -644,6 +644,12 @@ impl Interp {
                 let mut v = Vec::with_capacity(w.len() + 1);
                 v.push(Value::from_str("invokeStk"));
                 v.extend(w.iter().cloned());
+                // Stack words may carry region payloads from the current VM
+                // frame; the error stack outlives that region (catch/render),
+                // so promote before storing it.
+                for x in &mut v {
+                    x.promote_if_region();
+                }
                 super::error_state::InnerEntry::List(v)
             }
             _ => {
@@ -2271,7 +2277,13 @@ fn_block! {
         use super::error_state::InnerEntry;
         match hint {
             Some(h) if h == INNER_RAW_WORDS => Some(match words {
-                Some(w) if !w.is_empty() => InnerEntry::List(w.to_vec()),
+                Some(w) if !w.is_empty() => {
+                    let mut v = w.to_vec();
+                    for x in &mut v {
+                        x.promote_if_region();
+                    }
+                    InnerEntry::List(v)
+                }
                 _ => InnerEntry::Text(tcl_log_excerpt(text)),
             }),
             Some(h) if h == INNER_FILE_SUB => Some(match words {
@@ -2283,6 +2295,9 @@ fn_block! {
                     nw.push(Value::from_str("invokeStk"));
                     nw.push(Value::from_str(&format!("::tcl::file::{}", w[1].as_str())));
                     nw.extend(w[2..].iter().cloned());
+                    for x in &mut nw {
+                        x.promote_if_region();
+                    }
                     InnerEntry::List(nw)
                 }
                 _ => InnerEntry::Text(format!("invokeStk {}", tcl_log_excerpt(text))),

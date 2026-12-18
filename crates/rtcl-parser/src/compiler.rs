@@ -560,6 +560,93 @@ fn parse_subst_template(
     Some(parts)
 }
 
+/// Compile a runtime `subst` template value (variable/backslash shape; no
+/// bracket command substitution) into a ByteCode unit for the same VM.
+pub fn compile_subst_unit(
+    template: &str,
+    backslashes: bool,
+    variables: bool,
+    commands: bool,
+) -> Option<ByteCode> {
+    let parts = parse_subst_template(template, backslashes, variables, commands)?;
+    if parts.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut bc = ByteCode::new();
+    bc.source = Rc::from(template);
+    if parts.is_empty() {
+        bc.emit(OpCode::PushEmpty, 1);
+        return Some(bc);
+    }
+    let has_cmd = parts.iter().any(|p| matches!(p, SubstPart::Cmd { .. }));
+    if has_cmd {
+        bc.emit(OpCode::PushEmpty, 1);
+        let mut break_jumps = Vec::new();
+        for part in &parts {
+            match part {
+                SubstPart::Lit(s) => {
+                    if s.is_empty() {
+                        continue;
+                    }
+                    let idx = bc.add_const(s);
+                    if idx > u16::MAX as u32 {
+                        return None;
+                    }
+                    bc.emit(OpCode::PushConst(idx as u16), 1);
+                }
+                SubstPart::Var(name) => {
+                    let idx = bc.add_const(name);
+                    if idx > u16::MAX as u32 {
+                        return None;
+                    }
+                    bc.emit(OpCode::LoadVar(idx), 1);
+                }
+                SubstPart::Cmd { script, .. } => {
+                    let idx = bc.add_const(script);
+                    if idx > u16::MAX as u32 {
+                        return None;
+                    }
+                    bc.emit(OpCode::PushConst(idx as u16), 1);
+                    break_jumps.push(bc.emit(OpCode::SubstBracket(0), 1));
+                }
+            }
+            bc.emit(OpCode::Concat(2), 1);
+        }
+        let end = bc.ops().len() as u32;
+        for j in break_jumps {
+            bc.patch_jump(j, end);
+        }
+        return Some(bc);
+    }
+    for part in &parts {
+        match part {
+            SubstPart::Lit(s) => {
+                if s.is_empty() {
+                    bc.emit(OpCode::PushEmpty, 1);
+                } else {
+                    let idx = bc.add_const(s);
+                    if idx > u16::MAX as u32 {
+                        return None;
+                    }
+                    bc.emit(OpCode::PushConst(idx as u16), 1);
+                }
+            }
+            SubstPart::Var(name) => {
+                let idx = bc.add_const(name);
+                if idx > u16::MAX as u32 {
+                    return None;
+                }
+                bc.emit(OpCode::LoadVar(idx), 1);
+            }
+            SubstPart::Cmd { .. } => unreachable!(),
+        }
+    }
+    if parts.len() > 1 {
+        bc.emit(OpCode::Concat(parts.len() as u16), 1);
+    }
+    Some(bc)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SwitchMode {
     Exact,
@@ -3409,6 +3496,15 @@ mod tests {
             .find(|s| s.text.slice(&code.source) == text)
             .unwrap()
             .line
+    }
+
+    #[test]
+    fn subst_runtime_unit_compiles_dynamic_templates() {
+        assert!(compile_subst_unit("a $x", true, true, true).is_some());
+        assert!(compile_subst_unit("a [set x]", true, true, true).is_some());
+        assert!(compile_subst_unit("a [return x]", true, true, true).is_some());
+        let unit = compile_subst_unit("x $y", true, true, true).unwrap();
+        assert!(ops_match(&unit, "LoadVar|Concat"));
     }
 
     #[test]

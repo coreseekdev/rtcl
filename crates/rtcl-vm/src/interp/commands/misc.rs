@@ -2897,6 +2897,15 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let template_idx = args.len() - 1;
     let template_val = &args[template_idx];
     let template = template_val.as_str();
+    if let Some(mut unit) = rtcl_parser::compiler::compile_subst_unit(
+        template,
+        !nobackslashes,
+        !novariables,
+        !nocommands,
+    ) {
+        unit.epoch = interp.tier1_epoch;
+        return crate::interp::vm_exec::exec_bytecode(interp, &std::rc::Rc::new(unit));
+    }
     let (subst_kind, subst_file, subst_base) =
         interp.resolve_script_provenance(template_idx, template_val, args.len());
     let subst_cl = template_val.cl_locs();

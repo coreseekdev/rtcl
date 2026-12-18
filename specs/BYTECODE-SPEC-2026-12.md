@@ -1,0 +1,167 @@
+# ByteCode 规范与统一执行链（2026-12-18）
+
+> 状态：**规范定稿 + 现状审计；实现分阶段进行**（阶段账见 `ARCH-TODO.md`）。
+> 形式化伴随规范：`specs/bytecode.allium`（`allium check specs/interp.allium
+> specs/bytecode.allium` 0 诊断）。本文是该 allium 规范的规范性展开：单元
+> 格式、操作数与编码约束、源映射、诊断/调试模式、`tcl → bytecode → executor`
+> 单一执行链，以及删除 `--no-bytecode` 替代方案的落地步骤。
+
+## 0. 规范用语
+
+- **MUST / 必须**：违反即需要门禁拦截或回退修正。
+- **ByteCodeUnit（单元）**：一条语句、一个过程体/lambda 体、一个表达式或一
+  段汇编代码编译后的最小自包含执行单元。
+- **Executor（执行器）**：唯一的字节码虚拟机（`rtcl-vm/src/interp/vm_exec.rs`）。
+- **Site（命令站点）**：单元内一条命令的源文本跨度、行号与词跨度记录。
+
+## 1. 总原则（不变量）
+
+| # | 不变量 | 说明 |
+|---|---|---|
+| I1 | **单一执行链** | 任何 Tcl 语句/表达式/脚本体的求值路径必须是 `Tcl 源 → Compiler（或等价前端）→ ByteCodeUnit → Executor`。不得存在绕开单元的第二解释器（AST 树遍历、字符级 expr 求值器、私有汇编栈机都只能作为编译/诊断辅助，不能直接作为执行路径）。 |
+| I2 | **单元自包含** | 单元的指令流、常量池、局部变量表、站点表、源码文本/引用、foreach 元数据全部归单元所有；跨单元共享仅限解释器显式对象（全局变量、命令表、模块状态）。 |
+| I3 | **指令可定位到源** | 每条指令带源行；命令边界及带源语义的指令必须经 `Site` 指向 `(source, span, line, word spans)`。TIP280、errorInfo/frame、trace、breakpoint、单步、`disassemble` 共用同一份映射。 |
+| I4 | **诊断是字节码/VM 的模式** | 单步/断点/trace/反汇编是同一 Executor 在 `diagnostic_mode` 下的数据视图；不是另一套解释器，也不要求另一份源码/另一套单元。诊断模式下的等价性只允许关闭超指令融合与缓存（`no-fuse`），语义 MUST 逐字节一致。 |
+| I5 | **格式版本化** | 单元格式有显式版本与标志位；同一编码同时服务 VM 缓存、AOT（stdlib boot 字节码/wasm）、JIT 桥、`assemble`/`disassemble` 与调试信息。 |
+| I6 | **无静默降级** | 编译期不支持或操作数溢出 MUST 明确报错或走规范定义的宽编码；不得用 `fallback` 标志把整单元静默交给另一执行器。 |
+
+`specs/bytecode.allium` 中对应的规则/不变量：
+`EveryExecutionHasACompiledUnit`、`CompileProducesAWholeUnit`、
+`DynamicScriptCompilesBeforeRunning`、`ExpressionAlsoExecutesAsUnit`、
+`AssembledCodeUsesTheSameUnitShape`、`EveryInstructionMapsToSource`、
+`DiagnosticModeIsABytecodeMode`、`DiagnosticObservationLinksToSource`、
+`SitesAreWellFormed`、`UnitsAreSelfContained`、
+`DiagnosticNeverNeedsAlternateEngine`。
+
+## 2. 现状审计（2026-12-18，改动前）
+
+**已经是纯字节码主路径**：`Interp::eval` → `eval_impl_cl`（parse/bytecode 缓存）
+→ 编译 → `exec_unit_restore` → `vm_exec::exec_bytecode`（`eval.rs:216`、
+`eval.rs:278`）。`proc` 体（`compile_proc_body_cl`）、`apply` lambda 体、
+`eval`/`uplevel`/`namespace eval`、`source` 增量逐命令编译
+（`eval_single_command_unit`，`eval.rs:917`）都编译成单元后执行同一 VM。
+旧 AST 树遍历引擎已删除：`--no-bytecode` / `RTCL_NO_BYTECODE` 现在只是 F4
+诊断模式（跳过融合/缓存、按请求编译后仍跑 VM，`vm_diag_mode`，`vm_exec.rs:149`）；
+`judge/sweep.sh` 注释与 `Agent.md` 的“双引擎/tree arm”表述已过时。
+`ByteCode.fallback` 仅在 `compiler.rs:630` 的溢出/白名单防御分支置位，
+D2 宽操作数落地后事实上不可达。
+
+**仍偏离 I1/I3/I5 的路径**（必须收敛）：
+
+| 偏差 | 位置 | 现状 |
+|---|---|---|
+| expr 双轨 | `rtcl-parser/src/expr_compile.rs`、`rtcl-vm/src/types/expr.rs`、`vm_exec.rs:3036` | `try_compile_expr` 仅内联简单表达式；`&&`/`||`、函数调用、三元、`eq/ne`+数字、含空格字符串、动态词等回落 `PushConst + EvalExpr(EvalExprCond)`；执行时 `eval_expr_op` 调字符级 `Interp::eval_expr`（每次重建 `Vec<char>` 逐字符解析）。`cmd_expr`（`misc.rs:1389`）与 `if/while/for/foreach` 宿主的条件判断都走该字符求值器（`control.rs:147,187`、`loops.rs:104`）。 |
+| 控制流宿主循环 | `compiler.rs:1019-1027`、`commands/control.rs`、`commands/loops.rs` | `if/while/for/foreach/lmap/try/catch` 仅在 body 为 verbatim braced 且 inlinable、非 trace、且 `foreach/lmap` 非 `toplevel_slots` 时编为字节码跳转/region；否则 `DynCall` 回 Rust 命令实现，用宿主循环 + `eval_expr_cond_arg` + `eval_body_value` 逐次执行。`dict for`、`switch` 无编译臂。同一语句有两种执行形态。 |
+| 私有汇编执行器 | `misc.rs:3738`（`AsmIns`）、`4027+` | `::tcl::unsupported::assemble` 生成私有 `AsmIns` 栈机循环执行，不经 `ByteCodeUnit`/Executor；`disassemble` 却输出 VM 字节码，两套指令面。 |
+| `subst` 直接扫描 | `misc.rs:2821,2901,3174` | 自带字符扫描器解释模板，再回调 `eval_site_script_prov`。 |
+| `eval` canonical-list 快径 | `commands/proc.rs:388`、`dispatch_pure_list_tagged` | 单命令元素直接派发，不经单元编译。 |
+| 诊断模式命名/文档 | `vm_exec.rs:129-155`、`judge/sweep.sh`、`Agent.md` | `--no-bytecode`/`RTCL_NO_BYTECODE` 名称误导；`fallback` 字段与“双引擎”文档残留。 |
+| 单元无稳定格式 | `rtcl-ir/src/bytecode.rs:282` | 内存结构（`Vec<OpCode>` 带负载枚举、`line_map`、`sites`、`constants`、`locals`、`params_aligned`、`epoch`…）无版本头/编码/校验，无序列化供 AOT/JIT/调试器共用；opcode 元数据分散于 `opspec::OPS`、`OpCode` 枚举、`op_hot_lane.inc`、`exec_op`。 |
+
+## 3. ByteCodeUnit 规范
+
+### 3.1 单元种类与生命周期
+
+- `kind`: `script`（脚本/单命令求值单元）| `proc_body` | `lambda_body` |
+  `expr`（表达式单元）| `assembled`（`assemble` 产出）。
+- 编译元数据：`epoch`（Tier1 折叠失效代）、`locals_mode`、`toplevel_slots`、
+  `lexical_ctx`、`params_aligned`、source 绑定；这些是单元身份的一部分，
+  缓存/装载时必须匹配当前解释器状态，失配即重编译（不得树回退）。
+- 单元一旦构造不可变；运行时状态（pc、操作数栈、区域栈、循环帧）在
+  `VmState`/`CallFrame` 中，不得写回单元。
+
+### 3.2 逻辑结构（规范性）
+
+| 段 | 内容 | 约束 |
+|---|---|---|
+| Header | 格式版本（major/minor）、flags（kind、locals/toplevel/lexical/params_aligned、trace）、计数（ops/constants/locals/sites/foreach_infos） | MUST 可校验；未知 major 拒绝装载；minor 向后兼容扩展 |
+| Source | 源码文本（或 `source_id` + 长度/摘要，AOT 可外置） | 所有 span 以该文本为坐标系；MUST 参与源定位 |
+| Sites | `CmdSite{text span, line, line_rel, line_delta, word_srcs[], count_cmd}` | 至少每命令一个；span 必须落在 Source 内且 `end >= start`；行号 1-based |
+| Instructions | 指令序列；每条含源行（当前 `line_map`） | 操作数编码见 §3.3；命令边界/源相关指令带 site 索引 |
+| Constants | 字符串常量池（去重，索引引用） | 可序列化；顺序不参与语义（仅索引） |
+| Locals | 局部槽名表（索引=槽号） | 槽号顺序即声明序；`params_aligned` 与表一致 |
+| ForeachInfos | foreach/lmap 循环形态元数据 | 仅被 `Foreach*` 类指令引用 |
+| Debug（强制最小集） | `line_map`、Sites、Locals、Source | 与执行段同生共存；调试/诊断/错误帧都只读这份数据 |
+
+### 3.3 指令与编码
+
+- **单一元数据源**：`rtcl-ir::opspec::OPS` 每行定义 opcode 名称、操作数
+  模式、栈效应、类别（Pure/Branch/…）、`emittable`、`site_open`。VM 分派、
+  超指令融合表、编码/解码器、`disassemble`、JIT 桥与检查工具都 MUST 从
+  该表生成或校验（census 测试钉死“枚举/热径/opspec/编码器”四表齐全）。
+- **操作数类型**：`u8/u16/u32` 索引（常量/局部/站点/foreach/跳转目标）、
+  立即数（`i64`/`f64` bit pattern）、无符号计数；所有索引 MUST 在对应表
+  范围内（装载/编译校验，不在执行期截断）。超限时 MUST 使用宽编码或编译
+  报错（对应 I6，取代 `fallback`）。
+- **规范编码 v1（序列化契约）**：小端定长字流：`magic "RTBC"` + 版本 +
+  header/flags/计数 + 段长度前缀的段表（source、sites、constants、locals、
+  foreach、instructions、line_map、debug）。指令 = `[u32 opcode_word]`（高
+  位版本内 opcode id、低位立即数标记）+ 每操作数一个 `u32`/`i64`/`f64` 字；
+  具体位宽由 opspec 操作数模式决定。该编码是缓存、AOT、JIT、`assemble`/
+  `disassemble`、调试器快照的唯一交换格式（运行时内存表示可另设加速形，
+  但 MUST 与编码往返等价）。
+- **融合（peephole/superinstruction）**：是单元之上的可选改写 pass；语义
+  必须与未融合形一致；诊断模式 MUST 可获取未融合形或等价的 site/line 映射
+  （融合指令继承组成指令的 site/line 范围，至少首指令的 site 可达）。
+
+### 3.4 源关联（诊断信息的最小集）
+
+每个单元 MUST 满足：
+
+1. 每条指令有 1-based 源行；命令边界指令有合法 site 索引。
+2. site 的 `text`/`word_srcs` 是 Source 内合法 span，`line`/`line_rel` 可
+   还原错误帧/TIP280/`info frame` 行号；`count_cmd` 参与命令计数。
+3. 源文本缺失的单元（纯 AOT 装载）MUST 通过外置 source（`source_id` +
+   摘要）还原同样的 span 文本与行号，不得让错误帧/`info frame` 退化。
+4. 反汇编、断点、单步、trace、变量槽名查询都只读 §3.2 的 Debug 段。
+
+### 3.5 诊断/调试模式（替代 `--no-bytecode`）
+
+- 执行模式枚举：`Normal | Diagnostic{step, trace, breakpoints}`。诊断模式
+  是 Executor 的模式位，**不是**另一解释器/另一编译形态；唯一允许的变化
+  是关闭超指令融合与跨调用单元缓存复用（按请求编译同一编码单元）。
+- 诊断输出是 `(pc, instruction, site, source line/span, stack depth,
+  frame chain, locals)` 的只读数据视图；单步/断点/进入-离开跟踪经该视图
+  驱动，与正常执行共用 `exec_bytecode` 分派循环（调试钩子检查必须数据化，
+  例如单元头 `debug_watch` 位而非每命令特判代码）。
+- **删除**：CLI `--no-bytecode` 旗标、`RTCL_NO_BYTECODE` 环境变量及
+  `BYTECODE_FORCED_OFF`。替换为显式诊断模式入口（CLI 如 `--diag[=step]`、
+  API `Interp::set_diagnostic_mode(...)`）；原“双变体/sweep 对照”改为
+  “正常融合形 vs 诊断未融合形（同一单元编码、同一 VM）”的等价门禁，并
+  保留 golden 单元往返（encode→decode→disassemble）校验。
+- `Agent.md`、`judge/sweep.sh` 等“tree arm/双引擎”表述同步改为诊断模式。
+
+## 4. 统一执行链（必须收敛的路径）
+
+| 规则 | 要求 | 现状改法 |
+|---|---|---|
+| R1 语句→单元 | 任意 `Command`/`ScriptUnit`/过程体/lambda 体/表达式都可独立编译为单元；`eval_body_value` 等动态体 MUST 经“编译→单元→Executor”，不得再出现字符/树执行 | 保留 `compile_eval_unit`/`eval_single_command_unit` 入口为唯一编译面 |
+| R2 expr 入链 | `try_compile_expr` 补全为完整 expr→指令序列：`&&`/`||` 短路、`?:`、函数调用、字符串/数字字面量、`eq/ne`、数组/变量下标等；动态表达式文本经 `EvalExpr` 定义为“编译为 `kind=expr` 的单元并执行该单元”（递归计入嵌套上限），`types/expr.rs` 仅保留给编译期检查/错误文案，不再作为直接执行器 | 先补全 `expr_compile.rs`，再让 `cmd_expr`/条件参数只走 `compile_expr→unit` |
+| R3 控制流入链 | `if/while/for/foreach/lmap/catch/try/switch/dict for` 的字节码编译覆盖动态 body 之外的常见形状；body 不可内联时编译为子单元并由 VM 语句（循环/调用/条件 op）驱动；禁止 Rust 命令实现里自带脚本求值循环 | 移除 `commands/loops.rs`/`control.rs` 中的宿主执行循环，改为编译单元；`dict for`/`switch` 增加 compiler 臂 |
+| R4 汇编同形 | `assemble` 产出 `kind=assembled` 的 ByteCodeUnit（经同一编码与 Executor）；`disassemble` 与它双向可逆；删除 `AsmIns` 私有执行器 | `misc.rs:3738/3775/4027` 重写为单元构造+校验+exec |
+| R5 动态求值入链 | `subst` 模板编译为单元（或 VM 指令序列）；`eval` canonical-list 快径按元素组单元或经标准单元执行；`source` 保持逐命令单元 | 去掉 `subst` 私有扫描执行器、补 list 快径单元 |
+| R6 无 fallback | 删除 `ByteCode.fallback`；溢出/不可发射 op 编译期明确报错（或宽编码覆盖）；缓存/JIT/诊断不再以 fallback 分支门控 | `bytecode.rs`/`compiler.rs:630`/`eval.rs`/`call.rs` 清理 |
+| R7 文档/工具对齐 | `Agent.md`、`sweep.sh`、`specs/DIVERGENCES.md` 等去除“双引擎/树走查”遗留 | 随删除 flag 同步 |
+
+## 5. 迁移阶段（与 ARCH-TODO 对应）
+
+| 阶段 | 内容 | 门禁 |
+|---|---|---|
+| P0（本轮） | 规范文档 + `specs/bytecode.allium` + ARCH-TODO 记账 | `allium check specs/interp.allium specs/bytecode.allium` |
+| P1 | 单元格式 v1 编码/解码 + 校验（`rtcl-ir` encoder/decoder，`disassemble` 走同一路径）+ census 四表测试；`ByteCode` 内部字段不改语义 | encode/decode 往返对拍所有单元 golden；vm-lib/judge/sweep |
+| P2 | 诊断模式：删 `--no-bytecode`/`RTCL_NO_BYTECODE`，加 `--diag`/`Interp` API；`no_fuse` 归入诊断模式；sweep 改为诊断未融合形对照 | sweep 0 分歧；judge；crash-gate/crash-wasm |
+| P3 | `assemble` 改产 ByteCodeUnit（删 AsmIns 执行器）；`disassemble` 同源 | assemble.test/unsupported 套件、judge |
+| P4 | expr 编译补全；`cmd_expr`/条件走单元；`types/expr` 退出直接执行 | judge/sweep、expr 套件、fib/apply/args bench 不回退 |
+| P5 | 控制流编译化（含 `dict for`/`switch`）；移除宿主循环；`subst` 单元化 | judge/sweep、crash、unit；bench |
+| P6 | 删 `fallback`、清理文档（Agent.md/sweep 注释）与旧旗标别名 | quick-gates 全绿；字节码 AOT 可接编码格式 |
+
+## 6. 参考
+
+- 行为规范：`specs/bytecode.allium`（allium v3）、`specs/interp.allium`、
+  `specs/control-flow.allium`、`specs/expr.allium`
+- 实现：`crates/rtcl-ir/src/{bytecode.rs,opspec.rs,opcode.rs}`、
+  `crates/rtcl-parser/src/{compiler.rs,expr_compile.rs}`、
+  `crates/rtcl-vm/src/interp/{vm_exec.rs,eval.rs,eval_site.rs,types/expr.rs}`、
+  `crates/rtcl-vm/src/interp/commands/{misc.rs,control.rs,loops.rs,proc.rs}`
+- 门禁：`judge/run.sh`、`judge/sweep.sh`、`judge/gates/quick-gates.sh`、
+  `judge/gates/rest-gates.sh`、`judge/crash-gate.sh`、`judge/crash-wasm.mjs`

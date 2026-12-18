@@ -1,0 +1,179 @@
+-- allium: 3
+-- bytecode.allium
+-- Behaviour/format spec: the unified Tcl -> ByteCode -> Executor contract.
+-- Companion document: specs/BYTECODE-SPEC-2026-12.md (normative wording,
+-- unit layout, opcode taxonomy and migration phases).
+--
+-- Scope: every observable execution of a Tcl statement/expression/body
+-- is carried out by executing a ByteCodeUnit on the VM; source correlation
+-- and diagnostic observation are properties of that same unit.
+-- Non-normative: concrete memory representation, Rust types, opcode
+-- numeric assignment (tracked in rtcl-ir opspec.rs).
+
+use "./interp.allium" as interp
+
+-- ── Domain entities ────────────────────────────────────────────────
+
+entity ByteCodeUnit {
+    -- What the unit represents.
+    kind: script | proc_body | lambda_body | expr | assembled
+    -- Source text is attached verbatim; spans in sites point into it.
+    source_text: String
+    source_attached: Boolean
+    instruction_count: Integer
+    sites: List<SourceSite>
+    constant_count: Integer
+    local_count: Integer
+    -- Every instruction is reachable from a source site/line.
+    instructions_with_site: Integer
+    -- Self-contained: pools/sites/locals live on the unit.
+    self_contained: Boolean
+    -- Diagnostic capability is a mode of this unit/executor, never a
+    -- second interpreter.
+    diagnostic_mode: off | step | trace | disassemble
+}
+
+value SourceSite {
+    text_start: Integer
+    text_end: Integer
+    line: Integer
+    line_rel: Integer
+    word_count: Integer
+    counts_command: Boolean
+}
+
+value DiagnosticObservation {
+    at_pc: Integer
+    at_line: Integer
+    at_site: Integer
+    stack_depth: Integer
+    source_text: String
+}
+
+surface BytecodeRuntime {
+    facing _: interp/Script
+
+    exposes:
+        unit.instruction_count
+        unit.sites.count
+        unit.source_attached
+        unit.diagnostic_mode
+
+    provides:
+        Compiles(unit)
+        Executes(unit)
+        ExecutesDiagnostic(unit)
+        ObservesStep(unit)
+        Assembles(unit)
+}
+
+surface DynamicScriptEvaluation {
+    facing _: interp/Script
+
+    provides:
+        EvaluatesNested(unit)
+        EvaluatesExpression(unit)
+}
+
+given {
+    unit: ByteCodeUnit
+    observation: DiagnosticObservation
+}
+
+-- ── Pipeline: Tcl -> ByteCode -> Executor ──────────────────────────
+
+rule EveryExecutionHasACompiledUnit {
+    -- No execution path bypasses a compiled unit: script, proc body,
+    -- lambda body, expression, or assembled code is always a unit.
+    when: Executes(unit)
+    ensures: unit.instruction_count >= 1
+    ensures: unit.self_contained = true
+    ensures: unit.source_attached = true
+    ensures: unit.source_text != ""
+    ensures: unit.constant_count >= 0
+    ensures: unit.local_count >= 0
+}
+
+rule CompileProducesAWholeUnit {
+    when: Compiles(unit)
+    ensures: unit.source_attached = true
+    ensures: unit.sites.count >= 1
+    ensures: unit.instruction_count >= 1
+}
+
+rule DynamicScriptCompilesBeforeRunning {
+    -- eval/uplevel/namespace eval/source/control-flow bodies supplied as
+    -- data compile to their own unit first; the VM then executes it.
+    when: EvaluatesNested(unit)
+    ensures: unit.instruction_count >= 1
+    ensures: unit.self_contained = true
+}
+
+rule ExpressionAlsoExecutesAsUnit {
+    -- expr (static inline or dynamic text) evaluates through unit
+    -- instructions on the VM; no separate character-level evaluator is
+    -- observable as an alternate execution engine.
+    when: EvaluatesExpression(unit)
+    ensures: unit.kind = expr
+    ensures: unit.instruction_count >= 1
+    ensures: unit.diagnostic_mode = off
+}
+
+rule AssembledCodeUsesTheSameUnitShape {
+    when: Assembles(unit)
+    ensures: unit.kind = assembled
+    ensures: unit.instruction_count >= 1
+    ensures: unit.self_contained = true
+}
+
+-- ── Source correlation (bytecode -> source line/span) ──────────────
+
+rule EveryInstructionMapsToSource {
+    -- Each instruction carries a line and (directly or via its command
+    -- site) a source span in the unit text.
+    when: Executes(unit)
+    ensures: unit.instructions_with_site = unit.instruction_count
+    ensures: unit.sites.count >= 1
+}
+
+rule DiagnosticModeIsABytecodeMode {
+    -- Diagnostic/debug execution is the same unit on the same VM with a
+    -- diagnostic_mode set; it must not select an alternate interpreter.
+    when: ExecutesDiagnostic(unit)
+    ensures: unit.diagnostic_mode = step | trace | disassemble
+    ensures: unit.instruction_count >= 1
+    ensures: unit.source_attached = true
+}
+
+rule DiagnosticObservationLinksToSource {
+    -- A step/trace/breakpoint observation reports the current pc together
+    -- with its site and source line/text from the unit being executed.
+    when: ObservesStep(unit)
+    ensures: unit.source_attached = true
+    ensures: unit.diagnostic_mode = step | trace | disassemble
+    ensures: unit.sites.count >= 1
+    ensures: observation.at_pc >= 0
+    ensures: observation.at_line >= 1
+    ensures: observation.stack_depth >= 0
+    ensures: observation.source_text = unit.source_text
+}
+
+invariant SitesAreWellFormed {
+    for unit in ByteCodeUnits:
+        for site in unit.sites:
+            site.text_end >= site.text_start
+            site.line >= 1
+            site.line_rel >= 0
+            site.word_count >= 1
+            site.counts_command = true or site.counts_command = false
+}
+
+invariant UnitsAreSelfContained {
+    for unit in ByteCodeUnits:
+        unit.self_contained = true
+}
+
+invariant DiagnosticNeverNeedsAlternateEngine {
+    for unit in ByteCodeUnits:
+        unit.diagnostic_mode != off implies unit.source_attached = true
+}

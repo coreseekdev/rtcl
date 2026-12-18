@@ -9,6 +9,9 @@
         test_dict_replace: "dict get [dict replace {a 1 b 2} b 99] b" => "99";
         test_dict_incr: "set d [dict create count 5]; dict incr d count; dict get $d count" => "6";
         test_dict_for_basic: "set result {}; dict for {k v} {a 1 b 2} { lappend result $k=$v }; set result" => "a=1 b=2";
+        test_dict_for_dynamic_varlist: "set vars {k v}; set result {}; dict for $vars {a 1 b 2} { lappend result $k=$v }; set result" => "a=1 b=2";
+        test_dict_for_dynamic_varlist_proc: "proc p {} {set vars {k v}; set r {}; dict for $vars {a 1 b 2 c 3} { if {$k eq \"b\"} break; lappend r $k }; return $r}; p" => "a";
+        test_dict_for_dynamic_varlist_empty: "set vars {k v}; dict for $vars {} {set k 1}; info exists k" => "0";
         test_dict_getwithdefault_found: r#"dict getwithdefault {a 1 b 2} a "default""# => "1";
         test_dict_getwithdefault_fallback: r#"dict getwithdefault {a 1 b 2} c "default""# => "default";
         test_dict_getwithdefault_nested: r#"dict getwithdefault {a {x 10 y 20} b 2} a y "nope""# => "20";

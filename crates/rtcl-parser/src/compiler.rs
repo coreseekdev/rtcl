@@ -400,10 +400,19 @@ fn foreach_var_groups(cmd: &Command) -> Option<Vec<Vec<&str>>> {
     matches!(cmd.words.last(), Some(Word::Literal(_))).then_some(groups)
 }
 
+enum DictForShape<'a> {
+    /// Literal simple two-name varlist (slots / name constants resolved at
+    /// compile time).
+    Static(Vec<&'a str>),
+    /// Non-literal varlist word: evaluated at runtime, then parsed by the
+    /// same two-variable-name list contract as the `dict` command.
+    Dynamic,
+}
+
 /// Parse the `dict for {keyVar valueVar} dictionary body` shape.  Literal
-/// simple two-name varlist and literal body only; all other forms keep
-/// runtime dispatch.
-fn dict_for_vars(cmd: &Command) -> Option<Vec<&str>> {
+/// body required; varlist may be literal (static targets) or any non-expand
+/// word (runtime-parsed variable names).
+fn dict_for_shape(cmd: &Command) -> Option<DictForShape<'_>> {
     if cmd.words.len() != 5 || cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
         return None;
     }
@@ -412,14 +421,17 @@ fn dict_for_vars(cmd: &Command) -> Option<Vec<&str>> {
     {
         return None;
     }
-    let Word::Literal(vl) = &cmd.words[2] else {
-        return None;
-    };
     if !matches!(&cmd.words[4], Word::Literal(_)) {
         return None;
     }
-    let names = split_varlist_simple(vl)?;
-    (names.len() == 2 && names.iter().all(|n| !n.is_empty())).then_some(names)
+    if let Word::Literal(vl) = &cmd.words[2] {
+        if let Some(names) = split_varlist_simple(vl) {
+            if names.len() == 2 && names.iter().all(|n| !n.is_empty()) {
+                return Some(DictForShape::Static(names));
+            }
+        }
+    }
+    Some(DictForShape::Dynamic)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1152,7 +1164,7 @@ impl<'a> Compiler<'a> {
                     self.scan_body_word(&cmd.words[bi], line);
                 }
             }
-            "dict" if dict_for_vars(cmd).is_some() => {
+            "dict" if dict_for_shape(cmd).is_some() => {
                 self.scan_body_word(&cmd.words[4], line);
             }
             "switch" => {
@@ -1380,7 +1392,7 @@ impl<'a> Compiler<'a> {
                 // dispatched command's semantics.
                 "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
                 "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
-                "dict" if dict_for_vars(cmd).is_some() => {
+                "dict" if dict_for_shape(cmd).is_some() => {
                     return self.compile_dict_for(cmd)
                 }
                 "switch" => return self.compile_switch(cmd),
@@ -2193,22 +2205,41 @@ impl<'a> Compiler<'a> {
     /// proc/eval units like foreach, with dict validation/snapshot in
     /// `DictForStart` and the same our-loop machinery for body bindings.
     fn compile_dict_for(&mut self, cmd: &Command) {
-        let Some(names) = dict_for_vars(cmd) else {
+        let Some(shape) = dict_for_shape(cmd) else {
             return self.compile_dyncall(cmd);
         };
         if !self.body_inlinable(cmd, 4) {
             return self.compile_dyncall(cmd);
         }
         let line = self.abs_line(cmd);
-        let framed = !self.locals_mode || self.toplevel_slots;
-        let mut targets = Vec::with_capacity(2);
-        for name in names {
-            let slot = self.local_slot(name);
-            let name_idx = self.bytecode.add_const(name);
-            targets.push(VarTarget { slot, name_idx });
-        }
+        // Literal varlist compiles to a true compiled loop (proc-local units
+        // omit the body frame).  A dynamic varlist is an interpreted shape in
+        // tclsh: even in a proc it carries the `("dict for" body line N)`
+        // frame and its loop-variable settings are framed.
+        let framed = match &shape {
+            DictForShape::Static(_) => !self.locals_mode || self.toplevel_slots,
+            DictForShape::Dynamic => true,
+        };
+        let groups = match shape {
+            DictForShape::Static(names) => {
+                let mut targets = Vec::with_capacity(2);
+                for name in names {
+                    let slot = self.local_slot(name);
+                    let name_idx = self.bytecode.add_const(name);
+                    targets.push(VarTarget { slot, name_idx });
+                }
+                vec![targets]
+            }
+            DictForShape::Dynamic => {
+                // Command words are substituted left-to-right: varlist first,
+                // then dictionary (body is literal and compiled inline).
+                let vars_word = cmd.words[2].clone();
+                self.compile_word_spanned(&vars_word, line, cmd, 2);
+                Vec::new()
+            }
+        };
         let info_idx = self.bytecode.add_foreach_info(ForeachInfo {
-            groups: vec![targets],
+            groups,
             lmap: false,
             framed,
         });

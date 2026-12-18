@@ -412,6 +412,9 @@ struct ForeachFrame {
     lmap: bool,
     /// 0 = foreach, 1 = lmap, 2 = dict for (framed label / loop-var errors).
     kind: u8,
+    /// Runtime-parsed `dict for` variable names when the compiled varlist
+    /// word was non-literal (empty `ForeachInfo.groups` marker).
+    dyn_names: Option<(String, String)>,
 }
 
 /// One foreach varlist: borrowed from a cached list rep, or owned.
@@ -3211,6 +3214,7 @@ fn_block! {
         let kind = if info_ref.lmap { 1 } else { 0 };
         st.foreaches.push(ForeachFrame {
             lists, idx: 0, iters: max, collected, framed: info_ref.framed, lmap: info_ref.lmap, kind,
+            dyn_names: None,
         });
         // The loop frame rides the ordinary machinery: compiled Break/Continue
         // and error-form signals route through it.
@@ -3234,6 +3238,21 @@ fn_block! {
     fn op_dict_for_start(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, next: u32, end: u32) -> Result<()> {
         let info_ref = code.foreach_info(info).expect("dict for info index");
         let dict_val = st.pop_val();
+        let dyn_names = if info_ref.groups.is_empty() {
+            // Dynamic varlist shape: stack carries varlist below the dict
+            // word (left-to-right command word substitution).  Validate the
+            // two-variable-name list before parsing the dictionary, matching
+            // the runtime `dict for` command's error precedence.
+            let vars_val = st.pop_val();
+            let (key_var, val_var) = crate::interp::commands::dict::dict_two_vars(
+                interp,
+                &vars_val,
+                crate::interp::error_code::TCL_SYNTAX_DICT_FOR,
+            )?;
+            Some((key_var, val_var))
+        } else {
+            None
+        };
         let entries = crate::interp::commands::dict::parse_dict(interp, &dict_val)?;
         let mut flat: Vec<Value> = Vec::with_capacity(entries.len() * 2);
         for (k, v) in entries {
@@ -3250,6 +3269,7 @@ fn_block! {
             framed: info_ref.framed,
             lmap: false,
             kind: 2,
+            dyn_names,
         });
         op_loop_enter(st, next, end);
         if max == 0 {
@@ -3725,6 +3745,49 @@ fn_block! {
     fn foreach_bind(interp: &mut Interp, code: &ByteCode, info: &rtcl_parser::bytecode::ForeachInfo, st: &VmState, idx: usize,) -> Result<()> {
         let ff = st.foreaches.last().expect("foreach frame");
         let loop_kind = ff.kind;
+        // Dynamic `dict for $vars` shape: groups is empty and the runtime
+        // parsed names live on the loop frame.  Bind by name (same error
+        // decoration as the name fallback below) for each key/value pair.
+        if info.groups.is_empty() && loop_kind == 2 {
+            let (dyn_names, k, v) = {
+                let ff = st.foreaches.last().expect("foreach frame");
+                let names = ff.dyn_names.clone();
+                let list = ff.lists.first();
+                let k = list
+                    .and_then(|l| l.get(idx * 2))
+                    .unwrap_or_else(Value::empty);
+                let v = list
+                    .and_then(|l| l.get(idx * 2 + 1))
+                    .unwrap_or_else(Value::empty);
+                (names, k, v)
+            };
+            if let Some((key_var, val_var)) = dyn_names {
+                for (name, val) in [(key_var, k), (val_var, v)] {
+                    if let Err(e) = interp.set_var(&name, val) {
+                        if interp.err_is_error(&e) {
+                            super::commands::list::set_error_code(
+                                interp,
+                                ec::TCL_WRITE_VARNAME,
+                            );
+                            if info.framed {
+                                if interp.error_state.info_is_none() {
+                                    interp.error_state.set_err_info(Some(e.message_text()));
+                                }
+                                if let Some(info_s) = interp.error_state.info_mut() {
+                                    let _ = write!(
+                                        info_s,
+                                        "\n    (setting dict for loop variable \"{}\")",
+                                        name
+                                    );
+                                }
+                            }
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            return Ok(());
+        }
         // The dominant shape — one group, one variable, slot target — binds
         // through the frame slot directly, skipping the nested iteration (and
         // the empty-singleton's thread-local lookup, which only the

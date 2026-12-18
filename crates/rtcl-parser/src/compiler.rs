@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend",
+    "lmap", "lappend", "subst",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -432,6 +432,95 @@ fn dict_for_shape(cmd: &Command) -> Option<DictForShape<'_>> {
         }
     }
     Some(DictForShape::Dynamic)
+}
+
+enum SubstPart {
+    Lit(String),
+    Var(String),
+}
+
+/// Compile-time `subst` template scanner: variables and backslash decoding
+/// only (bracket command substitution is left to the runtime command).
+fn parse_subst_template(
+    template: &str,
+    backslashes: bool,
+    variables: bool,
+    commands: bool,
+) -> Option<Vec<SubstPart>> {
+    if commands && template.contains('[') {
+        return None;
+    }
+    let chars: Vec<char> = template.chars().collect();
+    let mut parts = Vec::new();
+    let mut lit = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && backslashes && i + 1 < chars.len() {
+            let (esc, used) = crate::decode_backslash_chars(&chars[i + 1..]);
+            i += 1 + used;
+            lit.push(esc);
+            continue;
+        }
+        if c == '$' && variables && i + 1 < chars.len() {
+            let nxt = i + 1;
+            if chars[nxt] == '{' {
+                let after = crate::rd::scan::skip_braced(
+                    &chars[..],
+                    nxt,
+                    "missing close-brace for variable name",
+                )
+                .ok()?;
+                if !lit.is_empty() {
+                    parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
+                }
+                parts.push(SubstPart::Var(chars[nxt + 1..after - 1].iter().collect()));
+                i = after;
+                continue;
+            }
+            let mut nci = nxt;
+            let mut name = String::new();
+            while nci < chars.len() {
+                let ch = chars[nci];
+                if ch == ':' && nci + 1 < chars.len() && chars[nci + 1] == ':' {
+                    name.push_str("::");
+                    nci += 2;
+                } else if ch.is_ascii_alphanumeric() || ch == '_' || ch.is_alphabetic() {
+                    name.push(ch);
+                    nci += 1;
+                } else {
+                    break;
+                }
+            }
+            if nci < chars.len() && chars[nci] == '(' {
+                let after = crate::rd::scan::skip_var_index(&chars[..], nci, 0).ok()?;
+                let idx: String = chars[nci + 1..after - 1].iter().collect();
+                if !lit.is_empty() {
+                    parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
+                }
+                parts.push(SubstPart::Var(format!("{name}({idx})")));
+                i = after;
+                continue;
+            }
+            if name.is_empty() {
+                lit.push('$');
+                i = nxt;
+                continue;
+            }
+            if !lit.is_empty() {
+                parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
+            }
+            parts.push(SubstPart::Var(name));
+            i = nci;
+            continue;
+        }
+        lit.push(c);
+        i += 1;
+    }
+    if !lit.is_empty() {
+        parts.push(SubstPart::Lit(lit));
+    }
+    Some(parts)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1438,6 +1527,7 @@ impl<'a> Compiler<'a> {
                     return self.compile_dict_for(cmd)
                 }
                 "switch" => return self.compile_switch(cmd),
+                "subst" => return self.compile_subst(cmd),
                 // 顶层 slot 单元：foreach/lmap 保持分派（bind 写帧槽的
                 // 顶层背衬 = C2；framed 装饰语义亦依赖分派路径）。
                 // `lappend <literal-var> <value>` — the list-builder shape
@@ -2319,6 +2409,99 @@ impl<'a> Compiler<'a> {
         self.bytecode.patch_foreach_start(start_idx, next_pc, end_pc);
     }
 
+    /// `subst ?options? string` — literal template/options fast path.  The
+    /// template scanner handles variables and backslash decoding at compile
+    /// time (commands/literals become `LoadVar`/`PushConst`+`Concat`).
+    /// Bracket command substitution, dynamic templates/options, malformed
+    /// syntax and parser rewriting shapes stay on the runtime command.
+    fn compile_subst(&mut self, cmd: &Command) {
+        const SUBST_OPTIONS: [&str; 6] = [
+            "-backslashes",
+            "-commands",
+            "-variables",
+            "-nobackslashes",
+            "-nocommands",
+            "-novariables",
+        ];
+        if cmd.words.len() < 2 || cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+            return self.compile_dyncall(cmd);
+        }
+        let mut pos_back = false;
+        let mut pos_cmds = false;
+        let mut pos_vars = false;
+        let mut nobackslashes = false;
+        let mut nocommands = false;
+        let mut novariables = false;
+        for word in &cmd.words[1..cmd.words.len() - 1] {
+            let Word::Literal(raw) = word else {
+                return self.compile_dyncall(cmd);
+            };
+            let resolved = if SUBST_OPTIONS.contains(&raw.as_str()) {
+                raw.as_str()
+            } else {
+                let mut hits = SUBST_OPTIONS.iter().copied().filter(|o| o.starts_with(raw.as_str()));
+                match (hits.next(), hits.next()) {
+                    (Some(one), None) => one,
+                    _ => return self.compile_dyncall(cmd),
+                }
+            };
+            match resolved {
+                "-backslashes" => pos_back = true,
+                "-commands" => pos_cmds = true,
+                "-variables" => pos_vars = true,
+                "-nobackslashes" => nobackslashes = true,
+                "-nocommands" => nocommands = true,
+                "-novariables" => novariables = true,
+                _ => {}
+            }
+        }
+        if (pos_back || pos_cmds || pos_vars)
+            && (nobackslashes || nocommands || novariables)
+        {
+            return self.compile_dyncall(cmd);
+        }
+        let (nobackslashes, nocommands, novariables) = if pos_back || pos_cmds || pos_vars {
+            (!pos_back, !pos_cmds, !pos_vars)
+        } else {
+            (nobackslashes, nocommands, novariables)
+        };
+        let template_idx = cmd.words.len() - 1;
+        let Word::Literal(template) = &cmd.words[template_idx] else {
+            return self.compile_dyncall(cmd);
+        };
+        let Some(parts) = parse_subst_template(
+            template,
+            !nobackslashes,
+            !novariables,
+            !nocommands,
+        ) else {
+            return self.compile_dyncall(cmd);
+        };
+        if parts.len() > u16::MAX as usize {
+            return self.compile_dyncall(cmd);
+        }
+        let line = self.abs_line(cmd);
+        if parts.is_empty() {
+            self.bytecode.emit(OpCode::PushEmpty, line);
+            return;
+        }
+        for part in &parts {
+            match part {
+                SubstPart::Lit(s) => {
+                    if s.is_empty() {
+                        self.bytecode.emit(OpCode::PushEmpty, line);
+                    } else {
+                        self.bytecode.emit_push_const(s, line);
+                    }
+                }
+                SubstPart::Var(name) => self.emit_var_read(name, line),
+            }
+        }
+        if parts.len() > 1 {
+            self.bytecode.emit(OpCode::Concat(parts.len() as u16), line);
+        }
+    }
+
     /// `switch ?-exact|-glob|--? string pattern body ...` — multi-word
     /// literal shape compiled inline (value kept on stack; each arm compares
     /// via `StrEq` / `ExprMatch(0)`, bodies inline, `-` falls through to the
@@ -3134,6 +3317,20 @@ mod tests {
             .find(|s| s.text.slice(&code.source) == text)
             .unwrap()
             .line
+    }
+
+    #[test]
+    fn subst_literal_fast_path() {
+        let code = bc("subst {a $x}");
+        assert!(ops_match(&code, "LoadVar|LoadLocal"));
+        assert!(ops_match(&code, "Concat"));
+        let code = bc("subst -nobackslashes {a $x}");
+        assert!(ops_match(&code, "LoadLocal|LoadVar"));
+        // Command substitution / dynamic template stay on runtime dispatch.
+        let code = bc("subst {[set x]}");
+        assert!(ops_match(&code, "DynCall"));
+        let code = bc("subst $t");
+        assert!(ops_match(&code, "DynCall"));
     }
 
     fn run_cases(name: &str) {

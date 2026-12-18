@@ -1267,11 +1267,8 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         command_hidden: Some(h_command_hidden),
         command_name_augment: Some(h_command_name_augment),
         family_target_override: Some(h_family_target_override),
-        rename_prepare: Some(h_rename_prepare),
-        rename_claim: Some(h_rename_claim),
         rename_detach_aux: Some(h_rename_detach_aux),
         rename_attach_aux: Some(h_rename_attach_aux),
-        command_replaced: Some(h_command_replaced),
         frame_metadata: Some(h_frame_metadata),
         error_frame_label: Some(h_error_frame_label),
         define_body_active: Some(h_define_body_active),
@@ -1383,6 +1380,41 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
                 None => vec![Value::from_int(0)],
             };
             Ok(Value::from_list(&out))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.rename.prepare".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let old = args.first().map(Value::as_str).unwrap_or("");
+            h_rename_prepare(interp, old);
+            Ok(Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.rename.claim".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let old = args.first().map(Value::as_str).unwrap_or("");
+            let new = args.get(1).map(Value::as_str).unwrap_or("");
+            h_rename_claim(interp, old, new).map(Value::from_bool)
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.command.replaced".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let q = args.first().map(Value::as_str).unwrap_or("");
+            h_command_replaced(interp, q).map(|_| Value::empty())
         }),
     );
     Ok(())

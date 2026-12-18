@@ -46,16 +46,10 @@ pub struct ExtensionHooks {
     /// 标准 ensemble 子命令改写的目标覆盖（`info object` 等）。
     pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
 
-    /// 命令 rename 生命周期钩子。
-    pub rename_prepare: Option<fn(&mut Interp, &str)>,
-    /// 模块是否接管本次 rename（返回 true 时调用方负责收尾）。
-    pub rename_claim: Option<fn(&mut Interp, &str, &str) -> Result<bool>>,
     /// 通用 rename 辅表摘除（返回不透明恢复令牌；deleting = 新名为空）。
     pub rename_detach_aux:
         Option<fn(&mut Interp, &str, &str, bool) -> Option<Box<dyn std::any::Any>>>,
     pub rename_attach_aux: Option<fn(&mut Interp, &str, Option<Box<dyn std::any::Any>>)>,
-    /// proc 定义覆写已有命令时的通知钩子。
-    pub command_replaced: Option<fn(&mut Interp, &str) -> Result<()>>,
 
     /// 帧元数据扩展：None = 顶层方法帧查询，Some(idx) = 指定 CallFrame 下标。
     pub frame_metadata: Option<fn(&Interp, Option<usize>) -> Option<(String, &'static str, String)>>,
@@ -115,11 +109,8 @@ impl ExtensionHooks {
             command_hidden,
             command_name_augment,
             family_target_override,
-            rename_prepare,
-            rename_claim,
             rename_detach_aux,
             rename_attach_aux,
-            command_replaced,
             frame_metadata,
             error_frame_label,
             define_body_active,
@@ -155,11 +146,8 @@ impl ExtensionHooks {
             && self.command_hidden.is_none()
             && self.command_name_augment.is_none()
             && self.family_target_override.is_none()
-            && self.rename_prepare.is_none()
-            && self.rename_claim.is_none()
             && self.rename_detach_aux.is_none()
             && self.rename_attach_aux.is_none()
-            && self.command_replaced.is_none()
             && self.frame_metadata.is_none()
             && self.error_frame_label.is_none()
             && self.define_body_active.is_none()
@@ -285,9 +273,14 @@ pub fn family_target_override_interp(
     f(fam, sub)
 }
 
+const SVC_RENAME_PREPARE: &str = "ext.rename.prepare";
+const SVC_RENAME_CLAIM: &str = "ext.rename.claim";
+const SVC_COMMAND_REPLACED: &str = "ext.command.replaced";
+
 pub fn rename_prepare(interp: &mut Interp, old_name: &str) {
-    if let Some(f) = interp.extensions.rename_prepare {
-        f(interp, old_name);
+    if interp.has_dynamic_service(SVC_RENAME_PREPARE) {
+        let args = [Value::from_str(old_name)];
+        let _ = interp.call_dynamic_service(SVC_RENAME_PREPARE, &args);
     }
 }
 pub fn rename_claim(
@@ -295,10 +288,12 @@ pub fn rename_claim(
     old_key: &str,
     new_key: &str,
 ) -> Result<bool> {
-    match interp.extensions.rename_claim {
-        Some(f) => f(interp, old_key, new_key),
-        None => Ok(false),
+    if !interp.has_dynamic_service(SVC_RENAME_CLAIM) {
+        return Ok(false);
     }
+    let args = [Value::from_str(old_key), Value::from_str(new_key)];
+    let v = interp.call_dynamic_service(SVC_RENAME_CLAIM, &args)?;
+    Ok(v.as_str() == "1")
 }
 pub fn rename_detach_aux(
     interp: &mut Interp,
@@ -321,10 +316,13 @@ pub fn rename_attach_aux(
     }
 }
 pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
-    match interp.extensions.command_replaced {
-        Some(f) => f(interp, qualified),
-        None => Ok(()),
+    if !interp.has_dynamic_service(SVC_COMMAND_REPLACED) {
+        return Ok(());
     }
+    let args = [Value::from_str(qualified)];
+    interp
+        .call_dynamic_service(SVC_COMMAND_REPLACED, &args)
+        .map(|_| ())
 }
 
 pub fn frame_metadata(

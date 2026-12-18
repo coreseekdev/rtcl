@@ -875,7 +875,7 @@ impl<'a> Compiler<'a> {
                     self.scan_body_word(&cmd.words[bi], line);
                 }
             }
-            "dict" if !self.toplevel_slots && dict_for_vars(cmd).is_some() => {
+            "dict" if dict_for_vars(cmd).is_some() => {
                 self.scan_body_word(&cmd.words[4], line);
             }
             "try" => self.scan_try(cmd, line),
@@ -1093,7 +1093,7 @@ impl<'a> Compiler<'a> {
                 // dispatched command's semantics.
                 "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
                 "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
-                "dict" if !self.toplevel_slots && dict_for_vars(cmd).is_some() => {
+                "dict" if dict_for_vars(cmd).is_some() => {
                     return self.compile_dict_for(cmd)
                 }
                 // 顶层 slot 单元：foreach/lmap 保持分派（bind 写帧槽的

@@ -1677,6 +1677,11 @@ fn op_expr_match(interp: &mut Interp, st: &mut VmState, kind: u8) -> Result<()> 
         }
         4 => expr_regexp_match(interp, r, l, false, true)?,
         5 => expr_regexp_match(interp, r, l, true, true)?,
+        6 => {
+            let a = crate::interp::commands::control::switch_int_value(interp, l)?;
+            let b = crate::interp::commands::control::switch_int_value(interp, r)?;
+            a == b
+        }
         _ => false,
     };
     push_ok(st, Value::from_bool(matched))

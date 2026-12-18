@@ -31,3 +31,12 @@ test_switch_default_zeroes_match_vars	e	switch a {a - default {subst 7} z {subst
 test_switch_matchvar_indexvar	e	switch -regexp -matchvar x -- abc {.(.). {set x}}	abc b
 test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -- abc {.(.). {set x}}	{0 2} {1 1}
 test_switch_matchvar_indexvar	e	switch -regexp -indexvar x -matchvar y abc {. {list $x $y}}	{{0 0}} a
+test_switch_integer	e	switch -integer 05 {5 {set r B}}	B
+test_switch_integer	e	switch -integer 0x1 01 {string cat ok}	ok
+test_switch_integer	e	switch -integer 007 {7 {set r G}}	G
+test_switch_integer	e	switch -integer -- 5 5 {set r Y}	Y
+test_switch_integer	e	switch -integer 5 5 {set r multi}	multi
+test_switch_integer	e	switch -integer 05 {5 {set r list}}	list
+test_switch_integer	e	catch {switch -integer 1.5 {1 {set E}}} m; set m	expected integer but got "1.5"
+test_switch_integer	e	catch {switch -integer -glob Foo Foo {set r OK}} m; set m	bad option "-glob": -integer option already found
+test_switch_integer	e	catch {switch -integer -nocase Foo Foo {set r OK}} m; set m	-nocase option cannot be used with -integer option

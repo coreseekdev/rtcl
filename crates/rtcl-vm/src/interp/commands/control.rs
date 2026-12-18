@@ -395,7 +395,7 @@ pub fn cmd_switch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// `expected integer but got "X"` with TCL VALUE NUMBER; a bignum
 /// beyond the wide range -> `integer value too large to represent` with
 /// TCL VALUE INTEGER.
-fn switch_int_value(interp: &mut Interp, v: &str) -> Result<i64> {
+pub(crate) fn switch_int_value(interp: &mut Interp, v: &str) -> Result<i64> {
     use crate::types::bignum::{parse_int, IntRep};
     match parse_int(v) {
         Some(IntRep::I64(i)) => Ok(i),
@@ -1744,6 +1744,7 @@ mod switch_tests {
         test_switch_default_mode_is_exact,
         test_switch_default_pattern_literal_match,
         test_switch_dash_body_fallthrough,
+        test_switch_integer,
         test_switch_arg_count_errors,
         test_switch_option_prefixes_and_restrictions,
         test_switch_comment_heuristic_in_list_form,

@@ -427,6 +427,7 @@ enum SwitchMode {
     Exact,
     Glob,
     Regexp,
+    Integer,
 }
 
 fn switch_match_op(mode: SwitchMode, nocase: bool) -> OpCode {
@@ -437,6 +438,8 @@ fn switch_match_op(mode: SwitchMode, nocase: bool) -> OpCode {
         (SwitchMode::Glob, true) => OpCode::ExprMatch(3),
         (SwitchMode::Regexp, false) => OpCode::ExprMatch(4),
         (SwitchMode::Regexp, true) => OpCode::ExprMatch(5),
+        (SwitchMode::Integer, false) => OpCode::ExprMatch(6),
+        (SwitchMode::Integer, true) => OpCode::StrEq,
     }
 }
 
@@ -522,6 +525,7 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
             "-exact" => Some(SwitchMode::Exact),
             "-glob" => Some(SwitchMode::Glob),
             "-regexp" => Some(SwitchMode::Regexp),
+            "-integer" => Some(SwitchMode::Integer),
             _ => None,
         } {
             if mode_set {
@@ -541,6 +545,9 @@ fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
             return None;
         }
         break;
+    }
+    if mode == SwitchMode::Integer && nocase {
+        return None;
     }
     let value_idx = i;
     let list_idx = value_idx + 1;
@@ -624,6 +631,7 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
             "-exact" => Some(SwitchMode::Exact),
             "-glob" => Some(SwitchMode::Glob),
             "-regexp" => Some(SwitchMode::Regexp),
+            "-integer" => Some(SwitchMode::Integer),
             _ => None,
         } {
             if mode_set {
@@ -643,6 +651,9 @@ fn switch_shape(cmd: &Command) -> Option<SwitchShape<'_>> {
             return None;
         }
         break;
+    }
+    if mode == SwitchMode::Integer && nocase {
+        return None;
     }
     let value_idx = i;
     let rest = cmd.words.len().checked_sub(value_idx + 1)?;

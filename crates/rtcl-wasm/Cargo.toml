@@ -25,7 +25,9 @@ rustc-hash = "2"
 # UTC-only stub〔libc 不进 wasm〕，JS 面带本地时区 + IANA -timezone，
 # 属功能升级；docs/MODULARIZATION.md）。
 # 双轨 feature（D6 Core Profile，specs/ARCH-DESIGN-20261126.md）：
-#   std-track（默认，行为同既往单轨）= std,file,io,dynmod,json,ext
+#   std-track（默认，行为同既往单轨）= std,file,io,dynmod,json,ext_rtcl
+#   （wasm 尺寸轨省略 ext_jimtcl：jimtcl 兼容命令面不入 wasm 默认包，
+#   ::rtcl 扩展面及核心/回归 52 项仍完整）。
 #   core（opt-in，--no-default-features --features core）
 #     = std,io,dynmod——核心语言 + expr + list/dict/string + channel
 #       内存面；关掉 file/json/36 项扩展 std-only 部分（vm ext
@@ -59,7 +61,7 @@ std-track = [
     "rtcl-vm/io",
     "rtcl-vm/dynmod",
     "rtcl-vm/json",
-    "rtcl-vm/ext",
+    "rtcl-vm/ext_rtcl",
 ]
 # Core Profile（build.sh --core → *_core.wasm）：wasm 网页应用最小化
 # command script 核心。体积红线：wasm-bindgen+wasm-opt 后 ≤1.5MB。

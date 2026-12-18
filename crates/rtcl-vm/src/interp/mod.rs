@@ -391,6 +391,13 @@ impl Clone for Level0View {
     }
 }
 
+impl std::ops::Deref for Level0View {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        self.as_slice()
+    }
+}
+
 impl Level0View {
     pub fn new() -> Self {
         Self {
@@ -1342,7 +1349,7 @@ pub struct Interp {
     /// One-shot level-0 word override for the next `call_proc` frame
     /// (`apply` renders `info level 0` as `apply {<term>} <args...>`,
     /// which the plain arg-list form can't express).
-    pub frame_level0_args: Option<Vec<Value>>,
+    pub frame_level0_args: Option<Level0View>,
     /// Generic runtime extension hooks (empty until a module installs them).
     pub extensions: extensions::ExtensionHooks,
     /// Generic runtime module registry + dynamic service registry.

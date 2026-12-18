@@ -514,7 +514,16 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             args[1].as_str()
         )
     };
-    let lambda = args[1].as_list().ok_or_else(bad_lambda)?;
+    // 列表表示已在箱上时借用（`$lam` 首次 as_list 落 List rep 后每次调用
+    // 不再克隆整张元素表）；未落箱时按原路解析并落箱。
+    let lambda_owned: Vec<Value>;
+    let lambda: &[Value] = match args[1].as_list_ref() {
+        Some(l) => l,
+        None => {
+            lambda_owned = args[1].as_list().ok_or_else(bad_lambda)?;
+            &lambda_owned
+        }
+    };
     check!(lambda.len() < 2 || lambda.len() > 3, bad_lambda());
 
     let term = args[1].as_str();
@@ -679,7 +688,11 @@ pub fn cmd_apply(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // `info level 0` inside the lambda shows `<apply word> {<term>} <args...>`:
     // the term as ONE list element (brace-wrapped) plus the arguments.
     // CALL 条目也取这一渲染（err_log_call 用帧 level0）。
-    interp.frame_level0_args = Some(args.to_vec());
+    {
+        let mut l0 = super::super::Level0View::new();
+        l0.set_borrowed(args);
+        interp.frame_level0_args = Some(l0);
+    }
 
     let r = interp.call_proc(
         &proc_def,

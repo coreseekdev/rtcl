@@ -1284,9 +1284,6 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         command_hidden: Some(h_command_hidden),
         command_name_augment: Some(h_command_name_augment),
         family_target_override: Some(h_family_target_override),
-        define_prefix_active: Some(h_define_prefix_active),
-        next_frame_active: Some(h_next_frame_active),
-        prelink_ns_name: Some(h_prelink_ns_name),
         info_entry: Some(h_info_entry),
         info_subcommands: Some(h_info_subcommands),
         namespace_entry: Some(h_namespace_entry),
@@ -1472,6 +1469,38 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let n = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
             Ok(Value::from_bool(h_define_body_active(interp, n)))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.define.prefix_active".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, _args| {
+            Ok(Value::from_bool(h_define_prefix_active(interp)))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.frame.next_active".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let depth = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
+            Ok(Value::from_bool(h_next_frame_active(interp, depth)))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.prelink.ns_name".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let ns_id = args.first().and_then(|v| v.as_int()).unwrap_or(0) as u32;
+            Ok(Value::from_str(&h_prelink_ns_name(interp, ns_id)))
         }),
     );
     interp.register_dynamic_service(

@@ -47,12 +47,6 @@ pub struct ExtensionHooks {
     pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
 
 
-    /// 错误文案中 define 前缀保留判定。
-    pub define_prefix_active: Option<fn(&Interp) -> bool>,
-    /// 帧是否为扩展活跃方法帧。
-    pub next_frame_active: Option<fn(&Interp, usize) -> bool>,
-    /// 预链接 Direct 帧的命名空间名。
-    pub prelink_ns_name: Option<fn(&Interp, u32) -> String>,
 
 
     /// 命令入口拦截：info / namespace（None = 核心默认实现）。
@@ -97,9 +91,6 @@ impl ExtensionHooks {
             command_hidden,
             command_name_augment,
             family_target_override,
-            define_prefix_active,
-            next_frame_active,
-            prelink_ns_name,
             info_entry,
             info_subcommands,
             namespace_entry,
@@ -128,9 +119,6 @@ impl ExtensionHooks {
             && self.command_hidden.is_none()
             && self.command_name_augment.is_none()
             && self.family_target_override.is_none()
-            && self.define_prefix_active.is_none()
-            && self.next_frame_active.is_none()
-            && self.prelink_ns_name.is_none()
             && self.info_entry.is_none()
             && self.info_subcommands.is_none()
             && self.namespace_entry.is_none()
@@ -359,12 +347,17 @@ pub fn define_body_active(interp: &mut Interp, frame_len: usize) -> bool {
         .call_dynamic_service(SVC_DEFINE_BODY_ACTIVE, &args)
         .is_ok_and(|v| v.as_str() == "1")
 }
-pub fn define_prefix_active(interp: &Interp) -> bool {
+const SVC_DEFINE_PREFIX_ACTIVE: &str = "ext.define.prefix_active";
+const SVC_NEXT_FRAME_ACTIVE: &str = "ext.frame.next_active";
+const SVC_PRELINK_NS_NAME: &str = "ext.prelink.ns_name";
+
+pub fn define_prefix_active(interp: &mut Interp) -> bool {
+    if !interp.has_dynamic_service(SVC_DEFINE_PREFIX_ACTIVE) {
+        return false;
+    }
     interp
-        .extensions
-        .define_prefix_active
-        .map(|f| f(interp))
-        .unwrap_or(false)
+        .call_dynamic_service(SVC_DEFINE_PREFIX_ACTIVE, &[])
+        .is_ok_and(|v| v.as_str() == "1")
 }
 pub fn suspended_busy(interp: &mut Interp) -> bool {
     if !interp.has_dynamic_service(SVC_SUSPENDED_BUSY) {
@@ -374,18 +367,23 @@ pub fn suspended_busy(interp: &mut Interp) -> bool {
         .call_dynamic_service(SVC_SUSPENDED_BUSY, &[])
         .is_ok_and(|v| v.as_str() == "1")
 }
-pub fn next_frame_active(interp: &Interp, frame_depth: usize) -> bool {
+pub fn next_frame_active(interp: &mut Interp, frame_depth: usize) -> bool {
+    if !interp.has_dynamic_service(SVC_NEXT_FRAME_ACTIVE) {
+        return false;
+    }
+    let args = [Value::from_int(frame_depth as i64)];
     interp
-        .extensions
-        .next_frame_active
-        .map(|f| f(interp, frame_depth))
-        .unwrap_or(false)
+        .call_dynamic_service(SVC_NEXT_FRAME_ACTIVE, &args)
+        .is_ok_and(|v| v.as_str() == "1")
 }
-pub fn prelink_ns_name(interp: &Interp, ns_id: u32) -> String {
+pub fn prelink_ns_name(interp: &mut Interp, ns_id: u32) -> String {
+    if !interp.has_dynamic_service(SVC_PRELINK_NS_NAME) {
+        return String::new();
+    }
+    let args = [Value::from_int(ns_id as i64)];
     interp
-        .extensions
-        .prelink_ns_name
-        .map(|f| f(interp, ns_id))
+        .call_dynamic_service(SVC_PRELINK_NS_NAME, &args)
+        .map(|v| v.as_str().to_string())
         .unwrap_or_default()
 }
 

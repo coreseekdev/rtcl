@@ -71,9 +71,8 @@ pub fn try_compile_expr_with_options(
     }
     // `eq`/`ne` with numeric literals, single-token operands, and
     // all-constant string expressions stay on the runtime evaluator.
-    if (tokens.len() == 1 && !matches!(tokens[0], Token::InterpStr(_)))
+    if (tokens.len() == 1 && !matches!(tokens[0], Token::InterpStr(_) | Token::Str(_)))
         || (flags[0] && flags[1])
-        || (flags[2] && !flags[3])
     {
         return false;
     }
@@ -966,6 +965,16 @@ mod tests {
                 assert!(has(&ops, want), "{expr}: missing {want}");
             }
         }
+    }
+
+    #[test]
+    fn constant_string_expressions_compile() {
+        assert!(compile_expr("\"hello world\"").is_some());
+        assert!(compile_expr("\"a\" eq \"a\"").is_some());
+        assert!(compile_expr("\"a\" + 1").is_some());
+        assert!(compile_expr("true").is_none());
+        assert!(compile_expr("true + 1").is_none());
+        assert!(compile_expr("01 eq 1").is_none());
     }
 
     #[test]

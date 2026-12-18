@@ -1691,9 +1691,45 @@ impl Interp {
         }
     }
 
+    /// Compile a runtime expression string into a `kind=Expr` ByteCodeUnit when
+    /// the expression compiler covers it (same ops as inline expr compilation).
+    /// Brackets/complex syntax still fall back to the runtime evaluator.
+    fn compile_runtime_expr_unit(
+        interp: &Interp,
+        expr: &str,
+    ) -> Option<rtcl_parser::ByteCode> {
+        let mut bc = rtcl_parser::ByteCode::new();
+        bc.kind = rtcl_ir::UnitKind::Expr;
+        bc.source = Rc::from(expr);
+        if !rtcl_parser::expr_compile::try_compile_expr_with_options(
+            &mut bc,
+            expr,
+            1,
+            None,
+            interp.raw_strings(),
+        ) {
+            return None;
+        }
+        if bc.ops().is_empty() {
+            return None;
+        }
+        let len = u32::try_from(expr.len()).ok()?;
+        bc.sites.push(rtcl_ir::CmdSite {
+            text: rtcl_ir::SrcSpan { start: 0, end: len },
+            line: 1,
+            line_rel: 1,
+            line_delta: 0,
+            word_srcs: Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
+            count_cmd: false,
+        });
+        Some(bc)
+    }
+
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
         crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
-        let r = if cond {
+        let r = if let Some(unit) = Self::compile_runtime_expr_unit(interp, expr) {
+            crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit))
+        } else if cond {
             crate::types::expr::eval_expr_cond(interp, expr)
         } else {
             crate::types::expr::eval_expr(interp, expr)

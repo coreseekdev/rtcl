@@ -284,6 +284,8 @@ dict 呈现，键同名）：
 | P5 | 控制流编译化（含 `dict for`/`switch`）；移除宿主循环；`subst` 单元化 | judge/sweep、crash、unit；bench |
 | P6 | 删 `fallback`、清理文档（Agent.md/sweep 注释）与旧旗标别名 | quick-gates 全绿；字节码 AOT 可接编码格式 |
 
+> 构建裁剪旋钮：`diagnostic-hooks`（默认 native 开；wasm/perf-size 轨可关，去除 step/breakpoint/trace/error/disassemble发射点）与 `diag-serialize`（RTDR v1 记录编解码，依赖 hooks）；语义/ByteCode 格式不变，仅影响观察 API 面。
+
 ## 6. 参考
 
 - 行为规范：`specs/bytecode.allium`（allium v3）、`specs/interp.allium`、

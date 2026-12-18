@@ -672,6 +672,9 @@ mod tests {
             emitters.iter().any(|e| e.name == "::ob_demo") && emitters.iter().any(|e| e.name == "ob_demo"),
             "object command emitter registered in canonical and bare forms"
         );
+        assert!(interp.command_emitter_for("::oo::define").is_some());
+        assert!(interp.command_emitter_for("oo::class").is_some());
+        assert!(interp.command_emitter_for("oo::nosuch").is_none());
         // Object command call still routes through the same OO dispatch.
         interp.eval("oo::objdefine ob_demo method ping {} { return pong }").unwrap();
         assert_eq!(interp.eval("ob_demo ping").unwrap().as_str(), "pong");
@@ -1305,6 +1308,9 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         )))
         .map_err(|e| format!("oo: {e}"))?;
     oo!(interp).obj_ext_id = ext_id;
+    for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
+        interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
+    }
     // Hooks must be live during init so boot subnamespaces (::oo::define,
     // ::oo::Helpers, ...) are recorded in the ::oo child table.
     interp.install_extension_hooks(extension_hooks());

@@ -1687,7 +1687,9 @@ expr_fns! {
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
     let ops = code.ops();
+    #[cfg(feature = "diagnostic-hooks")]
     let diag_hook = diag_hook_active();
+    #[cfg(feature = "diagnostic-hooks")]
     let diag_breakpoints = diag_hook.map_or_else(Vec::new, |_| diag_breakpoints_for(&code.source));
 
     let result = loop {
@@ -1716,7 +1718,9 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         let cur_pc = st.pc as u32;
         let op = unsafe { ops.get_unchecked(st.pc) };
         st.pc += 1;
+        #[cfg(feature = "diagnostic-hooks")]
         let diag_loc = diag_hook.map(|_| diag_loc_at(code, op, cur_pc, st.cur_site));
+        #[cfg(feature = "diagnostic-hooks")]
         if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
             let stack_depth = st.stack.len() as u32;
             let frame_depth = interp.frames.len() as u32;
@@ -1789,7 +1793,9 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // largest single item on the loop benches.  Each arm runs its
         // shared helper directly; every other op, and every fallback inside
         // a helper, funnels through `exec_op` exactly as before.
+        #[cfg(feature = "diagnostic-hooks")]
         let diag_call_trace = diag_loc.is_some() && is_call_op(op);
+        #[cfg(feature = "diagnostic-hooks")]
         if diag_call_trace {
             if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
                 emit_diag_record(
@@ -1804,6 +1810,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             }
         }
         let r: Result<()> = include!("../../data/op_hot_lane.inc");
+        #[cfg(feature = "diagnostic-hooks")]
         if diag_call_trace {
             if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
                 emit_diag_record(
@@ -1828,6 +1835,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
                     interp.error_state.clear_pending_chain();
                     continue;
                 }
+                #[cfg(feature = "diagnostic-hooks")]
                 if let (Some(hook), Some(loc)) = (diag_hook, diag_loc.as_ref()) {
                     emit_diag_record(
                         hook,

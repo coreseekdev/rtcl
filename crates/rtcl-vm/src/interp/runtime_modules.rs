@@ -102,6 +102,14 @@ struct RegisteredEmitter {
     guard: Option<fn(&Interp, &str) -> bool>,
 }
 
+#[derive(Clone)]
+struct PrefixEmitter {
+    prefix: String,
+    ext_id: u16,
+    owner: Option<String>,
+    guard: fn(&Interp, &str) -> bool,
+}
+
 #[derive(Default)]
 pub struct RuntimeModuleState {
     modules: FxHashedMap<String, RuntimeModuleDef>,
@@ -123,6 +131,9 @@ pub struct RuntimeModuleState {
     ext_registry: FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>,
     /// 编译期扩展命令 emitter 表（name -> entry：ext_id/owner/可选解析守卫）。
     command_emitters: FxHashedMap<String, RegisteredEmitter>,
+    /// 前缀 emitter 规则（命名空间整族命令：前缀 -> ext_id/owner/guard），
+    /// 启动期 O(1) 注册，查询按记录数线性判定。
+    prefix_emitters: Vec<PrefixEmitter>,
 }
 
 impl RuntimeModuleState {
@@ -133,6 +144,7 @@ impl RuntimeModuleState {
             services: self.services.clone(),
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
+            prefix_emitters: self.prefix_emitters.clone(),
             loading: None,
             unloading: None,
             base_hooks: self.base_hooks.clone(),
@@ -304,6 +316,8 @@ impl RuntimeModuleState {
         for n in owned_emitters {
             self.command_emitters.remove(&n);
         }
+        self.prefix_emitters
+            .retain(|e| e.owner.as_deref() != Some(name));
         self.module_hooks.remove(name);
         self.hook_order.retain(|n| n != name);
         if self.loading.as_deref() == Some(name) {
@@ -430,13 +444,39 @@ impl RuntimeModuleState {
         self.command_emitters.remove(name).is_some()
     }
 
-    /// O(1) 编译期 emitter 查询（名字表 + 解析守卫）。
-    pub fn lookup_command_emitter(&self, interp: &Interp, name: &str) -> Option<u16> {
-        let e = self.command_emitters.get(name)?;
-        match e.guard {
-            Some(guard) if !guard(interp, name) => None,
-            _ => Some(e.ext_id),
+    /// 登记整族前缀 emitter 规则（模块拥有；卸载清表）。
+    pub fn register_command_emitter_prefix(
+        &mut self,
+        module: &str,
+        prefix: &str,
+        ext_id: u16,
+        guard: fn(&Interp, &str) -> bool,
+    ) {
+        if let Some(e) = self.prefix_emitters.iter_mut().find(|e| e.prefix == prefix) {
+            e.ext_id = ext_id;
+            e.owner = Some(module.to_string());
+            e.guard = guard;
+            return;
         }
+        self.prefix_emitters.push(PrefixEmitter {
+            prefix: prefix.to_string(),
+            ext_id,
+            owner: Some(module.to_string()),
+            guard,
+        });
+    }
+
+    /// 编译期 emitter 查询：精确名字表优先，再按前缀规则；O(1)+规则数。
+    pub fn lookup_command_emitter(&self, interp: &Interp, name: &str) -> Option<u16> {
+        if let Some(e) = self.command_emitters.get(name) {
+            return match e.guard {
+                Some(guard) if !guard(interp, name) => None,
+                _ => Some(e.ext_id),
+            };
+        }
+        self.prefix_emitters.iter().find_map(|e| {
+            (name.starts_with(&e.prefix) && (e.guard)(interp, name)).then_some(e.ext_id)
+        })
     }
 
     /// 当前编译期命令 emitter 表（经守卫过滤；测试/诊断用快照）。
@@ -827,9 +867,26 @@ impl Interp {
             .register_command_emitter_guarded(module, name, ext_id, guard);
     }
 
+    /// 登记整族前缀 emitter 规则（模块拥有；卸载清表）。
+    pub fn register_command_emitter_prefix(
+        &mut self,
+        module: &str,
+        prefix: &str,
+        ext_id: u16,
+        guard: fn(&Interp, &str) -> bool,
+    ) {
+        self.runtime_modules
+            .register_command_emitter_prefix(module, prefix, ext_id, guard);
+    }
+
     /// 当前解析有效的编译期扩展命令 emitter 表（测试/诊断快照）。
     pub fn command_emitters(&self) -> Vec<CommandEmitter> {
         self.runtime_modules.resolve_command_emitters(self)
+    }
+
+    /// 查询某命令名的解析有效 emitter id（精确表优先，再前缀规则）。
+    pub fn command_emitter_for(&self, name: &str) -> Option<u16> {
+        self.runtime_modules.lookup_command_emitter(self, name)
     }
 
     pub fn dynamic_service_descriptors(&self) -> Vec<ServiceDescriptor> {

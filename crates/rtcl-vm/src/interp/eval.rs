@@ -1752,7 +1752,7 @@ impl Interp {
             &mut bc,
             expr,
             1,
-            None,
+            Some(0),
             interp.raw_strings(),
         ) {
             return None;
@@ -1775,13 +1775,22 @@ impl Interp {
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
         crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
         let r = if let Some(unit) = Self::compile_runtime_expr_unit(interp, expr) {
-            crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)).and_then(|v| {
-                if cond {
-                    Ok(v)
-                } else {
-                    crate::types::expr::canonicalize_result(v)
+            match crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)) {
+                Ok(v) => {
+                    if cond {
+                        Ok(v)
+                    } else {
+                        crate::types::expr::canonicalize_result(v)
+                    }
                 }
-            })
+                Err(e) => {
+                    // Dynamic expr units are dispatched from the enclosing
+                    // command: a bracket-origin error keeps its inner frame
+                    // but does not suppress the enclosing expr command frame.
+                    interp.error_state.set_err_from_subst(false);
+                    Err(e)
+                }
+            }
         } else if cond {
             crate::types::expr::eval_expr_cond(interp, expr)
         } else {

@@ -77,7 +77,8 @@ pub fn try_compile_expr_with_options(
             | Token::Str(_)
             | Token::Int(_, _)
             | Token::Float(_, _)
-            | Token::Var(_) => true,
+            | Token::Var(_)
+            | Token::Cmd(_, _) => true,
             Token::Ident(name) => is_bool_word(name),
             _ => false,
         };
@@ -210,8 +211,14 @@ impl ExprSink for ByteCode {
     fn add_const(&mut self, name: &str) -> u32 {
         ByteCode::add_const(self, name)
     }
-    fn emit_sub(&mut self, _script: &str, _abs_start: u32, _line: u32) -> bool {
-        false
+    fn emit_sub(&mut self, script: &str, _abs_start: u32, line: u32) -> bool {
+        let idx = ByteCode::add_const(self, script);
+        if idx > u16::MAX as u32 {
+            return false;
+        }
+        ByteCode::emit(self, OpCode::PushConst(idx as u16), line);
+        ByteCode::emit(self, OpCode::EvalScript, line);
+        true
     }
     fn emit_jump(&mut self, op: OpCode, line: u32) -> usize {
         ByteCode::emit(self, op, line)

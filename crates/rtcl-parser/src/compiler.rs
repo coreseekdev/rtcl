@@ -437,6 +437,11 @@ fn dict_for_shape(cmd: &Command) -> Option<DictForShape<'_>> {
 enum SubstPart {
     Lit(String),
     Var(String),
+    Cmd {
+        script: String,
+        cs: u32,
+        ce: u32,
+    },
 }
 
 /// Compile-time `subst` template scanner: variables and backslash decoding
@@ -447,10 +452,12 @@ fn parse_subst_template(
     variables: bool,
     commands: bool,
 ) -> Option<Vec<SubstPart>> {
-    if commands && template.contains('[') {
-        return None;
-    }
     let chars: Vec<char> = template.chars().collect();
+    let c2b: Vec<usize> = template
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain(std::iter::once(template.len()))
+        .collect();
     let mut parts = Vec::new();
     let mut lit = String::new();
     let mut i = 0usize;
@@ -495,6 +502,9 @@ fn parse_subst_template(
             if nci < chars.len() && chars[nci] == '(' {
                 let after = crate::rd::scan::skip_var_index(&chars[..], nci, 0).ok()?;
                 let idx: String = chars[nci + 1..after - 1].iter().collect();
+                if idx.contains('[') {
+                    return None;
+                }
                 if !lit.is_empty() {
                     parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
                 }
@@ -512,6 +522,51 @@ fn parse_subst_template(
             }
             parts.push(SubstPart::Var(name));
             i = nci;
+            continue;
+        }
+        if c == '[' && commands {
+            let open_b = c2b[i];
+            let after_b = crate::rd::scan::skip_bracket_script(
+                template.as_bytes(),
+                open_b,
+                0,
+            )
+            .ok()?;
+            let close_b = after_b - 1;
+            let script = &template[open_b + 1..close_b];
+            let parsed = crate::parse(script).ok()?;
+            if parsed.len() != 1 {
+                return None;
+            }
+            let Some(Word::Literal(head)) = parsed[0].words.first() else {
+                return None;
+            };
+            if matches!(
+                head.as_str(),
+                "return" | "break" | "continue" | "yield" | "yieldto" | "tailcall"
+            ) || script
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|w| {
+                    matches!(
+                        w,
+                        "return" | "break" | "continue" | "yield" | "yieldto" | "tailcall"
+                    )
+                })
+            {
+                return None;
+            }
+            if !lit.is_empty() {
+                parts.push(SubstPart::Lit(std::mem::take(&mut lit)));
+            }
+            parts.push(SubstPart::Cmd {
+                script: script.to_string(),
+                cs: (open_b + 1) as u32,
+                ce: close_b as u32,
+            });
+            // Advance past the closing bracket (find its char index).
+            while i < chars.len() && c2b[i] < after_b {
+                i += 1;
+            }
             continue;
         }
         lit.push(c);
@@ -2481,6 +2536,15 @@ impl<'a> Compiler<'a> {
             return self.compile_dyncall(cmd);
         }
         let line = self.abs_line(cmd);
+        let has_cmd = parts.iter().any(|p| matches!(p, SubstPart::Cmd { .. }));
+        let expr_base = if has_cmd {
+            match self.is_strict_verbatim_braced(cmd, template_idx, template) {
+                true => Some(self.span_base + cmd.word_srcs[template_idx].start + 1),
+                false => return self.compile_dyncall(cmd),
+            }
+        } else {
+            None
+        };
         if parts.is_empty() {
             self.bytecode.emit(OpCode::PushEmpty, line);
             return;
@@ -2495,6 +2559,10 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 SubstPart::Var(name) => self.emit_var_read(name, line),
+                SubstPart::Cmd { script, cs, ce } => {
+                    let base = expr_base.expect("cmd part checked above");
+                    self.emit_eval_script_at(script, base + *cs, base + *ce);
+                }
             }
         }
         if parts.len() > 1 {
@@ -3326,8 +3394,11 @@ mod tests {
         assert!(ops_match(&code, "Concat"));
         let code = bc("subst -nobackslashes {a $x}");
         assert!(ops_match(&code, "LoadLocal|LoadVar"));
-        // Command substitution / dynamic template stay on runtime dispatch.
+        // Single simple bracket command compiles; control flow / dynamic
+        // template stay on runtime dispatch.
         let code = bc("subst {[set x]}");
+        assert!(ops_match(&code, "EvalScript"));
+        let code = bc("subst {[return x]}");
         assert!(ops_match(&code, "DynCall"));
         let code = bc("subst $t");
         assert!(ops_match(&code, "DynCall"));

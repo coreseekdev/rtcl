@@ -585,8 +585,8 @@ mod rtcl_handle {
     }
 
     /// Startup VFS injection: when the host supplies its JS fs object, the
-    /// JsFs/HostVfs instance is attached *before* Interp construction/boot
-    /// (native hosts use Interp::new_with_host_fs the same way).
+    /// JsFs/HostVfs instance is mounted at `/` *before* Interp boot via
+    /// `InterpOptions` (native hosts use the same options entry point).
     pub(crate) fn build_handle_with_fs(
         load_layers: bool,
         host_fs: Option<js_sys::Object>,
@@ -596,13 +596,18 @@ mod rtcl_handle {
         // 默认 on 的开关即此注册。
         js_string::ensure_backing();
         let _ = load_layers;
-        let interp = match host_fs {
+        let options = match host_fs {
             Some(obj) => {
                 let jsfs = fs_bridge::JsFs::register(obj);
-                Interp::new_with_host_fs(Box::new(jsfs))
+                rtcl_vm::interp::InterpOptions {
+                    mounts: vec![("/".to_string(), Box::new(jsfs))],
+                    ..Default::default()
+                }
             }
-            None => Interp::new(),
+            None => rtcl_vm::interp::InterpOptions::default(),
         };
+        let interp = Interp::new_with_options(options)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
         #[cfg(feature = "oo")]
         let mut interp = interp;
         #[cfg(feature = "oo")]
@@ -667,7 +672,7 @@ pub fn rtcl_new_handle_bare() -> Result<RtclHandle, JsValue> {
 
 /// Construct a handle with the JS VFS instance attached before interpreter
 /// boot (startup-injected VFS instance; equivalent to native
-/// `Interp::new_with_host_fs`).  Pass the same fs object contract as
+/// `InterpOptions::mounts`).  Pass the same fs object contract as
 /// `RtclHandle.set_fs`.
 #[cfg(not(target_os = "wasi"))]
 #[wasm_bindgen]

@@ -1413,38 +1413,42 @@ impl Default for Interp {
     }
 }
 
+/// Startup options for [`Interp::new_with_options`].
+///
+/// Host services are attached before stdlib boot.  The mount table is fixed
+/// for the interpreter's lifetime: runtime mount-table modification is not
+/// supported.
+#[derive(Default)]
+pub struct InterpOptions {
+    /// VFS instances mounted by absolute prefix (Linux mount semantics:
+    /// longest prefix routes; `/` is optional and synthesized as an empty
+    /// directory when absent).  Empty means the default host filesystem
+    /// (`NativeFs`).
+    pub mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
+    /// Host network service injected before boot; `None` keeps the default
+    /// (`NativeNet` when built with `std+net`, otherwise `NullNet`).
+    pub net: Option<Box<dyn crate::host::HostNet>>,
+}
+
 impl Interp {
-    /// Create a new interpreter.
+    /// Create a new interpreter with default startup options.
     pub fn new() -> Self {
-        Self::new_with_host_fs_opt(None)
+        Self::new_with_options(InterpOptions::default())
+            .expect("default interpreter options are always valid")
     }
 
-    /// Create an interpreter whose VFS instance is attached **before**
-    /// startup/boot scripts run (both native and wasm hosts use this).
-    pub fn new_with_host_fs(fs: Box<dyn crate::host::HostFs>) -> Self {
-        Self::new_with_host_fs_opt(Some(fs))
-    }
-
-    /// Create an interpreter with **multiple VFS instances mounted by
-    /// absolute prefix** (Linux mount semantics: `/`, `/llm`, `/tmp` can
-    /// coexist; longest prefix routes).  Root `"/"` is optional and is
-    /// synthesized as an empty directory when absent.
-    pub fn new_with_mounts(
-        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
-    ) -> crate::error::Result<Self> {
-        let table = crate::host::MountTable::new(mounts)
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
-        Ok(Self::new_with_host_fs(Box::new(table)))
-    }
-
-    /// Multi-mount variant with a host network service injected before boot.
-    pub fn new_with_mounts_and_net(
-        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
-        net: Box<dyn crate::host::HostNet>,
-    ) -> crate::error::Result<Self> {
-        let mut interp = Self::new_with_mounts(mounts)?;
-        interp.set_host_net(net);
-        Ok(interp)
+    /// Create an interpreter with explicit startup options.  Host VFS
+    /// mounts and network service are attached **before** startup/boot
+    /// scripts run.
+    pub fn new_with_options(options: InterpOptions) -> crate::error::Result<Self> {
+        let host_fs: Option<Box<dyn crate::host::HostFs>> = if options.mounts.is_empty() {
+            None
+        } else {
+            let table = crate::host::MountTable::new(options.mounts)
+                .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+            Some(Box::new(table))
+        };
+        Ok(Self::new_with_host_fs_opt(host_fs, options.net))
     }
 
     /// Install (replace) the generic extension hook table.
@@ -1468,9 +1472,13 @@ impl Interp {
 
     fn new_with_host_fs_opt(
         host_fs: Option<Box<dyn crate::host::HostFs>>,
+        net: Option<Box<dyn crate::host::HostNet>>,
     ) -> Self {
         let shared = Rc::new(runtime::RuntimeShared::new());
         let mut interp = Self::new_bare_with_shared(shared, host_fs);
+        if let Some(net) = net {
+            interp.set_host_net(net);
+        }
         let boot_pre = runtime::BootPre::capture(&interp);
         // ARCH-TODO F2：装载失败回落「仅内建、无标准库」——错误记录
         // 在案（stdlib_load_error），不 panic（库 crate 构造函数无
@@ -1962,16 +1970,6 @@ impl Interp {
         self.host.net = Rc::from(net);
         #[cfg(all(feature = "std", feature = "net"))]
         self.channels.set_host_net(Rc::clone(&self.host.net));
-    }
-
-    /// Inject the network service instance before boot (embedded hosts).
-    pub fn new_with_host_fs_and_net(
-        fs: Box<dyn crate::host::HostFs>,
-        net: Box<dyn crate::host::HostNet>,
-    ) -> Self {
-        let mut interp = Self::new_with_host_fs(fs);
-        interp.set_host_net(net);
-        interp
     }
 
     /// 注入进程执行服务（宿主实现 `HostExec::spawn`；不注入 = exec 不可用）。
@@ -2599,20 +2597,10 @@ impl Interp {
         self.host.host_fs = Rc::from(fs);
     }
 
-    /// Replace the whole mount table with a new set of `(prefix, VFS)` mounts.
-    pub fn set_mounts(
-        &mut self,
-        mounts: Vec<(String, Box<dyn crate::host::HostFs>)>,
-    ) -> crate::error::Result<()> {
-        let table = crate::host::MountTable::new(mounts)
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
-        self.host.host_fs = Rc::new(table);
-        Ok(())
-    }
-
     /// Share an already-constructed VFS instance (e.g. host embeds one VFS
     /// across multiple interpreters/worlds).  Must be set before boot when
-    /// construction-time boot IO should see it (see [`Self::new_with_host_fs`]).
+    /// construction-time boot IO should see it (see
+    /// [`Self::new_with_options`] for construction-time injection).
     pub fn set_host_vfs(&mut self, fs: Rc<dyn crate::host::HostFs>) {
         self.host.host_fs = fs;
     }

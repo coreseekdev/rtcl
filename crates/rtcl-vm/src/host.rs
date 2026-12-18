@@ -873,7 +873,7 @@ impl MountTable {
         Ok(table)
     }
 
-    pub fn mount(&self, prefix: &str, fs: Box<dyn HostFs>) -> Result<(), String> {
+    fn mount(&self, prefix: &str, fs: Box<dyn HostFs>) -> Result<(), String> {
         let prefix = Self::norm_prefix(prefix)?;
         let mut mounts = self.mounts.borrow_mut();
         if mounts.iter().any(|s| s.prefix == prefix) {
@@ -884,14 +884,14 @@ impl MountTable {
         Ok(())
     }
 
-    pub fn umount(&self, prefix: &str) -> Option<Box<dyn HostFs>> {
+    fn umount(&self, prefix: &str) -> Option<Box<dyn HostFs>> {
         let prefix = Self::norm_prefix(prefix).ok()?;
         let mut mounts = self.mounts.borrow_mut();
         let idx = mounts.iter().position(|s| s.prefix == prefix)?;
         Some(mounts.remove(idx).fs)
     }
 
-    pub fn mounts(&self) -> Vec<String> {
+    fn mounts(&self) -> Vec<String> {
         self.mounts
             .borrow()
             .iter()
@@ -3931,7 +3931,11 @@ mod vfs_tests {
     #[test]
     fn commands_use_injected_vfs_and_child_shares_it() {
         let vfs = MockVfs::new();
-        let mut interp = crate::Interp::new_with_host_fs(Box::new(vfs));
+        let mut interp = crate::Interp::new_with_options(crate::interp::InterpOptions {
+            mounts: vec![("/".to_string(), Box::new(vfs))],
+            ..Default::default()
+        })
+        .expect("interp options");
         let r = interp
             .eval(
                 r#"
@@ -4058,8 +4062,11 @@ mod net_tests {
             connects: Arc::clone(&connects),
             written: Arc::clone(&written),
         };
-        let mut interp =
-            crate::Interp::new_with_host_fs_and_net(Box::new(NativeFs::new()), Box::new(net));
+        let mut interp = crate::Interp::new_with_options(crate::interp::InterpOptions {
+            mounts: vec![("/".to_string(), Box::new(NativeFs::new()))],
+            net: Some(Box::new(net)),
+        })
+        .expect("interp options");
         let r = interp
             .eval(
                 r#"
@@ -4118,10 +4125,13 @@ mod net_tests {
         // Interp accepts multiple mounts simultaneously.
         let c = MockVfs::new();
         let d = MockVfs::new();
-        let mut interp = crate::Interp::new_with_mounts(vec![
-            ("/c".to_string(), Box::new(c.clone())),
-            ("/d".to_string(), Box::new(d.clone())),
-        ])
+        let mut interp = crate::Interp::new_with_options(crate::interp::InterpOptions {
+            mounts: vec![
+                ("/c".to_string(), Box::new(c.clone())),
+                ("/d".to_string(), Box::new(d.clone())),
+            ],
+            ..Default::default()
+        })
         .expect("interp mounts");
         let out = interp
             .eval(

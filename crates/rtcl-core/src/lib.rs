@@ -36,7 +36,7 @@ pub use rtcl_vm::types;
 // Re-exports for convenience
 pub use error::{Error, Result};
 pub use rtcl_vm::command::{CommandFunc, CommandMeta};
-pub use rtcl_vm::interp::Interp;
+pub use rtcl_vm::interp::{Interp, InterpOptions};
 pub use rtcl_vm::parser::parse;
 pub use value::Value;
 
@@ -49,7 +49,7 @@ pub mod prelude {
     pub use crate::error::{Error, Result};
     pub use crate::value::Value;
     pub use rtcl_parser::{ByteCode, Compiler, OpCode};
-    pub use rtcl_vm::interp::Interp;
+    pub use rtcl_vm::interp::{Interp, InterpOptions};
     pub use rtcl_vm::parser::parse;
     pub use rtcl_vm::types::*;
     pub use rtcl_vm::VmContext;

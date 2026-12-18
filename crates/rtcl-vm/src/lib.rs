@@ -65,7 +65,7 @@ pub mod pipe;
 
 pub use context::VmContext;
 pub use error::{ControlFlow, Error, ErrorCode, Result};
-pub use interp::Interp;
+pub use interp::{Interp, InterpOptions};
 pub use value::Value;
 
 // Re-export IR types from rtcl-ir for convenience

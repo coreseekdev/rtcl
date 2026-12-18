@@ -26,17 +26,18 @@
 - `JsFs`（`crates/rtcl-wasm/src/fs_bridge.rs`）：实现同一 VFS 契约，
   返回 `JsVfsFile`（原 `JsChannel` 的字节方法收窄为 VfsFile）；JS handle
   对象只做原始 read/write/seek/tell/close，不再承担 Tcl 通道协议。
-- 启动注入：`Interp::new_with_mounts(Vec<(prefix, Box<dyn HostFs>)>)` /
-  `Interp::new_with_mounts_and_net(mounts, net)` 在 boot 前挂载多个 VFS；
-  VFS 允许同时传入多个实例，按绝对路径前缀挂载（Linux mount 语义，如
-  `/`、`/llm`、`/tmp` 同时存在，最长前缀路由，见 `LLM-VFS-2026-12.md`
-  §1.2）；wasm 对应 `rtcl_new_handle_with_mounts(mounts)` /
-  `rtcl_new_handle_bare_with_mounts(mounts)`。**不保留旧单实例
-  `new_with_host_fs`/`rtcl_new_handle_with_fs`/`set_host_fs`/`set_fs`
-  兼容别名**（本版本无需兼容）；替换/运行期挂载统一走 `set_mounts` /
-  `mount` / `umount`。`Interp::new()` 默认挂载 `NativeFs::new()` 于 `/`。native `Interp::new_with_mounts` /
-  `new_with_mounts_and_net` / `set_mounts` 已落地（host::MountTable）；wasm
-  `rtcl_new_handle_with_mounts` 待接入。
+- 启动注入：统一的 `Interp::new_with_options(InterpOptions { mounts, net })`
+  在 boot 前挂载多个 VFS 并注入宿主网络服务；`Interp::new()` 等价默认
+  options（默认宿主文件系统，如 `NativeFs` 于 `/`）。`mounts` 允许同时
+  传入多个 `(prefix, Box<dyn HostFs>)` 实例，按绝对路径前缀挂载（Linux
+  mount 语义，如 `/`、`/llm`、`/tmp` 同时存在，最长前缀路由，见
+  `LLM-VFS-2026-12.md` §1.2）；`net` 为 `Option<Box<dyn HostNet>>`。
+  不再提供按组合爆炸增长的 `new_with_*` 构造变体（无
+  `new_with_host_fs`/`new_with_mounts`/`new_with_mounts_and_net` 等）。
+  **mount 表在构造时固定，当前不支持运行时修改**（无 `set_mounts`；
+  `MountTable` 的 `mount/umount` 为内部私有面）。native 已落地
+  （host::MountTable）；wasm 侧 options 入口（`rtcl_new_handle_with_options`）
+  待接入。
 - `HostServices`：`host_fs: Rc<dyn HostFs>`、`http: Rc<dyn HostHttp>`、
   `net: Rc<dyn HostNet>`、console/clock 已 Rc；`Interp::inherit_from`
   现在共享 VFS/HTTP/Net 实例（此前子解释器会重建 NativeFs、丢失宿主 VFS）。

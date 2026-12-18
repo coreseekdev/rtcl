@@ -51,7 +51,7 @@ if [[ $WASI_TRACK == 1 ]]; then
     mkdir -p pkg
     # wasm-opt -Oz：实测 3.0MB → 2.6MB（-400KB，gzip 964KB）。
     if command -v wasm-opt >/dev/null && [[ "${WASM_NO_OPT:-}" != "1" ]]; then
-        wasm-opt -Oz --all-features "../../target/wasm32-wasip1/release/rtcl_wasm.wasm" \
+        wasm-opt -Oz --all-features --converge "../../target/wasm32-wasip1/release/rtcl_wasm.wasm" \
             -o pkg/rtcl_wasi.wasm
     else
         cp "../../target/wasm32-wasip1/release/rtcl_wasm.wasm" pkg/rtcl_wasi.wasm
@@ -84,7 +84,7 @@ node tools/patch-table-export.mjs pkg/rtcl_wasm_bg.wasm pkg/rtcl_wasm_bg.wasm
 # 模式/不可达分支清理）。--all-features 因 trunc_sat/simd 等 MVP 后指
 # 令已在产物中出现。跳过：WASM_NO_OPT=1 ./build.sh
 if command -v wasm-opt >/dev/null && [[ "${WASM_NO_OPT:-}" != "1" ]]; then
-    wasm-opt -Oz --all-features pkg/rtcl_wasm_bg.wasm \
+    wasm-opt -Oz --all-features --converge pkg/rtcl_wasm_bg.wasm \
         -o pkg/rtcl_wasm_bg.wasm.tmp \
         && mv pkg/rtcl_wasm_bg.wasm.tmp pkg/rtcl_wasm_bg.wasm
     echo "wasm-opt -Oz applied: $(stat -c%s pkg/rtcl_wasm_bg.wasm) bytes"
@@ -106,7 +106,7 @@ if [[ $SIZE_TRACK == 1 ]]; then
         "../../target/wasm32-unknown-unknown/wasm-size/rtcl_wasm.wasm"
     cp "$SIZE_TMP/rtcl_wasm_bg.wasm" pkg/rtcl_wasm_bg_size.wasm
     if command -v wasm-opt >/dev/null && [[ "${WASM_NO_OPT:-}" != "1" ]]; then
-        wasm-opt -Oz --all-features pkg/rtcl_wasm_bg_size.wasm \
+        wasm-opt -Oz --all-features --converge pkg/rtcl_wasm_bg_size.wasm \
             -o pkg/rtcl_wasm_bg_size.wasm.tmp \
             && mv pkg/rtcl_wasm_bg_size.wasm.tmp pkg/rtcl_wasm_bg_size.wasm
     fi
@@ -143,7 +143,7 @@ if [[ $CORE_TRACK == 1 ]]; then
         "../../target/wasm32-unknown-unknown/${CORE_PROFILE}/rtcl_wasm.wasm"
     cp "$CORE_TMP/rtcl_wasm_bg.wasm" pkg/rtcl_wasm_bg_core.wasm
     if command -v wasm-opt >/dev/null && [[ "${WASM_NO_OPT:-}" != "1" ]]; then
-        wasm-opt -Oz --all-features pkg/rtcl_wasm_bg_core.wasm \
+        wasm-opt -Oz --all-features --converge pkg/rtcl_wasm_bg_core.wasm \
             -o pkg/rtcl_wasm_bg_core.wasm.tmp \
             && mv pkg/rtcl_wasm_bg_core.wasm.tmp pkg/rtcl_wasm_bg_core.wasm
     fi

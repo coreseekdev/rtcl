@@ -1,0 +1,89 @@
+-- allium: 3
+-- oo-bytecode.allium
+-- OO peelability in the bytecode architecture (specs/OO-BYTECODE-PEEL-2026-12.md):
+-- core compiler/VM know only a data-driven CommandEmitter table and one
+-- generic ExtCall op; the OO runtime module registers bytecode units/services
+-- and unloads them without core OO callbacks.
+
+use "./bytecode.allium" as bytecode
+
+value EmitterEntry {
+    name: String
+    emitter_id: Integer
+    is_extcall: Boolean
+    ext_id: Integer
+}
+
+entity ByteCodeEmitterTable {
+    entries: List<EmitterEntry>
+    owner_module: String
+    epoch: Integer
+    loaded: Boolean
+}
+
+entity ExtRegistryEntry {
+    ext_id: Integer
+    kind: String
+    bytecode_unit: bytecode/ByteCodeUnit
+    service_name: String
+    owner_module: String
+}
+
+entity OoModule {
+    module_id: String
+    methods_are_procbody_units: Boolean
+    object_commands_are_data_entries: Boolean
+    core_references_oo: Boolean
+    loaded: Boolean
+}
+
+surface ByteCodeRuntime {
+    exposes:
+        table.entries
+        registry.entries
+    provides:
+        Compiles(unit)
+        Executes(unit)
+        ExtCalls(entry)
+        Unloads(module)
+}
+
+given {
+    unit: ByteCodeUnit
+    entry: EmitterEntry
+    table: ByteCodeEmitterTable
+    registry: ExtRegistryEntry
+    oo: OoModule
+}
+
+rule ModuleCommandsCompileViaDataEmitter {
+    when: Compiles(unit)
+    ensures: table.entries.count >= 1
+    ensures: entry.emitter_id >= 0
+    ensures: table.loaded = true
+    ensures: table.epoch >= 0
+}
+
+rule ExtCallDispatchesOnlyRegisteredEntries {
+    when: ExtCalls(entry)
+    ensures: entry.owner_module != ""
+    ensures: entry.ext_id >= 0
+    ensures: registry.owner_module = entry.owner_module
+    ensures: registry.kind != ""
+    ensures: registry.bytecode_unit.instruction_count >= 0
+    ensures: registry.service_name != ""
+}
+
+rule OoMethodsExecuteAsByteCodeUnits {
+    when: Executes(unit)
+    ensures: oo.methods_are_procbody_units = true
+    ensures: oo.object_commands_are_data_entries = true
+    ensures: oo.core_references_oo = false
+}
+
+rule UnloadRemovesEmitterAndRegistryEntries {
+    when: Unloads(oo.module_id)
+    ensures: oo.loaded = false
+    ensures: table.loaded = false
+    ensures: table.entries.count = 0
+}

@@ -44,7 +44,10 @@ pub fn module_def() -> RuntimeModuleDef {
             ),
         ],
         install: |interp| oo::install(interp),
+        #[cfg(feature = "unload")]
         uninstall: Some(oo::uninstall),
+        #[cfg(not(feature = "unload"))]
+        uninstall: None,
     }
 }
 

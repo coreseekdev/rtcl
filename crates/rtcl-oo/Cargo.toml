@@ -13,6 +13,12 @@ rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "i
 perf-guard.workspace = true
 rtcl-parser.workspace = true
 
+[features]
+default = ["unload"]
+# 卸载面（uninstall/清理）：native 宿主热卸模块用；wasm 静态 OO 由引擎实例
+# 生命周期决定，不链入（rtcl-wasm 以 default-features = false 取本 crate）。
+unload = []
+
 [dev-dependencies]
 # 测试面用到 Tcl `package require`（包装载语义验证）——`package` 命令本身
 # 是 feature 门控项，正常/独立模块构建不启用（避免把 cmd_package 拉进

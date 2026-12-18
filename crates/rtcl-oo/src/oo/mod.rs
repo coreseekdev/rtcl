@@ -1303,6 +1303,7 @@ fn is_oo_namespace(ns: &str) -> bool {
 /// Unload TclOO completely: commands, namespaces, variables, packages,
 /// dynamic services, hooks (removed by the runtime loader from this
 /// module's hook set) and module-owned state.
+#[cfg(feature = "unload")]
 pub(crate) fn uninstall(interp: &mut Interp) {
     use std::collections::BTreeSet;
 

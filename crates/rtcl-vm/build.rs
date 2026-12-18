@@ -208,6 +208,7 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     let stdlib_on = env::var("CARGO_FEATURE_TCL_STDLIB").is_ok();
     let ext_on = env::var("CARGO_FEATURE_EXT_RTCL").is_ok();
     let mut sources: Vec<(String, String, u8)> = Vec::new();
+    let mut mini_sources: Vec<String> = Vec::new();
     if stdlib_on {
         let root = Path::new(manifest_dir).join("tcl-stdlib");
         for name in ["init.tcl", "history.tcl", "zipfs_procs.tcl"] {
@@ -220,6 +221,15 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
         for name in names {
             if let Ok(src) = fs::read_to_string(root.join(&name)) {
                 sources.push((name, src, 1));
+            }
+        }
+    }
+    if !stdlib_on && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        let root = Path::new(manifest_dir).join("tcl-stdlib");
+        for name in ["parray.tcl", "readfile.tcl"] {
+            if let Ok(src) = fs::read_to_string(root.join(name)) {
+                mini_sources.push(src.clone());
+                sources.push((name.to_string(), src, 0));
             }
         }
     }
@@ -263,6 +273,15 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
             reason = "build script 一次性元数据生成——可读性优先，热路径规则不适用"
         )]
         meta.push_str(&format!("    {:?},\n", f));
+    }
+    meta.push_str("];\n");
+    meta.push_str("pub(crate) const AOT_MINI_SCRIPTS: &[&str] = &[\n");
+    for src in &mini_sources {
+        #[expect(
+            clippy::format_push_string,
+            reason = "build script 一次性元数据生成——可读性优先，热路径规则不适用"
+        )]
+        meta.push_str(&format!("    {:?},\n", src));
     }
     meta.push_str("];\n");
     fs::write(Path::new(out_dir).join("tcl_stdlib_aot_meta.rs"), meta)

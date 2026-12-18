@@ -1700,6 +1700,13 @@ impl Interp {
         // ① 真实 Tcl 标准库（vendored，crates/rtcl-vm/tcl-stdlib/）。
         #[cfg(feature = "tcl-stdlib")]
         self.load_tcl_library()?;
+        // ①b wasm 默认轨（无 tcl-stdlib 源包）：加载最小 stdlib 预置脚本，
+        //     均从 boot AOT 单元直接执行。
+        #[cfg(all(not(feature = "tcl-stdlib"), target_family = "wasm"))]
+        for src in stdlib_aot::AOT_MINI_SCRIPTS {
+            self.eval(src)
+                .map_err(|e| format!("embedded stdlib script failed to load: {e}"))?;
+        }
         // ② rtcl 专属扩展层（throw/lambda/curry/function/ensemble/
         //    popen/{file copy}/{file delete force}/stackdump/errorInfo
         //    ——36 项裁定保留面中的脚本部分，见 rtcl_ext.tcl 头注）：

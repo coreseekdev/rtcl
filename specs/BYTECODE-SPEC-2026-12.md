@@ -109,6 +109,11 @@ D2 宽操作数落地后事实上不可达。
   覆盖内容变化、遮蔽/trace/深度改变）时按需重新编译为同一 ByteCode 单元。
   OO 相关 stdlib 包（msgcat/cookiejar/auto_mkindex 钩子）不进入无条件
   boot AOT。
+  **通用 stdlib AOT（2026-12-19）**：RTBA 条目带 shape 字节（0=boot/toplevel，
+  1=source/eval 普通单元形）；tcl-stdlib 通用脚本在 build 期预编译并由
+  `stdlib_aot::lookup_general` 在 source/eval 普通形状下直交 VM。
+  **wasm 默认轨**（tcl-stdlib 关闭）内嵌最小 stdlib 预置脚本（parray/readfile）
+  的 boot AOT 单元，启动 `load_stdlib_inner` 直接以 VM 执行（`AOT_MINI_SCRIPTS`）。
 - **追加式单元流（`RTBS` v1，REPL/调试快照）**：`magic "RTBS"` +
   `u16 version=1` + `u16 flags=0`；随后为可变数量的 `RTBU` 帧（`"RTBU"` +
   `u32 len` + 该帧完整 `RTBC` 单元字节）。帧可只追加（append-only）：已有

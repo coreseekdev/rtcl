@@ -71,21 +71,13 @@ pub fn try_compile_expr_with_options(
     }
     // `eq`/`ne` with numeric literals, single-token operands, and
     // all-constant string expressions stay on the runtime evaluator.
-    if (tokens.len() == 1 && !matches!(tokens[0], Token::InterpStr(_) | Token::Str(_)))
-        || (flags[0] && flags[1])
-    {
-        return false;
-    }
-    // All-constant expressions containing boolean literal words stay on the
-    // runtime evaluator: it validates barewords and owns the constant-fold
-    // error frame (`invoked from within`).
-    let has_bool_word = tokens
-        .iter()
-        .any(|t| matches!(t, Token::Ident(name) if is_bool_word(name)));
-    let has_dynamic = tokens
-        .iter()
-        .any(|t| matches!(t, Token::Var(_) | Token::Cmd(_, _)));
-    if has_bool_word && !has_dynamic {
+    let single_value = tokens.len() == 1
+        && match &tokens[0] {
+            Token::InterpStr(_) | Token::Str(_) => true,
+            Token::Ident(name) => is_bool_word(name),
+            _ => false,
+        };
+    if (tokens.len() == 1 && !single_value) || (flags[0] && flags[1]) {
         return false;
     }
     let mut parser = ExprCodegen {
@@ -273,12 +265,9 @@ fn scan_number(chars: &[char], start: usize) -> Option<(Token, usize)> {
         return Some((Token::Float(s.parse().ok()?), i));
     }
     let s: String = chars[start..i].iter().collect();
-    // Leading-zero integers are OCTAL in Tcl (`017` = 15); leave them
-    // (and `08`-style invalid octals) to the runtime evaluator.
-    let digits = s.strip_prefix('-').unwrap_or(&s);
-    if digits.len() > 1 && digits.starts_with('0') {
-        return None;
-    }
+    // Tcl 9 treats leading-zero integers as decimal (`017` = 17); the raw
+    // spelling still matters only for string `eq/ne`, which keeps those
+    // numeric-literal comparisons on the runtime evaluator.
     Some((Token::Int(s.parse().ok()?), i))
 }
 
@@ -972,9 +961,12 @@ mod tests {
         assert!(compile_expr("\"hello world\"").is_some());
         assert!(compile_expr("\"a\" eq \"a\"").is_some());
         assert!(compile_expr("\"a\" + 1").is_some());
-        assert!(compile_expr("true").is_none());
-        assert!(compile_expr("true + 1").is_none());
+        assert!(compile_expr("true").is_some());
+        assert!(compile_expr("true + 1").is_some());
+        assert!(compile_expr("tr").is_some());
         assert!(compile_expr("01 eq 1").is_none());
+        assert!(compile_expr("017 + $x").is_some());
+        assert!(compile_expr("08 + 2").is_some());
     }
 
     #[test]

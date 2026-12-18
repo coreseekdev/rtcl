@@ -3750,6 +3750,18 @@ fn exec_op(interp: &mut Interp, code: &ByteCode, op: &OpCode, st: &mut VmState) 
                 }
             }
         }
+        OpCode::ExprSyntaxError => {
+            let expr = st.pop_val();
+            let text = expr.as_str().to_string();
+            let msg = crate::types::expr_check::check_expr_with_options(
+                &text,
+                interp.raw_strings(),
+            )
+            .err()
+            .unwrap_or_else(|| "invalid expression".to_string());
+            crate::types::expr::apply_expr_syntax_error(interp, &text, &msg);
+            return Err(Error::Msg(msg));
+        }
         OpCode::EvalExprCond => eval_expr_op(interp, st, true)?,
         OpCode::ExprFoldError(op, a, b) => op_expr_fold_error(interp, code, st, *op, *a, *b)?,
         OpCode::EvalExpr => eval_expr_op(interp, st, false)?,

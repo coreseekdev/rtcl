@@ -67,6 +67,14 @@ plain_fns! {
     }
 }
 
+pub(crate) fn apply_expr_syntax_error(interp: &mut Interp, expr: &str, msg: &str) {
+    let info = format!("{msg}\n{}", super::expr_check::parsing_frame(expr));
+    interp.error_state.set_err_info(Some(info));
+    interp.error_state.set_err_fresh(false);
+    let class = expr_parse_error_class(msg);
+    crate::interp::commands::list::set_error_code(interp, class);
+}
+
 macro_rules! logical_level {
     ($name:ident, $next:ident, $op:literal, $skip:ident, $short_on:literal, $short_result:literal) => {
         fn $name(&mut self) -> Result<Value> {

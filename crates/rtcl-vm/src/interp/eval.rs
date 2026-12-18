@@ -1740,6 +1740,14 @@ impl Interp {
         let mut bc = rtcl_parser::ByteCode::new();
         bc.kind = rtcl_ir::UnitKind::Expr;
         bc.source = Rc::from(expr);
+        if crate::types::expr_check::check_expr_with_options(expr, interp.raw_strings()).is_err() {
+            let idx = bc.add_const(expr);
+            if idx <= u16::MAX as u32 {
+                bc.emit(rtcl_parser::OpCode::PushConst(idx as u16), 1);
+                bc.emit(rtcl_parser::OpCode::ExprSyntaxError, 1);
+                return Some(bc);
+            }
+        }
         if !rtcl_parser::expr_compile::try_compile_expr_with_options(
             &mut bc,
             expr,

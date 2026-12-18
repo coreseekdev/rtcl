@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 166], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 167], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 166], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 166]) -> [OpSpec; 166] {
-    let mut out = [rows[0].1; 166];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 167]) -> [OpSpec; 167] {
+    let mut out = [rows[0].1; 167];
     let mut i = 0;
-    while i < 166 {
+    while i < 167 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 166] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 167] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 166] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 167] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -395,6 +395,7 @@ ops_table! {
         PUSH_EMPTY = 2 : PushEmpty : op0!("PUSH_EMPTY", &[], OpClass::Pure);
         PUSH_TRUE = 5 : PushTrue : op0!("PUSH_TRUE", &[], OpClass::Pure);
         PUSH_FALSE = 6 : PushFalse : op0!("PUSH_FALSE", &[], OpClass::Pure);
+        EXPR_SYNTAX_ERROR = 166 : ExprSyntaxError : op0!("EXPR_SYNTAX_ERROR", &[], OpClass::FlushInvalidate);
         POP = 7 : Pop : op0!("POP", &[], OpClass::Pure);
         DUP = 8 : Dup : op0!("DUP", &[], OpClass::Pure);
         POP_FRAME = 25 : PopFrame : op2!("POP_FRAME", &[], OpClass::FlushInvalidate, false, false);
@@ -554,6 +555,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::ExprMatch(_) => e(2, 1),
         O::ExprMatchVars { .. } => e(2, 1),
         O::SubstBracket(_) => None,
+        O::ExprSyntaxError => e(1, 1),
         O::SwitchArmMarkDyn { .. } => e(1, 0),
         O::Concat(n) => e(*n as u32, 1),
         O::MakeList(n) => e(*n as u32, 1),

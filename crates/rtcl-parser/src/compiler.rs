@@ -422,6 +422,143 @@ fn dict_for_vars(cmd: &Command) -> Option<Vec<&str>> {
     (names.len() == 2 && names.iter().all(|n| !n.is_empty())).then_some(names)
 }
 
+struct SwitchListShape {
+    value_idx: usize,
+    glob: bool,
+    list_idx: usize,
+    groups: Vec<(Vec<String>, String, usize)>,
+    default_body: Option<(String, usize)>,
+}
+
+/// Split a strict braced switch list into `(element value, inner byte
+/// offset)` pairs.  Only bare/braced elements without backslashes/quotes
+/// are accepted; anything else falls back to the runtime command.
+fn switch_list_items(s: &str) -> Option<Vec<(String, usize)>> {
+    let b = s.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+    while i < len {
+        while i < len && ws(b[i]) {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        match b[i] {
+            b'{' => {
+                let after = crate::scan::skip_braced(b, i, "missing close-brace").ok()?;
+                let start = i + 1;
+                let end = after - 1;
+                let val = &s[start..end];
+                if val.as_bytes().contains(&b'\\') {
+                    return None;
+                }
+                out.push((val.to_string(), start));
+                i = after;
+                if i < len && !ws(b[i]) {
+                    return None;
+                }
+            }
+            b'"' => return None,
+            _ => {
+                let start = i;
+                while i < len && !ws(b[i]) {
+                    if matches!(b[i], b'{' | b'}' | b'"' | b'\\' | b'$' | b'[') {
+                        return None;
+                    }
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
+                out.push((s[start..i].to_string(), start));
+            }
+        }
+    }
+    Some(out)
+}
+
+fn switch_list_shape(cmd: &Command) -> Option<SwitchListShape> {
+    if cmd.words.len() < 3 || cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+        return None;
+    }
+    if !matches!(&cmd.words[0], Word::Literal(s) if s == "switch") {
+        return None;
+    }
+    let mut i = 1usize;
+    let mut glob = false;
+    let mut mode_set = false;
+    while i + 2 < cmd.words.len() {
+        let Word::Literal(w) = &cmd.words[i] else {
+            break;
+        };
+        if w == "--" {
+            i += 1;
+            break;
+        }
+        if w == "-exact" || w == "-glob" {
+            if mode_set {
+                return None;
+            }
+            mode_set = true;
+            glob = w == "-glob";
+            i += 1;
+            continue;
+        }
+        if w.starts_with('-') {
+            return None;
+        }
+        break;
+    }
+    let value_idx = i;
+    let list_idx = value_idx + 1;
+    if cmd.words.len() != list_idx + 1 {
+        return None;
+    }
+    let Word::Literal(list_text) = &cmd.words[list_idx] else {
+        return None;
+    };
+    let items = switch_list_items(list_text)?;
+    if items.len() < 2 || !items.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut pairs: Vec<(String, String, usize, usize)> = Vec::with_capacity(items.len() / 2);
+    for k in (0..items.len()).step_by(2) {
+        let (pat, poff) = &items[k];
+        let (body, boff) = &items[k + 1];
+        if body == "-" && k + 2 >= items.len() {
+            return None;
+        }
+        pairs.push((pat.clone(), body.clone(), *boff, k));
+    }
+    let mut default_body = None;
+    if pairs.last().is_some_and(|p| p.0 == "default") {
+        let p = pairs.pop().unwrap();
+        default_body = Some((p.1, p.2));
+    }
+    let mut groups = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    for (pat, body, boff, _) in pairs {
+        cur.push(pat);
+        if body != "-" {
+            groups.push((std::mem::take(&mut cur), body, boff));
+        }
+    }
+    if !cur.is_empty() {
+        let db = default_body.clone()?;
+        groups.push((cur, db.0, db.1));
+    }
+    Some(SwitchListShape {
+        value_idx,
+        glob,
+        list_idx,
+        groups,
+        default_body,
+    })
+}
+
 struct SwitchShape<'a> {
     value_idx: usize,
     glob: bool,
@@ -2059,9 +2196,124 @@ impl<'a> Compiler<'a> {
     /// via `StrEq` / `ExprMatch(0)`, bodies inline, `-` falls through to the
     /// next body, final `default` is the fallback arm).
     fn compile_switch(&mut self, cmd: &Command) {
-        let Some(shape) = switch_shape(cmd) else {
+        if let Some(shape) = switch_shape(cmd) {
+            return self.compile_switch_multi(cmd, shape);
+        }
+        if let Some(shape) = switch_list_shape(cmd) {
+            return self.compile_switch_list(cmd, shape);
+        }
+        self.compile_dyncall(cmd);
+    }
+
+    fn compile_switch_list(&mut self, cmd: &Command, shape: SwitchListShape) {
+        let Word::Literal(list_text) = &cmd.words[shape.list_idx] else {
             return self.compile_dyncall(cmd);
         };
+        if !self.is_strict_verbatim_braced(cmd, shape.list_idx, list_text) {
+            return self.compile_dyncall(cmd);
+        }
+        for (patterns, _, _) in &shape.groups {
+            for pat in patterns {
+                if self.bytecode.add_const(pat) > u16::MAX as u32 {
+                    return self.compile_dyncall(cmd);
+                }
+            }
+        }
+        let list_base = self.span_base + cmd.word_srcs[shape.list_idx].start + 1;
+        let line = self.abs_line(cmd);
+        let framed = !self.locals_mode || self.toplevel_slots;
+        let value_word = cmd.words[shape.value_idx].clone();
+        self.compile_word_spanned(&value_word, line, cmd, shape.value_idx);
+        let mut end_jumps = Vec::new();
+        for (patterns, body, body_rel) in shape.groups {
+            let mut test_jumps = Vec::new();
+            for pat in &patterns {
+                self.bytecode.emit(OpCode::Dup, line);
+                let idx = self.bytecode.add_const(pat) as u16;
+                self.bytecode.emit(OpCode::PushConst(idx), line);
+                self.bytecode.emit(
+                    if shape.glob {
+                        OpCode::ExprMatch(0)
+                    } else {
+                        OpCode::StrEq
+                    },
+                    line,
+                );
+                test_jumps.push(self.bytecode.emit(OpCode::JumpTrueRaw(0), line));
+            }
+            let no_match_jump = self.bytecode.emit(OpCode::JumpRaw(0), line);
+            let body_start = list_base + body_rel as u32;
+            if framed {
+                let arm_line = self.line_index.line_of(body_start as usize);
+                let mut body_jumps = Vec::new();
+                for (pat, jump) in patterns.iter().zip(test_jumps) {
+                    let stub_pc = self.bytecode.current_offset();
+                    self.bytecode.patch_jump(jump, stub_pc);
+                    let pidx = self.bytecode.add_const(pat);
+                    self.bytecode.emit(
+                        OpCode::SwitchArmMark {
+                            pat: pidx,
+                            line: arm_line,
+                        },
+                        line,
+                    );
+                    body_jumps.push(self.bytecode.emit(OpCode::JumpRaw(0), line));
+                }
+                let body_pc = self.bytecode.current_offset();
+                for j in body_jumps {
+                    self.bytecode.patch_jump(j, body_pc);
+                }
+                self.compile_body_inline_span(&body, body_start, line);
+                self.bytecode.emit(OpCode::Swap, line);
+                self.bytecode.emit(OpCode::Pop, line);
+                end_jumps.push(self.bytecode.emit(OpCode::Jump(0), line));
+            } else {
+                let body_pc = self.bytecode.current_offset();
+                for j in test_jumps {
+                    self.bytecode.patch_jump(j, body_pc);
+                }
+                self.compile_body_inline_span(&body, body_start, line);
+                self.bytecode.emit(OpCode::Swap, line);
+                self.bytecode.emit(OpCode::Pop, line);
+                end_jumps.push(self.bytecode.emit(OpCode::JumpRaw(0), line));
+            }
+            let next_pc = self.bytecode.current_offset();
+            self.bytecode.patch_jump(no_match_jump, next_pc);
+        }
+        if let Some((body, body_rel)) = shape.default_body {
+            let body_start = list_base + body_rel as u32;
+            if framed {
+                let arm_line = self.line_index.line_of(body_start as usize);
+                let pidx = self.bytecode.add_const("default");
+                self.bytecode.emit(
+                    OpCode::SwitchArmMark {
+                        pat: pidx,
+                        line: arm_line,
+                    },
+                    line,
+                );
+                self.compile_body_inline_span(&body, body_start, line);
+                self.bytecode.emit(OpCode::Swap, line);
+                self.bytecode.emit(OpCode::Pop, line);
+                end_jumps.push(self.bytecode.emit(OpCode::Jump(0), line));
+            } else {
+                self.compile_body_inline_span(&body, body_start, line);
+                self.bytecode.emit(OpCode::Swap, line);
+                self.bytecode.emit(OpCode::Pop, line);
+                end_jumps.push(self.bytecode.emit(OpCode::JumpRaw(0), line));
+            }
+        } else {
+            self.bytecode.emit(OpCode::PushEmpty, line);
+            self.bytecode.emit(OpCode::Swap, line);
+            self.bytecode.emit(OpCode::Pop, line);
+        }
+        let end = self.bytecode.current_offset();
+        for j in end_jumps {
+            self.bytecode.patch_jump(j, end);
+        }
+    }
+
+    fn compile_switch_multi(&mut self, cmd: &Command, shape: SwitchShape<'_>) {
         if shape.groups.iter().any(|(_, bi)| !self.body_inlinable(cmd, *bi))
             || shape
                 .default_body
@@ -2453,6 +2705,30 @@ impl<'a> Compiler<'a> {
         let line = self.abs_line(cmd);
         self.compile_word(word, line);
         self.bytecode.emit(OpCode::EvalScript, line);
+    }
+
+    /// Compile a script body whose source text lives at `body_start` in the
+    /// current unit (used by single-list `switch` arm elements).
+    fn compile_body_inline_span(&mut self, value: &str, body_start: u32, line: u32) {
+        if value.is_empty() {
+            self.bytecode.emit(OpCode::PushEmpty, line);
+            return;
+        }
+        if let Ok(commands) = self.parse_text(value) {
+            if commands.is_empty() {
+                self.bytecode.emit(OpCode::PushEmpty, line);
+            } else {
+                let saved = self.save_ctx();
+                self.span_base = body_start;
+                self.line_base = self.line_index.line_of(body_start as usize);
+                self.line_ctx = self.line_base;
+                self.compile_commands(&commands);
+                self.restore_ctx(saved);
+            }
+        } else {
+            let _ = self.bytecode.emit_push_const(value, line);
+            self.bytecode.emit(OpCode::EvalScript, line);
+        }
     }
 
     /// Inner source text of a braced literal word.

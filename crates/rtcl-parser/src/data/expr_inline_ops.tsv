@@ -26,3 +26,4 @@ $x ge $y	STR_REL
 "a$x"	CONCAT	LOAD_VAR
 $x =* "a*"	EXPR_MATCH
 $x =~ "a+"	EXPR_MATCH
+true && $x	PUSH_CONST

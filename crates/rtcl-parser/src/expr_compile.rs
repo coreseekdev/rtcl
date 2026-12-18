@@ -77,6 +77,18 @@ pub fn try_compile_expr_with_options(
     {
         return false;
     }
+    // All-constant expressions containing boolean literal words stay on the
+    // runtime evaluator: it validates barewords and owns the constant-fold
+    // error frame (`invoked from within`).
+    let has_bool_word = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Ident(name) if is_bool_word(name)));
+    let has_dynamic = tokens
+        .iter()
+        .any(|t| matches!(t, Token::Var(_) | Token::Cmd(_, _)));
+    if has_bool_word && !has_dynamic {
+        return false;
+    }
     let mut parser = ExprCodegen {
         sink,
         tokens: &tokens,
@@ -412,20 +424,46 @@ fn tokenize(expr: &str, raw_strings: bool) -> Option<Vec<Token>> {
             continue;
         }
         if chars[i] == '{' {
-            let start = i + 1;
-            let mut j = start;
-            while j < len && chars[j] != '}' {
+            let mut j = i + 1;
+            let mut depth = 1i32;
+            let mut lit = String::new();
+            let mut closed = false;
+            while j < len {
                 let c = chars[j];
-                if matches!(c, '{' | '\\') {
-                    return None;
+                if c == '\\' {
+                    lit.push(c);
+                    j += 1;
+                    if j < len {
+                        lit.push(chars[j]);
+                        j += 1;
+                    }
+                    continue;
                 }
+                if c == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                    lit.push(c);
+                    j += 1;
+                    continue;
+                }
+                if c == '{' {
+                    depth += 1;
+                }
+                lit.push(c);
                 j += 1;
             }
-            if j >= len {
+            if !closed {
                 return None;
             }
-            tokens.push(Token::Str(text(start, j)));
-            i = j + 1;
+            if lit.contains('\\') {
+                lit = crate::cook_braced_bsnl(&lit);
+            }
+            tokens.push(Token::Str(lit));
+            i = j;
             continue;
         }
         let neg = chars[i] == '-'
@@ -516,6 +554,19 @@ struct ExprCodegen<'a> {
 }
 
 type CResult = Result<(), ()>;
+
+/// Tcl expr boolean literal words (`true`/`false`/`yes`/`no`/`on`/`off`
+/// and unique prefixes), mirroring `expr_funcs::bool_from_string`.
+fn is_bool_word(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let mut candidates = ["true", "false", "yes", "no", "on", "off"]
+        .iter()
+        .filter(|word| word.starts_with(lower.as_str()));
+    candidates.next().is_some() && candidates.next().is_none()
+}
 
 /// Left-associative binary precedence level: parse the next tighter level,
 /// then repeat `op next-level` emitting the matching VM op.  One invocation
@@ -828,6 +879,12 @@ impl<'a> ExprCodegen<'a> {
                         },
                         self.line,
                     );
+                } else if is_bool_word(&name) {
+                    let idx = self.sink.add_const(&name);
+                    if idx > u16::MAX as u32 {
+                        return Err(());
+                    }
+                    self.sink.emit(OpCode::PushConst(idx as u16), self.line);
                 } else {
                     return Err(());
                 }

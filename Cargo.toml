@@ -138,6 +138,20 @@ opt-level = "s"
 # of its wall time in LLVM codegen/LTO; skipping fat LTO and splitting into
 # 16 codegen units with opt-level=1 cuts compile latency sharply at a modest
 # runtime/size cost.  Runtime/perf gates keep using `release`.
+[profile.wasm-perf]
+inherits = "release"
+
+# wasm perf 轨：运行时热路径保持 opt3；编译期/冷面 crate 尺寸优先，
+# 把新增 bytecode 编译逻辑的 wasm opt 尺寸压回基线（native 不受影响）。
+[profile.wasm-perf.package.rtcl-parser]
+opt-level = "z"
+[profile.wasm-perf.package.rtcl-ir]
+opt-level = "z"
+[profile.wasm-perf.package.rtcl-world]
+opt-level = "z"
+[profile.wasm-perf.package.rtcl-oo]
+opt-level = "s"
+
 [profile.wasm-fast]
 inherits = "release"
 opt-level = 1

@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-PROFILE=release
-FLAGS=(--release)
+PROFILE=wasm-perf
+FLAGS=(--profile wasm-perf)
 SIZE_TRACK=0
 CORE_TRACK=0
 JIT_TRACK=0
@@ -32,7 +32,7 @@ if [[ $FAST_TRACK == 1 && -z "${WASM_NO_OPT:-}" ]]; then
     WASM_NO_OPT=1
 fi
 export WASM_NO_OPT="${WASM_NO_OPT:-}"
-if [[ $SIZE_TRACK == 1 && "$PROFILE" != release ]]; then
+if [[ $SIZE_TRACK == 1 && "$PROFILE" != wasm-perf && "$PROFILE" != release ]]; then
     echo "--size requires the release profile（debug 面无尺寸意义）" >&2
     exit 2
 fi

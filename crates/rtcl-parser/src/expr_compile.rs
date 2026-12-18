@@ -1020,7 +1020,9 @@ mod tests {
         assert!(has(&compile_expr("nan == nan").unwrap(), "PUSH_CONST"));
         assert!(has(&compile_expr("inf + 1").unwrap(), "PUSH_CONST"));
         assert!(compile_expr("nan").is_none());
-        assert!(compile_expr("nan(1)").is_none());
+        assert!(compile_expr("nan(1)").is_some());
+        assert!(compile_expr("nan(abc)").is_some());
+        assert!(compile_expr("nan()").is_none());
         assert!(compile_expr("inf(1)").is_none());
     }
 

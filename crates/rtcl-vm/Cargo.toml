@@ -43,9 +43,15 @@ workspace = true
 optional = true
 
 [features]
-default = ["rtcl_std", "iconv", "tcl-stdlib", "diagnostic-hooks", "diag-serialize", "unsupported-assemble"]
+default = ["rtcl_std", "iconv", "tcl-stdlib", "diagnostic-hooks", "diag-serialize", "unsupported-assemble", "unsupported-inspect", "unsupported-misc", "rtcl-debug"]
+# ::tcl::unsupported::grapheme/corotype/loadIcu 等可选标准命令（wasm 尺寸轨可关）
+unsupported-misc = []
 # ::tcl::unsupported::assemble 命令面（默认 native 开；wasm 尺寸轨可关）
 unsupported-assemble = []
+# ::tcl::unsupported / ::rtcl::disassemble 反汇编/字节码检视命令面（默认 native 开；wasm 尺寸轨可关）
+unsupported-inspect = []
+# ::rtcl::debug（rtcl 调试扩展面；默认 native 开；wasm 尺寸轨可关）
+rtcl-debug = []
 # 诊断观察钩子（step/breakpoint/trace/disassemble/error 记录发射；默认 native 开，wasm 尺寸轨关）
 diagnostic-hooks = []
 # 诊断记录稳定序列化（RTDR v1；依赖诊断观察类型可用）

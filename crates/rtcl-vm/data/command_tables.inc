@@ -113,7 +113,7 @@ static CMD_TABLE: &[CmdEntry] = &[
     row! { "variable" => namespace::cmd_variable, Language, Some(CmdId::Variable as u16), "?name value ...? name ?value?", "Declare namespace variable" },
     // ── Extension commands (always available) ──────────────────────────────
     row! { "puts" => io::cmd_puts, Extension, Some(CmdId::Puts as u16), "?-nonewline? ?channel? string", "Output a string" },
-    #[cfg(feature = "ext_rtcl")]
+    #[cfg(all(feature = "ext_rtcl", feature = "unsupported-inspect"))]
     row! { "::rtcl::disassemble" => misc::cmd_disassemble, Extension, Some(CmdId::Disassemble as u16), "procName", "Show bytecode for a procedure" },
     // ── Introspection commands ─────────────────────────────────────────────
     // ── 36 项扩展的 Core Profile 裁定（D6，specs/ARCH-DESIGN-20261126.md）
@@ -218,26 +218,33 @@ static CMD_TABLE_ENSEMBLE: &[CmdEntry] = &[
     row! { "::tcl::unsupported::assemble" => misc::cmd_assemble, Extension, None, "bytecodeList", "Assemble and execute bytecode instructions" },
     // ::tcl::unsupported::corotype — tclBasic.c:9662 CoroTypeObjCmd
     // （9.1 新增；挂起形态面，coroinject 的注入定位依赖）。
+    #[cfg(feature = "unsupported-misc")]
     row! { "::tcl::unsupported::corotype" => coro::cmd_coro_type, Standard, None, "coroName", "Coroutine suspension type" },
     // ::tcl::unsupported::grapheme — tclGrapheme.c 八子命令（utf8proc
     // UAX#29 分割引擎，rtcl-unicode::grapheme 移植）。
+    #[cfg(feature = "unsupported-misc")]
     row! { "::tcl::unsupported::grapheme" => misc::cmd_grapheme, Standard, None, "subcommand ?arg ...?", "Grapheme cluster operations" },
     // ::tcl::unsupported::loadIcu — tclIcu.c TclLoadIcuObjCmd。icu::*
     // 子命令**不在启动注册**（oracle 同形：loadIcu 之前
     // `::tcl::unsupported::icu::detect` = invalid command name——
     // ARCH-TODO E2，2026-12-05；loadIcu 成功后由 cmd_load_icu 动态
     // 注册诚实最小面，见 misc::ICU_DYNAMIC_COMMANDS）。
+    #[cfg(feature = "unsupported-misc")]
     row! { "::tcl::unsupported::loadIcu" => misc::cmd_load_icu, Standard, None, "", "Load ICU support" },
     // ::rtcl::debug — rtcl-only 调试面（原顶层 debug 撤除——非 tcl
     // 9.1 命令不阻 tcltest ::tcltest::* namespace import）。
+    #[cfg(feature = "rtcl-debug")]
     row! { "::rtcl::debug" => misc::cmd_debug, Extension, None, "subcommand ?arg?", "Debugging commands (rtcl extension)" },
     // ::tcl::unsupported::representation / disassemble / getbytecode —
     // 可见性重构（2026-12-04）：eval.rs unknown 漏斗的虚拟命令转注册
     // 实体——`info commands` 可列（oracle 同形；漏斗分支保留为遮蔽态
     // 回退）。注意 disassemble 与顶层 disassemble 不同：此处为 9.1
     // unsupported 语义（rtcl 自有指令集文本，probes-known 定调）。
+    #[cfg(feature = "unsupported-inspect")]
     row! { "::tcl::unsupported::representation" => eval::cmd_unsupported_representation, Standard, None, "value", "Internal representation debug view" },
+    #[cfg(feature = "unsupported-inspect")]
     row! { "::tcl::unsupported::disassemble" => eval::cmd_unsupported_bytecode, Standard, None, "procName", "Show bytecode listing (rtcl instruction set)" },
+    #[cfg(feature = "unsupported-inspect")]
     row! { "::tcl::unsupported::getbytecode" => eval::cmd_unsupported_bytecode, Standard, None, "procName", "Show bytecode listing (rtcl instruction set)" },
 ];
 #[cfg(feature = "clock")]

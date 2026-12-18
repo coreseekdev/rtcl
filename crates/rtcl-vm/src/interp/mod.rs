@@ -90,6 +90,7 @@ pub mod components;
 pub mod ctx_guard;
 pub mod dbgtrace;
 pub mod debug;
+#[cfg(feature = "diag-serialize")]
 pub mod diag_codec;
 pub mod ext_registry;
 pub use ext_registry::ExtRegistryEntry;
@@ -104,6 +105,7 @@ pub mod vararena;
 pub use util::{glob_match, split_array_ref};
 pub use varmap::VarMap;
 
+#[cfg(feature = "diag-serialize")]
 pub use diag_codec::DiagnosticRecordOwned;
 pub use vm_exec::{
     add_interp_teardown_hook, clear_diagnostic_breakpoints, diagnostic_mode,

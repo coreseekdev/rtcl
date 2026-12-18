@@ -142,7 +142,7 @@ mod tests {
         let mut interp = Interp::new();
         assert!(interp.eval("set __aot_probe 1").is_ok());
         let hits = AOT_HITS.load(core::sync::atomic::Ordering::Relaxed);
-        assert!(hits >= 3, "expected boot AOT hits, got {hits}");
+        assert!(hits >= 4, "expected 4 boot AOT hits (init/history/zipfs_procs/rtcl_ext), got {hits}");
         // 每个容器条目均可解码为合法 v1 单元且源码指纹一致。
         assert_eq!(BLOB.get(0..4), Some(&b"RTBA"[..]));
         let mut p = 4usize;

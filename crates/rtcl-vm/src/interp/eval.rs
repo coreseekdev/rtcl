@@ -115,7 +115,6 @@ impl Interp {
                 base_levels: interp.num_levels,
                 max_depth: interp.limits.max_call_depth,
             };
-            let emitters = interp.command_emitters();
             macro_rules! unit {
                 ($f:ident) => {
                     Compiler::$f(
@@ -128,7 +127,7 @@ impl Interp {
                         cl_locs,
                         depth,
                         interp.raw_strings,
-                        &emitters,
+                        interp,
                     )
                 };
             }

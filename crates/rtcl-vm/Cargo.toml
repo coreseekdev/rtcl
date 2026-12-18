@@ -43,7 +43,9 @@ workspace = true
 optional = true
 
 [features]
-default = ["rtcl_std", "iconv", "tcl-stdlib"]
+default = ["rtcl_std", "iconv", "tcl-stdlib", "diag-serialize"]
+# 诊断记录稳定序列化（RTDR v1；默认 native 开，wasm 尺寸轨可关）
+diag-serialize = []
 # RTCL_DBG 逐写点插桩（诊断专用；默认剔除，零常驻开销）
 rtcl-dbg = []
 # tcltest 支持命令（testbytestring/testobj/testevalex 等来自

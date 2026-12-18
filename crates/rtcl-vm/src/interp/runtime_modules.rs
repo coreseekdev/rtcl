@@ -95,6 +95,13 @@ struct ServiceEntry {
     owner: Option<String>,
 }
 
+#[derive(Clone)]
+struct RegisteredEmitter {
+    ext_id: u16,
+    owner: Option<String>,
+    guard: Option<fn(&Interp, &str) -> bool>,
+}
+
 #[derive(Default)]
 pub struct RuntimeModuleState {
     modules: FxHashedMap<String, RuntimeModuleDef>,
@@ -114,14 +121,8 @@ pub struct RuntimeModuleState {
     command_modules: FxHashedMap<String, CommandModuleEntry>,
     /// 通用扩展命令表（S0：ext_id -> (owner module, 字节码/服务表项)）。
     ext_registry: FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>,
-    /// 编译期扩展命令 emitter 表（name -> ext_id）+ 各名字 owner 模块。
-    command_emitters: Vec<CommandEmitter>,
-    emitter_owners: FxHashedMap<String, Option<String>>,
-    /// Optional compile-time guards for emitters (name -> guard); a guarded
-    /// emitter is only exposed to the compiler while the current command
-    /// table still resolves the name to the guarded facet (e.g. dynamic OO
-    /// object commands).
-    emitter_guards: FxHashedMap<String, Option<fn(&Interp, &str) -> bool>>,
+    /// 编译期扩展命令 emitter 表（name -> entry：ext_id/owner/可选解析守卫）。
+    command_emitters: FxHashedMap<String, RegisteredEmitter>,
 }
 
 impl RuntimeModuleState {
@@ -132,8 +133,6 @@ impl RuntimeModuleState {
             services: self.services.clone(),
             ext_registry: self.ext_registry.clone(),
             command_emitters: self.command_emitters.clone(),
-            emitter_owners: self.emitter_owners.clone(),
-            emitter_guards: self.emitter_guards.clone(),
             loading: None,
             unloading: None,
             base_hooks: self.base_hooks.clone(),
@@ -297,17 +296,13 @@ impl RuntimeModuleState {
             self.ext_registry.remove(&id);
         }
         let owned_emitters: Vec<String> = self
-            .emitter_owners
+            .command_emitters
             .iter()
-            .filter(|(_, owner)| owner.as_deref() == Some(name))
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
             .map(|(n, _)| n.clone())
             .collect();
         for n in owned_emitters {
-            if let Some(pos) = self.command_emitters.iter().position(|e| e.name == n) {
-                self.command_emitters.remove(pos);
-            }
-            self.emitter_owners.remove(&n);
-            self.emitter_guards.remove(&n);
+            self.command_emitters.remove(&n);
         }
         self.module_hooks.remove(name);
         self.hook_order.retain(|n| n != name);
@@ -420,38 +415,42 @@ impl RuntimeModuleState {
         owner: Option<String>,
         guard: Option<fn(&Interp, &str) -> bool>,
     ) {
-        if let Some(e) = self.command_emitters.iter_mut().find(|e| e.name == name) {
-            e.ext_id = ext_id;
-        } else {
-            self.command_emitters.push(CommandEmitter {
-                name: name.to_string(),
+        self.command_emitters.insert(
+            name.to_string(),
+            RegisteredEmitter {
                 ext_id,
-            });
-        }
-        self.emitter_owners.insert(name.to_string(), owner);
-        self.emitter_guards.insert(name.to_string(), guard);
+                owner,
+                guard,
+            },
+        );
     }
 
     /// 移除编译期命令 emitter。
     pub fn unregister_command_emitter(&mut self, name: &str) -> bool {
-        let Some(pos) = self.command_emitters.iter().position(|e| e.name == name) else {
-            return false;
-        };
-        self.command_emitters.remove(pos);
-        self.emitter_owners.remove(name);
-        self.emitter_guards.remove(name);
-        true
+        self.command_emitters.remove(name).is_some()
     }
 
-    /// 当前编译期命令 emitter 表（经守卫过滤；调用方按需传给编译器）。
+    /// O(1) 编译期 emitter 查询（名字表 + 解析守卫）。
+    pub fn lookup_command_emitter(&self, interp: &Interp, name: &str) -> Option<u16> {
+        let e = self.command_emitters.get(name)?;
+        match e.guard {
+            Some(guard) if !guard(interp, name) => None,
+            _ => Some(e.ext_id),
+        }
+    }
+
+    /// 当前编译期命令 emitter 表（经守卫过滤；测试/诊断用快照）。
     pub fn resolve_command_emitters(&self, interp: &Interp) -> Vec<CommandEmitter> {
         self.command_emitters
             .iter()
-            .filter(|e| match self.emitter_guards.get(&e.name) {
-                Some(Some(guard)) => guard(interp, &e.name),
-                _ => true,
+            .filter(|(name, e)| match e.guard {
+                Some(guard) => guard(interp, name),
+                None => true,
             })
-            .cloned()
+            .map(|(name, e)| CommandEmitter {
+                name: name.clone(),
+                ext_id: e.ext_id,
+            })
             .collect()
     }
 
@@ -828,7 +827,7 @@ impl Interp {
             .register_command_emitter_guarded(module, name, ext_id, guard);
     }
 
-    /// 当前解析有效的编译期扩展命令 emitter 表。
+    /// 当前解析有效的编译期扩展命令 emitter 表（测试/诊断快照）。
     pub fn command_emitters(&self) -> Vec<CommandEmitter> {
         self.runtime_modules.resolve_command_emitters(self)
     }
@@ -889,6 +888,12 @@ impl Interp {
         init: impl FnOnce() -> T,
     ) -> Rc<T> {
         self.shared.shared_data_or_init(key, init)
+    }
+}
+
+impl rtcl_parser::CommandEmitterSource for Interp {
+    fn lookup_command_emitter(&self, name: &str) -> Option<u16> {
+        self.runtime_modules.lookup_command_emitter(self, name)
     }
 }
 

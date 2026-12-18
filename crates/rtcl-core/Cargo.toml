@@ -25,7 +25,9 @@ rtcl-vm = { path = "../rtcl-vm", default-features = false }
 # so existing dependents keep their feature names. Each std-requiring
 # passthrough also enables the local `std` so facade-gated re-exports
 # (`channel` etc.) keep their master-era visibility.
-default = ["rtcl_std", "iconv"]
+default = ["rtcl_std", "iconv", "diag-serialize"]
+# DiagnosticRecordOwned RTDR v1 序列化（rtcl-vm 同名 feature 透传）。
+diag-serialize = ["rtcl-vm/diag-serialize"]
 std = ["rtcl-vm/std"]
 rtcl_std = ["rtcl-vm/rtcl_std", "std"]
 # RTCL_DBG 逐写点插桩透传（诊断专用）

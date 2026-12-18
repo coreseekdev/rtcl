@@ -223,7 +223,6 @@ fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc
     if interp.cmd.builtin_insert(key.clone(), func).is_none() {
         interp.note_new_command(&key);
     }
-    register_object_emitter(interp, &key);
     interp
         .command_categories
         .insert(key.clone(), rtcl_vm::command::CommandCategory::Extension);

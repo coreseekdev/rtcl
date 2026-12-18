@@ -98,6 +98,21 @@ pub struct CommandEmitter {
     pub ext_id: u16,
 }
 
+/// 编译期扩展命令 emitter 查询（数据驱动；运行时实现为 O(1) 名字表 +
+/// 解析守卫，编译期不复制/扫描整表）。
+pub trait CommandEmitterSource {
+    fn lookup_command_emitter(&self, name: &str) -> Option<u16>;
+}
+
+/// 无模块 emitter 的缺省源（核心构建/静态工具）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoCommandEmitters;
+impl CommandEmitterSource for NoCommandEmitters {
+    fn lookup_command_emitter(&self, _name: &str) -> Option<u16> {
+        None
+    }
+}
+
 struct UnitCfg<'a> {
     locals_mode: bool,
     params: &'a [&'a str],
@@ -109,7 +124,7 @@ struct UnitCfg<'a> {
     cl_locs: Option<Rc<[u32]>>,
     depth: CompileDepth,
     raw_strings: bool,
-    ext_emitters: &'a [CommandEmitter],
+    ext_emitters: &'a dyn CommandEmitterSource,
 }
 
 impl<'a> UnitCfg<'a> {
@@ -125,7 +140,7 @@ impl<'a> UnitCfg<'a> {
             cl_locs: None,
             depth: CompileDepth::UNLIMITED,
             raw_strings: false,
-            ext_emitters: &[],
+            ext_emitters: &NoCommandEmitters,
         }
     }
 }
@@ -152,7 +167,7 @@ unit_cfg_setters! {
     ];
     fn cl(cl_locs: Option<Rc<[u32]>>) -> [cl_locs: cl_locs];
     fn depth_raw(depth: CompileDepth, raw_strings: bool) -> [depth: depth, raw_strings: raw_strings];
-    fn ext(ext_emitters: &'a [CommandEmitter]) -> [ext_emitters: ext_emitters];
+    fn ext(ext_emitters: &'a dyn CommandEmitterSource) -> [ext_emitters: ext_emitters];
 }
 
 macro_rules! emit_slot_or_var {
@@ -166,7 +181,7 @@ macro_rules! emit_slot_or_var {
 }
 
 /// Compiler state.
-pub struct Compiler {
+pub struct Compiler<'a> {
     bytecode: ByteCode,
     /// Stack of active loops (innermost at the end).
     loops: Vec<LoopCtx>,
@@ -253,8 +268,8 @@ pub struct Compiler {
     /// Set once the nesting limit was reported; further compilation in this
     /// unit stops (the emitted error call terminates the script at runtime).
     compile_limit_hit: bool,
-    /// 扩展命令 emitter 表（名字 -> ExtCall ext_id；由运行时模块登记）。
-    ext_emitters: Vec<CommandEmitter>,
+    /// 扩展命令 emitter 查询源（运行时 O(1) 名字表 + 守卫）。
+    ext_emitters: &'a dyn CommandEmitterSource,
 }
 
 /// Unit source's line-start prefix index: byte offset of each 0-based
@@ -461,7 +476,7 @@ macro_rules! compile_wrappers {
         $(#[$meta:meta])*
         $name:ident($src:ident: $srcty:ty, $cmds:ident: $cmdty:ty $(, $arg:ident: $ty:ty)* $(,)?) => $cfg:expr;
     )*) => {
-        impl Compiler {
+        impl<'a> Compiler<'a> {
             $(
                 $(#[$meta])*
                 pub fn $name($src: $srcty, $cmds: $cmdty $(, $arg: $ty)*) -> ByteCode {
@@ -512,7 +527,7 @@ compile_wrappers! {
         source: Rc<str>, commands: &[Command], skip_folds: &[String],
         mathop_folds: &[String], trace_mode: bool, no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool,
-        ext_emitters: &[CommandEmitter]
+        ext_emitters: &dyn CommandEmitterSource
     ) => UnitCfg::base()
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
         .cl(cl_locs)
@@ -523,7 +538,7 @@ compile_wrappers! {
         source: Rc<str>, commands: &[Command], skip_folds: &[String],
         mathop_folds: &[String], trace_mode: bool, no_fuse: bool,
         cl_locs: Option<Rc<[u32]>>, depth: CompileDepth, raw_strings: bool,
-        ext_emitters: &[CommandEmitter]
+        ext_emitters: &dyn CommandEmitterSource
     ) => UnitCfg::base()
         .toplevel()
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
@@ -554,7 +569,7 @@ compile_wrappers! {
         source: Rc<str>, commands: &[Command], param_names: &[&str],
         skip_folds: &[String], mathop_folds: &[String], trace_mode: bool,
         no_fuse: bool, cl_locs: Option<Rc<[u32]>>, depth: CompileDepth,
-        raw_strings: bool, ext_emitters: &[CommandEmitter]
+        raw_strings: bool, ext_emitters: &dyn CommandEmitterSource
     ) => UnitCfg::base()
         .locals(param_names)
         .folds(skip_folds, mathop_folds, trace_mode, no_fuse)
@@ -563,7 +578,7 @@ compile_wrappers! {
         .ext(ext_emitters);
 }
 
-impl Compiler {
+impl<'a> Compiler<'a> {
     fn compile_impl(source: Rc<str>, commands: &[Command], cfg: UnitCfg<'_>) -> ByteCode {
         let UnitCfg {
             locals_mode,
@@ -600,7 +615,7 @@ impl Compiler {
             depth,
             nest_levels: depth.base_levels,
             compile_limit_hit: false,
-            ext_emitters: ext_emitters.to_vec(),
+            ext_emitters,
         };
         if locals_mode {
             // Track the slot-gate's param/table alignment here, where the
@@ -1035,11 +1050,7 @@ impl Compiler {
                 self.compile_dyncall(cmd);
                 return;
             }
-            let ext_id = self
-                .ext_emitters
-                .iter()
-                .find(|e| e.name == *name)
-                .map(|e| e.ext_id);
+            let ext_id = self.ext_emitters.lookup_command_emitter(name);
             if let Some(ext_id) = ext_id {
                 self.compile_ext_call(cmd, ext_id);
                 return;
@@ -1231,7 +1242,7 @@ impl Compiler {
 
     /// `global`/`variable`/`upvar` link-name registration: all-or-nothing
     /// slot registration of the command's literal tail names.
-    fn register_linked_locals<'a>(&mut self, words: impl Iterator<Item = &'a Word>) {
+    fn register_linked_locals<'w>(&mut self, words: impl Iterator<Item = &'w Word>) {
         let tails: Vec<Option<String>> = words.map(link_tail).collect();
         if tails.iter().all(Option::is_some) {
             for t in tails.into_iter().flatten() {
@@ -2250,7 +2261,7 @@ impl Compiler {
     }
 }
 
-impl crate::expr_compile::ExprSink for Compiler {
+impl<'a> crate::expr_compile::ExprSink for Compiler<'a> {
     fn emit(&mut self, op: OpCode, line: u32) {
         self.bytecode.emit(op, line);
     }

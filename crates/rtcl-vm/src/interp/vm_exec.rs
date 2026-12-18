@@ -33,7 +33,7 @@ use std::sync::{Mutex, OnceLock};
 fn_block! {
     /// TIP #280 variant of proc-body compilation accepting invisible
     /// continuation-line offsets `cl_locs`.
-    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool, kind: rtcl_ir::UnitKind, ext_emitters: &[rtcl_parser::CommandEmitter],) -> Option<Rc<ByteCode>> {
+    pub fn compile_proc_body_cl(params: &[(String, Option<String>)], body: &str, epoch: u64, skip_folds: &[String], mathop_folds: &[String], trace_mode: bool, cl_locs: Option<Rc<[u32]>>, depth: rtcl_parser::CompileDepth, raw_strings: bool, kind: rtcl_ir::UnitKind, ext_emitters: &dyn rtcl_parser::CommandEmitterSource,) -> Option<Rc<ByteCode>> {
         let unit = rtcl_parser::ScriptUnit::parse_with_options(
             body,
             rtcl_parser::ParseOptions { raw_strings },
@@ -102,7 +102,6 @@ fn_block! {
             base_levels: interp.num_levels,
             max_depth: interp.limits.max_call_depth,
         };
-        let emitters = interp.command_emitters();
         let fresh = compile_proc_body_cl(
             params,
             body,
@@ -114,7 +113,7 @@ fn_block! {
             depth,
             interp.raw_strings,
             stale.kind,
-            &emitters,
+            &*interp,
         )?;
         crate::interp::dbgtrace::event("recompile_body", "");
         match interp.cc.stale_recompiles.iter_mut().find(|(s, _)| Rc::ptr_eq(s, stale)) {

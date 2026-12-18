@@ -197,7 +197,7 @@ pub struct Coroutine {
     /// 机制映射：tclOOMethod.c 的 procPtr->cmdPtr（ExtraFrameInfo）随
     /// 协程帧走——resume 回放时 `my`/`next` 私有语境与 info frame 的
     /// method/class 键照常可见。
-    pub oo_active: Option<String>,
+    pub ext_state: Option<String>,
     /// 协程帧链的 CmdFrame（tip280，底→顶序）。挂起展开经各边界弹出时
     /// 由 coro_suspend_park 改道收集——tclsh 的 CmdFrame 随 ExecEnv 冻结
     /// 同构：resume 回放压回 cmd_frames，info frame 的 type/file/line 面
@@ -237,7 +237,7 @@ pub fn cmd_coroutine(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             on_stack: false,
             injections: Vec::new(),
             suspend_cmd: String::new(),
-            oo_active: None,
+            ext_state: None,
             cmd_frames_frozen: Vec::new(),
             body_ns: interp.current_namespace,
             resume_arity: ResumeArity::SingleOptional,
@@ -299,7 +299,7 @@ pub struct CoroFloor {
     depth: usize,
     /// Resumer's active OO method contexts — hidden while the coroutine
     /// runs (they belong to the outer frame chain) and restored on exit.
-    oo_active: Option<String>,
+    ext_state: Option<String>,
     /// Resumer's physical proc-frame identity.
     phys: (u64, Option<Rc<str>>, Option<Rc<str>>),
 }
@@ -311,7 +311,7 @@ fn coro_floor_take(interp: &mut Interp) -> CoroFloor {
         ns_frame_ids: std::mem::take(&mut interp.ns.ns_frame_ids),
         ns_level0: std::mem::take(&mut interp.ns.ns_level0),
         depth: std::mem::take(&mut interp.limits.call_depth),
-        oo_active: crate::interp::extensions::coro_take(interp),
+        ext_state: crate::interp::extensions::coro_take(interp),
         phys: std::mem::replace(&mut interp.phys_call_frame, (0, None, None)),
     }
 }
@@ -322,7 +322,7 @@ fn coro_floor_restore(interp: &mut Interp, floor: CoroFloor) {
     interp.ns.ns_frame_ids = floor.ns_frame_ids;
     interp.ns.ns_level0 = floor.ns_level0;
     interp.limits.call_depth = floor.depth;
-    crate::interp::extensions::coro_restore(interp, floor.oo_active);
+    crate::interp::extensions::coro_restore(interp, floor.ext_state);
     interp.phys_call_frame = floor.phys;
 }
 
@@ -453,7 +453,7 @@ fn park_suspend(
         p.reverse();
         frozen_cf.extend(p);
     }
-    let oo_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
+    let ext_moved = boundary_ctx(interp, 0, ctx.resumer_ns);
     if chain.is_empty() && !allow_empty_chain {
         let dead = std::mem::take(&mut interp.frames);
         interp.limits.call_depth = 0;
@@ -510,7 +510,7 @@ fn park_suspend(
     } else {
         record.levels.extend(levels);
     }
-    record.oo_active = oo_moved;
+    record.ext_state = ext_moved;
     record.cmd_frames_frozen = frozen_cf;
     record.frames = coro_frames;
     record.depth = coro_depth;
@@ -793,15 +793,15 @@ fn resume_coro(interp: &mut Interp, name: &str, resume_arg: Value) -> Result<Val
     // 压回（info frame 的 type/file/line 帧面照常可见——tclsh 的
     // CmdFrame 随 ExecEnv 冻结同构）。
     let resumer_ns = interp.current_namespace;
-    let (oo_moved, frozen_cf, body_ns) = {
+    let (ext_moved, frozen_cf, body_ns) = {
         let rec = interp.coro.coroutines.get_mut(name).unwrap();
         (
-            std::mem::take(&mut rec.oo_active),
+            std::mem::take(&mut rec.ext_state),
             std::mem::take(&mut rec.cmd_frames_frozen),
             rec.body_ns,
         )
     };
-    crate::interp::extensions::coro_resume(interp, frames_base, oo_moved);
+    crate::interp::extensions::coro_resume(interp, frames_base, ext_moved);
     let cmd_base = interp.cmd_frames.len();
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
@@ -1066,7 +1066,7 @@ fn finish_coro_error(interp: &mut Interp, name: &str, floor: CoroFloor, e: Error
 /// Arm the pending yield/yieldto suspension: reject non-yieldable C
 /// contexts, record the pending value, and start parking CmdFrames.
 fn yield_suspend(interp: &mut Interp, name: &str, pending: Pending) -> Result<Value> {
-    let oo_busy = crate::interp::extensions::suspended_busy(interp);
+    let ext_busy = crate::interp::extensions::suspended_busy(interp);
     let c_busy = interp.coro.c_stack_busy > 0;
     match interp.coro.coro_ctx.as_mut() {
         Some(ctx) => {
@@ -1075,7 +1075,7 @@ fn yield_suspend(interp: &mut Interp, name: &str, pending: Pending) -> Result<Va
             // 续体的 Rust 回调——lsort -command 比较器等）禁 yield——
             // 普通错误，可 catch。判序 = 协程语境在先（无协程时 oracle
             // 报 can only be called in a coroutine）。
-            if oo_busy || c_busy {
+            if ext_busy || c_busy {
                 return Err(Error::Msg("cannot yield: C stack busy".to_string()));
             }
             ctx.pending = Some(pending);
@@ -1169,12 +1169,12 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // OO 活跃方法语境随帧回栈（oo-22.3-6 同律——probe 命令内 `my`/
     // `next`/info frame 的 OO 键在协程语境可见）；冻结 CmdFrame 同步
     // 压回（info frame 的 type/file/line 帧面）。
-    let (frames, depth, oo_moved, frozen_cf) = {
+    let (frames, depth, ext_moved, frozen_cf) = {
         let rec = interp.coro.coroutines.get_mut(&name).unwrap();
         (
             rec.frames.drain(..).collect::<Vec<_>>(),
             rec.depth,
-            std::mem::take(&mut rec.oo_active),
+            std::mem::take(&mut rec.ext_state),
             std::mem::take(&mut rec.cmd_frames_frozen),
         )
     };
@@ -1190,7 +1190,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     for (i, f) in interp.frames.iter_mut().enumerate().skip(frames_base) {
         f.bind_var_table(i);
     }
-    crate::interp::extensions::coro_resume(interp, frames_base, oo_moved);
+    crate::interp::extensions::coro_resume(interp, frames_base, ext_moved);
     for cf in frozen_cf {
         interp.cmd_frames.push(cf);
     }
@@ -1209,7 +1209,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 失帧，后续 probe/resume 全空）/深度/名字空间/OO 语境（frame_depth
     // 平移回记录坐标）/CmdFrame（本语境压回的帧弹出）/coro_ctx 摘除
     // /resumer 栈面（floor）归还。
-    let oo_back = crate::interp::extensions::coro_suspend(interp, frames_base);
+    let ext_back = crate::interp::extensions::coro_suspend(interp, frames_base);
     let cf_back = drain_cmd_above(interp, 0);
     let restored = interp.frames.drain(frames_base..).collect::<Vec<_>>();
     interp.coro.coro_ctx = None;
@@ -1218,7 +1218,7 @@ pub fn cmd_coroprobe(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     interp.cmd_frames = saved_cmd_frames;
     if let Some(rec) = interp.coro.coroutines.get_mut(&name) {
         rec.frames = restored;
-        rec.oo_active = oo_back;
+        rec.ext_state = ext_back;
         rec.cmd_frames_frozen = cf_back;
     }
     r

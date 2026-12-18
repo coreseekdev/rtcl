@@ -1360,8 +1360,6 @@ pub struct Interp {
     /// (`apply` renders `info level 0` as `apply {<term>} <args...>`,
     /// which the plain arg-list form can't express).
     pub frame_level0_args: Option<Level0View>,
-    /// Generic runtime extension hooks (empty until a module installs them).
-    pub extensions: extensions::ExtensionHooks,
     /// Generic runtime module registry + dynamic service registry.
     pub runtime_modules: runtime_modules::RuntimeModuleState,
     /// Opaque per-module state slots (module-owned types; core never interprets).
@@ -1449,25 +1447,6 @@ impl Interp {
             Some(Box::new(table))
         };
         Ok(Self::new_with_host_fs_opt(host_fs, options.net))
-    }
-
-    /// Install (replace) the generic extension hook table.
-    pub fn install_extension_hooks(&mut self, hooks: extensions::ExtensionHooks) {
-        let module = self.runtime_modules.loading_module();
-        let merged = self.runtime_modules.set_hooks(module, hooks);
-        self.extensions = merged;
-    }
-
-    /// Remove and return the currently installed extension hooks.
-    pub fn take_extension_hooks(&mut self) -> extensions::ExtensionHooks {
-        let previous = self.runtime_modules.clear_all_hooks();
-        self.extensions = extensions::ExtensionHooks::default();
-        previous
-    }
-
-    /// Current extension hooks (read-only).
-    pub fn extension_hooks(&self) -> &extensions::ExtensionHooks {
-        &self.extensions
     }
 
     fn new_with_host_fs_opt(
@@ -1626,7 +1605,6 @@ impl Interp {
             #[cfg(feature = "std")]
             frame_level0_args: None,
             frame_prelink: None,
-            extensions: extensions::ExtensionHooks::default(),
             runtime_modules: runtime_modules::RuntimeModuleState::default(),
             module_states: HashMap::default(),
             zipfs: crate::zipfs::ZipFs::default(),
@@ -1691,8 +1669,6 @@ impl Interp {
         // Inherit runtime module definitions/services and re-install loaded
         // modules into the child's own state (e.g. TclOO object tables).
         child.runtime_modules = parent.runtime_modules.clone_for_child();
-        let merged = child.runtime_modules.merged_hooks();
-        child.extensions = merged;
         for name in parent.loaded_runtime_modules() {
             let _ = child.load_runtime_module(&name);
         }

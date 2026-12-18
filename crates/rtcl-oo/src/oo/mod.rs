@@ -762,7 +762,6 @@ mod tests {
     #[test]
     fn core_without_oo_module_has_no_oo_surface() {
         let mut interp = Interp::new();
-        assert!(interp.extension_hooks().is_empty());
         assert!(interp.loaded_runtime_modules().is_empty());
         assert!(interp.runtime_module_names().is_empty());
         assert!(interp.eval("oo::class create X {}").is_err());
@@ -803,7 +802,6 @@ mod tests {
         assert!(!interp.runtime_module_loaded("oo"));
         assert!(interp.pkg.packages.get("TclOO").is_none());
         assert!(interp.pkg.packages.get("oo").is_none());
-        assert!(interp.extension_hooks().is_empty());
         assert!(interp.module_state::<OoState>("oo").is_none());
         assert!(interp.cmd.object_keys().next().is_none());
         assert!(interp

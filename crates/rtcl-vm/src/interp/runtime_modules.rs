@@ -8,7 +8,6 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::command::CommandFunc;
 use crate::interp::ext_registry::ExtRegistryEntry;
 use rtcl_parser::CommandEmitter;
-use crate::interp::extensions::ExtensionHooks;
 use crate::interp::varmap::FxHashedMap;
 use crate::interp::Interp;
 use crate::value::Value;
@@ -138,9 +137,6 @@ pub struct RuntimeModuleState {
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
     unloading: Option<String>,
-    base_hooks: ExtensionHooks,
-    module_hooks: FxHashedMap<String, ExtensionHooks>,
-    hook_order: Vec<String>,
     /// Commands registered through `Interp::register_command*` while this
     /// module was loading (auto-removed on unload/rollback).
     module_commands: FxHashedMap<String, Vec<String>>,
@@ -168,9 +164,6 @@ impl RuntimeModuleState {
             prefix_emitters: self.prefix_emitters.clone(),
             loading: None,
             unloading: None,
-            base_hooks: self.base_hooks.clone(),
-            module_hooks: FxHashedMap::default(),
-            hook_order: Vec::new(),
             module_commands: FxHashedMap::default(),
             command_modules: self
                 .command_modules
@@ -254,41 +247,6 @@ impl RuntimeModuleState {
         self.modules.contains_key(stem).then(|| stem.to_string())
     }
 
-    pub(crate) fn set_hooks(
-        &mut self,
-        module: Option<String>,
-        hooks: ExtensionHooks,
-    ) -> ExtensionHooks {
-        match module {
-            Some(name) => {
-                self.module_hooks.insert(name.clone(), hooks);
-                if !self.hook_order.iter().any(|n| n == &name) {
-                    self.hook_order.push(name);
-                }
-            }
-            None => self.base_hooks = hooks,
-        }
-        self.merged_hooks()
-    }
-
-    pub(crate) fn clear_all_hooks(&mut self) -> ExtensionHooks {
-        let previous = self.merged_hooks();
-        self.base_hooks = ExtensionHooks::default();
-        self.module_hooks.clear();
-        self.hook_order.clear();
-        previous
-    }
-
-    pub(crate) fn merged_hooks(&self) -> ExtensionHooks {
-        let mut merged = self.base_hooks.clone();
-        for name in &self.hook_order {
-            if let Some(hooks) = self.module_hooks.get(name) {
-                merged.overlay_from(hooks);
-            }
-        }
-        merged
-    }
-
     /// Record a command registered via the public external-command API while
     /// a runtime module is loading.
     pub fn note_command(&mut self, name: &str) {
@@ -357,8 +315,6 @@ impl RuntimeModuleState {
         }
         self.prefix_emitters
             .retain(|e| e.owner.as_deref() != Some(name));
-        self.module_hooks.remove(name);
-        self.hook_order.retain(|n| n != name);
         if self.loading.as_deref() == Some(name) {
             self.loading = None;
         }
@@ -828,8 +784,6 @@ impl Interp {
             self.remove_tracked_module_commands(bare);
             self.runtime_modules.cleanup_module(bare);
             self.module_states.remove(bare);
-            let merged = self.runtime_modules.merged_hooks();
-            self.extensions = merged;
             return Err(e);
         }
         self.runtime_modules.loaded.insert(bare.to_string(), ());
@@ -856,8 +810,6 @@ impl Interp {
         self.remove_tracked_module_commands(bare);
         self.runtime_modules.cleanup_module(bare);
         self.module_states.remove(bare);
-        let merged = self.runtime_modules.merged_hooks();
-        self.extensions = merged;
         Ok(true)
     }
 
@@ -1207,7 +1159,6 @@ mod tests {
         assert!(interp.module_state::<u8>("fail").is_none());
         assert!(interp.call_dynamic_service("fail.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("fail.query"));
-        assert!(interp.extension_hooks().is_empty());
 
         interp.register_runtime_module(RuntimeModuleDef {
             name: "base".into(),
@@ -1251,7 +1202,6 @@ mod tests {
         assert!(interp.unload_runtime_module("base").unwrap());
         assert!(interp.call_dynamic_service("ok.svc", &[]).is_err());
         assert!(!interp.has_dynamic_query_service("ok.query"));
-        assert!(interp.extension_hooks().is_empty());
         assert!(!crate::interp::extensions::namespace_virtual(&interp, "::virt"));
 
         // Version negotiation rejects a too-new ABI requirement.

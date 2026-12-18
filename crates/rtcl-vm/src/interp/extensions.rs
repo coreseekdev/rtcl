@@ -9,19 +9,6 @@ use crate::error::Result;
 use crate::interp::Interp;
 use crate::value::Value;
 
-/// Generic extension hook table (kept as an empty compatibility shell:
-/// OO no longer installs any named hook; namespace/virtual/coro queries use
-/// `ext.*` dynamic services).
-#[derive(Clone, Default)]
-pub struct ExtensionHooks {}
-
-impl ExtensionHooks {
-    pub fn overlay_from(&mut self, _other: &ExtensionHooks) {}
-    pub fn is_empty(&self) -> bool {
-        true
-    }
-}
-
 const SVC_NAMESPACE_VIRTUAL: &str = "ext.namespace.virtual";
 const SVC_NAMESPACE_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
 const SVC_NAMESPACE_ALIAS_CHILD: &str = "ext.namespace.alias_child";

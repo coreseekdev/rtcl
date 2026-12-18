@@ -392,10 +392,12 @@ pub fn cmd_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     check!(args.len() < 2, Error::wrong_args("eval", 2, args.len()));
 
     // TIP #280 pure-list fast path (`TclEvalObjEx` / info-37.0): when given a
-    // single canonical list (built by `list`/`lrange`/etc.), dispatch its
-    // elements directly without stringification or re-parsing — preserves
-    // `ValueInner` identity, `line_la` provenance, and `cl_locs` across
-    // `eval [list ...]`.
+    // single canonical list (built by `list`/`lrange`/etc.), execute its
+    // element values as a synthetic ByteCodeUnit (`DynCall` with the elements
+    // seeded on the operand stack — vm_exec::exec_value_words) without
+    // stringification or re-parsing — preserves `ValueInner` identity,
+    // `line_la` provenance, and `cl_locs` across `eval [list ...]`, and stays
+    // on the single source→ByteCodeUnit→VM chain.
     if args.len() == 2 {
         if let Some(elems) = args[1].canonical_list_elems() {
             ok_if!(elems.is_empty(), Value::empty());
@@ -446,7 +448,7 @@ fn dispatch_pure_list_tagged(interp: &mut Interp, elems: &[Value], tag: &str) ->
         &mut interp.cur_cmd_word_srcs,
         crate::interp::util::WordSrcs::empty(),
     );
-    let r = interp.dispatch_values(elems);
+    let r = crate::interp::vm_exec::exec_value_words(interp, elems);
     interp.cur_source = saved_source;
     interp.cur_cmd_text = saved_text;
     interp.cur_cmd_line = saved_line;

@@ -268,7 +268,7 @@ dict 呈现，键同名）：
 | R2 expr 入链 | `try_compile_expr` 补全为完整 expr→指令序列：`&&`/`||` 短路、`?:`、函数调用、字符串/数字字面量、`eq/ne`、数组/变量下标等；动态表达式文本经 `EvalExpr` 定义为“编译为 `kind=expr` 的单元并执行该单元”（递归计入嵌套上限），`types/expr.rs` 仅保留给编译期检查/错误文案，不再作为直接执行器 | 先补全 `expr_compile.rs`，再让 `cmd_expr`/条件参数只走 `compile_expr→unit` |
 | R3 控制流入链 | `if/while/for/foreach/lmap/catch/try/switch/dict for` 的字节码编译覆盖动态 body 之外的常见形状；body 不可内联时编译为子单元并由 VM 语句（循环/调用/条件 op）驱动；禁止 Rust 命令实现里自带脚本求值循环 | 移除 `commands/loops.rs`/`control.rs` 中的宿主执行循环，改为编译单元；`dict for`/`switch` 增加 compiler 臂 |
 | R4 汇编同形 | `assemble` 产出 `kind=assembled` 的 ByteCodeUnit（经同一编码与 Executor）；`disassemble` 与它双向可逆；删除 `AsmIns` 私有执行器 | **已落地（2026-12-18）**：`cmd_assemble` 将 11 拼写翻译为 PushConst/Pop/Swap/Over/DynCall/Jump/CatchStart/CatchEnd/CheckStack，encode→decode 后 `exec_bytecode`；无独立执行循环（`AsmIns` 仅留编译期校验 IR） |
-| R5 动态求值入链 | `subst` 模板编译为单元（或 VM 指令序列）；`eval` canonical-list 快径按元素组单元或经标准单元执行；`source` 保持逐命令单元 | 去掉 `subst` 私有扫描执行器、补 list 快径单元 |
+| R5 动态求值入链 | `subst` 模板编译为单元（或 VM 指令序列）；`eval`/`uplevel` canonical-list 快径按元素值经合成 `DynCall` 单元执行（`exec_value_words`：词值种子栈、同一 VM/帧/错误链，保持 Value 身份与 `cl_locs`）；`source` 保持逐命令单元 | **list 快径已入链（2026-12-18）**；剩余去掉 `subst` 私有扫描执行器 |
 | R6 无 fallback | 删除 `ByteCode.fallback`；溢出/不可发射 op 编译期明确报错（或宽编码覆盖）；缓存/JIT/诊断不再以 fallback 分支门控 | `bytecode.rs`/`compiler.rs:630`/`eval.rs`/`call.rs` 清理 |
 | R7 文档/工具对齐 | `Agent.md`、`sweep.sh`、`specs/DIVERGENCES.md` 等去除“双引擎/树走查”遗留 | 随删除 flag 同步 |
 

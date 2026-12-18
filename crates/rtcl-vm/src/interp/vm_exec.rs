@@ -1278,6 +1278,33 @@ fn_block! {
         exec_bytecode_with(interp, code, None, Some(words))
     }
 
+    /// 预求值词列表（`eval`/`uplevel` canonical-list 快径）经合成
+    /// ByteCodeUnit 执行：一个 `DynCall { argc = words.len() }` 单元，
+    /// 词列表作为种子栈值——同一 VM/分派/错误帧链，无旁路直派。
+    pub fn exec_value_words(interp: &mut Interp, words: &[Value]) -> Result<Value> {
+        if words.is_empty() {
+            return Ok(Value::empty());
+        }
+        let mut bc = ByteCode::new();
+        bc.kind = rtcl_ir::UnitKind::Script;
+        bc.source = Rc::from("");
+        bc.sites.push(rtcl_ir::CmdSite {
+            text: rtcl_ir::SrcSpan { start: 0, end: 0 },
+            line: 1,
+            line_rel: 1,
+            line_delta: 0,
+            word_srcs: Rc::from(Vec::<rtcl_ir::SrcSpan>::new()),
+            count_cmd: true,
+        });
+        bc.emit(
+            OpCode::DynCall {
+                argc: words.len() as u32,
+            },
+            1,
+        );
+        exec_bytecode_seeded(interp, &Rc::new(bc), words)
+    }
+
     fn exec_bytecode_with(interp: &mut Interp, code: &Rc<ByteCode>, adopt: Option<Box<VmState>>, seed: Option<&[Value]>,) -> Result<Value> {
         // A compiled unit's DynCall'd foreach runs DISPATCHED (tclsh's
         // INST_CALL fallback): clear the lexical flag for the unit's

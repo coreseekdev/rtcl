@@ -382,10 +382,8 @@ pub(crate) fn init(interp: &mut Interp) {
     }
 
     let bootstrap = Rc::new(
-        rtcl_parser::Compiler::compile_script(
-            "set ::oo::version 1.3\nset ::oo::patchlevel 1.3.1",
-        )
-        .expect("oo bootstrap script compiles"),
+        rtcl_ir::decode_unit(include_bytes!(concat!(env!("OUT_DIR"), "/oo_bootstrap.rtbc")))
+            .expect("decode oo bootstrap AOT unit"),
     );
     interp.register_module_bytecode_unit("oo.bootstrap", bootstrap);
     interp

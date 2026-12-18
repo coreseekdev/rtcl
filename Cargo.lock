@@ -4619,6 +4619,7 @@ name = "rtcl-oo"
 version = "0.1.0"
 dependencies = [
  "perf-guard",
+ "rtcl-ir",
  "rtcl-parser",
  "rtcl-vm",
 ]

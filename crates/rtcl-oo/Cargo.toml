@@ -12,6 +12,11 @@ keywords = ["tcl", "tcloo", "runtime-module"]
 rtcl-vm = { path = "../rtcl-vm", default-features = false, features = ["std", "io", "file", "dynmod"] }
 perf-guard.workspace = true
 rtcl-parser.workspace = true
+rtcl-ir.workspace = true
+
+[build-dependencies]
+rtcl-parser.workspace = true
+rtcl-ir.workspace = true
 
 [features]
 default = ["unload"]

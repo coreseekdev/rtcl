@@ -46,10 +46,6 @@ pub struct ExtensionHooks {
     /// 标准 ensemble 子命令改写的目标覆盖（`info object` 等）。
     pub family_target_override: Option<fn(&str, &str) -> Option<String>>,
 
-    /// 通用 rename 辅表摘除（返回不透明恢复令牌；deleting = 新名为空）。
-    pub rename_detach_aux:
-        Option<fn(&mut Interp, &str, &str, bool) -> Option<Box<dyn std::any::Any>>>,
-    pub rename_attach_aux: Option<fn(&mut Interp, &str, Option<Box<dyn std::any::Any>>)>,
 
     /// 帧元数据扩展：None = 顶层方法帧查询，Some(idx) = 指定 CallFrame 下标。
     pub frame_metadata: Option<fn(&Interp, Option<usize>) -> Option<(String, &'static str, String)>>,
@@ -109,8 +105,6 @@ impl ExtensionHooks {
             command_hidden,
             command_name_augment,
             family_target_override,
-            rename_detach_aux,
-            rename_attach_aux,
             frame_metadata,
             error_frame_label,
             define_body_active,
@@ -146,8 +140,6 @@ impl ExtensionHooks {
             && self.command_hidden.is_none()
             && self.command_name_augment.is_none()
             && self.family_target_override.is_none()
-            && self.rename_detach_aux.is_none()
-            && self.rename_attach_aux.is_none()
             && self.frame_metadata.is_none()
             && self.error_frame_label.is_none()
             && self.define_body_active.is_none()
@@ -295,25 +287,34 @@ pub fn rename_claim(
     let v = interp.call_dynamic_service(SVC_RENAME_CLAIM, &args)?;
     Ok(v.as_str() == "1")
 }
+const SVC_RENAME_DETACH_AUX: &str = "ext.rename.detach_aux";
+const SVC_RENAME_ATTACH_AUX: &str = "ext.rename.attach_aux";
+
 pub fn rename_detach_aux(
     interp: &mut Interp,
     old_key: &str,
     alt_key: &str,
     deleting: bool,
-) -> Option<Box<dyn std::any::Any>> {
-    interp
-        .extensions
-        .rename_detach_aux
-        .and_then(|f| f(interp, old_key, alt_key, deleting))
-}
-pub fn rename_attach_aux(
-    interp: &mut Interp,
-    canon_new: &str,
-    aux: Option<Box<dyn std::any::Any>>,
-) {
-    if let Some(f) = interp.extensions.rename_attach_aux {
-        f(interp, canon_new, aux);
+) -> Option<Value> {
+    if !interp.has_dynamic_service(SVC_RENAME_DETACH_AUX) {
+        return None;
     }
+    let args = [
+        Value::from_str(old_key),
+        Value::from_str(alt_key),
+        Value::from_bool(deleting),
+    ];
+    interp
+        .call_dynamic_service(SVC_RENAME_DETACH_AUX, &args)
+        .ok()
+}
+pub fn rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: Option<Value>) {
+    let Some(aux) = aux else { return };
+    if !interp.has_dynamic_service(SVC_RENAME_ATTACH_AUX) {
+        return;
+    }
+    let args = [Value::from_str(canon_new), aux];
+    let _ = interp.call_dynamic_service(SVC_RENAME_ATTACH_AUX, &args);
 }
 pub fn command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
     if !interp.has_dynamic_service(SVC_COMMAND_REPLACED) {

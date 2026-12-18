@@ -1094,13 +1094,12 @@ fn h_rename_claim(interp: &mut Interp, old_key: &str, new_key: &str) -> Result<b
         Ok(false)
     }
 }
-type RenameAux = (Option<String>, Option<String>);
 fn h_rename_detach_aux(
     interp: &mut Interp,
     old_key: &str,
     alt_key: &str,
     deleting: bool,
-) -> Option<Box<dyn std::any::Any>> {
+) -> Value {
     let my_owner = oo!(interp).my_commands
         .remove(old_key)
         .or_else(|| oo!(interp).my_commands.remove(alt_key));
@@ -1114,29 +1113,47 @@ fn h_rename_detach_aux(
         if let Some(owner) = &my_owner {
             cleanup_linked_cmds(interp, owner);
         }
-        None
-    } else if my_owner.is_some() || myclass_owner.is_some() {
-        Some(Box::new((my_owner, myclass_owner)))
-    } else {
-        None
+        return Value::from_list(&[Value::from_int(0)]);
     }
-}
-fn h_rename_attach_aux(
-    interp: &mut Interp,
-    canon_new: &str,
-    aux: Option<Box<dyn std::any::Any>>,
-) {
-    let Some(aux) = aux else { return };
-    let Ok(aux) = aux.downcast::<RenameAux>() else {
-        return;
-    };
-    let (my_owner, myclass_owner) = *aux;
+    if my_owner.is_none() && myclass_owner.is_none() {
+        return Value::from_list(&[Value::from_int(0)]);
+    }
+    let mut out = vec![
+        Value::from_int(1),
+        Value::from_int(i64::from(my_owner.is_some())),
+    ];
     if let Some(owner) = my_owner {
-        oo!(interp).my_commands.insert(canon_new.to_string(), owner);
+        out.push(Value::from_str(&owner));
     }
+    out.push(Value::from_int(i64::from(myclass_owner.is_some())));
     if let Some(owner) = myclass_owner {
-        oo!(interp).myclass_commands
-            .insert(canon_new.to_string(), owner);
+        out.push(Value::from_str(&owner));
+    }
+    Value::from_list(&out)
+}
+fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
+    let elems = aux.as_list().unwrap_or_default();
+    if elems.first().and_then(|v| v.as_int()) != Some(1) {
+        return;
+    }
+    let mut i = 1usize;
+    if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
+        i += 1;
+        if let Some(owner) = elems.get(i) {
+            oo!(interp)
+                .my_commands
+                .insert(canon_new.to_string(), owner.as_str().to_string());
+        }
+        i += 1;
+    } else {
+        i += 1;
+    }
+    if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
+        if let Some(owner) = elems.get(i + 1) {
+            oo!(interp)
+                .myclass_commands
+                .insert(canon_new.to_string(), owner.as_str().to_string());
+        }
     }
 }
 fn h_command_replaced(interp: &mut Interp, qualified: &str) -> Result<()> {
@@ -1267,8 +1284,6 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         command_hidden: Some(h_command_hidden),
         command_name_augment: Some(h_command_name_augment),
         family_target_override: Some(h_family_target_override),
-        rename_detach_aux: Some(h_rename_detach_aux),
-        rename_attach_aux: Some(h_rename_attach_aux),
         frame_metadata: Some(h_frame_metadata),
         error_frame_label: Some(h_error_frame_label),
         define_body_active: Some(h_define_body_active),
@@ -1415,6 +1430,33 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let q = args.first().map(Value::as_str).unwrap_or("");
             h_command_replaced(interp, q).map(|_| Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.rename.detach_aux".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let old = args.first().map(Value::as_str).unwrap_or("");
+            let alt = args.get(1).map(Value::as_str).unwrap_or("");
+            let deleting = args.get(2).is_some_and(|v| v.as_str() == "1");
+            Ok(h_rename_detach_aux(interp, old, alt, deleting))
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.rename.attach_aux".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let canon_new = args.first().map(Value::as_str).unwrap_or("");
+            if let Some(aux) = args.get(1) {
+                h_rename_attach_aux(interp, canon_new, aux);
+            }
+            Ok(Value::empty())
         }),
     );
     Ok(())

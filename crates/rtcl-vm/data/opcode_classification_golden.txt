@@ -152,3 +152,4 @@ CLS|2|false|None|EXPR_FUNC func=1 argc=1
 CLS|0|false|None|CANON_EXPR
 CLS|0|false|None|STR_REL cc=2
 CLS|2|false|None|EXPR_MATCH kind=0
+CLS|2|false|None|DICT_FOR_START info=40 next=41 end=42

@@ -534,7 +534,8 @@ macro_rules! visit_targets {
                 $f(start);
                 $f(end);
             }
-            OpCode::ForeachStart { next, end, .. } => {
+            OpCode::ForeachStart { next, end, .. }
+            | OpCode::DictForStart { next, end, .. } => {
                 $f(next);
                 $f(end);
             }
@@ -873,6 +874,9 @@ impl ByteCode {
     pub fn patch_foreach_start(&mut self, idx: usize, next: u32, end: u32) {
         match &mut self.ops[idx] {
             OpCode::ForeachStart {
+                next: n, end: e, ..
+            }
+            | OpCode::DictForStart {
                 next: n, end: e, ..
             } => {
                 *n = next;

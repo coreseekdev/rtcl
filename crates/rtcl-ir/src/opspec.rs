@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 161], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 162], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 161], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 161]) -> [OpSpec; 161] {
-    let mut out = [rows[0].1; 161];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 162]) -> [OpSpec; 162] {
+    let mut out = [rows[0].1; 162];
     let mut i = 0;
-    while i < 161 {
+    while i < 162 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 161] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 162] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 161] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 162] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -372,6 +372,7 @@ ops_table! {
         LOOP_ENTER = 31 : LoopEnter { cont: u32, brk: u32 } : op0!("LOOP_ENTER", &[p(Opnd::Target32, "cont="), p(Opnd::Target32, "brk=")], OpClass::Pure);
         FOREACH_START = 33 : ForeachStart { info: u32, next: u32, end: u32 } : op0!("FOREACH_START", &[ p(Opnd::Info32, "info="), p(Opnd::Target32, "next="), p(Opnd::Target32, "end=") ], OpClass::FlushInvalidate);
         FOREACH_NEXT = 34 : ForeachNext { info: u32, body: u32 } : op0!("FOREACH_NEXT", &[p(Opnd::Info32, "info="), p(Opnd::Target32, "body=")], OpClass::FlushInvalidate);
+        DICT_FOR_START = 161 : DictForStart { info: u32, next: u32, end: u32 } : op0!("DICT_FOR_START", &[ p(Opnd::Info32, "info="), p(Opnd::Target32, "next="), p(Opnd::Target32, "end=") ], OpClass::FlushInvalidate);
         CALL = 96 : Call { cmd_id: u16, argc: u32 } : op0!("CALL", &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate);
         CALL_EXPAND = 97 : CallExpand { cmd_id: u16, argc: u32 } : op0!("CALL_EXPAND", &[p(Opnd::Count16, "cmd="), p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate);
         DYNCALL = 98 : DynCall { argc: u32 } : op0!("DYNCALL", &[p(Opnd::Count32, "argc=")], OpClass::FlushInvalidate);
@@ -518,6 +519,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::Jump(_) | O::JumpRaw(_) | O::LoopEnter { .. } | O::LoopCond { .. } | O::LoopExit => e(0, 0),
         O::JumpTrue(_) | O::JumpFalse(_) | O::JumpTrueRaw(_) | O::JumpFalseRaw(_) => e(1, 0),
         O::ForeachStart { .. } => None,
+        O::DictForStart { .. } => None,
         O::ForeachNext { .. } => e(0, 0),
         O::ForeachCollect => e(1, 0),
         O::ForeachEnd => e(0, 1),

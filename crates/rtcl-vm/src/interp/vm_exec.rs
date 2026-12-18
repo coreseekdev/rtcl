@@ -410,6 +410,8 @@ struct ForeachFrame {
     /// dispatched foreach's tclsh shape at top level.
     framed: bool,
     lmap: bool,
+    /// 0 = foreach, 1 = lmap, 2 = dict for (framed label / loop-var errors).
+    kind: u8,
 }
 
 /// One foreach varlist: borrowed from a cached list rep, or owned.
@@ -479,7 +481,8 @@ pub enum Region {
     /// body): body errors crossing it gain the `("foreach" body line N)`
     /// exit frame — the dispatched foreach's shape, which tclsh shows at
     /// top level.  The bool is the lmap flag (the frame text differs).
-    BodyFramed(usize, bool),
+    /// kind: 0 = foreach, 1 = lmap, 2 = dict for.
+    BodyFramed(usize, u8),
     Next(usize),
     /// A for/while loop's *condition* script region (X13 for-6.17)：
     /// break/continue raised inside it escape the loop entirely (the
@@ -1006,7 +1009,7 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     }
                 }
             }
-            Region::BodyFramed(_, lmap) => {
+            Region::BodyFramed(_, kind) => {
                 if flow {
                     defer_site_top(interp, code, site_idx, line);
                 } else {
@@ -1021,10 +1024,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                             interp.error_state.set_err_line(n);
                         }
                     }
-                    let tag = if lmap {
-                        "\"lmap\" body"
-                    } else {
-                        "\"foreach\" body"
+                    let tag = match kind {
+                        1 => "\"lmap\" body",
+                        2 => "\"dict for\" body",
+                        _ => "\"foreach\" body",
                     };
                     interp.err_exit_frame(tag);
                     // The foreach command's own harness frame follows
@@ -2688,13 +2691,13 @@ fn foreach_advance(
         st.foreaches.last_mut().unwrap().idx = idx;
         foreach_bind(interp, code, info_ref, st, idx)?;
         if close {
-            let (framed, lmap) = st
+            let (framed, kind) = st
                 .foreaches
                 .last()
-                .map(|ff| (ff.framed, ff.lmap))
+                .map(|ff| (ff.framed, ff.kind))
                 .expect("foreach frame");
             let region = if framed {
-                Region::BodyFramed(st.cur_site, lmap)
+                Region::BodyFramed(st.cur_site, kind)
             } else {
                 Region::Body(st.cur_site)
             };
@@ -3149,8 +3152,9 @@ fn_block! {
             .max()
             .unwrap_or(0);
         let collected = info_ref.lmap.then(Vec::new);
+        let kind = if info_ref.lmap { 1 } else { 0 };
         st.foreaches.push(ForeachFrame {
-            lists, idx: 0, iters: max, collected, framed: info_ref.framed, lmap: info_ref.lmap,
+            lists, idx: 0, iters: max, collected, framed: info_ref.framed, lmap: info_ref.lmap, kind,
         });
         // The loop frame rides the ordinary machinery: compiled Break/Continue
         // and error-form signals route through it.
@@ -3166,6 +3170,38 @@ fn_block! {
     #[inline]
     fn op_foreach_next(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, body: u32,) -> Result<()> {
         foreach_advance(interp, code, st, info, body, false)
+    }
+
+    /// Compiled `dict for {k v} dictionary body`: strict dict parse + snapshot
+    /// in insertion order, then the same inline our-loop machinery as foreach
+    /// (kind 2 for body/loop-variable framed labels; result always empty).
+    fn op_dict_for_start(interp: &mut Interp, code: &ByteCode, st: &mut VmState, info: u32, next: u32, end: u32) -> Result<()> {
+        let info_ref = code.foreach_info(info).expect("dict for info index");
+        let dict_val = st.pop_val();
+        let entries = crate::interp::commands::dict::parse_dict(interp, &dict_val)?;
+        let mut flat: Vec<Value> = Vec::with_capacity(entries.len() * 2);
+        for (k, v) in entries {
+            flat.push(Value::from_str(&k));
+            flat.push(v);
+        }
+        let max = flat.len() / 2;
+        let lists = vec![ForeachList::Owned(flat)];
+        st.foreaches.push(ForeachFrame {
+            lists,
+            idx: 0,
+            iters: max,
+            collected: None,
+            framed: info_ref.framed,
+            lmap: false,
+            kind: 2,
+        });
+        op_loop_enter(st, next, end);
+        if max == 0 {
+            st.pc = end as usize;
+        } else {
+            foreach_bind(interp, code, info_ref, st, 0)?;
+        }
+        Ok(())
     }
 }
 
@@ -3332,9 +3368,9 @@ fn_block! {
 #[inline]
 fn op_body_mark_framed(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     // The compiler only emits this op for framed units, so `framed` is
-    // known true here — `lmap` is the only per-iteration input.
-    let lmap = st.foreaches.last().map(|ff| ff.lmap).unwrap_or(false);
-    push_region(interp, code, st, Region::BodyFramed(st.cur_site, lmap));
+    // known true here — the loop kind is the only per-iteration input.
+    let kind = st.foreaches.last().map(|ff| ff.kind).unwrap_or(0);
+    push_region(interp, code, st, Region::BodyFramed(st.cur_site, kind));
 }
 
 #[inline]
@@ -3632,6 +3668,7 @@ fn_block! {
     /// `(procedure "p" line N)`).
     fn foreach_bind(interp: &mut Interp, code: &ByteCode, info: &rtcl_parser::bytecode::ForeachInfo, st: &VmState, idx: usize,) -> Result<()> {
         let ff = st.foreaches.last().expect("foreach frame");
+        let loop_kind = ff.kind;
         // The dominant shape — one group, one variable, slot target — binds
         // through the frame slot directly, skipping the nested iteration (and
         // the empty-singleton's thread-local lookup, which only the
@@ -3661,7 +3698,11 @@ fn_block! {
                             if interp.err_is_error(&e) {
                                 super::commands::list::set_error_code(interp, ec::TCL_WRITE_VARNAME);
                                 if info.framed {
-                                    let what = if info.lmap { "lmap" } else { "foreach" };
+                                    let what = match loop_kind {
+                                        2 => "dict for",
+                                        1 => "lmap",
+                                        _ => "foreach",
+                                    };
                                     if interp.error_state.info_is_none() {
                                         interp.error_state.set_err_info(Some(e.message_text()));
                                     }

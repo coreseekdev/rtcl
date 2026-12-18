@@ -284,7 +284,7 @@ dict 呈现，键同名）：
 | P2 | 诊断模式：删 `--no-bytecode`/`RTCL_NO_BYTECODE`，加 `--diag`/`Interp` API；`no_fuse` 归入诊断模式；sweep 改为诊断未融合形对照 | sweep 0 分歧；judge；crash-gate/crash-wasm |
 | P3 ✅ | `assemble` 改产 ByteCodeUnit（删 AsmIns 执行器）；`disassemble` 同源 | assemble.test/unsupported 套件、judge（cmp_assemble/unsupported/honest/gen_assemble 0 diff） |
 | P4 | expr 编译补全；`cmd_expr`/条件走单元；`types/expr` 退出直接执行 | judge/sweep、expr 套件、fib/apply/args bench 不回退 |
-| P5 | 控制流编译化（含 `dict for`/`switch`）；移除宿主循环；`subst` 单元化 | judge/sweep、crash、unit；bench |
+| P5（部分已落 2026-12-18） | 控制流编译化（含 `dict for`/`switch`）；移除宿主循环；`subst` 单元化。**已落**：`dict for {k v} $dict body` 字面量形状在 proc/eval 编译单元内联（`DICT_FOR_START`：parse_dict 快照 + Foreach frame kind=2 标签/空结果/break/continue）；剩余 `switch`、顶层/dynamic `dict for`、`subst` | judge/sweep、crash、unit；bench |
 | P6 | 删 `fallback`、清理文档（Agent.md/sweep 注释）与旧旗标别名 | quick-gates 全绿；字节码 AOT 可接编码格式 |
 
 > 构建裁剪旋钮：`diagnostic-hooks`（默认 native 开；wasm/perf-size 轨可关，去除 step/breakpoint/trace/error/disassemble 发射点）、`diag-serialize`（RTDR v1 记录编解码，依赖 hooks）、`unsupported-assemble`（`::tcl::unsupported::assemble`）、`unsupported-inspect`（`::tcl::unsupported::{disassemble,getbytecode,representation}` / `::rtcl::disassemble`）、`unsupported-misc`（`grapheme/corotype/loadIcu`）与 `rtcl-debug`（`::rtcl::debug`）——均默认 native 开/wasm 尺寸轨关；语义/ByteCode 格式不变，仅影响观察/可选工具 API 面。

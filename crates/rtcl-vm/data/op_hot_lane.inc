@@ -116,6 +116,7 @@ hot_lane!(op;
             OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx),
             // ── Inline foreach / break / continue ───────────────────
             OpCode::ForeachStart { info, next, end } => op_foreach_start(interp, code, st, *info, *next, *end),
+            OpCode::DictForStart { info, next, end } => op_dict_for_start(interp, code, st, *info, *next, *end),
             OpCode::ForeachNext { info, body } => op_foreach_next(interp, code, st, *info, *body),
             OpCode::ForeachCollect => { op_foreach_collect(st); Ok(()) },
             OpCode::ForeachEnd => { op_foreach_end(st); Ok(()) },

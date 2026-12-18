@@ -400,6 +400,28 @@ fn foreach_var_groups(cmd: &Command) -> Option<Vec<Vec<&str>>> {
     matches!(cmd.words.last(), Some(Word::Literal(_))).then_some(groups)
 }
 
+/// Parse the `dict for {keyVar valueVar} dictionary body` shape.  Literal
+/// simple two-name varlist and literal body only; all other forms keep
+/// runtime dispatch.
+fn dict_for_vars(cmd: &Command) -> Option<Vec<&str>> {
+    if cmd.words.len() != 5 || cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+        return None;
+    }
+    if !matches!(&cmd.words[0], Word::Literal(s) if s == "dict")
+        || !matches!(&cmd.words[1], Word::Literal(s) if s == "for")
+    {
+        return None;
+    }
+    let Word::Literal(vl) = &cmd.words[2] else {
+        return None;
+    };
+    if !matches!(&cmd.words[4], Word::Literal(_)) {
+        return None;
+    }
+    let names = split_varlist_simple(vl)?;
+    (names.len() == 2 && names.iter().all(|n| !n.is_empty())).then_some(names)
+}
+
 /// Parse a canonical decimal integer (round-trip text equality; rejects
 /// octal-looking / `+`-prefixed forms).
 fn canonical_num<T: std::str::FromStr + ToString>(s: &str) -> Option<T> {
@@ -853,6 +875,9 @@ impl<'a> Compiler<'a> {
                     self.scan_body_word(&cmd.words[bi], line);
                 }
             }
+            "dict" if !self.toplevel_slots && dict_for_vars(cmd).is_some() => {
+                self.scan_body_word(&cmd.words[4], line);
+            }
             "try" => self.scan_try(cmd, line),
             "catch" => self.scan_catch(cmd, line),
             _ => {}
@@ -1068,6 +1093,9 @@ impl<'a> Compiler<'a> {
                 // dispatched command's semantics.
                 "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
                 "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
+                "dict" if !self.toplevel_slots && dict_for_vars(cmd).is_some() => {
+                    return self.compile_dict_for(cmd)
+                }
                 // 顶层 slot 单元：foreach/lmap 保持分派（bind 写帧槽的
                 // 顶层背衬 = C2；framed 装饰语义亦依赖分派路径）。
                 // `lappend <literal-var> <value>` — the list-builder shape
@@ -1871,6 +1899,63 @@ impl<'a> Compiler<'a> {
         self.bytecode.patch_jump(jump_idx, next_pc);
         self.bytecode
             .patch_foreach_start(start_idx, next_pc, end_pc);
+    }
+
+    /// `dict for {keyVar valueVar} dictionary body` — compiled inline in
+    /// proc/eval units like foreach, with dict validation/snapshot in
+    /// `DictForStart` and the same our-loop machinery for body bindings.
+    fn compile_dict_for(&mut self, cmd: &Command) {
+        let Some(names) = dict_for_vars(cmd) else {
+            return self.compile_dyncall(cmd);
+        };
+        if !self.body_inlinable(cmd, 4) {
+            return self.compile_dyncall(cmd);
+        }
+        let line = self.abs_line(cmd);
+        let framed = !self.locals_mode || self.toplevel_slots;
+        let mut targets = Vec::with_capacity(2);
+        for name in names {
+            let slot = self.local_slot(name);
+            let name_idx = self.bytecode.add_const(name);
+            targets.push(VarTarget { slot, name_idx });
+        }
+        let info_idx = self.bytecode.add_foreach_info(ForeachInfo {
+            groups: vec![targets],
+            lmap: false,
+            framed,
+        });
+        let dict_word = cmd.words[3].clone();
+        self.compile_word_spanned(&dict_word, line, cmd, 3);
+        let start_idx = self.bytecode.emit(
+            OpCode::DictForStart {
+                info: info_idx,
+                next: 0,
+                end: 0,
+            },
+            line,
+        );
+        let body_pc = self.bytecode.current_offset();
+        if framed {
+            self.bytecode.emit(OpCode::BodyMarkFramed, line);
+        } else {
+            self.bytecode.emit(OpCode::BodyMark, line);
+        }
+        let body_word = cmd.words[4].clone();
+        self.compile_body_inline(&body_word, cmd, 4);
+        self.bytecode.emit(OpCode::Pop, line);
+        let jump_idx = self.bytecode.emit(OpCode::Jump(0), line);
+        let next_pc = self.bytecode.current_offset();
+        self.bytecode.emit(
+            OpCode::ForeachNext {
+                info: info_idx,
+                body: body_pc,
+            },
+            line,
+        );
+        let end_pc = self.bytecode.current_offset();
+        self.bytecode.emit(OpCode::ForeachEnd, line);
+        self.bytecode.patch_jump(jump_idx, next_pc);
+        self.bytecode.patch_foreach_start(start_idx, next_pc, end_pc);
     }
 
     /// `expr ...`

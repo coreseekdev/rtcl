@@ -1695,34 +1695,19 @@ pub fn build_archive(
 }
 
 /// Build a simple stored ZIP appended to `out` (first byte = zip start).
-/// Offsets are recorded relative to the zip start (`data_start`), so a
-/// prefix can sit in front without a second copy of the payload.
+/// Offsets are relative to the zip start, so a prefix can sit in front
+/// without a second copy of the payload.  Shared with build.rs's AOT
+/// stdlib container (`zipstored`).
+#[cfg(feature = "tcl-stdlib")]
 pub fn build_stored_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8])]) {
-    let data_start = out.len();
-    let mut recs = Vec::with_capacity(entries.len());
-    for (name, data) in entries {
-        let rec = CenRec {
-            name: name.clone(),
-            crc: crc32(data, 0),
-            comp_size: data.len(),
-            size: data.len(),
-            method: 0,
-            flags: 0x0800,
-            dos_time: 0,
-            dos_date: 0,
-            header_pos: out.len(),
-        };
-        out.extend_from_slice(&local_header(&rec, 0));
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        recs.push(rec);
-    }
-    finish_zip(out, &recs, data_start);
+    crate::zipstored::build_stored_zip_into(out, entries);
 }
 
 /// Build a simple stored ZIP (borrowed payloads — no intermediate copies).
+#[cfg(feature = "tcl-stdlib")]
 pub fn build_stored_zip(entries: &[(String, &[u8])]) -> Vec<u8> {
-    let est: usize = entries.iter().map(|(n, d)| 76 + 2 * n.len() + d.len()).sum::<usize>() + 22;
+    let est: usize =
+        entries.iter().map(|(n, d)| 76 + 2 * n.len() + d.len()).sum::<usize>() + 22;
     let mut out = Vec::with_capacity(est);
     build_stored_zip_into(&mut out, entries);
     out

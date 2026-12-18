@@ -50,6 +50,8 @@ pub mod region;
 pub mod types;
 pub mod value;
 pub mod zipfs;
+#[cfg(feature = "tcl-stdlib")]
+mod zipstored;
 // 遗留总账 #2 收口：bare dynmod（dynmod 而无 std）不在支持矩阵——
 // dynmod 的 dlopen 面 std-bound（libloading），下游会以三处互不相干
 // 的 unresolved-import 报错腐烂（host.rs channel 根路径 /

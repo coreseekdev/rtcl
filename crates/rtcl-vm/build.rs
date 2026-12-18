@@ -6,6 +6,9 @@
 //! shrinking `.rodata` by ~37 KiB across stdlib/ui/http/log/rules.
 
 use std::env;
+
+#[path = "src/zipstored.rs"]
+mod zipstored;
 use std::fs;
 use std::path::Path;
 
@@ -174,5 +177,32 @@ fn vendor_tcl_stdlib() {
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_blob: {e}"));
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_index.rs: {e}"));
+    // AOT zipfs 容器：构建期一次成型（64B 头 + stored ZIP 全量，含逐文件
+    // CRC）。运行时只需校验头/尾魔数直接挂载——零重建、零 CRC、零临时
+    // 文件/缓存。
+    let mut entries: Vec<(String, &[u8])> = files
+        .iter()
+        .map(|(n, d)| (format!("tcl_library/{n}"), d.as_slice()))
+        .collect();
+    if !files.iter().any(|(n, _)| n == "pkgIndex.tcl") {
+        entries.push((
+            "tcl_library/pkgIndex.tcl".to_string(),
+            include_bytes!("data/stdlib_pkg_index.tcl"),
+        ));
+    }
+    let mut container = vec![0u8; 64];
+    let hdr = b"rtcl zipfs embedded tcl library\n";
+    let n = hdr.len().min(container.len());
+    container[..n].copy_from_slice(&hdr[..n]);
+    let est: usize = entries
+        .iter()
+        .map(|(nm, d)| 76 + 2 * nm.len() + d.len())
+        .sum::<usize>()
+        + 86;
+    container.reserve(est);
+    zipstored::build_stored_zip_into(&mut container, &entries);
+    fs::write(&out_dir.join("tcl_stdlib_container.zip"), &container)
+        .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_container.zip: {e}"));
     println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed=data/stdlib_pkg_index.tcl");
 }

@@ -148,20 +148,22 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         return Ok(Value::from_str("type precompiled"));
     };
     use std::fmt::Write as _;
-    let mut out = String::new();
-    out.push_str("type ");
-    out.push_str(info.kind);
-    let _ = write!(out, " line {}", info.line);
+    let mut items: Vec<Value> = Vec::with_capacity(18);
+    items.push(Value::from_str("type"));
+    items.push(Value::from_str(info.kind));
+    items.push(Value::from_str("line"));
+    items.push(Value::from_int(info.line as i64));
     if let Some(f) = &info.file {
-        let _ = write!(out, " file {}", crate::value::tcl_quote(f));
+        items.push(Value::from_str("file"));
+        items.push(Value::from_str(f));
     }
-    if let Some(cmd) = &info.cmd_text {
-        let _ = write!(out, " cmd {}", crate::value::tcl_quote(cmd));
-    } else {
-        out.push_str(" cmd ");
+    items.push(Value::from_str("cmd"));
+    match &info.cmd_text {
+        Some(cmd) => items.push(Value::from_str(cmd)),
+        None => items.push(Value::empty()),
     }
     // OO method-frame metadata is supplied by the OO layer; the view stays
-    // responsible for text layout.
+    // responsible for data layout.
     let oo_keys = if pos == top_level {
         crate::interp::extensions::frame_metadata(interp, None)
     } else if pos >= 2 {
@@ -174,22 +176,27 @@ fn frame(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         None
     };
     if let Some(term) = &info.lambda_term {
-        let _ = write!(out, " lambda {}", crate::value::tcl_quote(term));
+        items.push(Value::from_str("lambda"));
+        items.push(Value::from_str(term));
     } else if let Some(pn) = &info.proc_name {
         let in_define_body =
             crate::interp::extensions::define_body_active(interp, interp.frames.len());
         if oo_keys.is_none() && !in_define_body {
-            let _ = write!(out, " proc {}", crate::value::tcl_quote(pn));
+            items.push(Value::from_str("proc"));
+            items.push(Value::from_str(pn));
         }
     }
     if let Some((method, kind, owner)) = oo_keys {
-        let _ = write!(out, " method {}", crate::value::tcl_quote(&method));
-        let _ = write!(out, " {} {}", kind, crate::value::tcl_quote(&owner));
+        items.push(Value::from_str("method"));
+        items.push(Value::from_str(&method));
+        items.push(Value::from_str(kind));
+        items.push(Value::from_str(&owner));
     }
     if let Some(level_key) = info.level_key {
-        let _ = write!(out, " level {}", level_key);
+        items.push(Value::from_str("level"));
+        items.push(Value::from_int(level_key as i64));
     }
-    Ok(Value::from_str(&out))
+    Ok(Value::from_list(&items))
 }
 
 fn stacktrace(interp: &mut Interp, _args: &[Value]) -> Result<Value> {

@@ -483,6 +483,8 @@ pub enum Region {
     /// top level.  The bool is the lmap flag (the frame text differs).
     /// kind: 0 = foreach, 1 = lmap, 2 = dict for.
     BodyFramed(usize, u8),
+    /// Compiled multi-word `switch` arm body: (site, pattern const idx, body word source offset).
+    SwitchArm(usize, u32, u32),
     Next(usize),
     /// A for/while loop's *condition* script region (X13 for-6.17)：
     /// break/continue raised inside it escape the loop entirely (the
@@ -498,6 +500,7 @@ impl Region {
         match self {
             Region::Body(s)
             | Region::BodyFramed(s, _)
+            | Region::SwitchArm(s, _, _)
             | Region::Next(s)
             | Region::Cond(s)
             | Region::Sub(s)
@@ -520,7 +523,7 @@ fn region_owns_tcl_level(interp: &Interp, region: Region) -> bool {
 
 #[inline]
 fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: Region) {
-    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _));
+    let body = matches!(region, Region::Body(_) | Region::BodyFramed(_, _) | Region::SwitchArm(_, _, _));
     // The region ops are pure and normally skip the lazy site sync; a
     // file-context body frame snapshots the construct command, so flush
     // the pending site first (only on the rare outermost-body edge).
@@ -982,7 +985,10 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     && !st.bodies.iter().any(|r| {
                         matches!(
                             r,
-                            Region::Body(_) | Region::Next(_) | Region::BodyFramed(_, _)
+                            Region::Body(_)
+                                | Region::Next(_)
+                                | Region::BodyFramed(_, _)
+                                | Region::SwitchArm(_, _, _)
                         )
                     })
                 {
@@ -1007,6 +1013,22 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                         Some("if") => log_body_harness(interp, e, text, line),
                         _ => {}
                     }
+                }
+            }
+            Region::SwitchArm(_, pat_idx, line_base) => {
+                if flow {
+                    defer_site_top(interp, code, site_idx, line);
+                } else {
+                    let pat = code.get_const(pat_idx).unwrap_or("");
+                    let n = interp
+                        .error_state
+                        .err_line()
+                        .saturating_sub(st.entry_offset)
+                        .saturating_sub(line_base as usize)
+                        .max(1);
+                    let tag = format!("\"{pat}\" arm");
+                    interp.err_exit_frame_at(&tag, n);
+                    log_body_harness(interp, e, text, line);
                 }
             }
             Region::BodyFramed(_, kind) => {

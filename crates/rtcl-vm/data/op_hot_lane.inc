@@ -107,6 +107,10 @@ hot_lane!(op;
             OpCode::LoopCond { start, end } => op_loop_cond(st, *start, *end),
             OpCode::LoopExit => op_loop_exit(interp, st),
             OpCode::BodyMark => mark_region(interp, code, st, Region::Body(st.cur_site)),
+            OpCode::SwitchArmMark { pat, line } => {
+                mark_region(interp, code, st, Region::SwitchArm(st.cur_site, *pat, *line));
+                Ok(())
+            },
             OpCode::BodyMarkFramed => { op_body_mark_framed(interp, code, st); Ok(()) },
             OpCode::NextMark => mark_region(interp, code, st, Region::Next(st.cur_site)),
             OpCode::CondMark => mark_region(interp, code, st, Region::Cond(st.cur_site)),

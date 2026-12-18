@@ -114,7 +114,10 @@ D2 宽操作数落地后事实上不可达。
   `u32 len` + 该帧完整 `RTBC` 单元字节）。帧可只追加（append-only）：已有
   前缀字节不重写，REPL 每完成一条输入把新单元追加到流尾；解码逐帧复用
   `decode_unit` 校验（拒绝截断/坏 magic/尾字节）。实现：
-  `rtcl_ir::{encode_stream, append_unit_stream, decode_stream}`。
+  `rtcl_ir::{encode_stream, append_unit_stream, decode_stream}`；运行时
+  `Interp::eval_record_unit` 捕获顶层单元、`eval_record_stream` 追加编码
+  （解析失败不追加）；CLI 设 `RTCL_BC_STREAM=<path>` 在交互/stdin 主循环
+  逐输入追加并保留已有前缀（测试 `crates/rtcl-vm/tests/rtbs_repl.rs`）。
 - **扩展命令 opcode（`EXT_CALL`）**：`ExtCall { ext_id: u16, argc: u16 }`
   从操作数栈取下 `argc` 个词（首词为命令词），经 `ext_registry[ext_id]`
   分派给模块的 `ByteCodeUnit`（同一 VM 执行）或通用服务入口；未登记/

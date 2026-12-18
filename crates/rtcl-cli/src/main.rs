@@ -8,7 +8,7 @@ use rtcl_core::{Error, Interp, Value};
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Config, EditMode, Editor};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod repl;
 
@@ -438,10 +438,31 @@ fn prompt_script(interp: &mut Interp, var: &str, default: &str) -> String {
     }
 }
 
+/// Optional REPL bytecode session log (`RTCL_BC_STREAM` path): top-level
+/// inputs are appended as `RTBS` v1 unit frames; existing prefix bytes are
+/// preserved across writes/restarts.
+fn bc_stream_path() -> Option<PathBuf> {
+    std::env::var_os("RTCL_BC_STREAM")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn eval_user_script(interp: &mut Interp, script: &str) -> Result<Value, Error> {
+    let Some(path) = bc_stream_path() else {
+        return interp.eval(script);
+    };
+    let mut stream = std::fs::read(&path).unwrap_or_default();
+    let r = interp.eval_record_stream(script, &mut stream);
+    if !stream.is_empty() {
+        let _ = std::fs::write(&path, &stream);
+    }
+    r
+}
+
 /// 交互求值：结果回显（非空）、错误裸消息落 stderr、控制流文本按形
 /// 回显；`silent`（tcl_interactive=0 运行期归零）时不回显结果。
 fn eval_interactive(interp: &mut Interp, script: &str, echo: bool) -> Result<(), i32> {
-    match interp.eval(script) {
+    match eval_user_script(interp, script) {
         Ok(result) => {
             if echo && !result.is_empty() {
                 println!("{}", result);
@@ -575,7 +596,7 @@ fn issue_prompt(interp: &mut Session, state: MainPrompt) {
 /// while live (interactive tty); errors record ::errorInfo and print the
 /// bare result message to stderr, continuing the loop (main-5.6).
 fn eval_mainloop_script(interp: &mut Session, script: &str) -> Result<(), TopExit> {
-    match interp.eval(script) {
+    match eval_user_script(&mut interp.0, script) {
         Ok(result) => {
             if interp.tcl_interactive_live() && !result.is_empty() {
                 let out = format!("{}\n", result.as_str());

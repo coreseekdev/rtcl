@@ -296,7 +296,37 @@ impl Interp {
     fn exec_unit_restore(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
             // 语境恢复已收口调用方（eval_impl_cl）的 UnitCtxGuard 单点
             // Drop（P2 目标形态 3）——本函数只保留执行驻留链出口职责。
+            if matches!(self.cc.record_unit, Some(None)) {
+                self.cc.record_unit = Some(Some(Rc::clone(code)));
+            }
             super::vm_exec::exec_bytecode(self, code)
+        }
+
+        /// Evaluate a REPL/CLI input and return the top-level ByteCodeUnit it
+        /// executed (one-shot capture; `None` on parse/setup failure).
+        pub fn eval_record_unit(
+            &mut self,
+            script: &str,
+        ) -> (Result<Value>, Option<Rc<rtcl_parser::ByteCode>>) {
+            self.cc.record_unit = Some(None);
+            let r = self.eval(script);
+            let unit = self.cc.record_unit.take().and_then(|v| v);
+            (r, unit)
+        }
+
+        /// Evaluate a REPL/CLI input and append its top-level unit to an
+        /// `RTBS` v1 append-only stream (existing prefix bytes are preserved).
+        pub fn eval_record_stream(&mut self, script: &str, stream: &mut Vec<u8>) -> Result<Value> {
+            let (r, unit) = self.eval_record_unit(script);
+            if let Some(code) = unit {
+                rtcl_ir::append_unit_stream(stream, &code).map_err(|e| {
+                    Error::runtime(
+                        format!("bytecode stream encode failed: {e}"),
+                        crate::error::ErrorCode::Generic,
+                    )
+                })?;
+            }
+            r
         }
 
         /// epoch 失配缓存体的重编译执行（原 eval_impl 快路径重编译臂，逐字

@@ -18,9 +18,6 @@ pub struct ExtensionHooks {
     pub namespace_alias_parent: Option<fn(&Interp, &str) -> bool>,
     /// namespace 分类：是否存在委托子节点。
     pub namespace_alias_child: Option<fn(&Interp, &str) -> bool>,
-    /// namespace 物化/删除通知。
-    pub namespace_inserted: Option<fn(&mut Interp, &str)>,
-    pub namespace_deleted: Option<fn(&mut Interp, &str)>,
     /// 覆盖/增强 `namespace children` 的尾名列表（None = 用核心列表）。
     pub namespace_children_override:
         Option<fn(&Interp, &str, &[String]) -> Option<Vec<String>>>,
@@ -31,8 +28,6 @@ pub struct ExtensionHooks {
     pub qualified_virtual_command: Option<fn(&Interp, &str) -> Option<CommandFunc>>,
     /// 公共解析失败后的扩展兜底命令解析（cur_ns, cmd_name）。
     pub fallback_command: Option<fn(&Interp, &str, &str) -> Option<CommandFunc>>,
-    /// `namespace which` 的扩展辅助命令全名（cur_ns, name）。
-    pub helper_command_name: Option<fn(&Interp, &str, &str) -> Option<String>>,
 
     /// 命令类型扩展（`info cmdtype` 等）。
     pub command_type_fallback: Option<fn(&Interp, &str) -> Option<&'static str>>,
@@ -77,13 +72,10 @@ impl ExtensionHooks {
             namespace_virtual,
             namespace_alias_parent,
             namespace_alias_child,
-            namespace_inserted,
-            namespace_deleted,
             namespace_children_override,
             local_virtual_command,
             qualified_virtual_command,
             fallback_command,
-            helper_command_name,
             command_type_fallback,
             command_usage_fallback,
             command_help_fallback,
@@ -105,13 +97,10 @@ impl ExtensionHooks {
         self.namespace_virtual.is_none()
             && self.namespace_alias_parent.is_none()
             && self.namespace_alias_child.is_none()
-            && self.namespace_inserted.is_none()
-            && self.namespace_deleted.is_none()
             && self.namespace_children_override.is_none()
             && self.local_virtual_command.is_none()
             && self.qualified_virtual_command.is_none()
             && self.fallback_command.is_none()
-            && self.helper_command_name.is_none()
             && self.command_type_fallback.is_none()
             && self.command_usage_fallback.is_none()
             && self.command_help_fallback.is_none()
@@ -146,14 +135,20 @@ pub fn namespace_alias_parent(interp: &Interp, ns: &str) -> bool {
 pub fn namespace_alias_child(interp: &Interp, ns: &str) -> bool {
     invoke(interp, |h| h.namespace_alias_child, ns).unwrap_or(false)
 }
+const SVC_NAMESPACE_INSERTED: &str = "ext.namespace.inserted";
+const SVC_NAMESPACE_DELETED: &str = "ext.namespace.deleted";
+const SVC_HELPER_COMMAND_NAME: &str = "ext.namespace.helper_command_name";
+
 pub fn namespace_inserted(interp: &mut Interp, ns: &str) {
-    if let Some(f) = interp.extensions.namespace_inserted {
-        f(interp, ns);
+    if interp.has_dynamic_service(SVC_NAMESPACE_INSERTED) {
+        let args = [Value::from_str(ns)];
+        let _ = interp.call_dynamic_service(SVC_NAMESPACE_INSERTED, &args);
     }
 }
 pub fn namespace_deleted(interp: &mut Interp, ns: &str) {
-    if let Some(f) = interp.extensions.namespace_deleted {
-        f(interp, ns);
+    if interp.has_dynamic_service(SVC_NAMESPACE_DELETED) {
+        let args = [Value::from_str(ns)];
+        let _ = interp.call_dynamic_service(SVC_NAMESPACE_DELETED, &args);
     }
 }
 pub fn namespace_children_override(
@@ -186,12 +181,21 @@ pub fn fallback_command(
     f(interp, cur_ns, cmd_name)
 }
 pub fn helper_command_name(
-    interp: &Interp,
+    interp: &mut Interp,
     cur_ns: &str,
     name: &str,
 ) -> Option<String> {
-    let f = interp.extensions.helper_command_name?;
-    f(interp, cur_ns, name)
+    if !interp.has_dynamic_service(SVC_HELPER_COMMAND_NAME) {
+        return None;
+    }
+    let args = [Value::from_str(cur_ns), Value::from_str(name)];
+    let v = interp
+        .call_dynamic_service(SVC_HELPER_COMMAND_NAME, &args)
+        .ok()?;
+    let elems = v.as_list()?;
+    (elems.first().and_then(|x| x.as_int()) == Some(1))
+        .then(|| elems.get(1).map(|x| x.as_str().to_string()))
+        .flatten()
 }
 pub fn command_type_fallback(interp: &Interp, name: &str) -> Option<&'static str> {
     let f = interp.extensions.command_type_fallback?;

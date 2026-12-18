@@ -1338,7 +1338,7 @@ fn ns_tail(args: &[Value]) -> Result<Value> {
 }
 
 /// `namespace which ?-command|-variable? name`
-fn ns_which(interp: &Interp, args: &[Value]) -> Result<Value> {
+fn ns_which(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     check!(args.len() < 3 || args.len() > 4 => wa("namespace which", 3, args, "?-command? ?-variable? name"));
     let (kind, name) = if args.len() == 4 {
         let flag = args[2].as_str();

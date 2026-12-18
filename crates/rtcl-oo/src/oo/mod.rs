@@ -1270,13 +1270,10 @@ pub(crate) fn extension_hooks() -> rtcl_vm::interp::extensions::ExtensionHooks {
         namespace_virtual: Some(|i, ns| oo!(i).is_object_ns(ns)),
         namespace_alias_parent: Some(|i, ns| oo!(i).is_delegate_parent_ns(ns)),
         namespace_alias_child: Some(|i, ns| oo!(i).ns_has_delegate_child(ns)),
-        namespace_inserted: Some(|i, ns| oo!(i).record_ns_insert(ns)),
-        namespace_deleted: Some(|i, ns| oo!(i).record_ns_delete(ns)),
         namespace_children_override: Some(h_namespace_children_override),
         local_virtual_command: Some(h_local_virtual_command),
         qualified_virtual_command: Some(h_qualified_virtual_command),
         fallback_command: Some(h_fallback_command),
-        helper_command_name: Some(h_helper_command_name),
         command_type_fallback: Some(h_command_type_fallback),
         command_usage_fallback: Some(h_command_usage_fallback),
         command_help_fallback: Some(h_command_help_fallback),
@@ -1313,6 +1310,46 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.namespace.inserted".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let ns = args.first().map(Value::as_str).unwrap_or("");
+            oo!(interp).record_ns_insert(ns);
+            Ok(Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.namespace.deleted".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let ns = args.first().map(Value::as_str).unwrap_or("");
+            oo!(interp).record_ns_delete(ns);
+            Ok(Value::empty())
+        }),
+    );
+    interp.register_dynamic_service(
+        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
+            name: "ext.namespace.helper_command_name".to_string(),
+            abi_version: 1,
+            capabilities: Vec::new(),
+        },
+        std::rc::Rc::new(|interp, args| {
+            let cur = args.first().map(Value::as_str).unwrap_or("");
+            let name = args.get(1).map(Value::as_str).unwrap_or("");
+            let out = match h_helper_command_name(interp, cur, name) {
+                Some(helper) => vec![Value::from_int(1), Value::from_str(&helper)],
+                None => vec![Value::from_int(0)],
+            };
+            Ok(Value::from_list(&out))
+        }),
+    );
     // Hooks must be live during init so boot subnamespaces (::oo::define,
     // ::oo::Helpers, ...) are recorded in the ::oo child table.
     interp.install_extension_hooks(extension_hooks());

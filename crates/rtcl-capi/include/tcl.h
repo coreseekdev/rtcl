@@ -28,6 +28,9 @@ typedef void *Tcl_Command;
 #define TCL_RETURN 2
 #define TCL_BREAK 3
 #define TCL_CONTINUE 4
+#define TCL_EVAL_GLOBAL 0x020000
+#define TCL_NULL_OK 32
+#define TCL_INDEX_NONE ((Tcl_Size) -1)
 
 #define TCL_MAJOR_VERSION 9
 #define TCL_MINOR_VERSION 1
@@ -53,6 +56,8 @@ typedef int (Tcl_SetFromAnyProc) (Tcl_Interp *interp, Tcl_Obj *objPtr);
 typedef void (Tcl_FreeProc) (void *blockPtr);
 typedef int (Tcl_ObjCmdProc) (void *clientData, Tcl_Interp *interp,
         int objc, Tcl_Obj *const objv[]);
+typedef int (Tcl_CmdProc) (void *clientData, Tcl_Interp *interp,
+        int argc, const char *argv[]);
 typedef void (Tcl_CmdDeleteProc) (void *clientData);
 
 typedef Tcl_Size (Tcl_ObjTypeLengthProc) (Tcl_Obj *listPtr);
@@ -107,6 +112,21 @@ typedef struct Tcl_Obj {
     const Tcl_ObjType *typePtr;
     Tcl_ObjInternalRep internalRep;
 } Tcl_Obj;
+
+typedef int Tcl_UniChar;
+
+#define TCL_DSTRING_STATIC_SIZE 200
+typedef struct Tcl_DString {
+    char *string;
+    Tcl_Size length;
+    Tcl_Size spaceAvl;
+    char staticSpace[TCL_DSTRING_STATIC_SIZE];
+} Tcl_DString;
+#define Tcl_DStringLength(dsPtr) ((dsPtr)->length)
+#define Tcl_DStringValue(dsPtr) ((dsPtr)->string)
+
+#define TCL_EXACT 1
+#define TCL_INDEX_TEMP_TABLE 64
 
 /* memory */
 void *Tcl_Alloc(size_t size);
@@ -216,7 +236,110 @@ Tcl_Obj *Tcl_DbNewDoubleObj(double doubleValue, const char *file, int line);
 Tcl_Obj *Tcl_DbNewListObj(Tcl_Size objc, Tcl_Obj *const *objv,
         const char *file, int line);
 
-/* complete Tcl 9.1 TclStubs table layout */
+/* package / completion / file / version / expression / dict / string APIs */
+int Tcl_PkgProvideEx(Tcl_Interp *interp, const char *name,
+        const char *version, const void *clientData);
+const char *Tcl_PkgRequireEx(Tcl_Interp *interp, const char *name,
+        const char *version, int exact, void *clientDataPtr);
+const char *Tcl_PkgPresentEx(Tcl_Interp *interp, const char *name,
+        const char *version, int exact, void *clientDataPtr);
+int Tcl_CommandComplete(const char *cmd);
+int Tcl_EvalFile(Tcl_Interp *interp, const char *fileName);
+int Tcl_FSEvalFile(Tcl_Interp *interp, Tcl_Obj *fileName);
+void Tcl_GetVersion(int *major, int *minor, int *patchLevel, int *type);
+int Tcl_ExprBoolean(Tcl_Interp *interp, const char *expr, int *ptr);
+int Tcl_ExprBooleanObj(Tcl_Interp *interp, Tcl_Obj *objPtr, int *ptr);
+int Tcl_ExprDouble(Tcl_Interp *interp, const char *expr, double *ptr);
+int Tcl_ExprDoubleObj(Tcl_Interp *interp, Tcl_Obj *objPtr, double *ptr);
+int Tcl_ExprLong(Tcl_Interp *interp, const char *expr, long *ptr);
+int Tcl_ExprLongObj(Tcl_Interp *interp, Tcl_Obj *objPtr, long *ptr);
+int Tcl_ExprObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
+        Tcl_Obj **resultPtrPtr);
+int Tcl_ExprString(Tcl_Interp *interp, const char *expr);
+int Tcl_GetIntForIndex(Tcl_Interp *interp, Tcl_Obj *objPtr,
+        Tcl_Size endValue, Tcl_Size *indexPtr);
+int Tcl_DictObjSize(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Size *sizePtr);
+Tcl_Size Tcl_GetCharLength(Tcl_Obj *objPtr);
+Tcl_Obj *Tcl_GetRange(Tcl_Obj *objPtr, Tcl_Size first, Tcl_Size last);
+void Tcl_StoreInternalRep(Tcl_Obj *objPtr, const Tcl_ObjType *typePtr,
+        const Tcl_ObjInternalRep *irPtr);
+Tcl_ObjInternalRep *Tcl_FetchInternalRep(Tcl_Obj *objPtr,
+        const Tcl_ObjType *typePtr);
+int Tcl_HasStringRep(Tcl_Obj *objPtr);
+
+/* bool / append / legacy command / obj-var / dict APIs */
+int Tcl_GetBool(Tcl_Interp *interp, const char *src, int flags,
+        char *charPtr);
+int Tcl_GetBoolFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr, int flags,
+        char *charPtr);
+void Tcl_AppendResult(Tcl_Interp *interp, ...);
+void Tcl_AppendStringsToObj(Tcl_Obj *objPtr, ...);
+void Tcl_AppendObjToObj(Tcl_Obj *objPtr, Tcl_Obj *appendObjPtr);
+void Tcl_SetWideIntObj(Tcl_Obj *objPtr, Tcl_WideInt wideValue);
+Tcl_Obj *Tcl_DbNewWideIntObj(Tcl_WideInt wideValue, const char *file,
+        int line);
+Tcl_Obj *Tcl_ObjGetVar2(Tcl_Interp *interp, Tcl_Obj *part1Ptr,
+        Tcl_Obj *part2Ptr, int flags);
+Tcl_Obj *Tcl_ObjSetVar2(Tcl_Interp *interp, Tcl_Obj *part1Ptr,
+        Tcl_Obj *part2Ptr, Tcl_Obj *newValuePtr, int flags);
+int Tcl_UnsetVar2(Tcl_Interp *interp, const char *part1,
+        const char *part2, int flags);
+Tcl_Command Tcl_CreateCommand(Tcl_Interp *interp, const char *cmdName,
+        Tcl_CmdProc *proc, void *clientData,
+        Tcl_CmdDeleteProc *deleteProc);
+int Tcl_DictObjPut(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Obj *keyPtr, Tcl_Obj *valuePtr);
+int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Obj *keyPtr, Tcl_Obj **valuePtrPtr);
+int Tcl_DictObjRemove(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Obj *keyPtr);
+
+/* Tcl 9.1 bool conversion macros (size-dispatching to Tcl_GetBool*) */
+#define Tcl_GetBooleanFromObj(interp, objPtr, boolPtr) \
+	Tcl_GetBoolFromObj(interp, objPtr, (TCL_NULL_OK-2)&(int)sizeof(*(boolPtr)), \
+		(char *)(boolPtr))
+#define Tcl_GetBoolean(interp, src, boolPtr) \
+	Tcl_GetBool(interp, src, (TCL_NULL_OK-2)&(int)sizeof(*(boolPtr)), \
+		(char *)(boolPtr))
+
+/* dynamic strings, string matching, lists, index lookup, UTF APIs */
+void Tcl_DStringInit(Tcl_DString *dsPtr);
+char *Tcl_DStringAppend(Tcl_DString *dsPtr, const char *bytes,
+        Tcl_Size length);
+char *Tcl_DStringAppendElement(Tcl_DString *dsPtr, const char *element);
+void Tcl_DStringFree(Tcl_DString *dsPtr);
+void Tcl_DStringSetLength(Tcl_DString *dsPtr, Tcl_Size length);
+void Tcl_DStringResult(Tcl_Interp *interp, Tcl_DString *dsPtr);
+void Tcl_DStringGetResult(Tcl_Interp *interp, Tcl_DString *dsPtr);
+int Tcl_SplitList(Tcl_Interp *interp, const char *listStr,
+        Tcl_Size *argcPtr, const char ***argvPtr);
+char *Tcl_Merge(Tcl_Size argc, const char *const *argv);
+int Tcl_StringCaseMatch(const char *str, const char *pattern, int nocase);
+int Tcl_GetIndexFromObjStruct(Tcl_Interp *interp, Tcl_Obj *objPtr,
+        const void *tablePtr, Tcl_Size offset, const char *msg, int flags,
+        void *indexPtr);
+Tcl_Obj *Tcl_NewDictObj(void);
+int Tcl_IsEmpty(Tcl_Obj *obj);
+unsigned char *Tcl_GetBytesFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
+        Tcl_Size *numBytesPtr);
+int Tcl_GetUniChar(Tcl_Obj *objPtr, Tcl_Size index);
+Tcl_Size Tcl_UtfToUniChar(const char *src, int *chPtr);
+Tcl_Size Tcl_UniCharToUtf(int ch, char *buf);
+Tcl_Size Tcl_NumUtfChars(const char *src, Tcl_Size length);
+const char *Tcl_UtfAtIndex(const char *src, Tcl_Size index);
+
+#define Tcl_StringMatch(str, pattern) Tcl_StringCaseMatch((str), (pattern), 0)
+#define Tcl_GetIndexFromObj(interp, objPtr, tablePtr, msg, flags, indexPtr) \
+	Tcl_GetIndexFromObjStruct((interp), (objPtr), (tablePtr), sizeof(char *), \
+		(msg), (flags), (indexPtr))
+#ifndef USE_TCL_STUBS
+#define Tcl_GetIndexFromObjStruct(interp, objPtr, tablePtr, offset, msg, flags, indexPtr) \
+	(Tcl_GetIndexFromObjStruct)((interp), (objPtr), (tablePtr), (offset), (msg), \
+		(flags)|(int)(sizeof(*(indexPtr))<<1), (indexPtr))
+#endif
+
+/* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout */
 #include "tclStubs.h"
 
 #ifdef __cplusplus

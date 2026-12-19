@@ -61,7 +61,63 @@ int main(int argc, char **argv) {
         !tclStubsPtr->tcl_Alloc ||
         !tclStubsPtr->tcl_NewStringObj ||
         !tclStubsPtr->tcl_EvalEx ||
-        !tclStubsPtr->tcl_ListObjGetElements) {
+        !tclStubsPtr->tcl_ListObjGetElements ||
+        !tclStubsPtr->tcl_PkgProvideEx ||
+        !tclStubsPtr->tcl_PkgRequireEx ||
+        !tclStubsPtr->tcl_PkgPresentEx ||
+        !tclStubsPtr->tcl_CommandComplete ||
+        !tclStubsPtr->tcl_EvalFile ||
+        !tclStubsPtr->tcl_FSEvalFile ||
+        !tclStubsPtr->tcl_GetVersion ||
+        !tclStubsPtr->tcl_ExprBoolean ||
+        !tclStubsPtr->tcl_ExprBooleanObj ||
+        !tclStubsPtr->tcl_ExprDouble ||
+        !tclStubsPtr->tcl_ExprDoubleObj ||
+        !tclStubsPtr->tcl_ExprLong ||
+        !tclStubsPtr->tcl_ExprLongObj ||
+        !tclStubsPtr->tcl_ExprObj ||
+        !tclStubsPtr->tcl_ExprString ||
+        !tclStubsPtr->tcl_GetIntForIndex ||
+        !tclStubsPtr->tcl_DictObjSize ||
+        !tclStubsPtr->tcl_GetCharLength ||
+        !tclStubsPtr->tcl_GetRange ||
+        !tclStubsPtr->tcl_FetchInternalRep ||
+        !tclStubsPtr->tcl_StoreInternalRep ||
+        !tclStubsPtr->tcl_HasStringRep ||
+        !tclStubsPtr->tcl_GetBool ||
+        !tclStubsPtr->tcl_GetBoolFromObj ||
+        !tclStubsPtr->tcl_AppendResult ||
+        !tclStubsPtr->tcl_AppendStringsToObj ||
+        !tclStubsPtr->tcl_AppendObjToObj ||
+        !tclStubsPtr->tcl_AppendToObj ||
+        !tclStubsPtr->tcl_SetWideIntObj ||
+        !tclStubsPtr->tcl_DbNewWideIntObj ||
+        !tclStubsPtr->tcl_ObjGetVar2 ||
+        !tclStubsPtr->tcl_ObjSetVar2 ||
+        !tclStubsPtr->tcl_UnsetVar2 ||
+        !tclStubsPtr->tcl_CreateCommand ||
+        !tclStubsPtr->tcl_DictObjPut ||
+        !tclStubsPtr->tcl_DictObjGet ||
+        !tclStubsPtr->tcl_DictObjRemove ||
+        !tclStubsPtr->tcl_DStringInit ||
+        !tclStubsPtr->tcl_DStringAppend ||
+        !tclStubsPtr->tcl_DStringAppendElement ||
+        !tclStubsPtr->tcl_DStringFree ||
+        !tclStubsPtr->tcl_DStringSetLength ||
+        !tclStubsPtr->tcl_DStringResult ||
+        !tclStubsPtr->tcl_DStringGetResult ||
+        !tclStubsPtr->tcl_SplitList ||
+        !tclStubsPtr->tcl_Merge ||
+        !tclStubsPtr->tcl_StringCaseMatch ||
+        !tclStubsPtr->tcl_GetIndexFromObjStruct ||
+        !tclStubsPtr->tcl_NewDictObj ||
+        !tclStubsPtr->tcl_IsEmpty ||
+        !tclStubsPtr->tcl_GetBytesFromObj ||
+        !tclStubsPtr->tcl_GetUniChar ||
+        !tclStubsPtr->tcl_UtfToUniChar ||
+        !tclStubsPtr->tcl_UniCharToUtf ||
+        !tclStubsPtr->tcl_NumUtfChars ||
+        !tclStubsPtr->tcl_UtfAtIndex) {
         fprintf(stderr, "TclStubs table entries missing\n");
         return 2;
     }
@@ -100,6 +156,8 @@ int main(int argc, char **argv) {
     expect_str(interp, "csample setvar w hello; set w", "hello");
     expect_str(interp, "set t [csample typed]; set t", "custom-ok");
     expect_str(interp, "string length [csample typed]", "9");
+    expect_str(interp, "csample api", "api-ok");
+    expect_str(interp, "cstrsum 20 22", "42");
 
     int rc = Tcl_Eval(interp, "csample nope");
     if (rc != TCL_ERROR || !strstr(Tcl_GetStringResult(interp), "unknown csample")) {

@@ -42,6 +42,46 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* Complete TclStubs table and Tcl 9.1 stub init handshake. */
+    const char *stub_ver = Tcl_InitStubs(interp, "9.1", 0);
+    if (!stub_ver || strcmp(stub_ver, "9.1") != 0 || !tclStubsPtr) {
+        fprintf(stderr, "Tcl_InitStubs failed\n");
+        return 1;
+    }
+    if (sizeof(TclStubs) != 5640 ||
+        offsetof(TclStubs, magic) != 0 ||
+        offsetof(TclStubs, hooks) != 8 ||
+        offsetof(TclStubs, tcl_PkgProvideEx) != 16 ||
+        offsetof(TclStubs, tcl_GetStringFromObj) != 16 + 651 * sizeof(void *) ||
+        offsetof(TclStubs, tclUnusedStubEntry) != 16 + 702 * sizeof(void *)) {
+        fprintf(stderr, "TclStubs layout mismatch: size=%zu\n", sizeof(TclStubs));
+        return 2;
+    }
+    if (tclStubsPtr->magic != TCL_STUB_MAGIC ||
+        !tclStubsPtr->tcl_Alloc ||
+        !tclStubsPtr->tcl_NewStringObj ||
+        !tclStubsPtr->tcl_EvalEx ||
+        !tclStubsPtr->tcl_ListObjGetElements) {
+        fprintf(stderr, "TclStubs table entries missing\n");
+        return 2;
+    }
+    {
+        Tcl_Obj *so = tclStubsPtr->tcl_NewStringObj("stub-table", -1);
+        Tcl_Size slen = 0;
+        char *sp = tclStubsPtr->tcl_GetStringFromObj(so, &slen);
+        if (!sp || slen != 10 || strcmp(sp, "stub-table") != 0) {
+            fprintf(stderr, "TclStubs NewStringObj roundtrip failed\n");
+            return 1;
+        }
+        int src = tclStubsPtr->tcl_EvalEx(interp, "expr {6 * 7}", -1, 0);
+        const char *sr = tclStubsPtr->tcl_GetStringFromObj(
+                tclStubsPtr->tcl_GetObjResult(interp), NULL);
+        if (src != TCL_OK || !sr || strcmp(sr, "42") != 0) {
+            fprintf(stderr, "TclStubs EvalEx failed: rc=%d result=%s\n", src, sr);
+            return 1;
+        }
+    }
+
     void *ext = dlopen(argv[1], RTLD_NOW);
     if (!ext) {
         fprintf(stderr, "dlopen failed: %s\n", dlerror());

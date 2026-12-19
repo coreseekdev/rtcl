@@ -29,6 +29,10 @@ typedef void *Tcl_Command;
 #define TCL_BREAK 3
 #define TCL_CONTINUE 4
 
+#define TCL_MAJOR_VERSION 9
+#define TCL_MINOR_VERSION 1
+#define TCL_PATCH_LEVEL "9.1.0"
+
 #define TCL_GLOBAL_ONLY 1
 #define TCL_NAMESPACE_ONLY 2
 #define TCL_APPEND_VALUE 4
@@ -183,8 +187,37 @@ const char *Tcl_SetVar(Tcl_Interp *interp, const char *varName,
 void Tcl_RegisterObjType(const Tcl_ObjType *typePtr);
 const Tcl_ObjType *Tcl_GetObjType(const char *typeName);
 
-/* stub init (prototype: reports 9.1; does not fill a full tclStubs table) */
-const char *Tcl_InitStubs(Tcl_Interp *interp, const char *version, int exact);
+/* extended object/list APIs implemented by the prototype */
+void Tcl_AppendToObj(Tcl_Obj *objPtr, const char *bytes, Tcl_Size length);
+Tcl_Obj *Tcl_ConcatObj(Tcl_Size objc, Tcl_Obj *const objv[]);
+void Tcl_SetStringObj(Tcl_Obj *objPtr, const char *bytes, Tcl_Size length);
+void Tcl_SetDoubleObj(Tcl_Obj *objPtr, double doubleValue);
+void Tcl_SetListObj(Tcl_Obj *objPtr, Tcl_Size objc, Tcl_Obj *const objv[]);
+void Tcl_SetObjLength(Tcl_Obj *objPtr, Tcl_Size length);
+int Tcl_ListObjAppendList(Tcl_Interp *interp, Tcl_Obj *listPtr,
+        Tcl_Obj *elemListPtr);
+int Tcl_ListObjIndex(Tcl_Interp *interp, Tcl_Obj *listPtr,
+        Tcl_Size index, Tcl_Obj **objPtrPtr);
+int Tcl_ListObjReplace(Tcl_Interp *interp, Tcl_Obj *listPtr,
+        Tcl_Size first, Tcl_Size count, Tcl_Size objc,
+        Tcl_Obj *const objv[]);
+int Tcl_EvalObjv(Tcl_Interp *interp, Tcl_Size objc,
+        Tcl_Obj *const objv[], int flags);
+void *Tcl_DbCkalloc(size_t size, const char *file, int line);
+void Tcl_DbCkfree(void *ptr, const char *file, int line);
+void *Tcl_DbCkrealloc(void *ptr, size_t size, const char *file, int line);
+void Tcl_DbDecrRefCount(Tcl_Obj *objPtr, const char *file, int line);
+void Tcl_DbIncrRefCount(Tcl_Obj *objPtr, const char *file, int line);
+int Tcl_DbIsShared(Tcl_Obj *objPtr, const char *file, int line);
+Tcl_Obj *Tcl_DbNewObj(const char *file, int line);
+Tcl_Obj *Tcl_DbNewStringObj(const char *bytes, Tcl_Size length,
+        const char *file, int line);
+Tcl_Obj *Tcl_DbNewDoubleObj(double doubleValue, const char *file, int line);
+Tcl_Obj *Tcl_DbNewListObj(Tcl_Size objc, Tcl_Obj *const *objv,
+        const char *file, int line);
+
+/* complete Tcl 9.1 TclStubs table layout */
+#include "tclStubs.h"
 
 #ifdef __cplusplus
 }

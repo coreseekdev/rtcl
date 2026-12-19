@@ -42,9 +42,26 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   命令回调、Tcl_ObjType custom updateString/free、列表/变量/错误传播。
 - 输出：C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
+## 完整 tclStubs 表（2026-12-19 续）
+
+- 从 Tcl 9.1 generic/tclDecls.h 生成完整 TclStubs 布局：703 个 slot（0..702）
+  + magic + hooks；include/tclStubs.h 保留全部字段名与声明；Rust 侧
+  src/stubs_generated.rs 同布局（magic/hooks/[slot;703]）。
+- TCL_STUB_MAGIC 与 Tcl 9.1 一致（0xFCA3BACB + sizeof(void*)）；导出
+  tclStubsPtr 全局指针；Tcl_InitStubs(interp, version, exact, magic)
+  校验 magic 后挂载完整表并返回 9.1；header 提供 Tcl 9.1 同款
+  Tcl_InitStubs(interp, version, exact) 宏编码 exact/magic。
+- 表内已填充 60+ 槽位：内存/对象/ObjType、列表、求值、结果、命令、变量，
+  含 legacy 41/45/47 槽（int 长度指针）与 Db* debug 槽；未实现槽保持
+  null（明确不可用，不伪造实现）。
+- 验证：cargo test -p rtcl-capi 7 项；C smoke 校验 sizeof(TclStubs)=5640、
+  magic/hooks/字段偏移、tclStubsPtr 非空并通过表调用 Tcl_NewStringObj /
+  Tcl_EvalEx / Tcl_GetObjResult / Tcl_GetStringFromObj 得到 42。
+
 ## 尚未覆盖（后续）
 
-- 完整 tclStubs / tclDecls 表填充与 USE_TCL_STUBS 预编译扩展二进制兼容；
+- tclPlatStubs/tclIntStubs hooks 未填充；完整 USE_TCL_STUBS 宏重定向与
+  预编译扩展自带 libtclstub 的 Interp 内部 stubTable 布局兼容；
 - 自定义 internalRep 跨 Tcl 变量持久化/对象身份保留（当前转 Value 走字符串；
   自定义 ObjType 可在 C 调用期保持，但存入引擎变量后降为字符串 Value）；
 - Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_HashTable/Tcl_Event 等大部头 API；

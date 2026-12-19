@@ -1,7 +1,7 @@
 # JIT 单一路径 + wasm-only 运行时门禁（2026-12 计划）
 
-> 状态：**待批准**（用户指示「先出计划再实施」）。本文件只做盘点、
-> 契约与分期；批准后按 §4 落地。
+> 状态：**B1–B3 已实施**（2026-12-20，commit `8a844b26`）；P4 按用户
+> 指示延后到专门分支。本文件保留盘点、契约与分期。
 > 前序：`HANDOFF.md` §3；本批已修复 rtcl-jit 5 个既有失败（commit
 > `c0fd6259`），全 workspace 测试 EXIT=0。仓库 `feat/wasm-world`。
 
@@ -144,3 +144,9 @@ native 构建误开 wasm -only feature，或把 dev 引擎带进发布面。
    （轻）。
 
 批准后从 B1 开始，每批绿色即 commit。
+
+### 已决（2026-12-20）
+
+1. B1：native 直接 `compile_error!`（选项 a）。
+2. P2：函数体字节比较测试（`single_unit_and_bundle_share_function_bodies`）。
+3. P4：本轮不做，留专门分支移除 native 运行时引擎。

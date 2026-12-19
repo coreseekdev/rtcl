@@ -91,6 +91,9 @@ typedef void *Tcl_VarTraceProc;
 typedef void *Tcl_WideUInt;
 typedef void *Tcl_ZlibStream;
 
+#include "tclPlatStubs.h"
+#include "tclIntStubs.h"
+
 typedef struct {
     const struct TclPlatStubs *tclPlatStubs;
     const struct TclIntStubs *tclIntStubs;
@@ -825,16 +828,12 @@ const char *Tcl_InitStubs(Tcl_Interp *interp, const char *version, int exact, in
 #define TclGetBytesFromObj (tclStubsPtr->tclGetBytesFromObj)
 #define TclGetCharLength (tclStubsPtr->tclGetCharLength)
 #define TclGetRange (tclStubsPtr->tclGetRange)
-#define TclGetStringFromObj (tclStubsPtr->tclGetStringFromObj)
 #define TclGetUniChar (tclStubsPtr->tclGetUniChar)
 #define TclGetUnicodeFromObj (tclStubsPtr->tclGetUnicodeFromObj)
-#define TclListObjGetElements (tclStubsPtr->tclListObjGetElements)
-#define TclListObjLength (tclStubsPtr->tclListObjLength)
 #define TclNumUtfChars (tclStubsPtr->tclNumUtfChars)
 #define TclParseArgsObjv (tclStubsPtr->tclParseArgsObjv)
 #define TclSplitList (tclStubsPtr->tclSplitList)
 #define TclSplitPath (tclStubsPtr->tclSplitPath)
-#define TclUnusedStubEntry (tclStubsPtr->tclUnusedStubEntry)
 #define TclUtfAtIndex (tclStubsPtr->tclUtfAtIndex)
 #define TclUtfCharComplete (tclStubsPtr->tclUtfCharComplete)
 #define TclUtfNcasecmp (tclStubsPtr->tclUtfNcasecmp)
@@ -1466,81 +1465,6 @@ const char *Tcl_InitStubs(Tcl_Interp *interp, const char *version, int exact, in
 #define Tcl_ZlibStreamPut (tclStubsPtr->tcl_ZlibStreamPut)
 #define Tcl_ZlibStreamReset (tclStubsPtr->tcl_ZlibStreamReset)
 #define Tcl_ZlibStreamSetCompressionDictionary (tclStubsPtr->tcl_ZlibStreamSetCompressionDictionary)
-/* Function-like compatibility macros aligned with Tcl 9.1 tclDecls.h */
-#ifndef Tcl_Eval
-#define Tcl_Eval(interp, objPtr) \
-	Tcl_EvalEx(interp, objPtr, TCL_INDEX_NONE, 0)
-#endif
-#ifndef Tcl_GlobalEval
-#define Tcl_GlobalEval(interp, objPtr) \
-	Tcl_EvalEx(interp, objPtr, TCL_INDEX_NONE, TCL_EVAL_GLOBAL)
-#endif
-#ifndef Tcl_EvalObj
-#define Tcl_EvalObj(interp, objPtr) \
-	Tcl_EvalObjEx(interp, objPtr, 0)
-#endif
-#ifndef Tcl_GlobalEvalObj
-#define Tcl_GlobalEvalObj(interp, objPtr) \
-	Tcl_EvalObjEx(interp, objPtr, TCL_EVAL_GLOBAL)
-#endif
-#ifndef Tcl_GetString
-#define Tcl_GetString(objPtr) \
-	Tcl_GetStringFromObj(objPtr, (Tcl_Size *)NULL)
-#endif
-#ifndef Tcl_GetStringResult
-#define Tcl_GetStringResult(interp) Tcl_GetString(Tcl_GetObjResult(interp))
-#endif
-#ifndef Tcl_SetResult
-#define Tcl_SetResult(interp, result, freeProc) \
-	do { \
-	    const char *__result = result; \
-	    Tcl_FreeProc *__freeProc = freeProc; \
-	    Tcl_SetObjResult(interp, Tcl_NewStringObj(__result, -1)); \
-	    if (__result != NULL && __freeProc != NULL && __freeProc != TCL_VOLATILE) { \
-		if (__freeProc == TCL_DYNAMIC) { \
-		    Tcl_Free((void *)__result); \
-		} else { \
-		    (*__freeProc)((void *)__result); \
-		} \
-	    } \
-	} while (0)
-#endif
-#ifndef Tcl_PkgPresent
-#define Tcl_PkgPresent(interp, name, version, exact) \
-	Tcl_PkgPresentEx(interp, name, version, exact, NULL)
-#endif
-#ifndef Tcl_PkgProvide
-#define Tcl_PkgProvide(interp, name, version) \
-	Tcl_PkgProvideEx(interp, name, version, NULL)
-#endif
-#ifndef Tcl_PkgRequire
-#define Tcl_PkgRequire(interp, name, version, exact) \
-	Tcl_PkgRequireEx(interp, name, version, exact, NULL)
-#endif
-#ifndef Tcl_NewBooleanObj
-#define Tcl_NewBooleanObj(intValue) \
-	Tcl_NewWideIntObj((intValue)!=0)
-#endif
-#ifndef Tcl_NewIntObj
-#define Tcl_NewIntObj(value) Tcl_NewWideIntObj((int)(value))
-#endif
-#ifndef Tcl_NewLongObj
-#define Tcl_NewLongObj(value) Tcl_NewWideIntObj((long)(value))
-#endif
-#ifndef Tcl_SetIntObj
-#define Tcl_SetIntObj(objPtr, value) Tcl_SetWideIntObj((objPtr), (int)(value))
-#endif
-#ifndef Tcl_SetLongObj
-#define Tcl_SetLongObj(objPtr, value) Tcl_SetWideIntObj((objPtr), (long)(value))
-#endif
-#ifndef Tcl_GetVar
-#define Tcl_GetVar(interp, varName, flags) \
-	Tcl_GetVar2(interp, varName, NULL, flags)
-#endif
-#ifndef Tcl_SetVar
-#define Tcl_SetVar(interp, varName, newValue, flags) \
-	Tcl_SetVar2(interp, varName, NULL, newValue, flags)
-#endif
 /* width-dispatching index lookup macro over the stub table */
 #undef Tcl_GetIndexFromObjStruct
 #define Tcl_GetIndexFromObjStruct(interp, objPtr, tablePtr, offset, msg, flags, indexPtr) \

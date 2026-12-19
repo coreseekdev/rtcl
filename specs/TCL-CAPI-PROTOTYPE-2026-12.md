@@ -52,12 +52,12 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 
 ## 验证
 
-- cargo test -p rtcl-capi：10 项通过（4 单元 + 6 集成）。
+- cargo test -p rtcl-capi：11 项通过（5 单元 + 6 集成）。
 - crates/rtcl-capi/tests/c_abi_smoke.sh：编译独立 C .so 扩展（-DUSE_TCL_STUBS）
   与 C host，dlopen 加载 Sample_Init，验证 Tcl_Obj 48B / Tcl_ObjType 112B
   布局、完整 TclStubs 表布局与初始化、命令回调、Tcl_ObjType custom
   updateString/free、列表/变量/字典/动态串/UTF/命令/变量/包接口；扩展动态
-  符号仅依赖 Tcl_InitStubs 与 tclStubsPtr。
+  符号仅依赖 Tcl_InitStubs、tclStubsPtr、tclIntStubsPtr、tclPlatStubsPtr。
 - 输出：C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
 ## 完整 tclStubs 表（2026-12-19 续）
@@ -74,18 +74,55 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   包接口，含 legacy 41/45/47 槽（int 长度指针）与 Db* debug 槽；未实现槽
   保持 null（明确不可用，不伪造实现）；槽位映射经脚本对照 Tcl 9.1
   tclDecls.h 字段名逐项校验 0 mismatch。
-- USE_TCL_STUBS 重定向：include/tclStubs.h 含全部 703 槽对象宏 + Tcl 9.1
-  兼容的函数宏（Tcl_Eval/Tcl_GetString/Tcl_SetResult/Tcl_NewIntObj/
-  Tcl_GetVar*/Tcl_SetVar*/Tcl_PkgProvide 等）及 Tcl_GetIndexFromObjStruct
-  width 注入宏、Tcl_GetBoolean* 宏；扩展编译后仅引用 Tcl_InitStubs 与
-  tclStubsPtr。
+- USE_TCL_STUBS 重定向：include/tclStubs.h 含全部 703 槽对象宏与
+  Tcl_GetIndexFromObjStruct width 注入宏；不提供 Tcl 9.1 兼容专用包装
+  （Tcl_Eval/Tcl_GetString/Tcl_SetResult/Tcl_NewIntObj/Tcl_GetVar*/
+  Tcl_SetVar*/Tcl_GetBoolean* 等）。
 - 验证：cargo test -p rtcl-capi 10 项；C smoke 校验 sizeof(TclStubs)=5640、
   magic/hooks/字段偏移、tclStubsPtr 非空，并通过表/宏调用覆盖上述新 API。
 
+## TclIntStubs / TclPlatStubs（2026-12-19 续2）
+
+- 新增 include/tclIntStubs.h：完整 Tcl 9.1 TclIntStubs 布局（magic、hooks
+  + 262 个槽位 0..261）、extern const TclIntStubs *tclIntStubsPtr 与
+  USE_TCL_STUBS 宏重定向；include/tclPlatStubs.h：完整 TclPlatStubs
+  （magic、hooks + 4 槽位，MacOSX/Win 平台槽）。两者由 tclStubs.h 引入。
+- Rust src/substubs.rs：同布局 TclPlatStubs（48B）、TclIntStubs（2112B）；
+  TclStubHooks 不再为空——tclPlatStubs/tclIntStubs 指向完整表
+  （tclIntPlatStubs 暂留 null），导出 tclPlatStubsPtr/tclIntStubsPtr
+  全局并在 Tcl_InitStubs 从 hooks 挂载。
+- 已填充槽位：Plat 3 个（slot 1 MacOSXOpenVersionedBundleResources 返回
+  TCL_ERROR、slot 2 MacOSXNotifierAddRunLoopMode no-op、slot 3
+  WinConvertError no-op）；Int 40 个：3 AllocateFreeObjects、7
+  CopyAndCollapse、16 ExprFloatError、24 FormatInt、31 GetExtension、
+  42 pGetUserHome、45 HideUnsafeCommands、46 InExit、51 InterpInit、
+  60 NeedSpace、62 ObjCommandComplete、64 ObjInvoke、69/74/81
+  pAlloc/pFree/pRealloc、75/76 pGetClicks/pGetSeconds、98 ServiceIdle、
+  102 SetupEnv、110 SockMinimumBuffers、138 GetEnv、141 pGetCwd、
+  146-149 Handle*、165 pSetInitialEncodings、166 ListObjSetElement、
+  169 pUtfNcmp2、172 InThreadExit、173 UniCharMatch、215/216
+  StackAlloc/Free、222 ListObjValidate、223 GetCStackPtr、224 GetPlatform、
+  226 ObjBeingDeleted、232 EvalObjEx、258 MSB、261 UnusedStubEntry。
+  其余引擎内部不可实现槽保持 null（owner 表结构无法伪造，不填假函数）。
+- 删除 Tcl 9.1 兼容专用 API（不实现旧 8.x/兼容包装）：legacy
+  TclGetStringFromObj/TclListObjGetElements/TclListObjLength 实现与
+  槽 41/45/47 填充、Tcl_Eval/Tcl_EvalObj/Tcl_GetString/
+  Tcl_SetResult/Tcl_GetStringResult/Tcl_GetVar/Tcl_SetVar/
+  Tcl_GetBooleanFromObj/Tcl_GetBoolean/Tcl_NewIntObj/Tcl_NewBooleanObj
+  导出符号与宏；测试改用 Tcl 9.1 原生 API（EvalEx/EvalObjEx/
+  GetStringFromObj/SetObjResult/GetBoolFromObj/NewWideIntObj/GetVar2/
+  SetVar2 等）。
+- 验证：cargo test -p rtcl-capi 5 单元 + 6 集成通过；C smoke 校验
+  sizeof(TclPlatStubs)=48、sizeof(TclIntStubs)=2112、字段偏移、hooks
+  三表指针等于全局 tclPlatStubsPtr/tclIntStubsPtr、经表/宏调用
+  TclFormatInt/TclGetExtension/TclMSB/TclGetPlatform/TclpUtfNcmp2/
+  TclUniCharMatch/TclpGetCwd 等；扩展动态符号仅
+  Tcl_InitStubs、tclStubsPtr、tclIntStubsPtr、tclPlatStubsPtr。
+
 ## 尚未覆盖（后续）
 
-- tclPlatStubs/tclIntStubs hooks 未填充；预编译扩展自带 libtclstub 的
-  Interp 内部 stubTable 布局兼容；
+- tclIntPlatStubs hook 仍未填充（当前保持 null）；预编译扩展自带
+  libtclstub 的 Interp 内部 stubTable 布局兼容；
 - 自定义 internalRep 跨 Tcl 变量持久化/对象身份保留（当前转 Value 走字符串；
   自定义 ObjType 可在 C 调用期保持，但存入引擎变量后降为字符串 Value）；
 - Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_HashTable/Tcl_Event 等大部头 API；

@@ -136,16 +136,11 @@ void *Tcl_Realloc(void *ptr, size_t size);
 /* interp / eval / result */
 Tcl_Interp *Tcl_CreateInterp(void);
 void Tcl_DeleteInterp(Tcl_Interp *interp);
-int Tcl_Eval(Tcl_Interp *interp, const char *script);
 int Tcl_EvalEx(Tcl_Interp *interp, const char *script,
         Tcl_Size numBytes, int flags);
-int Tcl_EvalObj(Tcl_Interp *interp, Tcl_Obj *objPtr);
 int Tcl_EvalObjEx(Tcl_Interp *interp, Tcl_Obj *objPtr, int flags);
 void Tcl_SetObjResult(Tcl_Interp *interp, Tcl_Obj *resultObjPtr);
 Tcl_Obj *Tcl_GetObjResult(Tcl_Interp *interp);
-void Tcl_SetResult(Tcl_Interp *interp, char *result,
-        Tcl_FreeProc *freeProc);
-const char *Tcl_GetStringResult(Tcl_Interp *interp);
 void Tcl_ResetResult(Tcl_Interp *interp);
 
 /* Tcl_Obj */
@@ -155,14 +150,11 @@ void Tcl_DecrRefCount(Tcl_Obj *objPtr);
 int Tcl_IsShared(Tcl_Obj *objPtr);
 Tcl_Obj *Tcl_NewObj(void);
 Tcl_Obj *Tcl_NewStringObj(const char *bytes, Tcl_Size length);
-Tcl_Obj *Tcl_NewIntObj(int value);
 Tcl_Obj *Tcl_NewWideIntObj(Tcl_WideInt value);
 Tcl_Obj *Tcl_NewDoubleObj(double value);
-Tcl_Obj *Tcl_NewBooleanObj(int value);
 Tcl_Obj *Tcl_NewListObj(Tcl_Size objc, Tcl_Obj *const objv[]);
 Tcl_Obj *Tcl_DuplicateObj(Tcl_Obj *objPtr);
 void Tcl_InvalidateStringRep(Tcl_Obj *objPtr);
-char *Tcl_GetString(Tcl_Obj *objPtr);
 char *Tcl_GetStringFromObj(Tcl_Obj *objPtr, Tcl_Size *lengthPtr);
 int Tcl_GetIntFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr, int *intPtr);
 int Tcl_GetLongFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr, long *longPtr);
@@ -170,11 +162,8 @@ int Tcl_GetWideIntFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
         Tcl_WideInt *widePtr);
 int Tcl_GetDoubleFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
         double *doublePtr);
-int Tcl_GetBooleanFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr,
-        int *boolPtr);
 int Tcl_GetInt(Tcl_Interp *interp, const char *src, int *intPtr);
 int Tcl_GetDouble(Tcl_Interp *interp, const char *src, double *doublePtr);
-int Tcl_GetBoolean(Tcl_Interp *interp, const char *src, int *boolPtr);
 
 /* list */
 int Tcl_ListObjLength(Tcl_Interp *interp, Tcl_Obj *listPtr,
@@ -199,9 +188,6 @@ const char *Tcl_GetVar2(Tcl_Interp *interp, const char *part1,
         const char *part2, int flags);
 const char *Tcl_SetVar2(Tcl_Interp *interp, const char *part1,
         const char *part2, const char *newValue, int flags);
-const char *Tcl_GetVar(Tcl_Interp *interp, const char *varName, int flags);
-const char *Tcl_SetVar(Tcl_Interp *interp, const char *varName,
-        const char *newValue, int flags);
 
 /* object types */
 void Tcl_RegisterObjType(const Tcl_ObjType *typePtr);
@@ -295,14 +281,6 @@ int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,
 int Tcl_DictObjRemove(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr);
 
-/* Tcl 9.1 bool conversion macros (size-dispatching to Tcl_GetBool*) */
-#define Tcl_GetBooleanFromObj(interp, objPtr, boolPtr) \
-	Tcl_GetBoolFromObj(interp, objPtr, (TCL_NULL_OK-2)&(int)sizeof(*(boolPtr)), \
-		(char *)(boolPtr))
-#define Tcl_GetBoolean(interp, src, boolPtr) \
-	Tcl_GetBool(interp, src, (TCL_NULL_OK-2)&(int)sizeof(*(boolPtr)), \
-		(char *)(boolPtr))
-
 /* dynamic strings, string matching, lists, index lookup, UTF APIs */
 void Tcl_DStringInit(Tcl_DString *dsPtr);
 char *Tcl_DStringAppend(Tcl_DString *dsPtr, const char *bytes,
@@ -339,7 +317,7 @@ const char *Tcl_UtfAtIndex(const char *src, Tcl_Size index);
 		(flags)|(int)(sizeof(*(indexPtr))<<1), (indexPtr))
 #endif
 
-/* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout */
+/* complete Tcl 9.1 TclStubs table layout */
 #include "tclStubs.h"
 
 #ifdef __cplusplus

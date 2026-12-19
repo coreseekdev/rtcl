@@ -13,7 +13,15 @@ unsafe fn cstr(p: *const c_char) -> String {
 }
 
 unsafe fn result_string(interp: *mut TclInterp) -> String {
-    cstr(Tcl_GetStringResult(interp))
+    cstr(get_string(Tcl_GetObjResult(interp)))
+}
+
+unsafe fn get_string(obj: *mut TclObj) -> *mut c_char {
+    Tcl_GetStringFromObj(obj, ptr::null_mut())
+}
+
+unsafe fn eval_script(interp: *mut TclInterp, script: *const c_char) -> c_int {
+    Tcl_EvalEx(interp, script, -1, 0)
 }
 
 #[test]
@@ -21,9 +29,9 @@ fn eval_and_result_roundtrip() {
     unsafe {
         let interp = Tcl_CreateInterp();
         assert!(!interp.is_null());
-        assert_eq!(Tcl_Eval(interp, b"set x 40\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(eval_script(interp, b"set x 40\0".as_ptr() as *const c_char), TCL_OK);
         assert_eq!(result_string(interp), "40");
-        assert_eq!(Tcl_Eval(interp, b"expr {$x + 2}\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(eval_script(interp, b"expr {$x + 2}\0".as_ptr() as *const c_char), TCL_OK);
         assert_eq!(result_string(interp), "42");
         let ro = Tcl_GetObjResult(interp);
         let mut n: c_int = 0;
@@ -31,7 +39,7 @@ fn eval_and_result_roundtrip() {
         assert_eq!(n, 42);
 
         let bad = CString::new("set 1 2 3").unwrap();
-        assert_eq!(Tcl_Eval(interp, bad.as_ptr()), TCL_ERROR);
+        assert_eq!(eval_script(interp, bad.as_ptr()), TCL_ERROR);
         assert!(!result_string(interp).is_empty());
         Tcl_DeleteInterp(interp);
     }
@@ -41,7 +49,7 @@ fn eval_and_result_roundtrip() {
 fn variables_and_lists() {
     unsafe {
         let interp = Tcl_CreateInterp();
-        let ok = Tcl_SetVar(interp, b"v\0".as_ptr() as *const c_char, b"hello\0".as_ptr() as *const c_char, 0);
+        let ok = Tcl_SetVar2(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), b"hello\0".as_ptr() as *const c_char, 0);
         assert!(!ok.is_null());
         assert_eq!(cstr(ok), "hello");
         let obj = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
@@ -80,10 +88,9 @@ unsafe extern "C" fn c_sum(
     objv: *const *mut TclObj,
 ) -> c_int {
     if objc != 3 {
-        Tcl_SetResult(
+        Tcl_SetObjResult(
             interp,
-            br#"wrong # args: should be "csum a b""#.as_ptr() as *mut c_char,
-            None,
+            Tcl_NewStringObj(br#"wrong # args: should be "csum a b""#.as_ptr() as *mut c_char, -1),
         );
         return TCL_ERROR;
     }
@@ -94,7 +101,7 @@ unsafe extern "C" fn c_sum(
     {
         return TCL_ERROR;
     }
-    let out = Tcl_NewIntObj(a + b);
+    let out = Tcl_NewWideIntObj((a + b) as TclWideInt);
     Tcl_SetObjResult(interp, out);
     TCL_OK
 }
@@ -137,15 +144,15 @@ fn c_command_callbacks_and_client_lifetime() {
             ptr::null_mut(),
             None,
         );
-        assert_eq!(Tcl_Eval(interp, b"csum 20 22\0".as_ptr() as *const c_char), TCL_OK);
+        assert_eq!(eval_script(interp, b"csum 20 22\0".as_ptr() as *const c_char), TCL_OK);
         assert_eq!(result_string(interp), "42");
         assert_eq!(
-            Tcl_Eval(interp, b"clist a {b c} d\0".as_ptr() as *const c_char),
+            eval_script(interp, b"clist a {b c} d\0".as_ptr() as *const c_char),
             TCL_OK
         );
         assert_eq!(result_string(interp), "a {b c} d");
         assert_eq!(Tcl_DeleteCommand(interp, b"csum\0".as_ptr() as *const c_char), 0);
-        assert_eq!(Tcl_Eval(interp, b"csum 1 2\0".as_ptr() as *const c_char), TCL_ERROR);
+        assert_eq!(eval_script(interp, b"csum 1 2\0".as_ptr() as *const c_char), TCL_ERROR);
         Tcl_DeleteInterp(interp);
     }
 }
@@ -191,7 +198,7 @@ fn extended_generic_apis_match_tcl_91() {
         let mut expr_out: *mut TclObj = ptr::null_mut();
         assert_eq!(Tcl_ExprObj(interp, expr_obj, &mut expr_out), TCL_OK);
         assert!(!expr_out.is_null());
-        assert_eq!(cstr(Tcl_GetString(expr_out)), "5");
+        assert_eq!(cstr(get_string(expr_out)), "5");
         let mut eb = 0;
         assert_eq!(Tcl_ExprBooleanObj(interp, expr_obj, &mut eb), TCL_ERROR);
 
@@ -213,7 +220,7 @@ fn extended_generic_apis_match_tcl_91() {
         let uni = Tcl_NewStringObj("αβγ\0".as_bytes().as_ptr() as *const c_char, -1);
         assert_eq!(Tcl_GetCharLength(uni), 3);
         let range = Tcl_GetRange(uni, 1, 2);
-        assert_eq!(cstr(Tcl_GetString(range)), "βγ");
+        assert_eq!(cstr(get_string(range)), "βγ");
 
         let types = [TclObjType {
             name: b"slot-test\0".as_ptr() as *const c_char,
@@ -240,7 +247,7 @@ fn extended_generic_apis_match_tcl_91() {
         Tcl_StoreInternalRep(o, tp, ptr::null());
         assert!(std::ptr::eq(Tcl_FetchInternalRep(o, tp), &mut (*o).internal_rep));
         assert_eq!(Tcl_HasStringRep(o), 0);
-        let _ = Tcl_GetString(o);
+        let _ = get_string(o);
         assert_eq!(Tcl_HasStringRep(o), 1);
         Tcl_DecrRefCount(o);
 
@@ -282,10 +289,9 @@ unsafe extern "C" fn c_legacy_sum(
     argv: *const *const c_char,
 ) -> c_int {
     if argc != 3 {
-        Tcl_SetResult(
+        Tcl_SetObjResult(
             interp,
-            b"wrong # args: should be \"lsum a b\"".as_ptr() as *mut c_char,
-            None,
+            Tcl_NewStringObj(b"wrong # args: should be \"lsum a b\"".as_ptr() as *mut c_char, -1),
         );
         return TCL_ERROR;
     }
@@ -336,11 +342,11 @@ fn newly_added_tcl91_apis_work() {
         );
         assert_eq!(bsrc, 1);
         let mut bleg: c_int = 1;
-        assert_eq!(Tcl_GetBooleanFromObj(interp, no, &mut bleg), TCL_OK);
+        assert_eq!(Tcl_GetBoolFromObj(interp, no, 4, &mut bleg as *mut c_int as *mut c_char), TCL_OK);
         assert_eq!(bleg, 0);
 
         // Variadic append APIs.
-        Tcl_SetVar(interp, b"dummy\0".as_ptr() as *const c_char, b"x\0".as_ptr() as *const c_char, 0);
+        Tcl_SetVar2(interp, b"dummy\0".as_ptr() as *const c_char, ptr::null(), b"x\0".as_ptr() as *const c_char, 0);
         Tcl_ResetResult(interp);
         Tcl_AppendResult(
             interp,
@@ -359,14 +365,14 @@ fn newly_added_tcl91_apis_work() {
         );
         let extra = Tcl_NewStringObj(b"z\0".as_ptr() as *const c_char, -1);
         Tcl_AppendObjToObj(o, extra);
-        assert_eq!(cstr(Tcl_GetString(o)), "x-yz");
+        assert_eq!(cstr(get_string(o)), "x-yz");
 
         // Wide int object setters.
         let wi = Tcl_NewObj();
         Tcl_SetWideIntObj(wi, 9_000_000_000i64);
-        assert_eq!(cstr(Tcl_GetString(wi)), "9000000000");
+        assert_eq!(cstr(get_string(wi)), "9000000000");
         let wi2 = Tcl_DbNewWideIntObj(-1234567890123i64, ptr::null(), 0);
-        assert_eq!(cstr(Tcl_GetString(wi2)), "-1234567890123");
+        assert_eq!(cstr(get_string(wi2)), "-1234567890123");
 
         // Tcl_ObjGetVar2 / Tcl_ObjSetVar2 / Tcl_UnsetVar2.
         let p1 = Tcl_NewStringObj(b"ov\0".as_ptr() as *const c_char, -1);
@@ -375,7 +381,7 @@ fn newly_added_tcl91_apis_work() {
         assert!(!set.is_null());
         let got = Tcl_ObjGetVar2(interp, p1, ptr::null_mut(), 0);
         assert!(!got.is_null());
-        assert_eq!(cstr(Tcl_GetString(got)), "42");
+        assert_eq!(cstr(get_string(got)), "42");
         assert_eq!(
             Tcl_UnsetVar2(interp, b"ov\0".as_ptr() as *const c_char, ptr::null(), 0),
             TCL_OK
@@ -387,7 +393,7 @@ fn newly_added_tcl91_apis_work() {
         let key_b = Tcl_NewStringObj(b"b\0".as_ptr() as *const c_char, -1);
         let mut dv: *mut TclObj = ptr::null_mut();
         assert_eq!(Tcl_DictObjGet(interp, dict, key_b, &mut dv), TCL_OK);
-        assert_eq!(cstr(Tcl_GetString(dv)), "2");
+        assert_eq!(cstr(get_string(dv)), "2");
         let key_c = Tcl_NewStringObj(b"c\0".as_ptr() as *const c_char, -1);
         let val_3 = Tcl_NewStringObj(b"3\0".as_ptr() as *const c_char, -1);
         assert_eq!(Tcl_DictObjPut(interp, dict, key_c, val_3), TCL_OK);
@@ -397,7 +403,7 @@ fn newly_added_tcl91_apis_work() {
         let val_9 = Tcl_NewStringObj(b"9\0".as_ptr() as *const c_char, -1);
         assert_eq!(Tcl_DictObjPut(interp, dict, key_b, val_9), TCL_OK);
         assert_eq!(Tcl_DictObjGet(interp, dict, key_b, &mut dv), TCL_OK);
-        assert_eq!(cstr(Tcl_GetString(dv)), "9");
+        assert_eq!(cstr(get_string(dv)), "9");
         let key_a = Tcl_NewStringObj(b"a\0".as_ptr() as *const c_char, -1);
         assert_eq!(Tcl_DictObjRemove(interp, dict, key_a), TCL_OK);
         assert_eq!(Tcl_DictObjSize(interp, dict, &mut dsize), TCL_OK);
@@ -415,7 +421,7 @@ fn newly_added_tcl91_apis_work() {
         )
         .is_null());
         assert_eq!(
-            Tcl_Eval(interp, b"lsum 19 23\0".as_ptr() as *const c_char),
+            eval_script(interp, b"lsum 19 23\0".as_ptr() as *const c_char),
             TCL_OK
         );
         assert_eq!(result_string(interp), "42");

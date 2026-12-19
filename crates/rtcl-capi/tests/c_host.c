@@ -9,8 +9,8 @@ typedef int (*InitFn)(Tcl_Interp *);
 
 static int failures = 0;
 static void expect_str(Tcl_Interp *interp, const char *script, const char *want) {
-    int rc = Tcl_Eval(interp, script);
-    const char *got = Tcl_GetStringResult(interp);
+    int rc = Tcl_EvalEx(interp, script, -1, 0);
+    const char *got = Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL);
     if (rc != TCL_OK || strcmp(got, want) != 0) {
         fprintf(stderr, "FAIL [%s]: rc=%d got=[%s] want=[%s]\n",
                 script, rc, got ? got : "(null)", want);
@@ -56,6 +56,63 @@ int main(int argc, char **argv) {
         offsetof(TclStubs, tclUnusedStubEntry) != 16 + 702 * sizeof(void *)) {
         fprintf(stderr, "TclStubs layout mismatch: size=%zu\n", sizeof(TclStubs));
         return 2;
+    }
+    if (!tclStubsPtr->hooks ||
+        tclStubsPtr->hooks->tclPlatStubs != tclPlatStubsPtr ||
+        tclStubsPtr->hooks->tclIntStubs != tclIntStubsPtr ||
+        !tclPlatStubsPtr || !tclIntStubsPtr ||
+        tclPlatStubsPtr->magic != TCL_STUB_MAGIC ||
+        tclIntStubsPtr->magic != TCL_STUB_MAGIC ||
+        sizeof(TclPlatStubs) != 48 ||
+        sizeof(TclIntStubs) != 16 + 262 * sizeof(void *) ||
+        offsetof(TclPlatStubs, tcl_MacOSXOpenVersionedBundleResources) != 24 ||
+        offsetof(TclIntStubs, tclAllocateFreeObjects) != 16 + 3 * sizeof(void *) ||
+        offsetof(TclIntStubs, tclFormatInt) != 16 + 24 * sizeof(void *) ||
+        offsetof(TclIntStubs, tclUnusedStubEntry) != 16 + 261 * sizeof(void *) ||
+        !tclPlatStubsPtr->tcl_MacOSXOpenVersionedBundleResources ||
+        !tclPlatStubsPtr->tcl_MacOSXNotifierAddRunLoopMode ||
+        !tclPlatStubsPtr->tcl_WinConvertError ||
+        !tclIntStubsPtr->tclFormatInt ||
+        !tclIntStubsPtr->tclGetExtension ||
+        !tclIntStubsPtr->tclNeedSpace ||
+        !tclIntStubsPtr->tclpAlloc ||
+        !tclIntStubsPtr->tclpFree ||
+        !tclIntStubsPtr->tclpRealloc ||
+        !tclIntStubsPtr->tclpGetClicks ||
+        !tclIntStubsPtr->tclpGetSeconds ||
+        !tclIntStubsPtr->tclGetEnv ||
+        !tclIntStubsPtr->tclpGetCwd ||
+        !tclIntStubsPtr->tclHandleCreate ||
+        !tclIntStubsPtr->tclUniCharMatch ||
+        !tclIntStubsPtr->tclGetPlatform ||
+        !tclIntStubsPtr->tclEvalObjEx ||
+        !tclIntStubsPtr->tclMSB) {
+        fprintf(stderr, "TclIntStubs/TclPlatStubs table mismatch\n");
+        return 2;
+    }
+    {
+        char ibuf[32];
+        Tcl_Size ilen = tclIntStubsPtr->tclFormatInt(ibuf, -42);
+        if (ilen != 3 || strcmp(ibuf, "-42") != 0 ||
+            tclIntStubsPtr->tclMSB(8) != 3 ||
+            tclIntStubsPtr->tclInExit() ||
+            tclIntStubsPtr->tclGetPlatform() == NULL ||
+            *tclIntStubsPtr->tclGetPlatform() != TCL_PLATFORM_UNIX) {
+            fprintf(stderr, "TclIntStubs direct call mismatch\n");
+            return 2;
+        }
+        const char *ext = tclIntStubsPtr->tclGetExtension("/a/b.tar.gz");
+        if (!ext || strcmp(ext, ".gz") != 0) {
+            fprintf(stderr, "TclGetExtension direct call mismatch\n");
+            return 2;
+        }
+        Tcl_DString ds;
+        const char *cwd = tclIntStubsPtr->tclpGetCwd(interp, &ds);
+        if (!cwd || cwd[0] != '/') {
+            fprintf(stderr, "TclpGetCwd direct call mismatch\n");
+            return 2;
+        }
+        Tcl_DStringFree(&ds);
     }
     if (tclStubsPtr->magic != TCL_STUB_MAGIC ||
         !tclStubsPtr->tcl_Alloc ||
@@ -159,10 +216,10 @@ int main(int argc, char **argv) {
     expect_str(interp, "csample api", "api-ok");
     expect_str(interp, "cstrsum 20 22", "42");
 
-    int rc = Tcl_Eval(interp, "csample nope");
-    if (rc != TCL_ERROR || !strstr(Tcl_GetStringResult(interp), "unknown csample")) {
+    int rc = Tcl_EvalEx(interp, "csample nope", -1, 0);
+    if (rc != TCL_ERROR || !strstr(Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL), "unknown csample")) {
         fprintf(stderr, "FAIL error propagation: rc=%d msg=[%s]\n",
-                rc, Tcl_GetStringResult(interp));
+                rc, Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
         failures++;
     }
 

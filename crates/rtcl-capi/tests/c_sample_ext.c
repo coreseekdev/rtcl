@@ -2,6 +2,11 @@
 #include <string.h>
 #include <stddef.h>
 
+static void set_res(Tcl_Interp *interp, const char *s) {
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(s, -1));
+}
+#include <stddef.h>
+
 static int custom_update_count = 0;
 static int custom_free_count = 0;
 
@@ -43,15 +48,13 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
         Tcl_Obj *const objv[]) {
     (void)cd;
     if (objc < 2) {
-        Tcl_SetResult(interp, "wrong # args: should be \"csample sub ?arg ...?\"",
-                TCL_STATIC);
+        set_res(interp, "wrong # args: should be \"csample sub ?arg ...?\"");
         return TCL_ERROR;
     }
-    const char *sub = Tcl_GetString(objv[1]);
+    const char *sub = Tcl_GetStringFromObj(objv[1], NULL);
     if (strcmp(sub, "sum") == 0) {
         if (objc != 4) {
-            Tcl_SetResult(interp, "wrong # args: should be \"csample sum a b\"",
-                    TCL_STATIC);
+            set_res(interp, "wrong # args: should be \"csample sum a b\"");
             return TCL_ERROR;
         }
         int a = 0, b = 0;
@@ -59,7 +62,7 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             Tcl_GetIntFromObj(interp, objv[3], &b) != TCL_OK) {
             return TCL_ERROR;
         }
-        Tcl_SetObjResult(interp, Tcl_NewIntObj(a + b));
+        Tcl_SetObjResult(interp, Tcl_NewWideIntObj(a + b));
         return TCL_OK;
     }
     if (strcmp(sub, "list") == 0) {
@@ -73,7 +76,7 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
         return TCL_OK;
     }
     if (strcmp(sub, "getvar") == 0 && objc == 3) {
-        Tcl_Obj *v = Tcl_GetVar2Ex(interp, Tcl_GetString(objv[2]), NULL, 0);
+        Tcl_Obj *v = Tcl_GetVar2Ex(interp, Tcl_GetStringFromObj(objv[2], NULL), NULL, 0);
         if (!v) {
             return TCL_ERROR;
         }
@@ -81,87 +84,87 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
         return TCL_OK;
     }
     if (strcmp(sub, "setvar") == 0 && objc == 4) {
-        Tcl_SetVar2(interp, Tcl_GetString(objv[2]), NULL,
-                Tcl_GetString(objv[3]), 0);
+        Tcl_SetVar2(interp, Tcl_GetStringFromObj(objv[2], NULL), NULL,
+                Tcl_GetStringFromObj(objv[3], NULL), 0);
         return TCL_OK;
     }
     if (strcmp(sub, "api") == 0) {
         int major = 0, minor = 0, patch = 0, rel = 0;
         Tcl_GetVersion(&major, &minor, &patch, &rel);
         if (major != 9 || minor != 1 || patch != 0) {
-            Tcl_SetResult(interp, "Tcl_GetVersion mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_GetVersion mismatch");
             return TCL_ERROR;
         }
         if (Tcl_CommandComplete("set x 1") != 1 ||
             Tcl_CommandComplete("set x {") != 0) {
-            Tcl_SetResult(interp, "Tcl_CommandComplete mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_CommandComplete mismatch");
             return TCL_ERROR;
         }
         long lv = 0;
         if (Tcl_ExprLong(interp, "6 * 7", &lv) != TCL_OK || lv != 42) {
-            Tcl_SetResult(interp, "Tcl_ExprLong mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_ExprLong mismatch");
             return TCL_ERROR;
         }
         int bv = 1;
         if (Tcl_ExprBoolean(interp, "1 && 0", &bv) != TCL_OK || bv != 0) {
-            Tcl_SetResult(interp, "Tcl_ExprBoolean mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_ExprBoolean mismatch");
             return TCL_ERROR;
         }
         Tcl_Obj *uni = Tcl_NewStringObj("\xce\xb1\xce\xb2\xce\xb3", -1);
         if (Tcl_GetCharLength(uni) != 3) {
-            Tcl_SetResult(interp, "Tcl_GetCharLength mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_GetCharLength mismatch");
             return TCL_ERROR;
         }
         Tcl_Obj *rng = Tcl_GetRange(uni, 1, 2);
-        if (rng == NULL || strcmp(Tcl_GetString(rng), "\xce\xb2\xce\xb3") != 0) {
-            Tcl_SetResult(interp, "Tcl_GetRange mismatch", TCL_STATIC);
+        if (rng == NULL || strcmp(Tcl_GetStringFromObj(rng, NULL), "\xce\xb2\xce\xb3") != 0) {
+            set_res(interp, "Tcl_GetRange mismatch");
             return TCL_ERROR;
         }
         Tcl_Obj *dict = Tcl_NewStringObj("a 1 b 2", -1);
         Tcl_Size dsize = 0;
         if (Tcl_DictObjSize(interp, dict, &dsize) != TCL_OK || dsize != 2) {
-            Tcl_SetResult(interp, "Tcl_DictObjSize mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_DictObjSize mismatch");
             return TCL_ERROR;
         }
         Tcl_Obj *endm = Tcl_NewStringObj("end-2", -1);
         Tcl_Size idx = 0;
         if (Tcl_GetIntForIndex(interp, endm, 9, &idx) != TCL_OK || idx != 7) {
-            Tcl_SetResult(interp, "Tcl_GetIntForIndex mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_GetIntForIndex mismatch");
             return TCL_ERROR;
         }
         Tcl_Obj *irObj = Tcl_NewObj();
         Tcl_IncrRefCount(irObj);
         if (Tcl_HasStringRep(irObj) != 0) {
-            Tcl_SetResult(interp, "Tcl_HasStringRep expected 0", TCL_STATIC);
+            set_res(interp, "Tcl_HasStringRep expected 0");
             return TCL_ERROR;
         }
         Tcl_StoreInternalRep(irObj, &custom_type, NULL);
         if (Tcl_FetchInternalRep(irObj, &custom_type) == NULL) {
-            Tcl_SetResult(interp, "Tcl_FetchInternalRep failed", TCL_STATIC);
+            set_res(interp, "Tcl_FetchInternalRep failed");
             return TCL_ERROR;
         }
-        (void)Tcl_GetString(irObj);
+        (void)Tcl_GetStringFromObj(irObj, NULL);
         if (Tcl_HasStringRep(irObj) != 1) {
-            Tcl_SetResult(interp, "Tcl_HasStringRep expected 1", TCL_STATIC);
+            set_res(interp, "Tcl_HasStringRep expected 1");
             return TCL_ERROR;
         }
         Tcl_DecrRefCount(irObj);
         {
             int bi = 1;
             Tcl_Obj *no = Tcl_NewStringObj("no", -1);
-            if (Tcl_GetBooleanFromObj(interp, no, &bi) != TCL_OK || bi != 0) {
-                Tcl_SetResult(interp, "Tcl_GetBooleanFromObj(int) mismatch", TCL_STATIC);
+            if (Tcl_GetBoolFromObj(interp, no, 4, (char *)&bi) != TCL_OK || bi != 0) {
+                set_res(interp, "Tcl_GetBoolFromObj(int) mismatch");
                 return TCL_ERROR;
             }
             bool bb = false;
             Tcl_Obj *yes = Tcl_NewStringObj("yes", -1);
-            if (Tcl_GetBooleanFromObj(interp, yes, &bb) != TCL_OK || !bb) {
-                Tcl_SetResult(interp, "Tcl_GetBooleanFromObj(bool) mismatch", TCL_STATIC);
+            if (Tcl_GetBoolFromObj(interp, yes, 0, (char *)&bb) != TCL_OK || !bb) {
+                set_res(interp, "Tcl_GetBoolFromObj(bool) mismatch");
                 return TCL_ERROR;
             }
             char bc = 0;
             if (Tcl_GetBool(interp, "off", 0, &bc) != TCL_OK || bc != 0) {
-                Tcl_SetResult(interp, "Tcl_GetBool mismatch", TCL_STATIC);
+                set_res(interp, "Tcl_GetBool mismatch");
                 return TCL_ERROR;
             }
         }
@@ -173,13 +176,13 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             Tcl_DStringAppendElement(&ds, "c d");
             if (strcmp(Tcl_DStringValue(&ds), "ab {c d}") != 0 ||
                 Tcl_DStringLength(&ds) != 8) {
-                Tcl_SetResult(interp, "Tcl_DString mismatch", TCL_STATIC);
+                set_res(interp, "Tcl_DString mismatch");
                 return TCL_ERROR;
             }
             Tcl_DStringFree(&ds);
             if (!Tcl_StringMatch("hello world", "h*o w?rld") ||
                 Tcl_StringMatch("hello", "x*")) {
-                Tcl_SetResult(interp, "Tcl_StringMatch mismatch", TCL_STATIC);
+                set_res(interp, "Tcl_StringMatch mismatch");
                 return TCL_ERROR;
             }
             static const char *const opts[] = {"alpha", "beta", "gamma", NULL};
@@ -187,7 +190,7 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             Tcl_Obj *look = Tcl_NewStringObj("bet", -1);
             if (Tcl_GetIndexFromObj(interp, look, opts, "option", 0, &oi) != TCL_OK
                     || oi != 1) {
-                Tcl_SetResult(interp, "Tcl_GetIndexFromObj mismatch", TCL_STATIC);
+                set_res(interp, "Tcl_GetIndexFromObj mismatch");
                 return TCL_ERROR;
             }
             char *merged = Tcl_Merge(3, (const char *const *)opts);
@@ -195,19 +198,59 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             const char **argv = NULL;
             if (Tcl_SplitList(interp, merged, &argc, &argv) != TCL_OK ||
                     argc != 3 || strcmp(argv[1], "beta") != 0) {
-                Tcl_SetResult(interp, "Tcl_SplitList mismatch", TCL_STATIC);
+                set_res(interp, "Tcl_SplitList mismatch");
                 return TCL_ERROR;
             }
             Tcl_Free(merged);
             Tcl_Free(argv);
         }
+        {
+            char ibuf[32];
+            if (TclFormatInt(ibuf, -1234567890LL) != 11 ||
+                    strcmp(ibuf, "-1234567890") != 0) {
+                set_res(interp, "TclFormatInt mismatch");
+                return TCL_ERROR;
+            }
+            const char *ext = TclGetExtension("/tmp/foo.tar.gz");
+            if (ext == NULL || strcmp(ext, ".gz") != 0 ||
+                    TclGetExtension("/tmp/foo") != NULL) {
+                set_res(interp, "TclGetExtension mismatch");
+                return TCL_ERROR;
+            }
+            if (TclInExit() || TclMSB(1) != 0 || TclMSB(8) != 3 ||
+                    TclMSB(1ULL << 63) != 63) {
+                set_res(interp, "TclMSB/TclInExit mismatch");
+                return TCL_ERROR;
+            }
+            TclPlatformType *pt = TclGetPlatform();
+#if defined(_WIN32)
+            if (pt == NULL || *pt != TCL_PLATFORM_WINDOWS) {
+#else
+            if (pt == NULL || *pt != TCL_PLATFORM_UNIX) {
+#endif
+                set_res(interp, "TclGetPlatform mismatch");
+                return TCL_ERROR;
+            }
+            if (TclpUtfNcmp2("abc", "abc", 3) != 0 ||
+                    TclpUtfNcmp2("a", "b", 1) >= 0) {
+                set_res(interp, "TclpUtfNcmp2 mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_UniChar us[3] = {'a', 'b', 'c'};
+            Tcl_UniChar up[3] = {'a', '*', 'c'};
+            if (!TclUniCharMatch(us, 3, up, 3, 0) ||
+                    TclUniCharMatch(us, 3, up, 3, 0) == false) {
+                set_res(interp, "TclUniCharMatch mismatch");
+                return TCL_ERROR;
+            }
+        }
         if (Tcl_PkgProvideEx(interp, "sample", "1.0", NULL) != TCL_OK) {
-            Tcl_SetResult(interp, "Tcl_PkgProvideEx failed", TCL_STATIC);
+            set_res(interp, "Tcl_PkgProvideEx failed");
             return TCL_ERROR;
         }
         const char *rv = Tcl_PkgRequireEx(interp, "sample", "1.0", 1, NULL);
         if (rv == NULL || strcmp(rv, "1.0") != 0) {
-            Tcl_SetResult(interp, "Tcl_PkgRequireEx mismatch", TCL_STATIC);
+            set_res(interp, "Tcl_PkgRequireEx mismatch");
             return TCL_ERROR;
         }
         Tcl_SetObjResult(interp, Tcl_NewStringObj("api-ok", -1));
@@ -216,7 +259,7 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
     if (strcmp(sub, "typed") == 0) {
         return sample_typed_cmd(cd, interp, objc, objv);
     }
-    Tcl_SetResult(interp, "unknown csample subcommand", TCL_STATIC);
+    set_res(interp, "unknown csample subcommand");
     return TCL_ERROR;
 }
 
@@ -224,8 +267,7 @@ static int legacy_sum_cmd(void *clientData, Tcl_Interp *interp, int argc,
         const char *argv[]) {
     (void)clientData;
     if (argc != 3) {
-        Tcl_SetResult(interp, "wrong # args: should be \"cstrsum a b\"",
-                TCL_STATIC);
+        set_res(interp, "wrong # args: should be \"cstrsum a b\"");
         return TCL_ERROR;
     }
     int a = 0, b = 0;
@@ -235,12 +277,23 @@ static int legacy_sum_cmd(void *clientData, Tcl_Interp *interp, int argc,
     if (Tcl_GetInt(interp, argv[2], &b) != TCL_OK) {
         return TCL_ERROR;
     }
-    Tcl_SetObjResult(interp, Tcl_NewIntObj(a + b));
+    Tcl_SetObjResult(interp, Tcl_NewWideIntObj(a + b));
     return TCL_OK;
 }
 
 int Sample_Init(Tcl_Interp *interp) {
     if (!Tcl_InitStubs(interp, "9.1", 0)) {
+        return TCL_ERROR;
+    }
+    if (!tclStubsPtr || !tclStubsPtr->hooks ||
+        !tclStubsPtr->hooks->tclPlatStubs ||
+        !tclStubsPtr->hooks->tclIntStubs ||
+        tclStubsPtr->hooks->tclPlatStubs != tclPlatStubsPtr ||
+        tclStubsPtr->hooks->tclIntStubs != tclIntStubsPtr ||
+        !tclPlatStubsPtr || !tclIntStubsPtr ||
+        tclPlatStubsPtr->magic != TCL_STUB_MAGIC ||
+        tclIntStubsPtr->magic != TCL_STUB_MAGIC) {
+        set_res(interp, "stub hooks mismatch");
         return TCL_ERROR;
     }
     Tcl_RegisterObjType(&custom_type);

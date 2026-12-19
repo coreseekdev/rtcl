@@ -49,13 +49,10 @@ pub fn fill_implemented(s: &mut TclStubs) {
     s.slots[38] = crate::Tcl_GetIntFromObj as *const () as *const c_void;
     s.slots[39] = crate::Tcl_GetLongFromObj as *const () as *const c_void;
     s.slots[40] = crate::Tcl_GetObjType as *const () as *const c_void;
-    s.slots[41] = crate::legacy_get_string_from_obj as *const () as *const c_void;
     s.slots[42] = crate::Tcl_InvalidateStringRep as *const () as *const c_void;
     s.slots[43] = crate::Tcl_ListObjAppendList as *const () as *const c_void;
     s.slots[44] = crate::Tcl_ListObjAppendElement as *const () as *const c_void;
-    s.slots[45] = crate::legacy_list_obj_get_elements as *const () as *const c_void;
     s.slots[46] = crate::Tcl_ListObjIndex as *const () as *const c_void;
-    s.slots[47] = crate::legacy_list_obj_length as *const () as *const c_void;
     s.slots[48] = crate::Tcl_ListObjReplace as *const () as *const c_void;
     s.slots[51] = crate::Tcl_NewDoubleObj as *const () as *const c_void;
     s.slots[53] = crate::Tcl_NewListObj as *const () as *const c_void;

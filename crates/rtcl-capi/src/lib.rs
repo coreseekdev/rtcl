@@ -21,6 +21,7 @@ pub type TclSize = isize;
 pub type TclWideInt = i64;
 
 mod stubs_generated;
+mod substubs;
 
 pub type TclFreeInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj)>;
 pub type TclDupInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj, *mut TclObj)>;
@@ -178,9 +179,6 @@ pub const TCL_ERROR: c_int = 1;
 
 const ALLOC_HEADER: usize = 16;
 const ALLOC_ALIGN: usize = 16;
-const TCL_STATIC: usize = 0;
-const TCL_VOLATILE: usize = 1;
-const TCL_DYNAMIC: usize = 3;
 
 thread_local! {
     static INTERP_BY_INNER: RefCell<HashMap<usize, *mut TclInterp>> =
@@ -444,10 +442,6 @@ pub unsafe extern "C" fn Tcl_NewStringObj(bytes: *const c_char, length: TclSize)
     new_obj_from_bytes(slice)
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_NewIntObj(value: c_int) -> *mut TclObj {
-    new_obj_from_str(&value.to_string())
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_NewWideIntObj(value: TclWideInt) -> *mut TclObj {
@@ -459,10 +453,6 @@ pub unsafe extern "C" fn Tcl_NewDoubleObj(value: f64) -> *mut TclObj {
     new_obj_from_str(&Value::from_float(value).as_str().to_string())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_NewBooleanObj(value: c_int) -> *mut TclObj {
-    new_obj_from_str(if value != 0 { "1" } else { "0" })
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_DuplicateObj(src: *mut TclObj) -> *mut TclObj {
@@ -519,10 +509,6 @@ pub unsafe extern "C" fn Tcl_InvalidateStringRep(obj: *mut TclObj) {
     bx.owned_bytes = false;
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_GetString(obj: *mut TclObj) -> *mut c_char {
-    Tcl_GetStringFromObj(obj, ptr::null_mut())
-}
 
 // ---------------------------------------------------------------------------
 // Interp / result / eval
@@ -624,14 +610,6 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     drop(bx);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_Eval(interp: *mut TclInterp, script: *const c_char) -> c_int {
-    if interp.is_null() || script.is_null() {
-        return TCL_ERROR;
-    }
-    let s = CStr::from_ptr(script).to_string_lossy().into_owned();
-    Tcl_EvalEx(interp, script, s.len() as TclSize, 0)
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_EvalEx(
@@ -667,15 +645,6 @@ pub unsafe extern "C" fn Tcl_EvalEx(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_EvalObj(interp: *mut TclInterp, obj: *mut TclObj) -> c_int {
-    if obj.is_null() {
-        return TCL_ERROR;
-    }
-    let text = obj_string(obj);
-    let c = CString::new(text).unwrap_or_default();
-    Tcl_Eval(interp, c.as_ptr())
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_EvalObjEx(
@@ -683,7 +652,12 @@ pub unsafe extern "C" fn Tcl_EvalObjEx(
     obj: *mut TclObj,
     _flags: c_int,
 ) -> c_int {
-    Tcl_EvalObj(interp, obj)
+    if interp.is_null() || obj.is_null() {
+        return TCL_ERROR;
+    }
+    let text = obj_string(obj);
+    let c = CString::new(text).unwrap_or_default();
+    Tcl_EvalEx(interp, c.as_ptr(), c.as_bytes().len() as TclSize, 0)
 }
 
 #[no_mangle]
@@ -709,41 +683,7 @@ pub unsafe extern "C" fn Tcl_GetObjResult(interp: *mut TclInterp) -> *mut TclObj
     t.result
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_SetResult(
-    interp: *mut TclInterp,
-    result: *mut c_char,
-    free_proc: TclFreeProc,
-) {
-    if interp.is_null() {
-        return;
-    }
-    let text = if result.is_null() {
-        String::new()
-    } else {
-        CStr::from_ptr(result).to_string_lossy().into_owned()
-    };
-    (*interp).set_result_str(&text);
-    if !result.is_null() {
-        let fp = free_proc.map_or(0usize, |f| f as usize);
-        if fp == TCL_DYNAMIC {
-            Tcl_Free(result as *mut c_void);
-        } else if fp != TCL_STATIC && fp != TCL_VOLATILE {
-            if let Some(f) = free_proc {
-                f(result as *mut c_void);
-            }
-        }
-    }
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_GetStringResult(interp: *mut TclInterp) -> *const c_char {
-    let obj = Tcl_GetObjResult(interp);
-    if obj.is_null() {
-        return b"\0".as_ptr() as *const c_char;
-    }
-    Tcl_GetStringFromObj(obj, ptr::null_mut()) as *const c_char
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_ResetResult(interp: *mut TclInterp) {
@@ -848,24 +788,6 @@ pub unsafe extern "C" fn Tcl_GetDoubleFromObj(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_GetBooleanFromObj(
-    interp: *mut TclInterp,
-    obj: *mut TclObj,
-    out: *mut c_int,
-) -> c_int {
-    if out.is_null() {
-        return set_error(interp, "Tcl_GetBooleanFromObj: null output pointer");
-    }
-    let s = obj_string(obj);
-    match parse_bool(&s) {
-        Some(v) => {
-            *out = c_int::from(v);
-            TCL_OK
-        }
-        None => set_error(interp, &format!("expected boolean value but got \"{s}\"")),
-    }
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_GetInt(
@@ -899,21 +821,6 @@ pub unsafe extern "C" fn Tcl_GetDouble(
     ret
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_GetBoolean(
-    interp: *mut TclInterp,
-    src: *const c_char,
-    out: *mut c_int,
-) -> c_int {
-    if src.is_null() {
-        return set_error(interp, "Tcl_GetBoolean: null string");
-    }
-    let obj = new_obj_from_bytes(CStr::from_ptr(src).to_bytes());
-    Tcl_IncrRefCount(obj);
-    let ret = Tcl_GetBooleanFromObj(interp, obj, out);
-    Tcl_DecrRefCount(obj);
-    ret
-}
 
 // ---------------------------------------------------------------------------
 // List object helpers
@@ -1292,24 +1199,7 @@ pub unsafe extern "C" fn Tcl_SetVar2(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_GetVar(
-    interp: *mut TclInterp,
-    var_name_c: *const c_char,
-    flags: c_int,
-) -> *const c_char {
-    Tcl_GetVar2(interp, var_name_c, ptr::null(), flags)
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn Tcl_SetVar(
-    interp: *mut TclInterp,
-    var_name_c: *const c_char,
-    new_value: *const c_char,
-    flags: c_int,
-) -> *const c_char {
-    Tcl_SetVar2(interp, var_name_c, ptr::null(), new_value, flags)
-}
 
 // ---------------------------------------------------------------------------
 // ObjType registry and stub init
@@ -2722,11 +2612,30 @@ mod stubs_impl {
     use crate::stubs_generated::{empty_stubs, fill_implemented, TclStubs, TCL_STUB_MAGIC};
 
     static STUBS: OnceLock<usize> = OnceLock::new();
+    static HOOKS: OnceLock<usize> = OnceLock::new();
+    static PLAT: OnceLock<usize> = OnceLock::new();
+    static INT: OnceLock<usize> = OnceLock::new();
 
     pub fn table() -> *const TclStubs {
         let p = *STUBS.get_or_init(|| {
+            let mut plat = crate::substubs::empty_plat_stubs();
+            crate::substubs::fill_plat_stubs(&mut plat);
+            let plat_ptr = *PLAT.get_or_init(|| Box::into_raw(Box::new(plat)) as usize)
+                as *const crate::substubs::TclPlatStubs;
+            let mut ints = crate::substubs::empty_int_stubs();
+            crate::substubs::fill_int_stubs(&mut ints);
+            let int_ptr = *INT.get_or_init(|| Box::into_raw(Box::new(ints)) as usize)
+                as *const crate::substubs::TclIntStubs;
+            let hooks = Box::new(crate::stubs_generated::TclStubHooks {
+                tcl_plat_stubs: plat_ptr as *const c_void,
+                tcl_int_stubs: int_ptr as *const c_void,
+                tcl_int_plat_stubs: ptr::null(),
+            });
+            let hooks_ptr = *HOOKS.get_or_init(|| Box::into_raw(hooks) as usize)
+                as *const crate::stubs_generated::TclStubHooks;
             let mut s = empty_stubs();
             fill_implemented(&mut s);
+            s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });
         p as *const TclStubs
@@ -2736,7 +2645,13 @@ mod stubs_impl {
         if magic != TCL_STUB_MAGIC {
             return false;
         }
-        tclStubsPtr = table();
+        let table = table();
+        tclStubsPtr = table;
+        let hooks = (*table).hooks;
+        if !hooks.is_null() {
+            tclPlatStubsPtr = (*hooks).tcl_plat_stubs as *const crate::substubs::TclPlatStubs;
+            tclIntStubsPtr = (*hooks).tcl_int_stubs as *const crate::substubs::TclIntStubs;
+        }
         true
     }
 
@@ -2744,6 +2659,10 @@ mod stubs_impl {
 
 #[no_mangle]
 pub static mut tclStubsPtr: *const stubs_generated::TclStubs = ptr::null();
+#[no_mangle]
+pub static mut tclPlatStubsPtr: *const substubs::TclPlatStubs = ptr::null();
+#[no_mangle]
+pub static mut tclIntStubsPtr: *const substubs::TclIntStubs = ptr::null();
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_InitStubs(
@@ -3069,47 +2988,8 @@ pub unsafe extern "C" fn Tcl_EvalObjv(
     Tcl_EvalEx(interp, c.as_ptr(), bytes.len() as TclSize, flags)
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn legacy_get_string_from_obj(
-    obj: *mut TclObj,
-    length_ptr: *mut c_void,
-) -> *mut c_char {
-    let mut len: TclSize = 0;
-    let p = Tcl_GetStringFromObj(obj, &mut len);
-    if !length_ptr.is_null() {
-        *(length_ptr as *mut c_int) = len as c_int;
-    }
-    p
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn legacy_list_obj_get_elements(
-    interp: *mut TclInterp,
-    list_ptr: *mut TclObj,
-    objc_ptr: *mut c_void,
-    objv_ptr: *mut *mut *mut TclObj,
-) -> c_int {
-    let mut n: TclSize = 0;
-    let rc = Tcl_ListObjGetElements(interp, list_ptr, &mut n, objv_ptr);
-    if rc == TCL_OK && !objc_ptr.is_null() {
-        *(objc_ptr as *mut c_int) = n as c_int;
-    }
-    rc
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn legacy_list_obj_length(
-    interp: *mut TclInterp,
-    list_ptr: *mut TclObj,
-    length_ptr: *mut c_void,
-) -> c_int {
-    let mut n: TclSize = 0;
-    let rc = Tcl_ListObjLength(interp, list_ptr, &mut n);
-    if rc == TCL_OK && !length_ptr.is_null() {
-        *(length_ptr as *mut c_int) = n as c_int;
-    }
-    rc
-}
 
 #[cfg(test)]
 mod tests {
@@ -3152,7 +3032,28 @@ mod tests {
             assert!(!table.is_null());
             let stubs = &*table;
             assert_eq!(stubs.magic, stubs_generated::TCL_STUB_MAGIC);
-            assert_eq!(stubs.hooks, ptr::null());
+            assert!(!stubs.hooks.is_null());
+            let hooks = &*stubs.hooks;
+            assert!(!hooks.tcl_plat_stubs.is_null());
+            assert!(!hooks.tcl_int_stubs.is_null());
+            assert!(hooks.tcl_int_plat_stubs.is_null());
+            assert_eq!(tclPlatStubsPtr as *const _, hooks.tcl_plat_stubs as *const _);
+            assert_eq!(tclIntStubsPtr as *const _, hooks.tcl_int_stubs as *const _);
+            assert!(!tclPlatStubsPtr.is_null());
+            assert!(!tclIntStubsPtr.is_null());
+            assert_eq!((*tclPlatStubsPtr).magic, stubs_generated::TCL_STUB_MAGIC);
+            assert_eq!((*tclIntStubsPtr).magic, stubs_generated::TCL_STUB_MAGIC);
+            assert_eq!(std::mem::size_of::<substubs::TclPlatStubs>(), 48);
+            assert_eq!(std::mem::size_of::<substubs::TclIntStubs>(),
+                16 + 262 * std::mem::size_of::<usize>());
+            assert_eq!((*tclPlatStubsPtr).slots.iter().filter(|p| !p.is_null()).count(), 3);
+            assert!((*tclIntStubsPtr).slots.iter().filter(|p| !p.is_null()).count() >= 25);
+            for slot in [1usize, 2, 3] {
+                assert!(!(*tclPlatStubsPtr).slots[slot].is_null(), "plat slot {slot} empty");
+            }
+            for slot in [3usize, 16, 24, 31, 46, 60, 62, 69, 74, 138, 141, 166, 169, 173, 224, 232, 258] {
+                assert!(!(*tclIntStubsPtr).slots[slot].is_null(), "int slot {slot} empty");
+            }
             let non_null = stubs.slots.iter().filter(|p| !p.is_null()).count();
             assert!(non_null >= 60, "populated slots={non_null}");
             for slot in [3usize, 4, 5, 55, 56, 96, 235, 291, 306, 317, 651, 661, 662] {

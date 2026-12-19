@@ -63,6 +63,8 @@ fn variables_and_lists() {
         Tcl_IncrRefCount(list);
         let a = Tcl_NewStringObj(b"alpha\0".as_ptr() as *const c_char, -1);
         let b = Tcl_NewStringObj(b"beta gamma\0".as_ptr() as *const c_char, -1);
+        Tcl_IncrRefCount(a);
+        Tcl_IncrRefCount(b);
         assert_eq!(Tcl_ListObjAppendElement(interp, list, a), TCL_OK);
         assert_eq!(Tcl_ListObjAppendElement(interp, list, b), TCL_OK);
         Tcl_DecrRefCount(a);

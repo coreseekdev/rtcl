@@ -258,8 +258,8 @@ pub unsafe extern "C" fn tclObjCommandComplete(obj: *mut TclObj) -> c_int {
     if obj.is_null() {
         return 1;
     }
-    let s = obj_string(obj);
-    let c = CString::new(s).unwrap_or_default();
+    let raw = obj_bytes(obj).to_vec();
+    let c = CString::new(raw).unwrap_or_default();
     Tcl_CommandComplete(c.as_ptr())
 }
 
@@ -310,15 +310,31 @@ pub unsafe extern "C" fn tclGetEnv(
     if name.is_null() || value_ptr.is_null() {
         return ptr::null();
     }
-    let key = CStr::from_ptr(name).to_string_lossy().into_owned();
-    match std::env::var(&key) {
-        Ok(val) => {
+    let value: Option<Vec<u8>> = {
+        #[cfg(unix)]
+        {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::{OsStrExt, OsStringExt};
+            let key = OsString::from_vec(CStr::from_ptr(name).to_bytes().to_vec());
+            std::env::var_os(&key).map(|v| v.as_bytes().to_vec())
+        }
+        #[cfg(not(unix))]
+        {
+            let key = CStr::from_ptr(name).to_string_lossy().into_owned();
+            std::env::var(&key).ok().map(|v| v.into_bytes())
+        }
+    };
+    match value {
+        Some(val) => {
             Tcl_DStringInit(value_ptr);
-            let c = CString::new(val).unwrap_or_default();
-            Tcl_DStringAppend(value_ptr, c.as_ptr(), c.as_bytes().len() as TclSize);
+            Tcl_DStringAppend(
+                value_ptr,
+                val.as_ptr() as *const c_char,
+                val.len() as TclSize,
+            );
             (*value_ptr).string as *const c_char
         }
-        Err(_) => ptr::null(),
+        None => ptr::null(),
     }
 }
 
@@ -332,10 +348,19 @@ pub unsafe extern "C" fn tclpGetCwd(
     }
     match std::env::current_dir() {
         Ok(path) => {
-            let text = path.to_string_lossy().into_owned();
+            let raw = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    path.as_os_str().as_bytes().to_vec()
+                }
+                #[cfg(not(unix))]
+                {
+                    path.to_string_lossy().into_owned().into_bytes()
+                }
+            };
             Tcl_DStringInit(cwd_ptr);
-            let c = CString::new(text).unwrap_or_default();
-            Tcl_DStringAppend(cwd_ptr, c.as_ptr(), c.as_bytes().len() as TclSize);
+            Tcl_DStringAppend(cwd_ptr, raw.as_ptr() as *const c_char, raw.len() as TclSize);
             (*cwd_ptr).string as *const c_char
         }
         Err(e) => {

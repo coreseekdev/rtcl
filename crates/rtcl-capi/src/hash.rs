@@ -1,6 +1,6 @@
 //! Tcl 9.1 public hash table API (Tcl_HashTable / Tcl_HashEntry).
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
@@ -245,7 +245,7 @@ unsafe fn find_or_create(
     let hash = compute_hash(table, key);
     let mask = (*table).mask as usize;
     let num_buckets = (*table).num_buckets.max(1) as usize;
-    let idx = hash & mask.min(num_buckets.saturating_sub(1));
+    let idx = (hash & mask).min(num_buckets.saturating_sub(1));
     let buckets = (*table).buckets;
     if buckets.is_null() {
         return ptr::null_mut();
@@ -276,7 +276,50 @@ unsafe fn find_or_create(
     if !new_ptr.is_null() && (new_ptr as isize) != -1 {
         *new_ptr = 1;
     }
+    if (*table).num_entries >= (*table).rebuild_size {
+        rebuild_table(table);
+    }
     entry
+}
+
+unsafe fn rebuild_table(table: *mut TclHashTable) {
+    let old_size = (*table).num_buckets.max(0) as usize;
+    if old_size == 0 {
+        return;
+    }
+    if old_size > (u32::MAX as usize) / (4 * std::mem::size_of::<*mut TclHashEntry>()) {
+        (*table).rebuild_size = c_int::MAX as TclSize;
+        return;
+    }
+    let old_buckets = (*table).buckets;
+    let new_size = old_size * 4;
+    let new_buckets =
+        alloc_bytes(new_size * std::mem::size_of::<*mut TclHashEntry>()) as *mut *mut TclHashEntry;
+    if new_buckets.is_null() {
+        return;
+    }
+    ptr::write_bytes(new_buckets, 0, new_size);
+    (*table).buckets = new_buckets;
+    (*table).num_buckets = new_size as TclSize;
+    (*table).rebuild_size = (*table).rebuild_size.saturating_mul(4);
+    if (*table).down_shift > 1 {
+        (*table).down_shift -= 2;
+    }
+    (*table).mask = ((*table).mask << 2) + 3;
+    let mask = (*table).mask as usize;
+    for i in 0..old_size {
+        let mut h = *old_buckets.add(i);
+        while !h.is_null() {
+            let next = (*h).next_ptr;
+            let idx = (*h).hash & mask;
+            (*h).next_ptr = *new_buckets.add(idx);
+            *new_buckets.add(idx) = h;
+            h = next;
+        }
+    }
+    if !old_buckets.is_null() && old_buckets != (*table).static_buckets.as_mut_ptr() {
+        free_bytes(old_buckets as *mut c_void);
+    }
 }
 
 unsafe extern "C" fn hash_create_proc(
@@ -314,7 +357,7 @@ pub unsafe extern "C" fn Tcl_InitCustomHashTable(
     t.buckets = t.static_buckets.as_mut_ptr();
     t.num_buckets = 4;
     t.num_entries = 0;
-    t.rebuild_size = 8;
+    t.rebuild_size = 12;
     t.down_shift = 28;
     t.mask = 3;
     t.key_type = key_type;
@@ -448,14 +491,50 @@ pub unsafe extern "C" fn Tcl_NextHashEntry(search: *mut TclHashSearch) -> *mut T
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_HashStats(table: *mut TclHashTable) -> *mut c_char {
+    const NUM_COUNTERS: usize = 10;
+    let mut count = [0usize; NUM_COUNTERS];
+    let mut overflow = 0usize;
+    let mut average = 0.0f64;
     let (entries, buckets) = if table.is_null() {
         (0, 0)
     } else {
-        ((*table).num_entries.max(0), (*table).num_buckets.max(0))
+        let entries = (*table).num_entries.max(0);
+        let buckets = (*table).num_buckets.max(0);
+        let bucket_ptr = (*table).buckets;
+        if !bucket_ptr.is_null() {
+            for i in 0..buckets as usize {
+                let mut j = 0usize;
+                let mut h = *bucket_ptr.add(i);
+                while !h.is_null() {
+                    j += 1;
+                    h = (*h).next_ptr;
+                }
+                if j < NUM_COUNTERS {
+                    count[j] += 1;
+                } else {
+                    overflow += 1;
+                }
+                let tmp = j as f64;
+                if entries != 0 {
+                    average += (tmp + 1.0) * (tmp / entries as f64) / 2.0;
+                }
+            }
+        }
+        (entries, buckets)
     };
-    let text = format!("{entries} entries in table, {buckets} buckets");
-    let c = CString::new(text).unwrap_or_default();
-    let bytes = c.as_bytes();
+    let mut text = format!(
+        "{entries} entries in table, {buckets} buckets\n"
+    );
+    for (i, c) in count.iter().enumerate() {
+        text.push_str(&format!(
+            "number of buckets with {i} entries: {c}\n"
+        ));
+    }
+    text.push_str(&format!(
+        "number of buckets with {NUM_COUNTERS} or more entries: {overflow}\n"
+    ));
+    text.push_str(&format!("average search distance for entry: {average:.1}"));
+    let bytes = text.as_bytes();
     let out = alloc_bytes(bytes.len() + 1) as *mut c_char;
     if !out.is_null() {
         ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
@@ -553,6 +632,73 @@ pub fn fill_hash(s: &mut TclStubs) {
 mod tests {
     use super::*;
     use crate::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CUSTOM_HASH_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CUSTOM_CMP_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CUSTOM_ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CUSTOM_FREE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CustomKey {
+        id: i32,
+    }
+
+    unsafe extern "C" fn custom_hash(_table: *mut TclHashTable, key: *mut c_void) -> usize {
+        CUSTOM_HASH_CALLS.fetch_add(1, Ordering::SeqCst);
+        let k = &*(key as *const CustomKey);
+        (k.id as usize).wrapping_mul(2654435761)
+    }
+
+    unsafe extern "C" fn custom_compare(
+        key: *mut c_void,
+        entry: *mut TclHashEntry,
+    ) -> c_int {
+        CUSTOM_CMP_CALLS.fetch_add(1, Ordering::SeqCst);
+        if key.is_null() || entry.is_null() {
+            return 0;
+        }
+        let stored = *(entry_key_bytes(entry) as *const CustomKey);
+        let incoming = *(key as *const CustomKey);
+        c_int::from(stored.id == incoming.id)
+    }
+
+    unsafe extern "C" fn custom_alloc(
+        table: *mut TclHashTable,
+        key: *mut c_void,
+    ) -> *mut TclHashEntry {
+        CUSTOM_ALLOC_CALLS.fetch_add(1, Ordering::SeqCst);
+        let raw = alloc_bytes(ENTRY_MIN_SIZE + std::mem::size_of::<CustomKey>()) as *mut u8;
+        if raw.is_null() {
+            return ptr::null_mut();
+        }
+        let e = raw as *mut TclHashEntry;
+        (*e).next_ptr = ptr::null_mut();
+        (*e).table_ptr = table;
+        (*e).hash = 0;
+        (*e).client_data = ptr::null_mut();
+        ptr::copy_nonoverlapping(
+            key as *const u8,
+            entry_key_bytes(e),
+            std::mem::size_of::<CustomKey>(),
+        );
+        e
+    }
+
+    unsafe extern "C" fn custom_free(entry: *mut TclHashEntry) {
+        CUSTOM_FREE_CALLS.fetch_add(1, Ordering::SeqCst);
+        free_bytes(entry as *mut c_void);
+    }
+
+    static CUSTOM_KEY_TYPE: TclHashKeyType = TclHashKeyType {
+        version: 1,
+        flags: 0,
+        hash_key_proc: Some(custom_hash),
+        compare_keys_proc: Some(custom_compare),
+        alloc_entry_proc: Some(custom_alloc),
+        free_entry_proc: Some(custom_free),
+    };
 
     #[test]
     fn hash_table_api_works() {
@@ -681,6 +827,492 @@ mod tests {
             assert_eq!(is_new, 0);
             Tcl_DeleteHashTable(&mut objt);
 
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn hash_delete_during_iteration_and_reinsert() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            assert!(!Tcl_InitStubs(
+                interp,
+                b"9.1\0".as_ptr() as *const c_char,
+                0,
+                crate::stubs_generated::TCL_STUB_MAGIC,
+            )
+            .is_null());
+
+            let mut table: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut table, TCL_STRING_KEYS);
+            let mut keys: Vec<CString> = Vec::new();
+            let mut entries: Vec<*mut TclHashEntry> = Vec::new();
+            let mut is_new = -1;
+            for i in 0..24 {
+                let key = CString::new(format!("key-{i}")).unwrap();
+                let e = Tcl_CreateHashEntry(
+                    &mut table,
+                    key.as_ptr() as *const c_void,
+                    &mut is_new,
+                );
+                assert!(!e.is_null());
+                assert_eq!(is_new, 1);
+                (*e).client_data = i as usize as *mut c_void;
+                keys.push(key);
+                entries.push(e);
+            }
+            assert_eq!(table.num_entries, 24);
+            let find = table.create_proc.unwrap();
+            for (i, key) in keys.iter().enumerate() {
+                let found = find(
+                    &mut table,
+                    key.as_ptr() as *const c_char,
+                    (-1isize) as *mut c_int,
+                );
+                assert_eq!(found, entries[i]);
+                assert_eq!((*found).client_data, i as usize as *mut c_void);
+                let existing = Tcl_CreateHashEntry(
+                    &mut table,
+                    key.as_ptr() as *const c_void,
+                    &mut is_new,
+                );
+                assert_eq!(existing, entries[i]);
+                assert_eq!(is_new, 0);
+            }
+
+            // Deleting the entry just returned by First/Next is permitted.
+            let mut search: TclHashSearch = std::mem::zeroed();
+            let mut seen = 0usize;
+            let mut e = Tcl_FirstHashEntry(&mut table, &mut search);
+            while !e.is_null() {
+                let client = (*e).client_data as usize;
+                let found = find(
+                    &mut table,
+                    keys[client].as_ptr() as *const c_char,
+                    (-1isize) as *mut c_int,
+                );
+                assert_eq!(found, e);
+                seen += 1;
+                Tcl_DeleteHashEntry(e);
+                assert_eq!(table.num_entries, (24 - seen) as isize);
+                e = Tcl_NextHashEntry(&mut search);
+            }
+            assert_eq!(seen, 24);
+            assert_eq!(table.num_entries, 0);
+
+            // Re-inserting a deleted key reports it as new.
+            let again = Tcl_CreateHashEntry(
+                &mut table,
+                keys[5].as_ptr() as *const c_void,
+                &mut is_new,
+            );
+            assert!(!again.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!(table.num_entries, 1);
+            assert_eq!(
+                find(
+                    &mut table,
+                    keys[5].as_ptr() as *const c_char,
+                    (-1isize) as *mut c_int
+                ),
+                again
+            );
+
+            Tcl_DeleteHashTable(&mut table);
+            assert_eq!(table.num_entries, 0);
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn hash_custom_key_type_and_custom_ptr_keys() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            assert!(!Tcl_InitStubs(
+                interp,
+                b"9.1\0".as_ptr() as *const c_char,
+                0,
+                crate::stubs_generated::TCL_STUB_MAGIC,
+            )
+            .is_null());
+
+            CUSTOM_HASH_CALLS.store(0, Ordering::SeqCst);
+            CUSTOM_CMP_CALLS.store(0, Ordering::SeqCst);
+            CUSTOM_ALLOC_CALLS.store(0, Ordering::SeqCst);
+            CUSTOM_FREE_CALLS.store(0, Ordering::SeqCst);
+
+            let mut table: TclHashTable = std::mem::zeroed();
+            Tcl_InitCustomHashTable(&mut table, TCL_CUSTOM_TYPE_KEYS, &CUSTOM_KEY_TYPE);
+            let k1 = CustomKey { id: 7 };
+            let k2 = CustomKey { id: 7 };
+            let k3 = CustomKey { id: 8 };
+            let mut is_new = -1;
+            let e1 = Tcl_CreateHashEntry(
+                &mut table,
+                &k1 as *const CustomKey as *const c_void,
+                &mut is_new,
+            );
+            assert!(!e1.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!(CUSTOM_ALLOC_CALLS.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                (*(entry_key_bytes(e1) as *const CustomKey)).id,
+                7
+            );
+            (*e1).client_data = 55usize as *mut c_void;
+
+            let e1b = Tcl_CreateHashEntry(
+                &mut table,
+                &k2 as *const CustomKey as *const c_void,
+                &mut is_new,
+            );
+            assert_eq!(e1b, e1);
+            assert_eq!(is_new, 0);
+            assert_eq!((*e1b).client_data, 55usize as *mut c_void);
+            assert_eq!(CUSTOM_ALLOC_CALLS.load(Ordering::SeqCst), 1);
+
+            let e2 = Tcl_CreateHashEntry(
+                &mut table,
+                &k3 as *const CustomKey as *const c_void,
+                &mut is_new,
+            );
+            assert!(!e2.is_null());
+            assert_ne!(e2, e1);
+            assert_eq!(is_new, 1);
+            assert_eq!(CUSTOM_ALLOC_CALLS.load(Ordering::SeqCst), 2);
+
+            // createProc with sentinel -1 is a pure lookup.
+            let find = table.create_proc.unwrap();
+            assert_eq!(
+                find(
+                    &mut table,
+                    &k2 as *const CustomKey as *const c_char,
+                    (-1isize) as *mut c_int,
+                ),
+                e1
+            );
+            let missing = CustomKey { id: 9 };
+            assert!(find(
+                &mut table,
+                &missing as *const CustomKey as *const c_char,
+                (-1isize) as *mut c_int,
+            )
+            .is_null());
+            assert_eq!(CUSTOM_ALLOC_CALLS.load(Ordering::SeqCst), 2);
+            assert!(CUSTOM_HASH_CALLS.load(Ordering::SeqCst) > 0);
+            assert!(CUSTOM_CMP_CALLS.load(Ordering::SeqCst) > 0);
+
+            Tcl_DeleteHashEntry(e2);
+            assert_eq!(CUSTOM_FREE_CALLS.load(Ordering::SeqCst), 1);
+            assert_eq!(table.num_entries, 1);
+            assert!(find(
+                &mut table,
+                &k3 as *const CustomKey as *const c_char,
+                (-1isize) as *mut c_int,
+            )
+            .is_null());
+            Tcl_DeleteHashTable(&mut table);
+            assert_eq!(CUSTOM_FREE_CALLS.load(Ordering::SeqCst), 2);
+            assert_eq!(table.num_entries, 0);
+
+            // TCL_CUSTOM_PTR_KEYS without callbacks still uses pointer identity.
+            let mut ptrs: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut ptrs, TCL_CUSTOM_PTR_KEYS);
+            let p1 = 0x1111usize as *mut c_void;
+            let p2 = 0x2222usize as *mut c_void;
+            let pe1 = Tcl_CreateHashEntry(&mut ptrs, p1, &mut is_new);
+            assert!(!pe1.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!(
+                *(entry_key_bytes(pe1) as *const *mut c_void),
+                p1
+            );
+            assert_eq!(
+                Tcl_CreateHashEntry(&mut ptrs, p1, &mut is_new),
+                pe1
+            );
+            assert_eq!(is_new, 0);
+            let pe2 = Tcl_CreateHashEntry(&mut ptrs, p2, &mut is_new);
+            assert_ne!(pe2, pe1);
+            assert_eq!(is_new, 1);
+            Tcl_DeleteHashTable(&mut ptrs);
+
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn hash_obj_table_key_refcount_lifecycle() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            assert!(!Tcl_InitStubs(
+                interp,
+                b"9.1\0".as_ptr() as *const c_char,
+                0,
+                crate::stubs_generated::TCL_STUB_MAGIC,
+            )
+            .is_null());
+
+            let o1 = Tcl_NewStringObj(b"shared\0".as_ptr() as *const c_char, -1);
+            let o2 = Tcl_NewStringObj(b"shared\0".as_ptr() as *const c_char, -1);
+            let o3 = Tcl_NewStringObj(b"shared\0".as_ptr() as *const c_char, -1);
+            Tcl_IncrRefCount(o1);
+            Tcl_IncrRefCount(o2);
+            Tcl_IncrRefCount(o3);
+            assert_eq!((*o1).ref_count, 1);
+
+            let mut table: TclHashTable = std::mem::zeroed();
+            Tcl_InitObjHashTable(&mut table);
+            let mut is_new = -1;
+            let e = Tcl_CreateHashEntry(&mut table, o1 as *const c_void, &mut is_new);
+            assert!(!e.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!((*o1).ref_count, 2);
+            assert_eq!(*(entry_key_bytes(e) as *const *mut TclObj), o1);
+            (*e).client_data = 21usize as *mut c_void;
+
+            // Equal-valued object finds the existing entry and is not retained.
+            let e2 = Tcl_CreateHashEntry(&mut table, o2 as *const c_void, &mut is_new);
+            assert_eq!(e2, e);
+            assert_eq!(is_new, 0);
+            assert_eq!((*o2).ref_count, 1);
+            assert_eq!((*e).client_data, 21usize as *mut c_void);
+
+            let find = table.create_proc.unwrap();
+            assert_eq!(
+                find(
+                    &mut table,
+                    o3 as *const TclObj as *const c_char,
+                    (-1isize) as *mut c_int,
+                ),
+                e
+            );
+            assert_eq!((*o3).ref_count, 1);
+
+            // Destroying the table releases the one stored key reference.
+            Tcl_DeleteHashTable(&mut table);
+            assert_eq!((*o1).ref_count, 1);
+            assert_eq!((*o2).ref_count, 1);
+            assert_eq!((*o3).ref_count, 1);
+
+            // Deleting an entry individually also releases the stored key.
+            Tcl_InitObjHashTable(&mut table);
+            let e4 = Tcl_CreateHashEntry(&mut table, o1 as *const c_void, &mut is_new);
+            assert_eq!(is_new, 1);
+            assert_eq!((*o1).ref_count, 2);
+            Tcl_DeleteHashEntry(e4);
+            assert_eq!((*o1).ref_count, 1);
+            assert_eq!(table.num_entries, 0);
+            Tcl_DeleteHashTable(&mut table);
+            assert_eq!((*o1).ref_count, 1);
+
+            Tcl_DecrRefCount(o1);
+            Tcl_DecrRefCount(o2);
+            Tcl_DecrRefCount(o3);
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn hash_multikey_edges_and_stats() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            assert!(!Tcl_InitStubs(
+                interp,
+                b"9.1\0".as_ptr() as *const c_char,
+                0,
+                crate::stubs_generated::TCL_STUB_MAGIC,
+            )
+            .is_null());
+
+            // Three-int keys: stored key bytes and lookup by value.
+            let mut ints: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut ints, 3);
+            let mut is_new = -1;
+            let k1 = [1 as c_int, -2, 3];
+            let k2 = [1 as c_int, -2, 3];
+            let k3 = [1 as c_int, -2, 4];
+            let e = Tcl_CreateHashEntry(&mut ints, k1.as_ptr() as *const c_void, &mut is_new);
+            assert!(!e.is_null());
+            assert_eq!(is_new, 1);
+            let stored = std::slice::from_raw_parts(entry_key_bytes(e) as *const c_int, 3);
+            assert_eq!(stored, &k1[..]);
+            assert_eq!(
+                Tcl_CreateHashEntry(&mut ints, k2.as_ptr() as *const c_void, &mut is_new),
+                e
+            );
+            assert_eq!(is_new, 0);
+            assert!(
+                Tcl_CreateHashEntry(&mut ints, k3.as_ptr() as *const c_void, &mut is_new) != e
+            );
+            assert_eq!(is_new, 1);
+            assert_eq!(ints.num_entries, 2);
+
+            let stats = Tcl_HashStats(&mut ints);
+            assert!(!stats.is_null());
+            let text = CStr::from_ptr(stats).to_str().unwrap().to_string();
+            assert!(text.contains("2 entries"), "{text}");
+            Tcl_Free(stats as *mut c_void);
+
+            Tcl_DeleteHashTable(&mut ints);
+            let empty_stats = Tcl_HashStats(&mut ints);
+            assert!(!empty_stats.is_null());
+            let empty_text = CStr::from_ptr(empty_stats).to_str().unwrap().to_string();
+            assert!(empty_text.contains("0 entries"), "{empty_text}");
+            Tcl_Free(empty_stats as *mut c_void);
+
+            // One-word keys include a NULL (zero) key.
+            let mut words: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut words, TCL_ONE_WORD_KEYS);
+            let zero = Tcl_CreateHashEntry(&mut words, ptr::null(), &mut is_new);
+            assert!(!zero.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!(
+                Tcl_CreateHashEntry(&mut words, ptr::null(), &mut is_new),
+                zero
+            );
+            assert_eq!(is_new, 0);
+            let other = Tcl_CreateHashEntry(
+                &mut words,
+                0x1000usize as *const c_void,
+                &mut is_new,
+            );
+            assert!(!other.is_null());
+            assert_ne!(other, zero);
+            Tcl_DeleteHashEntry(zero);
+            let new_zero = Tcl_CreateHashEntry(&mut words, ptr::null(), &mut is_new);
+            assert!(!new_zero.is_null());
+            assert_eq!(is_new, 1);
+            let find = words.create_proc.unwrap();
+            assert_eq!(
+                find(
+                    &mut words,
+                    ptr::null::<c_char>(),
+                    (-1isize) as *mut c_int,
+                ),
+                new_zero
+            );
+            assert_eq!(
+                Tcl_CreateHashEntry(&mut words, 0x1000usize as *const c_void, &mut is_new),
+                other
+            );
+            assert_eq!(is_new, 0);
+            Tcl_DeleteHashTable(&mut words);
+
+            // Debug create wrapper behaves identically; NULL cleanup is safe.
+            let mut db: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut db, TCL_STRING_KEYS);
+            let de = Tcl_DbCreateHashEntry(
+                &mut db,
+                b"gamma\0".as_ptr() as *const c_void,
+                &mut is_new,
+                b"file.c\0".as_ptr() as *const c_char,
+                42,
+            );
+            assert!(!de.is_null());
+            assert_eq!(is_new, 1);
+            assert_eq!(
+                Tcl_DbCreateHashEntry(
+                    &mut db,
+                    b"gamma\0".as_ptr() as *const c_void,
+                    &mut is_new,
+                    b"file.c\0".as_ptr() as *const c_char,
+                    42,
+                ),
+                de
+            );
+            assert_eq!(is_new, 0);
+            Tcl_DeleteHashTable(&mut db);
+
+            Tcl_DeleteHashEntry(ptr::null_mut());
+            Tcl_DeleteHashTable(ptr::null_mut());
+            assert!(Tcl_CreateHashEntry(ptr::null_mut(), ptr::null(), &mut is_new).is_null());
+
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn hash_growth_and_stats_histogram() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            assert!(!Tcl_InitStubs(
+                interp,
+                b"9.1\0".as_ptr() as *const c_char,
+                0,
+                crate::stubs_generated::TCL_STUB_MAGIC,
+            )
+            .is_null());
+            let mut table: TclHashTable = std::mem::zeroed();
+            Tcl_InitHashTable(&mut table, TCL_STRING_KEYS);
+            let mut keys: Vec<CString> = Vec::new();
+            let mut entries = Vec::new();
+            for i in 0..60 {
+                let key = CString::new(format!("grow-{i}")).unwrap();
+                let mut is_new = -1;
+                let e = Tcl_CreateHashEntry(
+                    &mut table,
+                    key.as_ptr() as *const c_void,
+                    &mut is_new,
+                );
+                assert!(!e.is_null());
+                assert_eq!(is_new, 1);
+                (*e).client_data = i as usize as *mut c_void;
+                keys.push(key);
+                entries.push(e);
+            }
+            assert_eq!(table.num_entries, 60);
+            assert_eq!(table.num_buckets, 64);
+            assert_eq!(table.mask, 63);
+            assert_eq!(table.rebuild_size, 192);
+            let find = table.create_proc.unwrap();
+            for (i, key) in keys.iter().enumerate() {
+                assert_eq!(
+                    find(
+                        &mut table,
+                        key.as_ptr() as *const c_char,
+                        (-1isize) as *mut c_int
+                    ),
+                    entries[i]
+                );
+                let mut is_new = 1;
+                assert_eq!(
+                    Tcl_CreateHashEntry(
+                        &mut table,
+                        key.as_ptr() as *const c_void,
+                        &mut is_new
+                    ),
+                    entries[i]
+                );
+                assert_eq!(is_new, 0);
+            }
+            let mut search: TclHashSearch = std::mem::zeroed();
+            let mut count = 0usize;
+            let mut e = Tcl_FirstHashEntry(&mut table, &mut search);
+            while !e.is_null() {
+                count += 1;
+                Tcl_DeleteHashEntry(e);
+                e = Tcl_NextHashEntry(&mut search);
+            }
+            assert_eq!(count, 60);
+            assert_eq!(table.num_entries, 0);
+
+            for i in 0..60 {
+                let mut is_new = 0;
+                let _ = Tcl_CreateHashEntry(
+                    &mut table,
+                    keys[i].as_ptr() as *const c_void,
+                    &mut is_new,
+                );
+            }
+            let stats = Tcl_HashStats(&mut table);
+            let text = CStr::from_ptr(stats).to_str().unwrap().to_string();
+            Tcl_Free(stats as *mut c_void);
+            assert!(text.starts_with("60 entries in table, 64 buckets\n"), "{text}");
+            assert!(text.contains("number of buckets with 0 entries:"), "{text}");
+            assert!(text.contains("number of buckets with 10 or more entries:"), "{text}");
+            assert!(text.contains("average search distance for entry:"), "{text}");
+            Tcl_DeleteHashTable(&mut table);
             Tcl_DeleteInterp(interp);
         }
     }

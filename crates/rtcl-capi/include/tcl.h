@@ -22,6 +22,7 @@ typedef struct Tcl_Interp Tcl_Interp;
 typedef struct Tcl_Obj Tcl_Obj;
 typedef struct Tcl_ObjType Tcl_ObjType;
 typedef void *Tcl_Command;
+typedef struct Tcl_Namespace_ Tcl_Namespace;
 
 #define TCL_OK 0
 #define TCL_ERROR 1
@@ -59,6 +60,20 @@ typedef int (Tcl_ObjCmdProc) (void *clientData, Tcl_Interp *interp,
 typedef int (Tcl_CmdProc) (void *clientData, Tcl_Interp *interp,
         int argc, const char *argv[]);
 typedef void (Tcl_CmdDeleteProc) (void *clientData);
+typedef int (Tcl_ObjCmdProc2) (void *clientData, Tcl_Interp *interp,
+        Tcl_Size objc, struct Tcl_Obj *const objv[]);
+typedef struct {
+    int isNativeObjectProc;
+    Tcl_ObjCmdProc *objProc;
+    void *objClientData;
+    Tcl_CmdProc *proc;
+    void *clientData;
+    Tcl_CmdDeleteProc *deleteProc;
+    void *deleteData;
+    Tcl_Namespace *namespacePtr;
+    Tcl_ObjCmdProc2 *objProc2;
+    void *objClientData2;
+} Tcl_CmdInfo;
 
 typedef Tcl_Size (Tcl_ObjTypeLengthProc) (Tcl_Obj *listPtr);
 typedef int (Tcl_ObjTypeIndexProc) (Tcl_Interp *interp, Tcl_Obj *listPtr,
@@ -192,6 +207,13 @@ typedef struct Tcl_HashSearch {
 #define Tcl_AttemptCreateHashEntry(tablePtr, key, newPtr) \
     (*((tablePtr)->createProc))(tablePtr, (const char *)(key), newPtr)
 
+typedef struct Tcl_Dict_ *Tcl_Dict;
+typedef struct {
+    void *next;
+    size_t epoch;
+    Tcl_Dict dictionaryPtr;
+} Tcl_DictSearch;
+
 typedef int Tcl_UniChar;
 
 #define TCL_DSTRING_STATIC_SIZE 200
@@ -226,6 +248,17 @@ int Tcl_EvalObjEx(Tcl_Interp *interp, Tcl_Obj *objPtr, int flags);
 void Tcl_SetObjResult(Tcl_Interp *interp, Tcl_Obj *resultObjPtr);
 Tcl_Obj *Tcl_GetObjResult(Tcl_Interp *interp);
 void Tcl_ResetResult(Tcl_Interp *interp);
+void Tcl_SetErrorCode(Tcl_Interp *interp, ...);
+void Tcl_SetObjErrorCode(Tcl_Interp *interp, Tcl_Obj *errorObjPtr);
+void Tcl_AppendObjToErrorInfo(Tcl_Interp *interp, Tcl_Obj *objPtr);
+int Tcl_SetReturnOptions(Tcl_Interp *interp, Tcl_Obj *options);
+Tcl_Obj *Tcl_GetReturnOptions(Tcl_Interp *interp, int result);
+int Tcl_GetErrorLine(Tcl_Interp *interp);
+void Tcl_SetErrorLine(Tcl_Interp *interp, int lineNum);
+#define Tcl_AddErrorInfo(interp, message) \
+    Tcl_AppendObjToErrorInfo((interp), Tcl_NewStringObj((message), -1))
+#define Tcl_AddObjErrorInfo(interp, message, length) \
+    Tcl_AppendObjToErrorInfo((interp), Tcl_NewStringObj((message), (length)))
 
 /* Tcl_Obj */
 void TclFreeObj(Tcl_Obj *objPtr);
@@ -358,12 +391,36 @@ int Tcl_UnsetVar2(Tcl_Interp *interp, const char *part1,
 Tcl_Command Tcl_CreateCommand(Tcl_Interp *interp, const char *cmdName,
         Tcl_CmdProc *proc, void *clientData,
         Tcl_CmdDeleteProc *deleteProc);
+int Tcl_DeleteCommandFromToken(Tcl_Interp *interp, Tcl_Command command);
+int Tcl_GetCommandInfo(Tcl_Interp *interp, const char *cmdName,
+        Tcl_CmdInfo *infoPtr);
+int Tcl_SetCommandInfo(Tcl_Interp *interp, const char *cmdName,
+        const Tcl_CmdInfo *infoPtr);
+const char *Tcl_GetCommandName(Tcl_Interp *interp, Tcl_Command command);
+int Tcl_GetCommandInfoFromToken(Tcl_Command token, Tcl_CmdInfo *infoPtr);
+int Tcl_SetCommandInfoFromToken(Tcl_Command token,
+        const Tcl_CmdInfo *infoPtr);
+Tcl_Command Tcl_FindCommand(Tcl_Interp *interp, const char *name,
+        Tcl_Namespace *contextNsPtr, int flags);
+Tcl_Command Tcl_GetCommandFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr);
+void Tcl_GetCommandFullName(Tcl_Interp *interp, Tcl_Command command,
+        Tcl_Obj *objPtr);
 int Tcl_DictObjPut(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr, Tcl_Obj *valuePtr);
 int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr, Tcl_Obj **valuePtrPtr);
 int Tcl_DictObjRemove(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr);
+int Tcl_DictObjFirst(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_DictSearch *searchPtr, Tcl_Obj **keyPtrPtr,
+        Tcl_Obj **valuePtrPtr, int *donePtr);
+void Tcl_DictObjNext(Tcl_DictSearch *searchPtr, Tcl_Obj **keyPtrPtr,
+        Tcl_Obj **valuePtrPtr, int *donePtr);
+void Tcl_DictObjDone(Tcl_DictSearch *searchPtr);
+int Tcl_DictObjPutKeyList(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Size keyc, Tcl_Obj *const *keyv, Tcl_Obj *valuePtr);
+int Tcl_DictObjRemoveKeyList(Tcl_Interp *interp, Tcl_Obj *dictPtr,
+        Tcl_Size keyc, Tcl_Obj *const *keyv);
 
 /* dynamic strings, string matching, lists, index lookup, UTF APIs */
 void Tcl_DStringInit(Tcl_DString *dsPtr);

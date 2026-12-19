@@ -16,14 +16,6 @@ pub struct TclTime {
     pub usec: c_long,
 }
 
-unsafe fn cstr_string(p: *const c_char) -> String {
-    if p.is_null() {
-        String::new()
-    } else {
-        CStr::from_ptr(p).to_string_lossy().into_owned()
-    }
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_Sleep(ms: c_int) {
     if ms > 0 {
@@ -89,9 +81,17 @@ pub unsafe extern "C" fn Tcl_GetHostName() -> *const c_char {
 pub unsafe extern "C" fn Tcl_GetNameOfExecutable() -> *const c_char {
     static EXE: OnceLock<Option<CString>> = OnceLock::new();
     EXE.get_or_init(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| CString::new(p.to_string_lossy().as_ref()).ok())
+        std::env::current_exe().ok().and_then(|p| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                CString::new(p.as_os_str().as_bytes()).ok()
+            }
+            #[cfg(not(unix))]
+            {
+                CString::new(p.to_string_lossy().as_ref()).ok()
+            }
+        })
     })
     .as_ref()
     .map_or(ptr::null(), |c| c.as_ptr())
@@ -102,10 +102,25 @@ pub unsafe extern "C" fn Tcl_PutEnv(assignment: *const c_char) -> c_int {
     if assignment.is_null() {
         return 0;
     }
-    let s = CStr::from_ptr(assignment).to_string_lossy().into_owned();
-    if let Some((name, value)) = s.split_once('=') {
+    let bytes = CStr::from_ptr(assignment).to_bytes();
+    if let Some(pos) = bytes.iter().position(|&b| b == b'=') {
+        let (name, value) = (&bytes[..pos], &bytes[pos + 1..]);
         if !name.is_empty() {
-            std::env::set_var(name, value);
+            #[cfg(unix)]
+            {
+                use std::ffi::OsString;
+                use std::os::unix::ffi::OsStringExt;
+                std::env::set_var(
+                    OsString::from_vec(name.to_vec()),
+                    OsString::from_vec(value.to_vec()),
+                );
+            }
+            #[cfg(not(unix))]
+            {
+                let n = String::from_utf8_lossy(name);
+                let v = String::from_utf8_lossy(value);
+                std::env::set_var(n.as_ref(), v.as_ref());
+            }
             return 0;
         }
     }
@@ -133,8 +148,17 @@ pub unsafe extern "C" fn Tcl_Chdir(dir_name: *const c_char) -> c_int {
     if dir_name.is_null() {
         return -1;
     }
-    let s = CStr::from_ptr(dir_name).to_string_lossy().into_owned();
-    match std::env::set_current_dir(&s) {
+    #[cfg(unix)]
+    let path = {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        std::path::PathBuf::from(OsString::from_vec(
+            CStr::from_ptr(dir_name).to_bytes().to_vec(),
+        ))
+    };
+    #[cfg(not(unix))]
+    let path = std::path::PathBuf::from(CStr::from_ptr(dir_name).to_string_lossy().into_owned());
+    match std::env::set_current_dir(path) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -169,24 +193,40 @@ pub unsafe extern "C" fn Tcl_Concat(
     argc: TclSize,
     argv: *const *const c_char,
 ) -> *mut c_char {
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<Vec<u8>> = Vec::new();
     if argc > 0 && !argv.is_null() {
         for i in 0..argc as usize {
-            let s = cstr_string(*argv.add(i));
-            let trimmed = s.trim_matches(|c: char| c.is_ascii_whitespace());
-            if !trimmed.is_empty() {
-                parts.push(trimmed.to_string());
+            let p = *argv.add(i);
+            if p.is_null() {
+                continue;
+            }
+            let raw = CStr::from_ptr(p).to_bytes();
+            let mut start = 0usize;
+            let mut end = raw.len();
+            while start < end && (raw[start] as char).is_ascii_whitespace() {
+                start += 1;
+            }
+            while end > start && (raw[end - 1] as char).is_ascii_whitespace() {
+                end -= 1;
+            }
+            if start < end {
+                parts.push(raw[start..end].to_vec());
             }
         }
     }
-    let joined = parts.join(" ");
-    let bytes = joined.as_bytes();
-    let out = alloc_bytes(bytes.len() + 1) as *mut c_char;
-    if !out.is_null() {
-        if !bytes.is_empty() {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+    let mut joined = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            joined.push(b' ');
         }
-        *out.add(bytes.len()) = 0;
+        joined.extend_from_slice(part);
+    }
+    let out = alloc_bytes(joined.len() + 1) as *mut c_char;
+    if !out.is_null() {
+        if !joined.is_empty() {
+            ptr::copy_nonoverlapping(joined.as_ptr(), out as *mut u8, joined.len());
+        }
+        *out.add(joined.len()) = 0;
     }
     out
 }
@@ -199,16 +239,16 @@ pub unsafe extern "C" fn Tcl_AppendElement(interp: *mut TclInterp, element: *con
     if element.is_null() {
         return;
     }
-    let elem = cstr_string(element);
+    let elem = bytes_to_value_string(CStr::from_ptr(element).to_bytes());
     let cur = if t.result.is_null() {
         String::new()
     } else {
-        obj_string(t.result)
+        bytes_to_value_string(obj_bytes(t.result))
     };
     let mut vals = Value::from_str(&cur).as_list().unwrap_or_default();
     vals.push(Value::from_str(&elem));
     let list = Value::from_list(&vals);
-    t.set_result_str(list.as_str());
+    t.set_result_bytes(&value_string_to_bytes(list.as_str()));
 }
 
 #[no_mangle]

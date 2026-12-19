@@ -193,16 +193,117 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   Tcl_InitObjHashTable（字符串值比较 + Obj 引用计数）；首个桶表使用
   staticBuckets，不扩容仅链式查找；find/create 共用 createProc（newPtr==-1
   只查不建）。
-- 验证：cargo test -p rtcl-capi 8 单元 + 6 集成通过；C smoke 校验
+- 验证：cargo test -p rtcl-capi 12 单元 + 6 集成通过；C smoke 校验
   sizeof/offsetof（40/32、104/0/8/40/64/76/80/88/96、24）、10 槽非空，
   并在 C 扩展里走宏/函数完整 create/find/iterate/stats/delete 以及 one-word
-  表路径；仍输出 C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
+  表路径；进一步覆盖：
+  - 删除当前迭代项后继续 First/Next 遍历，删除后重新插入 isNew=1；
+  - 多 int 键（stored key 字节值与按值查找/删除）、NULL one-word 键、
+    Tcl_DbCreateHashEntry（new/existing）、Tcl_AttemptCreateHashEntry
+    （existing/new）；
+  - 自定义 Tcl_HashKeyType 的 hash/compare/alloc/free 回调计数、inline key
+    存储、Tcl_FindHashEntry 纯查找不触发 alloc、删除释放回调；
+  - TCL_CUSTOM_PTR_KEYS 指针身份查找；
+  - Tcl_InitObjHashTable 等值 key 命中且不额外保留新对象、插入/删除/销毁
+    对存储 key 的引用计数增减（C 与 Rust 双侧断言）。
+  仍输出 C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
+
+## 字典迭代与嵌套键路径（2026-12-19 续6）
+
+- 修正 Tcl_DictSearch 公开 ABI 布局与 Tcl 9.1 一致（非 opaque）：
+  typedef struct { void *next; size_t epoch; Tcl_Dict dictionaryPtr; }
+  Tcl_DictSearch（24B，字段偏移 0/8/16），新增 opaque typedef Tcl_Dict；
+  移除 tclStubs.h 中旧 typedef void *Tcl_DictSearch；tcl.h 补齐
+  Tcl_DictObjFirst/Next/Done、Tcl_DictObjPutKeyList/RemoveKeyList 声明。
+- 新增 Rust src/dict.rs：
+  - Tcl_DictObjFirst/Next/Done：基于字典列表值快照迭代，返回的 key/value
+    对象由解释器 scratch 持有；done=1 时输出为 NULL 并自动清理搜索态，
+    Tcl_DictObjDone 可提前终止且幂等；空字典 done=1；奇数列表报错。
+    First 入口先清零 Tcl_DictSearch，错误路径也保证后续 Done/Next 安全；
+    活动搜索态用 epoch 魔数标记，避免误释放脏栈数据。
+  - 迭代边界测试覆盖：单键字典、空串/纯空白字典、brace/quote/空 key/value、
+    多个并发搜索独立推进、NULL 输出/search/done 指针、完成后重复 Next/Done、
+    First 失败后脏 search 结构清零，以及 NULL interp 错误路径。
+  - 字典重复键遵循 Tcl 语义：唯一键数、键保持首次出现顺序、值取最后一次出现；
+    Get/Size/First 读取不改写原字符串，Put、Remove（存在键时）与
+    RemoveKeyList（含缺失叶）将字符串规范化为唯一键形式；直接
+    Tcl_DictObjRemove 缺失键不改写原串（与 Tcl 9.1 源码/dict unset 对照一致），
+    嵌套字典路径同样规范化；Get/Size/Remove 对 NULL 参数返回 TCL_ERROR。
+  - Tcl_DictObjPutKeyList/RemoveKeyList：按嵌套键路径创建/替换/删除，
+    缺失中间路径在 Put 自动建空字典、Remove 报错；缺失叶删除为 no-op；
+    空键路径/NULL 参数返回 Tcl 错误而非 panic。
+- 填充公共 TclStubs 槽位 498/499/500/501/502（公共表 179 -> 184）。
+- 验证：cargo test -p rtcl-capi 17 单元 + 6 集成通过；C smoke 校验
+  sizeof(Tcl_DictSearch)=24 与偏移、5 槽非空，并在 C 扩展中覆盖
+  dict 迭代/提前 Done/空字典/奇数错误/嵌套 Put/Replace/Remove/错误边界；
+  仍输出 C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
+
+## 语义对齐批次（2026-12-19 续7）
+
+- 变量 flags 与错误/返回选项：
+  - Tcl_GetVar2Ex/SetVar2Ex/GetVar2/SetVar2/UnsetVar2/ObjGetVar2/ObjSetVar2
+    支持 TCL_APPEND_VALUE、TCL_LIST_ELEMENT、TCL_LEAVE_ERR_MSG；缺变量错误
+    仅在 LEAVE_ERR_MSG 时写入结果，顶部全局变量上下文下 GLOBAL/NAMESPACE flag
+    为无命名空间框架的兼容无操作。
+  - 新增 src/errors.rs，填充 TclStubs 槽位 228 SetErrorCode、234
+    SetObjErrorCode、538 SetReturnOptions、539 GetReturnOptions、574
+    AppendObjToErrorInfo、605 GetErrorLine、606 SetErrorLine（公共表 184->191）。
+  - Tcl_EvalEx/EvalObjEx     返回 TCL_RETURN/BREAK/CONTINUE 及自定义完成码；
+    C 命令回调返回值映射到引擎 ControlFlow；errorCode/errorInfo/errorLine/
+    return options 状态建模（含 Tcl_ResetResult 清理）；回调设置的错误对象
+    与自定义结果对象在字符串匹配时保留原 Tcl_Obj*（已加 identity/internalRep
+    保持断言）。
+- 命令 token 与自省：
+  - 新增 src/commands.rs，唯一 Tcl_Command token（按 interp 维护 token/name 表，
+    CreateObjCommand/CreateCommand 返回 token；替换命令生成新 token 并调用旧
+    deleteProc）；Tcl_DeleteCommand/DeleteCommandFromToken 可删除 C 注册命令、
+    脚本 proc 与内建命令。
+  - 填充槽位 104 DeleteCommandFromToken、159 GetCommandInfo、160
+    GetCommandName、226 SetCommandInfo、484/485 Get/SetCommandInfoFromToken、
+    515 FindCommand、516 GetCommandFromObj、517 GetCommandFullName（公共表
+    191->200）；tcl.h 定义 Tcl_CmdInfo（80B 布局）与 Tcl_ObjCmdProc2。
+- 身份与 internalRep：
+  - TclObjBox 新增 list_elems/dict_entries/dict_epoch/list_export_array 缓存：
+    list/dict 元素与键值保存原始 Tcl_Obj* 并增减引用计数；GetElements/Index/
+    DictObjGet/First/Next 返回原对象指针；DuplicateObj 共享元素/键值并保留
+    类型/internalRep；SetStringObj/Append 等字符串变更使 list/dict 缓存失效；
+    InvalidateStringRep 后按缓存重生成字符串；DictObj 迭代与嵌套路径按 Tcl
+    语义维护缓存并同步字符串。
+  - TclInterp 变量绑定缓存保存原始 Tcl_Obj*：SetVar2Ex 存储传入对象，
+    GetVar2Ex 返回同指针；C 侧对象字符串变更在下一次 GetVar/Eval 前同步到
+    引擎；脚本改写变量后缓存自动刷新。list/dict/variable C API 边界保持
+    Tcl_Obj 身份、类型指针与 internalRep。
+  - Tcl_NewDictObj 采用 NULL string rep + 空 dict 缓存；Tcl_GetObjType 识别
+    boolean/bytearray/dict/double/int/list/string 内置类型。
+- 字节安全：
+  - 新增 bytes_to_value_string/value_string_to_bytes 无损转义编解码（PUA
+    标记 + 非法字节到 PUA 范围映射，冲突字符转义），用于 obj<->Value 边界；
+    字符串 Set/Append/SetObjLength/Duplicate/GetStringFromObj、ByteArray、
+    list/dict 同步与解析、变量同步、EvalEx/EvalObjEx、Merge/SplitList、
+    DStringResult/GetResult 全链路保留任意字节。
+- 字典安全偏差（显式固化，不 panic）：
+  - Tcl_DictObjPut/Remove/PutKeyList/RemoveKeyList 对 shared object 返回
+    TCL_ERROR 且不改写（Tcl 9.1 panic）；First 不再 pin dict 的 Tcl_Obj
+    refcount；搜索期间字典被改写时 Next 以 done=1 终止并安全清理（Tcl 9.1
+    panic）。嵌套/重复键语义保持 Tcl 一致。
+- 哈希表：
+  - 实现 Tcl RebuildTable 等价扩容（初始 rebuildSize=12，>= 时 4 倍扩容、
+    mask/downShift 更新、重哈希现有条目）；Tcl_HashStats 输出完整桶直方图、
+    overflow 与 average search distance。
+- 验证：cargo test -p rtcl-capi 27 单元 + 6 集成通过（含
+  eval_preserves_callback_result_object、list_export_array_recycled_and_
+  cache_invalidation、variable_flags_and_leave_err_msg 的 GLOBAL_ONLY/
+  NAMESPACE_ONLY 顶层等价格断言）；C smoke 覆盖 variable
+  append/list/LEAVE、错误/返回选项、原始字节字符串/script/list/dict 变量、
+  list/dict/variable 指针身份、dict shared/epoch、命令 token/info/delete
+  token 与脚本命令删除、Tcl_CmdInfo 80B 布局及新增槽非空；仍输出
+  C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
 ## 尚未覆盖（后续）
 
 - 预编译扩展自带 libtclstub 的 Interp 内部 stubTable 布局兼容；
-- 自定义 internalRep 跨 Tcl 变量持久化/对象身份保留（当前转 Value 走字符串；
-  自定义 ObjType 可在 C 调用期保持，但存入引擎变量后降为字符串 Value）；
-- Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_HashTable/Tcl_Event 等大部头 API；
+- 引擎脚本对变量的改写通过字符串刷新 C 缓存；跨引擎脚本保持 Tcl_Obj 身份/
+  自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）；
+- Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_Event 等大部头 API；
 - native .so/.dll 真实 loader（dlopen/LoadLibrary）与 RuntimeModule owner
   绑定/延迟 dlclose（当前 smoke 由 C host dlopen 验证 ABI）。

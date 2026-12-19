@@ -29,25 +29,42 @@ fn unique_suffix() -> u64 {
     (pid << 20) ^ n
 }
 
+fn path_from_bytes(bytes: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        std::path::PathBuf::from(OsString::from_vec(bytes.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
 fn create_temp_file(
-    dir: Option<&str>,
-    base: Option<&str>,
-    ext: Option<&str>,
+    dir: Option<&[u8]>,
+    base: Option<&[u8]>,
+    ext: Option<&[u8]>,
 ) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
     use std::fs::OpenOptions;
     let dir = match dir {
-        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+        Some(d) if !d.is_empty() => path_from_bytes(d),
         _ => std::env::temp_dir(),
     };
-    let base = match base {
+    let base: &[u8] = match base {
         Some(b) if !b.is_empty() => b,
-        _ => "tcl",
+        _ => b"tcl",
     };
-    let ext = ext.unwrap_or("");
+    let ext = ext.unwrap_or(b"");
     let mut last_err = None;
     for _ in 0..1024 {
-        let name = format!("{base}_{}{ext}", unique_suffix());
-        let path = dir.join(name);
+        let mut name = Vec::with_capacity(base.len() + ext.len() + 24);
+        name.extend_from_slice(base);
+        name.push(b'_');
+        name.extend_from_slice(unique_suffix().to_string().as_bytes());
+        name.extend_from_slice(ext);
+        let path = dir.join(path_from_bytes(&name));
         match OpenOptions::new()
             .read(true)
             .write(true)
@@ -293,8 +310,8 @@ pub unsafe extern "C" fn tclUnixCopyFile(
     if src.is_null() || dst.is_null() {
         return TCL_ERROR;
     }
-    let s = CStr::from_ptr(src).to_string_lossy().into_owned();
-    let d = CStr::from_ptr(dst).to_string_lossy().into_owned();
+    let s = path_from_bytes(CStr::from_ptr(src).to_bytes());
+    let d = path_from_bytes(CStr::from_ptr(dst).to_bytes());
     match std::fs::copy(&s, &d) {
         Ok(_) => TCL_OK,
         Err(_) => TCL_ERROR,
@@ -357,25 +374,33 @@ pub unsafe extern "C" fn tclUnixOpenTemporaryFile(
     let dir = if dir_obj.is_null() {
         None
     } else {
-        Some(obj_string(dir_obj))
+        Some(obj_bytes(dir_obj).to_vec())
     };
     let base = if basename_obj.is_null() {
         None
     } else {
-        Some(obj_string(basename_obj))
+        Some(obj_bytes(basename_obj).to_vec())
     };
     let ext = if extension_obj.is_null() {
         None
     } else {
-        Some(obj_string(extension_obj))
+        Some(obj_bytes(extension_obj).to_vec())
     };
     match create_temp_file(dir.as_deref(), base.as_deref(), ext.as_deref()) {
         Ok((file, path)) => {
             if resulting_name_obj.is_null() {
                 let _ = std::fs::remove_file(&path);
             } else {
-                let text = path.to_string_lossy().into_owned();
-                crate::set_obj_string(resulting_name_obj, &text);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt;
+                    crate::set_obj_bytes(resulting_name_obj, path.as_os_str().as_bytes());
+                }
+                #[cfg(not(unix))]
+                {
+                    let text = path.to_string_lossy().into_owned();
+                    crate::set_obj_string(resulting_name_obj, &text);
+                }
             }
             #[cfg(unix)]
             {

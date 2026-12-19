@@ -179,6 +179,48 @@ int main(int argc, char **argv) {
         fprintf(stderr, "hash table ABI/stubs mismatch\n");
         return 2;
     }
+    if (sizeof(Tcl_DictSearch) != 24 ||
+        offsetof(Tcl_DictSearch, next) != 0 ||
+        offsetof(Tcl_DictSearch, epoch) != 8 ||
+        offsetof(Tcl_DictSearch, dictionaryPtr) != 16 ||
+        !tclStubsPtr->tcl_DictObjFirst ||
+        !tclStubsPtr->tcl_DictObjNext ||
+        !tclStubsPtr->tcl_DictObjDone ||
+        !tclStubsPtr->tcl_DictObjPutKeyList ||
+        !tclStubsPtr->tcl_DictObjRemoveKeyList) {
+        fprintf(stderr, "dict search ABI/stubs mismatch\n");
+        return 2;
+    }
+    if (sizeof(Tcl_CmdInfo) != 80 ||
+        offsetof(Tcl_CmdInfo, isNativeObjectProc) != 0 ||
+        offsetof(Tcl_CmdInfo, objProc) != 8 ||
+        offsetof(Tcl_CmdInfo, objClientData) != 16 ||
+        offsetof(Tcl_CmdInfo, proc) != 24 ||
+        offsetof(Tcl_CmdInfo, clientData) != 32 ||
+        offsetof(Tcl_CmdInfo, deleteProc) != 40 ||
+        offsetof(Tcl_CmdInfo, deleteData) != 48 ||
+        offsetof(Tcl_CmdInfo, namespacePtr) != 56 ||
+        offsetof(Tcl_CmdInfo, objProc2) != 64 ||
+        offsetof(Tcl_CmdInfo, objClientData2) != 72 ||
+        !tclStubsPtr->tcl_DeleteCommandFromToken ||
+        !tclStubsPtr->tcl_GetCommandInfo ||
+        !tclStubsPtr->tcl_GetCommandName ||
+        !tclStubsPtr->tcl_SetCommandInfo ||
+        !tclStubsPtr->tcl_GetCommandInfoFromToken ||
+        !tclStubsPtr->tcl_SetCommandInfoFromToken ||
+        !tclStubsPtr->tcl_FindCommand ||
+        !tclStubsPtr->tcl_GetCommandFromObj ||
+        !tclStubsPtr->tcl_GetCommandFullName ||
+        !tclStubsPtr->tcl_SetErrorCode ||
+        !tclStubsPtr->tcl_SetObjErrorCode ||
+        !tclStubsPtr->tcl_AppendObjToErrorInfo ||
+        !tclStubsPtr->tcl_SetReturnOptions ||
+        !tclStubsPtr->tcl_GetReturnOptions ||
+        !tclStubsPtr->tcl_GetErrorLine ||
+        !tclStubsPtr->tcl_SetErrorLine) {
+        fprintf(stderr, "command info/error ABI/stubs mismatch\n");
+        return 2;
+    }
     if (sizeof(Tcl_Time) != 16 ||
         !tclStubsPtr->tcl_GetTime ||
         !tclStubsPtr->tcl_GetDayTime ||

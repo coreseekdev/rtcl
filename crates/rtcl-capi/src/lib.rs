@@ -8,7 +8,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::alloc::{alloc as rust_alloc, dealloc as rust_dealloc, Layout};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_long, c_short, c_ulong, c_void};
@@ -19,14 +19,21 @@ use rtcl_core::{Error, Value};
 
 pub type TclSize = isize;
 pub type TclWideInt = i64;
+pub type TclDict = *mut c_void;
 
 mod stubs_generated;
 mod substubs;
 mod int_plat;
 mod extras;
 mod hash;
+mod dict;
+mod errors;
+mod commands;
 pub use extras::*;
 pub use hash::*;
+pub use dict::*;
+pub use errors::*;
+pub use commands::*;
 
 pub type TclFreeInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj)>;
 pub type TclDupInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj, *mut TclObj)>;
@@ -45,6 +52,28 @@ pub type TclCmdProc = Option<
         *const *const c_char,
     ) -> c_int,
 >;
+pub type TclObjCmdProc2 = Option<
+    unsafe extern "C" fn(
+        *mut c_void,
+        *mut TclInterp,
+        TclSize,
+        *const *mut TclObj,
+    ) -> c_int,
+>;
+
+#[repr(C)]
+pub struct TclCmdInfo {
+    pub is_native_object_proc: c_int,
+    pub obj_proc: TclObjCmdProc,
+    pub obj_client_data: *mut c_void,
+    pub proc_fn: TclCmdProc,
+    pub client_data: *mut c_void,
+    pub delete_proc: TclCmdDeleteProc,
+    pub delete_data: *mut c_void,
+    pub namespace_ptr: *mut c_void,
+    pub obj_proc2: TclObjCmdProc2,
+    pub obj_client_data2: *mut c_void,
+}
 
 #[repr(C)]
 pub struct TclObjType {
@@ -154,10 +183,20 @@ pub struct TclObj {
     pub internal_rep: TclObjInternalRep,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TclDictEntryCache {
+    pub key: *mut TclObj,
+    pub value: *mut TclObj,
+}
+
 #[repr(C)]
 pub struct TclObjBox {
     pub obj: TclObj,
     owned_bytes: bool,
+    pub(crate) list_elems: Option<Vec<*mut TclObj>>,
+    pub(crate) list_export_array: *mut *mut TclObj,
+    pub(crate) dict_entries: Option<Vec<TclDictEntryCache>>,
+    pub(crate) dict_epoch: usize,
 }
 
 pub const TCL_DSTRING_STATIC_SIZE: usize = 200;
@@ -171,16 +210,34 @@ pub struct TclDString {
 }
 
 #[repr(C)]
+pub(crate) struct VarBinding {
+    pub(crate) obj: *mut TclObj,
+    pub(crate) last_engine: String,
+}
+
 pub struct TclInterp {
     interp: Interp,
     result: *mut TclObj,
-    scratch_objs: Vec<*mut TclObj>,
-    scratch_arrays: Vec<*mut *mut TclObj>,
     packages: HashMap<String, (CString, *mut c_void)>,
+    pub(crate) var_objs: HashMap<String, VarBinding>,
+    pub(crate) error_info: Option<String>,
+    pub(crate) error_code: Option<String>,
+    pub(crate) error_line: c_int,
+    pub(crate) return_code: c_int,
+    pub(crate) return_level: c_int,
+    pub(crate) return_options_extra: Vec<(String, Value)>,
 }
 
 pub const TCL_OK: c_int = 0;
 pub const TCL_ERROR: c_int = 1;
+pub const TCL_RETURN: c_int = 2;
+pub const TCL_BREAK: c_int = 3;
+pub const TCL_CONTINUE: c_int = 4;
+pub const TCL_GLOBAL_ONLY: c_int = 1;
+pub const TCL_NAMESPACE_ONLY: c_int = 2;
+pub const TCL_APPEND_VALUE: c_int = 4;
+pub const TCL_LIST_ELEMENT: c_int = 8;
+pub const TCL_LEAVE_ERR_MSG: c_int = 0x200;
 
 const ALLOC_HEADER: usize = 16;
 const ALLOC_ALIGN: usize = 16;
@@ -191,14 +248,18 @@ thread_local! {
     static COMMANDS: RefCell<HashMap<usize, HashMap<String, CCommandEntry>>> =
         RefCell::new(HashMap::new());
     static OBJ_TYPES: RefCell<Vec<*const TclObjType>> = const { RefCell::new(Vec::new()) };
+    static BUILTIN_TYPES_DONE: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy)]
 struct CCommandEntry {
     proc: TclObjCmdProc,
     legacy_proc: TclCmdProc,
+    proc2: TclObjCmdProc2,
     client_data: *mut c_void,
+    obj_client_data: *mut c_void,
     delete_proc: TclCmdDeleteProc,
+    delete_data: *mut c_void,
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +353,10 @@ unsafe fn new_obj_from_bytes(data: &[u8]) -> *mut TclObj {
             internal_rep: TclObjInternalRep::zero(),
         },
         owned_bytes: !bytes.is_null(),
+        list_elems: None,
+        list_export_array: ptr::null_mut(),
+        dict_entries: None,
+        dict_epoch: 0,
     });
     Box::into_raw(boxed) as *mut TclObj
 }
@@ -300,9 +365,104 @@ unsafe fn new_obj_from_str(s: &str) -> *mut TclObj {
     new_obj_from_bytes(s.as_bytes())
 }
 
+const BYTE_ESC_MARK: char = '\u{E000}';
+const BYTE_ESC_RANGE_START: u32 = 0xE100;
+const BYTE_ESC_RANGE_END: u32 = 0xE1FF;
+
+/// Map arbitrary byte strings into valid Rust strings without loss, escaping
+/// invalid UTF-8 bytes and any colliding private-use characters.
+fn bytes_to_value_string(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len());
+    let mut rest = data;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                for c in valid.chars() {
+                    push_escaped_char(&mut out, c);
+                }
+                break;
+            }
+            Err(e) => {
+                let valid_up_to = e.valid_up_to();
+                if valid_up_to > 0 {
+                    let valid = unsafe { std::str::from_utf8_unchecked(&rest[..valid_up_to]) };
+                    for c in valid.chars() {
+                        push_escaped_char(&mut out, c);
+                    }
+                }
+                let bad = e.error_len().unwrap_or(rest.len() - valid_up_to);
+                for &b in &rest[valid_up_to..valid_up_to + bad] {
+                    out.push(BYTE_ESC_MARK);
+                    out.push(char::from_u32(BYTE_ESC_RANGE_START + b as u32).unwrap());
+                }
+                rest = &rest[valid_up_to + bad..];
+            }
+        }
+    }
+    out
+}
+
+fn push_escaped_char(out: &mut String, c: char) {
+    if c == BYTE_ESC_MARK {
+        out.push(BYTE_ESC_MARK);
+        out.push('M');
+    } else if (c as u32) >= BYTE_ESC_RANGE_START && (c as u32) <= BYTE_ESC_RANGE_END {
+        out.push(BYTE_ESC_MARK);
+        out.push('C');
+        out.push(c);
+    } else {
+        out.push(c);
+    }
+}
+
+fn value_string_to_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut it = s.chars();
+    let mut buf = [0u8; 4];
+    while let Some(c) = it.next() {
+        if c == BYTE_ESC_MARK {
+            match it.next() {
+                Some('M') => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
+                Some('C') => {
+                    if let Some(c2) = it.next() {
+                        out.extend_from_slice(c2.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+                Some(c2)
+                    if (c2 as u32) >= BYTE_ESC_RANGE_START
+                        && (c2 as u32) <= BYTE_ESC_RANGE_END =>
+                {
+                    out.push((c2 as u32 - BYTE_ESC_RANGE_START) as u8);
+                }
+                Some(c2) => {
+                    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                    out.extend_from_slice(c2.encode_utf8(&mut buf).as_bytes());
+                }
+                None => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
+            }
+        } else {
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out
+}
+
+unsafe fn new_obj_from_value_str(s: &str) -> *mut TclObj {
+    new_obj_from_bytes(&value_string_to_bytes(s))
+}
+
 unsafe fn ensure_bytes(obj: *mut TclObj) {
     if obj.is_null() {
         return;
+    }
+    if obj_box(obj).obj.bytes.is_null() {
+        let has_dict = obj_box(obj).dict_entries.is_some();
+        let has_list = obj_box(obj).list_elems.is_some();
+        if has_dict {
+            sync_dict_string(obj);
+        } else if has_list {
+            sync_list_string(obj);
+        }
     }
     let bx = obj_box(obj);
     if bx.obj.bytes.is_null() {
@@ -325,6 +485,82 @@ unsafe fn ensure_bytes(obj: *mut TclObj) {
     }
 }
 
+unsafe fn obj_bytes<'a>(obj: *mut TclObj) -> &'a [u8] {
+    if obj.is_null() {
+        return &[];
+    }
+    ensure_bytes(obj);
+    let bx = obj_box(obj);
+    let len = bx.obj.length.max(0) as usize;
+    if bx.obj.bytes.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(bx.obj.bytes as *const u8, len)
+    }
+}
+
+unsafe fn write_obj_bytes_only(obj: *mut TclObj, data: &[u8]) {
+    if obj.is_null() {
+        return;
+    }
+    let bx = obj_box(obj);
+    if !bx.obj.bytes.is_null() {
+        free_bytes(bx.obj.bytes as *mut c_void);
+    }
+    let (bytes, len) = alloc_string_bytes(data);
+    bx.obj.bytes = bytes;
+    bx.obj.length = len;
+    bx.owned_bytes = !bytes.is_null();
+}
+
+unsafe fn clear_list_export(obj: *mut TclObj) {
+    if obj.is_null() {
+        return;
+    }
+    let bx = obj_box(obj);
+    if !bx.list_export_array.is_null() {
+        free_bytes(bx.list_export_array as *mut c_void);
+        bx.list_export_array = ptr::null_mut();
+    }
+}
+
+unsafe fn invalidate_container_caches(obj: *mut TclObj) {
+    if obj.is_null() {
+        return;
+    }
+    clear_list_export(obj);
+    let bx = obj_box(obj);
+    if let Some(elems) = bx.list_elems.take() {
+        for e in elems {
+            if !e.is_null() {
+                Tcl_DecrRefCount(e);
+            }
+        }
+    }
+    if let Some(entries) = bx.dict_entries.take() {
+        bx.dict_epoch = bx.dict_epoch.wrapping_add(1);
+        for entry in entries {
+            if !entry.value.is_null() {
+                Tcl_DecrRefCount(entry.value);
+            }
+            if !entry.key.is_null() {
+                Tcl_DecrRefCount(entry.key);
+            }
+        }
+    }
+}
+
+unsafe fn set_obj_bytes(obj: *mut TclObj, data: &[u8]) {
+    if obj.is_null() {
+        return;
+    }
+    invalidate_container_caches(obj);
+    write_obj_bytes_only(obj, data);
+    let bx = obj_box(obj);
+    bx.obj.type_ptr = ptr::null();
+    bx.obj.internal_rep = TclObjInternalRep::zero();
+}
+
 unsafe fn obj_string(obj: *mut TclObj) -> String {
     if obj.is_null() {
         return String::new();
@@ -340,27 +576,15 @@ unsafe fn obj_string(obj: *mut TclObj) -> String {
 }
 
 unsafe fn set_obj_string(obj: *mut TclObj, s: &str) {
-    if obj.is_null() {
-        return;
-    }
-    let bx = obj_box(obj);
-    if !bx.obj.bytes.is_null() {
-        free_bytes(bx.obj.bytes as *mut c_void);
-    }
-    let (bytes, len) = alloc_string_bytes(s.as_bytes());
-    bx.obj.bytes = bytes;
-    bx.obj.length = len;
-    bx.owned_bytes = !bytes.is_null();
-    bx.obj.type_ptr = ptr::null();
-    bx.obj.internal_rep = TclObjInternalRep::zero();
+    set_obj_bytes(obj, s.as_bytes());
 }
 
 unsafe fn obj_to_value(obj: *mut TclObj) -> Value {
-    Value::from_str(&obj_string(obj))
+    Value::from_str(&bytes_to_value_string(obj_bytes(obj)))
 }
 
 unsafe fn value_to_new_obj(v: &Value) -> *mut TclObj {
-    new_obj_from_str(v.as_str())
+    new_obj_from_value_str(v.as_str())
 }
 
 #[no_mangle]
@@ -375,6 +599,8 @@ pub unsafe extern "C" fn TclFreeObj(obj: *mut TclObj) {
             free_ir(obj);
         }
     }
+    invalidate_container_caches(obj);
+    let bx = &mut *bx_ptr;
     if !bx.obj.bytes.is_null() {
         free_bytes(bx.obj.bytes as *mut c_void);
         bx.obj.bytes = ptr::null_mut();
@@ -425,6 +651,10 @@ unsafe fn new_empty_obj() -> *mut TclObj {
             internal_rep: TclObjInternalRep::zero(),
         },
         owned_bytes: false,
+        list_elems: None,
+        list_export_array: ptr::null_mut(),
+        dict_entries: None,
+        dict_epoch: 0,
     });
     Box::into_raw(boxed) as *mut TclObj
 }
@@ -464,15 +694,43 @@ pub unsafe extern "C" fn Tcl_DuplicateObj(src: *mut TclObj) -> *mut TclObj {
     if src.is_null() {
         return ptr::null_mut();
     }
-    ensure_bytes(src);
     let bx = obj_box(src);
-    let dup = new_obj_from_bytes(std::slice::from_raw_parts(
-        bx.obj.bytes as *const u8,
-        bx.obj.length.max(0) as usize,
-    ));
+    let dup = if bx.obj.bytes.is_null() {
+        new_empty_obj()
+    } else {
+        new_obj_from_bytes(std::slice::from_raw_parts(
+            bx.obj.bytes as *const u8,
+            bx.obj.length.max(0) as usize,
+        ))
+    };
     let dbx = obj_box(dup);
     dbx.obj.type_ptr = bx.obj.type_ptr;
     dbx.obj.internal_rep = bx.obj.internal_rep;
+    dbx.dict_epoch = bx.dict_epoch;
+    dbx.list_export_array = ptr::null_mut();
+    if let Some(elems) = &bx.list_elems {
+        let mut copy = Vec::with_capacity(elems.len());
+        for &e in elems {
+            if !e.is_null() {
+                Tcl_IncrRefCount(e);
+            }
+            copy.push(e);
+        }
+        dbx.list_elems = Some(copy);
+    }
+    if let Some(entries) = &bx.dict_entries {
+        let mut copy = Vec::with_capacity(entries.len());
+        for e in entries {
+            if !e.key.is_null() {
+                Tcl_IncrRefCount(e.key);
+            }
+            if !e.value.is_null() {
+                Tcl_IncrRefCount(e.value);
+            }
+            copy.push(*e);
+        }
+        dbx.dict_entries = Some(copy);
+    }
     if !bx.obj.type_ptr.is_null() {
         if let Some(dup_ir) = (*bx.obj.type_ptr).dup_int_rep_proc {
             dup_ir(src, dup);
@@ -537,8 +795,12 @@ impl TclInterp {
     }
 
     fn set_result_str(&mut self, s: &str) {
+        self.set_result_bytes(s.as_bytes());
+    }
+
+    fn set_result_bytes(&mut self, data: &[u8]) {
         unsafe {
-            let obj = new_obj_from_str(s);
+            let obj = new_obj_from_bytes(data);
             self.set_result_obj(obj);
         }
     }
@@ -569,9 +831,14 @@ pub unsafe extern "C" fn Tcl_CreateInterp() -> *mut TclInterp {
     let boxed = Box::new(TclInterp {
         interp: Interp::new(),
         result: ptr::null_mut(),
-        scratch_objs: Vec::new(),
-        scratch_arrays: Vec::new(),
         packages: HashMap::new(),
+        var_objs: HashMap::new(),
+        error_info: None,
+        error_code: None,
+        error_line: 0,
+        return_code: 0,
+        return_level: 0,
+        return_options_extra: Vec::new(),
     });
     let ptr = Box::into_raw(boxed);
     let key = inner_key(ptr);
@@ -591,6 +858,7 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     INTERP_BY_INNER.with(|m| {
         m.borrow_mut().remove(&key);
     });
+    crate::commands::clear_interp_tokens(key);
     let cmds = COMMANDS.with(|m| m.borrow_mut().remove(&key).unwrap_or_default());
     for (_, entry) in cmds {
         if let Some(del) = entry.delete_proc {
@@ -598,14 +866,9 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
         }
     }
     let mut bx = Box::from_raw(interp);
-    for obj in bx.scratch_objs.drain(..) {
-        if !obj.is_null() {
-            Tcl_DecrRefCount(obj);
-        }
-    }
-    for arr in bx.scratch_arrays.drain(..) {
-        if !arr.is_null() {
-            Tcl_Free(arr as *mut c_void);
+    for (_, binding) in bx.var_objs.drain() {
+        if !binding.obj.is_null() {
+            Tcl_DecrRefCount(binding.obj);
         }
     }
     if !bx.result.is_null() {
@@ -631,21 +894,39 @@ pub unsafe extern "C" fn Tcl_EvalEx(
     } else {
         std::slice::from_raw_parts(script as *const u8, num_bytes as usize)
     };
-    let text = String::from_utf8_lossy(bytes).into_owned();
+    let text = bytes_to_value_string(bytes);
     let raw = interp as *mut TclInterp;
     let result = {
         let t = &mut *raw;
+        t.set_result_str("");
+        t.reset_error_state();
+        t.sync_var_bindings_to_engine();
         t.interp.eval(&text)
     };
     match result {
         Ok(v) => {
-            (*raw).set_result_str(v.as_str());
+            let t = &mut *raw;
+            let want = v.as_str();
+            if t.result.is_null() || bytes_to_value_string(obj_bytes(t.result)) != want {
+                let obj = value_to_new_obj(&v);
+                t.set_result_obj(obj);
+            }
             TCL_OK
         }
         Err(e) => {
-            let msg = e.to_string();
-            (*raw).set_result_str(&msg);
-            TCL_ERROR
+            let rc = e.return_code();
+            let msg = e.message_text();
+            let t = &mut *raw;
+            if t.result.is_null() || bytes_to_value_string(obj_bytes(t.result)) != msg {
+                t.set_result_bytes(&value_string_to_bytes(&msg));
+            }
+            if rc == TCL_ERROR {
+                t.record_error_state(&e);
+                TCL_ERROR
+            } else {
+                t.record_control_state(&e);
+                rc
+            }
         }
     }
 }
@@ -655,14 +936,13 @@ pub unsafe extern "C" fn Tcl_EvalEx(
 pub unsafe extern "C" fn Tcl_EvalObjEx(
     interp: *mut TclInterp,
     obj: *mut TclObj,
-    _flags: c_int,
+    flags: c_int,
 ) -> c_int {
     if interp.is_null() || obj.is_null() {
         return TCL_ERROR;
     }
-    let text = obj_string(obj);
-    let c = CString::new(text).unwrap_or_default();
-    Tcl_EvalEx(interp, c.as_ptr(), c.as_bytes().len() as TclSize, 0)
+    let raw = obj_bytes(obj).to_vec();
+    Tcl_EvalEx(interp, raw.as_ptr() as *const c_char, raw.len() as TclSize, flags)
 }
 
 #[no_mangle]
@@ -694,6 +974,7 @@ pub unsafe extern "C" fn Tcl_GetObjResult(interp: *mut TclInterp) -> *mut TclObj
 pub unsafe extern "C" fn Tcl_ResetResult(interp: *mut TclInterp) {
     if let Some(t) = tcl_interp_from_ptr(interp) {
         t.set_result_str("");
+        t.reset_error_state();
     }
 }
 
@@ -832,7 +1113,150 @@ pub unsafe extern "C" fn Tcl_GetDouble(
 // ---------------------------------------------------------------------------
 
 unsafe fn list_values(obj: *mut TclObj) -> Option<Vec<Value>> {
-    Value::from_str(&obj_string(obj)).as_list()
+    Value::from_str(&bytes_to_value_string(obj_bytes(obj))).as_list()
+}
+
+unsafe fn list_cache_ensure(obj: *mut TclObj) -> bool {
+    if obj.is_null() {
+        return false;
+    }
+    if obj_box(obj).list_elems.is_some() {
+        return true;
+    }
+    let Some(vals) = list_values(obj) else {
+        return false;
+    };
+    let mut elems = Vec::with_capacity(vals.len());
+    for v in &vals {
+        let o = value_to_new_obj(v);
+        if !o.is_null() {
+            Tcl_IncrRefCount(o);
+        }
+        elems.push(o);
+    }
+    obj_box(obj).list_elems = Some(elems);
+    true
+}
+
+unsafe fn list_cache_snapshot(obj: *mut TclObj) -> Option<Vec<*mut TclObj>> {
+    if !list_cache_ensure(obj) {
+        return None;
+    }
+    obj_box(obj).list_elems.clone()
+}
+
+unsafe fn sync_list_string(obj: *mut TclObj) {
+    let Some(elems) = obj_box(obj).list_elems.clone() else {
+        return;
+    };
+    let mut vals = Vec::with_capacity(elems.len());
+    for e in elems {
+        vals.push(if e.is_null() {
+            Value::empty()
+        } else {
+            obj_to_value(e)
+        });
+    }
+    let list = Value::from_list(&vals);
+    write_obj_bytes_only(obj, &value_string_to_bytes(list.as_str()));
+    let bx = obj_box(obj);
+    bx.obj.type_ptr = ptr::null();
+    bx.obj.internal_rep = TclObjInternalRep::zero();
+}
+
+/// Tcl dictionary semantics for an alternating key/value list: unique keys
+/// keep their first occurrence position while the last value wins.
+fn canonical_dict_pairs(vals: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(vals.len());
+    for pair in vals.chunks_exact(2) {
+        let key = pair[0].as_str();
+        let mut found = None;
+        for (i, existing) in out.chunks_exact(2).enumerate() {
+            if existing[0].as_str() == key {
+                found = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = found {
+            out[i * 2 + 1] = pair[1].clone();
+        } else {
+            out.push(pair[0].clone());
+            out.push(pair[1].clone());
+        }
+    }
+    out
+}
+
+unsafe fn dict_cache_ensure(obj: *mut TclObj) -> Result<(), &'static str> {
+    if obj.is_null() {
+        return Err("expected dictionary");
+    }
+    if obj_box(obj).dict_entries.is_some() {
+        return Ok(());
+    }
+    let Some(vals) = list_values(obj) else {
+        return Err("expected dictionary");
+    };
+    if vals.len() % 2 != 0 {
+        return Err("missing value to go with key");
+    }
+    let pairs = canonical_dict_pairs(vals);
+    let mut entries = Vec::with_capacity(pairs.len() / 2);
+    for pair in pairs.chunks_exact(2) {
+        let k = value_to_new_obj(&pair[0]);
+        let v = value_to_new_obj(&pair[1]);
+        if k.is_null() || v.is_null() {
+            if !k.is_null() {
+                Tcl_DecrRefCount(k);
+            }
+            if !v.is_null() {
+                Tcl_DecrRefCount(v);
+            }
+            return Err("expected dictionary");
+        }
+        Tcl_IncrRefCount(k);
+        Tcl_IncrRefCount(v);
+        entries.push(TclDictEntryCache { key: k, value: v });
+    }
+    obj_box(obj).dict_entries = Some(entries);
+    Ok(())
+}
+
+unsafe fn dict_cache_snapshot(obj: *mut TclObj) -> Option<Vec<TclDictEntryCache>> {
+    dict_cache_ensure(obj).ok()?;
+    obj_box(obj).dict_entries.clone()
+}
+
+unsafe fn sync_dict_string(obj: *mut TclObj) {
+    let Some(entries) = obj_box(obj).dict_entries.clone() else {
+        return;
+    };
+    let mut vals = Vec::with_capacity(entries.len() * 2);
+    for e in entries {
+        vals.push(if e.key.is_null() {
+            Value::empty()
+        } else {
+            obj_to_value(e.key)
+        });
+        vals.push(if e.value.is_null() {
+            Value::empty()
+        } else {
+            obj_to_value(e.value)
+        });
+    }
+    let list = Value::from_list(&vals);
+    write_obj_bytes_only(obj, &value_string_to_bytes(list.as_str()));
+    let bx = obj_box(obj);
+    bx.obj.type_ptr = ptr::null();
+    bx.obj.internal_rep = TclObjInternalRep::zero();
+    bx.dict_epoch = bx.dict_epoch.wrapping_add(1);
+}
+
+unsafe fn dict_find_index(obj: *mut TclObj, key: &[u8]) -> Option<usize> {
+    let entries = obj_box(obj).dict_entries.as_ref()?;
+    entries
+        .iter()
+        .position(|e| !e.key.is_null() && obj_bytes(e.key) == key)
 }
 
 #[no_mangle]
@@ -841,18 +1265,31 @@ pub unsafe extern "C" fn Tcl_NewListObj(
     objv: *const *mut TclObj,
 ) -> *mut TclObj {
     let mut vals = Vec::new();
+    let mut elems = Vec::new();
     if objc > 0 && !objv.is_null() {
         for i in 0..objc as usize {
             let item = *objv.add(i);
-            vals.push(if item.is_null() {
+            let elem = if item.is_null() {
+                let empty = new_empty_obj();
+                Tcl_IncrRefCount(empty);
+                empty
+            } else {
+                Tcl_IncrRefCount(item);
+                item
+            };
+            vals.push(if elem.is_null() {
                 Value::empty()
             } else {
-                obj_to_value(item)
+                obj_to_value(elem)
             });
+            elems.push(elem);
         }
     }
     let list = Value::from_list(&vals);
-    new_obj_from_str(list.as_str())
+    let raw = value_string_to_bytes(list.as_str());
+    let obj = new_obj_from_bytes(&raw);
+    obj_box(obj).list_elems = Some(elems);
+    obj
 }
 
 #[no_mangle]
@@ -864,16 +1301,14 @@ pub unsafe extern "C" fn Tcl_ListObjLength(
     if length_ptr.is_null() {
         return set_error(interp, "Tcl_ListObjLength: null output pointer");
     }
-    match list_values(list_ptr) {
-        Some(vals) => {
-            *length_ptr = vals.len() as TclSize;
-            TCL_OK
-        }
-        None => set_error(
+    if list_ptr.is_null() || !list_cache_ensure(list_ptr) {
+        return set_error(
             interp,
             &format!("expected list but got \"{}\"", obj_string(list_ptr)),
-        ),
+        );
     }
+    *length_ptr = obj_box(list_ptr).list_elems.as_ref().map_or(0, |v| v.len()) as TclSize;
+    TCL_OK
 }
 
 #[no_mangle]
@@ -886,33 +1321,29 @@ pub unsafe extern "C" fn Tcl_ListObjGetElements(
     if objc_ptr.is_null() || objv_ptr.is_null() {
         return set_error(interp, "Tcl_ListObjGetElements: null output pointer");
     }
-    let Some(vals) = list_values(list_ptr) else {
+    let Some(elems) = list_cache_snapshot(list_ptr) else {
         return set_error(
             interp,
             &format!("expected list but got \"{}\"", obj_string(list_ptr)),
         );
     };
-    let t = &mut *interp;
-    let mut elems: Vec<*mut TclObj> = Vec::with_capacity(vals.len());
-    for v in &vals {
-        let o = value_to_new_obj(v);
-        if !o.is_null() {
-            (*o).ref_count = 1;
-            t.scratch_objs.push(o);
-        }
-        elems.push(o);
-    }
-    let bytes = elems.len() * std::mem::size_of::<*mut TclObj>();
     let arr = if elems.is_empty() {
         ptr::null_mut()
     } else {
-        let p = alloc_bytes(bytes) as *mut *mut TclObj;
-        for (i, o) in elems.iter().enumerate() {
-            p.add(i).write(*o);
+        let existing = obj_box(list_ptr).list_export_array;
+        if !existing.is_null() {
+            existing
+        } else {
+            let bytes = elems.len() * std::mem::size_of::<*mut TclObj>();
+            let p = alloc_bytes(bytes) as *mut *mut TclObj;
+            for (i, o) in elems.iter().enumerate() {
+                p.add(i).write(*o);
+            }
+            obj_box(list_ptr).list_export_array = p;
+            p
         }
-        t.scratch_arrays.push(p);
-        p
     };
+    let _ = interp;
     *objc_ptr = elems.len() as TclSize;
     *objv_ptr = arr;
     TCL_OK
@@ -927,22 +1358,25 @@ pub unsafe extern "C" fn Tcl_ListObjAppendElement(
     if list_ptr.is_null() {
         return set_error(interp, "Tcl_ListObjAppendElement: null list");
     }
-    let mut vals = match list_values(list_ptr) {
-        Some(v) => v,
-        None => {
-            return set_error(
-                interp,
-                &format!("expected list but got \"{}\"", obj_string(list_ptr)),
-            )
-        }
-    };
-    vals.push(if elem_ptr.is_null() {
-        Value::empty()
+    if !list_cache_ensure(list_ptr) {
+        return set_error(
+            interp,
+            &format!("expected list but got \"{}\"", obj_string(list_ptr)),
+        );
+    }
+    let elem = if elem_ptr.is_null() {
+        let empty = new_empty_obj();
+        Tcl_IncrRefCount(empty);
+        empty
     } else {
-        obj_to_value(elem_ptr)
-    });
-    let list = Value::from_list(&vals);
-    set_obj_string(list_ptr, list.as_str());
+        Tcl_IncrRefCount(elem_ptr);
+        elem_ptr
+    };
+    clear_list_export(list_ptr);
+    if let Some(elems) = obj_box(list_ptr).list_elems.as_mut() {
+        elems.push(elem);
+    }
+    sync_list_string(list_ptr);
     TCL_OK
 }
 
@@ -979,20 +1413,31 @@ fn capi_command_trampoline(interp: &mut Interp, args: &[Value]) -> Result<Value,
     };
     unsafe {
         (*tcl_ptr).set_result_str("");
+        (*tcl_ptr).reset_error_state();
         let ret;
-        if let Some(proc_fn) = entry.proc {
+        if entry.proc.is_some() || entry.proc2.is_some() {
             let mut objs: Vec<*mut TclObj> = Vec::with_capacity(args.len());
             for a in args {
                 let o = new_obj_from_str(a.as_str());
                 (*o).ref_count = 1;
                 objs.push(o);
             }
-            ret = proc_fn(
-                entry.client_data,
-                tcl_ptr,
-                objs.len() as c_int,
-                objs.as_ptr() as *const *mut TclObj,
-            );
+            if let Some(proc2) = entry.proc2 {
+                ret = proc2(
+                    entry.obj_client_data,
+                    tcl_ptr,
+                    objs.len() as TclSize,
+                    objs.as_ptr() as *const *mut TclObj,
+                );
+            } else {
+                let proc_fn = entry.proc.unwrap();
+                ret = proc_fn(
+                    entry.obj_client_data,
+                    tcl_ptr,
+                    objs.len() as c_int,
+                    objs.as_ptr() as *const *mut TclObj,
+                );
+            }
             for o in objs {
                 Tcl_DecrRefCount(o);
             }
@@ -1011,15 +1456,37 @@ fn capi_command_trampoline(interp: &mut Interp, args: &[Value]) -> Result<Value,
         }
         let result_obj = (*tcl_ptr).result;
         let result_value = obj_to_value(result_obj);
-        if ret == TCL_OK {
-            Ok(result_value)
-        } else {
-            let msg = result_value.as_str().to_string();
-            Err(Error::Msg(if msg.is_empty() {
-                "error".to_string()
-            } else {
-                msg
-            }))
+        match ret {
+            TCL_OK => Ok(result_value),
+            TCL_ERROR => {
+                let msg = result_value.as_str().to_string();
+                let msg = if msg.is_empty() {
+                    "error".to_string()
+                } else {
+                    msg
+                };
+                let t = &*tcl_ptr;
+                Err(Error::ControlFlow {
+                    kind: rtcl_core::error::ControlFlow::Error,
+                    value: Some(Value::from_str(&msg)),
+                    level: 0,
+                    ret_code: 1,
+                    error_info: t.error_info.clone().map(Into::into),
+                    error_code: t.error_code.clone().map(Into::into),
+                })
+            }
+            TCL_RETURN => Err(Error::ret(Some(result_value))),
+            TCL_BREAK => Err(Error::brk()),
+            TCL_CONTINUE => Err(Error::cont()),
+            other => {
+                let t = &*tcl_ptr;
+                Err(Error::return_materialized(
+                    other,
+                    Some(result_value),
+                    t.error_info.clone(),
+                    t.error_code.clone(),
+                ))
+            }
         }
     }
 }
@@ -1035,7 +1502,7 @@ pub unsafe extern "C" fn Tcl_CreateObjCommand(
     if interp.is_null() || cmd_name.is_null() {
         return ptr::null_mut();
     }
-    let name = CStr::from_ptr(cmd_name).to_string_lossy().into_owned();
+    let name = bytes_to_value_string(CStr::from_ptr(cmd_name).to_bytes());
     let key = inner_key(interp);
     let old = COMMANDS.with(|m| {
         let mut map = m.borrow_mut();
@@ -1045,20 +1512,23 @@ pub unsafe extern "C" fn Tcl_CreateObjCommand(
             CCommandEntry {
                 proc: proc_fn,
                 legacy_proc: None,
+                proc2: None,
                 client_data,
+                obj_client_data: client_data,
                 delete_proc,
+                delete_data: client_data,
             },
         )
     });
     if let Some(old) = old {
         if let Some(del) = old.delete_proc {
-            del(old.client_data);
+            del(old.delete_data);
         }
     }
     (*interp)
         .interp
         .register_command(&name, capi_command_trampoline);
-    interp as *mut c_void
+    crate::commands::assign_command_token(interp, &name)
 }
 
 #[no_mangle]
@@ -1070,20 +1540,11 @@ pub unsafe extern "C" fn Tcl_DeleteCommand(
         return -1;
     }
     let name = CStr::from_ptr(cmd_name).to_string_lossy().into_owned();
-    let key = inner_key(interp);
-    let entry = COMMANDS.with(|m| {
-        m.borrow_mut()
-            .get_mut(&key)
-            .and_then(|cmds| cmds.remove(&name))
-    });
-    let Some(entry) = entry else {
-        return -1;
-    };
-    let _ = (*interp).interp.delete_command(&name);
-    if let Some(del) = entry.delete_proc {
-        del(entry.client_data);
+    if crate::commands::delete_named_command(interp, &name) {
+        0
+    } else {
+        -1
     }
-    0
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,7 +1555,7 @@ unsafe fn cstr_opt(p: *const c_char) -> Option<String> {
     if p.is_null() {
         None
     } else {
-        Some(CStr::from_ptr(p).to_string_lossy().into_owned())
+        Some(bytes_to_value_string(CStr::from_ptr(p).to_bytes()))
     }
 }
 
@@ -1106,12 +1567,102 @@ unsafe fn var_name(part1: *const c_char, part2: *const c_char) -> Option<String>
     })
 }
 
+impl TclInterp {
+    unsafe fn var_binding_remove(&mut self, name: &str) {
+        if let Some(b) = self.var_objs.remove(name) {
+            if !b.obj.is_null() {
+                Tcl_DecrRefCount(b.obj);
+            }
+        }
+    }
+
+    unsafe fn var_binding_store(&mut self, name: &str, obj: *mut TclObj) {
+        if obj.is_null() {
+            return;
+        }
+        let last_engine = bytes_to_value_string(obj_bytes(obj));
+        Tcl_IncrRefCount(obj);
+        self.var_binding_remove(name);
+        self.var_objs.insert(
+            name.to_string(),
+            VarBinding {
+                obj,
+                last_engine,
+            },
+        );
+    }
+
+    unsafe fn sync_var_bindings_to_engine(&mut self) {
+        let entries: Vec<(String, *mut TclObj, String)> = self
+            .var_objs
+            .iter()
+            .filter(|(_, b)| !b.obj.is_null())
+            .map(|(n, b)| (n.clone(), b.obj, b.last_engine.clone()))
+            .collect();
+        for (name, obj, last) in entries {
+            let current = bytes_to_value_string(obj_bytes(obj));
+            if current != last {
+                if self.interp.set_var(&name, Value::from_str(&current)).is_ok() {
+                    if let Some(b) = self.var_objs.get_mut(&name) {
+                        b.last_engine = current;
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn var_get_cached(&mut self, name: &str, engine_value: &Value) -> *mut TclObj {
+        let current = engine_value.as_str().to_string();
+        let mut cached = ptr::null_mut();
+        let mut mutated = false;
+        let mut return_cached = false;
+        if let Some(b) = self.var_objs.get(name) {
+            if !b.obj.is_null() {
+                let s = bytes_to_value_string(obj_bytes(b.obj));
+                cached = b.obj;
+                if s != b.last_engine && current == b.last_engine {
+                    mutated = true;
+                } else if s == b.last_engine && current == b.last_engine {
+                    return_cached = true;
+                }
+            }
+        }
+        if return_cached {
+            return cached;
+        }
+        if mutated {
+            let s = bytes_to_value_string(obj_bytes(cached));
+            let _ = self.interp.set_var(name, Value::from_str(&s));
+            if let Some(b) = self.var_objs.get_mut(name) {
+                b.last_engine = s;
+            }
+            return cached;
+        }
+        self.var_binding_remove(name);
+        let obj = value_to_new_obj(engine_value);
+        if !obj.is_null() {
+            self.var_binding_store(name, obj);
+        }
+        obj
+    }
+}
+
+unsafe fn var_error_result(
+    t: &mut TclInterp,
+    flags: c_int,
+    err: &Error,
+) {
+    if flags & TCL_LEAVE_ERR_MSG != 0 {
+        t.set_result_str(&err.to_string());
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_GetVar2Ex(
     interp: *mut TclInterp,
     part1: *const c_char,
     part2: *const c_char,
-    _flags: c_int,
+    flags: c_int,
 ) -> *mut TclObj {
     let Some(t) = tcl_interp_from_ptr(interp) else {
         return ptr::null_mut();
@@ -1121,15 +1672,12 @@ pub unsafe extern "C" fn Tcl_GetVar2Ex(
     };
     match t.interp.get_var(&name) {
         Ok(v) => {
-            let obj = value_to_new_obj(v);
-            if !obj.is_null() {
-                (*obj).ref_count = 1;
-                t.scratch_objs.push(obj);
-            }
-            obj
+            let current = v.clone();
+            t.var_get_cached(&name, &current)
         }
         Err(e) => {
-            t.set_result_str(&e.to_string());
+            t.var_binding_remove(&name);
+            var_error_result(t, flags, &e);
             ptr::null_mut()
         }
     }
@@ -1141,7 +1689,7 @@ pub unsafe extern "C" fn Tcl_SetVar2Ex(
     part1: *const c_char,
     part2: *const c_char,
     new_value: *mut TclObj,
-    _flags: c_int,
+    flags: c_int,
 ) -> *mut TclObj {
     let Some(t) = tcl_interp_from_ptr(interp) else {
         return ptr::null_mut();
@@ -1152,11 +1700,65 @@ pub unsafe extern "C" fn Tcl_SetVar2Ex(
     let Some(name) = var_name(part1, part2) else {
         return ptr::null_mut();
     };
-    let val = obj_to_value(new_value);
+    let new_str = bytes_to_value_string(obj_bytes(new_value));
+    let append_like = flags & (TCL_APPEND_VALUE | TCL_LIST_ELEMENT) != 0;
+    let append_elem = flags & TCL_LIST_ELEMENT != 0;
+    let append_str = flags & TCL_APPEND_VALUE != 0;
+    let val = if append_elem {
+        let current = match t.interp.get_var(&name) {
+            Ok(v) => Some(v.as_str().to_string()),
+            Err(_) => None,
+        };
+        let mut elems = match current.as_deref() {
+            Some(s) => match Value::from_str(s).as_list() {
+                Some(v) => v,
+                None => {
+                    let err = Error::Msg(format!("expected list but got \"{s}\""));
+                    var_error_result(t, flags, &err);
+                    return ptr::null_mut();
+                }
+            },
+            None => Vec::new(),
+        };
+        elems.push(Value::from_str(&new_str));
+        Value::from_list(&elems)
+    } else if append_str {
+        let mut combined = match t.interp.get_var(&name) {
+            Ok(v) => v.as_str().to_string(),
+            Err(_) => String::new(),
+        };
+        combined.push_str(&new_str);
+        Value::from_str(&combined)
+    } else {
+        obj_to_value(new_value)
+    };
+    let result_obj = if append_like {
+        let rv = val.clone();
+        let obj = value_to_new_obj(&rv);
+        Some(obj)
+    } else {
+        None
+    };
     match t.interp.set_var(&name, val) {
-        Ok(_) => new_value,
+        Ok(_) => {
+            if let Some(obj) = result_obj {
+                if obj.is_null() {
+                    return ptr::null_mut();
+                }
+                t.var_binding_store(&name, obj);
+                obj
+            } else {
+                t.var_binding_store(&name, new_value);
+                new_value
+            }
+        }
         Err(e) => {
-            t.set_result_str(&e.to_string());
+            if let Some(obj) = result_obj {
+                if !obj.is_null() {
+                    Tcl_DecrRefCount(obj);
+                }
+            }
+            var_error_result(t, flags, &e);
             ptr::null_mut()
         }
     }
@@ -1185,22 +1787,23 @@ pub unsafe extern "C" fn Tcl_SetVar2(
     new_value: *const c_char,
     flags: c_int,
 ) -> *const c_char {
-    let Some(t) = tcl_interp_from_ptr(interp) else {
+    if interp.is_null() {
         return ptr::null();
+    }
+    let raw = if new_value.is_null() {
+        Vec::new()
+    } else {
+        CStr::from_ptr(new_value).to_bytes().to_vec()
     };
-    let val = match cstr_opt(new_value) {
-        Some(s) => s,
-        None => String::new(),
-    };
-    let obj = new_obj_from_str(&val);
+    let obj = new_obj_from_bytes(&raw);
     (*obj).ref_count = 1;
     let ret = Tcl_SetVar2Ex(interp, part1, part2, obj, flags);
     if ret.is_null() {
         Tcl_DecrRefCount(obj);
         ptr::null()
     } else {
-        t.scratch_objs.push(obj);
-        Tcl_GetStringFromObj(obj, ptr::null_mut()) as *const c_char
+        Tcl_DecrRefCount(obj);
+        Tcl_GetStringFromObj(ret, ptr::null_mut()) as *const c_char
     }
 }
 
@@ -1223,11 +1826,41 @@ pub unsafe extern "C" fn Tcl_RegisterObjType(type_ptr: *const TclObjType) {
     });
 }
 
+unsafe fn ensure_builtin_obj_types() {
+    let done = BUILTIN_TYPES_DONE.with(|c| c.get());
+    if done {
+        return;
+    }
+    BUILTIN_TYPES_DONE.with(|c| c.set(true));
+    for name in ["boolean", "bytearray", "dict", "double", "int", "list", "string"] {
+        let cname = CString::new(name).unwrap().into_raw();
+        let tp = Box::new(TclObjType {
+            name: cname,
+            free_int_rep_proc: None,
+            dup_int_rep_proc: None,
+            update_string_proc: None,
+            set_from_any_proc: None,
+            version: 0,
+            length_proc: None,
+            index_proc: None,
+            slice_proc: None,
+            reverse_proc: None,
+            get_elements_proc: None,
+            set_element_proc: None,
+            replace_proc: None,
+            in_oper_proc: None,
+        });
+        let leaked: *const TclObjType = Box::leak(tp);
+        OBJ_TYPES.with(|v| v.borrow_mut().push(leaked));
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_GetObjType(type_name: *const c_char) -> *const TclObjType {
     if type_name.is_null() {
         return ptr::null();
     }
+    ensure_builtin_obj_types();
     let needle = CStr::from_ptr(type_name).to_bytes();
     OBJ_TYPES.with(|v| {
         for &tp in v.borrow().iter() {
@@ -1320,7 +1953,7 @@ pub unsafe extern "C" fn Tcl_CommandComplete(cmd: *const c_char) -> c_int {
     if cmd.is_null() {
         return 1;
     }
-    let text = CStr::from_ptr(cmd).to_string_lossy();
+    let text = bytes_to_value_string(CStr::from_ptr(cmd).to_bytes());
     c_int::from(rtcl_core::rtcl_parser::is_complete_with_options(
         &text,
         rtcl_core::rtcl_parser::ParseOptions {
@@ -1508,9 +2141,6 @@ pub unsafe extern "C" fn Tcl_ExprObj(
             let o = value_to_new_obj(&v);
             if !o.is_null() {
                 (*o).ref_count = 1;
-                if let Some(t) = tcl_interp_from_ptr(interp) {
-                    t.scratch_objs.push(o);
-                }
             }
             *result_ptr = o;
             TCL_OK
@@ -1623,39 +2253,39 @@ pub unsafe extern "C" fn Tcl_GetBool(
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_AppendResult(interp: *mut TclInterp, mut args: ...) {
-    let mut add = String::new();
+    let mut add: Vec<u8> = Vec::new();
     loop {
         let p: *const c_char = args.next_arg();
         if p.is_null() {
             break;
         }
-        add.push_str(&CStr::from_ptr(p).to_string_lossy());
+        add.extend_from_slice(CStr::from_ptr(p).to_bytes());
     }
     if let Some(t) = tcl_interp_from_ptr(interp) {
         let mut cur = if t.result.is_null() {
-            String::new()
+            Vec::new()
         } else {
-            obj_string(t.result)
+            obj_bytes(t.result).to_vec()
         };
-        cur.push_str(&add);
-        t.set_result_str(&cur);
+        cur.extend_from_slice(&add);
+        t.set_result_bytes(&cur);
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_AppendStringsToObj(obj: *mut TclObj, mut args: ...) {
-    let mut add = String::new();
+    let mut add: Vec<u8> = Vec::new();
     loop {
         let p: *const c_char = args.next_arg();
         if p.is_null() {
             break;
         }
-        add.push_str(&CStr::from_ptr(p).to_string_lossy());
+        add.extend_from_slice(CStr::from_ptr(p).to_bytes());
     }
     if !obj.is_null() {
-        let mut cur = obj_string(obj);
-        cur.push_str(&add);
-        set_obj_string(obj, &cur);
+        let mut cur = obj_bytes(obj).to_vec();
+        cur.extend_from_slice(&add);
+        set_obj_bytes(obj, &cur);
     }
 }
 
@@ -1664,10 +2294,10 @@ pub unsafe extern "C" fn Tcl_AppendObjToObj(obj: *mut TclObj, append_obj: *mut T
     if obj.is_null() || append_obj.is_null() {
         return;
     }
-    let extra = obj_string(append_obj);
-    let mut cur = obj_string(obj);
-    cur.push_str(&extra);
-    set_obj_string(obj, &cur);
+    let extra = obj_bytes(append_obj).to_vec();
+    let mut cur = obj_bytes(obj).to_vec();
+    cur.extend_from_slice(&extra);
+    set_obj_bytes(obj, &cur);
 }
 
 #[no_mangle]
@@ -1697,11 +2327,11 @@ pub unsafe extern "C" fn Tcl_ObjGetVar2(
     if part1.is_null() {
         return ptr::null_mut();
     }
-    let p1c = CString::new(obj_string(part1)).unwrap_or_default();
+    let p1c = CString::new(obj_bytes(part1).to_vec()).unwrap_or_default();
     let part2_c = if part2.is_null() {
         None
     } else {
-        Some(CString::new(obj_string(part2)).unwrap_or_default())
+        Some(CString::new(obj_bytes(part2).to_vec()).unwrap_or_default())
     };
     let ptr2 = part2_c.as_ref().map_or(ptr::null(), |c| c.as_ptr());
     Tcl_GetVar2Ex(interp, p1c.as_ptr(), ptr2, flags)
@@ -1718,11 +2348,11 @@ pub unsafe extern "C" fn Tcl_ObjSetVar2(
     if part1.is_null() || new_value.is_null() {
         return ptr::null_mut();
     }
-    let p1c = CString::new(obj_string(part1)).unwrap_or_default();
+    let p1c = CString::new(obj_bytes(part1).to_vec()).unwrap_or_default();
     let part2_c = if part2.is_null() {
         None
     } else {
-        Some(CString::new(obj_string(part2)).unwrap_or_default())
+        Some(CString::new(obj_bytes(part2).to_vec()).unwrap_or_default())
     };
     let ptr2 = part2_c.as_ref().map_or(ptr::null(), |c| c.as_ptr());
     Tcl_SetVar2Ex(interp, p1c.as_ptr(), ptr2, new_value, flags)
@@ -1733,7 +2363,7 @@ pub unsafe extern "C" fn Tcl_UnsetVar2(
     interp: *mut TclInterp,
     part1: *const c_char,
     part2: *const c_char,
-    _flags: c_int,
+    flags: c_int,
 ) -> c_int {
     let Some(t) = tcl_interp_from_ptr(interp) else {
         return TCL_ERROR;
@@ -1742,8 +2372,15 @@ pub unsafe extern "C" fn Tcl_UnsetVar2(
         return set_error(interp, "Tcl_UnsetVar2: null variable name");
     };
     match t.interp.unset_var(&name) {
-        Ok(()) => TCL_OK,
-        Err(e) => set_error(interp, &e.to_string()),
+        Ok(()) => {
+            t.var_binding_remove(&name);
+            TCL_OK
+        }
+        Err(e) => {
+            t.var_binding_remove(&name);
+            var_error_result(t, flags, &e);
+            TCL_ERROR
+        }
     }
 }
 
@@ -1758,7 +2395,7 @@ pub unsafe extern "C" fn Tcl_CreateCommand(
     if interp.is_null() || cmd_name.is_null() {
         return ptr::null_mut();
     }
-    let name = CStr::from_ptr(cmd_name).to_string_lossy().into_owned();
+    let name = bytes_to_value_string(CStr::from_ptr(cmd_name).to_bytes());
     let key = inner_key(interp);
     let old = COMMANDS.with(|m| {
         let mut map = m.borrow_mut();
@@ -1768,20 +2405,23 @@ pub unsafe extern "C" fn Tcl_CreateCommand(
             CCommandEntry {
                 proc: None,
                 legacy_proc: proc_fn,
+                proc2: None,
                 client_data,
+                obj_client_data: client_data,
                 delete_proc,
+                delete_data: client_data,
             },
         )
     });
     if let Some(old) = old {
         if let Some(del) = old.delete_proc {
-            del(old.client_data);
+            del(old.delete_data);
         }
     }
     (*interp)
         .interp
         .register_command(&name, capi_command_trampoline);
-    interp as *mut c_void
+    crate::commands::assign_command_token(interp, &name)
 }
 
 #[no_mangle]
@@ -1795,25 +2435,23 @@ pub unsafe extern "C" fn Tcl_DictObjGet(
         return set_error(interp, "Tcl_DictObjGet: null output pointer");
     }
     *value_ptr_ptr = ptr::null_mut();
-    let Some(vals) = list_values(dict_ptr) else {
-        return set_error(interp, "expected dictionary for Tcl_DictObjGet");
-    };
-    if vals.len() % 2 != 0 {
-        return set_error(interp, "missing value to go with key");
+    if dict_ptr.is_null() || key_ptr.is_null() {
+        return set_error(interp, "Tcl_DictObjGet: null argument");
     }
-    let key = obj_string(key_ptr);
-    for pair in vals.chunks(2) {
-        if pair[0].as_str() == key.as_str() {
-            let o = value_to_new_obj(&pair[1]);
-            if !o.is_null() {
-                (*o).ref_count = 1;
-                if let Some(t) = tcl_interp_from_ptr(interp) {
-                    t.scratch_objs.push(o);
-                }
-            }
-            *value_ptr_ptr = o;
-            return TCL_OK;
-        }
+    if let Err(msg) = dict_cache_ensure(dict_ptr) {
+        return set_error(
+            interp,
+            if msg == "missing value to go with key" {
+                msg
+            } else {
+                "expected dictionary for Tcl_DictObjGet"
+            },
+        );
+    }
+    let key = obj_bytes(key_ptr).to_vec();
+    if let Some(idx) = dict_find_index(dict_ptr, &key) {
+        let entry = obj_box(dict_ptr).dict_entries.as_ref().unwrap()[idx];
+        *value_ptr_ptr = entry.value;
     }
     TCL_OK
 }
@@ -1828,28 +2466,44 @@ pub unsafe extern "C" fn Tcl_DictObjPut(
     if dict_ptr.is_null() || key_ptr.is_null() || value_ptr.is_null() {
         return set_error(interp, "Tcl_DictObjPut: null argument");
     }
-    let Some(mut vals) = list_values(dict_ptr) else {
-        return set_error(interp, "expected dictionary for Tcl_DictObjPut");
-    };
-    if vals.len() % 2 != 0 {
-        return set_error(interp, "missing value to go with key");
+    if (*dict_ptr).ref_count > 1 {
+        return set_error(interp, "Tcl_DictObjPut called with shared object");
     }
-    let key = obj_string(key_ptr);
-    let val = obj_to_value(value_ptr);
-    let mut replaced = false;
-    for pair in vals.chunks_mut(2) {
-        if pair[0].as_str() == key.as_str() {
-            pair[1] = val.clone();
-            replaced = true;
-            break;
+    if let Err(msg) = dict_cache_ensure(dict_ptr) {
+        return set_error(
+            interp,
+            if msg == "missing value to go with key" {
+                msg
+            } else {
+                "expected dictionary for Tcl_DictObjPut"
+            },
+        );
+    }
+    let key = obj_bytes(key_ptr).to_vec();
+    if let Some(idx) = dict_find_index(dict_ptr, &key) {
+        Tcl_IncrRefCount(value_ptr);
+        let old = {
+            let entries = obj_box(dict_ptr).dict_entries.as_mut().unwrap();
+            let old = entries[idx].value;
+            entries[idx].value = value_ptr;
+            old
+        };
+        if !old.is_null() {
+            Tcl_DecrRefCount(old);
         }
+    } else {
+        Tcl_IncrRefCount(key_ptr);
+        Tcl_IncrRefCount(value_ptr);
+        obj_box(dict_ptr)
+            .dict_entries
+            .as_mut()
+            .unwrap()
+            .push(TclDictEntryCache {
+                key: key_ptr,
+                value: value_ptr,
+            });
     }
-    if !replaced {
-        vals.push(Value::from_str(&key));
-        vals.push(val);
-    }
-    let list = Value::from_list(&vals);
-    set_obj_string(dict_ptr, list.as_str());
+    sync_dict_string(dict_ptr);
     TCL_OK
 }
 
@@ -1859,17 +2513,35 @@ pub unsafe extern "C" fn Tcl_DictObjRemove(
     dict_ptr: *mut TclObj,
     key_ptr: *mut TclObj,
 ) -> c_int {
-    let Some(mut vals) = list_values(dict_ptr) else {
-        return set_error(interp, "expected dictionary for Tcl_DictObjRemove");
-    };
-    if vals.len() % 2 != 0 {
-        return set_error(interp, "missing value to go with key");
+    if dict_ptr.is_null() || key_ptr.is_null() {
+        return set_error(interp, "Tcl_DictObjRemove: null argument");
     }
-    let key = obj_string(key_ptr);
-    if let Some(pos) = vals.chunks(2).position(|pair| pair[0].as_str() == key.as_str()) {
-        vals.drain(pos * 2..pos * 2 + 2);
-        let list = Value::from_list(&vals);
-        set_obj_string(dict_ptr, list.as_str());
+    if (*dict_ptr).ref_count > 1 {
+        return set_error(interp, "Tcl_DictObjRemove called with shared object");
+    }
+    if let Err(msg) = dict_cache_ensure(dict_ptr) {
+        return set_error(
+            interp,
+            if msg == "missing value to go with key" {
+                msg
+            } else {
+                "expected dictionary for Tcl_DictObjRemove"
+            },
+        );
+    }
+    let key = obj_bytes(key_ptr).to_vec();
+    if let Some(idx) = dict_find_index(dict_ptr, &key) {
+        let removed = {
+            let entries = obj_box(dict_ptr).dict_entries.as_mut().unwrap();
+            entries.remove(idx)
+        };
+        if !removed.key.is_null() {
+            Tcl_DecrRefCount(removed.key);
+        }
+        if !removed.value.is_null() {
+            Tcl_DecrRefCount(removed.value);
+        }
+        sync_dict_string(dict_ptr);
     }
     TCL_OK
 }
@@ -2025,14 +2697,13 @@ pub unsafe extern "C" fn Tcl_DStringResult(interp: *mut TclInterp, ds: *mut TclD
         return;
     }
     let d = &mut *ds;
-    let text = if d.string.is_null() || d.length <= 0 {
-        String::new()
+    let bytes = if d.string.is_null() || d.length <= 0 {
+        Vec::new()
     } else {
-        let slice = std::slice::from_raw_parts(d.string as *const u8, d.length as usize);
-        String::from_utf8_lossy(slice).into_owned()
+        std::slice::from_raw_parts(d.string as *const u8, d.length as usize).to_vec()
     };
     if let Some(t) = tcl_interp_from_ptr(interp) {
-        t.set_result_str(&text);
+        t.set_result_bytes(&bytes);
     }
     dstring_free_buf(d);
 }
@@ -2042,20 +2713,21 @@ pub unsafe extern "C" fn Tcl_DStringGetResult(interp: *mut TclInterp, ds: *mut T
     if ds.is_null() {
         return;
     }
-    let text = if let Some(t) = tcl_interp_from_ptr(interp) {
+    let bytes = if let Some(t) = tcl_interp_from_ptr(interp) {
         let s = if t.result.is_null() {
-            String::new()
+            Vec::new()
         } else {
-            obj_string(t.result)
+            obj_bytes(t.result).to_vec()
         };
-        t.set_result_str("");
+        t.set_result_bytes(&[]);
         s
     } else {
-        String::new()
+        Vec::new()
     };
     dstring_free_buf(&mut *ds);
-    let c = CString::new(text).unwrap_or_default();
-    Tcl_DStringAppend(ds, c.as_ptr(), c.as_bytes().len() as TclSize);
+    if !bytes.is_empty() {
+        Tcl_DStringAppend(ds, bytes.as_ptr() as *const c_char, bytes.len() as TclSize);
+    }
 }
 
 #[no_mangle]
@@ -2068,14 +2740,14 @@ pub unsafe extern "C" fn Tcl_SplitList(
     if argc_ptr.is_null() || argv_ptr.is_null() || list_str.is_null() {
         return set_error(interp, "Tcl_SplitList: null argument");
     }
-    let text = CStr::from_ptr(list_str).to_string_lossy().into_owned();
+    let text = bytes_to_value_string(CStr::from_ptr(list_str).to_bytes());
     let vals = Value::from_str(&text).as_list().unwrap_or_default();
     let n = vals.len();
     let mut total = (n + 1) * std::mem::size_of::<*const c_char>();
     let strings: Vec<Vec<u8>> = vals
         .iter()
         .map(|v| {
-            let mut b = v.as_str().as_bytes().to_vec();
+            let mut b = value_string_to_bytes(v.as_str());
             b.push(0);
             b
         })
@@ -2112,13 +2784,13 @@ pub unsafe extern "C" fn Tcl_Merge(
             let s = if p.is_null() {
                 String::new()
             } else {
-                CStr::from_ptr(p).to_string_lossy().into_owned()
+                bytes_to_value_string(CStr::from_ptr(p).to_bytes())
             };
             vals.push(Value::from_str(&s));
         }
     }
     let list = Value::from_list(&vals);
-    let bytes = list.as_str().as_bytes();
+    let bytes = value_string_to_bytes(list.as_str());
     let out = alloc_bytes(bytes.len() + 1) as *mut c_char;
     if !out.is_null() {
         ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
@@ -2358,7 +3030,9 @@ pub unsafe extern "C" fn Tcl_GetIndexFromObjStruct(
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_NewDictObj() -> *mut TclObj {
-    new_obj_from_bytes(b"")
+    let obj = new_empty_obj();
+    obj_box(obj).dict_entries = Some(Vec::new());
+    obj
 }
 
 #[no_mangle]
@@ -2366,7 +3040,7 @@ pub unsafe extern "C" fn Tcl_IsEmpty(obj: *mut TclObj) -> c_int {
     if obj.is_null() {
         return 1;
     }
-    c_int::from(obj_string(obj).is_empty())
+    c_int::from(obj_bytes(obj).is_empty())
 }
 
 #[no_mangle]
@@ -2530,13 +3204,23 @@ pub unsafe extern "C" fn Tcl_DictObjSize(
     if size_ptr.is_null() {
         return set_error(interp, "Tcl_DictObjSize: null output pointer");
     }
-    let Some(vals) = list_values(dict_ptr) else {
-        return set_error(interp, "expected dictionary for Tcl_DictObjSize");
-    };
-    if vals.len() % 2 != 0 {
-        return set_error(interp, "missing value to go with key");
+    if dict_ptr.is_null() {
+        return set_error(interp, "Tcl_DictObjSize: null dictionary");
     }
-    *size_ptr = (vals.len() / 2) as TclSize;
+    if let Err(msg) = dict_cache_ensure(dict_ptr) {
+        return set_error(
+            interp,
+            if msg == "missing value to go with key" {
+                msg
+            } else {
+                "expected dictionary for Tcl_DictObjSize"
+            },
+        );
+    }
+    *size_ptr = obj_box(dict_ptr)
+        .dict_entries
+        .as_ref()
+        .map_or(0, |v| v.len()) as TclSize;
     TCL_OK
 }
 
@@ -2647,6 +3331,9 @@ mod stubs_impl {
             fill_implemented(&mut s);
             crate::extras::fill_extra(&mut s);
             crate::hash::fill_hash(&mut s);
+            crate::dict::fill_dict(&mut s);
+            crate::errors::fill_errors(&mut s);
+            crate::commands::fill_commands(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });
@@ -2803,10 +3490,9 @@ pub unsafe extern "C" fn Tcl_AppendToObj(
     } else {
         std::slice::from_raw_parts(bytes as *const u8, length as usize)
     };
-    let mut cur = obj_string(obj).into_bytes();
+    let mut cur = obj_bytes(obj).to_vec();
     cur.extend_from_slice(extra);
-    let s = String::from_utf8_lossy(&cur).into_owned();
-    set_obj_string(obj, &s);
+    set_obj_bytes(obj, &cur);
 }
 
 #[no_mangle]
@@ -2821,7 +3507,7 @@ pub unsafe extern "C" fn Tcl_ConcatObj(
             if o.is_null() {
                 continue;
             }
-            let s = obj_string(o);
+            let s = bytes_to_value_string(obj_bytes(o));
             if let Some(items) = Value::from_str(&s).as_list() {
                 vals.extend(items);
             } else {
@@ -2830,7 +3516,7 @@ pub unsafe extern "C" fn Tcl_ConcatObj(
         }
     }
     let list = Value::from_list(&vals);
-    new_obj_from_str(list.as_str())
+    new_obj_from_value_str(list.as_str())
 }
 
 #[no_mangle]
@@ -2843,7 +3529,7 @@ pub unsafe extern "C" fn Tcl_SetStringObj(
         return;
     }
     if bytes.is_null() {
-        set_obj_string(obj, "");
+        set_obj_bytes(obj, &[]);
         return;
     }
     let slice = if length < 0 {
@@ -2851,8 +3537,7 @@ pub unsafe extern "C" fn Tcl_SetStringObj(
     } else {
         std::slice::from_raw_parts(bytes as *const u8, length as usize)
     };
-    let s = String::from_utf8_lossy(slice).into_owned();
-    set_obj_string(obj, &s);
+    set_obj_bytes(obj, slice);
 }
 
 #[no_mangle]
@@ -2874,9 +3559,15 @@ pub unsafe extern "C" fn Tcl_SetListObj(
         return;
     }
     let tmp = Tcl_NewListObj(objc, objv);
-    let s = obj_string(tmp);
+    let bytes = obj_bytes(tmp).to_vec();
+    let new_cache = obj_box(tmp).list_elems.take();
     Tcl_DecrRefCount(tmp);
-    set_obj_string(obj, &s);
+    invalidate_container_caches(obj);
+    write_obj_bytes_only(obj, &bytes);
+    let bx = obj_box(obj);
+    bx.list_elems = new_cache;
+    bx.obj.type_ptr = ptr::null();
+    bx.obj.internal_rep = TclObjInternalRep::zero();
 }
 
 #[no_mangle]
@@ -2886,12 +3577,11 @@ pub unsafe extern "C" fn Tcl_SetObjLength(obj: *mut TclObj, length: TclSize) {
     }
     ensure_bytes(obj);
     let n = length as usize;
-    let old = obj_string(obj).into_bytes();
     let mut buf = vec![0u8; n];
+    let old = obj_bytes(obj);
     let copy_n = old.len().min(n);
     buf[..copy_n].copy_from_slice(&old[..copy_n]);
-    let s = String::from_utf8_lossy(&buf).into_owned();
-    set_obj_string(obj, &s);
+    set_obj_bytes(obj, &buf);
 }
 
 #[no_mangle]
@@ -2900,15 +3590,22 @@ pub unsafe extern "C" fn Tcl_ListObjAppendList(
     list_ptr: *mut TclObj,
     elem_list: *mut TclObj,
 ) -> c_int {
-    let Some(mut base) = list_values(list_ptr) else {
+    if !list_cache_ensure(list_ptr) {
         return set_error(interp, "expected list for Tcl_ListObjAppendList");
-    };
-    let Some(extra) = list_values(elem_list) else {
+    }
+    let Some(extra) = list_cache_snapshot(elem_list) else {
         return set_error(interp, "expected list for Tcl_ListObjAppendList element");
     };
-    base.extend(extra);
-    let list = Value::from_list(&base);
-    set_obj_string(list_ptr, list.as_str());
+    clear_list_export(list_ptr);
+    for e in extra {
+        if !e.is_null() {
+            Tcl_IncrRefCount(e);
+        }
+        if let Some(elems) = obj_box(list_ptr).list_elems.as_mut() {
+            elems.push(e);
+        }
+    }
+    sync_list_string(list_ptr);
     TCL_OK
 }
 
@@ -2922,25 +3619,15 @@ pub unsafe extern "C" fn Tcl_ListObjIndex(
     if out.is_null() {
         return set_error(interp, "Tcl_ListObjIndex: null output pointer");
     }
-    let Some(vals) = list_values(list_ptr) else {
+    let Some(elems) = list_cache_snapshot(list_ptr) else {
         return set_error(interp, "expected list for Tcl_ListObjIndex");
     };
-    if index < 0 || index as usize >= vals.len() {
+    if index < 0 || index as usize >= elems.len() {
         *out = ptr::null_mut();
         return TCL_OK;
     }
-    let o = value_to_new_obj(&vals[index as usize]);
-    if !o.is_null() {
-        (*o).ref_count = 1;
-        if let Some(t) = tcl_interp_from_ptr(interp) {
-            t.scratch_objs.push(o);
-        } else {
-            Tcl_DecrRefCount(o);
-            *out = ptr::null_mut();
-            return TCL_OK;
-        }
-    }
-    *out = o;
+    *out = elems[index as usize];
+    let _ = interp;
     TCL_OK
 }
 
@@ -2956,26 +3643,40 @@ pub unsafe extern "C" fn Tcl_ListObjReplace(
     if list_ptr.is_null() {
         return set_error(interp, "Tcl_ListObjReplace: null list");
     }
-    let Some(mut vals) = list_values(list_ptr) else {
+    if !list_cache_ensure(list_ptr) {
         return set_error(interp, "expected list for Tcl_ListObjReplace");
-    };
-    let len = vals.len() as TclSize;
-    let f = first.clamp(0, len) as usize;
-    let c = count.max(0).min(len - first.clamp(0, len)) as usize;
-    let mut repl: Vec<Value> = Vec::new();
+    }
+    let len = obj_box(list_ptr).list_elems.as_ref().map_or(0, |v| v.len()) as TclSize;
+    let start = first.clamp(0, len);
+    let f = start as usize;
+    let c = count.max(0).min(len - start) as usize;
+    let mut repl: Vec<*mut TclObj> = Vec::new();
     if objc > 0 && !objv.is_null() {
         for i in 0..objc as usize {
             let o = *objv.add(i);
-            repl.push(if o.is_null() {
-                Value::empty()
+            let elem = if o.is_null() {
+                let empty = new_empty_obj();
+                Tcl_IncrRefCount(empty);
+                empty
             } else {
-                obj_to_value(o)
-            });
+                Tcl_IncrRefCount(o);
+                o
+            };
+            repl.push(elem);
         }
     }
-    vals.splice(f..f + c, repl);
-    let list = Value::from_list(&vals);
-    set_obj_string(list_ptr, list.as_str());
+    clear_list_export(list_ptr);
+    let mut elems = obj_box(list_ptr).list_elems.take().unwrap_or_default();
+    let removed: Vec<*mut TclObj> = elems.drain(f..f + c).collect();
+    elems.splice(f..f, repl);
+    obj_box(list_ptr).list_elems = Some(elems);
+    for old in removed {
+        if !old.is_null() {
+            Tcl_DecrRefCount(old);
+        }
+    }
+    sync_list_string(list_ptr);
+    let _ = interp;
     TCL_OK
 }
 
@@ -2999,9 +3700,8 @@ pub unsafe extern "C" fn Tcl_EvalObjv(
         });
     }
     let script = Value::from_list(&vals);
-    let bytes = script.as_str().as_bytes();
-    let c = CString::new(bytes).unwrap_or_default();
-    Tcl_EvalEx(interp, c.as_ptr(), bytes.len() as TclSize, flags)
+    let raw = value_string_to_bytes(script.as_str());
+    Tcl_EvalEx(interp, raw.as_ptr() as *const c_char, raw.len() as TclSize, flags)
 }
 
 
@@ -3155,6 +3855,483 @@ mod tests {
             Tcl_IncrRefCount(o);
             Tcl_DecrRefCount(o);
             assert_eq!(FREES.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn variable_flags_and_leave_err_msg() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            let r = Tcl_SetVar2(
+                interp,
+                b"v\0".as_ptr() as *const c_char,
+                ptr::null(),
+                b"a\0".as_ptr() as *const c_char,
+                0,
+            );
+            assert_eq!(CStr::from_ptr(r).to_str().unwrap(), "a");
+            let b = new_obj_from_str("b");
+            Tcl_IncrRefCount(b);
+            let ret = Tcl_SetVar2Ex(
+                interp,
+                b"v\0".as_ptr() as *const c_char,
+                ptr::null(),
+                b,
+                TCL_APPEND_VALUE,
+            );
+            assert_eq!(obj_string(ret), "ab");
+            let got = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_eq!(got, ret);
+            Tcl_DecrRefCount(b);
+
+            let elem = new_obj_from_str("c d");
+            Tcl_IncrRefCount(elem);
+            let r2 = Tcl_SetVar2Ex(
+                interp,
+                b"v\0".as_ptr() as *const c_char,
+                ptr::null(),
+                elem,
+                TCL_LIST_ELEMENT,
+            );
+            assert!(!r2.is_null());
+            assert_eq!(obj_string(r2), "ab {c d}");
+            let r3 = Tcl_SetVar2(
+                interp,
+                b"v\0".as_ptr() as *const c_char,
+                ptr::null(),
+                b"x\0".as_ptr() as *const c_char,
+                TCL_LIST_ELEMENT | TCL_APPEND_VALUE,
+            );
+            assert_eq!(CStr::from_ptr(r3).to_str().unwrap(), "ab {c d} x");
+
+            let r4 = Tcl_SetVar2Ex(
+                interp,
+                b"fresh\0".as_ptr() as *const c_char,
+                ptr::null(),
+                elem,
+                TCL_LIST_ELEMENT,
+            );
+            assert_eq!(obj_string(r4), "{c d}");
+            Tcl_DecrRefCount(elem);
+
+            let t = &mut *interp;
+            t.set_result_str("keep");
+            assert!(
+                Tcl_GetVar2Ex(interp, b"missing\0".as_ptr() as *const c_char, ptr::null(), 0)
+                    .is_null()
+            );
+            assert_eq!(obj_string(Tcl_GetObjResult(interp)), "keep");
+            assert!(Tcl_GetVar2Ex(
+                interp,
+                b"missing\0".as_ptr() as *const c_char,
+                ptr::null(),
+                TCL_LEAVE_ERR_MSG
+            )
+            .is_null());
+            assert!(obj_string(Tcl_GetObjResult(interp)).contains("no such variable"));
+
+            t.set_result_str("keep");
+            assert_eq!(
+                Tcl_UnsetVar2(interp, b"missing\0".as_ptr() as *const c_char, ptr::null(), 0),
+                TCL_ERROR
+            );
+            assert_eq!(obj_string(Tcl_GetObjResult(interp)), "keep");
+            assert_eq!(
+                Tcl_UnsetVar2(
+                    interp,
+                    b"missing\0".as_ptr() as *const c_char,
+                    ptr::null(),
+                    TCL_LEAVE_ERR_MSG
+                ),
+                TCL_ERROR
+            );
+            assert!(!obj_string(Tcl_GetObjResult(interp)).is_empty());
+
+            assert_eq!(
+                Tcl_UnsetVar2(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0),
+                TCL_OK
+            );
+            assert!(
+                Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0)
+                    .is_null()
+            );
+
+            // Top-level C API current namespace is global: GLOBAL_ONLY and
+            // NAMESPACE_ONLY resolve to the same global variable.
+            let g = Tcl_SetVar2(
+                interp,
+                b"gv\0".as_ptr() as *const c_char,
+                ptr::null(),
+                b"gval\0".as_ptr() as *const c_char,
+                TCL_GLOBAL_ONLY,
+            );
+            assert_eq!(CStr::from_ptr(g).to_str().unwrap(), "gval");
+            let gg = Tcl_GetVar2Ex(
+                interp,
+                b"gv\0".as_ptr() as *const c_char,
+                ptr::null(),
+                TCL_NAMESPACE_ONLY,
+            );
+            assert!(!gg.is_null());
+            assert_eq!(obj_string(gg), "gval");
+            let gg2 = Tcl_GetVar2Ex(
+                interp,
+                b"gv\0".as_ptr() as *const c_char,
+                ptr::null(),
+                TCL_GLOBAL_ONLY,
+            );
+            assert_eq!(gg2, gg);
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn byte_safe_strings_lists_dicts_and_vars() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            let raw = [0x41u8, 0xFF, 0xFE, 0x42];
+            let o = Tcl_NewStringObj(raw.as_ptr() as *const c_char, raw.len() as TclSize);
+            let mut len: TclSize = 0;
+            let p = Tcl_GetStringFromObj(o, &mut len);
+            assert_eq!(len, 4);
+            assert_eq!(std::slice::from_raw_parts(p as *const u8, 4), &raw);
+            let extra = [0x80u8];
+            Tcl_AppendToObj(o, extra.as_ptr() as *const c_char, 1);
+            assert_eq!(obj_bytes(o), &[0x41, 0xFF, 0xFE, 0x42, 0x80]);
+            let c = Tcl_DuplicateObj(o);
+            assert_eq!(obj_bytes(c), obj_bytes(o));
+            Tcl_DecrRefCount(c);
+            Tcl_SetObjLength(o, 7);
+            assert_eq!(obj_bytes(o), &[0x41, 0xFF, 0xFE, 0x42, 0x80, 0, 0]);
+            Tcl_SetStringObj(o, raw.as_ptr() as *const c_char, 4);
+            assert_eq!(obj_bytes(o), &raw);
+
+            let ba = Tcl_NewByteArrayObj(raw.as_ptr(), 4);
+            let mut blen: TclSize = 0;
+            let bp = Tcl_GetBytesFromObj(interp, ba, &mut blen);
+            assert_eq!(blen, 4);
+            assert_eq!(std::slice::from_raw_parts(bp, 4), &raw);
+
+            Tcl_IncrRefCount(o);
+            let set = Tcl_SetVar2Ex(
+                interp,
+                b"bin\0".as_ptr() as *const c_char,
+                ptr::null(),
+                o,
+                0,
+            );
+            assert_eq!(set, o);
+            let got = Tcl_GetVar2Ex(interp, b"bin\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_eq!(got, o);
+            assert_eq!(obj_bytes(got), &raw);
+            Tcl_DecrRefCount(o);
+
+            let script = b"set fromraw \"A\xffB\"\0";
+            assert_eq!(
+                Tcl_EvalEx(interp, script.as_ptr() as *const c_char, -1, 0),
+                TCL_OK
+            );
+            let fr = Tcl_GetVar2Ex(interp, b"fromraw\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_eq!(obj_bytes(fr), &[b'A', 0xFF, b'B']);
+
+            let list = Tcl_NewListObj(0, ptr::null());
+            Tcl_IncrRefCount(list);
+            let elem = Tcl_NewStringObj(raw.as_ptr() as *const c_char, 4);
+            Tcl_IncrRefCount(elem);
+            assert_eq!(Tcl_ListObjAppendElement(interp, list, elem), TCL_OK);
+            Tcl_DecrRefCount(elem);
+            let mut objc: TclSize = 0;
+            let mut objv: *mut *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut objc, &mut objv), TCL_OK);
+            assert_eq!(objc, 1);
+            let e0 = *objv;
+            assert_eq!(e0, elem);
+            assert_eq!(obj_bytes(e0), &raw);
+            let mut llen: TclSize = 0;
+            let lptr = Tcl_GetStringFromObj(list, &mut llen);
+            let lcopy = Tcl_NewStringObj(lptr, llen);
+            Tcl_IncrRefCount(lcopy);
+            let mut c2: TclSize = 0;
+            let mut v2: *mut *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_ListObjGetElements(interp, lcopy, &mut c2, &mut v2), TCL_OK);
+            assert_eq!(c2, 1);
+            assert_eq!(obj_bytes(*v2), &raw);
+            Tcl_DecrRefCount(lcopy);
+            Tcl_DecrRefCount(list);
+
+            let d = Tcl_NewDictObj();
+            Tcl_IncrRefCount(d);
+            let dk = Tcl_NewStringObj([0xFFu8].as_ptr() as *const c_char, 1);
+            let dv = Tcl_NewStringObj(raw.as_ptr() as *const c_char, 4);
+            Tcl_IncrRefCount(dk);
+            Tcl_IncrRefCount(dv);
+            assert_eq!(Tcl_DictObjPut(interp, d, dk, dv), TCL_OK);
+            let probe = Tcl_NewStringObj([0xFFu8].as_ptr() as *const c_char, 1);
+            let mut out: *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_DictObjGet(interp, d, probe, &mut out), TCL_OK);
+            assert_eq!(out, dv);
+            assert_eq!(obj_bytes(out), &raw);
+            let mut dlen: TclSize = 0;
+            let dptr = Tcl_GetStringFromObj(d, &mut dlen);
+            let dcopy = Tcl_NewStringObj(dptr, dlen);
+            Tcl_IncrRefCount(dcopy);
+            assert_eq!(Tcl_DictObjGet(interp, dcopy, probe, &mut out), TCL_OK);
+            assert!(!out.is_null());
+            assert_eq!(obj_bytes(out), &raw);
+            Tcl_DecrRefCount(dcopy);
+            Tcl_DecrRefCount(dv);
+            Tcl_DecrRefCount(dk);
+            Tcl_DecrRefCount(d);
+
+            let a = std::ffi::CString::new("a").unwrap();
+            let arg = [a.as_ptr(), ptr::null()];
+            let merged = Tcl_Merge(1, arg.as_ptr());
+            let mut argc: TclSize = 0;
+            let mut argv: *const *const c_char = ptr::null();
+            assert_eq!(Tcl_SplitList(interp, merged, &mut argc, &mut argv), TCL_OK);
+            assert_eq!(argc, 1);
+            assert_eq!(CStr::from_ptr(*argv).to_bytes(), b"a");
+            Tcl_Free(merged as *mut c_void);
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn identity_and_internal_rep_preserved_across_boundaries() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            let ty = TclObjType {
+                name: b"identity\0".as_ptr() as *const c_char,
+                free_int_rep_proc: None,
+                dup_int_rep_proc: None,
+                update_string_proc: None,
+                set_from_any_proc: None,
+                version: 0,
+                length_proc: None,
+                index_proc: None,
+                slice_proc: None,
+                reverse_proc: None,
+                get_elements_proc: None,
+                set_element_proc: None,
+                replace_proc: None,
+                in_oper_proc: None,
+            };
+            let mk = || {
+                let o = Tcl_NewStringObj(b"objval\0".as_ptr() as *const c_char, -1);
+                (*o).type_ptr = &ty;
+                (*o).internal_rep.ptr_and_long_rep.value = 0x1234;
+                o
+            };
+
+            // List element identity and duplicate sharing.
+            let elem = mk();
+            Tcl_IncrRefCount(elem);
+            let list = Tcl_NewListObj(0, ptr::null());
+            Tcl_IncrRefCount(list);
+            assert_eq!(Tcl_ListObjAppendElement(interp, list, elem), TCL_OK);
+            Tcl_DecrRefCount(elem);
+            let mut objc: TclSize = 0;
+            let mut objv: *mut *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut objc, &mut objv), TCL_OK);
+            assert_eq!(*objv, elem);
+            assert!((*elem).type_ptr == &ty as *const TclObjType);
+            assert_eq!((*elem).internal_rep.ptr_and_long_rep.value, 0x1234);
+            let dup = Tcl_DuplicateObj(list);
+            Tcl_IncrRefCount(dup);
+            let mut c2: TclSize = 0;
+            let mut v2: *mut *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_ListObjGetElements(interp, dup, &mut c2, &mut v2), TCL_OK);
+            assert_eq!(c2, 1);
+            assert_eq!(*v2, elem);
+            Tcl_DecrRefCount(dup);
+            Tcl_InvalidateStringRep(list);
+            assert_eq!(Tcl_HasStringRep(list), 0);
+            let ls = Tcl_GetStringFromObj(list, ptr::null_mut());
+            assert_eq!(CStr::from_ptr(ls).to_str().unwrap(), "objval");
+            Tcl_DecrRefCount(list);
+
+            // Dict key/value identity, iteration, duplicate and type cache.
+            let d = Tcl_NewDictObj();
+            assert_eq!(Tcl_HasStringRep(d), 0);
+            Tcl_IncrRefCount(d);
+            let key = Tcl_NewStringObj(b"k\0".as_ptr() as *const c_char, -1);
+            let val = mk();
+            Tcl_IncrRefCount(key);
+            Tcl_IncrRefCount(val);
+            assert_eq!(Tcl_DictObjPut(interp, d, key, val), TCL_OK);
+            Tcl_DecrRefCount(val);
+            Tcl_DecrRefCount(key);
+            let mut out: *mut TclObj = ptr::null_mut();
+            let probe = Tcl_NewStringObj(b"k\0".as_ptr() as *const c_char, -1);
+            assert_eq!(Tcl_DictObjGet(interp, d, probe, &mut out), TCL_OK);
+            assert_eq!(out, val);
+            assert!((*out).type_ptr == &ty as *const TclObjType);
+            assert_eq!((*out).internal_rep.ptr_and_long_rep.value, 0x1234);
+            let mut search: TclDictSearch = std::mem::zeroed();
+            let mut kout: *mut TclObj = ptr::null_mut();
+            let mut vout: *mut TclObj = ptr::null_mut();
+            let mut done = 0;
+            assert_eq!(
+                Tcl_DictObjFirst(interp, d, &mut search, &mut kout, &mut vout, &mut done),
+                TCL_OK
+            );
+            assert_eq!(kout, key);
+            assert_eq!(vout, val);
+            Tcl_DictObjDone(&mut search);
+            let ddup = Tcl_DuplicateObj(d);
+            Tcl_IncrRefCount(ddup);
+            assert_eq!(Tcl_DictObjGet(interp, ddup, probe, &mut out), TCL_OK);
+            assert_eq!(out, val);
+            Tcl_DecrRefCount(ddup);
+            Tcl_InvalidateStringRep(d);
+            let ds = Tcl_GetStringFromObj(d, ptr::null_mut());
+            assert_eq!(CStr::from_ptr(ds).to_str().unwrap(), "k objval");
+            Tcl_DecrRefCount(d);
+
+            // Variable identity, mutation propagation and external replacement.
+            let vobj = mk();
+            Tcl_IncrRefCount(vobj);
+            assert_eq!(
+                Tcl_SetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), vobj, 0),
+                vobj
+            );
+            let got = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_eq!(got, vobj);
+            assert_eq!((*got).internal_rep.ptr_and_long_rep.value, 0x1234);
+            Tcl_SetStringObj(vobj, b"changed\0".as_ptr() as *const c_char, -1);
+            let got2 = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_eq!(got2, vobj);
+            assert_eq!(obj_string(got2), "changed");
+            assert_eq!(
+                Tcl_EvalEx(interp, b"set v\0".as_ptr() as *const c_char, -1, 0),
+                TCL_OK
+            );
+            assert_eq!(obj_string(Tcl_GetObjResult(interp)), "changed");
+            assert_eq!(
+                Tcl_EvalEx(interp, b"set v scripted\0".as_ptr() as *const c_char, -1, 0),
+                TCL_OK
+            );
+            let got3 = Tcl_GetVar2Ex(interp, b"v\0".as_ptr() as *const c_char, ptr::null(), 0);
+            assert_ne!(got3, vobj);
+            assert_eq!(obj_string(got3), "scripted");
+            Tcl_DecrRefCount(vobj);
+
+            assert!(Tcl_GetObjType(b"dict\0".as_ptr() as *const c_char) != ptr::null());
+            assert!(Tcl_GetObjType(b"list\0".as_ptr() as *const c_char) != ptr::null());
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn eval_preserves_callback_result_object() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LAST_RESULT: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn cmd_custom(
+            cd: *mut c_void,
+            interp: *mut TclInterp,
+            _objc: c_int,
+            _objv: *const *mut TclObj,
+        ) -> c_int {
+            let o = Tcl_NewStringObj(b"typed-result\0".as_ptr() as *const c_char, -1);
+            (*o).type_ptr = cd as *const TclObjType;
+            (*o).internal_rep.ptr_and_long_rep.value = 0x7777;
+            LAST_RESULT.store(o as usize, Ordering::SeqCst);
+            Tcl_SetObjResult(interp, o);
+            TCL_OK
+        }
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            let ty = TclObjType {
+                name: b"evalres\0".as_ptr() as *const c_char,
+                free_int_rep_proc: None,
+                dup_int_rep_proc: None,
+                update_string_proc: None,
+                set_from_any_proc: None,
+                version: 0,
+                length_proc: None,
+                index_proc: None,
+                slice_proc: None,
+                reverse_proc: None,
+                get_elements_proc: None,
+                set_element_proc: None,
+                replace_proc: None,
+                in_oper_proc: None,
+            };
+            Tcl_CreateObjCommand(
+                interp,
+                b"cobj\0".as_ptr() as *const c_char,
+                Some(cmd_custom),
+                &ty as *const TclObjType as *mut c_void,
+                None,
+            );
+            assert_eq!(
+                Tcl_EvalEx(interp, b"cobj\0".as_ptr() as *const c_char, -1, 0),
+                TCL_OK
+            );
+            let got = Tcl_GetObjResult(interp);
+            let expected = LAST_RESULT.load(Ordering::SeqCst) as *mut TclObj;
+            assert_eq!(got, expected);
+            assert!((*got).type_ptr == &ty as *const TclObjType);
+            assert_eq!((*got).internal_rep.ptr_and_long_rep.value, 0x7777);
+            assert_eq!(obj_string(got), "typed-result");
+            Tcl_DeleteInterp(interp);
+        }
+    }
+
+    #[test]
+    fn list_export_array_recycled_and_cache_invalidation() {
+        unsafe {
+            let interp = Tcl_CreateInterp();
+            let list = Tcl_NewListObj(0, ptr::null());
+            Tcl_IncrRefCount(list);
+            let e1 = Tcl_NewStringObj(b"a\0".as_ptr() as *const c_char, -1);
+            Tcl_IncrRefCount(e1);
+            assert_eq!(Tcl_ListObjAppendElement(interp, list, e1), TCL_OK);
+            Tcl_DecrRefCount(e1);
+            let mut n: TclSize = 0;
+            let mut arr: *mut *mut TclObj = ptr::null_mut();
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut n, &mut arr), TCL_OK);
+            let arr1 = arr;
+            assert_eq!(n, 1);
+            assert!(!arr1.is_null());
+            assert_eq!(*arr1, e1);
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut n, &mut arr), TCL_OK);
+            assert_eq!(arr, arr1);
+
+            let e2 = Tcl_NewStringObj(b"b\0".as_ptr() as *const c_char, -1);
+            Tcl_IncrRefCount(e2);
+            assert_eq!(Tcl_ListObjAppendElement(interp, list, e2), TCL_OK);
+            Tcl_DecrRefCount(e2);
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut n, &mut arr), TCL_OK);
+            let arr2 = arr;
+            assert_ne!(arr2, arr1);
+            assert_eq!(n, 2);
+            assert_eq!(*arr2, e1);
+            assert_eq!(*arr2.add(1), e2);
+
+            // String mutation invalidates the list cache and export array.
+            Tcl_SetStringObj(list, b"x y\0".as_ptr() as *const c_char, -1);
+            assert_eq!(Tcl_ListObjGetElements(interp, list, &mut n, &mut arr), TCL_OK);
+            let arr3 = arr;
+            assert_ne!(arr3, arr2);
+            assert_eq!(n, 2);
+            assert_ne!(*arr3, e1);
+
+            // Exercise repeated mutation + element-array export/free.
+            for i in 0..2000 {
+                let e = Tcl_NewStringObj(
+                    format!("v{i}\0").as_ptr() as *const c_char,
+                    -1,
+                );
+                Tcl_IncrRefCount(e);
+                assert_eq!(Tcl_ListObjAppendElement(interp, list, e), TCL_OK);
+                Tcl_DecrRefCount(e);
+                assert_eq!(Tcl_ListObjGetElements(interp, list, &mut n, &mut arr), TCL_OK);
+                assert_eq!(n, (i + 3) as TclSize);
+                assert!(!arr.is_null());
+            }
+            Tcl_DecrRefCount(list);
+            Tcl_DeleteInterp(interp);
         }
     }
 }

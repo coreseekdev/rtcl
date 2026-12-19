@@ -113,8 +113,10 @@ pub use vm_exec::{
     diagnostic_source_fnv, emit_disassemble_records, set_diagnostic_breakpoints,
     set_diagnostic_hook, set_diagnostic_mode, set_bytecode_retire_hook, DiagnosticBreakpoint,
     DiagnosticHook, DiagnosticRecord,
-    set_interp_teardown_hook, set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
+    set_interp_teardown_hook,     set_proc_body_executor, set_proc_precompile_hook, ByteCodeRetireHook,
     InterpTeardownHook, ProcBodyExecutor, ProcPrecompileHook,
+    set_extension_loader, set_extension_unloader, extension_loader, extension_unloader,
+    ExtensionLoader, ExtensionUnloader,
 };
 
 use crate::command::{CommandCategory, CommandFunc, CommandMeta};

@@ -405,6 +405,22 @@ Tcl_Command Tcl_FindCommand(Tcl_Interp *interp, const char *name,
 Tcl_Command Tcl_GetCommandFromObj(Tcl_Interp *interp, Tcl_Obj *objPtr);
 void Tcl_GetCommandFullName(Tcl_Interp *interp, Tcl_Command command,
         Tcl_Obj *objPtr);
+typedef void (Tcl_NamespaceDeleteProc) (void *clientData);
+Tcl_Namespace *Tcl_CreateNamespace(Tcl_Interp *interp, const char *name,
+        void *clientData, Tcl_NamespaceDeleteProc *deleteProc);
+void Tcl_DeleteNamespace(Tcl_Namespace *nsPtr);
+int Tcl_AppendExportList(Tcl_Interp *interp, Tcl_Namespace *nsPtr,
+        Tcl_Obj *objPtr);
+int Tcl_Export(Tcl_Interp *interp, Tcl_Namespace *nsPtr,
+        const char *pattern, int resetListFirst);
+int Tcl_Import(Tcl_Interp *interp, Tcl_Namespace *nsPtr,
+        const char *pattern, int allowOverwrite);
+int Tcl_ForgetImport(Tcl_Interp *interp, Tcl_Namespace *nsPtr,
+        const char *pattern);
+Tcl_Namespace *Tcl_GetCurrentNamespace(Tcl_Interp *interp);
+Tcl_Namespace *Tcl_GetGlobalNamespace(Tcl_Interp *interp);
+Tcl_Namespace *Tcl_FindNamespace(Tcl_Interp *interp, const char *name,
+        Tcl_Namespace *contextNsPtr, int flags);
 int Tcl_DictObjPut(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr, Tcl_Obj *valuePtr);
 int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,

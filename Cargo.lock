@@ -4542,6 +4542,7 @@ dependencies = [
 name = "rtcl-capi"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rtcl-core",
 ]
 

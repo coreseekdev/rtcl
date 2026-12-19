@@ -11,3 +11,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rtcl-core = { path = "../rtcl-core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

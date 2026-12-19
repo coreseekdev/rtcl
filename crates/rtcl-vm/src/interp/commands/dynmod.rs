@@ -304,6 +304,15 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
+        // 嵌入方（rtcl-capi）注册的真实装载器优先；未注册时退回 oracle
+        // 错误形 stub。显式 `interp` 参数只对 stub 面生效（真实装载器
+        // 绑定当前解释器）。
+        if path.is_none() {
+            if let Some(loader) = crate::interp::extension_loader() {
+                let prefix = nonempty_arg(args, i + 1);
+                return loader(interp, file, prefix);
+            }
+        }
         return with_child_or(interp, path, |child| {
             super::compat::cmd_load_dlopen(child, args)
         });
@@ -348,6 +357,13 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
     if native_dlopen_available() {
+        if path.is_none() {
+            if let Some(unloader) = crate::interp::extension_unloader() {
+                if unloader(interp, file, prefix)? {
+                    return Ok(Value::empty());
+                }
+            }
+        }
         return super::compat::cmd_unload_dlopen(interp, args);
     }
     path_unload_unavailable(interp, args)

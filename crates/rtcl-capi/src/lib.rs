@@ -29,6 +29,9 @@ mod hash;
 mod dict;
 mod errors;
 mod commands;
+mod namespace;
+#[cfg(unix)]
+mod loader;
 pub use extras::*;
 pub use hash::*;
 pub use dict::*;
@@ -215,7 +218,17 @@ pub(crate) struct VarBinding {
     pub(crate) last_engine: String,
 }
 
+#[repr(C)]
 pub struct TclInterp {
+    // Tcl 9.1 `Interp` 前缀布局（tclStubLib.c 直接读 `iPtr->stubTable`）：
+    // 预编译扩展静态链接自己的 tclStubLib 时按固定偏移读取，偏移不可变。
+    // 64 位：legacyResult@0 / legacyFreeProc@8 / errorLine@16 / pad@20 /
+    // stubTable@24。宿主只需保证 stubTable 指向 ABI v2.1 stub 表。
+    legacy_result: *const c_char,
+    legacy_free_proc: *mut c_void,
+    legacy_error_line: c_int,
+    _legacy_pad: c_int,
+    pub(crate) stub_table: *const stubs_generated::TclStubs,
     interp: Interp,
     result: *mut TclObj,
     packages: HashMap<String, (CString, *mut c_void)>,
@@ -828,7 +841,15 @@ unsafe fn set_error(interp: *mut TclInterp, msg: &str) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_CreateInterp() -> *mut TclInterp {
+    #[cfg(unix)]
+    loader::install();
+    let stub_table = stubs_impl::table() as *const stubs_generated::TclStubs;
     let boxed = Box::new(TclInterp {
+        legacy_result: ptr::null(),
+        legacy_free_proc: ptr::null_mut(),
+        legacy_error_line: 0,
+        _legacy_pad: 0,
+        stub_table,
         interp: Interp::new(),
         result: ptr::null_mut(),
         packages: HashMap::new(),
@@ -854,6 +875,9 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     if interp.is_null() {
         return;
     }
+    #[cfg(unix)]
+    loader::teardown(interp);
+    namespace::teardown(interp);
     let key = inner_key(interp);
     INTERP_BY_INNER.with(|m| {
         m.borrow_mut().remove(&key);
@@ -3334,6 +3358,7 @@ mod stubs_impl {
             crate::dict::fill_dict(&mut s);
             crate::errors::fill_errors(&mut s);
             crate::commands::fill_commands(&mut s);
+            crate::namespace::fill_namespace(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });

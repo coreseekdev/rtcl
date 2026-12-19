@@ -299,11 +299,32 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   token 与脚本命令删除、Tcl_CmdInfo 80B 布局及新增槽非空；仍输出
   C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
+## 已补齐（2026-12-20 续8）
+
+- **预编译扩展 stubTable 布局**：`TclInterp` 前 32 字节按 Tcl 9.1
+  `Interp` 前缀布局（legacyResult@0 / legacyFreeProc@8 / errorLine@16 /
+  pad@20 / **stubTable@24**），`Tcl_CreateInterp` 填入 ABI v2.1 stub 表。
+  静态链接 tclStubLib.c 的预编译扩展可直接 `((Interp*)interp)->stubTable`
+  读取；`c_host.c` 以 offset 24 断言 + magic/slot 检查钉形。
+- **真实原生 loader**：rtcl-vm 新增进程级 `ExtensionLoader/Unloader`
+  接缝；`rtcl-capi::loader` 在 `Tcl_CreateInterp` 注册 dlopen 实现。
+  `load` 命令优先走真实装载（`<Pkg>_Init`，prefix 或文件名推导），
+  `unload` 立即 dlclose；句柄按解释器记账，`Tcl_DeleteInterp` 关闭该
+  解释器全部库。错误形保留 `couldn't load file ...`。C smoke 覆盖
+  `load`/`unload`/reload 并执行装载后的命令。
+- **Tcl_Namespace 子集**：Create/Delete/GetCurrent/GetGlobal/Find +
+  AppendExportList/Export/Import/ForgetImport（stub 槽 506..514）。
+  语义经 `namespace` 命令面承载，句柄按 (interp, canonical name) 去重、
+  删除触发 `Tcl_NamespaceDeleteProc`；解释器销毁统一 teardown。
+  单测覆盖创建/相对查找/身份/export/删除/teardown 回调。
+
 ## 尚未覆盖（后续）
 
-- 预编译扩展自带 libtclstub 的 Interp 内部 stubTable 布局兼容；
 - 引擎脚本对变量的改写通过字符串刷新 C 缓存；跨引擎脚本保持 Tcl_Obj 身份/
-  自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）；
-- Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_Event 等大部头 API；
-- native .so/.dll 真实 loader（dlopen/LoadLibrary）与 RuntimeModule owner
-  绑定/延迟 dlclose（当前 smoke 由 C host dlopen 验证 ABI）。
+  自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）。
+  这是 **Value 层**改动，不在 C API 层伪造。
+- `Tcl_Channel` 族：需要完整 `Tcl_ChannelType` 函数表与实例数据 ABI；
+  当前无通道对象模型，stub 槽保持 null（不伪造）。
+- `Tcl_Frame` / `Tcl_Event` / notifier：rtcl 无事件循环/帧对象模型，
+  保持 null；`info frame` 走 Tcl 命令面。
+- Windows `LoadLibrary` 后端（当前 loader 为 unix dlopen）。

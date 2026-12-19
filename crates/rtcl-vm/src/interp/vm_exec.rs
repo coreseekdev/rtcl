@@ -1162,8 +1162,44 @@ expr_fns! {
         hook.into_iter().for_each(add_interp_teardown_hook);
 }
 
-pub fn run_interp_teardown_hook(interp: *mut Interp) {
-    drop(INTERP_TEARDOWN_HOOKS.get().map(|hooks| {
+/// 原生扩展装载钩子（`load` 命令的真实 dlopen 后端接缝）。
+///
+/// rtcl-vm 本身不依赖任何 C ABI 宿主；嵌入方（`rtcl-capi`）在进程初始化
+/// 时注册真实的装载器。返回 `Ok(Value)` = 已处理（成功装载），
+/// `Err` = 装载失败；未注册时 `load` 走既有 tclsh 错误形 stub。
+pub type ExtensionLoader =
+    fn(&mut Interp, path: &str, prefix: Option<&str>) -> crate::error::Result<Value>;
+
+/// 卸载钩子：`Ok(true)` = 已卸载，`Ok(false)` = 该库未由本装载器装载。
+pub type ExtensionUnloader =
+    fn(&mut Interp, path: &str, prefix: &str) -> crate::error::Result<bool>;
+
+static EXTENSION_LOADER: std::sync::OnceLock<Option<ExtensionLoader>> =
+    std::sync::OnceLock::new();
+static EXTENSION_UNLOADER: std::sync::OnceLock<Option<ExtensionUnloader>> =
+    std::sync::OnceLock::new();
+
+/// 注册真实扩展装载器（进程级一次；`rtcl-capi` 嵌入时使用）。
+pub fn set_extension_loader(loader: Option<ExtensionLoader>) {
+    let _ = EXTENSION_LOADER.set(loader);
+}
+
+/// 注册真实扩展卸载器。
+pub fn set_extension_unloader(unloader: Option<ExtensionUnloader>) {
+    let _ = EXTENSION_UNLOADER.set(unloader);
+}
+
+/// 当前进程注册的扩展装载器。
+pub fn extension_loader() -> Option<ExtensionLoader> {
+    EXTENSION_LOADER.get().copied().flatten()
+}
+
+/// 当前进程注册的扩展卸载器。
+pub fn extension_unloader() -> Option<ExtensionUnloader> {
+    EXTENSION_UNLOADER.get().copied().flatten()
+}
+
+pub fn run_interp_teardown_hook(interp: *mut Interp) {    drop(INTERP_TEARDOWN_HOOKS.get().map(|hooks| {
         hooks
             .lock()
             .map(|hooks| hooks.iter().for_each(|f| f(interp)))

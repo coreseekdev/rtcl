@@ -59,7 +59,7 @@ typedef void *Tcl_LoadHandle;
 typedef void *Tcl_MainLoopProc;
 typedef void *Tcl_Mutex;
 typedef void *Tcl_NRPostProc;
-typedef void *Tcl_NamespaceDeleteProc;
+typedef void (Tcl_NamespaceDeleteProc) (void *clientData);
 typedef void *Tcl_NotifierProcs;
 typedef void *Tcl_Parse;
 typedef void *Tcl_PathType;

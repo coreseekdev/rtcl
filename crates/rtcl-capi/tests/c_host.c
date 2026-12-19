@@ -42,6 +42,18 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* 预编译扩展兼容：Tcl 9.1 tclStubLib.c 直接按固定偏移读取
+       ((Interp *)interp)->stubTable（64 位 offset 24）。 */
+    {
+        const TclStubs *iptr_stubs =
+                *(const TclStubs *const *)((const char *)interp + 24);
+        if (!iptr_stubs || iptr_stubs->magic != TCL_STUB_MAGIC ||
+            !iptr_stubs->tcl_NewStringObj) {
+            fprintf(stderr, "interp->stubTable layout mismatch (offset 24)\n");
+            return 1;
+        }
+    }
+
     /* Complete TclStubs table and Tcl 9.1 stub init handshake. */
     const char *stub_ver = Tcl_InitStubs(interp, "9.1", 0);
     if (!stub_ver || strcmp(stub_ver, "9.1") != 0 || !tclStubsPtr) {
@@ -390,6 +402,33 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL error propagation: rc=%d msg=[%s]\n",
                 rc, Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
         failures++;
+    }
+
+    /* 真实 dlopen 后端：Tcl `load`/`unload` 命令经 rtcl-vm 钩子进入
+       rtcl-capi 的装载器（路径 + 显式 Init prefix）。 */
+    {
+        char script[1024];
+        snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
+        int lrc = Tcl_EvalEx(interp, script, -1, 0);
+        if (lrc != TCL_OK) {
+            fprintf(stderr, "FAIL load command: rc=%d msg=[%s]\n", lrc,
+                    Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+            failures++;
+        } else {
+            expect_str(interp, "csample sum 1 2", "3");
+            snprintf(script, sizeof(script), "unload {%s} Sample", argv[1]);
+            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
+                fprintf(stderr, "FAIL unload command: msg=[%s]\n",
+                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+                failures++;
+            }
+            snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
+            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
+                fprintf(stderr, "FAIL reload command: msg=[%s]\n",
+                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+                failures++;
+            }
+        }
     }
 
     Tcl_DeleteInterp(interp);

@@ -21,6 +21,8 @@ use std::sync::Once;
 
 struct LoadedExt {
     handle: *mut c_void,
+    /// 本库 Init 期间新注册的 C 命令（unload/teardown 先删命令再 dlclose）。
+    commands: Vec<String>,
 }
 
 thread_local! {
@@ -102,6 +104,7 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
                 "load: interpreter is not registered with the C API".to_string(),
             ));
         };
+        let before = crate::commands::command_proc_map(key);
         let init: unsafe extern "C" fn(*mut TclInterp) -> c_int = std::mem::transmute(sym_ptr);
         let rc = init(tcl_ptr);
         if rc != TCL_OK {
@@ -116,8 +119,14 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
                 "couldn't load file \"{path}\": {detail}"
             )));
         }
+        let commands: Vec<String> = crate::commands::command_proc_map(key)
+            .into_iter()
+            .filter(|(name, addr)| before.get(name) != Some(addr))
+            .map(|(name, _)| name)
+            .collect();
         LOADED.with(|m| {
-            m.borrow_mut().insert((key, path.to_string()), LoadedExt { handle });
+            m.borrow_mut()
+                .insert((key, path.to_string()), LoadedExt { handle, commands });
         });
         PER_INTERP.with(|m| {
             m.borrow_mut().entry(key).or_default().push(path.to_string());
@@ -138,6 +147,7 @@ fn unloader_fn(interp: &mut Interp, path: &str, _prefix: &str) -> Result<bool, E
         }
     });
     unsafe {
+        delete_owned_commands(key, &entry.commands);
         libc::dlclose(entry.handle);
     }
     Ok(true)
@@ -170,6 +180,17 @@ fn result_string(interp: *mut TclInterp) -> String {
     }
 }
 
+/// 卸载前删除本库注册的命令（避免 dlclose 后悬空函数指针）。
+unsafe fn delete_owned_commands(key: usize, commands: &[String]) {
+    let tcl_ptr = crate::INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
+    let Some(tcl_ptr) = tcl_ptr else { return };
+    for name in commands {
+        if let Ok(c) = CString::new(name.as_str()) {
+            crate::Tcl_DeleteCommand(tcl_ptr, c.as_ptr());
+        }
+    }
+}
+
 /// 解释器销毁：关闭该解释器装载的全部库。
 pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
     if interp.is_null() {
@@ -180,6 +201,7 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
     let Some(paths) = paths else { return };
     for path in paths {
         if let Some(entry) = LOADED.with(|m| m.borrow_mut().remove(&(key, path))) {
+            delete_owned_commands(key, &entry.commands);
             libc::dlclose(entry.handle);
         }
     }

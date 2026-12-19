@@ -376,6 +376,36 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* 真实 dlopen 后端：Tcl `load`/`unload` 命令经 rtcl-vm 钩子进入
+       rtcl-capi 的装载器（路径 + 显式 Init prefix）。 */
+    {
+        char script[1024];
+        snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
+        int lrc = Tcl_EvalEx(interp, script, -1, 0);
+        if (lrc != TCL_OK) {
+            fprintf(stderr, "FAIL load command: rc=%d msg=[%s]\n", lrc,
+                    Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+            failures++;
+        } else {
+            expect_str(interp, "csample sum 1 2", "3");
+            snprintf(script, sizeof(script), "unload {%s} Sample", argv[1]);
+            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
+                fprintf(stderr, "FAIL unload command: msg=[%s]\n",
+                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+                failures++;
+            }
+            expect_str(interp, "llength [info commands csample]", "0");
+            snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
+            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
+                fprintf(stderr, "FAIL reload command: msg=[%s]\n",
+                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
+                failures++;
+            } else {
+                expect_str(interp, "csample sum 2 3", "5");
+            }
+        }
+    }
+
     void *ext = dlopen(argv[1], RTLD_NOW);
     if (!ext) {
         fprintf(stderr, "dlopen failed: %s\n", dlerror());
@@ -402,33 +432,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL error propagation: rc=%d msg=[%s]\n",
                 rc, Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
         failures++;
-    }
-
-    /* 真实 dlopen 后端：Tcl `load`/`unload` 命令经 rtcl-vm 钩子进入
-       rtcl-capi 的装载器（路径 + 显式 Init prefix）。 */
-    {
-        char script[1024];
-        snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
-        int lrc = Tcl_EvalEx(interp, script, -1, 0);
-        if (lrc != TCL_OK) {
-            fprintf(stderr, "FAIL load command: rc=%d msg=[%s]\n", lrc,
-                    Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
-            failures++;
-        } else {
-            expect_str(interp, "csample sum 1 2", "3");
-            snprintf(script, sizeof(script), "unload {%s} Sample", argv[1]);
-            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
-                fprintf(stderr, "FAIL unload command: msg=[%s]\n",
-                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
-                failures++;
-            }
-            snprintf(script, sizeof(script), "load {%s} Sample", argv[1]);
-            if (Tcl_EvalEx(interp, script, -1, 0) != TCL_OK) {
-                fprintf(stderr, "FAIL reload command: msg=[%s]\n",
-                        Tcl_GetStringFromObj(Tcl_GetObjResult(interp), NULL));
-                failures++;
-            }
-        }
     }
 
     Tcl_DeleteInterp(interp);

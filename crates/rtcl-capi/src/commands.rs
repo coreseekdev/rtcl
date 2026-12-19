@@ -734,3 +734,23 @@ mod tests {
         }
     }
 }
+
+/// 命令名 → C proc 地址（扩展 loader 归属判定用：Init 前后比较，
+/// 新增或被替换的命令都归本库所有）。
+pub(crate) fn command_proc_map(
+    key: usize,
+) -> std::collections::HashMap<String, usize> {
+    crate::COMMANDS.with(|m| {
+        m.borrow()
+            .get(&key)
+            .map(|cmds| {
+                cmds.iter()
+                    .map(|(name, e)| {
+                        let addr = e.obj_proc_addr();
+                        (name.clone(), addr)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}

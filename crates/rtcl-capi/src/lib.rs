@@ -275,6 +275,19 @@ struct CCommandEntry {
     delete_data: *mut c_void,
 }
 
+impl CCommandEntry {
+    /// 当前 C 命令回调地址（loader 归属判定）。
+    fn obj_proc_addr(&self) -> usize {
+        if let Some(f) = self.proc {
+            return f as usize;
+        }
+        if let Some(f) = self.proc2 {
+            return f as usize;
+        }
+        0
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Allocator exported as Tcl_Alloc / Tcl_Free / Tcl_Realloc
 // ---------------------------------------------------------------------------

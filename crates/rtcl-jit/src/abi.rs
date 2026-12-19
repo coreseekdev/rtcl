@@ -191,6 +191,8 @@ pub enum BinOp {
     StrNe = 21,
     And = 22,
     Or = 23,
+    /// expr 结果规范化（`CanonExpr`）：一元，忽略第二操作数。
+    Canon = 24,
 }
 
 /// Import index of each ABI function inside the emitted module (order is

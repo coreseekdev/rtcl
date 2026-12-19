@@ -234,6 +234,8 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             OpCode::ForeachEnd => (vec![], Some(depth)),
             OpCode::JumpTrue(_) | OpCode::JumpFalse(_) | OpCode::Return => (vec![depth - 1], None),
             _ if pops == 0 && pushes == 1 => (vec![], Some(depth)),
+            // 通用一元值变换（1→1：CanonExpr 及同形 op）——读栈顶、写回同槽。
+            _ if pops == 1 && pushes == 1 => (vec![depth - 1], Some(depth - 1)),
             // break/continue 之后的死代码：线性深度下溢——读集置空
             //（op 不可达，寄存器引用无意义）。
             _ if pops > depth => (vec![], None),
@@ -298,7 +300,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
         let (op_idx, _) = rtcl_ir::opspec::decompose(op);
         let fail = match op_idx {
             9 => Some(snap!(true, FailKind::Cold)),
-            10 | 11 | 17 | 29..=30 | 33..=34 | 42..=43 | 45 | 65..=86 => {
+            10 | 11 | 17 | 29..=30 | 33..=34 | 42..=43 | 45 | 65..=86 | 158 => {
                 Some(snap!(false, FailKind::Cold))
             }
             96 | 98 => Some(snap!(false, FailKind::Call)),

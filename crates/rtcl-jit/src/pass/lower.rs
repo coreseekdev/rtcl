@@ -542,6 +542,12 @@ fn template(ctx: &Ctx, pc: u32, op: &OpCode) -> Result<Option<Instr>, Unsupporte
             a: ret(0),
             fail: fail(),
         },
+        OpCode::CanonExpr => Instr::Unary {
+            kind: BinOp::Canon,
+            dst: dst(),
+            a: ret(0),
+            fail: fail(),
+        },
         OpCode::Exit(c) => Instr::Exit { code: *c },
         other => {
             let Some(kind) = binop_from_op(other) else {

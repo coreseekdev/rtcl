@@ -76,7 +76,7 @@ pub fn classify(op: &rtcl_ir::opcode::OpCode) -> Option<Flow> {
         O::JumpTrue(t) => Flow::Cond(*t, true),
         O::JumpFalse(t) => Flow::Cond(*t, false),
         O::Return | O::Exit(_) | O::Break | O::Continue => Flow::Leave,
-        _ if matches!(idx, 0..=11 | 17 | 31..=36 | 42..=43 | 45 | 48 | 65..=87 | 96 | 98 | 102..=103 | 106..=107 | 135..=141 | 145..=146) => {
+        _ if matches!(idx, 0..=11 | 17 | 31..=36 | 42..=43 | 45 | 48 | 65..=87 | 96 | 98 | 102..=103 | 106..=107 | 135..=141 | 145..=146 | 158) => {
             Flow::Fall
         }
         _ => return None,

@@ -375,7 +375,7 @@ fn simple_op_bytes(verb: &str) -> Option<&'static [u8]> {
 
 #[allow(unsafe_code)]
 pub(crate) fn binop_of(op: u32) -> BinOp {
-    assert!(op <= 23, "bad binop code");
+    assert!(op <= 24, "bad binop code");
     unsafe { std::mem::transmute::<u32, BinOp>(op) }
 }
 
@@ -1926,6 +1926,10 @@ fn emit_unary(kind: BinOp, dst: u32, a: u32, fail: u32, e: &Env, f: &mut Functio
         BinOp::Neg => "unary_neg",
         BinOp::Not => "unary_not",
         BinOp::BitNot => "unary_bitnot",
+        BinOp::Canon => {
+            call_binary_op(BinOp::Canon, a, a, dst, fail, e, f);
+            return;
+        }
         _ => unreachable!("unary kind"),
     };
     tpl!(f, e, name, a, dst, fail);

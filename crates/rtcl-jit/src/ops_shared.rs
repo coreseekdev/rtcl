@@ -68,5 +68,6 @@ pub(crate) fn binary_op_values(op: i32, va: &Value, vb: &Value) -> Result<Value,
         StrNe => Ok(eo::op_str_ne(va, vb)),
         And => if !strict_bool(va)? { Ok(Value::from_bool(false)) } else { Ok(Value::from_bool(strict_bool(vb)?)) },
         Or => if strict_bool(va)? { Ok(Value::from_bool(true)) } else { Ok(Value::from_bool(strict_bool(vb)?)) },
+        Canon => rtcl_vm::types::expr::canonicalize_result(va.clone()),
     )
 }

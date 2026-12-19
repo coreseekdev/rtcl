@@ -65,7 +65,7 @@ pub(crate) mod jit {
     }
 }
 
-/// examine bridge 词表（guest 内 Tcl；http.tcl 由 `load_http()` 提供）。
+/// examine bridge 词表（guest 内 Tcl；http 字节码模块由 `load_runtime_module("http")` 提供）。
 const WASI_BRIDGE: &str = include_str!("../tcl/wasi-bridge.tcl");
 
 const STATUS_OK: i32 = 0;
@@ -160,7 +160,7 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
         jit::install(&mut interp);
         // 词层失败仅警告（对齐 rtcl-native::net::install 的纪律：不静默但也
         // 不因可选词层失败阻断解释器本体）。
-        if let Err(e) = interp.load_http() {
+        if let Err(e) = interp.load_runtime_module("http").map(|_| ()) {
             eprintln!("rtcl-wasi: warning: http word layer failed to load: {e}");
         }
         if let Err(e) = interp.eval(WASI_BRIDGE) {

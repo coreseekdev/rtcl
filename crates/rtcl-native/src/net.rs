@@ -115,7 +115,7 @@ pub fn install(interp: &mut Interp) {
     interp.set_http(Box::new(NativeHttp));
     interp.register_command("__rtcl_http", bridge);
     interp.register_command("__rtcl_http_cancel", bridge_cancel);
-    if let Err(e) = interp.load_http() {
+    if let Err(e) = interp.load_runtime_module("http").map(|_| ()) {
         eprintln!("rtcl: warning: http::* word layer failed to load: {e}");
     }
 }

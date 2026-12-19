@@ -257,19 +257,21 @@ ServiceEntry {
   动态增加；`unloadRuntimeModule("oo")` 完整撤销 OO 命令/命名空间/服务/状态，
   可再次装载（`crates/rtcl-wasm/test.js` 43 项 + Rust host 单元测试钉形；
   `core,oo` 组合亦可编译，自定义最小 wasm 宿主可按需增加该特性）。
-  `RtclHandle` 同时暴露通用动态服务桥
-  `registerDynamicService`/`unregisterDynamicService`/`dynamicServices`/
-  `callDynamicService` 供 JS 宿主做服务协商与 `host_call` 转发；`crates/rtcl-oo`
-  以最小特性集（`std,io,file,package,dynmod`，`default-features=false`）可独立
-  编译到 `wasm32-unknown-unknown`。独立 `rtcl-package` wasm envelope 形态的
-  `oo` 包（跨 wasm 实例的完整解释器 `host_call` ABI）仍为后续交付项；
-  native 后端（CLI/宿主内嵌 `rtcl-oo`）已完整可用。
+  JS/wasm 侧的扩展服务桥（原 `registerDynamicService`/
+  `unregisterDynamicService`/`dynamicServices`/`callDynamicService`）已整体
+  删除；宿主扩展面收敛为纯 ByteCodeUnit 运行时模块 + 命令表模块。旧
+  `load_ui/load_http/load_log/load_rules` 词表层装载接口亦删除，调用方统一
+  走 `load_runtime_module("ui"|"http"|"log"|"rules")`/`::rtcl::module load`。
+  `crates/rtcl-oo` 以最小特性集（`std,io,file,package,dynmod`，
+  `default-features=false`）可独立编译到 `wasm32-unknown-unknown`。独立
+  `rtcl-package` wasm envelope 形态的 `oo` 包仍为后续交付项；native 后端
+  （CLI/宿主内嵌 `rtcl-oo`）已完整可用。
 
 ## 8. 体积记录（wasm32 wasm-perf + wasm-bindgen + wasm-opt -Oz）
 
 | 产物 | raw wasm | wasm-opt -Oz | gzip | OO 状态 |
 |---|---:|---:|---:|---|
-| `rtcl_wasm_bg.wasm`（std-track，OO/命令层模块可动态装载） | 4,418,016 B | 3,452,252 B | 1,376,131 B | 编译链接、按需 load/autoload/unload |
+| `rtcl_wasm_bg.wasm`（std-track，OO/命令层模块可动态装载） | 4,410,525 B | 3,447,108 B | 1,374,989 B | 编译链接、按需 load/autoload/unload |
 | `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,312,030 B | 2,510,596 B | 1,032,908 B | 无 OO 符号/命令/状态；含通用字节码模块装载器/内嵌命令层单元 |
 
 尺寸均低于 3,540,753 B 的 opt 基线；`cargo check -p rtcl-wasm

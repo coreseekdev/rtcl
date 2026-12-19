@@ -103,13 +103,6 @@ pub(crate) fn ensure_registered(interp: &mut Interp, name: &str) -> bool {
     false
 }
 
-/// Register (if needed) and dynamically load one built-in bytecode module.
-pub(crate) fn load(interp: &mut Interp, name: &str) -> std::result::Result<(), String> {
-    if !ensure_registered(interp, name) {
-        return Err(format!("unknown builtin bytecode module \"{name}\""));
-    }
-    interp.load_runtime_module(name).map(|_| ())
-}
 
 #[cfg(test)]
 mod tests {

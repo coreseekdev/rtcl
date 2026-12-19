@@ -1914,38 +1914,6 @@ impl Interp {
         r
     }
 
-    /// 加载 ui::* 词表层（契约见 docs/UI-DSL.md）。宿主须先注册 `_ui`
-    /// 桥命令（wasm：JS op 汇聚点；原生测试：记录器）。词表命令在
-    /// 调用时才解析 `_ui`，所以注册可以晚于加载。
-    pub fn load_ui(&mut self) -> crate::error::Result<()> {
-        builtin_bytecode_modules::load(self, "ui")
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
-    }
-
-    /// 加载 http::* 词表层（数据通道的 wasm 客户端，docs/ROADMAP.md
-    /// §3）。宿主须注册 `__rtcl_http` 桥（wasm：www/http-bridge.js 的
-    /// fetch 实现；原生：暂无，本方法仅供 wasm 宿主显式调用）。同样
-    /// 调用时才解析桥命令，注册可晚于加载。
-    pub fn load_http(&mut self) -> crate::error::Result<()> {
-        builtin_bytecode_modules::load(self, "http")
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
-    }
-
-    /// 加载 log::* 词表层（内存 ring 事件存储 + 查询管道，
-    /// docs/ROADMAP.md §3 起步版）。纯 Tcl，原生与 wasm 都可用。
-    pub fn load_log(&mut self) -> crate::error::Result<()> {
-        builtin_bytecode_modules::load(self, "log")
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
-    }
-
-    /// 加载 rules::* 词表层（规则/告警引擎，docs/ROADMAP.md §3）。
-    /// after 轮询驱动；wasm 主线程形态需要宿主心跳把到点的 after
-    /// 事件泵出来（www/event-loop.js）。
-    pub fn load_rules(&mut self) -> crate::error::Result<()> {
-        builtin_bytecode_modules::load(self, "rules")
-            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
-    }
-
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；
     /// 原生构建默认已是 [`crate::host::NativeConsole`]，无需调用）。
     pub fn set_console(&mut self, console: Box<dyn crate::host::HostConsole>) {

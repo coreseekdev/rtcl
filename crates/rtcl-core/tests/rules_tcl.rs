@@ -7,7 +7,7 @@ use std::time::Duration;
 
 fn setup() -> Interp {
     let mut interp = Interp::new();
-    interp.load_rules().expect("load_rules");
+    interp.load_runtime_module("rules").expect("load rules module");
     interp
 }
 

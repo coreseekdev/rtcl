@@ -32,7 +32,7 @@ fn bridge_recorder(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Res
 fn setup() -> Interp {
     let mut interp = Interp::new();
     interp.register_command("__rtcl_http", bridge_recorder);
-    interp.load_http().expect("load_http");
+    interp.load_runtime_module("http").expect("load http module");
     interp.eval("set ::http_test_log {}").unwrap();
     interp
 }
@@ -115,7 +115,7 @@ fn argument_errors_are_tcl_errors() {
 
     // 桥未注册 → 清晰错误（wasm 提示）
     let mut bare = Interp::new();
-    bare.load_http().unwrap();
+    bare.load_runtime_module("http").unwrap();
     let e = bare
         .eval("http::get http://x -command {puts x}")
         .unwrap_err();
@@ -132,7 +132,7 @@ fn argument_errors_are_tcl_errors() {
             rtcl_core::error::ErrorCode::Generic,
         ))
     });
-    failing.load_http().unwrap();
+    failing.load_runtime_module("http").unwrap();
     let e = failing
         .eval("http::get http://x -command {puts x}")
         .unwrap_err();

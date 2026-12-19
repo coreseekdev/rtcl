@@ -24,7 +24,7 @@ fn ui_recorder(interp: &mut Interp, args: &[Value]) -> rtcl_core::error::Result<
 fn setup() -> Interp {
     let mut interp = Interp::new();
     interp.register_command("_ui", ui_recorder);
-    interp.load_ui().expect("load_ui");
+    interp.load_runtime_module("ui").expect("load ui module");
     interp.eval("set ::ui_test_log {}").unwrap();
     interp
 }

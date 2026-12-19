@@ -11,8 +11,8 @@
 #   * 同族 C 内建（case/lfilter 外的 jimtcl 家族/xtrace/taint 族）由
 #     registry 以 ::rtcl::<name> 注册（同 ns，互调免限定）；json 家族
 #     （json feature，非 ext 族）A1-b 批迁移；
-#   * ui/http/log/rules 是各自独立的 opt-in 扩展层（load_ui/load_http/
-#     load_log/load_rules），不经本文件。
+#   * ui/http/log/rules 是各自独立的 opt-in 扩展层（字节码运行时模块
+#     ui/http/log/rules，经 runtime module 动态装载），不经本文件。
 #
 # 装载时机：load_tcl_library **之后**（::rtcl ns 由 register_builtins
 # 保证在席，无名字重叠）。Core Profile（wasm core 轨，ext 关）不加载

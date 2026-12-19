@@ -6,7 +6,7 @@ use rtcl_core::Interp;
 
 fn setup() -> Interp {
     let mut interp = Interp::new();
-    interp.load_log().expect("load_log");
+    interp.load_runtime_module("log").expect("load log module");
     interp
 }
 

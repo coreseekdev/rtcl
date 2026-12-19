@@ -154,6 +154,31 @@ int main(int argc, char **argv) {
         }
         Tcl_DStringFree(&ds);
     }
+    if (sizeof(Tcl_HashEntry) != 40 ||
+        offsetof(Tcl_HashEntry, key) != 32 ||
+        sizeof(Tcl_HashTable) != 104 ||
+        offsetof(Tcl_HashTable, buckets) != 0 ||
+        offsetof(Tcl_HashTable, staticBuckets) != 8 ||
+        offsetof(Tcl_HashTable, numBuckets) != 40 ||
+        offsetof(Tcl_HashTable, mask) != 64 ||
+        offsetof(Tcl_HashTable, keyType) != 76 ||
+        offsetof(Tcl_HashTable, findProc) != 80 ||
+        offsetof(Tcl_HashTable, createProc) != 88 ||
+        offsetof(Tcl_HashTable, typePtr) != 96 ||
+        sizeof(Tcl_HashSearch) != 24 ||
+        !tclStubsPtr->tcl_InitHashTable ||
+        !tclStubsPtr->tcl_InitCustomHashTable ||
+        !tclStubsPtr->tcl_InitObjHashTable ||
+        !tclStubsPtr->tcl_CreateHashEntry ||
+        !tclStubsPtr->tcl_DbCreateHashEntry ||
+        !tclStubsPtr->tcl_DeleteHashEntry ||
+        !tclStubsPtr->tcl_DeleteHashTable ||
+        !tclStubsPtr->tcl_FirstHashEntry ||
+        !tclStubsPtr->tcl_NextHashEntry ||
+        !tclStubsPtr->tcl_HashStats) {
+        fprintf(stderr, "hash table ABI/stubs mismatch\n");
+        return 2;
+    }
     if (sizeof(Tcl_Time) != 16 ||
         !tclStubsPtr->tcl_GetTime ||
         !tclStubsPtr->tcl_GetDayTime ||

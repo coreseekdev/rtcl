@@ -52,7 +52,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 
 ## 验证
 
-- cargo test -p rtcl-capi：13 项通过（7 单元 + 6 集成）。
+- cargo test -p rtcl-capi：14 项通过（8 单元 + 6 集成）。
 - crates/rtcl-capi/tests/c_abi_smoke.sh：编译独立 C .so 扩展（-DUSE_TCL_STUBS）
   与 C host，dlopen 加载 Sample_Init，验证 Tcl_Obj 48B / Tcl_ObjType 112B
   布局、完整 TclStubs 表布局与初始化、命令回调、Tcl_ObjType custom
@@ -69,7 +69,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   tclStubsPtr 全局指针；Tcl_InitStubs(interp, version, exact, magic)
   校验 magic 后挂载完整表并返回 9.1；header 提供 Tcl 9.1 同款
   Tcl_InitStubs(interp, version, exact) 宏编码 exact/magic。
-- 表内已填充 169 槽位：内存/对象/ObjType、列表/字典、动态串、字符串匹配、
+- 表内已填充 179 槽位：内存/对象/ObjType、列表/字典、动态串、字符串匹配、
   index 查找、UTF、求值/表达式、结果、命令（含 legacy Tcl_CmdProc）、变量、
   包接口，含 legacy 41/45/47 槽（int 长度指针）与 Db* debug 槽；未实现槽
   保持 null（明确不可用，不伪造实现）；槽位映射经脚本对照 Tcl 9.1
@@ -172,6 +172,31 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   Tcl_NewByteArrayObj/Tcl_GetBytesFromObj/Tcl_GetHostName/Tcl_GetCwd 及
   上述槽位非空与直接表调用检查，仍输出
   C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
+
+## Tcl_HashTable 公共 API（2026-12-19 续5）
+
+- 新增 Rust src/hash.rs，并在 tcl.h 定义与 Tcl 9.1 一致的公开 ABI 结构：
+  - Tcl_HashKeyType（version/flags/hash/compare/alloc/free 回调，size 32B）
+  - Tcl_HashEntry（nextPtr/tablePtr/hash/clientData/key 联合，size 40B，
+    key offset 32）
+  - Tcl_HashTable（buckets/staticBuckets[4]/numBuckets/numEntries/
+    rebuildSize/mask/downShift/keyType/findProc/createProc/typePtr，size 104B）
+  - Tcl_HashSearch（24B）；宏 Tcl_GetHashValue/SetHashValue/GetHashKey/
+    FindHashEntry（走 table->createProc sentinel -1）/AttemptCreateHashEntry。
+  - 移除 tclStubs.h 中对应 opaque typedef。
+- 填充 10 个槽位：108 DeleteHashEntry、109 DeleteHashTable、
+  145 FirstHashEntry、181 InitHashTable、193 NextHashEntry、269 HashStats、
+  421 DbCreateHashEntry、422 CreateHashEntry、423 InitCustomHashTable、
+  424 InitObjHashTable（公共表已填 169 -> 179）。
+- 行为：支持字符串键（inline 存储在 entry 尾部）、one-word/自定义指针键、
+  多 word 整数键、自定义 Tcl_HashKeyType（hash/compare/alloc/free）与
+  Tcl_InitObjHashTable（字符串值比较 + Obj 引用计数）；首个桶表使用
+  staticBuckets，不扩容仅链式查找；find/create 共用 createProc（newPtr==-1
+  只查不建）。
+- 验证：cargo test -p rtcl-capi 8 单元 + 6 集成通过；C smoke 校验
+  sizeof/offsetof（40/32、104/0/8/40/64/76/80/88/96、24）、10 槽非空，
+  并在 C 扩展里走宏/函数完整 create/find/iterate/stats/delete 以及 one-word
+  表路径；仍输出 C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
 ## 尚未覆盖（后续）
 

@@ -113,6 +113,85 @@ typedef struct Tcl_Obj {
     Tcl_ObjInternalRep internalRep;
 } Tcl_Obj;
 
+/* hash table public ABI (Tcl 9.1) */
+#define TCL_SMALL_HASH_TABLE 4
+#define TCL_STRING_KEYS 0
+#define TCL_ONE_WORD_KEYS 1
+#define TCL_CUSTOM_TYPE_KEYS (-2)
+#define TCL_CUSTOM_PTR_KEYS (-1)
+#define TCL_HASH_KEY_RANDOMIZE_HASH 0x1
+#define TCL_HASH_KEY_SYSTEM_HASH 0x2
+#define TCL_HASH_KEY_DIRECT_COMPARE 0x4
+#define TCL_HASH_KEY_TYPE_VERSION 1
+
+typedef struct Tcl_HashKeyType Tcl_HashKeyType;
+typedef struct Tcl_HashTable Tcl_HashTable;
+typedef struct Tcl_HashEntry Tcl_HashEntry;
+
+typedef size_t (Tcl_HashKeyProc) (Tcl_HashTable *tablePtr, void *keyPtr);
+typedef int (Tcl_CompareHashKeysProc) (void *keyPtr, Tcl_HashEntry *hPtr);
+typedef Tcl_HashEntry *(Tcl_AllocHashEntryProc) (Tcl_HashTable *tablePtr,
+        void *keyPtr);
+typedef void (Tcl_FreeHashEntryProc) (Tcl_HashEntry *hPtr);
+
+struct Tcl_HashKeyType {
+    int version;
+    int flags;
+    Tcl_HashKeyProc *hashKeyProc;
+    Tcl_CompareHashKeysProc *compareKeysProc;
+    Tcl_AllocHashEntryProc *allocEntryProc;
+    Tcl_FreeHashEntryProc *freeEntryProc;
+};
+
+struct Tcl_HashEntry {
+    Tcl_HashEntry *nextPtr;
+    Tcl_HashTable *tablePtr;
+    size_t hash;
+    void *clientData;
+    union {
+        char *oneWordValue;
+        Tcl_Obj *objPtr;
+        int words[1];
+        char string[1];
+    } key;
+};
+
+struct Tcl_HashTable {
+    Tcl_HashEntry **buckets;
+    Tcl_HashEntry *staticBuckets[TCL_SMALL_HASH_TABLE];
+    Tcl_Size numBuckets;
+    Tcl_Size numEntries;
+    Tcl_Size rebuildSize;
+    size_t mask;
+    int downShift;
+    int keyType;
+#ifndef TCL_NO_DEPRECATED
+    Tcl_HashEntry *(*findProc) (Tcl_HashTable *tablePtr, const char *key);
+#else
+    void *unUsed;
+#endif
+    Tcl_HashEntry *(*createProc) (Tcl_HashTable *tablePtr, const char *key,
+            int *newPtr);
+    const Tcl_HashKeyType *typePtr;
+};
+
+typedef struct Tcl_HashSearch {
+    Tcl_HashTable *tablePtr;
+    Tcl_Size nextIndex;
+    Tcl_HashEntry *nextEntryPtr;
+} Tcl_HashSearch;
+
+#define Tcl_GetHashValue(h) ((h)->clientData)
+#define Tcl_SetHashValue(h, value) ((h)->clientData = (void *)(value))
+#define Tcl_GetHashKey(tablePtr, h) \
+    ((void *) (((tablePtr)->keyType == TCL_ONE_WORD_KEYS || \
+            (tablePtr)->keyType == TCL_CUSTOM_PTR_KEYS) \
+        ? (h)->key.oneWordValue : (h)->key.string))
+#define Tcl_FindHashEntry(tablePtr, key) \
+    (*((tablePtr)->createProc))(tablePtr, (const char *)(key), (int *)-1)
+#define Tcl_AttemptCreateHashEntry(tablePtr, key, newPtr) \
+    (*((tablePtr)->createProc))(tablePtr, (const char *)(key), newPtr)
+
 typedef int Tcl_UniChar;
 
 #define TCL_DSTRING_STATIC_SIZE 200
@@ -384,7 +463,23 @@ int Tcl_UniCharIsGraph(int ch);
 int Tcl_UniCharIsPrint(int ch);
 int Tcl_UniCharIsPunct(int ch);
 
-/* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout */
+/* hash table API */
+void Tcl_InitHashTable(Tcl_HashTable *tablePtr, int keyType);
+void Tcl_InitCustomHashTable(Tcl_HashTable *tablePtr, int keyType,
+        const Tcl_HashKeyType *typePtr);
+void Tcl_InitObjHashTable(Tcl_HashTable *tablePtr);
+Tcl_HashEntry *Tcl_CreateHashEntry(Tcl_HashTable *tablePtr, const void *key,
+        int *newPtr);
+Tcl_HashEntry *Tcl_DbCreateHashEntry(Tcl_HashTable *tablePtr, const void *key,
+        int *newPtr, const char *file, int line);
+void Tcl_DeleteHashEntry(Tcl_HashEntry *entryPtr);
+void Tcl_DeleteHashTable(Tcl_HashTable *tablePtr);
+Tcl_HashEntry *Tcl_FirstHashEntry(Tcl_HashTable *tablePtr,
+        Tcl_HashSearch *searchPtr);
+Tcl_HashEntry *Tcl_NextHashEntry(Tcl_HashSearch *searchPtr);
+char *Tcl_HashStats(Tcl_HashTable *tablePtr);
+
+/* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout */
 #include "tclStubs.h"
 
 #ifdef __cplusplus

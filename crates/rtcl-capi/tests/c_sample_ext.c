@@ -288,6 +288,63 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             Tcl_DStringFree(&cds);
         }
         {
+            Tcl_HashTable ht;
+            Tcl_InitHashTable(&ht, TCL_STRING_KEYS);
+            int isnew = -1;
+            Tcl_HashEntry *he = Tcl_CreateHashEntry(&ht, "alpha", &isnew);
+            if (he == NULL || isnew != 1) {
+                set_res(interp, "Tcl_CreateHashEntry new mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_SetHashValue(he, (void *)(intptr_t)77);
+            Tcl_HashEntry *he2 = Tcl_FindHashEntry(&ht, "alpha");
+            if (he2 != he || Tcl_GetHashValue(he2) != (void *)(intptr_t)77 ||
+                    strcmp(Tcl_GetHashKey(&ht, he2), "alpha") != 0) {
+                set_res(interp, "Tcl_FindHashEntry mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_HashEntry *he3 = Tcl_CreateHashEntry(&ht, "alpha", &isnew);
+            if (he3 != he || isnew != 0) {
+                set_res(interp, "Tcl_CreateHashEntry existing mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_HashSearch hs;
+            int hcount = 0;
+            for (Tcl_HashEntry *e = Tcl_FirstHashEntry(&ht, &hs); e != NULL;
+                    e = Tcl_NextHashEntry(&hs)) {
+                hcount++;
+            }
+            if (hcount != 1) {
+                set_res(interp, "hash iteration mismatch");
+                return TCL_ERROR;
+            }
+            char *stats = Tcl_HashStats(&ht);
+            if (stats == NULL || strstr(stats, "1 entries") == NULL) {
+                set_res(interp, "Tcl_HashStats mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_Free(stats);
+            Tcl_DeleteHashEntry(he);
+            if (Tcl_FindHashEntry(&ht, "alpha") != NULL ||
+                    ht.numEntries != 0) {
+                set_res(interp, "Tcl_DeleteHashEntry mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_DeleteHashTable(&ht);
+
+            Tcl_HashTable hw;
+            Tcl_InitHashTable(&hw, TCL_ONE_WORD_KEYS);
+            int isnew2 = 0;
+            void *wk = (void *)(intptr_t)0x1234;
+            Tcl_HashEntry *we = Tcl_CreateHashEntry(&hw, wk, &isnew2);
+            if (we == NULL || !isnew2 || Tcl_FindHashEntry(&hw, wk) != we ||
+                    Tcl_GetHashKey(&hw, we) != wk) {
+                set_res(interp, "one-word hash table mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_DeleteHashTable(&hw);
+        }
+        {
             char ibuf[32];
             if (TclFormatInt(ibuf, -1234567890LL) != 11 ||
                     strcmp(ibuf, "-1234567890") != 0) {

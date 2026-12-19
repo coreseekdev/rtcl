@@ -24,7 +24,9 @@ mod stubs_generated;
 mod substubs;
 mod int_plat;
 mod extras;
+mod hash;
 pub use extras::*;
+pub use hash::*;
 
 pub type TclFreeInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj)>;
 pub type TclDupInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj, *mut TclObj)>;
@@ -2644,6 +2646,7 @@ mod stubs_impl {
             let mut s = empty_stubs();
             fill_implemented(&mut s);
             crate::extras::fill_extra(&mut s);
+            crate::hash::fill_hash(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });

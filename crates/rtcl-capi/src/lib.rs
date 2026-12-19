@@ -22,6 +22,7 @@ pub type TclWideInt = i64;
 
 mod stubs_generated;
 mod substubs;
+mod int_plat;
 
 pub type TclFreeInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj)>;
 pub type TclDupInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj, *mut TclObj)>;
@@ -2615,6 +2616,7 @@ mod stubs_impl {
     static HOOKS: OnceLock<usize> = OnceLock::new();
     static PLAT: OnceLock<usize> = OnceLock::new();
     static INT: OnceLock<usize> = OnceLock::new();
+    static INT_PLAT: OnceLock<usize> = OnceLock::new();
 
     pub fn table() -> *const TclStubs {
         let p = *STUBS.get_or_init(|| {
@@ -2626,10 +2628,14 @@ mod stubs_impl {
             crate::substubs::fill_int_stubs(&mut ints);
             let int_ptr = *INT.get_or_init(|| Box::into_raw(Box::new(ints)) as usize)
                 as *const crate::substubs::TclIntStubs;
+            let mut int_plat = crate::int_plat::empty_int_plat_stubs();
+            crate::int_plat::fill_int_plat_stubs(&mut int_plat);
+            let int_plat_ptr = *INT_PLAT.get_or_init(|| Box::into_raw(Box::new(int_plat)) as usize)
+                as *const crate::int_plat::TclIntPlatStubs;
             let hooks = Box::new(crate::stubs_generated::TclStubHooks {
                 tcl_plat_stubs: plat_ptr as *const c_void,
                 tcl_int_stubs: int_ptr as *const c_void,
-                tcl_int_plat_stubs: ptr::null(),
+                tcl_int_plat_stubs: int_plat_ptr as *const c_void,
             });
             let hooks_ptr = *HOOKS.get_or_init(|| Box::into_raw(hooks) as usize)
                 as *const crate::stubs_generated::TclStubHooks;
@@ -2651,6 +2657,8 @@ mod stubs_impl {
         if !hooks.is_null() {
             tclPlatStubsPtr = (*hooks).tcl_plat_stubs as *const crate::substubs::TclPlatStubs;
             tclIntStubsPtr = (*hooks).tcl_int_stubs as *const crate::substubs::TclIntStubs;
+            tclIntPlatStubsPtr =
+                (*hooks).tcl_int_plat_stubs as *const crate::int_plat::TclIntPlatStubs;
         }
         true
     }
@@ -2663,6 +2671,8 @@ pub static mut tclStubsPtr: *const stubs_generated::TclStubs = ptr::null();
 pub static mut tclPlatStubsPtr: *const substubs::TclPlatStubs = ptr::null();
 #[no_mangle]
 pub static mut tclIntStubsPtr: *const substubs::TclIntStubs = ptr::null();
+#[no_mangle]
+pub static mut tclIntPlatStubsPtr: *const int_plat::TclIntPlatStubs = ptr::null();
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_InitStubs(
@@ -3036,16 +3046,26 @@ mod tests {
             let hooks = &*stubs.hooks;
             assert!(!hooks.tcl_plat_stubs.is_null());
             assert!(!hooks.tcl_int_stubs.is_null());
-            assert!(hooks.tcl_int_plat_stubs.is_null());
+            assert!(!hooks.tcl_int_plat_stubs.is_null());
             assert_eq!(tclPlatStubsPtr as *const _, hooks.tcl_plat_stubs as *const _);
             assert_eq!(tclIntStubsPtr as *const _, hooks.tcl_int_stubs as *const _);
+            assert_eq!(tclIntPlatStubsPtr as *const _, hooks.tcl_int_plat_stubs as *const _);
             assert!(!tclPlatStubsPtr.is_null());
             assert!(!tclIntStubsPtr.is_null());
+            assert!(!tclIntPlatStubsPtr.is_null());
             assert_eq!((*tclPlatStubsPtr).magic, stubs_generated::TCL_STUB_MAGIC);
             assert_eq!((*tclIntStubsPtr).magic, stubs_generated::TCL_STUB_MAGIC);
+            assert_eq!((*tclIntPlatStubsPtr).magic, stubs_generated::TCL_STUB_MAGIC);
             assert_eq!(std::mem::size_of::<substubs::TclPlatStubs>(), 48);
             assert_eq!(std::mem::size_of::<substubs::TclIntStubs>(),
                 16 + 262 * std::mem::size_of::<usize>());
+            assert_eq!(std::mem::size_of::<int_plat::TclIntPlatStubs>(),
+                16 + 31 * std::mem::size_of::<usize>());
+            assert_eq!((*tclIntPlatStubsPtr).slots.iter().filter(|p| !p.is_null()).count(), 18);
+            for slot in [1usize, 3, 5, 7, 9, 15, 16, 17, 24, 29, 30] {
+                assert!(!(*tclIntPlatStubsPtr).slots[slot].is_null(),
+                    "int-plat slot {slot} empty");
+            }
             assert_eq!((*tclPlatStubsPtr).slots.iter().filter(|p| !p.is_null()).count(), 3);
             assert!((*tclIntStubsPtr).slots.iter().filter(|p| !p.is_null()).count() >= 25);
             for slot in [1usize, 2, 3] {

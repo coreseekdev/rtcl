@@ -60,11 +60,35 @@ int main(int argc, char **argv) {
     if (!tclStubsPtr->hooks ||
         tclStubsPtr->hooks->tclPlatStubs != tclPlatStubsPtr ||
         tclStubsPtr->hooks->tclIntStubs != tclIntStubsPtr ||
-        !tclPlatStubsPtr || !tclIntStubsPtr ||
+        tclStubsPtr->hooks->tclIntPlatStubs != tclIntPlatStubsPtr ||
+        !tclPlatStubsPtr || !tclIntStubsPtr || !tclIntPlatStubsPtr ||
         tclPlatStubsPtr->magic != TCL_STUB_MAGIC ||
         tclIntStubsPtr->magic != TCL_STUB_MAGIC ||
+        tclIntPlatStubsPtr->magic != TCL_STUB_MAGIC ||
         sizeof(TclPlatStubs) != 48 ||
         sizeof(TclIntStubs) != 16 + 262 * sizeof(void *) ||
+        sizeof(TclIntPlatStubs) != 16 + 31 * sizeof(void *) ||
+        offsetof(TclIntPlatStubs, tclpCloseFile) != 16 + 1 * sizeof(void *) ||
+        offsetof(TclIntPlatStubs, tclpCreateProcess) != 16 + 15 * sizeof(void *) ||
+        offsetof(TclIntPlatStubs, tclUnixOpenTemporaryFile) != 16 + 30 * sizeof(void *) ||
+        !tclIntPlatStubsPtr->tclpCloseFile ||
+        !tclIntPlatStubsPtr->tclpCreateCommandChannel ||
+        !tclIntPlatStubsPtr->tclpCreatePipe ||
+        !tclIntPlatStubsPtr->tclWinGetTclInstance ||
+        !tclIntPlatStubsPtr->tclUnixWaitForFile ||
+        !tclIntPlatStubsPtr->tclpMakeFile ||
+        !tclIntPlatStubsPtr->tclpOpenFile ||
+        !tclIntPlatStubsPtr->tclpGetPid ||
+        !tclIntPlatStubsPtr->tclpCreateTempFile ||
+        !tclIntPlatStubsPtr->tclGetAndDetachPids ||
+        !tclIntPlatStubsPtr->tclpCreateProcess ||
+        !tclIntPlatStubsPtr->tclpIsAtty ||
+        !tclIntPlatStubsPtr->tclUnixCopyFile ||
+        !tclIntPlatStubsPtr->tclWinAddProcess ||
+        !tclIntPlatStubsPtr->tclWinNoBackslash ||
+        !tclIntPlatStubsPtr->tclWinFlushDirtyChannels ||
+        !tclIntPlatStubsPtr->tclWinCPUID ||
+        !tclIntPlatStubsPtr->tclUnixOpenTemporaryFile ||
         offsetof(TclPlatStubs, tcl_MacOSXOpenVersionedBundleResources) != 24 ||
         offsetof(TclIntStubs, tclAllocateFreeObjects) != 16 + 3 * sizeof(void *) ||
         offsetof(TclIntStubs, tclFormatInt) != 16 + 24 * sizeof(void *) ||
@@ -104,6 +128,22 @@ int main(int argc, char **argv) {
         const char *ext = tclIntStubsPtr->tclGetExtension("/a/b.tar.gz");
         if (!ext || strcmp(ext, ".gz") != 0) {
             fprintf(stderr, "TclGetExtension direct call mismatch\n");
+            return 2;
+        }
+        if (tclIntPlatStubsPtr->tclpGetPid((Tcl_Pid)(intptr_t)777) != 777 ||
+            tclIntPlatStubsPtr->tclpIsAtty(-1)) {
+            fprintf(stderr, "TclIntPlatStubs direct call mismatch\n");
+            return 2;
+        }
+        char sl[] = "x\\y";
+        if (tclIntPlatStubsPtr->tclWinNoBackslash(sl) != sl ||
+                strcmp(sl, "x/y") != 0) {
+            fprintf(stderr, "TclWinNoBackslash direct call mismatch\n");
+            return 2;
+        }
+        TclFile tf = tclIntPlatStubsPtr->tclpCreateTempFile("abc");
+        if (!tf || tclIntPlatStubsPtr->tclpCloseFile(tf) != 0) {
+            fprintf(stderr, "TclpCreateTempFile direct call mismatch\n");
             return 2;
         }
         Tcl_DString ds;

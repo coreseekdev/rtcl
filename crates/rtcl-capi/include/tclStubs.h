@@ -93,6 +93,7 @@ typedef void *Tcl_ZlibStream;
 
 #include "tclPlatStubs.h"
 #include "tclIntStubs.h"
+#include "tclIntPlatStubs.h"
 
 typedef struct {
     const struct TclPlatStubs *tclPlatStubs;

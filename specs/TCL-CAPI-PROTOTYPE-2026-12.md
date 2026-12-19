@@ -52,7 +52,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 
 ## 验证
 
-- cargo test -p rtcl-capi：11 项通过（5 单元 + 6 集成）。
+- cargo test -p rtcl-capi：12 项通过（6 单元 + 6 集成）。
 - crates/rtcl-capi/tests/c_abi_smoke.sh：编译独立 C .so 扩展（-DUSE_TCL_STUBS）
   与 C host，dlopen 加载 Sample_Init，验证 Tcl_Obj 48B / Tcl_ObjType 112B
   布局、完整 TclStubs 表布局与初始化、命令回调、Tcl_ObjType custom
@@ -89,7 +89,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   （magic、hooks + 4 槽位，MacOSX/Win 平台槽）。两者由 tclStubs.h 引入。
 - Rust src/substubs.rs：同布局 TclPlatStubs（48B）、TclIntStubs（2112B）；
   TclStubHooks 不再为空——tclPlatStubs/tclIntStubs 指向完整表
-  （tclIntPlatStubs 暂留 null），导出 tclPlatStubsPtr/tclIntStubsPtr
+  （tclIntPlatStubs 见下节，已补齐），导出 tclPlatStubsPtr/tclIntStubsPtr
   全局并在 Tcl_InitStubs 从 hooks 挂载。
 - 已填充槽位：Plat 3 个（slot 1 MacOSXOpenVersionedBundleResources 返回
   TCL_ERROR、slot 2 MacOSXNotifierAddRunLoopMode no-op、slot 3
@@ -119,10 +119,36 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   TclUniCharMatch/TclpGetCwd 等；扩展动态符号仅
   Tcl_InitStubs、tclStubsPtr、tclIntStubsPtr、tclPlatStubsPtr。
 
+## TclIntPlatStubs（2026-12-19 续3）
+
+- 新增 include/tclIntPlatStubs.h：完整 Tcl 9.1 TclIntPlatStubs 布局
+  （magic、hooks + 31 槽位 0..30）、extern const TclIntPlatStubs
+  *tclIntPlatStubsPtr 与 USE_TCL_STUBS 宏重定向；由 tclStubs.h 引入。
+- Rust src/int_plat.rs：同布局 TclIntPlatStubs（16 + 31*8 = 264B），
+  TclStubHooks 第三个指针 tclIntPlatStubs 已指向该表，导出
+  tclIntPlatStubsPtr 并在 Tcl_InitStubs 挂载。
+- 填充全部 18 个非保留槽位（0/10/12/13/14/18/19/21/22/23/25/26/28 为保留槽）：
+  - 文件/管道：1 TclpCloseFile、3 TclpCreatePipe（Unix pipe + Rust File 句柄）、
+    7 TclpOpenFile（unix open(2) 透传 mode）、9 TclpCreateTempFile、
+    17 TclUnixCopyFile（std::fs::copy）、30 TclUnixOpenTemporaryFile；
+  - 进程/终端/平台：8 TclpGetPid（指针转 Tcl_Size）、16 TclpIsAtty
+    （unix isatty / win _isatty）、5 TclUnixWaitForFile（Unix poll(2) 映射
+    TCL_READABLE/WRITABLE/EXCEPTION）、29 TclWinCPUID（x86/x86_64 cpuid）、
+    24 TclWinNoBackslash（反斜杠转斜杠）、4 TclWinGetTclInstance（null）、
+    20 TclWinAddProcess/27 TclWinFlushDirtyChannels/11 TclGetAndDetachPids（no-op）；
+  - 通道/进程创建：2 TclpCreateCommandChannel、6 TclpMakeFile 返回 null
+    （C 桥未暴露 Tcl channel 句柄）；15 TclpCreateProcess 返回 TCL_ERROR
+    并在 interp 设置“process creation is not supported by this host”
+    （当前桥不创建子进程；不伪造成功）。
+- 验证：cargo test -p rtcl-capi 6 单元 + 6 集成通过；C smoke 校验
+  sizeof(TclIntPlatStubs)=264、字段偏移（slot1/15/30）、hooks->tclIntPlatStubs
+  与全局指针一致、18 个非保留槽非空，并通过宏/表调用 TclpIsAtty、
+  TclpGetPid、TclWinNoBackslash、TclpCreateTempFile/TclpCloseFile、
+  TclpOpenFile、TclpCreatePipe、TclWinCPUID 等。
+
 ## 尚未覆盖（后续）
 
-- tclIntPlatStubs hook 仍未填充（当前保持 null）；预编译扩展自带
-  libtclstub 的 Interp 内部 stubTable 布局兼容；
+- 预编译扩展自带 libtclstub 的 Interp 内部 stubTable 布局兼容；
 - 自定义 internalRep 跨 Tcl 变量持久化/对象身份保留（当前转 Value 走字符串；
   自定义 ObjType 可在 C 调用期保持，但存入引擎变量后降为字符串 Value）；
 - Tcl_Channel/Tcl_Namespace/Tcl_Frame/Tcl_HashTable/Tcl_Event 等大部头 API；

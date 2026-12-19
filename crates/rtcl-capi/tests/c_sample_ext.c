@@ -205,6 +205,45 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
             Tcl_Free(argv);
         }
         {
+            if (TclpIsAtty(-1)) {
+                set_res(interp, "TclpIsAtty mismatch");
+                return TCL_ERROR;
+            }
+            if (TclpGetPid((Tcl_Pid)(intptr_t)4321) != 4321) {
+                set_res(interp, "TclpGetPid mismatch");
+                return TCL_ERROR;
+            }
+            char slashbuf[] = "a\\b\\c";
+            if (TclWinNoBackslash(slashbuf) != slashbuf ||
+                    strcmp(slashbuf, "a/b/c") != 0) {
+                set_res(interp, "TclWinNoBackslash mismatch");
+                return TCL_ERROR;
+            }
+            TclFile tf = TclpCreateTempFile("temp");
+            if (tf == NULL || TclpCloseFile(tf) != 0) {
+                set_res(interp, "TclpCreateTempFile/CloseFile mismatch");
+                return TCL_ERROR;
+            }
+            TclFile nf = TclpOpenFile("/dev/null", 0);
+            if (nf == NULL || TclpCloseFile(nf) != 0) {
+                set_res(interp, "TclpOpenFile mismatch");
+                return TCL_ERROR;
+            }
+            TclFile rp = NULL, wp = NULL;
+            if (!TclpCreatePipe(&rp, &wp) ||
+                    TclpCloseFile(rp) != 0 || TclpCloseFile(wp) != 0) {
+                set_res(interp, "TclpCreatePipe mismatch");
+                return TCL_ERROR;
+            }
+#if defined(__x86_64__) || defined(__i386__)
+            int regs[4] = {0, 0, 0, 0};
+            if (TclWinCPUID(0, regs) != TCL_OK) {
+                set_res(interp, "TclWinCPUID mismatch");
+                return TCL_ERROR;
+            }
+#endif
+        }
+        {
             char ibuf[32];
             if (TclFormatInt(ibuf, -1234567890LL) != 11 ||
                     strcmp(ibuf, "-1234567890") != 0) {
@@ -290,9 +329,12 @@ int Sample_Init(Tcl_Interp *interp) {
         !tclStubsPtr->hooks->tclIntStubs ||
         tclStubsPtr->hooks->tclPlatStubs != tclPlatStubsPtr ||
         tclStubsPtr->hooks->tclIntStubs != tclIntStubsPtr ||
-        !tclPlatStubsPtr || !tclIntStubsPtr ||
+        !tclStubsPtr->hooks->tclIntPlatStubs ||
+        tclStubsPtr->hooks->tclIntPlatStubs != tclIntPlatStubsPtr ||
+        !tclPlatStubsPtr || !tclIntStubsPtr || !tclIntPlatStubsPtr ||
         tclPlatStubsPtr->magic != TCL_STUB_MAGIC ||
-        tclIntStubsPtr->magic != TCL_STUB_MAGIC) {
+        tclIntStubsPtr->magic != TCL_STUB_MAGIC ||
+        tclIntPlatStubsPtr->magic != TCL_STUB_MAGIC) {
         set_res(interp, "stub hooks mismatch");
         return TCL_ERROR;
     }

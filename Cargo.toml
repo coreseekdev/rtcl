@@ -8,6 +8,7 @@ members = [
     "crates/rtcl-vm",
     "crates/rtcl-oo",
     "crates/rtcl-core",
+    "crates/rtcl-capi",
     "crates/rtcl-world",
     "crates/rtcl-cli",
     "crates/rtcl-expect",

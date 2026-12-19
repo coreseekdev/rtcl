@@ -4539,6 +4539,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtcl-capi"
+version = "0.1.0"
+dependencies = [
+ "rtcl-core",
+]
+
+[[package]]
 name = "rtcl-cli"
 version = "0.1.0"
 dependencies = [

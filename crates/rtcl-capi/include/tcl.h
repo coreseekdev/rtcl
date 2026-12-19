@@ -125,6 +125,11 @@ typedef struct Tcl_DString {
 #define Tcl_DStringLength(dsPtr) ((dsPtr)->length)
 #define Tcl_DStringValue(dsPtr) ((dsPtr)->string)
 
+typedef struct Tcl_Time {
+    long long sec;
+    long usec;
+} Tcl_Time;
+
 #define TCL_EXACT 1
 #define TCL_INDEX_TEMP_TABLE 64
 
@@ -317,7 +322,69 @@ const char *Tcl_UtfAtIndex(const char *src, Tcl_Size index);
 		(flags)|(int)(sizeof(*(indexPtr))<<1), (indexPtr))
 #endif
 
-/* complete Tcl 9.1 TclStubs table layout */
+/* utility / byte array / UTF / Unicode APIs */
+void Tcl_Sleep(int ms);
+void Tcl_SleepMicroSeconds(long long microSeconds);
+long long Tcl_GetDayTime(void);
+long long Tcl_GetMonotonicTime(void);
+void Tcl_GetTime(Tcl_Time *timeBuf);
+const char *Tcl_GetHostName(void);
+const char *Tcl_GetNameOfExecutable(void);
+int Tcl_PutEnv(const char *assignment);
+char *Tcl_GetCwd(Tcl_Interp *interp, Tcl_DString *cwdPtr);
+int Tcl_Chdir(const char *dirName);
+int Tcl_Access(const char *path, int mode);
+char *Tcl_Concat(Tcl_Size argc, const char *const *argv);
+void Tcl_AppendElement(Tcl_Interp *interp, const char *element);
+void Tcl_DStringStartSublist(Tcl_DString *dsPtr);
+void Tcl_DStringEndSublist(Tcl_DString *dsPtr);
+Tcl_Obj *Tcl_DStringToObj(Tcl_DString *dsPtr);
+Tcl_Obj *Tcl_NewByteArrayObj(const unsigned char *bytes, Tcl_Size numBytes);
+Tcl_Obj *Tcl_DbNewByteArrayObj(const unsigned char *bytes, Tcl_Size numBytes,
+        const char *file, int line);
+void Tcl_SetByteArrayObj(Tcl_Obj *objPtr, const unsigned char *bytes,
+        Tcl_Size numBytes);
+unsigned char *Tcl_SetByteArrayLength(Tcl_Obj *objPtr, Tcl_Size numBytes);
+int Tcl_UniCharAtIndex(const char *src, Tcl_Size index);
+int Tcl_UniCharToLower(int ch);
+int Tcl_UniCharToTitle(int ch);
+int Tcl_UniCharToUpper(int ch);
+Tcl_Size Tcl_UniCharLen(const int *uniStr);
+char *Tcl_UniCharToUtfDString(const int *uniStr, Tcl_Size uniLength,
+        Tcl_DString *dsPtr);
+int *Tcl_UtfToUniCharDString(const char *src, Tcl_Size length,
+        Tcl_DString *dsPtr);
+const char *TclUtfAtIndex(const char *src, Tcl_Size index);
+const char *Tcl_UtfAtIndex(const char *src, Tcl_Size index);
+int TclUtfCharComplete(const char *src, Tcl_Size length);
+int Tcl_UtfCharComplete(const char *src, Tcl_Size length);
+const char *TclUtfNext(const char *src);
+const char *Tcl_UtfNext(const char *src);
+const char *TclUtfPrev(const char *src, const char *start);
+const char *Tcl_UtfPrev(const char *src, const char *start);
+Tcl_Size Tcl_UtfBackslash(const char *src, int *readPtr, char *dst);
+const char *Tcl_UtfFindFirst(const char *src, int ch);
+const char *Tcl_UtfFindLast(const char *src, int ch);
+Tcl_Size Tcl_UtfToLower(char *src);
+Tcl_Size Tcl_UtfToTitle(char *src);
+Tcl_Size Tcl_UtfToUpper(char *src);
+int Tcl_UtfNcmp(const char *s1, const char *s2, size_t n);
+int Tcl_UtfNcasecmp(const char *s1, const char *s2, size_t n);
+int TclUtfNcmp(const char *s1, const char *s2, size_t n);
+int TclUtfNcasecmp(const char *s1, const char *s2, size_t n);
+int Tcl_UniCharIsAlnum(int ch);
+int Tcl_UniCharIsAlpha(int ch);
+int Tcl_UniCharIsDigit(int ch);
+int Tcl_UniCharIsLower(int ch);
+int Tcl_UniCharIsSpace(int ch);
+int Tcl_UniCharIsUpper(int ch);
+int Tcl_UniCharIsWordChar(int ch);
+int Tcl_UniCharIsControl(int ch);
+int Tcl_UniCharIsGraph(int ch);
+int Tcl_UniCharIsPrint(int ch);
+int Tcl_UniCharIsPunct(int ch);
+
+/* complete Tcl 9.1 TclStubs table layout *//* complete Tcl 9.1 TclStubs table layout */
 #include "tclStubs.h"
 
 #ifdef __cplusplus

@@ -244,6 +244,50 @@ static int sample_cmd(void *cd, Tcl_Interp *interp, int objc,
 #endif
         }
         {
+            Tcl_Time tmv;
+            Tcl_GetTime(&tmv);
+            Tcl_SleepMicroSeconds(100);
+            if (tmv.sec <= 0 || Tcl_GetMonotonicTime() < 0) {
+                set_res(interp, "Tcl_GetTime/Tcl_GetMonotonicTime mismatch");
+                return TCL_ERROR;
+            }
+            char ubuf[] = "aBc";
+            if (Tcl_UtfToUpper(ubuf) != 3 || strcmp(ubuf, "ABC") != 0) {
+                set_res(interp, "Tcl_UtfToUpper mismatch");
+                return TCL_ERROR;
+            }
+            char lbuf[] = "aBc";
+            if (Tcl_UtfToLower(lbuf) != 3 || strcmp(lbuf, "abc") != 0) {
+                set_res(interp, "Tcl_UtfToLower mismatch");
+                return TCL_ERROR;
+            }
+            if (!Tcl_UniCharIsDigit('5') || Tcl_UniCharIsAlpha('5') ||
+                    Tcl_UniCharToLower('A') != 'a' ||
+                    Tcl_UniCharToUpper('a') != 'A') {
+                set_res(interp, "Tcl_UniChar* mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_Obj *ba = Tcl_NewByteArrayObj((const unsigned char *)"xy", 2);
+            Tcl_Size bn = 0;
+            unsigned char *bp = Tcl_GetBytesFromObj(interp, ba, &bn);
+            if (bp == NULL || bn != 2 || bp[0] != 'x' || bp[1] != 'y') {
+                set_res(interp, "byte array API mismatch");
+                return TCL_ERROR;
+            }
+            if (Tcl_GetHostName() == NULL || Tcl_GetHostName()[0] == 0) {
+                set_res(interp, "Tcl_GetHostName mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_DString cds;
+            Tcl_DStringInit(&cds);
+            char *cwd = Tcl_GetCwd(interp, &cds);
+            if (cwd == NULL || cwd[0] != '/') {
+                set_res(interp, "Tcl_GetCwd mismatch");
+                return TCL_ERROR;
+            }
+            Tcl_DStringFree(&cds);
+        }
+        {
             char ibuf[32];
             if (TclFormatInt(ibuf, -1234567890LL) != 11 ||
                     strcmp(ibuf, "-1234567890") != 0) {

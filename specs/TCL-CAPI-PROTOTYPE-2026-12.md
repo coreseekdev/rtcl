@@ -52,7 +52,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 
 ## 验证
 
-- cargo test -p rtcl-capi：12 项通过（6 单元 + 6 集成）。
+- cargo test -p rtcl-capi：13 项通过（7 单元 + 6 集成）。
 - crates/rtcl-capi/tests/c_abi_smoke.sh：编译独立 C .so 扩展（-DUSE_TCL_STUBS）
   与 C host，dlopen 加载 Sample_Init，验证 Tcl_Obj 48B / Tcl_ObjType 112B
   布局、完整 TclStubs 表布局与初始化、命令回调、Tcl_ObjType custom
@@ -69,7 +69,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   tclStubsPtr 全局指针；Tcl_InitStubs(interp, version, exact, magic)
   校验 magic 后挂载完整表并返回 9.1；header 提供 Tcl 9.1 同款
   Tcl_InitStubs(interp, version, exact) 宏编码 exact/magic。
-- 表内已填充 117 槽位：内存/对象/ObjType、列表/字典、动态串、字符串匹配、
+- 表内已填充 169 槽位：内存/对象/ObjType、列表/字典、动态串、字符串匹配、
   index 查找、UTF、求值/表达式、结果、命令（含 legacy Tcl_CmdProc）、变量、
   包接口，含 legacy 41/45/47 槽（int 长度指针）与 Db* debug 槽；未实现槽
   保持 null（明确不可用，不伪造实现）；槽位映射经脚本对照 Tcl 9.1
@@ -145,6 +145,33 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   与全局指针一致、18 个非保留槽非空，并通过宏/表调用 TclpIsAtty、
   TclpGetPid、TclWinNoBackslash、TclpCreateTempFile/TclpCloseFile、
   TclpOpenFile、TclpCreatePipe、TclWinCPUID 等。
+
+## 扩展公共 C API（2026-12-19 续4）
+
+- 公共 TclStubs 表已填充槽位 117 -> 169（新增 56 个，去重 1 个槽位重复写入）。
+- 新增 Rust src/extras.rs（crate 根 pub use）并补齐 tcl.h 声明：
+  - 时间/进程工具：Tcl_Sleep、Tcl_SleepMicroSeconds、Tcl_GetDayTime、
+    Tcl_GetMonotonicTime、Tcl_GetTime（新增公开 Tcl_Time 结构体布局：
+    long long sec + long usec，移除原 opaque typedef）、Tcl_GetHostName、
+    Tcl_GetNameOfExecutable、Tcl_PutEnv、Tcl_GetCwd、Tcl_Chdir、Tcl_Access、
+    Tcl_Concat、Tcl_AppendElement。
+  - 动态串：Tcl_DStringStartSublist/EndSublist、Tcl_DStringToObj。
+  - ByteArray：Tcl_NewByteArrayObj、Tcl_DbNewByteArrayObj、
+    Tcl_SetByteArrayObj、Tcl_SetByteArrayLength（复用 StringRep 字节存储，
+    与 Tcl_GetBytesFromObj 互通）。
+  - UTF/Unicode：TclUtfAtIndex/Tcl_UtfAtIndex、TclUtfCharComplete/
+    Tcl_UtfCharComplete、TclUtfNext/Tcl_UtfNext、TclUtfPrev/Tcl_UtfPrev、
+    Tcl_UtfBackslash、Tcl_UtfFindFirst/Last、Tcl_UtfToLower/Upper/Title、
+    Tcl_UtfNcmp/Ncasecmp 与 TclUtfNcmp/Ncasecmp、Tcl_UniCharAtIndex、
+    Tcl_UniCharToLower/Upper/Title、Tcl_UniCharLen、
+    Tcl_UniCharToUtfDString、Tcl_UtfToUniCharDString、
+    Tcl_UniCharIsAlnum/Alpha/Digit/Lower/Space/Upper/WordChar/
+    Control/Graph/Print/Punct（按 Rust char Unicode 分类）。
+- 验证：cargo test -p rtcl-capi 7 单元 + 6 集成通过；C smoke 新增
+  Tcl_GetTime/Tcl_SleepMicroSeconds/Tcl_UtfToUpper/Tcl_UniCharIsDigit/
+  Tcl_NewByteArrayObj/Tcl_GetBytesFromObj/Tcl_GetHostName/Tcl_GetCwd 及
+  上述槽位非空与直接表调用检查，仍输出
+  C ABI smoke: all passed (Tcl_Obj=48, Tcl_ObjType=112)。
 
 ## 尚未覆盖（后续）
 

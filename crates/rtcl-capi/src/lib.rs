@@ -23,6 +23,8 @@ pub type TclWideInt = i64;
 mod stubs_generated;
 mod substubs;
 mod int_plat;
+mod extras;
+pub use extras::*;
 
 pub type TclFreeInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj)>;
 pub type TclDupInternalRepProc = Option<unsafe extern "C" fn(*mut TclObj, *mut TclObj)>;
@@ -2641,6 +2643,7 @@ mod stubs_impl {
                 as *const crate::stubs_generated::TclStubHooks;
             let mut s = empty_stubs();
             fill_implemented(&mut s);
+            crate::extras::fill_extra(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });

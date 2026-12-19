@@ -154,6 +154,68 @@ int main(int argc, char **argv) {
         }
         Tcl_DStringFree(&ds);
     }
+    if (sizeof(Tcl_Time) != 16 ||
+        !tclStubsPtr->tcl_GetTime ||
+        !tclStubsPtr->tcl_GetDayTime ||
+        !tclStubsPtr->tcl_GetMonotonicTime ||
+        !tclStubsPtr->tcl_Sleep ||
+        !tclStubsPtr->tcl_SleepMicroSeconds ||
+        !tclStubsPtr->tcl_NewByteArrayObj ||
+        !tclStubsPtr->tcl_SetByteArrayLength ||
+        !tclStubsPtr->tcl_SetByteArrayObj ||
+        !tclStubsPtr->tcl_AppendElement ||
+        !tclStubsPtr->tcl_Concat ||
+        !tclStubsPtr->tcl_DStringStartSublist ||
+        !tclStubsPtr->tcl_DStringEndSublist ||
+        !tclStubsPtr->tcl_DStringToObj ||
+        !tclStubsPtr->tcl_GetHostName ||
+        !tclStubsPtr->tcl_GetNameOfExecutable ||
+        !tclStubsPtr->tcl_PutEnv ||
+        !tclStubsPtr->tcl_GetCwd ||
+        !tclStubsPtr->tcl_Chdir ||
+        !tclStubsPtr->tcl_Access ||
+        !tclStubsPtr->tcl_UtfBackslash ||
+        !tclStubsPtr->tcl_UtfFindFirst ||
+        !tclStubsPtr->tcl_UtfFindLast ||
+        !tclStubsPtr->tcl_UtfToLower ||
+        !tclStubsPtr->tcl_UtfToTitle ||
+        !tclStubsPtr->tcl_UtfToUpper ||
+        !tclStubsPtr->tcl_UniCharIsAlnum ||
+        !tclStubsPtr->tcl_UniCharIsAlpha ||
+        !tclStubsPtr->tcl_UniCharIsDigit ||
+        !tclStubsPtr->tcl_UniCharIsLower ||
+        !tclStubsPtr->tcl_UniCharIsSpace ||
+        !tclStubsPtr->tcl_UniCharIsUpper ||
+        !tclStubsPtr->tcl_UniCharIsWordChar ||
+        !tclStubsPtr->tcl_UniCharIsControl ||
+        !tclStubsPtr->tcl_UniCharIsGraph ||
+        !tclStubsPtr->tcl_UniCharIsPrint ||
+        !tclStubsPtr->tcl_UniCharIsPunct ||
+        !tclStubsPtr->tcl_UniCharToUtfDString ||
+        !tclStubsPtr->tcl_UtfToUniCharDString ||
+        !tclStubsPtr->tcl_UtfCharComplete ||
+        !tclStubsPtr->tcl_UtfNext ||
+        !tclStubsPtr->tcl_UtfPrev ||
+        !tclStubsPtr->tcl_UniCharLen ||
+        !tclStubsPtr->tcl_UtfNcmp ||
+        !tclStubsPtr->tcl_UtfNcasecmp) {
+        fprintf(stderr, "extra public stub entries missing\n");
+        return 2;
+    }
+    {
+        Tcl_Time tm;
+        tclStubsPtr->tcl_GetTime(&tm);
+        if (tm.sec <= 0) {
+            fprintf(stderr, "Tcl_GetTime direct call mismatch\n");
+            return 2;
+        }
+        char ubuf[] = "aBc";
+        if (tclStubsPtr->tcl_UtfToUpper(ubuf) != 3 ||
+                strcmp(ubuf, "ABC") != 0) {
+            fprintf(stderr, "Tcl_UtfToUpper direct call mismatch\n");
+            return 2;
+        }
+    }
     if (tclStubsPtr->magic != TCL_STUB_MAGIC ||
         !tclStubsPtr->tcl_Alloc ||
         !tclStubsPtr->tcl_NewStringObj ||

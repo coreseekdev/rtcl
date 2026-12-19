@@ -81,7 +81,6 @@ typedef void *Tcl_TcpAcceptProc;
 typedef void *Tcl_ThreadCreateProc;
 typedef void *Tcl_ThreadDataKey;
 typedef void *Tcl_ThreadId;
-typedef void *Tcl_Time;
 typedef void *Tcl_TimerProc;
 typedef void *Tcl_TimerToken;
 typedef void *Tcl_Token;

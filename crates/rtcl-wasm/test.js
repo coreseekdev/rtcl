@@ -105,6 +105,28 @@ async function test() {
     try { rtcl.exec("boom"); } catch (e) { boomMsg = String(e && e.message || e); }
     assertEq(boomMsg, "JS command 'boom' error: kaboom", "js error: message propagates cleanly");
 
+    // ── OO runtime module: dynamically addable / removable / autoloaded ───
+    const ooH = new RtclHandle();
+    const ooEntry0 = ooH.runtimeModules().find((m) => m.name === "oo");
+    assertEq(!!ooEntry0, true, "oo module: registered but not loaded");
+    assertEq(ooEntry0.loaded, false, "oo module: eager load is off");
+    assertEq(ooH.exec("namespace exists ::oo"), "0", "oo module: ::oo absent before load");
+    ooH.loadRuntimeModule("oo");
+    assertEq(ooH.runtimeModules().find((m) => m.name === "oo").loaded, true,
+        "oo module: loadRuntimeModule adds it dynamically");
+    assertEq(ooH.exec("namespace exists ::oo"), "1", "oo module: ::oo present after load");
+    assertEq(ooH.exec("oo::class create DynOo; set i [DynOo new]; info object class $i"),
+        "::DynOo", "oo module: loaded classes/methods work");
+    assertEq(ooH.unloadRuntimeModule("oo"), true, "oo module: unload removes it");
+    assertEq(ooH.exec("namespace exists ::oo"), "0", "oo module: ::oo gone after unload");
+    assertEq(ooH.exec("::rtcl::module load oo; namespace exists ::oo"), "1",
+        "oo module: Tcl ::rtcl::module load adds it");
+    assertEq(ooH.unloadRuntimeModule("oo"), true, "oo module: unload before autoload probe");
+    assertEq(ooH.exec("list [catch {oo::class create AutoOo}] [namespace exists ::oo]"),
+        "0 1", "oo module: first oo:: command autoloads it");
+    assertEq(ooH.exec("AutoOo create AutoObj; info object class AutoObj"), "::AutoOo",
+        "oo module: autoloaded class works");
+
     console.log(`\n${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
 }

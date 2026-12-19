@@ -649,8 +649,12 @@ mod rtcl_handle {
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         #[cfg(feature = "oo")]
         let mut interp = interp;
+        // OO is registered as a runtime module but not loaded eagerly: hosts
+        // add it on demand via `loadRuntimeModule("oo")` / Tcl `load oo` /
+        // `::rtcl::module load oo`, or the first `oo::*` / `info class|object`
+        // access autoloads it.  Unload removes the complete OO surface again.
         #[cfg(feature = "oo")]
-        let _ = rtcl_oo::register_and_load(&mut interp);
+        rtcl_oo::register(&mut interp);
         let mut handle = RtclHandle {
             interp,
             id: js_command::next_interp_id(),
@@ -821,6 +825,40 @@ mod native_tests {
                 .expect("eval")
                 .to_string(),
             "::_js_dispatch"
+        );
+    }
+
+    #[cfg(feature = "oo")]
+    #[test]
+    fn oo_module_is_dynamically_addable_and_removable() {
+        let mut handle = RtclHandle::new().expect("handle");
+        let interp = handle.interp();
+        assert!(!interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp.eval("namespace exists ::oo").expect("eval").to_string(),
+            "0"
+        );
+        assert!(interp.load_runtime_module("oo").expect("load oo"));
+        assert!(interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp
+                .eval("oo::class create DynOo; set i [DynOo new]; info object class $i")
+                .expect("eval")
+                .to_string(),
+            "::DynOo"
+        );
+        assert!(interp.unload_runtime_module("oo").expect("unload oo"));
+        assert_eq!(
+            interp.eval("namespace exists ::oo").expect("eval").to_string(),
+            "0"
+        );
+        // First `oo::*` dispatch autoloads the registered module.
+        assert_eq!(
+            interp
+                .eval("list [catch {oo::class create AutoOo}] [namespace exists ::oo]")
+                .expect("eval")
+                .to_string(),
+            "0 1"
         );
     }
 

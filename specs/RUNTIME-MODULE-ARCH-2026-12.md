@@ -239,26 +239,29 @@ ServiceEntry {
   `register_command` 旁路），world 模块因此
   出现在同一 runtime-module 注册表（`::rtcl::module loaded`）中，同时保留
   `RtclWorld` 自身 epoch/热替换编排。
-- **wasm 面**：默认/`core` wasm 均不编译 `rtcl-oo`（`test-core.js` 断言
-  `oo::class`/`info class`/`::oo` 不存在）；`RtclHandle` 暴露通用动态服务桥
+- **wasm 面**：`core` wasm 不编译 `rtcl-oo`（`test-core.js` 断言
+  `oo::class`/`info class`/`::oo` 不存在）；std-track 的 `rtcl-oo` 启用
+  `unload` 但**只 register、不 eager load**——`RtclHandle` 初始不带 `::oo`，
+  通过 `loadRuntimeModule("oo")` / Tcl `::rtcl::module load oo` / `load oo` /
+  `package require TclOO`，或首个 `oo::*`/`info class|object` 触发 autoload
+  动态增加；`unloadRuntimeModule("oo")` 完整撤销 OO 命令/命名空间/服务/状态，
+  可再次装载（`crates/rtcl-wasm/test.js` 43 项 + Rust host 单元测试钉形；
+  `core,oo` 组合亦可编译，自定义最小 wasm 宿主可按需增加该特性）。
+  `RtclHandle` 同时暴露通用动态服务桥
   `registerDynamicService`/`unregisterDynamicService`/`dynamicServices`/
   `callDynamicService` 供 JS 宿主做服务协商与 `host_call` 转发；`crates/rtcl-oo`
   以最小特性集（`std,io,file,package,dynmod`，`default-features=false`）可独立
-  编译到 `wasm32-unknown-unknown`，供自定义 wasm 宿主按 `register`/`load` 按需
-  装载。独立 `rtcl-package` wasm envelope 形态的 `oo` 包（需完整解释器服务
-  `host_call` ABI 才能跨 wasm 实例驱动 TclOO）尚未构建，保留为第二阶段交付项；
+  编译到 `wasm32-unknown-unknown`。独立 `rtcl-package` wasm envelope 形态的
+  `oo` 包（跨 wasm 实例的完整解释器 `host_call` ABI）仍为后续交付项；
   native 后端（CLI/宿主内嵌 `rtcl-oo`）已完整可用。
 
-## 8. 体积记录（2026-12-17，同管线 wasm32 release + wasm-bindgen + wasm-opt -Oz）
+## 8. 体积记录（wasm32 wasm-perf + wasm-bindgen + wasm-opt -Oz）
 
-| 产物 | raw wasm | wasm-opt -Oz | gzip | OO 字符串 |
-|---|---:|---:|---:|---:|
-| `rtcl_wasm_bg.wasm`（std-track，无 OO） | 3,973,089 B | 3,083,462 B | 1,233,365 B | 0 |
-| `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,159,230 B | 2,375,911 B | 992,673 B | 0 |
+| 产物 | raw wasm | wasm-opt -Oz | gzip | OO 状态 |
+|---|---:|---:|---:|---|
+| `rtcl_wasm_bg.wasm`（std-track，OO 模块 register-only + unload） | 4,369,760 B | 3,404,470 B | 1,366,800 B | 编译器链接、启动不装载；按需 load/autoload |
+| `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,238,261 B | 2,439,137 B | 1,016,777 B | 无 OO 符号/命令/状态 |
 
-对照外置前旧产物 `rtcl-wasm-world/pkg/rtcl_wasm_bg.wasm`（含 OO，
-3,619,566 B，21 处 OO 字符串）：去 OO 后 std-track 产物减少
-536,104 B（约 −14.8%）。独立 wasm envelope `rtcl_oo` 包尚未构建，
-因此「加载 oo 包后的增量」暂无法按同管线记录；`crates/rtcl-oo`
-本身已可独立 `cargo check --target wasm32-unknown-unknown`（最小
-特性集 `std,io,file,package,dynmod`）。
+尺寸均低于 3,540,753 B 的 opt 基线；`cargo check -p rtcl-wasm
+--no-default-features --features core,oo --target wasm32-unknown-unknown`
+通过（可选 OO 运行时模块与 core 组合）。

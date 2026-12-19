@@ -20,8 +20,8 @@ rtcl-ir.workspace = true
 
 [features]
 default = ["unload"]
-# 卸载面（uninstall/清理）：native 宿主热卸模块用；wasm 静态 OO 由引擎实例
-# 生命周期决定，不链入（rtcl-wasm 以 default-features = false 取本 crate）。
+# 卸载面（uninstall/清理）：native 宿主与 wasm 动态特性装载都用
+# （rtcl-wasm 以 default-features = false + features = ["unload"] 取本 crate）。
 unload = []
 
 [dev-dependencies]

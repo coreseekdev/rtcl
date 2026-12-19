@@ -645,10 +645,12 @@ mod rtcl_handle {
         // 默认 on 的开关即此注册。
         js_string::ensure_backing();
         let _ = load_layers;
-        let interp = Interp::new_with_options(options)
+        let mut interp = Interp::new_with_options(options)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        // Embedded Tcl command layers are ByteCodeUnit runtime modules:
+        // definitions registered here, loaded dynamically by host/Tcl.
+        interp.register_builtin_bytecode_modules();
         #[cfg(feature = "oo")]
-        let mut interp = interp;
         // OO is registered as a runtime module but not loaded eagerly: hosts
         // add it on demand via `loadRuntimeModule("oo")` / Tcl `load oo` /
         // `::rtcl::module load oo`, or the first `oo::*` / `info class|object`

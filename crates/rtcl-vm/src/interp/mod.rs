@@ -58,6 +58,7 @@ pub mod error_state;
 pub mod eval_site;
 pub mod registry;
 pub mod return_opts;
+pub mod builtin_bytecode_modules;
 pub mod stdlib_aot;
 pub mod stdlib_data;
 pub mod trace_invoke;
@@ -1731,6 +1732,12 @@ impl Interp {
     /// 带标准库装载结果上抛的构造入口（ARCH-TODO F2）：宿主要「失败
     /// 即拒绝」语义时用这个；[`Self::new`] 保留并回落「仅内建、无
     /// 标准库」（错误记入 [`Self::stdlib_load_error`]）。
+    /// Register all built-in ByteCodeUnit command modules (definitions only;
+    /// loaded on demand through the runtime module registry).
+    pub fn register_builtin_bytecode_modules(&mut self) {
+        builtin_bytecode_modules::register_all(self);
+    }
+
     pub fn try_new() -> Result<Self, String> {
         let mut interp = Self::new();
         if let Some(e) = interp.stdlib_load_error.take() {
@@ -1911,9 +1918,8 @@ impl Interp {
     /// 桥命令（wasm：JS op 汇聚点；原生测试：记录器）。词表命令在
     /// 调用时才解析 `_ui`，所以注册可以晚于加载。
     pub fn load_ui(&mut self) -> crate::error::Result<()> {
-        const UI_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.tcl"));
-        // ui.tcl 同属预置层（见 in_rt_prelude 字段注）——同口径排除。
-        self.eval_prelude_script(UI_TCL).map(|_| ())
+        builtin_bytecode_modules::load(self, "ui")
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
     }
 
     /// 加载 http::* 词表层（数据通道的 wasm 客户端，docs/ROADMAP.md
@@ -1921,23 +1927,23 @@ impl Interp {
     /// fetch 实现；原生：暂无，本方法仅供 wasm 宿主显式调用）。同样
     /// 调用时才解析桥命令，注册可晚于加载。
     pub fn load_http(&mut self) -> crate::error::Result<()> {
-        const HTTP_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/http.tcl"));
-        self.eval_prelude_script(HTTP_TCL).map(|_| ())
+        builtin_bytecode_modules::load(self, "http")
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
     }
 
     /// 加载 log::* 词表层（内存 ring 事件存储 + 查询管道，
     /// docs/ROADMAP.md §3 起步版）。纯 Tcl，原生与 wasm 都可用。
     pub fn load_log(&mut self) -> crate::error::Result<()> {
-        const LOG_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/log.tcl"));
-        self.eval_prelude_script(LOG_TCL).map(|_| ())
+        builtin_bytecode_modules::load(self, "log")
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
     }
 
     /// 加载 rules::* 词表层（规则/告警引擎，docs/ROADMAP.md §3）。
     /// after 轮询驱动；wasm 主线程形态需要宿主心跳把到点的 after
     /// 事件泵出来（www/event-loop.js）。
     pub fn load_rules(&mut self) -> crate::error::Result<()> {
-        const RULES_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rules.tcl"));
-        self.eval_prelude_script(RULES_TCL).map(|_| ())
+        builtin_bytecode_modules::load(self, "rules")
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))
     }
 
     /// 注入宿主控制台实现（wasm 宿主由此把 `puts` 的输出接到 JS 回调；
@@ -2455,6 +2461,7 @@ impl Interp {
     /// 随表序落地删除；churn 内存面由序表的槽位回收承载——活键为界）。
     pub fn note_new_command(&mut self, key: &str) {
         self.cmd.note_insert(key);
+        self.runtime_modules.note_command(key);
     }
 
     /// `interp limit` 检查门（oracle Tcl_LimitReady 律）：active 时

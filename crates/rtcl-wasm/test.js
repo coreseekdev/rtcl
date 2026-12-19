@@ -127,6 +127,16 @@ async function test() {
     assertEq(ooH.exec("AutoOo create AutoObj; info object class AutoObj"), "::AutoOo",
         "oo module: autoloaded class works");
 
+    // ── ByteCodeUnit command modules (ui/http/log/rules): unload/reload ──
+    assertEq(rtcl.runtimeModules().find((m) => m.name === "ui").loaded, true,
+        "bytecode modules: ui loaded by std handle");
+    assertEq(rtcl.unloadRuntimeModule("ui"), true, "bytecode modules: unload ui");
+    assertEq(rtcl.exec("namespace exists ::ui"), "0", "bytecode modules: ui namespace removed");
+    assertEq(rtcl.loadRuntimeModule("ui"), undefined, "bytecode modules: reload ui from bytecode");
+    assertEq(rtcl.exec("namespace exists ::ui"), "1", "bytecode modules: ui namespace restored");
+    assertEq(rtcl.exec("if {[namespace which -command ::ui::catalog] eq {}} {set r 0} else {set r 1}; set r"),
+        "1", "bytecode modules: ui proc available after reload");
+
     console.log(`\n${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
 }

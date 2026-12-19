@@ -112,6 +112,10 @@ D2 宽操作数落地后事实上不可达。
   **通用 stdlib AOT（2026-12-19）**：RTBA 条目带 shape 字节（0=boot/toplevel，
   1=source/eval 普通单元形）；tcl-stdlib 通用脚本在 build 期预编译并由
   `stdlib_aot::lookup_general` 在 source/eval 普通形状下直交 VM。
+  **运行时字节码模块（2026-12-19）**：`RuntimeModuleBytecode` 允许模块纯由
+  ByteCodeUnit 构成（install/uninstall 单元在 VM 直接执行，脚本创建命令随
+  owner 自动卸载）；`ui/http/log/rules` 命令层已改为构建期 AOT 字节码模块，
+  支持按需注册/装载/卸载/重装，不需要 Rust 回调或跨 wasm `host_call`。
   **wasm 默认轨**（tcl-stdlib 关闭）内嵌最小 stdlib 预置脚本（parray/readfile/
   writefile/foreachline）的 **general 形（shape=1）AOT 单元**，启动
   `load_stdlib_inner` 经 `lookup_general` 解码后直接以 VM 执行（`AOT_MINI_SCRIPTS`）。

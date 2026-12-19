@@ -88,6 +88,33 @@ fn main() {
     }
 
     build_stdlib_aot(&out_dir, &manifest_dir);
+    build_embedded_bytecode_modules(&out_dir);
+}
+
+/// Build-time ByteCodeUnits for the embedded Tcl command modules
+/// (ui/http/log/rules): install unit + namespace teardown unit.  The
+/// runtime module loader executes these units directly on the VM — no
+/// runtime eval/compile and no host_call ABI.
+fn build_embedded_bytecode_modules(out_dir: &str) {
+    let root = Path::new(out_dir);
+    for name in ["ui", "http", "log", "rules"] {
+        let src = fs::read_to_string(root.join(format!("{name}.tcl")))
+            .unwrap_or_else(|e| panic!("failed to read {name}.tcl: {e}"));
+        let code = rtcl_parser::Compiler::compile_script(&src)
+            .unwrap_or_else(|e| panic!("compile {name}.tcl: {e}"));
+        let bytes = rtcl_ir::encode_unit(&code)
+            .unwrap_or_else(|e| panic!("encode {name}.rtbc: {e}"));
+        fs::write(root.join(format!("{name}.rtbc")), bytes)
+            .unwrap_or_else(|e| panic!("write {name}.rtbc: {e}"));
+        let unload = format!("namespace delete ::{name}
+");
+        let ucode = rtcl_parser::Compiler::compile_script(&unload)
+            .unwrap_or_else(|e| panic!("compile {name} unload: {e}"));
+        let ubytes = rtcl_ir::encode_unit(&ucode)
+            .unwrap_or_else(|e| panic!("encode {name} unload: {e}"));
+        fs::write(root.join(format!("{name}.unload.rtbc")), ubytes)
+            .unwrap_or_else(|e| panic!("write {name}.unload.rtbc: {e}"));
+    }
 }
 
 /// FNV-1a 64 (与 rtcl-ir codec 的源码指纹同式).

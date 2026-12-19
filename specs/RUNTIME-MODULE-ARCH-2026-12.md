@@ -239,6 +239,16 @@ ServiceEntry {
   `register_command` 旁路），world 模块因此
   出现在同一 runtime-module 注册表（`::rtcl::module loaded`）中，同时保留
   `RtclWorld` 自身 epoch/热替换编排。
+- **纯 ByteCodeUnit 运行时模块（2026-12-19）**：新增
+  `RuntimeModuleRegistration::Bytecode(RuntimeModuleBytecode)`：模块 payload =
+  `(unit 表, init 单元序, uninstall 单元序)`；load 把 units 注册进模块字节码表并
+  在同一 VM 直接执行 init 单元，unload 先执行卸载单元再由核心清 owner 单元/
+  服务/命令；安装期经统一 `note_new_command` 追踪脚本创建的 proc/alias/
+  ensemble/内建命令，卸载/失败回滚自动摘除（无需 Rust 回调或 `host_call`）。
+  `ui/http/log/rules` 四个嵌入式命令层由构建期编译为 `*.rtbc` 装载/卸载单元，
+  `load_ui/load_http/load_log/load_rules` 及 `load <name>`/`loadRuntimeModule(name)`
+  全部走该模块生命周期（可按名懒注册/动态装载/卸载重装；无运行期
+  eval/compile）。generic lifecycle 与内置模块测试见 `rtcl-vm` 967 用例。
 - **wasm 面**：`core` wasm 不编译 `rtcl-oo`（`test-core.js` 断言
   `oo::class`/`info class`/`::oo` 不存在）；std-track 的 `rtcl-oo` 启用
   `unload` 但**只 register、不 eager load**——`RtclHandle` 初始不带 `::oo`，
@@ -259,8 +269,8 @@ ServiceEntry {
 
 | 产物 | raw wasm | wasm-opt -Oz | gzip | OO 状态 |
 |---|---:|---:|---:|---|
-| `rtcl_wasm_bg.wasm`（std-track，OO 模块 register-only + unload） | 4,369,760 B | 3,404,470 B | 1,366,800 B | 编译器链接、启动不装载；按需 load/autoload |
-| `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,238,261 B | 2,439,137 B | 1,016,777 B | 无 OO 符号/命令/状态 |
+| `rtcl_wasm_bg.wasm`（std-track，OO/命令层模块可动态装载） | 4,418,016 B | 3,452,252 B | 1,376,131 B | 编译链接、按需 load/autoload/unload |
+| `rtcl_wasm_bg_core.wasm`（core，无 OO） | 3,312,030 B | 2,510,596 B | 1,032,908 B | 无 OO 符号/命令/状态；含通用字节码模块装载器/内嵌命令层单元 |
 
 尺寸均低于 3,540,753 B 的 opt 基线；`cargo check -p rtcl-wasm
 --no-default-features --features core,oo --target wasm32-unknown-unknown`

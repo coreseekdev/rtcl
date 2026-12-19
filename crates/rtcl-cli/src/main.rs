@@ -81,6 +81,7 @@ fn new_interp() -> Session {
     // 原生栈量规预算按承载线程设定：基准 6MB（OS 默认主线程栈 8MB，
     // 留 2MB 余量）——复合重入链的栈防线（ARCH-DEPTH-ACCOUNTING §4.1）。
     let mut interp = Interp::new();
+    interp.register_builtin_bytecode_modules();
     rtcl_oo::register_and_load(&mut interp).expect("load built-in runtime oo module");
     interp.set_stack_budget(stack_budget());
     if std::env::var_os("RTCL_RAW_STRINGS").is_some_and(|v| !v.is_empty() && v != "0") {

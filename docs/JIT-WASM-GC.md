@@ -579,3 +579,18 @@ interp / jit，`judge/run.sh --engine jit`）全绿为门。新增 probe：
 - 后继项目：[Racket CS README（三种编译模式）](https://github.com/racket/racket/blob/master/racket/src/cs/README.txt) · [ICFP'19 A Racketeer in Chez's Clothing](https://www-old.cs.utah.edu/plt/publications/icfp19-fddkmstz.pdf) · [Racket 8.0 status 博客](https://blog.racket-lang.org/2021/01/racket-status.html) · [schemify 源码目录](https://github.com/racket/racket/tree/master/racket/src/schemify) · [Idris2 后端文档](https://idris2.readthedocs.io/en/latest/backends/index.html) · [nanopass-framework-scheme](https://github.com/nanopass/nanopass-framework-scheme) · [Ghuloum: An Incremental Approach to Compiler Construction](http://scheme2006.cs.uchicago.edu/11-ghuloum.pdf) · [Wastrel 里程碑博文](https://wingolog.org/archives/2026/04/09/wastrel-milestone-full-hoot-support-with-generational-gc-as-a-treat)
 - 同思路编译器：[V8 Sparkplug](https://v8.dev/blog/sparkplug) · [Wasmtime Winch README](https://github.com/bytecodealliance/wasmtime/blob/main/winch/README.md) · [NEAR 迁 Winch（Cranelift 编译慢 20× 实测）](https://blog.nearone.org/research/2026/07/01/replacing-nears-contract-vm-with-wasmtime.html) · [copy-and-patch 论文](https://fredrikbk.com/publications/copy-and-patch.pdf) · [Wingo: Lightening](https://wingolog.org/archives/2019/05/24/lightening-run-time-code-generation) · [MIR 项目](https://developers.redhat.com/blog/2020/01/20/mir-a-lightweight-jit-compiler-project) · [QBE](https://c9x.me/compile/) · [Go FAQ（编译速度是设计约束）](https://go.dev/doc/faq)
 - MoonBit 编译器：[moonbit-compiler 开源仓库（OCaml，含 wasm-gc 后端）](https://github.com/moonbitlang/moonbit-compiler) · [开源公告](https://www.moonbitlang.cn/blog/compiler-opensource) · [LLVM 后端公告（管线全貌）](https://www.moonbitlang.com/blog/llvm-backend) · [首发布公告（626 包 1.06s、为 DCE 设计语言）](https://www.moonbitlang.com/blog/first-announce) · [native 后端（Perceus 风格 RC）](https://www.moonbitlang.com/blog/native) · [wasm.io 2025 演讲 slides](https://2025.wasm.io/slides/moonbit-and-webassembly-unlocking-the-true-efficiency-of-wasm-wasmio25.pdf) · [Perceus: Garbage Free Reference Counting with Reuse](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/)
+
+## 12. 运行时平台边界（2026-12-20）
+
+运行时 JIT（编译并执行 guest wasm）只对 **wasm 目标**开放：
+
+| 面 | 目标 | 说明 |
+|---|---|---|
+| `wasm-host` / `jit-wasm` | wasm only | 生产运行时（`rtcl-wasm` 的 `jit` feature） |
+| `aot` / `aot-core` | 任意 | 只产出 wasm 产物，不执行（`towasm`、`rtcl-compiler-module`） |
+| `jit-exec` / `jit-native` | native，dev/oracle only | `jitsh` / judge 三向 / bench，不是发布面 |
+
+`rtcl-jit` 与 `rtcl-wasm` 对 native 目标误开 `wasm-host`/`jit-wasm`
+直接 `compile_error!`（不做运行期静默回退）。默认 `rtcl-cli` 不依赖
+`rtcl-jit`。计划与门禁细节：
+`specs/JIT-SINGLE-PATH-WASM-ONLY-2026-12.md`。

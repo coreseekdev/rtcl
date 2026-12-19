@@ -1052,6 +1052,45 @@ mod tests {
         out
     }
 
+    /// 单单元（`pass::run`）与 bundle 对同一 unit 必须发射逐字节相同的
+    /// 函数体——证明二者共用唯一 emitter（`emit_unit_bodies`），而非两套
+    /// 分叉实现。只比 code 段函数体：导出布局/附加段本就按单单元 vs
+    /// 多单元形态不同。
+    fn code_bodies(bytes: &[u8]) -> Vec<Vec<u8>> {
+        use wasmparser::{Parser, Payload};
+        let mut out = Vec::new();
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::CodeSectionEntry(body) = payload.expect("parse") {
+                out.push(body.as_bytes().to_vec());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn single_unit_and_bundle_share_function_bodies() {
+        let bc = proc_bc(
+            &["n"],
+            "set s 0; for {set i 1} {$i <= $n} {incr i} { set s [expr {$s + $i}] }; return $s",
+        );
+        let cfg = EmitConfig::default();
+        let unfused = bc.unfused();
+        let single = crate::emit::compile(&unfused, &cfg)
+            .expect("single-unit emit")
+            .bytes;
+        let bundled = compile_fn("sum_to", &bc, &cfg).expect("bundle emit").bytes;
+        let sb = code_bodies(&single);
+        let bb = code_bodies(&bundled);
+        assert!(!sb.is_empty() && !bb.is_empty(), "no code bodies");
+        // 首体 = 单元 `run`（Fn bundle 无顶层前置体）。
+        assert_eq!(sb[0], bb[0], "run body diverged between paths");
+        // fast tier 命中时，(fast_impl, proc_main) 也必须同源。
+        if sb.len() >= 3 && bb.len() >= 3 {
+            assert_eq!(sb[1], bb[1], "fast_impl body diverged");
+            assert_eq!(sb[2], bb[2], "proc_main body diverged");
+        }
+    }
+
     #[test]
     #[cfg(feature = "wasm-host")]
     fn probe_lin_direct_frame_validation() {

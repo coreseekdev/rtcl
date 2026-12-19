@@ -25,12 +25,22 @@
 //! feature-gated — `jit-wasm` (js-sys), `jit-native` (wasmtime), `jit-exec`
 //! (wasmi in-process executor + `jitsh` binary).  wasip1 / embedded no_std
 //! never JIT.
-
+//!
+//! 运行时 JIT 平台边界（HANDOFF §3 / specs/JIT-SINGLE-PATH-WASM-ONLY-2026-12.md）：
+//! 只有 wasm 目标可以编译并执行 guest wasm（`wasm-host` / `jit-wasm`）。
+//! native 只允许构建 wasm 产物的 AOT 面（`aot` / `aot-core`），以及显式的
+//! dev/oracle 执行体（`jit-exec` / `jit-native`，jitsh/judge/bench）。误配
+//! 在编译期直接报错，不做运行期静默回退。
 // M2 seam：proc-body 钩子拿 &mut Interp，而 wasmi/wasmtime 的 Store
 // 要求 Host 拥有其数据——Host 改持 *mut Interp（单线程同步执行期间
 // 调用方借用天然有效，钩子返回后指针即弃）。deny 允许模块级 allow
 // 收窄 unsafe 的范围（forbid 无法被覆盖）。
 #![deny(unsafe_code)]
+
+#[cfg(all(feature = "jit-wasm", not(target_family = "wasm")))]
+compile_error!("jit-wasm 仅用于 wasm 目标（运行时 JIT 平台边界）");
+#[cfg(all(feature = "wasm-host", not(target_family = "wasm")))]
+compile_error!("wasm-host 仅用于 wasm 目标（运行时 JIT 平台边界）");
 
 /// 环境开关读取（wasm32/wasm64 安全）：std::env 在 wasm32-unknown-unknown 上
 /// 直接 panic（unsupported）——wasm 构建恒 false（宿主可经 JS/WASI 侧的

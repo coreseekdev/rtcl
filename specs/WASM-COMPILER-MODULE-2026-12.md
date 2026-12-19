@@ -213,3 +213,20 @@ cd ../.. && cargo test -p rtcl-jit --features "aot,jit-exec,jit-native" \
   的 wasm-host 桥 / wasmi / wasmtime 驱动）；本模块只负责编译产物，
   不携带执行引擎或解释器。
 - 单线程/单会话 envelope（同其它 side module 约定，JS 宿主串行调用）。
+
+## 5. 单一构造入口（2026-12-20）
+
+所有 `.wasm` 产物只有两条段编排入口，且共享同一发射核心：
+
+- 单单元：`emit::compile` → `pass::run` → `assemble::run`；
+- 多单元：`bundle::compile_fn/module/app` → `bundle::compile_bundle`
+  → `assemble::{build_types,build_imports,emit_unit_bodies,finish_module}`。
+
+`rtcl-compiler-module` 经 `rtcl_jit::aot::compile_raw` 走上述入口
+（`script` → 单单元；`fn|module|app` → bundle），**没有独立发射器**。
+`emit_unit_bodies` 是唯一的 L3→wasm 函数体发射点。
+
+回归证明：`crates/rtcl-jit/src/bundle.rs` 的
+`single_unit_and_bundle_share_function_bodies` 对同一 unit 比较两条路径
+产物的 code 段函数体字节，必须逐字节相等。新增第三条段编排路径即
+视为违反本契约。

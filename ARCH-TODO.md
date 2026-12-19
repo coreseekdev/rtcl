@@ -237,8 +237,9 @@
 - [x] 错误热路径尺寸红线：`Error` 80→64B、`Result<Value,Error>` 80→64B（`ControlFlow.error_info/error_code` 与 `WrongNumArgs.usage` 改 `Box<str>`）；`crates/rtcl-vm/tests/arch_budgets.rs` 硬断言；`docs/ARCH-BOUNDARIES.md` 所有权矩阵。
 - [x] **const/VAR_CONSTANT 机制统一（2026-12-12）**：常量属主 = 变量解析落点（tclsh 的 Var 旗）——`resolve_loc` 驱动 `const_mark`/`is_const_marked`（`global x`/`variable x`/upvar 链接标在目标；`::y`/`y`/ns 体裸名同一 canonical 键）；全局名规范化后 `const ::y` 拦 `set y`。写屏障覆盖全部槽快径：top-slots 把常量槽并入 `aliased`（setup/invalidate/新标三处刷新）、帧内 `consts` 在席即退名路径（store/move/lappend/incr 快径）、`with_var_slot`（append/lappend/dict set 的全链原地改）过 `is_const_marked`、链接直写检查目标常量。Flag 生命周期随存储：`global_remove` 唯一摘口（`namespace delete`/OO destroy/root teardown 自动清标）。`info consts` 按 TclInfoConstsCmd：无帧 = 当前 ns 表 + 全局回退（同名遮蔽）；带限定 pattern = 该 ns 表、全限定名；proc/OO 方法帧 = 帧常标 + 方法声明上下文变量（目标常量；方法体显式 `variable`/`global`/`upvar` 建本地项后遮蔽）。`interp set path varName ?value?` 加 9.1 子命令：目标解释器全局语境读写、报错名按写出拼写（`can't set "x"`）。收益：var 180→194（余 6 为既有数组/限定变量面）、info 283/0、interp 276/83。
 
-## 3. 历史入口
+- [x] **JIT 单一构造路径 + wasm-only 运行时边界（2026-12-20）**：`Module` 仅在 `assemble::run` / `bundle::finish_module` 构造，二者共用 `emit_unit_bodies`；新增 `bundle::tests::single_unit_and_bundle_share_function_bodies` 逐字节证明。运行时 JIT 生产面限定 wasm（`wasm-host`/`jit-wasm`），native 误开直接 `compile_error!`；`jit-exec`/`jit-native` 保留为 dev/oracle。计划与门禁：`specs/JIT-SINGLE-PATH-WASM-ONLY-2026-12.md`。
 
+## 3. 历史入口
 - 第一/二轮条目原文、R-A/R-B 探针脚本、第三/四/五轮逐项叙事：git history（`git log -- ARCH-TODO.md`，旧版至 `7b544a2d`）。
 - 工程时间线：`docs/HISTORY.md`（一行一轮，取代原 docs/HISTORY.md）。
 - 语义分歧权威账：`specs/DIVERGENCES.md`；验收缺口：`docs/ACCEPTANCE.md`；

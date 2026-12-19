@@ -23,6 +23,11 @@
 /// WASI 面（C ABI）共用本常量。
 pub const RTCL_ABI_VERSION: u32 = (2 << 16) | 0;
 
+// 运行时 JIT 平台边界：`jit` 面（wasm-host / jit-wasm）只在 wasm 目标成立。
+// native 误开在编译期报错（specs/JIT-SINGLE-PATH-WASM-ONLY-2026-12.md）。
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+compile_error!("rtcl-wasm 的 jit feature 仅用于 wasm 目标（运行时 JIT 平台边界）");
+
 // JIT 的 25 个裸 `extern "C"` `rtcl_jit_*` 导出：两个 wasm 目标共用
 // （wasm-bindgen 与 C ABI 互不冲突——不同 target 从不同时链接）。
 #[cfg(all(feature = "jit", target_family = "wasm"))]

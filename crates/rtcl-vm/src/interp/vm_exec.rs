@@ -515,6 +515,16 @@ impl Region {
     }
 }
 
+/// Region stack entry: the open region plus whether it pushed a TIP #280
+/// body CmdFrame (file-script inline bodies only).  One Vec instead of two
+/// parallel pushes keeps the per-command region push/pop to a single
+/// allocation-free write.
+#[derive(Debug, Clone, Copy)]
+pub struct RegionEntry {
+    pub region: Region,
+    owns: bool,
+}
+
 /// Open a region.  A body region entered in the file-execution context also
 /// opens the TIP #280 CmdFrame that tclsh's per-body Tcl_EvalObjEx would
 /// have pushed; the parallel flag lets the matching pop/truncate retire it.
@@ -540,28 +550,27 @@ fn push_region(interp: &mut Interp, code: &ByteCode, st: &mut VmState, region: R
     if region_owns_tcl_level(interp, region) {
         interp.num_levels += 1;
     }
-    st.bodies.push(region);
-    st.region_frames.push(owns);
+    st.bodies.push(RegionEntry { region, owns });
 }
 
 /// Close the innermost region (and its body CmdFrame, if it opened one).
 #[inline]
 pub fn pop_region(interp: &mut Interp, st: &mut VmState) -> Option<Region> {
-    debug_assert_eq!(st.bodies.len(), st.region_frames.len());
-    let owns = st.region_frames.pop().unwrap_or(false);
-    let region = st.bodies.pop();
-    if owns {
-        interp.pop_inline_body_frame();
-    }
-    if let Some(r) = region {
+    let entry = st.bodies.pop();
+    if let Some(e) = entry {
+        if e.owns {
+            interp.pop_inline_body_frame();
+        }
+        let r = e.region;
         if matches!(r, Region::SwitchArmDyn(_, _, _)) {
             st.dyn_pats.pop();
         }
         if region_owns_tcl_level(interp, r) {
             interp.num_levels = interp.num_levels.saturating_sub(1);
         }
+        return Some(r);
     }
-    region
+    None
 }
 
 /// Truncate regions to `len` (break/continue/loop-exit unwinds), retiring
@@ -574,8 +583,8 @@ fn truncate_regions(interp: &mut Interp, st: &mut VmState, len: usize) {
 }
 
 expr_fns! {
-    fn next_region_open(regions: &[Region]) -> bool =
-        regions.iter().any(|r| matches!(r, Region::Next(_)));
+    fn next_region_open(regions: &[RegionEntry]) -> bool =
+        regions.iter().any(|e| matches!(e.region, Region::Next(_)));
 }
 
 /// Route a break/continue that surfaced as an *error* (it crossed a
@@ -923,8 +932,8 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
     // 其内层/外层替换帧一并抑制——E 钉形）。
     let mut suppressed = false;
     loop {
-        let dyn_pat = match st.bodies.last() {
-            Some(Region::SwitchArmDyn(_, idx, _)) => st.dyn_pats.get(*idx as usize).cloned(),
+        let dyn_pat = match st.bodies.last().map(|e| e.region) {
+            Some(Region::SwitchArmDyn(_, idx, _)) => st.dyn_pats.get(idx as usize).cloned(),
             _ => None,
         };
         let Some(region) = pop_region(interp, st) else { break };
@@ -997,9 +1006,9 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                 if flow {
                     defer_site_top(interp, code, site_idx, line);
                 } else if interp.in_file_script
-                    && !st.bodies.iter().any(|r| {
+                    && !st.bodies.iter().any(|e| {
                         matches!(
-                            r,
+                            e.region,
                             Region::Body(_)
                                 | Region::Next(_)
                                 | Region::BodyFramed(_, _)
@@ -2157,7 +2166,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
             // construct propagates frameless (tree-walk: the
             // construct's err_fresh suppression).  A `for` next script
             // is one of those bodies too.
-            if st.bodies.last().is_some_and(|r| r.site() == st.cur_site) {
+            if st.bodies.last().is_some_and(|e| e.region.site() == st.cur_site) {
                 unwind_subs(interp, code, st, &e, false);
                 return Err(e);
             }
@@ -2241,16 +2250,12 @@ pub struct VmState {
     /// the construct that owns each (`if` arm / `while` body / `for` next
     /// script).  Pushed by not-taken condition jumps and the region marks,
     /// popped by the plain `Jump` that ends every body.
-    pub bodies: Vec<Region>,
+    pub bodies: Vec<RegionEntry>,
     /// Dynamic switch-arm pattern strings (indexed by Region::SwitchArmDyn).
     dyn_pats: Vec<String>,
     /// Active assembled-unit catch ranges: `(handler_pc, stack_len_at_beginCatch)`.
     /// Used only by `kind=assembled` units (`CatchStart`/`CatchEnd`).
     asm_catches: Vec<(u32, usize)>,
-    /// Parallel to [`Self::bodies`]: whether that region pushed a TIP #280
-    /// body CmdFrame (file-script inline bodies only).  Pop/truncate must
-    /// retire exactly the frames the matching push created.
-    region_frames: Vec<bool>,
     /// Reusable argument buffer for the dispatch ops: entries are MOVED
     /// off the stack into it (drain), not cloned — one buffer per executor
     /// state instead of a fresh Vec per dispatched command.
@@ -2361,7 +2366,6 @@ impl VmPool {
         st.loops.clear();
         st.foreaches.clear();
         st.bodies.clear();
-        st.region_frames.clear();
         st.scratch.clear();
         st.asm_catches.clear();
         // consts/cmd_sites/consts_code deliberately stay: the next

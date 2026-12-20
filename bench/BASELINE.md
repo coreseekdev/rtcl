@@ -3674,3 +3674,8 @@ var_incr                114         34      0.30
 # 2026-12-20 续16：exec_inner 每 op 的 epoch 比较改用本地 code_epoch
 # （单元内不变），少一次 Rc<ByteCode> 解引用。fib25 ~107→105ms；
 # call0/call1/b2 持平。
+# 2026-12-20 续17：编译期把 `string length <word>` 折叠为专用 StrLen op
+# （tclsh TclCompileStringLenCmd 同构）；"string" 纳入 Tier1 fold leaves，
+# ensemble configure -map 同步 bump epoch 失效重编译。
+# 500k 'string length'：368→78ms（tclsh9.1 296，约 3.8× 快）；
+# shadow/ensemble remap/info cmdcount 与 tclsh 一致。

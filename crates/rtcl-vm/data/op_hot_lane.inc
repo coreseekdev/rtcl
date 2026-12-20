@@ -2,6 +2,11 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrLen => {
+                let v = st.pop_val();
+                st.stack.push(Value::from_int(v.char_len() as i64));
+                Ok(())
+            },
             OpCode::PushEmpty => { st.stack.push(Value::empty()); Ok(()) },
             OpCode::PushInt(n) => { st.stack.push(Value::from_int(*n)); Ok(()) },
             OpCode::PushTrue => { st.stack.push(Value::from_bool(true)); Ok(()) },

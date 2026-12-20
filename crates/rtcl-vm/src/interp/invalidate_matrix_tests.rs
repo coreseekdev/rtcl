@@ -352,7 +352,7 @@ fn invalidation_matrix_registry_api() {
         (
             "delete_command_plain",
             |i| {
-                let _ = i.delete_command("string");
+                let _ = i.delete_command("puts");
             },
             (0, 1),
         ),

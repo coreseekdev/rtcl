@@ -2978,6 +2978,7 @@ fn materialize_family_ensemble(interp: &mut Interp, key: &str) {
     def.set_map(map);
     interp.cmd.ensemble_insert(key.to_string(), Rc::new(def));
     interp.note_new_command(key);
+    interp.invalidate(InvalidationReason::Tier1LeafRenamed { key });
     interp.invalidate(InvalidationReason::TableMutated);
 }
 
@@ -3092,6 +3093,7 @@ fn ens_configure(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 }
             }
         }
+        interp.invalidate(InvalidationReason::Tier1LeafRenamed { key: &key });
         interp.invalidate(InvalidationReason::TableMutated);
         i += 2;
     }

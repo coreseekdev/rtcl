@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst",
+    "lmap", "lappend", "subst", "string",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1910,6 +1910,16 @@ impl<'a> Compiler<'a> {
                 // creation, dynamic var) falls back to dispatching the real
                 // command with the assembled arguments.
                 "lappend" if cmd.words.len() == 3 => return self.compile_lappend(cmd),
+                // `string length <word>` — tclsh compiles this to a
+                // dedicated length instruction.  The operand compiles
+                // inline; the name is a Tier1 fold leaf, so shadowing /
+                // ensemble remap bumps the epoch and recompiles.
+                "string"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "length") =>
+                {
+                    return self.compile_string_len(cmd)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2366,6 +2376,13 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string length <word>` — operand inline + dedicated `StrLen` op.
+    fn compile_string_len(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.bytecode.emit(OpCode::StrLen, line);
     }
 
     /// `if expr ?then? body ?elseif expr ?then? body ...? ?else? ?body?`

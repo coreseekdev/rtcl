@@ -3657,3 +3657,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续10：region 栈合并（bodies Vec<Region> + region_frames
 # Vec<bool> → Vec<RegionEntry>，每命令一次 push/pop）。call1 426→413ms、
 # fib25 ~112→109ms；call0/b2 持平；judge 97/0、sweep 0 diff。
+# 2026-12-20 续11：CmdFrame 保存 caller source 时先 ptr_eq，同分配跳过
+# Rc clone/drop（递归与同单元调用常见；span/line 仍逐次更新）。
+# 300k 无参调用 322→311ms、fib25 ~110→107ms；call1 持平。

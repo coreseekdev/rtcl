@@ -99,7 +99,7 @@ impl Interp {
         /// command site onto the previous top frame (if any).
         #[inline]
         fn push_cmd_frame_with(s, kind: CmdFrameKind, file: Option<Rc<str>>, base_line: usize, saved_cmd_val: Option<Value>) -> () {
-            if let Some(top) = s.cmd_frames.last_mut().filter(|t| t.saved_cmd_val.is_none()) { top.saved_line = s.cur_cmd_line_abs.max(1); top.saved_cmd_src = Some(Rc::clone(&s.cur_source)); top.saved_cmd_span = s.cur_cmd_text; }
+            if let Some(top) = s.cmd_frames.last_mut().filter(|t| t.saved_cmd_val.is_none()) { top.saved_line = s.cur_cmd_line_abs.max(1); if !top.saved_cmd_src.as_ref().is_some_and(|r| Rc::ptr_eq(r, &s.cur_source)) { top.saved_cmd_src = Some(Rc::clone(&s.cur_source)); } top.saved_cmd_span = s.cur_cmd_text; }
             s.cmd_frames.push(CmdFrame { kind, file, base_line: base_line.max(1), saved_line: 1, saved_cmd_src: None, saved_cmd_span: SrcSpan { start: 0, end: 0 }, saved_cmd_val, call_frame_id: s.phys_call_frame.0, proc_name: s.phys_call_frame.1.clone(), lambda_term: s.phys_call_frame.2.clone() });
         }
     }

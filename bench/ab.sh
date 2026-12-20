@@ -22,9 +22,9 @@ for c in $CASES; do
   bb=999999; nb=999999; tb=999999
   for i in $(seq $REPS); do
     if [ -x "$BASE" ]; then
-      t0=$(date +%s%N); $BASE -f $f >/dev/null; t1=$(date +%s%N); [ $(( (t1-t0)/1000000 )) -lt $bb ] && bb=$(( (t1-t0)/1000000 ))
+      t0=$(date +%s%N); $BASE $f >/dev/null; t1=$(date +%s%N); [ $(( (t1-t0)/1000000 )) -lt $bb ] && bb=$(( (t1-t0)/1000000 ))
     fi
-    t0=$(date +%s%N); $NEW -f $f >/dev/null; t1=$(date +%s%N); [ $(( (t1-t0)/1000000 )) -lt $nb ] && nb=$(( (t1-t0)/1000000 ))
+    t0=$(date +%s%N); $NEW $f >/dev/null; t1=$(date +%s%N); [ $(( (t1-t0)/1000000 )) -lt $nb ] && nb=$(( (t1-t0)/1000000 ))
     t0=$(date +%s%N); tclsh $f >/dev/null; t1=$(date +%s%N); [ $(( (t1-t0)/1000000 )) -lt $tb ] && tb=$(( (t1-t0)/1000000 ))
   done
   if [ -x "$BASE" ]; then

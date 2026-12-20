@@ -3615,3 +3615,7 @@ var_incr                114         34      0.30
 #   std-track: raw 4,410,452 B → opt 3,772,202 B → gzip 1,418,534 B
 #   core:      raw 3,823,964 B → opt 3,282,006 B → gzip 1,228,459 B
 #   linear memory: initial 16 pages = 1 MiB, no max（可增长）
+#
+# 2026-12-20 优化：format 整数实参快径（Value::as_int 优先，免
+# stringify→reparse）。300k `format %d 7`（taskset -c 2，best-of-7）：
+#   374ms → 352ms（≈6%）。剩余差距在字符串格式化本身（tclsh 187ms）。

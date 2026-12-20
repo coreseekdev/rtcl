@@ -56,7 +56,7 @@ WRAP=$OUT/profile_wrap.tcl
 # ── A. perf ───────────────────────────────────────────────────────
 if command -v perf >/dev/null 2>&1; then
     if perf record -q -e cycles:u -o "$OUT/cpu_perf.data" -- \
-        "$BIN" -f "$WRAP" >/dev/null 2>&1; then
+        "$BIN" "$WRAP" >/dev/null 2>&1; then
         perf script -i "$OUT/cpu_perf.data" \
             | perl "$TOOLS/stackcollapse-perf.pl" > "$OUT/cpu_collapsed.txt"
         perl "$TOOLS/flamegraph.pl" --countname samples \
@@ -83,7 +83,7 @@ if command -v gdb >/dev/null 2>&1; then
             -ex 'handle SIGABRT stop nopass' \
             -ex 'run' \
             -ex 'thread apply all bt' \
-            --args "$BIN" -f "$WRAP" > "$OUT/pm_run.log" 2>&1 &
+            --args "$BIN" "$WRAP" > "$OUT/pm_run.log" 2>&1 &
         GPID=$!
         TPID=""
         for _ in $(seq 80); do

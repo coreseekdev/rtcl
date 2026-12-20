@@ -9,7 +9,7 @@
 # 用法：
 #   bash bench/profile-heap.sh                     # 内置保留型负载
 #   bash bench/profile-heap.sh -w my.tcl -o out    # 指定负载/输出目录
-#   bash bench/profile-heap.sh -c -f bench/cases/fib25.tcl   # 原样传给 rtcl
+#   bash bench/profile-heap.sh bench/cases/fib25.tcl   # 位置参数传给 rtcl
 #
 # 产物（$OUT，默认 bench/profile-out/heap）：
 #   jeprof.*.heap    堆快照（退出时 + 期间按 lg_prof_interval 采样）
@@ -66,7 +66,7 @@ fi
 rm -f "$OUT"/jeprof.*.heap
 CONF="${MALLOC_PROF_OPTS:-prof:true,lg_prof_interval:26,lg_prof_sample:12}"
 MALLOC_CONF="$CONF,prof_prefix:$OUT/jeprof" \
-    timeout "${HEAP_SECS:-180}" "$BIN" -f "$WORKLOAD" "${RTCL_ARGS[@]}" >/dev/null
+    timeout "${HEAP_SECS:-180}" "$BIN" "$WORKLOAD" "${RTCL_ARGS[@]}" >/dev/null
 DUMPS=$(ls -t "$OUT"/jeprof.*.heap 2>/dev/null | head -1)
 [ -n "$DUMPS" ] || { echo "heap-profile: 未产生堆快照（MALLOC_CONF 是否被传到进程？）" >&2; exit 2; }
 echo "heap-profile: 快照 $(ls "$OUT"/jeprof.*.heap | wc -l) 份，最新 $DUMPS"

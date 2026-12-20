@@ -4469,7 +4469,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     macro_rules! int_arg {
         ($arg:expr) => {
-            match parse_tcl_int_strict($arg.as_str()) {
+            match $arg.as_int().or_else(|| parse_tcl_int_strict($arg.as_str())) {
                 Some(v) => v,
                 None => {
                     let msg = crate::value::value_report("integer", $arg.as_str());
@@ -4491,7 +4491,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     macro_rules! int_star_arg {
         ($arg:expr) => {
-            match parse_tcl_int_strict($arg.as_str()) {
+            match $arg.as_int().or_else(|| parse_tcl_int_strict($arg.as_str())) {
                 Some(v) => v,
                 None => {
                     // 9.1：* 宽度/精度的实参错误码同 VALUE NUMBER

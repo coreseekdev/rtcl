@@ -602,7 +602,7 @@ pub fn cmd_vwait(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 ///
 /// Process pending events non-blocking.
 pub fn cmd_update(interp: &mut Interp, args: &[Value]) -> Result<Value> {
-    #[cfg(feature = "exec")]
+    #[cfg(all(feature = "exec", unix))]
     interp.reap_background_children();
     interp.bg_error_break = false;
     max_arity!(args, "update", 2, "?idletasks?");

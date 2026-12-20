@@ -284,7 +284,7 @@ static CMD_TABLE_IO: &[CmdEntry] = &[
     row! { "chan" => chan_io::cmd_chan, Extension, None, "subcommand ?arg ...?", "Channel operations (ensemble)" },
     row! { "pid" => chan_io::cmd_pid, Extension, Some(CmdId::Pid as u16), "?channel?", "Get process ID" },
 ];
-#[cfg(feature = "exec")]
+#[cfg(all(feature = "exec", unix))]
 static CMD_TABLE_EXEC: &[CmdEntry] = &[
     row! { "exec" => exec_cmd::cmd_exec, Extension, Some(CmdId::Exec as u16), "?-option ...? arg ?arg ...?", "Execute a system command with I/O redirections" },
     row! { "::rtcl::job" => exec_cmd::cmd_job, Extension, None, "list|stop|resume|fg|bg|kill|wait ?job-id?", "Manage background jobs" },

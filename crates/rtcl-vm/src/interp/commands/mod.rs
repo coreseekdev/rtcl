@@ -49,7 +49,7 @@ pub fn chan_not_found(interp: &mut super::Interp, id: &str) -> crate::error::Err
 pub mod debug;
 #[cfg(feature = "std")]
 pub mod event;
-#[cfg(feature = "exec")]
+#[cfg(all(feature = "exec", unix))]
 pub mod exec_cmd;
 #[cfg(feature = "std")]
 pub mod interp_cmd;

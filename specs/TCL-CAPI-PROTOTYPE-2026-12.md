@@ -345,4 +345,16 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 - `Tcl_StackChannel` / reflected 通道：未实现；槽保持 null。
 - `Tcl_Frame` / `Tcl_Event` / notifier：rtcl 无事件循环/帧对象模型，
   保持 null；`info frame` 走 Tcl 命令面。
-- Windows `LoadLibrary` 后端（当前 loader 为 unix dlopen）。
+## Windows 端口（2026-12-20）
+
+- `cargo check --workspace --target x86_64-pc-windows-gnu` **EXIT=0**；
+  `cargo check -p rtcl-capi --target x86_64-pc-windows-msvc` **EXIT=0**
+  （workspace MSVC 受 `ring` 的 MSVC 工具链缺失阻塞，非源码问题）。
+- rtcl-vm 的 unix-only 面已按 `cfg(unix)` 收敛：`exec_cmd`（exec/
+  process/wait 命令族）、pipe 通道、OsStdin 的 poll/watch、`wait_process`
+  的 unix 实现均在 Windows 不编译；`os::wait` 走非 unix 的
+  “not fully supported” 错误臂（不伪造）。
+- `rtcl-capi::loader` 增 Windows `LoadLibraryA/GetProcAddress/FreeLibrary`
+  后端；`load` 的命令钩子门从 unix 扩到 `any(unix, windows)`。
+- 说明：Windows 当前是 **check 级端口**——exec/子进程命令族尚未提供
+  （缺 Windows 进程模型与测试），不是静默降级。

@@ -388,13 +388,13 @@ pub fn cmd_coroutine(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
 /// stub 与 wasm/embedded 组合的统一错误臂同一函数，错误形逐字节同
 /// oracle，探针 load_unify_shapes 钉形）。注册面 = registry.rs 的
 /// `load-cmd && !dynmod` 直注臂（同门控）。
-#[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+#[cfg(all(feature = "load-cmd", any(unix, windows), not(target_arch = "wasm32")))]
 pub fn cmd_load_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     super::dynmod::path_load_unavailable(interp, args)
 }
 
 /// 同 [`cmd_load_dlopen`]（unload 侧；NEVERLOADED 错误形单源）。
-#[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+#[cfg(all(feature = "load-cmd", any(unix, windows), not(target_arch = "wasm32")))]
 pub fn cmd_unload_dlopen(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     super::dynmod::path_unload_unavailable(interp, args)
 }

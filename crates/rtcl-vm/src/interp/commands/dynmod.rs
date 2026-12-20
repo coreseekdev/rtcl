@@ -30,7 +30,7 @@ use crate::value::Value;
 // c99.rs 数学面、compat.rs stub、icu_ffi.rs 与本仓 dlopen 后端的
 // FFI 门全部取此单一 cfg 形——wasm 组合编译期即落统一错误臂。
 row_fns! {
-    pub fn native_dlopen_available() -> bool { cfg!(all(unix, not(target_arch = "wasm32"))) }
+    pub fn native_dlopen_available() -> bool { cfg!(all(any(unix, windows), not(target_arch = "wasm32"))) }
 }
 
 /// path 形装载的统一后端（`load /x.so` 错误臂单源）：native dlopen
@@ -302,7 +302,7 @@ pub fn cmd_load(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))
         });
     }
-    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "load-cmd", any(unix, windows), not(target_arch = "wasm32")))]
     if native_dlopen_available() {
         // 嵌入方（rtcl-capi）注册的真实装载器优先；未注册时退回 oracle
         // 错误形 stub。显式 `interp` 参数只对 stub 面生效（真实装载器
@@ -355,7 +355,7 @@ pub fn cmd_unload(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .map_err(|e| Error::runtime(e, crate::error::ErrorCode::Io))
         });
     }
-    #[cfg(all(feature = "load-cmd", unix, not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "load-cmd", any(unix, windows), not(target_arch = "wasm32")))]
     if native_dlopen_available() {
         if path.is_none() {
             if let Some(unloader) = crate::interp::extension_unloader() {

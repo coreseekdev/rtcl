@@ -257,7 +257,7 @@ fn wait_process(interp: &mut Interp, pid: u32, nohang: bool) -> Result<Value> {
 
 row_fns! {
     #[cfg(all(feature = "exec", not(unix)))]
-    fn wait_process(pid: u32, _nohang: bool) -> Result<Value> { Err(err!("wait is not fully supported on this platform for pid {pid}")) }
+    fn wait_process(_interp: &mut Interp, pid: u32, _nohang: bool) -> Result<Value> { Err(err!("wait is not fully supported on this platform for pid {pid}")) }
 }
 
 #[cfg(test)]

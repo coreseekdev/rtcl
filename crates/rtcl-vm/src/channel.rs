@@ -146,12 +146,12 @@ pub trait Channel: Send {
     /// 非管线通道。exec 门内方法（ExitKind 定义在 exec_cmd——同
     /// icu_ffi 门，无 exec 的构建组合 trait 上无此方法；调用方
     /// exec_cmd.rs 亦在 exec 门内）。
-    #[cfg(feature = "exec")]
+    #[cfg(all(feature = "exec", unix))]
     fn pipe_try_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
         Vec::new()
     }
     /// tcl::process `-wait` 面：阻塞等管线子进程，返回全部 (pid, ExitKind)。
-    #[cfg(feature = "exec")]
+    #[cfg(all(feature = "exec", unix))]
     fn pipe_wait(&mut self) -> Vec<(u32, crate::interp::commands::exec_cmd::ExitKind)> {
         Vec::new()
     }
@@ -4735,14 +4735,14 @@ impl Channel for OsStdin {
     /// 子进程永等 = io.test io-6.7 类挂死根因）。
     /// X13/io-53.3：后台拷贝源的可等面——拷贝 pending 期间源 fd 入
     /// poll 集（notifier readable 兴趣）。
-    #[cfg(feature = "net")]
+    #[cfg(all(feature = "net", unix))]
     fn watch_handles(&self) -> Vec<Box<dyn crate::host::HostHandle>> {
         use std::os::unix::io::AsRawFd;
         vec![Box::new(crate::host::BorrowedFdHandle::new(
             self.reader.get_ref().as_raw_fd(),
         ))]
     }
-    #[cfg(feature = "net")]
+    #[cfg(all(feature = "net", unix))]
     fn poll_readiness(&mut self, want_read: bool, _want_write: bool) -> Option<Readiness> {
         if !want_read {
             return Some(Readiness::default());

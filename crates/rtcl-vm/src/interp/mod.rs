@@ -4078,7 +4078,7 @@ impl Drop for Interp {
         // E 批：oracle AfterCleanupProc（tclTimer.c 的 interp 删除关联
         // 注销）——本 interp 的在队事件随解释器一起从线程级队列摘除。
         crate::interp::eventloop::purge_owner(self.id);
-        #[cfg(feature = "exec")]
+        #[cfg(all(feature = "exec", unix))]
         self.reap_background_children();
         crate::interp::vm_exec::run_interp_teardown_hook(self as *mut Interp);
     }

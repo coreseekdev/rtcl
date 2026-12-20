@@ -32,7 +32,7 @@ mod commands;
 mod namespace;
 mod channel;
 mod events;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod loader;
 pub use extras::*;
 pub use hash::*;
@@ -856,7 +856,7 @@ unsafe fn set_error(interp: *mut TclInterp, msg: &str) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_CreateInterp() -> *mut TclInterp {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     loader::install();
     let stub_table = stubs_impl::table() as *const stubs_generated::TclStubs;
     let boxed = Box::new(TclInterp {
@@ -892,7 +892,7 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     if interp.is_null() {
         return;
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     loader::teardown(interp);
     namespace::teardown(interp);
     channel::teardown(interp);

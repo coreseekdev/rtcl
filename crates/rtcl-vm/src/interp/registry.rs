@@ -218,7 +218,7 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         "encoding" => io::cmd_encoding(interp, &a),
         #[cfg(feature = "io")]
         "chan" => chan_io::cmd_chan(interp, &a),
-        #[cfg(feature = "exec")]
+        #[cfg(all(feature = "exec", unix))]
         "process" => exec_cmd::cmd_tcl_process(interp, &a),
         #[cfg(feature = "std")]
         "timer" => event::cmd_timer(interp, &a),
@@ -340,7 +340,7 @@ fn ns_split_family_enabled(fam: &str) -> bool {
         "file" => cfg!(feature = "file"),
         "encoding" => cfg!(all(feature = "file", feature = "encoding")),
         "chan" => cfg!(feature = "io"),
-        "process" => cfg!(feature = "exec"),
+        "process" => cfg!(all(feature = "exec", unix)),
         "timer" => cfg!(feature = "std"),
         _ => true,
     }
@@ -408,7 +408,7 @@ macro_rules! core_cmd_tables {
             CMD_TABLE_FILE,
             #[cfg(feature = "io")]
             CMD_TABLE_IO,
-            #[cfg(feature = "exec")]
+            #[cfg(all(feature = "exec", unix))]
             CMD_TABLE_EXEC,
             #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
             CMD_TABLE_REGEXP,
@@ -435,7 +435,7 @@ macro_rules! resolve_cmd_tables {
             CMD_TABLE_FILE,
             #[cfg(feature = "io")]
             CMD_TABLE_IO,
-            #[cfg(feature = "exec")]
+            #[cfg(all(feature = "exec", unix))]
             CMD_TABLE_EXEC,
             #[cfg(any(feature = "regexp", feature = "regexp-lite"))]
             CMD_TABLE_REGEXP,
@@ -566,7 +566,7 @@ impl Interp {
             "::tcl::unsupported",
             #[cfg(all(feature = "file", feature = "encoding"))]
             "::tcl::encoding",
-            #[cfg(feature = "exec")]
+            #[cfg(all(feature = "exec", unix))]
             "::tcl::process",
             #[cfg(feature = "clock")]
             "::tcl::clock",

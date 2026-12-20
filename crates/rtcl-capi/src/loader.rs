@@ -19,6 +19,57 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_int, c_void};
 use std::sync::Once;
 
+/// 平台动态装载后端（unix dlopen / Windows LoadLibrary）。
+mod sys {
+    use std::os::raw::{c_char, c_void};
+
+    #[cfg(unix)]
+    pub unsafe fn open(path: *const c_char) -> *mut c_void {
+        libc::dlopen(path, libc::RTLD_NOW | libc::RTLD_LOCAL)
+    }
+    #[cfg(unix)]
+    pub unsafe fn sym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        libc::dlsym(handle, name)
+    }
+    #[cfg(unix)]
+    pub unsafe fn close(handle: *mut c_void) {
+        libc::dlclose(handle);
+    }
+    #[cfg(unix)]
+    pub unsafe fn error() -> String {
+        let e = libc::dlerror();
+        if e.is_null() {
+            "unknown dlopen error".to_string()
+        } else {
+            std::ffi::CStr::from_ptr(e).to_string_lossy().into_owned()
+        }
+    }
+
+    #[cfg(windows)]
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    #[cfg(windows)]
+    pub unsafe fn open(path: *const c_char) -> *mut c_void {
+        LoadLibraryA(path)
+    }
+    #[cfg(windows)]
+    pub unsafe fn sym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+        GetProcAddress(handle, name)
+    }
+    #[cfg(windows)]
+    pub unsafe fn close(handle: *mut c_void) {
+        FreeLibrary(handle);
+    }
+    #[cfg(windows)]
+    pub unsafe fn error() -> String {
+        format!("Win32 error {}", GetLastError())
+    }
+}
+
 struct LoadedExt {
     handle: *mut c_void,
     /// 本库 Init 期间新注册的 C 命令（unload/teardown 先删命令再 dlclose）。
@@ -83,23 +134,23 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
     }
 
     unsafe {
-        let handle = libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        let handle = sys::open(cpath.as_ptr());
         if handle.is_null() {
-            let msg = dl_error_message();
+            let msg = sys::error();
             return Err(Error::Msg(format!(
                 "couldn't load file \"{path}\": {msg}"
             )));
         }
-        let sym_ptr = libc::dlsym(handle, csym.as_ptr());
+        let sym_ptr = sys::sym(handle, csym.as_ptr());
         if sym_ptr.is_null() {
-            libc::dlclose(handle);
+            sys::close(handle);
             return Err(Error::Msg(format!(
                 "couldn't find symbol \"{sym}\" in \"{path}\""
             )));
         }
         let tcl_ptr = INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
         let Some(tcl_ptr) = tcl_ptr else {
-            libc::dlclose(handle);
+            sys::close(handle);
             return Err(Error::Msg(
                 "load: interpreter is not registered with the C API".to_string(),
             ));
@@ -109,7 +160,7 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
         let rc = init(tcl_ptr);
         if rc != TCL_OK {
             let msg = result_string(tcl_ptr);
-            libc::dlclose(handle);
+            sys::close(handle);
             let detail = if msg.is_empty() {
                 format!("initialization returned code {rc}")
             } else {
@@ -148,19 +199,11 @@ fn unloader_fn(interp: &mut Interp, path: &str, _prefix: &str) -> Result<bool, E
     });
     unsafe {
         delete_owned_commands(key, &entry.commands);
-        libc::dlclose(entry.handle);
+        sys::close(entry.handle);
     }
     Ok(true)
 }
 
-unsafe fn dl_error_message() -> String {
-    let e = libc::dlerror();
-    if e.is_null() {
-        "unknown dlopen error".to_string()
-    } else {
-        CStr::from_ptr(e).to_string_lossy().into_owned()
-    }
-}
 
 fn result_string(interp: *mut TclInterp) -> String {
     unsafe {
@@ -202,7 +245,7 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
     for path in paths {
         if let Some(entry) = LOADED.with(|m| m.borrow_mut().remove(&(key, path))) {
             delete_owned_commands(key, &entry.commands);
-            libc::dlclose(entry.handle);
+            sys::close(entry.handle);
         }
     }
 }

@@ -323,8 +323,10 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   等可插拔 notifier 面仍不导出（rtcl 泵为内建实现）。
 - **Tcl_Channel 核心子集**：OpenFileChannel/GetChannel/GetStdChannel/
   GetChannelName/GetChannelMode/CloseEx/Read/Write/Flush/Eof/Gets/Seek/
-  Tell/SetChannelOption/GetChannelOption（槽 126/146/151/155/156/157/
-  169/173/198/206/225/263/491/492/624）。通道状态仍归解释器通道表，
+  Tell/SetChannelOption/GetChannelOption + InputBuffered/InputBlocked/
+  Get|SetChannelBufferSize/RegisterChannel/UnregisterChannel
+  （槽 126/146/151/152/155/156/157/169/173/182/183/198/206/210/224/
+  225/252/263/491/492/624）。通道状态仍归解释器通道表，
   句柄按 (interp, name) 去重；`close` 释放句柄，`DeleteInterp` 统一
   teardown。C smoke 与单测覆盖文件读写、seek/tell/eof/gets、std 通道。
 

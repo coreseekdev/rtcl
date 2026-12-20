@@ -456,6 +456,106 @@ pub unsafe extern "C" fn Tcl_GetChannelOption(
     TCL_OK
 }
 
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_InputBuffered(chan: *mut TclChannel) -> c_int {
+    let (Some(interp), Some(name)) = (chan_interp(chan), chan_name(chan)) else {
+        return 0;
+    };
+    let (rc, v) = eval_words(
+        interp,
+        &[b"chan".as_ref(), b"pending".as_ref(), b"input".as_ref(), name],
+    );
+    if rc != TCL_OK {
+        return 0;
+    }
+    v.trim().parse::<c_int>().unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_InputBlocked(chan: *mut TclChannel) -> c_int {
+    let (Some(interp), Some(name)) = (chan_interp(chan), chan_name(chan)) else {
+        return 0;
+    };
+    let (rc, v) = eval_words(interp, &[b"chan".as_ref(), b"blocked".as_ref(), name]);
+    if rc != TCL_OK {
+        return 0;
+    }
+    if v.trim() == "1" { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_GetChannelBufferSize(chan: *mut TclChannel) -> crate::TclSize {
+    let (Some(interp), Some(name)) = (chan_interp(chan), chan_name(chan)) else {
+        return 0;
+    };
+    let (rc, v) = eval_words(
+        interp,
+        &[b"fconfigure".as_ref(), name, b"-buffersize".as_ref()],
+    );
+    if rc != TCL_OK {
+        return 0;
+    }
+    v.trim().parse::<crate::TclSize>().unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_SetChannelBufferSize(chan: *mut TclChannel, sz: crate::TclSize) {
+    let (Some(interp), Some(name)) = (chan_interp(chan), chan_name(chan)) else {
+        return;
+    };
+    let val = sz.to_string();
+    let _ = eval_words(
+        interp,
+        &[
+            b"fconfigure".as_ref(),
+            name,
+            b"-buffersize".as_ref(),
+            val.as_bytes(),
+        ],
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_RegisterChannel(interp: *mut TclInterp, chan: *mut TclChannel) {
+    if interp.is_null() || chan.is_null() {
+        return;
+    }
+    let Some(name) = chan_name(chan) else { return };
+    let name = String::from_utf8_lossy(name).into_owned();
+    let mode = (*chan).mode;
+    intern(interp, &name, mode);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_UnregisterChannel(
+    interp: *mut TclInterp,
+    chan: *mut TclChannel,
+) -> c_int {
+    if interp.is_null() || chan.is_null() {
+        return -1;
+    }
+    let Some(name) = chan_name(chan) else {
+        return -1;
+    };
+    let key = inner_key(interp);
+    let ns = String::from_utf8_lossy(name).into_owned();
+    let removed = CH_CACHE.with(|m| m.borrow_mut().remove(&(key, ns)));
+    match removed {
+        Some(p) if p == chan => {
+            let rc = eval_words_rc(interp, &[b"close".as_ref(), name]);
+            drop(Box::from_raw(chan));
+            rc
+        }
+        Some(p) => {
+            // 属于其它解释器的句柄：仅撤销本解释器映射。
+            CH_CACHE.with(|m| m.borrow_mut().insert((key, String::from_utf8_lossy(name).into_owned()), p));
+            0
+        }
+        None => -1,
+    }
+}
+
 /// 解释器销毁：释放该解释器的全部通道句柄（不关闭底层通道——解释器
 /// 自身的通道表随销毁清理）。
 pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
@@ -491,11 +591,17 @@ pub(crate) fn fill_channel(s: &mut crate::stubs_generated::TclStubs) {
     s.slots[155] = Tcl_GetChannelMode as *const () as *const c_void;
     s.slots[156] = Tcl_GetChannelName as *const () as *const c_void;
     s.slots[157] = Tcl_GetChannelOption as *const () as *const c_void;
+    s.slots[152] = Tcl_GetChannelBufferSize as *const () as *const c_void;
     s.slots[169] = Tcl_Gets as *const () as *const c_void;
     s.slots[173] = Tcl_GetStdChannel as *const () as *const c_void;
+    s.slots[182] = Tcl_InputBlocked as *const () as *const c_void;
+    s.slots[183] = Tcl_InputBuffered as *const () as *const c_void;
     s.slots[198] = Tcl_OpenFileChannel as *const () as *const c_void;
     s.slots[206] = Tcl_Read as *const () as *const c_void;
+    s.slots[210] = Tcl_RegisterChannel as *const () as *const c_void;
+    s.slots[224] = Tcl_SetChannelBufferSize as *const () as *const c_void;
     s.slots[225] = Tcl_SetChannelOption as *const () as *const c_void;
+    s.slots[252] = Tcl_UnregisterChannel as *const () as *const c_void;
     s.slots[263] = Tcl_Write as *const () as *const c_void;
     s.slots[491] = Tcl_Seek as *const () as *const c_void;
     s.slots[492] = Tcl_Tell as *const () as *const c_void;
@@ -560,6 +666,41 @@ mod tests {
             assert!(mode & TCL_WRITABLE != 0);
             assert_eq!(Tcl_GetChannelMode(out) & TCL_WRITABLE, TCL_WRITABLE);
             assert!(!Tcl_GetStdChannel(TCL_STDERR).is_null());
+            crate::Tcl_DeleteInterp(interp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_extra {
+    use super::*;
+    use std::os::raw::c_char;
+
+    #[test]
+    fn channel_buffer_size_pending_and_register() {
+        unsafe {
+            let interp = crate::Tcl_CreateInterp();
+            let ch = Tcl_OpenFileChannel(
+                interp,
+                b"/tmp/rtcl_capi_chan_extra.txt\0".as_ptr() as *const c_char,
+                b"w+\0".as_ptr() as *const c_char,
+                0o644,
+            );
+            assert!(!ch.is_null());
+            Tcl_SetChannelBufferSize(ch, 4096);
+            assert_eq!(Tcl_GetChannelBufferSize(ch), 4096);
+            assert_eq!(Tcl_InputBuffered(ch), 0);
+            assert_eq!(Tcl_InputBlocked(ch), 0);
+            Tcl_RegisterChannel(interp, ch);
+            let mut mode = 0;
+            let got = Tcl_GetChannel(
+                interp,
+                Tcl_GetChannelName(ch) as *const c_char,
+                &mut mode,
+            );
+            assert_eq!(got, ch, "register must preserve handle identity");
+            assert_eq!(Tcl_UnregisterChannel(interp, ch), TCL_OK);
+            let _ = std::fs::remove_file("/tmp/rtcl_capi_chan_extra.txt");
             crate::Tcl_DeleteInterp(interp);
         }
     }

@@ -447,6 +447,12 @@ int Tcl_SetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
         const char *optionName, const char *newValue);
 int Tcl_GetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
         const char *optionName, Tcl_DString *dsPtr);
+Tcl_Size Tcl_GetChannelBufferSize(Tcl_Channel chan);
+void Tcl_SetChannelBufferSize(Tcl_Channel chan, Tcl_Size sz);
+int Tcl_InputBuffered(Tcl_Channel chan);
+int Tcl_InputBlocked(Tcl_Channel chan);
+void Tcl_RegisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
+int Tcl_UnregisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
 #define TCL_DONT_WAIT (1 << 1)
 #define TCL_WINDOW_EVENTS (1 << 2)
 #define TCL_FILE_EVENTS (1 << 3)

@@ -14,7 +14,7 @@ pass=0; fail=0; failed=()
 for f in "$DIR"/*.tcl; do
     name=$(basename "$f" .tcl)
     o=$(timeout 15 tclsh "$f" 2>&1); oc=$?
-    r=$(timeout 15 "$RTCL" -f "$f" 2>&1); rc2=$?
+    r=$(timeout 15 "$RTCL" "$f" 2>&1); rc2=$?
     j=$(timeout 15 "$JIT" -f "$f" 2>&1); jc=$?
     # 首行 `# jit-battery: preexisting` = rtcl(interp) 与 tclsh 的已记录
     # 分歧（如 NaN 乘积产物：tclsh 8.6 对 Inf*0.0 报 domain error，interp

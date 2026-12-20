@@ -12,7 +12,7 @@ pass=0; fail=0; failed=()
 for f in "$DIR"/*.tcl; do
     name=$(basename "$f" .tcl)
     o=$(timeout 15 tclsh "$f" 2>&1); oc=$?
-    r=$(timeout 15 "$RTCL" -f "$f" 2>&1); rc2=$?
+    r=$(timeout 15 "$RTCL" "$f" 2>&1); rc2=$?
     j=$(timeout 15 "$JIT" -f "$f" 2>&1); jc=$?
     if [ "$o" = "$r" ] && [ "$r" = "$j" ] && [ "$oc" = "$rc2" ] && [ "$rc2" = "$jc" ]; then
         pass=$((pass+1))

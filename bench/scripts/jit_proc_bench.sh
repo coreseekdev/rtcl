@@ -11,6 +11,6 @@ best() { local best= ; for _ in $(seq "$REPS"); do
   local s e ms; s=$(date +%s%N); "$@" >/dev/null 2>&1; e=$(date +%s%N)
   ms=$(( (e-s)/1000000 )); [ -z "$best" ] || [ "$ms" -lt "$best" ] && best=$ms
 done; echo "$best"; }
-i=$(best ./target/release/rtcl -f $CASE)
+i=$(best ./target/release/rtcl $CASE)
 j=$(best ./target/release/jitsh -f $CASE)
 echo "case=$CASE reps=$REPS interp=${i}ms jit(hook)=${j}ms ratio=$(echo "scale=2; $i / $j" | bc)x"

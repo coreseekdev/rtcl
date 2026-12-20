@@ -34,7 +34,7 @@ F_TCL="$TMP/file.tcl"; F_RTCL="$TMP/file.rtcl"
 for i in $(seq 1 "$ROUNDS"); do
     us=$(T6_FILE="$DATA" "$TCLSH" "$ROOT/bench/scripts/channel_read_file_bench.tcl") \
         && echo "$us" >> "$F_TCL"
-    us=$(T6_FILE="$DATA" "$RTCL" -f "$ROOT/bench/scripts/channel_read_file_bench.tcl") \
+    us=$(T6_FILE="$DATA" "$RTCL" "$ROOT/bench/scripts/channel_read_file_bench.tcl") \
         && echo "$us" >> "$F_RTCL"
 done
 FT=$(median "$F_TCL"); FR=$(median "$F_RTCL")
@@ -55,7 +55,7 @@ for i in $(seq 1 "$ROUNDS"); do
     }
     us=$(run_pair "$TCLSH" "$ROOT/bench/scripts/channel_read_tcp_client.tcl") \
         && echo "$us" >> "$P_TCL"
-    us=$(run_pair "$RTCL" -f "$ROOT/bench/scripts/channel_read_tcp_client.tcl") \
+    us=$(run_pair "$RTCL" "$ROOT/bench/scripts/channel_read_tcp_client.tcl") \
         && echo "$us" >> "$P_RTCL"
 done
 PT=$(median "$P_TCL"); PR=$(median "$P_RTCL")

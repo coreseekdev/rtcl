@@ -14,7 +14,7 @@ best() { local best= ; for _ in $(seq "$REPS"); do
   ms=$(( (e-s)/1000000 )); [ -z "$best" ] || [ "$ms" -lt "$best" ] && best=$ms
 done; echo "$best"; }
 
-i=$(best $RTCL -f $CASE)
+i=$(best $RTCL $CASE)
 w=$(best $JIT -f $CASE)
 t=$(best env RTCL_JIT_ENGINE=wasmtime $JIT -f $CASE)
 echo "case=$CASE reps=$REPS"

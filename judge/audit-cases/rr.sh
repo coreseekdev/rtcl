@@ -9,5 +9,5 @@ f=$1; bin=${2:-target/release/rtcl}
 T91=.refer/tcl910/inst/bin/tclsh9.1
 echo "86:    $(tclsh $f 2>&1 | tr '\n' '|')"
 [ -x $T91 ] && echo "91:    $($T91 $f 2>&1 | tr '\n' '|')"
-echo "vm:    $($bin -f $f 2>&1 | tr '\n' '|')"
-echo "diag:  $(env RTCL_DIAG=1 $bin -f $f 2>&1 | tr '\n' '|')"
+echo "vm:    $($bin $f 2>&1 | tr '\n' '|')"
+echo "diag:  $(env RTCL_DIAG=1 $bin $f 2>&1 | tr '\n' '|')"

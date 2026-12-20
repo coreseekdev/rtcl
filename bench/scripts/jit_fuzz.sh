@@ -31,7 +31,7 @@ for f in "$TMP"/*.tcl; do
     esac
     run=$((run+1))
     o=$(timeout 10 tclsh "$f" 2>&1); oc=$?
-    r=$(timeout 10 "$RTCL" -f "$f" 2>&1); rc2=$?
+    r=$(timeout 10 "$RTCL" "$f" 2>&1); rc2=$?
     if [ "$ENGINE" = wasmtime ]; then
         j=$(RTCL_JIT_ENGINE=wasmtime timeout 10 "$JIT" -f "$f" 2>&1); jc=$?
     else

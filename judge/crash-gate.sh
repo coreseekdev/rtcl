@@ -57,7 +57,7 @@ run_one() {
     [ "$eng" = diag ] && deny=(env RTCL_DIAG=1)
     capture=$(mktemp) || exit 2
     t0=$(date +%s%N)
-    "${pre[@]}" "${deny[@]}" bash -c "ulimit -v 3000000; ulimit -c 0; timeout 30 $RTCL -f '$f'" > "$capture" 2>&1; rc=$?
+    "${pre[@]}" "${deny[@]}" bash -c "ulimit -v 3000000; ulimit -c 0; timeout 30 $RTCL '$f'" > "$capture" 2>&1; rc=$?
     t1=$(date +%s%N)
     out=$(head -c 200000 "$capture")
     rm -f "$capture"

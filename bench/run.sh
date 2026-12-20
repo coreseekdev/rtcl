@@ -16,7 +16,7 @@ run_best() { # engine cmd... -> best ms on stdout
     for _ in $(seq "$REPS"); do
         local start end ms
         start=$(date +%s%N)
-        if [ "$engine" = tclsh ]; then tclsh "$file" >/dev/null 2>&1; else "$RTCL" -f "$file" >/dev/null 2>&1; fi
+        if [ "$engine" = tclsh ]; then tclsh "$file" >/dev/null 2>&1; else "$RTCL" "$file" >/dev/null 2>&1; fi
         end=$(date +%s%N)
         ms=$(( (end - start) / 1000000 ))
         if [ -z "$best" ] || [ "$ms" -lt "$best" ]; then best=$ms; fi

@@ -37,7 +37,7 @@ for c in $CASES; do
     for i in $(seq 1 "$ROUNDS"); do
         us=$(T7_CASE="$c" "$TCLSH" "$ROOT/bench/scripts/$SCRIPT") \
             && echo "$us" >> "$FT"
-        us=$(T7_CASE="$c" "$RTCL" -f "$ROOT/bench/scripts/$SCRIPT") \
+        us=$(T7_CASE="$c" "$RTCL" "$ROOT/bench/scripts/$SCRIPT") \
             && echo "$us" >> "$FR"
     done
     TC=$(median "$FT"); RC=$(median "$FR")

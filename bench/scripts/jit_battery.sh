@@ -12,7 +12,7 @@ for f in "$DIR"/*.tcl; do
     name=$(basename "$f" .tcl)
     [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]] && continue
     o=$(timeout 15 tclsh "$f" 2>&1); oc=$?
-    r=$(timeout 15 "$RTCL" -f "$f" 2>&1); rc2=$?
+    r=$(timeout 15 "$RTCL" "$f" 2>&1); rc2=$?
     j=$(timeout 15 "$JIT" -f "$f" 2>&1); jc=$?
     # 首行 `# jit-battery: preexisting` = rtcl 与 tclsh 的已记录分歧——
     # 该例只强制 jit==rtcl（预存面归 judge/specs 管，考卷不改）。

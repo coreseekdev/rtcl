@@ -3576,3 +3576,42 @@ Node v22.23.2，release 引擎 3,579,644 B，共享机 load ~20–33，启动/�
 - **门禁**：`crates/rtcl-compiler-module/test.mjs` 44/44；
   `cargo test -p rtcl-jit --features "aot,jit-exec,jit-native" --test
   towasm_roundtrip` 8/8；`build.sh --compiler` 成功。
+
+# ---------------------------------------------------------------------------
+# bench — 2026-12-20 (post expr-remnant cleanup, bytecode-only VM)
+# AMD Ryzen AI 9 H 365, Linux 7.0.0-48-generic, 20 threads
+# cargo build --release -p rtcl-cli; reps=5 best-of，含进程启动
+#
+# 修正：bench/ 与 judge/ 中 `rtcl -f file` 的调用是坏形状——tclsh 兼容
+# CLI 把 `-f` 当 argv（读 stdin），脚本实际未执行。本表改用位置参数
+# `rtcl file` 后重测；`jitsh -f` 仍有效（其 CLI 明确支持 -f）。
+#
+# vs tclsh 8.6.17（bench/run.sh）
+case               tclsh_ms    rtcl_ms    ratio
+arith_loop               89         39      0.44
+dict_ops                 14         25      1.79
+list_ops                 15         25      1.67
+proc_fib                 14         30      2.14
+string_build             10         22      2.20
+var_incr                110         35      0.32
+#
+# vs tclsh 9.1.0 oracle（同机，3 reps best-of，含启动）
+case               tclsh91_ms  rtcl_ms    ratio
+fib25                    75        126      1.68
+arith_loop               91         38      0.42
+proc_fib                 19         29      1.53
+dict_ops                 21         26      1.24
+list_ops                 19         25      1.32
+string_build             16         23      1.44
+var_incr                114         34      0.30
+#
+# 启动 / 内存（/usr/bin/time -v，50 次平均启动）
+#   startup: tclsh9.1 8ms, rtcl 15ms
+#   RSS 空脚本: tclsh9.1 6.9MB, rtcl 18.6MB
+#   RSS proc_fib: tclsh9.1 7.1MB, rtcl 18.0MB
+#   1M lappend 峰值: tclsh9.1 61.3MB / 0.92s, rtcl 25.8MB / 0.12s
+#
+# wasm（wasm-perf profile, wasm32-unknown-unknown, wasm-opt -Oz）
+#   std-track: raw 4,410,452 B → opt 3,772,202 B → gzip 1,418,534 B
+#   core:      raw 3,823,964 B → opt 3,282,006 B → gzip 1,228,459 B
+#   linear memory: initial 16 pages = 1 MiB, no max（可增长）

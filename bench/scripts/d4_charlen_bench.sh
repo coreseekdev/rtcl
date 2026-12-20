@@ -29,7 +29,7 @@ for c in $CASES; do
     for i in $(seq 1 "$ROUNDS"); do
         us=$(D4_CASE="$c" "$TCLSH" "$ROOT/bench/scripts/d4_charlen_bench.tcl") \
             && echo "$us" >> "$FT"
-        us=$(D4_CASE="$c" "$RTCL" -f "$ROOT/bench/scripts/d4_charlen_bench.tcl") \
+        us=$(D4_CASE="$c" "$RTCL" "$ROOT/bench/scripts/d4_charlen_bench.tcl") \
             && echo "$us" >> "$FR"
     done
     TC=$(median "$FT"); RC=$(median "$FR")

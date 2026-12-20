@@ -25,7 +25,7 @@ printf 'rename incr incr2\nset n 5\nincr n\nputs $n\n' > _e5.tcl
 for f in _e1 _e2 _e3 _e4 _e5; do
   echo "== $f =="
   printf "  tclsh    : "; timeout 5 tclsh $f.tcl 2>&1 | head -2
-  printf "  tree     : "; timeout 5 env RTCL_DIAG=1 "$RTCL" -f $f.tcl 2>&1 | head -2
-  printf "  vm_exec  : "; timeout 5 "$RTCL" -f $f.tcl 2>&1 | head -2
+  printf "  tree     : "; timeout 5 env RTCL_DIAG=1 "$RTCL" $f.tcl 2>&1 | head -2
+  printf "  vm_exec  : "; timeout 5 "$RTCL" $f.tcl 2>&1 | head -2
   printf "  jit      : "; timeout 5 "$JIT" -f $f.tcl 2>&1 | head -2
 done

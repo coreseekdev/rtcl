@@ -61,8 +61,8 @@ total_r=0; total_t=0; total_tw=0; total_rw=0
 for f in bench/scripts/fib25.tcl bench/scripts/fe_bench.tcl bench/scripts/dloop.tcl \
          bench/scripts/oo_bench2.tcl bench/scripts/oo_bench2_vars.tcl bench/scripts/sum_only.tcl; do
   [ -f "$f" ] || continue
-  ri=$(instr_of "$RTCL" -f "$f"); ti=$(instr_of "$ORACLE" "$f")
-  rw=$(best_ms "$RTCL" -f "$f");  tw=$(best_ms "$ORACLE" "$f")
+  ri=$(instr_of "$RTCL" "$f"); ti=$(instr_of "$ORACLE" "$f")
+  rw=$(best_ms "$RTCL" "$f");  tw=$(best_ms "$ORACLE" "$f")
   printf '| %s | %s | %s | %s | %s | %s | %s |\n' \
     "$(basename "$f" .tcl)" "$ri" "$ti" "$(ratio "$ri" "$ti")" "$rw" "$tw" "$(ratio "$rw" "$tw")"
 done
@@ -72,7 +72,7 @@ corpus=$(find judge/corpus -name '*.tcl' | sort)
 n=$(echo "$corpus" | wc -l)
 if [ "$perf_ok" = 1 ]; then
   ri=$(setarch "$(uname -m)" -R perf stat -e instructions:u bash -c \
-        "for f in $corpus; do $RTCL -f \"\$f\" >/dev/null 2>&1; done" 2>&1 \
+        "for f in $corpus; do $RTCL \"\$f\" >/dev/null 2>&1; done" 2>&1 \
         | grep -oE '[0-9,]+ +instructions:u' | tr -d ', ' | sed 's/instructions:u//')
   ti=$(setarch "$(uname -m)" -R perf stat -e instructions:u bash -c \
         "for f in $corpus; do $ORACLE \"\$f\" >/dev/null 2>&1; done" 2>&1 \
@@ -84,7 +84,7 @@ tw=999999999; rw=999999999
 for _ in $(seq "$REPS"); do
   t0=$(date +%s%N); for f in $corpus; do $ORACLE "$f" >/dev/null 2>&1; done; t1=$(date +%s%N)
   ms=$(( (t1-t0)/1000000 )); [ "$ms" -lt "$tw" ] && tw=$ms
-  t0=$(date +%s%N); for f in $corpus; do $RTCL -f "$f" >/dev/null 2>&1; done; t1=$(date +%s%N)
+  t0=$(date +%s%N); for f in $corpus; do $RTCL "$f" >/dev/null 2>&1; done; t1=$(date +%s%N)
   ms=$(( (t1-t0)/1000000 )); [ "$ms" -lt "$rw" ] && rw=$ms
 done
 printf '| judge-corpus(%s files) | %s | %s | %s | %s | %s | %s |\n' \
@@ -94,8 +94,8 @@ printf '| judge-corpus(%s files) | %s | %s | %s | %s | %s | %s |\n' \
 for f in bench/micro/micro_base.tcl bench/micro/micro_incr.tcl \
          bench/micro/micro_add.tcl bench/micro/micro_lappend.tcl; do
   [ -f "$f" ] || continue
-  ri=$(instr_of "$RTCL" -f "$f"); ti=$(instr_of "$ORACLE" "$f")
-  rw=$(best_ms "$RTCL" -f "$f");  tw=$(best_ms "$ORACLE" "$f")
+  ri=$(instr_of "$RTCL" "$f"); ti=$(instr_of "$ORACLE" "$f")
+  rw=$(best_ms "$RTCL" "$f");  tw=$(best_ms "$ORACLE" "$f")
   printf '| %s | %s | %s | %s | %s | %s | %s |\n' \
     "$(basename "$f" .tcl)" "$ri" "$ti" "$(ratio "$ri" "$ti")" "$rw" "$tw" "$(ratio "$rw" "$tw")"
 done

@@ -12,7 +12,7 @@ for n in 5000 12000; do
         echo 'for {set j 0} {$j < 1} {incr j} { set x [expr {1/$nosuchvar}] }'
     } > "$t/unit_$n.tcl"
     echo "=== $n loops (error on line $((n + 1)))"
-    for who in "tclsh 8.6:tclsh" "tclsh 9.1:.refer/tcl910/inst/bin/tclsh9.1" "rtcl:target/release/rtcl -f"; do
+    for who in "tclsh 8.6:tclsh" "tclsh 9.1:.refer/tcl910/inst/bin/tclsh9.1" "rtcl:target/release/rtcl"; do
         echo "  ${who%%:*}:"
         ${who#*:} "$t/unit_$n.tcl" 2>&1 | sed -n 5,6p | cut -c1-70 | sed 's/^/      /'
     done

@@ -26,7 +26,7 @@ R_RTCL="$ROOT/target/audit/gets-loop-rtcl.txt"
 for i in $(seq 1 "$ROUNDS"); do
     us=$(GETS_FILE="$DATA" "$TCLSH" "$ROOT/bench/scripts/gets_loop.tcl") \
         && echo "$us" >> "$R_TCL"
-    us=$(GETS_FILE="$DATA" "$RTCL" -f "$ROOT/bench/scripts/gets_loop.tcl") \
+    us=$(GETS_FILE="$DATA" "$RTCL" "$ROOT/bench/scripts/gets_loop.tcl") \
         && echo "$us" >> "$R_RTCL"
 done
 FT=$(median "$R_TCL"); FR=$(median "$R_RTCL")

@@ -4856,6 +4856,66 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
 
+        // 快径：%u/%x/%X/%o/%b（size None、默认精度、无 #）用栈上
+        // 数字缓冲直填，免 fmt_base→String + int_field 的中间串。
+        if !flag_hash
+            && precision.is_none()
+            && matches!(size, FmtSize::None)
+            && matches!(ch, 'u' | 'x' | 'X' | 'o' | 'b')
+        {
+            let v = int_arg!(arg);
+            let uv: u32 = match ch {
+                'u' | 'x' | 'X' => v as u32,
+                'o' | 'b' => (v as u32) as u32,
+                _ => unreachable!(),
+            };
+            let base: u32 = match ch {
+                'u' => 10,
+                'x' | 'X' => 16,
+                'o' => 8,
+                _ => 2,
+            };
+            let upper = ch == 'X';
+            let mut buf = [0u8; 32];
+            let mut i = buf.len();
+            let mut m = uv;
+            loop {
+                i -= 1;
+                let d = (m % base) as u8;
+                buf[i] = if d < 10 {
+                    b'0' + d
+                } else if upper {
+                    b'A' + (d - 10)
+                } else {
+                    b'a' + (d - 10)
+                };
+                m /= base;
+                if m == 0 {
+                    break;
+                }
+            }
+            let digits = core::str::from_utf8(&buf[i..]).unwrap_or("0");
+            let w = width.unwrap_or(0);
+            let pad = w.saturating_sub(digits.len());
+            if flag_zero {
+                for _ in 0..pad {
+                    result.push('0');
+                }
+                result.push_str(digits);
+            } else if flag_minus {
+                result.push_str(digits);
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+            } else {
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+                result.push_str(digits);
+            }
+            continue;
+        }
+
         // 快径：%s（任意宽度/精度）直接切片+填充，免 to_string/
         // collect::<String>。宽度与精度都按字符计。
         if ch == 's' {

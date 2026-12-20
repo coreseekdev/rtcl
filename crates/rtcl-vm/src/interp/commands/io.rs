@@ -4856,6 +4856,29 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
 
+        // 快径：默认宽度/精度/旗标下的 %s 与 %d/%i。避免为每个
+        // 转换构造中间 String（%d 的 unsigned_abs().to_string() +
+        // int_field，%s 的 to_string）；直接写入结果缓冲。
+        if width.is_none() && precision.is_none() && !star_width && !star_prec {
+            if ch == 's' {
+                result.push_str(arg.as_str());
+                continue;
+            }
+            if matches!(ch, 'd' | 'i')
+                && matches!(size, FmtSize::None)
+                && !flag_minus
+                && !flag_plus
+                && !flag_zero
+                && !flag_space
+                && !flag_hash
+            {
+                let v = int_arg!(arg);
+                use std::fmt::Write as _;
+                let _ = write!(result, "{}", (v as i32) as i64);
+                continue;
+            }
+        }
+
         // 整数域的「符号+进制前缀」字节数：零填充必须插在前缀之后
         // （tclsh `%#020d` 6 → `0d000000000000000006`）。非整数转换恒 0。
         let mut int_head = 0usize;

@@ -3679,3 +3679,6 @@ var_incr                114         34      0.30
 # ensemble configure -map 同步 bump epoch 失效重编译。
 # 500k 'string length'：368→78ms（tclsh9.1 296，约 3.8× 快）；
 # shadow/ensemble remap/info cmdcount 与 tclsh 一致。
+# 2026-12-20 续18：编译期折叠 `llength <word>` 为 ListLength op；
+# 'llength' 纳入 Tier1 fold leaves。300k llength：213→55ms
+# （tclsh9.1 ~185，约 3.4× 快）；strict-list 错误/空串/lazy/shadow 一致。

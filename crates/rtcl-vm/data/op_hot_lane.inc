@@ -2,6 +2,18 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::ListLength => {
+                let v = st.pop_val();
+                let n = if let Some(n) = v.lazy_len() {
+                    n
+                } else if v.is_unparsed_empty_str() {
+                    0
+                } else {
+                    super::commands::list::strict_list_cow(interp, &v)?.len()
+                };
+                st.stack.push(Value::from_int(n as i64));
+                Ok(())
+            },
             OpCode::StrLen => {
                 let v = st.pop_val();
                 st.stack.push(Value::from_int(v.char_len() as i64));

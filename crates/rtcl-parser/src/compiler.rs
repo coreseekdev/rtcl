@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string",
+    "lmap", "lappend", "subst", "string", "llength",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1910,6 +1910,10 @@ impl<'a> Compiler<'a> {
                 // creation, dynamic var) falls back to dispatching the real
                 // command with the assembled arguments.
                 "lappend" if cmd.words.len() == 3 => return self.compile_lappend(cmd),
+                // `llength <word>` — dedicated list-length op (same
+                // shape as `string length`); strict-list error semantics
+                // stay in the VM op.
+                "llength" if cmd.words.len() == 2 => return self.compile_llength(cmd),
                 // `string length <word>` — tclsh compiles this to a
                 // dedicated length instruction.  The operand compiles
                 // inline; the name is a Tier1 fold leaf, so shadowing /
@@ -2376,6 +2380,13 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `llength <word>` — operand inline + dedicated `ListLength` op.
+    fn compile_llength(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
+        self.bytecode.emit(OpCode::ListLength, line);
     }
 
     /// `string length <word>` — operand inline + dedicated `StrLen` op.

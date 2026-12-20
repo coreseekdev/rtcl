@@ -28,6 +28,7 @@ pub struct TclChannel {
     mode: c_int,
     type_ptr: *const TclChannelType,
     instance: *mut c_void,
+    close_handlers: Vec<(TclCloseProc, *mut c_void)>,
 }
 
 thread_local! {
@@ -106,6 +107,7 @@ unsafe fn intern(interp: *mut TclInterp, name: &str, mode: c_int) -> *mut TclCha
             mode,
             type_ptr: ptr::null(),
             instance: ptr::null_mut(),
+            close_handlers: Vec::new(),
         }));
         m.borrow_mut().insert((key, name.to_string()), p);
         p
@@ -261,6 +263,7 @@ pub unsafe extern "C" fn Tcl_CloseEx(
         return TCL_ERROR;
     };
     let rc = eval_words_rc(interp, &[b"close".as_ref(), name]);
+    run_close_handlers(chan);
     let key = inner_key(interp);
     let ns = String::from_utf8_lossy(name).into_owned();
     let removed = CH_CACHE.with(|m| m.borrow_mut().remove(&(key, ns)));
@@ -548,6 +551,7 @@ pub unsafe extern "C" fn Tcl_UnregisterChannel(
     match removed {
         Some(p) if p == chan => {
             let rc = eval_words_rc(interp, &[b"close".as_ref(), name]);
+            run_close_handlers(chan);
             drop(Box::from_raw(chan));
             rc
         }
@@ -581,6 +585,7 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
     });
     for p in ptrs {
         if !p.is_null() {
+            run_close_handlers(p);
             drop(Box::from_raw(p));
         }
     }
@@ -590,6 +595,8 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
 pub(crate) fn fill_channel(s: &mut crate::stubs_generated::TclStubs) {
     use std::os::raw::c_void;
     s.slots[88] = Tcl_CreateChannel as *const () as *const c_void;
+    s.slots[90] = Tcl_CreateCloseHandler as *const () as *const c_void;
+    s.slots[102] = Tcl_DeleteCloseHandler as *const () as *const c_void;
     s.slots[126] = Tcl_Eof as *const () as *const c_void;
     s.slots[146] = Tcl_Flush as *const () as *const c_void;
     s.slots[151] = Tcl_GetChannel as *const () as *const c_void;
@@ -716,6 +723,8 @@ mod tests_extra {
 }
 
 // ── 自定义通道（Tcl_ChannelType 驱动桥） ──────────────────────────────
+
+pub type TclCloseProc = Option<unsafe extern "C" fn(*mut c_void)>;
 
 pub type DriverBlockMode = Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
 pub type DriverClose2 =
@@ -958,6 +967,48 @@ impl rtcl_core::rtcl_vm::channel::Channel for CChannel {
     }
 }
 
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_CreateCloseHandler(
+    chan: *mut TclChannel,
+    proc_fn: TclCloseProc,
+    client_data: *mut c_void,
+) {
+    if chan.is_null() {
+        return;
+    }
+    if let Some(f) = proc_fn {
+        (*chan).close_handlers.push((Some(f), client_data));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Tcl_DeleteCloseHandler(
+    chan: *mut TclChannel,
+    proc_fn: TclCloseProc,
+    client_data: *mut c_void,
+) {
+    if chan.is_null() {
+        return;
+    }
+    (*chan)
+        .close_handlers
+        .retain(|(p, c)| !(p == &proc_fn && *c == client_data));
+}
+
+/// 触发并清空 close handlers（Tcl 在关闭通道时调用）。
+unsafe fn run_close_handlers(chan: *mut TclChannel) {
+    if chan.is_null() {
+        return;
+    }
+    let handlers = std::mem::take(&mut (*chan).close_handlers);
+    for (p, c) in handlers {
+        if let Some(f) = p {
+            f(c);
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Tcl_CreateChannel(
     ty: *const TclChannelType,
@@ -1096,8 +1147,15 @@ mod tests_custom {
         p
     }
 
+    static CLOSE_HANDLER_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn on_close(_cd: *mut c_void) {
+        CLOSE_HANDLER_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     #[test]
     fn create_channel_bridges_driver() {
+        CLOSE_HANDLER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
         let mut ty = TclChannelType {
             type_name: b"memchan\0".as_ptr() as *const c_char,
             version: 5usize as *mut c_void,
@@ -1135,8 +1193,10 @@ mod tests_custom {
             let mut b = [0u8; 4];
             assert_eq!(Tcl_Read(ch, b.as_mut_ptr() as *mut c_char, 3), 3);
             assert_eq!(&b[..3], b"abc");
+            Tcl_CreateCloseHandler(ch, Some(on_close), std::ptr::null_mut());
             assert_eq!(Tcl_CloseEx(interp, ch, 0), TCL_OK);
             assert!(mem.closed);
+            assert_eq!(CLOSE_HANDLER_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
             crate::Tcl_DeleteInterp(interp);
         }
     }

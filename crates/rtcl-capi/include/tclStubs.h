@@ -13,7 +13,7 @@ typedef void *Tcl_AsyncHandler;
 typedef void *Tcl_AsyncProc;
 typedef void *Tcl_Channel;
 typedef void *Tcl_ChannelProc;
-typedef void *Tcl_CloseProc;
+typedef void (Tcl_CloseProc) (void *data);
 typedef void *Tcl_CmdObjTraceDeleteProc;
 typedef void *Tcl_CmdObjTraceProc;
 typedef void *Tcl_CmdObjTraceProc2;

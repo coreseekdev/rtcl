@@ -322,7 +322,8 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   （input/output/wide_seek/close2/flush/eof/mask），并导出
   `Tcl_GetChannelType/GetChannelInstanceData/GetChannelHandle/ChannelName`
   （槽 88/153/154/158/398）。C smoke 与单测用内存驱动验证读写/seek/
-  closeProc。
+  closeProc；`Tcl_CreateCloseHandler/DeleteCloseHandler`（槽 90/102）
+  在 close/teardown 触发。
 - **Tcl_DoOneEvent**：单步事件泵（`commands::event::do_one_event`，
   `process_events(stop_on_hit=true)`），槽 115；单测与 C smoke 用
   `after 0` 定时器验证。`CreateEventSource`/`QueueEvent`/`SetMaxBlockTime`
@@ -341,8 +342,7 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 - 引擎脚本对变量的改写通过字符串刷新 C 缓存；跨引擎脚本保持 Tcl_Obj 身份/
   自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）。
   这是 **Value 层**改动，不在 C API 层伪造。
-- 通道 close-handler / `Tcl_StackChannel` / reflected 通道：未实现；
-  槽保持 null。
+- `Tcl_StackChannel` / reflected 通道：未实现；槽保持 null。
 - `Tcl_Frame` / `Tcl_Event` / notifier：rtcl 无事件循环/帧对象模型，
   保持 null；`info frame` 走 Tcl 命令面。
 - Windows `LoadLibrary` 后端（当前 loader 为 unix dlopen）。

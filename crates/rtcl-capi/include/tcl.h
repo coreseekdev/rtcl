@@ -55,6 +55,7 @@ typedef void (Tcl_DupInternalRepProc) (Tcl_Obj *srcPtr, Tcl_Obj *dupPtr);
 typedef void (Tcl_UpdateStringProc) (Tcl_Obj *objPtr);
 typedef int (Tcl_SetFromAnyProc) (Tcl_Interp *interp, Tcl_Obj *objPtr);
 typedef void (Tcl_FreeProc) (void *blockPtr);
+typedef void (Tcl_CloseProc) (void *data);
 typedef int (Tcl_ObjCmdProc) (void *clientData, Tcl_Interp *interp,
         int objc, Tcl_Obj *const objv[]);
 typedef int (Tcl_CmdProc) (void *clientData, Tcl_Interp *interp,
@@ -502,6 +503,10 @@ void Tcl_RegisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
 int Tcl_UnregisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
 Tcl_Channel Tcl_CreateChannel(const Tcl_ChannelType *typePtr,
         const char *chanName, void *instanceData, int mask);
+void Tcl_CreateCloseHandler(Tcl_Channel chan, Tcl_CloseProc *proc,
+        void *clientData);
+void Tcl_DeleteCloseHandler(Tcl_Channel chan, Tcl_CloseProc *proc,
+        void *clientData);
 const Tcl_ChannelType *Tcl_GetChannelType(Tcl_Channel chan);
 void *Tcl_GetChannelInstanceData(Tcl_Channel chan);
 const char *Tcl_ChannelName(const Tcl_ChannelType *chanTypePtr);

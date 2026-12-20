@@ -4974,9 +4974,22 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 && !flag_space
                 && !flag_hash
             {
-                let v = int_arg!(arg);
-                use std::fmt::Write as _;
-                let _ = write!(result, "{}", (v as i32) as i64);
+                let v = (int_arg!(arg) as i32) as i64;
+                let mut m = v.unsigned_abs() as u32;
+                let mut buf = [0u8; 10];
+                let mut i = buf.len();
+                loop {
+                    i -= 1;
+                    buf[i] = b'0' + (m % 10) as u8;
+                    m /= 10;
+                    if m == 0 {
+                        break;
+                    }
+                }
+                if v < 0 {
+                    result.push('-');
+                }
+                result.push_str(core::str::from_utf8(&buf[i..]).unwrap_or("0"));
                 continue;
             }
         }

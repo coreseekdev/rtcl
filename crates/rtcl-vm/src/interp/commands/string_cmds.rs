@@ -45,7 +45,7 @@ fn each_arg(args: &[Value], idxs: &[usize], f: fn(&Value)) {
 
 /// Parse a Tcl integer for `-length`/`string repeat` (bignum overflow
 /// reports ARITH IOVERFLOW, non-numbers TCL VALUE NUMBER).
-fn generic_int_count(interp: &mut Interp, v: &Value) -> Result<i64> {
+pub(crate) fn generic_int_count(interp: &mut Interp, v: &Value) -> Result<i64> {
     use crate::types::bignum::{parse_int, IntRep};
     match parse_int(v.as_str().trim()) {
         Some(IntRep::I64(n)) => Ok(n),
@@ -1295,7 +1295,7 @@ pub(crate) fn string_slice_result(parent: &Value, full: &str, bs: usize, be: usi
 ///（indexRangeNoRep/revNoRep/repeatNoRep/catNoRep = string 0，
 /// rangeRes/replRes/revRes/repRes/catRes = string 1）。`map` 例外——
 /// 恒无字节表示（StringMapCmd 恒走 unicode 重建路径）。
-fn string_op_result(src: &Value, text: &str) -> Value {
+pub(crate) fn string_op_result(src: &Value, text: &str) -> Value {
     if src.lacks_str_rep() {
         Value::new_string_no_rep(text)
     } else {

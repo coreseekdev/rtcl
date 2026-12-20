@@ -1947,6 +1947,12 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_range(cmd)
                 }
+                "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "repeat") =>
+                {
+                    return self.compile_string_repeat(cmd)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2403,6 +2409,14 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string repeat <word> <count>` — operands inline + `StrRepeat`.
+    fn compile_string_repeat(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(OpCode::StrRepeat, line);
     }
 
     /// `string range <word> <first> <last>` — operands inline + `StrRange`.

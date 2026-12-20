@@ -2,6 +2,45 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrRepeat => {
+                let countv = st.pop_val();
+                let sv = st.pop_val();
+                let str_val = sv.as_str();
+                let count = super::commands::string_cmds::generic_int_count(interp, &countv)?;
+                if count < 0 || str_val.is_empty() {
+                    st.stack.push(Value::empty());
+                } else {
+                    let total = (count as u128)
+                        .checked_mul(str_val.len() as u128)
+                        .filter(|&t| t <= (i64::MAX - 1) as u128)
+                        .ok_or_else(|| {
+                            super::commands::list::code_err(
+                                interp,
+                                ec::TCL_MEMORY,
+                                format!(
+                                    "max size for a Tcl value ({} bytes) exceeded",
+                                    i64::MAX
+                                ),
+                            )
+                        })?;
+                    if total > super::commands::list::MAX_VALUE_BYTES as u128 {
+                        return Err(super::commands::list::code_err(
+                            interp,
+                            ec::TCL_MEMORY,
+                            format!("string size overflow: unable to alloc {total} bytes"),
+                        ));
+                    }
+                    let total = total as usize;
+                    let mut out = String::new();
+                    out.try_reserve(total)
+                        .map_err(|_| super::commands::list::out_of_memory(interp, total))?;
+                    for _ in 0..count {
+                        out.push_str(str_val);
+                    }
+                    st.stack.push(super::commands::string_cmds::string_op_result(&sv, &out));
+                }
+                Ok(())
+            },
             OpCode::StrRange => {
                 let endv = st.pop_val();
                 let startv = st.pop_val();

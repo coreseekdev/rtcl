@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 174], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 175], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 174], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 174]) -> [OpSpec; 174] {
-    let mut out = [rows[0].1; 174];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 175]) -> [OpSpec; 175] {
+    let mut out = [rows[0].1; 175];
     let mut i = 0;
-    while i < 174 {
+    while i < 175 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 174] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 175] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 174] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 175] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -442,6 +442,7 @@ ops_table! {
         LIST_APPEND = 89 : ListAppend : op2!("LIST_APPEND", &[], OpClass::Pure, false, false);
         LIST_INDEX = 90 : ListIndex : op2!("LIST_INDEX", &[], OpClass::Pure, false, false);
         STR_RANGE = 173 : StrRange : op2!("STR_RANGE", &[], OpClass::Pure, false, false);
+        STR_REPEAT = 174 : StrRepeat : op2!("STR_REPEAT", &[], OpClass::Pure, false, false);
         LIST_LENGTH = 91 : ListLength : op2!("LIST_LENGTH", &[], OpClass::Pure, false, false);
         STR_LEN = 92 : StrLen : op2!("STR_LEN", &[], OpClass::Pure, false, false);
         STR_INDEX = 93 : StrIndex : op2!("STR_INDEX", &[], OpClass::Pure, false, false);
@@ -571,6 +572,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::MakeList(n) => e(*n as u32, 1),
         O::ListAppend | O::ListIndex | O::StrIndex => e(2, 1),
         O::StrRange => e(3, 1),
+        O::StrRepeat => e(2, 1),
         O::ListLength | O::StrLen => e(1, 1),
         O::ExpandList => None,
         O::ExpandMark => e(0, 0),

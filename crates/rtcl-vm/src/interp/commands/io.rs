@@ -4879,6 +4879,97 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
 
+        // 快径（带宽度）：默认精度下的 %s 与 %d/%i 直接填充结果缓冲，
+        // 免中间 String（%s 的 to_string；%d 的 unsigned_abs().to_string
+        // + int_field）。宽度按字符计（%s）。
+        if precision.is_none() && !star_width && !star_prec {
+            if let Some(w) = width {
+                if ch == 's' {
+                    let text = arg.as_str();
+                    let disp = arg.char_len();
+                    let pad = w.saturating_sub(disp);
+                    let is_inf = text.contains("inf") || text.contains("INF");
+                    if flag_zero && !is_inf {
+                        if flag_minus {
+                            result.push_str(text);
+                            for _ in 0..pad {
+                                result.push('0');
+                            }
+                        } else {
+                            for _ in 0..pad {
+                                result.push('0');
+                            }
+                            result.push_str(text);
+                        }
+                    } else if flag_minus {
+                        result.push_str(text);
+                        for _ in 0..pad {
+                            result.push(' ');
+                        }
+                    } else {
+                        for _ in 0..pad {
+                            result.push(' ');
+                        }
+                        result.push_str(text);
+                    }
+                    continue;
+                }
+                if matches!(ch, 'd' | 'i')
+                    && matches!(size, FmtSize::None)
+                    && !flag_hash
+                {
+                    let v = (int_arg!(arg) as i32) as i64;
+                    let neg = v < 0;
+                    let mag = v.unsigned_abs() as u32;
+                    let sign: &str = if neg {
+                        "-"
+                    } else if flag_plus {
+                        "+"
+                    } else if flag_space {
+                        " "
+                    } else {
+                        ""
+                    };
+                    // 10 位足够 u32（i32::MIN 的绝对值 = 2^31）。
+                    let mut buf = [0u8; 10];
+                    let mut i = buf.len();
+                    let mut m = mag;
+                    loop {
+                        i -= 1;
+                        buf[i] = b'0' + (m % 10) as u8;
+                        m /= 10;
+                        if m == 0 {
+                            break;
+                        }
+                    }
+                    let digits = core::str::from_utf8(&buf[i..]).unwrap_or("0");
+                    let disp = sign.len() + digits.len();
+                    let pad = w.saturating_sub(disp);
+                    if flag_zero {
+                        // 整数零填充：符号在前，'-' 对填零无效。
+                        result.push_str(sign);
+                        for _ in 0..pad {
+                            result.push('0');
+                        }
+                        result.push_str(digits);
+                    } else if flag_minus {
+                        result.push_str(sign);
+                        result.push_str(digits);
+                        for _ in 0..pad {
+                            result.push(' ');
+                        }
+                    } else {
+                        for _ in 0..pad {
+                            result.push(' ');
+                        }
+                        result.push_str(sign);
+                        result.push_str(digits);
+                    }
+                    continue;
+                }
+            }
+        }
+
         // 整数域的「符号+进制前缀」字节数：零填充必须插在前缀之后
         // （tclsh `%#020d` 6 → `0d000000000000000006`）。非整数转换恒 0。
         let mut int_head = 0usize;

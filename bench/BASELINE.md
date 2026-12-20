@@ -3634,3 +3634,6 @@ var_incr                114         34      0.30
 #   string length ×500k: 458ms → 425ms（≈7%）
 #   llength ×300k:       230ms → 210ms（≈9%）
 #   fib25/arith: 持平或略好；judge 97/0；sweep 0 diff；OO 22 绿。
+# 2026-12-20 续3：format 带宽度快径（%s 按字符填充；%d/%i size None
+# 用栈上十进制缓冲直填，免中间 String）。300k 'format %8d $i'：
+#   379ms → 314ms（≈17%）；宽度/旗标矩阵与 tclsh9.1 逐字节一致。

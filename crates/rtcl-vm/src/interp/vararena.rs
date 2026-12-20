@@ -363,6 +363,19 @@ impl VarTable {
     /// 也因代数不符 miss——「代数不冲突」）、桶链/插入序/数组基索引/
     /// 复用队复位；槽与桶的分配容量保留（池化帧的表重置成本 = 逐槽
     /// gen 自增 + 桶清零 + 复用队重填，均为 O(槽数) 无重分配）。
+    /// 从未插入过任何条目：reset 无需 bump 代数/清桶（池化帧最常见）。
+    #[inline]
+    pub(crate) fn is_pristine(&self) -> bool {
+        self.live == 0
+            && self.slots.is_empty()
+            && self.order.is_empty()
+            && self.history.is_empty()
+            && self.free.is_empty()
+            && self.arrays == 0
+            && self.links == 0
+            && self.arr_index.is_empty()
+    }
+
     pub fn reset(&mut self) {
         for slot in &mut self.slots {
             slot.gen = slot.gen.wrapping_add(1);

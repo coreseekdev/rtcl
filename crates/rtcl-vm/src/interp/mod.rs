@@ -624,6 +624,9 @@ impl CallFrame {
     /// 复用旧句柄全灭）+ 插入日志清空。帧池归还、尾调重绑、trace 清
     /// 场三处共用。
     pub fn reset_var_state(&mut self) {
+        if self.vt.is_pristine() && self.locals_order.is_empty() && self.prelink_vars.is_empty() {
+            return;
+        }
         self.vt.reset();
         self.locals_order.clear();
         self.prelink_vars.clear();

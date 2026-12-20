@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength",
+    "lmap", "lappend", "subst", "string", "llength", "lindex",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1914,6 +1914,17 @@ impl<'a> Compiler<'a> {
                 // shape as `string length`); strict-list error semantics
                 // stay in the VM op.
                 "llength" if cmd.words.len() == 2 => return self.compile_llength(cmd),
+                // `lindex <word> <literal-single-index>` — dedicated
+                // ListIndex op.  A dynamic index may itself be a list of
+                // indices (nested descent), so only a literal single-token
+                // index is folded; everything else dispatches.
+                "lindex"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[2], Word::Literal(s)
+                            if !s.split_whitespace().nth(1).is_some()) =>
+                {
+                    return self.compile_lindex(cmd)
+                }
                 // `string length <word>` — tclsh compiles this to a
                 // dedicated length instruction.  The operand compiles
                 // inline; the name is a Tier1 fold leaf, so shadowing /
@@ -2380,6 +2391,14 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `lindex <word> <literal-index>` — operand inline + `ListIndex`.
+    fn compile_lindex(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
+        self.compile_word(&cmd.words[2], line);
+        self.bytecode.emit(OpCode::ListIndex, line);
     }
 
     /// `llength <word>` — operand inline + dedicated `ListLength` op.

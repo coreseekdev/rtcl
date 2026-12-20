@@ -2,6 +2,29 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::ListIndex => {
+                let idx = st.pop_val();
+                let cur = st.pop_val();
+                let idx_str = idx.as_str();
+                let found = if let Some(n) = cur.lazy_len() {
+                    let raw = super::commands::list::require_index(interp, idx_str, n)?;
+                    if raw >= 0 && (raw as usize) < n {
+                        cur.lazy_get(raw as usize).unwrap_or_else(Value::empty)
+                    } else {
+                        Value::empty()
+                    }
+                } else {
+                    let list = super::commands::list::strict_list_cow(interp, &cur)?;
+                    let raw = super::commands::list::require_index(interp, idx_str, list.len())?;
+                    if raw >= 0 && (raw as usize) < list.len() {
+                        list[raw as usize].clone()
+                    } else {
+                        Value::empty()
+                    }
+                };
+                st.stack.push(found);
+                Ok(())
+            },
             OpCode::ListLength => {
                 let v = st.pop_val();
                 let n = if let Some(n) = v.lazy_len() {

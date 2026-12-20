@@ -3682,3 +3682,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续18：编译期折叠 `llength <word>` 为 ListLength op；
 # 'llength' 纳入 Tier1 fold leaves。300k llength：213→55ms
 # （tclsh9.1 ~185，约 3.4× 快）；strict-list 错误/空串/lazy/shadow 一致。
+# 2026-12-20 续19：编译期折叠 `lindex <word> <literal单索引>` 为
+# ListIndex op（动态索引/多索引列表仍分派）。300k lindex：305→73ms
+# （tclsh9.1 约 300，约 4× 快）；end/end-1/越界/坏索引/shadow 一致。

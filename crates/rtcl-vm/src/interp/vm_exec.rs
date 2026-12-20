@@ -1940,6 +1940,9 @@ expr_fns! {
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
     let ops = code.ops();
+    // 单元代在单元生命周期内不变：折成本地值，热循环每 op 少一次
+    // `code` 间接读（Rc<ByteCode> deref）。
+    let code_epoch = code.epoch;
     #[cfg(feature = "diagnostic-hooks")]
     let diag_hook = diag_hook_active();
     #[cfg(feature = "diagnostic-hooks")]
@@ -1998,7 +2001,7 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         // eval(remaining) 因重置单元上下文回退）。site 起点非顶层命令
         // 起点（命令中段的 bump——括号/体内重定义）时维持现状（记录
         // 分歧：重进入点只支持命令边界）。
-        if interp.tier1_epoch != code.epoch {
+        if interp.tier1_epoch != code_epoch {
             if let Some(site) = begin_cmd_site(op) {
                 if let Some((unit, cmd_idx)) = redispatch_target(interp, code, site) {
                     // The rest of the unit runs on the tree-walk, past

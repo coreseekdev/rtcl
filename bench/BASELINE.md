@@ -3671,3 +3671,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续15：Region site/aux 字段 usize→u32（Region 24→16B，
 # RegionEntry 32→20B），降低逐命令 region 栈写带宽。fib25 ~111→106ms、
 # llength 206→192ms；call0/call1 噪声内持平。judge 97/0、sweep 0 diff。
+# 2026-12-20 续16：exec_inner 每 op 的 epoch 比较改用本地 code_epoch
+# （单元内不变），少一次 Rc<ByteCode> 解引用。fib25 ~107→105ms；
+# call0/call1/b2 持平。

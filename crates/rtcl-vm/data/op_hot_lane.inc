@@ -2,6 +2,26 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrEqual => {
+                let b = st.pop_val();
+                let a = st.pop_val();
+                let host_eq = match (a.host_str_handle(), b.host_str_handle()) {
+                    (Some(ha), Some(hb)) => {
+                        crate::host_string::with_backing(|bk| bk.equal(ha, hb))
+                    }
+                    _ => None,
+                };
+                let eq = host_eq.unwrap_or_else(|| a.as_str() == b.as_str());
+                st.stack.push(Value::from_bool(eq));
+                Ok(())
+            },
+            OpCode::StrCompare => {
+                let b = st.pop_val();
+                let a = st.pop_val();
+                let ord = a.as_str().cmp(b.as_str()) as i32;
+                st.stack.push(Value::from_int(ord as i64));
+                Ok(())
+            },
             OpCode::StrLast => {
                 let hayv = st.pop_val();
                 let needlev = st.pop_val();

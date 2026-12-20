@@ -1973,6 +1973,18 @@ impl<'a> Compiler<'a> {
                     return self.compile_string_last(cmd)
                 }
                 "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "equal") =>
+                {
+                    return self.compile_string_cmp(cmd, OpCode::StrEqual)
+                }
+                "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "compare") =>
+                {
+                    return self.compile_string_cmp(cmd, OpCode::StrCompare)
+                }
+                "string"
                     if cmd.words.len() == 3
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "toupper") =>
                 {
@@ -2440,6 +2452,14 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string equal|compare <a> <b>` — operands inline + cmp op.
+    fn compile_string_cmp(&mut self, cmd: &Command, op: OpCode) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(op, line);
     }
 
     /// `string last <needle> <haystack>` — operands inline + `StrLast`.

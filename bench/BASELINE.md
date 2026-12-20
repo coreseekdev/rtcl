@@ -3711,3 +3711,7 @@ var_incr                114         34      0.30
 # 2026-12-20 续27：新增 StrLast op（180）+ 编译期折叠
 # `string last <needle> <haystack>`。300k：264→67ms
 # （tclsh9.1 ~203，约 3.9× 快）；空串/缺失/Unicode/动态/shadow 一致。
+# 2026-12-20 续28：新增 StrEqual/StrCompare op（181/182）+ 编译期折叠
+# `string equal|compare <a> <b>`（4 词无选项形）。300k equal 300→67ms、
+# compare 345→67ms（tclsh9.1 ~198，约 4.5-5× 快）。-nocase/-length 与
+# host-string 惰性 equal 快径保持。

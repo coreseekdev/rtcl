@@ -4441,6 +4441,28 @@ fn parse_capped_digits(s: &str) -> Option<usize> {
     }
 }
 
+/// 无符号整数按 2/8/10/16 进制写入（大写 hex 由 upper 控制）。
+fn push_radix_u32(out: &mut String, mut v: u32, base: u32, upper: bool) {
+    let mut buf = [0u8; 32];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        let d = (v % base) as u8;
+        buf[i] = if d < 10 {
+            b'0' + d
+        } else if upper {
+            b'A' + (d - 10)
+        } else {
+            b'a' + (d - 10)
+        };
+        v /= base;
+        if v == 0 {
+            break;
+        }
+    }
+    out.push_str(core::str::from_utf8(&buf[i..]).unwrap_or("0"));
+}
+
 pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args("format", 2, args.len()));
@@ -4561,6 +4583,34 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 if args[2].type_name() != "bytearray" && !args[2].is_unset() =>
             {
                 return Ok(args[2].clone());
+            }
+            b'x' | b'X' | b'o' | b'b' | b'u' => {
+                let v = int_arg!(args[2]);
+                let base = match fmt.as_bytes()[1] {
+                    b'x' | b'X' => 16,
+                    b'o' => 8,
+                    b'b' => 2,
+                    _ => 10,
+                };
+                let mut out = String::with_capacity(34);
+                push_radix_u32(&mut out, v as u32, base, fmt.as_bytes()[1] == b'X');
+                return Ok(Value::from_string_fresh(out));
+            }
+            b'c' => {
+                let v = int_arg!(args[2]);
+                if !(i32::MIN as i64..=(u32::MAX as i64)).contains(&v) {
+                    return fmt_err!(
+                        "integer value too large to represent",
+                        "ARITH IOVERFLOW {integer value too large to represent}"
+                    );
+                }
+                let mut out = String::with_capacity(4);
+                if (0..=0x10FFFF).contains(&v) {
+                    out.push(rtcl_unicode::surrogate_to_internal(v as u32));
+                } else {
+                    out.push('\u{FFFD}');
+                }
+                return Ok(Value::from_string_fresh(out));
             }
             _ => {}
         }

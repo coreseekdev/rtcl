@@ -4856,14 +4856,56 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
         }
 
+        // 快径：%s（任意宽度/精度）直接切片+填充，免 to_string/
+        // collect::<String>。宽度与精度都按字符计。
+        if ch == 's' {
+            let text = arg.as_str();
+            let (slice, disp) = match precision {
+                Some(p) => {
+                    let end = text
+                        .char_indices()
+                        .nth(p)
+                        .map(|(i, _)| i)
+                        .unwrap_or(text.len());
+                    let cut = &text[..end];
+                    (cut, cut.chars().count())
+                }
+                None => (text, arg.char_len()),
+            };
+            let w = width.unwrap_or(0);
+            let pad = w.saturating_sub(disp);
+            // %s 的 "inf" 只是普通文本：零填充照常（oracle `%05s inf`
+            // → `00inf`）。inf 特判只属于浮点转换。
+            if flag_zero {
+                if flag_minus {
+                    result.push_str(slice);
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                } else {
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                    result.push_str(slice);
+                }
+            } else if flag_minus {
+                result.push_str(slice);
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+            } else {
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+                result.push_str(slice);
+            }
+            continue;
+        }
+
         // 快径：默认宽度/精度/旗标下的 %s 与 %d/%i。避免为每个
         // 转换构造中间 String（%d 的 unsigned_abs().to_string() +
         // int_field，%s 的 to_string）；直接写入结果缓冲。
         if width.is_none() && precision.is_none() && !star_width && !star_prec {
-            if ch == 's' {
-                result.push_str(arg.as_str());
-                continue;
-            }
             if matches!(ch, 'd' | 'i')
                 && matches!(size, FmtSize::None)
                 && !flag_minus
@@ -4884,36 +4926,6 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         // + int_field）。宽度按字符计（%s）。
         if precision.is_none() && !star_width && !star_prec {
             if let Some(w) = width {
-                if ch == 's' {
-                    let text = arg.as_str();
-                    let disp = arg.char_len();
-                    let pad = w.saturating_sub(disp);
-                    let is_inf = text.contains("inf") || text.contains("INF");
-                    if flag_zero && !is_inf {
-                        if flag_minus {
-                            result.push_str(text);
-                            for _ in 0..pad {
-                                result.push('0');
-                            }
-                        } else {
-                            for _ in 0..pad {
-                                result.push('0');
-                            }
-                            result.push_str(text);
-                        }
-                    } else if flag_minus {
-                        result.push_str(text);
-                        for _ in 0..pad {
-                            result.push(' ');
-                        }
-                    } else {
-                        for _ in 0..pad {
-                            result.push(' ');
-                        }
-                        result.push_str(text);
-                    }
-                    continue;
-                }
                 if matches!(ch, 'd' | 'i')
                     && matches!(size, FmtSize::None)
                     && !flag_hash
@@ -5169,7 +5181,7 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             let pad = w - disp;
             let is_str = matches!(ch, 's' | 'c');
             let is_float = matches!(ch, 'f' | 'e' | 'E' | 'g' | 'G');
-            let is_inf = formatted.contains("inf") || formatted.contains("INF");
+            let is_inf = is_float && (formatted.contains("inf") || formatted.contains("INF"));
             let zero_left = is_str && flag_minus;
             if flag_zero && !is_inf && !(is_float && flag_minus) {
                 if zero_left {

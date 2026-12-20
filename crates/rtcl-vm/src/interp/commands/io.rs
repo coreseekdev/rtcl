@@ -4916,6 +4916,56 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             continue;
         }
 
+        // 快径：%c（任意宽度）——ASCII 直接单字节，免 to_string +
+        // Tcl_UniChar 转换；非 ASCII 仍走 surrogate_to_internal。
+        if ch == 'c' {
+            let v = int_arg!(arg);
+            if !(i32::MIN as i64..=(u32::MAX as i64)).contains(&v) {
+                return fmt_err!(
+                    "integer value too large to represent",
+                    "ARITH IOVERFLOW {integer value too large to represent}"
+                );
+            }
+            let mut one = [0u8; 1];
+            let mut owned: Option<String> = None;
+            let slice: &str = if (0..=0x7F).contains(&v) {
+                one[0] = v as u8;
+                core::str::from_utf8(&one).unwrap_or("?")
+            } else if (0..=0x10FFFF).contains(&v) {
+                owned = Some(rtcl_unicode::surrogate_to_internal(v as u32).to_string());
+                owned.as_deref().unwrap_or("?")
+            } else {
+                owned = Some("\u{FFFD}".to_string());
+                owned.as_deref().unwrap_or("?")
+            };
+            let w = width.unwrap_or(0);
+            let pad = w.saturating_sub(slice.chars().count());
+            if flag_zero {
+                if flag_minus {
+                    result.push_str(slice);
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                } else {
+                    for _ in 0..pad {
+                        result.push('0');
+                    }
+                    result.push_str(slice);
+                }
+            } else if flag_minus {
+                result.push_str(slice);
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+            } else {
+                for _ in 0..pad {
+                    result.push(' ');
+                }
+                result.push_str(slice);
+            }
+            continue;
+        }
+
         // 快径：%s（任意宽度/精度）直接切片+填充，免 to_string/
         // collect::<String>。宽度与精度都按字符计。
         if ch == 's' {

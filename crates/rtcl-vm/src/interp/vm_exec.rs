@@ -4174,6 +4174,21 @@ fn dispatch_bracketed(
     bracket_command(interp, false, f)
 }
 
+/// Proc-call dispatch bracket: call_proc never mints region payloads in its
+/// prologue (arg binding clones / frame setup are heap or moved values), and
+/// the callee body's own ops open their own region frames — so the call-site
+/// bracket can skip region enter/settle and keep only depth + limit.
+fn dispatch_bracketed_proc(
+    interp: &mut Interp,
+    f: impl FnOnce(&mut Interp) -> Result<Value>,
+) -> Result<Value> {
+    interp.error_state.set_err_code_raised(false);
+    interp.enter_command_level()?;
+    let r = f(interp);
+    interp.leave_command_level();
+    limit_post_dispatch(interp, r)
+}
+
 fn proc_by_sym(interp: &Interp, id: perf_guard::SymId) -> Option<Rc<super::ProcDef>> {
     interp.cmd.proc_get(interp.syms.borrow().get(id)).cloned()
 }
@@ -4257,7 +4272,7 @@ fn dispatch_site(
                 super::ResolvedCmd::Proc(key_id) => {
                     let def = site_def.or_else(|| proc_by_sym(interp, key_id));
                     if let Some(def) = def {
-                        return dispatch_bracketed(interp, |this| {
+                        return dispatch_bracketed_proc(interp, |this| {
                             this.with_sym_str(key_id, |this, key| {
                                 this.call_proc(&def, &st.scratch, key, None)
                             })

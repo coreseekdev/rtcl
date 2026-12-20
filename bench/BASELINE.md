@@ -3622,3 +3622,9 @@ var_incr                114         34      0.30
 # 续：默认宽度/精度/旗标下的 %s/%d 直写结果缓冲（免中间 String）：
 #   340ms → 295ms（相对原始 ≈21%；tclsh 9.1 约 187ms）。
 #   正确性：format 规格矩阵与 tclsh9.1 逐字节一致。
+# 2026-12-20 续：proc 调用点 bracket 跳过 region enter/settle（call_proc
+# 前导不产 region payload；callee 体各 op 自建 region 帧），只保留
+# depth+limit。taskset -c 2，best-of-7：
+#   500k 空 proc 调用: 713ms → 680ms（≈5%）
+#   fib25: 123ms → 117ms（≈5%）
+#   门禁：judge pass=97 fail=0；sweep total-diffs=0；workspace 78 目标绿。

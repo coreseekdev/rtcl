@@ -3665,3 +3665,6 @@ var_incr                114         34      0.30
 # '%s' 270→222ms；bytearray/unset 仍走通用路径；矩阵与 tclsh9.1 一致。
 # 2026-12-20 续13：单转换快径扩到 %x/%X/%o/%b/%u/%c。300k：
 # %x ~329→295ms、%c ~279→252ms；%s/%d 持平；矩阵与 tclsh9.1 一致。
+# 2026-12-20 续14：call_proc 帧推入后改用 last_mut 批量写 bind/phys，
+# 去掉多次 frames[idx] 边界检查。300k 无参 317→307ms、call1
+# 413→402ms、fib25 ~111→107ms。

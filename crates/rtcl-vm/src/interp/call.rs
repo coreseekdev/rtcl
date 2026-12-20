@@ -146,7 +146,6 @@ impl Interp {
             self.frames.push(frame);
             // D1 步骤 2：帧表身份随栈位刷新（池化帧可换深度复用）。
             let frame_idx = self.frames.len() - 1;
-            self.frames[frame_idx].bind_var_table(frame_idx);
 
             // TIP #280: register literal arguments in `line_la` while the caller's
             // CmdFrame is still on top, then update `phys_call_frame` and push the
@@ -154,8 +153,11 @@ impl Interp {
             // `proc_def.qualified_name`).
             let entered_la = self.enter_arg_locs(args);
             let (phys_proc, phys_lambda) = proc_phys_meta(proc_def, None);
-            self.frames[frame_idx].phys_proc = phys_proc.clone();
-            self.frames[frame_idx].phys_lambda = phys_lambda.clone();
+            if let Some(f) = self.frames.last_mut() {
+                f.bind_var_table(frame_idx);
+                f.phys_proc = phys_proc.clone();
+                f.phys_lambda = phys_lambda.clone();
+            }
             let saved_phys =
                 std::mem::replace(&mut self.phys_call_frame, (fid, phys_proc, phys_lambda));
             let (cf_kind, cf_file, cf_base) = proc_frame_meta(proc_def);

@@ -239,6 +239,8 @@
 
 - [x] **JIT 单一构造路径 + wasm-only 运行时边界（2026-12-20）**：`Module` 仅在 `assemble::run` / `bundle::finish_module` 构造，二者共用 `emit_unit_bodies`；新增 `bundle::tests::single_unit_and_bundle_share_function_bodies` 逐字节证明。运行时 JIT 生产面限定 wasm（`wasm-host`/`jit-wasm`），native 误开直接 `compile_error!`；`jit-exec`/`jit-native` 保留为 dev/oracle。计划与门禁：`specs/JIT-SINGLE-PATH-WASM-ONLY-2026-12.md`。
 
+- [x] **直接 expr 求值器遗存清理（2026-12-20）**：删除 `types::expr` 的递归下降 `ExprParser` 与 `eval_expr/eval_expr_cond/eval_expr_gen`（仓库内无调用者；运行时 expr 已经 `compile_runtime_expr_unit` → `exec_bytecode`）。保留 `canonicalize_result`、`expr_parser_rewrite_error`、`apply_expr_syntax_error`、`floor_div/floor_mod`；`expr_tests` 夹具改为走 `Interp::eval_expr`（活字节码路径）。`call.rs/eval.rs` 的 “tree-walk” 历史注释改为 “uncached eval”，`eval_word` 标注 assemble 专用。
+
 ## 3. 历史入口
 - 第一/二轮条目原文、R-A/R-B 探针脚本、第三/四/五轮逐项叙事：git history（`git log -- ARCH-TODO.md`，旧版至 `7b544a2d`）。
 - 工程时间线：`docs/HISTORY.md`（一行一轮，取代原 docs/HISTORY.md）。

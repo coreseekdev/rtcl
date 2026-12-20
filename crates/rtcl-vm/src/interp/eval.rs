@@ -416,7 +416,7 @@ impl Interp {
                         .insert(Rc::clone(&rc.source), Rc::clone(&rc));
                     self.cc.parse_cache_bytes += parse_cost;
                     // Compiled once per cached text; the executor reproduces
-                    // the tree-walk's frames, so the op loop is
+                    // the uncached eval's frames, so the op loop is
                     // interchangeable with `eval_commands`.  Compiled units
                     // with non-whitelisted ops carry `fallback` and are
                     // cached anyway (the check is per call — a Tier1 shadow
@@ -506,7 +506,7 @@ impl Interp {
     /// that eval seeded for this text; the hit path re-checks `eval`'s
     /// applicability gates every iteration, so a registered exec trace
     /// falls straight back to `eval`.  A Tier1 epoch bump used to pin the
-    /// body to the tree-walk — D3 F3/F6: the miss path recompiles the
+    /// body to uncached eval — D3 F3/F6: the miss path recompiles the
     /// stale unit through `eval`'s gate (per epoch generation), so
     /// eviction/staleness never tree-falls a body; only fallback ops,
     /// traces and the manual switch do.
@@ -518,7 +518,7 @@ impl Interp {
         // never locals_mode), so anything inside it — including a DynCall'd
         // foreach — runs dispatched, exactly like the compiler would emit
         // for that text.  The miss path re-arms so `eval` runs the body
-        // script with the proc-unit context (the tree-walk twin of the
+        // script with the proc-unit context (the uncached twin of the
         // compiler inlining the body into the surrounding unit).
         let armed = std::mem::take(&mut self.next_eval_lexical);
         if let Some(cl) = body.cl_locs() {
@@ -973,7 +973,7 @@ impl Interp {
     /// (code, result)，handler 错误替换命令结果且记录保留（D-39③）。
     /// exec_fire_* 的 exec_step_running 守卫挡掉回调内重入。注册键经
     /// 命名空间规范化（与 call_proc 的 exec_key 同一解析）。F2 trace 态
-    /// 编译全分派形（Tier1 折叠名一律 DynCall），树走查与字节码分派
+    /// 编译全分派形（Tier1 折叠名一律 DynCall），eval 与字节码分派
     /// （vm_exec dispatch_dynamic → dispatch_values）同经本面——事件层
     /// 单一收口。
     /// Tcl 9.1 builtin ensemble families (`info`, `string`, `dict`, `namespace`,
@@ -1071,7 +1071,7 @@ impl Interp {
             // （a_string_step 钉形：原词形在前、改写形在后；leavestep 反序
             // 且链式进位只在改写序列内——k_chain2 chain 钉形：原词形
             // leavestep 的 result 实参重新从命令结果起步）。改写对挂本面
-            // （builtin 括号）的收口点：树走查与字节码分派共用。门 = 本键
+            // （builtin 括号）的收口点：eval 与字节码分派共用。门 = 本键
             // step 记录在册或 step 栈非空（动态范围内）——无 trace 会话在
             // step_key None + 栈空处短路，零新增成本。子命令不解析（oracle
             // ensemble 解析报错处）→ 无改写对，只发原词形对（d_errors
@@ -1102,11 +1102,11 @@ impl Interp {
             // 内联编译进调用者单元，体不是求值层）不占递归深度：体递归的
             // 每层只有 proc 调用 +1，9.1 实测到 ~998 层；每次分派 +1 会让
             // 字节码语境的循环体递归在 500 层翻车。
-            // 仅字节码语境豁免：纯树走查（诊断/回退语境）的
+            // 仅字节码语境豁免：纯 eval 语境（诊断/未缓存）的
             // 每层 Rust 栈 ≈ 8KB+，998 层会爆 8MB 栈——那里保留 per-dispatch
-            // 计数当栈防线（资源上限机制不动；树走查循环体递归停在资源
+            // 计数当栈防线（资源上限机制不动；eval 循环体递归停在资源
             // 界 ~499，记账到 D3 树引擎删除时随根消掉）。其他 builtin 分派
-            // 照旧 +1——同为树走查栈防线。
+            // 照旧 +1——同为 eval 栈防线。
             // 层级豁免统一走 dispatch_counts_level（review m1）：eval/uplevel
             // 的分派括号与脚本 eval_depth 同层双计——树/trace 态面与字节码
             // 分派臂（vm_exec 同名谓词）必须同口径，否则 trace 在册时每层
@@ -1644,7 +1644,7 @@ impl Interp {
     fn_block! {
         /// [`Self::eval_word`] with the unit context: a WHOLE-WORD `[...]`
         /// compiles inline into the surrounding unit (`SubMark`/`SubEnd`) when
-        /// its script parses, so at word top level the tree-walk twin keeps the
+        /// its script parses, so at word top level the uncached twin keeps the
         /// proc-unit context — arm the "same unit" request.  A bracket inside a
         /// Concat part or a `{*}` word compiles through `compile_word` →
         /// `EvalScript` (a nested unit); those recurse with `same_unit = false`
@@ -1674,7 +1674,7 @@ impl Interp {
                             self.cur_cmd_line = self.cur_cmd_line.max(1) + nl;
                         }
                     }
-                    // X15 词单元行基（vm_exec EvalScript 同律——树走查孪生）：
+                    // X15 词单元行基（vm_exec EvalScript 同律——EvalScript 孪生）：
                     // 嵌套单元 line_offset = 词行 - 1（word_idx 缺席 =
                     // Concat 部件等——命令行兜底）。line_offset 陈旧 0 时嵌
                     // 套单元行坍缩为括号相对（incr n -[ln] 词行钉形）。
@@ -1968,7 +1968,7 @@ impl Interp {
         /// eval 单元编译的唯一形状决策（首次编译与 D3 F3 失配重编译、F5
         /// 按请求编译共用）。顶层 slot 形 = 最外层 eval（深度 1）且顶层无
         /// foreach/lmap（C1）；M3 遮蔽感知折叠——当前被遮蔽的折叠名分派
-        /// 活绑定（产物与树遍历逐字节同语义，judge/sweep 双门钉）；epoch
+        /// 活绑定（产物与 VM 逐字节同语义，judge/sweep 双门钉）；epoch
         /// 戳 = 当前 tier1_epoch。F3 前 eval 单元恒 epoch 0：任何一次 Tier1
         /// 遮蔽 bump 后整个 eval 字节码快路径被消费门永久拒绝（每单元落
         /// 树）；盖章后新单元与重编译产物即刻过门。
@@ -1987,6 +1987,9 @@ impl Interp {
         /// no script file — basic-46.1 / main-9.2).
         pub fn error_report_mainloop(&mut self, e: &Error) -> String { self.error_report_impl(e, None) }
         /// Evaluate a word to get its value.
+        ///
+        /// 仅 `::tcl::unsupported::assemble` 的非字面量操作数使用（调试
+        /// 命令面）；正常执行路径的取词由 VM 的 op 循环完成，不经过这里。
         pub fn eval_word(&mut self, word: &Word) -> Result<Value> { self.eval_word_idx(word, None) }
         /// [`Interp::eval_word`] with the word's index in its command: the
         /// whole-word `[...]` substitution rebases the nested eval's line

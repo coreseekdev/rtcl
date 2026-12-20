@@ -7,7 +7,6 @@ pub(crate) mod expr_check;
 pub mod expr_funcs;
 pub mod expr_ops;
 
-pub use expr::eval_expr;
 
 macro_rules! ref_methods {
     ($( $(#[$meta:meta])* $vis:vis fn $name:ident($s:ident $(, $arg:ident: $ty:ty)*) -> $ret:ty { $($body:tt)* } )*) => {

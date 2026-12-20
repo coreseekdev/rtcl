@@ -476,7 +476,7 @@ impl Interp {
                 // "p" line 1)` is the body's first line) regardless of any
                 // caller rebase in flight — an inlined foreach/if body leaves
                 // line_offset rebased to its absolute position, and both body
-                // executors (tree-walk eval, exec_bytecode's entry_offset)
+                // executors (uncached eval, exec_bytecode's entry_offset)
                 // would otherwise inherit it and mis-number the callee's
                 // frames (min4: `(procedure "P" line 3)` instead of line 1).
                 // proc 体 = 编译语境（tclsh 编译单元，体错误无文件级逐命令
@@ -486,8 +486,8 @@ impl Interp {
                 // op-by-op here — same errors, same frames, no per-call
                 // re-parse.  Everything else (non-parsing bodies, trace-
                 // observed frames, `RTCL_DIAG`, non-whitelisted ops,
-                // a recompile the same-text re-parse refused) stays on the
-                // tree-walk.  D3 F3: a Tier1 command shadowed since
+                // a recompile the same-text re-parse refused) runs through
+                // uncached eval (still bytecode).  D3 F3: a Tier1 command shadowed since
                 // compilation no longer pins here — the stale unit was
                 // recompiled at the `effective` resolution above and runs
                 // bytecode with the live binding surface.
@@ -523,11 +523,11 @@ impl Interp {
                                 }
                             }
                         }
-                        // The tree-walked body IS the proc's unit when a compiled
+                        // The uncached body eval IS the proc's unit when a compiled
                         // form exists but was bypassed (stale Tier1 epoch, exec
                         // traces, RTCL_NO_BYTECODE, fallback ops): the unit the
                         // compiler built inlines loop/if bodies and brackets, so
-                        // the tree-walked twin must keep the compiled-context
+                        // the uncached twin must keep the compiled-context
                         // semantics through those constructs.  Bodies with NO
                         // compiled form (apply lambdas, OO synthetics — and
                         // non-parsing bodies) stay dispatched: in the bytecode
@@ -539,7 +539,7 @@ impl Interp {
                             if def.compiled.is_some() {
                                 body_ctx.next_eval_lexical = true;
                             }
-                            // 树遍历回落点（诊断写点）：编译体在席但门未过
+                            // 未缓存体回落点（诊断写点）：编译体在席但门未过（eval 仍编译为字节码）
                             // （F3 后仅 trace/手动关断/fallback/重编译拒绝）。
                             crate::interp::dbgtrace::event("tf_proc", "");
                             body_ctx.eval(&def.body)

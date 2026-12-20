@@ -271,7 +271,7 @@ pub struct CompileCache {
     /// to `Value::from_str` — correctness never depends on residency.
     pub const_pool: HashMap<usize, super::ConstPoolEntry>,
     /// `check_expr` verdict memo: expr text → `Err(msg)` on syntax error,
-    /// `Ok(())` when clean (see `types::expr::eval_expr`).  Pure function
+    /// `Ok(())` when clean (see `types::expr_check::check_expr_with_options`).  Pure function
     /// of the text; loop conditions re-check every iteration.
     // perf-lint:expect(PERF006, reason = "content-keyed cache with bounded eviction — interning arbitrary script-text keys into a non-evicting arena is an anti-pattern")
     pub expr_check_cache: varmap::FxHashedMap<String, Result<(), String>>,

@@ -1090,7 +1090,7 @@ fn truncate_chars(s: &str, length: Option<usize>) -> String {
 /// bytes on either side).  The two answers are the same number: chars
 /// ≡ bytes − continuations over any char-boundary slice of valid
 /// UTF-8.
-fn char_index_of_byte(s: &str, at: usize, total: usize) -> usize {
+pub(crate) fn char_index_of_byte(s: &str, at: usize, total: usize) -> usize {
     let suffix = s.len() - at;
     if suffix < at {
         total - char_len_of(&s[at..])

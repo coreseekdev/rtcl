@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 179], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 180], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 179], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 179]) -> [OpSpec; 179] {
-    let mut out = [rows[0].1; 179];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 180]) -> [OpSpec; 180] {
+    let mut out = [rows[0].1; 180];
     let mut i = 0;
-    while i < 179 {
+    while i < 180 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 179] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 180] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 179] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 180] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -447,6 +447,7 @@ ops_table! {
         STR_UPPER = 176 : StrUpper : op2!("STR_UPPER", &[], OpClass::Pure, false, false);
         STR_LOWER = 177 : StrLower : op2!("STR_LOWER", &[], OpClass::Pure, false, false);
         LIST_RANGE = 178 : ListRange : op2!("LIST_RANGE", &[], OpClass::Pure, false, false);
+        STR_FIRST = 179 : StrFirst : op2!("STR_FIRST", &[], OpClass::Pure, false, false);
         LIST_LENGTH = 91 : ListLength : op2!("LIST_LENGTH", &[], OpClass::Pure, false, false);
         STR_LEN = 92 : StrLen : op2!("STR_LEN", &[], OpClass::Pure, false, false);
         STR_INDEX = 93 : StrIndex : op2!("STR_INDEX", &[], OpClass::Pure, false, false);
@@ -580,6 +581,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::StrReplace => e(4, 1),
         O::StrUpper | O::StrLower => e(1, 1),
         O::ListRange => e(3, 1),
+        O::StrFirst => e(2, 1),
         O::ListLength | O::StrLen => e(1, 1),
         O::ExpandList => None,
         O::ExpandMark => e(0, 0),

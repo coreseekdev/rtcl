@@ -3705,3 +3705,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续25：新增 ListRange op（178）+ 编译期折叠 `lrange`
 # （'lrange' 纳入 Tier1 fold leaves）。300k：363→110ms
 # （tclsh9.1 ~259，约 3.3× 快）；end/越界/反序/lazy/series/shadow 一致。
+# 2026-12-20 续26：新增 StrFirst op（179）+ 编译期折叠
+# `string first <needle> <haystack>`（4 词无 start 形）。300k：273→71ms
+# （tclsh9.1 ~199，约 3.8× 快）；空串/缺失/Unicode/动态/shadow 一致。

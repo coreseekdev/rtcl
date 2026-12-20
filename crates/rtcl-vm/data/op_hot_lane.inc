@@ -2,6 +2,24 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrFirst => {
+                let hayv = st.pop_val();
+                let needlev = st.pop_val();
+                let hay = hayv.as_str();
+                let needle = needlev.as_str();
+                let len = hayv.char_len();
+                let pos = if needle.is_empty() || needle.len() > hay.len() {
+                    -1
+                } else {
+                    hay.find(needle)
+                        .map(|at| {
+                            super::commands::string_cmds::char_index_of_byte(hay, at, len) as i64
+                        })
+                        .unwrap_or(-1)
+                };
+                st.stack.push(Value::from_int(pos));
+                Ok(())
+            },
             OpCode::StrUpper => {
                 let sv = st.pop_val();
                 let out = sv.as_str().to_uppercase();

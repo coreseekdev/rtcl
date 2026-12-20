@@ -1165,3 +1165,9 @@ pub fn cmd_timer(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         _ => unreachable!("timer subcommand"),
     }
 }
+
+/// 单步事件泵（C API `Tcl_DoOneEvent` 的语义核心）：处理至多一个就绪
+/// 事件并返回是否真的派发了。`idle_only` 对应只处理 idle 事件。
+pub fn do_one_event(interp: &mut Interp, idle_only: bool) -> Result<bool> {
+    Ok(process_events(interp, idle_only, None, true)? > 0)
+}

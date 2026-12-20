@@ -447,6 +447,13 @@ int Tcl_SetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
         const char *optionName, const char *newValue);
 int Tcl_GetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
         const char *optionName, Tcl_DString *dsPtr);
+#define TCL_DONT_WAIT (1 << 1)
+#define TCL_WINDOW_EVENTS (1 << 2)
+#define TCL_FILE_EVENTS (1 << 3)
+#define TCL_TIMER_EVENTS (1 << 4)
+#define TCL_IDLE_EVENTS (1 << 5)
+#define TCL_ALL_EVENTS (~TCL_DONT_WAIT)
+int Tcl_DoOneEvent(int flags);
 int Tcl_DictObjPut(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr, Tcl_Obj *valuePtr);
 int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,

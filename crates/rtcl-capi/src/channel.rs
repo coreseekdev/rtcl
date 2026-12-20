@@ -43,7 +43,7 @@ fn interp_for(key: usize) -> Option<*mut TclInterp> {
     crate::INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied())
 }
 
-fn current_interp() -> Option<*mut TclInterp> {
+pub(crate) fn current_interp() -> Option<*mut TclInterp> {
     let key = CURRENT_INTERP.with(|c| c.get());
     interp_for(key)
 }

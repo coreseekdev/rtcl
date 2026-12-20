@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 typedef int (*InitFn)(Tcl_Interp *);
 
@@ -504,6 +505,28 @@ int main(int argc, char **argv) {
             !(Tcl_GetChannelMode(out) & TCL_WRITABLE) ||
             !Tcl_GetStdChannel(TCL_STDERR)) {
             fprintf(stderr, "FAIL std channels (mode=%d)\n", mode);
+            failures++;
+        }
+    }
+
+
+    /* Tcl_DoOneEvent：after 0 定时器经单步事件泵派发。 */
+    {
+        if (Tcl_EvalEx(interp, "after 0 {set ::ev_fired 1}", -1, 0) != TCL_OK) {
+            fprintf(stderr, "FAIL after scheduling\n");
+            failures++;
+        }
+        int fired = 0;
+        for (int i = 0; i < 50 && fired == 0; i++) {
+            fired = Tcl_DoOneEvent(0);
+            if (!fired) {
+                struct timespec ts = {0, 1000000};
+                nanosleep(&ts, NULL);
+            }
+        }
+        expect_str(interp, "set ::ev_fired", "1");
+        if (fired == 0) {
+            fprintf(stderr, "FAIL Tcl_DoOneEvent fired=0\n");
             failures++;
         }
     }

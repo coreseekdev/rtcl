@@ -317,6 +317,10 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   语义经 `namespace` 命令面承载，句柄按 (interp, canonical name) 去重、
   删除触发 `Tcl_NamespaceDeleteProc`；解释器销毁统一 teardown。
   单测覆盖创建/相对查找/身份/export/删除/teardown 回调。
+- **Tcl_DoOneEvent**：单步事件泵（`commands::event::do_one_event`，
+  `process_events(stop_on_hit=true)`），槽 115；单测与 C smoke 用
+  `after 0` 定时器验证。`CreateEventSource`/`QueueEvent`/`SetMaxBlockTime`
+  等可插拔 notifier 面仍不导出（rtcl 泵为内建实现）。
 - **Tcl_Channel 核心子集**：OpenFileChannel/GetChannel/GetStdChannel/
   GetChannelName/GetChannelMode/CloseEx/Read/Write/Flush/Eof/Gets/Seek/
   Tell/SetChannelOption/GetChannelOption（槽 126/146/151/155/156/157/

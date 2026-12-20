@@ -31,6 +31,7 @@ mod errors;
 mod commands;
 mod namespace;
 mod channel;
+mod events;
 #[cfg(unix)]
 mod loader;
 pub use extras::*;
@@ -3377,6 +3378,7 @@ mod stubs_impl {
             crate::commands::fill_commands(&mut s);
             crate::namespace::fill_namespace(&mut s);
             crate::channel::fill_channel(&mut s);
+            crate::events::fill_events(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });

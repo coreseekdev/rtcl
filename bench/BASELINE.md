@@ -3685,3 +3685,7 @@ var_incr                114         34      0.30
 # 2026-12-20 续19：编译期折叠 `lindex <word> <literal单索引>` 为
 # ListIndex op（动态索引/多索引列表仍分派）。300k lindex：305→73ms
 # （tclsh9.1 约 300，约 4× 快）；end/end-1/越界/坏索引/shadow 一致。
+# 2026-12-20 续20：编译期折叠 `string index <word> <index>` 为 StrIndex
+# op（复用 string_cmds 的 char_byte_offset/char_value 与 list 的
+# parse_tcl_index/end 语义）。300k string index：354→78ms
+# （tclsh9.1 约 300，约 4× 快）；end/end-1/越界/坏索引/Unicode/shadow 一致。

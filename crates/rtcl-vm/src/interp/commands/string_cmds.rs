@@ -1176,7 +1176,7 @@ fn rmemchr_byte(bytes: &[u8], b: u8) -> Option<usize> {
 /// continuation bytes, no decode — and lands on the same boundary the
 /// forward `char_indices` walk named (both answers are THE char
 /// boundary of the same ordinal).
-fn char_byte_offset(s: &str, ci: usize, total: usize) -> usize {
+pub(crate) fn char_byte_offset(s: &str, ci: usize, total: usize) -> usize {
     if s.is_ascii() {
         return ci.min(s.len());
     }
@@ -1268,7 +1268,7 @@ fn word_boundary(interp: &mut Interp, args: &[Value], str_val: &str, end: bool) 
     Ok(Value::from_int(start as i64))
 }
 
-fn char_value(c: char) -> Value {
+pub(crate) fn char_value(c: char) -> Value {
     let mut buf = [0u8; 4];
     Value::from_str(c.encode_utf8(&mut buf))
 }

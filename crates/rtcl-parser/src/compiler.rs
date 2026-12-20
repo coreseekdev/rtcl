@@ -1935,6 +1935,12 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_len(cmd)
                 }
+                "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "index") =>
+                {
+                    return self.compile_string_index(cmd)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2391,6 +2397,14 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string index <word> <index>` — operand+index inline + `StrIndex`.
+    fn compile_string_index(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(OpCode::StrIndex, line);
     }
 
     /// `lindex <word> <literal-index>` — operand inline + `ListIndex`.

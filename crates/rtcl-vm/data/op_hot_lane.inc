@@ -2,6 +2,42 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrIndex => {
+                let idx = st.pop_val();
+                let sv = st.pop_val();
+                let index = idx.as_str();
+                let total = sv.char_len();
+                let end_value = if super::commands::list::index_is_from_end(index) {
+                    total
+                } else {
+                    0
+                };
+                match super::commands::list::parse_tcl_index(index, end_value) {
+                    Some(i) if i >= 0 => {
+                        let found = if sv.as_str().is_ascii() {
+                            sv.as_str().as_bytes().get(i as usize).map(|b| *b as char)
+                        } else if (i as usize) * 2 <= total {
+                            sv.as_str().chars().nth(i as usize)
+                        } else {
+                            let off = super::commands::string_cmds::char_byte_offset(
+                                sv.as_str(),
+                                i as usize,
+                                total,
+                            );
+                            sv.as_str()[off..].chars().next()
+                        };
+                        st.stack.push(
+                            found.map_or_else(Value::empty, super::commands::string_cmds::char_value),
+                        );
+                        Ok(())
+                    }
+                    Some(_) => {
+                        st.stack.push(Value::empty());
+                        Ok(())
+                    }
+                    None => Err(super::commands::list::bad_index(interp, index)),
+                }
+            },
             OpCode::ListIndex => {
                 let idx = st.pop_val();
                 let cur = st.pop_val();

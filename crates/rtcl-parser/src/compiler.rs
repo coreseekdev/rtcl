@@ -1967,6 +1967,12 @@ impl<'a> Compiler<'a> {
                     return self.compile_string_first(cmd)
                 }
                 "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "last") =>
+                {
+                    return self.compile_string_last(cmd)
+                }
+                "string"
                     if cmd.words.len() == 3
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "toupper") =>
                 {
@@ -2434,6 +2440,14 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string last <needle> <haystack>` — operands inline + `StrLast`.
+    fn compile_string_last(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(OpCode::StrLast, line);
     }
 
     /// `string first <needle> <haystack>` — operands inline + `StrFirst`.

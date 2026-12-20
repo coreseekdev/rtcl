@@ -3708,3 +3708,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续26：新增 StrFirst op（179）+ 编译期折叠
 # `string first <needle> <haystack>`（4 词无 start 形）。300k：273→71ms
 # （tclsh9.1 ~199，约 3.8× 快）；空串/缺失/Unicode/动态/shadow 一致。
+# 2026-12-20 续27：新增 StrLast op（180）+ 编译期折叠
+# `string last <needle> <haystack>`。300k：264→67ms
+# （tclsh9.1 ~203，约 3.9× 快）；空串/缺失/Unicode/动态/shadow 一致。

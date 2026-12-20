@@ -1114,7 +1114,7 @@ pub(crate) fn char_index_of_byte(s: &str, at: usize, total: usize) -> usize {
 /// 14 on 24KB).  Byte-level matching is safe: a valid UTF-8 needle can
 /// only byte-match at a character boundary of the haystack (the same
 /// argument `first`'s byte search rides).
-fn str_rfind(hay: &str, needle: &str, end: usize) -> Option<usize> {
+pub(crate) fn str_rfind(hay: &str, needle: &str, end: usize) -> Option<usize> {
     let n = needle.len();
     let h = hay.as_bytes();
     if n == 0 || n > end {

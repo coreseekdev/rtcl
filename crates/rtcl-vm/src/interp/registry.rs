@@ -192,7 +192,7 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut rw_ctx = crate::interp::ctx_guard::EnsRewriteGuard::arm(interp);
     let interp = &mut *rw_ctx;
     interp.ens_rewrite = Some(crate::error::EnsRewrite {
-        source: vec![invoked.to_string()],
+        source: vec![Value::from_str(invoked)],
         removed: 1,
         inserted: 1,
         arg_positions: Vec::new(),

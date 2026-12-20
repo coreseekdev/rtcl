@@ -2596,28 +2596,19 @@ fn build_ens_rewrite(
     let sub_pos = 1 + params_n;
     match saved {
         None => {
-            let mut src: Vec<String> = if lazy_words {
-                // lazy 视图实参（arithseries / lazy concat）：经临时规范
-                // 列表渲染（字节同形）——不得经 as_str 物化原值的字节
-                // 面（oracle sourceObjs 只取读不落 obj->bytes；lseq-3.14
-                // array for 钉形）。
-                args.iter()
-                    .map(|v| match v.lazy_len() {
-                        Some(len) => {
-                            let mut elems = Vec::with_capacity(len);
-                            for i in 0..len {
-                                elems.push(v.lazy_get(i).unwrap_or_else(Value::empty));
-                            }
-                            Value::from_list(&elems).as_str().to_string()
-                        }
-                        None => v.as_str().to_string(),
-                    })
-                    .collect()
-            } else {
-                args.iter().map(|v| v.as_str().to_string()).collect()
-            };
+            // Value 克隆（refcount）即可；as_str 推迟到 wrong-args 渲染
+            // （冷路径）。lazy 视图的物化同样推迟——错误路径读取时才
+            // materialize，success 路径零字符串分配。
+            let _ = lazy_words;
+            let mut src: Vec<Value> = args.to_vec();
             if replace_sub && sub_pos < src.len() {
-                src[sub_pos] = ens_matched_name(def, sub);
+                // 精确 -map 键：调用词已是匹配名，复用原 Value（零分配）；
+                // 仅缩写需要换成长名。
+                if def.map.iter().any(|(k, _)| k == sub) {
+                    src[sub_pos] = args[sub_pos].clone();
+                } else {
+                    src[sub_pos] = Value::from_str(&ens_matched_name(def, sub));
+                }
             }
             let mut positions: Vec<usize> = (1..1 + params_n).collect();
             positions.extend(sub_pos + 1..args.len());
@@ -2632,7 +2623,11 @@ fn build_ens_rewrite(
             let mut src = rw.source.clone();
             if let Some(&pos) = rw.arg_positions.get(params_n) {
                 if pos < src.len() {
-                    src[pos] = ens_matched_name(def, sub);
+                    src[pos] = if def.map.iter().any(|(k, _)| k == sub) {
+                        args[sub_pos.min(args.len().saturating_sub(1))].clone()
+                    } else {
+                        Value::from_str(&ens_matched_name(def, sub))
+                    };
                 }
             }
             let mut positions = Vec::with_capacity(rw.arg_positions.len());

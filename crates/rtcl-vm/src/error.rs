@@ -15,8 +15,10 @@ use crate::value::Value;
 /// （wrong-args 在构造点经 [`Interp`] 即席渲染，take 消费已删）。
 #[derive(Debug, Clone)]
 pub struct EnsRewrite {
-    /// 根 ensemble 的调用词（ens 名 + 子命令词 + parameters）。
-    pub source: Vec<String>,
+    /// 根 ensemble 的调用词（ens 名 + 子命令词 + parameters）。存 Value
+    /// 而非 String：热路径只做 refcount 克隆，错误渲染时才 as_str
+    /// （wrong-args 是冷路径）。
+    pub source: Vec<crate::value::Value>,
     /// 消息头词数（oracle numRemovedObjs = 2 + numParameters）。
     pub removed: usize,
     /// map 前缀注入词数（oracle numInsertedObjs = prefixObjc +
@@ -239,7 +241,7 @@ impl Error {
     // 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接。
     plain_fns! {
         /// 消息头：source[0..removed] 逐词 Tcl-quote 后空格连接。
-        pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String { let n = rw.removed.min(rw.source.len()); rw.source[..n].iter().map(|w| crate::value::tcl_quote(w)).collect::<Vec<_>>().join(" ") }
+        pub(crate) fn ens_rewrite_head(rw: &EnsRewrite) -> String { let n = rw.removed.min(rw.source.len()); rw.source[..n].iter().map(|w| crate::value::tcl_quote(w.as_str())).collect::<Vec<_>>().join(" ") }
     }
 
     plain_fns! {

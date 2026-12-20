@@ -1090,7 +1090,7 @@ fn_block! {
                 if rw.inserted == 0 { rw.removed += 1; } else { rw.inserted -= 1; }
             } else {
                 rewrite = Some(crate::error::EnsRewrite {
-                    source: vec![frame_word.to_string()], removed: 1, inserted: 0,
+                    source: vec![Value::from_str(frame_word)], removed: 1, inserted: 0,
                     arg_positions: Vec::new(),
                 });
             }
@@ -1121,7 +1121,7 @@ fn_block! {
         let mut usage = desired.join(" ");
         if let Some(rw) = rewrite.as_ref().filter(|rw| desired.len() >= rw.inserted) {
             let n = rw.removed.min(rw.source.len());
-            let mut segs: Vec<String> = rw.source[..n].iter().map(|w| crate::value::tcl_quote(w)).collect();
+            let mut segs: Vec<String> = rw.source[..n].iter().map(|w| crate::value::tcl_quote(w.as_str())).collect();
             segs.extend(desired[rw.inserted..].iter().cloned());
             usage = segs.join(" ");
         }

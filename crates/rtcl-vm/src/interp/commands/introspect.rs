@@ -137,7 +137,7 @@ pub fn alias_dispatch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let ins_new = 1 + info.prefix_args.len();
     interp.ens_rewrite = Some(merge_ens_rewrite(
         saved_rw.clone(),
-        vec![name.to_string()],
+        vec![Value::from_str(name)],
         1,
         ins_new,
     ));
@@ -490,7 +490,7 @@ row_fns! {
 }
 
 row_fns! {
-    pub fn merge_ens_rewrite(prev: Option<crate::error::EnsRewrite>, source: Vec<String>, removed: usize, inserted: usize) -> crate::error::EnsRewrite {
+    pub fn merge_ens_rewrite(prev: Option<crate::error::EnsRewrite>, source: Vec<Value>, removed: usize, inserted: usize) -> crate::error::EnsRewrite {
         match prev {
             None => crate::error::EnsRewrite { source, removed, inserted, arg_positions: Vec::new() },
             Some(rw) => crate::error::EnsRewrite {

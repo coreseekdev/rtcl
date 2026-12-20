@@ -3628,3 +3628,9 @@ var_incr                114         34      0.30
 #   500k 空 proc 调用: 713ms → 680ms（≈5%）
 #   fib25: 123ms → 117ms（≈5%）
 #   门禁：judge pass=97 fail=0；sweep total-diffs=0；workspace 78 目标绿。
+# 2026-12-20 续2：ensemble rewrite 的 source 从 Vec<String> 改为
+# Vec<Value>（热路径只 refcount 克隆；as_str/引号渲染推迟到 wrong-args
+# 冷路径），精确 -map 命中复用原调用词。taskset -c 2，best-of-7：
+#   string length ×500k: 458ms → 425ms（≈7%）
+#   llength ×300k:       230ms → 210ms（≈9%）
+#   fib25/arith: 持平或略好；judge 97/0；sweep 0 diff；OO 22 绿。

@@ -250,7 +250,13 @@ impl Interp {
                     // SymId 值等 + Copy：原「同分配即免 clone」的身份检查写
                     // 化简为普通赋值（interned 同名同 id， churn 天然为零）。
                     self.current_namespace = def_ns;
-                    let def_ns_epoch = self.ns_epoch_of(self.syms.borrow().get(def_ns));
+                    // 根命名空间从不删除 → epoch 恒 0，省掉每调用的
+                    // ns_epochs 哈希查询（全局 proc 是绝对热路径）。
+                    let def_ns_epoch = if def_ns == self.ns_root {
+                        0
+                    } else {
+                        self.ns_epoch_of(self.syms.borrow().get(def_ns))
+                    };
                     let frame = self.frames.last_mut().unwrap();
                     frame.ns = Some(def_ns);
                     frame.ns_epoch = def_ns_epoch;

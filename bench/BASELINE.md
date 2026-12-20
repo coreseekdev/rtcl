@@ -3648,3 +3648,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续7：%c 快径（ASCII 直接单字节，非 ASCII 仍走
 # surrogate_to_internal；宽度/零填/左对齐同通用律）。
 # 300k 'format %c 65'：288→254ms（≈12%）；码点/宽度矩阵与 tclsh9.1 一致。
+# 2026-12-20 续8：全局 proc 调用的 ns_epoch 快径（根命名空间恒 0，
+# 免每调用 ns_epochs 哈希查询）。300k 无参调用：337→329ms；call1/
+# fib25 持平。

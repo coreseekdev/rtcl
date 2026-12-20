@@ -112,23 +112,23 @@ hot_lane!(op;
             OpCode::LoopEnter { cont, brk } => { op_loop_enter(st, *cont, *brk); Ok(()) },
             OpCode::LoopCond { start, end } => op_loop_cond(st, *start, *end),
             OpCode::LoopExit => op_loop_exit(interp, st),
-            OpCode::BodyMark => mark_region(interp, code, st, Region::Body(st.cur_site)),
+            OpCode::BodyMark => mark_region(interp, code, st, Region::Body(st.cur_site as u32)),
             OpCode::SwitchArmMark { pat, line } => {
-                let _ = mark_region(interp, code, st, Region::SwitchArm(st.cur_site, *pat, *line));
+                let _ = mark_region(interp, code, st, Region::SwitchArm(st.cur_site as u32, *pat, *line));
                 Ok(())
             },
             OpCode::SwitchArmMarkDyn { line } => {
                 let pat = st.pop_val().as_str().to_string();
                 let idx = st.dyn_pats.len() as u32;
                 st.dyn_pats.push(pat);
-                let _ = mark_region(interp, code, st, Region::SwitchArmDyn(st.cur_site, idx, *line));
+                let _ = mark_region(interp, code, st, Region::SwitchArmDyn(st.cur_site as u32, idx, *line));
                 Ok(())
             },
             OpCode::BodyMarkFramed => { op_body_mark_framed(interp, code, st); Ok(()) },
-            OpCode::NextMark => mark_region(interp, code, st, Region::Next(st.cur_site)),
-            OpCode::CondMark => mark_region(interp, code, st, Region::Cond(st.cur_site)),
-            OpCode::SubMark => mark_region(interp, code, st, Region::Sub(st.cur_site)),
-            OpCode::ExprMark => mark_region(interp, code, st, Region::Expr(st.cur_site)),
+            OpCode::NextMark => mark_region(interp, code, st, Region::Next(st.cur_site as u32)),
+            OpCode::CondMark => mark_region(interp, code, st, Region::Cond(st.cur_site as u32)),
+            OpCode::SubMark => mark_region(interp, code, st, Region::Sub(st.cur_site as u32)),
+            OpCode::ExprMark => mark_region(interp, code, st, Region::Expr(st.cur_site as u32)),
             OpCode::SubEnd => { op_sub_end(interp, code, st); Ok(()) },
             OpCode::BeginCmd(site_idx) => op_begin_cmd(interp, code, st, *site_idx),
             // ── Inline foreach / break / continue ───────────────────

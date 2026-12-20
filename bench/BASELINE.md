@@ -3668,3 +3668,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续14：call_proc 帧推入后改用 last_mut 批量写 bind/phys，
 # 去掉多次 frames[idx] 边界检查。300k 无参 317→307ms、call1
 # 413→402ms、fib25 ~111→107ms。
+# 2026-12-20 续15：Region site/aux 字段 usize→u32（Region 24→16B，
+# RegionEntry 32→20B），降低逐命令 region 栈写带宽。fib25 ~111→106ms、
+# llength 206→192ms；call0/call1 噪声内持平。judge 97/0、sweep 0 diff。

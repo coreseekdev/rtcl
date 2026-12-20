@@ -479,25 +479,25 @@ impl ForeachList {
 /// deferring.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Region {
-    Body(usize),
+    Body(u32),
     /// A foreach body region in a FRAMED unit (compiled outside a proc
     /// body): body errors crossing it gain the `("foreach" body line N)`
     /// exit frame — the dispatched foreach's shape, which tclsh shows at
     /// top level.  The bool is the lmap flag (the frame text differs).
     /// kind: 0 = foreach, 1 = lmap, 2 = dict for.
-    BodyFramed(usize, u8),
+    BodyFramed(u32, u8),
     /// Compiled multi-word `switch` arm body: (site, pattern const idx, body word source offset).
-    SwitchArm(usize, u32, u32),
+    SwitchArm(u32, u32, u32),
     /// Dynamic-pattern switch arm: (site, dyn pattern table idx, line base).
-    SwitchArmDyn(usize, u32, u32),
-    Next(usize),
+    SwitchArmDyn(u32, u32, u32),
+    Next(u32),
     /// A for/while loop's *condition* script region (X13 for-6.17)：
     /// break/continue raised inside it escape the loop entirely (the
     /// for/while surfaces the completion to its caller — oracle catch
     /// =3/4 钉形)，unlike body/next signals which the loop consumes.
-    Cond(usize),
-    Sub(usize),
-    Expr(usize),
+    Cond(u32),
+    Sub(u32),
+    Expr(u32),
 }
 
 impl Region {
@@ -510,7 +510,7 @@ impl Region {
             | Region::Next(s)
             | Region::Cond(s)
             | Region::Sub(s)
-            | Region::Expr(s) => s,
+            | Region::Expr(s) => s as usize,
         }
     }
 }
@@ -2614,10 +2614,10 @@ fn region_then_cmd(
 expr_fns! {
     /// `[BeginCmd s, SubMark]`: set the site, then open the bracket region.
     #[inline] fn op_begin_cmd_sub_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32) -> Result<()> =
-        op_begin_cmd(interp, code, st, site).map(|_| push_region(interp, code, st, Region::Sub(st.cur_site)));
+        op_begin_cmd(interp, code, st, site).map(|_| push_region(interp, code, st, Region::Sub(st.cur_site as u32)));
     /// `[ExprMark, BeginCmd s]`: open the expression-operand region, then set the site.
     #[inline] fn op_expr_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32) -> Result<()> =
-        region_then_cmd(interp, code, st, Region::Expr(st.cur_site), site);
+        region_then_cmd(interp, code, st, Region::Expr(st.cur_site as u32), site);
     /// `[BeginCmd s, PushConst i]`: set the site, then push the constant.
     #[inline] fn op_begin_cmd_push_const(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16) -> Result<()> =
         op_begin_cmd(interp, code, st, site).map(|_| op_push_const(st, code, idx));
@@ -2650,7 +2650,7 @@ fn restore_region_owner(interp: &mut Interp, st: &mut VmState) {
 #[inline]
 fn op_swap_to_next_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     restore_region_owner(interp, st);
-    push_region(interp, code, st, Region::Next(st.cur_site));
+    push_region(interp, code, st, Region::Next(st.cur_site as u32));
 }
 
 fn_block! {
@@ -2696,7 +2696,7 @@ fn_block! {
     /// site.
     #[inline]
     fn op_next_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
-        region_then_cmd(interp, code, st, Region::Next(st.cur_site), site)
+        region_then_cmd(interp, code, st, Region::Next(st.cur_site as u32), site)
     }
 
     /// `[BeginCmd s, IncrLocalPop x k]` — the `for` next-script's `incr`
@@ -2719,7 +2719,7 @@ fn_block! {
     #[inline]
     fn op_slot_set_add_ss(interp: &mut Interp, code: &ByteCode, st: &mut VmState, set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16,) -> Result<()> {
         op_begin_cmd(interp, code, st, set_site)?;
-        push_region(interp, code, st, Region::Sub(st.cur_site));
+        push_region(interp, code, st, Region::Sub(st.cur_site as u32));
         op_begin_cmd(interp, code, st, expr_site)?;
         let va = slot_read_or_name(interp, code, a as usize)?;
         let vb = slot_read_or_name(interp, code, b as usize)?;
@@ -2738,7 +2738,7 @@ fn_block! {
     #[inline]
     fn op_var_set_add_vv(interp: &mut Interp, code: &ByteCode, st: &mut VmState, set_site: u32, expr_site: u32, a: u16, b: u16, dst: u16,) -> Result<()> {
         op_begin_cmd(interp, code, st, set_site)?;
-        push_region(interp, code, st, Region::Sub(st.cur_site));
+        push_region(interp, code, st, Region::Sub(st.cur_site as u32));
         op_begin_cmd(interp, code, st, expr_site)?;
         let va = var_read(interp, code, u32::from(a))?;
         let vb = var_read(interp, code, u32::from(b))?;
@@ -2754,7 +2754,7 @@ fn_block! {
 #[inline]
 fn op_push_const_sub_mark(interp: &mut Interp, st: &mut VmState, code: &ByteCode, idx: u16) {
     op_push_const(st, code, idx);
-    push_region(interp, code, st, Region::Sub(st.cur_site));
+    push_region(interp, code, st, Region::Sub(st.cur_site as u32));
 }
 
 /// Half-range immediate accepted by [`Value::from_imm`], wrapped as a value.
@@ -2795,14 +2795,14 @@ fn_block! {
     /// `[SubMark, BeginCmd s]` — the argument-bracket entry.
     #[inline]
     fn op_sub_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32,) -> Result<()> {
-        region_then_cmd(interp, code, st, Region::Sub(st.cur_site), site)
+        region_then_cmd(interp, code, st, Region::Sub(st.cur_site as u32), site)
     }
 
     /// `[ExprMark, BeginCmd s, PushConst i]` — an expression operand's region
     /// open, command site and name push.
     #[inline]
     fn op_expr_mark_begin_push_const(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16,) -> Result<()> {
-        region_then_cmd(interp, code, st, Region::Expr(st.cur_site), site)
+        region_then_cmd(interp, code, st, Region::Expr(st.cur_site as u32), site)
             .map(|_| op_push_const(st, code, idx))
     }
 
@@ -2886,9 +2886,9 @@ fn foreach_advance(
                 .map(|ff| (ff.framed, ff.kind))
                 .expect("foreach frame");
             let region = if framed {
-                Region::BodyFramed(st.cur_site, kind)
+                Region::BodyFramed(st.cur_site as u32, kind)
             } else {
-                Region::Body(st.cur_site)
+                Region::Body(st.cur_site as u32)
             };
             push_region(interp, code, st, region);
         }
@@ -3279,7 +3279,7 @@ fn_block! {
         } else {
             // Not taken → entering an inline body of the current command's
             // construct.
-            push_region(interp, code, st, Region::Body(st.cur_site));
+            push_region(interp, code, st, Region::Body(st.cur_site as u32));
             Ok(false)
         }
     }
@@ -3576,7 +3576,7 @@ fn op_body_mark_framed(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     // The compiler only emits this op for framed units, so `framed` is
     // known true here — the loop kind is the only per-iteration input.
     let kind = st.foreaches.last().map(|ff| ff.kind).unwrap_or(0);
-    push_region(interp, code, st, Region::BodyFramed(st.cur_site, kind));
+    push_region(interp, code, st, Region::BodyFramed(st.cur_site as u32, kind));
 }
 
 #[inline]

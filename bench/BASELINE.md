@@ -3715,3 +3715,6 @@ var_incr                114         34      0.30
 # `string equal|compare <a> <b>`（4 词无选项形）。300k equal 300→67ms、
 # compare 345→67ms（tclsh9.1 ~198，约 4.5-5× 快）。-nocase/-length 与
 # host-string 惰性 equal 快径保持。
+# 2026-12-20 续29：新增 StrMatch op（183）+ 编译期折叠
+# `string match <pattern> <str>`（4 词无 -nocase 形）。300k：317→71ms
+# （tclsh9.1 ~198，约 4.5× 快）；-nocase 仍分派。

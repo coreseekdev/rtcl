@@ -2,6 +2,13 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrMatch => {
+                let b = st.pop_val();
+                let a = st.pop_val();
+                st.stack
+                    .push(Value::from_bool(crate::interp::glob_match(a.as_str(), b.as_str())));
+                Ok(())
+            },
             OpCode::StrEqual => {
                 let b = st.pop_val();
                 let a = st.pop_val();

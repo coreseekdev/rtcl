@@ -1274,7 +1274,7 @@ pub(crate) fn char_value(c: char) -> Value {
 }
 
 /// `string range` result: short slices copy, long ones share a view.
-fn string_slice_result(parent: &Value, full: &str, bs: usize, be: usize) -> Value {
+pub(crate) fn string_slice_result(parent: &Value, full: &str, bs: usize, be: usize) -> Value {
     if be - bs <= INLINE_STR_MAX {
         return string_op_result(parent, &full[bs..be]);
     }

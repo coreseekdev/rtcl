@@ -2,6 +2,37 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrRange => {
+                let endv = st.pop_val();
+                let startv = st.pop_val();
+                let sv = st.pop_val();
+                let len = sv.char_len();
+                let start = super::commands::list::require_index(interp, startv.as_str(), len)?
+                    .max(0);
+                let end = super::commands::list::require_index(interp, endv.as_str(), len)?
+                    .min(len as i64 - 1);
+                if start > end || start >= len as i64 {
+                    st.stack.push(Value::empty());
+                } else {
+                    let bs = super::commands::string_cmds::char_byte_offset(
+                        sv.as_str(),
+                        start as usize,
+                        len,
+                    );
+                    let be = super::commands::string_cmds::char_byte_offset(
+                        sv.as_str(),
+                        end as usize + 1,
+                        len,
+                    );
+                    st.stack.push(super::commands::string_cmds::string_slice_result(
+                        &sv,
+                        sv.as_str(),
+                        bs,
+                        be,
+                    ));
+                }
+                Ok(())
+            },
             OpCode::StrIndex => {
                 let idx = st.pop_val();
                 let sv = st.pop_val();

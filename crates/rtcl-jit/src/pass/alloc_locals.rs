@@ -240,6 +240,7 @@ pub fn run(l1: L1, code: &ByteCode) -> Result<L2, Unsupported> {
             //（op 不可达，寄存器引用无意义）。
             _ if pops > depth => (vec![], None),
             _ if pops == 2 && pushes == 1 => (vec![depth - 2, depth - 1], Some(depth - 2)),
+            _ if pops == 3 && pushes == 1 => (vec![depth - 3, depth - 2, depth - 1], Some(depth - 3)),
             _ if pops == 1 && pushes == 0 => (vec![depth - 1], None),
             _ => (vec![], None),
         };

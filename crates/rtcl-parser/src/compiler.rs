@@ -1941,6 +1941,12 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_index(cmd)
                 }
+                "string"
+                    if cmd.words.len() == 5
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "range") =>
+                {
+                    return self.compile_string_range(cmd)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2397,6 +2403,15 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string range <word> <first> <last>` — operands inline + `StrRange`.
+    fn compile_string_range(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.compile_word(&cmd.words[4], line);
+        self.bytecode.emit(OpCode::StrRange, line);
     }
 
     /// `string index <word> <index>` — operand+index inline + `StrIndex`.

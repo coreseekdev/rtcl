@@ -3689,3 +3689,6 @@ var_incr                114         34      0.30
 # op（复用 string_cmds 的 char_byte_offset/char_value 与 list 的
 # parse_tcl_index/end 语义）。300k string index：354→78ms
 # （tclsh9.1 约 300，约 4× 快）；end/end-1/越界/坏索引/Unicode/shadow 一致。
+# 2026-12-20 续21：新增 StrRange op（id 173）+ 编译期折叠
+# `string range <word> <first> <last>`。300k：375→97ms
+# （tclsh9.1 约 370，约 3.8× 快）；end/越界/坏索引/Unicode/shadow 一致。

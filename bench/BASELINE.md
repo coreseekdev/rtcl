@@ -3660,3 +3660,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续11：CmdFrame 保存 caller source 时先 ptr_eq，同分配跳过
 # Rc clone/drop（递归与同单元调用常见；span/line 仍逐次更新）。
 # 300k 无参调用 322→311ms、fib25 ~110→107ms；call1 持平。
+# 2026-12-20 续12：format 单转换快径（fmt 为 "%d"/"%i"/"%s" 且
+# args.len()==3）直接产出，跳过逐字符扫描。300k '%d' 268→245ms、
+# '%s' 270→222ms；bytearray/unset 仍走通用路径；矩阵与 tclsh9.1 一致。

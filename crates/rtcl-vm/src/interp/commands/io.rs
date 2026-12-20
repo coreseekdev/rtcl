@@ -4533,6 +4533,39 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         };
     }
 
+    // 单转换快径：`%d`/`%i`/`%s`（无宽度/精度/旗标）直接产出结果，
+    // 跳过逐字符扫描与结果缓冲。循环里重复同一格式是最常见形态。
+    if args.len() == 3 && fmt.len() == 2 && fmt.as_bytes()[0] == b'%' {
+        match fmt.as_bytes()[1] {
+            b'd' | b'i' => {
+                let v = (int_arg!(args[2]) as i32) as i64;
+                let mut m = v.unsigned_abs() as u32;
+                let mut buf = [0u8; 10];
+                let mut i = buf.len();
+                loop {
+                    i -= 1;
+                    buf[i] = b'0' + (m % 10) as u8;
+                    m /= 10;
+                    if m == 0 {
+                        break;
+                    }
+                }
+                let mut out = String::with_capacity(11);
+                if v < 0 {
+                    out.push('-');
+                }
+                out.push_str(core::str::from_utf8(&buf[i..]).unwrap_or("0"));
+                return Ok(Value::from_string_fresh(out));
+            }
+            b's'
+                if args[2].type_name() != "bytearray" && !args[2].is_unset() =>
+            {
+                return Ok(args[2].clone());
+            }
+            _ => {}
+        }
+    }
+
     while pos < len {
         if bytes[pos] != b'%' {
             // Copy literal text up to the next '%' (UTF-8 safe).

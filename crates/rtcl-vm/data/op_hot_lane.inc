@@ -2,6 +2,18 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrUpper => {
+                let sv = st.pop_val();
+                let out = sv.as_str().to_uppercase();
+                st.stack.push(super::commands::string_cmds::string_op_result(&sv, &out));
+                Ok(())
+            },
+            OpCode::StrLower => {
+                let sv = st.pop_val();
+                let out = sv.as_str().to_lowercase();
+                st.stack.push(super::commands::string_cmds::string_op_result(&sv, &out));
+                Ok(())
+            },
             OpCode::StrReplace => {
                 let newv = st.pop_val();
                 let lastv = st.pop_val();

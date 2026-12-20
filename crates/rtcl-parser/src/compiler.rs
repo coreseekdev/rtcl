@@ -1959,6 +1959,18 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_replace(cmd)
                 }
+                "string"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "toupper") =>
+                {
+                    return self.compile_string_case(cmd, OpCode::StrUpper)
+                }
+                "string"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "tolower") =>
+                {
+                    return self.compile_string_case(cmd, OpCode::StrLower)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2415,6 +2427,13 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string toupper|tolower <word>` — operand inline + case op.
+    fn compile_string_case(&mut self, cmd: &Command, op: OpCode) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.bytecode.emit(op, line);
     }
 
     /// `string replace <word> <first> <last> <new>` — operands inline +

@@ -1974,6 +1974,12 @@ impl<'a> Compiler<'a> {
                 }
                 "string"
                     if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "map") =>
+                {
+                    return self.compile_string_cmp(cmd, OpCode::StrMap)
+                }
+                "string"
+                    if cmd.words.len() == 4
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "match") =>
                 {
                     return self.compile_string_cmp(cmd, OpCode::StrMatch)

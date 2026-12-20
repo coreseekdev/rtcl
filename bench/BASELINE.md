@@ -3718,3 +3718,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续29：新增 StrMatch op（183）+ 编译期折叠
 # `string match <pattern> <str>`（4 词无 -nocase 形）。300k：317→71ms
 # （tclsh9.1 ~198，约 4.5× 快）；-nocase 仍分派。
+# 2026-12-20 续30：新增 StrMap op（184）+ 编译期折叠
+# `string map <map> <input>`（4 词无 -nocase 形）。300k：338→103ms
+# （tclsh9.1 ~250，约 3.3× 快）；空表/非偶表错误/Unicode/-nocase 分派一致。

@@ -2,6 +2,30 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrMap => {
+                let inputv = st.pop_val();
+                let mapv = st.pop_val();
+                let mapping = super::commands::list::strict_list(interp, &mapv)?;
+                if mapping.len() % 2 != 0 {
+                    super::commands::list::set_error_code(
+                        interp,
+                        ec::TCL_OPERATION_MAP_UNBALANCED,
+                    );
+                    return Err(super::commands::list::tcl_err("char map list unbalanced"));
+                }
+                let (sources, targets): (Vec<&str>, Vec<&str>) = mapping
+                    .chunks_exact(2)
+                    .map(|c| (c[0].as_str(), c[1].as_str()))
+                    .unzip();
+                if sources.is_empty() {
+                    st.stack.push(inputv);
+                } else {
+                    let result =
+                        super::commands::string_cmds::string_map(inputv.as_str(), &sources, &targets, false);
+                    st.stack.push(Value::new_string_no_rep(&result));
+                }
+                Ok(())
+            },
             OpCode::StrMatch => {
                 let b = st.pop_val();
                 let a = st.pop_val();

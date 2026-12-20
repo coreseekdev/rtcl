@@ -306,7 +306,7 @@ fn scan_tcl_double(s: &str) -> std::result::Result<(), usize> {
 /// that matches there wins, otherwise one character is copied. Byte-wise —
 /// a UTF-8 sequence only ever starts with a byte no other sequence contains,
 /// so no match can split one. `nocase` maps through simple lowercase chars.
-fn string_map(input: &str, sources: &[&str], targets: &[&str], nocase: bool) -> String {
+pub(crate) fn string_map(input: &str, sources: &[&str], targets: &[&str], nocase: bool) -> String {
     if !nocase && sources.len() == 1 && sources[0].len() == 1 {
         // 单字节键：ASCII 字节边界即字符边界，直接扫字节（`str::replace`
         // 走通用 Pattern/TwoWay searcher，每次调用建 searcher 在短串上

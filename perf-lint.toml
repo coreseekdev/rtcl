@@ -31,6 +31,9 @@ excluded = [
     # 可选运行时 TclOO 扩展模块（自 rtcl-vm 外迁；独立模块 tier 迁移暂豁
     # 免，避免核心引擎 lint 面随扩展 crate 扩大——后续单独评审收紧）。
     "crates/rtcl-oo",
+    # C API 原型层（cdylib/rlib）：ABI 边界与 Tcl_Obj 布局，不是解释器
+    # 热路径；其性能门禁由 C smoke/单元测试承担。
+    "crates/rtcl-capi",
     # crates/rtcl-wasi 已并入 rtcl-wasm（feat/wasm-jit 合并），不再是 member
     "apps/rtcl-tk-demo",
     "apps/rtcl-tk-app/native",

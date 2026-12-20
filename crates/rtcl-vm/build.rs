@@ -5,7 +5,15 @@
 //! per original line preserves exact line numbers for `errorInfo` while
 //! shrinking `.rodata` by ~37 KiB across stdlib/ui/http/log/rules.
 
+// Build script only: CARGO_* / feature env reads happen once at compile
+// time; they never execute in the interpreter hot path.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "build script: CARGO_* env read once at compile time, not runtime hot path"
+)]
+
 use std::env;
+use std::fmt::Write as _;
 
 #[path = "src/zipstored.rs"]
 mod zipstored;
@@ -298,20 +306,12 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_aot.bin: {e}"));
     let mut meta = String::from("pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n");
     for f in canonical_mathop_folds() {
-        #[expect(
-            clippy::format_push_string,
-            reason = "build script 一次性元数据生成——可读性优先，热路径规则不适用"
-        )]
-        meta.push_str(&format!("    {:?},\n", f));
+        let _ = writeln!(meta, "    {:?},", f);
     }
     meta.push_str("];\n");
     meta.push_str("pub(crate) const AOT_MINI_SCRIPTS: &[&str] = &[\n");
     for src in &mini_sources {
-        #[expect(
-            clippy::format_push_string,
-            reason = "build script 一次性元数据生成——可读性优先，热路径规则不适用"
-        )]
-        meta.push_str(&format!("    {:?},\n", src));
+        let _ = writeln!(meta, "    {:?},", src);
     }
     meta.push_str("];\n");
     fs::write(Path::new(out_dir).join("tcl_stdlib_aot_meta.rs"), meta)
@@ -390,11 +390,7 @@ fn vendor_tcl_stdlib() {
     index.push_str("pub(crate) static BLOB: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/tcl_stdlib_blob\"));\n");
     index.push_str("pub(crate) static INDEX: &[(&str, u32, u32)] = &[\n");
     for (name, data) in &files {
-        #[expect(
-            clippy::format_push_string,
-            reason = "build script 一次性索引生成——可读性优先，热路径规则不适用"
-        )]
-        index.push_str(&format!("({:?}, {}, {}),\n", name, blob.len(), data.len()));
+        let _ = writeln!(index, "({:?}, {}, {}),", name, blob.len(), data.len());
         blob.extend_from_slice(data);
     }
     index.push_str("];\n");
@@ -403,9 +399,7 @@ fn vendor_tcl_stdlib() {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    index.push_str(&format!(
-        "pub(crate) const BLOB_HASH: u64 = 0x{hash:016x};\n"
-    ));
+    let _ = writeln!(index, "pub(crate) const BLOB_HASH: u64 = 0x{hash:016x};");
     fs::write(&out_dir.join("tcl_stdlib_blob"), &blob)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_blob: {e}"));
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)

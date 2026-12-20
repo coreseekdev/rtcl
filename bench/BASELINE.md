@@ -3702,3 +3702,6 @@ var_incr                114         34      0.30
 # `string toupper|tolower <word>`（3 词无 range 形）。300k toupper：
 # 304→79ms（tclsh9.1 ~246，约 3.1× 快）。Unicode 全量大小写映射沿用
 # 既有 rtcl 语义（ß/İ 与 tclsh 的既有分歧不变）。
+# 2026-12-20 续25：新增 ListRange op（178）+ 编译期折叠 `lrange`
+# （'lrange' 纳入 Tier1 fold leaves）。300k：363→110ms
+# （tclsh9.1 ~259，约 3.3× 快）；end/越界/反序/lazy/series/shadow 一致。

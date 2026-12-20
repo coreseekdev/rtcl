@@ -150,6 +150,28 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::ListRange => {
+                let lastv = st.pop_val();
+                let firstv = st.pop_val();
+                let sv = st.pop_val();
+                let (list, len) = super::commands::list::list_input(interp, &sv)?;
+                let first_raw =
+                    super::commands::list::require_index(interp, firstv.as_str(), len)?;
+                let last_raw = super::commands::list::require_index(interp, lastv.as_str(), len)?;
+                let first = first_raw.max(0);
+                let last = last_raw.min(len as i64 - 1);
+                let out = if !(first <= last && (first as usize) < len) {
+                    Value::empty()
+                } else if let Some(list) = list {
+                    Value::from_list(&list[first as usize..=last as usize])
+                } else if let Some(series) = sv.series() {
+                    Value::from_series(series.slice(first, last))
+                } else {
+                    super::commands::list::lazy_window(&sv, first, last)
+                };
+                st.stack.push(out);
+                Ok(())
+            },
             OpCode::ListIndex => {
                 let idx = st.pop_val();
                 let cur = st.pop_val();

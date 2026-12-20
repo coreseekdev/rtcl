@@ -556,7 +556,7 @@ pub fn cmd_lappend(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
 /// Materialize the requested inclusive window of a lazy list value,
 /// staying on the concat representation when the window is large.
-fn lazy_window(v: &Value, first: i64, last: i64) -> Value {
+pub(crate) fn lazy_window(v: &Value, first: i64, last: i64) -> Value {
     let count = last - first + 1;
     if count <= SERIES_EAGER_MAX {
         let out: Vec<Value> = (first..=last)
@@ -573,7 +573,7 @@ fn lazy_window(v: &Value, first: i64, last: i64) -> Value {
 
 /// Parse a list argument, borrowing its lazy length when the value carries
 /// a lazy view instead of materializing it.
-fn list_input(interp: &mut Interp, v: &Value) -> Result<(Option<Vec<Value>>, usize)> {
+pub(crate) fn list_input(interp: &mut Interp, v: &Value) -> Result<(Option<Vec<Value>>, usize)> {
     if let Some(n) = v.lazy_len() {
         return Ok((None, n));
     }

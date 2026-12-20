@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength", "lindex",
+    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1918,6 +1918,7 @@ impl<'a> Compiler<'a> {
                 // ListIndex op.  A dynamic index may itself be a list of
                 // indices (nested descent), so only a literal single-token
                 // index is folded; everything else dispatches.
+                "lrange" if cmd.words.len() == 4 => return self.compile_lrange(cmd),
                 "lindex"
                     if cmd.words.len() == 3
                         && matches!(&cmd.words[2], Word::Literal(s)
@@ -2469,6 +2470,15 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `lrange <word> <first> <last>` — operands inline + `ListRange`.
+    fn compile_lrange(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        for idx in 1..=3 {
+            self.compile_word_spanned(&cmd.words[idx], line, cmd, idx);
+        }
+        self.bytecode.emit(OpCode::ListRange, line);
     }
 
     /// `lindex <word> <literal-index>` — operand inline + `ListIndex`.

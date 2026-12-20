@@ -30,6 +30,7 @@ mod dict;
 mod errors;
 mod commands;
 mod namespace;
+mod channel;
 #[cfg(unix)]
 mod loader;
 pub use extras::*;
@@ -874,7 +875,9 @@ pub unsafe extern "C" fn Tcl_CreateInterp() -> *mut TclInterp {
         return_level: 0,
         return_options_extra: Vec::new(),
     });
+    let inner_ptr = (&boxed.interp) as *const Interp as usize;
     let ptr = Box::into_raw(boxed);
+    channel::note_interp(inner_ptr);
     let key = inner_key(ptr);
     INTERP_BY_INNER.with(|m| {
         m.borrow_mut().insert(key, ptr);
@@ -891,6 +894,7 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     #[cfg(unix)]
     loader::teardown(interp);
     namespace::teardown(interp);
+    channel::teardown(interp);
     let key = inner_key(interp);
     INTERP_BY_INNER.with(|m| {
         m.borrow_mut().remove(&key);
@@ -3372,6 +3376,7 @@ mod stubs_impl {
             crate::errors::fill_errors(&mut s);
             crate::commands::fill_commands(&mut s);
             crate::namespace::fill_namespace(&mut s);
+            crate::channel::fill_channel(&mut s);
             s.hooks = hooks_ptr;
             Box::into_raw(Box::new(s)) as usize
         });

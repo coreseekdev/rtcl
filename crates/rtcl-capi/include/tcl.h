@@ -421,6 +421,32 @@ Tcl_Namespace *Tcl_GetCurrentNamespace(Tcl_Interp *interp);
 Tcl_Namespace *Tcl_GetGlobalNamespace(Tcl_Interp *interp);
 Tcl_Namespace *Tcl_FindNamespace(Tcl_Interp *interp, const char *name,
         Tcl_Namespace *contextNsPtr, int flags);
+typedef void *Tcl_Channel;
+#define TCL_READABLE (1 << 1)
+#define TCL_WRITABLE (1 << 2)
+#define TCL_STDIN 0
+#define TCL_STDOUT 1
+#define TCL_STDERR 2
+Tcl_Channel Tcl_OpenFileChannel(Tcl_Interp *interp, const char *fileName,
+        const char *modeString, int permissions);
+Tcl_Channel Tcl_GetChannel(Tcl_Interp *interp, const char *chanName,
+        int *modePtr);
+Tcl_Channel Tcl_GetStdChannel(int type);
+const char *Tcl_GetChannelName(Tcl_Channel chan);
+int Tcl_GetChannelMode(Tcl_Channel chan);
+int Tcl_CloseEx(Tcl_Interp *interp, Tcl_Channel chan, int flags);
+#define Tcl_Close(interp, chan) Tcl_CloseEx(interp, chan, 0)
+Tcl_Size Tcl_Read(Tcl_Channel chan, char *bufPtr, Tcl_Size toRead);
+Tcl_Size Tcl_Write(Tcl_Channel chan, const char *s, Tcl_Size slen);
+int Tcl_Flush(Tcl_Channel chan);
+int Tcl_Eof(Tcl_Channel chan);
+Tcl_Size Tcl_Gets(Tcl_Channel chan, Tcl_DString *dsPtr);
+long long Tcl_Seek(Tcl_Channel chan, long long offset, int mode);
+long long Tcl_Tell(Tcl_Channel chan);
+int Tcl_SetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
+        const char *optionName, const char *newValue);
+int Tcl_GetChannelOption(Tcl_Interp *interp, Tcl_Channel chan,
+        const char *optionName, Tcl_DString *dsPtr);
 int Tcl_DictObjPut(Tcl_Interp *interp, Tcl_Obj *dictPtr,
         Tcl_Obj *keyPtr, Tcl_Obj *valuePtr);
 int Tcl_DictObjGet(Tcl_Interp *interp, Tcl_Obj *dictPtr,

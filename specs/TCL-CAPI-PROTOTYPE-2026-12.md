@@ -317,14 +317,21 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   语义经 `namespace` 命令面承载，句柄按 (interp, canonical name) 去重、
   删除触发 `Tcl_NamespaceDeleteProc`；解释器销毁统一 teardown。
   单测覆盖创建/相对查找/身份/export/删除/teardown 回调。
+- **Tcl_Channel 核心子集**：OpenFileChannel/GetChannel/GetStdChannel/
+  GetChannelName/GetChannelMode/CloseEx/Read/Write/Flush/Eof/Gets/Seek/
+  Tell/SetChannelOption/GetChannelOption（槽 126/146/151/155/156/157/
+  169/173/198/206/225/263/491/492/624）。通道状态仍归解释器通道表，
+  句柄按 (interp, name) 去重；`close` 释放句柄，`DeleteInterp` 统一
+  teardown。C smoke 与单测覆盖文件读写、seek/tell/eof/gets、std 通道。
 
 ## 尚未覆盖（后续）
 
 - 引擎脚本对变量的改写通过字符串刷新 C 缓存；跨引擎脚本保持 Tcl_Obj 身份/
   自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）。
   这是 **Value 层**改动，不在 C API 层伪造。
-- `Tcl_Channel` 族：需要完整 `Tcl_ChannelType` 函数表与实例数据 ABI；
-  当前无通道对象模型，stub 槽保持 null（不伪造）。
+- `Tcl_CreateChannel`/`Tcl_GetChannelType`/instance-data/close-handler：
+  自定义通道后端需要完整 `Tcl_ChannelType` 函数表 ABI；当前槽保持 null
+  （不伪造）。核心文件/标准通道已通过命令面提供。
 - `Tcl_Frame` / `Tcl_Event` / notifier：rtcl 无事件循环/帧对象模型，
   保持 null；`info frame` 走 Tcl 命令面。
 - Windows `LoadLibrary` 后端（当前 loader 为 unix dlopen）。

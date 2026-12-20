@@ -434,6 +434,80 @@ int main(int argc, char **argv) {
         failures++;
     }
 
+
+    /* Tcl_Channel 核心子集：open/write/seek/read/gets/tell/close。 */
+    {
+        const char *path = "/tmp/rtcl_capi_chan.txt";
+        Tcl_Channel w = Tcl_OpenFileChannel(interp, path, "w+", 0644);
+        if (!w || strcmp(Tcl_GetChannelName(w), "stdout") == 0) {
+            fprintf(stderr, "FAIL Tcl_OpenFileChannel\n");
+            failures++;
+        } else {
+            if (Tcl_Write(w, "hello\nworld", 11) != 11) {
+                fprintf(stderr, "FAIL Tcl_Write\n");
+                failures++;
+            }
+            if (Tcl_Flush(w) != TCL_OK) {
+                fprintf(stderr, "FAIL Tcl_Flush\n");
+                failures++;
+            }
+            if (Tcl_Seek(w, 0, 0) != 0) {
+                fprintf(stderr, "FAIL Tcl_Seek pos (%lld)\n",
+                        (long long)Tcl_Seek(w, 0, 0));
+                failures++;
+            }
+            char buf[16] = {0};
+            if (Tcl_Read(w, buf, 5) != 5 || memcmp(buf, "hello", 5) != 0) {
+                fprintf(stderr, "FAIL Tcl_Read got=[%.*s]\n", 8, buf);
+                failures++;
+            }
+            /* 行内剩余部分为空（换行紧跟 hello）。 */
+            Tcl_DString ds;
+            Tcl_DStringInit(&ds);
+            (void)Tcl_Gets(w, &ds);
+            if (strcmp(Tcl_DStringValue(&ds), "") != 0) {
+                fprintf(stderr, "FAIL Tcl_Gets(line rest) got=[%s]\n",
+                        Tcl_DStringValue(&ds));
+                failures++;
+            }
+            Tcl_DStringFree(&ds);
+            if (Tcl_Seek(w, 6, 0) != 6) {
+                fprintf(stderr, "FAIL Tcl_Seek 6\n");
+                failures++;
+            }
+            Tcl_DStringInit(&ds);
+            (void)Tcl_Gets(w, &ds);
+            if (strcmp(Tcl_DStringValue(&ds), "world") != 0) {
+                fprintf(stderr, "FAIL Tcl_Gets got=[%s]\n", Tcl_DStringValue(&ds));
+                failures++;
+            }
+            Tcl_DStringFree(&ds);
+            if (Tcl_Tell(w) != 11) {
+                fprintf(stderr, "FAIL Tcl_Tell (%lld)\n",
+                        (long long)Tcl_Tell(w));
+                failures++;
+            }
+            if (Tcl_Eof(w) != 1) {
+                fprintf(stderr, "FAIL Tcl_Eof\n");
+                failures++;
+            }
+            if (Tcl_Close(interp, w) != TCL_OK) {
+                fprintf(stderr, "FAIL Tcl_Close\n");
+                failures++;
+            }
+            remove(path);
+        }
+        int mode = 0;
+        Tcl_Channel out = Tcl_GetChannel(interp, "stdout", &mode);
+        if (!out || !(mode & TCL_WRITABLE) ||
+            strcmp(Tcl_GetChannelName(out), "stdout") != 0 ||
+            !(Tcl_GetChannelMode(out) & TCL_WRITABLE) ||
+            !Tcl_GetStdChannel(TCL_STDERR)) {
+            fprintf(stderr, "FAIL std channels (mode=%d)\n", mode);
+            failures++;
+        }
+    }
+
     Tcl_DeleteInterp(interp);
     dlclose(ext);
     if (failures) {

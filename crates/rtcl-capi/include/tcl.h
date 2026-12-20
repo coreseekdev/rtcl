@@ -422,6 +422,53 @@ Tcl_Namespace *Tcl_GetGlobalNamespace(Tcl_Interp *interp);
 Tcl_Namespace *Tcl_FindNamespace(Tcl_Interp *interp, const char *name,
         Tcl_Namespace *contextNsPtr, int flags);
 typedef void *Tcl_Channel;
+#define RTCL_CAPI_CHANNEL_TYPES 1
+typedef void *Tcl_ChannelTypeVersion;
+#define TCL_CHANNEL_VERSION_2 ((Tcl_ChannelTypeVersion) 2)
+#define TCL_CHANNEL_VERSION_3 ((Tcl_ChannelTypeVersion) 3)
+#define TCL_CHANNEL_VERSION_4 ((Tcl_ChannelTypeVersion) 4)
+#define TCL_CHANNEL_VERSION_5 ((Tcl_ChannelTypeVersion) 5)
+typedef int (Tcl_DriverBlockModeProc) (void *instanceData, int mode);
+typedef int (Tcl_DriverClose2Proc) (void *instanceData,
+        Tcl_Interp *interp, int flags);
+typedef int (Tcl_DriverInputProc) (void *instanceData, char *buf,
+        int toRead, int *errorCodePtr);
+typedef int (Tcl_DriverOutputProc) (void *instanceData, const char *buf,
+        int toWrite, int *errorCodePtr);
+typedef int (Tcl_DriverSetOptionProc) (void *instanceData,
+        Tcl_Interp *interp, const char *optionName, const char *value);
+typedef int (Tcl_DriverGetOptionProc) (void *instanceData,
+        Tcl_Interp *interp, const char *optionName, Tcl_DString *dsPtr);
+typedef void (Tcl_DriverWatchProc) (void *instanceData, int mask);
+typedef int (Tcl_DriverGetHandleProc) (void *instanceData, int direction,
+        void **handlePtr);
+typedef int (Tcl_DriverFlushProc) (void *instanceData);
+typedef int (Tcl_DriverHandlerProc) (void *instanceData, int interestMask);
+typedef long long (Tcl_DriverWideSeekProc) (void *instanceData,
+        long long offset, int mode, int *errorCodePtr);
+typedef void (Tcl_DriverThreadActionProc) (void *instanceData, int action);
+typedef int (Tcl_DriverTruncateProc) (void *instanceData, long long length);
+typedef struct Tcl_ChannelType {
+    const char *typeName;
+    Tcl_ChannelTypeVersion version;
+    void *closeProc;
+    Tcl_DriverInputProc *inputProc;
+    Tcl_DriverOutputProc *outputProc;
+    void *seekProc;
+    Tcl_DriverSetOptionProc *setOptionProc;
+    Tcl_DriverGetOptionProc *getOptionProc;
+    Tcl_DriverWatchProc *watchProc;
+    Tcl_DriverGetHandleProc *getHandleProc;
+    Tcl_DriverClose2Proc *close2Proc;
+    Tcl_DriverBlockModeProc *blockModeProc;
+    Tcl_DriverFlushProc *flushProc;
+    Tcl_DriverHandlerProc *handlerProc;
+    Tcl_DriverWideSeekProc *wideSeekProc;
+    Tcl_DriverThreadActionProc *threadActionProc;
+    Tcl_DriverTruncateProc *truncateProc;
+} Tcl_ChannelType;
+#define TCL_MODE_BLOCKING 0
+#define TCL_MODE_NONBLOCKING 1
 #define TCL_READABLE (1 << 1)
 #define TCL_WRITABLE (1 << 2)
 #define TCL_STDIN 0
@@ -453,6 +500,11 @@ int Tcl_InputBuffered(Tcl_Channel chan);
 int Tcl_InputBlocked(Tcl_Channel chan);
 void Tcl_RegisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
 int Tcl_UnregisterChannel(Tcl_Interp *interp, Tcl_Channel chan);
+Tcl_Channel Tcl_CreateChannel(const Tcl_ChannelType *typePtr,
+        const char *chanName, void *instanceData, int mask);
+const Tcl_ChannelType *Tcl_GetChannelType(Tcl_Channel chan);
+void *Tcl_GetChannelInstanceData(Tcl_Channel chan);
+const char *Tcl_ChannelName(const Tcl_ChannelType *chanTypePtr);
 #define TCL_DONT_WAIT (1 << 1)
 #define TCL_WINDOW_EVENTS (1 << 2)
 #define TCL_FILE_EVENTS (1 << 3)

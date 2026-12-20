@@ -13,8 +13,6 @@ typedef void *Tcl_AsyncHandler;
 typedef void *Tcl_AsyncProc;
 typedef void *Tcl_Channel;
 typedef void *Tcl_ChannelProc;
-typedef void *Tcl_ChannelType;
-typedef void *Tcl_ChannelTypeVersion;
 typedef void *Tcl_CloseProc;
 typedef void *Tcl_CmdObjTraceDeleteProc;
 typedef void *Tcl_CmdObjTraceProc;
@@ -23,6 +21,9 @@ typedef void *Tcl_CmdTraceProc;
 typedef void *Tcl_CommandTraceProc;
 typedef void *Tcl_Condition;
 typedef void *Tcl_Config;
+#ifndef RTCL_CAPI_CHANNEL_TYPES
+typedef void *Tcl_ChannelType;
+typedef void *Tcl_ChannelTypeVersion;
 typedef void *Tcl_DriverBlockModeProc;
 typedef void *Tcl_DriverClose2Proc;
 typedef void *Tcl_DriverFlushProc;
@@ -36,6 +37,7 @@ typedef void *Tcl_DriverThreadActionProc;
 typedef void *Tcl_DriverTruncateProc;
 typedef void *Tcl_DriverWatchProc;
 typedef void *Tcl_DriverWideSeekProc;
+#endif
 typedef void *Tcl_Encoding;
 typedef void *Tcl_EncodingState;
 typedef void *Tcl_EncodingType;

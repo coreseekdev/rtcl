@@ -317,6 +317,12 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
   语义经 `namespace` 命令面承载，句柄按 (interp, canonical name) 去重、
   删除触发 `Tcl_NamespaceDeleteProc`；解释器销毁统一 teardown。
   单测覆盖创建/相对查找/身份/export/删除/teardown 回调。
+- **自定义通道后端**：`Tcl_ChannelType` 完整结构 + 驱动 typedef 进
+  `tcl.h`；`Tcl_CreateChannel` 把 C 驱动桥到 rtcl `Channel` trait
+  （input/output/wide_seek/close2/flush/eof/mask），并导出
+  `Tcl_GetChannelType/GetChannelInstanceData/GetChannelHandle/ChannelName`
+  （槽 88/153/154/158/398）。C smoke 与单测用内存驱动验证读写/seek/
+  closeProc。
 - **Tcl_DoOneEvent**：单步事件泵（`commands::event::do_one_event`，
   `process_events(stop_on_hit=true)`），槽 115；单测与 C smoke 用
   `after 0` 定时器验证。`CreateEventSource`/`QueueEvent`/`SetMaxBlockTime`
@@ -335,9 +341,8 @@ Tcl_Interp 不透明、Tcl_Obj / Tcl_ObjType 公开布局与 Tcl 9.1 头文件�
 - 引擎脚本对变量的改写通过字符串刷新 C 缓存；跨引擎脚本保持 Tcl_Obj 身份/
   自定义 internalRep 仍需 Value 层原生对象引用（C API 调用链内已保持）。
   这是 **Value 层**改动，不在 C API 层伪造。
-- `Tcl_CreateChannel`/`Tcl_GetChannelType`/instance-data/close-handler：
-  自定义通道后端需要完整 `Tcl_ChannelType` 函数表 ABI；当前槽保持 null
-  （不伪造）。核心文件/标准通道已通过命令面提供。
+- 通道 close-handler / `Tcl_StackChannel` / reflected 通道：未实现；
+  槽保持 null。
 - `Tcl_Frame` / `Tcl_Event` / notifier：rtcl 无事件循环/帧对象模型，
   保持 null；`info frame` 走 Tcl 命令面。
 - Windows `LoadLibrary` 后端（当前 loader 为 unix dlopen）。

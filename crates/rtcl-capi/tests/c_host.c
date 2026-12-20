@@ -19,6 +19,45 @@ static void expect_str(Tcl_Interp *interp, const char *script, const char *want)
     }
 }
 
+/* 自定义通道驱动（Tcl_CreateChannel 桥验证）。 */
+typedef struct { char buf[256]; int len; int pos; int closed; } MemChan;
+static int mem_read(void *inst, char *buf, int toRead, int *ec) {
+    MemChan *m = (MemChan *)inst;
+    int n = m->len - m->pos;
+    if (n <= 0) { *ec = 0; return 0; }
+    if (n > toRead) n = toRead;
+    memcpy(buf, m->buf + m->pos, n);
+    m->pos += n;
+    return n;
+}
+static int mem_write(void *inst, const char *buf, int toWrite, int *ec) {
+    MemChan *m = (MemChan *)inst;
+    (void)ec;
+    if (m->len + toWrite > (int)sizeof(m->buf)) toWrite = (int)sizeof(m->buf) - m->len;
+    if (toWrite < 0) toWrite = 0;
+    memcpy(m->buf + m->len, buf, toWrite);
+    m->len += toWrite;
+    return toWrite;
+}
+static int mem_close(void *inst, Tcl_Interp *interp, int flags) {
+    (void)interp; (void)flags;
+    ((MemChan *)inst)->closed = 1;
+    return 0;
+}
+static int mem_flush(void *inst) { (void)inst; return 0; }
+static long long mem_seek(void *inst, long long off, int mode, int *ec) {
+    MemChan *m = (MemChan *)inst;
+    long long p = mode == 0 ? off : (mode == 1 ? m->pos + off : m->len + off);
+    if (p < 0) { *ec = 22; return -1; }
+    m->pos = (int)p;
+    return p;
+}
+static const Tcl_ChannelType mem_type = {
+    "memchan", (Tcl_ChannelTypeVersion)5, NULL,
+    mem_read, mem_write, NULL, NULL, NULL, NULL, NULL, mem_close,
+    NULL, mem_flush, NULL, mem_seek, NULL, NULL
+};
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s libsample_ext.so\n", argv[0]);
@@ -529,6 +568,38 @@ int main(int argc, char **argv) {
             fprintf(stderr, "FAIL Tcl_DoOneEvent fired=0\n");
             failures++;
         }
+    }
+
+
+    /* 自定义通道：Tcl_CreateChannel + 驱动回调。 */
+    {
+        MemChan *m = (MemChan *)calloc(1, sizeof(MemChan));
+        Tcl_Channel mc = Tcl_CreateChannel(&mem_type, "mychan", m,
+                TCL_READABLE | TCL_WRITABLE);
+        if (!mc || Tcl_GetChannelType(mc) != &mem_type ||
+            Tcl_GetChannelInstanceData(mc) != m ||
+            strcmp(Tcl_ChannelName(Tcl_GetChannelType(mc)), "memchan") != 0) {
+            fprintf(stderr, "FAIL Tcl_CreateChannel metadata\n");
+            failures++;
+        } else {
+            if (Tcl_Write(mc, "abc", 3) != 3 || Tcl_Flush(mc) != TCL_OK ||
+                Tcl_Seek(mc, 0, 0) != 0) {
+                fprintf(stderr, "FAIL custom channel write/seek\n");
+                failures++;
+            } else {
+                char b[8] = {0};
+                if (Tcl_Read(mc, b, 3) != 3 || memcmp(b, "abc", 3) != 0) {
+                    fprintf(stderr, "FAIL custom channel read [%.*s]\n", 4, b);
+                    failures++;
+                }
+            }
+            Tcl_Close(interp, mc);
+            if (!m->closed) {
+                fprintf(stderr, "FAIL custom channel closeProc\n");
+                failures++;
+            }
+        }
+        free(m);
     }
 
     Tcl_DeleteInterp(interp);

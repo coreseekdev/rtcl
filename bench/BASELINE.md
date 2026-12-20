@@ -3695,3 +3695,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续22：新增 StrRepeat op（id 174）+ 编译期折叠
 # `string repeat <word> <count>`。300k：292→89ms
 # （tclsh9.1 约 252，约 3.3× 快）；空串/负/0/bignum 溢出/Unicode/shadow 一致。
+# 2026-12-20 续23：新增 StrReplace op（id 175）+ 编译期折叠
+# `string replace <word> <first> <last> <new>`。300k：349→108ms
+# （tclsh9.1 约 266，约 3.2× 快）；越界/空区间/Unicode/坏索引/shadow 一致。

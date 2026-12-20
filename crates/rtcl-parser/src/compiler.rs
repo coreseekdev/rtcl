@@ -1953,6 +1953,12 @@ impl<'a> Compiler<'a> {
                 {
                     return self.compile_string_repeat(cmd)
                 }
+                "string"
+                    if cmd.words.len() == 6
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "replace") =>
+                {
+                    return self.compile_string_replace(cmd)
+                }
                 // `global`/`variable`/`upvar` register their link names as
                 // compiled locals (tclsh compiles these commands to
                 // NSUPVAR/VARIABLE/UPVAR slot ops via
@@ -2409,6 +2415,16 @@ impl<'a> Compiler<'a> {
         } else {
             self.compile_dyncall(cmd);
         }
+    }
+
+    /// `string replace <word> <first> <last> <new>` — operands inline +
+    /// `StrReplace`.
+    fn compile_string_replace(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        for idx in 2..=5 {
+            self.compile_word_spanned(&cmd.words[idx], line, cmd, idx);
+        }
+        self.bytecode.emit(OpCode::StrReplace, line);
     }
 
     /// `string repeat <word> <count>` — operands inline + `StrRepeat`.

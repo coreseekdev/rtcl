@@ -2,6 +2,36 @@ hot_lane!(op;
             // ── Stack ───────────────────────────────────────────────
             OpCode::PushConst(idx) => { op_push_const(st, code, *idx); Ok(()) },
             OpCode::PushConstWide(idx) => { op_push_const_wide(st, code, *idx); Ok(()) },
+            OpCode::StrReplace => {
+                let newv = st.pop_val();
+                let lastv = st.pop_val();
+                let firstv = st.pop_val();
+                let mut sv = st.pop_val();
+                sv.set_string_from_any();
+                let str_val = sv.as_str();
+                let total = sv.char_len();
+                let len = total as i64;
+                let first_raw =
+                    super::commands::list::require_index(interp, firstv.as_str(), total)?;
+                let last_raw =
+                    super::commands::list::require_index(interp, lastv.as_str(), total)?;
+                let end = len - 1;
+                if last_raw < 0 || first_raw > end || last_raw < first_raw {
+                    st.stack.push(super::commands::string_cmds::string_op_result(&sv, str_val));
+                } else {
+                    let first = first_raw.max(0).min(len) as usize;
+                    let tail = (last_raw.min(end) + 1).max(0).min(len) as usize;
+                    let new_str = newv.as_str();
+                    let bs = super::commands::string_cmds::char_byte_offset(str_val, first, total);
+                    let be = super::commands::string_cmds::char_byte_offset(str_val, tail, total);
+                    let mut result = String::with_capacity(str_val.len() + new_str.len());
+                    result.push_str(&str_val[..bs]);
+                    result.push_str(new_str);
+                    result.push_str(&str_val[be..]);
+                    st.stack.push(super::commands::string_cmds::string_op_result(&sv, &result));
+                }
+                Ok(())
+            },
             OpCode::StrRepeat => {
                 let countv = st.pop_val();
                 let sv = st.pop_val();

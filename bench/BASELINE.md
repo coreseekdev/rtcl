@@ -3742,3 +3742,7 @@ var_incr                114         34      0.30
 # 2026-12-20 续37：string totitle ASCII 快径 + StrTitle op（192）
 # 命令面共享 title_string ASCII 快径；3 词折叠 StrTitle。300k：312→68ms
 # （tclsh9.1 ~218，约 3.2× 快）；Unicode/范围形仍走通用路径，逐例对齐。
+# 2026-12-20 续38：新增 StrIs op（193）+ 编译期折叠 `string is <class> <str>`
+# 4 词（无选项）折叠；类别表单一来源（vm data 文件，vm 单测断言与编译期
+# 常量同序）。300k：integer 322→80ms、alpha 305→99ms（tclsh9.1 ~200/~196，
+# 约 2.5×/2× 快）；21 类 × 15 值非 strict 结果逐例对齐，list rep 标记一致。

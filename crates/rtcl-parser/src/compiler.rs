@@ -46,6 +46,15 @@ pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace", "dict",
 ];
 
+/// `string is` classes accepted by the 4-word fold (`string is <class> <str>`).
+/// Order MUST match `crates/rtcl-vm/src/interp/commands/data/string_is_classes.txt`
+/// (a vm unit test asserts the sync); the op payload is this ordinal.
+pub const STR_IS_FOLD_CLASSES: &[&str] = &[
+    "alnum", "alpha", "ascii", "control", "boolean", "dict", "digit", "double", "entier",
+    "false", "graph", "integer", "list", "lower", "print", "punct", "space", "true", "upper",
+    "wideinteger", "wordchar", "xdigit",
+];
+
 /// Literal-head mathop associative operators whose compiled form reverses
 /// the argument block before folding (tclsh `CompileAssociativeBinaryOpCmd`).
 /// The compiler only folds a head present in the per-unit resolved set
@@ -2033,6 +2042,24 @@ impl<'a> Compiler<'a> {
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "toupper") =>
                 {
                     return self.compile_string_case(cmd, OpCode::StrUpper)
+                }
+                "string"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "is")
+                        && matches!(&cmd.words[2], Word::Literal(c)
+                            if STR_IS_FOLD_CLASSES.iter().position(|n| n == c).is_some()) =>
+                {
+                    let Word::Literal(c) = &cmd.words[2] else {
+                        unreachable!()
+                    };
+                    let idx = STR_IS_FOLD_CLASSES
+                        .iter()
+                        .position(|n| n == c)
+                        .expect("guarded above") as u32;
+                    let line = self.abs_line(cmd);
+                    self.compile_word_spanned(&cmd.words[3], line, cmd, 3);
+                    self.bytecode.emit(OpCode::StrIs(idx), line);
+                    return;
                 }
                 "string"
                     if cmd.words.len() == 3

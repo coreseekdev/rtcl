@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 193], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 194], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 193], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 193]) -> [OpSpec; 193] {
-    let mut out = [rows[0].1; 193];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 194]) -> [OpSpec; 194] {
+    let mut out = [rows[0].1; 194];
     let mut i = 0;
-    while i < 193 {
+    while i < 194 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 193] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 194] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 193] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 194] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -313,6 +313,7 @@ ops_table! {
         JUMP_RAW = 152 : JumpRaw ( a0: u32 ) : op0!("JUMP_RAW", &[a(Opnd::Target32)], OpClass::Pure);
         JUMP_TRUE_RAW = 153 : JumpTrueRaw ( a0: u32 ) : op0!("JUMP_TRUE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
         JUMP_FALSE_RAW = 154 : JumpFalseRaw ( a0: u32 ) : op0!("JUMP_FALSE_RAW", &[a(Opnd::Target32)], OpClass::Pure);
+        STR_IS = 193 : StrIs ( a0: u32 ) : op0!("STR_IS", &[a(Opnd::Count32)], OpClass::Pure);
         STR_REL = 159 : StrRel ( a0: u8 ) : op0!("STR_REL", &[p(Opnd::Cc8, "cc=")], OpClass::Pure);
         EXPR_MATCH = 160 : ExprMatch ( a0: u8 ) : op0!("EXPR_MATCH", &[p(Opnd::Cc8, "kind=")], OpClass::FlushInvalidate);
         SUBST_BRACKET = 164 : SubstBracket ( a0: u32 ) : op0!("SUBST_BRACKET", &[p(Opnd::Target32, "-> ")], OpClass::FlushInvalidate);
@@ -592,7 +593,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::StrRange => e(3, 1),
         O::StrRepeat => e(2, 1),
         O::StrReplace => e(4, 1),
-        O::StrUpper | O::StrLower | O::StrTitle => e(1, 1),
+        O::StrUpper | O::StrLower | O::StrTitle | O::StrIs(_) => e(1, 1),
         O::ListRange => e(3, 1),
         O::StrFirst => e(2, 1),
         O::StrLast => e(2, 1),

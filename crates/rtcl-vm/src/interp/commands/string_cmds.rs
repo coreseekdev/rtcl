@@ -127,6 +127,28 @@ fn resolve_is_class(interp: &mut Interp, raw: &str) -> Result<&'static str> {
     }
 }
 
+/// `string is <class> <str>` 4 词折叠 op 的执行面（与命令面共用类别表与
+/// 解析/类型标记语义；非 strict、无选项）。
+pub(crate) fn string_is_fold(
+    interp: &mut Interp,
+    class_idx: u32,
+    val: Value,
+) -> Result<Value> {
+    let Some(&class) = STRING_IS_CLASSES.get(class_idx as usize) else {
+        return Err(Error::Msg(format!(
+            "string is: bad class index {class_idx}"
+        )));
+    };
+    if STRING_IS_CHAR_CLASSES.contains(&class) {
+        val.mark_string_type();
+    }
+    let (result, _) = string_is_eval(class, val.as_str(), false);
+    if result && class == "list" {
+        val.as_list();
+    }
+    Ok(Value::from_bool(result))
+}
+
 /// Evaluate `string is class` over a non-empty/empty string. Returns the
 /// boolean result plus (on false) the `-failindex` value.
 fn string_is_eval(class: &str, s: &str, strict: bool) -> (bool, Option<usize>) {
@@ -1492,6 +1514,16 @@ fn tcl_boolean_value(s: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    /// `string is` 折叠 op 的类别序必须与 VM 类别表（同一个 data 文件）
+    /// 一致——op 载荷就是该序号的偏移。
+    #[test]
+    fn str_is_fold_classes_match_vm_table() {
+        assert_eq!(
+            rtcl_parser::compiler::STR_IS_FOLD_CLASSES,
+            super::STRING_IS_CLASSES.as_slice()
+        );
+    }
+
     use crate::interp::commands::list::test_helpers::{
         check_ev_lines, check_lines, check_starts_lines, eq_fresh, eq_test, eq_tests,
     };

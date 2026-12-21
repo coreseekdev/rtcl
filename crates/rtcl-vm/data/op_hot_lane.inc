@@ -237,6 +237,12 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::StrIs(class) => {
+                let v = st.pop_val();
+                let r = super::commands::string_cmds::string_is_fold(interp, *class, v)?;
+                st.stack.push(r);
+                Ok(())
+            },
             OpCode::StrTitle => {
                 let sv = st.pop_val();
                 let out = super::commands::string_cmds::title_string(sv.as_str());

@@ -3879,3 +3879,13 @@ var_incr                114         34      0.30
 #   boot 解码单元 ~97KB）；空脚本峰值 RSS ~9.6–10.1MB；
 #   judge 97/0、sweep 0、vm 967、wasm check 绿；workspace 78 目标全绿
 #   （tk-demo bind_defaults_nsh 系统负载瞬态 flake 单跑 29/29 绿）。
+# 2026-12-20 续58：ZipFs 状态结构扁平化（Arc<Mutex<Arc<State>>> → Arc<Mutex<State>>）
+# - ZipEntries base(Arc<BTreeMap>)+delta 承担快照共享后，内层 Arc<State>
+#   冗余；ZipFs.inner 改单层 Arc<Mutex<ZipFsState>>。
+# - snapshot() 在锁内 clone ZipFsState（共享 entries.base、复制小
+#   delta/mounts/pending；不触发 pending catalog 物化）；写路径直接
+#   改本句柄状态，不再 Arc::make_mut 换层。
+# - ZipChannel.state 同改 Arc<Mutex<ZipFsState>>；新增单测验证快照
+#   共享目录与父/子 overwrite/unmount 隔离。
+# - vm 968 / judge 97-0 / sweep 0 / workspace 78 / wasm check 绿；空脚本
+#   峰值 RSS ~9.66–10.09MB（波动内）。

@@ -477,16 +477,16 @@ pub struct ZipFsState {
 
 #[derive(Clone)]
 pub struct ZipFs {
-    /// Lazy snapshot 共享层：`snapshot()` 只共享内层 `Arc<ZipFsState>`；
-    /// 首次写操作（mount/unmount/overwrite/open_channel 计数等）用
-    /// `Arc::make_mut` 延迟拷贝，读路径与只读子解释器零拷贝。
-    inner: Arc<Mutex<Arc<ZipFsState>>>,
+    /// 解释器/通道共享的 zipfs 状态（单层 Arc+Mutex）。快照隔离由
+    /// `ZipFsState` 自身的 `ZipEntries` base(Arc)+delta 承担：clone 只
+    /// 复制小 mounts/delta 并共享只读目录 base，无需内层 Arc 换层。
+    inner: Arc<Mutex<ZipFsState>>,
 }
 
 impl Default for ZipFs {
     fn default() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Arc::new(ZipFsState::default()))),
+            inner: Arc::new(Mutex::new(ZipFsState::default())),
         }
     }
 }
@@ -506,21 +506,20 @@ pub struct ZipStat {
 }
 
 impl ZipFs {
-    fn lock(&self) -> MutexGuard<'_, Arc<ZipFsState>> {
+    fn lock(&self) -> MutexGuard<'_, ZipFsState> {
         let mut g = lock(&self.inner);
         if !g.pending.is_empty() {
-            let s = Arc::make_mut(&mut *g);
-            s.ensure_catalog();
+            g.ensure_catalog();
         }
         g
     }
 
     pub fn snapshot(&self) -> ZipFs {
-        // 共享当前内层状态即可（不触发 pending catalog 物化；任一方
-        // 首次访问 pending 时 Arc::make_mut 延迟分叉，互不影响）。
+        // 不触发 pending catalog 物化；clone 后的 ZipEntries 仍共享
+        // 只读 base，只复制小 delta/mounts，父/子后续写各自落自己的状态。
         let g = lock(&self.inner);
         ZipFs {
-            inner: Arc::new(Mutex::new(Arc::clone(&*g))),
+            inner: Arc::new(Mutex::new(g.clone())),
         }
     }
 
@@ -591,7 +590,7 @@ impl ZipFs {
     pub fn unmount(&self, mountpoint: &str) -> Result<(), String> {
         let norm = try_normalize_mountpoint(mountpoint)?;
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         let Some(pos) = s.mounts.iter().position(|m| m.mount_point == norm) else {
             return Ok(());
         };
@@ -630,7 +629,7 @@ impl ZipFs {
         let _ = (password, need_zip);
         let mp = try_normalize_mountpoint(mountpoint)?;
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         if let Some(existing) = s.mounts.iter().find(|m| m.mount_point == mp) {
             return Err(format!("{} is already mounted on {}", existing.target, mp));
         }
@@ -659,7 +658,7 @@ impl ZipFs {
         let mp = try_normalize_mountpoint(mountpoint)?;
         let parsed = parse_archive(&data, need_zip, password)?;
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         if let Some(existing) = s.mounts.iter().find(|m| m.mount_point == mp) {
             return Err(format!("{} is already mounted on {}", existing.target, mp));
         }
@@ -694,7 +693,7 @@ impl ZipFs {
     pub fn mount_tree(&mut self, root: &str, files: std::rc::Rc<BTreeMap<String, &'static [u8]>>) {
         let norm = normalize_mountpoint(root);
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         if s.mounts.iter().any(|m| m.mount_point == norm) {
             return;
         }
@@ -827,7 +826,7 @@ impl ZipFs {
     pub fn overwrite_entry(&self, path: &str, bytes: Vec<u8>) -> Result<(), String> {
         let norm = normalize_zipfs_path(path);
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         let Some(e) = s.entries.get_mut(&norm) else {
             return Err("operation not supported".to_string());
         };
@@ -876,7 +875,7 @@ impl ZipFs {
             return Err("writes not permitted: permission denied".to_string());
         }
         let mut g = self.lock();
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         let Some(e) = s.entries.get(&norm).cloned() else {
             return Err(if writable {
                 format!("file \"{}\" not created: operation not supported", norm)
@@ -1569,7 +1568,7 @@ fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
 }
 
 pub struct ZipChannel {
-    state: Arc<Mutex<Arc<ZipFsState>>>,
+    state: Arc<Mutex<ZipFsState>>,
     entry_name: String,
     mount_id: u64,
     data: Vec<u8>,
@@ -1600,7 +1599,7 @@ impl ZipChannel {
         }
         self.done = true;
         let mut g = lock(&self.state);
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         if let Some(e) = s.entries.get_mut(&self.entry_name) {
             let mut data = std::mem::take(&mut self.data);
             data.truncate(self.num_bytes);
@@ -1609,7 +1608,7 @@ impl ZipChannel {
     }
     fn release(&mut self) {
         let mut g = lock(&self.state);
-        let s = Arc::make_mut(&mut *g);
+        let s = &mut *g;
         if let Some(m) = s
             .mounts
             .iter_mut()
@@ -2005,5 +2004,30 @@ pub fn image_prefix_of(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
             }
         }
         Err(_) => (data.to_vec(), Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_shares_catalog_and_isolates_writes() {
+        let mut parent = ZipFs::default();
+        let mut files = BTreeMap::new();
+        files.insert("a.txt".to_string(), &b"hello"[..] as &'static [u8]);
+        parent.mount_tree("//zipfs:/app", std::rc::Rc::new(files));
+        assert_eq!(parent.read_file("//zipfs:/app/a.txt").unwrap(), b"hello");
+
+        let child = parent.snapshot();
+        parent
+            .overwrite_entry("//zipfs:/app/a.txt", b"parent".to_vec())
+            .unwrap();
+        assert_eq!(parent.read_file("//zipfs:/app/a.txt").unwrap(), b"parent");
+        assert_eq!(child.read_file("//zipfs:/app/a.txt").unwrap(), b"hello");
+
+        child.unmount("//zipfs:/app").unwrap();
+        assert!(parent.exists("//zipfs:/app/a.txt"));
+        assert!(!child.exists("//zipfs:/app/a.txt"));
     }
 }

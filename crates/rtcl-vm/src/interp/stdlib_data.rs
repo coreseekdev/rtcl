@@ -67,11 +67,11 @@ fn_rows! {
     /// `RTCL_TCL_LIBRARY` 覆盖（`deterministic_key=false`）时按给定表现场打包。
     #[cfg(feature = "tcl-stdlib")]
     pub fn tcl_library_container(table: &std::collections::BTreeMap<String, &'static [u8]>,
-    deterministic_key: bool,) -> Option<(String, Vec<u8>)> {
+    deterministic_key: bool,) -> Option<(String, std::borrow::Cow<'static, [u8]>)> {
         if deterministic_key && embedded_container_valid(EMBEDDED_CONTAINER) {
             return Some((
                 "<embedded:tcl_library>".to_string(),
-                EMBEDDED_CONTAINER.to_vec(),
+                std::borrow::Cow::Borrowed(EMBEDDED_CONTAINER),
             ));
         }
         thread_local! {
@@ -111,6 +111,7 @@ fn_rows! {
                 *slot = Some((path_s, data));
             }
             slot.clone()
+                .map(|(p, d)| (p, std::borrow::Cow::Owned(d)))
         })
     }
 }

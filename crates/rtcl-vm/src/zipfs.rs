@@ -344,12 +344,30 @@ impl ZipEntryData {
     }
 }
 
+/// 挂载归档字节：内嵌 stdlib 容器走 `'static` 借用（零拷贝、不触堆），
+/// 磁盘读入/运行期构造走共享 `Vec`。
+#[derive(Clone)]
+enum ArchiveData {
+    Static(&'static [u8]),
+    Owned(Arc<Vec<u8>>),
+}
+
+impl std::ops::Deref for ArchiveData {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            ArchiveData::Static(s) => s,
+            ArchiveData::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Mount {
     id: u64,
     mount_point: String,
     target: String,
-    data: Arc<Vec<u8>>,
+    data: ArchiveData,
     /// [len, rotated-reversed password bytes...]
     pass_buf: Vec<u8>,
     base_offset: usize,
@@ -488,6 +506,29 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
+        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip)
+    }
+
+    /// 挂载构建期内嵌的 `'static` 归档（借用，不复制）。
+    pub fn mount_archive_static(
+        &self,
+        data: &'static [u8],
+        mountpoint: &str,
+        target: &str,
+        password: Option<&str>,
+        need_zip: bool,
+    ) -> Result<String, String> {
+        self.mount_archive_data(ArchiveData::Static(data), mountpoint, target, password, need_zip)
+    }
+
+    fn mount_archive_data(
+        &self,
+        data: ArchiveData,
+        mountpoint: &str,
+        target: &str,
+        password: Option<&str>,
+        need_zip: bool,
+    ) -> Result<String, String> {
         let mp = try_normalize_mountpoint(mountpoint)?;
         let parsed = parse_archive(&data, need_zip, password)?;
         let mut s = self.lock();
@@ -500,7 +541,7 @@ impl ZipFs {
             id,
             mount_point: mp.clone(),
             target: target.to_string(),
-            data: Arc::new(data),
+            data,
             pass_buf: parsed.pass_buf.clone(),
             base_offset: parsed.base_offset,
             num_open: 0,
@@ -535,7 +576,7 @@ impl ZipFs {
             id,
             mount_point: norm.clone(),
             target,
-            data: Arc::new(Vec::new()),
+            data: ArchiveData::Owned(Arc::new(Vec::new())),
             pass_buf: Vec::new(),
             base_offset: 0,
             num_open: 0,

@@ -3772,3 +3772,11 @@ var_incr                114         34      0.30
 # 主引擎（错误文本/参数索引单源）。交错 A/B（1.5M 次）：%s-%d 约
 # 1517→1330ms（~12%）、纯字面约 1250→1190ms（~4%）；tclsh9.1 ~970/~945。
 # 注：曾试 Format 折叠 op 无收益（约 315 vs 313ms）已回退，未留改动。
+# 2026-12-20 续45：stdlib 容器零拷贝挂载 + blob/容器去重（内存/尺寸）
+# - tcl_library_container 内嵌归档返回 Cow::Borrowed，新 mount_archive_
+#   static 以 'static 切片挂载（ArchiveData::Static，不再整 3.68MB to_vec
+#   进堆）；磁盘/运行期归档走 ArchiveData::Owned(Arc<Vec<u8>>)。
+# - build.rs 单一副本：vendored 树 BLOB 改为指向容器数据区（本地头表
+#   解析出 (off,len) 生成索引），删除独立 3.56MB tcl_stdlib_blob。
+# - 空脚本启动 maxRSS ~17.4MB→~14.2MB（−3.2MB，anon 拷贝消失）；二进制
+#   15.4MB→11.86MB（−3.56MB rodata）；judge/sweep/workspace 全绿。

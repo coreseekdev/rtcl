@@ -1842,10 +1842,15 @@ impl Interp {
         if let Some((container_path, bytes)) =
             crate::interp::stdlib_data::tcl_library_container(&table, deterministic_key)
         {
-            if let Err(e) =
-                self.zipfs
-                    .mount_archive(bytes, "//zipfs:/app", &container_path, None, true)
-            {
+            let mounted = match bytes {
+                std::borrow::Cow::Borrowed(static_bytes) => self
+                    .zipfs
+                    .mount_archive_static(static_bytes, "//zipfs:/app", &container_path, None, true),
+                std::borrow::Cow::Owned(vec_bytes) => self
+                    .zipfs
+                    .mount_archive(vec_bytes, "//zipfs:/app", &container_path, None, true),
+            };
+            if let Err(e) = mounted {
                 return Err(format!("zipfs stdlib mount failed: {}", e));
             }
         }

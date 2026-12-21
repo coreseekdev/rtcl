@@ -40,7 +40,7 @@ plain_fns! {
 // 同形 zipfs 面 `//zipfs:/app/tcl_library`。
 plain_fns! {
     #[cfg(feature = "tcl-stdlib")]
-    pub fn tcl_library_report() -> Option<String> { (!vendored_tcl_tree_static().is_empty()).then(|| "//zipfs:/app/tcl_library".to_string()) }
+    pub fn tcl_library_report() -> Option<String> { vendored_available().then(|| "//zipfs:/app/tcl_library".to_string()) }
 }
 
 /// 构建期（build.rs）生成的 AOT 标准库容器：64B 头 + stored ZIP 全量
@@ -138,6 +138,39 @@ plain_fns! {
 #[cfg(feature = "tcl-stdlib")]
 mod vendored_stdlib {
     include!(concat!(env!("OUT_DIR"), "/tcl_stdlib_index.rs"));
+}
+
+/// 内嵌标准库是否可用（index 非空——不再为判空构建整棵 845 键表）。
+#[cfg(feature = "tcl-stdlib")]
+pub fn vendored_available() -> bool {
+    !vendored_stdlib::INDEX.is_empty()
+}
+
+/// 按名直查内嵌标准库字节（线性扫 INDEX；仅启动装载 init/history/
+/// zipfs_procs 等少数几次，免去整棵进程级 BTreeMap 物化）。
+#[cfg(feature = "tcl-stdlib")]
+pub fn vendored_lookup(name: &str) -> Option<&'static [u8]> {
+    use vendored_stdlib::{BLOB, INDEX};
+    INDEX
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, off, len)| &BLOB[*off as usize..(*off + *len) as usize])
+}
+
+#[cfg(not(feature = "tcl-stdlib"))]
+pub fn vendored_lookup(_name: &str) -> Option<&'static [u8]> {
+    None
+}
+
+/// 内嵌容器（校验头/尾魔数后借用静态切片）。
+#[cfg(feature = "tcl-stdlib")]
+pub fn embedded_tcl_library_container() -> Option<(String, std::borrow::Cow<'static, [u8]>)> {
+    embedded_container_valid(EMBEDDED_CONTAINER).then(|| {
+        (
+            "<embedded:tcl_library>".to_string(),
+            std::borrow::Cow::Borrowed(EMBEDDED_CONTAINER),
+        )
+    })
 }
 
 // vendored 树的零拷贝面（ARCH-TODO F1）：`<相对路径> → 'static 字节

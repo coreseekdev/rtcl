@@ -506,7 +506,7 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
-        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip)
+        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip, false)
     }
 
     /// 挂载构建期内嵌的 `'static` 归档（借用，不复制）。
@@ -518,7 +518,8 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
-        self.mount_archive_data(ArchiveData::Static(data), mountpoint, target, password, need_zip)
+        // 静态只用于构建期内嵌可信容器（见 parse_archive_trusted）。
+        self.mount_archive_data(ArchiveData::Static(data), mountpoint, target, password, need_zip, true)
     }
 
     fn mount_archive_data(
@@ -528,9 +529,14 @@ impl ZipFs {
         target: &str,
         password: Option<&str>,
         need_zip: bool,
+        trusted: bool,
     ) -> Result<String, String> {
         let mp = try_normalize_mountpoint(mountpoint)?;
-        let parsed = parse_archive(&data, need_zip, password)?;
+        let parsed = if trusted {
+            parse_archive_trusted(&data)?
+        } else {
+            parse_archive(&data, need_zip, password)?
+        };
         let mut s = self.lock();
         if let Some(existing) = s.mounts.iter().find(|m| m.mount_point == mp) {
             return Err(format!("{} is already mounted on {}", existing.target, mp));
@@ -1201,6 +1207,82 @@ fn parse_archive(
     Ok(ParsedArchive {
         base_offset,
         pass_buf,
+        entries,
+    })
+}
+
+/// 可信静态归档（构建期内嵌容器）目录解析：只读 EOCD 与中央目录，
+/// 不逐条目读本地头（本地头散布在整个数据区，会让 3.5MB 容器全部
+/// 缺页常驻）。容器由 build.rs 生成：stored、无 extra、无加密、mtime=0，
+/// 本地头固定 `30 + 原始名字节数`，条目字段与中央目录逐字段相同。
+fn parse_archive_trusted(data: &[u8]) -> Result<ParsedArchive, String> {
+    let eocd = find_eocd(data).ok_or_else(|| "archive directory end signature not found".to_string())?;
+    let num_files = u16le(data, eocd + 8) as usize;
+    if num_files == 0 {
+        return Err("empty archive".to_string());
+    }
+    let cdir_size = u32le(data, eocd + 12) as usize;
+    let cdir_offset = u32le(data, eocd + 16) as usize;
+    if !(cdir_offset <= eocd && cdir_size <= eocd - cdir_offset) {
+        return Err("archive directory truncated".to_string());
+    }
+    let base_offset = (eocd - cdir_size).saturating_sub(cdir_offset);
+    let cdir_start = eocd - cdir_size;
+    let mut entries = Vec::with_capacity(num_files);
+    let mut q = cdir_start;
+    for _ in 0..num_files {
+        if q + 46 > data.len() || u32le(data, q) != 0x0201_4b50 {
+            return Err("truncated directory".to_string());
+        }
+        let method_c = u16le(data, q + 10);
+        let mtime_c = u16le(data, q + 12);
+        let mdate_c = u16le(data, q + 14);
+        let crc_c = u32le(data, q + 16);
+        let comp_c = u32le(data, q + 20);
+        let uncomp_c = u32le(data, q + 24);
+        let pathlen = u16le(data, q + 28) as usize;
+        let extra = u16le(data, q + 30) as usize;
+        let comlen = u16le(data, q + 32) as usize;
+        let localhdr_off = u32le(data, q + 42) as usize;
+        let entry_len = 46 + pathlen + extra + comlen;
+        if q + entry_len > data.len() {
+            return Err("truncated directory".to_string());
+        }
+        let raw_name = &data[q + 46..q + 46 + pathlen];
+        let mut path = decode_name(raw_name);
+        let mut is_dir = false;
+        if path.ends_with('/') {
+            path.pop();
+            is_dir = true;
+        }
+        if path == "." || path == ".." {
+            q += entry_len;
+            continue;
+        }
+        let lq = base_offset.saturating_add(localhdr_off);
+        // 不读本地头：名字长度与中央目录相同、无 extra。
+        let offs = lq.saturating_add(30).saturating_add(raw_name.len());
+        let comp = comp_c as i32 as i64;
+        if offs.saturating_add(comp.max(0) as usize) > data.len() {
+            q += entry_len;
+            continue;
+        }
+        entries.push(ParsedEntry {
+            path,
+            is_dir,
+            offset: offs,
+            size: uncomp_c as i32 as i64,
+            comp_size: comp,
+            method: method_c,
+            crc32: crc_c,
+            mtime: dos_time_date(mdate_c, mtime_c),
+            encrypted: false,
+        });
+        q += entry_len;
+    }
+    Ok(ParsedArchive {
+        base_offset,
+        pass_buf: Vec::new(),
         entries,
     })
 }

@@ -3780,3 +3780,11 @@ var_incr                114         34      0.30
 #   解析出 (off,len) 生成索引），删除独立 3.56MB tcl_stdlib_blob。
 # - 空脚本启动 maxRSS ~17.4MB→~14.2MB（−3.2MB，anon 拷贝消失）；二进制
 #   15.4MB→11.86MB（−3.56MB rodata）；judge/sweep/workspace 全绿。
+# 2026-12-20 续46：内嵌容器中央目录直读 + 启动免物化 845 键树
+# - parse_archive_trusted（仅静态内嵌可信容器）：只读 EOCD/中央目录，
+#   本地头按构建期布局（30+原始名字节，无 extra）推导数据偏移；不再
+#   逐条目触本地头页（容器 3.68MB 缺页常驻 → 仅实际读取的页）。
+# - load_tcl_library 默认路径按名直查 INDEX（vendored_lookup），不再
+#   启动物化 845 键 BTreeMap（仅 RTCL_TCL_LIBRARY 覆盖路径建表）。
+# - tcl_library_report 判空读 INDEX，不再每次 build 整棵树。
+# - 空脚本 maxRSS 13.0→~11.4MB（exe 常驻 8.3→6.7MB）；heap 1.89→1.82MB。

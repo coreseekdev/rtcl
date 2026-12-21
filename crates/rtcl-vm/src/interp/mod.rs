@@ -1779,68 +1779,63 @@ impl Interp {
     #[cfg(feature = "tcl-stdlib")]
     fn load_tcl_library(&mut self) -> Result<(), String> {
         use crate::interp::stdlib_data::{
-            override_tree_shared, tcl_library_override, vendored_tcl_tree_shared,
+            embedded_tcl_library_container, override_tree_shared, tcl_library_container,
+            tcl_library_override, vendored_available, vendored_lookup,
         };
-        // ① 文件表（F1 余项——库数据进程级只物化一次）：覆盖在席走磁盘
-        //    （每目录进程级 walk 一次，stdlib_data::override_tree_shared），
-        //    否则 vendored blob 共享表（vendored_tcl_tree_shared）。表
-        //    内容物 = 'static 切片的 Rc 只读表——每 Interp 挂载 = 引用
-        //    计数一跳，不再每 Interp 重建 844 键 BTreeMap（覆盖面也不再
-        //    每 Interp 重读 844 文件）。卷间隔离不变（unmount = 丢引用）。
-        let mut deterministic_key = true;
-        let table: std::rc::Rc<std::collections::BTreeMap<String, &'static [u8]>> =
+        // ① 库数据源：默认内嵌容器/索引（免整棵 845 键 BTreeMap 物化——
+        //    仅按名直查 INDEX 取 boot 脚本；文件字节直接从容器静态切
+        //    片零拷贝）。`RTCL_TCL_LIBRARY` 覆盖时用磁盘目录的进程级
+        //    共享表（每目录 walk 一次）。
+        let override_tbl: Option<std::rc::Rc<std::collections::BTreeMap<String, &'static [u8]>>> =
             match tcl_library_override() {
                 Some(d) => {
-                    deterministic_key = false;
                     let t = override_tree_shared(&d)?;
-                    if t.is_empty() {
-                        deterministic_key = true;
-                        vendored_tcl_tree_shared()
-                    } else {
-                        t
-                    }
+                    (!t.is_empty()).then_some(t)
                 }
-                None => vendored_tcl_tree_shared(),
+                None => None,
             };
-        if table.is_empty() {
+        let deterministic_key = override_tbl.is_none();
+        if deterministic_key && !vendored_available() {
             return Err(
                 "tcl stdlib unavailable: vendor crates/rtcl-vm/tcl-stdlib (or set RTCL_TCL_LIBRARY)"
                     .to_string(),
             );
         }
+        let lookup = |name: &str| -> Option<&'static [u8]> {
+            match &override_tbl {
+                Some(t) => t.get(name).copied(),
+                None => vendored_lookup(name),
+            }
+        };
         // ②③ boot 载脚本先从表中取借用（值 = 'static 切片——拷出即
         //    脱离表借用）。字节面 UTF-8（vendored Tcl 源），借用直读。
         const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
         let init = std::str::from_utf8(
-            table
-                .get("init.tcl")
-                .ok_or("vendored tcl stdlib missing init.tcl")?,
+            lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
         )
         .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
         let hist = std::str::from_utf8(
-            table
-                .get("history.tcl")
-                .ok_or("vendored tcl stdlib missing history.tcl")?,
+            lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?,
         )
         .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
-        let zipfs_procs = table
-            .get("zipfs_procs.tcl")
+        let zipfs_procs = lookup("zipfs_procs.tcl")
             .and_then(|b| std::str::from_utf8(b).ok())
             .or_else(|| {
                 // The C-level ZipfsSetup always evaluates this embedded
                 // script; an override library directory (RTCL_TCL_LIBRARY)
                 // does not carry it on disk (it is a vendored materialisation
                 // of tclZipfs.c's findproc string).
-                let v = vendored_tcl_tree_shared();
-                v.get("zipfs_procs.tcl")
-                    .copied()
+                vendored_lookup("zipfs_procs.tcl")
                     .and_then(|b| std::str::from_utf8(b).ok())
             });
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
-        if let Some((container_path, bytes)) =
-            crate::interp::stdlib_data::tcl_library_container(&table, deterministic_key)
+        let container = match &override_tbl {
+            Some(t) => tcl_library_container(t, deterministic_key),
+            None => embedded_tcl_library_container(),
+        };
+        if let Some((container_path, bytes)) = container
         {
             let mounted = match bytes {
                 std::borrow::Cow::Borrowed(static_bytes) => self

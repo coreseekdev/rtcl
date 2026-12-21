@@ -3868,3 +3868,14 @@ var_incr                114         34      0.30
 #   启动全局变量，避免克隆两张大数组再丢弃。
 # - 空脚本峰值 RSS ~9.75–10.00MB（噪声内）；judge 97/0、sweep 0、
 #   vm 967、workspace 78、wasm check 全绿。
+# 2026-12-20 续57：RuntimeModuleState 表 Rc 共享 + boot AOT 顶层单元即用即放
+# - clone_for_child 共享 modules/services/query_services/virtual_commands/
+#   bytecode_units/bytecode_modules/ext_registry/command_emitters/
+#   prefix_emitters（Rc 共享，写路径 Rc::make_mut COW）；command_modules
+#   的 commands 向量改 Rc 共享（installed 每子清空）。
+# - stdlib_aot::decode_cached 不再缓存 kind=0 boot 单元；eval_precompiled_unit
+#   执行完移除 const_pool 中顶层 boot ByteCode 钉留并回退计数。
+# - jemalloc 堆剖析：new_interp 稳态 987,748→861,323B（−126,425B，其中
+#   boot 解码单元 ~97KB）；空脚本峰值 RSS ~9.6–10.1MB；
+#   judge 97/0、sweep 0、vm 967、wasm check 绿；workspace 78 目标全绿
+#   （tk-demo bind_defaults_nsh 系统负载瞬态 flake 单跑 29/29 绿）。

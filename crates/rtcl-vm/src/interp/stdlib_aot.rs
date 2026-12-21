@@ -81,7 +81,13 @@ fn decode_cached(
             rtcl_ir::decode_unit_with_source(entry.unit, script?).ok()?
         };
         let rc = Rc::new(code);
-        cache[idx] = Some(Rc::clone(&rc));
+        // boot 单元（init/history/zipfs_procs/rtcl_ext）启动期内各执行一次：
+        // 不驻长命缓存（解码后的 ByteCode/Site/源码堆对象 ~97KB 随执行
+        // 结束释放，不必留到解释器退出）。general 脚本仍缓存以便重复
+        // source 命中同一 AOT 单元。
+        if entry.kind != 0 {
+            cache[idx] = Some(Rc::clone(&rc));
+        }
         Some(rc)
     })
 }

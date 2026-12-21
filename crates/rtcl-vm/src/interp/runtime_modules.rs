@@ -83,7 +83,7 @@ impl From<RuntimeModuleCommands> for RuntimeModuleRegistration {
 
 #[derive(Clone)]
 struct CommandModuleEntry {
-    commands: Vec<(String, Vec<String>)>,
+    commands: Rc<Vec<(String, Vec<String>)>>,
     installed: Vec<String>,
 }
 
@@ -156,17 +156,17 @@ struct PrefixEmitter {
 
 #[derive(Default)]
 pub struct RuntimeModuleState {
-    modules: FxHashedMap<String, RuntimeModuleDef>,
+    modules: Rc<FxHashedMap<String, RuntimeModuleDef>>,
     loaded: FxHashedMap<String, ()>,
-    services: FxHashedMap<String, ServiceEntry>,
+    services: Rc<FxHashedMap<String, ServiceEntry>>,
     /// Read-only query services (`&Interp` handlers for `&self` callers).
-    query_services: FxHashedMap<String, QueryServiceEntry>,
+    query_services: Rc<FxHashedMap<String, QueryServiceEntry>>,
     /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
     /// command-table entry; owner cleaned on module unload).
-    virtual_commands: FxHashedMap<String, (Option<String>, CommandFunc)>,
+    virtual_commands: Rc<FxHashedMap<String, (Option<String>, CommandFunc)>>,
     /// Module-owned bytecode units (unit name → Rc<ByteCode>; owner cleaned
     /// on unload).  Generic module bytecode-package payload table.
-    bytecode_units: FxHashedMap<String, BytecodeUnitEntry>,
+    bytecode_units: Rc<FxHashedMap<String, BytecodeUnitEntry>>,
     /// Module currently executing `install` (assigns hook/service ownership).
     loading: Option<String>,
     /// Module currently executing `uninstall` (host-module teardown).
@@ -177,32 +177,32 @@ pub struct RuntimeModuleState {
     /// Command-table backend definitions/installed wrappers (JS/wasm modules).
     command_modules: FxHashedMap<String, CommandModuleEntry>,
     /// Bytecode-only module payloads (registered, loaded on demand).
-    bytecode_modules: FxHashedMap<String, Rc<RuntimeModuleBytecode>>,
+    bytecode_modules: Rc<FxHashedMap<String, Rc<RuntimeModuleBytecode>>>,
     /// 通用扩展命令表（S0：ext_id -> (owner module, 字节码/服务表项)）。
-    ext_registry: FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>,
+    ext_registry: Rc<FxHashedMap<u16, (Option<String>, ExtRegistryEntry)>>,
     /// 编译期扩展命令 emitter 表（name -> entry：ext_id/owner/可选解析守卫）。
-    command_emitters: FxHashedMap<String, RegisteredEmitter>,
+    command_emitters: Rc<FxHashedMap<String, RegisteredEmitter>>,
     /// 前缀 emitter 规则（命名空间整族命令：前缀 -> ext_id/owner/guard），
     /// 启动期 O(1) 注册，查询按记录数线性判定。
-    prefix_emitters: Vec<PrefixEmitter>,
+    prefix_emitters: Rc<Vec<PrefixEmitter>>,
 }
 
 impl RuntimeModuleState {
     pub(crate) fn clone_for_child(&self) -> Self {
         Self {
-            modules: self.modules.clone(),
+            modules: Rc::clone(&self.modules),
             loaded: FxHashedMap::default(),
-            services: self.services.clone(),
-            query_services: self.query_services.clone(),
-            virtual_commands: self.virtual_commands.clone(),
-            bytecode_units: self.bytecode_units.clone(),
-            ext_registry: self.ext_registry.clone(),
-            command_emitters: self.command_emitters.clone(),
-            prefix_emitters: self.prefix_emitters.clone(),
+            services: Rc::clone(&self.services),
+            query_services: Rc::clone(&self.query_services),
+            virtual_commands: Rc::clone(&self.virtual_commands),
+            bytecode_units: Rc::clone(&self.bytecode_units),
+            ext_registry: Rc::clone(&self.ext_registry),
+            command_emitters: Rc::clone(&self.command_emitters),
+            prefix_emitters: Rc::clone(&self.prefix_emitters),
             loading: None,
             unloading: None,
             module_commands: FxHashedMap::default(),
-            bytecode_modules: self.bytecode_modules.clone(),
+            bytecode_modules: Rc::clone(&self.bytecode_modules),
             command_modules: self
                 .command_modules
                 .iter()
@@ -210,7 +210,7 @@ impl RuntimeModuleState {
                     (
                         k.clone(),
                         CommandModuleEntry {
-                            commands: v.commands.clone(),
+                            commands: Rc::clone(&v.commands),
                             installed: Vec::new(),
                         },
                     )
@@ -230,7 +230,7 @@ impl RuntimeModuleState {
     fn command_def(&self, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         self.command_modules
             .get(name)
-            .map(|e| e.commands.clone())
+            .map(|e| (*e.commands).clone())
     }
 
     fn set_command_installed(&mut self, name: &str, installed: Vec<String>) {
@@ -313,7 +313,7 @@ impl RuntimeModuleState {
             .map(|(k, _)| k.clone())
             .collect();
         for svc in owned_services {
-            self.services.remove(&svc);
+            Rc::make_mut(&mut self.services).remove(&svc);
         }
         let owned_queries: Vec<String> = self
             .query_services
@@ -322,7 +322,7 @@ impl RuntimeModuleState {
             .map(|(k, _)| k.clone())
             .collect();
         for svc in owned_queries {
-            self.query_services.remove(&svc);
+            Rc::make_mut(&mut self.query_services).remove(&svc);
         }
         let owned_virtual: Vec<String> = self
             .virtual_commands
@@ -331,7 +331,7 @@ impl RuntimeModuleState {
             .map(|(k, _)| k.clone())
             .collect();
         for tok in owned_virtual {
-            self.virtual_commands.remove(&tok);
+            Rc::make_mut(&mut self.virtual_commands).remove(&tok);
         }
         let owned_units: Vec<String> = self
             .bytecode_units
@@ -340,7 +340,7 @@ impl RuntimeModuleState {
             .map(|(k, _)| k.clone())
             .collect();
         for u in owned_units {
-            self.bytecode_units.remove(&u);
+            Rc::make_mut(&mut self.bytecode_units).remove(&u);
         }
         let owned_ext: Vec<u16> = self
             .ext_registry
@@ -349,7 +349,7 @@ impl RuntimeModuleState {
             .map(|(id, _)| *id)
             .collect();
         for id in owned_ext {
-            self.ext_registry.remove(&id);
+            Rc::make_mut(&mut self.ext_registry).remove(&id);
         }
         let owned_emitters: Vec<String> = self
             .command_emitters
@@ -358,9 +358,9 @@ impl RuntimeModuleState {
             .map(|(n, _)| n.clone())
             .collect();
         for n in owned_emitters {
-            self.command_emitters.remove(&n);
+            Rc::make_mut(&mut self.command_emitters).remove(&n);
         }
-        self.prefix_emitters
+        Rc::make_mut(&mut self.prefix_emitters)
             .retain(|e| e.owner.as_deref() != Some(name));
         if self.loading.as_deref() == Some(name) {
             self.loading = None;
@@ -392,7 +392,7 @@ impl RuntimeModuleState {
     }
 
     pub fn register_module(&mut self, def: RuntimeModuleDef) {
-        self.modules.insert(def.name.clone(), def);
+        Rc::make_mut(&mut self.modules).insert(def.name.clone(), def);
     }
 
     pub fn register_bytecode_module(&mut self, def: RuntimeModuleBytecode) {
@@ -406,8 +406,8 @@ impl RuntimeModuleState {
             install: bytecode_module_install,
             uninstall: Some(bytecode_module_uninstall),
         };
-        self.bytecode_modules.insert(bare, payload);
-        self.modules.insert(module_def.name.clone(), module_def);
+        Rc::make_mut(&mut self.bytecode_modules).insert(bare, payload);
+        Rc::make_mut(&mut self.modules).insert(module_def.name.clone(), module_def);
     }
 
     pub fn bytecode_module(&self, name: &str) -> Option<Rc<RuntimeModuleBytecode>> {
@@ -427,7 +427,7 @@ impl RuntimeModuleState {
     }
 
     pub fn register_service(&mut self, desc: ServiceDescriptor, handler: ServiceHandler) {
-        self.services.insert(
+        Rc::make_mut(&mut self.services).insert(
             desc.name.clone(),
             ServiceEntry {
                 descriptor: desc,
@@ -438,7 +438,7 @@ impl RuntimeModuleState {
     }
 
     pub fn unregister_service(&mut self, name: &str) -> bool {
-        self.services.remove(name).is_some()
+        Rc::make_mut(&mut self.services).remove(name).is_some()
     }
 
     pub fn register_query_service(
@@ -446,7 +446,7 @@ impl RuntimeModuleState {
         desc: ServiceDescriptor,
         handler: QueryServiceHandler,
     ) {
-        self.query_services.insert(
+        Rc::make_mut(&mut self.query_services).insert(
             desc.name.clone(),
             QueryServiceEntry {
                 descriptor: desc,
@@ -457,7 +457,7 @@ impl RuntimeModuleState {
     }
 
     pub fn unregister_query_service(&mut self, name: &str) -> bool {
-        self.query_services.remove(name).is_some()
+        Rc::make_mut(&mut self.query_services).remove(name).is_some()
     }
 
     pub fn query_service_handler(&self, name: &str) -> Option<QueryServiceHandler> {
@@ -465,7 +465,7 @@ impl RuntimeModuleState {
     }
 
     pub fn register_virtual_command(&mut self, token: &str, func: CommandFunc) {
-        self.virtual_commands
+        Rc::make_mut(&mut self.virtual_commands)
             .insert(token.to_string(), (self.loading.clone(), func));
     }
 
@@ -474,7 +474,7 @@ impl RuntimeModuleState {
     }
 
     pub fn register_bytecode_unit(&mut self, name: &str, unit: Rc<rtcl_parser::ByteCode>) {
-        self.bytecode_units.insert(
+        Rc::make_mut(&mut self.bytecode_units).insert(
             name.to_string(),
             BytecodeUnitEntry {
                 owner: self.loading.clone(),
@@ -500,14 +500,14 @@ impl RuntimeModuleState {
 
     /// 登记/替换扩展命令表项（owner = 当前 loading 模块）。
     pub fn register_ext(&mut self, ext_id: u16, entry: ExtRegistryEntry) {
-        self.ext_registry.insert(ext_id, (self.loading.clone(), entry));
+        Rc::make_mut(&mut self.ext_registry).insert(ext_id, (self.loading.clone(), entry));
     }
 
     /// 分配一个空闲的扩展命令 id 并登记（owner = 当前 loading 模块）。
     pub fn alloc_ext(&mut self, entry: ExtRegistryEntry) -> Option<u16> {
         for id in 1..=u16::MAX {
             if !self.ext_registry.contains_key(&id) {
-                self.ext_registry.insert(id, (self.loading.clone(), entry));
+                Rc::make_mut(&mut self.ext_registry).insert(id, (self.loading.clone(), entry));
                 return Some(id);
             }
         }
@@ -516,7 +516,7 @@ impl RuntimeModuleState {
 
     /// 撤销扩展命令表项。
     pub fn unregister_ext(&mut self, ext_id: u16) -> Option<ExtRegistryEntry> {
-        self.ext_registry.remove(&ext_id).map(|(_, e)| e)
+        Rc::make_mut(&mut self.ext_registry).remove(&ext_id).map(|(_, e)| e)
     }
 
     /// 查询扩展命令表项（克隆 Rc；不存在 = None）。
@@ -547,7 +547,7 @@ impl RuntimeModuleState {
         owner: Option<String>,
         guard: Option<fn(&Interp, &str) -> bool>,
     ) {
-        self.command_emitters.insert(
+        Rc::make_mut(&mut self.command_emitters).insert(
             name.to_string(),
             RegisteredEmitter {
                 ext_id,
@@ -559,7 +559,7 @@ impl RuntimeModuleState {
 
     /// 移除编译期命令 emitter。
     pub fn unregister_command_emitter(&mut self, name: &str) -> bool {
-        self.command_emitters.remove(name).is_some()
+        Rc::make_mut(&mut self.command_emitters).remove(name).is_some()
     }
 
     /// 登记整族前缀 emitter 规则（模块拥有；卸载清表）。
@@ -570,13 +570,14 @@ impl RuntimeModuleState {
         ext_id: u16,
         guard: fn(&Interp, &str) -> bool,
     ) {
-        if let Some(e) = self.prefix_emitters.iter_mut().find(|e| e.prefix == prefix) {
+        let emitters = Rc::make_mut(&mut self.prefix_emitters);
+        if let Some(e) = emitters.iter_mut().find(|e| e.prefix == prefix) {
             e.ext_id = ext_id;
             e.owner = Some(module.to_string());
             e.guard = guard;
             return;
         }
-        self.prefix_emitters.push(PrefixEmitter {
+        emitters.push(PrefixEmitter {
             prefix: prefix.to_string(),
             ext_id,
             owner: Some(module.to_string()),
@@ -655,7 +656,7 @@ impl RuntimeModuleState {
             return None;
         }
         let canonical = name.trim_start_matches("::");
-        for (module, def) in &self.modules {
+        for (module, def) in self.modules.iter() {
             if self.loaded.contains_key(module) {
                 continue;
             }
@@ -675,7 +676,7 @@ impl RuntimeModuleState {
         if self.loading.is_some() {
             return None;
         }
-        for (module, def) in &self.modules {
+        for (module, def) in self.modules.iter() {
             if self.loaded.contains_key(module) {
                 continue;
             }
@@ -832,7 +833,7 @@ impl Interp {
         self.runtime_modules.command_modules.insert(
             bare.clone(),
             CommandModuleEntry {
-                commands: def.commands,
+                commands: Rc::new(def.commands),
                 installed: Vec::new(),
             },
         );
@@ -857,9 +858,9 @@ impl Interp {
         if self.runtime_module_loaded(&bare) && self.unload_runtime_module(&bare).is_err() {
             return false;
         }
-        self.runtime_modules.modules.remove(&bare);
+        Rc::make_mut(&mut self.runtime_modules.modules).remove(&bare);
         self.runtime_modules.command_modules.remove(&bare);
-        self.runtime_modules.bytecode_modules.remove(&bare);
+        Rc::make_mut(&mut self.runtime_modules.bytecode_modules).remove(&bare);
         true
     }
 

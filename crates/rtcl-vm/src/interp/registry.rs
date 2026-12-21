@@ -169,9 +169,8 @@ fn cmd_ns_split_forward(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // 注册 → 无 meta → 与未注册形态逐字节同形（InvalidCommand 的 TCL
     // LOOKUP COMMAND 同路）；不再旁路解析名字拼出族/子命令。
     let Some((fam, sub)) = interp
-        .command_meta
-        .get(&lookup_key)
-        .or_else(|| interp.command_meta.get(lookup_key.trim_start_matches(':')))
+        .cmd_meta_get(&lookup_key)
+        .or_else(|| interp.cmd_meta_get(lookup_key.trim_start_matches(':')))
         .and_then(|m| m.split)
     else {
         return Err(Error::InvalidCommand {
@@ -471,9 +470,9 @@ impl Interp {
         if self.cmd.builtin_insert(name.clone(), entry.func).is_none() {
             self.note_new_command(entry.name);
         }
-        self.command_categories.insert(name.clone(), entry.cat);
-        self.command_meta.insert(
-            name,
+        self.cmd_category_insert(&name, entry.cat);
+        self.cmd_meta_insert(
+            &name,
             CommandMeta {
                 usage: entry.usage,
                 help: entry.help,
@@ -532,7 +531,7 @@ impl Interp {
             .filter(|s| ns_split_family_enabled(s.0))
         {
             for sub in subs_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(m) = self.command_meta.get_mut(&format!("::tcl::{fam}::{sub}")) {
+                if let Some(m) = self.cmd_meta_get_mut(&format!("::tcl::{fam}::{sub}")) {
                     m.split = Some((fam, sub));
                 }
             }
@@ -717,10 +716,9 @@ impl Interp {
         if self.cmd.builtin_insert(name.to_string(), func).is_none() {
             self.note_new_command(name);
         }
-        self.command_categories
-            .insert(name.to_string(), CommandCategory::Extension);
+        self.cmd_category_insert(name, CommandCategory::Extension);
         if let Some(meta) = meta {
-            self.command_meta.insert(name.to_string(), meta);
+            self.cmd_meta_insert(name, meta);
         }
         self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
         self.invalidate(InvalidationReason::TableMutated);
@@ -730,8 +728,8 @@ impl Interp {
         if self.cmd.builtin_remove(name).is_none() {
             return Err(Error::invalid_command(name));
         }
-        self.command_categories.remove(name);
-        self.command_meta.remove(name);
+        self.cmd_category_remove(name);
+        self.cmd_meta_remove(name);
         self.invalidate(InvalidationReason::Tier1LeafRenamed { key: name });
         self.invalidate(InvalidationReason::TableMutated);
         Ok(())
@@ -755,7 +753,7 @@ impl Interp {
             return Some(parts.join(" "));
         }
         // Then check native command metadata
-        if let Some(meta) = self.command_meta.get(name) {
+        if let Some(meta) = self.cmd_meta_get(name) {
             return Some(meta.usage.to_string());
         }
         // Object facet commands derive metadata from the command table facet
@@ -774,7 +772,7 @@ impl Interp {
     ///
     /// Returns `None` if the command does not exist.
     pub fn command_help(&self, name: &str) -> Option<String> {
-        if let Some(meta) = self.command_meta.get(name) {
+        if let Some(meta) = self.cmd_meta_get(name) {
             return Some(meta.help.to_string());
         }
         if self.cmd.object_key_contains(name) {
@@ -798,7 +796,7 @@ impl Interp {
 
     /// Return the category for a command, if it exists.
     pub fn command_category(&self, name: &str) -> Option<CommandCategory> {
-        if let Some(c) = self.command_categories.get(name).copied() {
+        if let Some(c) = self.cmd_category_get(name) {
             return Some(c);
         }
         // Object facet commands report the Extension category from the

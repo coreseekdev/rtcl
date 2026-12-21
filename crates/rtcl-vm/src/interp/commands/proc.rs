@@ -153,6 +153,7 @@ pub fn cmd_proc(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     range_arity!(args, "proc", 4, 5, "name args body");
 
     let raw_name = args[1].as_str();
+    crate::interp::extensions::autoload_for_qualified_arg(interp, raw_name)?;
     // Qualify the proc name if it names a namespace path or we're inside a
     // namespace context — `proc e1::cmd` at global and `namespace eval e1
     // {proc cmd}` must land on the SAME registered key (`::e1::cmd`,
@@ -1497,6 +1498,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 
     let old_name = args[1].as_str().to_string();
     let new_name = args[2].as_str().to_string();
+    crate::interp::extensions::autoload_for_qualified_arg(interp, &old_name)?;
+    crate::interp::extensions::autoload_for_qualified_arg(interp, &new_name)?;
 
     // Materialise a virtual lazy `::oo::ObjN::my` before command lookup so
     // `rename [info object namespace o]::my newname` (oo-1.20) works
@@ -1694,8 +1697,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             &aux_old,
             new_key.is_empty(),
         );
-        let cat = interp.command_categories.remove(&old_key);
-        let meta = interp.command_meta.remove(&old_key);
+        let cat = interp.cmd_category_remove(&old_key);
+        let meta = interp.cmd_meta_remove(&old_key);
         interp.cmd_mutate(&old_key, &new_key)?;
         if !new_key.is_empty() {
             let canon_new = if new_key.starts_with("::") {
@@ -1704,8 +1707,8 @@ pub fn cmd_rename(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 format!("::{}", new_key)
             };
             crate::interp::extensions::rename_attach_aux(interp, &canon_new, rename_aux);
-            when!(let Some(c) = cat, interp.command_categories.insert(new_key.clone(), c));
-            when!(let Some(m) = meta, interp.command_meta.insert(new_key.clone(), m));
+            when!(let Some(c) = cat, interp.cmd_category_insert(&new_key, c));
+            when!(let Some(m) = meta, interp.cmd_meta_insert(&new_key, m));
         }
         finish_cmd_rename(interp, &old_key, &new_key);
         return Ok(Value::empty());

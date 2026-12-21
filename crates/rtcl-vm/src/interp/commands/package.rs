@@ -80,6 +80,12 @@ pub fn cmd_package(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             ErrorCode::InvalidOp,
         ));
     };
+    if matches!(
+        subcmd,
+        "present" | "ifneeded" | "names" | "versions" | "files" | "forget"
+    ) {
+        crate::interp::extensions::autoload_package_query(interp)?;
+    }
     match subcmd {
         "provide" => pkg_provide(interp, args),
         "require" => pkg_require(interp, args),

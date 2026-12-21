@@ -542,8 +542,8 @@ fn ns_eval(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             if !dead_cmd_keys.is_empty() {
                 for k in &dead_cmd_keys {
                     interp.cmd.entries.remove(k);
-                    interp.command_categories.remove(k);
-                    interp.command_meta.remove(k);
+                    interp.cmd_category_remove(k);
+                    interp.cmd_meta_remove(k);
                     interp.note_delete_command(k);
                 }
                 interp.invalidate(InvalidationReason::TableMutated);

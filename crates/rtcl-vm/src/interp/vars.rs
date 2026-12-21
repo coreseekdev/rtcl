@@ -2066,6 +2066,15 @@ impl Interp {
         if let Some(e) = self.const_write_err(name) {
             return Err(e);
         }
+        // 惰性命名空间模块（如 CLI surface 的 ::oo）首次被写/删前先装载，
+        // 使用户 shadow/覆写落在真实模块状态之后（仅绝对限定名走查）。
+        if ns_sep && name.starts_with("::") {
+            if let Some(module) = self.runtime_modules.namespace_autoload_target(name) {
+                self.load_runtime_module(&module).map_err(|e| {
+                    Error::runtime(e, crate::error::ErrorCode::Generic)
+                })?;
+            }
+        }
         // Tcl_Main's `Tcl_LinkVar(interp, "tcl_interactive", &is.tty,
         // TCL_LINK_BOOLEAN)` write validation (main-5.1): a write to the
         // linked global must parse as a Tcl boolean; the raw text is still

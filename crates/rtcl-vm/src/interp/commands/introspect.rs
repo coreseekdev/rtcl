@@ -103,9 +103,7 @@ pub fn cmd_alias(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     {
         interp.note_new_command(&new_name);
     }
-    interp
-        .command_categories
-        .insert(new_name, crate::command::CommandCategory::Extension);
+    interp.cmd_category_insert(&new_name, crate::command::CommandCategory::Extension);
     interp.invalidate(InvalidationReason::TableMutated);
     Ok(Value::empty())
 }
@@ -167,8 +165,7 @@ fn freeze_usage_error(interp: &Interp, e: Error) -> Error {
     };
     let usage = usage.or_else(|| {
         interp
-            .command_meta
-            .get(command.as_str())
+            .cmd_meta_get(command.as_str())
             .and_then(|m| (!m.usage.is_empty()).then(|| m.usage.into()))
     });
     Error::wrong_args_plain(&command, expected, &usage)

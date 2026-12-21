@@ -779,8 +779,7 @@ extern "Rust" fn cross_alias_dispatch(child: &mut Interp, args: &[Value]) -> Res
                 } => {
                     let usage = usage.or_else(|| {
                         child
-                            .command_meta
-                            .get(command.as_str())
+                            .cmd_meta_get(command.as_str())
                             .and_then(|m| (!m.usage.is_empty()).then(|| m.usage.into()))
                     });
                     Error::wrong_args_plain(&command, expected, &usage)
@@ -1150,8 +1149,8 @@ fn delete_child(interp: &mut Interp, names: &[String], path: &str) -> Fallible<(
             .is_some_and(|f| std::ptr::fn_addr_eq(f, interp_path_command as CommandFunc))
         {
             holder.cmd.builtin_remove(&cmd);
-            holder.command_categories.remove(&cmd);
-            holder.command_meta.remove(&cmd);
+            holder.cmd_category_remove(&cmd);
+            holder.cmd_meta_remove(&cmd);
             holder.note_delete_command(&cmd);
         }
         holder.invalidate(InvalidationReason::TableMutated);
@@ -1393,8 +1392,8 @@ impl Interp {
             HiddenCmd::Builtin { func, .. } => {
                 cmd_link_checked(self, &key, CmdEntry::Builtin(func))?;
                 // Its arity errors name it as they did.
-                if let Some(meta) = self.command_meta.get(&was).cloned() {
-                    self.command_meta.insert(key.clone(), meta);
+                if let Some(meta) = self.cmd_meta_get(&was).cloned() {
+                    self.cmd_meta_insert(&key, meta);
                 }
             }
             HiddenCmd::Proc(p) => cmd_link_checked(self, &key, CmdEntry::Proc(p))?,
@@ -1492,8 +1491,8 @@ impl Interp {
         };
         self.sub.cross_aliases.remove(&key);
         self.cmd.builtin_remove(&key);
-        self.command_categories.remove(&key);
-        self.command_meta.remove(&key);
+        self.cmd_category_remove(&key);
+        self.cmd_meta_remove(&key);
         self.note_delete_command(&key);
         self.invalidate(InvalidationReason::TableMutated);
     }
@@ -2736,8 +2735,8 @@ fn alias_delete(interp: &mut Interp, path: &str, name: &str) -> Result<Value> {
         child.sub.cross_aliases.remove(&key);
         child.aliases.remove(&key);
         child.cmd.builtin_remove(&key);
-        child.command_categories.remove(&key);
-        child.command_meta.remove(&key);
+        child.cmd_category_remove(&key);
+        child.cmd_meta_remove(&key);
         // 23.1/23.2（oracle DeleteCommand 律，γ2 批）：删命令连带清
         // **隐藏表**同名条目（`a hide bar` 后 `a alias bar {}`——hidden
         // 残留即 23.1 的失败形）。
@@ -2824,8 +2823,8 @@ fn alias_create(
         if alias_target(s as *mut Interp, up, &down).is_none() {
             s.sub.cross_aliases.remove(&name);
             s.cmd.builtin_remove(&name);
-            s.command_categories.remove(&name);
-            s.command_meta.remove(&name);
+            s.cmd_category_remove(&name);
+            s.cmd_meta_remove(&name);
             s.sub
                 .alias_tokens
                 .retain(|_, k| k.as_str() != name.as_str());
@@ -2856,8 +2855,7 @@ fn alias_create(
         {
             s.note_new_command(&name);
         }
-        s.command_categories
-            .insert(name.clone(), CommandCategory::Extension);
+        s.cmd_category_insert(&name, CommandCategory::Extension);
         s.invalidate(InvalidationReason::TableMutated);
         Ok(Value::from_str(&name))
     })

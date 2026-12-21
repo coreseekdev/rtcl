@@ -239,6 +239,90 @@ impl<V: Clone> OverlayMap<V> {
     }
 }
 
+/// SymId 键版本 OverlayMap（命令元数据/类别等冷表）：键 4 字节且与
+/// interner 去重，值/快照语义与 [`OverlayMap`] 同（base 共享 + 小 delta）。
+pub struct SymOverlayMap<V> {
+    base: Rc<FxHashedMap<perf_guard::SymId, V>>,
+    delta: FxHashedMap<perf_guard::SymId, Option<V>>,
+}
+
+impl<V> Clone for SymOverlayMap<V>
+where
+    V: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            base: Rc::clone(&self.base),
+            delta: self.delta.clone(),
+        }
+    }
+}
+impl<V> Default for SymOverlayMap<V> {
+    fn default() -> Self {
+        Self {
+            base: Rc::new(FxHashedMap::default()),
+            delta: FxHashedMap::default(),
+        }
+    }
+}
+impl<V: Clone> SymOverlayMap<V> {
+    pub fn snapshot(&mut self) -> Self {
+        if self.delta.is_empty() {
+            return self.clone();
+        }
+        let cap = self.base.len() + self.delta.len();
+        let mut merged: FxHashedMap<perf_guard::SymId, V> =
+            FxHashedMap::with_capacity_and_hasher(cap, Default::default());
+        for (k, v) in self.base.iter() {
+            merged.insert(*k, v.clone());
+        }
+        for (k, v) in self.delta.drain() {
+            match v {
+                Some(v) => {
+                    merged.insert(k, v);
+                }
+                None => {
+                    merged.remove(&k);
+                }
+            }
+        }
+        self.base = Rc::new(merged);
+        self.delta = FxHashedMap::default();
+        self.clone()
+    }
+    pub fn get(&self, key: perf_guard::SymId) -> Option<&V> {
+        match self.delta.get(&key) {
+            Some(v) => v.as_ref(),
+            None => self.base.get(&key),
+        }
+    }
+    pub fn get_mut(&mut self, key: perf_guard::SymId) -> Option<&mut V> {
+        if !self.delta.contains_key(&key) {
+            let v = self.base.get(&key)?.clone();
+            self.delta.insert(key, Some(v));
+        }
+        self.delta.get_mut(&key).and_then(|v| v.as_mut())
+    }
+    pub fn insert(&mut self, key: perf_guard::SymId, value: V) -> Option<V> {
+        let prev = self.get(key).cloned();
+        self.delta.insert(key, Some(value));
+        prev
+    }
+    pub fn remove(&mut self, key: perf_guard::SymId) -> Option<V> {
+        let prev = self.get(key)?.clone();
+        if self.base.contains_key(&key) {
+            self.delta.insert(key, None);
+        } else {
+            self.delta.remove(&key);
+        }
+        Some(prev)
+    }
+    pub fn clear(&mut self) {
+        self.base = Rc::new(FxHashedMap::default());
+        self.delta = FxHashedMap::default();
+    }
+}
+
 pub type VarMap<V> =
     std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
 

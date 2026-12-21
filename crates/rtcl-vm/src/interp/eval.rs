@@ -2204,6 +2204,7 @@ pub fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> Result<V
             let usage = if is_method { "method className methodName" } else { "objmethod objectName methodName" };
             expect(4, usage)?;
             let (typed, meth) = (args[2].as_str(), args[3].as_str());
+            crate::interp::extensions::autoload_for_qualified_arg(interp, typed)?;
             let key = crate::interp::extensions::bytecode_resolve_type(interp, typed, !is_method)?;
             let body = crate::interp::extensions::bytecode_member_body(interp, &key, meth, !is_method);
             match body {
@@ -2214,6 +2215,7 @@ pub fn unsupported_bytecode_cmd(interp: &mut Interp, args: &[Value]) -> Result<V
         "constructor" | "destructor" => {
             let ctor = kind == "constructor";
             expect(3, if ctor { "constructor className" } else { "destructor className" })?;
+            crate::interp::extensions::autoload_for_qualified_arg(interp, args[2].as_str())?;
             let key = crate::interp::extensions::bytecode_resolve_type(interp, args[2].as_str(), false)?;
             match crate::interp::extensions::bytecode_ctor_dtor_body(interp, &key, ctor) {
                 Some(b) => finish(&b, true),

@@ -1514,6 +1514,7 @@ pub fn cmd_unset(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     }
     for arg in &args[start..] {
         let name = arg.as_str();
+        crate::interp::extensions::autoload_for_qualified_arg(interp, name)?;
         if nocomplain {
             // A swallowed "no such variable" must not leave the lookup
             // errorCode behind (tclsh: `unset -nocomplain missing` does not
@@ -1831,6 +1832,7 @@ fn resolve_info_subcmd(interp: &mut Interp, sub_raw: &str) -> Result<String> {
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
     }
+    crate::interp::extensions::autoload_info_subcommands(interp)?;
     let mut candidates: Vec<String> = crate::interp::cmd_meta::INFO_CANONICAL
         .iter()
         .map(|s| (*s).to_string())
@@ -5457,11 +5459,9 @@ pub fn cmd_load_icu(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         if interp.cmd.builtin_insert(name.to_string(), *func).is_none() {
             interp.note_new_command(name);
         }
-        interp
-            .command_categories
-            .insert(name.to_string(), crate::command::CommandCategory::Standard);
-        interp.command_meta.insert(
-            name.to_string(),
+        interp.cmd_category_insert(name, crate::command::CommandCategory::Standard);
+        interp.cmd_meta_insert(
+            name,
             crate::command::CommandMeta {
                 usage,
                 help,

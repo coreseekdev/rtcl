@@ -370,6 +370,11 @@ pub fn bytecode_resolve_type(
     typed: &str,
     on_object: bool,
 ) -> Result<String> {
+    if !interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
+        // 类/对象字节码检视需要类系统模块（TclOO）提供服务；按 class 触发
+        // 器的通用 autoload 先装载，错误词面才与 oracle 一致（含 nosuchclass）。
+        let _ = interp.try_autoload_info_subcommand("class");
+    }
     if interp.has_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE) {
         let args = [Value::from_str(typed), Value::from_bool(on_object)];
         let v = interp.call_dynamic_service(SVC_BYTECODE_RESOLVE_TYPE, &args)?;
@@ -422,17 +427,65 @@ pub fn bytecode_ctor_dtor_body(
         .flatten()
 }
 
+/// 把 `raw` 相对/绝对限定名归一化为绝对名；不含 `::` 的裸名返回 None。
+fn qualified_abs_name(interp: &Interp, raw: &str) -> Option<String> {
+    if !raw.contains("::") {
+        return None;
+    }
+    if raw.starts_with("::") {
+        return Some(raw.to_string());
+    }
+    let cur = interp.current_ns_name();
+    if cur == "::" {
+        Some(format!("::{raw}"))
+    } else {
+        Some(format!("{cur}::{raw}"))
+    }
+}
+
+/// 惰性命名空间扩展（如 OO）可见性钩子：参数落入某未装载模块声明的
+/// NamespacePrefix 时先装载该模块，随后重查扩展服务/正常 dispatch。
+pub fn autoload_for_qualified_arg(interp: &mut Interp, raw: &str) -> Result<bool> {
+    let Some(abs) = qualified_abs_name(interp, raw) else {
+        return Ok(false);
+    };
+    let Some(module) = interp.runtime_modules.namespace_autoload_target(&abs) else {
+        return Ok(false);
+    };
+    interp
+        .load_runtime_module(&module)
+        .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+    Ok(true)
+}
+
+/// 声明 InfoSubcommand 触发器的惰性模块在 info 子命令错误清单/解析前装载。
+pub fn autoload_info_subcommands(interp: &mut Interp) -> Result<()> {
+    while let Some(module) = interp.runtime_modules.info_subcommand_autoload_target() {
+        interp
+            .load_runtime_module(&module)
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+    }
+    Ok(())
+}
+
+/// package 查询面惰性模块装载（PackageQuery 触发器）。
+pub fn autoload_package_query(interp: &mut Interp) -> Result<()> {
+    while let Some(module) = interp.runtime_modules.package_query_autoload_target() {
+        interp
+            .load_runtime_module(&module)
+            .map_err(|e| crate::error::Error::runtime(e, crate::error::ErrorCode::Generic))?;
+    }
+    Ok(())
+}
+
 pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(r) = service_entry_hook(interp, SVC_INFO_ENTRY, args) {
         return r;
     }
+    let mut loaded = false;
     if args.len() >= 2 {
         match interp.try_autoload_info_subcommand(args[1].as_str()) {
-            Ok(true) => {
-                if let Some(r) = service_entry_hook(interp, SVC_INFO_ENTRY, args) {
-                    return r;
-                }
-            }
+            Ok(true) => loaded = true,
             Ok(false) => {}
             Err(e) => {
                 return Err(crate::error::Error::runtime(
@@ -440,6 +493,16 @@ pub fn cmd_info_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     crate::error::ErrorCode::Generic,
                 ))
             }
+        }
+    }
+    for arg in args.get(2..).unwrap_or(&[]) {
+        if autoload_for_qualified_arg(interp, arg.as_str())? {
+            loaded = true;
+        }
+    }
+    if loaded {
+        if let Some(r) = service_entry_hook(interp, SVC_INFO_ENTRY, args) {
+            return r;
         }
     }
     crate::interp::commands::misc::cmd_info(interp, args)
@@ -456,6 +519,25 @@ pub fn info_subcommands(interp: &mut Interp) -> Option<Vec<String>> {
 pub fn cmd_namespace_entry(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if let Some(r) = service_entry_hook(interp, SVC_NAMESPACE_ENTRY, args) {
         return r;
+    }
+    // `namespace exists` 对已实体化的顶层命名空间（如 CLI 预建的 ::oo）
+    // 直接由核心回答，不为单纯存在性查询物化整个扩展。
+    if args.len() >= 3
+        && args[1].as_str() == "exists"
+        && interp.ns_exists(args[2].as_str())
+    {
+        return crate::interp::commands::namespace::cmd_namespace(interp, args);
+    }
+    let mut loaded = false;
+    for arg in args.get(2..).unwrap_or(&[]) {
+        if autoload_for_qualified_arg(interp, arg.as_str())? {
+            loaded = true;
+        }
+    }
+    if loaded {
+        if let Some(r) = service_entry_hook(interp, SVC_NAMESPACE_ENTRY, args) {
+            return r;
+        }
     }
     crate::interp::commands::namespace::cmd_namespace(interp, args)
 }

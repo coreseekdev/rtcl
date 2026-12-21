@@ -23,6 +23,9 @@ pub struct RuntimeShared {
     /// 模块共享的不透明数据（计数器/只读模板；模块自解释）。
     // perf-lint:expect(PERF006, reason = "cold administrative state — shared module data lookup per module op")
     data: RefCell<FxHashedMap<String, Rc<dyn Any>>>,
+    /// 进程内该解释器族共享的符号 arena：SymId 在父/子/蓝图表间必须
+    /// 同源（command_meta/categories 等键直接用 SymId）。
+    syms: Rc<RefCell<perf_guard::StringArena>>,
 }
 
 impl RuntimeShared {
@@ -30,7 +33,12 @@ impl RuntimeShared {
         Self {
             boot: RefCell::new(None),
             data: RefCell::new(FxHashedMap::default()),
+            syms: Rc::new(RefCell::new(perf_guard::StringArena::new())),
         }
+    }
+
+    pub fn syms(&self) -> Rc<RefCell<perf_guard::StringArena>> {
+        Rc::clone(&self.syms)
     }
 
     pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
@@ -91,8 +99,8 @@ pub struct BootBlueprint {
     var_arena: VarArena,
     arrays_env_only: bool,
     const_globals: Vec<String>,
-    command_categories: super::varmap::OverlayMap<CommandCategory>,
-    command_meta: super::varmap::OverlayMap<CommandMeta>,
+    command_categories: super::varmap::SymOverlayMap<CommandCategory>,
+    command_meta: super::varmap::SymOverlayMap<CommandMeta>,
     cmd_traces: FxHashedMap<String, Vec<(Vec<String>, String, String)>>,
     tier1_epoch: u64,
     stdlib_load_error: Option<String>,

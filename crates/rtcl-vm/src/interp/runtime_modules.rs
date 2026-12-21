@@ -42,6 +42,13 @@ pub enum AutoloadTrigger {
     CommandPrefix(String),
     /// Load when `info <subcommand>` reaches an unrecognized subcommand.
     InfoSubcommand(String),
+    /// Load when a namespace query/mutation touches this canonical namespace
+    /// (or a descendant), or a qualified pattern/name resolves into it.
+    NamespacePrefix(String),
+    /// Load when a package introspection/query subcommand runs (package
+    /// names/present/ifneeded/... surface must include this module's
+    /// declared packages before load).
+    PackageQuery,
 }
 
 /// Command-table backend of a runtime module (JS callbacks / wasm command
@@ -689,6 +696,75 @@ impl RuntimeModuleState {
         None
     }
 
+    /// 已登记 NamespacePrefix 触发器的模块中，路径落入其命名空间的模块。
+    /// `abs_name` 可为确切命名空间（`::oo`）、后代（`::oo::Obj1`）、
+    /// 命令/变量全名（`::oo::class`）或带模式的限定名（`::oo::*`）。
+    pub fn namespace_autoload_target(&self, abs_name: &str) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        for (module, def) in self.modules.iter() {
+            if self.loaded.contains_key(module) {
+                continue;
+            }
+            for trigger in &def.autoload {
+                if let AutoloadTrigger::NamespacePrefix(prefix) = trigger {
+                    let p = prefix.trim_end_matches("::");
+                    if abs_name == p
+                        || abs_name.starts_with(&format!("{p}::"))
+                        || abs_name.starts_with(&format!("{p}*"))
+                    {
+                        return Some(module.clone());
+                    }
+                    // 变量/命令形 `::oo` 前缀后直接接 '*' 的宽松形已覆盖；
+                    // 相对形需调用方先归一化到绝对路径。
+                }
+            }
+        }
+        None
+    }
+
+    /// 任意声明了 InfoSubcommand 触发器且尚未装载的模块（info 未知/
+    /// 歧义子命令错误清单需含模块贡献词——class/object 等）。
+    pub fn info_subcommand_autoload_target(&self) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        for (module, def) in self.modules.iter() {
+            if self.loaded.contains_key(module) {
+                continue;
+            }
+            if def
+                .autoload
+                .iter()
+                .any(|trigger| matches!(trigger, AutoloadTrigger::InfoSubcommand(_)))
+            {
+                return Some(module.clone());
+            }
+        }
+        None
+    }
+
+    /// package 查询面（names/present/ifneeded/...）需先装载的模块。
+    pub fn package_query_autoload_target(&self) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
+        for (module, def) in self.modules.iter() {
+            if self.loaded.contains_key(module) {
+                continue;
+            }
+            if def
+                .autoload
+                .iter()
+                .any(|trigger| matches!(trigger, AutoloadTrigger::PackageQuery))
+            {
+                return Some(module.clone());
+            }
+        }
+        None
+    }
+
     pub fn service_capabilities(&self, name: &str) -> Option<Vec<String>> {
         self.services
             .get(name)
@@ -798,8 +874,8 @@ impl Interp {
                 || self.cmd.proc_remove(&key).is_some()
                 || self.cmd.ensemble_remove(&key).is_some()
                 || self.cmd.alias_remove(&key).is_some();
-            self.command_categories.remove(&key);
-            self.command_meta.remove(&key);
+            self.cmd_category_remove(&key);
+            self.cmd_meta_remove(&key);
             if removed {
                 self.note_delete_command(&key);
             }

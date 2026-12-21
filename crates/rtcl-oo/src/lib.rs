@@ -51,6 +51,24 @@ pub fn module_def() -> RuntimeModuleDef {
     }
 }
 
+/// Register the `"oo"` module with native startup surface visibility:
+/// pre-materialise the top-level `::oo` namespace and its bootstrap variables,
+/// and add namespace/package query triggers so startup introspection
+/// (`info commands ::oo::*`, `namespace children ::oo`, `package names`,
+/// `info class`, ...) autoloads the full module before answering.
+pub fn register_with_surface(interp: &mut Interp) {
+    crate::oo::init_surface(interp);
+    let mut def = module_def();
+    def.autoload.push(
+        rtcl_vm::interp::runtime_modules::AutoloadTrigger::NamespacePrefix(
+            "::oo".to_string(),
+        ),
+    );
+    def.autoload
+        .push(rtcl_vm::interp::runtime_modules::AutoloadTrigger::PackageQuery);
+    interp.register_runtime_module(def);
+}
+
 /// Register and immediately load the `"oo"` module.
 pub fn register_and_load(interp: &mut Interp) -> std::result::Result<(), String> {
     register(interp);

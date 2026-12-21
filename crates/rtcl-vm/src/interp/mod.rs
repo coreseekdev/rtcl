@@ -949,10 +949,10 @@ pub struct Interp {
     pub cmd: cmd_table::CommandTable,
     /// Command category metadata.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub command_categories: varmap::OverlayMap<CommandCategory>,
+    pub command_categories: varmap::SymOverlayMap<CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub command_meta: varmap::OverlayMap<CommandMeta>,
+    pub command_meta: varmap::SymOverlayMap<CommandMeta>,
     /// 运行时预置层加载中（内嵌 stdlib.tcl / ui.tcl 的 eval 期间置位）。
     /// M4「定义即编译」的排除面：预置层是 rtcl 的 rumble 层对应物
     /// （Racket CS 的 runtime 层构建期编译、不随进程重编）——每进程
@@ -1051,7 +1051,7 @@ pub struct Interp {
     pub cmd_lookup_in: Option<perf_guard::SymId>,
     /// Interpreter-owned zero-leak symbol arena (`perf_guard::StringArena`):
     /// single contiguous UTF-8 buffer addressed by 4-byte `SymId`, freed on `Drop`.
-    pub syms: std::cell::RefCell<perf_guard::StringArena>,
+    pub syms: std::rc::Rc<std::cell::RefCell<perf_guard::StringArena>>,
     /// The root namespace as a shared `Rc` — the namespace of every
     /// global-scope proc, handed out per call without allocating.
     pub ns_root: perf_guard::SymId,
@@ -1503,8 +1503,8 @@ impl Interp {
         shared: Rc<runtime::RuntimeShared>,
         host_fs: Option<Box<dyn crate::host::HostFs>>,
     ) -> Self {
-        let mut syms = perf_guard::StringArena::new();
-        let root_ns_init = syms.intern("::");
+        let syms = shared.syms();
+        let root_ns_init = syms.borrow_mut().intern("::");
         let _current_ns_init = root_ns_init;
         let mut interp = Interp {
             var_arena: vararena::VarArena::new(),
@@ -1559,8 +1559,8 @@ impl Interp {
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
             cmd: cmd_table::CommandTable::new(),
-            command_categories: varmap::OverlayMap::default(),
-            command_meta: varmap::OverlayMap::default(),
+            command_categories: varmap::SymOverlayMap::default(),
+            command_meta: varmap::SymOverlayMap::default(),
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,
@@ -1571,13 +1571,13 @@ impl Interp {
             limits: components::LimitState::new(default_max_call_depth()),
             result: Value::empty(),
             pkg: components::PackageState::default(),
-            current_namespace: syms.intern("::"),
+            current_namespace: root_ns_init,
             cmd_lookup_ns: None,
             cmd_lookup_in: None,
             sub: components::ChildInterpState::default(),
             host: components::HostServices::default(),
             shared,
-            syms: std::cell::RefCell::new(syms),
+            syms,
             ns_root: root_ns_init,
             ns: components::NsState::default(),
             var_nuke_pending: FxHashedSet::default(),
@@ -2493,6 +2493,44 @@ impl Interp {
     pub fn note_new_command(&mut self, key: &str) {
         self.cmd.note_insert(key);
         self.runtime_modules.note_command(key);
+    }
+
+    /// 命令元数据/类别冷表（SymId 键，与 interner 去重）访问器。
+    pub fn cmd_meta_insert(
+        &mut self,
+        key: &str,
+        meta: CommandMeta,
+    ) -> Option<CommandMeta> {
+        let id = self.syms.borrow_mut().intern(key);
+        self.command_meta.insert(id, meta)
+    }
+    pub fn cmd_meta_get(&self, key: &str) -> Option<&CommandMeta> {
+        let id = self.syms.borrow().lookup(key)?;
+        self.command_meta.get(id)
+    }
+    pub fn cmd_meta_get_mut(&mut self, key: &str) -> Option<&mut CommandMeta> {
+        let id = self.syms.borrow().lookup(key)?;
+        self.command_meta.get_mut(id)
+    }
+    pub fn cmd_meta_remove(&mut self, key: &str) -> Option<CommandMeta> {
+        let id = self.syms.borrow().lookup(key)?;
+        self.command_meta.remove(id)
+    }
+    pub fn cmd_category_insert(
+        &mut self,
+        key: &str,
+        cat: CommandCategory,
+    ) -> Option<CommandCategory> {
+        let id = self.syms.borrow_mut().intern(key);
+        self.command_categories.insert(id, cat)
+    }
+    pub fn cmd_category_get(&self, key: &str) -> Option<CommandCategory> {
+        let id = self.syms.borrow().lookup(key)?;
+        self.command_categories.get(id).copied()
+    }
+    pub fn cmd_category_remove(&mut self, key: &str) -> Option<CommandCategory> {
+        let id = self.syms.borrow().lookup(key)?;
+        self.command_categories.remove(id)
     }
 
     /// `interp limit` 检查门（oracle Tcl_LimitReady 律）：active 时

@@ -223,11 +223,9 @@ fn reg_oo(interp: &mut Interp, key: &str, usage: &'static str, func: CommandFunc
     if interp.cmd.builtin_insert(key.clone(), func).is_none() {
         interp.note_new_command(&key);
     }
-    interp
-        .command_categories
-        .insert(key.clone(), rtcl_vm::command::CommandCategory::Extension);
-    interp.command_meta.insert(
-        key,
+    interp.cmd_category_insert(&key, rtcl_vm::command::CommandCategory::Extension);
+    interp.cmd_meta_insert(
+        &key,
         rtcl_vm::command::CommandMeta {
             usage,
             help: "TclOO command",
@@ -262,6 +260,18 @@ const OBJDEFINE_WORDS: &str = "class deletemethod export forward method private 
 const OBJDEFINE_SLOTS: &str = "filter variable mixin";
 const INFOCLASS_ORDER: &str = "instances mixins subclasses variables definition filters methodtype call forward superclasses constructor destructor methods properties definitionnamespace";
 const INFOOBJECT_ORDER: &str = "mixins definition filters variables methodtype call forward isa namespace methods vars class creationid properties";
+
+/// Lightweight native-surface bootstrap (before module load): top namespace
+/// and its Tcl-visible bootstrap variables, matching the eager-init surface
+/// without allocating OoState/classes/commands.
+pub(crate) fn init_surface(interp: &mut Interp) {
+    interp.ensure_ns_path("::oo");
+    if let Some(info) = interp.ns.namespaces.get_mut("::oo") {
+        info.export_patterns = vec!["[a-z]*".to_string()];
+    }
+    let _ = interp.set_var("::oo::version", Value::from_str("1.3"));
+    let _ = interp.set_var("::oo::patchlevel", Value::from_str("1.3.1"));
+}
 
 pub(crate) fn init(interp: &mut Interp) {
     interp.ensure_ns_path("::oo");
@@ -968,8 +978,63 @@ mod tests {
         assert_ne!(p_id, p_id2);
         assert_ne!(c_id, p_id2);
     }
-}
 
+    #[test]
+    fn surface_registration_is_lazy_and_preserves_queries() {
+        let mut interp = Interp::new();
+        crate::register_with_surface(&mut interp);
+        assert!(!interp.runtime_module_loaded("oo"));
+        assert_eq!(interp.eval("namespace exists ::oo").unwrap().as_str(), "1");
+        assert_eq!(interp.eval("set ::oo::version").unwrap().as_str(), "1.3");
+        assert!(!interp.runtime_module_loaded("oo"));
+        assert_eq!(
+            interp
+                .eval("llength [info commands ::oo::*]")
+                .unwrap()
+                .as_str(),
+            "14"
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+
+        let mut interp = Interp::new();
+        crate::register_with_surface(&mut interp);
+        assert!(interp
+            .eval("package names")
+            .unwrap()
+            .as_str()
+            .split_whitespace()
+            .any(|n| n == "TclOO"));
+        assert!(interp.runtime_module_loaded("oo"));
+
+        let mut interp = Interp::new();
+        crate::register_with_surface(&mut interp);
+        assert_eq!(
+            interp
+                .eval("namespace children ::oo")
+                .unwrap()
+                .as_str()
+                .contains("::oo::Obj1"),
+            true
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+
+        let mut interp = Interp::new();
+        crate::register_with_surface(&mut interp);
+        assert_eq!(
+            interp
+                .eval("proc ::oo::class {} {return shadowed}; ::oo::class")
+                .unwrap()
+                .as_str(),
+            "shadowed"
+        );
+        assert!(interp.runtime_module_loaded("oo"));
+        assert!(interp
+            .eval("info gorp")
+            .unwrap_err()
+            .to_string()
+            .contains("class"));
+    }
+}
 // ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
 
 fn h_namespace_children_override(
@@ -1891,8 +1956,8 @@ pub(crate) fn uninstall(interp: &mut Interp) {
     for k in &keys {
         let _ = interp.cmd_mutate(k, "");
         interp.cmd.remove_hidden(k);
-        interp.command_categories.remove(k);
-        interp.command_meta.remove(k);
+        interp.cmd_category_remove(k);
+        interp.cmd_meta_remove(k);
         if alias_keys.contains(k) {
             interp.aliases.remove(k);
         }

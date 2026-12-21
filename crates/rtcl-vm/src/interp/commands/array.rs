@@ -138,6 +138,31 @@ fn validate_search(interp: &Interp, array_name: &str, id: &str) -> Result<()> {
     }
 }
 
+
+/// `array` 子命令的 "array" 读/写 trace 触发面（`set/get/names/size/
+/// exists/unset` 分派处，先于子命令体；标量不触发，缺失/数组触发）。
+/// 折叠 op（ArraySize/ArrayNames）与命令面共用；无 trace 宿主零成本早退。
+pub(crate) fn array_trace_hook(interp: &mut Interp, array_name: &str) -> Result<()> {
+    if interp.debug.n_trace_hosts == 0 {
+        return Ok(());
+    }
+    if !(interp.is_array_semantic(array_name) || !interp.var_exists(array_name)) {
+        return Ok(());
+    }
+    let n = array_name.to_string();
+    // 专帧族（errframe 批 2026-12-01，oracle 9.1 钉形）：array op
+    // 的 handler 报错**上抛**——帧 `(array trace on "a0")` 落回调
+    // 调用帧与触发命令帧之间，消息包 `can't trace array "a0": …`，
+    // errorCode 不装（= handler 自留，`error` 默认 NONE——六个触发
+    // 子命令 set/get/names/size/exists/unset 同形，f1f 钉形）。
+    if let Err(e) = interp.fire_traces(&n, None, "array") {
+        interp.err_exit_frame_raw(&format!("array trace on \"{}\"", n));
+        let msg = e.message_text().to_string();
+        return Err(generic_err(format!("can't trace array \"{}\": {}", n, msg)));
+    }
+    Ok(())
+}
+
 pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -172,19 +197,8 @@ pub fn cmd_array(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         subcmd,
         "set" | "get" | "names" | "size" | "exists" | "unset"
     ) && args.len() > 2
-        && (interp.is_array_semantic(array_name) || !interp.var_exists(array_name))
     {
-        let n = array_name.to_string();
-        // 专帧族（errframe 批 2026-12-01，oracle 9.1 钉形）：array op
-        // 的 handler 报错**上抛**——帧 `(array trace on "a0")` 落回调
-        // 调用帧与触发命令帧之间，消息包 `can't trace array "a0": …`，
-        // errorCode 不装（= handler 自留，`error` 默认 NONE——六个触发
-        // 子命令 set/get/names/size/exists/unset 同形，f1f 钉形）。
-        if let Err(e) = interp.fire_traces(&n, None, "array") {
-            interp.err_exit_frame_raw(&format!("array trace on \"{}\"", n));
-            let msg = e.message_text().to_string();
-            return Err(generic_err(format!("can't trace array \"{}\": {}", n, msg)));
-        }
+        array_trace_hook(interp, array_name)?;
     }
 
     macro_rules! wa {

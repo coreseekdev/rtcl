@@ -237,6 +237,26 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::ArraySize => {
+                let nv = st.pop_val();
+                let name = if nv.lazy_len().is_none() { nv.as_str() } else { "" };
+                super::commands::array::array_trace_hook(interp, name)?;
+                let n = interp.array_element_count(name).unwrap_or(0) as i64;
+                st.stack.push(Value::from_int(n));
+                Ok(())
+            },
+            OpCode::ArrayNames => {
+                let nv = st.pop_val();
+                let name = if nv.lazy_len().is_none() { nv.as_str() } else { "" };
+                super::commands::array::array_trace_hook(interp, name)?;
+                let names: Vec<Value> = interp
+                    .array_element_names(name)
+                    .into_iter()
+                    .map(|e| Value::from_str(&e))
+                    .collect();
+                st.stack.push(Value::from_list(&names));
+                Ok(())
+            },
             OpCode::InfoExists => {
                 let nv = st.pop_val();
                 let r = interp.exists_firing(nv.as_str());

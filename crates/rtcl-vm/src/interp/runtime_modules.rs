@@ -695,7 +695,7 @@ impl RuntimeModuleState {
     }
 }
 
-fn bytecode_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
+pub(crate) fn bytecode_module_install(interp: &mut Interp) -> std::result::Result<(), String> {
     let Some(module) = interp.runtime_modules.loading_module() else {
         return Err("bytecode module install outside module loading".to_string());
     };
@@ -723,7 +723,7 @@ fn bytecode_module_install(interp: &mut Interp) -> std::result::Result<(), Strin
     Ok(())
 }
 
-fn bytecode_module_uninstall(interp: &mut Interp) {
+pub(crate) fn bytecode_module_uninstall(interp: &mut Interp) {
     let Some(module) = interp.runtime_modules.operating_module() else {
         return;
     };

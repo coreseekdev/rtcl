@@ -3812,3 +3812,9 @@ var_incr                114         34      0.30
 #   默认直接执行按名容器；覆盖库/形状不符回退原源码路径。
 # - 二进制 11.47→11.51MB（boot 自含源 +29KB）；峰值 RSS 仍 ~10.1–10.4MB；
 #   启动不再触碰 tcl-stdlib 原始容器页；vm/judge/sweep/workspace 全绿。
+# 2026-12-20 续50：内建字节码模块（ui/http/log/rules）延迟解码
+# - register_all 只登记占位 RuntimeModuleDef；首次 load/module 实际解码
+#   单个 .rtbc 容器（不再启动解码四个模块的 ByteCode/Site/源码堆对象）。
+# - ensure_registered 同样按需只解码目标模块；README 行为/测试不变。
+# - 空脚本峰值 RSS ~10.1–10.4→~9.8–10.0MB；稳态 9.5MB（heap 1.50→1.38MB）。
+# - vm 967 / judge 97-0 / sweep 0 绿。

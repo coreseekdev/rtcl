@@ -3,12 +3,11 @@
 //! unit is a precompiled ByteCodeUnit executed by the same VM; unload runs a
 //! precompiled namespace teardown unit and the core clears owned commands.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use rtcl_parser::ByteCode;
 
-use super::runtime_modules::RuntimeModuleBytecode;
+use super::runtime_modules::{RuntimeModuleBytecode, RuntimeModuleDef};
 use super::Interp;
 
 struct BuiltinEntry {
@@ -40,52 +39,63 @@ const BUILTINS: &[BuiltinEntry] = &[
     },
 ];
 
-thread_local! {
-    static DEFS: RefCell<Option<Vec<RuntimeModuleBytecode>>> = const { RefCell::new(None) };
+/// 解码单个内建模块的字节码容器为运行期载荷（按需——启动不预先解码
+/// 全部四个模块的 ByteCode/Site/源码堆对象）。
+fn decode_entry(entry: &BuiltinEntry) -> RuntimeModuleBytecode {
+    let init: Rc<ByteCode> = Rc::new(
+        rtcl_ir::decode_unit(entry.init)
+            .unwrap_or_else(|e| panic!("decode {} module unit: {e}", entry.name)),
+    );
+    let uninstall: Rc<ByteCode> = Rc::new(
+        rtcl_ir::decode_unit(entry.uninstall)
+            .unwrap_or_else(|e| panic!("decode {} unload unit: {e}", entry.name)),
+    );
+    let init_name = format!("{}.init", entry.name);
+    let unload_name = format!("{}.unload", entry.name);
+    RuntimeModuleBytecode {
+        name: entry.name.to_string(),
+        packages: Vec::new(),
+        requires: Vec::new(),
+        autoload: Vec::new(),
+        units: vec![
+            (init_name.clone(), init),
+            (unload_name.clone(), uninstall),
+        ],
+        init: vec![init_name],
+        uninstall: vec![unload_name],
+    }
 }
 
-fn decoded_defs() -> Vec<RuntimeModuleBytecode> {
-    DEFS.with(|cell| {
-        if cell.borrow().is_none() {
-            let mut out = Vec::with_capacity(BUILTINS.len());
-            for entry in BUILTINS {
-                let init: Rc<ByteCode> = Rc::new(
-                    rtcl_ir::decode_unit(entry.init)
-                        .unwrap_or_else(|e| panic!("decode {} module unit: {e}", entry.name)),
-                );
-                let uninstall: Rc<ByteCode> = Rc::new(
-                    rtcl_ir::decode_unit(entry.uninstall).unwrap_or_else(|e| {
-                        panic!("decode {} unload unit: {e}", entry.name)
-                    }),
-                );
-                let init_name = format!("{}.init", entry.name);
-                let unload_name = format!("{}.unload", entry.name);
-                out.push(RuntimeModuleBytecode {
-                    name: entry.name.to_string(),
-                    packages: Vec::new(),
-                    requires: Vec::new(),
-                    autoload: Vec::new(),
-                    units: vec![
-                        (init_name.clone(), init),
-                        (unload_name.clone(), uninstall),
-                    ],
-                    init: vec![init_name],
-                    uninstall: vec![unload_name],
-                });
-            }
-            *cell.borrow_mut() = Some(out);
-        }
-        cell.borrow().as_ref().cloned().unwrap_or_default()
-    })
+fn deferred_install(interp: &mut Interp) -> std::result::Result<(), String> {
+    let Some(module) = interp.runtime_modules.loading_module() else {
+        return Err("bytecode module install outside module loading".to_string());
+    };
+    let Some(entry) = BUILTINS.iter().find(|e| e.name == module) else {
+        return Err(format!("runtime module \"{module}\" has no bytecode payload"));
+    };
+    let payload = decode_entry(entry);
+    interp.runtime_modules.register_bytecode_module(payload);
+    super::runtime_modules::bytecode_module_install(interp)
 }
 
-/// Register all built-in ByteCodeUnit command modules (definitions only;
-/// none are loaded until requested). Idempotent.
+fn placeholder_def(entry: &BuiltinEntry) -> RuntimeModuleDef {
+    RuntimeModuleDef {
+        name: entry.name.to_string(),
+        packages: Vec::new(),
+        requires: Vec::new(),
+        autoload: Vec::new(),
+        install: deferred_install,
+        uninstall: Some(super::runtime_modules::bytecode_module_uninstall),
+    }
+}
+
+/// Register all built-in ByteCodeUnit command modules (definitions only,
+/// lazy decode: none decoded until actually loaded). Idempotent.
 pub(crate) fn register_all(interp: &mut Interp) {
     let existing = interp.runtime_module_names();
-    for def in decoded_defs() {
-        if !existing.iter().any(|n| n == &def.name) {
-            interp.register_runtime_module(def);
+    for entry in BUILTINS {
+        if !existing.iter().any(|n| n == entry.name) {
+            interp.register_runtime_module(placeholder_def(entry));
         }
     }
 }
@@ -96,8 +106,8 @@ pub(crate) fn ensure_registered(interp: &mut Interp, name: &str) -> bool {
     if interp.runtime_module_names().iter().any(|n| n == name) {
         return true;
     }
-    if let Some(def) = decoded_defs().into_iter().find(|d| d.name == name) {
-        interp.register_runtime_module(def);
+    if let Some(entry) = BUILTINS.iter().find(|e| e.name == name) {
+        interp.runtime_modules.register_bytecode_module(decode_entry(entry));
         return true;
     }
     false

@@ -5,8 +5,11 @@
 //! 求值 `exit %d`（X1，ARCH-TODO 第二轮审查 N1）。
 
 use rtcl_core::{Error, Interp, Value};
+#[cfg(not(target_family = "wasm"))]
 use rustyline::error::ReadlineError;
+#[cfg(not(target_family = "wasm"))]
 use rustyline::history::DefaultHistory;
+#[cfg(not(target_family = "wasm"))]
 use rustyline::{CompletionType, Config, EditMode, Editor};
 use std::path::{Path, PathBuf};
 
@@ -360,6 +363,7 @@ fn run_main_loop(
 /// 交互壳（tty）：提示符（tcl_prompt1/tcl_prompt2 脚本优先，缺省
 /// `% ` / `... `）、结果回显、错误落 stderr 继续、点命令（rtcl 便利
 /// 面，::rtcl:: 扩展在席时启用）。
+#[cfg(not(target_family = "wasm"))]
 fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
     let ext_on = interp
         .eval("info commands ::rtcl::*")
@@ -441,6 +445,13 @@ fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
             }
         }
     }
+}
+
+/// wasm 目标交互壳：不依赖 rustyline（无终端行编辑），复用 Tcl main
+/// loop 的提示符/续行/回显语义。
+#[cfg(target_family = "wasm")]
+fn run_interactive(interp: &mut Session) -> Result<(), TopExit> {
+    run_tcl_main_loop(interp, None)
 }
 
 /// 提示符：tcl_prompt1/tcl_prompt2 脚本在席 → 求值（其 puts 自写提
@@ -708,6 +719,7 @@ fn show_commands(interp: &mut Interp) {
     show_info(interp, "lsort [info commands]");
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn show_history(rl: &Editor<(), DefaultHistory>) {
     for (i, entry) in rl.history().iter().enumerate() {
         println!("{: >5}  {}", i + 1, entry);

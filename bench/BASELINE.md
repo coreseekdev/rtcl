@@ -3818,3 +3818,12 @@ var_incr                114         34      0.30
 # - ensure_registered 同样按需只解码目标模块；README 行为/测试不变。
 # - 空脚本峰值 RSS ~10.1–10.4→~9.8–10.0MB；稳态 9.5MB（heap 1.50→1.38MB）。
 # - vm 967 / judge 97-0 / sweep 0 绿。
+# 2026-12-20 续51：rustyline 仅原生 CLI 交互路径
+# - Cargo.toml: rustyline 移到 cfg(not(target_family="wasm")) 依赖；
+#   wasm 目标完全不带入/不构造（cargo check -p rtcl-cli
+#   --target wasm32-unknown-unknown 通过）。
+# - main.rs: rustyline 导入/run_interactive/show_history 均非 wasm 门控；
+#   wasm 交互回退 run_tcl_main_loop（无行编辑），原生仍只在 CLI 的
+#   run_interactive 构造 Editor。
+# - 空脚本峰值 RSS：rtcl ~9.9–10.1MB vs tclsh9.1 ~7.0–7.2MB（差距
+#   ~2.9MB，主为 Rust 单文件 .text 常驻）。

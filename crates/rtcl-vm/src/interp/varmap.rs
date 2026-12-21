@@ -154,6 +154,19 @@ impl<V: Clone> OverlayMap<V> {
             None => self.base.get(key),
         }
     }
+    pub fn get_or_default_mut(&mut self, key: &str) -> &mut V
+    where
+        V: Default,
+    {
+        if !self.delta.contains_key(key) {
+            let v = self.base.get(key).cloned().unwrap_or_default();
+            self.delta.insert(key.to_string(), Some(v));
+        }
+        match self.delta.get_mut(key) {
+            Some(Some(v)) => v,
+            _ => unreachable!("just inserted"),
+        }
+    }
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         if !self.delta.contains_key(key) {
             let v = self.base.get(key)?.clone();
@@ -177,6 +190,52 @@ impl<V: Clone> OverlayMap<V> {
     }
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> + '_ {
+        let delta = &self.delta;
+        self.base
+            .iter()
+            .filter(move |(k, _)| !delta.contains_key(*k))
+            .chain(
+                delta
+                    .iter()
+                    .filter_map(|(k, v)| v.as_ref().map(|val| (k, val))),
+            )
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &String> + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+    pub fn clear(&mut self) {
+        self.base = Rc::new(FxHashedMap::default());
+        self.delta = FxHashedMap::default();
+    }
+    pub fn retain<F: FnMut(&String, &V) -> bool>(&mut self, mut f: F) {
+        let base_removed: Vec<String> = self
+            .base
+            .iter()
+            .filter(|(k, v)| !self.delta.contains_key(*k) && !f(k, v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in base_removed {
+            self.delta.insert(k, None);
+        }
+        let dkeys: Vec<String> = self.delta.keys().cloned().collect();
+        for k in dkeys {
+            let keep = match self.delta.get(&k) {
+                Some(Some(v)) => f(&k, v),
+                _ => false,
+            };
+            if !keep {
+                if self.base.contains_key(&k) {
+                    self.delta.insert(k, None);
+                } else {
+                    self.delta.remove(&k);
+                }
+            }
+        }
     }
 }
 

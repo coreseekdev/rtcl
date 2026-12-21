@@ -131,7 +131,7 @@ impl BootBlueprint {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         Some(Self {
-            cmd: interp.cmd.clone(),
+            cmd: interp.cmd.snapshot_for_blueprint(),
             ns_namespaces,
             ns_new_order,
             ns_unknown_delta,

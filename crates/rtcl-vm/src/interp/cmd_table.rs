@@ -206,10 +206,10 @@ pub struct CommandTable {
     /// X4 物理合并的单一值表：键 = 注册原形（proc 全局裸键 / 命名
     /// 空间限定键；builtin 裸键为主；object/alias 键恒全限定；
     /// ensemble 限定键——各 facet 的键形契约不变，仅存储合体）。
-    pub entries: VarMap<CmdEntry>,
+    pub entries: super::varmap::OverlayMap<CmdEntry>,
     /// 每命名空间的 Tcl 力学序表（键 = 尾名）。ns 键与
     /// `namespaces` 表的键形一致（"::" / "::n1"）。
-    pub order: FxHashedMap<String, TclTableOwned>,
+    pub order: super::varmap::OverlayMap<TclTableOwned>,
     /// 模块登记的内部隐藏命令键（如 `::oo::define::property`）：
     /// `info commands/procs` 枚举过滤用，模块卸载时按键撤销。
     hidden_keys: FxHashedSet<String>,
@@ -248,6 +248,14 @@ pub struct CommandTable {
 impl CommandTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 启动蓝本捕获：把当前 entries 冻结为共享只读 base 并清空 delta，
+    /// 之后父解释器的新增/删除只写小 delta（不再整表拷贝）。
+    pub fn snapshot_for_blueprint(&mut self) -> Self {
+        self.entries.snapshot();
+        self.order.snapshot();
+        self.clone()
     }
 
     /// 登记/撤销隐藏命令键（模块拥有；数据表，不回调）。
@@ -372,7 +380,7 @@ impl CommandTable {
             // X10（INST_CONTINUE_SC 律）：post-seed 重定义才置闩。
             self.loopctl_redefined = true;
         }
-        self.order.entry(ns).or_default().insert_find(&tail, ());
+        self.order.get_or_default_mut(&ns).insert_find(&tail, ());
     }
 
     /// 重定义漏斗（`tclBasic.c:Tcl_CreateObjCommand`，ARCH-TODO N4.3）：
@@ -380,7 +388,7 @@ impl CommandTable {
     /// 命令移至同桶首位（`proc a1; proc ii; proc a1` → `a1` 排 `ii` 前）。
     pub fn note_reinsert(&mut self, key: &str) {
         let (ns, tail) = split_ns_tail(key);
-        let table = self.order.entry(ns).or_default();
+        let table = self.order.get_or_default_mut(&ns);
         table.delete(&tail);
         table.insert_find(&tail, ());
     }
@@ -407,7 +415,7 @@ impl CommandTable {
     /// ——与对同序列做 tcl_order 重放生成的桶布局逐位一致；启动期
     /// 一次性，canonical 名的 tclsh 注册序由此灌入）。
     pub fn reseed_order<I: IntoIterator<Item = String>>(&mut self, seq: I) {
-        self.order = FxHashedMap::default();
+        self.order.clear();
         self.seed_ns_seq = FxHashedMap::default();
         for key in seq {
             let (ns, tail) = split_ns_tail(&key);
@@ -415,7 +423,7 @@ impl CommandTable {
                 .entry(ns.clone())
                 .or_default()
                 .push(tail.clone());
-            let table = self.order.entry(ns).or_default();
+            let table = self.order.get_or_default_mut(&ns);
             table.insert_find(&tail, ());
         }
         // 种子灌毕：注册序账 drain + 封账（boot 期一次性输入面，见字段注）。

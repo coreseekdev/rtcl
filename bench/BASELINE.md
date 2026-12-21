@@ -3844,3 +3844,10 @@ var_incr                114         34      0.30
 # - 稳态 heap 1384→~1248KB（−116KB），steady RSS ~9.8MB，峰值 ~10.0MB；
 #   judge 97-0 / sweep 0 / vm 967 / workspace 78 / wasm check 绿。
 # - 剩余：BootBlueprint.cmd（CommandTable clone ~124KB）仍整表复制。
+# 2026-12-20 续54：BootBlueprint.cmd 的 entries/order 也用 base+delta
+# - CommandTable.entries/order 改 OverlayMap；snapshot_for_blueprint
+#   冻结共享 base；构造后 OO/_js_dispatch 只写小 delta；子解释器共享
+#   base 并保持 Rc<ProcDef> 指针共享（fork_child 单测）。
+# - steady heap 1248→~1160KB（本轮累计 1384→1160，−224KB）；峰值 RSS
+#   ~9.9–10.2MB（波动内），主要减启动/子解释器堆保留。
+# - judge 97-0 / sweep 0 / vm 967 / workspace 78 / wasm check 绿。

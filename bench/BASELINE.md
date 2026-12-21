@@ -3802,3 +3802,13 @@ var_incr                114         34      0.30
 # - 空脚本峰值 RSS：tclsh9.1 ~7.0–7.25MB；rtcl ~10.2–10.5MB
 #   （本轮 13.0→10.3MB；二进制 15.4→11.47MB）。judge 97/0、sweep 0、
 #   workspace 78 目标全绿。
+# 2026-12-20 续49：标准库多 bytecode 容器（每脚本独立 .rtbc）+ boot 按名直取
+# - build.rs: AOT 不再输出单一 RTBA blob；每脚本独立字节码容器（boot 形
+#   encode_unit 自含源码，general 形外置源码+源指纹），元数据表集中一页；
+#   AotEntry 静态表 + include_bytes 分容器嵌入。
+# - stdlib_aot: 按名 lookup_boot_named（自含容器直接解码，免读 tcl-stdlib
+#   原始容器/源 hash）；eval_precompiled_unit 同 eval 语境包装。
+# - load_tcl_library/load_stdlib_inner: init/history/zipfs_procs/rtcl_ext
+#   默认直接执行按名容器；覆盖库/形状不符回退原源码路径。
+# - 二进制 11.47→11.51MB（boot 自含源 +29KB）；峰值 RSS 仍 ~10.1–10.4MB；
+#   启动不再触碰 tcl-stdlib 原始容器页；vm/judge/sweep/workspace 全绿。

@@ -160,6 +160,38 @@ impl Interp {
         }
     }
 
+    /// 执行已解码的 AOT 单元（boot 字节码容器按名直取路径）：与
+    /// `eval()` 同语境包装（root CmdFrame、eval_depth +1、UnitCtxGuard、
+    /// 区帧截断），不查缓存/不 parse。
+    pub(crate) fn eval_precompiled_unit(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
+        let base = crate::region::region_depth();
+        let r = self.eval_precompiled_inner(code);
+        crate::region::region_truncate_to(base);
+        r
+    }
+
+    fn eval_precompiled_inner(&mut self, code: &Rc<rtcl_parser::ByteCode>) -> Result<Value> {
+        let pushed_root = self.cmd_frames.is_empty();
+        if pushed_root {
+            if !self.script_name.is_empty() {
+                let f = Rc::from(self.script_name.as_str());
+                self.push_cmd_frame(super::tip280::CmdFrameKind::Source, Some(f), 1);
+            } else {
+                self.push_cmd_frame(super::tip280::CmdFrameKind::Eval, None, 1);
+            }
+        }
+        self.eval_depth += 1;
+        let r = {
+            let mut unit_ctx = super::ctx_guard::UnitCtxGuard::arm(self);
+            unit_ctx.exec_unit_restore(code)
+        };
+        self.eval_depth -= 1;
+        if pushed_root {
+            self.pop_cmd_frame();
+        }
+        r
+    }
+
     fn eval_with_cl_inner(&mut self, script: &str, cl_locs: Option<Rc<[u32]>>) -> Result<Value> {
         let pushed_root = self.cmd_frames.is_empty();
         if pushed_root {

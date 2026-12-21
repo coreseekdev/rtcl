@@ -1726,9 +1726,16 @@ impl Interp {
         //    与真实库无名字重叠，无让位。
         #[cfg(feature = "ext_rtcl")]
         {
-            const RTCL_EXT_TCL: &str = include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
-            if let Err(e) = self.eval(RTCL_EXT_TCL) {
-                return Err(format!("rtcl_ext.tcl failed to load: {e}"));
+            if let Some(code) = crate::interp::stdlib_aot::lookup_boot_named("rtcl_ext.tcl", self) {
+                if let Err(e) = self.eval_precompiled_unit(&code) {
+                    return Err(format!("rtcl_ext.tcl failed to load: {e}"));
+                }
+            } else {
+                const RTCL_EXT_TCL: &str =
+                    include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"));
+                if let Err(e) = self.eval(RTCL_EXT_TCL) {
+                    return Err(format!("rtcl_ext.tcl failed to load: {e}"));
+                }
             }
         }
         Ok(())
@@ -1807,27 +1814,54 @@ impl Interp {
                 None => vendored_lookup(name),
             }
         };
-        // ②③ boot 载脚本先从表中取借用（值 = 'static 切片——拷出即
-        //    脱离表借用）。字节面 UTF-8（vendored Tcl 源），借用直读。
+        // ②③ boot 脚本：默认走按名 AOT 字节码容器（自含源码）直接执行
+        //    ——不读 tcl-stdlib 原始容器、不 hash 源码。覆盖库
+        //    （RTCL_TCL_LIBRARY）或形状不符时回退读源码路径。
         const ZTCL_LIBRARY: &str = "//zipfs:/app/tcl_library";
-        let init = std::str::from_utf8(
-            lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
-        )
-        .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
-        let hist = std::str::from_utf8(
-            lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?,
-        )
-        .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
-        let zipfs_procs = lookup("zipfs_procs.tcl")
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .or_else(|| {
-                // The C-level ZipfsSetup always evaluates this embedded
-                // script; an override library directory (RTCL_TCL_LIBRARY)
-                // does not carry it on disk (it is a vendored materialisation
-                // of tclZipfs.c's findproc string).
-                vendored_lookup("zipfs_procs.tcl")
-                    .and_then(|b| std::str::from_utf8(b).ok())
-            });
+        let aot_boot = |name: &str, interp: &Interp| {
+            if deterministic_key {
+                crate::interp::stdlib_aot::lookup_boot_named(name, interp)
+            } else {
+                None
+            }
+        };
+        let boot_init = aot_boot("init.tcl", self);
+        let boot_hist = aot_boot("history.tcl", self);
+        let boot_zipfs = aot_boot("zipfs_procs.tcl", self);
+        let init = if boot_init.is_some() {
+            None
+        } else {
+            Some(
+                std::str::from_utf8(
+                    lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
+                )
+                .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?,
+            )
+        };
+        let hist = if boot_hist.is_some() {
+            None
+        } else {
+            Some(
+                std::str::from_utf8(
+                    lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?,
+                )
+                .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?,
+            )
+        };
+        let zipfs_procs = if boot_zipfs.is_some() {
+            None
+        } else {
+            lookup("zipfs_procs.tcl")
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .or_else(|| {
+                    // The C-level ZipfsSetup always evaluates this embedded
+                    // script; an override library directory (RTCL_TCL_LIBRARY)
+                    // does not carry it on disk (it is a vendored materialisation
+                    // of tclZipfs.c's findproc string).
+                    vendored_lookup("zipfs_procs.tcl")
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                })
+        };
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。
@@ -1856,16 +1890,26 @@ impl Interp {
         //    顶部的 tcl::InitAutoPath 据此构建 auto_path。
         let _ = self.set_var("::tcl_library", Value::from_str(ZTCL_LIBRARY));
         let _ = self.set_var("::tcl_pkgPath", Value::empty());
-        self.eval_lib_script(init, "init.tcl")?;
+        if let Some(code) = boot_init {
+            self.eval_lib_unit(&code, "init.tcl")?;
+        } else if let Some(src) = init {
+            self.eval_lib_script(src, "init.tcl")?;
+        }
         // ③ history.tcl：oracle stdin 语境同样 boot 载（`history add`
         //    自动装载）；-f 文件模式由 CLI 的 drop_stdin_history 摘除。
-        self.eval_lib_script(hist, "history.tcl")?;
+        if let Some(code) = boot_hist {
+            self.eval_lib_unit(&code, "history.tcl")?;
+        } else if let Some(src) = hist {
+            self.eval_lib_script(src, "history.tcl")?;
+        }
         // ③b zipfs_procs.tcl：tclZipfs.c findproc 内嵌串的 vendored
         //    物化（::tcl::zipfs::Find/find——oracle 在 ZipfsSetup 每
         //    interp eval 同文）。架构红线：脚本实现不得 Rust 重写，
         //    cmd_zipfs 的 find 臂委托到此。
         self.ensure_ns_path("::tcl::zipfs");
-        if let Some(zp) = zipfs_procs {
+        if let Some(code) = boot_zipfs {
+            self.eval_lib_unit(&code, "zipfs_procs.tcl")?;
+        } else if let Some(zp) = zipfs_procs {
             // Ensure `::tcl::zipfs` exists before defining `proc ::tcl::zipfs::Find`
             // (mirrors Tcl 9.1 `ZipfsSetup`, required once `cmd_proc` validates
             // parent namespace existence for `proc-1.2`).
@@ -1899,6 +1943,20 @@ impl Interp {
     #[cfg(feature = "tcl-stdlib")]
     fn eval_lib_script(&mut self, script: &str, what: &str) -> Result<(), String> {
         match self.eval(script) {
+            Ok(_) => Ok(()),
+            Err(e) if !self.err_is_error(&e) => Ok(()),
+            Err(e) => Err(format!("{what}: {e}")),
+        }
+    }
+
+    /// 预编译 boot 单元的同语义装载（非 error 控制流完成码 = 正常）。
+    #[cfg(feature = "tcl-stdlib")]
+    fn eval_lib_unit(
+        &mut self,
+        code: &std::rc::Rc<rtcl_parser::ByteCode>,
+        what: &str,
+    ) -> Result<(), String> {
+        match self.eval_precompiled_unit(code) {
             Ok(_) => Ok(()),
             Err(e) if !self.err_is_error(&e) => Ok(()),
             Err(e) => Err(format!("{what}: {e}")),

@@ -176,7 +176,7 @@ fn compile_boot_unit(source: &str, max_depth: usize) -> Result<Vec<u8>, String> 
             &rtcl_parser::NoCommandEmitters,
         )
     };
-    rtcl_ir::encode_unit_external_source(&code)
+    rtcl_ir::encode_unit(&code)
 }
 
 /// 构建期 AOT：stdlib boot 脚本（init/history/zipfs_procs/rtcl_ext）直接
@@ -281,30 +281,15 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
         Ok("wasm32") => 150usize,
         _ => 1000usize,
     };
-    let mut blob: Vec<u8> = Vec::new();
-    blob.extend_from_slice(b"RTBA");
-    blob.extend_from_slice(&1u16.to_le_bytes());
-    blob.extend_from_slice(&0u16.to_le_bytes());
-    blob.extend_from_slice(&(sources.len() as u32).to_le_bytes());
-    for (name, src, kind) in &sources {
-        let unit = if *kind == 0 {
-            compile_boot_unit(src, max_depth)
-        } else {
-            compile_general_unit(src, max_depth)
-        }
-        .unwrap_or_else(|e| panic!("stdlib AOT compile failed for {name}: {e}"));
-        let nb = name.as_bytes();
-        blob.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-        blob.extend_from_slice(nb);
-        blob.push(*kind);
-        blob.extend_from_slice(&(src.len() as u32).to_le_bytes());
-        blob.extend_from_slice(&aot_fnv1a64(src.as_bytes()).to_le_bytes());
-        blob.extend_from_slice(&(unit.len() as u32).to_le_bytes());
-        blob.extend_from_slice(&unit);
-    }
-    fs::write(Path::new(out_dir).join("tcl_stdlib_aot.bin"), &blob)
-        .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_aot.bin: {e}"));
-    let mut meta = String::from("pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n");
+    // 多个 bytecode 容器：每个脚本一个独立 .rtbc 容器文件（boot 形自含
+    // 源码——启动直接执行无需读 tcl-stdlib 原文；general 形外置源码以源
+    // 文本指纹索引，供 source/eval 命中）。元数据表集中一处（一页），
+    // 查取只触目标容器页。
+    let aot_dir = Path::new(out_dir).join("aot");
+    let _ = fs::create_dir_all(&aot_dir);
+    let mut meta = String::from(
+        "pub(crate) const AOT_MATHOP_FOLDS: &[&str] = &[\n",
+    );
     for f in canonical_mathop_folds() {
         let _ = writeln!(meta, "    {:?},", f);
     }
@@ -312,6 +297,25 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
     meta.push_str("pub(crate) const AOT_MINI_SCRIPTS: &[&str] = &[\n");
     for src in &mini_sources {
         let _ = writeln!(meta, "    {:?},", src);
+    }
+    meta.push_str("];\n");
+    meta.push_str("pub(crate) static AOT_ENTRIES: &[AotEntry] = &[\n");
+    for (i, (name, src, kind)) in sources.iter().enumerate() {
+        let unit = if *kind == 0 {
+            compile_boot_unit(src, max_depth)
+        } else {
+            compile_general_unit(src, max_depth)
+        }
+        .unwrap_or_else(|e| panic!("stdlib AOT compile failed for {name}: {e}"));
+        let file = format!("{i:02}.rtbc");
+        fs::write(aot_dir.join(&file), &unit)
+            .unwrap_or_else(|e| panic!("write aot/{file}: {e}"));
+        let hash = aot_fnv1a64(src.as_bytes());
+        let _ = writeln!(
+            meta,
+            "    AotEntry {{ name: {:?}, kind: {}, source_len: {}, source_hash: 0x{:016x}, unit: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/aot/{file}\")) }},",
+            name, kind, src.len(), hash
+        );
     }
     meta.push_str("];\n");
     fs::write(Path::new(out_dir).join("tcl_stdlib_aot_meta.rs"), meta)

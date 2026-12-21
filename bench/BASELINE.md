@@ -3730,3 +3730,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续33：新增 DictGet op（187）+ 编译期折叠
 # `dict get <dict> <key>`（4 词单键形）。300k：435→182ms
 # （tclsh9.1 ~215，约 2.4× 快）；缺键 errorCode/奇长/嵌套键/shadow 一致。
+# 2026-12-20 续34：新增 DictSize op（188）+ 编译期折叠
+# `dict size <dict>`（3 词）。300k：407→158ms（tclsh9.1 ~247，
+# 约 2.6× 快）；奇长错误/空 dict/动态/shadow 一致。

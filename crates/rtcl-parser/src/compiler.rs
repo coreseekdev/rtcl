@@ -1896,6 +1896,12 @@ impl<'a> Compiler<'a> {
                 "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
                 "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
                 "dict"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "size") =>
+                {
+                    return self.compile_dict_size(cmd)
+                }
+                "dict"
                     if cmd.words.len() == 4
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "get") =>
                 {
@@ -2538,6 +2544,13 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `dict size <dict>` — operand inline + `DictSize`.
+    fn compile_dict_size(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.bytecode.emit(OpCode::DictSize, line);
     }
 
     /// `dict get <dict> <key>` — operands inline + `DictGet`.

@@ -3746,3 +3746,7 @@ var_incr                114         34      0.30
 # 4 词（无选项）折叠；类别表单一来源（vm data 文件，vm 单测断言与编译期
 # 常量同序）。300k：integer 322→80ms、alpha 305→99ms（tclsh9.1 ~200/~196，
 # 约 2.5×/2× 快）；21 类 × 15 值非 strict 结果逐例对齐，list rep 标记一致。
+# 2026-12-20 续39：新增 InfoExists op（194）+ 顶层槽权威存在性
+# `info exists <var>` 3 词折叠；exists_firing 无 trace 标量快径（免
+# base/index 物化）；var_exists 先读 top_slots（C2' 权威）。300k 顶层
+# 610→112ms、proc 内 ~68ms（tclsh9.1 ~230，顶层约 2× 快）。

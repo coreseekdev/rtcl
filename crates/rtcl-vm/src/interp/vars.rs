@@ -3052,6 +3052,16 @@ impl Interp {
                 false
             }
         } else {
+            // 顶层 slot 单元（C2'）的权威读：槽名命中且已落地即存在
+            //（与 `frame_slot_value_top` 同判）；未落地/别名回落名路径
+            //——分派边界 invalidate 过的槽仍能从全局拉回新值。
+            if let Some(ts) = &self.top_slots {
+                if let Some(i) = ts.names.iter().position(|n| n == name) {
+                    if !ts.aliased[i] && !ts.values[i].is_unset() {
+                        return true;
+                    }
+                }
+            }
             // 「已声明未定义」槽（UNDEFINED 位、Value::unset 哨兵）不算
             // 存在——oracle：`variable X` 后 info exists X = 0（9.1
             // tcltest Option 机制钉形：info exists=0 使 `unset $varName`
@@ -3870,6 +3880,16 @@ impl Interp {
     /// `info exists`, which fires read traces (tclsh probe: yes, even for
     /// missing scalars) but swallows trace errors.
     pub fn exists_firing(&mut self, name: &str) -> bool {
+        // 无变量 trace 的标量名（绝大多数）不物化 base/index 也不走路
+        // 径探测——直接存在性 + environ 面。
+        if self.debug.n_trace_hosts == 0 && !name.contains('(') {
+            let local = self.var_exists(name);
+            return if local {
+                true
+            } else {
+                self.env_element_exists(name).unwrap_or(false)
+            };
+        }
         let (base, idx) = match split_array_ref(name) {
             Some((b, i)) => (b.to_string(), Some(i.to_string())),
             None => (name.to_string(), None),

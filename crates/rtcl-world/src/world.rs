@@ -36,28 +36,40 @@ static NEXT_FORK: AtomicU64 = AtomicU64::new(1);
 /// Time-dependent Tcl code therefore runs fast and reproducibly.
 #[derive(Debug, Clone)]
 pub struct WorldClock {
-    now_ms: Arc<Mutex<f64>>,
+    /// f64 位模式存 AtomicU64：虚拟钟只在解释器线程前进，但 HostClock
+    /// 需 Send，原子 CAS 比 Arc<Mutex<f64>> 少一层锁与分配。
+    now_bits: Arc<AtomicU64>,
 }
 
 impl WorldClock {
     pub fn new(start_ms: f64) -> Self {
         Self {
-            now_ms: Arc::new(Mutex::new(start_ms)),
+            now_bits: Arc::new(AtomicU64::new(start_ms.to_bits())),
         }
     }
 
     pub fn now(&self) -> f64 {
-        *self.now_ms.lock().unwrap_or_else(|e| e.into_inner())
+        f64::from_bits(self.now_bits.load(Ordering::Relaxed))
     }
 
     pub fn advance_ms(&self, ms: f64) {
-        let mut g = self.now_ms.lock().unwrap_or_else(|e| e.into_inner());
-        *g += ms;
+        let mut cur = self.now_bits.load(Ordering::Relaxed);
+        loop {
+            let next = (f64::from_bits(cur) + ms).to_bits();
+            match self.now_bits.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     pub fn set_ms(&self, ms: f64) {
-        let mut g = self.now_ms.lock().unwrap_or_else(|e| e.into_inner());
-        *g = ms;
+        self.now_bits.store(ms.to_bits(), Ordering::Relaxed);
     }
 }
 

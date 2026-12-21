@@ -3889,3 +3889,25 @@ var_incr                114         34      0.30
 #   共享目录与父/子 overwrite/unmount 隔离。
 # - vm 968 / judge 97-0 / sweep 0 / workspace 78 / wasm check 绿；空脚本
 #   峰值 RSS ~9.66–10.09MB（波动内）。
+# 2026-12-22 续59：ZipFs 无锁单线程化（Rc<RefCell>，去掉 Mutex/Arc）
+# - Channel 取消 Send 超约束（Interp 单线程；MemoryInputPipe 等宿主
+#   跨线程实现仍可自行 Arc<Mutex>），ZipChannel/ZipFs 改 Rc<RefCell<State>>，
+#   ZipEntries.base/ArchiveData::Owned 改 Rc；snapshot 锁内 clone 共享 base。
+# - 新增 zipfs snapshot 隔离单测；vm 968 / judge 97-0 / sweep 0 / workspace 78。
+# 2026-12-22 续60：TclOO CLI 惰性装载（保留启动可见面）+ 命令元数据 SymId
+# - register_with_surface 预建 ::oo 顶层命名空间/version+patchlevel/导出形，
+#   注册 NamespacePrefix("::oo") + PackageQuery 触发器；CLI 改 register_with_surface
+#   （不再 eager load；wasm 仍 register-only 行为不变）。
+# - 通用 autoload 钩子：info 子命令清单/参数限定名、namespace 查询/变更、
+#   package names/present/ifneeded/versions/files/forget、proc/rename 目标、
+#   变量绝对写/unset、tcl::unsupported::disassemble|getbytecode 类名、
+#   bytecode_resolve_type 缺服务时按 class 触发器装载。
+# - 命令元数据/类别表改 SymOverlayMap<SymId>：命令名入 StringArena 去重；
+#   StringArena 移入 RuntimeShared 供父/子/蓝本共享同一 SymId 空间。
+# - jemalloc: new_interp 稳态 861,323→691,955B（−169KB）；空脚本峰值 RSS
+#   ~9.42–9.79MB；judge 97/0、sweep 0、vm 968、workspace 78、wasm check 绿。
+# - regexp 审查：启动无堆状态/引擎符号表已按需，Spencer/unicode 表为 .rodata；
+#   结构性减 .text 仍需独立模块/dlopen，本轮未动。
+# 2026-12-22 续61：WorldClock 无锁原子化
+# - rtcl-world WorldClock now_ms: Arc<Mutex<f64>> → Arc<AtomicU64>（f64 bits，
+#   advance CAS），HostClock Send 契约不变；rtcl-world 17 测试绿。

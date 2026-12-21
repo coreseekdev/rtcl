@@ -7,13 +7,11 @@
 //! the entries belonging to that mount.  First-mounted entry wins on path
 //! collisions (important for nested mounts).
 
+use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+use std::rc::Rc;
+use std::sync::OnceLock;
 
 // ── helpers ──────────────────────────────────────────────────────────
 
@@ -347,7 +345,7 @@ impl ZipEntryData {
 #[derive(Clone)]
 enum ArchiveData {
     Static(&'static [u8]),
-    Owned(Arc<Vec<u8>>),
+    Owned(Rc<Vec<u8>>),
 }
 
 impl std::ops::Deref for ArchiveData {
@@ -376,7 +374,7 @@ struct Mount {
 /// snapshot 后父/子首次写入只复制小 delta，不整表复制 845 项目录）。
 #[derive(Clone, Default)]
 struct ZipEntries {
-    base: Arc<BTreeMap<String, ZipEntryData>>,
+    base: Rc<BTreeMap<String, ZipEntryData>>,
     delta: BTreeMap<String, Option<ZipEntryData>>,
 }
 
@@ -461,7 +459,7 @@ impl ZipEntries {
                 }
             }
         }
-        self.base = Arc::new(merged);
+        self.base = Rc::new(merged);
     }
 }
 
@@ -477,16 +475,16 @@ pub struct ZipFsState {
 
 #[derive(Clone)]
 pub struct ZipFs {
-    /// 解释器/通道共享的 zipfs 状态（单层 Arc+Mutex）。快照隔离由
-    /// `ZipFsState` 自身的 `ZipEntries` base(Arc)+delta 承担：clone 只
-    /// 复制小 mounts/delta 并共享只读目录 base，无需内层 Arc 换层。
-    inner: Arc<Mutex<ZipFsState>>,
+    /// 单线程解释器/通道共享状态：`Rc<RefCell<..>>` 无 OS 锁。快照隔离
+    /// 由 `ZipEntries` base(Rc)+delta 承担：clone 只复制小 mounts/delta
+    /// 并共享只读目录 base。
+    inner: Rc<RefCell<ZipFsState>>,
 }
 
 impl Default for ZipFs {
     fn default() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(ZipFsState::default())),
+            inner: Rc::new(RefCell::new(ZipFsState::default())),
         }
     }
 }
@@ -506,8 +504,8 @@ pub struct ZipStat {
 }
 
 impl ZipFs {
-    fn lock(&self) -> MutexGuard<'_, ZipFsState> {
-        let mut g = lock(&self.inner);
+    fn lock(&self) -> RefMut<'_, ZipFsState> {
+        let mut g = self.inner.borrow_mut();
         if !g.pending.is_empty() {
             g.ensure_catalog();
         }
@@ -517,9 +515,9 @@ impl ZipFs {
     pub fn snapshot(&self) -> ZipFs {
         // 不触发 pending catalog 物化；clone 后的 ZipEntries 仍共享
         // 只读 base，只复制小 delta/mounts，父/子后续写各自落自己的状态。
-        let g = lock(&self.inner);
+        let g = self.inner.borrow();
         ZipFs {
-            inner: Arc::new(Mutex::new(g.clone())),
+            inner: Rc::new(RefCell::new(g.clone())),
         }
     }
 
@@ -611,7 +609,7 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
-        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip)
+        self.mount_archive_data(ArchiveData::Owned(Rc::new(data)), mountpoint, target, password, need_zip)
     }
 
     /// 挂载构建期内嵌的 `'static` 归档（借用，不复制）。
@@ -705,7 +703,7 @@ impl ZipFs {
             id,
             mount_point: norm.clone(),
             target,
-            data: ArchiveData::Owned(Arc::new(Vec::new())),
+            data: ArchiveData::Owned(Rc::new(Vec::new())),
             pass_buf: Vec::new(),
             base_offset: 0,
             num_open: 0,
@@ -943,7 +941,7 @@ impl ZipFs {
             0
         };
         let chan = ZipChannel {
-            state: Arc::clone(&self.inner),
+            state: Rc::clone(&self.inner),
             entry_name: norm,
             mount_id: e.mount_id,
             data,
@@ -1568,7 +1566,7 @@ fn decode_entry(s: &ZipFsState, e: &ZipEntryData) -> Result<Vec<u8>, String> {
 }
 
 pub struct ZipChannel {
-    state: Arc<Mutex<ZipFsState>>,
+    state: Rc<RefCell<ZipFsState>>,
     entry_name: String,
     mount_id: u64,
     data: Vec<u8>,
@@ -1598,7 +1596,7 @@ impl ZipChannel {
             return;
         }
         self.done = true;
-        let mut g = lock(&self.state);
+        let mut g = self.state.borrow_mut();
         let s = &mut *g;
         if let Some(e) = s.entries.get_mut(&self.entry_name) {
             let mut data = std::mem::take(&mut self.data);
@@ -1607,7 +1605,7 @@ impl ZipChannel {
         }
     }
     fn release(&mut self) {
-        let mut g = lock(&self.state);
+        let mut g = self.state.borrow_mut();
         let s = &mut *g;
         if let Some(m) = s
             .mounts

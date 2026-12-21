@@ -37,8 +37,10 @@ fn dup_handle(fd: std::os::unix::io::RawFd) -> io::Result<Box<dyn crate::host::H
     Ok(Box::new(crate::host::OwnedFdHandle::new(owned)))
 }
 
-/// Trait object for an open channel.
-pub trait Channel: Send {
+/// Trait object for an open channel. 解释器为单线程（`Interp` 内含 Rc），
+/// 通道只由解释器线程驱动；宿主跨线程注入的管道实现（`MemoryInputPipe`
+/// 等）可自行用 `Arc<Mutex>` 保 Send，但不强制所有通道 Send。
+pub trait Channel {
     fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     fn read_line(&mut self) -> io::Result<Option<String>>;
     fn read_all(&mut self) -> io::Result<String>;

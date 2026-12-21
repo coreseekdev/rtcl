@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert",
+    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1920,6 +1920,7 @@ impl<'a> Compiler<'a> {
                 // index is folded; everything else dispatches.
                 "lrange" if cmd.words.len() == 4 => return self.compile_lrange(cmd),
                 "linsert" if cmd.words.len() == 4 => return self.compile_linsert(cmd),
+                "lreplace" if cmd.words.len() == 5 => return self.compile_lreplace(cmd),
                 "lindex"
                     if cmd.words.len() == 3
                         && matches!(&cmd.words[2], Word::Literal(s)
@@ -2531,6 +2532,16 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `lreplace <word> <first> <last> <elem>` — operands inline +
+    /// `ListReplace`.
+    fn compile_lreplace(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        for idx in 1..=4 {
+            self.compile_word_spanned(&cmd.words[idx], line, cmd, idx);
+        }
+        self.bytecode.emit(OpCode::ListReplace, line);
     }
 
     /// `linsert <word> <index> <element>` — operands inline + `ListInsert`.

@@ -3724,3 +3724,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续31：新增 ListInsert op（185）+ 编译期折叠
 # `linsert <list> <index> <elem>`（4 词单元素形）。300k：298→102ms
 # （tclsh9.1 ~245，约 2.9× 快）；end/越界/空表/lazy/shadow 一致。
+# 2026-12-20 续32：新增 ListReplace op（186）+ 编译期折叠
+# `lreplace <list> <first> <last> <elem>`（5 词单元素形）。300k：
+# 324→110ms（tclsh9.1 ~240，约 3× 快）；越界/插入形/空表/lazy/shadow 一致。

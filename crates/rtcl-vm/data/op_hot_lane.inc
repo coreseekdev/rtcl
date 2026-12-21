@@ -237,6 +237,42 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::ListReplace => {
+                let elem = st.pop_val();
+                let lastv = st.pop_val();
+                let firstv = st.pop_val();
+                let sv = st.pop_val();
+                let (list, len) = super::commands::list::list_input(interp, &sv)?;
+                let first = super::commands::list::require_index(interp, firstv.as_str(), len)?
+                    .clamp(0, len as i64) as usize;
+                let last =
+                    super::commands::list::require_index(interp, lastv.as_str(), len)?
+                        .min(len as i64 - 1);
+                let suffix_start = if last >= first as i64 {
+                    (last + 1) as usize
+                } else {
+                    first
+                };
+                let out = if let Some(list) = list {
+                    let mut result = Vec::with_capacity(list.len() + 1);
+                    result.extend(list[..first].iter().cloned());
+                    result.push(elem);
+                    result.extend(list[suffix_start..].iter().cloned());
+                    Value::from_list(&result)
+                } else {
+                    let total = first + 1 + len.saturating_sub(suffix_start);
+                    super::commands::list::splice_lazy(
+                        &sv,
+                        len,
+                        first,
+                        suffix_start,
+                        std::slice::from_ref(&elem),
+                        total,
+                    )
+                };
+                st.stack.push(out);
+                Ok(())
+            },
             OpCode::ListInsert => {
                 let elem = st.pop_val();
                 let indexv = st.pop_val();

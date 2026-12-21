@@ -237,6 +237,20 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::ListConcat => {
+                let b = st.pop_val();
+                let a = st.pop_val();
+                let r = super::commands::list::concat_operands(&[a, b]);
+                st.stack.push(r);
+                Ok(())
+            },
+            OpCode::StrCat => {
+                let b = st.pop_val();
+                let a = st.pop_val();
+                let r = super::commands::string_cmds::string_cat_operands(&[a, b]);
+                st.stack.push(r);
+                Ok(())
+            },
             OpCode::LSearch => {
                 let pat = st.pop_val();
                 let list = st.pop_val();

@@ -3762,3 +3762,8 @@ var_incr                114         34      0.30
 # 3 词无选项默认 -glob 快径（lsearch_default 命令/op 共用：strict_list/lazy
 # 视图/glob 语义单源；选项形仍分派）。300k：305→96ms（tclsh9.1 ~255，
 # 约 2.6× 快）；缺项/空表/glob 元字符/惰性/shadow/错参一致。
+# 2026-12-20 续43：新增 ListConcat/StrCat op（199/200）+ 折叠
+# 二操作数 `concat <a> <b>`、`string cat <a> <b>`（concat_operands /
+# string_cat_operands 自命令面抽出共用：canonical list/# 律/空白修剪、
+# host-backed 拼接/单非空返回与首操作数结果态同源）。300k：concat
+# 275→85ms、string cat 320→100ms（tclsh9.1 ~210/~205，约 2–2.5× 快）。

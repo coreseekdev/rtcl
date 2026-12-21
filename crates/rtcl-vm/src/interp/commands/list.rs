@@ -802,6 +802,11 @@ pub fn cmd_lreverse(interp: &mut Interp, args: &[Value]) -> Result<Value> {
 }
 
 pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
+    Ok(concat_operands(&args[1..]))
+}
+
+/// `concat arg ...` 主体（命令面与 Concat 折叠 op 共用）。
+pub(crate) fn concat_operands(operands: &[Value]) -> Value {
     // Tcl_ConcatObj（tclUtil.c）：先查全参数是否 canonical list（或空
     // 串）——是则走 **list 路径**（元素级拼接 → canonical list、无字节
     // 表示；首元素 '#' 检查只作用于第二及之后的 list——首个 list 直接
@@ -817,7 +822,7 @@ pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
     // （pure + 字节面 tclEmptyString，oracle concat {} {} = pure 1）。
     let mut canon: Vec<Value> = Vec::new();
     let mut any_canon = false;
-    for arg in &args[1..] {
+    for arg in operands {
         // lazy 视图（arithseries / lazy concat）= 纯列表元素面
         //（Tcl_ConcatObj 对 abstract-list 参数不落字符串物化——元素逐个
         // 生成即可；lseq-4.17 钉形：concat 后 series 实参字节面仍空）。
@@ -829,28 +834,28 @@ pub fn cmd_concat(_interp: &mut Interp, args: &[Value]) -> Result<Value> {
                 .collect()
         } else {
             if !arg.as_str().is_empty() {
-                return Ok(concat_slow(args));
+                return concat_slow(operands);
             }
             continue;
         };
         any_canon = true;
         if !canon.is_empty() && elems.first().is_some_and(|e| e.as_str().starts_with('#')) {
             // Abandon ship（tclUtil.c '#' 律）→ slow 路径。
-            return Ok(concat_slow(args));
+            return concat_slow(operands);
         }
         canon.extend(elems);
     }
     if !any_canon {
         // 无 canonical 贡献（全空串）→ 新空对象（pure + 字节面）。
-        return Ok(Value::from_str(""));
+        return Value::from_str("");
     }
-    Ok(Value::from_list(&canon))
+    Value::from_list(&canon)
 }
 
 /// Tcl_ConcatObj 慢路径（字符串表示拼接 → string 型 + 字节面）。
-fn concat_slow(args: &[Value]) -> Value {
+fn concat_slow(operands: &[Value]) -> Value {
     let mut result = String::new();
-    for arg in &args[1..] {
+    for arg in operands {
         let trimmed = concat_trim(arg.as_str());
         if trimmed.is_empty() {
             continue;

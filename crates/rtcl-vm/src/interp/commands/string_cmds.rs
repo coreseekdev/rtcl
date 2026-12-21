@@ -454,6 +454,70 @@ fn string_subcmd_usage(sub: &str) -> (usize, Option<usize>, &'static str) {
     TABLE.get(sub).copied().unwrap_or((0, None, ""))
 }
 
+/// `string cat str1 ?str2 ...?` 主体（命令面与 StrCat 折叠 op 共用）。
+pub(crate) fn string_cat_operands(ops: &[Value]) -> Value {
+    // string cat str1 ?str2 ...? — host-backed operands concatenate
+    // without materialization (single host arg returns shared clone).
+    if ops.len() == 1 && ops[0].host_str_handle().is_some() {
+        return ops[0].clone();
+    }
+    if ops.len() > 1 {
+        let handles: Option<Vec<u32>> = ops.iter().map(Value::host_str_handle).collect();
+        if let Some(handles) = handles {
+            let folded = crate::host_string::with_backing(|bk| {
+                let mut it = handles.into_iter();
+                let mut acc = it.next()?;
+                let mut owned = false;
+                for h in it {
+                    let next = bk.concat(acc, h);
+                    if owned {
+                        bk.release(acc);
+                    }
+                    acc = next;
+                    owned = true;
+                }
+                Some(acc)
+            });
+            if let Some(idx) = folded.flatten() {
+                return Value::from_host_str(idx);
+            }
+        }
+    }
+    // TclStringCat: when at most one argument is non-empty, the
+    // non-empty object itself is returned (preserving its internal
+    // representation; string-29.5..29.9/29.11..29.15).  Empty string
+    // arguments are skipped for this check.
+    // Avoid materializing a list/bytearray operand's string rep
+    // just to test emptiness (string-29.5..9 expect the returned
+    // sole non-empty object to keep "no string representation").
+    let mut non_empty = ops.iter().filter(|arg| {
+        if let Some(list) = arg.as_list_ref() {
+            !list.is_empty()
+        } else if let Some(b) = arg.bytes_rep() {
+            !b.is_empty()
+        } else {
+            !arg.as_str().is_empty()
+        }
+    });
+    if let Some(only) = non_empty.next() {
+        if non_empty.next().is_none() {
+            return only.clone();
+        }
+    }
+    let mut result = String::new();
+    for arg in ops {
+        result.push_str(arg.as_str());
+    }
+    // 结果态由**首操作数**领（catRes 首纯 → string 1；
+    // catNoRep 首 no-rep → string 0——pin10 钉形）。无参 cat =
+    // 空串（string-29.1：`string cat` 合法）。
+    match ops.first() {
+        Some(first) => string_op_result(first, &result),
+        // mem_epoch 归区面：cat 结果 = 分派体内新鲜串。
+        None => Value::from_string_fresh(result),
+    }
+}
+
 pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     if args.len() < 2 {
         return Err(Error::wrong_args_with_usage(
@@ -853,69 +917,7 @@ pub fn cmd_string(interp: &mut Interp, args: &[Value]) -> Result<Value> {
             }
             Ok(Value::from_bool(result))
         }
-        "cat" => {
-            // string cat str1 ?str2 ...? — host-backed operands concatenate
-            // without materialization (single host arg returns shared clone).
-            if args.len() == 3 && args[2].host_str_handle().is_some() {
-                return Ok(args[2].clone());
-            }
-            if args.len() > 3 {
-                let handles: Option<Vec<u32>> =
-                    args[2..].iter().map(Value::host_str_handle).collect();
-                if let Some(handles) = handles {
-                    let folded = crate::host_string::with_backing(|bk| {
-                        let mut it = handles.into_iter();
-                        let mut acc = it.next()?;
-                        let mut owned = false;
-                        for h in it {
-                            let next = bk.concat(acc, h);
-                            if owned {
-                                bk.release(acc);
-                            }
-                            acc = next;
-                            owned = true;
-                        }
-                        Some(acc)
-                    });
-                    if let Some(idx) = folded.flatten() {
-                        return Ok(Value::from_host_str(idx));
-                    }
-                }
-            }
-            // TclStringCat: when at most one argument is non-empty, the
-            // non-empty object itself is returned (preserving its internal
-            // representation; string-29.5..29.9/29.11..29.15).  Empty string
-            // arguments are skipped for this check.
-            // Avoid materializing a list/bytearray operand's string rep
-            // just to test emptiness (string-29.5..9 expect the returned
-            // sole non-empty object to keep "no string representation").
-            let mut non_empty = args[2..].iter().filter(|arg| {
-                if let Some(list) = arg.as_list_ref() {
-                    !list.is_empty()
-                } else if let Some(b) = arg.bytes_rep() {
-                    !b.is_empty()
-                } else {
-                    !arg.as_str().is_empty()
-                }
-            });
-            if let Some(only) = non_empty.next() {
-                if non_empty.next().is_none() {
-                    return Ok(only.clone());
-                }
-            }
-            let mut result = String::new();
-            for arg in &args[2..] {
-                result.push_str(arg.as_str());
-            }
-            // 结果态由**首操作数**领（catRes 首纯 → string 1；
-            // catNoRep 首 no-rep → string 0——pin10 钉形）。无参 cat =
-            // 空串（string-29.1：`string cat` 合法）。
-            Ok(match args.get(2) {
-                Some(first) => string_op_result(first, &result),
-                // mem_epoch 归区面：cat 结果 = 分派体内新鲜串。
-                None => Value::from_string_fresh(result),
-            })
-        }
+        "cat" => Ok(string_cat_operands(&args[2..])),
         "byterange" => {
             let bytes = str_val.as_bytes();
             let len = bytes.len() as i64;

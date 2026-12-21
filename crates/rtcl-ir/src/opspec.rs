@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 199], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 201], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 199], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 199]) -> [OpSpec; 199] {
-    let mut out = [rows[0].1; 199];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 201]) -> [OpSpec; 201] {
+    let mut out = [rows[0].1; 201];
     let mut i = 0;
-    while i < 199 {
+    while i < 201 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 199] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 201] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 199] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 201] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -466,6 +466,8 @@ ops_table! {
         ARRAY_NAMES = 196 : ArrayNames : op2!("ARRAY_NAMES", &[], OpClass::Pure, false, false);
         ARRAY_EXISTS = 197 : ArrayExists : op2!("ARRAY_EXISTS", &[], OpClass::Pure, false, false);
         LSEARCH = 198 : LSearch : op2!("LSEARCH", &[], OpClass::Pure, false, false);
+        LIST_CONCAT = 199 : ListConcat : op2!("LIST_CONCAT", &[], OpClass::Pure, false, false);
+        STR_CAT = 200 : StrCat : op2!("STR_CAT", &[], OpClass::Pure, false, false);
         STR_TITLE = 192 : StrTitle : op2!("STR_TITLE", &[], OpClass::Pure, false, false);
         LIST_LENGTH = 91 : ListLength : op2!("LIST_LENGTH", &[], OpClass::Pure, false, false);
         STR_LEN = 92 : StrLen : op2!("STR_LEN", &[], OpClass::Pure, false, false);
@@ -608,7 +610,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::ListReplace => e(4, 1),
         O::DictGet => e(2, 1),
         O::DictSize | O::DictKeys | O::DictValues => e(1, 1),
-        O::DictExists | O::LSearch => e(2, 1),
+        O::DictExists | O::LSearch | O::ListConcat | O::StrCat => e(2, 1),
         O::ListLength | O::StrLen => e(1, 1),
         O::ExpandList => None,
         O::ExpandMark => e(0, 0),

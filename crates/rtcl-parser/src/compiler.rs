@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange",
+    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1919,6 +1919,7 @@ impl<'a> Compiler<'a> {
                 // indices (nested descent), so only a literal single-token
                 // index is folded; everything else dispatches.
                 "lrange" if cmd.words.len() == 4 => return self.compile_lrange(cmd),
+                "linsert" if cmd.words.len() == 4 => return self.compile_linsert(cmd),
                 "lindex"
                     if cmd.words.len() == 3
                         && matches!(&cmd.words[2], Word::Literal(s)
@@ -2530,6 +2531,15 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `linsert <word> <index> <element>` — operands inline + `ListInsert`.
+    fn compile_linsert(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        for idx in 1..=3 {
+            self.compile_word_spanned(&cmd.words[idx], line, cmd, idx);
+        }
+        self.bytecode.emit(OpCode::ListInsert, line);
     }
 
     /// `lrange <word> <first> <last>` — operands inline + `ListRange`.

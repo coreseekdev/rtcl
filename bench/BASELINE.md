@@ -3721,3 +3721,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续30：新增 StrMap op（184）+ 编译期折叠
 # `string map <map> <input>`（4 词无 -nocase 形）。300k：338→103ms
 # （tclsh9.1 ~250，约 3.3× 快）；空表/非偶表错误/Unicode/-nocase 分派一致。
+# 2026-12-20 续31：新增 ListInsert op（185）+ 编译期折叠
+# `linsert <list> <index> <elem>`（4 词单元素形）。300k：298→102ms
+# （tclsh9.1 ~245，约 2.9× 快）；end/越界/空表/lazy/shadow 一致。

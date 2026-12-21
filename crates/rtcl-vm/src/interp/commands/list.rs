@@ -584,7 +584,7 @@ pub(crate) fn list_input(interp: &mut Interp, v: &Value) -> Result<(Option<Vec<V
 
 /// Splice `replacement` into a lazy list at `first`, dropping the old range
 /// `[first, suffix_start)`; small results stay eager.
-fn splice_lazy(
+pub(crate) fn splice_lazy(
     src: &Value,
     len: usize,
     first: usize,

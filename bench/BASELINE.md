@@ -3788,3 +3788,8 @@ var_incr                114         34      0.30
 #   启动物化 845 键 BTreeMap（仅 RTCL_TCL_LIBRARY 覆盖路径建表）。
 # - tcl_library_report 判空读 INDEX，不再每次 build 整棵树。
 # - 空脚本 maxRSS 13.0→~11.4MB（exe 常驻 8.3→6.7MB）；heap 1.89→1.82MB。
+# 2026-12-20 续47：zipfs 静态挂载延迟编目 + ZipEntryData.name 去重
+# - mount_archive_static 只登记 pending；ZipFs::lock 首次访问才
+#   parse_archive_trusted+catalog（空启动不触中央目录页/不建 845 表）。
+# - ZipEntryData 去掉从未读的 name 字段（每目录项省一次整路径克隆+
+#   24B/项）；maxRSS ~11.4→~11.0MB。

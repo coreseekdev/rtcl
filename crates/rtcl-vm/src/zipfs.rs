@@ -303,7 +303,6 @@ pub fn map_path_to_zipfs(mountpoint: &str, path: &str) -> String {
 
 #[derive(Clone, Default)]
 pub struct ZipEntryData {
-    pub name: String,
     pub mount_id: u64,
     pub is_dir: bool,
     pub is_vol_prefix: bool,
@@ -319,9 +318,8 @@ pub struct ZipEntryData {
 }
 
 impl ZipEntryData {
-    fn empty(name: String, mount_id: u64, is_dir: bool, mtime: i64) -> Self {
+    fn empty(mount_id: u64, is_dir: bool, mtime: i64) -> Self {
         Self {
-            name,
             mount_id,
             is_dir,
             mtime,
@@ -378,6 +376,9 @@ struct Mount {
 pub struct ZipFsState {
     entries: BTreeMap<String, ZipEntryData>,
     mounts: Vec<Mount>,
+    /// 延迟编目的可信静态归档（内嵌标准库容器）：首次访问 zipfs 才解析
+    /// 中央目录/建表（空启动/不触 zipfs 的程序免 300KB+ 常驻堆与页触）。
+    pending: Vec<Mount>,
     next_id: u64,
 }
 
@@ -410,7 +411,9 @@ pub struct ZipStat {
 
 impl ZipFs {
     fn lock(&self) -> MutexGuard<'_, ZipFsState> {
-        lock(&self.inner)
+        let mut s = lock(&self.inner);
+        s.ensure_catalog();
+        s
     }
 
     pub fn snapshot(&self) -> ZipFs {
@@ -506,7 +509,7 @@ impl ZipFs {
         password: Option<&str>,
         need_zip: bool,
     ) -> Result<String, String> {
-        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip, false)
+        self.mount_archive_data(ArchiveData::Owned(Arc::new(data)), mountpoint, target, password, need_zip)
     }
 
     /// 挂载构建期内嵌的 `'static` 归档（借用，不复制）。
@@ -519,7 +522,26 @@ impl ZipFs {
         need_zip: bool,
     ) -> Result<String, String> {
         // 静态只用于构建期内嵌可信容器（见 parse_archive_trusted）。
-        self.mount_archive_data(ArchiveData::Static(data), mountpoint, target, password, need_zip, true)
+        // 挂载只登记待编目；首次 zipfs 访问时（ZipFs::lock）才解析中央
+        // 目录并建表——启动阶段不触容器页也不物化 catalog。
+        let _ = (password, need_zip);
+        let mp = try_normalize_mountpoint(mountpoint)?;
+        let mut s = self.lock();
+        if let Some(existing) = s.mounts.iter().find(|m| m.mount_point == mp) {
+            return Err(format!("{} is already mounted on {}", existing.target, mp));
+        }
+        let id = s.next_id;
+        s.next_id += 1;
+        s.pending.push(Mount {
+            id,
+            mount_point: mp.clone(),
+            target: target.to_string(),
+            data: ArchiveData::Static(data),
+            pass_buf: Vec::new(),
+            base_offset: 0,
+            num_open: 0,
+        });
+        Ok(mp)
     }
 
     fn mount_archive_data(
@@ -529,14 +551,9 @@ impl ZipFs {
         target: &str,
         password: Option<&str>,
         need_zip: bool,
-        trusted: bool,
     ) -> Result<String, String> {
         let mp = try_normalize_mountpoint(mountpoint)?;
-        let parsed = if trusted {
-            parse_archive_trusted(&data)?
-        } else {
-            parse_archive(&data, need_zip, password)?
-        };
+        let parsed = parse_archive(&data, need_zip, password)?;
         let mut s = self.lock();
         if let Some(existing) = s.mounts.iter().find(|m| m.mount_point == mp) {
             return Err(format!("{} is already mounted on {}", existing.target, mp));
@@ -589,9 +606,8 @@ impl ZipFs {
         };
         s.mounts.push(mount);
         if !s.entries.contains_key(&norm) {
-            let name = norm.clone();
             s.entries
-                .insert(norm.clone(), ZipEntryData::empty(name, id, true, now));
+                .insert(norm.clone(), ZipEntryData::empty(id, true, now));
         }
         for (k, bytes) in files.iter() {
             let full = normalize_zipfs_path(&format!(
@@ -607,7 +623,7 @@ impl ZipFs {
                         size: len,
                         comp_size: len,
                         data: Some(bytes.to_vec()),
-                        ..ZipEntryData::empty(full.clone(), id, false, now)
+                        ..ZipEntryData::empty(id, false, now)
                     },
                 );
             }
@@ -841,6 +857,22 @@ impl ZipFs {
 }
 
 impl ZipFsState {
+    /// 延迟编目的可信静态挂载落地（parse_archive_trusted 只见 EOCD/中央
+    /// 目录，不触本地头页）。
+    fn ensure_catalog(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        for mut mount in pending {
+            if let Ok(parsed) = parse_archive_trusted(&mount.data) {
+                mount.pass_buf = parsed.pass_buf.clone();
+                mount.base_offset = parsed.base_offset;
+                self.catalog(parsed, mount);
+            }
+        }
+    }
+
     fn ensure_parent_dirs(&mut self, full: &str, mount_id: u64, offset: i64, mtime: i64) {
         let mut parent = full;
         while let Some(idx) = parent.rfind('/') {
@@ -854,7 +886,7 @@ impl ZipFsState {
             let name = parent.to_string();
             let entry = ZipEntryData {
                 offset,
-                ..ZipEntryData::empty(name.clone(), mount_id, true, mtime)
+                ..ZipEntryData::empty(mount_id, true, mtime)
             };
             self.entries.insert(name, entry);
         }
@@ -926,7 +958,7 @@ impl ZipFsState {
                 ZipEntryData {
                     is_vol_prefix: parsed.base_offset != 0,
                     offset: parsed.base_offset as i64,
-                    ..ZipEntryData::empty(name, id, true, now_secs())
+                    ..ZipEntryData::empty(id, true, now_secs())
                 },
             );
         }
@@ -946,7 +978,7 @@ impl ZipFsState {
                     method: ent.method,
                     crc32: ent.crc32,
                     encrypted: ent.encrypted,
-                    ..ZipEntryData::empty(full.clone(), id, ent.is_dir, ent.mtime)
+                    ..ZipEntryData::empty(id, ent.is_dir, ent.mtime)
                 },
             );
             // Implicit directories.

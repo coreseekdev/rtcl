@@ -4616,6 +4616,83 @@ pub fn cmd_format(interp: &mut Interp, args: &[Value]) -> Result<Value> {
         }
     }
 
+    // 简单序列快径：仅字面量 + %% + 无修饰 `%s`/`%d`/`%i`（顺序取参）。
+    // 逐字节扫一遍，校验通过即直接产出结果；任何修饰符/定位/参数不足
+    // 或整数转换失败都回落主引擎（错误文本/索引语义单源）。
+    if !fmt.is_empty() {
+        let mut out = String::with_capacity(fmt.len() + 12);
+        let mut p = 0usize;
+        let mut ai = 2usize;
+        let mut simple = true;
+        while p < len {
+            if bytes[p] != b'%' {
+                let st = p;
+                while p < len && bytes[p] != b'%' {
+                    p += 1;
+                }
+                out.push_str(&fmt[st..p]);
+                continue;
+            }
+            if p + 1 >= len {
+                simple = false;
+                break;
+            }
+            match bytes[p + 1] {
+                b'%' => {
+                    out.push('%');
+                    p += 2;
+                }
+                b's' => {
+                    if ai >= args.len() {
+                        simple = false;
+                        break;
+                    }
+                    out.push_str(args[ai].as_str());
+                    ai += 1;
+                    p += 2;
+                }
+                b'd' | b'i' => {
+                    if ai >= args.len() {
+                        simple = false;
+                        break;
+                    }
+                    let Some(v) = args[ai]
+                        .as_int()
+                        .or_else(|| parse_tcl_int_strict(args[ai].as_str()))
+                    else {
+                        simple = false;
+                        break;
+                    };
+                    let v = (v as i32) as i64;
+                    let mut m = v.unsigned_abs() as u32;
+                    let mut buf = [0u8; 10];
+                    let mut i = buf.len();
+                    loop {
+                        i -= 1;
+                        buf[i] = b'0' + (m % 10) as u8;
+                        m /= 10;
+                        if m == 0 {
+                            break;
+                        }
+                    }
+                    if v < 0 {
+                        out.push('-');
+                    }
+                    out.push_str(core::str::from_utf8(&buf[i..]).unwrap_or("0"));
+                    ai += 1;
+                    p += 2;
+                }
+                _ => {
+                    simple = false;
+                    break;
+                }
+            }
+        }
+        if simple {
+            return Ok(Value::from_string_fresh(out));
+        }
+    }
+
     while pos < len {
         if bytes[pos] != b'%' {
             // Copy literal text up to the next '%' (UTF-8 safe).

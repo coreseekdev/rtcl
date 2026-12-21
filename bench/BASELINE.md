@@ -3851,3 +3851,10 @@ var_incr                114         34      0.30
 # - steady heap 1248→~1160KB（本轮累计 1384→1160，−224KB）；峰值 RSS
 #   ~9.9–10.2MB（波动内），主要减启动/子解释器堆保留。
 # - judge 97-0 / sweep 0 / vm 967 / workspace 78 / wasm check 绿。
+# 2026-12-20 续55：ZipFs 快照延迟 COW（子解释器/JS world 零拷贝共享）
+# - ZipFs.inner: Arc<Mutex<Arc<ZipFsState>>>；snapshot() 只共享内层 Arc，
+#   不立即克隆 entries/mounts，也不因 pending 触发 catalog 物化。
+# - 读路径共享；首次写（mount/unmount/overwrite/open_channel 计数/
+#   channel write·release）Arc::make_mut 延迟分叉，父/子隔离语义不变。
+# - fork/JS world 共享 845 项目录等不再每子一份；空脚本峰值 RSS
+#   ~9.76–9.90MB（波动内小幅下降）；judge/sweep/vm/workspace/wasm 全绿。

@@ -3739,3 +3739,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续36：新增 DictValues op（191）+ 编译期折叠
 # `dict values <dict>`（3 词）。300k：440→180ms（tclsh9.1 ~320，
 # 约 2.4× 快）；奇长错误/空 dict/动态/shadow 一致。
+# 2026-12-20 续37：string totitle ASCII 快径 + StrTitle op（192）
+# 命令面共享 title_string ASCII 快径；3 词折叠 StrTitle。300k：312→68ms
+# （tclsh9.1 ~218，约 3.2× 快）；Unicode/范围形仍走通用路径，逐例对齐。

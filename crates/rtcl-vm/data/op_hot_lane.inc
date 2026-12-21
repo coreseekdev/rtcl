@@ -237,6 +237,12 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::StrTitle => {
+                let sv = st.pop_val();
+                let out = super::commands::string_cmds::title_string(sv.as_str());
+                st.stack.push(out);
+                Ok(())
+            },
             OpCode::DictValues => {
                 let dv = st.pop_val();
                 let entries = super::commands::dict::borrow_dict(interp, &dv)?;

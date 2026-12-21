@@ -2036,6 +2036,12 @@ impl<'a> Compiler<'a> {
                 }
                 "string"
                     if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "totitle") =>
+                {
+                    return self.compile_string_case(cmd, OpCode::StrTitle)
+                }
+                "string"
+                    if cmd.words.len() == 3
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "tolower") =>
                 {
                     return self.compile_string_case(cmd, OpCode::StrLower)

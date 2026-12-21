@@ -1362,12 +1362,7 @@ fn string_case_range(
         let out = match mode {
             CaseMode::Lower => s.to_lowercase(),
             CaseMode::Upper => s.to_uppercase(),
-            CaseMode::Title => s.chars().next().map_or(String::new(), |first| {
-                let mut out = String::new();
-                out.push(to_titlecase(first));
-                out.extend(s.chars().skip(1).map(title_rest));
-                out
-            }),
+            CaseMode::Title => return Ok(title_string(s)),
         };
         return Ok(Value::from_str(&out));
     }
@@ -1398,6 +1393,28 @@ fn string_case_range(
     }
     out.extend(chars[end + 1..].iter());
     Ok(Value::from_string_fresh(out))
+}
+
+/// `string totitle <str>` 全串标题化（3 词折叠 op 与命令面共用）。
+pub(crate) fn title_string(s: &str) -> Value {
+    if s.is_ascii() {
+        let mut out = s.as_bytes().to_vec();
+        if let Some((first, rest)) = out.split_first_mut() {
+            first.make_ascii_uppercase();
+            rest.make_ascii_lowercase();
+        }
+        // SAFETY: ASCII in, ASCII out.
+        return Value::from_string_fresh(unsafe { String::from_utf8_unchecked(out) });
+    }
+    let mut out = String::with_capacity(s.len());
+    match s.chars().next() {
+        Some(first) => {
+            out.push(to_titlecase(first));
+            out.extend(s.chars().skip(1).map(title_rest));
+        }
+        None => {}
+    }
+    Value::from_string_fresh(out)
 }
 
 fn to_titlecase(c: char) -> char {

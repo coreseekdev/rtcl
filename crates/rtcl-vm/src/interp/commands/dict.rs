@@ -109,7 +109,7 @@ fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMa
 
 /// Walk `keys` through nested dictionaries; `Err(key)` names the first
 /// missing key, and an outer error is a malformed dictionary.
-fn dict_lookup<'a>(
+pub(crate) fn dict_lookup<'a>(
     interp: &mut Interp,
     dict: &Value,
     keys: &'a [Value],
@@ -136,7 +136,7 @@ fn store_dict_var(interp: &mut Interp, var_name: &str, entries: DictMap) -> Resu
 }
 
 /// Missing-key error for `dict get` (including errorCode and inner frame).
-fn dict_get_missing(interp: &mut Interp, key: &str) -> Error {
+pub(crate) fn dict_get_missing(interp: &mut Interp, key: &str) -> Error {
     // tclsh：缺键 errorCode = TCL LOOKUP DICT <key>（dict-deep 探针）；
     // INNER = `dictGet`（编译的 INST_DICT_GET 指令名，eval 形同）。
     super::list::set_error_code(interp, &ec::lookup_dict(&crate::value::tcl_quote(key)));

@@ -3727,3 +3727,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续32：新增 ListReplace op（186）+ 编译期折叠
 # `lreplace <list> <first> <last> <elem>`（5 词单元素形）。300k：
 # 324→110ms（tclsh9.1 ~240，约 3× 快）；越界/插入形/空表/lazy/shadow 一致。
+# 2026-12-20 续33：新增 DictGet op（187）+ 编译期折叠
+# `dict get <dict> <key>`（4 词单键形）。300k：435→182ms
+# （tclsh9.1 ~215，约 2.4× 快）；缺键 errorCode/奇长/嵌套键/shadow 一致。

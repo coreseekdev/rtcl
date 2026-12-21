@@ -237,6 +237,16 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::DictGet => {
+                let keyv = st.pop_val();
+                let dictv = st.pop_val();
+                let keys = [keyv];
+                match super::commands::dict::dict_lookup(interp, &dictv, &keys)? {
+                    Ok(v) => st.stack.push(v),
+                    Err(k) => return Err(super::commands::dict::dict_get_missing(interp, k)),
+                }
+                Ok(())
+            },
             OpCode::ListReplace => {
                 let elem = st.pop_val();
                 let lastv = st.pop_val();

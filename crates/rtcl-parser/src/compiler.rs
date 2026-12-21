@@ -43,7 +43,7 @@ struct LoopCtx {
 /// 时只改这一处。
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
-    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace",
+    "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace", "dict",
 ];
 
 /// Literal-head mathop associative operators whose compiled form reverses
@@ -1895,6 +1895,12 @@ impl<'a> Compiler<'a> {
                 // dispatched command's semantics.
                 "foreach" if !self.toplevel_slots => return self.compile_foreach(cmd, false),
                 "lmap" if !self.toplevel_slots => return self.compile_foreach(cmd, true),
+                "dict"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "get") =>
+                {
+                    return self.compile_dict_get(cmd)
+                }
                 "dict" if dict_for_shape(cmd).is_some() => {
                     return self.compile_dict_for(cmd)
                 }
@@ -2532,6 +2538,14 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `dict get <dict> <key>` — operands inline + `DictGet`.
+    fn compile_dict_get(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(OpCode::DictGet, line);
     }
 
     /// `lreplace <word> <first> <last> <elem>` — operands inline +

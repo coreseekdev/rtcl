@@ -3827,3 +3827,12 @@ var_incr                114         34      0.30
 #   run_interactive 构造 Editor。
 # - 空脚本峰值 RSS：rtcl ~9.9–10.1MB vs tclsh9.1 ~7.0–7.2MB（差距
 #   ~2.9MB，主为 Rust 单文件 .text 常驻）。
+# 2026-12-20 续52：stdlib 容器非脚本数据选择性 raw-DEFLATE
+# - build.rs 构建容器改 zipstored::build_zip_into：.tcl 脚本保持 stored
+#   （vendored_lookup 静态切片零拷贝/偏移不变），encoding/*.enc/tzdata/
+#   msgs 等非脚本数据逐条 deflate（method 8，仅压小 +16B 才用）；zipfs
+#   读路径 inflate 解压 + CRC 校验。INDEX 仅收 stored 脚本（元数据缩小）。
+# - 二进制 11.50→9.37MB（.rodata 4.86→2.79MB）；zipfs 读 .enc/tzdata/
+#   .tcl 内容逐字节与 tclsh9.1 一致；峰值 RSS ~10.0–10.2MB（容器页本
+#   来不常驻，直接 RSS 收益小，主要减嵌入体积/页缓存，利于 wasm/JS 嵌入）。
+# - vm 967 / judge 97-0 / sweep 0 / wasm check OK / workspace 78 目标全绿。

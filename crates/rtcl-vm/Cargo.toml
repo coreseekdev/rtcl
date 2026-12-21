@@ -16,6 +16,7 @@ libc = "0.2"
 [build-dependencies]
 rtcl-ir.workspace = true
 rtcl-parser.workspace = true
+miniz_oxide.workspace = true
 
 [dependencies]
 rtcl-ir.workspace = true

@@ -99,3 +99,57 @@ pub fn build_stored_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8])]) {
     h[16..20].copy_from_slice(&(dir_start as u32).to_le_bytes());
     out.extend_from_slice(&h);
 }
+
+/// Build a ZIP appended to `out` with optional per-entry raw-DEFLATE payloads
+/// (`Some(compressed)` selects method 8; `None` = stored method 0). Offsets
+/// are relative to the zip start, so a prefix can sit in front.
+pub fn build_zip_into(out: &mut Vec<u8>, entries: &[(String, &[u8], Option<Vec<u8>>)]) {
+    let data_start = out.len();
+    // (name, crc, comp_size, uncomp_size, method, header_pos)
+    let mut recs: Vec<(String, u32, usize, usize, u16, usize)> = Vec::with_capacity(entries.len());
+    for (name, data, comp) in entries {
+        let crc = crc32(data, 0);
+        let method: u16 = if comp.is_some() { 8 } else { 0 };
+        let payload: &[u8] = comp.as_deref().unwrap_or(data);
+        let header_pos = out.len() - data_start;
+        let mut h = [0u8; 30];
+        h[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+        h[4..6].copy_from_slice(&20u16.to_le_bytes());
+        h[6..8].copy_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 names
+        h[8..10].copy_from_slice(&method.to_le_bytes());
+        h[14..18].copy_from_slice(&crc.to_le_bytes());
+        h[18..22].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        h[22..26].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        h[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(payload);
+        recs.push((name.clone(), crc, payload.len(), data.len(), method, header_pos));
+    }
+    let dir_start = out.len() - data_start;
+    for (name, crc, csize, usize_, method, header_pos) in &recs {
+        let nb = name.as_bytes();
+        let mut h = [0u8; 46];
+        h[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+        h[4..6].copy_from_slice(&20u16.to_le_bytes());
+        h[6..8].copy_from_slice(&20u16.to_le_bytes());
+        h[8..10].copy_from_slice(&0x0800u16.to_le_bytes());
+        h[10..12].copy_from_slice(&method.to_le_bytes());
+        h[16..20].copy_from_slice(&crc.to_le_bytes());
+        h[20..24].copy_from_slice(&(*csize as u32).to_le_bytes());
+        h[24..28].copy_from_slice(&(*usize_ as u32).to_le_bytes());
+        h[28..30].copy_from_slice(&(nb.len() as u16).to_le_bytes());
+        h[42..46].copy_from_slice(&(*header_pos as u32).to_le_bytes());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(nb);
+    }
+    let dir_size = (out.len() - data_start - dir_start) as u32;
+    let count = recs.len() as u16;
+    let mut h = [0u8; 22];
+    h[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+    h[8..10].copy_from_slice(&count.to_le_bytes());
+    h[10..12].copy_from_slice(&count.to_le_bytes());
+    h[12..16].copy_from_slice(&dir_size.to_le_bytes());
+    h[16..20].copy_from_slice(&(dir_start as u32).to_le_bytes());
+    out.extend_from_slice(&h);
+}

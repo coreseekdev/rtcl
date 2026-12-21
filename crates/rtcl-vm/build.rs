@@ -389,38 +389,53 @@ fn vendor_tcl_stdlib() {
     // CRC）。运行时只需校验头/尾魔数直接挂载——零重建、零 CRC、零临时
     // 文件/缓存。vendored 树的静态切片直接指向容器内数据区（单一副本，
     // 不再另嵌一份同样的 blob）。
-    let mut entries: Vec<(String, &[u8])> = files
+    // 非脚本数据（encoding/*.enc、tzdata、msgs 等）逐条 raw-DEFLATE 存
+    // （解压由 zipfs 读路径承担，二进制体积大减）；.tcl 脚本保持 stored
+    // ——vendored_lookup 静态切片零拷贝直接指向容器内源码。
+    let compress_entry = |n: &str, d: &[u8]| -> Option<Vec<u8>> {
+        if n.ends_with(".tcl") {
+            return None;
+        }
+        let c = miniz_oxide::deflate::compress_to_vec(d, 9);
+        (c.len() + 16 < d.len()).then_some(c)
+    };
+    let mut entries: Vec<(String, &[u8], Option<Vec<u8>>)> = files
         .iter()
-        .map(|(n, d)| (format!("tcl_library/{n}"), d.as_slice()))
+        .map(|(n, d)| {
+            let full = format!("tcl_library/{n}");
+            let comp = compress_entry(n, d);
+            (full, d.as_slice(), comp)
+        })
         .collect();
     if !files.iter().any(|(n, _)| n == "pkgIndex.tcl") {
         entries.push((
             "tcl_library/pkgIndex.tcl".to_string(),
-            include_bytes!("data/stdlib_pkg_index.tcl"),
+            &include_bytes!("data/stdlib_pkg_index.tcl")[..],
+            None,
         ));
     }
     let mut container = vec![0u8; 64];
     let hdr = b"rtcl zipfs embedded tcl library\n";
     let n = hdr.len().min(container.len());
     container[..n].copy_from_slice(&hdr[..n]);
-    let est: usize = entries
-        .iter()
-        .map(|(nm, d)| 76 + 2 * nm.len() + d.len())
-        .sum::<usize>()
-        + 86;
-    container.reserve(est);
-    zipstored::build_stored_zip_into(&mut container, &entries);
+    zipstored::build_zip_into(&mut container, &entries);
     fs::write(&out_dir.join("tcl_stdlib_container.zip"), &container)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_container.zip: {e}"));
 
-    // 容器本地头表 → (数据绝对偏移, 长度)（build_stored_zip_into 只写
+    // 容器本地头表 → (数据绝对偏移, 长度, 方法)（build_zip_into 只写
     // 无 extra 的标准本地头；顺序读到头表结束即停）。
-    let mut offsets: std::collections::HashMap<String, (u32, u32)> =
+    let mut offsets: std::collections::HashMap<String, (u32, u32, u16)> =
         std::collections::HashMap::new();
     let mut p = 64usize;
     while p + 30 <= container.len() && &container[p..p + 4] == b"PK\x03\x04" {
-        let size = u32::from_le_bytes(
+        let method = u16::from_le_bytes(
+            container[p + 8..p + 10].try_into().unwrap_or([0; 2]),
+        );
+        let csize = u32::from_le_bytes(
             container[p + 18..p + 22].try_into().unwrap_or([0; 4]),
+        ) as usize;
+        let usize_ = u32::from_le_bytes(
+            container[p + 22..p + 26].try_into().unwrap_or([0; 4]),
         ) as usize;
         let nlen = u16::from_le_bytes(
             container[p + 26..p + 28].try_into().unwrap_or([0; 2]),
@@ -433,31 +448,35 @@ fn vendor_tcl_stdlib() {
             break;
         };
         let data_start = name_start + nlen + xlen;
-        offsets.insert(name.to_string(), (data_start as u32, size as u32));
-        p = data_start + size;
+        offsets.insert(
+            name.to_string(),
+            (
+                data_start as u32,
+                usize_ as u32,
+                method,
+            ),
+        );
+        p = data_start + csize;
     }
 
     // 完整模块体：BLOB 借用容器静态 + 索引静态（stdlib_data::
-    // vendored_stdlib 整文件 include）。
+    // vendored_stdlib 整文件 include）。INDEX 仅收 stored 脚本条目
+    // （与 vendored_lookup 的静态切片语义一致）；压缩数据条目不进表。
     let mut index: String = String::new();
     index.push_str("pub(crate) static BLOB: &[u8] = super::EMBEDDED_CONTAINER;\n");
     index.push_str("pub(crate) static INDEX: &[(&str, u32, u32)] = &[\n");
-    let mut hash: u64 = 0xcbf29ce484222325;
     for (name, data) in &files {
         let key = format!("tcl_library/{name}");
-        let (off, len) = offsets
-            .get(&key)
-            .copied()
-            .unwrap_or_else(|| panic!("container missing entry {key}"));
+        let Some(&(off, len, method)) = offsets.get(&key) else {
+            panic!("container missing entry {key}");
+        };
+        if method != 0 {
+            continue;
+        }
         assert_eq!(len as usize, data.len(), "container entry size drift for {key}");
         let _ = writeln!(index, "({:?}, {}, {}),", name, off, len);
-        for &b in data.iter() {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
     }
     index.push_str("];\n");
-    let _ = writeln!(index, "pub(crate) const BLOB_HASH: u64 = 0x{hash:016x};");
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)
         .unwrap_or_else(|e| panic!("failed to write tcl_stdlib_index.rs: {e}"));
     println!("cargo:rerun-if-changed={}", root.display());

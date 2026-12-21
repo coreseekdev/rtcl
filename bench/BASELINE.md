@@ -3793,3 +3793,12 @@ var_incr                114         34      0.30
 #   parse_archive_trusted+catalog（空启动不触中央目录页/不建 845 表）。
 # - ZipEntryData 去掉从未读的 name 字段（每目录项省一次整路径克隆+
 #   24B/项）；maxRSS ~11.4→~11.0MB。
+# 2026-12-20 续48：冷面 crate opt-s + 启动后 malloc_trim
+# - Cargo.toml release profile 对 rtcl-oo / regex 栈（automata/syntax/
+#   aho/regex/spencer）/ rustyline / num-bigint / miniz_oxide 设 opt-s；
+#   rtcl-vm 热解释器保持 opt3（热循环机器码不变，代码页常驻尺寸下降）。
+# - new_interp 末尾 glibc malloc_trim(0)：bootstrap 临时分配释放后的
+#   空闲堆页归还 OS（steady heap 1.82→1.50MB）。
+# - 空脚本峰值 RSS：tclsh9.1 ~7.0–7.25MB；rtcl ~10.2–10.5MB
+#   （本轮 13.0→10.3MB；二进制 15.4→11.47MB）。judge 97/0、sweep 0、
+#   workspace 78 目标全绿。

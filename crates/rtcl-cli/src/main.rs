@@ -91,8 +91,24 @@ fn new_interp() -> Session {
     {
         rtcl_native::net::install(&mut interp);
     }
+    trim_boot_heap();
     Session(interp)
 }
+
+/// 启动峰值后的空闲堆页归还 OS（glibc malloc_trim）：bootstrap 期大量
+/// 临时编译/解析分配释放后落回大空闲块，整页归还降低常驻 RSS。
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_boot_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_boot_heap() {}
 
 /// 栈量规预算：基准 6MB，RLIMIT_STACK 收缩时取 min(基准, rlim_cur −
 /// 2MB)、下限 512KB；unlimited/读取失败保持基准。

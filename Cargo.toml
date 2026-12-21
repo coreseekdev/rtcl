@@ -126,6 +126,28 @@ codegen-units = 1    # Better optimization
 panic = "abort"      # Smaller binary
 strip = true         # Strip symbols
 
+# 原生 release 冷面/辅助 crate 尺寸轨：体积大头是 rtcl-vm 热子��，保持
+# opt3；正则引擎栈/OO/交互行编/大数/压缩等冷面按 opt-s 编译，降低代码
+# 页常驻 RSS 与分发尺寸（热循环机器码不受影响）。
+[profile.release.package.rtcl-oo]
+opt-level = "s"
+[profile.release.package.rtcl-regexp-spencer]
+opt-level = "s"
+[profile.release.package.regex-automata]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.aho-corasick]
+opt-level = "s"
+[profile.release.package.regex]
+opt-level = "s"
+[profile.release.package.rustyline]
+opt-level = "s"
+[profile.release.package.num-bigint]
+opt-level = "s"
+[profile.release.package.miniz_oxide]
+opt-level = "s"
+
 # size 轨（wasi 招②增量，docs/MODULARIZATION.md §5）：opt-s 换尺寸——
 # wasi 线同族实测 opt3→opt-s raw −15%、运行时 −40-50%。只用于尺寸
 # 敏感的嵌入分发（build.sh --size 第二产物 *_size.wasm）；dispatcher

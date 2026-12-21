@@ -203,7 +203,7 @@ macro_rules! from_field_u64 {
     };
 }
 
-const fn ops_at(rows: &[(OpIdx, OpSpec); 191], idx: usize) -> OpSpec {
+const fn ops_at(rows: &[(OpIdx, OpSpec); 192], idx: usize) -> OpSpec {
     let mut i = 0;
     while i < rows.len() {
         if rows[i].0 as usize == idx {
@@ -214,10 +214,10 @@ const fn ops_at(rows: &[(OpIdx, OpSpec); 191], idx: usize) -> OpSpec {
     rows[0].1
 }
 
-const fn sort_ops(rows: &[(OpIdx, OpSpec); 191]) -> [OpSpec; 191] {
-    let mut out = [rows[0].1; 191];
+const fn sort_ops(rows: &[(OpIdx, OpSpec); 192]) -> [OpSpec; 192] {
+    let mut out = [rows[0].1; 192];
     let mut i = 0;
-    while i < 191 {
+    while i < 192 {
         out[i] = ops_at(rows, i);
         i += 1;
     }
@@ -239,12 +239,12 @@ macro_rules! ops_table {
             $( pub const $sc: OpIdx = $si; )*
             $( pub const $uc: OpIdx = $ui; )*
         }
-        const __OPS_ROWS: [(OpIdx, OpSpec); 191] = [
+        const __OPS_ROWS: [(OpIdx, OpSpec); 192] = [
             $( ($ti, $trow), )*
             $( ($si, $srow), )*
             $( ($ui, $urow), )*
         ];
-        pub static OPS: [OpSpec; 191] = sort_ops(&__OPS_ROWS);
+        pub static OPS: [OpSpec; 192] = sort_ops(&__OPS_ROWS);
         /// A single VM instruction.
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
@@ -459,6 +459,7 @@ ops_table! {
         DICT_SIZE = 188 : DictSize : op2!("DICT_SIZE", &[], OpClass::Pure, false, false);
         DICT_EXISTS = 189 : DictExists : op2!("DICT_EXISTS", &[], OpClass::Pure, false, false);
         DICT_KEYS = 190 : DictKeys : op2!("DICT_KEYS", &[], OpClass::Pure, false, false);
+        DICT_VALUES = 191 : DictValues : op2!("DICT_VALUES", &[], OpClass::Pure, false, false);
         LIST_LENGTH = 91 : ListLength : op2!("LIST_LENGTH", &[], OpClass::Pure, false, false);
         STR_LEN = 92 : StrLen : op2!("STR_LEN", &[], OpClass::Pure, false, false);
         STR_INDEX = 93 : StrIndex : op2!("STR_INDEX", &[], OpClass::Pure, false, false);
@@ -598,7 +599,7 @@ pub fn stack_effect(op: &OpCode) -> Option<StackEffect> {
         O::ListInsert => e(3, 1),
         O::ListReplace => e(4, 1),
         O::DictGet => e(2, 1),
-        O::DictSize | O::DictKeys => e(1, 1),
+        O::DictSize | O::DictKeys | O::DictValues => e(1, 1),
         O::DictExists => e(2, 1),
         O::ListLength | O::StrLen => e(1, 1),
         O::ExpandList => None,

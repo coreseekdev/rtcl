@@ -1903,6 +1903,12 @@ impl<'a> Compiler<'a> {
                 }
                 "dict"
                     if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "values") =>
+                {
+                    return self.compile_dict_values(cmd)
+                }
+                "dict"
+                    if cmd.words.len() == 3
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "keys") =>
                 {
                     return self.compile_dict_keys(cmd)
@@ -2556,6 +2562,13 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `dict values <dict>` — operand inline + `DictValues`.
+    fn compile_dict_values(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.bytecode.emit(OpCode::DictValues, line);
     }
 
     /// `dict keys <dict>` — operand inline + `DictKeys`.

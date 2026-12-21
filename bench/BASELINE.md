@@ -3736,3 +3736,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续35：新增 DictKeys/DictExists op（189/190）+ 编译期折叠
 # `dict keys <dict>`、`dict exists <dict> <key>`。300k：keys 435→197ms、
 # exists 410→184ms（tclsh9.1 ~300/~225，约 2.2× 快）。
+# 2026-12-20 续36：新增 DictValues op（191）+ 编译期折叠
+# `dict values <dict>`（3 词）。300k：440→180ms（tclsh9.1 ~320，
+# 约 2.4× 快）；奇长错误/空 dict/动态/shadow 一致。

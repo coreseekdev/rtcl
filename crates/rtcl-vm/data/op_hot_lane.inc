@@ -237,6 +237,13 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::LSearch => {
+                let pat = st.pop_val();
+                let list = st.pop_val();
+                let r = super::commands::list_sort::lsearch_default(interp, &list, &pat)?;
+                st.stack.push(r);
+                Ok(())
+            },
             OpCode::ArrayExists => {
                 let nv = st.pop_val();
                 let name = if nv.lazy_len().is_none() { nv.as_str() } else { "" };

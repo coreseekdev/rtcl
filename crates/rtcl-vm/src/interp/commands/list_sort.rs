@@ -61,6 +61,37 @@ fn real_of(item: &Value) -> Result<f64> {
     })
 }
 
+/// `lsearch <list> <pattern>`（无选项默认 -glob/ascii/返回首命中下标）
+/// ——3 词折叠 op 与命令面共用（列表严格解析、lazy 视图、匹配语义同源）。
+pub(crate) fn lsearch_default(
+    interp: &mut Interp,
+    list_v: &Value,
+    pat_v: &Value,
+) -> Result<Value> {
+    let items = if list_v.lazy_len().is_some() {
+        None
+    } else {
+        Some(strict_list(interp, list_v)?)
+    };
+    let pat = pat_v.as_str();
+    if let Some(items) = &items {
+        for (i, item) in items.iter().enumerate() {
+            if glob_match(pat, item.as_str()) {
+                return Ok(Value::from_int(i as i64));
+            }
+        }
+    } else {
+        let n = list_v.lazy_len().unwrap_or(0);
+        for i in 0..n {
+            let item = list_v.lazy_get(i).unwrap_or_else(Value::empty);
+            if glob_match(pat, item.as_str()) {
+                return Ok(Value::from_int(i as i64));
+            }
+        }
+    }
+    Ok(Value::from_int(-1))
+}
+
 pub fn cmd_lsearch(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     /// lsearch source: ordinary list or lazy series/concat view.
     struct SearchList {

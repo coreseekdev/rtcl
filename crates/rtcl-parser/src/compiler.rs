@@ -44,7 +44,7 @@ struct LoopCtx {
 pub const TIER1_FOLD_LEAVES: &[&str] = &[
     "set", "if", "while", "for", "expr", "incr", "return", "exit", "break", "continue", "foreach",
     "lmap", "lappend", "subst", "string", "llength", "lindex", "lrange", "linsert", "lreplace", "dict",
-    "info", "array",
+    "info", "array", "lsearch",
 ];
 
 /// `string is` classes accepted by the 4-word fold (`string is <class> <str>`).
@@ -2043,6 +2043,15 @@ impl<'a> Compiler<'a> {
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "toupper") =>
                 {
                     return self.compile_string_case(cmd, OpCode::StrUpper)
+                }
+                "lsearch"
+                    if cmd.words.len() == 3 =>
+                {
+                    let line = self.abs_line(cmd);
+                    self.compile_word_spanned(&cmd.words[1], line, cmd, 1);
+                    self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+                    self.bytecode.emit(OpCode::LSearch, line);
+                    return;
                 }
                 "array"
                     if cmd.words.len() == 3

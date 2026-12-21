@@ -3758,3 +3758,7 @@ var_incr                114         34      0.30
 # 2026-12-20 续41：新增 ArrayExists op（197）+ 折叠 array exists
 # 3 词 `array exists <name>`；与命令面共用 array_trace_hook/array_alive。
 # 300k：array exists 306→95ms（tclsh9.1 ~212，约 2.2× 快）。
+# 2026-12-20 续42：新增 LSearch op（198）+ 折叠 `lsearch <list> <pattern>`
+# 3 词无选项默认 -glob 快径（lsearch_default 命令/op 共用：strict_list/lazy
+# 视图/glob 语义单源；选项形仍分派）。300k：305→96ms（tclsh9.1 ~255，
+# 约 2.6× 快）；缺项/空表/glob 元字符/惰性/shadow/错参一致。

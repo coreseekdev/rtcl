@@ -2055,6 +2055,15 @@ impl<'a> Compiler<'a> {
                 }
                 "array"
                     if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "exists") =>
+                {
+                    let line = self.abs_line(cmd);
+                    self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+                    self.bytecode.emit(OpCode::ArrayExists, line);
+                    return;
+                }
+                "array"
+                    if cmd.words.len() == 3
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "names") =>
                 {
                     let line = self.abs_line(cmd);

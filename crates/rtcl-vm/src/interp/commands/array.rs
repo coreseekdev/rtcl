@@ -58,7 +58,7 @@ fn require_array(interp: &mut Interp, array_name: &str) -> Result<()> {
 }
 
 /// Semantic array existence: a marked array or one with elements.
-fn array_alive(interp: &Interp, name: &str) -> bool {
+pub(crate) fn array_alive(interp: &Interp, name: &str) -> bool {
     interp.is_array_semantic(name) || interp.array_element_count(name).unwrap_or(0) > 0
 }
 

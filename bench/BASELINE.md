@@ -3755,3 +3755,6 @@ var_incr                114         34      0.30
 # array_trace_hook 命令/op 共用（无 trace 宿主早退，标量不触发）。
 # 300k：array size 500→90ms、array names 610→180ms（tclsh9.1 ~300/~350，
 # 约 3–3.5× 快）；trace 建元素/错误/标量/缺数组/shadow 逐例一致。
+# 2026-12-20 续41：新增 ArrayExists op（197）+ 折叠 array exists
+# 3 词 `array exists <name>`；与命令面共用 array_trace_hook/array_alive。
+# 300k：array exists 306→95ms（tclsh9.1 ~212，约 2.2× 快）。

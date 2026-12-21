@@ -3858,3 +3858,13 @@ var_incr                114         34      0.30
 #   channel write·release）Arc::make_mut 延迟分叉，父/子隔离语义不变。
 # - fork/JS world 共享 845 项目录等不再每子一份；空脚本峰值 RSS
 #   ~9.76–9.90MB（波动内小幅下降）；judge/sweep/vm/workspace/wasm 全绿。
+# 2026-12-20 续56：ZipEntries base+delta + BootBlueprint 不存 env/tcl_platform
+# - ZipFs 目录表改 ZipEntries（Arc<BTreeMap> 只读 base + 小 delta）：
+#   snapshot 后子解释器首次 mount/overwrite/open_channel 只复制小 delta，
+#   不整表复制 845 项目录；ensure_catalog/mount_archive/mount_tree 后
+#   compact 入 base 共享。
+# - BootBlueprint.var_arena 捕获时去掉 env/tcl_platform（每个子解释器
+#   保留新建环境数组）；apply 改为 replace_root_preserving 只搬约 10 个
+#   启动全局变量，避免克隆两张大数组再丢弃。
+# - 空脚本峰值 RSS ~9.75–10.00MB（噪声内）；judge 97/0、sweep 0、
+#   vm 967、workspace 78、wasm check 全绿。

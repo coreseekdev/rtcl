@@ -137,7 +137,14 @@ impl BootBlueprint {
             ns_unknown_delta,
             ns_command_path_delta,
             pkg: interp.pkg.clone(),
-            var_arena: interp.var_arena.clone(),
+            var_arena: {
+                let mut va = interp.var_arena.clone();
+                // 每个子解释器都保留自己新建的 env/tcl_platform（绑定当前
+                // 环境），蓝图不存这两张大数组。
+                va.root_mut().remove("env");
+                va.root_mut().remove("tcl_platform");
+                va
+            },
             arrays_env_only: interp.arrays_env_only,
             const_globals: interp.const_globals.clone(),
             command_categories: interp.command_categories.snapshot(),
@@ -179,20 +186,11 @@ impl BootBlueprint {
             interp.pkg.package_prefer = prefer;
         }
 
-        // Variables: clone the startup table, but keep the fresh child's
-        // env/tcl_platform arrays (bound to environment at child creation).
-        let fresh_env = interp.var_arena.root().get("env").cloned();
-        let fresh_platform = interp.var_arena.root().get("tcl_platform").cloned();
-        interp.var_arena = self.var_arena.clone();
-        if let (Some(env), Some(slot)) = (fresh_env, interp.var_arena.root_mut().get_mut("env")) {
-            *slot = env;
-        }
-        if let (Some(platform), Some(slot)) = (
-            fresh_platform,
-            interp.var_arena.root_mut().get_mut("tcl_platform"),
-        ) {
-            *slot = platform;
-        }
+        // Variables: 蓝图不存 env/tcl_platform；子解释器保留新建的环境
+        // 数组，只复制其余启动全局变量。
+        interp
+            .var_arena
+            .replace_root_preserving(&self.var_arena, &["env", "tcl_platform"]);
         interp.arrays_env_only = self.arrays_env_only;
         interp.const_globals = self.const_globals.clone();
         interp.command_categories = self.command_categories.clone();

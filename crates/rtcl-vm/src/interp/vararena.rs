@@ -1057,6 +1057,27 @@ impl VarArena {
         #[inline] pub fn table(&self, i: u32) -> Option<&VarTable> { self.tables.get(i as usize) }
         #[inline] pub fn root_mut(&mut self) -> &mut VarTable { &mut self.tables[0] }
     }
+
+    /// 用 src 根表内容替换本根表（保留 preserve 列出的既有键，如子解释
+    /// 器新建的 env/tcl_platform 数组）——避免克隆源表中的环境数组再丢弃。
+    pub fn replace_root_preserving(&mut self, src: &VarArena, preserve: &[&str]) {
+        let stale: Vec<String> = self.tables[0]
+            .order_entries()
+            .filter(|(k, _)| !preserve.contains(k))
+            .map(|(k, _)| k.to_string())
+            .collect();
+        for k in stale {
+            self.tables[0].remove(&k);
+        }
+        let entries: Vec<(String, Var)> = src.tables[0]
+            .order_entries()
+            .filter(|(k, _)| !preserve.contains(k))
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        for (k, v) in entries {
+            self.tables[0].insert(key_from(&k), v);
+        }
+    }
 }
 
 impl TableId {

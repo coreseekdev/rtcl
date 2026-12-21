@@ -372,9 +372,102 @@ struct Mount {
     num_open: usize,
 }
 
+/// Zip 目录项表：共享只读 base + 少量 delta（mount/覆写/删除才落 delta；
+/// snapshot 后父/子首次写入只复制小 delta，不整表复制 845 项目录）。
+#[derive(Clone, Default)]
+struct ZipEntries {
+    base: Arc<BTreeMap<String, ZipEntryData>>,
+    delta: BTreeMap<String, Option<ZipEntryData>>,
+}
+
+impl ZipEntries {
+    fn get(&self, key: &str) -> Option<&ZipEntryData> {
+        match self.delta.get(key) {
+            Some(v) => v.as_ref(),
+            None => self.base.get(key),
+        }
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut ZipEntryData> {
+        if !self.delta.contains_key(key) {
+            let v = self.base.get(key)?.clone();
+            self.delta.insert(key.to_string(), Some(v));
+        }
+        self.delta.get_mut(key).and_then(|v| v.as_mut())
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: String, value: ZipEntryData) {
+        self.delta.insert(key, Some(value));
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &ZipEntryData)> + '_ {
+        let delta = &self.delta;
+        self.base
+            .iter()
+            .filter(move |(k, _)| !delta.contains_key(k.as_str()))
+            .chain(
+                delta
+                    .iter()
+                    .filter_map(|(k, v)| v.as_ref().map(|val| (k, val))),
+            )
+    }
+
+    fn retain<F: FnMut(&String, &ZipEntryData) -> bool>(&mut self, mut f: F) {
+        let dkeys: Vec<String> = self.delta.keys().cloned().collect();
+        for k in dkeys {
+            let keep = match self.delta.get(&k) {
+                Some(Some(v)) => f(&k, v),
+                _ => false,
+            };
+            if !keep {
+                if self.base.contains_key(&k) {
+                    self.delta.insert(k, None);
+                } else {
+                    self.delta.remove(&k);
+                }
+            }
+        }
+        let base_removed: Vec<String> = self
+            .base
+            .iter()
+            .filter(|(k, v)| !self.delta.contains_key(k.as_str()) && !f(k, v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in base_removed {
+            self.delta.insert(k, None);
+        }
+    }
+
+    fn compact(&mut self) {
+        if self.delta.is_empty() {
+            return;
+        }
+        let mut merged = (*self.base).clone();
+        for (k, v) in std::mem::take(&mut self.delta) {
+            match v {
+                Some(v) => {
+                    merged.insert(k, v);
+                }
+                None => {
+                    merged.remove(&k);
+                }
+            }
+        }
+        self.base = Arc::new(merged);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ZipFsState {
-    entries: BTreeMap<String, ZipEntryData>,
+    entries: ZipEntries,
     mounts: Vec<Mount>,
     /// 延迟编目的可信静态归档（内嵌标准库容器）：首次访问 zipfs 才解析
     /// 中央目录/建表（空启动/不触 zipfs 的程序免 300KB+ 常驻堆与页触）。
@@ -582,6 +675,7 @@ impl ZipFs {
             num_open: 0,
         };
         s.catalog(parsed, mount);
+        s.entries.compact();
         Ok(mp)
     }
 
@@ -642,6 +736,7 @@ impl ZipFs {
             }
             s.ensure_parent_dirs(&full, id, 0, now);
         }
+        s.entries.compact();
     }
 
     pub fn mount_tree_target(
@@ -886,6 +981,7 @@ impl ZipFsState {
                 self.catalog(parsed, mount);
             }
         }
+        self.entries.compact();
     }
 
     fn ensure_parent_dirs(&mut self, full: &str, mount_id: u64, offset: i64, mtime: i64) {

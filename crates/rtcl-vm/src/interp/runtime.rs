@@ -91,15 +91,15 @@ pub struct BootBlueprint {
     var_arena: VarArena,
     arrays_env_only: bool,
     const_globals: Vec<String>,
-    command_categories: FxHashedMap<String, CommandCategory>,
-    command_meta: FxHashedMap<String, CommandMeta>,
+    command_categories: super::varmap::OverlayMap<CommandCategory>,
+    command_meta: super::varmap::OverlayMap<CommandMeta>,
     cmd_traces: FxHashedMap<String, Vec<(Vec<String>, String, String)>>,
     tier1_epoch: u64,
     stdlib_load_error: Option<String>,
 }
 
 impl BootBlueprint {
-    pub fn capture(pre: BootPre, interp: &Interp) -> Option<Self> {
+    pub fn capture(pre: BootPre, interp: &mut Interp) -> Option<Self> {
         if interp.stdlib_load_error.is_some() {
             return None;
         }
@@ -140,8 +140,8 @@ impl BootBlueprint {
             var_arena: interp.var_arena.clone(),
             arrays_env_only: interp.arrays_env_only,
             const_globals: interp.const_globals.clone(),
-            command_categories: interp.command_categories.clone(),
-            command_meta: interp.command_meta.clone(),
+            command_categories: interp.command_categories.snapshot(),
+            command_meta: interp.command_meta.snapshot(),
             cmd_traces: interp.debug.cmd_traces.clone(),
             tier1_epoch: interp.tier1_epoch,
             stdlib_load_error: interp.stdlib_load_error.clone(),

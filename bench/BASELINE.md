@@ -3836,3 +3836,11 @@ var_incr                114         34      0.30
 #   .tcl 内容逐字节与 tclsh9.1 一致；峰值 RSS ~10.0–10.2MB（容器页本
 #   来不常驻，直接 RSS 收益小，主要减嵌入体积/页缓存，利于 wasm/JS 嵌入）。
 # - vm 967 / judge 97-0 / sweep 0 / wasm check OK / workspace 78 目标全绿。
+# 2026-12-20 续53：command_meta/categories 启动蓝本 base+delta（去 COW 全表拷贝）
+# - varmap::OverlayMap：base(Rc 共享只读快照) + 小 delta；snapshot 时合并
+#   入 base 并丢弃旧 delta 底表容量（clear 保留容量会双份常驻）。
+# - BootBlueprint 捕获时 snapshot；构造后 OO/_js_dispatch 注册只写各自
+#   小 delta，不再触发整表 COW 拷贝；父/子/蓝本共享 base 且互不影响。
+# - 稳态 heap 1384→~1248KB（−116KB），steady RSS ~9.8MB，峰值 ~10.0MB；
+#   judge 97-0 / sweep 0 / vm 967 / workspace 78 / wasm check 绿。
+# - 剩余：BootBlueprint.cmd（CommandTable clone ~124KB）仍整表复制。

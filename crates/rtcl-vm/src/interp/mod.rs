@@ -949,10 +949,10 @@ pub struct Interp {
     pub cmd: cmd_table::CommandTable,
     /// Command category metadata.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub command_categories: HashMap<String, CommandCategory>,
+    pub command_categories: varmap::OverlayMap<CommandCategory>,
     /// Command metadata (usage + help) for built-in and registered commands.
     // perf-lint:expect(PERF006, reason = "cold administrative state — lookup once per command invocation; dispatch hot path is SymId-keyed (cmd_cache) since 阶段 3a")
-    pub command_meta: HashMap<String, CommandMeta>,
+    pub command_meta: varmap::OverlayMap<CommandMeta>,
     /// 运行时预置层加载中（内嵌 stdlib.tcl / ui.tcl 的 eval 期间置位）。
     /// M4「定义即编译」的排除面：预置层是 rtcl 的 rumble 层对应物
     /// （Racket CS 的 runtime 层构建期编译、不随进程重编）——每进程
@@ -1489,7 +1489,7 @@ impl Interp {
         // history, …) at their tclsh registration positions.
         interp.seed_command_order();
         if interp.stdlib_load_error.is_none() {
-            if let Some(bp) = runtime::BootBlueprint::capture(boot_pre, &interp) {
+            if let Some(bp) = runtime::BootBlueprint::capture(boot_pre, &mut interp) {
                 interp.shared.set_boot(Rc::new(bp));
             }
         }
@@ -1559,8 +1559,8 @@ impl Interp {
             frame_pool: Vec::new(),
             vm_pool: vm_exec::VmPool::new(),
             cmd: cmd_table::CommandTable::new(),
-            command_categories: HashMap::default(),
-            command_meta: HashMap::default(),
+            command_categories: varmap::OverlayMap::default(),
+            command_meta: varmap::OverlayMap::default(),
             cmd_cache: VarMap::default(),
             cmd_cache_root: VarMap::default(),
             cmd_cache_len: 0,

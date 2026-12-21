@@ -90,6 +90,96 @@ mod fx {
 
 pub(crate) use fx::VarHasher;
 
+/// 基础表 + 小增量的共享映射（启动蓝本共享）：`snapshot()` 把当前
+/// 内容冻结为共享只读 base 并清空 delta；之后父/子解释器的新增/覆盖/
+/// 删除只落各自的小 delta（不整表 COW 拷贝），读取先 delta 后 base，
+/// `delta[None]` 为删除墓碑。用于 command_meta/command_categories 等
+/// 启动后只追加少量条的冷表。
+use std::rc::Rc;
+
+pub struct OverlayMap<V> {
+    base: Rc<FxHashedMap<String, V>>,
+    delta: FxHashedMap<String, Option<V>>,
+}
+
+impl<V> Clone for OverlayMap<V>
+where
+    V: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            base: Rc::clone(&self.base),
+            delta: self.delta.clone(),
+        }
+    }
+}
+impl<V> Default for OverlayMap<V> {
+    fn default() -> Self {
+        Self {
+            base: Rc::new(FxHashedMap::default()),
+            delta: FxHashedMap::default(),
+        }
+    }
+}
+impl<V: Clone> OverlayMap<V> {
+    pub fn snapshot(&mut self) -> Self {
+        if self.delta.is_empty() {
+            return self.clone();
+        }
+        let cap = self.base.len() + self.delta.len();
+        let mut merged: FxHashedMap<String, V> =
+            FxHashedMap::with_capacity_and_hasher(cap, Default::default());
+        for (k, v) in self.base.iter() {
+            merged.insert(k.clone(), v.clone());
+        }
+        for (k, v) in self.delta.drain() {
+            match v {
+                Some(v) => {
+                    merged.insert(k, v);
+                }
+                None => {
+                    merged.remove(&k);
+                }
+            }
+        }
+        self.base = Rc::new(merged);
+        // 丢弃旧 delta 底表容量（clear 会保留已分配桶表——启动期大
+        // 表会因此双份常驻）。
+        self.delta = FxHashedMap::default();
+        self.clone()
+    }
+    pub fn get(&self, key: &str) -> Option<&V> {
+        match self.delta.get(key) {
+            Some(v) => v.as_ref(),
+            None => self.base.get(key),
+        }
+    }
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        if !self.delta.contains_key(key) {
+            let v = self.base.get(key)?.clone();
+            self.delta.insert(key.to_string(), Some(v));
+        }
+        self.delta.get_mut(key).and_then(|v| v.as_mut())
+    }
+    pub fn insert(&mut self, key: String, value: V) -> Option<V> {
+        let prev = self.get(&key).cloned();
+        self.delta.insert(key, Some(value));
+        prev
+    }
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        let prev = self.get(key)?.clone();
+        if self.base.contains_key(key) {
+            self.delta.insert(key.to_string(), None);
+        } else {
+            self.delta.remove(key);
+        }
+        Some(prev)
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+}
+
 pub type VarMap<V> =
     std::collections::HashMap<String, V, std::hash::BuildHasherDefault<VarHasher>>;
 

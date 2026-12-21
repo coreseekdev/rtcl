@@ -100,7 +100,7 @@ pub fn parse_dict(interp: &mut Interp, val: &Value) -> Result<DictMap> {
 
 /// Borrow a value as a dict without cloning when possible.
 /// Returns `Cow::Borrowed` for zero-copy access to cached dicts.
-fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMap>> {
+pub(crate) fn borrow_dict<'a>(interp: &mut Interp, val: &'a Value) -> Result<Cow<'a, DictMap>> {
     match val.as_dict_cow() {
         Some(cow) => Ok(cow),
         None => Ok(std::borrow::Cow::Owned(parse_dict(interp, val)?)),

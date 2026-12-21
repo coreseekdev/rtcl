@@ -1902,6 +1902,18 @@ impl<'a> Compiler<'a> {
                     return self.compile_dict_size(cmd)
                 }
                 "dict"
+                    if cmd.words.len() == 3
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "keys") =>
+                {
+                    return self.compile_dict_keys(cmd)
+                }
+                "dict"
+                    if cmd.words.len() == 4
+                        && matches!(&cmd.words[1], Word::Literal(s) if s == "exists") =>
+                {
+                    return self.compile_dict_exists(cmd)
+                }
+                "dict"
                     if cmd.words.len() == 4
                         && matches!(&cmd.words[1], Word::Literal(s) if s == "get") =>
                 {
@@ -2544,6 +2556,21 @@ impl<'a> Compiler<'a> {
         self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
         self.compile_word(&cmd.words[3], line);
         self.bytecode.emit(OpCode::StrIndex, line);
+    }
+
+    /// `dict keys <dict>` — operand inline + `DictKeys`.
+    fn compile_dict_keys(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.bytecode.emit(OpCode::DictKeys, line);
+    }
+
+    /// `dict exists <dict> <key>` — operands inline + `DictExists`.
+    fn compile_dict_exists(&mut self, cmd: &Command) {
+        let line = self.abs_line(cmd);
+        self.compile_word_spanned(&cmd.words[2], line, cmd, 2);
+        self.compile_word(&cmd.words[3], line);
+        self.bytecode.emit(OpCode::DictExists, line);
     }
 
     /// `dict size <dict>` — operand inline + `DictSize`.

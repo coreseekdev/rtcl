@@ -3733,3 +3733,6 @@ var_incr                114         34      0.30
 # 2026-12-20 续34：新增 DictSize op（188）+ 编译期折叠
 # `dict size <dict>`（3 词）。300k：407→158ms（tclsh9.1 ~247，
 # 约 2.6× 快）；奇长错误/空 dict/动态/shadow 一致。
+# 2026-12-20 续35：新增 DictKeys/DictExists op（189/190）+ 编译期折叠
+# `dict keys <dict>`、`dict exists <dict> <key>`。300k：keys 435→197ms、
+# exists 410→184ms（tclsh9.1 ~300/~225，约 2.2× 快）。

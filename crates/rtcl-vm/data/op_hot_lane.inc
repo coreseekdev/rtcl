@@ -237,6 +237,24 @@ hot_lane!(op;
                     None => Err(super::commands::list::bad_index(interp, index)),
                 }
             },
+            OpCode::DictKeys => {
+                let dv = st.pop_val();
+                let entries = super::commands::dict::borrow_dict(interp, &dv)?;
+                let mut out = Vec::with_capacity(entries.len());
+                for (k, _) in entries.iter() {
+                    out.push(Value::from_str(k));
+                }
+                st.stack.push(Value::from_list_cached(out));
+                Ok(())
+            },
+            OpCode::DictExists => {
+                let keyv = st.pop_val();
+                let dv = st.pop_val();
+                let exists = super::commands::dict::borrow_dict(interp, &dv)
+                    .is_ok_and(|e| e.contains_key(keyv.as_str()));
+                st.stack.push(Value::from_bool(exists));
+                Ok(())
+            },
             OpCode::DictSize => {
                 let dv = st.pop_val();
                 let entries = super::commands::dict::parse_dict(interp, &dv)?;

@@ -67,7 +67,7 @@ plain_fns! {
 macro_rules! snapshot_lookup {
     ($cell:ident, $key:expr, $epoch:ident) => {
         $cell.with(|m| {
-            let m = m.borrow();
+            let m = m.try_borrow().ok()?;
             let code = m.get($key)?;
             (code.epoch == $epoch).then(|| Rc::clone(code))
         })
@@ -76,7 +76,9 @@ macro_rules! snapshot_lookup {
 macro_rules! snapshot_insert {
     ($cell:ident, $key:expr, $code:ident) => {
         $cell.with(|m| {
-            let mut m = m.borrow_mut();
+            let Ok(mut m) = m.try_borrow_mut() else {
+                return;
+            };
             if m.len() >= SNAPSHOT_MAX_ENTRIES || m.contains_key(&$key) {
                 return;
             }

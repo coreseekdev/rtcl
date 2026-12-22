@@ -323,20 +323,24 @@ thread_local! {
 
 /// 名册占用查询（分配探针用）。
 pub(crate) fn global_names_occupied(id: &str) -> bool {
-    GLOBAL_CHANNEL_NAMES.with(|g| g.borrow().contains(id))
+    GLOBAL_CHANNEL_NAMES.with(|g| g.try_borrow().ok().is_some_and(|g| g.contains(id)))
 }
 
 /// 名册登记（register 全路径共用）。
 pub(crate) fn global_names_insert(id: &str) {
     GLOBAL_CHANNEL_NAMES.with(|g| {
-        g.borrow_mut().insert(id.to_string());
+        if let Ok(mut g) = g.try_borrow_mut() {
+            g.insert(id.to_string());
+        }
     });
 }
 
 /// 名册注销（表项摘除点共用）。
 pub(crate) fn global_names_remove(id: &str) {
     GLOBAL_CHANNEL_NAMES.with(|g| {
-        g.borrow_mut().remove(id);
+        if let Ok(mut g) = g.try_borrow_mut() {
+            g.remove(id);
+        }
     });
 }
 

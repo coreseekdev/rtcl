@@ -574,9 +574,9 @@ thread_local! {
 }
 
 expr_fns! {
-    #[inline(never)] fn cl_map_insert(addr: usize, cl: Rc<[u32]>) { let _ = LINE_CL_MAP.try_with(|m| { m.borrow_mut().insert(addr, cl); }); }
-    #[inline(never)] fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> { LINE_CL_MAP.try_with(|m| m.borrow().get(&addr).cloned()).ok().flatten() }
-    #[inline(never)] fn cl_map_remove(addr: usize) { let _ = LINE_CL_MAP.try_with(|m| { m.borrow_mut().remove(&addr); }); }
+    #[inline(never)] fn cl_map_insert(addr: usize, cl: Rc<[u32]>) { let _ = LINE_CL_MAP.try_with(|m| { if let Ok(mut m) = m.try_borrow_mut() { m.insert(addr, cl); } }); }
+    #[inline(never)] fn cl_map_get(addr: usize) -> Option<Rc<[u32]>> { LINE_CL_MAP.try_with(|m| m.try_borrow().ok().and_then(|m| m.get(&addr).cloned())).ok().flatten() }
+    #[inline(never)] fn cl_map_remove(addr: usize) { let _ = LINE_CL_MAP.try_with(|m| { if let Ok(mut m) = m.try_borrow_mut() { m.remove(&addr); } }); }
 }
 
 #[repr(u8)]
@@ -1309,14 +1309,14 @@ const FREELIST_CAP: usize = 2048;
 #[cfg(not(target_arch = "wasm32"))]
 const FREELIST_CAP: usize = 8192;
 
-struct FreeList(std::cell::RefCell<Vec<NonNull<ValueInner>>>);
+struct FreeList(std::cell::Cell<Vec<NonNull<ValueInner>>>);
 
 impl Drop for FreeList {
     /// Thread exit: the recycled boxes are bare allocations (their payloads
     /// were already dropped on recycle).  Returning them to the allocator
     /// avoids leaking up to FREELIST_CAP boxes per thread.
     fn drop(&mut self) {
-        for p in self.0.borrow_mut().drain(..) {
+        for p in self.0.take() {
             unsafe {
                 std::alloc::dealloc(
                     p.as_ptr().cast::<u8>(),
@@ -1328,12 +1328,12 @@ impl Drop for FreeList {
 }
 
 thread_local! {
-    static FREELIST: FreeList = const { FreeList(std::cell::RefCell::new(Vec::new())) };
+    static FREELIST: FreeList = const { FreeList(std::cell::Cell::new(Vec::new())) };
 }
 
 impl VPtr {
     fn new(inner: ValueInner) -> VPtr {
-        let recycled = FREELIST.try_with(|fl| fl.0.borrow_mut().pop());
+        let recycled = FREELIST.try_with(|fl| { let mut v = fl.0.take(); let p = v.pop(); fl.0.set(v); p });
         match recycled {
             Ok(Some(ptr)) => {
                 // The box's payload was dropped when it was recycled; the
@@ -1665,13 +1665,15 @@ const DROP_RECURSION_LIMIT: usize = 64;
 /// thread exit).
 unsafe fn recycle(p: *mut ValueInner) {
     let pushed = FREELIST.try_with(|fl| {
-        let mut fl = fl.0.borrow_mut();
-        if fl.len() < FREELIST_CAP {
-            fl.push(NonNull::new_unchecked(p));
+        let mut v = fl.0.take();
+        let pushed = if v.len() < FREELIST_CAP {
+            v.push(NonNull::new_unchecked(p));
             true
         } else {
             false
-        }
+        };
+        fl.0.set(v);
+        pushed
     });
     if pushed != Ok(true) {
         // Freelist full — or already torn down at thread exit

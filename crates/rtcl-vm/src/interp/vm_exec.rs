@@ -1451,7 +1451,7 @@ fn_block! {
         let ts_saved = interp.top_slots.take();
         let top_active = code.toplevel_slots
             && interp.frames.is_empty()
-            && interp.syms.borrow().get(interp.current_namespace) == "::"
+            && interp.syms.try_borrow().ok().is_some_and(|s| s.get(interp.current_namespace) == "::")
             && interp.interactive_link.is_none()
             && interp.debug.n_trace_hosts == 0
             // F2：exec trace 在席时槽 op 绕过分派（漏 enterstep/enter）——
@@ -4214,14 +4214,13 @@ fn dispatch_bracketed_proc(
 }
 
 fn proc_by_sym(interp: &Interp, id: perf_guard::SymId) -> Option<Rc<super::ProcDef>> {
-    interp.cmd.proc_get(interp.syms.borrow().get(id)).cloned()
+    let syms = interp.syms.try_borrow().ok()?;
+    interp.cmd.proc_get(syms.get(id)).cloned()
 }
 
 fn ensemble_by_sym(interp: &Interp, id: perf_guard::SymId) -> Option<Rc<super::EnsembleDef>> {
-    interp
-        .cmd
-        .ensemble_get(interp.syms.borrow().get(id))
-        .cloned()
+    let syms = interp.syms.try_borrow().ok()?;
+    interp.cmd.ensemble_get(syms.get(id)).cloned()
 }
 
 /// Look up the valid call-site token at `pc` for invocation `name`.
@@ -4235,7 +4234,7 @@ fn lookup_cmd_site(
     Option<Rc<super::ProcDef>>,
     Option<Rc<super::EnsembleDef>>,
 )> {
-    let slots = st.cmd_sites.as_ref()?.borrow();
+    let slots = st.cmd_sites.as_ref()?.try_borrow().ok()?;
     let i = slots.binary_search_by_key(&pc, |(p, _)| *p).ok()?;
     let s = &slots[i].1;
     let valid = s.gen == interp.cmd.generation
@@ -4271,7 +4270,9 @@ fn backfill_cmd_site(interp: &mut Interp, st: &VmState, pc: u32, name: &str) {
         def,
         ens_def,
     };
-    let mut v = slots.borrow_mut();
+    let Ok(mut v) = slots.try_borrow_mut() else {
+        return;
+    };
     match v.binary_search_by_key(&pc, |(p, _)| *p) {
         Ok(i) => v[i].1 = site,
         Err(i) => v.insert(i, (pc, site)),
@@ -4723,7 +4724,12 @@ impl Interp {
     /// cur 语义即运行语义；编译后新出现的遮蔽由 epoch bump 退役。
     /// 定义点非热路径。
     pub fn shadowed_tier1_folds(&self) -> Vec<String> {
-        self.shadowed_tier1_folds_in(Some(self.syms.borrow().get(self.current_namespace)))
+        let cur = self
+            .syms
+            .try_borrow()
+            .ok()
+            .map(|s| s.get(self.current_namespace).to_string());
+        self.shadowed_tier1_folds_in(cur.as_deref())
     }
 
     /// [`Self::shadowed_tier1_folds`] 的保守口径（任意命名空间的叶名
@@ -4765,10 +4771,14 @@ impl Interp {
         if let Some(vals) = self
             .cc
             .shadow_fold_cache
-            .borrow()
-            .iter()
-            .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
-            .map(|(_, _, v)| v.clone())
+            .try_borrow()
+            .ok()
+            .and_then(|cache| {
+                cache
+                    .iter()
+                    .find(|(e, k, _)| *e == epoch && k.as_deref() == cur)
+                    .map(|(_, _, v)| v.clone())
+            })
         {
             return vals;
         }
@@ -4844,11 +4854,12 @@ impl Interp {
                 out.push((*leaf).to_string());
             }
         }
-        let mut cache = self.cc.shadow_fold_cache.borrow_mut();
-        if cache.len() >= SHADOW_FOLD_CACHE_MAX {
-            cache.remove(0);
+        if let Ok(mut cache) = self.cc.shadow_fold_cache.try_borrow_mut() {
+            if cache.len() >= SHADOW_FOLD_CACHE_MAX {
+                cache.remove(0);
+            }
+            cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
         }
-        cache.push((epoch, cur.map(|s| s.to_string()), out.clone()));
         out
     }
 

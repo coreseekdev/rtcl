@@ -107,7 +107,11 @@ thread_local! {
 /// 只注册一次。
 pub fn register_host_string_backing(backing: Rc<dyn HostStringBacking>) {
     // 注册失败（线程 teardown 中）= 无值存活的死线程，注册本身无意义。
-    let _ = BACKING.try_with(|slot| *slot.borrow_mut() = Some(backing));
+    let _ = BACKING.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(backing);
+        }
+    });
 }
 
 /// 是否已注册背板（开关探测：rtcl-wasm 的收益断言用）。
@@ -122,13 +126,11 @@ pub fn host_string_backing_registered() -> bool {
 /// `as_str`、非 HostStr 的 rep 分派）不经过这里。
 #[inline]
 pub fn with_backing<R>(f: impl FnOnce(&dyn HostStringBacking) -> R) -> Option<R> {
-    BACKING
-        .try_with(|slot| {
-            let b = slot.borrow();
-            b.as_deref().map(f)
-        })
+    let b = BACKING
+        .try_with(|slot| slot.try_borrow().ok().and_then(|b| b.clone()))
         .ok()
-        .flatten()
+        .flatten()?;
+    Some(f(b.as_ref()))
 }
 
 #[cfg(test)]
@@ -152,7 +154,11 @@ pub(crate) mod test_support {
     impl Drop for ScopedBacking {
         fn drop(&mut self) {
             // 摘除 = 置回 None（不是替换：同线程后续测试不得看见 fake）。
-            let _ = super::BACKING.try_with(|slot| *slot.borrow_mut() = None);
+            let _ = super::BACKING.try_with(|slot| {
+                if let Ok(mut slot) = slot.try_borrow_mut() {
+                    *slot = None;
+                }
+            });
         }
     }
 }

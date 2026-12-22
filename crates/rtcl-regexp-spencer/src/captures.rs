@@ -194,12 +194,14 @@ impl<'a> Dissect<'a> {
         let key = node as *const Node as usize;
         // The lookup's borrow ends before the miss arm takes the map
         // mutably.
-        let cached = self.progs.borrow().get(&key).cloned();
+        let cached = self.progs.try_borrow().ok().and_then(|m| m.get(&key).cloned());
         let prog = match cached {
             Some(p) => p,
             None => {
                 let p = Rc::new(nfa::compile(node, self.prog.icase).ok()?);
-                self.progs.borrow_mut().insert(key, Rc::clone(&p));
+                if let Ok(mut m) = self.progs.try_borrow_mut() {
+                    m.insert(key, Rc::clone(&p));
+                }
                 p
             }
         };

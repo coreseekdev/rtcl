@@ -42,7 +42,7 @@ impl RuntimeShared {
     }
 
     pub fn shared_data<T: 'static>(&self, key: &str) -> Option<Rc<T>> {
-        self.data.borrow().get(key)?.clone().downcast::<T>().ok()
+        self.data.try_borrow().ok()?.get(key)?.clone().downcast::<T>().ok()
     }
 
     pub fn shared_data_or_init<T: 'static>(
@@ -54,18 +54,20 @@ impl RuntimeShared {
             return v;
         }
         let value = Rc::new(init());
-        self.data
-            .borrow_mut()
-            .insert(key.to_string(), value.clone() as Rc<dyn Any>);
+        if let Ok(mut data) = self.data.try_borrow_mut() {
+            data.insert(key.to_string(), value.clone() as Rc<dyn Any>);
+        }
         value
     }
 
     pub fn set_boot(&self, blueprint: Rc<BootBlueprint>) {
-        *self.boot.borrow_mut() = Some(blueprint);
+        if let Ok(mut boot) = self.boot.try_borrow_mut() {
+            *boot = Some(blueprint);
+        }
     }
 
     pub fn boot(&self) -> Option<Rc<BootBlueprint>> {
-        self.boot.borrow().as_ref().map(Rc::clone)
+        self.boot.try_borrow().ok().and_then(|b| b.as_ref().map(Rc::clone))
     }
 }
 

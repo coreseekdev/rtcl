@@ -222,14 +222,15 @@ pub fn capture_all_cached(interp: &mut Interp, key: &str) -> Result<BTreeMap<Str
     if key.is_empty() {
         return capture_all(interp);
     }
-    if let Some(hit) = BASELINES.with(|m| m.borrow().get(key).cloned()) {
+    if let Some(hit) = BASELINES.with(|m| m.try_borrow().ok().and_then(|m| m.get(key).cloned())) {
         return Ok(hit);
     }
     let map = capture_all(interp)?;
     BASELINES.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() < 64 {
-            m.insert(key.to_string(), map.clone());
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if m.len() < 64 {
+                m.insert(key.to_string(), map.clone());
+            }
         }
     });
     Ok(map)

@@ -580,7 +580,7 @@ impl std::ops::Deref for CachedEngine {
 fn matcher_take(serial: Option<u64>) -> Option<super::regexp_spencer::matcher::Matcher> {
     let serial = serial?;
     MATCHERS.with(|pool| {
-        let mut pool = pool.borrow_mut();
+        let mut pool = pool.try_borrow_mut().ok()?;
         let at = pool.iter().position(|(s, _)| *s == serial)?;
         Some(pool.swap_remove(at).1)
     })
@@ -592,7 +592,9 @@ fn matcher_take(serial: Option<u64>) -> Option<super::regexp_spencer::matcher::M
 fn matcher_give_back(serial: Option<u64>, matcher: super::regexp_spencer::matcher::Matcher) {
     if let Some(serial) = serial {
         MATCHERS.with(|pool| {
-            let mut pool = pool.borrow_mut();
+            let Ok(mut pool) = pool.try_borrow_mut() else {
+                return;
+            };
             when!(pool.len() >= ENGINE_CACHE_SIZE, pool.pop());
             pool.push((serial, matcher));
         });
@@ -693,7 +695,7 @@ pub fn compile_cached(
 ) -> std::result::Result<std::rc::Rc<CachedEngine>, String> {
     let flags = flag_bits(o);
     let hit = ENGINES.with(|cache| {
-        let mut cache = cache.borrow_mut();
+        let mut cache = cache.try_borrow_mut().ok()?;
         let at = cache
             .iter()
             .position(|(p, f, _)| *f == flags && p == pattern)?;
@@ -714,7 +716,9 @@ pub fn compile_cached(
         engine: compile_engine_tc(interp, pattern, o)?,
     });
     ENGINES.with(|cache| {
-        let mut cache = cache.borrow_mut();
+        let Ok(mut cache) = cache.try_borrow_mut() else {
+            return;
+        };
         cache.insert(0, (pattern.to_string(), flags, engine.clone()));
         cache.truncate(ENGINE_CACHE_SIZE);
     });

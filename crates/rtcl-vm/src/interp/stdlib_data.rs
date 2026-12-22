@@ -75,11 +75,11 @@ fn_rows! {
             ));
         }
         thread_local! {
-            static CACHE: std::cell::RefCell<Option<(String, Vec<u8>)>> =
-                const { std::cell::RefCell::new(None) };
+            static CACHE: std::cell::Cell<Option<(String, Vec<u8>)>> =
+                const { std::cell::Cell::new(None) };
         }
         CACHE.with(|c| {
-            let mut slot = c.borrow_mut();
+            let mut slot = c.take();
             if slot.is_none() {
                 let mut entries: Vec<(String, &'static [u8])> = table
                     .iter()
@@ -108,10 +108,13 @@ fn_rows! {
                         let _ = std::fs::remove_file(&tmp);
                     }
                 }
-                *slot = Some((path_s, data));
+                slot = Some((path_s, data));
             }
-            slot.clone()
-                .map(|(p, d)| (p, std::borrow::Cow::Owned(d)))
+            let out = slot
+                .clone()
+                .map(|(p, d)| (p, std::borrow::Cow::Owned(d)));
+            c.set(slot);
+            out
         })
     }
 }
@@ -205,8 +208,8 @@ plain_fns! {
     #[cfg(feature = "tcl-stdlib")]
     pub fn vendored_tcl_tree_shared() -> std::rc::Rc<TclTree> {
         // perf-lint:expect(PERF001, reason = "进程级一次物化的库表——内容以 vendored 标准库体积为界（~3.3MB/844 键），非无界增长")
-        thread_local! { static SHARED: std::cell::RefCell<Option<std::rc::Rc<TclTree>>> = const { std::cell::RefCell::new(None) }; }
-        SHARED.with(|c| { let mut slot = c.borrow_mut(); if slot.is_none() { *slot = Some(std::rc::Rc::new(vendored_tcl_tree_static())); } std::rc::Rc::clone(slot.as_ref().expect("just populated")) })
+        thread_local! { static SHARED: std::cell::Cell<Option<std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(None) }; }
+        SHARED.with(|c| { let mut slot = c.take(); if slot.is_none() { slot = Some(std::rc::Rc::new(vendored_tcl_tree_static())); } let out = std::rc::Rc::clone(slot.as_ref().expect("just populated")); c.set(slot); out })
     }
 }
 
@@ -223,15 +226,15 @@ plain_fns! {
     #[cfg(feature = "tcl-stdlib")]
     pub fn override_tree_shared(dir: &str) -> Result<std::rc::Rc<TclTree>, String> {
         // perf-lint:expect(PERF012, reason = "dev-override disk walk — explicit env only, once per process per dir")
-        thread_local! { static OVERRIDES: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<TclTree>>> = std::cell::RefCell::new(std::collections::BTreeMap::new()); }
-        if let Some(t) = OVERRIDES.with(|m| m.borrow().get(dir).cloned()) { return Ok(t); }
+        thread_local! { static OVERRIDES: std::cell::Cell<std::collections::BTreeMap<String, std::rc::Rc<TclTree>>> = const { std::cell::Cell::new(std::collections::BTreeMap::new()) }; }
+        if let Some(t) = OVERRIDES.with(|m| { let mut map = m.take(); let hit = map.get(dir).cloned(); m.set(map); hit }) { return Ok(t); }
         let mut files = std::collections::BTreeMap::new();
         walk_override_tree(std::path::Path::new(dir), "", &mut files).map_err(|e| format!("can't read library dir {dir}: {e}"))?;
         #[expect(clippy::disallowed_methods, reason = "启动期一次性覆盖诊断（boot-time，进程级一次）")]
         let quiet = std::env::var("RTCL_QUIET").map(|v| v != "1" && !v.is_empty()).unwrap_or(true);
         if quiet { eprintln!("rtcl: RTCL_TCL_LIBRARY override active: {dir} (dev mode; embedded blob bypassed; set RTCL_QUIET=1 to silence)"); }
         let table = std::rc::Rc::new(files);
-        if !table.is_empty() { OVERRIDES.with(|m| { m.borrow_mut().insert(dir.to_string(), std::rc::Rc::clone(&table)); }); }
+        if !table.is_empty() { OVERRIDES.with(|m| { let mut map = m.take(); map.insert(dir.to_string(), std::rc::Rc::clone(&table)); m.set(map); }); }
         Ok(table)
     }
 }

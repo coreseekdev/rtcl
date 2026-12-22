@@ -97,11 +97,12 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
     if !oo_method_frame(interp) {
         return None;
     }
-    let a = oo!(interp).active.last()?;
-    let method = oo!(interp).name_of(a.method);
+    let st = oo!(interp);
+    let a = st.active.last()?;
+    let method = st.name_of(a.method);
     match a.chain.get(a.index)?.owner {
         Owner::Class(cid) => {
-            let c = oo!(interp).name_of(cid);
+            let c = st.name_of(cid);
             Some(match method {
                 "destructor" => format!("class \"{c}\" destructor"),
                 "constructor" => format!("class \"{c}\" constructor"),
@@ -110,16 +111,26 @@ pub(crate) fn oo_method_exit_tag(interp: &Interp) -> Option<String> {
         }
         Owner::Object => Some(format!(
             "object \"{}\" method \"{method}\"",
-            oo!(interp).name_of(a.obj)
+            st.name_of(a.obj)
         )),
     }
 }
 
 oo_fn_table! {
     fn frame_keys_for(interp: &Interp, a: &ActiveMethod) -> Option<(String, &'static str, String)> { match a.chain.get(a.index)?.owner { Owner::Class(cid) => Some((oo!(interp).name_of(a.method).to_string(), "class", oo!(interp).name_of(cid).to_string())), Owner::Object => Some((oo!(interp).name_of(a.method).to_string(), "object", oo!(interp).name_of(a.obj).to_string())) } }
-    pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> { oo!(interp).define_stack.is_empty().then(|| oo!(interp).active.last()).flatten().filter(|a| a.frame_depth + 1 == interp.frames.len()).and_then(|a| frame_keys_for(interp, a)) }
-    pub(crate) fn oo_frame_keys_at(interp: &Interp, frames_idx: usize) -> Option<(String, &'static str, String)> { oo!(interp).active.iter().rev().find(|a| a.frame_depth == frames_idx).and_then(|a| frame_keys_for(interp, a)) }
-    pub(crate) fn oo_method_frame(interp: &Interp) -> bool { oo!(interp).active.last().map_or(false, |a| a.frame_depth + 1 == interp.frames.len()) }
+    pub(crate) fn oo_frame_keys(interp: &Interp) -> Option<(String, &'static str, String)> {
+        let st = oo!(interp);
+        if !st.define_stack.is_empty() { return None; }
+        let a = st.active.last()?;
+        if a.frame_depth + 1 != interp.frames.len() { return None; }
+        frame_keys_for(interp, a)
+    }
+    pub(crate) fn oo_frame_keys_at(interp: &Interp, frames_idx: usize) -> Option<(String, &'static str, String)> {
+        let st = oo!(interp);
+        let a = st.active.iter().rev().find(|a| a.frame_depth == frames_idx)?;
+        frame_keys_for(interp, a)
+    }
+    pub(crate) fn oo_method_frame(interp: &Interp) -> bool { let st = oo!(interp); st.active.last().is_some_and(|a| a.frame_depth + 1 == interp.frames.len()) }
 }
 
 /// 摘出 `frames_base` 之上的全部活跃方法语境（挂起边界）。返回底→顶序 的条目，frame_depth 已平移到记录坐标（0 = 记录帧链底）。
@@ -128,7 +139,7 @@ pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<Act
         .iter()
         .rposition(|a| a.frame_depth < frames_base)
         .map_or(0, |i| i + 1);
-    let mut moved = oo!(interp).active.split_off(idx);
+    let mut moved = oo_mut!(interp).active.split_off(idx);
     for a in &mut moved {
         a.frame_depth -= frames_base;
     }
@@ -138,7 +149,7 @@ pub(crate) fn oo_ctx_suspend(interp: &mut Interp, frames_base: usize) -> Vec<Act
 
 /// 回放冻结的方法语境（恢复边界）：frame_depth 平移回栈坐标后按原栈序 压回。与 [`Self::oo_ctx_suspend`] 严格成对（终态路径的条目由 coro.rs 以同函数摘出后丢弃）。
 pub(crate) fn oo_ctx_resume(interp: &mut Interp, frames_base: usize, entries: Vec<ActiveMethod>) {
-    oo!(interp).active.extend(entries.into_iter().map(|mut a| {
+    oo_mut!(interp).active.extend(entries.into_iter().map(|mut a| {
         a.frame_depth += frames_base;
         a
     }));
@@ -253,15 +264,14 @@ pub(super) fn with_oo_name<R>(
     id: u32,
     f: impl FnOnce(&mut Interp, &str) -> R,
 ) -> R {
-    let s = oo!(interp).name_of(id);
-    if s.len() <= 64 {
+    let owned = oo!(interp).name_of(id).to_string();
+    if owned.len() <= 64 {
         let mut buf = [0u8; 64];
-        buf[..s.len()].copy_from_slice(s.as_bytes());
-        if let Ok(copied) = core::str::from_utf8(&buf[..s.len()]) {
+        buf[..owned.len()].copy_from_slice(owned.as_bytes());
+        if let Ok(copied) = core::str::from_utf8(&buf[..owned.len()]) {
             return f(interp, copied);
         }
     }
-    let owned = s.to_string();
     f(interp, &owned)
 }
 
@@ -533,12 +543,11 @@ fn materialize_virtual(
     myclass: bool,
 ) {
     let resolve = |interp: &Interp, cmd: &str| -> Option<String> {
-        (if myclass {
-            oo!(interp).resolve_virtual_myclass_owner(cmd)
+        if myclass {
+            oo!(interp).resolve_virtual_myclass_owner(cmd).map(str::to_string)
         } else {
-            oo!(interp).resolve_virtual_my_owner(cmd)
-        })
-        .map(str::to_string)
+            oo!(interp).resolve_virtual_my_owner(cmd).map(str::to_string)
+        }
     };
     let cand = if old_name.starts_with("::") {
         normalise(old_name)
@@ -563,17 +572,17 @@ fn materialize_virtual(
     if interp.cmd.builtin_contains(&cand) || interp.cmd.proc_contains(&cand) {
         return;
     }
-    let ns_id = oo!(interp).intern_name(ns);
+    let ns_id = oo_mut!(interp).intern_name(ns);
     if myclass {
-        oo!(interp).myclass_detached.insert(ns_id, ());
+        oo_mut!(interp).myclass_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_myclass);
-        oo!(interp).myclass_commands.insert(cand, owner);
+        oo_mut!(interp).myclass_commands.insert(cand, owner);
     } else {
-        oo!(interp).my_detached.insert(ns_id, ());
+        oo_mut!(interp).my_detached.insert(ns_id, ());
         interp.cmd.builtin_insert(cand.clone(), cmd_oo_my);
-        oo!(interp).my_commands.insert(cand, owner);
+        oo_mut!(interp).my_commands.insert(cand, owner);
     }
-    oo!(interp).has_renamed_my = true;
+    oo_mut!(interp).has_renamed_my = true;
 }
 
 // Materialise a virtual `::oo::ObjN::my` before `rename` resolves it.

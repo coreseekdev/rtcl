@@ -58,9 +58,9 @@ const { base64 } = cc.compileBase64(src, { unit: "script" });
 ```
 
 `js/compiler.js` has no Node-only imports; the same loader works in browsers
-and Node for bytes / URL / Response / Module sources. The numeric ABI is
-also directly consumable through `callModuleOp(binding, "compile", [...])`
-from `crates/rtcl-wasm/www/world.js`.
+and Node for bytes / URL / Response / Module sources. Use `loadCompilerModule`
+/ `TowasmCompiler` as the only JS entry point (the engine's legacy world
+`callModuleOp` helper has been removed).
 
 ## Test / benchmark
 

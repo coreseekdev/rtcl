@@ -16,7 +16,7 @@
 |---|---|
 | ① 引擎本体是 wasm；stdlib 以 zipfile 形式给出，且 stdlib 本身是**单独构造的 wasm** | `crates/rtcl-stdlib-module`（独立 `no_std` cdylib，零导入，`wasm32-unknown-unknown`）+ `rtcl-stdlib-module/build.rs` 内嵌 Tcl 9.1 `tcl_library` 脚本与 wasm 预置层脚本；`rtcl-pkg pack-stdlib` 产出确定性 stored-zip `pkg/rtcl_stdlib.zip`（`rtcl.package` manifest + `stdlib.wasm`/`stdlib.debug.wasm` + `tcl_library/` + `lib/` 源脚本）。引擎 `crates/rtcl-wasm` 仍是单独 wasm（`pkg/rtcl_wasm_bg.wasm`）；`rtcl_new_handle_bare`（`newBare`）跳过引擎内嵌 ui/http/log/rules 词表，由 `RtclWorld` 从 zip 里的独立 stdlib wasm 取脚本初始化。 |
 | ② Tcl 构造的 wasm 可调试：带符号/不带符号两版 | `rtcl-stdlib-module` 原始产物保留 `name` + Rust/LLVM `.debug_*`；`rtcl-pkg` 追加 `rtcl.debug v1` 文本 custom section 再调用 `strip` 生成**同一 code/data 字节**的无符号版（`rtcl-world::debug::strip_debug_sections` 只删 `name`/`.debug_*`/`external_debug_info`/`rtcl.debug` 等调试 custom section，保留 `rtcl.manifest`）。`rtcl-jit` 新增 `EmitConfig::debug_info`：bundle 发射标准 `name` 段（函数下标→导出名映射）与 `rtcl.debug` 段（proc/export/source line/site 命令文本），`towasm --debug` 可产出带符号 AOT 模块。工具：`rtcl-pkg inspect|verify|strip|debug-info|resolve`；JS：`readDebugMap`/`readFunctionNames`/`resolveWasmFrame`/`world.debugMap`。 |
-| ③ 类 Smalltalk 的模块热更新/热替换（epoch 机制） | `rtcl-world::epoch::ModuleRegistry`：`stage`（候选版本在 `world_epoch+1` 下暂存，ABI/engine ABI/kind 变更拒绝）→ `commit`（原子切 active，旧版标 retired）→ `rollback`；`CallToken`/`begin_call`/`end_call` 记录在飞调用，旧代在 `active_calls == 0` 时静默 reap；`is_stale`/`epoch_stale` 提供代际守卫信号。引擎侧新增 `Interp::bump_epoch()`（`InvalidationReason::Sweep` 的宿主面），commit 时 bump Tier1 折叠代，使旧字节码单元与 JIT call site（`code.epoch == tier1_epoch` 守卫）失效重编译。JS `RtclWorld`：模块 Tcl 命令是**稳定代理**（闭包只持 `moduleId/op`，调用时解析 `slot.active`），替换不改变 Tcl 命令身份；`stageModule`/`commitModule`/`replaceModule` + `migrate` 回调 + epoch/generation/stats 元数据；旧 js wasm 实例在 dry 后释放引用。 |
+| ③ 类 Smalltalk 的模块热更新/热替换（epoch 机制） | `rtcl-world::epoch::ModuleRegistry`：`stage`（候选版本在 `world_epoch+1` 下暂存，ABI/engine ABI/kind 变更拒绝）→ `commit`（原子切 active，旧版标 retired）→ `rollback`；`CallToken`/`begin_call`/`end_call` 记录在飞调用，旧代在 `active_calls == 0` 时静默 reap；`is_stale`/`epoch_stale` 提供代际守卫信号。引擎侧新增 `Interp::bump_epoch()`（`InvalidationReason::Sweep` 的宿主面），commit 时 bump Tier1 折叠代，使旧字节码单元与 JIT call site（`code.epoch == tier1_epoch` 守卫）失效重编译。JS `RtclWorld`：模块 Tcl 命令经 `registerWasmModule` 包装为 `_wasm_dynmod_call slot op {*}$args`，表槽在 commit 时重绑到新代 `rtcl_mod_call`，替换不改变 Tcl 命令身份；`stageModule`/`commitModule`/`replaceModule` + `migrate` 回调 + epoch/generation/stats 元数据；旧 js wasm 实例在 dry 后释放引用。 |
 | ④ 方便、独立的 world state | Rust `rtcl_world::World` 与 JS `RtclWorld`：每个 world 拥有自己的 `Interp`/`RtclHandle`、独立输出缓冲（Rust `WorldConsole` + `console_override` 路由；JS per-handle handler 桶）、确定性虚拟时钟（`WorldClock`：sleep 推进时间不阻塞）、独立 `ModuleRegistry` 与命令代理。状态用**相对 boot baseline 的可移植 Tcl delta 脚本**（`rtcl_world::snapshot`）表达：变量/数组/proc/命名空间/默认参数与 body，支持 baseline 实体删除的回放；`snapshot()`、`fromSnapshot`/`from_snapshot`、`restoreState`、`fork()`/`fork` 在独立存储上重建并互不影响。 |
 
 ## 1. 包格式（`rtcl-world::package` + `www/world.js`）
@@ -41,17 +41,17 @@
   `rtcl-vm/src/{rtcl_ext,ui,http,log,rules}.tcl`（`lib/` 前缀）成静态
   blob/index；Cargo release profile `lto + opt-level=z + debug=true +
   strip=none`（原始构建带 name/DWARF，工具再派生 stripped release）。
-- 导出（零 import）：`rtcl_module_abi() -> i32`（v1）、
-  `alloc(len) -> *mut u8`、`res_ptr/res_len`、`rtcl_mod_exec(ptr,len) -> i32`。
-- Envelope ABI v1（全小端 u32）：
-  - 输入：`nwords | (len, bytes)*`，首词 = op。
-  - 输出：`tag`（0=ok，1=error）；ok=`nresults | (len, bytes)*`；
-    error=`nfields | code, message`。
-  - 现有 ops：`version`、`manifest`、`list`、`read <path>`。
-- manifest 命令表把 op 暴露为 Tcl 命令：`stdlib::version/info/list/read`；
-  World 的稳定 JS 代理逐词传参（字符串数组）→ envelope → 返回记录按 Tcl
-  字串/换行列表返回。`init` 列出 `lib/ui.tcl http log rules`（引擎
-  `rtcl_new_handle_bare` 未内嵌加载它们）。
+- 导出（零 JS 直调表槽 ABI）：`rtcl_module_abi() -> i32`（v1）+
+  `rtcl_mod_call(op) -> i32`；参数/结果经 `rtcl` guest 导入
+  (`rtcl_arg_count/arg_len/arg_byte/out_byte`) 流式收发，无 envelope 导出。
+- ops（op id = FNV-1a 32 哈希）：`version`、`manifest`、`list`、`read <path>`；
+  输出记录以 `\n` 连接。
+- manifest 命令表经 `allocWasmSlot` + `rawExports.__indirect_function_table`
+  槽位 patch + `registerWasmModule` 暴露为 Tcl 命令：
+  `stdlib::version/info/list/read`。`init` 列出 `lib/ui.tcl http log rules`
+  （引擎 `rtcl_new_handle_bare` 未内嵌加载它们），由 World 直接读取包内
+  脚本文件求值。旧 JS envelope 路径（`alloc`/`rtcl_mod_exec`/`res_ptr`/
+  `res_len`/`callModuleOp`）已删除。
 - 大体积数据目录（`tzdata/encoding/msgs`）暂不入 wasm-world stdlib 包；
   它们是 native/完整包扩展面。
 
@@ -98,12 +98,12 @@ end_call(token) -> 命中 retired 且计数归零则 reap
 is_stale(token) / epoch_stale(id, expected) -> 代际守卫信号
 ```
 
-- **不换命令身份**：模块 command 由一次注册的稳定代理承载，代理闭包只存
-  `moduleId` 与 `op`，调用时取 `slot.active`；Tcl 侧 `rename`/`proc` 编译
-  缓存/字节码单元调用点不需要因命令名变化重建（epoch bump 负责让折叠/
-  缓存的旧代失效）。旧代实例在 `retired` 里保持可用直到在飞调用结束
-  （JS 同步调用用 `activeCalls` 计数 + `try/finally`），归零后被清引用，
-  `stats.reaped` 计数。
+- **不换命令身份**：模块 command 由一次 `registerWasmModule` 包装承载
+  (`_wasm_dynmod_call slot op {*}$args`)，表槽在 commit 时重绑到新代
+  `rtcl_mod_call`；Tcl 侧 `rename`/`proc` 编译缓存/字节码单元调用点不需
+  因命令名变化重建（epoch bump 负责让折叠/缓存的旧代失效）。旧代实例在
+  `retired` 中保持注册槽位/metadata，待安全回收时清引用，`stats.reaped`
+  计数。
 - **热迁移钩子**：JS `commitModule/replaceModule` 的 `migrate({world,
   moduleId, from, to, epoch})` 在 active 切换、新 init 脚本加载后调用，
   可读写 world state 做 Smalltalk 式数据迁移。

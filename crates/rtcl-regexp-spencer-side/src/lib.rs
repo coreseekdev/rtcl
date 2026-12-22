@@ -1,20 +1,13 @@
 //! spencermod — rtcl dynmod 侧模块：Spencer ARE 引擎全集
 //! （wasm 构建的 regexp/regsub 从 JS 语义子集升级为 native 同源引擎）。
 //!
-//! 与 dynmod-side 同款形态：独立编译的 wasm32-unknown-unknown cdylib，
-//! 数值 ABI；宿主 JS 胶水（rtcl-worker.js）负责字节 ↔ 本模块线性内存
-//! 的搬运与 envelope 编解码。
+//! 独立编译的 wasm32-unknown-unknown cdylib；宿主仅把 `rtcl_mod_call` 写入
+//! guest 表槽并注册命令表，参数/结果经 guest 导入流式收发（零 JS 直调）。
 //!
-//! 导出面：
-//!   spencer_abi() -> i32            协议版本（=1）
-//!   exec(in_ptr, in_len) -> i32     单次调用：解析输入 envelope、
-//!                                   编译执行、写结果 envelope；
-//!                                   返回 0（含编译错误——tag 区分）
-//!   about(in_ptr, in_len) -> i32    `regexp -about` 分析面（native
-//!                                   cmd_regexp -about 分支同构）：
-//!                                   编译 + ast 分析，写结果 envelope
-//!   res_ptr() -> *const u8          结果 envelope 指针
-//!   res_len() -> u32                结果 envelope 长度
+//! 导出面（零 JS 直调表槽 ABI）：
+//!   rtcl_mod_call(op) -> i32        0 = exec，1 = `regexp -about`；参数/结果
+//!                                   经 guest 导入 `rtcl_arg_*`/`rtcl_out_*` 流式收发
+//!   （op 编号与 spencermod.js 的 registerWasmModule 表一致）。
 //!
 //! 输入 envelope（LE u32 前缀长度 + UTF-8 字节记录）：
 //!   exec:  u32 nargs(=5) | per arg: u32 len + bytes
@@ -60,61 +53,11 @@ use rtcl_regexp_spencer::matcher::Matcher;
 use rtcl_regexp_spencer::parser::Options;
 use rtcl_regexp_spencer::{compile, compile_with_options, Error as RegError};
 
-static mut RES: Option<Vec<u8>> = None;
-
 fn put_u32(v: &mut Vec<u8>, x: u32) {
     v.extend_from_slice(&x.to_le_bytes());
 }
 fn put_i32(v: &mut Vec<u8>, x: i32) {
     v.extend_from_slice(&x.to_le_bytes());
-}
-
-#[no_mangle]
-pub extern "C" fn spencer_abi() -> i32 {
-    1
-}
-
-fn input_slice(in_ptr: *const u8, in_len: u32) -> &'static [u8] {
-    if in_ptr.is_null() {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(in_ptr, in_len as usize) }
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn exec(in_ptr: *const u8, in_len: u32) -> i32 {
-    let out = run(input_slice(in_ptr, in_len));
-    unsafe { RES = Some(out) };
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn res_ptr() -> *const u8 {
-    unsafe {
-        match &RES {
-            Some(v) => v.as_ptr(),
-            None => std::ptr::null(),
-        }
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn res_len() -> u32 {
-    unsafe { RES.as_ref().map(|v| v.len() as u32).unwrap_or(0) }
-}
-
-/// 输入缓冲（JS 胶水 alloc 后写入；单线程 JS，静态复用）。
-static mut INPUT: Option<Vec<u8>> = None;
-
-#[no_mangle]
-pub extern "C" fn alloc(len: u32) -> *mut u8 {
-    unsafe {
-        let v = INPUT.get_or_insert_with(Vec::new);
-        v.clear();
-        v.resize(len as usize, 0);
-        v.as_mut_ptr()
-    }
 }
 
 /// 输入解析失败/致命错误：tag 1 envelope，code = REG_BADPAT 概括。
@@ -369,23 +312,6 @@ pub fn about_run(input: &[u8]) -> Vec<u8> {
     out[count_at..count_at + 4].copy_from_slice(&nflags.to_le_bytes());
     out
 }
-
-/// about 入口（exec 同款：结果写静态 RES，返回 0）。
-#[no_mangle]
-pub extern "C" fn about(in_ptr: *const u8, in_len: u32) -> i32 {
-    let out = about_run(input_slice(in_ptr, in_len));
-    unsafe { RES = Some(out) };
-    0
-}
-
-// ── `-about` 词法扫描器（自 regexp_cmds.rs 平移的纯字节扫描）────────
-//
-// 单一事实源 = crates/rtcl-vm/src/interp/commands/regexp_cmds.rs
-// （pattern_is_nongreedy / pattern_is_nonposix / pattern_has_lookahead /
-// pattern_uses_ulocale / pattern_has_upbotch / about_lex 及其辅助 /
-// strip_expanded / pattern_has_class_backslash）。native 侧零改动约束
-// 下在侧模块复制本实现；tests/about_align.rs 快照护栏在两侧漂移时
-// 即刻红（对齐 oracle = specs/regex/about-probes.tcl rtcl 侧基线）。
 
 /// `-about` 的语法扫描结果（与 tclsh 的 re_info 位一一对应）。
 #[derive(Default)]

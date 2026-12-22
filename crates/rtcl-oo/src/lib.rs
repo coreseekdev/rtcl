@@ -9,7 +9,13 @@
 //! - unloading removes hooks, state and the OO commands/namespaces.
 macro_rules! oo {
     ($interp:expr) => {
-        unsafe { &mut *$crate::oo::state_ptr($interp) }
+        $crate::oo::borrow_state($interp)
+    };
+}
+
+macro_rules! oo_mut {
+    ($interp:expr) => {
+        $crate::oo::borrow_state_mut($interp)
     };
 }
 

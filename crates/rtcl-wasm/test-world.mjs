@@ -143,7 +143,27 @@ async function main() {
     ok(dmap && dmap.module === "stdlib" && dmap.kind === "stdlib", "debug wasm: parse rtcl.debug map");
     ok(dmap.entries.some((e) => e.kind === "script" && e.name === "tcl_library/init.tcl"), "debug map: script entry");
     assertEq(readDebugMap(releaseWasm), null, "release wasm: no debug map");
+    const legacyExports = ["alloc", "res_ptr", "res_len", "rtcl_mod_exec"];
+    const stdlibExports = WebAssembly.Module.exports(new WebAssembly.Module(releaseWasm)).map((e) => e.name);
+    ok(stdlibExports.includes("rtcl_mod_call") && stdlibExports.includes("rtcl_module_abi"), "stdlib wasm: direct ABI exports present");
+    ok(!legacyExports.some((n) => stdlibExports.includes(n)), "stdlib wasm: legacy envelope exports removed");
+    const probeExports = WebAssembly.Module.exports(new WebAssembly.Module(probeV1)).map((e) => e.name);
+    ok(probeExports.includes("rtcl_mod_call"), "probe wasm: direct ABI export present");
+    ok(!legacyExports.some((n) => probeExports.includes(n)), "probe wasm: legacy envelope exports removed");
+
     ok(releaseWasm.length < debugWasm.length, `release variant smaller (${releaseWasm.length} < ${debugWasm.length})`);
+
+    let noRawThrew = false;
+    try {
+        await RtclWorld.create({
+            newHandle: rtcl_new_handle_bare,
+            packageBytes: stdlibBytes,
+            id: "no-raw-exports",
+        });
+    } catch (e) {
+        noRawThrew = String(e && e.message || e).includes("rawExports");
+    }
+    ok(noRawThrew, "world: rawExports required (legacy envelope path removed)");
 
     // ── Create a world: engine wasm + separately-built stdlib wasm ──────
     const w = await RtclWorld.create({
@@ -241,6 +261,7 @@ async function main() {
     const restored = await RtclWorld.fromSnapshot(snap, {
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
+        rawExports,
         id: "restored",
     });
     assertEq(restored.eval("set answer"), "42", "snapshot: restored scalar");
@@ -283,7 +304,7 @@ async function main() {
     const engEpoch1 = Number(wh.handle.worldEpoch());
     ok(engEpoch1 > engEpoch0, `probe install bumped engine epoch (${engEpoch0} -> ${engEpoch1})`);
     assertEq(wh.eval("probe::tag"), "v1", "probe install: Tcl command works");
-    assertEq(wh.eval("probe::echo hello"), "v1:hello", "probe install: envelope args/results");
+    assertEq(wh.eval("probe::echo hello"), "v1:hello", "probe install: direct args/results");
     const compiledEpochBefore = wh.moduleEpoch("probe");
     wh.eval("proc callprobe {} { probe::tag }");
     assertEq(wh.eval("callprobe"), "v1", "probe: compiled Tcl proc sees v1");

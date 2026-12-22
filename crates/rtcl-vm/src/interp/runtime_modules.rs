@@ -1227,15 +1227,6 @@ impl Interp {
         self.module_states.get_mut(name)?.downcast_mut::<T>()
     }
 
-    /// Raw mutable pointer to module-owned state for single-threaded hook
-    /// callbacks (the caller must not alias across re-entrant mutations).
-    pub fn module_state_ptr<T: 'static>(&self, name: &str) -> *mut T {
-        self.module_states
-            .get(name)
-            .and_then(|b| b.downcast_ref::<T>())
-            .map_or(std::ptr::null_mut(), |r| r as *const T as *mut T)
-    }
-
     pub fn take_module_state<T: 'static>(&mut self, name: &str) -> Option<T> {
         let boxed = self.module_states.remove(name)?;
         boxed.downcast::<T>().ok().map(|b| *b)

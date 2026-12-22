@@ -276,7 +276,8 @@ fn push_walk_methods(
 
 pub(super) fn walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntry, bool)> {
     let (mut out, mut seen, mut masked) = (Vec::new(), Vec::new(), Vec::new());
-    let Some(obj) = oo!(interp).obj_get(key) else {
+    let st = oo!(interp);
+    let Some(obj) = st.obj_get(key) else {
         return out;
     };
     push_masked(&mut masked, obj.hidden());
@@ -293,7 +294,7 @@ pub(super) fn walk_visible(interp: &Interp, key: &str) -> Vec<(String, ChainEntr
     }
     class_walk_push(
         interp,
-        oo!(interp).name_of(obj.class),
+        st.name_of(obj.class),
         &mut masked,
         &mut seen,
         &mut out,
@@ -309,7 +310,7 @@ fn class_walk_push(
     out: &mut Vec<(String, ChainEntry, bool)>,
 ) {
     for c in linearize(interp, class) {
-        let Some(cls) = oo!(interp).class_of(&c) else {
+        let Some(cls) = oo!(interp).class_of(&c).cloned() else {
             continue;
         };
         let cid = oo!(interp).lookup_name(&c)
@@ -317,7 +318,7 @@ fn class_walk_push(
         push_masked(masked, &cls.hidden);
         for mx in &cls.mixins {
             for c2 in linearize(interp, mx) {
-                if let Some(mcls) = oo!(interp).class_of(&c2) {
+                if let Some(mcls) = oo!(interp).class_of(&c2).cloned() {
                     let m2 = oo!(interp).lookup_name(&c2).expect("mixin class interned");
                     push_masked(masked, &mcls.hidden);
                     let vars = Some(Rc::clone(&mcls.variables));
@@ -340,13 +341,11 @@ pub(super) fn class_walk_visible(interp: &Interp, key: &str) -> Vec<(String, Cha
 oo_fn_table! {
     pub(super) fn call_chain_item(kind: &str, name: &str, owner: &str, detail: &str) -> Value { str_list(&[kind, name, owner, detail]) }
 /// Core-behaviour descriptor word (`None` for Tcl/forward methods).
-    fn method_kind_desc(interp: &Interp, kind: &MethodKind) -> Option<String> { match kind { MethodKind::Builtin(b) => Some(format!("core method: \"{b}\"")), MethodKind::Slot(n) => Some(format!("core method: {n} slot")), MethodKind::SlotAccessor { slot, which, .. } => { let name = oo!(interp).name_of(*slot); Some(format!("core method: {} {}", name.strip_prefix("::oo::").unwrap_or(name), match *which { SLOT_GETTER => "Getter", SLOT_SETTER => "Setter", _ => "Resolver" })) } _ => None } }
+    fn method_kind_desc(interp: &Interp, kind: &MethodKind) -> Option<String> { match kind { MethodKind::Builtin(b) => Some(format!("core method: \"{b}\"")), MethodKind::Slot(n) => Some(format!("core method: {n} slot")), MethodKind::SlotAccessor { slot, which, .. } => { let name = oo!(interp).name_of(*slot).to_string(); Some(format!("core method: {} {}", name.strip_prefix("::oo::").unwrap_or(&name), match *which { SLOT_GETTER => "Getter", SLOT_SETTER => "Setter", _ => "Resolver" })) } _ => None } }
     pub(super) fn call_entry_detail(interp: &Interp, def: &MethodDef) -> String { method_kind_desc(interp, &def.kind).unwrap_or_else(|| "method".to_string()) }
 }
 
-oo_fn_table_g! {
-    pub(super) fn owner_word['a](interp: &'a Interp, owner: &Owner) -> &'a str { match owner { Owner::Object => "object", Owner::Class(cid) => oo!(interp).name_of(*cid) } }
-}
+pub(super) fn owner_word(interp: &Interp, owner: &Owner) -> String { match owner { Owner::Object => "object".to_string(), Owner::Class(cid) => oo!(interp).name_of(*cid).to_string() } }
 
 pub(super) fn class_call_chain(
     interp: &Interp,
@@ -358,8 +357,8 @@ pub(super) fn class_call_chain(
     let mut hidden: HashSet<String> = HashSet::default();
     let forced: HashSet<String> = linearize(interp, key)
         .iter()
-        .filter_map(|c| oo!(interp).class_of(c))
-        .flat_map(|cl| cl.exported_extra.iter().cloned())
+        .filter_map(|c| oo!(interp).class_of(c).cloned())
+        .flat_map(|cl| cl.exported_extra.clone())
         .collect();
     let mut push = |class: &str| {
         push_class_entry(
@@ -409,7 +408,7 @@ fn pub_class_walk(
     if depth > 64 {
         return;
     }
-    let Some(cls) = oo!(interp).class_of(class) else {
+    let Some(cls) = oo!(interp).class_of(class).cloned() else {
         return;
     };
     let recurse = |class: &str, flags: u8, out: &mut Vec<ChainEntry>| {
@@ -464,10 +463,11 @@ fn push_pub_entry(
 }
 
 fn pub_view_chain(interp: &Interp, key: &str, method: &str) -> Vec<ChainEntry> {
-    let Some(obj) = oo!(interp).obj_get(key) else {
+    let st = oo!(interp);
+    let Some(obj) = st.obj_get(key) else {
         return Vec::new();
     };
-    let self_cls = oo!(interp).name_of(obj.class).to_string();
+    let self_cls = st.name_of(obj.class).to_string();
     let obj_blank = obj.exported_extra().iter().any(|n| n == method);
     let obj_def = obj
         .methods()
@@ -551,7 +551,7 @@ pub(super) fn filter_declarers(
 }
 
 oo_fn_table! {
-    fn chain_item(interp: &Interp, kind: &str, name: &str, e: &ChainEntry) -> Value { call_chain_item(kind, name, owner_word(interp, &e.owner), &call_entry_detail(interp, &e.def)) }
+    fn chain_item(interp: &Interp, kind: &str, name: &str, e: &ChainEntry) -> Value { call_chain_item(kind, name, &owner_word(interp, &e.owner), &call_entry_detail(interp, &e.def)) }
 }
 
 pub(super) fn call_chain_desc(
@@ -605,7 +605,7 @@ oo_fn_table! {
     pub(super) fn method_type_value(interp: &Interp, def: &MethodDef) -> Value { match method_kind_desc(interp, &def.kind) { Some(s) => Value::from_str(&s), None => Value::from_str(method_def_type(def)) } }
     pub(super) fn method_forward_words(interp: &Interp, def: &MethodDef) -> Value { if let MethodKind::Forward { cmd, prefix } = &def.kind { Value::from_list(&std::iter::once(Value::from_str(cmd)).chain(prefix.iter().map(|w| Value::from_str(w))).collect::<Vec<_>>()) } else { method_def_value(interp, def) } }
     pub(super) fn method_def_type(def: &MethodDef) -> &'static str { match def.kind { MethodKind::Tcl | MethodKind::Slot(_) | MethodKind::SlotAccessor { .. } | MethodKind::PropAccessor { .. } => "method", MethodKind::Builtin(_) => "core method", MethodKind::Forward { .. } => "forward" } }
-    pub(super) fn resolve_class_arg(interp: &mut Interp, typed: &str) -> std::result::Result<String, Error> { resolve_object_key(interp, typed).map(str::to_string).ok_or_else(|| does_not_refer!(interp, true, typed)).and_then(|key| if oo!(interp).is_class(&key) { Ok(key) } else { let code = ec::lookup_class(typed); Err(oo_error(interp, &code, format!("\"{typed}\" is not a class"))) }) }
+    pub(super) fn resolve_class_arg(interp: &mut Interp, typed: &str) -> std::result::Result<String, Error> { resolve_object_key(interp, typed).ok_or_else(|| does_not_refer!(interp, true, typed)).and_then(|key| if oo!(interp).is_class(&key) { Ok(key) } else { let code = ec::lookup_class(typed); Err(oo_error(interp, &code, format!("\"{typed}\" is not a class"))) }) }
 }
 
 oo_fn_table_g! {
@@ -630,10 +630,10 @@ fn object_vars(interp: &Interp, key: &str, pattern: Option<&str>) -> Vec<String>
             (!base.is_empty()).then(|| base.to_string())
         })
         .collect();
-    if let Some(nsi) = interp.ns.namespaces.get(ns) {
+    if let Some(nsi) = interp.ns.namespaces.get(&ns) {
         for v in &nsi.variables {
             if let Some(t) = v.strip_prefix(&prefix) {
-                if !names.iter().any(|n| n == t) {
+                if !names.iter().any(|n| n.as_str() == t) {
                     names.push(t.to_string());
                 }
             }
@@ -706,8 +706,8 @@ fn info_isa(
                 .is_some_and(|o| o.mixins().iter().any(|m| m.as_str() == t))
         }),
         "typeof" => resolve_object_key(interp, args[5].as_str()).is_some_and(|t| {
-            oo!(interp).obj_get(&key)
-                .is_some_and(|o| class_hierarchy_contains(interp, oo!(interp).name_of(o.class), t))
+            let cls_name = oo!(interp).obj_get(&key).map(|o| oo!(interp).name_of(o.class).to_string());
+            cls_name.is_some_and(|cn| class_hierarchy_contains(interp, &cn, &t))
         }),
         _ => false,
     };
@@ -748,20 +748,20 @@ fn info_properties(
 }
 
 fn info_constructors(interp: &Interp, key: &str, sub: &str) -> Value {
-    let cls = oo!(interp).class_of(key);
+    let cls = oo!(interp).class_of(key).cloned();
     if sub == "destructor" {
-        cls.and_then(|c| c.destructor.as_ref())
-            .map_or_else(Value::empty, |d| Value::from_str(oo!(interp).name_of(d.body)))
+        match cls.as_ref().and_then(|c| c.destructor.as_ref()) {
+            Some(d) => { let n = oo!(interp).name_of(d.body).to_string(); Value::from_str(&n) }
+            None => Value::empty(),
+        }
     } else {
-        cls.and_then(|c| c.constructor.as_ref()).map_or_else(
-            || Value::from_list(&[]),
-            |d| {
-                Value::from_list(&[
-                    params_value(&d.params),
-                    Value::from_str(oo!(interp).name_of(d.body)),
-                ])
-            },
-        )
+        match cls.as_ref().and_then(|c| c.constructor.as_ref()) {
+            None => Value::from_list(&[]),
+            Some(d) => {
+                let n = oo!(interp).name_of(d.body).to_string();
+                Value::from_list(&[params_value(&d.params), Value::from_str(&n)])
+            }
+        }
     }
 }
 
@@ -786,7 +786,7 @@ fn info_dispatch(
     };
     match sub {
         "namespace" => {
-            info_obj4!(interp, args, prefix, n, sub, "objName"; key => Value::from_str(object_ns_of(interp, &key)))
+            info_obj4!(interp, args, prefix, n, sub, "objName"; key => Value::from_str(&object_ns_of(interp, &key)))
         }
         "class" => {
             arity_range_check(prefix, sub, n, 4, 5, "objName ?className?", false)?;
@@ -849,7 +849,7 @@ fn info_dispatch(
                 })
         }))),
         "instances" => info_class4_raw!(interp, args, prefix, n, sub, "className"; key => {
-            let key_id = oo!(interp).intern_name(&key);
+            let key_id = oo_mut!(interp).intern_name(&key);
             strs_value(&creation_names(interp, |kname| {
                 oo!(interp).obj_get(kname).is_some_and(|o| o.class == key_id || o.mixins().iter().any(|m| *m == key))
             }))

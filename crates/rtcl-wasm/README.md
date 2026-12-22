@@ -150,10 +150,11 @@ arguments/result stream through raw guest exports wired as module imports
 roundtrip. Host wiring: `allocWasmSlot()` -> `raw.rtcl_dynmod_slot_index(slot)`
 -> `raw.__indirect_function_table.set(index, module.rtcl_mod_call)` ->
 `registerWasmModule`; `pkg` glue exposes `__rtclRawExports()` for this.
-`www/spencermod.wasm` (`rtcl-regexp-spencer-side`) and the world stdlib/probe
-modules implement this ABI and are loaded through the direct path when
-`rawExports` is supplied to `RtclWorld.create`; legacy envelope modules can
-migrate incrementally. Guest-side ABI source: `src/dynmod_abi.rs`.
+`www/spencermod.wasm` (`rtcl-regexp-spencer-side`), the world stdlib/probe
+modules, and the `examples/dynmod-side` sample implement this ABI; `rawExports`
+(`__rtclRawExports()`) is required by `RtclWorld.create`. The legacy JS
+envelope path (`alloc`/`rtcl_mod_exec`/`res_ptr`/`res_len`/`callModuleOp`) has
+been removed. Guest-side ABI source: `src/dynmod_abi.rs`.
 
 ## Wasm world runtime (`--world`)
 
@@ -176,7 +177,7 @@ const pkg = await (await fetch("./pkg/rtcl_stdlib.zip")).arrayBuffer();
 const world = await RtclWorld.create({
   newHandle: rtcl_new_handle_bare,
   packageBytes: new Uint8Array(pkg),
-  rawExports: __rtclRawExports(), // enables zero-JS direct module commands
+  rawExports: __rtclRawExports(), // required: zero-JS direct module commands
 });
 world.eval("expr {6 * 7}"); // "42"
 ```
@@ -198,8 +199,8 @@ Tests: `node test-world.mjs` (plus existing `node test.js`).
 
 `crates/rtcl-compiler-module` is an independent zero-import wasm module that
 compiles Tcl source to `.wasm` artifacts (`script` / `fn` / `module` / `app`)
-without the engine, stdlib, or any JS bindings inside it.  It uses the same
-numeric module envelope ABI and emits a deterministic `rtcl-package v1`
+without the engine, stdlib, or any JS bindings inside it.  It exposes a
+standalone JS-callable compiler ABI and emits a deterministic `rtcl-package v1`
 optional module package (`pkg/rtcl_compiler.wasm` + `pkg/rtcl_compiler.zip`).
 Its build is independent (`cd crates/rtcl-compiler-module && ./build.sh`,
 strict 350 KB size budget with Binaryen `-Oz`); `./build.sh --compiler` in

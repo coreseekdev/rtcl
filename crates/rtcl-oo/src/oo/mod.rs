@@ -31,12 +31,12 @@ pub(super) fn oo_error(interp: &mut Interp, code: &str, msg: impl Into<String>) 
 oo_fn_table! {
     pub(super) fn strs_value(items: &[String]) -> Value { Value::from_list(&items.iter().map(|v| Value::from_str(v)).collect::<Vec<_>>()) }
     pub(super) fn str_list(items: &[&str]) -> Value { Value::from_list(&items.iter().map(|s| Value::from_str(s)).collect::<Vec<_>>()) }
-    pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) { oo!(interp).slot_words.insert(key.to_string(), word.to_string()); }
+    pub(super) fn map_slot_word(interp: &mut Interp, key: &str, word: &str) { oo_mut!(interp).slot_words.insert(key.to_string(), word.to_string()); }
 }
 
 pub(super) fn capture_define_caller(interp: &mut Interp) -> Option<u32> {
-    let caller_id = oo!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
-    core::mem::replace(&mut oo!(interp).define_caller_ns, Some(caller_id))
+    let caller_id = oo_mut!(interp).intern_name(interp.syms.borrow().get(interp.current_namespace));
+    core::mem::replace(&mut oo_mut!(interp).define_caller_ns, Some(caller_id))
 }
 
 pub(super) fn enter_namespace(interp: &mut Interp, ns_name: &str) -> perf_guard::SymId {
@@ -118,11 +118,22 @@ macro_rules! does_not_refer {
     }};
 }
 
+/// 安全共享借用 OO 状态（只读方法；RefCell 借用临时结束）。
 #[inline]
-pub(crate) fn state_ptr(interp: &Interp) -> *mut OoState {
-    let p = interp.module_state_ptr::<OoState>("oo");
-    debug_assert!(!p.is_null(), "TclOO runtime module is not loaded");
-    p
+pub(crate) fn borrow_state(interp: &Interp) -> std::cell::Ref<'_, OoState> {
+    interp
+        .module_state::<std::cell::RefCell<OoState>>("oo")
+        .expect("TclOO runtime module is not loaded")
+        .borrow()
+}
+
+/// 安全独占借用 OO 状态（变更方法；不得跨 re-entrant interp 调用持有）。
+#[inline]
+pub(crate) fn borrow_state_mut(interp: &Interp) -> std::cell::RefMut<'_, OoState> {
+    interp
+        .module_state::<std::cell::RefCell<OoState>>("oo")
+        .expect("TclOO runtime module is not loaded")
+        .borrow_mut()
 }
 
 mod defwords;
@@ -171,7 +182,7 @@ pub(crate) fn bytecode_obj_method_body(interp: &Interp, key: &str, meth: &str) -
 }
 
 pub(crate) fn bytecode_ctor_dtor_body(interp: &Interp, key: &str, ctor: bool) -> Option<String> {
-    let cp = oo!(interp).class_of(key)?;
+    let cp = oo!(interp).class_of(key)?.clone();
     let m = if ctor {
         cp.constructor.as_ref()
     } else {
@@ -243,15 +254,18 @@ fn register_boot_class(
     part: ClassPart,
 ) {
     let ns_str = format!("::oo::Obj{}", base + offset);
-    let (ns, kid, class) = (
-        oo!(interp).intern_name(&ns_str),
-        oo!(interp).intern_name(key),
-        oo!(interp).intern_name("::oo::class"),
-    );
-    oo!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
-    oo!(interp).creation_order.push(kid);
-    oo!(interp).record_ns_insert(&ns_str);
-    oo!(interp).ns_to_owner.insert(ns, kid);
+    let (ns, kid, class) = {
+        let mut st = oo_mut!(interp);
+        (
+            st.intern_name(&ns_str),
+            st.intern_name(key),
+            st.intern_name("::oo::class"),
+        )
+    };
+    oo_mut!(interp).obj_insert(key, OoObject::new_class(ns, base + offset, class, part));
+    oo_mut!(interp).creation_order.push(kid);
+    oo_mut!(interp).record_ns_insert(&ns_str);
+    oo_mut!(interp).ns_to_owner.insert(ns, kid);
 }
 
 const DEFINE_WORDS: &str = "classmethod constructor definitionnamespace deletemethod destructor export forward initialise initialize method private renamemethod self unexport filter mixin superclass variable";
@@ -288,7 +302,7 @@ pub(crate) fn init(interp: &mut Interp) {
         interp.ensure_ns_path(&ns);
     }
 
-    let _metaclass_id = oo!(interp).intern_name("::oo::class");
+    let _metaclass_id = oo_mut!(interp).intern_name("::oo::class");
     let root = ClassPart {
         defns_instance: Some("::oo::objdefine".to_string()),
         methods: builtin_methods(
@@ -353,11 +367,11 @@ pub(crate) fn init(interp: &mut Interp) {
         ("::oo::configuresupport::objwritableproperties", 14, "objwritableproperties", false),
     };
     interp.ensure_ns_path("::oo::configuresupport");
-    let slot_class_id = oo!(interp).intern_name("::oo::Slot");
+    let slot_class_id = oo_mut!(interp).intern_name("::oo::Slot");
     for &(key, offset, word, resolver) in &slots {
         let ns_str = boot_ns(offset);
-        let nid = oo!(interp).intern_name(&ns_str);
-        let kid = oo!(interp).intern_name(key);
+        let nid = oo_mut!(interp).intern_name(&ns_str);
+        let kid = oo_mut!(interp).intern_name(key);
         let mut obj = OoObject::new(nid, base + offset, slot_class_id);
         let mut methods = vec![
             (
@@ -380,10 +394,10 @@ pub(crate) fn init(interp: &mut Interp) {
             ));
         }
         obj.extra_mut().methods = methods;
-        oo!(interp).obj_insert(key, obj);
-        oo!(interp).ns_to_owner.insert(nid, kid);
-        oo!(interp).creation_order.push(kid);
-        oo!(interp).record_ns_insert(&ns_str);
+        oo_mut!(interp).obj_insert(key, obj);
+        oo_mut!(interp).ns_to_owner.insert(nid, kid);
+        oo_mut!(interp).creation_order.push(kid);
+        oo_mut!(interp).record_ns_insert(&ns_str);
         map_slot_word(interp, key, word);
     }
 
@@ -737,7 +751,8 @@ mod tests {
                  $o m",
             )
             .expect("base/next method chain");
-        let st = interp.module_state::<OoState>("oo").expect("oo state");
+        let st = interp.module_state::<std::cell::RefCell<OoState>>("oo").expect("oo state");
+        let st = st.borrow();
         for cls in ["::Base", "::Sub"] {
             let c = st.class_of(cls).expect("class");
             let md = &c
@@ -782,7 +797,7 @@ mod tests {
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_none());
-        assert!(interp.module_state::<OoState>("oo").is_none());
+        assert!(interp.module_state::<std::cell::RefCell<OoState>>("oo").is_none());
     }
 
     #[test]
@@ -828,7 +843,7 @@ mod tests {
         assert!(!interp.runtime_module_loaded("oo"));
         assert!(interp.pkg.packages.get("TclOO").is_none());
         assert!(interp.pkg.packages.get("oo").is_none());
-        assert!(interp.module_state::<OoState>("oo").is_none());
+        assert!(interp.module_state::<std::cell::RefCell<OoState>>("oo").is_none());
         assert!(interp.cmd.object_keys().next().is_none());
         assert!(interp
             .cmd
@@ -966,7 +981,7 @@ mod tests {
         let mut child = Interp::fork_child(&parent);
         assert!(child.runtime_module_loaded("oo"));
         assert!(child.has_dynamic_query_service("ext.namespace.virtual"));
-        assert!(child.module_state::<OoState>("oo").is_some());
+        assert!(child.module_state::<std::cell::RefCell<OoState>>("oo").is_some());
         assert_eq!(
             child.eval("info commands ::P").unwrap().as_str(),
             ""
@@ -1186,14 +1201,20 @@ fn h_rename_detach_aux(
     alt_key: &str,
     deleting: bool,
 ) -> Value {
-    let my_owner = oo!(interp).my_commands
-        .remove(old_key)
-        .or_else(|| oo!(interp).my_commands.remove(alt_key));
-    let myclass_owner = oo!(interp).myclass_commands
-        .remove(old_key)
-        .or_else(|| oo!(interp).myclass_commands.remove(alt_key));
+    let my_owner = {
+        let mut st = oo_mut!(interp);
+        st.my_commands
+            .remove(old_key)
+            .or_else(|| st.my_commands.remove(alt_key))
+    };
+    let myclass_owner = {
+        let mut st = oo_mut!(interp);
+        st.myclass_commands
+            .remove(old_key)
+            .or_else(|| st.myclass_commands.remove(alt_key))
+    };
     if my_owner.is_some() || myclass_owner.is_some() {
-        oo!(interp).has_renamed_my = true;
+        oo_mut!(interp).has_renamed_my = true;
     }
     if deleting {
         if let Some(owner) = &my_owner {
@@ -1226,7 +1247,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
         i += 1;
         if let Some(owner) = elems.get(i) {
-            oo!(interp)
+            oo_mut!(interp)
                 .my_commands
                 .insert(canon_new.to_string(), owner.as_str().to_string());
         }
@@ -1236,7 +1257,7 @@ fn h_rename_attach_aux(interp: &mut Interp, canon_new: &str, aux: &Value) {
     }
     if elems.get(i).and_then(|v| v.as_int()) == Some(1) {
         if let Some(owner) = elems.get(i + 1) {
-            oo!(interp)
+            oo_mut!(interp)
                 .myclass_commands
                 .insert(canon_new.to_string(), owner.as_str().to_string());
         }
@@ -1324,7 +1345,7 @@ fn h_namespace_entry(interp: &mut Interp, args: &[Value]) -> Option<Result<Value
     Some(cmd_namespace_entry(interp, args))
 }
 fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
-    let st = oo!(interp);
+    let mut st = oo_mut!(interp);
     let tok = st.coro_token;
     st.coro_token += 1;
     st.coro_states.insert(tok, state);
@@ -1332,25 +1353,25 @@ fn coro_store(interp: &mut Interp, state: Vec<ActiveMethod>) -> String {
 }
 fn coro_take_state(interp: &mut Interp, token: &str) -> Option<Vec<ActiveMethod>> {
     let tok: u64 = token.parse().ok()?;
-    oo!(interp).coro_states.remove(&tok)
+    oo_mut!(interp).coro_states.remove(&tok)
 }
 
 
 /// Install TclOO state, commands, namespaces and extension hooks.
 pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
-    if interp.module_state::<OoState>("oo").is_some() {
+    if interp.module_state::<std::cell::RefCell<OoState>>("oo").is_some() {
         return Ok(());
     }
     let counter = interp.shared_data_or_init::<std::cell::Cell<usize>>("oo.ns_counter", || {
         std::cell::Cell::new(0)
     });
-    interp.set_module_state("oo", OoState::new_with_counter(counter));
+    interp.set_module_state("oo", std::cell::RefCell::new(OoState::new_with_counter(counter)));
     let ext_id = interp
         .alloc_ext_dispatch(ExtRegistryEntry::Service(std::rc::Rc::new(
             oo_object_ext_dispatch,
         )))
         .map_err(|e| format!("oo: {e}"))?;
-    oo!(interp).obj_ext_id = ext_id;
+    oo_mut!(interp).obj_ext_id = ext_id;
     for prefix in ["::oo::", "oo::", "::tcl::oo::", "tcl::oo::"] {
         interp.register_command_emitter_prefix("oo", prefix, ext_id, object_command_guard);
     }
@@ -1362,7 +1383,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         },
         std::rc::Rc::new(|interp, args| {
             let ns = args.first().map(Value::as_str).unwrap_or("");
-            oo!(interp).record_ns_insert(ns);
+            oo_mut!(interp).record_ns_insert(ns);
             Ok(Value::empty())
         }),
     );
@@ -1374,7 +1395,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         },
         std::rc::Rc::new(|interp, args| {
             let ns = args.first().map(Value::as_str).unwrap_or("");
-            oo!(interp).record_ns_delete(ns);
+            oo_mut!(interp).record_ns_delete(ns);
             Ok(Value::empty())
         }),
     );
@@ -1594,7 +1615,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             capabilities: Vec::new(),
         },
         std::rc::Rc::new(|interp, _args| {
-            let state = std::mem::take(&mut oo!(interp).active);
+            let state = std::mem::take(&mut oo_mut!(interp).active);
             let token = coro_store(interp, state);
             Ok(Value::from_list(&[
                 Value::from_int(1),
@@ -1611,7 +1632,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         std::rc::Rc::new(|interp, args| {
             let token = args.first().map(Value::as_str).unwrap_or("");
             if let Some(state) = coro_take_state(interp, token) {
-                oo!(interp).active = state;
+                oo_mut!(interp).active = state;
             }
             Ok(Value::empty())
         }),
@@ -2021,7 +2042,7 @@ pub(crate) fn uninstall(interp: &mut Interp) {
         interp.pkg.packages_ifneeded.remove(name);
     }
     interp.pkg.package_aliases.remove("oo");
-    let _ = interp.take_module_state::<OoState>("oo");
+    let _ = interp.take_module_state::<std::cell::RefCell<OoState>>("oo");
 
     interp.invalidate(InvalidationReason::TableMutated);
     interp.invalidate(InvalidationReason::Sweep);

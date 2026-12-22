@@ -172,6 +172,7 @@ async function main() {
             const w = await RtclWorld.create({
                 newHandle: m.rtcl_new_handle_bare,
                 packageBytes: pkgBytes,
+                rawExports: m.__rtclRawExports(),
                 id: "bench-world-create",
             });
             w.eval("set __bench_world_ready 1");
@@ -182,6 +183,7 @@ async function main() {
         const w = await RtclWorld.create({
             newHandle: m.rtcl_new_handle_bare,
             packageBytes: pkgBytes,
+            rawExports: m.__rtclRawExports(),
             id: "bench-world-replace",
         });
         const replace = await timeAsync(() => w.replaceModule("stdlib", { packageBytes: pkgBytes }), 4);

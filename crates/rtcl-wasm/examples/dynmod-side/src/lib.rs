@@ -1,143 +1,153 @@
-//! dynmod 侧模块示例 —— 一个最小的 rtcl 扩展模块（wasm32-unknown-unknown）。
+//! dynmod 侧模块示例 —— 零 JS 直调表槽 ABI 的最小 rtcl 扩展模块
+//! （wasm32-unknown-unknown，no_std）。
 //!
-//! 导出面：
-//!   add(a, b) -> i64                数值 ABI（rtcl 侧包装为 ::myext::add，
-//!                                   参数字符串进；裸 wasm i64 是 BigInt）
-//!   version() -> i32
-//!   argc(in_ptr, in_len) -> i32     envelope 记录数（"到达词数" oracle）
-//!   echo_words(in_ptr, in_len) -> i32  envelope 逐词回显 → res envelope
-//!   alloc(len) -> *mut u8           输入缓冲（JS 胶水写入；静态定长区）
-//!   res_ptr() -> *const u8          echo 结果 envelope 指针
-//!   res_len() -> u32                echo 结果 envelope 长度
-//!
-//! envelope 记录表（与 spencermod 同形：LE u32 前缀长度 + 字节记录）：
-//!   u32 nrecords | per record: u32 len + bytes
-//! host 模块参数协议（宿主 wrapper 体 `{*}$args` 逐词
-//! 直传）下每个调用实参 = 一条记录——argc/echo_words 是参数逐词到达与
-//! 数据保真（\u0001 字面 / 空白词 / 全 Unicode / 空串）的 wasm 面
-//! oracle，dynmod-test.html V 区据此展示。
-//!
-//! 侧模块无法自注册（与宿主无共享地址空间）——命令面由宿主 JS 胶水
-//! 经 RtclHandle::registerRuntimeModule 声明，`load myext` 挂线。
-//!
-//! 内存形态：no_std 极简——无堆（无 global_allocator），输入/输出走
-//! 16 KiB 静态定长区（单线程 JS 安全；spencermod 的静态 RES 同思路）。
+//! 导出：`rtcl_mod_call(op) -> i32`；参数/结果经 guest 导入
+//! `rtcl_arg_count`/`rtcl_arg_len`/`rtcl_arg_byte`/`rtcl_out_byte` 流式收发。
+//! Ops: add, version, argc, echo（op 编号 = FNV-1a 32 哈希，与宿主
+//! `registerWasmModule` 的命令 op 表一致）。
+
 #![no_std]
 #![allow(static_mut_refs)]
 
 use core::panic::PanicInfo;
-
-const BUF_CAP: usize = 16 * 1024;
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {}
 }
 
-/// 输入缓冲（JS 胶水 alloc 后写入；单线程 JS，静态复用）。
-static mut INPUT_BUF: [u8; BUF_CAP] = [0; BUF_CAP];
-
-/// echo 结果 envelope（静态定长区 + 长度，spencermod 静态 RES 同思路）。
-static mut RES_BUF: [u8; BUF_CAP] = [0; BUF_CAP];
-static mut RES_LEN: usize = 0;
-
-#[no_mangle]
-pub extern "C" fn add(a: i64, b: i64) -> i64 {
-    a + b
+#[link(wasm_import_module = "rtcl")]
+extern "C" {
+    fn rtcl_arg_count() -> i32;
+    fn rtcl_arg_len(i: i32) -> i32;
+    fn rtcl_arg_byte(i: i32, pos: i32) -> i32;
+    fn rtcl_out_byte(b: i32);
 }
 
-#[no_mangle]
-pub extern "C" fn version() -> i32 {
-    1
-}
-
-/// 输入缓冲申请：返回静态区指针（超出容量 → null）。
-#[no_mangle]
-pub extern "C" fn alloc(len: u32) -> *mut u8 {
-    if len as usize > BUF_CAP {
-        return core::ptr::null_mut();
+const fn fnv1a32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u32;
+        h = h.wrapping_mul(0x01000193);
+        i += 1;
     }
-    unsafe { INPUT_BUF.as_mut_ptr() }
+    h
 }
 
-#[no_mangle]
-pub extern "C" fn res_ptr() -> *const u8 {
-    unsafe { RES_BUF.as_ptr() }
+const OP_ADD: u32 = fnv1a32(b"add");
+const OP_VERSION: u32 = fnv1a32(b"version");
+const OP_ARGC: u32 = fnv1a32(b"argc");
+const OP_ECHO: u32 = fnv1a32(b"echo");
+
+fn emit(b: &[u8]) {
+    for &x in b {
+        unsafe { rtcl_out_byte(i32::from(x)) };
+    }
 }
 
-#[no_mangle]
-pub extern "C" fn res_len() -> u32 {
-    unsafe { RES_LEN as u32 }
+fn emit_i64(v: i64) {
+    if v == 0 {
+        emit(b"0");
+        return;
+    }
+    let mut buf = [0u8; 24];
+    let neg = v < 0;
+    let mut u = if neg { (v as i128).unsigned_abs() as u64 } else { v as u64 };
+    let mut i = buf.len();
+    while u > 0 && i > (if neg { 1 } else { 0 }) {
+        i -= 1;
+        buf[i] = b'0' + (u % 10) as u8;
+        u /= 10;
+    }
+    if neg {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    emit(&buf[i..]);
 }
 
-/// envelope 记录表一遍校验走表（无分配）：返回 Ok((记录数, 总字节数
-/// 含头))；形态不合法（越界/截断）→ None。
-fn walk_records(input: &[u8]) -> Option<(usize, usize)> {
-    if input.len() < 4 {
+fn read_i64(idx: i32) -> Option<i64> {
+    let n = unsafe { rtcl_arg_len(idx) };
+    if n <= 0 {
         return None;
     }
-    let n = u32::from_le_bytes(input[0..4].try_into().ok()?) as usize;
-    let mut pos = 4usize;
-    for _ in 0..n {
-        if pos + 4 > input.len() {
+    let mut neg = false;
+    let mut acc: i64 = 0;
+    let mut any = false;
+    for p in 0..n {
+        let b = unsafe { rtcl_arg_byte(idx, p) };
+        if b < 0 {
             return None;
         }
-        let l = u32::from_le_bytes(input[pos..pos + 4].try_into().ok()?) as usize;
-        pos += 4;
-        if pos + l > input.len() {
+        let b = b as u8;
+        if b == b'-' && !any && p == 0 {
+            neg = true;
+            continue;
+        }
+        if !(b as char).is_ascii_digit() {
             return None;
         }
-        pos += l;
+        acc = acc.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
+        any = true;
     }
-    Some((n, pos))
+    if !any {
+        return None;
+    }
+    Some(if neg { -acc } else { acc })
 }
 
-/// argc：到达词数（记录数）。逐条走表——形态损坏 → -1。
-#[no_mangle]
-pub extern "C" fn argc(in_ptr: *const u8, in_len: u32) -> i32 {
-    let input = if in_ptr.is_null() {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(in_ptr, in_len as usize) }
-    };
-    match walk_records(input) {
-        Some((n, _)) => n as i32,
-        None => -1,
+fn emit_guest_arg(idx: i32) {
+    let n = unsafe { rtcl_arg_len(idx) };
+    if n <= 0 {
+        return;
     }
-}
-
-/// echo_words：逐词回显——校验走表后自解析态重建记录表（非 memcpy）
-/// 写入 RES_BUF（与输入同形：u32 n + 记录）。JS 胶水逐词比对原词；
-/// 形态损坏或超出静态区容量 → -1。
-#[no_mangle]
-pub extern "C" fn echo_words(in_ptr: *const u8, in_len: u32) -> i32 {
-    let input = if in_ptr.is_null() {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(in_ptr, in_len as usize) }
-    };
-    let (n, total) = match walk_records(input) {
-        Some(x) => x,
-        None => return -1,
-    };
-    if total > BUF_CAP {
-        return -1;
-    }
-    unsafe {
-        let mut w = 0usize;
-        RES_BUF[w..w + 4].copy_from_slice(&(n as u32).to_le_bytes());
-        w += 4;
-        let mut pos = 4usize;
-        for _ in 0..n {
-            let l = u32::from_le_bytes(input[pos..pos + 4].try_into().unwrap()) as usize;
-            RES_BUF[w..w + 4].copy_from_slice(&(l as u32).to_le_bytes());
-            w += 4;
-            pos += 4;
-            RES_BUF[w..w + l].copy_from_slice(&input[pos..pos + l]);
-            w += l;
-            pos += l;
+    for p in 0..n {
+        let b = unsafe { rtcl_arg_byte(idx, p) };
+        if b < 0 {
+            return;
         }
-        RES_LEN = w;
+        unsafe { rtcl_out_byte(b) };
     }
-    0
+}
+
+#[no_mangle]
+pub extern "C" fn rtcl_mod_call(op: i32) -> i32 {
+    let argc = unsafe { rtcl_arg_count() };
+    match op as u32 {
+        OP_VERSION => {
+            emit(b"1");
+            0
+        }
+        OP_ADD => {
+            if argc != 2 {
+                emit(b"myext::add expects 2 arguments");
+                return 1;
+            }
+            match (read_i64(0), read_i64(1)) {
+                (Some(a), Some(b)) => {
+                    emit_i64(a.wrapping_add(b));
+                    0
+                }
+                _ => {
+                    emit(b"myext::add expects integer arguments");
+                    1
+                }
+            }
+        }
+        OP_ARGC => {
+            emit_i64(i64::from(argc));
+            0
+        }
+        OP_ECHO => {
+            if argc > 0 {
+                emit_guest_arg(0);
+            }
+            0
+        }
+        _ => {
+            emit(b"unknown myext op");
+            1
+        }
+    }
 }

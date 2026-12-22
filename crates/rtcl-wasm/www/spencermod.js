@@ -3,14 +3,13 @@
 // 各宿主 handle 只 register 一次，勿重复注册）。
 //
 // 结构（git history（原 HANDOFF §10tredecimus））：
-//   - www/spencermod.wasm = native 同源 Spencer 引擎侧模块（数值 ABI +
-//     envelope 字节交接）：exec = 单次/全部匹配（跨度表），about =
-//     `regexp -about` 分析面（native 输出逐字段对齐，oracle =
-//     specs/regex/about-probes.tcl rtcl 侧基线）。
+//   - www/spencermod.wasm = native 同源 Spencer 引擎侧模块（零 JS 直调表槽
+//     ABI：rtcl_mod_call(0)=exec 跨度表、rtcl_mod_call(1)=about 分析面；
+//     native 输出逐字段对齐，oracle = specs/regex/about-probes.tcl rtcl 侧基线）。
 //   - SPENCER_SETUP_TCL = wrapper proc 全选项面（选项解析、变量写入、
 //     regsub 替换、-about 按 native 输出形组装）。
-//   - setupSpencerMod(handle, opts) = fetch/instantiate →
-//     registerRuntimeModule('spencermod', commands) → load + wrapper 安装；
+//   - setupSpencerMod(handle, opts) = fetch/instantiate → allocWasmSlot +
+//     table.set(rtcl_mod_call) + registerWasmModule → load + wrapper 安装；
 //     opts.wasmBytes 供 node 测试链注入字节。失败 → 返回 false
 //     （调用方回退 regexpmod.js 语义子集）。
 
@@ -231,17 +230,19 @@ export async function setupSpencerMod(handle, opts = {}) {
     typeof raw.rtcl_dynmod_arg_byte === 'function' &&
     typeof raw.rtcl_dynmod_out_byte === 'function' &&
     typeof raw.rtcl_dynmod_out_i32 === 'function';
-  const imports = directReady
-    ? {
-        rtcl: {
-          rtcl_arg_count: raw.rtcl_dynmod_arg_count,
-          rtcl_arg_len: raw.rtcl_dynmod_arg_len,
-          rtcl_arg_byte: raw.rtcl_dynmod_arg_byte,
-          rtcl_out_byte: raw.rtcl_dynmod_out_byte,
-          rtcl_out_i32: raw.rtcl_dynmod_out_i32,
-        },
-      }
-    : {};
+  if (!directReady) {
+    console.warn('[worker] spencermod requires zero-JS direct table ABI (rawExports)');
+    return false;
+  }
+  const imports = {
+    rtcl: {
+      rtcl_arg_count: raw.rtcl_dynmod_arg_count,
+      rtcl_arg_len: raw.rtcl_dynmod_arg_len,
+      rtcl_arg_byte: raw.rtcl_dynmod_arg_byte,
+      rtcl_out_byte: raw.rtcl_dynmod_out_byte,
+      rtcl_out_i32: raw.rtcl_dynmod_out_i32,
+    },
+  };
   try {
     if (opts.wasmBytes) {
       // node 测试链：wasm 字节直接注入（node fetch 不支持相对/文件 URL）。
@@ -282,7 +283,7 @@ export async function setupSpencerMod(handle, opts = {}) {
       }
       throw new Error('direct wrapper install did not expose ::regexp/::regsub');
     } catch (e) {
-      console.warn('[worker] spencermod direct ABI unavailable, falling back:', e && e.message);
+      console.warn('[worker] spencermod direct ABI failed:', e && e.message);
       if (slot !== null) {
         try {
           if (orig !== null) raw.__indirect_function_table.set(Number(raw.rtcl_dynmod_slot_index(slot)), orig);
@@ -292,117 +293,5 @@ export async function setupSpencerMod(handle, opts = {}) {
       }
     }
   }
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  const wordsOf = (rest) =>
-    // v2 dispatch（__dynmodv2:）逐词透传——rest 即原词；保留数组/
-    // v1 join 形态兼容，regexpmod normalizeArgs 同约定。
-    Array.isArray(rest[0])
-      ? rest[0]
-      : (rest.length === 1 && typeof rest[0] === 'string' && rest[0].includes('\u0001'))
-        ? rest[0].split('\u0001')
-        : rest;
-  const glue = {
-    exec(...rest) {
-      const words = wordsOf(rest);
-      const parts = words.map((w) => enc.encode(String(w)));
-      let total = 4;
-      for (const p of parts) total += 4 + p.length;
-      const inBuf = new Uint8Array(total);
-      const dv = new DataView(inBuf.buffer);
-      dv.setUint32(0, parts.length, true);
-      let o = 4;
-      for (const p of parts) {
-        dv.setUint32(o, p.length, true);
-        inBuf.set(p, o + 4);
-        o += 4 + p.length;
-      }
-      const ip = sp.alloc(inBuf.length);
-      new Uint8Array(sp.memory.buffer, ip, inBuf.length).set(inBuf);
-      sp.exec(ip, inBuf.length);
-      const rp = sp.res_ptr();
-      const rl = sp.res_len();
-      const out = new Uint8Array(sp.memory.buffer, rp, rl);
-      const odv = new DataView(sp.memory.buffer, rp, rl);
-      const tag = odv.getUint32(0, true);
-      if (tag !== 0) {
-        let q = 4;
-        const cl = odv.getUint32(q, true); q += 4;
-        const code = dec.decode(new Uint8Array(sp.memory.buffer, rp + q, cl)); q += cl;
-        const ml = odv.getUint32(q, true); q += 4;
-        const msg = dec.decode(new Uint8Array(sp.memory.buffer, rp + q, ml));
-        void code;
-        throw new Error("couldn't compile regular expression pattern: " + msg);
-      }
-      const ngroups = odv.getUint32(4, true);
-      const nmatches = odv.getUint32(8, true);
-      // 平铺数字（每对两元素）——wrapper match_vals 按
-      // 2*(m*ng+g) 索引；负数 = 未参与组。
-      let s = nmatches + ' ' + ngroups;
-      for (let i = 0; i < nmatches * ngroups; i++) {
-        const b = odv.getInt32(12 + 8 * i, true);
-        const e2 = odv.getInt32(16 + 8 * i, true);
-        s += ' ' + b + ' ' + e2;
-      }
-      return s;
-    },
-    // -about 分析面：words = [pattern, flags]（envelope 记录表，pattern
-    // 在首）→ 返回 "ngroups flag1 flag2 ..."（tclsh re_info 位序）；
-    // wrapper 组装 native 输出形。编译错误 throw（exec 同文前缀）。
-    about(...rest) {
-      const words = wordsOf(rest);
-      const parts = words.map((w) => enc.encode(String(w)));
-      let total = 4;
-      for (const p of parts) total += 4 + p.length;
-      const inBuf = new Uint8Array(total);
-      const dv = new DataView(inBuf.buffer);
-      dv.setUint32(0, parts.length, true);
-      let o = 4;
-      for (const p of parts) {
-        dv.setUint32(o, p.length, true);
-        inBuf.set(p, o + 4);
-        o += 4 + p.length;
-      }
-      const ip = sp.alloc(inBuf.length);
-      new Uint8Array(sp.memory.buffer, ip, inBuf.length).set(inBuf);
-      sp.about(ip, inBuf.length);
-      const rp = sp.res_ptr();
-      const rl = sp.res_len();
-      const odv = new DataView(sp.memory.buffer, rp, rl);
-      const tag = odv.getUint32(0, true);
-      if (tag !== 0) {
-        let q = 4;
-        const cl = odv.getUint32(q, true); q += 4;
-        const code = dec.decode(new Uint8Array(sp.memory.buffer, rp + q, cl)); q += cl;
-        const ml = odv.getUint32(q, true); q += 4;
-        const msg = dec.decode(new Uint8Array(sp.memory.buffer, rp + q, ml));
-        void code;
-        throw new Error("couldn't compile regular expression pattern: " + msg);
-      }
-      const ngroups = odv.getUint32(4, true);
-      const nflags = odv.getUint32(8, true);
-      let s = ngroups + '';
-      let q = 12;
-      for (let i = 0; i < nflags; i++) {
-        const l = odv.getUint32(q, true); q += 4;
-        s += ' ' + dec.decode(new Uint8Array(sp.memory.buffer, rp + q, l));
-        q += l;
-      }
-      return s;
-    },
-  };
-  const commands = {};
-  for (const [key, fn] of Object.entries(glue)) {
-    commands[`::spencermod::${key}`] = fn;
-  }
-  handle.registerRuntimeModule('spencermod', commands);
-  try {
-    handle.exec('load spencermod');
-    handle.exec(SPENCER_SETUP_TCL);
-  } catch (e) {
-    // wrapper 安装失败（Tcl 语法/引擎缺失）→ 让位给 JS 子集回退
-    return false;
-  }
-  return !!handle.exec('namespace which -command ::regexp')
-      && !!handle.exec('namespace which -command ::regsub');
+  return false;
 }

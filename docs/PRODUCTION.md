@@ -111,10 +111,12 @@
   `resourceStats()`/`debug_snapshot().resources`（step/recursion/stack/
   tcl limit/线性内存/JIT/issues 寄存器）。WASI C ABI 同样支持多 handle、
   `rtcl_destroy`、步数/递归限制与资源快照。
-- **动态模块**：`registerWasmModule` 表槽直调 ABI（`rtcl_mod_call` +
-  raw guest 导入流）已接入 `spencermod.wasm` 与 `RtclWorld` 的 stdlib/probe
-  模块（命令分派零 JS；`RtclWorld.create` 传 `rawExports` 启用）；旧 JS
-  envelope 模块仍走兼容路径，初始化脚本读取等冷路径保留 envelope。
+- **动态模块**：统一走 `registerWasmModule` 表槽直调 ABI（`rtcl_mod_call` +
+  raw guest 导入流）；旧 JS envelope（`alloc`/`rtcl_mod_exec`/`res_ptr`/
+  `res_len`/`callModuleOp`）路径已删除。`spencermod.wasm`、`RtclWorld` 的
+  stdlib/probe 模块与 `dynmod-side` 示例均为直调模块；`RtclWorld.create`
+  必须传 `rawExports`（`__rtclRawExports()`），init 脚本直接取自包内脚本
+  文件，不依赖模块命令读取。
 - **验证**：所有表示层改造（标记 Value/立即数/Cell/freelist/Fx 表）均
   通过 wasm32 check + Node 套件。
 

@@ -10,7 +10,7 @@ oo_fn_table! {
     pub(super) fn object_key_candidates_in(ns: &str, typed: &str) -> Vec<String> { if typed.starts_with("::") { vec![normalise(typed)] } else { vec![qualify(ns, typed), format!("::{typed}")] } }
     pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(String, usize)]>> { if list.is_empty() { None } else { Some(Rc::from(list.iter().map(|n| (n.clone(), epoch)).collect::<Vec<_>>())) } }
     pub(super) fn lookup_ns(interp: &Interp) -> String { interp.cmd_lookup_in.map(|id| interp.syms.borrow().get(id).to_string()).unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string()) }
-    #[inline] pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId { interp.cmd_lookup_in.unwrap_or(interp.current_namespace) }
+    pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId { interp.cmd_lookup_in.unwrap_or(interp.current_namespace) }
     pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
         // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
         // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
@@ -42,8 +42,9 @@ oo_fn_table! {
     }
 }
 
-oo_fn_table_g! {
-    pub(super) fn resolve_object_key['a](interp: &'a Interp, typed: &str) -> Option<&'a str> { resolve_object_key_id(interp, typed).map(|id| oo!(interp).name_of(id)) }
+#[inline]
+pub(super) fn resolve_object_key(interp: &Interp, typed: &str) -> Option<String> {
+    resolve_object_key_id(interp, typed).map(|id| oo!(interp).name_of(id).to_string())
 }
 
 fn object_id(interp: &Interp, key: &str) -> Option<u32> {
@@ -83,15 +84,16 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
         .into_iter()
         .find_map(|c| object_id(interp, &c));
     if let (Some(res), Some(ns_id), Some(typed_id)) = (resolved, ns_id, typed_id) {
-        let mut memo = oo!(interp).caches.keys.borrow_mut();
+        let st = oo!(interp);
+        let mut memo = st.caches.keys.borrow_mut();
         if memo.len() >= KEYS_CACHE_MAX && !memo.contains_key(&(ns_id, typed_id)) {
             memo.clear();
-            oo!(interp).caches.has_oo_ns_key.set(false);
+            st.caches.has_oo_ns_key.set(false);
         }
         if ns == "::oo" {
-            oo!(interp).caches.has_oo_ns_key.set(true);
+            st.caches.has_oo_ns_key.set(true);
         }
-        memo.insert((ns_id, typed_id), (oo!(interp).mutation_ctr, res));
+        memo.insert((ns_id, typed_id), (st.mutation_ctr, res));
     }
     resolved
 }
@@ -192,16 +194,21 @@ pub(super) fn collect_filter_names(
 
 pub(super) fn forced_export_names(interp: &Interp, key: &str) -> HashSet<String> {
     let mut forced: HashSet<String> = HashSet::default();
-    if let Some(o) = oo!(interp).obj_get(key) {
+    let st = oo!(interp);
+    if let Some(o) = st.obj_get(key) {
         forced.extend(o.exported_extra().iter().cloned());
-        forced.extend(
-            o.mixins()
-                .iter()
-                .flat_map(|m| linearize(interp, m))
-                .chain(linearize(interp, oo!(interp).name_of(o.class)))
-                .filter_map(|c| oo!(interp).class_of(&c))
-                .flat_map(|cl| cl.exported_extra.iter().cloned()),
-        );
+        let mut chains: Vec<Vec<String>> = Vec::new();
+        for m in o.mixins() {
+            chains.push(linearize(interp, m));
+        }
+        chains.push(linearize(interp, st.name_of(o.class)));
+        for chain in chains {
+            for c in chain {
+                if let Some(cl) = st.class_of(&c) {
+                    forced.extend(cl.exported_extra.iter().cloned());
+                }
+            }
+        }
     }
     forced
 }
@@ -215,7 +222,8 @@ pub(super) fn push_class_entry(
     forced: &HashSet<String>,
     out: &mut Vec<ChainEntry>,
 ) {
-    let Some(cls) = oo!(interp).class_of(class) else {
+    let st = oo!(interp);
+    let Some(cls) = st.class_of(class) else {
         return;
     };
     if !include_private && (cls.hidden.iter().any(|h| h == method) || hidden.contains(method)) {
@@ -311,7 +319,8 @@ pub(super) fn build_chain(
     let mut out: Vec<ChainEntry> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
     let forced = forced_export_names(interp, key);
-    let Some(obj) = oo!(interp).obj_get(key) else {
+    let st = oo!(interp);
+    let Some(obj) = st.obj_get(key) else {
         return out;
     };
     let walk_class = |class: &str, hidden: &mut HashSet<String>, out: &mut Vec<ChainEntry>| {
@@ -359,7 +368,9 @@ pub(super) fn build_chain(
             out.push(entry);
         }
     }
-    walk_class(oo!(interp).name_of(obj.class), &mut hidden, &mut out);
+    let cls_name = st.name_of(obj.class).to_string();
+    drop(st);
+    walk_class(&cls_name, &mut hidden, &mut out);
     out
 }
 
@@ -369,7 +380,8 @@ fn full_walk_class(
     hidden: &mut HashSet<String>,
     out: &mut Vec<(String, ChainEntry)>,
 ) {
-    let Some(cls) = oo!(interp).class_of(class) else {
+    let st = oo!(interp);
+    let Some(cls) = st.class_of(class) else {
         return;
     };
     cls.hidden.iter().for_each(|h| {
@@ -377,7 +389,7 @@ fn full_walk_class(
             hidden.insert(h.clone());
         }
     });
-    let cid = oo!(interp).lookup_name(class)
+    let cid = st.lookup_name(class)
         .expect("linearized class interned");
     for (name, def) in &cls.methods {
         if out.iter().any(|(n, _)| n == name) || hidden.contains(name) {
@@ -396,7 +408,8 @@ fn full_walk_class(
 pub(super) fn full_walk(interp: &Interp, key: &str) -> Vec<(String, ChainEntry)> {
     let mut out: Vec<(String, ChainEntry)> = Vec::new();
     let mut hidden: HashSet<String> = HashSet::default();
-    let Some(obj) = oo!(interp).obj_get(key) else {
+    let st = oo!(interp);
+    let Some(obj) = st.obj_get(key) else {
         return out;
     };
     for m in obj.mixins() {
@@ -434,35 +447,42 @@ pub(super) fn owner_private_variables(
     owner: &Owner,
     key: &str,
 ) -> Option<Rc<[(String, usize)]>> {
+    let st = oo!(interp);
     let (list, epoch) = match owner {
         Owner::Object => {
-            let o = oo!(interp).obj_get(key)?;
+            let o = st.obj_get(key)?;
             (o.private_variables(), o.epoch)
         }
         Owner::Class(cid) => {
-            let cls = oo!(interp).class_of(oo!(interp).name_of(*cid))?;
+            let cls = st.class_of(st.name_of(*cid))?;
             (
                 &cls.private_variables[..],
-                oo!(interp).objects.get(cid).map_or(0, |o| o.epoch),
+                st.objects.get(cid).map_or(0, |o| o.epoch),
             )
         }
     };
     make_private_map(list, epoch)
 }
 
-oo_fn_table_g! {
-    pub(super) fn owner_variables['a](interp: &'a Interp, owner: &'a Owner, key: &str) -> Option<&'a Rc<[String]>> { match owner { Owner::Object => oo!(interp).obj_get(key).and_then(|o| o.variables_opt()), Owner::Class(cid) => oo!(interp).class_of(oo!(interp).name_of(*cid)).map(|c| &c.variables) } }
+#[inline]
+pub(super) fn owner_variables(interp: &Interp, owner: &Owner, key: &str) -> Option<Rc<[String]>> {
+    match owner {
+        Owner::Object => oo!(interp).obj_get(key).and_then(|o| o.variables_opt().cloned()),
+        Owner::Class(cid) => oo!(interp)
+            .class_of(oo!(interp).name_of(*cid))
+            .map(|c| Rc::clone(&c.variables)),
+    }
 }
 
 pub(super) fn top_active(interp: &mut Interp) -> Option<ActiveMethod> {
     loop {
-        let a = oo!(interp).active.last()?;
+        let a = oo!(interp).active.last().cloned()?;
         if interp.frames.len() > a.frame_depth
             || (a.virtual_frame && interp.frames.len() >= a.frame_depth)
         {
-            return Some(a.clone());
+            return Some(a);
         }
-        oo!(interp).active.pop();
+        oo_mut!(interp).active.pop();
     }
 }
 
@@ -476,7 +496,7 @@ pub(super) fn cleanup_active(interp: &mut Interp) {
         .last()
         .is_some_and(|a| a.frame_depth > len || (a.frame_depth == len && !a.virtual_frame))
     {
-        oo!(interp).active.pop();
+        oo_mut!(interp).active.pop();
     }
 }
 

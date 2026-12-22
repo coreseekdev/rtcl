@@ -512,76 +512,6 @@ export function verifyPackage(pkg) {
     return true;
 }
 
-// ── Module envelope ABI v1 ─────────────────────────────────────────────────
-
-export function encodeEnvelope(words) {
-    const enc = new TextEncoder();
-    const parts = [];
-    const count = new Uint8Array(4);
-    new DataView(count.buffer).setUint32(0, words.length >>> 0, true);
-    parts.push(count);
-    let total = 4;
-    for (const w of words) {
-        const bytes = w instanceof Uint8Array ? w : enc.encode(String(w));
-        const len = new Uint8Array(4);
-        new DataView(len.buffer).setUint32(0, bytes.length >>> 0, true);
-        parts.push(len, bytes);
-        total += 4 + bytes.length;
-    }
-    return concatBytes(parts);
-}
-
-export function decodeEnvelope(bytes) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (bytes.length < 8) throw new Error("module: truncated result envelope");
-    const tag = readU32(view, 0);
-    const count = readU32(view, 4);
-    let pos = 8;
-    const fields = [];
-    for (let i = 0; i < count; i++) {
-        if (pos + 4 > bytes.length) throw new Error("module: truncated result record");
-        const len = readU32(view, pos);
-        pos += 4;
-        if (pos + len > bytes.length) throw new Error("module: result record out of bounds");
-        fields.push(bytes.slice(pos, pos + len));
-        pos += len;
-    }
-    return { tag, fields };
-}
-
-/** Call one module op with argv words and return raw result records (Uint8Array[]). */
-export function callModuleOp(binding, op, args = []) {
-    const ex = binding.exports;
-    for (const fn of ["alloc", "rtcl_mod_exec", "res_ptr", "res_len", "rtcl_module_abi"]) {
-        if (typeof ex[fn] !== "function") throw new Error(`module '${binding.moduleId}': missing export '${fn}'`);
-    }
-    const input = encodeEnvelope([op, ...args.map((a) => String(a))]);
-    const ptr = Number(ex.alloc(input.length)) >>> 0;
-    if (ptr === 0) throw new Error(`module '${binding.moduleId}': alloc(${input.length}) failed`);
-    if (!(ex.memory instanceof WebAssembly.Memory)) throw new Error(`module '${binding.moduleId}': no memory export`);
-    new Uint8Array(ex.memory.buffer, ptr, input.length).set(input);
-    Number(ex.rtcl_mod_exec(ptr, input.length)) >>> 0;
-    const rp = Number(ex.res_ptr()) >>> 0;
-    const rl = Number(ex.res_len()) >>> 0;
-    if (rp + rl > ex.memory.buffer.byteLength) throw new Error(`module '${binding.moduleId}': result out of bounds`);
-    const out = new Uint8Array(ex.memory.buffer, rp, rl).slice();
-    const { tag, fields } = decodeEnvelope(out);
-    if (tag === 1) {
-        const code = fields[0] ? textDecoder.decode(fields[0]) : "EERROR";
-        const msg = fields[1] ? textDecoder.decode(fields[1]) : "module error";
-        const err = new Error(`module '${binding.moduleId}' op '${op}' failed: ${msg} (${code})`);
-        err.moduleCode = code;
-        throw err;
-    }
-    if (tag !== 0) throw new Error(`module '${binding.moduleId}': unknown result tag ${tag}`);
-    return fields;
-}
-
-function recordsToTcl(fields) {
-    if (fields.length === 1) return textDecoder.decode(fields[0]);
-    return fields.map((f) => textDecoder.decode(f)).join("\n");
-}
-
 // ── Wasm custom section + debug map helpers ────────────────────────────────
 
 function readUleb(bytes, off) {
@@ -780,7 +710,6 @@ export class RtclWorld {
             commits: 0,
             reaped: 0,
             retiredPending: 0,
-            moduleCalls: 0,
         };
         this.epoch = 0;
         if (typeof (handle.worldEpoch) === "function") {
@@ -833,14 +762,32 @@ export class RtclWorld {
                 `does not match engine ABI 0x${engineAbi.toString(16)}`,
             );
         }
+        const rawExports = opts.rawExports;
+        if (
+            !rawExports ||
+            !(rawExports.__indirect_function_table instanceof WebAssembly.Table) ||
+            typeof rawExports.rtcl_dynmod_arg_count !== "function" ||
+            typeof rawExports.rtcl_dynmod_arg_len !== "function" ||
+            typeof rawExports.rtcl_dynmod_arg_byte !== "function" ||
+            typeof rawExports.rtcl_dynmod_out_byte !== "function" ||
+            typeof rawExports.rtcl_dynmod_slot_index !== "function"
+        ) {
+            throw new Error(
+                "RtclWorld.create: rawExports with the zero-JS direct module table ABI is required (pass __rtclRawExports())",
+            );
+        }
         const handle = opts.newHandle();
         if (
             !handle ||
             typeof handle.exec !== "function" ||
             typeof handle.registerRuntimeModule !== "function" ||
-            typeof handle.loadRuntimeModule !== "function"
+            typeof handle.unregisterRuntimeModule !== "function" ||
+            typeof handle.loadRuntimeModule !== "function" ||
+            typeof handle.allocWasmSlot !== "function" ||
+            typeof handle.freeWasmSlot !== "function" ||
+            typeof handle.registerWasmModule !== "function"
         ) {
-            throw new Error("RtclWorld.create: newHandle did not return an RtclHandle");
+            throw new Error("RtclWorld.create: newHandle did not return a direct-module-capable RtclHandle");
         }
         const world = new RtclWorld(handle, {
             id: opts.id || `world-${forkCounter + 1}`,
@@ -877,7 +824,9 @@ export class RtclWorld {
 
     _directImports() {
         const raw = this._rawExports;
-        if (!raw || !(raw.__indirect_function_table instanceof WebAssembly.Table)) return null;
+        if (!raw || !(raw.__indirect_function_table instanceof WebAssembly.Table)) {
+            throw new Error("world: missing rawExports __indirect_function_table");
+        }
         const need = [
             "rtcl_dynmod_arg_count",
             "rtcl_dynmod_arg_len",
@@ -885,7 +834,11 @@ export class RtclWorld {
             "rtcl_dynmod_out_byte",
             "rtcl_dynmod_slot_index",
         ];
-        if (!need.every((n) => typeof raw[n] === "function")) return null;
+        for (const n of need) {
+            if (typeof raw[n] !== "function") {
+                throw new Error(`world: rawExports missing '${n}'`);
+            }
+        }
         return {
             rtcl: {
                 rtcl_arg_count: raw.rtcl_dynmod_arg_count,
@@ -901,18 +854,7 @@ export class RtclWorld {
         let instance;
         try {
             const compiled = await compilePackageModule(pkg, !!debug);
-            const directImports = this._directImports();
-            // Direct-ABI modules import `rtcl` guest stream functions. When
-            // raw exports are unavailable, instantiate with inert imports so
-            // legacy envelope exports still work.
-            const imports = directImports || {
-                rtcl: {
-                    rtcl_arg_count: () => 0,
-                    rtcl_arg_len: () => 0,
-                    rtcl_arg_byte: () => -1,
-                    rtcl_out_byte: () => {},
-                },
-            };
+            const imports = this._directImports();
             instance = new WebAssembly.Instance(compiled, imports);
         } catch (e) {
             throw new Error(
@@ -920,6 +862,9 @@ export class RtclWorld {
             );
         }
         const ex = instance.exports;
+        if (typeof ex.rtcl_mod_call !== "function") {
+            throw new Error(`module '${pkg.manifest.module_id}': missing export 'rtcl_mod_call' (zero-JS direct ABI required)`);
+        }
         if (typeof ex.rtcl_module_abi !== "function") {
             throw new Error(`module '${pkg.manifest.module_id}': missing export 'rtcl_module_abi'`);
         }
@@ -946,7 +891,7 @@ export class RtclWorld {
             retired: false,
             epoch: 0,
             generation: 0,
-            direct: !!this._directImports() && typeof ex.rtcl_mod_call === "function",
+            direct: true,
         };
     }
 
@@ -988,8 +933,7 @@ export class RtclWorld {
         this._syncCommands(slot, pkg.manifest);
         if (autoLoad) {
             for (const path of pkg.manifest.init) {
-                const fields = this._invokeRecords(slot.id, "read", [path]);
-                const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
+                const script = pkg.scriptText(path);
                 try {
                     this._evalInitScript(script);
                 } catch (e) {
@@ -1035,37 +979,16 @@ export class RtclWorld {
     _bindDirectSlot(slot) {
         const binding = slot.active;
         const raw = this._rawExports;
-        const canDirect =
-            !!binding &&
-            binding.direct &&
-            !!this._directImports() &&
-            typeof this.handle.allocWasmSlot === "function" &&
-            typeof this.handle.registerWasmModule === "function";
-        if (!canDirect) {
-            if (slot.wasmSlot !== null && raw && raw.__indirect_function_table instanceof WebAssembly.Table) {
-                try {
-                    raw.__indirect_function_table.set(
-                        slot.wasmTableIndex,
-                        slot.wasmTableOrig ?? raw.__indirect_function_table.get(slot.wasmTableIndex),
-                    );
-                } catch {
-                    /* best effort */
-                }
-                if (typeof this.handle.freeWasmSlot === "function") {
-                    try { this.handle.freeWasmSlot(slot.wasmSlot); } catch { /* ignore */ }
-                }
-                slot.wasmSlot = null;
-                slot.wasmTableIndex = -1;
-                slot.wasmTableOrig = null;
-            }
-            return false;
+        this._directImports();
+        if (!binding || typeof binding.exports?.rtcl_mod_call !== "function") {
+            throw new Error(`world: module '${slot.id}' lacks rtcl_mod_call (zero-JS direct ABI required)`);
         }
         if (slot.wasmSlot === null) {
             const n = Number(this.handle.allocWasmSlot());
             const idx = Number(raw.rtcl_dynmod_slot_index(n));
             if (!Number.isInteger(idx) || idx < 0 || idx >= raw.__indirect_function_table.length) {
                 try { this.handle.freeWasmSlot(n); } catch { /* ignore */ }
-                return false;
+                throw new Error(`world: module '${slot.id}' could not allocate a direct table slot`);
             }
             slot.wasmSlot = n;
             slot.wasmTableIndex = idx;
@@ -1098,23 +1021,12 @@ export class RtclWorld {
             slot.commandsLoaded = false;
         }
 
-        if (direct && slot.wasmSlot !== null) {
-            const ops = {};
-            for (const [name, op] of wanted) ops[name] = fnv1a32(op);
-            this.handle.registerWasmModule(slot.id, slot.wasmSlot, ops);
-        } else {
-            const exports = {};
-            for (const [name, op] of wanted) {
-                // Stable proxy: captures only (moduleId, op) and resolves
-                // slot.active at call time, so hot replacement never renames
-                // the Tcl command for unchanged manifest entries.
-                exports[name] = (...args) => {
-                    const fields = this._invokeRecords(slot.id, op, args.map((a) => String(a)));
-                    return recordsToTcl(fields);
-                };
-            }
-            this.handle.registerRuntimeModule(slot.id, exports);
+        if (!direct || slot.wasmSlot === null) {
+            throw new Error(`world: module '${slot.id}' is not bound to a direct table slot`);
         }
+        const ops = {};
+        for (const [name, op] of wanted) ops[name] = fnv1a32(op);
+        this.handle.registerWasmModule(slot.id, slot.wasmSlot, ops);
         try {
             this.handle.loadRuntimeModule(slot.id);
         } catch (e) {
@@ -1128,22 +1040,6 @@ export class RtclWorld {
         for (const [name, op] of wanted) slot.commands.set(name, { op });
         slot.commandsLoaded = true;
         slot.commandsDirect = direct;
-    }
-
-    _invokeRecords(moduleId, op, args) {
-        const slot = this._slots.get(moduleId);
-        if (!slot || !slot.active) throw new Error(`world: unknown module '${moduleId}'`);
-        const binding = slot.active;
-        binding.activeCalls++;
-        this._stats.moduleCalls++;
-        try {
-            return callModuleOp(binding, op, args);
-        } finally {
-            binding.activeCalls--;
-            if (binding.retired && binding.activeCalls === 0) {
-                this._reapBinding(slot, binding);
-            }
-        }
     }
 
     _reapBinding(slot, binding) {
@@ -1310,9 +1206,7 @@ export class RtclWorld {
         this._syncCommands(slot, pkg.manifest);
         if (opts.reloadInit !== false) {
             for (const path of pkg.manifest.init) {
-                const fields = this._invokeRecords(moduleId, "read", [path]);
-                const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
-                this._evalInitScript(script);
+                this._evalInitScript(pkg.scriptText(path));
             }
         }
         if (typeof opts.migrate === "function") {
@@ -1391,9 +1285,7 @@ export class RtclWorld {
         this._syncCommands(slot, pkg.manifest);
         if (opts.autoLoad !== false) {
             for (const path of pkg.manifest.init) {
-                const fields = this._invokeRecords(id, "read", [path]);
-                const script = textDecoderFatal.decode(fields[0] || new Uint8Array());
-                this._evalInitScript(script);
+                this._evalInitScript(pkg.scriptText(path));
             }
         }
         if (opts.rebaseline !== false) {

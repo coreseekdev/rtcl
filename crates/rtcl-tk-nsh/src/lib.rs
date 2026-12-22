@@ -102,8 +102,10 @@ macro_rules! clone_paths {
 
 fn notify_backend() {
     REVISION.with(|r| {
-        if let Some(rev) = *r.borrow() {
-            rev.update(|v| *v = v.wrapping_add(1));
+        if let Ok(r) = r.try_borrow() {
+            if let Some(rev) = *r {
+                rev.update(|v| *v = v.wrapping_add(1));
+            }
         }
     });
 }
@@ -111,7 +113,11 @@ fn notify_backend() {
 /// Attach the renderer's invalidation hook to the Tk runtime.
 pub fn install_backend() {
     PUMP_STARTED.with(|p| p.set(false));
-    REVISION.with(|r| *r.borrow_mut() = None);
+    REVISION.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut() {
+            *r = None;
+        }
+    });
     rtcl_tk_runtime::set_change_hook(Some(notify_backend));
     // Tk's clipboard is the system clipboard when the backend is present.
     rtcl_tk_runtime::set_clipboard_sink(|text| set_clipboard(text));
@@ -861,7 +867,7 @@ fn tk_wheel(path: &str, e: &WheelEvent) {
 }
 
 fn canvas_move_xy(path: &str, e: &MouseEvent) {
-    if TOUCH_ACTIVE.with(|active| active.borrow().contains(path)) {
+    if TOUCH_ACTIVE.with(|active| active.try_borrow().ok().is_some_and(|a| a.contains(path))) {
         rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "move");
     } else {
         motion_xy(path, e);
@@ -870,14 +876,18 @@ fn canvas_move_xy(path: &str, e: &MouseEvent) {
 
 fn touch_down(path: &str, e: &PressEvent) {
     TOUCH_ACTIVE.with(|active| {
-        active.borrow_mut().insert(path.to_string());
+        if let Ok(mut active) = active.try_borrow_mut() {
+            active.insert(path.to_string());
+        }
     });
     rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "start");
 }
 
 fn touch_up(path: &str, e: &PressEvent) {
     TOUCH_ACTIVE.with(|active| {
-        active.borrow_mut().remove(path);
+        if let Ok(mut active) = active.try_borrow_mut() {
+            active.remove(path);
+        }
     });
     rtcl_tk_runtime::touch_event(path, e.position.x.0 as f64, e.position.y.0 as f64, "end");
 }

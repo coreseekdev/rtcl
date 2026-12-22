@@ -451,13 +451,21 @@ pub fn active_interp() -> Option<*mut Interp> {
 }
 
 fn record_error(message: String) {
-    let _ = ERRORS.try_with(|e| e.borrow_mut().push(message));
+    let _ = ERRORS.try_with(|e| {
+        if let Ok(mut e) = e.try_borrow_mut() {
+            e.push(message);
+        }
+    });
 }
 
 /// Take the errors collected since the last call (the host shows them with
 /// `bgerror`).
 pub fn take_errors() -> Vec<String> {
-    ERRORS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+    ERRORS.with(|e| {
+        e.try_borrow_mut()
+            .map(|mut e| std::mem::take(&mut *e))
+            .unwrap_or_default()
+    })
 }
 
 fn bump_active() {
@@ -528,7 +536,11 @@ pub fn has_scheduled_events() -> bool {
 /// A snapshot of the active interpreter's shadow tree, for the renderer.
 pub fn snapshot_active() -> Option<TkTree> {
     let ptr = active_interp()? as *const Interp;
-    STATES.with(|s| s.borrow().get(&(ptr as usize)).map(|rt| rt.tree.clone()))
+    STATES.with(|s| {
+        s.try_borrow()
+            .ok()
+            .and_then(|s| s.get(&(ptr as usize)).map(|rt| rt.tree.clone()))
+    })
 }
 
 fn key(interp: &Interp) -> usize {
@@ -557,14 +569,18 @@ fn ensure_hook() {
 
 /// Snapshot a live Tk state (renderer backends call this from their view).
 pub fn with_state<R>(interp: &Interp, f: impl FnOnce(&TkRuntime) -> R) -> Option<R> {
-    STATES.with(|s| s.borrow().get(&key(interp)).map(f))
+    STATES.with(|s| s.try_borrow().ok().and_then(|s| s.get(&key(interp)).map(f)))
 }
 
 /// Mutate a live Tk state (host-side extensions/tests).
 pub fn with_state_mut<R>(interp: &Interp, f: impl FnOnce(&mut TkRuntime) -> R) -> Option<R> {
     // The borrow ends before the backend hook runs (a re-render reads the
     // same map).
-    let out = STATES.with(|s| s.borrow_mut().get_mut(&key(interp)).map(f));
+    let out = STATES.with(|s| {
+        s.try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.get_mut(&key(interp)).map(f))
+    });
     flush_notify();
     out
 }
@@ -646,7 +662,9 @@ fn register_visible(interp: &mut Interp, name: &str, func: CommandFunc) {
 pub fn install(interp: &mut Interp) {
     ensure_hook();
     STATES.with(|s| {
-        let mut states = s.borrow_mut();
+        let Ok(mut states) = s.try_borrow_mut() else {
+            return;
+        };
         let rt = states.entry(key(interp)).or_default();
         // Tk's init.tcl defines these virtual events before any script
         // runs; bindings on <<Copy>> etc. fire from the physical keys.
@@ -958,7 +976,12 @@ fn create_widget(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let options = canonical_options(kind, raw)?;
 
     let created = STATES.with(|s| {
-        let mut s = s.borrow_mut();
+        let Ok(mut s) = s.try_borrow_mut() else {
+            return Err(Error::runtime(
+                "Tk state busy",
+                rtcl_core::error::ErrorCode::Generic,
+            ));
+        };
         let rt = s.entry(key(interp)).or_default();
         rt.tree.create_at(&path, kind).map_err(tk_error)?;
         rt.tree.configure(&path, options).map_err(tk_error)?;
@@ -4157,7 +4180,9 @@ thread_local! {
 fn register_press(path: &str) -> u32 {
     let now = std::time::Instant::now();
     LAST_PRESS.with(|map| {
-        let mut map = map.borrow_mut();
+        let Ok(mut map) = map.try_borrow_mut() else {
+            return 1;
+        };
         let count = match map.get(path) {
             Some((last, count))
                 if now.duration_since(*last) < std::time::Duration::from_millis(500) =>
@@ -8877,12 +8902,16 @@ pub fn native_wheel(path: &str, offset: f64, row_height: f64) {
 
     if offset == 0.0 {
         WHEEL_LAST_OFFSET.with(|last| {
-            last.borrow_mut().insert(path.to_string(), 0.0);
+            if let Ok(mut last) = last.try_borrow_mut() {
+                last.insert(path.to_string(), 0.0);
+            }
         });
         return;
     }
     let delta = WHEEL_LAST_OFFSET.with(|last| {
-        let mut last = last.borrow_mut();
+        let Ok(mut last) = last.try_borrow_mut() else {
+            return 0.0;
+        };
         let previous = last.get(path).copied().unwrap_or(0.0);
         let delta = if offset < previous {
             offset
@@ -8898,7 +8927,9 @@ pub fn native_wheel(path: &str, offset: f64, row_height: f64) {
     let up = delta < 0.0;
     let mut notches = 0;
     WHEEL_ACC.with(|acc| {
-        let mut acc = acc.borrow_mut();
+        let Ok(mut acc) = acc.try_borrow_mut() else {
+            return;
+        };
         let accumulated = acc.entry(path.to_string()).or_insert(0.0);
         *accumulated += delta;
         while *accumulated >= 120.0 {
@@ -8953,7 +8984,9 @@ thread_local! {
 pub fn configure_event(path: &str, width: f64, height: f64) {
     let size = (width.round() as i64, height.round() as i64);
     let changed = LAST_CONFIGURE.with(|last| {
-        let mut last = last.borrow_mut();
+        let Ok(mut last) = last.try_borrow_mut() else {
+            return false;
+        };
         if last.get(path) == Some(&size) {
             false
         } else {
@@ -9153,8 +9186,11 @@ pub fn text_tag_hover(path: &str, doc_pos: usize, x: f64, y: f64) {
     })
     .unwrap_or_default();
     let previous = TEXT_HOVER_TAGS.with(|map| {
-        map.borrow_mut()
-            .insert(path.to_string(), current.clone())
+        map.try_borrow_mut()
+            .map(|mut map| {
+                map.insert(path.to_string(), current.clone())
+                    .unwrap_or_default()
+            })
             .unwrap_or_default()
     });
     let ctx = pointer_ctx(path, x, y);
@@ -9172,7 +9208,11 @@ pub fn text_tag_hover(path: &str, doc_pos: usize, x: f64, y: f64) {
 pub fn text_tag_hover_out(path: &str) {
     active_mut!(interp);
 
-    let previous = TEXT_HOVER_TAGS.with(|map| map.borrow_mut().remove(path).unwrap_or_default());
+    let previous = TEXT_HOVER_TAGS.with(|map| {
+        map.try_borrow_mut()
+            .map(|mut map| map.remove(path).unwrap_or_default())
+            .unwrap_or_default()
+    });
     if previous.is_empty() {
         return;
     }

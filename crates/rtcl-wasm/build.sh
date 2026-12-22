@@ -71,14 +71,13 @@ fi
 cargo build -p rtcl-wasm --target wasm32-unknown-unknown "${FLAGS[@]}" "${CARGO_EXTRA[@]}"
 
 rm -rf pkg
-wasm-bindgen --target web \
+# `--keep-lld-exports` 保留 LLD 合成的导出，包括
+# `__indirect_function_table`（链接期 --export-table，见 .cargo/config.toml）
+# ——浏览器宿主经 table.set 直装 JIT 编译模块（CAP_DIRECT_TABLE 零跳
+# 路径；没有它走 JS trampoline 一次跳）。
+wasm-bindgen --target web --keep-lld-exports \
     --out-dir pkg --out-name rtcl_wasm \
     "../../target/wasm32-unknown-unknown/${PROFILE}/rtcl_wasm.wasm"
-
-# 恢复 `__indirect_function_table` 导出（wasm-bindgen 重写时剥掉了
-# --export-table 的导出面）——浏览器宿主经 table.set 直装 JIT 编译
-# 模块（CAP_DIRECT_TABLE 零跳路径；没有它走 JS trampoline 一次跳）。
-node tools/patch-table-export.mjs pkg/rtcl_wasm_bg.wasm pkg/rtcl_wasm_bg.wasm
 
 # Binaryen -Oz：LLVM 之后的第二轮尺寸优化（-8.5% raw；函数体内存访问
 # 模式/不可达分支清理）。--all-features 因 trunc_sat/simd 等 MVP 后指
@@ -101,7 +100,7 @@ if [[ $SIZE_TRACK == 1 ]]; then
     cargo build -p rtcl-wasm --target wasm32-unknown-unknown --profile wasm-size
     SIZE_TMP=$(mktemp -d)
     trap 'rm -rf "$SIZE_TMP"' EXIT
-    wasm-bindgen --target web \
+    wasm-bindgen --target web --keep-lld-exports \
         --out-dir "$SIZE_TMP" --out-name rtcl_wasm \
         "../../target/wasm32-unknown-unknown/wasm-size/rtcl_wasm.wasm"
     cp "$SIZE_TMP/rtcl_wasm_bg.wasm" pkg/rtcl_wasm_bg_size.wasm
@@ -125,8 +124,9 @@ fi
 
 # ── core 轨（D6 Core Profile，specs/ARCH-DESIGN-20261126.md）──────────
 # features core = std,io,dynmod（no file/json/ext + 无 ui/http/log/rules
-# 词表层）：网页应用最小化 command script 核心——核心语言 + expr +
-# list/dict/string + channel 内存面 + OO。体积红线：opt ≤1.5MB。
+# 词表层，OO 不在核心 wasm，由独立运行时模块按需装载）：网页应用最小化
+# command script 核心——核心语言 + expr + list/dict/string + channel 内存面。
+# 体积红线：opt ≤1.5MB。
 # profile 默认 wasm-size（opt-s，MODULARIZATION §5 同款口径：尺寸敏感
 # 的嵌入分发承担 −40-50% 运行时代价）；CORE_PROFILE=release 可回 perf 档。
 # 产物 pkg/rtcl_wasm_bg_core.wasm；JS 胶水两轨同面（同 exports/
@@ -138,7 +138,7 @@ if [[ $CORE_TRACK == 1 ]]; then
         --profile "$CORE_PROFILE" --no-default-features --features core
     CORE_TMP=$(mktemp -d)
     trap 'rm -rf "$CORE_TMP"' EXIT
-    wasm-bindgen --target web \
+    wasm-bindgen --target web --keep-lld-exports \
         --out-dir "$CORE_TMP" --out-name rtcl_wasm \
         "../../target/wasm32-unknown-unknown/${CORE_PROFILE}/rtcl_wasm.wasm"
     cp "$CORE_TMP/rtcl_wasm_bg.wasm" pkg/rtcl_wasm_bg_core.wasm

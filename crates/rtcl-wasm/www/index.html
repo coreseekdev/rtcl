@@ -198,9 +198,10 @@ async function main() {
 
   // Wasm-in-Wasm JIT (unkernel pattern): attach the host bridge so hot procs
   // compile to independent .wasm modules and run on the engine's own Wasm
-  // compiler. With the exported table reachable this is zero-hop direct
-  // call_indirect; when the wasm-bindgen glue strips the table export the
-  // host falls back to the one-JS-hop trampoline transparently.
+  // compiler. With the exported table reachable (build.sh keeps it via
+  // wasm-bindgen `--keep-lld-exports`) this is zero-hop direct call_indirect;
+  // when a build lacks the table export the host falls back to the
+  // one-JS-hop trampoline transparently.
   const jitHost = new RtclJitHost({ log: console.warn });
   jitHost.attach(exports);
   const caps = jitHost.caps();

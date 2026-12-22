@@ -29,17 +29,25 @@ fn parse_i32(bytes: Option<&Vec<u8>>, default: i32) -> i32 {
 }
 
 /// 解析宿主应答帧（与请求同格式）：`[u32 n][u32 len + bytes]...`。
+fn read_u32_le(bytes: &[u8]) -> Option<usize> {
+    match bytes {
+        [b0, b1, b2, b3, ..] => Some(u32::from_le_bytes([*b0, *b1, *b2, *b3]) as usize),
+        _ => None,
+    }
+}
+
 fn parse_frame(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let rd = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
-    let n = rd(bytes.get(..4).ok_or("malformed frame")?);
+    let n = read_u32_le(bytes).ok_or("malformed frame")?;
     let mut off = 4usize;
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n.min(64));
     for _ in 0..n {
-        let l = rd(bytes.get(off..off + 4).ok_or("truncated frame length")?);
+        let len = read_u32_le(bytes.get(off..).unwrap_or_default())
+            .ok_or("truncated frame length")?;
         off += 4;
-        let field = bytes.get(off..off + l).ok_or("truncated frame field")?;
+        let end = off.checked_add(len).ok_or("frame field length overflow")?;
+        let field = bytes.get(off..end).ok_or("truncated frame field")?;
         out.push(field.to_vec());
-        off += l;
+        off = end;
     }
     Ok(out)
 }

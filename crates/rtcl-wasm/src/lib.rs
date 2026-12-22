@@ -129,6 +129,18 @@ mod rtcl_handle {
         });
         Ok(())
     }
+    /// JIT wasm 执行期间 JS 回调再入 handle：外层 wasm 帧仍持有解释器，
+    /// 明确拒绝而不是产生别名可变借用（未定义行为）。
+    fn reject_reentrant(action: &str) -> Result<(), JsValue> {
+        if rtcl_vm::interp::jit_call_in_flight() {
+            Err(JsValue::from_str(&format!(
+                "reentrant {action} during JIT call is not supported"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
     #[cfg(not(target_os = "wasi"))]
     // strict lint 豁免：wasm-bindgen 宏展开的实例簿记含 Rc——单线程 JS
     // 互操作的标准模式，归因到本 item。
@@ -166,11 +178,7 @@ mod rtcl_handle {
         pub fn exec(&mut self, code: &str) -> Result<JsValue, JsValue> {
             // ⑧ 重入哨兵：JIT wasm 调用进行中（JS 命令回调里再调 exec），
             // 外层 wasm 帧仍持有解释器——明确拒绝而非未定义行为。
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant execution during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("execution")?;
             self.interp
                 .eval(code)
                 .map(|v| js_string::value_to_js(&v))
@@ -183,11 +191,7 @@ mod rtcl_handle {
             name: &str,
             callback: js_sys::Function,
         ) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant registration during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("registration")?;
             if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
                 return Err(JsValue::from_str(
                     "register_command: the name cannot contain braces or backslashes",
@@ -212,22 +216,14 @@ mod rtcl_handle {
             name: &str,
             commands: js_sys::Object,
         ) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant registration during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("registration")?;
             let entries = js_object_functions(&commands);
             register_runtime_module_commands(&mut self.interp, self.id, name, entries)
         }
 
         #[wasm_bindgen(js_name = loadRuntimeModule)]
         pub fn load_runtime_module(&mut self, name: &str) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant module load during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("module load")?;
             self.interp
                 .load_runtime_module(name)
                 .map(|_| ())
@@ -236,11 +232,7 @@ mod rtcl_handle {
 
         #[wasm_bindgen(js_name = unloadRuntimeModule)]
         pub fn unload_runtime_module(&mut self, name: &str) -> Result<bool, JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant module unload during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("module unload")?;
             self.interp
                 .unload_runtime_module(name)
                 .map_err(|e| JsValue::from_str(&e))
@@ -271,6 +263,7 @@ mod rtcl_handle {
         /// Remove a runtime module declaration (unloading it first if loaded).
         #[wasm_bindgen(js_name = unregisterRuntimeModule)]
         pub fn unregister_runtime_module(&mut self, name: &str) -> Result<bool, JsValue> {
+            reject_reentrant("unregistration")?;
             let bare = name
                 .trim_start_matches("::")
                 .trim_end_matches(".wasm");
@@ -293,6 +286,7 @@ mod rtcl_handle {
         /// face stays native; a memory-fs or OPFS-worker implementation both
         /// fit the same contract.
         pub fn set_fs(&mut self, fs: js_sys::Object) -> Result<(), JsValue> {
+            reject_reentrant("filesystem setup")?;
             let impl_ = fs_bridge::JsFs::register(fs);
             self.interp.set_host_fs(Box::new(impl_));
             Ok(())
@@ -300,11 +294,7 @@ mod rtcl_handle {
 
         /// Remove a JS-registered command.
         pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant unregistration during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("unregistration")?;
             Ok(js_command::unregister_js_command(
                 &mut self.interp,
                 self.id,
@@ -326,8 +316,10 @@ mod rtcl_handle {
         }
 
         /// Enable/disable the opt-in raw-string syntax on this handle.
-        pub fn set_raw_strings(&mut self, enabled: bool) {
+        pub fn set_raw_strings(&mut self, enabled: bool) -> Result<(), JsValue> {
+            reject_reentrant("configuration")?;
             self.interp.set_raw_strings(enabled);
+            Ok(())
         }
 
         /// Current raw-string parser mode for this handle.
@@ -342,12 +334,14 @@ mod rtcl_handle {
         /// for as long as the page lives. Re-arming restarts the count, so
         /// hosts call it before each top-level `exec`. Waiting (`vwait`,
         /// `update`, timers) does not spend steps.
-        pub fn set_step_budget(&mut self, steps: u32) {
+        pub fn set_step_budget(&mut self, steps: u32) -> Result<(), JsValue> {
+            reject_reentrant("configuration")?;
             self.interp.set_max_steps(if steps == 0 {
                 None
             } else {
                 Some(u64::from(steps))
             });
+            Ok(())
         }
 
         /// Bound recursion and script re-entry: proc calls, and the re-entry
@@ -356,8 +350,10 @@ mod rtcl_handle {
         /// instance's stack with margin — a deeper limit aborts with a stack
         /// overflow instead of the Tcl error, and that leaves the instance
         /// unusable. Lower it freely.
-        pub fn set_recursion_limit(&mut self, depth: u32) {
+        pub fn set_recursion_limit(&mut self, depth: u32) -> Result<(), JsValue> {
+            reject_reentrant("configuration")?;
             self.interp.set_max_call_depth(depth as usize);
+            Ok(())
         }
 
         /// Route `puts` (stdout) output to a JavaScript callback.
@@ -365,6 +361,7 @@ mod rtcl_handle {
         /// 注入 rtcl-core 的 `HostConsole` 宿主控制台服务：无 `io` 特性构建
         /// 下 `puts` 的 stdout/stderr 都经该 trait 落到 JS。
         pub fn set_output_handler(&mut self, callback: js_sys::Function) -> Result<(), JsValue> {
+            reject_reentrant("configuration")?;
             self.interp
                 .set_console(Box::new(output::JsConsole::new(callback)));
             Ok(())
@@ -375,11 +372,7 @@ mod rtcl_handle {
         /// 不静默——收集后以 `Err` 抛给 JS，供 shell 呈现（对应
         /// docs/UI-DSL.md 的 bgerror 回路）。
         pub fn dispatch_event(&mut self, script: &str) -> Result<(), JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant dispatch during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("dispatch")?;
             self.interp.post_event(script);
             let errors = self.interp.pump_events();
             if errors.is_empty() {
@@ -400,8 +393,9 @@ mod rtcl_handle {
         /// Bump the compiled-code epoch and return the new value. Hosts call
         /// this on atomic module commit (Smalltalk-style generation swap).
         #[wasm_bindgen(js_name = worldBumpEpoch)]
-        pub fn world_bump_epoch(&mut self) -> u32 {
-            self.interp.bump_epoch() as u32
+        pub fn world_bump_epoch(&mut self) -> Result<u32, JsValue> {
+            reject_reentrant("epoch bump")?;
+            Ok(self.interp.bump_epoch() as u32)
         }
 
         /// Evaluate a prelude/package init script inside the boot-snapshot
@@ -409,11 +403,7 @@ mod rtcl_handle {
         /// compile once per process; side effects still land in this handle).
         #[wasm_bindgen(js_name = evalPreludeScript)]
         pub fn eval_prelude_script(&mut self, code: &str) -> Result<JsValue, JsValue> {
-            if rtcl_vm::interp::jit_call_in_flight() {
-                return Err(JsValue::from_str(
-                    "reentrant execution during JIT call is not supported",
-                ));
-            }
+            reject_reentrant("execution")?;
             self.interp
                 .eval_prelude_script(code)
                 .map(|v| js_string::value_to_js(&v))
@@ -425,6 +415,7 @@ mod rtcl_handle {
         /// `worldSnapshot` calls return only the delta from that baseline.
         #[wasm_bindgen(js_name = worldMarkBaseline)]
         pub fn world_mark_baseline(&mut self) -> Result<(), JsValue> {
+            reject_reentrant("snapshot")?;
             let map = rtcl_world::snapshot::capture_all(&mut self.interp)
                 .map_err(|e| JsValue::from_str(&e.to_string()))?;
             self.world_baseline = Some(map);
@@ -436,6 +427,7 @@ mod rtcl_handle {
         /// of the same boot shape clone in sub-millisecond time.
         #[wasm_bindgen(js_name = worldMarkBaselineCached)]
         pub fn world_mark_baseline_cached(&mut self, key: &str) -> Result<(), JsValue> {
+            reject_reentrant("snapshot")?;
             let map = rtcl_world::snapshot::capture_all_cached(&mut self.interp, key)
                 .map_err(|e| JsValue::from_str(&e.to_string()))?;
             self.world_baseline = Some(map);
@@ -446,11 +438,14 @@ mod rtcl_handle {
         /// (empty when nothing changed since the baseline / first call).
         #[wasm_bindgen(js_name = worldSnapshot)]
         pub fn world_snapshot(&mut self) -> Result<String, JsValue> {
+            reject_reentrant("snapshot")?;
             if self.world_baseline.is_none() {
                 self.world_mark_baseline()?;
                 return Ok(String::new());
             }
-            let base = self.world_baseline.as_ref().expect("baseline set");
+            let Some(base) = self.world_baseline.as_ref() else {
+                return Ok(String::new());
+            };
             rtcl_world::snapshot::capture_delta(&mut self.interp, base)
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
@@ -459,6 +454,7 @@ mod rtcl_handle {
         /// handle (used by world restore/fork).
         #[wasm_bindgen(js_name = worldRestore)]
         pub fn world_restore(&mut self, state: &str) -> Result<(), JsValue> {
+            reject_reentrant("restore")?;
             rtcl_world::snapshot::restore(&mut self.interp, state)
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
@@ -537,7 +533,6 @@ mod rtcl_handle {
         // Embedded Tcl command layers are ByteCodeUnit runtime modules:
         // definitions registered here, loaded dynamically by host/Tcl.
         interp.register_builtin_bytecode_modules();
-        #[cfg(feature = "oo")]
         // OO is registered as a runtime module but not loaded eagerly: hosts
         // add it on demand via `loadRuntimeModule("oo")` / Tcl `load oo` /
         // `::rtcl::module load oo`, or the first `oo::*` / `info class|object`
@@ -748,7 +743,7 @@ mod native_tests {
         let script = "set s \"\"\"raw $x [bad] {\"\"\"";
         assert!(handle.interp().eval(script).is_err());
         assert!(handle.is_complete("\"\"\"abc"));
-        handle.set_raw_strings(true);
+        handle.set_raw_strings(true).expect("enable raw strings");
         assert!(handle.raw_strings());
         assert!(!handle.is_complete("\"\"\"abc"));
         assert!(handle.is_complete("\"\"\"a\"\"\""));
@@ -756,7 +751,9 @@ mod native_tests {
             handle.interp().eval(script).expect("eval").to_string(),
             "raw $x [bad] {"
         );
-        handle.set_raw_strings(false);
+        handle
+            .set_raw_strings(false)
+            .expect("disable raw strings");
         assert!(handle.interp().eval(script).is_err());
     }
 }

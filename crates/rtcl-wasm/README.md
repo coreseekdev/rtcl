@@ -14,11 +14,13 @@ node test.js          # run node test suite against pkg/
 ```
 
 `--fast` is for local edit/build cycles only; runtime and release artifacts use
-the default `release` profile (see `specs/WASM-PERF-2026-12.md`).
+the default `wasm-perf` profile (release-derived, see `specs/WASM-PERF-2026-12.md`).
 
 Requires: `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`
 matching the `wasm-bindgen` version in `Cargo.lock` (schema versions must
-match exactly).
+match exactly; currently 0.2.130). `build.sh` passes `--keep-lld-exports` so
+the LLD-synthesized `__indirect_function_table` export stays available for
+the zero-JS table-slot JIT path.
 
 ## Try it in a browser
 

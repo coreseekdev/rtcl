@@ -151,17 +151,14 @@ impl HostFs for JsFs {
             "open",
             &[&JsValue::from_str(path), &JsValue::from_str(mode)],
         )?;
-        if !handle.is_object() {
+        let Ok(handle_obj) = handle.dyn_into::<js_sys::Object>() else {
             return Err(io::Error::new(
                 io::ErrorKind::Other,
                 "fs.open did not return a file handle object",
             ));
-        }
+        };
         let fid = next_id();
-        FILE_OBJECTS.with(|m| {
-            m.borrow_mut()
-                .insert(fid, handle.dyn_into::<js_sys::Object>().unwrap())
-        });
+        FILE_OBJECTS.with(|m| m.borrow_mut().insert(fid, handle_obj));
         Ok(Box::new(JsVfsFile { fid }))
     }
 

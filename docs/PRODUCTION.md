@@ -1,16 +1,20 @@
-# rtcl 生产就绪状态 (2026-10-07)
+# rtcl 生产就绪状态 (2026-10-07；2026-12-22 复核)
 
-> **2026-12-10 状态**：对标 **Tcl 9.1.0**（oracle
-> `.refer/tcl910/inst/bin/tclsh9.1`）。当前门禁：judge 97/0、sweep 0、
-> probes 0 新增 DIFF、crash 134/134、io 481/0、zlib 68/4、unit 904/904、
-> oo 315/57、wasm 三轨构建绿（基线表见 `ARCH-TODO.md` §0；缺口账见
-> `docs/ACCEPTANCE.md`）。本文正文的 8.6.17 差异分析与性能判定数字是
-> 历史记录，阅读时以顶部状态与各账本为准。
-
-**判定：生产可用** — 浏览器 WASM VM 场景为主目标的嵌入式 Tcl 解释器。
-本文件整理与标准 tclsh 8.6.17 的差异分析、性能定位与部署状态。
-优化台账（含全部事故与方案）见 `bench/BASELINE.md`；架构综述见
-`ARCHITECTURE-PERF.md`。
+> **2026-12-22 状态（wasm 生产复核）**：对标 **Tcl 9.1.0**（oracle
+> `.refer/tcl910/inst/bin/tclsh9.1`）。判定：**有条件生产可用** — 浏览器
+> WASM VM 主目标可用；发布前必须固定一条 wasm release 配方并重新构建
+> 产物，重跑 Node/Worker/World/crash-wasm 套件与 core/std/wasi 轨构建；
+> 宿主按 §3 强制 Worker 隔离与 step/recursion 预算。2026-12-22 复核时
+> native 门禁：judge 97/0、sweep 0、probes 630/0（已知差异归档
+> `specs/DIVERGENCES.md`）、unit/vm 968/0、parser 34/0、unicode 5/0、
+> oo 23/0、wasm cargo 测试 5/0；基线表见 `ARCH-TODO.md` §0，缺口账见
+> `docs/ACCEPTANCE.md`。本文 §1、§2 的数字与“双引擎/树遍历”描述是
+> 2026-10-07 历史记录；当前仅有单一字节码 VM（`RTCL_DIAG` 为同一 VM
+> 的未缓存/未融合诊断形）。
+>
+> 本文件整理与标准 tclsh 8.6.17 的差异分析、性能定位与部署状态。
+> 优化台账（含全部事故与方案）见 `bench/BASELINE.md`；架构综述见
+> `ARCHITECTURE-PERF.md`。
 
 ---
 
@@ -22,8 +26,8 @@
   为 tclsh 独立运行时的自身失败，rtcl 逐字节复现——见下"已知分歧"）。
   用例由 tclsh 8.6.17 官方测试套件机械提取（23759 个候选中提取 5701、
   过滤后保留 4072）。
-- **双引擎差分**：`judge/sweep.sh` — 字节码引擎 vs 树遍历引擎全探针逐字节
-  差分，0 分歧（35 个探针文件）。
+- **诊断差分**：`judge/sweep.sh` — 默认 VM（缓存/融合）vs `RTCL_DIAG=1`
+  同一字节码 VM 的未缓存/未融合形全探针逐字节差分，0 分歧（35 个探针文件）。
 - **数字探针**：i64 极值/溢出宽化/除模语义/混合表示，与 tclsh 逐字节一致。
 
 ### 已知分歧：**0 项 rtcl 引起的语义分歧**（2026-10-07 逐 case 审计）
@@ -63,18 +67,45 @@
 
 ## 3. WASM 部署（主目标场景）
 
-- **构建**：`crates/rtcl-wasm/build.sh`（wasm-bindgen web 目标）
-- **体积**：~2.1MB（wasm-bindgen 产物，release 未压缩）
+> 2026-12-22 复核：以下为当前 wasm 面；旧版 2.1MB / Node 24 项 / 旧 API
+> 描述已废弃，产物尺寸以当轮 `build.sh` 输出为准。
+
+- **构建**：`crates/rtcl-wasm/build.sh`（wasm-bindgen web 目标；
+  `wasm-bindgen-cli` 必须与 `Cargo.lock` 中的 wasm-bindgen 版本精确匹配）。
+  轨道：默认 `std-track`（`wasm-perf` profile → `pkg/rtcl_wasm_bg.wasm`）、
+  `--size`（`wasm-size` opt-s 第二产物）、`--core`（`core` feature =
+  std,io,dynmod，**不含 OO/file/json/ext** → `pkg/rtcl_wasm_bg_core.wasm`，
+  红线 opt ≤1.5MB）、`--wasi`（`wasm32-wasip1` 裸 C ABI →
+  `pkg/rtcl_wasi.wasm`）、`--world`（独立 stdlib wasm 包
+  `pkg/rtcl_stdlib.zip`）、`--jit`（JIT 侧模块）、`--compiler`；
+  `--fast`/`--dev` 仅开发用。
+- **模块面**：regexp/clock/package/encoding/json 等经 JS dynmod 或
+  `spencermod.wasm` 外置；`std-track` 含 OO（运行时模块，支持
+  `loadRuntimeModule("oo")` 惰性装载、`unloadRuntimeModule("oo")` 撤销）；
+  `core` 无 OO，由宿主按需装载独立模块。
+- **0 JS 跨界 JIT 通路**：wasm32 链接期 `--export-table`
+  （`.cargo/config.toml`）+ `wasm-bindgen --keep-lld-exports` 保留
+  `__indirect_function_table`；宿主用 `table.set` 把独立 JIT wasm 的导出
+  函数装入 stub 槽，主 wasm 以 `call_indirect` 直调（`CAP_DIRECT_TABLE`，
+  不再需要 `patch-table-export` 后处理）；`test-jit.mjs` 断言 direct-table
+  协商。
 - **外部依赖**：零 C 库——iconv 宽表编码与 libc 本地时区都是 native
   可选 feature（`rtcl-vm` 的 `iconv`/`clock`），wasm 构建走
   `default-features = false` 的安全子集；`puts` 经 HostConsole 落
-  JS 回调
-- **测试**：node 套件 **24/24 通过** — exec/JS 命令注册/多参/隔离性/
-  注销/puts 路由/JS 错误传播/is_complete 多行判定
+  JS 回调。
+- **部署与安全边界**：wasm 内 panic/trap 不可恢复（handle 失效），
+  不受信任脚本必须在可终止的 Worker 中运行，并设置 `set_step_budget`
+  与 `set_recursion_limit`（默认无 step 预算）；JIT call 进行中重入
+  所有导出可变 API 均以明确 JS error 拒绝。发布前重跑 `node test.js`、
+  `node test-core.js`、`node test-worker.mjs`、`node test-world.mjs`、
+  `node judge/crash-wasm.mjs` 与各轨构建。
 - **API**：`RtclHandle::new/exec/register_command/unregister_command/
-  set_output_handler`；Rust 宿主侧另有原生 `CommandFunc` 注册栈
+  set_output_handler/set_fs/set_raw_strings/set_step_budget/
+  set_recursion_limit/dispatch_event`、运行时模块 API、world
+  snapshot/restore API 等（详见 `crates/rtcl-wasm/README.md`）；Rust
+  宿主侧另有原生 `CommandFunc` 注册栈（`handle.interp()`）。
 - **验证**：所有表示层改造（标记 Value/立即数/Cell/freelist/Fx 表）均
-  通过 wasm32 check + node 套件
+  通过 wasm32 check + Node 套件。
 
 ## 4. 架构要点（性能相关）
 

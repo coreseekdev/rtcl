@@ -64,7 +64,7 @@ std-track = [
     "rtcl-vm/ext_rtcl",
 ]
 # Core Profile（build.sh --core → *_core.wasm）：wasm 网页应用最小化
-# command script 核心。体积红线：wasm-bindgen+wasm-opt 后 ≤1.5MB。
+# command script 核心。体积红线：wasm-bindgen+wasm-opt 后 ≤3MB（2026-12-22 重锚）。
 core = ["rtcl-vm/std", "rtcl-vm/io", "rtcl-vm/dynmod"]
 # WASI 轨（build.sh --wasi → pkg/rtcl_wasi.wasm；原 rtcl-wasi crate）：
 # 最小能力面 std + regexp-lite + clock（无 file/io/exec/env/dynmod；

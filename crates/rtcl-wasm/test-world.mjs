@@ -83,10 +83,12 @@ async function main() {
         default: init,
         rtcl_new_handle_bare,
         rtcl_abi_version,
+        __rtclRawExports,
     } = await import("./pkg/rtcl_wasm.js");
     await init({ module_or_path: readFileSync(join(__dirname, "pkg/rtcl_wasm_bg.wasm")) });
 
     ok(typeof rtcl_new_handle_bare === "function", "engine exports rtcl_new_handle_bare");
+    const rawExports = __rtclRawExports();
     assertEq(rtcl_abi_version(), 0x00020000, "engine ABI v2.0");
 
     const stdlibBytes = readFileSync(join(__dirname, "pkg/rtcl_stdlib.zip"));
@@ -145,13 +147,18 @@ async function main() {
 
     // ── Create a world: engine wasm + separately-built stdlib wasm ──────
     const w = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "world-release",
         debug: false,
     });
     assertEq(w.eval("expr {6 * 7}"), "42", "world: Tcl core expression");
-    assertEq(w.eval("stdlib::version"), "9.1.0", "stdlib module command: version via envelope ABI");
+    ok(
+        w.eval("info body stdlib::version").includes("_wasm_dynmod_call"),
+        "world: stdlib command uses zero-JS direct table ABI",
+    );
+    assertEq(w.eval("stdlib::version"), "9.1.0", "stdlib module command: version via direct ABI");
     assertEq(w.eval("string trim [stdlib::read tcl_library/VERSION]"), "9.1.0", "stdlib module op: read");
     assertEq(
         w.eval("lsearch -exact [::rtcl::module loaded] stdlib"),
@@ -174,6 +181,7 @@ async function main() {
     // autoLoad=false worlds must not share the baseline template of an
     // init-loaded world with the same package hash.
     const wNoInit = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "world-no-init",
@@ -184,6 +192,7 @@ async function main() {
 
     // Debug world selects the debug variant.
     const wd = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "world-debug",
@@ -197,11 +206,13 @@ async function main() {
 
     // ── Independent world state: output, variables, clock/engine ─────────
     const wa = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "iso-a",
     });
     const wb = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "iso-b",
@@ -260,6 +271,7 @@ async function main() {
     assertEq(parsePackage(probePkg1).manifest.module_id, "probe", "probe package: manifest parses");
 
     const wh = await RtclWorld.create({
+        rawExports,
         newHandle: rtcl_new_handle_bare,
         packageBytes: stdlibBytes,
         id: "hot-world",

@@ -257,13 +257,12 @@ pub(super) fn with_oo_name<R>(
     if s.len() <= 64 {
         let mut buf = [0u8; 64];
         buf[..s.len()].copy_from_slice(s.as_bytes());
-        // SAFETY: `StringArena::get` always returns valid UTF-8.
-        let copied = unsafe { core::str::from_utf8_unchecked(&buf[..s.len()]) };
-        f(interp, copied)
-    } else {
-        let owned = s.to_string();
-        f(interp, &owned)
+        if let Ok(copied) = core::str::from_utf8(&buf[..s.len()]) {
+            return f(interp, copied);
+        }
     }
+    let owned = s.to_string();
+    f(interp, &owned)
 }
 
 #[derive(Debug, Default, Clone)]

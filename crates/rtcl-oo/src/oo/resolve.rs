@@ -27,11 +27,13 @@ oo_fn_table! {
             }
         };
         match len {
-            Some(n) => {
-                // SAFETY: StringArena names are valid UTF-8 and copied intact.
-                let ns = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
-                resolve_object_key_id_in(interp, ns, typed)
-            }
+            Some(n) => match core::str::from_utf8(&buf[..n]) {
+                Ok(ns) => resolve_object_key_id_in(interp, ns, typed),
+                Err(_) => {
+                    let ns = interp.syms.borrow().get(sym).to_string();
+                    resolve_object_key_id_in(interp, &ns, typed)
+                }
+            },
             None => {
                 let ns = interp.syms.borrow().get(sym).to_string();
                 resolve_object_key_id_in(interp, &ns, typed)

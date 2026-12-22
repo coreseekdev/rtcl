@@ -540,8 +540,11 @@ pub fn cmd_puts(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                     Ok(_) => (bytes, false),
                     Err(e) => (&bytes[..e.valid_up_to()], true),
                 };
-                // SAFETY: valid_up_to 必为字符边界。
-                let text = unsafe { std::str::from_utf8_unchecked(valid_bytes) }.to_string();
+                // valid_up_to 必为字符边界；用安全校验替代 unchecked。
+                let text = match std::str::from_utf8(valid_bytes) {
+                    Ok(t) => t.to_string(),
+                    Err(_) => String::new(),
+                };
                 if invalid {
                     // 判废：只落合法前缀，**不补换行**（Tcl puts 先写
                     // 对象再写换行，对象写失败即中止）。

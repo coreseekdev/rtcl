@@ -58,7 +58,7 @@
 <div id="log"></div>
 
 <script type="module">
-import init, { RtclHandle } from '../pkg/rtcl_wasm.js';
+import init, { RtclHandle, __rtclRawExports } from '../pkg/rtcl_wasm.js';
 import { makeJsonMod } from './jsonmod.js';
 import { makeClockPkgMod, CLOCKPKG_SETUP_TCL } from './clockpkgmod.js';
 // spencermod 装载胶水与 rtcl-worker.js 共用（单一注册源）——本页
@@ -576,7 +576,9 @@ async function main() {
   //（T9 的"卸载后回落"以此为准）。
   let spencerOk = false;
   try {
-    spencerOk = await setupSpencerMod(handle);
+    spencerOk = await setupSpencerMod(handle, {
+      rawExports: typeof __rtclRawExports === 'function' ? __rtclRawExports() : null,
+    });
   } catch (e) {
     logln('[spencermod] ERR: ' + e);
   }

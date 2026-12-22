@@ -75,7 +75,7 @@
   轨道：默认 `std-track`（`wasm-perf` profile → `pkg/rtcl_wasm_bg.wasm`）、
   `--size`（`wasm-size` opt-s 第二产物）、`--core`（`core` feature =
   std,io,dynmod，**不含 OO/file/json/ext** → `pkg/rtcl_wasm_bg_core.wasm`，
-  红线 opt ≤1.5MB）、`--wasi`（`wasm32-wasip1` 裸 C ABI →
+  红线 opt ≤3MB，build.sh 硬门禁）、`--wasi`（`wasm32-wasip1` 裸 C ABI →
   `pkg/rtcl_wasi.wasm`）、`--world`（独立 stdlib wasm 包
   `pkg/rtcl_stdlib.zip`）、`--jit`（JIT 侧模块）、`--compiler`；
   `--fast`/`--dev` 仅开发用。
@@ -101,9 +101,20 @@
   `node judge/crash-wasm.mjs` 与各轨构建。
 - **API**：`RtclHandle::new/exec/register_command/unregister_command/
   set_output_handler/set_fs/set_raw_strings/set_step_budget/
-  set_recursion_limit/dispatch_event`、运行时模块 API、world
-  snapshot/restore API 等（详见 `crates/rtcl-wasm/README.md`）；Rust
+  set_recursion_limit/dispatch_event/resourceStats`、运行时模块 API、
+  `allocWasmSlot/freeWasmSlot/registerWasmModule`（零 JS 表槽直调）、
+  world snapshot/restore API 等（详见 `crates/rtcl-wasm/README.md`）；Rust
   宿主侧另有原生 `CommandFunc` 注册栈（`handle.interp()`）。
+- **安全前端**：应用侧使用 `www/rtcl-client.js` + `.d.ts`（`RtclWorkerClient`）
+  隐藏 `RtclHandle`：VM 只在 Worker 内，异步 RPC + 默认 30s 超时 + trap/退出
+  自动丢弃并重建 Worker；不要在业务代码直接持有 wasm 导出。资源诊断走
+  `resourceStats()`/`debug_snapshot().resources`（step/recursion/stack/
+  tcl limit/线性内存/JIT/issues 寄存器）。WASI C ABI 同样支持多 handle、
+  `rtcl_destroy`、步数/递归限制与资源快照。
+- **动态模块**：`registerWasmModule` 表槽直调 ABI（`rtcl_mod_call` +
+  raw guest 导入流）已接入 `spencermod.wasm` 与 `RtclWorld` 的 stdlib/probe
+  模块（命令分派零 JS；`RtclWorld.create` 传 `rawExports` 启用）；旧 JS
+  envelope 模块仍走兼容路径，初始化脚本读取等冷路径保留 envelope。
 - **验证**：所有表示层改造（标记 Value/立即数/Cell/freelist/Fx 表）均
   通过 wasm32 check + Node 套件。
 

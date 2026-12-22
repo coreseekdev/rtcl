@@ -265,3 +265,155 @@ pub extern "C" fn rtcl_mod_exec(in_ptr: *const u8, in_len: u32) -> i32 {
     }
     0
 }
+
+// ── Zero-JS direct ABI (guest table-slot call) ─────────────────────────────
+#[link(wasm_import_module = "rtcl")]
+extern "C" {
+    fn rtcl_arg_count() -> i32;
+    fn rtcl_arg_len(i: i32) -> i32;
+    fn rtcl_arg_byte(i: i32, pos: i32) -> i32;
+    fn rtcl_out_byte(b: i32);
+}
+
+const fn fnv1a32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u32;
+        h = h.wrapping_mul(0x01000193);
+        i += 1;
+    }
+    h
+}
+
+const OP_VERSION: u32 = fnv1a32(b"version");
+const OP_MANIFEST: u32 = fnv1a32(b"manifest");
+const OP_LIST: u32 = fnv1a32(b"list");
+const OP_READ: u32 = fnv1a32(b"read");
+
+fn out_bytes(b: &[u8]) {
+    for &x in b {
+        unsafe { rtcl_out_byte(i32::from(x)) };
+    }
+}
+
+fn out_text(s: &str) {
+    out_bytes(s.as_bytes());
+}
+
+fn direct_put_record(buf: &mut [u8; IN_CAP], pos: &mut usize, len: u32) -> bool {
+    let Some(end) = pos.checked_add(4) else { return false };
+    if end > buf.len() {
+        return false;
+    }
+    buf[*pos..end].copy_from_slice(&len.to_le_bytes());
+    *pos = end;
+    true
+}
+
+fn direct_put_guest_arg(buf: &mut [u8; IN_CAP], pos: &mut usize, idx: i32) -> bool {
+    let n = unsafe { rtcl_arg_len(idx) };
+    if n < 0 {
+        return false;
+    }
+    if !direct_put_record(buf, pos, n as u32) {
+        return false;
+    }
+    let n = n as usize;
+    if pos.saturating_add(n) > buf.len() {
+        return false;
+    }
+    for k in 0..n {
+        let b = unsafe { rtcl_arg_byte(idx, k as i32) };
+        if b < 0 {
+            return false;
+        }
+        buf[*pos] = b as u8;
+        *pos += 1;
+    }
+    true
+}
+
+fn direct_op_name(op: u32) -> Option<&'static [u8]> {
+    if op == OP_VERSION {
+        Some(b"version")
+    } else if op == OP_MANIFEST {
+        Some(b"manifest")
+    } else if op == OP_LIST {
+        Some(b"list")
+    } else if op == OP_READ {
+        Some(b"read")
+    } else {
+        None
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rtcl_mod_call(op: i32) -> i32 {
+    let argc = unsafe { rtcl_arg_count() };
+    if argc < 0 || argc > 16 {
+        out_text("stdlib: bad argument count");
+        return 1;
+    }
+    let Some(name) = direct_op_name(op as u32) else {
+        out_text("stdlib: unknown operation");
+        return 1;
+    };
+    let mut input = [0u8; IN_CAP];
+    let mut pos = 0usize;
+    if !direct_put_record(&mut input, &mut pos, (argc + 1) as u32) {
+        out_text("stdlib: input overflow");
+        return 1;
+    }
+    if !direct_put_record(&mut input, &mut pos, name.len() as u32) {
+        out_text("stdlib: input overflow");
+        return 1;
+    }
+    if pos + name.len() > input.len() {
+        out_text("stdlib: input overflow");
+        return 1;
+    }
+    input[pos..pos + name.len()].copy_from_slice(name);
+    pos += name.len();
+    for i in 0..argc {
+        if !direct_put_guest_arg(&mut input, &mut pos, i) {
+            out_text("stdlib: input overflow");
+            return 1;
+        }
+    }
+    rtcl_mod_exec(input.as_ptr(), pos as u32);
+    let res = unsafe { core::slice::from_raw_parts(RES_BUF.as_ptr(), RES_LEN as usize) };
+    let mut r = Reader::new(res);
+    let Some(tag) = r.u32() else {
+        out_text("stdlib: malformed result");
+        return 1;
+    };
+    let Some(count) = r.u32() else {
+        out_text("stdlib: malformed result");
+        return 1;
+    };
+    if tag == 0 {
+        for i in 0..count {
+            if i > 0 {
+                out_text("\n");
+            }
+            let Some(rec) = r.record() else {
+                out_text("stdlib: truncated result");
+                return 1;
+            };
+            out_bytes(rec);
+        }
+        0
+    } else {
+        let Some(_code) = r.record() else {
+            out_text("stdlib: module error");
+            return 1;
+        };
+        let Some(msg) = r.record() else {
+            out_text("stdlib: module error");
+            return 1;
+        };
+        out_bytes(msg);
+        1
+    }
+}

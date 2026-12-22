@@ -1289,3 +1289,35 @@ fn test_collect_follows_handles_inside_reachable_refs() {
     assert_eq!(interp.eval("collect").unwrap().as_int(), Some(2));
     assert_eq!(interp.eval("info references").unwrap().as_str(), "");
 }
+
+#[test]
+fn assemble_rejects_word_substitutions_and_keeps_backslash_literals() {
+    let mut interp = Interp::new();
+    assert_eq!(
+        interp
+            .eval(r#"::tcl::unsupported::assemble {p\x75sh hello\ world}"#)
+            .unwrap()
+            .as_str(),
+        "hello world"
+    );
+    for script in [
+        r#"::tcl::unsupported::assemble {push $x}"#,
+        r#"::tcl::unsupported::assemble {[x]}"#,
+        r#"::tcl::unsupported::assemble {{*}$y}"#,
+        r#"::tcl::unsupported::assemble {jump $lbl}"#,
+    ] {
+        let err = interp.eval(script).expect_err("substitution must be rejected");
+        assert!(
+            err.message_text().contains("assembly code may not contain substitutions"),
+            "unexpected error: {}",
+            err.message_text()
+        );
+    }
+    assert_eq!(
+        interp
+            .eval(r#"::tcl::unsupported::assemble {push a; push b; swap; pop}"#)
+            .unwrap()
+            .as_str(),
+        "b"
+    );
+}

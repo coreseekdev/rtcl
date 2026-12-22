@@ -2353,6 +2353,7 @@ const ENS_FAMILY_TABLE: ([(&str, &str); 16], usize) = {
         }
         if bar < end && n < out.len() {
             // SAFETY: 表数据是 UTF-8 内嵌文本，且两侧切点都在 ASCII 分隔符上。
+            // 此节在 const 求值中，slice Index/安全 from_utf8 尚非 const-stable。
             out[n] = (
                 unsafe {
                     core::str::from_utf8_unchecked(core::slice::from_raw_parts(

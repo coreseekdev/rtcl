@@ -85,29 +85,56 @@ async function instantiateWasi({ jitEnabled }) {
 
     const enc = new TextEncoder();
     const dec = new TextDecoder();
-    function evalTcl(script) {
+    function initHandle() {
+        const h = ex.rtcl_init(abi);
+        if (h === 0) throw new Error("rtcl_init failed");
+        return h;
+    }
+    function evalHandle(h, script) {
         const data = enc.encode(script);
         const ptr = ex.rtcl_alloc(data.length);
         new Uint8Array(ex.memory.buffer, ptr, data.length).set(data);
-        const status = ex.rtcl_eval(handle, ptr, data.length);
+        const status = ex.rtcl_eval(h, ptr, data.length);
         ex.rtcl_free(ptr, data.length);
         if (status === 0) {
-            const n = ex.rtcl_result_len(handle);
+            const n = ex.rtcl_result_len(h);
             const out = ex.rtcl_alloc(Math.max(n, 1));
-            const copied = ex.rtcl_result_copy(handle, out, n);
+            const copied = ex.rtcl_result_copy(h, out, n);
             const s = dec.decode(new Uint8Array(ex.memory.buffer, out, copied));
             ex.rtcl_free(out, Math.max(n, 1));
             return s;
         }
-        const n = ex.rtcl_error_len(handle);
+        const n = ex.rtcl_error_len(h);
         const out = ex.rtcl_alloc(Math.max(n, 1));
-        const copied = ex.rtcl_error_copy(handle, out, n);
+        const copied = ex.rtcl_error_copy(h, out, n);
         const err = dec.decode(new Uint8Array(ex.memory.buffer, out, copied));
         ex.rtcl_free(out, Math.max(n, 1));
         throw new Error(`Tcl error (${status}): ${err}`);
     }
+    function evalTcl(script) {
+        return evalHandle(handle, script);
+    }
+    function statsHandle(h) {
+        const n = ex.rtcl_resource_stats_len(h);
+        const out = ex.rtcl_alloc(Math.max(n, 1));
+        const copied = ex.rtcl_resource_stats_copy(h, out, n);
+        const s = dec.decode(new Uint8Array(ex.memory.buffer, out, copied));
+        ex.rtcl_free(out, Math.max(n, 1));
+        return JSON.parse(s);
+    }
 
-    return { evalTcl, jitHost, exports: ex };
+    return {
+        evalTcl,
+        evalHandle,
+        initHandle,
+        statsHandle,
+        destroyHandle: (h) => ex.rtcl_destroy(h),
+        setStepBudget: (h, n) => ex.rtcl_set_step_budget(h, n),
+        setRecursionLimit: (h, n) => ex.rtcl_set_recursion_limit(h, n),
+        handleCount: () => ex.rtcl_handle_count(),
+        jitHost,
+        exports: ex,
+    };
 }
 
 async function main() {
@@ -258,6 +285,51 @@ async function main() {
             `(${speedup.toFixed(2)}x)`,
     );
     ok(msWasm < msInterp, `direct-table Wasm-in-Wasm beats interpreter (${speedup.toFixed(2)}x)`);
+
+    // 5. Multi-handle lifecycle, isolation, destroy and resource stats.
+    const h2 = jit.initHandle();
+    const h3 = jit.initHandle();
+    ok(h2 !== 0 && h3 !== 0 && h2 !== h3, `WASI multi-handle allocation (h2=${h2}, h3=${h3})`);
+    assertEq(jit.evalHandle(h2, "set only2 a; set only2"), "a", "WASI h2 own state");
+    assertEq(
+        jit.evalHandle(h3, "expr {[info exists only2] ? 1 : 0}"),
+        "0",
+        "WASI h3 isolated from h2 state",
+    );
+    assertEq(jit.setStepBudget(h2, 50), 1, "WASI h2 set_step_budget ok");
+    let budgetErr = "";
+    try {
+        jit.evalHandle(h2, "while {1} {}");
+    } catch (e) {
+        budgetErr = String(e && e.message || e);
+    }
+    ok(/step budget exceeded/.test(budgetErr), "WASI h2 step budget trips", budgetErr);
+    assertEq(
+        jit.evalHandle(h3, "set s 0; for {set i 1} {$i <= 10} {incr i} {incr s $i}; set s"),
+        "55",
+        "WASI h3 remains unbounded after h2 budget trip",
+    );
+    const h2Stats = jit.statsHandle(h2);
+    assertEq(h2Stats.step_budget, 50, "WASI resource stats step_budget");
+    ok(h2Stats.steps_used >= 50, `WASI resource stats steps_used=${h2Stats.steps_used}`);
+    ok(Array.isArray(h2Stats.issues), "WASI resource stats issues array");
+    assertEq(jit.setRecursionLimit(h2, 25), 1, "WASI h2 set_recursion_limit ok");
+    assertEq(jit.statsHandle(h2).recursion_limit, 25, "WASI resource stats recursion_limit");
+    const beforeDestroy = jit.handleCount();
+    assertEq(jit.destroyHandle(h2), 1, "WASI destroy h2 first time");
+    assertEq(jit.destroyHandle(h2), 0, "WASI destroy h2 second time returns 0");
+    assertEq(jit.handleCount(), beforeDestroy - 1, "WASI handle_count drops after destroy");
+    let destroyedStatus = 0;
+    {
+        const data = new TextEncoder().encode("expr {1}");
+        const ptr = jit.exports.rtcl_alloc(data.length);
+        new Uint8Array(jit.exports.memory.buffer, ptr, data.length).set(data);
+        destroyedStatus = jit.exports.rtcl_eval(h2, ptr, data.length);
+        jit.exports.rtcl_free(ptr, data.length);
+    }
+    assertEq(destroyedStatus, 2, "WASI destroyed handle eval returns STATUS_INVALID");
+    assertEq(jit.evalHandle(h3, "expr {1 + 1}"), "2", "WASI h3 alive after h2 destroy");
+    assertEq(jit.destroyHandle(h3), 1, "WASI destroy h3");
 
     console.log("[WASI RtclJitHost stats]", jit.jitHost.stats);
     jit.jitHost.detach();

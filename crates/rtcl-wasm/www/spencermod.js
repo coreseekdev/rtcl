@@ -221,17 +221,76 @@ proc ::regsub {args} {
 export async function setupSpencerMod(handle, opts = {}) {
   let sp;
   const wasmUrl = 'spencermod.wasm' + (PKG_V ? '?v=' + PKG_V : '');
+  const raw = opts.rawExports || null;
+  const directReady =
+    raw &&
+    raw.__indirect_function_table instanceof WebAssembly.Table &&
+    typeof raw.rtcl_dynmod_slot_index === 'function' &&
+    typeof raw.rtcl_dynmod_arg_count === 'function' &&
+    typeof raw.rtcl_dynmod_arg_len === 'function' &&
+    typeof raw.rtcl_dynmod_arg_byte === 'function' &&
+    typeof raw.rtcl_dynmod_out_byte === 'function' &&
+    typeof raw.rtcl_dynmod_out_i32 === 'function';
+  const imports = directReady
+    ? {
+        rtcl: {
+          rtcl_arg_count: raw.rtcl_dynmod_arg_count,
+          rtcl_arg_len: raw.rtcl_dynmod_arg_len,
+          rtcl_arg_byte: raw.rtcl_dynmod_arg_byte,
+          rtcl_out_byte: raw.rtcl_dynmod_out_byte,
+          rtcl_out_i32: raw.rtcl_dynmod_out_i32,
+        },
+      }
+    : {};
   try {
     if (opts.wasmBytes) {
       // node 测试链：wasm 字节直接注入（node fetch 不支持相对/文件 URL）。
-      sp = (await WebAssembly.instantiate(opts.wasmBytes)).instance.exports;
+      sp = (await WebAssembly.instantiate(opts.wasmBytes, imports)).instance.exports;
     } else {
-      const res = await WebAssembly.instantiateStreaming(fetch(wasmUrl));
+      const res = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports);
       sp = res.instance.exports;
     }
   } catch (e) {
     const buf = await (await fetch(wasmUrl)).arrayBuffer();
-    sp = (await WebAssembly.instantiate(buf)).instance.exports;
+    sp = (await WebAssembly.instantiate(buf, imports)).instance.exports;
+  }
+  // Zero-JS direct path: patch guest table slot + register command-table
+  // runtime module; guest `_wasm_dynmod_call` invokes module.rtcl_mod_call
+  // via call_indirect and streams args/result through raw guest exports.
+  if (directReady && typeof sp.rtcl_mod_call === 'function' &&
+      typeof handle.allocWasmSlot === 'function' &&
+      typeof handle.registerWasmModule === 'function') {
+    let slot = null;
+    let orig = null;
+    try {
+      slot = handle.allocWasmSlot();
+      const idx = Number(raw.rtcl_dynmod_slot_index(slot));
+      if (!Number.isInteger(idx) || idx < 0 || idx >= raw.__indirect_function_table.length) {
+        throw new Error(`rtcl_dynmod_slot_index(${slot}) = ${idx}`);
+      }
+      orig = raw.__indirect_function_table.get(idx);
+      raw.__indirect_function_table.set(idx, sp.rtcl_mod_call);
+      handle.registerWasmModule('spencermod', slot, {
+        '::spencermod::exec': 0,
+        '::spencermod::about': 1,
+      });
+      handle.exec('load spencermod');
+      handle.exec(SPENCER_SETUP_TCL);
+      if (handle.exec('namespace which -command ::regexp') &&
+          handle.exec('namespace which -command ::regsub')) {
+        return true;
+      }
+      throw new Error('direct wrapper install did not expose ::regexp/::regsub');
+    } catch (e) {
+      console.warn('[worker] spencermod direct ABI unavailable, falling back:', e && e.message);
+      if (slot !== null) {
+        try {
+          if (orig !== null) raw.__indirect_function_table.set(Number(raw.rtcl_dynmod_slot_index(slot)), orig);
+          if (typeof handle.freeWasmSlot === 'function') handle.freeWasmSlot(slot);
+          if (typeof handle.unregisterRuntimeModule === 'function') handle.unregisterRuntimeModule('spencermod');
+        } catch { /* best effort rollback */ }
+      }
+    }
   }
   const enc = new TextEncoder();
   const dec = new TextDecoder();

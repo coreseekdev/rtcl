@@ -1718,6 +1718,21 @@ impl Interp {
                     .map_err(|e| format!("embedded stdlib script failed to load: {e}"))?;
             }
         }
+        // ②a core-in 脚本面（lambda/curry/function）——D6 裁定恒在，
+        //     与 std-only 的 rtcl_ext.tcl（ext_rtcl 门）分离。
+        {
+            if let Some(code) = crate::interp::stdlib_aot::lookup_boot_named("rtcl_core.tcl", self) {
+                if let Err(e) = self.eval_precompiled_unit(&code) {
+                    return Err(format!("rtcl_core.tcl failed to load: {e}"));
+                }
+            } else {
+                const RTCL_CORE_TCL: &str =
+                    include_str!(concat!(env!("OUT_DIR"), "/rtcl_core.tcl"));
+                if let Err(e) = self.eval(RTCL_CORE_TCL) {
+                    return Err(format!("rtcl_core.tcl failed to load: {e}"));
+                }
+            }
+        }
         // ② rtcl 专属扩展层（throw/lambda/curry/function/ensemble/
         //    popen/{file copy}/{file delete force}/stackdump/errorInfo
         //    ——36 项裁定保留面中的脚本部分，见 rtcl_ext.tcl 头注）：
@@ -2569,15 +2584,11 @@ impl Interp {
                 crate::interp::commands::interp_cmd::run_limit_handlers(self, 1);
                 // The callback can re-enter this interpreter through its
                 // parent path, so reload post-callback state explicitly.
-                let fixed = unsafe {
-                    std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.cmd_value))
-                }
-                .is_some_and(|v| {
-                    v >= unsafe { std::ptr::read_volatile(std::ptr::addr_of!(self.cmd_count)) }
-                });
-                let exceeded = unsafe {
-                    std::ptr::read_volatile(std::ptr::addr_of!(self.resource_limits.exceeded))
-                };
+                let fixed = self
+                    .resource_limits
+                    .cmd_value
+                    .is_some_and(|v| v >= self.cmd_count);
+                let exceeded = self.resource_limits.exceeded;
                 if fixed {
                     self.resource_limits.exceeded &= !1;
                 } else if exceeded & 1 != 0 {

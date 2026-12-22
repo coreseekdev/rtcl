@@ -78,6 +78,16 @@ rm -rf pkg
 wasm-bindgen --target web --keep-lld-exports \
     --out-dir pkg --out-name rtcl_wasm \
     "../../target/wasm32-unknown-unknown/${PROFILE}/rtcl_wasm.wasm"
+# 零 JS 动态模块宿主接线：暴露 wasm-bindgen 内部的 raw wasm exports（table /
+# 原生 ABI 导出），供 JS 将模块导入直接绑到 guest wasm 函数/表槽。
+cat >> pkg/rtcl_wasm.js <<'RAW_EXPORTS'
+
+export function __rtclRawExports() { return wasm; }
+RAW_EXPORTS
+cat >> pkg/rtcl_wasm.d.ts <<'RAW_EXPORTS_DTS'
+
+export function __rtclRawExports(): WebAssembly.Exports;
+RAW_EXPORTS_DTS
 
 # Binaryen -Oz：LLVM 之后的第二轮尺寸优化（-8.5% raw；函数体内存访问
 # 模式/不可达分支清理）。--all-features 因 trunc_sat/simd 等 MVP 后指
@@ -126,7 +136,7 @@ fi
 # features core = std,io,dynmod（no file/json/ext + 无 ui/http/log/rules
 # 词表层，OO 不在核心 wasm，由独立运行时模块按需装载）：网页应用最小化
 # command script 核心——核心语言 + expr + list/dict/string + channel 内存面。
-# 体积红线：opt ≤1.5MB。
+# 体积红线：opt ≤3MB（2026-12-22 用户裁定重锚；build.sh 内硬门禁）。
 # profile 默认 wasm-size（opt-s，MODULARIZATION §5 同款口径：尺寸敏感
 # 的嵌入分发承担 −40-50% 运行时代价）；CORE_PROFILE=release 可回 perf 档。
 # 产物 pkg/rtcl_wasm_bg_core.wasm；JS 胶水两轨同面（同 exports/
@@ -147,10 +157,16 @@ if [[ $CORE_TRACK == 1 ]]; then
             -o pkg/rtcl_wasm_bg_core.wasm.tmp \
             && mv pkg/rtcl_wasm_bg_core.wasm.tmp pkg/rtcl_wasm_bg_core.wasm
     fi
-    echo "── core 轨数字链（pkg/rtcl_wasm_bg_core.wasm；红线 opt ≤1.5MB）──"
+    CORE_OPT_BYTES="$(stat -c%s pkg/rtcl_wasm_bg_core.wasm)"
+    CORE_MAX_BYTES="${CORE_MAX_BYTES:-$((3 * 1024 * 1024))}"
+    echo "── core 轨数字链（pkg/rtcl_wasm_bg_core.wasm；红线 opt ≤3MB）──"
     echo "raw: $(stat -c%s "../../target/wasm32-unknown-unknown/${CORE_PROFILE}/rtcl_wasm.wasm") bytes"
-    echo "opt: $(stat -c%s pkg/rtcl_wasm_bg_core.wasm) bytes"
+    echo "opt: ${CORE_OPT_BYTES} bytes"
     echo "gzip: $(gzip -c9 pkg/rtcl_wasm_bg_core.wasm | wc -c) bytes"
+    if [ "$CORE_OPT_BYTES" -gt "$CORE_MAX_BYTES" ]; then
+        echo "core 轨体积门禁失败：opt=${CORE_OPT_BYTES} B > 红线 ${CORE_MAX_BYTES} B" >&2
+        exit 1
+    fi
 fi
 
 # ── world 轨（specs/WASM-WORLD-2026-12.md）────────────────────────────

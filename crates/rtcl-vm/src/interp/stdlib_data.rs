@@ -124,7 +124,7 @@ plain_fns! {
     #[cfg(feature = "embed-stdlib")]
     pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] {
         macro_rules! scripts { ($($name:literal => $file:literal),* $(,)?) => { &[$(($name, include_str!(concat!(env!("OUT_DIR"), "/", $file)))),*] }; }
-        scripts!("rtcl_ext.tcl" => "rtcl_ext.tcl", "ui.tcl" => "ui.tcl", "http.tcl" => "http.tcl", "log.tcl" => "log.tcl", "rules.tcl" => "rules.tcl")
+        scripts!("rtcl_core.tcl" => "rtcl_core.tcl", "rtcl_ext.tcl" => "rtcl_ext.tcl", "ui.tcl" => "ui.tcl", "http.tcl" => "http.tcl", "log.tcl" => "log.tcl", "rules.tcl" => "rules.tcl")
     }
     #[cfg(not(feature = "embed-stdlib"))]
     pub fn embedded_tcl_tree() -> &'static [(&'static str, &'static str)] { &[] }

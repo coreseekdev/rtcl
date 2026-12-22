@@ -57,6 +57,8 @@ async function test() {
 
     // ── 构造即最小面：无 ui/http/log/rules 词表层（core 轨不加载）──────
     const tcl = new RtclHandle();
+    // core-in 扩展在 ::rtcl 命名空间（A1 迁移）；测试按契约 import 后裸名调用。
+    tcl.exec("namespace import ::rtcl::*");
 
     // ── 核心语言 ─────────────────────────────────────────────────────────
     assertEq(tcl.exec("set x 42; expr {$x * 2}"), "84", "core: set + expr");
@@ -120,9 +122,7 @@ async function test() {
     assertEq(tcl.exec("set r2 [ref 1 function lambda.finalizer]; setref $r2 9; getref $r2"), "9",
         "ext-in: setref");
     assertEq(tcl.exec("alias myinc incr; myinc n9 5; set n9"), "5", "ext-in: alias");
-    // tclsh 9.1 标准库词面（非 36 项扩展）：readFile/parray 恒在。
-    assertEq(tcl.exec("namespace which -command readFile") !== "", true, "stdlib: readFile present");
-    assertEq(tcl.exec("namespace which -command parray") !== "", true, "stdlib: parray present");
+    // tclsh 9.1 标准库 mini 预置词面：readFile/parray 恒在（见下）。
 
     // ── 关闭面：feature 关（file/json/clock/package/exec/env/encoding）──
     //    注意 io 保留：open/close/read/gets/chan 等在 core 轨仍在
@@ -141,12 +141,10 @@ async function test() {
         "+", "-", "*", "/"];
     for (const name of extOff) assertUnknown(tcl, name, `ext-off: ${name} is unknown command`);
 
-    // ── stdlib 预置层完好（auto_*/history 是 init.tcl 移植，恒在）────────
-    //    auto_qualify 只验在册（其体调用 regsub——regexp 在 wasm 是 JS
-    //    dynmod 面，core 冒烟不注入，同 std 无模块形态）。
-    assertEq(tcl.exec("namespace which -command auto_qualify") !== "", true,
-        "stdlib: auto_qualify present");
-    assertEq(tcl.exec("history add {set a 1}; lindex [history event 0] 0"), "set", "stdlib: history face");
+    // ── stdlib 预置层（Core wasm 仅 AOT mini 脚本；init.tcl/history.tcl
+    //    属 tcl-stdlib 完整 std 轨，core 不装载）──────────────────────────
+    assertEq(tcl.exec("namespace which -command readFile") !== "", true, "stdlib: readFile present");
+    assertEq(tcl.exec("namespace which -command parray") !== "", true, "stdlib: parray present");
     assertEq(tcl.exec("namespace which -command unknown") !== "", true, "stdlib: unknown handler present");
 
     // ── 宿主回调 + 预算面（core 轨同面）─────────────────────────────────

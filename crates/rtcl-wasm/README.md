@@ -16,11 +16,15 @@ node test.js          # run node test suite against pkg/
 `--fast` is for local edit/build cycles only; runtime and release artifacts use
 the default `wasm-perf` profile (release-derived, see `specs/WASM-PERF-2026-12.md`).
 
-Requires: `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`
-matching the `wasm-bindgen` version in `Cargo.lock` (schema versions must
-match exactly; currently 0.2.130). `build.sh` passes `--keep-lld-exports` so
-the LLD-synthesized `__indirect_function_table` export stays available for
-the zero-JS table-slot JIT path.
+Requires: `rustup target add wasm32-unknown-unknown wasm32-wasip1`, and
+`wasm-bindgen-cli` matching the `wasm-bindgen` version in `Cargo.lock`
+(schema versions must match exactly; currently 0.2.130). `build.sh` passes
+`--keep-lld-exports` so the LLD-synthesized `__indirect_function_table`
+export stays available for the zero-JS table-slot JIT/dynamic-module paths.
+
+Full local/CI gate: `bash tools/wasm-gate.sh` (native lib tests + default/core/
+world + JIT + WASI tracks + all Node suites). GitHub Actions workflow:
+`.github/workflows/wasm-ci.yml`.
 
 ## Try it in a browser
 
@@ -98,6 +102,59 @@ Notes:
   above. `judge/crash-wasm.mjs` pins the defects of this kind that were
   found in the 2026-11-23 audit.
 
+## Safe Worker client (JS/TS)
+
+Use `www/rtcl-client.js` (types in `www/rtcl-client.d.ts`) instead of calling
+`RtclHandle` directly from application code. The VM lives in
+`www/rtcl-worker.js`; `RtclWorkerClient` keeps it unreachable, serialises calls
+over postMessage, enforces a default per-call timeout (30s; `timeoutMs: 0`
+disables), rejects a poisoned call on wasm trap/worker loss, and respawns a
+fresh worker for the next call (`autoRespawn: true` default).
+
+```js
+import { RtclWorkerClient } from './www/rtcl-client.js';
+const rtcl = await RtclWorkerClient.create({ stepBudget: 5_000_000 });
+const out = await rtcl.exec('expr {6 * 7}'); // "42"
+rtcl.onOutput((s) => console.log(s));
+console.log(await rtcl.resourceStats());
+await rtcl.terminate();
+```
+
+In Node pass `workerFactory: (url, opts) => new Worker(url, opts)` from
+`node:worker_threads`. Browser CSP must allow the worker script and wasm
+compilation (`script-src 'wasm-unsafe-eval'` where required).
+
+## Resource debug interface
+
+`RtclHandle.resourceStats()` (and the worker client's `resourceStats()`) is a
+read-only JS object describing resource state: `cmdCount`, `stepBudget` /
+`stepsUsed` / `stepBudgetRemaining`, `recursionLimit` / `callDepth` /
+`nestDepth`, `stackBudgetBytes` / `stackUsedBytes`, Tcl `interp limit`
+registers, `memoryPages` / `memoryBytes` (linear memory), `jitCallInFlight`,
+`jitStats` (when built with `--jit`), and an `issues` array such as
+`step_budget_unlimited`, `stack_budget_exceeded`, `recursion_near_limit`,
+`tcl_limit_exceeded`, `memory_high`. The same registers are available on the
+Rust side via `Interp::debug_snapshot().resources` (`ResourceRegisters`).
+Raw exports `rtclMemoryPages()` / `rtclMemoryBytes()` are also exported by
+the JS wasm package.
+
+## Zero-JS dynamic modules (direct table ABI)
+
+`RtclHandle.registerWasmModule(name, slot, { '::cmd': opId })` instantiates
+Tcl command wrappers that call `_wasm_dynmod_call slot op {*}$args`. The guest
+invokes the module's `rtcl_mod_call(op: i32) -> i32` through a reserved
+`__indirect_function_table` stub slot (same direct-table mechanism as JIT);
+arguments/result stream through raw guest exports wired as module imports
+(`rtcl`: `rtcl_arg_count`, `rtcl_arg_len`, `rtcl_arg_byte`, `rtcl_out_byte`,
+`rtcl_out_i32`), so after loading there is no JS callback/string/byte-array
+roundtrip. Host wiring: `allocWasmSlot()` -> `raw.rtcl_dynmod_slot_index(slot)`
+-> `raw.__indirect_function_table.set(index, module.rtcl_mod_call)` ->
+`registerWasmModule`; `pkg` glue exposes `__rtclRawExports()` for this.
+`www/spencermod.wasm` (`rtcl-regexp-spencer-side`) and the world stdlib/probe
+modules implement this ABI and are loaded through the direct path when
+`rawExports` is supplied to `RtclWorld.create`; legacy envelope modules can
+migrate incrementally. Guest-side ABI source: `src/dynmod_abi.rs`.
+
 ## Wasm world runtime (`--world`)
 
 `./build.sh --world` additionally builds the separately compiled stdlib wasm
@@ -112,12 +169,14 @@ portable Tcl state `snapshot`/`fromSnapshot`/`fork`, and debug-symbol lookup
 `specs/WASM-WORLD-2026-12.md`.
 
 ```js
-import init, { rtcl_new_handle_bare } from "./pkg/rtcl_wasm.js";
+import init, { rtcl_new_handle_bare, __rtclRawExports } from "./pkg/rtcl_wasm.js";
 import { RtclWorld } from "./www/world.js";
+await init();
 const pkg = await (await fetch("./pkg/rtcl_stdlib.zip")).arrayBuffer();
 const world = await RtclWorld.create({
   newHandle: rtcl_new_handle_bare,
   packageBytes: new Uint8Array(pkg),
+  rawExports: __rtclRawExports(), // enables zero-JS direct module commands
 });
 world.eval("expr {6 * 7}"); // "42"
 ```

@@ -73,11 +73,11 @@ impl SlotKey {}
 #[inline(always)]
 pub fn key_bytes(k: &SlotKey) -> &str {
     match k {
-        // SAFETY: `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节
-        // 复制而来，始终是合法 UTF-8。
-        SlotKey::Small { len, buf } => unsafe {
-            core::str::from_utf8_unchecked(&buf[..*len as usize])
-        },
+        // `Small` 只在 `key_from*` 里由 `&str`/`String` 的字节复制而来，
+        // 始终是合法 UTF-8；安全校验替代 unchecked。
+        SlotKey::Small { len, buf } => {
+            core::str::from_utf8(&buf[..*len as usize]).unwrap_or("")
+        }
         SlotKey::Boxed(v) => v.as_materialized_str(),
     }
 }

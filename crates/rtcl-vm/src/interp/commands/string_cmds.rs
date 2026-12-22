@@ -1427,8 +1427,10 @@ pub(crate) fn title_string(s: &str) -> Value {
             first.make_ascii_uppercase();
             rest.make_ascii_lowercase();
         }
-        // SAFETY: ASCII in, ASCII out.
-        return Value::from_string_fresh(unsafe { String::from_utf8_unchecked(out) });
+        // ASCII in, ASCII out — safe conversion keeps the invariant without unsafe.
+        return Value::from_string_fresh(
+            String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+        );
     }
     let mut out = String::with_capacity(s.len());
     match s.chars().next() {

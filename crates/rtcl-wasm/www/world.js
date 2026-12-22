@@ -70,6 +70,17 @@ class Fnv64 {
     }
 }
 
+/** 32-bit FNV-1a hash (matches Rust `fnv1a32` used for direct-module op ids). */
+export function fnv1a32(str) {
+    let h = 0x811c9dc5;
+    const bytes = typeof str === "string" ? new TextEncoder().encode(str) : str;
+    for (let i = 0; i < bytes.length; i++) {
+        h ^= bytes[i];
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+}
+
 export function fnv1a64Hex(bytes) {
     return new Fnv64().update(toU8(bytes)).hex();
 }
@@ -761,6 +772,7 @@ export class RtclWorld {
         this._newHandle = opts.newHandle;
         this._packageBytes = opts.packageBytes;
         this._package = opts.package;
+        this._rawExports = opts.rawExports || null;
         this._slots = new Map();
         this._output = "";
         this._listeners = [];
@@ -837,6 +849,7 @@ export class RtclWorld {
             newHandle: opts.newHandle,
             packageBytes,
             package: pkg,
+            rawExports: opts.rawExports,
         });
         await world._installInitial(pkg, !!opts.debug, opts.autoLoad !== false);
         return world;
@@ -862,12 +875,45 @@ export class RtclWorld {
         return world;
     }
 
+    _directImports() {
+        const raw = this._rawExports;
+        if (!raw || !(raw.__indirect_function_table instanceof WebAssembly.Table)) return null;
+        const need = [
+            "rtcl_dynmod_arg_count",
+            "rtcl_dynmod_arg_len",
+            "rtcl_dynmod_arg_byte",
+            "rtcl_dynmod_out_byte",
+            "rtcl_dynmod_slot_index",
+        ];
+        if (!need.every((n) => typeof raw[n] === "function")) return null;
+        return {
+            rtcl: {
+                rtcl_arg_count: raw.rtcl_dynmod_arg_count,
+                rtcl_arg_len: raw.rtcl_dynmod_arg_len,
+                rtcl_arg_byte: raw.rtcl_dynmod_arg_byte,
+                rtcl_out_byte: raw.rtcl_dynmod_out_byte,
+            },
+        };
+    }
+
     async _instantiatePackage(pkg, debug) {
         const wasmBytes = pkg.wasmBytes(debug);
         let instance;
         try {
             const compiled = await compilePackageModule(pkg, !!debug);
-            instance = new WebAssembly.Instance(compiled, {});
+            const directImports = this._directImports();
+            // Direct-ABI modules import `rtcl` guest stream functions. When
+            // raw exports are unavailable, instantiate with inert imports so
+            // legacy envelope exports still work.
+            const imports = directImports || {
+                rtcl: {
+                    rtcl_arg_count: () => 0,
+                    rtcl_arg_len: () => 0,
+                    rtcl_arg_byte: () => -1,
+                    rtcl_out_byte: () => {},
+                },
+            };
+            instance = new WebAssembly.Instance(compiled, imports);
         } catch (e) {
             throw new Error(
                 `module '${pkg.manifest.module_id}': instantiate failed (zero-import wasm required): ${e && e.message || e}`,
@@ -900,6 +946,7 @@ export class RtclWorld {
             retired: false,
             epoch: 0,
             generation: 0,
+            direct: !!this._directImports() && typeof ex.rtcl_mod_call === "function",
         };
     }
 
@@ -926,6 +973,10 @@ export class RtclWorld {
             epoch: 0,
             commands: new Map(),
             commandsLoaded: false,
+            commandsDirect: false,
+            wasmSlot: null,
+            wasmTableIndex: -1,
+            wasmTableOrig: null,
             initLoaded: !!autoLoad,
         };
         this._slots.set(slot.id, slot);
@@ -981,17 +1032,62 @@ export class RtclWorld {
         }
     }
 
+    _bindDirectSlot(slot) {
+        const binding = slot.active;
+        const raw = this._rawExports;
+        const canDirect =
+            !!binding &&
+            binding.direct &&
+            !!this._directImports() &&
+            typeof this.handle.allocWasmSlot === "function" &&
+            typeof this.handle.registerWasmModule === "function";
+        if (!canDirect) {
+            if (slot.wasmSlot !== null && raw && raw.__indirect_function_table instanceof WebAssembly.Table) {
+                try {
+                    raw.__indirect_function_table.set(
+                        slot.wasmTableIndex,
+                        slot.wasmTableOrig ?? raw.__indirect_function_table.get(slot.wasmTableIndex),
+                    );
+                } catch {
+                    /* best effort */
+                }
+                if (typeof this.handle.freeWasmSlot === "function") {
+                    try { this.handle.freeWasmSlot(slot.wasmSlot); } catch { /* ignore */ }
+                }
+                slot.wasmSlot = null;
+                slot.wasmTableIndex = -1;
+                slot.wasmTableOrig = null;
+            }
+            return false;
+        }
+        if (slot.wasmSlot === null) {
+            const n = Number(this.handle.allocWasmSlot());
+            const idx = Number(raw.rtcl_dynmod_slot_index(n));
+            if (!Number.isInteger(idx) || idx < 0 || idx >= raw.__indirect_function_table.length) {
+                try { this.handle.freeWasmSlot(n); } catch { /* ignore */ }
+                return false;
+            }
+            slot.wasmSlot = n;
+            slot.wasmTableIndex = idx;
+            slot.wasmTableOrig = raw.__indirect_function_table.get(idx);
+        }
+        raw.__indirect_function_table.set(slot.wasmTableIndex, binding.exports.rtcl_mod_call);
+        return true;
+    }
+
     _syncCommands(slot, manifest) {
+        const direct = this._bindDirectSlot(slot);
         const wanted = new Map();
         for (const c of manifest.commands || []) wanted.set(c.name, c.op);
         const same =
             slot.commands.size === wanted.size &&
-            [...wanted].every(([name, op]) => slot.commands.get(name)?.op === op);
-        if (same && slot.commandsLoaded) return;
+            [...wanted].every(([name, op]) => slot.commands.get(name)?.op === op) &&
+            slot.commandsLoaded &&
+            slot.commandsDirect === direct;
+        if (same) return;
 
         // Unified extension mechanism: world modules register as host
-        // runtime modules in the engine (same registry as Tcl-side modules);
-        // unregister tears down the loaded wrappers and JS callbacks.
+        // runtime modules in the engine (same registry as Tcl-side modules).
         if (slot.commandsLoaded || slot.commands.size > 0) {
             try {
                 this.handle.unregisterRuntimeModule(slot.id);
@@ -1002,17 +1098,23 @@ export class RtclWorld {
             slot.commandsLoaded = false;
         }
 
-        const exports = {};
-        for (const [name, op] of wanted) {
-            // Stable proxy: captures only (moduleId, op) and resolves
-            // slot.active at call time, so hot replacement never renames
-            // the Tcl command for unchanged manifest entries.
-            exports[name] = (...args) => {
-                const fields = this._invokeRecords(slot.id, op, args.map((a) => String(a)));
-                return recordsToTcl(fields);
-            };
+        if (direct && slot.wasmSlot !== null) {
+            const ops = {};
+            for (const [name, op] of wanted) ops[name] = fnv1a32(op);
+            this.handle.registerWasmModule(slot.id, slot.wasmSlot, ops);
+        } else {
+            const exports = {};
+            for (const [name, op] of wanted) {
+                // Stable proxy: captures only (moduleId, op) and resolves
+                // slot.active at call time, so hot replacement never renames
+                // the Tcl command for unchanged manifest entries.
+                exports[name] = (...args) => {
+                    const fields = this._invokeRecords(slot.id, op, args.map((a) => String(a)));
+                    return recordsToTcl(fields);
+                };
+            }
+            this.handle.registerRuntimeModule(slot.id, exports);
         }
-        this.handle.registerRuntimeModule(slot.id, exports);
         try {
             this.handle.loadRuntimeModule(slot.id);
         } catch (e) {
@@ -1025,6 +1127,7 @@ export class RtclWorld {
         }
         for (const [name, op] of wanted) slot.commands.set(name, { op });
         slot.commandsLoaded = true;
+        slot.commandsDirect = direct;
     }
 
     _invokeRecords(moduleId, op, args) {
@@ -1273,6 +1376,10 @@ export class RtclWorld {
             epoch: 0,
             commands: new Map(),
             commandsLoaded: false,
+            commandsDirect: false,
+            wasmSlot: null,
+            wasmTableIndex: -1,
+            wasmTableOrig: null,
             initLoaded: opts.autoLoad !== false,
         };
         this._slots.set(id, slot);
@@ -1329,6 +1436,7 @@ export class RtclWorld {
             engineAbi: this.engineAbi,
             id: overrides.id || `${this.id}#fork${++forkCounter}`,
             autoLoad: true,
+            rawExports: this._rawExports,
         });
         child.restoreState(snap.state);
         return child;

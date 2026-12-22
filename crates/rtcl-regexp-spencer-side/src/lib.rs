@@ -773,3 +773,170 @@ fn pattern_has_upbotch(pat: &str, start: usize, ere: bool) -> bool {
         }
     })
 }
+
+// ── Zero-JS direct ABI v2 (guest table-slot call + direct guest imports) ────
+// 模块导出 rtcl_mod_call(op) -> i32；guest 经 __indirect_function_table 槽
+// 直调。参数/结果不经过 JS 堆：模块从 guest raw exports（wasm-to-wasm 直连
+// import）按字节拉取实参、写回结果。
+#[link(wasm_import_module = "rtcl")]
+extern "C" {
+    fn rtcl_arg_count() -> i32;
+    fn rtcl_arg_len(i: i32) -> i32;
+    fn rtcl_arg_byte(i: i32, pos: i32) -> i32;
+    fn rtcl_out_byte(b: i32);
+    fn rtcl_out_i32(v: i32);
+}
+
+fn emit_bytes(b: &[u8]) {
+    for &x in b {
+        unsafe { rtcl_out_byte(i32::from(x)) };
+    }
+}
+
+fn emit_text(s: &str) {
+    emit_bytes(s.as_bytes());
+}
+
+fn emit_i32(v: i32) {
+    unsafe { rtcl_out_i32(v) };
+}
+
+fn guest_arg(i: i32) -> Vec<u8> {
+    let n = unsafe { rtcl_arg_len(i) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for p in 0..n {
+        let b = unsafe { rtcl_arg_byte(i, p) };
+        if b < 0 {
+            break;
+        }
+        out.push(b as u8);
+    }
+    out
+}
+
+fn direct_envelope(args: &[Vec<u8>]) -> Vec<u8> {
+    let mut v = Vec::new();
+    put_u32(&mut v, args.len() as u32);
+    for a in args {
+        put_u32(&mut v, a.len() as u32);
+        v.extend_from_slice(a);
+    }
+    v
+}
+
+struct DirectReader<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+impl<'a> DirectReader<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, p: 0 }
+    }
+    fn u32(&mut self) -> Option<u32> {
+        let end = self.p.checked_add(4)?;
+        let s = self.b.get(self.p..end)?;
+        self.p = end;
+        Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
+    fn i32(&mut self) -> Option<i32> {
+        self.u32().map(|v| v as i32)
+    }
+    fn rec(&mut self) -> Option<&'a [u8]> {
+        let n = self.u32()? as usize;
+        let end = self.p.checked_add(n)?;
+        let s = self.b.get(self.p..end)?;
+        self.p = end;
+        Some(s)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rtcl_mod_call(op: i32) -> i32 {
+    let n = unsafe { rtcl_arg_count() };
+    if n < 0 || n > 32 {
+        emit_text("spencermod: bad argument count");
+        return 1;
+    }
+    let mut args = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        args.push(guest_arg(i));
+    }
+    let input = direct_envelope(&args);
+    let res = match op {
+        0 => {
+            if args.len() != 5 {
+                emit_text("spencermod::exec expects 5 arguments");
+                return 1;
+            }
+            run(&input)
+        }
+        1 => {
+            if args.len() != 2 {
+                emit_text("spencermod::about expects 2 arguments");
+                return 1;
+            }
+            about_run(&input)
+        }
+        _ => {
+            emit_text("spencermod: unknown operation");
+            return 1;
+        }
+    };
+    let mut r = DirectReader::new(&res);
+    let Some(tag) = r.u32() else {
+        emit_text("spencermod: malformed result envelope");
+        return 1;
+    };
+    if tag == 1 {
+        let _ = r.u32();
+        let _ = r.rec();
+        let msg = r.rec().unwrap_or(b"regular expression error");
+        emit_text("couldn't compile regular expression pattern: ");
+        emit_bytes(msg);
+        return 1;
+    }
+    if tag != 0 {
+        emit_text("spencermod: unknown result tag");
+        return 1;
+    }
+    if op == 0 {
+        let (Some(ng), Some(nm)) = (r.u32(), r.u32()) else {
+            emit_text("spencermod: truncated exec result");
+            return 1;
+        };
+        emit_i32(nm as i32);
+        emit_text(" ");
+        emit_i32(ng as i32);
+        let pairs = (nm as usize).saturating_mul(ng as usize);
+        for _ in 0..pairs {
+            let (Some(s), Some(e)) = (r.i32(), r.i32()) else {
+                emit_text("spencermod: truncated span table");
+                return 1;
+            };
+            emit_text(" ");
+            emit_i32(s);
+            emit_text(" ");
+            emit_i32(e);
+        }
+        0
+    } else {
+        let (Some(ng), Some(nf)) = (r.u32(), r.u32()) else {
+            emit_text("spencermod: truncated about result");
+            return 1;
+        };
+        emit_i32(ng as i32);
+        for _ in 0..nf {
+            let Some(flag) = r.rec() else {
+                emit_text("spencermod: truncated flag list");
+                return 1;
+            };
+            emit_text(" ");
+            emit_bytes(flag);
+        }
+        0
+    }
+}

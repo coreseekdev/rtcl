@@ -1832,6 +1832,12 @@ fn resolve_info_subcmd(interp: &mut Interp, sub_raw: &str) -> Result<String> {
     if EXACT_KNOWN.contains(&sub_raw) {
         return Ok(sub_raw.to_string());
     }
+    // Canonical info subcommands (e.g. `info default`) must not trigger
+    // InfoSubcommand autoload modules (TclOO) just because they are absent
+    // from the legacy exact list above.
+    if crate::interp::cmd_meta::INFO_CANONICAL.contains(&sub_raw) {
+        return Ok(sub_raw.to_string());
+    }
     crate::interp::extensions::autoload_info_subcommands(interp)?;
     let mut candidates: Vec<String> = crate::interp::cmd_meta::INFO_CANONICAL
         .iter()
@@ -3135,14 +3141,37 @@ enum RawAsmIns {
     Label(String),
 }
 
-fn assemble_operand(interp: &mut Interp, word: &crate::parser::Word) -> Result<String> {
+/// `assemble` 的 word 只接受字面量（含反斜杠转义后的字面量）；
+/// 变量/命令/展开替换按 Tcl 9.1 语义报 TCL ASSEM NOSUBST。
+fn assemble_word_value(word: &crate::parser::Word) -> Option<Value> {
     match word {
-        crate::parser::Word::Literal(s) => Ok(s.clone()),
-        _ => {
-            // Non-literal operands substitute at assemble time.
-            Ok(interp.eval_word(word)?.as_str().to_string())
+        crate::parser::Word::Literal(s) => Some(Value::from_str(s)),
+        crate::parser::Word::ByteLiteral(b) => Some(Value::from_bytes(b.clone())),
+        crate::parser::Word::Concat(parts) => {
+            let mut values = Vec::with_capacity(parts.len());
+            for part in parts {
+                values.push(assemble_word_value(part)?);
+            }
+            Some(Value::concat_values(&values))
         }
+        crate::parser::Word::VarRef(_)
+        | crate::parser::Word::CommandSub(_)
+        | crate::parser::Word::Expand(_) => None,
     }
+}
+
+fn assemble_nosubst(interp: &mut Interp) -> Error {
+    set_error_code(interp, crate::interp::error_code::TCL_ASSEM_NOSUBST);
+    Error::runtime(
+        "assembly code may not contain substitutions".to_string(),
+        crate::error::ErrorCode::Generic,
+    )
+}
+
+fn assemble_operand(interp: &mut Interp, word: &crate::parser::Word) -> Result<String> {
+    assemble_word_value(word)
+        .map(|v| v.as_str().to_string())
+        .ok_or_else(|| assemble_nosubst(interp))
 }
 
 pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
@@ -3160,10 +3189,12 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let mut raw: Vec<RawAsmIns> = Vec::new();
     for cmd in &commands {
         let arity = cmd.words.len();
-        let op = match &cmd.words[0] {
-            crate::parser::Word::Literal(s) => s.clone(),
-            _ => interp.eval_word(&cmd.words[0])?.as_str().to_string(),
-        };
+        for word in &cmd.words {
+            if assemble_word_value(word).is_none() {
+                return Err(assemble_nosubst(interp));
+            }
+        }
+        let op = assemble_operand(interp, &cmd.words[0])?;
         match op.as_str() {
             "push" => {
                 if arity != 2 {
@@ -3171,9 +3202,9 @@ pub fn cmd_assemble(interp: &mut Interp, args: &[Value]) -> Result<Value> {
                         "wrong # args: should be \"push value\"",
                     ));
                 }
-                // push stores the word's VALUE (literal text for literal
-                // words).
-                let v = interp.eval_word(&cmd.words[1])?;
+                // push stores the literal word's VALUE (no substitutions).
+                let v = assemble_word_value(&cmd.words[1])
+                    .ok_or_else(|| assemble_nosubst(interp))?;
                 raw.push(RawAsmIns::Push(v));
             }
             "pop" => raw.push(RawAsmIns::Pop),

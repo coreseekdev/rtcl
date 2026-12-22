@@ -3,7 +3,7 @@
 use super::{Interp, Rc, BYTECODE_CACHE_BYTE_BUDGET, PARSE_CACHE_BYTE_BUDGET};
 use crate::error::{ControlFlow, Error, Result};
 use crate::interp::error_code as ec;
-use crate::parser::{Command, Word};
+use crate::parser::Command;
 use crate::value::Value;
 use core::fmt::Write as _;
 use rtcl_parser::Compiler;
@@ -1684,94 +1684,6 @@ impl Interp {
         }
     }
 
-    fn_block! {
-        /// [`Self::eval_word`] with the unit context: a WHOLE-WORD `[...]`
-        /// compiles inline into the surrounding unit (`SubMark`/`SubEnd`) when
-        /// its script parses, so at word top level the uncached twin keeps the
-        /// proc-unit context — arm the "same unit" request.  A bracket inside a
-        /// Concat part or a `{*}` word compiles through `compile_word` →
-        /// `EvalScript` (a nested unit); those recurse with `same_unit = false`
-        /// and their brackets start fresh, non-lexical units.
-    fn eval_word_ctx(&mut self, word: &Word, same_unit: bool, word_idx: Option<usize>) -> Result<Value> {
-            match word {
-                Word::Literal(s) => Ok(Value::from_str(s)),
-                Word::ByteLiteral(b) => Ok(Value::from_bytes(b.clone())),
-                Word::VarRef(name) => self.eval_var_ref(name),
-                Word::CommandSub(cmd_text) => {
-                    // X15 词级行（NS-3.3/upvar-10.1 钉形）：替换词的绝对行
-                    // 快照——词内分派（call_proc）的 call_line = **调用词所
-                    // 在行**（oracle：apply 参数词 [linenumber] 的行 ≠ apply
-                    // 命令起始行——u101 形 5/4 → r=1）。行 = 词 span 起点
-                    // 前的换行数 + 1（词 span 在父单元 source 内，绝对坐标
-                    // ✓）；word_idx 缺席（Concat 部件等）落命令行。
-                    if let Some(i) = word_idx {
-                        if let Some(span) = self.cur_cmd_word_srcs.get(i) {
-                            let pos = (span.start as usize).min(self.cur_source.len());
-                            // 增量窗扫描：命令头 → 词起点（几字节；全量
-                            // O(偏移) 扫描曾把 startup 打成平方级）。
-                            let base_pos = self.cur_cmd_base_pos;
-                            let src_b = self.cur_source.as_bytes();
-                            let start = if pos >= base_pos && base_pos <= src_b.len() { base_pos } else { 0 };
-                            let nl = src_b[start..pos].iter().filter(|&&b| b == b'\n').count();
-                            self.cur_cmd_line_abs = self.cur_cmd_base_line + nl;
-                            self.cur_cmd_line = self.cur_cmd_line.max(1) + nl;
-                        }
-                    }
-                    // X15 词单元行基（vm_exec EvalScript 同律——EvalScript 孪生）：
-                    // 嵌套单元 line_offset = 词行 - 1（word_idx 缺席 =
-                    // Concat 部件等——命令行兜底）。line_offset 陈旧 0 时嵌
-                    // 套单元行坍缩为括号相对（incr n -[ln] 词行钉形）。
-                    let saved_word_offset = self.line_offset;
-                    if same_unit && self.lexical_body {
-                        self.next_eval_lexical = true;
-                    }
-                    // Evaluating the bracket's text nests without a proc call
-                    // in between (the inner words are evaluated before the
-                    // inner command dispatches): one level of the nesting
-                    // budget, so that deep `[` nesting is an error, not a
-                    // stack overflow.
-                    let entered = self.enter_nested();
-                    if entered.is_err() {
-                        self.line_offset = saved_word_offset;
-                        return Err(entered.unwrap_err());
-                    }
-                    let r = self.eval(cmd_text);
-                    self.leave_nested();
-                    self.line_offset = saved_word_offset;
-                    match r {
-                        Ok(v) => Ok(v),
-                        Err(e) => {
-                            // 单元出口**不落账**（e8/e9 链式载体）：整词替换
-                            // 单元的命令帧是延迟帧（词级失败路径 defer 的
-                            // err_pending_top——`[[a]b]` 的 "[a]b"、
-                            // `[list [a]b]` 的 "list [a]b"），由外层词级
-                            // defer 顶替时移入 err_pending_chain（tclsh 只在
-                            // 文件级退出兑现整链——catch 形三帧不含替换帧、
-                            // proc/while 体边界一并丢弃）。early-commit（在
-                            // 此落账）会穿透 catch 边界——P4/P6/P9 钉形否决。
-                            // pending 为空 = 失败命令就是单元自身的命令
-                            // （`set x [a]` 的 "a"——分派路径已直落）。
-                            // Mark the boundary: the enclosing command must not
-                            // log its own frame (the nested eval just did).
-                            self.error_state.set_err_from_subst(true);
-                            Err(e)
-                        }
-                    }
-                }
-                Word::Concat(parts) => {
-                    // 与 VM 的 Concat op 同一装配律（Value::concat_values）：
-                    // byte-array 部件保留原始字节（io-60.1）。
-                    let mut values: Vec<Value> = Vec::with_capacity(parts.len());
-                    for part in parts {
-                        values.push(self.eval_word_ctx(part, false, None)?);
-                    }
-                    Ok(Value::concat_values(&values))
-                }
-                Word::Expand(inner) => self.eval_word_ctx(inner, false, None),
-            }
-        }
-    }
-
     /// Compile a runtime expression string into a `kind=Expr` ByteCodeUnit when
     /// the expression compiler covers it (same ops as inline expr compilation).
     /// Brackets/complex syntax still fall back to the runtime evaluator.
@@ -2035,18 +1947,8 @@ impl Interp {
         /// without the trailing `file "" line N` frame (stdin evaluation has
         /// no script file — basic-46.1 / main-9.2).
         pub fn error_report_mainloop(&mut self, e: &Error) -> String { self.error_report_impl(e, None) }
-        /// Evaluate a word to get its value.
-        ///
-        /// 仅 `::tcl::unsupported::assemble` 的非字面量操作数使用（调试
-        /// 命令面）；正常执行路径的取词由 VM 的 op 循环完成，不经过这里。
-        pub fn eval_word(&mut self, word: &Word) -> Result<Value> { self.eval_word_idx(word, None) }
-        /// [`Interp::eval_word`] with the word's index in its command: the
-        /// whole-word `[...]` substitution rebases the nested eval's line
-        /// numbering onto the bracket's own line (tclsh's single line table —
-        /// the bracket content's line 1 is the line of its `[`).
-        pub fn eval_word_idx(&mut self, word: &Word, idx: Option<usize>) -> Result<Value> { self.eval_word_ctx(word, true, idx) }
-        /// Read the variable a `$name` word refers to.  Shared by
-        /// [`Interp::eval_word`] and the bytecode executor's `LoadVar`.
+        /// Read the variable a `$name` word refers to (bytecode executor's
+        /// `LoadVar` and host/JIT routing share this entry).
         pub fn eval_var_ref(&mut self, name: &str) -> Result<Value> { self.eval_var_ref_at(name, crate::interp::NO_VAR_SITE) }
         /// ⑥ 数组下标公共入口（JIT 宿主路由用）：名字可携带**未替换**的下标
         /// 文本 `a($i)`——下标先做完整词级替换再读（`eval_var_ref` 同款；

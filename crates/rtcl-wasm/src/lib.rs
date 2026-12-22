@@ -39,6 +39,8 @@ mod clock;
 #[cfg(not(target_os = "wasi"))]
 mod fs_bridge;
 #[cfg(not(target_os = "wasi"))]
+pub mod dynmod_abi;
+#[cfg(not(target_os = "wasi"))]
 pub mod jit_abi;
 #[cfg(not(target_os = "wasi"))]
 mod js_command;
@@ -72,6 +74,28 @@ pub fn rtcl_abi_version() -> u32 {
 #[wasm_bindgen]
 pub fn rtcl_guest_mem_base() -> u32 {
     rtcl_jit::wasm_abi::jit_mem_base()
+}
+
+/// 当前 wasm 线性内存页数（64KiB/页）；native 测试宿主返回 0。
+/// 资源调试接口的一部分：宿主可在不接触 VM 内部状态的情况下观测内存水位。
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen(js_name = rtclMemoryPages)]
+pub fn rtcl_memory_pages() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::memory_size(0) as u32
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
+/// 当前 wasm 线性内存字节数（rtcl_memory_pages * 64KiB）。
+#[cfg(not(target_os = "wasi"))]
+#[wasm_bindgen(js_name = rtclMemoryBytes)]
+pub fn rtcl_memory_bytes() -> f64 {
+    f64::from(rtcl_memory_pages()) * 65536.0
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -129,6 +153,24 @@ mod rtcl_handle {
         });
         Ok(())
     }
+    fn set_js_field(obj: &js_sys::Object, key: &str, value: JsValue) -> Result<(), JsValue> {
+        js_sys::Reflect::set(obj, &JsValue::from_str(key), &value)
+            .map(|_| ())
+            .map_err(|e| {
+                JsValue::from_str(&format!(
+                    "resourceStats: failed to set {key}: {}",
+                    js_command::js_error_message(&e)
+                ))
+            })
+    }
+
+    fn opt_u64_js(v: Option<u64>) -> JsValue {
+        match v {
+            Some(n) => JsValue::from_f64(n as f64),
+            None => JsValue::NULL,
+        }
+    }
+
     /// JIT wasm 执行期间 JS 回调再入 handle：外层 wasm 帧仍持有解释器，
     /// 明确拒绝而不是产生别名可变借用（未定义行为）。
     fn reject_reentrant(action: &str) -> Result<(), JsValue> {
@@ -155,6 +197,8 @@ mod rtcl_handle {
         /// World-state snapshot baseline (captured by the host after its
         /// stdlib/package prelude is installed, via `worldMarkBaseline`).
         pub(crate) world_baseline: Option<std::collections::BTreeMap<String, String>>,
+        /// Bitmap of 16 zero-JS dynamic module table slots owned by this handle.
+        pub(crate) dynmod_slots: u32,
     }
 
     #[cfg(not(target_os = "wasi"))]
@@ -325,6 +369,169 @@ mod rtcl_handle {
         /// Current raw-string parser mode for this handle.
         pub fn raw_strings(&self) -> bool {
             self.interp.raw_strings()
+        }
+
+        /// 申请一个零 JS 动态模块表槽（0..15）；宿主据此 patch
+        /// `__indirect_function_table[rtcl_dynmod_slot_index(slot)]`。
+        #[wasm_bindgen(js_name = allocWasmSlot)]
+        pub fn alloc_wasm_slot(&mut self) -> Result<u32, JsValue> {
+            reject_reentrant("wasm module slot allocation")?;
+            let free = !self.dynmod_slots & ((1u32 << dynmod_abi::SLOT_COUNT) - 1);
+            if free == 0 {
+                return Err(JsValue::from_str("no free wasm module table slots"));
+            }
+            let slot = free.trailing_zeros();
+            self.dynmod_slots |= 1u32 << slot;
+            Ok(slot)
+        }
+
+        /// 释放零 JS 动态模块表槽（宿主应同时恢复原 stub）。
+        #[wasm_bindgen(js_name = freeWasmSlot)]
+        pub fn free_wasm_slot(&mut self, slot: u32) -> Result<(), JsValue> {
+            reject_reentrant("wasm module slot free")?;
+            if slot as usize >= dynmod_abi::SLOT_COUNT {
+                return Err(JsValue::from_str("wasm module slot out of range"));
+            }
+            self.dynmod_slots &= !(1u32 << slot);
+            Ok(())
+        }
+
+        /// 注册一个零 JS wasm 命令模块：`commands` 为 `{Tcl命令名: opId}`；
+        /// 每个包装 proc 直接走 `_wasm_dynmod_call slot op {*}$args`
+        /// （guest call_indirect -> 模块 `rtcl_mod_call`，无 JS 回调）。
+        #[wasm_bindgen(js_name = registerWasmModule)]
+        pub fn register_wasm_module(
+            &mut self,
+            name: &str,
+            slot: u32,
+            commands: js_sys::Object,
+        ) -> Result<(), JsValue> {
+            reject_reentrant("wasm module registration")?;
+            if slot as usize >= dynmod_abi::SLOT_COUNT {
+                return Err(JsValue::from_str("wasm module slot out of range"));
+            }
+            let keys = js_sys::Object::keys(&commands);
+            let values = js_sys::Object::values(&commands);
+            let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+            for i in 0..keys.length() {
+                let Some(cmd_name) = keys.get(i).as_string() else {
+                    continue;
+                };
+                let op = values
+                    .get(i)
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0 && *v <= f64::from(u32::MAX))
+                    .map(|v| v as u32)
+                    .ok_or_else(|| {
+                        JsValue::from_str("registerWasmModule: command op must be a u32")
+                    })?;
+                entries.push((
+                    cmd_name,
+                    vec![
+                        "_wasm_dynmod_call".to_string(),
+                        slot.to_string(),
+                        op.to_string(),
+                    ],
+                ));
+            }
+            self.interp.register_runtime_module(RuntimeModuleCommands {
+                name: name.trim_start_matches("::").to_string(),
+                commands: entries,
+            });
+            Ok(())
+        }
+
+        /// 只读资源调试快照（ResourceRegisters + wasm 线性内存 + JIT 统计）。
+        /// 返回普通 JS 对象；`issues` 列出当前资源风险（无 step budget、
+        /// 接近递归/栈上限、Tcl limit exceeded、内存高水位等）。
+        #[wasm_bindgen(js_name = resourceStats)]
+        pub fn resource_stats(&self) -> Result<js_sys::Object, JsValue> {
+            reject_reentrant("debug stats")?;
+            let regs = self.interp.debug_view().resource_registers();
+            let pages = rtcl_memory_pages();
+            let bytes = f64::from(pages) * 65536.0;
+            let obj = js_sys::Object::new();
+            set_js_field(&obj, "abiVersion", JsValue::from_f64(f64::from(RTCL_ABI_VERSION)))?;
+            set_js_field(&obj, "cmdCount", JsValue::from_f64(regs.cmd_count as f64))?;
+            set_js_field(&obj, "stepBudget", opt_u64_js(regs.step_budget))?;
+            set_js_field(&obj, "stepsUsed", JsValue::from_f64(regs.steps_used as f64))?;
+            set_js_field(
+                &obj,
+                "stepBudgetRemaining",
+                opt_u64_js(regs.steps_remaining),
+            )?;
+            set_js_field(
+                &obj,
+                "recursionLimit",
+                JsValue::from_f64(regs.recursion_limit as f64),
+            )?;
+            set_js_field(&obj, "callDepth", JsValue::from_f64(regs.call_depth as f64))?;
+            set_js_field(&obj, "nestDepth", JsValue::from_f64(regs.nest_depth as f64))?;
+            set_js_field(
+                &obj,
+                "stackBudgetBytes",
+                JsValue::from_f64(regs.stack_budget_bytes as f64),
+            )?;
+            set_js_field(
+                &obj,
+                "stackUsedBytes",
+                JsValue::from_f64(regs.stack_used_bytes as f64),
+            )?;
+            set_js_field(
+                &obj,
+                "tclLimitActive",
+                JsValue::from_f64(f64::from(regs.tcl_limit_active)),
+            )?;
+            set_js_field(
+                &obj,
+                "tclLimitExceeded",
+                JsValue::from_f64(f64::from(regs.tcl_limit_exceeded)),
+            )?;
+            set_js_field(
+                &obj,
+                "tclCommandLimit",
+                opt_u64_js(regs.tcl_command_limit),
+            )?;
+            set_js_field(
+                &obj,
+                "tclTimeLimitMs",
+                opt_u64_js(regs.tcl_time_limit_ms),
+            )?;
+            set_js_field(&obj, "memoryPages", JsValue::from_f64(f64::from(pages)))?;
+            set_js_field(&obj, "memoryBytes", JsValue::from_f64(bytes))?;
+            set_js_field(
+                &obj,
+                "jitCallInFlight",
+                JsValue::from_bool(rtcl_vm::interp::jit_call_in_flight()),
+            )?;
+            #[cfg(feature = "jit")]
+            let jit_stats = JsValue::from_str(&rtcl_jit::wasm_host::stats_line(
+                &rtcl_jit::wasm_host::stats(),
+            ));
+            #[cfg(not(feature = "jit"))]
+            let jit_stats = JsValue::NULL;
+            set_js_field(&obj, "jitStats", jit_stats)?;
+
+            let issues = js_sys::Array::new();
+            if regs.step_budget.is_none() {
+                issues.push(&JsValue::from_str("step_budget_unlimited"));
+            }
+            if regs.stack_used_bytes > regs.stack_budget_bytes {
+                issues.push(&JsValue::from_str("stack_budget_exceeded"));
+            }
+            if regs.recursion_limit > 0
+                && regs.call_depth.saturating_mul(10) >= regs.recursion_limit.saturating_mul(8)
+            {
+                issues.push(&JsValue::from_str("recursion_near_limit"));
+            }
+            if regs.tcl_limit_exceeded != 0 {
+                issues.push(&JsValue::from_str("tcl_limit_exceeded"));
+            }
+            if bytes >= 256.0 * 1024.0 * 1024.0 {
+                issues.push(&JsValue::from_str("memory_high"));
+            }
+            set_js_field(&obj, "issues", issues.into())?;
+            Ok(obj)
         }
 
         /// Arm a step budget: `exec` fails with "eval step budget exceeded"
@@ -543,6 +750,7 @@ mod rtcl_handle {
             interp,
             id: js_command::next_interp_id(),
             world_baseline: None,
+            dynmod_slots: 0,
         };
         // The interpreter carries its own instance id: the JS dispatch
         // bridge finds its callbacks by it, not by anything a script says.
@@ -550,6 +758,9 @@ mod rtcl_handle {
         handle
             .interp
             .register_command("_js_dispatch", js_command::js_dispatch_cmd);
+        handle
+            .interp
+            .register_command("_wasm_dynmod_call", dynmod_abi::cmd_wasm_dynmod_call);
         handle.interp.set_clock(Box::new(clock::JsClock));
         // Unkernel-style Wasm-in-Wasm JIT (feature `jit`, wasm targets only):
         // registers the 3-import JS host bridge (`globalThis.__rtclJitHost`),

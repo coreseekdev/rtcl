@@ -1972,9 +1972,8 @@ fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<
         if st.pc >= ops.len() {
             break st.pop_val();
         }
-        // SAFETY: the check above proves `st.pc` in-bounds.
         let cur_pc = st.pc as u32;
-        let op = unsafe { ops.get_unchecked(st.pc) };
+        let op = &ops[st.pc];
         st.pc += 1;
         #[cfg(feature = "diagnostic-hooks")]
         let diag_loc = diag_hook.map(|_| diag_loc_at(code, op, cur_pc, st.cur_site));

@@ -23,35 +23,7 @@
 # copy/delete -force 重复，随迁退役）。
 
 namespace eval ::rtcl {
-    namespace export function lambda curry ensemble popen stackdump errorInfo
-
-    # ── lambda / curry / function 家族（core-in；jimtcl 风格）───────────
-
-    proc function {value} {
-        return $value
-    }
-
-    # lambda — Create an anonymous procedure.
-    # A1 迁移（2026-12-06）：本 ns 的 proc 体创建的命令落 ::rtcl，而
-    # 返回值须跨 ns 可调——匿名命令固定建在**全局裸键**（::<handle>，
-    # 任意 ns 裸名可调；collect 的可达扫描按裸句柄匹配、finalizer 传
-    # 绝对名跨 ns 可解析）。
-    proc lambda {arglist args} {
-        set name [ref {} function ::rtcl::lambda.finalizer]
-        proc ::$name $arglist {*}$args
-        return $name
-    }
-
-    proc lambda.finalizer {name val} {
-        rename $name {}
-    }
-
-    # curry — Like alias, but creates and returns an anonymous procedure.
-    proc curry {args} {
-        set name [ref {} function ::rtcl::lambda.finalizer]
-        alias $name {*}$args
-        return $name
-    }
+    namespace export ensemble popen stackdump errorInfo
 
     # ── ensemble（core-in? 否——ext；jimtcl ensemble.tcl 改形）───────────
 

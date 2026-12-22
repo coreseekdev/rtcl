@@ -20,7 +20,7 @@ mod zipstored;
 use std::fs;
 use std::path::Path;
 
-const EMBEDDED_TCL: &[&str] = &["rtcl_ext.tcl", "ui.tcl", "http.tcl", "log.tcl", "rules.tcl"];
+const EMBEDDED_TCL: &[&str] = &["rtcl_core.tcl", "rtcl_ext.tcl", "ui.tcl", "http.tcl", "log.tcl", "rules.tcl"];
 
 fn ends_with_odd_backslashes(s: &str) -> bool {
     s.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
@@ -270,6 +270,9 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
                 sources.push((name.to_string(), src, 1));
             }
         }
+    }
+    if let Ok(src) = fs::read_to_string(Path::new(out_dir).join("rtcl_core.tcl")) {
+        sources.push(("rtcl_core.tcl".to_string(), src, 0));
     }
     if ext_on {
         let p = Path::new(out_dir).join("rtcl_ext.tcl");

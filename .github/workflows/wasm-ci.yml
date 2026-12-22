@@ -1,0 +1,35 @@
+name: wasm-ci
+
+on:
+  push:
+    branches: [ master, main, "feat/**" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  wasm-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust targets
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            crates/rtcl-wasm/pkg
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: Install wasm-bindgen-cli (pinned to Cargo.lock)
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Install Binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+      - name: Run wasm gate
+        run: bash tools/wasm-gate.sh

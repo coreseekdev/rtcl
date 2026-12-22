@@ -16,7 +16,7 @@ if (typeof postMessage !== 'function') {
 // 时同 URL 旧缓存可能钉住 import。动态 import（模块 worker 支持 TLA）。
 const params = new URLSearchParams(globalThis.self?.location?.search || '');
 const PKG_V = params.get('v') || '';
-const { default: init, RtclHandle, rtcl_abi_version } = await import('../pkg/rtcl_wasm.js' + (PKG_V ? '?v=' + PKG_V : ''));
+const { default: init, RtclHandle, rtcl_abi_version, __rtclRawExports } = await import('../pkg/rtcl_wasm.js' + (PKG_V ? '?v=' + PKG_V : ''));
 import { makeRegexpMod } from './regexpmod.js';
 import { makeEncodingMod } from './encodingmod.js';
 import { makeClockPkgMod, CLOCKPKG_SETUP_TCL } from './clockpkgmod.js';
@@ -400,19 +400,74 @@ function handleControl(msg) {
   return false;
 }
 
+function isFatalWasmError(e) {
+  return (
+    (typeof WebAssembly !== 'undefined' &&
+      typeof WebAssembly.RuntimeError === 'function' &&
+      e instanceof WebAssembly.RuntimeError) ||
+    e instanceof RangeError ||
+    /unreachable|memory access out of bounds|Maximum call stack size exceeded/i.test(String(e))
+  );
+}
+
 function dispatchExec({ id, script }) {
   outputs = [];
   try {
     const result = handle.exec(script);
     globalThis.postMessage({ id, ok: true, result, output: outputs.join('') });
   } catch (e) {
-    globalThis.postMessage({ id, ok: false, error: String(e), output: outputs.join('') });
+    const msg = String(e);
+    globalThis.postMessage({
+      id,
+      ok: false,
+      error: msg,
+      output: outputs.join(''),
+      fatal: isFatalWasmError(e),
+    });
+  }
+}
+
+function dispatchOp(msg) {
+  const { id, op } = msg;
+  outputs = [];
+  try {
+    switch (op) {
+      case 'exec':
+        dispatchExec({ id, script: msg.script });
+        return;
+      case 'isComplete':
+        globalThis.postMessage({ id, ok: true, result: handle.is_complete(String(msg.script ?? '')) });
+        return;
+      case 'setStepBudget':
+        handle.set_step_budget(Number(msg.steps) >>> 0);
+        globalThis.postMessage({ id, ok: true, result: null });
+        return;
+      case 'setRecursionLimit':
+        handle.set_recursion_limit(Number(msg.depth) >>> 0);
+        globalThis.postMessage({ id, ok: true, result: null });
+        return;
+      case 'setRawStrings':
+        handle.set_raw_strings(Boolean(msg.enabled));
+        globalThis.postMessage({ id, ok: true, result: null });
+        return;
+      case 'resourceStats':
+        globalThis.postMessage({ id, ok: true, result: handle.resourceStats() });
+        return;
+      case 'runtimeModules':
+        globalThis.postMessage({ id, ok: true, result: handle.runtimeModules() });
+        return;
+      default:
+        globalThis.postMessage({ id, ok: false, error: `unsupported worker op: ${String(op)}` });
+    }
+  } catch (e) {
+    globalThis.postMessage({ id, ok: false, error: String(e), fatal: isFatalWasmError(e) });
   }
 }
 
 function dispatchAndControl(ev) {
   const msg = ev.data;
-  if (msg.id !== undefined && msg.script !== undefined) dispatchExec(msg);
+  if (msg.id !== undefined && msg.op !== undefined) dispatchOp(msg);
+  else if (msg.id !== undefined && msg.script !== undefined) dispatchExec(msg);
   else handleControl(msg);
 }
 
@@ -452,11 +507,11 @@ if (typeof globalThis.__recv !== 'function') {
     handle = new RtclHandle();
     handle.set_output_handler((s) => outputs.push(s));
 
-    // ① 重放排队的消息：控制消息（bridge SAB/port）先于 exec
-    const execQ = [];
+    // ① 重放排队的消息：控制消息（bridge SAB/port）先于请求
+    const pendingQ = [];
     while (BOOT_QUEUE.length) {
       const msg = BOOT_QUEUE.shift();
-      if (msg.id !== undefined && msg.script !== undefined) execQ.push(msg);
+      if (msg.id !== undefined && (msg.op !== undefined || msg.script !== undefined)) pendingQ.push(msg);
       else handleControl(msg);
     }
 
@@ -553,7 +608,14 @@ if (typeof globalThis.__recv !== 'function') {
     if (!handle.exec('namespace which -command ::regexp')) {
       let spencerOk = false;
       try {
-        spencerOk = await setupSpencerMod(handle);
+        const spOpts = {
+          rawExports: typeof __rtclRawExports === 'function' ? __rtclRawExports() : null,
+        };
+        if (typeof process !== 'undefined' && process.versions?.node) {
+          const { readFileSync } = await import('node:fs');
+          spOpts.wasmBytes = readFileSync(new URL('./spencermod.wasm', import.meta.url));
+        }
+        spencerOk = await setupSpencerMod(handle, spOpts);
       } catch (e) {
         console.warn('[worker] spencermod unavailable, JS subset fallback:', e && e.message);
       }
@@ -585,9 +647,12 @@ if (typeof globalThis.__recv !== 'function') {
 
     globalThis.postMessage({ type: 'ready', fs: fsNote });
 
-    // ③ exec 队列补跑（bridge/direct 均就绪后）
+    // ③ 请求队列补跑（bridge/direct/dynmod 均就绪后）
     booted = true;
-    for (const msg of execQ) dispatchExec(msg);
+    for (const msg of pendingQ) {
+      if (msg.op !== undefined) dispatchOp(msg);
+      else dispatchExec(msg);
+    }
   } catch (e) {
     globalThis.postMessage({ type: 'init-error', error: String(e && e.stack || e) });
   }

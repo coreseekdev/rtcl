@@ -188,6 +188,25 @@ pub struct TraceRegisters {
     pub in_trace_callback: bool,
 }
 
+/// 资源调试寄存器（只读）：步数/递归/栈量规/Tcl resource limit 的当前态。
+/// 供宿主调试接口与资源诊断使用，不改变执行语义。
+#[derive(Debug, Clone, Default)]
+pub struct ResourceRegisters {
+    pub cmd_count: u64,
+    pub step_budget: Option<u64>,
+    pub steps_used: u64,
+    pub steps_remaining: Option<u64>,
+    pub recursion_limit: usize,
+    pub call_depth: usize,
+    pub nest_depth: usize,
+    pub stack_budget_bytes: usize,
+    pub stack_used_bytes: usize,
+    pub tcl_limit_active: u8,
+    pub tcl_limit_exceeded: u8,
+    pub tcl_command_limit: Option<u64>,
+    pub tcl_time_limit_ms: Option<u64>,
+}
+
 /// 调试状态只读快照（稳定、无借用，可供宿主/未来调试模块读取）。
 #[derive(Debug, Clone, Default)]
 pub struct DebugSnapshot {
@@ -200,6 +219,7 @@ pub struct DebugSnapshot {
     pub current_source: String,
     pub current_line: usize,
     pub trace: TraceRegisters,
+    pub resources: ResourceRegisters,
 }
 
 /// 解释器调试寄存器的只读视图。
@@ -232,6 +252,35 @@ impl<'a> DebugView<'a> {
             exec_trace_records: debug.exec_trace_count(),
             xtrace_callback: debug.xtrace_callback.clone(),
             in_trace_callback: debug.trace_guards.in_callback(),
+        }
+    }
+
+    /// 资源调试寄存器只读快照。
+    pub fn resource_registers(&self) -> ResourceRegisters {
+        let limits = &self.interp.limits;
+        let steps_used = limits.steps.get();
+        let base = limits.gauge_base.get();
+        let cur = super::stack_ptr();
+        let stack_used_bytes = if cur < base { base - cur } else { 0 };
+        let rl = &self.interp.resource_limits;
+        ResourceRegisters {
+            cmd_count: self.interp.cmd_count,
+            step_budget: limits.max_steps,
+            steps_used,
+            steps_remaining: limits.max_steps.map(|m| m.saturating_sub(steps_used)),
+            recursion_limit: limits.max_call_depth,
+            call_depth: limits.call_depth,
+            nest_depth: limits.nest_depth,
+            stack_budget_bytes: limits.gauge_budget,
+            stack_used_bytes,
+            tcl_limit_active: rl.active,
+            tcl_limit_exceeded: rl.exceeded,
+            tcl_command_limit: if rl.active & 1 != 0 { rl.cmd_value } else { None },
+            tcl_time_limit_ms: if rl.active & 2 != 0 {
+                Some(rl.time_moment_ms)
+            } else {
+                None
+            },
         }
     }
 
@@ -413,6 +462,7 @@ impl<'a> DebugView<'a> {
             current_source: self.interp.cur_source.to_string(),
             current_line: self.interp.cur_cmd_line_abs,
             trace: self.trace_registers(),
+            resources: self.resource_registers(),
         }
     }
 }
@@ -857,5 +907,31 @@ mod tests {
             snap.error_info
         );
         assert!(!snap.error_stack.is_empty());
+    }
+
+    #[test]
+    fn debug_snapshot_reports_resource_registers() {
+        let mut interp = Interp::new();
+        interp.set_max_steps(Some(1000));
+        interp.set_max_call_depth(77);
+        interp.set_stack_budget(256 * 1024);
+        interp
+            .eval("set x 0; while {$x < 5} {incr x}")
+            .unwrap();
+        let r = interp.debug_snapshot().resources;
+        assert_eq!(r.step_budget, Some(1000));
+        assert!(r.steps_used >= 1, "steps_used={}", r.steps_used);
+        assert_eq!(r.steps_remaining, Some(1000 - r.steps_used));
+        assert_eq!(r.recursion_limit, 77);
+        assert_eq!(r.stack_budget_bytes, 256 * 1024);
+        assert!(r.stack_used_bytes <= 256 * 1024);
+        assert_eq!(r.call_depth, 0);
+        assert_eq!(r.tcl_command_limit, None);
+
+        interp.set_max_steps(None);
+        let r2 = interp.debug_snapshot().resources;
+        assert_eq!(r2.step_budget, None);
+        assert_eq!(r2.steps_remaining, None);
+        assert_eq!(r2.steps_used, 0, "re-arming/disarming resets the step counter");
     }
 }

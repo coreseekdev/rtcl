@@ -5,11 +5,14 @@
 //! ABI v0（UTF-8 字节跨界，句柄式调用）：
 //! - `rtcl_abi_version() -> u32`
 //! - `rtcl_alloc(len) -> *mut u8` / `rtcl_free(ptr, len)`
-//! - `rtcl_init(abi) -> u32`（handle；0 = 失败）
+//! - `rtcl_init(abi) -> u32`（handle；0 = 失败；支持多 handle）
+//! - `rtcl_destroy(h) -> i32` / `rtcl_handle_count() -> u32`
 //! - `rtcl_eval(h, ptr, len) -> i32`（0=ok / 1=error / 2=参数或状态错）
 //! - `rtcl_result_len(h) -> usize` / `rtcl_result_copy(h, out, cap) -> usize`
 //! - `rtcl_error_len(h) -> usize` / `rtcl_error_copy(h, out, cap) -> usize`
 //! - `rtcl_is_exit(h) -> u32` / `rtcl_exit_code(h) -> i32`
+//! - `rtcl_set_step_budget(h, steps) -> i32` / `rtcl_set_recursion_limit(h, depth) -> i32`
+//! - `rtcl_resource_stats_len(h) -> usize` / `rtcl_resource_stats_copy(h, out, cap) -> usize`（JSON 快照）
 //!
 //! JIT（feature `jit`）：宿主以 `rtcl_jit_host` import 模块提供
 //! `jit_caps / jit_compile / jit_free / jit_invoke` 四函数（unkernel 式
@@ -95,10 +98,106 @@ struct State {
     error: String,
     /// 最近一次 `rtcl_eval` 是否以 Tcl `exit` 结束，以及退出码。
     exit: Option<i32>,
+    /// 最近一次 rtcl_resource_stats_len 生成的 JSON 快照。
+    stats: String,
 }
 
 thread_local! {
-    static STATE: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
+    /// handle = slot index + 1；释放槽位可复用，首 handle 恒为 1。
+    static STATES: std::cell::RefCell<Vec<Option<State>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn slot_index(handle: u32) -> Option<usize> {
+    if handle == 0 {
+        None
+    } else {
+        Some((handle - 1) as usize)
+    }
+}
+
+fn with_state<R>(handle: u32, f: impl FnOnce(&State) -> R, default: R) -> R {
+    let Some(idx) = slot_index(handle) else {
+        return default;
+    };
+    STATES.with(|s| {
+        let s = s.borrow();
+        match s.get(idx).and_then(|slot| slot.as_ref()) {
+            Some(st) => f(st),
+            None => default,
+        }
+    })
+}
+
+fn with_state_mut<R>(handle: u32, f: impl FnOnce(&mut State) -> R, default: R) -> R {
+    let Some(idx) = slot_index(handle) else {
+        return default;
+    };
+    STATES.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.get_mut(idx).and_then(|slot| slot.as_mut()) {
+            Some(st) => f(st),
+            None => default,
+        }
+    })
+}
+
+fn opt_json(v: Option<u64>) -> String {
+    match v {
+        Some(n) => n.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+fn resource_stats_json(st: &State) -> String {
+    let r = st.interp.debug_view().resource_registers();
+    #[cfg(target_arch = "wasm32")]
+    let pages = core::arch::wasm32::memory_size(0) as u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let pages = 0u32;
+    let bytes = u64::from(pages) * 65536;
+    let mut issues: Vec<&str> = Vec::new();
+    if r.step_budget.is_none() {
+        issues.push("step_budget_unlimited");
+    }
+    if r.stack_used_bytes > r.stack_budget_bytes {
+        issues.push("stack_budget_exceeded");
+    }
+    if r.recursion_limit > 0
+        && r.call_depth.saturating_mul(10) >= r.recursion_limit.saturating_mul(8)
+    {
+        issues.push("recursion_near_limit");
+    }
+    if r.tcl_limit_exceeded != 0 {
+        issues.push("tcl_limit_exceeded");
+    }
+    if bytes >= 256 * 1024 * 1024 {
+        issues.push("memory_high");
+    }
+    let issue_json = issues
+        .iter()
+        .map(|i| format!("\"{i}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"abi_version\":{},\"cmd_count\":{},\"step_budget\":{},\"steps_used\":{},\"steps_remaining\":{},\"recursion_limit\":{},\"call_depth\":{},\"nest_depth\":{},\"stack_budget_bytes\":{},\"stack_used_bytes\":{},\"tcl_limit_active\":{},\"tcl_limit_exceeded\":{},\"tcl_command_limit\":{},\"tcl_time_limit_ms\":{},\"memory_pages\":{},\"memory_bytes\":{},\"issues\":[{}]}}",
+        RTCL_ABI_VERSION,
+        r.cmd_count,
+        opt_json(r.step_budget),
+        r.steps_used,
+        opt_json(r.steps_remaining),
+        r.recursion_limit,
+        r.call_depth,
+        r.nest_depth,
+        r.stack_budget_bytes,
+        r.stack_used_bytes,
+        r.tcl_limit_active,
+        r.tcl_limit_exceeded,
+        opt_json(r.tcl_command_limit),
+        opt_json(r.tcl_time_limit_ms),
+        pages,
+        bytes,
+        issue_json
+    )
 }
 
 /// 解释器 ABI 版本（宿主加载时必须相等）。
@@ -152,33 +251,101 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
     if abi != RTCL_ABI_VERSION {
         return 0;
     }
-    STATE.with(|s| {
-        let mut interp = Interp::new();
-        host::register(&mut interp);
-        interp.set_clock(Box::new(WasiClock));
-        #[cfg(feature = "jit")]
-        jit::install(&mut interp);
-        // 词层失败仅警告（对齐 rtcl-native::net::install 的纪律：不静默但也
-        // 不因可选词层失败阻断解释器本体）。
-        if let Err(e) = interp.load_runtime_module("http").map(|_| ()) {
-            eprintln!("rtcl-wasi: warning: http word layer failed to load: {e}");
+    let mut interp = Interp::new();
+    host::register(&mut interp);
+    interp.set_clock(Box::new(WasiClock));
+    #[cfg(feature = "jit")]
+    jit::install(&mut interp);
+    // 词层失败仅警告（对齐 rtcl-native::net::install 的纪律：不静默但也
+    // 不因可选词层失败阻断解释器本体）。
+    if let Err(e) = interp.load_runtime_module("http").map(|_| ()) {
+        eprintln!("rtcl-wasi: warning: http word layer failed to load: {e}");
+    }
+    if let Err(e) = interp.eval(WASI_BRIDGE) {
+        eprintln!("rtcl-wasi: warning: http guest bridge failed to load: {e}");
+    }
+    let state = State {
+        interp,
+        result: String::new(),
+        error: String::new(),
+        exit: None,
+        stats: String::new(),
+    };
+    STATES.with(|s| {
+        let mut slots = s.borrow_mut();
+        if let Some(idx) = slots.iter().position(|slot| slot.is_none()) {
+            if let Some(handle) = u32::try_from(idx + 1).ok() {
+                slots[idx] = Some(state);
+                return handle;
+            }
         }
-        if let Err(e) = interp.eval(WASI_BRIDGE) {
-            eprintln!("rtcl-wasi: warning: http guest bridge failed to load: {e}");
+        match u32::try_from(slots.len() + 1) {
+            Ok(handle) if handle != 0 => {
+                slots.push(Some(state));
+                handle
+            }
+            _ => 0,
         }
-        *s.borrow_mut() = Some(State {
-            interp,
-            result: String::new(),
-            error: String::new(),
-            exit: None,
-        });
-    });
-    1
+    })
+}
+
+/// 销毁一个 WASI 解释器 handle；1 = 成功，0 = 无效/已销毁。
+#[no_mangle]
+pub extern "C" fn rtcl_destroy(handle: u32) -> i32 {
+    let Some(idx) = slot_index(handle) else {
+        return 0;
+    };
+    STATES.with(|s| {
+        let mut slots = s.borrow_mut();
+        match slots.get_mut(idx) {
+            Some(slot) if slot.is_some() => {
+                *slot = None;
+                1
+            }
+            _ => 0,
+        }
+    })
+}
+
+/// 当前存活 handle 数量（诊断/测试用）。
+#[no_mangle]
+pub extern "C" fn rtcl_handle_count() -> u32 {
+    STATES.with(|s| s.borrow().iter().filter(|slot| slot.is_some()).count() as u32)
+}
+
+/// 设置 handle 的 step budget（0 = 不限）；1 = 成功，0 = 无效 handle。
+#[no_mangle]
+pub extern "C" fn rtcl_set_step_budget(handle: u32, steps: u32) -> i32 {
+    with_state_mut(
+        handle,
+        |st| {
+            st.interp.set_max_steps(if steps == 0 {
+                None
+            } else {
+                Some(u64::from(steps))
+            });
+            1
+        },
+        0,
+    )
+}
+
+/// 设置 handle 的递归/嵌套上限；负值视为 1；1 = 成功，0 = 无效 handle。
+#[no_mangle]
+pub extern "C" fn rtcl_set_recursion_limit(handle: u32, depth: u32) -> i32 {
+    with_state_mut(
+        handle,
+        |st| {
+            st.interp.set_max_call_depth(depth as usize);
+            1
+        },
+        0,
+    )
 }
 
 /// 求值一段脚本（UTF-8 字节）。状态码见模块头。
 #[no_mangle]
-pub extern "C" fn rtcl_eval(_handle: u32, ptr: *const u8, len: usize) -> i32 {
+pub extern "C" fn rtcl_eval(handle: u32, ptr: *const u8, len: usize) -> i32 {
     if ptr.is_null() {
         return STATUS_INVALID;
     }
@@ -187,12 +354,9 @@ pub extern "C" fn rtcl_eval(_handle: u32, ptr: *const u8, len: usize) -> i32 {
         Ok(s) => s,
         Err(_) => return STATUS_INVALID,
     };
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let Some(st) = s.as_mut() else {
-            return STATUS_INVALID;
-        };
-        match st.interp.eval(script) {
+    with_state_mut(
+        handle,
+        |st| match st.interp.eval(script) {
             Ok(v) => {
                 st.result = v.as_str().to_string();
                 st.error.clear();
@@ -211,66 +375,87 @@ pub extern "C" fn rtcl_eval(_handle: u32, ptr: *const u8, len: usize) -> i32 {
                 st.result.clear();
                 STATUS_ERROR
             }
-        }
-    })
+        },
+        STATUS_INVALID,
+    )
 }
 
 /// 结果文本长度（字节）。
 #[no_mangle]
-pub extern "C" fn rtcl_result_len(_handle: u32) -> usize {
-    STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.result.len()))
+pub extern "C" fn rtcl_result_len(handle: u32) -> usize {
+    with_state(handle, |st| st.result.len(), 0)
 }
 
 /// 拷贝结果文本到 `out`（最多 `cap` 字节）；返回实际写入长度。
 #[no_mangle]
-pub extern "C" fn rtcl_result_copy(_handle: u32, out: *mut u8, cap: usize) -> usize {
-    copy_out(|st| &st.result, out, cap)
+pub extern "C" fn rtcl_result_copy(handle: u32, out: *mut u8, cap: usize) -> usize {
+    copy_out(handle, |st| &st.result, out, cap)
 }
 
 /// 错误文本长度（字节）。
 #[no_mangle]
-pub extern "C" fn rtcl_error_len(_handle: u32) -> usize {
-    STATE.with(|s| s.borrow().as_ref().map_or(0, |st| st.error.len()))
+pub extern "C" fn rtcl_error_len(handle: u32) -> usize {
+    with_state(handle, |st| st.error.len(), 0)
 }
 
 /// 最近一次求值是否以 Tcl `exit` 结束（1 = 是，0 = 否）。
 #[no_mangle]
-pub extern "C" fn rtcl_is_exit(_handle: u32) -> u32 {
-    STATE.with(|s| {
-        s.borrow()
-            .as_ref()
-            .map_or(0, |st| u32::from(st.exit.is_some()))
-    })
+pub extern "C" fn rtcl_is_exit(handle: u32) -> u32 {
+    with_state(handle, |st| u32::from(st.exit.is_some()), 0)
 }
 
 /// 最近一次 Tcl `exit ?code?` 的退出码（非 exit 错误返回 0）。
 #[no_mangle]
-pub extern "C" fn rtcl_exit_code(_handle: u32) -> i32 {
-    STATE.with(|s| s.borrow().as_ref().and_then(|st| st.exit).unwrap_or(0))
+pub extern "C" fn rtcl_exit_code(handle: u32) -> i32 {
+    with_state(handle, |st| st.exit.unwrap_or(0), 0)
 }
 
 /// 拷贝错误文本到 `out`（最多 `cap` 字节）；返回实际写入长度。
 #[no_mangle]
-pub extern "C" fn rtcl_error_copy(_handle: u32, out: *mut u8, cap: usize) -> usize {
-    copy_out(|st| &st.error, out, cap)
+pub extern "C" fn rtcl_error_copy(handle: u32, out: *mut u8, cap: usize) -> usize {
+    copy_out(handle, |st| &st.error, out, cap)
 }
 
-fn copy_out(pick: impl Fn(&State) -> &String, out: *mut u8, cap: usize) -> usize {
-    STATE.with(|s| {
-        let s = s.borrow();
-        let Some(st) = s.as_ref() else {
-            return 0;
-        };
-        let bytes = pick(st).as_bytes();
-        let n = bytes.len().min(cap);
-        if out.is_null() || n == 0 {
-            return n;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
-        }
-        n
-    })
+/// 资源调试快照 JSON 长度（字节）；同时刷新 handle 的快照。
+#[no_mangle]
+pub extern "C" fn rtcl_resource_stats_len(handle: u32) -> usize {
+    with_state_mut(
+        handle,
+        |st| {
+            st.stats = resource_stats_json(st);
+            st.stats.len()
+        },
+        0,
+    )
+}
+
+/// 拷贝资源调试快照 JSON 到 `out`。
+#[no_mangle]
+pub extern "C" fn rtcl_resource_stats_copy(handle: u32, out: *mut u8, cap: usize) -> usize {
+    copy_out(handle, |st| &st.stats, out, cap)
+}
+
+fn copy_out(
+    handle: u32,
+    pick: impl Fn(&State) -> &String,
+    out: *mut u8,
+    cap: usize,
+) -> usize {
+    with_state(
+        handle,
+        |st| {
+            let bytes = pick(st).as_bytes();
+            let n = bytes.len().min(cap);
+            if out.is_null() || n == 0 {
+                return n;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
+            }
+            n
+        },
+        0,
+    )
 }
 
 pub(crate) use crate::wasi_host as host;

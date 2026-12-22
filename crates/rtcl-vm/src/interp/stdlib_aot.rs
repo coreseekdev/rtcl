@@ -215,7 +215,7 @@ mod tests {
         let mut interp = Interp::new();
         assert!(interp.eval("set __aot_probe 1").is_ok());
         let hits = AOT_HITS.load(core::sync::atomic::Ordering::Relaxed);
-        assert!(hits >= 4, "expected 4 boot AOT hits (init/history/zipfs_procs/rtcl_ext), got {hits}");
+        assert!(hits >= 5, "expected 5+ boot AOT hits (init/history/zipfs_procs/rtcl_core/rtcl_ext), got {hits}");
         let mut boot = 0usize;
         let mut general = 0usize;
         for entry in AOT_ENTRIES {
@@ -227,6 +227,9 @@ mod tests {
                     "init.tcl" => include_str!("../../tcl-stdlib/init.tcl"),
                     "history.tcl" => include_str!("../../tcl-stdlib/history.tcl"),
                     "zipfs_procs.tcl" => include_str!("../../tcl-stdlib/zipfs_procs.tcl"),
+                    "rtcl_core.tcl" => {
+                        include_str!(concat!(env!("OUT_DIR"), "/rtcl_core.tcl"))
+                    }
                     "rtcl_ext.tcl" => {
                         include_str!(concat!(env!("OUT_DIR"), "/rtcl_ext.tcl"))
                     }

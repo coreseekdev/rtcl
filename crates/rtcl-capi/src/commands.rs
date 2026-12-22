@@ -49,7 +49,7 @@ fn resolve_key(interp: *mut TclInterp, name: &str) -> Option<String> {
 
 fn find_c_entry(interp_key: usize, key: &str) -> Option<CCommandEntry> {
     COMMANDS.with(|m| {
-        let map = m.borrow();
+        let map = m.try_borrow().ok()?;
         let cmds = map.get(&interp_key)?;
         for cand in name_candidates(key) {
             if let Some(e) = cmds.get(&cand) {
@@ -62,7 +62,7 @@ fn find_c_entry(interp_key: usize, key: &str) -> Option<CCommandEntry> {
 
 fn remove_c_entry(interp_key: usize, key: &str) -> Option<CCommandEntry> {
     COMMANDS.with(|m| {
-        let mut map = m.borrow_mut();
+        let mut map = m.try_borrow_mut().ok()?;
         let cmds = map.get_mut(&interp_key)?;
         for cand in name_candidates(key) {
             if let Some(e) = cmds.remove(&cand) {
@@ -75,13 +75,18 @@ fn remove_c_entry(interp_key: usize, key: &str) -> Option<CCommandEntry> {
 
 fn invalidate_token_name(interp_key: usize, key: &str) {
     let id = NAME_TOKENS.with(|m| {
-        m.borrow_mut()
-            .get_mut(&interp_key)
-            .and_then(|map| map.remove(key))
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut map| {
+                map.get_mut(&interp_key)
+                    .and_then(|map| map.remove(key))
+            })
     });
     if let Some(id) = id {
         TOKENS.with(|m| {
-            m.borrow_mut().remove(&id);
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.remove(&id);
+            }
         });
     }
 }
@@ -94,12 +99,12 @@ fn invalidate_token_candidates(interp_key: usize, key: &str) {
 
 fn token_for_key(interp: *mut TclInterp, interp_key: usize, key: &str) -> *mut c_void {
     let existing = NAME_TOKENS.with(|m| {
-        m.borrow()
-            .get(&interp_key)
-            .and_then(|map| map.get(key).copied())
+        m.try_borrow()
+            .ok()
+            .and_then(|map| map.get(&interp_key).and_then(|map| map.get(key).copied()))
     });
     if let Some(id) = existing {
-        let alive = TOKENS.with(|m| m.borrow().contains_key(&id));
+        let alive = TOKENS.with(|m| m.try_borrow().ok().is_some_and(|m| m.contains_key(&id)));
         if alive {
             return id as *mut c_void;
         }
@@ -112,21 +117,24 @@ fn token_for_key(interp: *mut TclInterp, interp_key: usize, key: &str) -> *mut c
         .unwrap_or(key);
     let name = CString::new(value_string_to_bytes(tail)).unwrap_or_default();
     TOKENS.with(|m| {
-        m.borrow_mut().insert(
-            id,
-            TokenInfo {
-                interp_key,
-                interp,
-                key: key.to_string(),
-                name,
-            },
-        );
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.insert(
+                id,
+                TokenInfo {
+                    interp_key,
+                    interp,
+                    key: key.to_string(),
+                    name,
+                },
+            );
+        }
     });
     NAME_TOKENS.with(|m| {
-        m.borrow_mut()
-            .entry(interp_key)
-            .or_default()
-            .insert(key.to_string(), id);
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.entry(interp_key)
+                .or_default()
+                .insert(key.to_string(), id);
+        }
     });
     id as *mut c_void
 }
@@ -141,14 +149,19 @@ pub(crate) unsafe fn assign_command_token(interp: *mut TclInterp, name: &str) ->
 
 pub(crate) unsafe fn clear_interp_tokens(interp_key: usize) {
     let ids: Vec<usize> = NAME_TOKENS.with(|m| {
-        m.borrow_mut()
-            .remove(&interp_key)
-            .map(|map| map.into_values().collect())
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut m| {
+                m.remove(&interp_key)
+                    .map(|map| map.into_values().collect())
+            })
             .unwrap_or_default()
     });
     if !ids.is_empty() {
         TOKENS.with(|m| {
-            let mut tokens = m.borrow_mut();
+            let Ok(mut tokens) = m.try_borrow_mut() else {
+                return;
+            };
             for id in ids {
                 tokens.remove(&id);
             }
@@ -161,7 +174,7 @@ fn token_info(token: *mut c_void) -> Option<TokenInfo> {
         return None;
     }
     let id = token as usize;
-    TOKENS.with(|m| m.borrow().get(&id).cloned())
+    TOKENS.with(|m| m.try_borrow().ok().and_then(|m| m.get(&id).cloned()))
 }
 
 pub(crate) unsafe fn delete_by_key(interp: *mut TclInterp, key: &str) -> bool {
@@ -206,11 +219,15 @@ pub(crate) unsafe fn delete_from_token(interp: *mut TclInterp, token: *mut c_voi
     };
     let interp_key = inner_key(interp);
     TOKENS.with(|m| {
-        m.borrow_mut().remove(&(token as usize));
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.remove(&(token as usize));
+        }
     });
     NAME_TOKENS.with(|m| {
-        if let Some(map) = m.borrow_mut().get_mut(&interp_key) {
-            map.remove(&info.key);
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if let Some(map) = m.get_mut(&interp_key) {
+                map.remove(&info.key);
+            }
         }
     });
     delete_by_key(interp, &info.key)

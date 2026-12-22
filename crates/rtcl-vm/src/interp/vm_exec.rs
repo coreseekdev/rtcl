@@ -1079,13 +1079,12 @@ fn unwind_subs(interp: &mut Interp, code: &ByteCode, st: &mut VmState, e: &Error
                     // 体帧行基 = 词括号 defer 行（见上方 Body/Next 臂注）：
                     // foreach 体内词括号失败的 err_line 是内层括号单元的
                     // 括号相对行（fuzz f000246），defer 行（属主命令绝对
-                    // 行）减体首行才是 tclsh 体相对行。仅文件语境（proc
-                    // 体编译语境的 err_line 已是单元绝对行，保持原口径）。
-                    if interp.in_file_script {
-                        let base = interp.error_state.pending_top_line();
-                        if let Some(n) = body_word_line(interp, code, site, base) {
-                            interp.error_state.set_err_line(n);
-                        }
+                    // 行）减体首行才是 tclsh 体相对行。文件/ eval / catch /
+                    // namespace eval 的 nested unit 均按单元内坐标归一；
+                    // framed 只出现在非 proc 语境（proc 内 foreach 不建体帧）。
+                    let base = interp.error_state.pending_top_line();
+                    if let Some(n) = body_word_line(interp, code, site, base) {
+                        interp.error_state.set_err_line(n);
                     }
                     let tag = match kind {
                         1 => "\"lmap\" body",

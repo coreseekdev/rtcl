@@ -278,6 +278,9 @@ hot_lane!(op;
                 let nv = st.pop_val();
                 let name = if nv.lazy_len().is_none() { nv.as_str() } else { "" };
                 super::commands::array::array_trace_hook(interp, name)?;
+                if super::commands::array::is_env_array_name(name) {
+                    interp.env_array_refresh();
+                }
                 let names: Vec<Value> = interp
                     .array_element_names(name)
                     .into_iter()

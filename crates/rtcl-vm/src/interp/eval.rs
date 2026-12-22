@@ -1813,7 +1813,13 @@ impl Interp {
     fn eval_expr_checked(interp: &mut Interp, expr: &str, cond: bool) -> Result<Value> {
         crate::interp::dbgtrace::event(if cond { "eval_expr_cond" } else { "eval_expr" }, "");
         let unit = Self::compile_runtime_expr_unit(interp, expr);
-        let r = match crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit)) {
+        let saved_line_offset = interp.line_offset;
+        if interp.cur_cmd_line_abs > 0 {
+            interp.line_offset = interp.cur_cmd_line_abs.saturating_sub(1);
+        }
+        let exec_r = crate::interp::vm_exec::exec_bytecode(interp, &Rc::new(unit));
+        interp.line_offset = saved_line_offset;
+        let r = match exec_r {
             Ok(v) => {
                 if cond {
                     Ok(v)

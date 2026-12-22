@@ -507,6 +507,7 @@ fn parse_subst_template(
     backslashes: bool,
     variables: bool,
     commands: bool,
+    base_pos: u32,
 ) -> SubstTemplate {
     let chars: Vec<char> = template.chars().collect();
     let c2b: Vec<usize> = template
@@ -566,8 +567,15 @@ fn parse_subst_template(
                 match crate::rd::scan::skip_var_index(&chars[..], nci, 0) {
                     Ok(after) => {
                         let idx: String = chars[nci + 1..after - 1].iter().collect();
+                        let idx_pos = base_pos + c2b[nci + 1] as u32;
                         subst_flush_lit(&mut parts, &mut lit);
-                        let sub = parse_subst_template(&idx, backslashes, variables, true);
+                        let sub = parse_subst_template(
+                            &idx,
+                            backslashes,
+                            variables,
+                            true,
+                            idx_pos,
+                        );
                         if sub.error.is_some() {
                             return SubstTemplate {
                                 parts,
@@ -614,8 +622,8 @@ fn parse_subst_template(
                         subst_flush_lit(&mut parts, &mut lit);
                         parts.push(SubstPart::Cmd {
                             script: script.to_string(),
-                            cs: (open_b + 1) as u32,
-                            ce: close_b as u32,
+                            cs: base_pos + (open_b + 1) as u32,
+                            ce: base_pos + close_b as u32,
                         });
                         i = after_i;
                         continue;
@@ -665,9 +673,14 @@ struct SubstEmitter<'a> {
     bc: &'a mut ByteCode,
     depth: i32,
     brk_jumps: Vec<usize>,
+    src: &'a str,
+    cl: Option<&'a [u32]>,
 }
 
 impl<'a> SubstEmitter<'a> {
+    fn line_at(&self, pos: u32) -> u32 {
+        1 + rtcl_ir::bytecode::count_lines_with_cl(self.src, self.cl, 0, pos as usize) as u32
+    }
     fn push_const(&mut self, s: &str) {
         let idx = self.bc.add_const(s);
         if idx <= u16::MAX as u32 {
@@ -681,8 +694,8 @@ impl<'a> SubstEmitter<'a> {
         self.bc.emit(OpCode::PushEmpty, 1);
         self.depth += 1;
     }
-    fn emit(&mut self, op: OpCode) -> usize {
-        self.bc.emit(op, 1)
+    fn emit(&mut self, op: OpCode, line: u32) -> usize {
+        self.bc.emit(op, line)
     }
     fn concat(&mut self, n: u32) {
         if n > 1 {
@@ -710,7 +723,7 @@ fn emit_subst_value(
             }
             SubstPart::Var(name) => {
                 let idx = em.bc.add_const(name);
-                em.emit(OpCode::LoadVar(idx));
+                em.emit(OpCode::LoadVar(idx), 1);
                 em.depth += 1;
             }
             SubstPart::VarIndex { name, idx } => {
@@ -719,21 +732,22 @@ fn emit_subst_value(
                 emit_subst_value(em, idx, true, &mut inner_ret);
                 em.push_const(")");
                 em.concat(3);
-                em.emit(OpCode::LoadVarDyn);
+                em.emit(OpCode::LoadVarDyn, 1);
                 let target = em.bc.ops().len() as u32;
                 for j in inner_ret {
                     em.bc.patch_subst_index(j, Some(target), None);
                 }
             }
-            SubstPart::Cmd { script, .. } => {
+            SubstPart::Cmd { script, cs, .. } => {
                 em.push_const(script);
+                let line = em.line_at(*cs);
                 if in_index {
                     let unwind = (em.depth - 2).max(0) as u16;
-                    let j = em.emit(OpCode::SubstIndexBracket(0, 0, unwind));
+                    let j = em.emit(OpCode::SubstIndexBracket(0, 0, unwind), line);
                     ret_jumps.push(j);
                     em.brk_jumps.push(j);
                 } else {
-                    let j = em.emit(OpCode::SubstBracket(0));
+                    let j = em.emit(OpCode::SubstBracket(0), line);
                     em.brk_jumps.push(j);
                 }
             }
@@ -749,7 +763,19 @@ pub fn compile_subst_unit(
     variables: bool,
     commands: bool,
 ) -> ByteCode {
-    let tmpl = parse_subst_template(template, backslashes, variables, commands);
+    compile_subst_unit_cl(template, backslashes, variables, commands, None)
+}
+
+/// Runtime `subst` compile with the template value's TIP #280 continuation
+/// offsets (bracket op lines then count invisible lines).
+pub fn compile_subst_unit_cl(
+    template: &str,
+    backslashes: bool,
+    variables: bool,
+    commands: bool,
+    cl: Option<&[u32]>,
+) -> ByteCode {
+    let tmpl = parse_subst_template(template, backslashes, variables, commands, 0);
     let mut bc = ByteCode::new();
     bc.source = Rc::from(template);
     if tmpl.parts.len() > u16::MAX as usize {
@@ -763,12 +789,14 @@ pub fn compile_subst_unit(
             bc: &mut bc,
             depth: 0,
             brk_jumps: Vec::new(),
+            src: template,
+            cl,
         };
         let mut dummy = Vec::new();
         emit_subst_value(&mut em, &tmpl.parts, false, &mut dummy);
         if let Some(err) = tmpl.error {
             em.push_const(&err);
-            em.emit(OpCode::SubstError);
+            em.emit(OpCode::SubstError, 1);
         }
         let end = em.bc.ops().len() as u32;
         for j in em.brk_jumps {
@@ -3425,6 +3453,7 @@ impl<'a> Compiler<'a> {
             !nobackslashes,
             !novariables,
             !nocommands,
+            0,
         );
         if tmpl.error.is_some()
             || tmpl

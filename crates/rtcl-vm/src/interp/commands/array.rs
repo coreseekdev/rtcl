@@ -728,6 +728,6 @@ mod search_tests {
 }
 
 /// env 数组基名判定（`env` / `::env`——array 面的 environ 刷新守卫）。
-fn is_env_array_name(name: &str) -> bool {
+pub(crate) fn is_env_array_name(name: &str) -> bool {
     name.trim_start_matches(':') == "env"
 }

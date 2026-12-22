@@ -2899,14 +2899,26 @@ pub fn cmd_subst(interp: &mut Interp, args: &[Value]) -> Result<Value> {
     let template_idx = args.len() - 1;
     let template_val = &args[template_idx];
     let template = template_val.as_str();
-    let mut unit = rtcl_parser::compiler::compile_subst_unit(
+    let template_cl = template_val.cl_locs();
+    let word_line = interp
+        .literal_word_line_and_span(template_idx, template, args.len())
+        .map(|(line, _)| line)
+        .unwrap_or(interp.cur_cmd_line_abs);
+    let mut unit = rtcl_parser::compiler::compile_subst_unit_cl(
         template,
         !nobackslashes,
         !novariables,
         !nocommands,
+        template_cl.as_deref(),
     );
     unit.epoch = interp.tier1_epoch;
-    crate::interp::vm_exec::exec_bytecode(interp, &std::rc::Rc::new(unit))
+    let saved_line_offset = interp.line_offset;
+    if word_line > 0 {
+        interp.line_offset = word_line - 1;
+    }
+    let r = crate::interp::vm_exec::exec_bytecode(interp, &std::rc::Rc::new(unit));
+    interp.line_offset = saved_line_offset;
+    r
 }
 
 pub fn cmd_append(interp: &mut Interp, args: &[Value]) -> Result<Value> {

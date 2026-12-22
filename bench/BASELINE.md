@@ -3929,3 +3929,19 @@ var_incr                114         34      0.30
 # - 门禁：probes 630/0（known 1/8 of 9）、judge 97/0、sweep 0、vm 968、
 #   rtcl-oo/parser/cli/wasm/capi release 测试绿、wasm check 绿；
 #   空脚本峰值 RSS ~8.85–9.10MB；judge 去环境路径/内部探针后无 DIFF。
+# 2026-12-22 续63：DT_RELR 重定位压缩 + general stdlib AOT 压缩 + 未用依赖清理
+# - CLI build.rs：Linux glibc 目标加 -Wl,-z,pack-relative-relocs（glibc≥2.36；
+#   Android/musl/wasm 不加）：.rela.dyn 315,288→5,088 B（13k 相对重定位
+#   打包为 DT_RELR），文件 9,436,496→9,130,680 B；RSS 基本持平（冷重定位页
+#   本就不常驻），启动重定位条数大减。
+# - build.rs 对 general stdlib AOT .rtbc（source 命中按需解码）raw-DEFLATE
+#   level9 存储：479KB→146KB；boot AOT 保持裸存零拷贝零解压启动路径；
+#   解压临时缓冲仅解码期间存在；vm 单测断言 general 均 compressed 且
+#   raw>stored、boot 不压缩、解码后 source/hash 与源一致。
+# - 删除未使用的直接依赖 clap/colored（Cargo.lock −132 行，构建时间降）；
+#   未砍任何功能，CLI 参数解析本就手写。
+# - 实验否决：冷 crate opt-s→opt-z 无净收益（仅 OO z 省 ~135KB 但
+#   oo_bench2 2.5–3.6s→4.8–5.0s 慢 ~30%，其余 z 合计反 +11KB），已全回退 opt-s。
+# - 最终 release 二进制 9,436,496→8,798,448 B（−638KB，−6.8%；.rodata
+#   −~325KB，.text +416B）；probes 630/0、judge 97/0、sweep 0、vm 968、
+#   oo/parser/cli/wasm release 测试、wasm check 全绿。

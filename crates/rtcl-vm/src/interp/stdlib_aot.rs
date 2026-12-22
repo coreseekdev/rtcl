@@ -19,6 +19,7 @@ use super::Interp;
 pub(crate) struct AotEntry {
     pub(crate) name: &'static str,
     pub(crate) kind: u8,
+    pub(crate) compressed: bool,
     pub(crate) source_len: u32,
     pub(crate) source_hash: u64,
     pub(crate) unit: &'static [u8],
@@ -68,9 +69,18 @@ fn decode_cached(
         if let Some(code) = &cache[idx] {
             return Some(Rc::clone(code));
         }
+        // general 容器是 raw-DEFLATE 存储；解压缓冲只在本次解码期间存在
+        //（按需路径，boot 容器 compressed=false 走零拷贝静态切片）。
+        let inflated;
+        let unit: &[u8] = if entry.compressed {
+            inflated = miniz_oxide::inflate::decompress_to_vec_zlib(entry.unit).ok()?;
+            &inflated
+        } else {
+            entry.unit
+        };
         let code = if entry.kind == 0 {
             // boot 形容器自含源码。
-            let c = rtcl_ir::decode_unit(entry.unit).ok()?;
+            let c = rtcl_ir::decode_unit(unit).ok()?;
             if let Some(s) = script {
                 if c.source.as_ref() != s {
                     return None;
@@ -78,7 +88,7 @@ fn decode_cached(
             }
             c
         } else {
-            rtcl_ir::decode_unit_with_source(entry.unit, script?).ok()?
+            rtcl_ir::decode_unit_with_source(unit, script?).ok()?
         };
         let rc = Rc::new(code);
         // boot 单元（init/history/zipfs_procs/rtcl_ext）启动期内各执行一次：
@@ -211,6 +221,7 @@ mod tests {
         for entry in AOT_ENTRIES {
             if entry.kind == 0 {
                 boot += 1;
+                assert!(!entry.compressed, "boot AOT units stay raw for zero-copy startup");
                 let code = rtcl_ir::decode_unit(entry.unit).expect("decode boot AOT unit");
                 let expected: &str = match entry.name {
                     "init.tcl" => include_str!("../../tcl-stdlib/init.tcl"),
@@ -227,7 +238,15 @@ mod tests {
             } else {
                 assert_eq!(entry.kind, 1);
                 general += 1;
-                assert!(rtcl_ir::decode_unit(entry.unit).is_err(), "source is external");
+                assert!(entry.compressed, "general AOT units must be stored compressed");
+                let raw = miniz_oxide::inflate::decompress_to_vec_zlib(entry.unit)
+                    .expect("inflate general AOT unit");
+                assert!(
+                    raw.len() > entry.unit.len(),
+                    "general AOT compression must shrink {}",
+                    entry.name
+                );
+                assert!(rtcl_ir::decode_unit(&raw).is_err(), "source is external");
                 let owned = std::fs::read_to_string(
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("tcl-stdlib")
@@ -235,7 +254,7 @@ mod tests {
                 )
                 .unwrap();
                 let code =
-                    rtcl_ir::decode_unit_with_source(entry.unit, &owned).expect("decode AOT unit");
+                    rtcl_ir::decode_unit_with_source(&raw, &owned).expect("decode AOT unit");
                 assert_eq!(code.source.len() as u32, entry.source_len);
                 assert_eq!(fnv1a64(code.source.as_bytes()), entry.source_hash);
             }

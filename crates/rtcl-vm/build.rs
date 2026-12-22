@@ -307,14 +307,22 @@ fn build_stdlib_aot(out_dir: &str, manifest_dir: &str) {
             compile_general_unit(src, max_depth)
         }
         .unwrap_or_else(|e| panic!("stdlib AOT compile failed for {name}: {e}"));
+        // general 容器（按需 source 命中）raw-DEFLATE 存储：std 库全部
+        // 未用脚本的字节码/字符串表占 .rodata ~479KB，压缩后 ~146KB；
+        // 启动路径的 boot 形容器保持裸存，零解压零临时堆峰值变化。
+        let (stored, compressed) = if *kind == 1 {
+            (miniz_oxide::deflate::compress_to_vec_zlib(&unit, 9), true)
+        } else {
+            (unit, false)
+        };
         let file = format!("{i:02}.rtbc");
-        fs::write(aot_dir.join(&file), &unit)
+        fs::write(aot_dir.join(&file), &stored)
             .unwrap_or_else(|e| panic!("write aot/{file}: {e}"));
         let hash = aot_fnv1a64(src.as_bytes());
         let _ = writeln!(
             meta,
-            "    AotEntry {{ name: {:?}, kind: {}, source_len: {}, source_hash: 0x{:016x}, unit: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/aot/{file}\")) }},",
-            name, kind, src.len(), hash
+            "    AotEntry {{ name: {:?}, kind: {}, compressed: {}, source_len: {}, source_hash: 0x{:016x}, unit: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/aot/{file}\")) }},",
+            name, kind, compressed, src.len(), hash
         );
     }
     meta.push_str("];\n");

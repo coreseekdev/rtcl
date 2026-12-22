@@ -13,8 +13,6 @@ path = "src/main.rs"
 rtcl-core.workspace = true
 rtcl-oo = { path = "../rtcl-oo" }
 rtcl-parser.workspace = true
-clap.workspace = true
-colored.workspace = true
 
 # 交互行编辑仅原生 CLI 使用；wasm 目标不链接/不构造 rustyline。
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

@@ -381,7 +381,9 @@ thread_local! {
 pub unsafe extern "C" fn tclHandleCreate(ptr: *mut c_void) -> *mut *mut c_void {
     let slot = Box::into_raw(Box::new(ptr));
     HANDLES.with(|h| {
-        h.borrow_mut().insert(slot as usize, (ptr as usize, 1));
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.insert(slot as usize, (ptr as usize, 1));
+        }
     });
     slot
 }
@@ -392,7 +394,9 @@ pub unsafe extern "C" fn tclHandleFree(handle: *mut *mut c_void) {
         return;
     }
     HANDLES.with(|h| {
-        h.borrow_mut().remove(&(handle as usize));
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.remove(&(handle as usize));
+        }
     });
     drop(Box::from_raw(handle));
 }
@@ -401,8 +405,10 @@ pub unsafe extern "C" fn tclHandleFree(handle: *mut *mut c_void) {
 pub unsafe extern "C" fn tclHandlePreserve(handle: *mut *mut c_void) -> *mut *mut c_void {
     if !handle.is_null() {
         HANDLES.with(|h| {
-            if let Some(entry) = h.borrow_mut().get_mut(&(handle as usize)) {
-                entry.1 += 1;
+            if let Ok(mut h) = h.try_borrow_mut() {
+                if let Some(entry) = h.get_mut(&(handle as usize)) {
+                    entry.1 += 1;
+                }
             }
         });
     }
@@ -413,9 +419,11 @@ pub unsafe extern "C" fn tclHandlePreserve(handle: *mut *mut c_void) -> *mut *mu
 pub unsafe extern "C" fn tclHandleRelease(handle: *mut *mut c_void) {
     if !handle.is_null() {
         HANDLES.with(|h| {
-            if let Some(entry) = h.borrow_mut().get_mut(&(handle as usize)) {
-                if entry.1 > 0 {
-                    entry.1 -= 1;
+            if let Ok(mut h) = h.try_borrow_mut() {
+                if let Some(entry) = h.get_mut(&(handle as usize)) {
+                    if entry.1 > 0 {
+                        entry.1 -= 1;
+                    }
                 }
             }
         });

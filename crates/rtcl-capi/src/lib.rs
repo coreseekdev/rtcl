@@ -881,7 +881,9 @@ pub unsafe extern "C" fn Tcl_CreateInterp() -> *mut TclInterp {
     channel::note_interp(inner_ptr);
     let key = inner_key(ptr);
     INTERP_BY_INNER.with(|m| {
-        m.borrow_mut().insert(key, ptr);
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.insert(key, ptr);
+        }
     });
     (*ptr).set_result_str("");
     ptr
@@ -898,10 +900,17 @@ pub unsafe extern "C" fn Tcl_DeleteInterp(interp: *mut TclInterp) {
     channel::teardown(interp);
     let key = inner_key(interp);
     INTERP_BY_INNER.with(|m| {
-        m.borrow_mut().remove(&key);
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.remove(&key);
+        }
     });
     crate::commands::clear_interp_tokens(key);
-    let cmds = COMMANDS.with(|m| m.borrow_mut().remove(&key).unwrap_or_default());
+    let cmds = COMMANDS.with(|m| {
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut m| m.remove(&key))
+            .unwrap_or_default()
+    });
     for (_, entry) in cmds {
         if let Some(del) = entry.delete_proc {
             del(entry.client_data);
@@ -1428,7 +1437,7 @@ pub unsafe extern "C" fn Tcl_ListObjAppendElement(
 
 fn capi_command_trampoline(interp: &mut Interp, args: &[Value]) -> Result<Value, Error> {
     let key = interp as *mut Interp as usize;
-    let tcl_ptr = INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
+    let tcl_ptr = INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
     let Some(tcl_ptr) = tcl_ptr else {
         return Err(Error::Msg(
             "C API trampoline invoked for unregistered interpreter".to_string(),
@@ -1436,7 +1445,7 @@ fn capi_command_trampoline(interp: &mut Interp, args: &[Value]) -> Result<Value,
     };
     let invoked = args.first().map(|v| v.as_str()).unwrap_or("");
     let entry = COMMANDS.with(|m| {
-        let map = m.borrow();
+        let map = m.try_borrow().ok()?;
         let cmds = map.get(&key)?;
         if let Some(e) = cmds.get(invoked) {
             return Some(*e);

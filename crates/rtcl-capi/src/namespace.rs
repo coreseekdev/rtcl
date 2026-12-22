@@ -64,20 +64,27 @@ unsafe fn eval_capture(interp: *mut TclInterp, script: &str) -> Result<String, S
 
 unsafe fn intern(interp: *mut TclInterp, name: String) -> *mut TclNamespace {
     let key = inner_key(interp);
+    let existing = NS_CACHE.with(|m| {
+        m.try_borrow()
+            .ok()
+            .and_then(|m| m.get(&(key, name.clone())).copied())
+    });
+    if let Some(p) = existing {
+        return p;
+    }
+    let ns = Box::new(TclNamespace {
+        name: CString::new(name.clone()).unwrap_or_default(),
+        interp_key: key,
+        client_data: ptr::null_mut(),
+        delete_proc: None,
+    });
+    let p = Box::into_raw(ns);
     NS_CACHE.with(|m| {
-        if let Some(p) = m.borrow().get(&(key, name.clone())) {
-            return *p;
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.insert((key, name), p);
         }
-        let ns = Box::new(TclNamespace {
-            name: CString::new(name.clone()).unwrap_or_default(),
-            interp_key: key,
-            client_data: ptr::null_mut(),
-            delete_proc: None,
-        });
-        let p = Box::into_raw(ns);
-        m.borrow_mut().insert((key, name), p);
-        p
-    })
+    });
+    p
 }
 
 /// 名称 → 规范全名（`::` / `::foo`）。
@@ -187,13 +194,15 @@ pub unsafe extern "C" fn Tcl_DeleteNamespace(ns: *mut TclNamespace) {
     let name = (*ns).name.to_string_lossy().into_owned();
     let client = (*ns).client_data;
     let delete = (*ns).delete_proc;
-    let interp = crate::INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
+    let interp = crate::INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
     if let Some(interp) = interp {
         let _ = eval_capture(interp, &format!("namespace delete {}", quote_word(&name)));
     }
     // 子孙命名空间句柄一并失效。
     NS_CACHE.with(|m| {
-        let mut map = m.borrow_mut();
+        let Ok(mut map) = m.try_borrow_mut() else {
+            return;
+        };
         let prefix = format!("{}::", name.trim_end_matches(':'));
         map.retain(|(k, n), _| *k != key || !(n == &name || n.starts_with(&prefix)));
     });
@@ -294,7 +303,9 @@ pub(crate) unsafe fn teardown(interp: *mut TclInterp) {
     }
     let key = inner_key(interp);
     let ptrs: Vec<*mut TclNamespace> = NS_CACHE.with(|m| {
-        let mut map = m.borrow_mut();
+        let Ok(mut map) = m.try_borrow_mut() else {
+            return Vec::new();
+        };
         let keep = map
             .iter()
             .filter(|((k, _), _)| *k == key)

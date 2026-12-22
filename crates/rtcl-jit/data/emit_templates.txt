@@ -1635,6 +1635,23 @@ call_binop 6 %0 %0 %1 %2
 end
 end
 
+# Tagged immediate ints already canonical (no string rep): bypass host
+# canonicalize_result; only heap handles (floats/strings/bigints) bounce.
+[unary_canon]
+block
+block
+local.get %0
+i64.const 1
+i64.and
+i64.eqz
+br_if 0
+local.get %0
+local.set %1
+br 1
+end
+call_binop 24 %0 %0 %1 %2
+end
+
 [unary_neg]
 block
 block

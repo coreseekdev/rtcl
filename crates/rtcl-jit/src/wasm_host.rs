@@ -53,9 +53,10 @@ pub const CAP_DIRECT_TABLE: u32 = 1 << 3;
 pub const CAP_MULTI_UNIT: u32 = 1 << 4;
 /// Host engine supports fixed-width Wasm SIMD (v128).
 pub const CAP_SIMD: u32 = 1 << 5;
-/// Host cannot patch the guest's `__indirect_function_table` (e.g. the
-/// wasm-bindgen glue strips the table export) but holds the compiled entry as
-/// a JS function; calls go through one JS hop (`rtcl_jit_host_invoke`).
+/// Host cannot patch the guest's `__indirect_function_table` (e.g. a build
+/// whose wasm-bindgen step did not keep LLD exports) but holds the compiled
+/// entry as a JS function; calls go through one JS hop
+/// (`rtcl_jit_host_invoke`).
 pub const CAP_TRAMPOLINE: u32 = 1 << 6;
 
 /// Compile flag bit 0: module exports `rtcl_jit_warm() -> i32`; host calls it

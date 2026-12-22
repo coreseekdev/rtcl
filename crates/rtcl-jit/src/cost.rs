@@ -109,7 +109,7 @@ impl FnFeatures {
             let (op_idx, _) = rtcl_ir::opspec::decompose(op);
             match op_idx {
                 31 | 32 | 48 | 106..=109 | 135..=140 => continue,
-                0..=14 | 17..=20 | 37..=39 | 42..=43 | 65 | 69..=75 | 78..=86 | 143 => {
+                0..=14 | 17..=20 | 37..=39 | 42..=43 | 65 | 69..=75 | 78..=86 | 143 | 158 => {
                     f.total_ops += 1;
                     f.inline_fast_ops += 1;
                 }

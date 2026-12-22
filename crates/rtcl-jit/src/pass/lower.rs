@@ -138,7 +138,19 @@ fn seq(ctx: &mut Ctx, start: u32, end: u32) -> Result<L3, Unsupported> {
             OpCode::LoopEnter { cont, brk } => {
                 ctx.placed[pc as usize] = true;
                 ctx.loops.push((cont, brk));
-                let (header, body) = loop_body(ctx, pc + 1, cont, brk)?;
+                // Compiler hoists LoopCond to loop entry and emits back
+                // edges targeting the first condition op after it; place the
+                // structured Loop label at that condition op so br/continue
+                // to condition_pc resolve to the loop header.
+                let header = if matches!(
+                    ctx.l2.ops.get(pc as usize + 1),
+                    Some(a) if matches!(&a.op, OpCode::LoopCond { .. })
+                ) {
+                    pc + 2
+                } else {
+                    pc + 1
+                };
+                let (header, body) = loop_body(ctx, header, cont, brk)?;
                 ctx.loops.pop();
                 if (brk as usize) < ctx.l2.ops.len() {
                     ctx.placed[brk as usize] = true; // LoopExit

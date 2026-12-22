@@ -1926,10 +1926,7 @@ fn emit_unary(kind: BinOp, dst: u32, a: u32, fail: u32, e: &Env, f: &mut Functio
         BinOp::Neg => "unary_neg",
         BinOp::Not => "unary_not",
         BinOp::BitNot => "unary_bitnot",
-        BinOp::Canon => {
-            call_binary_op(BinOp::Canon, a, a, dst, fail, e, f);
-            return;
-        }
+        BinOp::Canon => "unary_canon",
         _ => unreachable!("unary kind"),
     };
     tpl!(f, e, name, a, dst, fail);

@@ -1,10 +1,11 @@
 // End-to-end Wasm-in-Wasm JIT test + V8 benchmark for rtcl-wasm (--features jit).
 //
-// The harness exercises the zero-hop direct-table path: build.sh patches
-// `__indirect_function_table` back onto the wasm-bindgen output, so the host
-// installs compiled entries straight into the guest's table (CAP_DIRECT_TABLE).
-// If the table is ever stripped again, the host falls back to CAP_TRAMPOLINE
-// (one JS hop) and this suite still passes its functional assertions.
+// The harness exercises the zero-hop direct-table path: build.sh runs
+// wasm-bindgen with `--keep-lld-exports` so `__indirect_function_table` stays
+// exported, and the host installs compiled entries straight into the guest's
+// table (CAP_DIRECT_TABLE). If the table is unavailable in a build, the host
+// falls back to CAP_TRAMPOLINE (one JS hop) and this suite still passes its
+// functional assertions.
 //
 // Run via:
 //   cd crates/rtcl-wasm && ./build.sh --jit && node test-jit.mjs
@@ -76,17 +77,16 @@ async function main() {
     `);
     assertEq(rtcl.exec("sum_to 100"), "5050", "failsafe: proc runs on interpreter w/o host JIT");
 
-    // 2. Attach RtclJitHost. With the table export restored by the build
-    //    patcher this negotiates CAP_DIRECT_TABLE: zero JS hop per proc call.
+    // 2. Attach RtclJitHost. With `--keep-lld-exports` preserving the table
+    //    export this negotiates CAP_DIRECT_TABLE: zero JS hop per proc call.
     const host = new RtclJitHost({ log: (m) => console.error(m) });
     host.attach(wasmExports);
 
     const stOn = parseDict(rtcl.exec("::rtcl::jit stats"));
     assertEq(stOn.available, "1", "host attached: available=1");
-    // Direct-table restored by tools/patch-table-export.mjs (build.sh runs it
-    // after wasm-bindgen). If a future bindgen change strips the table again,
-    // the host negotiates CAP_TRAMPOLINE and everything still works — but the
-    // zero-hop path is the expected state.
+    // Direct-table export is kept by wasm-bindgen `--keep-lld-exports`.
+    // If a future build strips the table, the host negotiates CAP_TRAMPOLINE
+    // and everything still works — but the zero-hop path is the expected state.
     ok(
         Number(stOn.caps) & (1 << 3),
         `direct-table mode negotiated (caps=${stOn.caps}, CAP_DIRECT_TABLE set — zero JS hop)`,
@@ -203,9 +203,17 @@ async function main() {
     `);
     assertEq(rtcl.exec("poly_add 10 5"), "40", "poly_add numeric parity");
     assertEq(rtcl.exec("poly_add 1.5 2.5"), "13.0", "poly_add float parity");
+    assertEq(rtcl.exec("poly_add 7 8"), "46", "poly_add literal-string parity");
     const fnComp = parseDict(rtcl.exec("::rtcl::jit compile fn poly_add"));
     assertEq(fnComp.unit, "fn", "explicit ::rtcl::jit compile fn poly_add");
-    assertEq(rtcl.exec("poly_add 7 8"), "46", "poly_add on Wasm slot parity (7,8 -> 46)");
+    // Literal operands are heap pure strings (Tcl shimmer semantics), so the
+    // Wasm fast lane bounces on them; expression-produced ints stay tagged
+    // immediates and exercise the inline path the cost model predicts.
+    assertEq(
+        rtcl.exec("poly_add [expr {7}] [expr {8}]"),
+        "46",
+        "poly_add on Wasm slot parity (7,8 -> 46)",
+    );
     const polyCost = parseDict(rtcl.exec("::rtcl::jit cost poly_add"));
     ok(
         Number(polyCost.wasm_cost) < Number(polyCost.interp_cost),

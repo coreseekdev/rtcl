@@ -352,7 +352,7 @@ pub(crate) enum DefineTarget {
 
 #[derive(Debug)]
 pub(crate) struct OoCallCache {
-    pub ns: u32,
+    pub ns_sym: perf_guard::SymId,
     pub stamp: u64,
     pub typed: Value,
     pub method: Value,

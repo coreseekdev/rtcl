@@ -3967,3 +3967,13 @@ var_incr                114         34      0.30
 #   8.3–8.8MB（与旧 ~8.5–8.8 同/略低，含噪声）。门禁：vm 968、parser 34、
 #   unicode 5、probes 630/0、judge 97/0、sweep 0、ir/oo/cli/wasm 测试、
 #   wasm check 全绿。
+# 2026-12-22 续65：OO 方法分派快径去堆分配
+# - resolve_object_key_id：namespace 名 <=64B 复制到栈缓冲（无 String
+#   分配），超长才回落 owned；resolve_object_key_id_in 的命名空间同源比较
+#   改直接借 StringArena/SymId（去第二次 lookup_ns 分配）。
+# - OoCallCache.ns: u32 → ns_sym: SymId；cache_entry_live 直接比当前
+#   lookup_ns_sym（去 cache_entry 的 String+intern 和 cache_entry_live 的
+#   String+lookup_name），对象方法调用热径消除每调用 3 次 String 分配。
+# - oo_bench2 best-of-7 min 3124→2768ms（~11%，宿主噪声大；median 持平）；
+#   rtcl-oo 23 测试、probes 630/0、judge 97/0、sweep 0、rtcl-wasm 测试、
+#   wasm check 全绿；release 8,363,128 B（+136 B 代码增量）。

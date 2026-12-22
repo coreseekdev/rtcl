@@ -10,7 +10,34 @@ oo_fn_table! {
     pub(super) fn object_key_candidates_in(ns: &str, typed: &str) -> Vec<String> { if typed.starts_with("::") { vec![normalise(typed)] } else { vec![qualify(ns, typed), format!("::{typed}")] } }
     pub(super) fn make_private_map(list: &[String], epoch: usize) -> Option<Rc<[(String, usize)]>> { if list.is_empty() { None } else { Some(Rc::from(list.iter().map(|n| (n.clone(), epoch)).collect::<Vec<_>>())) } }
     pub(super) fn lookup_ns(interp: &Interp) -> String { interp.cmd_lookup_in.map(|id| interp.syms.borrow().get(id).to_string()).unwrap_or_else(|| interp.syms.borrow().get(interp.current_namespace).to_string()) }
-    pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> { resolve_object_key_id_in(interp, &lookup_ns(interp), typed) }
+    #[inline] pub(super) fn lookup_ns_sym(interp: &Interp) -> perf_guard::SymId { interp.cmd_lookup_in.unwrap_or(interp.current_namespace) }
+    pub(super) fn resolve_object_key_id(interp: &Interp, typed: &str) -> Option<u32> {
+        // 快径避免每对象方法调用分配 namespace String：<=64B 名复制到栈缓冲，
+        // 与 lookup_ns 同源（cmd_lookup_in 优先，否则 current_namespace）。
+        let sym = lookup_ns_sym(interp);
+        let mut buf = [0u8; 64];
+        let len = {
+            let syms = interp.syms.borrow();
+            let s = syms.get(sym);
+            if s.len() <= buf.len() {
+                buf[..s.len()].copy_from_slice(s.as_bytes());
+                Some(s.len())
+            } else {
+                None
+            }
+        };
+        match len {
+            Some(n) => {
+                // SAFETY: StringArena names are valid UTF-8 and copied intact.
+                let ns = unsafe { core::str::from_utf8_unchecked(&buf[..n]) };
+                resolve_object_key_id_in(interp, ns, typed)
+            }
+            None => {
+                let ns = interp.syms.borrow().get(sym).to_string();
+                resolve_object_key_id_in(interp, &ns, typed)
+            }
+        }
+    }
 }
 
 oo_fn_table_g! {
@@ -28,7 +55,8 @@ pub(super) fn resolve_object_key_id_in(interp: &Interp, ns: &str, typed: &str) -
             return Some(id);
         }
     }
-    if lookup_ns(interp) == ns {
+    let same_ns = { let sym = lookup_ns_sym(interp); interp.syms.borrow().get(sym) == ns };
+    if same_ns {
         use rtcl_vm::interp::commands::namespace::{origin_of, resolve_command_common, CmdFacet};
         if let Some((key, facet)) = resolve_command_common(interp, typed) {
             let target = match facet {

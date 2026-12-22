@@ -1,12 +1,12 @@
 // strict lint 豁免（模块级）：wasm 单线程 JS 互操作胶水——thread_local
-// RefCell 回调桶 + HashMap 实例索引为 wasm-bindgen 标准模式，热路径无锁。
+// Cell 回调桶（take/put，无 RefCell 借用 panic）。
 #![expect(
     clippy::disallowed_types,
-    reason = "wasm 单线程 JS 互操作胶水：RefCell 回调桶 + HashMap 实例索引为 wasm-bindgen 标准模式"
+    reason = "wasm 单线程 JS 互操作胶水：Cell 回调桶（take/put）"
 )]
 
 use rtcl_core::Value;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
@@ -16,8 +16,15 @@ thread_local! {
     /// the bucket of the interpreter it runs on (`Interp::host_instance_id`)
     /// — never one a script named: the id used to travel in the wrapper's
     /// body, where any script could type another instance's.
-    static JS_COMMANDS: RefCell<HashMap<u64, HashMap<String, js_sys::Function>>> =
-        RefCell::new(HashMap::new());
+    static JS_COMMANDS: Cell<HashMap<u64, HashMap<String, js_sys::Function>>> =
+        Cell::new(HashMap::new());
+}
+
+fn with_commands<R>(f: impl FnOnce(&mut HashMap<u64, HashMap<String, js_sys::Function>>) -> R) -> R {
+    let mut m = JS_COMMANDS.with(|c| c.take());
+    let r = f(&mut m);
+    JS_COMMANDS.with(|c| c.set(m));
+    r
 }
 
 /// Allocate a unique id for a new interpreter instance.
@@ -61,10 +68,10 @@ pub fn js_dispatch_cmd(
     let interp_id = _interp.host_instance_id();
     let cmd_name = args[2].to_string();
 
-    let callback = JS_COMMANDS.with(|cmds| {
-        cmds.try_borrow()
-            .ok()
-            .and_then(|cmds| cmds.get(&interp_id).and_then(|b| b.get(&cmd_name)).cloned())
+    let callback = with_commands(|cmds| {
+        cmds.get(&interp_id)
+            .and_then(|b| b.get(&cmd_name))
+            .cloned()
     });
 
     match callback {
@@ -85,7 +92,7 @@ pub fn js_dispatch_cmd(
                 }
             } else {
                 for arg in &args[3..] {
-                    js_args.push(&crate::js_string::value_to_js(arg));
+                    js_args.push(&crate::js_string::value_to_js(arg)?);
                 }
             }
 
@@ -142,16 +149,14 @@ pub fn register_js_command(
     interp_id: u64,
     name: &str,
     func: js_sys::Function,
-) -> bool {
+) -> Result<bool, String> {
     if !valid_cmd_name(name) {
-        return false;
+        return Ok(false);
     }
-    JS_COMMANDS.with(|cmds| {
-        if let Ok(mut cmds) = cmds.try_borrow_mut() {
-            cmds.entry(interp_id)
-                .or_default()
-                .insert(name.to_string(), func);
-        }
+    with_commands(|cmds| {
+        cmds.entry(interp_id)
+            .or_default()
+            .insert(name.to_string(), func);
     });
 
     // The name goes into the script as one braced word: it is spelled
@@ -161,23 +166,26 @@ pub fn register_js_command(
         id = interp_id
     );
     let _ = interp.eval(&wrapper);
-    true
+    Ok(true)
 }
 
 /// Remove a JS callback and its Tcl proc wrapper. Returns true if it existed.
-pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, name: &str) -> bool {
+pub fn unregister_js_command(
+    interp: &mut rtcl_core::Interp,
+    interp_id: u64,
+    name: &str,
+) -> Result<bool, String> {
     if !valid_cmd_name(name) {
-        return false;
+        return Ok(false);
     }
-    let existed = JS_COMMANDS.with(|cmds| {
-        cmds.try_borrow_mut()
-            .ok()
-            .and_then(|mut cmds| cmds.get_mut(&interp_id).map(|b| b.remove(name).is_some()))
+    let existed = with_commands(|cmds| {
+        cmds.get_mut(&interp_id)
+            .map(|b| b.remove(name).is_some())
             .unwrap_or(false)
     });
     // `rename <name> ""` deletes a proc in Tcl semantics.
     let _ = interp.eval(&format!("rename {{{name}}} \"\""));
-    existed
+    Ok(existed)
 }
 
 /// Drop an interpreter's whole callback bucket (handle drop path).
@@ -189,9 +197,7 @@ pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, nam
 /// Rust Drop）；显式 `unregister_command`/`unregisterRuntimeModule` 仍按条目
 /// 即时清理，两者互补。
 pub fn drop_interp_bucket(interp_id: u64) {
-    JS_COMMANDS.with(|cmds| {
-        if let Ok(mut cmds) = cmds.try_borrow_mut() {
-            cmds.remove(&interp_id);
-        }
+    with_commands(|cmds| {
+        cmds.remove(&interp_id);
     });
 }

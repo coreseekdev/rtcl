@@ -50,7 +50,10 @@ impl HostConsole for JsConsole {
         if v.host_str_handle().is_none() {
             return None;
         }
-        let s = js_sys::JsString::unchecked_from_js(crate::js_string::value_to_js(v));
+        let s = match crate::js_string::value_to_js(v) {
+            Ok(js) => js_sys::JsString::unchecked_from_js(js),
+            Err(e) => return Some(Err(e.to_string())),
+        };
         let out: JsValue = if newline {
             s.concat(&js_sys::JsString::from("\n")).into()
         } else {

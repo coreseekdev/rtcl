@@ -18,13 +18,13 @@
 //! 复用场景）。
 
 // strict lint 豁免（模块级）：wasm 单线程 lazy-string 背衬——thread_local
-// RefCell 池 + Rc<JsString> 句柄为 wasm-bindgen 标准模式。
+// Cell 池 + Rc<JsString> 句柄（take/put，无 RefCell 借用 panic）。
 #![expect(
     clippy::disallowed_types,
-    reason = "wasm 单线程 lazy-string 背衬：RefCell 池 + Rc<JsString> 句柄为 wasm-bindgen 标准模式"
+    reason = "wasm 单线程 lazy-string 背衬：Cell 池 + Rc<JsString> 句柄（take/put）"
 )]
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use js_sys::JsString;
@@ -41,14 +41,14 @@ struct Slot {
 /// JsString 池（rtcl-vm `HostStringBacking` 的 wasm 实现）。
 #[derive(Default)]
 pub struct JsStringPool {
-    slots: RefCell<Vec<Option<Slot>>>,
-    free: RefCell<Vec<u32>>,
+    slots: Cell<Vec<Option<Slot>>>,
+    free: Cell<Vec<u32>>,
 }
 
 thread_local! {
     /// 进程级单例：所有 RtclHandle 共用一池（值/池生命周期绑定在值上，
     /// 解释器实例数无关）；句柄另存一份 Rc 供边界零转码取串。
-    static POOL: RefCell<Option<Rc<JsStringPool>>> = const { RefCell::new(None) };
+    static POOL: Cell<Option<Rc<JsStringPool>>> = const { Cell::new(None) };
 }
 
 /// 注册背板（幂等）：`RtclHandle::new` 调一次；重复调用复用同实例。
@@ -58,61 +58,68 @@ thread_local! {
 /// 册 → HostStr 永不出现 → 所有边界走既有 String() 转码）。默认 on
 /// （§6：rtcl-wasm 默认 on）。开关同时是 A/B 量化的干净手段：同一 pkg
 /// 翻一个标志对比，免双 pkg。
-pub fn ensure_backing() {
+fn lazy_string_enabled() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        if js_sys::Reflect::has(
+        !js_sys::Reflect::has(
             &js_sys::global(),
             &JsValue::from_str("RTCL_DISABLE_LAZY_STRING"),
         )
         .unwrap_or(false)
-        {
-            return;
-        }
     }
-    POOL.with(|slot| {
-        let Ok(mut slot) = slot.try_borrow_mut() else { return };
-        if slot.is_none() {
-            let pool = Rc::new(JsStringPool::default());
-            host_string::register_host_string_backing(pool.clone());
-            *slot = Some(pool);
-        }
-    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
+    }
+}
+
+pub fn ensure_backing() -> Result<(), String> {
+    if !lazy_string_enabled() {
+        return Ok(());
+    }
+    let existing = POOL.with(|slot| slot.take());
+    if let Some(pool) = existing {
+        POOL.with(|slot| slot.set(Some(pool)));
+        return Ok(());
+    }
+    let pool = Rc::new(JsStringPool::default());
+    host_string::register_host_string_backing(pool.clone());
+    POOL.with(|slot| slot.set(Some(pool)));
+    Ok(())
 }
 
 /// 取池（边界取串用；未注册 = 不可能，RtclHandle::new 保证）。
 fn with_pool<R>(f: impl FnOnce(&JsStringPool) -> R) -> Option<R> {
-    POOL.try_with(|slot| slot.try_borrow().ok().and_then(|s| s.as_deref().map(f)))
-        .ok()
-        .flatten()
+    let pool = POOL.try_with(|slot| slot.take()).ok().flatten()?;
+    let r = f(pool.as_ref());
+    POOL.with(|slot| slot.set(Some(pool)));
+    Some(r)
 }
 
 impl JsStringPool {
     /// JS 原生串入池（入池前提：调用方已过 `is_valid_utf16` 校验）。
     fn insert_js(&self, s: JsString) -> u32 {
-        let Ok(mut slots) = self.slots.try_borrow_mut() else {
-            return u32::MAX;
-        };
-        let idx = self
-            .free
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut f| f.pop())
-            .unwrap_or(slots.len() as u32);
+        let mut slots = self.slots.take();
+        let mut free = self.free.take();
+        let idx = free.pop().unwrap_or(slots.len() as u32);
         if idx as usize == slots.len() {
             slots.push(Some(Slot { s, rc: 1 }));
         } else {
             slots[idx as usize] = Some(Slot { s, rc: 1 });
         }
+        self.slots.set(slots);
+        self.free.set(free);
         idx
     }
 
     /// 池中取 JsString（克隆 = JS 引擎引用计数 +1，不触池簿记）。
     fn get_js(&self, idx: u32) -> Option<JsString> {
-        self.slots
-            .try_borrow()
-            .ok()
-            .and_then(|slots| slots.get(idx as usize).and_then(|s| s.as_ref().map(|slot| slot.s.clone())))
+        let slots = self.slots.take();
+        let out = slots
+            .get(idx as usize)
+            .and_then(|s| s.as_ref().map(|slot| slot.s.clone()));
+        self.slots.set(slots);
+        out
     }
 }
 
@@ -151,41 +158,46 @@ impl HostStringBacking for JsStringPool {
     }
 
     fn acquire(&self, idx: u32) {
-        if let Ok(mut slots) = self.slots.try_borrow_mut() {
-            if let Some(Some(slot)) = slots.get_mut(idx as usize) {
-                slot.rc += 1;
-            }
+        let mut slots = self.slots.take();
+        if let Some(Some(slot)) = slots.get_mut(idx as usize) {
+            slot.rc += 1;
         }
+        self.slots.set(slots);
     }
 
     fn release(&self, idx: u32) {
-        let Ok(mut slots) = self.slots.try_borrow_mut() else {
-            return;
-        };
+        let mut slots = self.slots.take();
         let i = idx as usize;
         let Some(Some(slot)) = slots.get_mut(i) else {
+            self.slots.set(slots);
             return;
         };
         slot.rc -= 1;
         if slot.rc == 0 {
             slots[i] = None;
-            drop(slots);
-            if let Ok(mut free) = self.free.try_borrow_mut() {
-                free.push(idx);
-            }
+            let mut free = self.free.take();
+            free.push(idx);
+            self.free.set(free);
         }
+        self.slots.set(slots);
     }
 }
 
 /// 已确认字符串的 JsValue 落值（校验 → 入池 / 有损兜底）。
-pub fn js_string_to_value(s: &JsString) -> Value {
+pub fn js_string_to_value(s: &JsString) -> Result<Value, rtcl_core::Error> {
     if s.is_valid_utf16() {
         if let Some(v) = with_pool(|p| p.insert_js(s.clone())).map(Value::from_host_str) {
-            return v;
+            return Ok(v);
+        }
+        if lazy_string_enabled() {
+            return Err(rtcl_core::Error::runtime(
+                "lazy string pool unavailable",
+                rtcl_core::error::ErrorCode::Generic,
+            ));
         }
     }
     // 孤立代理：立即转码 + U+FFFD 兜底，永不以 HostStr 形态存在。
-    Value::from_str(&String::from(s))
+    Ok(Value::from_str(&String::from(s)))
 }
 
 /// JS → Tcl 的统一入口（§6 lone surrogate 防线 + 免转码入池），替代
@@ -202,7 +214,7 @@ pub fn js_string_to_value(s: &JsString) -> Value {
 pub fn value_from_js(cmd_name: &str, v: JsValue) -> Result<Value, rtcl_core::Error> {
     if v.is_string() {
         // JsValue → JsString 不转码（同一 externref 重包）。
-        return Ok(js_string_to_value(&JsString::unchecked_from_js(v)));
+        return js_string_to_value(&JsString::unchecked_from_js(v));
     }
     let string_fn =
         js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("String")).map_err(|e| {
@@ -223,20 +235,26 @@ pub fn value_from_js(cmd_name: &str, v: JsValue) -> Result<Value, rtcl_core::Err
                 rtcl_core::error::ErrorCode::Generic,
             )
         })?;
-    Ok(if s.is_string() {
+    if s.is_string() {
         js_string_to_value(&JsString::unchecked_from_js(s))
     } else {
-        Value::empty()
-    })
+        Ok(Value::empty())
+    }
 }
 
 /// Tcl → JS 穿越面：HostStr 句柄直取池串（零转码，收益本体）；
 /// 原生值走既有 `String()` 转码（一次性值不反向缓存，见模块注释）。
-pub fn value_to_js(v: &Value) -> JsValue {
+pub fn value_to_js(v: &Value) -> Result<JsValue, rtcl_core::Error> {
     if let Some(idx) = v.host_str_handle() {
         if let Some(s) = with_pool(|p| p.get_js(idx)) {
-            return s.into();
+            return Ok(s.into());
+        }
+        if lazy_string_enabled() {
+            return Err(rtcl_core::Error::runtime(
+                "lazy string pool unavailable",
+                rtcl_core::error::ErrorCode::Generic,
+            ));
         }
     }
-    JsValue::from_str(&v.to_string())
+    Ok(JsValue::from_str(&v.to_string()))
 }

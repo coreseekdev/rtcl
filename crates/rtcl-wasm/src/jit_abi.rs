@@ -92,7 +92,7 @@ impl RtclHandle {
     pub fn jit_compile_app(&mut self, name: &str, script: &str) -> Result<JsValue, JsValue> {
         let (_sum, val) = rtcl_jit::wasm_host::compile_and_run_app(&mut self.interp, name, script)
             .map_err(|e| JsValue::from_str(&e))?;
-        Ok(crate::js_string::value_to_js(&val))
+        crate::js_string::value_to_js(&val).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Query the dual-version cost model report for a named `proc`.

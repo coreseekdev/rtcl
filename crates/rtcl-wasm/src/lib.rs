@@ -136,7 +136,8 @@ mod rtcl_handle {
         let mut commands: Vec<(String, Vec<String>)> = Vec::new();
         for (idx, (full_name, func)) in entries.into_iter().enumerate() {
             let internal = format!("__hostmodv2:{bare}:{idx}");
-            let _ = js_command::register_js_command(interp, interp_id, &internal, func);
+            js_command::register_js_command(interp, interp_id, &internal, func)
+                .map_err(|e| JsValue::from_str(&e))?;
             interp.hide_command(&internal);
             commands.push((
                 full_name,
@@ -225,7 +226,7 @@ mod rtcl_handle {
             reject_reentrant("execution")?;
             self.interp
                 .eval(code)
-                .map(|v| js_string::value_to_js(&v))
+                .and_then(|v| js_string::value_to_js(&v))
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
 
@@ -236,12 +237,13 @@ mod rtcl_handle {
             callback: js_sys::Function,
         ) -> Result<(), JsValue> {
             reject_reentrant("registration")?;
-            if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
-                return Err(JsValue::from_str(
+            match js_command::register_js_command(&mut self.interp, self.id, name, callback) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(JsValue::from_str(
                     "register_command: the name cannot contain braces or backslashes",
-                ));
+                )),
+                Err(e) => Err(JsValue::from_str(&e)),
             }
-            Ok(())
         }
 
         /// Register a runtime module backed by JS callbacks. `commands` maps
@@ -319,7 +321,8 @@ mod rtcl_handle {
             let internals = self.interp.runtime_module_internal_commands(bare);
             let removed = self.interp.unregister_runtime_module(bare);
             for internal in internals {
-                js_command::unregister_js_command(&mut self.interp, self.id, &internal);
+                js_command::unregister_js_command(&mut self.interp, self.id, &internal)
+                    .map_err(|e| JsValue::from_str(&e))?;
             }
             Ok(removed)
         }
@@ -339,11 +342,8 @@ mod rtcl_handle {
         /// Remove a JS-registered command.
         pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
             reject_reentrant("unregistration")?;
-            Ok(js_command::unregister_js_command(
-                &mut self.interp,
-                self.id,
-                name,
-            ))
+            js_command::unregister_js_command(&mut self.interp, self.id, name)
+                .map_err(|e| JsValue::from_str(&e))
         }
 
         /// Tcl reader check: is `code` a complete script (braces, quotes and
@@ -613,7 +613,7 @@ mod rtcl_handle {
             reject_reentrant("execution")?;
             self.interp
                 .eval_prelude_script(code)
-                .map(|v| js_string::value_to_js(&v))
+                .and_then(|v| js_string::value_to_js(&v))
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
 
@@ -681,7 +681,7 @@ mod rtcl_handle {
         load_layers: bool,
         options: js_sys::Object,
     ) -> Result<RtclHandle, JsValue> {
-        js_string::ensure_backing();
+        js_string::ensure_backing().map_err(|e| JsValue::from_str(&e))?;
         let mounts_val = js_sys::Reflect::get(&options, &JsValue::from_str("mounts"))
             .map_err(|_| JsValue::from_str("rtcl options: failed to read mounts"))?;
         let mut mounts: Vec<(String, Box<dyn rtcl_vm::host::HostFs>)> = Vec::new();
@@ -733,7 +733,7 @@ mod rtcl_handle {
         // lazy-string（§6）：进程级注册 JsStringBacking（幂等）——此后
         // JS 起源串保持 externref 形态，首次字节语义才物化；rtcl-wasm
         // 默认 on 的开关即此注册。
-        js_string::ensure_backing();
+        js_string::ensure_backing().map_err(|e| JsValue::from_str(&e))?;
         let _ = load_layers;
         let mut interp = Interp::new_with_options(options)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;

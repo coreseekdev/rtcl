@@ -35,13 +35,13 @@
 //! ```
 
 // strict lint 豁免（模块级）：wasm 单线程 JS 互操作胶水——thread_local
-// RefCell 持 js_sys::Object 句柄表是 wasm-bindgen 标准模式；热路径无锁。
+// Cell 句柄表（take/put，无 RefCell 借用 panic）。
 #![expect(
     clippy::disallowed_types,
-    reason = "wasm 单线程 JS 互操作胶水：RefCell<HashMap> 句柄表为 wasm-bindgen 标准模式，热路径无锁"
+    reason = "wasm 单线程 JS 互操作胶水：Cell 句柄表（take/put）"
 )]
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,19 +57,33 @@ thread_local! {
         clippy::missing_const_for_thread_local,
         reason = "rustc-hash 本版 Default 非 const fn，const 化不可落地"
     )]
-    static FS_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
-        RefCell::new(rustc_hash::FxHashMap::default());
+    static FS_OBJECTS: Cell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
+        Cell::new(rustc_hash::FxHashMap::default());
     #[expect(
         clippy::missing_const_for_thread_local,
         reason = "rustc-hash 本版 Default 非 const fn，const 化不可落地"
     )]
-    static FILE_OBJECTS: RefCell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
-        RefCell::new(rustc_hash::FxHashMap::default());
+    static FILE_OBJECTS: Cell<rustc_hash::FxHashMap<u64, js_sys::Object>> =
+        Cell::new(rustc_hash::FxHashMap::default());
     static NEXT_ID: AtomicU64 = const { AtomicU64::new(1) };
 }
 
 fn next_id() -> u64 {
     NEXT_ID.with(|n| n.fetch_add(1, Ordering::Relaxed))
+}
+
+fn with_fs_map<R>(f: impl FnOnce(&mut rustc_hash::FxHashMap<u64, js_sys::Object>) -> R) -> R {
+    let mut m = FS_OBJECTS.with(|c| c.take());
+    let r = f(&mut m);
+    FS_OBJECTS.with(|c| c.set(m));
+    r
+}
+
+fn with_file_map<R>(f: impl FnOnce(&mut rustc_hash::FxHashMap<u64, js_sys::Object>) -> R) -> R {
+    let mut m = FILE_OBJECTS.with(|c| c.take());
+    let r = f(&mut m);
+    FILE_OBJECTS.with(|c| c.set(m));
+    r
 }
 
 fn js_err(e: &JsValue) -> io::Error {
@@ -117,10 +131,8 @@ impl JsFs {
     /// impl to hand to `Interp::set_host_fs`.
     pub fn register(obj: js_sys::Object) -> JsFs {
         let id = next_id();
-        FS_OBJECTS.with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                m.insert(id, obj);
-            }
+        with_fs_map(|m| {
+            m.insert(id, obj);
         });
         JsFs { id }
     }
@@ -128,21 +140,15 @@ impl JsFs {
 
 impl Drop for JsFs {
     fn drop(&mut self) {
-        FS_OBJECTS.with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                m.remove(&self.id);
-            }
+        with_fs_map(|m| {
+            m.remove(&self.id);
         });
     }
 }
 
 fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
-    FS_OBJECTS.with(|m| {
-        m.try_borrow()
-            .ok()
-            .and_then(|m| m.get(&id).cloned())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "fs bridge dropped"))
-    })
+    with_fs_map(|m| m.get(&id).cloned())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "fs bridge dropped"))
 }
 
 impl HostFs for JsFs {
@@ -166,10 +172,8 @@ impl HostFs for JsFs {
             ));
         };
         let fid = next_id();
-        FILE_OBJECTS.with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                m.insert(fid, handle_obj);
-            }
+        with_file_map(|m| {
+            m.insert(fid, handle_obj);
         });
         Ok(Box::new(JsVfsFile { fid }))
     }
@@ -408,12 +412,8 @@ impl HostFs for JsFs {
 }
 
 fn file_obj(fid: u64) -> io::Result<js_sys::Object> {
-    FILE_OBJECTS.with(|m| {
-        m.try_borrow()
-            .ok()
-            .and_then(|m| m.get(&fid).cloned())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "file handle dropped"))
-    })
+    with_file_map(|m| m.get(&fid).cloned())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "file handle dropped"))
 }
 
 /// JS-backed raw file handle (VfsFile).  Tcl buffering/encoding/EOL stay in
@@ -495,10 +495,8 @@ impl VfsFile for JsVfsFile {
     fn close(&mut self) -> io::Result<()> {
         let obj = file_obj(self.fid)?;
         call_unit(&obj, "close", &[])?;
-        FILE_OBJECTS.with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                m.remove(&self.fid);
-            }
+        with_file_map(|m| {
+            m.remove(&self.fid);
         });
         Ok(())
     }
@@ -506,10 +504,8 @@ impl VfsFile for JsVfsFile {
 
 impl Drop for JsVfsFile {
     fn drop(&mut self) {
-        FILE_OBJECTS.with(|m| {
-            if let Ok(mut m) = m.try_borrow_mut() {
-                m.remove(&self.fid);
-            }
+        with_file_map(|m| {
+            m.remove(&self.fid);
         });
     }
 }

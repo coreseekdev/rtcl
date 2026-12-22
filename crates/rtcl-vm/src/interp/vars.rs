@@ -60,28 +60,28 @@ expr_fns! {
 
 impl Interp {
     expr_fns! {
-        #[inline] fn at_global_ns(&self) -> bool { self.syms.borrow().get(self.current_namespace) == "::" }
+        #[inline] fn at_global_ns(&self) -> bool { self.syms.try_borrow().ok().is_some_and(|s| s.get(self.current_namespace) == "::") }
         pub fn global_is_undefined(&self, key: &str) -> bool { self.var_arena.root().get(key).is_some_and(|v| v.is_undefined()) }
         #[inline] pub fn global_is_array(&self, key: &str) -> bool { self.var_arena.root().is_array_base(key) }
         #[inline] pub fn global_any_array(&self) -> bool { self.var_arena.root().array_count() != 0 }
         #[inline] pub fn global_elem_count(&self, key: &str) -> Option<usize> { self.var_arena.root().array_var(key).filter(|v| v.is_array()).map(|v| v.elem_count as usize) }
         pub fn global_entries_with_prefix(&self, prefix: &str) -> Vec<(String, Value)> { self.var_arena.root().order_entries().filter(|(_, v)| v.has_value()).filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.to_string(), v.value.clone())).collect() }
         fn loc_table(&self, loc: &VarLoc) -> Option<&super::vararena::VarTable> { match loc { VarLoc::Global(_) => Some(self.var_arena.root()), VarLoc::Frame(i, _) => self.frames.get(*i).map(|f| &f.vt) } }
-        fn loc_var(&self, loc: &VarLoc) -> Option<&Var> { self.loc_table(loc)?.get(loc.base_name(&self.syms.borrow())) }
+        fn loc_var(&self, loc: &VarLoc) -> Option<&Var> { let syms = self.syms.try_borrow().ok()?; self.loc_table(loc)?.get(loc.base_name(&syms)) }
         fn trace_set_mut_loc(&mut self, loc: &VarLoc) -> Option<&mut super::vararena::TraceSet> { self.loc_var_mut(loc)?.traces.as_deref_mut() }
         fn loc_subtable(&self, loc: &VarLoc) -> Option<&super::vararena::VarTable> { self.loc_var(loc).filter(|v| v.is_array()).and_then(|v| v.elements()) }
         fn owner_var(&self, owner_fi: Option<usize>, base: &str) -> Option<&Var> { match owner_fi { Some(i) => self.frames.get(i).and_then(|f| f.vt.get(base)), None => self.var_arena.root().get(base) } }
-        fn loc_name(&self, loc: &VarLoc) -> String { loc.base_name(&self.syms.borrow()).to_string() }
+        fn loc_name(&self, loc: &VarLoc) -> String { self.syms.try_borrow().ok().map(|s| loc.base_name(&s).to_string()).unwrap_or_default() }
         fn frame_upvar_blocked(&self, frame: &CallFrame, name: &str) -> bool { !frame.upvars.is_empty() && frame.upvar_contains(&self.syms, name) }
-        fn loc_is_array(&self, loc: &VarLoc) -> bool { self.loc_table(loc).is_some_and(|t| t.is_array_base(loc.base_name(&self.syms.borrow()))) }
+        fn loc_is_array(&self, loc: &VarLoc) -> bool { let Ok(syms) = self.syms.try_borrow() else { return false; }; self.loc_table(loc).is_some_and(|t| t.is_array_base(loc.base_name(&syms))) }
         fn loc_elem_get(&self, loc: &VarLoc, index: &str) -> Option<&Value> { self.loc_subtable(loc)?.get(index).filter(|v| v.has_value()).map(|v| &v.value) }
-        fn loc_elem_insert(&mut self, loc: &VarLoc, index: &str, value: Value) -> bool { match loc { VarLoc::Global(n) => self.global_elem_insert(n, index, value), VarLoc::Frame(i, _) => self.frames.get_mut(*i).is_some_and(|f| frame_elem_insert(f, loc.base_name(&self.syms.borrow()), index, value)) } }
+        fn loc_elem_insert(&mut self, loc: &VarLoc, index: &str, value: Value) -> bool { match loc { VarLoc::Global(n) => self.global_elem_insert(n, index, value), VarLoc::Frame(i, _) => { let Ok(syms) = self.syms.try_borrow() else { return false; }; self.frames.get_mut(*i).is_some_and(|f| frame_elem_insert(f, loc.base_name(&syms), index, value)) } } }
         fn loc_insert(&mut self, loc: &VarLoc, key: String, value: Value) -> bool { match loc { VarLoc::Global(_) => self.global_insert(key, value), VarLoc::Frame(i, _) => self.frames.get_mut(*i).is_some_and(|f| frame_local_insert(f, key, value)) } }
         pub fn var_frame_idx(&self) -> Option<usize> { scope_frame_idx(&self.frames, self.ns.ns_stack.len()) }
         pub fn var_frame(&self) -> Option<&CallFrame> { self.var_frame_idx().map(|i| &*self.frames[i]) }
         #[inline] fn slot_is_aliased(&self, slot: usize) -> bool { self.frames.last().is_some_and(|f| f.has_aliased && f.slot_aliased.get(slot).copied().unwrap_or(false)) }
         pub fn follow_flat_key(&self, key: String) -> String { self.link_follow(&key).unwrap_or(key) }
-        pub fn canonical_global(&self, name: &str) -> String { self.canonical_global_in(&self.syms.borrow().get(self.current_namespace), name) }
+        pub fn canonical_global(&self, name: &str) -> String { let Ok(syms) = self.syms.try_borrow() else { return name.to_string(); }; self.canonical_global_in(&syms.get(self.current_namespace), name) }
         pub fn global_key(name: &str) -> Option<String> { Self::split_global(name) }
         pub fn var_exists_quiet(&self, name: &str) -> bool { self.loc_base_exists(&self.resolve_loc(name)) }
         pub fn is_array_semantic(&self, name: &str) -> bool { self.loc_is_array(&self.resolve_loc(name)) }
@@ -100,7 +100,7 @@ impl Interp {
         pub fn fire_traces(&mut self, base: &str, elem: Option<&str>, op: &str) -> Result<bool> { self.fire_traces_impl(base, elem, op, None) }
         pub fn fire_traces_name1(&mut self, base: &str, elem: Option<&str>, op: &str, name1: &str) -> Result<bool> { self.fire_traces_impl(base, elem, op, Some(name1)) }
         pub fn array_stamp_ref(&self, name: &str) -> Option<VarRef> { self.array_host_ref(&self.resolve_loc(name)) }
-        fn array_host_ref(&self, loc: &VarLoc) -> Option<VarRef> { self.loc_table(loc)?.resolve(loc.base_name(&self.syms.borrow())) }
+        fn array_host_ref(&self, loc: &VarLoc) -> Option<VarRef> { let syms = self.syms.try_borrow().ok()?; self.loc_table(loc)?.resolve(loc.base_name(&syms)) }
         pub fn list_frame_locals(&self, include_links: bool) -> Vec<String> { self.var_frame_idx().map_or_else(Vec::new, |i| self.list_frame_locals_at(i, include_links)) }
         pub fn result(&self) -> &Value { &self.result }
         #[cfg(feature = "std")] pub fn set_script_name(&mut self, name: &str) { self.script_name = name.to_string() }
@@ -120,7 +120,7 @@ impl Interp {
     /// 当前 ns 体裸名的栈上键（无堆分配；超长/非 utf8 形状回落 None）。
     #[inline]
     fn stack_ns_key_current<'b>(&self, name: &str, buf: &'b mut [u8; 64]) -> Option<&'b str> {
-        let syms = self.syms.borrow();
+        let syms = self.syms.try_borrow().ok()?;
         stack_ns_key(syms.get(self.current_namespace), name, buf)
     }
 
@@ -142,10 +142,10 @@ impl Interp {
     /// `trace add variable X`（X 为 `variable` 声明的帧别名）落在
     /// ::ns::X 本体，qualified 读同触发（9.1 tcltest Option 机制钉形）。
     pub fn frame_upvar_global(&self, name: &str) -> Option<String> {
-        let sym = self.syms.borrow_mut().intern(name);
+        let sym = self.syms.try_borrow_mut().ok()?.intern(name);
         let last = self.frames.len().checked_sub(1)?;
         let g = self.follow_frame_upvar_global((last, sym))?;
-        let key = self.syms.borrow().get(g).to_string();
+        let key = self.syms.try_borrow().ok()?.get(g).to_string();
         // 绝对形返回：链接落点已越过 ns 语境（upvar #0 的根 ns
         // 臂存**裸**键 "P(k)"；`variable` 链存限定键）——若按
         // 裸形交还，trace add 的下游 resolve_loc 会把 "P(k)" 再

@@ -33,14 +33,30 @@ thread_local! {
 
 /// Evict entries for a retired proc body (ByteCode pointer component).
 pub(crate) fn retire_bytecode(ptr: usize) {
-    WASMI_MODULES.with(|m| m.borrow_mut().retain(|k, _| k.1 != ptr));
-    PROC_POOL.with(|p| p.borrow_mut().retain(|(k, ..)| k.1 != ptr));
+    WASMI_MODULES.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.retain(|k, _| k.1 != ptr);
+        }
+    });
+    PROC_POOL.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.retain(|(k, ..)| k.1 != ptr);
+        }
+    });
 }
 
 /// Drop cached wasmi modules/pool entries belonging to a dead Interp.
 pub(crate) fn teardown_interp(ptr: usize) {
-    WASMI_MODULES.with(|m| m.borrow_mut().retain(|k, _| k.0 != ptr));
-    PROC_POOL.with(|p| p.borrow_mut().retain(|(k, ..)| k.0 != ptr));
+    WASMI_MODULES.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.retain(|k, _| k.0 != ptr);
+        }
+    });
+    PROC_POOL.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.retain(|(k, ..)| k.0 != ptr);
+        }
+    });
 }
 
 pub(crate) fn execute_proc_pooled(
@@ -81,11 +97,12 @@ fn run_and_decode(
     let pending = store.data_mut().pending.take();
     let stale_site = store.data_mut().stale_site;
     PROC_POOL.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.len() >= 64 {
-            p.clear();
+        if let Ok(mut p) = p.try_borrow_mut() {
+            if p.len() >= 64 {
+                p.clear();
+            }
+            p.push((pool_key, store, instance, run));
         }
-        p.push((pool_key, store, instance, run));
     });
 
     crate::host::decode_proc_rc(
@@ -115,9 +132,10 @@ pub(crate) fn execute_proc(
     // Engine 单例 + Module 编译缓存（key 三元组）。
     let engine = WASMI_ENGINE.with(|e| e.get_or_init(Engine::default).clone());
     let wmodule = WASMI_MODULES.with(|m| {
-        let mut m = m.borrow_mut();
-        if let Some(w) = m.get(&pool_key) {
-            return w.clone();
+        if let Ok(m) = m.try_borrow() {
+            if let Some(w) = m.get(&pool_key) {
+                return w.clone();
+            }
         }
         let w = match Module::new(&engine, &module.bytes[..]) {
             Ok(m) => m,
@@ -128,10 +146,12 @@ pub(crate) fn execute_proc(
                 panic!("jit proc: module: {e:?}");
             }
         };
-        if m.len() >= 64 {
-            m.clear();
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if m.len() >= 64 {
+                m.clear();
+            }
+            m.insert(pool_key, w.clone());
         }
-        m.insert(pool_key, w.clone());
         w
     });
     let (_, mut store, instance, run) = match PROC_POOL.with(|p| take_pooled(p, pool_key, |e| e.0))

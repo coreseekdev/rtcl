@@ -71,7 +71,7 @@ pub fn ensure_backing() {
         }
     }
     POOL.with(|slot| {
-        let mut slot = slot.borrow_mut();
+        let Ok(mut slot) = slot.try_borrow_mut() else { return };
         if slot.is_none() {
             let pool = Rc::new(JsStringPool::default());
             host_string::register_host_string_backing(pool.clone());
@@ -82,7 +82,7 @@ pub fn ensure_backing() {
 
 /// 取池（边界取串用；未注册 = 不可能，RtclHandle::new 保证）。
 fn with_pool<R>(f: impl FnOnce(&JsStringPool) -> R) -> Option<R> {
-    POOL.try_with(|slot| slot.borrow().as_deref().map(f))
+    POOL.try_with(|slot| slot.try_borrow().ok().and_then(|s| s.as_deref().map(f)))
         .ok()
         .flatten()
 }
@@ -90,8 +90,15 @@ fn with_pool<R>(f: impl FnOnce(&JsStringPool) -> R) -> Option<R> {
 impl JsStringPool {
     /// JS 原生串入池（入池前提：调用方已过 `is_valid_utf16` 校验）。
     fn insert_js(&self, s: JsString) -> u32 {
-        let mut slots = self.slots.borrow_mut();
-        let idx = self.free.borrow_mut().pop().unwrap_or(slots.len() as u32);
+        let Ok(mut slots) = self.slots.try_borrow_mut() else {
+            return u32::MAX;
+        };
+        let idx = self
+            .free
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut f| f.pop())
+            .unwrap_or(slots.len() as u32);
         if idx as usize == slots.len() {
             slots.push(Some(Slot { s, rc: 1 }));
         } else {
@@ -103,9 +110,9 @@ impl JsStringPool {
     /// 池中取 JsString（克隆 = JS 引擎引用计数 +1，不触池簿记）。
     fn get_js(&self, idx: u32) -> Option<JsString> {
         self.slots
-            .borrow()
-            .get(idx as usize)
-            .and_then(|s| s.as_ref().map(|slot| slot.s.clone()))
+            .try_borrow()
+            .ok()
+            .and_then(|slots| slots.get(idx as usize).and_then(|s| s.as_ref().map(|slot| slot.s.clone())))
     }
 }
 
@@ -144,13 +151,17 @@ impl HostStringBacking for JsStringPool {
     }
 
     fn acquire(&self, idx: u32) {
-        if let Some(Some(slot)) = self.slots.borrow_mut().get_mut(idx as usize) {
-            slot.rc += 1;
+        if let Ok(mut slots) = self.slots.try_borrow_mut() {
+            if let Some(Some(slot)) = slots.get_mut(idx as usize) {
+                slot.rc += 1;
+            }
         }
     }
 
     fn release(&self, idx: u32) {
-        let mut slots = self.slots.borrow_mut();
+        let Ok(mut slots) = self.slots.try_borrow_mut() else {
+            return;
+        };
         let i = idx as usize;
         let Some(Some(slot)) = slots.get_mut(i) else {
             return;
@@ -159,7 +170,9 @@ impl HostStringBacking for JsStringPool {
         if slot.rc == 0 {
             slots[i] = None;
             drop(slots);
-            self.free.borrow_mut().push(idx);
+            if let Ok(mut free) = self.free.try_borrow_mut() {
+                free.push(idx);
+            }
         }
     }
 }

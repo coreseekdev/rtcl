@@ -117,6 +117,13 @@
   stdlib/probe 模块与 `dynmod-side` 示例均为直调模块；`RtclWorld.create`
   必须传 `rawExports`（`__rtclRawExports()`），init 脚本直接取自包内脚本
   文件，不依赖模块命令读取。
+- **no-panic 边界**：wasm JIT 的 `wasm_abi`/`wasm_host` 与 `rtcl-wasm` 宿主状态
+  已去除裸 `RefCell::borrow()/borrow_mut()`：可重入 ABI（`lappend`/`set_var`/
+  `incr_var`/`foreach_bind`/`drain_var_cache`/`proc_exit_frame`）走“短借用取数 →
+  释放 → 调用 interp → 重借用”三段协议；宿主 `compile` 回调不再在持有
+  `RUNTIME` 借用时调用；其余状态用 `try_borrow*` + 显式 fallback。
+  `tools/panic-surface-audit.sh` 已接入 `tools/wasm-gate.sh`，对
+  `rtcl-jit`/`rtcl-wasm` 严格门禁并报告其余待清理站点。
 - **验证**：所有表示层改造（标记 Value/立即数/Cell/freelist/Fx 表）均
   通过 wasm32 check + Node 套件。
 

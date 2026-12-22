@@ -117,22 +117,30 @@ impl JsFs {
     /// impl to hand to `Interp::set_host_fs`.
     pub fn register(obj: js_sys::Object) -> JsFs {
         let id = next_id();
-        FS_OBJECTS.with(|m| m.borrow_mut().insert(id, obj));
+        FS_OBJECTS.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.insert(id, obj);
+            }
+        });
         JsFs { id }
     }
 }
 
 impl Drop for JsFs {
     fn drop(&mut self) {
-        FS_OBJECTS.with(|m| m.borrow_mut().remove(&self.id));
+        FS_OBJECTS.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.remove(&self.id);
+            }
+        });
     }
 }
 
 fn fs_obj(id: u64) -> io::Result<js_sys::Object> {
     FS_OBJECTS.with(|m| {
-        m.borrow()
-            .get(&id)
-            .cloned()
+        m.try_borrow()
+            .ok()
+            .and_then(|m| m.get(&id).cloned())
             .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "fs bridge dropped"))
     })
 }
@@ -158,7 +166,11 @@ impl HostFs for JsFs {
             ));
         };
         let fid = next_id();
-        FILE_OBJECTS.with(|m| m.borrow_mut().insert(fid, handle_obj));
+        FILE_OBJECTS.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.insert(fid, handle_obj);
+            }
+        });
         Ok(Box::new(JsVfsFile { fid }))
     }
 
@@ -397,9 +409,9 @@ impl HostFs for JsFs {
 
 fn file_obj(fid: u64) -> io::Result<js_sys::Object> {
     FILE_OBJECTS.with(|m| {
-        m.borrow()
-            .get(&fid)
-            .cloned()
+        m.try_borrow()
+            .ok()
+            .and_then(|m| m.get(&fid).cloned())
             .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "file handle dropped"))
     })
 }
@@ -483,13 +495,21 @@ impl VfsFile for JsVfsFile {
     fn close(&mut self) -> io::Result<()> {
         let obj = file_obj(self.fid)?;
         call_unit(&obj, "close", &[])?;
-        FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
+        FILE_OBJECTS.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.remove(&self.fid);
+            }
+        });
         Ok(())
     }
 }
 
 impl Drop for JsVfsFile {
     fn drop(&mut self) {
-        FILE_OBJECTS.with(|m| m.borrow_mut().remove(&self.fid));
+        FILE_OBJECTS.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.remove(&self.fid);
+            }
+        });
     }
 }

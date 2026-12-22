@@ -43,8 +43,16 @@ thread_local! {
 /// Evict entries for a retired proc body.
 #[cfg(feature = "jit-native")]
 pub(crate) fn retire_bytecode(ptr: usize) {
-    WT_MODULES.with(|m| m.borrow_mut().retain(|k, _| k.1 != ptr));
-    WT_POOL.with(|p| p.borrow_mut().retain(|(k, ..)| k.1 != ptr));
+    WT_MODULES.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.retain(|k, _| k.1 != ptr);
+        }
+    });
+    WT_POOL.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.retain(|(k, ..)| k.1 != ptr);
+        }
+    });
 }
 
 #[cfg(not(feature = "jit-native"))]
@@ -53,8 +61,16 @@ pub(crate) fn retire_bytecode(_ptr: usize) {}
 /// Drop cached wasmtime modules/pool entries belonging to a dead Interp.
 #[cfg(feature = "jit-native")]
 pub(crate) fn teardown_interp(ptr: usize) {
-    WT_MODULES.with(|m| m.borrow_mut().retain(|k, _| k.0 != ptr));
-    WT_POOL.with(|p| p.borrow_mut().retain(|(k, ..)| k.0 != ptr));
+    WT_MODULES.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.retain(|k, _| k.0 != ptr);
+        }
+    });
+    WT_POOL.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.retain(|(k, ..)| k.0 != ptr);
+        }
+    });
 }
 
 #[cfg(not(feature = "jit-native"))]
@@ -99,11 +115,12 @@ fn run_and_decode_wt(
     let pending = store.data_mut().pending.take();
     let stale_site = store.data_mut().stale_site;
     WT_POOL.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.len() >= 64 {
-            p.clear();
+        if let Ok(mut p) = p.try_borrow_mut() {
+            if p.len() >= 64 {
+                p.clear();
+            }
+            p.push((pool_key, store, instance, globals, run));
         }
-        p.push((pool_key, store, instance, globals, run));
     });
 
     crate::host::decode_proc_rc(
@@ -134,15 +151,18 @@ pub(crate) fn execute_proc_wasmtime(
     host.proc_ctx = true;
     let engine = crate::exec_wasmtime::wt_engine();
     let wmodule = WT_MODULES.with(|m| {
-        let mut m = m.borrow_mut();
-        if let Some(w) = m.get(&pool_key) {
-            return w.clone();
+        if let Ok(m) = m.try_borrow() {
+            if let Some(w) = m.get(&pool_key) {
+                return w.clone();
+            }
         }
         let w = wasmtime::Module::new(&engine, &module.bytes[..]).expect("jit proc wt: module");
-        if m.len() >= 64 {
-            m.clear();
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if m.len() >= 64 {
+                m.clear();
+            }
+            m.insert(pool_key, w.clone());
         }
-        m.insert(pool_key, w.clone());
         w
     });
     let mut store = Store::new(&engine, host);

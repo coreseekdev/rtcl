@@ -30,7 +30,7 @@ pub(crate) fn take_pooled<T>(
     key: PoolKey,
     key_of: impl Fn(&T) -> PoolKey,
 ) -> Option<T> {
-    let mut p = pool.borrow_mut();
+    let mut p = pool.try_borrow_mut().ok()?;
     let pos = p.iter().position(|e| key_of(e) == key)?;
     Some(p.remove(pos))
 }
@@ -52,7 +52,11 @@ thread_local! {
 
 /// Evict the emitted module for a retired compiled unit.
 pub(crate) fn retire_bytecode(ptr: usize) {
-    PROC_MODULES.with(|c| c.borrow_mut().retain(|k, _| k.0 != ptr));
+    PROC_MODULES.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            c.retain(|k, _| k.0 != ptr);
+        }
+    });
 }
 
 /// Emitted-module cache keys carry no interpreter identity (they are
@@ -60,43 +64,46 @@ pub(crate) fn retire_bytecode(ptr: usize) {
 /// keep Rc<emit::Module> and ByteCode-derived metadata alive after the
 /// owning interpreter is gone.
 pub(crate) fn teardown_interp(_ptr: usize) {
-    PROC_MODULES.with(|c| c.borrow_mut().clear());
+    PROC_MODULES.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            c.clear();
+        }
+    });
 }
 
 /// emit 编译缓存（key 二元组；未命中现编译）。M4：拒绝结果落负缓存
 /// （`None` 条目）——emit 对固定输入决定性，重试只会重复同一拒绝；
 /// 调用面的 `?` 传播语义不变（None = 留解释器），只是不再付重试成本。
 pub(crate) fn compile_cached(code: &ByteCode, key: (usize, u64, u64)) -> Option<Rc<emit::Module>> {
+    if let Some(hit) = PROC_MODULES.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|c| c.get(&key).cloned())
+    }) {
+        return hit;
+    }
+    // PR#2 融合超指令展开（BEGIN_CMD_PUSH_CONST / FOREACH_NEXT_CLOSE
+    // / CMP_VI_JF …）——JIT 消费 unfused 规范形状（run_top_with
+    // 同款）。编译期间不持有 PROC_MODULES 借用。
+    let bc = code.unfused();
+    let result = match emit::compile(&bc, &EmitConfig::default()) {
+        Ok(mm) => {
+            if let Some(p) = crate::env_value("RTCL_JIT_DUMP_PROC") {
+                let _ = std::fs::write(&p, &mm.bytes);
+            }
+            Some(Rc::new(mm))
+        }
+        Err(_) => None,
+    };
     PROC_MODULES.with(|c| {
-        let mut c = c.borrow_mut();
-        if let Some(m) = c.get(&key) {
-            return m.clone();
-        }
-        // PR#2 融合超指令展开（BEGIN_CMD_PUSH_CONST / FOREACH_NEXT_CLOSE
-        // / CMP_VI_JF …）——JIT 消费 unfused 规范形状（run_top_with
-        // 同款）。
-        let bc = code.unfused();
-        match emit::compile(&bc, &EmitConfig::default()) {
-            Ok(mm) => {
-                if let Some(p) = crate::env_value("RTCL_JIT_DUMP_PROC") {
-                    let _ = std::fs::write(&p, &mm.bytes);
-                }
-                if c.len() >= 1024 {
-                    c.clear();
-                }
-                let m = Rc::new(mm);
-                c.insert(key, Some(Rc::clone(&m)));
-                Some(m)
+        if let Ok(mut c) = c.try_borrow_mut() {
+            if c.len() >= 1024 {
+                c.clear();
             }
-            Err(_) => {
-                if c.len() >= 1024 {
-                    c.clear();
-                }
-                c.insert(key, None);
-                None
-            }
+            c.insert(key, result.clone());
         }
-    })
+    });
+    result
 }
 
 pub(crate) mod wasmi;

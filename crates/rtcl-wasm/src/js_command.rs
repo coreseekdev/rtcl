@@ -62,10 +62,9 @@ pub fn js_dispatch_cmd(
     let cmd_name = args[2].to_string();
 
     let callback = JS_COMMANDS.with(|cmds| {
-        cmds.borrow()
-            .get(&interp_id)
-            .and_then(|b| b.get(&cmd_name))
-            .cloned()
+        cmds.try_borrow()
+            .ok()
+            .and_then(|cmds| cmds.get(&interp_id).and_then(|b| b.get(&cmd_name)).cloned())
     });
 
     match callback {
@@ -148,10 +147,11 @@ pub fn register_js_command(
         return false;
     }
     JS_COMMANDS.with(|cmds| {
-        cmds.borrow_mut()
-            .entry(interp_id)
-            .or_default()
-            .insert(name.to_string(), func);
+        if let Ok(mut cmds) = cmds.try_borrow_mut() {
+            cmds.entry(interp_id)
+                .or_default()
+                .insert(name.to_string(), func);
+        }
     });
 
     // The name goes into the script as one braced word: it is spelled
@@ -170,9 +170,9 @@ pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, nam
         return false;
     }
     let existed = JS_COMMANDS.with(|cmds| {
-        cmds.borrow_mut()
-            .get_mut(&interp_id)
-            .map(|b| b.remove(name).is_some())
+        cmds.try_borrow_mut()
+            .ok()
+            .and_then(|mut cmds| cmds.get_mut(&interp_id).map(|b| b.remove(name).is_some()))
             .unwrap_or(false)
     });
     // `rename <name> ""` deletes a proc in Tcl semantics.
@@ -190,6 +190,8 @@ pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, nam
 /// 即时清理，两者互补。
 pub fn drop_interp_bucket(interp_id: u64) {
     JS_COMMANDS.with(|cmds| {
-        cmds.borrow_mut().remove(&interp_id);
+        if let Ok(mut cmds) = cmds.try_borrow_mut() {
+            cmds.remove(&interp_id);
+        }
     });
 }

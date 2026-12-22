@@ -65,22 +65,28 @@ thread_local! {
 /// `extern "C"` import 不能进共享 crate——WASI 与 wasm-bindgen 的 import
 /// module 不同）。
 pub fn set_fast_invoke(f: fn(i32, i32, i32, i32) -> i64) {
-    FAST_INVOKE.with(|cell| *cell.borrow_mut() = Some(f));
+    FAST_INVOKE.with(|cell| {
+        if let Ok(mut cell) = cell.try_borrow_mut() {
+            *cell = Some(f);
+        }
+    });
 }
 
 /// Host-provided fast dispatcher；`None` = 未接线（调用方回落 classic）。
 #[inline]
 pub fn fast_invoke(entry: i32, slot: i32, argc: i32, argv: i32) -> Option<i64> {
-    FAST_INVOKE
-        .with(|cell| *cell.borrow())
-        .map(|f| f(entry, slot, argc, argv))
+    let f = FAST_INVOKE
+        .with(|cell| cell.try_borrow().ok().and_then(|c| *c))?;
+    Some(f(entry, slot, argc, argv))
 }
 
 /// Stable linear-memory base address of the shared JIT scratch/cache buffer.
 /// Lazily allocates the 135,168-byte buffer on first call.
 pub fn jit_mem_base() -> u32 {
     JIT_MEM_BUF.with(|cell| {
-        let mut cell = cell.borrow_mut();
+        let Ok(mut cell) = cell.try_borrow_mut() else {
+            return 0;
+        };
         let buf = cell.get_or_insert_with(|| {
             let mut b = vec![0u64; JIT_MEM_WORDS].into_boxed_slice();
             // site_cache 槽位预填 -1（0xFFFFFFFF）：-1 = 未解析（miss →
@@ -216,15 +222,21 @@ thread_local! {
 }
 
 fn take_arena_buf() -> Vec<Value> {
-    ARENA_POOL.with(|pool| pool.borrow_mut().pop().unwrap_or_default())
+    ARENA_POOL.with(|pool| {
+        pool.try_borrow_mut()
+            .ok()
+            .and_then(|mut p| p.pop())
+            .unwrap_or_default()
+    })
 }
 
 fn release_arena_buf(buf: &mut Vec<Value>) {
     buf.clear();
     ARENA_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        if pool.len() < 8 {
-            pool.push(std::mem::take(buf));
+        if let Ok(mut pool) = pool.try_borrow_mut() {
+            if pool.len() < 8 {
+                pool.push(std::mem::take(buf));
+            }
         }
     });
 }
@@ -457,17 +469,40 @@ impl WasmSession {
 pub struct SessionGuard {
     prev_in_flight: bool,
     finished: bool,
+    active: bool,
 }
 
 impl SessionGuard {
     pub fn push(session: WasmSession) -> Self {
         let prev_in_flight = rtcl_vm::interp::jit_call_in_flight();
         rtcl_vm::interp::set_jit_call_in_flight(true);
-        SESSIONS.with(|st| st.borrow_mut().push(session));
+        let mut slot = Some(session);
+        let active = SESSIONS.with(|st| match st.try_borrow_mut() {
+            Ok(mut st) => {
+                if let Some(session) = slot.take() {
+                    st.push(session);
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        });
+        if !active {
+            rtcl_vm::interp::set_jit_call_in_flight(prev_in_flight);
+        }
         Self {
             prev_in_flight,
-            finished: false,
+            finished: !active,
+            active,
         }
+    }
+
+    /// Whether this guard actually pushed a session. Callers must fall back
+    /// to the interpreter when false (session stack busy).
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.active
     }
 
     /// Drain the executed unit's M2 var cache back into the interpreter
@@ -482,9 +517,12 @@ impl SessionGuard {
             return;
         }
         let base = jit_mem_base() as usize;
+        let mut pending: Vec<(String, Value)> = Vec::new();
+        let mut addr = 0usize;
         SESSIONS.with(|st| {
-            let mut st = st.borrow_mut();
+            let Ok(mut st) = st.try_borrow_mut() else { return };
             let Some(s) = st.last_mut() else { return };
+            addr = s.interp as usize;
             for (k, &const_idx) in l2_consts.iter().enumerate() {
                 #[allow(unsafe_code)]
                 let (state, word) = unsafe {
@@ -499,10 +537,20 @@ impl SessionGuard {
                 if state == 2 {
                     let name = s.const_name(crate::abi::const_handle(const_idx) as i32);
                     let val = s.value_of(word);
-                    let _ = s.irp().set_var(&name, val);
+                    pending.push((name, val));
                 }
             }
         });
+        if addr == 0 || pending.is_empty() {
+            return;
+        }
+        // SAFETY: session stack keeps the Interp alive for the duration of
+        // the call; the borrow is released before invoking set_var (traces
+        // may re-enter the JIT and push/pop nested sessions).
+        let interp = unsafe { &mut *(addr as *mut Interp) };
+        for (name, val) in pending {
+            let _ = interp.set_var(&name, val);
+        }
     }
 
     /// fast 接线：把形参值 tag 后写入 guest SCRATCH 的 argv 布局
@@ -523,9 +571,13 @@ impl SessionGuard {
             );
             core::ptr::write_unaligned(base as *mut i64, 0); // argv[0] 占位
         }
+        let addr = with_top(|s| s.interp as usize)
+            .ok_or_else(|| Error::Msg("fast marshal: no session".into()))?;
         for (i, name) in param_names.iter().take(np as usize).enumerate() {
-            let v = self_session(|s| s.irp().jit_read_var_ref(name))?;
-            let word = self_session(|s| Ok(s.tag_value(&v))).unwrap_or(abi::ERR_SENTINEL);
+            // SAFETY: the active session keeps the Interp alive; release the
+            // SESSIONS borrow before calling into the interpreter.
+            let v = unsafe { &mut *(addr as *mut Interp) }.jit_read_var_ref(name)?;
+            let word = with_top(|s| s.tag_value(&v)).unwrap_or(abi::ERR_SENTINEL);
             if word == abi::ERR_SENTINEL {
                 return Err(Error::Msg("fast marshal: tag failed".into()));
             }
@@ -563,8 +615,14 @@ impl SessionGuard {
     ) -> SessionOutcome {
         self.finished = true;
         rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
+        if !self.active {
+            return SessionOutcome::default();
+        }
         SESSIONS.with(|st| {
-            let Some(mut s) = st.borrow_mut().pop() else {
+            let Ok(mut st) = st.try_borrow_mut() else {
+                return SessionOutcome::default();
+            };
+            let Some(mut s) = st.pop() else {
                 return SessionOutcome::default();
             };
             // 先解值（句柄可能指向会话 tail arena），再回收 arena。
@@ -584,10 +642,12 @@ impl SessionGuard {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && self.active {
             rtcl_vm::interp::set_jit_call_in_flight(self.prev_in_flight);
             SESSIONS.with(|st| {
-                let _ = st.borrow_mut().pop();
+                if let Ok(mut st) = st.try_borrow_mut() {
+                    let _ = st.pop();
+                }
             });
         }
     }
@@ -595,19 +655,19 @@ impl Drop for SessionGuard {
 
 /// 栈顶会话的一次性访问（marshal 用；Err 穿透返回调用方）。
 fn self_session<T>(f: impl FnOnce(&mut WasmSession) -> Result<T, Error>) -> Result<T, Error> {
-    SESSIONS.with(|st| {
-        let mut st = st.borrow_mut();
-        match st.last_mut() {
+    SESSIONS.with(|st| match st.try_borrow_mut() {
+        Ok(mut st) => match st.last_mut() {
             Some(s) => f(s),
             None => Err(Error::Msg("fast marshal: no session".into())),
-        }
+        },
+        Err(_) => Err(Error::Msg("jit session busy".into())),
     })
 }
 
 #[inline]
 fn with_top<R>(f: impl FnOnce(&mut WasmSession) -> R) -> Option<R> {
     SESSIONS.with(|st| {
-        let mut st = st.borrow_mut();
+        let mut st = st.try_borrow_mut().ok()?;
         st.last_mut().map(f)
     })
 }
@@ -658,41 +718,65 @@ abi_fn!(
     }
 );
 
-abi_fn!(abi_get_var(name_h: i32) -> i64, abi::ERR_SENTINEL, |s| {
-    let (name, slot) = s.local_slot(name_h);
-    let Some(k) = slot else {
-        let r = s.irp().jit_read_var_ref(&name);
-        return s.tag_or_fail(r);
+pub fn abi_get_var(name_h: i32) -> i64 {
+    let Some((name, slot, addr)) = with_top(|s| {
+        let (name, slot) = s.local_slot(name_h);
+        (name, slot, s.interp as usize)
+    }) else {
+        return abi::ERR_SENTINEL;
     };
-    let w = s.slot_read(k);
-    if w != 0 {
-        return w;
+    if let Some(k) = slot {
+        let w = with_top(|s| s.slot_read(k)).unwrap_or(0);
+        if w != 0 {
+            return w;
+        }
+        with_top(|s| {
+            s.pending = Some(Error::runtime(
+                format!("can't read \"{name}\": no such variable"),
+                rtcl_vm::ErrorCode::NotFound,
+            ));
+        });
+        return abi::ERR_SENTINEL;
     }
-    s.pending = Some(Error::runtime(
-        format!("can't read \"{name}\": no such variable"),
-        rtcl_vm::ErrorCode::NotFound,
-    ));
-    abi::ERR_SENTINEL
-});
+    if addr == 0 {
+        return abi::ERR_SENTINEL;
+    }
+    // SAFETY: the active session keeps the Interp alive; release the
+    // SESSIONS borrow before calling into the interpreter.
+    let r = unsafe { &mut *(addr as *mut Interp) }.jit_read_var_ref(&name);
+    with_top(|s| s.tag_or_fail(r)).unwrap_or(abi::ERR_SENTINEL)
+}
 
-abi_fn!(abi_set_var(name_h: i32, v: i64) -> i32, 1, |s| {
-    let (name, slot) = s.local_slot(name_h);
+pub fn abi_set_var(name_h: i32, v: i64) -> i32 {
+    let Some((name, slot, addr, val)) = with_top(|s| {
+        let (name, slot) = s.local_slot(name_h);
+        let val = s.value_of(v);
+        (name, slot, s.interp as usize, val)
+    }) else {
+        return 1;
+    };
     // C2b2：直连帧局部名 → 帧槽直写 + 脏位（值不落 interp——本帧
     // 无 interp 帧，名字写本来就会落错帧）。
     if let Some(k) = slot {
         let w = if v == abi::ERR_SENTINEL { 0 } else { v };
-        s.slot_write(k, w);
-        return 0;
+        return with_top(|s| {
+            s.slot_write(k, w);
+            0
+        })
+        .unwrap_or(1);
     }
-    let val = s.value_of(v);
-    match s.irp().set_var(&name, val) {
+    if addr == 0 {
+        return 1;
+    }
+    // SAFETY: active session keeps Interp alive; borrow released first.
+    match unsafe { &mut *(addr as *mut Interp) }.set_var(&name, val) {
         Ok(_) => 0,
         Err(e) => {
-            s.pending = Some(e);
+            with_top(|s| s.pending = Some(e));
             1
         }
     }
-});
+}
 
 pub fn abi_call(_cmd_id: i32, site: i32, _argc: i32) -> i64 {
     detached_call(
@@ -708,15 +792,23 @@ abi_fn!(abi_set_result(v: i64) -> (), (), |s| {
     s.result = Some(s.value_of(v));
 });
 
-abi_fn!(abi_refuel() -> i64, 0, |s| {
-    s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
-    let chunk = s.tpl.refuel_chunk;
-    if let Err(e) = crate::ops_shared::charge_chunk(s.irp(), chunk) {
-        s.pending = Some(e);
+pub fn abi_refuel() -> i64 {
+    let Some((addr, chunk)) = with_top(|s| {
+        s.backedges = s.backedges.saturating_add(s.tpl.refuel_chunk.max(1) as u32);
+        (s.interp as usize, s.tpl.refuel_chunk)
+    }) else {
+        return 0;
+    };
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: active session keeps Interp alive; borrow released first.
+    if let Err(e) = crate::ops_shared::charge_chunk(unsafe { &mut *(addr as *mut Interp) }, chunk) {
+        with_top(|s| s.pending = Some(e));
         return abi::ERR_SENTINEL;
     }
     0
-});
+}
 
 abi_fn!(abi_fail(fail_id: i32) -> i32, 0, |s| {
     let _ = s.tpl.fails.get(fail_id as usize);
@@ -744,16 +836,16 @@ abi_fn!(abi_bool_test(v: i64) -> i64, abi::ERR_SENTINEL, |s| {
     }
 });
 
-abi_fn!(
-    abi_incr_var(name_h: i32, delta: i64) -> i64,
-    abi::ERR_SENTINEL,
-    |s| {
-        s.bump_host();
-        let name = s.const_name(name_h);
-        let r = s.irp().incr_var(&name, abi::untag(delta));
-        s.tag_or_fail(r)
-    }
-);
+pub fn abi_incr_var(name_h: i32, delta: i64) -> i64 {
+    detached_call(
+        |s| {
+            s.bump_host();
+            let name = s.const_name(name_h);
+            Some((s.interp as usize, (name, abi::untag(delta))))
+        },
+        |irp, (name, delta)| irp.incr_var(&name, delta),
+    )
+}
 
 pub fn abi_push_const(idx: i32) -> i64 {
     abi::const_handle(idx as u32)
@@ -816,18 +908,18 @@ abi_fn!(
     }
 );
 
-abi_fn!(
-    abi_foreach_bind(info_idx: i32, iter: i32) -> i64,
-    abi::ERR_SENTINEL,
-    |s| {
+pub fn abi_foreach_bind(info_idx: i32, iter: i32) -> i64 {
+    let mut nonlocal: Vec<(String, Value)> = Vec::new();
+    let mut addr = 0usize;
+    let ok = with_top(|s| {
         s.bump_host();
         let Some(info) = foreach_info(s, info_idx) else {
-            return abi::ERR_SENTINEL;
+            return false;
         };
         let it = iter.max(0) as usize;
         let assignments: Vec<(String, Value)> = {
             let Some(st) = s.foreaches.last() else {
-                return abi::ERR_SENTINEL;
+                return false;
             };
             let mut pairs = Vec::new();
             for (gi, g) in info.groups.iter().enumerate() {
@@ -848,6 +940,7 @@ abi_fn!(
             }
             pairs
         };
+        addr = s.interp as usize;
         for (name, val) in assignments {
             // C2c2：直连帧局部名 → 帧槽直写（循环变量 = 本帧局部——
             // 名字写落 interp 会落错帧；路由后 foreach 闸随即可删）。
@@ -856,14 +949,29 @@ abi_fn!(
                 s.slot_write(k, w);
                 continue;
             }
-            if let Err(e) = s.irp().set_var(&name, val) {
-                s.pending = Some(e);
+            nonlocal.push((name, val));
+        }
+        true
+    })
+    .unwrap_or(false);
+    if !ok {
+        return abi::ERR_SENTINEL;
+    }
+    if !nonlocal.is_empty() {
+        if addr == 0 {
+            return abi::ERR_SENTINEL;
+        }
+        // SAFETY: active session keeps Interp alive; borrow released first.
+        let interp = unsafe { &mut *(addr as *mut Interp) };
+        for (name, val) in nonlocal {
+            if let Err(e) = interp.set_var(&name, val) {
+                with_top(|s| s.pending = Some(e));
                 return abi::ERR_SENTINEL;
             }
         }
-        abi::tag_imm(0)
     }
-);
+    abi::tag_imm(0)
+}
 
 abi_fn!(abi_foreach_collect(v: i64) -> (), (), |s| {
     let val = s.value_of(v);
@@ -938,18 +1046,20 @@ pub fn abi_eval_expr(v: i64) -> i64 {
     eval_detached(v, true)
 }
 
-abi_fn!(
-    abi_lappend_var(name_h: i32, v: i64) -> i64,
-    abi::ERR_SENTINEL,
-    |s| {
-        s.bump_host();
-        let name = s.const_name(name_h);
-        let elem = s.value_of(v);
-        let args = [Value::from_str("lappend"), Value::from_str(&name), elem];
-        let r = s.irp().dispatch_values(&args);
-        s.tag_or_fail(r)
-    }
-);
+pub fn abi_lappend_var(name_h: i32, v: i64) -> i64 {
+    detached_call(
+        |s| {
+            s.bump_host();
+            let name = s.const_name(name_h);
+            let elem = s.value_of(v);
+            Some((s.interp as usize, (name, elem)))
+        },
+        |irp, (name, elem)| {
+            let args = [Value::from_str("lappend"), Value::from_str(&name), elem];
+            irp.dispatch_values(&args)
+        },
+    )
+}
 
 pub fn abi_call_argv(base: i32, argc: i32, _site: i32) -> i64 {
     // dispatch_values 同走三段协议——被调方可为任意 Tcl 级代码（proc/
@@ -980,14 +1090,23 @@ pub fn abi_proc_exit_frame(_slot: i32) {
     // 边界——出口帧在此按帧记录的调用词补挂；宿主帧的 (procedure …)
     // 帧由 call_proc 边界在 unwind 时追加，此处忽略（_slot 参数为
     // v2 cur_proc 编码遗留，帧记录落地后不再依赖）。
-    with_top(|s| {
+    let Some((addr, word)) = with_top(|s| {
         if s.has_interp_frame {
-            return;
+            return None;
         }
-        if let Some(word) = &s.word {
-            s.irp().jit_err_exit_frame(&format!("procedure \"{word}\""));
-        }
-    });
+        s.word
+            .as_ref()
+            .map(|word| (s.interp as usize, format!("procedure \"{word}\"")))
+    })
+    .flatten()
+    else {
+        return;
+    };
+    if addr == 0 {
+        return;
+    }
+    // SAFETY: active session keeps Interp alive; borrow released first.
+    unsafe { &mut *(addr as *mut Interp) }.jit_err_exit_frame(&word);
 }
 
 /// C2a 帧协议——直连臂入帧：按 (表槽, 成员 entry_id) 解析被调单元
@@ -1036,27 +1155,35 @@ fn write_scratch_vals(s: &mut WasmSession, scratch: i32, vals: &[Value]) {
 
 pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
     let direct = site >= 0;
-    let packed = with_top(|s| {
-        let n = argc.max(0) as usize;
-        let vals = if direct {
-            read_scratch_vals(s, scratch, n)
-        } else {
-            let mut v = vec![Value::empty()];
-            for i in 0..n.saturating_sub(1) {
-                let name = s.tpl.local_names.get(i).cloned().unwrap_or_default();
-                v.push(
-                    s.irp()
-                        .jit_read_var_ref(&name)
-                        .unwrap_or_else(|_| Value::empty()),
-                );
-            }
-            v
+    let n = argc.max(0) as usize;
+    let (addr, slot, word, vals) = if direct {
+        let Some(packed) = with_top(|s| {
+            let vals = read_scratch_vals(s, scratch, n);
+            let word = s.site_word(site);
+            (s.interp as usize, s.slot, word, vals)
+        }) else {
+            return 1;
         };
-        let word = direct.then(|| s.site_word(site)).flatten();
-        (s.interp as usize, s.slot, word, vals)
-    });
-    let Some((addr, slot, word, vals)) = packed else {
-        return 1;
+        packed
+    } else {
+        let Some((addr, slot, word, names)) = with_top(|s| {
+            let names: Vec<String> = (0..n.saturating_sub(1))
+                .map(|i| s.tpl.local_names.get(i).cloned().unwrap_or_default())
+                .collect();
+            (s.interp as usize, s.slot, None, names)
+        }) else {
+            return 1;
+        };
+        if addr == 0 {
+            return 1;
+        }
+        // SAFETY: active session keeps Interp alive; borrow released first.
+        let interp = unsafe { &mut *(addr as *mut Interp) };
+        let mut vals = vec![Value::empty()];
+        for name in names {
+            vals.push(interp.jit_read_var_ref(&name).unwrap_or_else(|_| Value::empty()));
+        }
+        (addr, slot, word, vals)
     };
     if slot == usize::MAX {
         return 1;
@@ -1075,7 +1202,16 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
     session.fast_slot_names = fast_slot_names;
     session.nparams = nparams;
     session.slot_base = slot_base;
-    SESSIONS.with(|st| st.borrow_mut().push(session));
+    let pushed = SESSIONS.with(|st| match st.try_borrow_mut() {
+        Ok(mut st) => {
+            st.push(session);
+            true
+        }
+        Err(_) => false,
+    });
+    if !pushed {
+        return 1;
+    }
     WasmSession::direct_flag_write(i32::from(direct));
     with_top(|s| write_scratch_vals(s, scratch, &vals));
     0
@@ -1091,7 +1227,7 @@ pub fn abi_frame_enter(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32
 /// 返回 0 = 替换成功；非 0 = 失败（发射端回落既有直连路径）。
 pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32) -> i32 {
     SESSIONS.with(|st| {
-        let mut st = st.borrow_mut();
+        let Ok(mut st) = st.try_borrow_mut() else { return 1 };
         let Some(old) = st.last_mut() else {
             return 1;
         };
@@ -1125,7 +1261,7 @@ pub fn abi_frame_tail_replace(entry_id: i32, argc: i32, scratch: i32, site: i32)
 /// 调 arena，LEAVE 回收后句柄悬垂（堆值直连返回实测失败）。
 pub fn abi_frame_retain_leave(val: i64) -> i64 {
     SESSIONS.with(|st| {
-        let mut st = st.borrow_mut();
+        let Ok(mut st) = st.try_borrow_mut() else { return abi::ERR_SENTINEL };
         // 1) 被调帧（当时栈顶）：解值 + 取错误态。
         let Some(callee) = st.last_mut() else {
             return abi::ERR_SENTINEL;
@@ -1162,17 +1298,26 @@ pub fn abi_frame_retain_leave(val: i64) -> i64 {
     })
 }
 
-abi_fn!(abi_sync_var(name_h: i32) -> i64, 0, |s| {
-    let (name, slot) = s.local_slot(name_h);
+pub fn abi_sync_var(name_h: i32) -> i64 {
+    let Some((name, slot, addr)) = with_top(|s| {
+        let (name, slot) = s.local_slot(name_h);
+        (name, slot, s.interp as usize)
+    }) else {
+        return 0;
+    };
     // C2b2：直连帧局部名 → 槽直读（名字读落错帧的残余路径封死）。
     if let Some(k) = slot {
-        return s.slot_read(k);
+        return with_top(|s| s.slot_read(k)).unwrap_or(0);
     }
-    match s.irp().jit_read_var_ref(&name) {
-        Ok(v) => s.tag_value(&v),
+    if addr == 0 {
+        return 0;
+    }
+    // SAFETY: active session keeps Interp alive; borrow released first.
+    match unsafe { &mut *(addr as *mut Interp) }.jit_read_var_ref(&name) {
+        Ok(v) => with_top(|s| s.tag_value(&v)).unwrap_or(0),
         Err(_) => 0,
     }
-});
+}
 
 /// Generate the bare `#[no_mangle] pub extern "C" fn rtcl_jit_*` exports and
 /// the corresponding `(short, export)` name table used by host binders.

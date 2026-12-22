@@ -120,7 +120,9 @@ fn with_state<R>(handle: u32, f: impl FnOnce(&State) -> R, default: R) -> R {
         return default;
     };
     STATES.with(|s| {
-        let s = s.borrow();
+        let Ok(s) = s.try_borrow() else {
+            return default;
+        };
         match s.get(idx).and_then(|slot| slot.as_ref()) {
             Some(st) => f(st),
             None => default,
@@ -132,13 +134,26 @@ fn with_state_mut<R>(handle: u32, f: impl FnOnce(&mut State) -> R, default: R) -
     let Some(idx) = slot_index(handle) else {
         return default;
     };
+    // Take the state out of the slot before running `f`: `f` may execute
+    // Tcl and re-enter the WASI ABI (same handle -> slot is None -> default;
+    // other handles remain usable). No RefCell borrow is held across `f`.
+    let taken = STATES.with(|s| {
+        s.try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.get_mut(idx).and_then(|slot| slot.take()))
+    });
+    let Some(mut st) = taken else {
+        return default;
+    };
+    let r = f(&mut st);
     STATES.with(|s| {
-        let mut s = s.borrow_mut();
-        match s.get_mut(idx).and_then(|slot| slot.as_mut()) {
-            Some(st) => f(st),
-            None => default,
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if let Some(slot) = s.get_mut(idx) {
+                *slot = Some(st);
+            }
         }
-    })
+    });
+    r
 }
 
 fn opt_json(v: Option<u64>) -> String {
@@ -272,7 +287,9 @@ pub extern "C" fn rtcl_init(abi: u32) -> u32 {
         stats: String::new(),
     };
     STATES.with(|s| {
-        let mut slots = s.borrow_mut();
+        let Ok(mut slots) = s.try_borrow_mut() else {
+            return 0;
+        };
         if let Some(idx) = slots.iter().position(|slot| slot.is_none()) {
             if let Some(handle) = u32::try_from(idx + 1).ok() {
                 slots[idx] = Some(state);
@@ -296,7 +313,9 @@ pub extern "C" fn rtcl_destroy(handle: u32) -> i32 {
         return 0;
     };
     STATES.with(|s| {
-        let mut slots = s.borrow_mut();
+        let Ok(mut slots) = s.try_borrow_mut() else {
+            return 0;
+        };
         match slots.get_mut(idx) {
             Some(slot) if slot.is_some() => {
                 *slot = None;
@@ -310,7 +329,12 @@ pub extern "C" fn rtcl_destroy(handle: u32) -> i32 {
 /// 当前存活 handle 数量（诊断/测试用）。
 #[no_mangle]
 pub extern "C" fn rtcl_handle_count() -> u32 {
-    STATES.with(|s| s.borrow().iter().filter(|slot| slot.is_some()).count() as u32)
+    STATES.with(|s| {
+        s.try_borrow()
+            .ok()
+            .map(|s| s.iter().filter(|slot| slot.is_some()).count() as u32)
+            .unwrap_or(0)
+    })
 }
 
 /// 设置 handle 的 step budget（0 = 不限）；1 = 成功，0 = 无效 handle。

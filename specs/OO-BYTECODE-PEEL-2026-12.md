@@ -4,6 +4,32 @@
 > 关联：`specs/RUNTIME-MODULE-ARCH-2026-12.md`（模块装载/服务 ABI）、
 > `specs/BYTECODE-SPEC-2026-12.md`（统一执行链）、`specs/oo.allium`（行为）。
 
+## 0. 2026-12-22 方向修正：寄存器/控制寄存器 → ByteCode 边界
+
+> 本节覆盖下文 S1–S4 中仍保留的 `ExtCall(Service)` / `module_state` /
+> `RefCell<OoState>` 过渡形态；它们是当前实现的遗留，不是目标架构。
+
+- **解释器边界**：模块与解释器只通过 VM 的**寄存器 / 控制寄存器**交互：
+  - 输入寄存器：命令词、命名空间/帧/行上下文（只读视图）；
+  - 控制寄存器：模块写入 `EmitByteCode(Rc<ByteCode>)` / `InvokeUnit` /
+    `Return(Value)` / `Error(Error)` / 控制流结果，VM 在当前调用帧执行。
+- **OO 职责**：`rtcl-oo` 只负责把收到的 cmd 转为 ByteCode（或登记
+  emitter/ByteCodeUnit 表项），由同一 VM 执行；不得通过 `&mut Interp`
+  回调递归 `eval`/`dispatch_values`/`call_proc`，不得以
+  `module_state("oo")` + `RefCell<OoState>` 共享可变状态。
+- **删除目标**：`oo_object_ext_dispatch`（`ExtRegistryEntry::Service`）、
+  OO 的 31 个 `register_dynamic_service` / 4 个
+  `register_dynamic_query_service` 调用、`oo.my`/`oo.myclass` 虚拟命令
+  回调、`RuntimeModuleDef` native install/uninstall、`borrow_state*` /
+  `oo!` / `oo_mut!`。OO 卸载 = 撤销模块 ByteCodeUnit/emitter/命令表 +
+  epoch bump。
+- **迁移顺序**：先定义契约与映射表 → 纯查询/define-word 垂直切片 →
+  对象命令 emitter → 状态迁出 `OoState` → 删除动态服务与 native 模块路径。
+  行为以现有 `rtcl-oo` 23/0、VM 970/0、OO 探针与 oracle 为回归门。
+- **no-panic 约束**：模块边界不得引入新的 `RefCell::borrow()` /
+  `borrow_mut()` 运行时 panic；JIT/wasm 宿主状态使用 `try_borrow*` +
+  显式 fallback 或三段式 detached 调用（见 `tools/panic-surface-audit.sh`）。
+
 ## 1. 问题：为什么现在还不能在字节码层剥掉 OO
 
 TclOO 已经作为独立 crate（`crates/rtcl-oo`）和运行时模块存在，但核心仍被

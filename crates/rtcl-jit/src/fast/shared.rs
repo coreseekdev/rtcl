@@ -831,7 +831,7 @@ macro_rules! fast_engine_driver {
             let owner = interp as *mut rtcl_core::Interp as usize;
             let key = (owner, key2.0, key2.1, key2.2);
             let cached = $store_tl.with(|f| {
-                let cell = f.borrow();
+                let cell = f.try_borrow().ok()?;
                 let s = cell.as_ref()?;
                 if s.data().sh.interp != interp as *mut rtcl_core::Interp {
                     return None;
@@ -865,7 +865,7 @@ macro_rules! fast_engine_driver {
                 bc.serial,
             );
             $store_tl.with(|f| {
-                let mut cell = f.borrow_mut();
+                let Ok(mut cell) = f.try_borrow_mut() else { return None };
                 if cell.is_none() {
                     *cell = Some($init(interp));
                 }
@@ -873,7 +873,11 @@ macro_rules! fast_engine_driver {
                     let store = cell.as_mut().unwrap();
                     if store.data().sh.interp != interp as *mut rtcl_core::Interp {
                         *store = $init(interp);
-                        $modules_tl.with(|m| m.borrow_mut().clear());
+                        $modules_tl.with(|m| {
+                            if let Ok(mut m) = m.try_borrow_mut() {
+                                m.clear();
+                            }
+                        });
                     }
                 }
                 let store = cell.as_mut().unwrap();
@@ -980,9 +984,17 @@ macro_rules! fast_store_lifecycle {
     ($store_tl:ident, $modules_tl:ident, $pending:ident) => {
         /// Evict fast module entries for a retired proc body.
         pub(crate) fn retire_bytecode(ptr: usize) {
-            $modules_tl.with(|m| m.borrow_mut().retain(|k, _| k.1 != ptr));
+            $modules_tl.with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    m.retain(|k, _| k.1 != ptr);
+                }
+            });
             if crate::fast::fast_in_call() {
-                $pending.with(|p| p.borrow_mut().push(ptr));
+                $pending.with(|p| {
+                    if let Ok(mut p) = p.try_borrow_mut() {
+                        p.push(ptr);
+                    }
+                });
             } else {
                 retire_host(ptr);
             }
@@ -990,7 +1002,7 @@ macro_rules! fast_store_lifecycle {
 
         fn retire_host(ptr: usize) {
             $store_tl.with(|cell| {
-                let mut cell = cell.borrow_mut();
+                let Ok(mut cell) = cell.try_borrow_mut() else { return };
                 let Some(store) = cell.as_ref() else { return };
                 let h = store.data();
                 let owner = h.sh.interp as usize;
@@ -1002,7 +1014,12 @@ macro_rules! fast_store_lifecycle {
         }
 
         fn drain_pending_retire() {
-            let pending: Vec<usize> = $pending.with(|p| p.borrow_mut().drain(..).collect());
+            let pending: Vec<usize> = $pending.with(|p| {
+                p.try_borrow_mut()
+                    .ok()
+                    .map(|mut p| p.drain(..).collect())
+                    .unwrap_or_default()
+            });
             for ptr in pending {
                 retire_host(ptr);
             }
@@ -1010,9 +1027,13 @@ macro_rules! fast_store_lifecycle {
 
         /// Drop the thread-local fast store/modules when their interpreter dies.
         pub(crate) fn teardown_interp(ptr: usize) {
-            $pending.with(|p| p.borrow_mut().clear());
+            $pending.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    p.clear();
+                }
+            });
             $store_tl.with(|cell| {
-                let mut cell = cell.borrow_mut();
+                let Ok(mut cell) = cell.try_borrow_mut() else { return };
                 if cell
                     .as_ref()
                     .is_some_and(|store| store.data().sh.interp == ptr as *mut rtcl_core::Interp)
@@ -1020,7 +1041,11 @@ macro_rules! fast_store_lifecycle {
                     *cell = None;
                 }
             });
-            $modules_tl.with(|m| m.borrow_mut().retain(|k, _| k.0 != ptr));
+            $modules_tl.with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    m.retain(|k, _| k.0 != ptr);
+                }
+            });
         }
     };
 }

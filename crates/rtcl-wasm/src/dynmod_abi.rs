@@ -65,22 +65,27 @@ struct CallCtx {
 }
 
 thread_local! {
-    static CALL_CTX: RefCell<Option<CallCtx>> = const { RefCell::new(None) };
+    static CALL_CTX: RefCell<Vec<CallCtx>> = const { RefCell::new(Vec::new()) };
 }
 
 #[no_mangle]
 pub extern "C" fn rtcl_dynmod_arg_count() -> i32 {
-    CALL_CTX.with(|c| c.borrow().as_ref().map_or(0, |x| x.args.len() as i32))
+    CALL_CTX.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|c| c.last().map(|x| x.args.len() as i32))
+            .unwrap_or(0)
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn rtcl_dynmod_arg_len(i: i32) -> i32 {
     let i = i.max(0) as usize;
     CALL_CTX.with(|c| {
-        c.borrow()
-            .as_ref()
-            .and_then(|x| x.args.get(i))
-            .map_or(-1, |a| a.len() as i32)
+        c.try_borrow()
+            .ok()
+            .and_then(|c| c.last().and_then(|x| x.args.get(i)).map(|a| a.len() as i32))
+            .unwrap_or(-1)
     })
 }
 
@@ -91,11 +96,15 @@ pub extern "C" fn rtcl_dynmod_arg_byte(i: i32, pos: i32) -> i32 {
     }
     let (i, pos) = (i as usize, pos as usize);
     CALL_CTX.with(|c| {
-        c.borrow()
-            .as_ref()
-            .and_then(|x| x.args.get(i))
-            .and_then(|a| a.get(pos))
-            .map_or(-1, |&b| i32::from(b))
+        c.try_borrow()
+            .ok()
+            .and_then(|c| {
+                c.last()
+                    .and_then(|x| x.args.get(i))
+                    .and_then(|a| a.get(pos))
+                    .map(|&b| i32::from(b))
+            })
+            .unwrap_or(-1)
     })
 }
 
@@ -103,11 +112,13 @@ pub extern "C" fn rtcl_dynmod_arg_byte(i: i32, pos: i32) -> i32 {
 pub extern "C" fn rtcl_dynmod_out_byte(b: i32) {
     let b = b as u8;
     CALL_CTX.with(|c| {
-        if let Some(ctx) = c.borrow_mut().as_mut() {
-            if ctx.out.len() >= MAX_OUT_BYTES {
-                ctx.overflow = true;
-            } else {
-                ctx.out.push(b);
+        if let Ok(mut c) = c.try_borrow_mut() {
+            if let Some(ctx) = c.last_mut() {
+                if ctx.out.len() >= MAX_OUT_BYTES {
+                    ctx.overflow = true;
+                } else {
+                    ctx.out.push(b);
+                }
             }
         }
     });
@@ -117,11 +128,13 @@ pub extern "C" fn rtcl_dynmod_out_byte(b: i32) {
 pub extern "C" fn rtcl_dynmod_out_i32(v: i32) {
     let text = v.to_string();
     CALL_CTX.with(|c| {
-        if let Some(ctx) = c.borrow_mut().as_mut() {
-            if ctx.out.len().saturating_add(text.len()) > MAX_OUT_BYTES {
-                ctx.overflow = true;
-            } else {
-                ctx.out.extend_from_slice(text.as_bytes());
+        if let Ok(mut c) = c.try_borrow_mut() {
+            if let Some(ctx) = c.last_mut() {
+                if ctx.out.len().saturating_add(text.len()) > MAX_OUT_BYTES {
+                    ctx.overflow = true;
+                } else {
+                    ctx.out.extend_from_slice(text.as_bytes());
+                }
             }
         }
     });
@@ -138,15 +151,26 @@ pub fn call_direct(slot: usize, op: u32, args: &[Value]) -> Result<Value, Error>
         .iter()
         .map(|v| v.as_str().as_bytes().to_vec())
         .collect();
-    CALL_CTX.with(|c| {
-        *c.borrow_mut() = Some(CallCtx {
-            args: arg_bytes,
-            out: Vec::new(),
-            overflow: false,
-        });
+    let pushed = CALL_CTX.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            c.push(CallCtx {
+                args: arg_bytes,
+                out: Vec::new(),
+                overflow: false,
+            });
+            true
+        } else {
+            false
+        }
     });
+    if !pushed {
+        return Err(Error::runtime(
+            "wasm module call context busy",
+            rtcl_core::error::ErrorCode::Generic,
+        ));
+    }
     let rc = (DYNMOD_STUBS[slot])(op as i32);
-    let ctx = CALL_CTX.with(|c| c.borrow_mut().take());
+    let ctx = CALL_CTX.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.pop()));
     let Some(ctx) = ctx else {
         return Err(Error::runtime(
             "wasm module call context lost",

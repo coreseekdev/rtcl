@@ -40,7 +40,9 @@ pub(crate) fn is_fast_rejected(key: (usize, u64, u64)) -> bool {
     if !HAS_FAST_REJECTS.with(|c| c.get()) {
         return false;
     }
-    let hit = FAST_REJECTS.with(|s| s.borrow().contains(&key));
+    let hit = FAST_REJECTS.with(|s| {
+        s.try_borrow().ok().is_some_and(|s| s.contains(&key))
+    });
     if hit {
         LAST_FAST_REJECT.with(|c| c.set(key));
     }
@@ -52,11 +54,12 @@ pub(crate) fn record_fast_reject(key: (usize, u64, u64)) {
     LAST_FAST_REJECT.with(|c| c.set(key));
     HAS_FAST_REJECTS.with(|c| c.set(true));
     FAST_REJECTS.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.len() >= 1024 {
-            s.clear();
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if s.len() >= 1024 {
+                s.clear();
+            }
+            s.insert(key);
         }
-        s.insert(key);
     });
 }
 
@@ -69,10 +72,11 @@ pub(crate) fn retire_fast_reject(ptr: usize) {
     });
     if HAS_FAST_REJECTS.with(|c| c.get()) {
         FAST_REJECTS.with(|s| {
-            let mut s = s.borrow_mut();
-            s.retain(|k| k.0 != ptr);
-            if s.is_empty() {
-                HAS_FAST_REJECTS.with(|c| c.set(false));
+            if let Ok(mut s) = s.try_borrow_mut() {
+                s.retain(|k| k.0 != ptr);
+                if s.is_empty() {
+                    HAS_FAST_REJECTS.with(|c| c.set(false));
+                }
             }
         });
     }
@@ -82,7 +86,11 @@ pub(crate) fn retire_fast_reject(ptr: usize) {
 pub(crate) fn clear_fast_rejects() {
     LAST_FAST_REJECT.with(|c| c.set((0, 0, 0)));
     HAS_FAST_REJECTS.with(|c| c.set(false));
-    FAST_REJECTS.with(|s| s.borrow_mut().clear());
+    FAST_REJECTS.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            s.clear();
+        }
+    });
 }
 
 /// 当前是否处于 fast 调用窗口。

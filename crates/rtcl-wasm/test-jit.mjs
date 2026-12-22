@@ -158,6 +158,36 @@ async function main() {
     assertEq(rtcl.exec("dsr 10"), "55", "dsr 10 == 55");
     assertEq(rtcl.exec("dsr 100"), "5050", "dsr 100 == 5050");
 
+    // 4d2. lappend/set_var ABI 重入回归：JIT 编译的 lappend 触发变量
+    //      write trace，trace 回调本身也是 JIT 编译 proc——旧实现
+    //      with_top 持 SESSIONS 借用跨 dispatch_values 会 RefCell panic。
+    rtcl.exec(`
+        proc jit_trace_cb {name1 name2 op} {
+            set ::trace_hits [expr {$::trace_hits + 1}]
+        }
+        proc jit_lappend {x} {
+            lappend ::acc $x
+            return [llength $::acc]
+        }
+        set ::acc {}
+        set ::trace_hits 0
+        trace add variable ::acc write jit_trace_cb
+    `);
+    assertEq(
+        parseDict(rtcl.exec("::rtcl::jit compile fn jit_trace_cb")).unit,
+        "fn",
+        "explicit compile fn jit_trace_cb (trace callback)",
+    );
+    assertEq(
+        parseDict(rtcl.exec("::rtcl::jit compile fn jit_lappend")).unit,
+        "fn",
+        "explicit compile fn jit_lappend (lappend ABI reentry)",
+    );
+    assertEq(rtcl.exec("jit_lappend a"), "1", "lappend reentry: first element");
+    assertEq(rtcl.exec("jit_lappend b"), "2", "lappend reentry: second element");
+    assertEq(rtcl.exec("set ::trace_hits"), "2", "lappend reentry: trace callback ran twice");
+    rtcl.exec("trace remove variable ::acc write jit_trace_cb");
+
     // 4e. fast 直连自递归（expr 内位自调 = fast 形状）：直连链覆盖。
     //     lin(n)=n 线性深度；闸+镜像降档的端到端断言在 WASI 轨
     //     （预算更宽，test-wasi-jit lin 160）。

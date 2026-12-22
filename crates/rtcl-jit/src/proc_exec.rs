@@ -136,7 +136,7 @@ static AC_DUMPED: AtomicBool = AtomicBool::new(false);
 /// 记一条拒绝原因（精确文本去重，64 桶上限，溢出并桶）。
 fn record_reject_reason(reason: &str) {
     AC_REASONS.with(|r| {
-        let mut r = r.borrow_mut();
+        let Ok(mut r) = r.try_borrow_mut() else { return };
         let key = if r.len() >= 64 && !r.iter().any(|(s, _)| s == reason) {
             "…(other)"
         } else {
@@ -188,7 +188,7 @@ fn autocompile_proc(_interp: &mut Interp, code: &Rc<ByteCode>) {
         }
     }
     AC_SAMPLES.with(|s| {
-        let mut s = s.borrow_mut();
+        let Ok(mut s) = s.try_borrow_mut() else { return };
         if s.len() < 4096 {
             s.push((ns, ops as u32));
         }
@@ -209,7 +209,12 @@ pub fn dump_autocompile_stats() {
     let accepted = AC_ACCEPTED.load(Ordering::Relaxed);
     let rejected = AC_REJECTED.load(Ordering::Relaxed);
     let skipped = AC_SKIPPED.load(Ordering::Relaxed);
-    let mut samples = AC_SAMPLES.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let mut samples = AC_SAMPLES.with(|s| {
+        s.try_borrow_mut()
+            .ok()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default()
+    });
     samples.sort_unstable();
     let pct = |p: f64| -> u32 {
         let idx =
@@ -230,7 +235,7 @@ pub fn dump_autocompile_stats() {
         max_ops,
     );
     AC_REASONS.with(|r| {
-        let mut rows = r.borrow().clone();
+        let mut rows = r.try_borrow().ok().map(|r| r.clone()).unwrap_or_default();
         rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (s, n) in &rows {
             eprintln!("[autocompile-reject] {} x{}", s, n);

@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+echo "== panic-surface audit =="
+bash tools/panic-surface-audit.sh
+
 echo "== native library tests =="
 cargo test --release -p rtcl-vm -p rtcl-parser -p rtcl-oo -j 2
 cargo test --release -p rtcl-wasm -p rtcl-jit -j 2

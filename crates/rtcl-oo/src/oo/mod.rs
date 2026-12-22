@@ -396,10 +396,17 @@ pub(crate) fn init(interp: &mut Interp) {
             .expect("decode oo bootstrap AOT unit"),
     );
     interp.register_module_bytecode_unit("oo.bootstrap", bootstrap);
-    interp
-        .eval_module_bytecode_unit("oo.bootstrap")
-        .expect("oo bootstrap unit registered")
-        .expect("oo bootstrap unit executes");
+    // 表面预置（CLI lazy 路径）已提供 version/patchlevel：跳过 bootstrap
+    // 求值，避免首次 OO dispatch 触发惰性装载时在 trace 中冒出内部 set/
+    // info exists 命令并扰动行锚（无表面/卸载后重装才会执行）。
+    if interp.get_var("::oo::version").is_err()
+        || interp.get_var("::oo::patchlevel").is_err()
+    {
+        interp
+            .eval_module_bytecode_unit("oo.bootstrap")
+            .expect("oo bootstrap unit registered")
+            .expect("oo bootstrap unit executes");
+    }
 
     oo_reg_oo! {
         interp;

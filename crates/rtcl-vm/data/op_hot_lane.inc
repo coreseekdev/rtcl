@@ -49,8 +49,8 @@ hot_lane!(op;
             OpCode::StrCompare => {
                 let b = st.pop_val();
                 let a = st.pop_val();
-                let ord = a.as_str().cmp(b.as_str()) as i32;
-                st.stack.push(Value::from_int(ord as i64));
+                let ord = super::commands::string_cmds::external_str_cmp(a.as_str(), b.as_str());
+                st.stack.push(Value::from_int(ord as i8 as i64));
                 Ok(())
             },
             OpCode::StrLast => {

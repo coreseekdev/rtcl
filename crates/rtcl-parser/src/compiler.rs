@@ -1892,6 +1892,13 @@ impl<'a> Compiler<'a> {
                 self.compile_ext_call(cmd, ext_id);
                 return;
             }
+            // `{*}` 展开词在运行期改变实参个数/形态：任何固定形状折叠
+            // 都不能按语法词数内联（否则 `concat {*}[list a b] c` 只拼
+            // 顶部两值）。统一回落动态分派，展开语义由 DynCallExpand 承。
+            if cmd.words.iter().any(|w| matches!(w, Word::Expand(_))) {
+                self.compile_dyncall(cmd);
+                return;
+            }
             match name.as_str() {
                 // ── Tier 1: compiled to native opcodes ──────────────────
                 "set" if cmd.words.len() == 3 => return self.compile_set(cmd),

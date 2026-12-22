@@ -37,8 +37,13 @@ foreach script {
 set l [::tcl::pkgconfig list]
 puts "nkeys=[llength $l]"
 puts "keys=$l"
-foreach k {debug threaded 64bit optimized bindir,install scriptdir,runtime} {
+foreach k {debug threaded 64bit optimized} {
     puts "$k=[::tcl::pkgconfig get $k]"
+}
+# bindir/scriptdir 是安装布局路径（oracle=/.refer 安装树，rtcl=构建产物
+# zipfs 布局），跨实现不可逐字节同值；只钉非空语义。
+foreach k {bindir,install scriptdir,runtime} {
+    puts "$k.nonempty=[expr {[::tcl::pkgconfig get $k] ne {}}]"
 }
 puts "selfcmp=[string compare $l [::tcl::pkgconfig list]]"
 puts "getcmp=[string compare \

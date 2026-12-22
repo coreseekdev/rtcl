@@ -1677,7 +1677,10 @@ fn top_op_class(op: &OpCode) -> u8 {
 macro_rules! hot_lane {
     ($op:expr; $($pat:pat => $body:expr),* $(,)?) => {
         match $op {
-            $($pat => $body),*
+            // 每个臂包成一次调用 closure：臂内的 `?`/`return Err` 只能
+            // 退出臂本身并交回外层统一错误漏斗（catch/frame/INNER/
+            // errorInfo），不得直接 return 跳出 exec_inner 绕过记账。
+            $($pat => (|| -> Result<()> { $body })(),)*
         }
     };
 }

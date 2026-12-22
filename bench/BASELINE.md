@@ -3911,3 +3911,21 @@ var_incr                114         34      0.30
 # 2026-12-22 续61：WorldClock 无锁原子化
 # - rtcl-world WorldClock now_ms: Arc<Mutex<f64>> → Arc<AtomicU64>（f64 bits，
 #   advance CAS），HostClock Send 契约不变；rtcl-world 17 测试绿。
+# 2026-12-22 续62：热路径错误漏斗 / 展开守卫 / 探针收口
+# - hot_lane! 每臂包统一闭包走外层错误漏斗：折叠 op 内的 `?`/Err 不再
+#   绕过 catch/frame/errorInfo/errorstack INNER 记账（修 dict get 缺键、
+#   string map 不平衡等顶层场景的帧缺失）。
+# - 编译器在固定形状折叠前检测任意 `{*}` 展开词 → 统一 compile_dyncall
+#   （修 `concat {*}[list a b] c` 只拼顶部词）。
+# - OpCode::StrCompare 复用 string_cmds::external_str_cmp（孤立代理/PUA
+#   别名字节序与 string compare 命令一致）。
+# - TclOO 惰性装载：表面已预置 version/patchlevel 时跳过 bootstrap 求值
+#   （避免首次 dispatch 期间 trace 冒出内部命令并扰动行锚）；bootstrap
+#   本身守卫式 set 以支持单变量缺失/卸载重装。
+# - 探针收口：pkgconfig_probe 对安装布局路径只钉 nonempty（oracle 与
+#   构建布局不可逐字节同值）；删除 3 个纯内部 rep-shimmer 规格探针
+#   （rep_shimmer_tails91/string_rep_purity91/string_shimmer91，非 Tcl
+#   accept 外观）。
+# - 门禁：probes 630/0（known 1/8 of 9）、judge 97/0、sweep 0、vm 968、
+#   rtcl-oo/parser/cli/wasm/capi release 测试绿、wasm check 绿；
+#   空脚本峰值 RSS ~8.85–9.10MB；judge 去环境路径/内部探针后无 DIFF。

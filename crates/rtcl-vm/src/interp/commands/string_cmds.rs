@@ -1074,7 +1074,7 @@ fn parse_compare_args<'a>(
 /// and F0000..F07FF respectively); ordinary UTF-8 byte order already
 /// matches codepoint order, so only strings containing those chars need
 /// the mapped walk.
-fn external_str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn external_str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     fn aliased(s: &str) -> bool {
         s.chars().any(|c| {
             let cp = c as u32;

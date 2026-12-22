@@ -23,17 +23,19 @@
 //! UnicodeData (Python unicodedata), stored as binary resources in
 //! `../data/*.bin`, and searched by binary search.
 
+mod compact;
 pub mod grapheme;
 pub mod grapheme_tables;
 pub mod normalize;
 pub mod normalize_tables;
-// Generated range tables are stored as sorted little-endian (start, end)
-// u32 pairs in `../data/*.bin` (8 bytes per range) and searched in place.
+// Generated range tables live in `../data/*.bin` as sorted little-endian
+// (start, end) u32 pairs; build.rs compresses them to delta-varint `.dv`
+// tables with a block index, searched in place without heap copies.
 type Ranges = &'static [u8];
 
 macro_rules! range_table {
     ($name:ident) => {
-        static $name: Ranges = include_bytes!(concat!("../data/", stringify!($name), ".bin"));
+        static $name: Ranges = include_bytes!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".dv"));
     };
 }
 range_table!(L);
@@ -51,55 +53,8 @@ range_table!(LU);
 range_table!(DIGIT_CLASSIC);
 
 #[inline]
-pub(crate) fn u32_at(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
-}
-
-/// Binary-search a sorted table of `(start, end)` u32 range records for a
-/// record containing `cp`; returns the record's byte offset.
-#[inline]
-pub(crate) fn find_range_off(buf: &[u8], rec: usize, cp: u32) -> Option<usize> {
-    let mut lo = 0usize;
-    let mut hi = buf.len() / rec;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let off = mid * rec;
-        let start = u32_at(buf, off);
-        let end = u32_at(buf, off + 4);
-        if cp < start {
-            hi = mid;
-        } else if cp > end {
-            lo = mid + 1;
-        } else {
-            return Some(off);
-        }
-    }
-    None
-}
-
-/// Binary-search a sorted table of u32-keyed records (key at offset 0) for
-/// an exact `target`; returns the record's byte offset.
-#[inline]
-pub(crate) fn find_key_off(buf: &[u8], rec: usize, target: u32) -> Option<usize> {
-    let mut lo = 0usize;
-    let mut hi = buf.len() / rec;
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let off = mid * rec;
-        let key = u32_at(buf, off);
-        if target < key {
-            hi = mid;
-        } else if target > key {
-            lo = mid + 1;
-        } else {
-            return Some(off);
-        }
-    }
-    None
-}
-
 fn in_ranges(table: Ranges, c: char) -> bool {
-    find_range_off(table, 8, c as u32).is_some()
+    compact::range_lookup(table, c as u32, false).is_some()
 }
 
 /// Tcl's explicit Tcl_UniCharIsSpace additions beyond Z*: shared by

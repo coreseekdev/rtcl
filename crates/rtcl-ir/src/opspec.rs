@@ -245,7 +245,10 @@ macro_rules! ops_table {
             $( ($ui, $urow), )*
         ];
         pub static OPS: [OpSpec; 201] = sort_ops(&__OPS_ROWS);
-        /// A single VM instruction.
+        /// A single VM instruction.  16-byte alignment keeps `ops: Vec<OpCode>`
+        /// at the 16-byte word grid (4 ops per 64-byte cacheline, no layout
+        /// growth: the enum is already 16 bytes).
+        #[repr(align(16))]
         #[derive(Debug, Clone, PartialEq)]
         pub enum OpCode {
             $( $tv($($tt),*), )*

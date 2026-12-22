@@ -2692,6 +2692,22 @@ fn_block! {
     #[allow(clippy::too_many_arguments)] // interp/code/st + the window's four operands
     #[inline]
     fn op_for_next_incr_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16, amount: i32, t: u32,) -> Result<()> {
+        // 快径与 op_for_next_incr_local 同构：扁平循环内 guard 已过且
+        // name-keyed incr 走无 trace/链/数组的权威写——跳过 Next 区域
+        // 推弹、BeginCmd 与 Jump 的四步序列，直接截齐 bodies、恢复循环
+        // 主站并回跳；任一守卫不满足回落原四步，帧/错误语义逐字节同。
+        if st.guard_ok {
+            let name = code.get_const(u32::from(idx)).unwrap_or("");
+            if interp.incr_var_fast(name, amount as i64).is_some() {
+                restore_region_owner(interp, st);
+                st.pending_site = site as usize;
+                if i64::from(t) < (st.pc + 2) as i64 {
+                    interp.charge_step()?;
+                }
+                st.pc = t as usize;
+                return Ok(());
+            }
+        }
         op_swap_to_next_mark(interp, code, st);
         op_begin_cmd(interp, code, st, site)?;
         op_incr_var_pop(interp, code, idx, amount as i64)?;

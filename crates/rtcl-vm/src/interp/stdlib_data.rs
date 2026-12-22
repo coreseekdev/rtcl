@@ -148,17 +148,23 @@ pub fn vendored_available() -> bool {
 
 /// 按名直查内嵌标准库字节（线性扫 INDEX；仅启动装载 init/history/
 /// zipfs_procs 等少数几次，免去整棵进程级 BTreeMap 物化）。
+/// stored 条目借用静态切片；压缩 .tcl 条目按需 raw-inflate 成 Cow。
 #[cfg(feature = "tcl-stdlib")]
-pub fn vendored_lookup(name: &str) -> Option<&'static [u8]> {
+pub fn vendored_lookup(name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
     use vendored_stdlib::{BLOB, INDEX};
-    INDEX
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|(_, off, len)| &BLOB[*off as usize..(*off + *len) as usize])
+    let &(_, off, csize, usize_, method) = INDEX.iter().find(|(n, ..)| *n == name)?;
+    let off = off as usize;
+    let raw = &BLOB[off..off + csize as usize];
+    if method == 0 {
+        Some(std::borrow::Cow::Borrowed(raw))
+    } else {
+        let out = miniz_oxide::inflate::decompress_to_vec(raw).ok()?;
+        (out.len() == usize_ as usize).then_some(std::borrow::Cow::Owned(out))
+    }
 }
 
 #[cfg(not(feature = "tcl-stdlib"))]
-pub fn vendored_lookup(_name: &str) -> Option<&'static [u8]> {
+pub fn vendored_lookup(_name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
     None
 }
 
@@ -173,12 +179,22 @@ pub fn embedded_tcl_library_container() -> Option<(String, std::borrow::Cow<'sta
     })
 }
 
-// vendored 树的零拷贝面（ARCH-TODO F1）：`<相对路径> → 'static 字节
-// 切片`——直接切 BLOB 静态（INDEX 已是 (name, off, len)），装载路径
-// 不再每文件一份堆拷贝。
+// vendored 树的静态面（ARCH-TODO F1）：`<相对路径> → 'static 字节
+// 切片`——stored 条目直接切 BLOB 静态；压缩条目仅在此冷接口物化一次
+// （Box::leak，进程级表缓存）。
 plain_fns! {
     #[cfg(feature = "tcl-stdlib")]
-    pub fn vendored_tcl_tree_static() -> TclTree { use vendored_stdlib::{BLOB, INDEX}; INDEX.iter().map(|(name, off, len)| ((*name).to_string(), &BLOB[*off as usize..(*off + *len) as usize])).collect() }
+    pub fn vendored_tcl_tree_static() -> TclTree {
+        use vendored_stdlib::INDEX;
+        INDEX.iter().map(|(name, ..)| {
+            let b = vendored_lookup(name).expect("indexed stdlib entry missing");
+            let slice: &'static [u8] = match b {
+                std::borrow::Cow::Borrowed(s) => s,
+                std::borrow::Cow::Owned(v) => Box::leak(v.into_boxed_slice()),
+            };
+            ((*name).to_string(), slice)
+        }).collect()
+    }
 }
 
 // vendored 树的进程级共享表（F1 余项——库数据进程级只物化一次）：

@@ -39,10 +39,8 @@ pub mod icb {
     pub const EXTEND: u8 = 3;
 }
 
-/// Per-codepoint class lookup (binary search over `../data/gcb.bin`).
+/// Per-codepoint class lookup (block-indexed delta-varint `gcb.dv`).
 pub fn class_of(cp: u32) -> u8 {
-    static DATA: &[u8] = include_bytes!("../data/gcb.bin");
-    crate::find_range_off(DATA, 9, cp)
-        .map(|off| DATA[off + 8])
-        .unwrap_or(bc::OTHER)
+    static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gcb.dv"));
+    crate::compact::range_class(DATA, cp).unwrap_or(bc::OTHER)
 }

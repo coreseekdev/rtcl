@@ -3945,3 +3945,25 @@ var_incr                114         34      0.30
 # - 最终 release 二进制 9,436,496→8,798,448 B（−638KB，−6.8%；.rodata
 #   −~325KB，.text +416B）；probes 630/0、judge 97/0、sweep 0、vm 968、
 #   oo/parser/cli/wasm release 测试、wasm check 全绿。
+# 2026-12-22 续64：stdlib .tcl 按需解压 + Unicode delta-varint + 循环 VM 优化
+# - stdlib 内嵌容器：28 个非 boot .tcl 改 raw-DEFLATE（621,148→171,157 B），
+#   容器 1,603,791→1,182,243 B（−421,548 B）；boot init/history/zipfs_procs
+#   与 pkgIndex 保持 stored 零拷贝回退路径。`vendored_lookup` 返回 Cow，
+#   压缩条目按需 inflate；zipfs read/source 按需解压，AOT 正常启动不读源码。
+#   INDEX 改 (name, off, csize, usize, method) 全量索引。
+# - rtcl-unicode：build.rs 将 range/gcb/ccc/decomp_index/compose 表压成
+#   block-indexed delta-varint `.dv`（block=16，静态二分+块内解码，零堆复制）；
+#   raw 153,928 B → `.dv` 50,497 B（保留 raw decomp data 18,778 B，总
+#   69,275 B，−84,653 B / −55%）。新增 compact 单测对所有原始记录/边界/
+#   payload 做等价校验。
+# - VM/字节码：
+#   * 编译器把 LoopCond 提到循环入口只执行一次，回边/continue 改指向首个
+#     条件 op（条件域 [condition_pc,cond_end) 仍覆盖全部条件指令）：简单
+#     for 每迭代 3→2 op，仅当 micro_base~10% 提升（min 61.5→55.7ms，
+#     micro_incr median 87→79ms，宿主噪声大取 best/median）。
+#   * ForNextIncrVar 增与 ForNextIncrLocal 同构的 guard_ok+incr_var_fast
+#     快径；OpCode `repr(align(16))`（仍 16B 包络，Vec<OpCode> 16B 对齐）。
+# - 最终 release 8,798,448→8,362,992 B（−435,456 B，−4.95%）；空脚本 RSS
+#   8.3–8.8MB（与旧 ~8.5–8.8 同/略低，含噪声）。门禁：vm 968、parser 34、
+#   unicode 5、probes 630/0、judge 97/0、sweep 0、ir/oo/cli/wasm 测试、
+#   wasm check 全绿。

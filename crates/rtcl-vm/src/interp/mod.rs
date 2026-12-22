@@ -1808,9 +1808,9 @@ impl Interp {
                     .to_string(),
             );
         }
-        let lookup = |name: &str| -> Option<&'static [u8]> {
+        let lookup = |name: &str| -> Option<std::borrow::Cow<'static, [u8]>> {
             match &override_tbl {
-                Some(t) => t.get(name).copied(),
+                Some(t) => t.get(name).copied().map(std::borrow::Cow::Borrowed),
                 None => vendored_lookup(name),
             }
         };
@@ -1828,40 +1828,36 @@ impl Interp {
         let boot_init = aot_boot("init.tcl", self);
         let boot_hist = aot_boot("history.tcl", self);
         let boot_zipfs = aot_boot("zipfs_procs.tcl", self);
-        let init = if boot_init.is_some() {
+        let init_buf = if boot_init.is_some() {
             None
         } else {
-            Some(
-                std::str::from_utf8(
-                    lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?,
-                )
-                .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?,
-            )
+            Some(lookup("init.tcl").ok_or("vendored tcl stdlib missing init.tcl")?)
         };
-        let hist = if boot_hist.is_some() {
+        let init = init_buf.as_deref().map(std::str::from_utf8)
+            .transpose()
+            .map_err(|_| "vendored init.tcl is not UTF-8".to_string())?;
+        let hist_buf = if boot_hist.is_some() {
             None
         } else {
-            Some(
-                std::str::from_utf8(
-                    lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?,
-                )
-                .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?,
-            )
+            Some(lookup("history.tcl").ok_or("vendored tcl stdlib missing history.tcl")?)
         };
-        let zipfs_procs = if boot_zipfs.is_some() {
+        let hist = hist_buf.as_deref().map(std::str::from_utf8)
+            .transpose()
+            .map_err(|_| "vendored history.tcl is not UTF-8".to_string())?;
+        let zipfs_buf = if boot_zipfs.is_some() {
             None
         } else {
             lookup("zipfs_procs.tcl")
-                .and_then(|b| std::str::from_utf8(b).ok())
+                .filter(|b| std::str::from_utf8(b).is_ok())
                 .or_else(|| {
                     // The C-level ZipfsSetup always evaluates this embedded
                     // script; an override library directory (RTCL_TCL_LIBRARY)
                     // does not carry it on disk (it is a vendored materialisation
                     // of tclZipfs.c's findproc string).
                     vendored_lookup("zipfs_procs.tcl")
-                        .and_then(|b| std::str::from_utf8(b).ok())
                 })
         };
+        let zipfs_procs = zipfs_buf.as_deref().and_then(|b| std::str::from_utf8(b).ok());
         // ① zipfs 挂载：vendored 树打包成临时容器，挂载在 //zipfs:/app
         //    （tclsh 9.1 同布局：容器内含 tcl_library/...，根部条目是
         //    挂载点 //zipfs:/app）。

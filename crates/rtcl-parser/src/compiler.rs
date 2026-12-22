@@ -2826,13 +2826,18 @@ impl<'a> Compiler<'a> {
             continue_target: 0,
             break_patches: Vec::new(),
         });
+        // LoopCond only initializes the loop frame's condition PC range;
+        // emit it once at loop entry, then let back edges target the first
+        // condition op (condition_pc) so iterations no longer dispatch a
+        // no-op LoopCond.  The patched range excludes LoopCond itself and
+        // still covers every condition op.
+        let loop_cond_idx = self
+            .bytecode
+            .emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         let condition_pc = self.bytecode.current_offset() as u32;
         if let Some(lctx) = self.loops.last_mut() {
             lctx.continue_target = condition_pc;
         }
-        let loop_cond_idx = self
-            .bytecode
-            .emit(OpCode::LoopCond { start: 0, end: 0 }, line);
         (loop_enter, loop_cond_idx, condition_pc)
     }
 

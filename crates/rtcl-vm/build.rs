@@ -398,10 +398,12 @@ fn vendor_tcl_stdlib() {
     // 文件/缓存。vendored 树的静态切片直接指向容器内数据区（单一副本，
     // 不再另嵌一份同样的 blob）。
     // 非脚本数据（encoding/*.enc、tzdata、msgs 等）逐条 raw-DEFLATE 存
-    // （解压由 zipfs 读路径承担，二进制体积大减）；.tcl 脚本保持 stored
-    // ——vendored_lookup 静态切片零拷贝直接指向容器内源码。
+    // （解压由 zipfs 读路径承担，二进制体积大减）；普通 .tcl 脚本同样
+    // 压缩（AOT 执行不读源码；source/open 访问时 zipfs/vendored_lookup
+    // 按需解压，只有被访问的脚本进入堆/RSS）。仅 boot 三脚本保持 stored
+    // 作为形状不符/覆盖回退的零拷贝路径。
     let compress_entry = |n: &str, d: &[u8]| -> Option<Vec<u8>> {
-        if n.ends_with(".tcl") {
+        if matches!(n, "init.tcl" | "history.tcl" | "zipfs_procs.tcl") {
             return None;
         }
         let c = miniz_oxide::deflate::compress_to_vec(d, 9);
@@ -432,7 +434,7 @@ fn vendor_tcl_stdlib() {
 
     // 容器本地头表 → (数据绝对偏移, 长度, 方法)（build_zip_into 只写
     // 无 extra 的标准本地头；顺序读到头表结束即停）。
-    let mut offsets: std::collections::HashMap<String, (u32, u32, u16)> =
+    let mut offsets: std::collections::HashMap<String, (u32, u32, u32, u16)> =
         std::collections::HashMap::new();
     let mut p = 64usize;
     while p + 30 <= container.len() && &container[p..p + 4] == b"PK\x03\x04" {
@@ -460,6 +462,7 @@ fn vendor_tcl_stdlib() {
             name.to_string(),
             (
                 data_start as u32,
+                csize as u32,
                 usize_ as u32,
                 method,
             ),
@@ -468,21 +471,21 @@ fn vendor_tcl_stdlib() {
     }
 
     // 完整模块体：BLOB 借用容器静态 + 索引静态（stdlib_data::
-    // vendored_stdlib 整文件 include）。INDEX 仅收 stored 脚本条目
-    // （与 vendored_lookup 的静态切片语义一致）；压缩数据条目不进表。
+    // vendored_stdlib 整文件 include）。INDEX 收全部条目（off, csize,
+    // usize, method）：stored 走静态切片，压缩条目按需解压成 Cow。
     let mut index: String = String::new();
     index.push_str("pub(crate) static BLOB: &[u8] = super::EMBEDDED_CONTAINER;\n");
-    index.push_str("pub(crate) static INDEX: &[(&str, u32, u32)] = &[\n");
+    index.push_str("pub(crate) static INDEX: &[(&str, u32, u32, u32, u16)] = &[\n");
     for (name, data) in &files {
         let key = format!("tcl_library/{name}");
-        let Some(&(off, len, method)) = offsets.get(&key) else {
+        let Some(&(off, csize, usize_, method)) = offsets.get(&key) else {
             panic!("container missing entry {key}");
         };
-        if method != 0 {
-            continue;
+        assert_eq!(usize_ as usize, data.len(), "container entry size drift for {key}");
+        if method == 0 {
+            assert_eq!(csize, usize_, "stored entry size drift for {key}");
         }
-        assert_eq!(len as usize, data.len(), "container entry size drift for {key}");
-        let _ = writeln!(index, "({:?}, {}, {}),", name, off, len);
+        let _ = writeln!(index, "({:?}, {}, {}, {}, {}),", name, off, csize, usize_, method);
     }
     index.push_str("];\n");
     fs::write(&out_dir.join("tcl_stdlib_index.rs"), index)

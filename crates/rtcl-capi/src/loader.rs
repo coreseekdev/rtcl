@@ -128,7 +128,11 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
         .map_err(|_| Error::Msg("load: symbol contains NUL".to_string()))?;
 
     // 已装载则幂等返回（同 Tcl 对同路径重复 load 的宽容面）。
-    let already = LOADED.with(|m| m.borrow().contains_key(&(key, path.to_string())));
+    let already = LOADED.with(|m| {
+        m.try_borrow()
+            .ok()
+            .is_some_and(|m| m.contains_key(&(key, path.to_string())))
+    });
     if already {
         return Ok(Value::empty());
     }
@@ -148,7 +152,7 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
                 "couldn't find symbol \"{sym}\" in \"{path}\""
             )));
         }
-        let tcl_ptr = INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied());
+        let tcl_ptr = INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()));
         let Some(tcl_ptr) = tcl_ptr else {
             sys::close(handle);
             return Err(Error::Msg(
@@ -176,11 +180,14 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
             .map(|(name, _)| name)
             .collect();
         LOADED.with(|m| {
-            m.borrow_mut()
-                .insert((key, path.to_string()), LoadedExt { handle, commands });
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.insert((key, path.to_string()), LoadedExt { handle, commands });
+            }
         });
         PER_INTERP.with(|m| {
-            m.borrow_mut().entry(key).or_default().push(path.to_string());
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.entry(key).or_default().push(path.to_string());
+            }
         });
     }
     Ok(Value::empty())
@@ -188,13 +195,19 @@ fn loader_fn(interp: &mut Interp, path: &str, prefix: Option<&str>) -> Result<Va
 
 fn unloader_fn(interp: &mut Interp, path: &str, _prefix: &str) -> Result<bool, Error> {
     let key = interp as *mut Interp as usize;
-    let loaded = LOADED.with(|m| m.borrow_mut().remove(&(key, path.to_string())));
+    let loaded = LOADED.with(|m| {
+        m.try_borrow_mut()
+            .ok()
+            .and_then(|mut m| m.remove(&(key, path.to_string())))
+    });
     let Some(entry) = loaded else {
         return Ok(false);
     };
     PER_INTERP.with(|m| {
-        if let Some(list) = m.borrow_mut().get_mut(&key) {
-            list.retain(|p| p != path);
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if let Some(list) = m.get_mut(&key) {
+                list.retain(|p| p != path);
+            }
         }
     });
     unsafe {

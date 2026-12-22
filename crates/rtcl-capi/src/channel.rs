@@ -43,7 +43,7 @@ pub(crate) fn note_interp(key: usize) {
 }
 
 fn interp_for(key: usize) -> Option<*mut TclInterp> {
-    crate::INTERP_BY_INNER.with(|m| m.borrow().get(&key).copied())
+    crate::INTERP_BY_INNER.with(|m| m.try_borrow().ok().and_then(|m| m.get(&key).copied()))
 }
 
 pub(crate) fn current_interp() -> Option<*mut TclInterp> {
@@ -94,24 +94,31 @@ unsafe fn eval_words_rc(interp: *mut TclInterp, words: &[&[u8]]) -> c_int {
 
 unsafe fn intern(interp: *mut TclInterp, name: &str, mode: c_int) -> *mut TclChannel {
     let key = inner_key(interp);
-    CH_CACHE.with(|m| {
-        if let Some(p) = m.borrow().get(&(key, name.to_string())) {
-            if mode != 0 {
-                (**p).mode = mode;
-            }
-            return *p;
+    let existing = CH_CACHE.with(|m| {
+        m.try_borrow()
+            .ok()
+            .and_then(|m| m.get(&(key, name.to_string())).copied())
+    });
+    if let Some(p) = existing {
+        if mode != 0 {
+            unsafe { (*p).mode = mode };
         }
-        let p = Box::into_raw(Box::new(TclChannel {
-            interp_key: key,
-            name: CString::new(name).unwrap_or_default(),
-            mode,
-            type_ptr: ptr::null(),
-            instance: ptr::null_mut(),
-            close_handlers: Vec::new(),
-        }));
-        m.borrow_mut().insert((key, name.to_string()), p);
-        p
-    })
+        return p;
+    }
+    let p = Box::into_raw(Box::new(TclChannel {
+        interp_key: key,
+        name: CString::new(name).unwrap_or_default(),
+        mode,
+        type_ptr: ptr::null(),
+        instance: ptr::null_mut(),
+        close_handlers: Vec::new(),
+    }));
+    CH_CACHE.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.insert((key, name.to_string()), p);
+        }
+    });
+    p
 }
 
 unsafe fn chan_name(chan: *mut TclChannel) -> Option<&'static [u8]> {
@@ -165,9 +172,9 @@ unsafe fn cached_mode(interp: *mut TclInterp, name: &[u8]) -> c_int {
     let key = inner_key(interp);
     let n = String::from_utf8_lossy(name).into_owned();
     CH_CACHE.with(|m| {
-        m.borrow()
-            .get(&(key, n))
-            .map(|p| (**p).mode)
+        m.try_borrow()
+            .ok()
+            .and_then(|m| m.get(&(key, n)).map(|p| (**p).mode))
             .unwrap_or(0)
     })
 }
@@ -266,7 +273,7 @@ pub unsafe extern "C" fn Tcl_CloseEx(
     run_close_handlers(chan);
     let key = inner_key(interp);
     let ns = String::from_utf8_lossy(name).into_owned();
-    let removed = CH_CACHE.with(|m| m.borrow_mut().remove(&(key, ns)));
+    let removed = CH_CACHE.with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&(key, ns))));
     if let Some(p) = removed {
         if p == chan {
             drop(Box::from_raw(chan));
@@ -547,7 +554,7 @@ pub unsafe extern "C" fn Tcl_UnregisterChannel(
     };
     let key = inner_key(interp);
     let ns = String::from_utf8_lossy(name).into_owned();
-    let removed = CH_CACHE.with(|m| m.borrow_mut().remove(&(key, ns)));
+    let removed = CH_CACHE.with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&(key, ns))));
     match removed {
         Some(p) if p == chan => {
             let rc = eval_words_rc(interp, &[b"close".as_ref(), name]);
@@ -557,7 +564,11 @@ pub unsafe extern "C" fn Tcl_UnregisterChannel(
         }
         Some(p) => {
             // 属于其它解释器的句柄：仅撤销本解释器映射。
-            CH_CACHE.with(|m| m.borrow_mut().insert((key, String::from_utf8_lossy(name).into_owned()), p));
+            CH_CACHE.with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    m.insert((key, String::from_utf8_lossy(name).into_owned()), p);
+                }
+            });
             0
         }
         None => -1,

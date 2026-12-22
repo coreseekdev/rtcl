@@ -300,11 +300,6 @@ impl WasmSession {
         }
     }
 
-    #[inline]
-    fn irp(&self) -> &mut Interp {
-        unsafe { &mut *self.interp }
-    }
-
     /// C2b2：帧感知局部路由判定——无 interp 帧且名字是本帧 fast 槽
     /// 局部名 → Some(槽下标)。宿主帧恒 None（名字走 interp 帧，语义
     /// 不变）。
@@ -654,16 +649,6 @@ impl Drop for SessionGuard {
 }
 
 /// 栈顶会话的一次性访问（marshal 用；Err 穿透返回调用方）。
-fn self_session<T>(f: impl FnOnce(&mut WasmSession) -> Result<T, Error>) -> Result<T, Error> {
-    SESSIONS.with(|st| match st.try_borrow_mut() {
-        Ok(mut st) => match st.last_mut() {
-            Some(s) => f(s),
-            None => Err(Error::Msg("fast marshal: no session".into())),
-        },
-        Err(_) => Err(Error::Msg("jit session busy".into())),
-    })
-}
-
 #[inline]
 fn with_top<R>(f: impl FnOnce(&mut WasmSession) -> R) -> Option<R> {
     SESSIONS.with(|st| {

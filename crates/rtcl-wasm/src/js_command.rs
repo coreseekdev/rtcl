@@ -149,9 +149,9 @@ pub fn register_js_command(
     interp_id: u64,
     name: &str,
     func: js_sys::Function,
-) -> Result<bool, String> {
+) -> bool {
     if !valid_cmd_name(name) {
-        return Ok(false);
+        return false;
     }
     with_commands(|cmds| {
         cmds.entry(interp_id)
@@ -166,17 +166,13 @@ pub fn register_js_command(
         id = interp_id
     );
     let _ = interp.eval(&wrapper);
-    Ok(true)
+    true
 }
 
 /// Remove a JS callback and its Tcl proc wrapper. Returns true if it existed.
-pub fn unregister_js_command(
-    interp: &mut rtcl_core::Interp,
-    interp_id: u64,
-    name: &str,
-) -> Result<bool, String> {
+pub fn unregister_js_command(interp: &mut rtcl_core::Interp, interp_id: u64, name: &str) -> bool {
     if !valid_cmd_name(name) {
-        return Ok(false);
+        return false;
     }
     let existed = with_commands(|cmds| {
         cmds.get_mut(&interp_id)
@@ -185,7 +181,7 @@ pub fn unregister_js_command(
     });
     // `rename <name> ""` deletes a proc in Tcl semantics.
     let _ = interp.eval(&format!("rename {{{name}}} \"\""));
-    Ok(existed)
+    existed
 }
 
 /// Drop an interpreter's whole callback bucket (handle drop path).

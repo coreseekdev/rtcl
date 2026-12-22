@@ -136,8 +136,9 @@ mod rtcl_handle {
         let mut commands: Vec<(String, Vec<String>)> = Vec::new();
         for (idx, (full_name, func)) in entries.into_iter().enumerate() {
             let internal = format!("__hostmodv2:{bare}:{idx}");
-            js_command::register_js_command(interp, interp_id, &internal, func)
-                .map_err(|e| JsValue::from_str(&e))?;
+            if !js_command::register_js_command(interp, interp_id, &internal, func) {
+                return Err(JsValue::from_str("internal JS command name is invalid"));
+            }
             interp.hide_command(&internal);
             commands.push((
                 full_name,
@@ -237,13 +238,12 @@ mod rtcl_handle {
             callback: js_sys::Function,
         ) -> Result<(), JsValue> {
             reject_reentrant("registration")?;
-            match js_command::register_js_command(&mut self.interp, self.id, name, callback) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(JsValue::from_str(
+            if !js_command::register_js_command(&mut self.interp, self.id, name, callback) {
+                return Err(JsValue::from_str(
                     "register_command: the name cannot contain braces or backslashes",
-                )),
-                Err(e) => Err(JsValue::from_str(&e)),
+                ));
             }
+            Ok(())
         }
 
         /// Register a runtime module backed by JS callbacks. `commands` maps
@@ -321,8 +321,7 @@ mod rtcl_handle {
             let internals = self.interp.runtime_module_internal_commands(bare);
             let removed = self.interp.unregister_runtime_module(bare);
             for internal in internals {
-                js_command::unregister_js_command(&mut self.interp, self.id, &internal)
-                    .map_err(|e| JsValue::from_str(&e))?;
+                let _ = js_command::unregister_js_command(&mut self.interp, self.id, &internal);
             }
             Ok(removed)
         }
@@ -342,8 +341,11 @@ mod rtcl_handle {
         /// Remove a JS-registered command.
         pub fn unregister_command(&mut self, name: &str) -> Result<bool, JsValue> {
             reject_reentrant("unregistration")?;
-            js_command::unregister_js_command(&mut self.interp, self.id, name)
-                .map_err(|e| JsValue::from_str(&e))
+            Ok(js_command::unregister_js_command(
+                &mut self.interp,
+                self.id,
+                name,
+            ))
         }
 
         /// Tcl reader check: is `code` a complete script (braces, quotes and

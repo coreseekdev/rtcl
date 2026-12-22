@@ -162,7 +162,6 @@ use resolve::*;
 
 oo_fn_table! {
     fn builtin_method(interp: &Interp, name: &'static str) -> MethodDef { MethodDef::builtin(interp, name, true) }
-    pub(crate) fn is_object_command_key(interp: &Interp, key: &str) -> bool { oo!(interp).obj_contains(key) }
     fn method_body_name(interp: &Interp, def: MethodDef) -> String { oo!(interp).name_of(def.body).to_string() }
     pub(crate) fn bytecode_lookup_object(interp: &Interp, typed: &str) -> Option<String> { resolve::resolve_object_key(interp, typed).map(|s| s.to_string()) }
     pub(crate) fn bytecode_lookup_class(interp: &mut Interp, typed: &str) -> Result<String> { info::resolve_class_arg(interp, typed) }

@@ -34,12 +34,6 @@ use crate::value::Value;
 
 use core::cell::Cell;
 
-macro_rules! expr_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
-        $(#[$meta])* $vis fn $name($($params)*) $(-> $ret)? { $($body)* }
-    )*};
-}
-
 /// 空槽/空桶/序洞哨兵（`u32::MAX`）。
 const NO_SLOT: u32 = u32::MAX;
 

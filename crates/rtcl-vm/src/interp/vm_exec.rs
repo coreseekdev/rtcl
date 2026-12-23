@@ -129,12 +129,11 @@ fn_block! {
     }
 }
 
-expr_fns! {
-    /// 诊断/调试模式开关（BYTECODE-SPEC §3.5）：关闭单元缓存复用与超指令
-    /// 融合（按请求编译同一 v1 编码单元），JIT/预编译钩子关；不改变语义、
-    /// 不引入第二解释器。也可用 RTCL_DIAG=1 环境变量打开。
-    pub fn set_diagnostic_mode(on: bool) -> () =
-        DIAG_ON.store(on, core::sync::atomic::Ordering::Relaxed);
+/// 诊断/调试模式开关（BYTECODE-SPEC §3.5）：关闭单元缓存复用与超指令
+/// 融合（按请求编译同一 v1 编码单元），JIT/预编译钩子关；不改变语义、
+/// 不引入第二解释器。也可用 RTCL_DIAG=1 环境变量打开。
+pub fn set_diagnostic_mode(on: bool) -> () {
+    DIAG_ON.store(on, core::sync::atomic::Ordering::Relaxed)
 }
 
 static DIAG_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -338,26 +337,25 @@ pub fn emit_disassemble_records(code: &ByteCode) {
     }
 }
 
-expr_fns! {
-    /// 脚本运行类内建的层级豁免（C39 eval-form 重钉）：eval/uplevel 的分
-    /// 派括号 call_depth +1 与其**脚本**的 eval_depth +1 对同一逻辑层双
-    /// 重计数（3/层 → c39 eval-form 333 ≠ oracle 499 = 2/层）。豁免后
-    /// 该面的栈防线由原生栈量规承担（56MB 预算，重面前先于 64MB 溢出）。
-    pub fn dispatch_counts_level(name: &str) -> bool =
-        !matches!(name, "eval" | "uplevel");
+/// 脚本运行类内建的层级豁免（C39 eval-form 重钉）：eval/uplevel 的分
+/// 派括号 call_depth +1 与其**脚本**的 eval_depth +1 对同一逻辑层双
+/// 重计数（3/层 → c39 eval-form 333 ≠ oracle 499 = 2/层）。豁免后
+/// 该面的栈防线由原生栈量规承担（56MB 预算，重面前先于 64MB 溢出）。
+pub fn dispatch_counts_level(name: &str) -> bool {
+    !matches!(name, "eval" | "uplevel")
 }
 
-expr_fns! {
-    /// May the current call run its body through the bytecode executor?
-    /// F2 后执行 trace 不再钉回（trace 态单元按 trace_mode 编译，Tier1
-    /// 折叠名一律分派——traceev 批后事件层成立：step 面 = 分派站点
-    /// `dispatch_dynamic` 的 exec_step_begin/end 括号，per-invocation 面 =
-    /// dispatch_values → invoke_builtin_traced 的 enter/leave 括号 + 在册
-    /// builtin 的 step 栈推入，见 DIVERGENCES.md D-39①）；F4 后手动关
-    /// 断不再是钉回面（`diagnostic_mode` 承接为 no-cache/no-fusion 运行方
-    /// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
-    /// 名单与 epoch 失配由各消费门自理）。
-    pub fn bytecode_applicable(_interp: &Interp) -> bool = true;
+/// May the current call run its body through the bytecode executor?
+/// F2 后执行 trace 不再钉回（trace 态单元按 trace_mode 编译，Tier1
+/// 折叠名一律分派——traceev 批后事件层成立：step 面 = 分派站点
+/// `dispatch_dynamic` 的 exec_step_begin/end 括号，per-invocation 面 =
+/// dispatch_values → invoke_builtin_traced 的 enter/leave 括号 + 在册
+/// builtin 的 step 栈推入，见 DIVERGENCES.md D-39①）；F4 后手动关
+/// 断不再是钉回面（`diagnostic_mode` 承接为 no-cache/no-fusion 运行方
+/// 式）——本门恒真，保留为「可否字节码」的单一问询点（fallback 白
+/// 名单与 epoch 失配由各消费门自理）。
+pub fn bytecode_applicable(_interp: &Interp) -> bool {
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -584,9 +582,8 @@ fn truncate_regions(interp: &mut Interp, st: &mut VmState, len: usize) {
     }
 }
 
-expr_fns! {
-    fn next_region_open(regions: &[RegionEntry]) -> bool =
-        regions.iter().any(|e| matches!(e.region, Region::Next(_)));
+fn next_region_open(regions: &[RegionEntry]) -> bool {
+    regions.iter().any(|e| matches!(e.region, Region::Next(_)))
 }
 
 /// Route a break/continue that surfaced as an *error* (it crossed a
@@ -673,11 +670,11 @@ pub fn src_word_is_literal(src: &str) -> bool {
     !src.contains('$') && !src.contains('[') && !src.contains('\\') && !src.starts_with("{*}")
 }
 
-expr_fns! {
-    /// 编译特化命令（set/incr/lappend/append/unset）的运行期失败操作码名。
-    /// 槽宽规则（tclsh 8.6.17 实测）：store/lappend/append 按槽 <256 用 1、
-    /// ≥256 用 4；incr 只在槽 <256 用 1，≥256 落入 Stk 名；unset 无宽度。
-    fn local4(slot: Option<usize>) -> bool = matches!(slot, Some(s) if s >= 256);
+/// 编译特化命令（set/incr/lappend/append/unset）的运行期失败操作码名。
+/// 槽宽规则（tclsh 8.6.17 实测）：store/lappend/append 按槽 <256 用 1、
+/// ≥256 用 4；incr 只在槽 <256 用 1，≥256 落入 Stk 名；unset 无宽度。
+fn local4(slot: Option<usize>) -> bool {
+    matches!(slot, Some(s) if s >= 256)
 }
 
 macro_rules! flat_name_fns {
@@ -829,10 +826,9 @@ fn_block! {
     }
 }
 
-expr_fns! {
-    /// 局部表里该名字的槽位（有则按 1/4 字节操作数选 loadScalar1/loadScalar）。
-    fn local_slot_of(code: &ByteCode, name: &str) -> Option<usize> =
-        code.locals().iter().position(|l| l == name);
+/// 局部表里该名字的槽位（有则按 1/4 字节操作数选 loadScalar1/loadScalar）。
+fn local_slot_of(code: &ByteCode, name: &str) -> Option<usize> {
+    code.locals().iter().position(|l| l == name)
 }
 
 /// 标量读取失败的 opcode 名：locals 单元查槽位（>=256 → loadScalar），
@@ -859,9 +855,12 @@ fn array_load_name(code: &ByteCode, name: &str) -> &'static str {
     }
 }
 
-expr_fns! {
-    fn slot_name(slot: u32, narrow: &'static str, wide: &'static str) -> &'static str =
-        if slot < 256 { narrow } else { wide };
+fn slot_name(slot: u32, narrow: &'static str, wide: &'static str) -> &'static str {
+    if slot < 256 {
+        narrow
+    } else {
+        wide
+    }
 }
 
 /// 变量读取失败的操作码名（vm 局部槽位 / 名键单元直接由 op 决定）。
@@ -911,9 +910,8 @@ fn_block! {
     }
 }
 
-expr_fns! {
-    fn log_body_harness(interp: &mut Interp, e: &Error, text: &str, line: usize) -> () =
-        interp.err_harness_frame_words(e.message_text().as_str(), text, line, None, None);
+fn log_body_harness(interp: &mut Interp, e: &Error, text: &str, line: usize) -> () {
+    interp.err_harness_frame_words(e.message_text().as_str(), text, line, None, None)
 }
 
 /// Record a site's command text as the deferred top-level harness frame.
@@ -1168,10 +1166,9 @@ pub fn add_interp_teardown_hook(hook: InterpTeardownHook) {
     drop(hooks.lock().map(|mut hooks| hooks.push(hook)));
 }
 
-expr_fns! {
-    /// Backward-compatible registration: `Some` adds a hook, `None` is a no-op.
-    pub fn set_interp_teardown_hook(hook: Option<InterpTeardownHook>) -> () =
-        hook.into_iter().for_each(add_interp_teardown_hook);
+/// Backward-compatible registration: `Some` adds a hook, `None` is a no-op.
+pub fn set_interp_teardown_hook(hook: Option<InterpTeardownHook>) -> () {
+    hook.into_iter().for_each(add_interp_teardown_hook)
 }
 
 /// 原生扩展装载钩子（`load` 命令的真实 dlopen 后端接缝）。
@@ -1227,14 +1224,16 @@ pub type ByteCodeRetireHook = fn(*const ByteCode);
 static BYTECODE_RETIRE_HOOK: std::sync::OnceLock<Option<ByteCodeRetireHook>> =
     std::sync::OnceLock::new();
 
-expr_fns! {
-    pub fn set_bytecode_retire_hook(hook: Option<ByteCodeRetireHook>) -> () =
-        BYTECODE_RETIRE_HOOK.set(hook).ok().unwrap_or(());
+pub fn set_bytecode_retire_hook(hook: Option<ByteCodeRetireHook>) -> () {
+    BYTECODE_RETIRE_HOOK.set(hook).ok().unwrap_or(())
 }
 
-expr_fns! {
-    pub fn run_bytecode_retire_hook(code: *const ByteCode) -> () =
-        BYTECODE_RETIRE_HOOK.get().and_then(|h| *h).map(|f| f(code)).unwrap_or(());
+pub fn run_bytecode_retire_hook(code: *const ByteCode) -> () {
+    BYTECODE_RETIRE_HOOK
+        .get()
+        .and_then(|h| *h)
+        .map(|f| f(code))
+        .unwrap_or(())
 }
 
 /// M4「定义即编译」seam（Chez/Racket CS 模式）：named proc 定义点
@@ -1257,12 +1256,11 @@ pub fn set_proc_precompile_hook(hook: Option<ProcPrecompileHook>) {
     }
 }
 
-expr_fns! {
-    /// JIT 定义点钩子在席？（wasm 面——native 恒否。）进程级编译快照
-    /// （boot_snapshot）以它为整层旁路门：共享单元的 `serial`/`jit_skip`
-    /// 位是单元身份态，JIT 在席时预置层不做跨 Interp 共享。
-    pub fn proc_precompile_hook_registered() -> bool =
-        cfg!(target_family = "wasm") && matches!(PROC_PRECOMPILE_HOOK.get(), Some(Some(_)));
+/// JIT 定义点钩子在席？（wasm 面——native 恒否。）进程级编译快照
+/// （boot_snapshot）以它为整层旁路门：共享单元的 `serial`/`jit_skip`
+/// 位是单元身份态，JIT 在席时预置层不做跨 Interp 共享。
+pub fn proc_precompile_hook_registered() -> bool {
+    cfg!(target_family = "wasm") && matches!(PROC_PRECOMPILE_HOOK.get(), Some(Some(_)))
 }
 
 // perf-lint:expect(PERF009, reason = "forwards ByteCode Rc identity to JIT precompile hook")
@@ -1688,18 +1686,17 @@ macro_rules! hot_lane {
     };
 }
 
-expr_fns! {
-    #[inline] fn op_dup(st: &mut VmState) -> Result<()> = push_ok(st, st.top_val());
+#[inline]
+fn op_dup(st: &mut VmState) -> Result<()> {
+    push_ok(st, st.top_val())
 }
 
-expr_fns! {
-    fn op_neg_stack(st: &mut VmState) -> Result<()> =
-        crate::types::expr_ops::op_neg(&st.pop_val()).map(|v| st.stack.push(v));
+fn op_neg_stack(st: &mut VmState) -> Result<()> {
+    crate::types::expr_ops::op_neg(&st.pop_val()).map(|v| st.stack.push(v))
 }
 
-expr_fns! {
-    fn op_pos_stack(st: &mut VmState) -> Result<()> =
-        crate::types::expr_ops::op_pos(&st.pop_val()).map(|v| st.stack.push(v));
+fn op_pos_stack(st: &mut VmState) -> Result<()> {
+    crate::types::expr_ops::op_pos(&st.pop_val()).map(|v| st.stack.push(v))
 }
 
 fn push_binop(st: &mut VmState, op: fn(&Value, &Value) -> Value) -> Result<()> {
@@ -1896,9 +1893,9 @@ fn incr_local_discard(interp: &mut Interp, code: &ByteCode, slot: u16, amount: i
     incr_local_value(interp, code, u32::from(slot), amount).map(|_| ())
 }
 
-expr_fns! {
-    #[inline] fn op_incr_local_pop(interp: &mut Interp, code: &ByteCode, slot: u16, amount: i64) -> Result<()> =
-        incr_local_discard(interp, code, slot, amount);
+#[inline]
+fn op_incr_local_pop(interp: &mut Interp, code: &ByteCode, slot: u16, amount: i64) -> Result<()> {
+    incr_local_discard(interp, code, slot, amount)
 }
 
 fn op_return(interp: &mut Interp, st: &mut VmState) -> Result<()> {
@@ -1942,12 +1939,12 @@ const CALL_OPS: &[&str] = &[
     "EXT_CALL",
 ];
 
-expr_fns! {
-    fn is_word_failure_op(op: &OpCode) -> bool =
-        WORD_FAILURE_OPS.contains(&rtcl_ir::opspec::spec_of(op).name);
-    /// Opcodes that dispatch a command from evaluated words.
-    fn is_call_op(op: &OpCode) -> bool =
-        CALL_OPS.contains(&rtcl_ir::opspec::spec_of(op).name);
+fn is_word_failure_op(op: &OpCode) -> bool {
+    WORD_FAILURE_OPS.contains(&rtcl_ir::opspec::spec_of(op).name)
+}
+/// Opcodes that dispatch a command from evaluated words.
+fn is_call_op(op: &OpCode) -> bool {
+    CALL_OPS.contains(&rtcl_ir::opspec::spec_of(op).name)
 }
 
 fn exec_inner(interp: &mut Interp, code: &ByteCode, st: &mut VmState) -> Result<Value> {
@@ -2428,11 +2425,13 @@ fn push_const(st: &mut VmState, code: &ByteCode, idx: u32, s: Option<&str>) {
     st.stack.push(v);
 }
 
-expr_fns! {
-    #[inline] fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) -> () =
-        push_const(st, code, u32::from(idx), code.get_const(u32::from(idx)));
-    #[inline] fn op_push_const_wide(st: &mut VmState, code: &ByteCode, idx: u32) -> () =
-        push_const(st, code, idx, code.get_const_wide(idx));
+#[inline]
+fn op_push_const(st: &mut VmState, code: &ByteCode, idx: u16) -> () {
+    push_const(st, code, u32::from(idx), code.get_const(u32::from(idx)))
+}
+#[inline]
+fn op_push_const_wide(st: &mut VmState, code: &ByteCode, idx: u32) -> () {
+    push_const(st, code, idx, code.get_const_wide(idx))
 }
 
 /// 常量池取值的单源：字节常量 → `Value::from_bytes`（串表示逐字节
@@ -2545,9 +2544,9 @@ fn load_local_value(interp: &mut Interp, code: &ByteCode, slot: u32) -> Result<V
     }
 }
 
-expr_fns! {
-    #[inline] fn op_load_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u32) -> Result<()> =
-        push_res(st, load_local_value(interp, code, slot));
+#[inline]
+fn op_load_local(interp: &mut Interp, code: &ByteCode, st: &mut VmState, slot: u32) -> Result<()> {
+    push_res(st, load_local_value(interp, code, slot))
 }
 
 #[inline]
@@ -2624,16 +2623,37 @@ fn region_then_cmd(
     op_begin_cmd(interp, code, st, site)
 }
 
-expr_fns! {
-    /// `[BeginCmd s, SubMark]`: set the site, then open the bracket region.
-    #[inline] fn op_begin_cmd_sub_mark(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32) -> Result<()> =
-        op_begin_cmd(interp, code, st, site).map(|_| push_region(interp, code, st, Region::Sub(st.cur_site as u32)));
-    /// `[ExprMark, BeginCmd s]`: open the expression-operand region, then set the site.
-    #[inline] fn op_expr_mark_begin_cmd(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32) -> Result<()> =
-        region_then_cmd(interp, code, st, Region::Expr(st.cur_site as u32), site);
-    /// `[BeginCmd s, PushConst i]`: set the site, then push the constant.
-    #[inline] fn op_begin_cmd_push_const(interp: &mut Interp, code: &ByteCode, st: &mut VmState, site: u32, idx: u16) -> Result<()> =
-        op_begin_cmd(interp, code, st, site).map(|_| op_push_const(st, code, idx));
+/// `[BeginCmd s, SubMark]`: set the site, then open the bracket region.
+#[inline]
+fn op_begin_cmd_sub_mark(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    site: u32,
+) -> Result<()> {
+    op_begin_cmd(interp, code, st, site)
+        .map(|_| push_region(interp, code, st, Region::Sub(st.cur_site as u32)))
+}
+/// `[ExprMark, BeginCmd s]`: open the expression-operand region, then set the site.
+#[inline]
+fn op_expr_mark_begin_cmd(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    site: u32,
+) -> Result<()> {
+    region_then_cmd(interp, code, st, Region::Expr(st.cur_site as u32), site)
+}
+/// `[BeginCmd s, PushConst i]`: set the site, then push the constant.
+#[inline]
+fn op_begin_cmd_push_const(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    site: u32,
+    idx: u16,
+) -> Result<()> {
+    op_begin_cmd(interp, code, st, site).map(|_| op_push_const(st, code, idx))
 }
 
 /// `[Jump(t), NextMark]` (only fused when `t` is the mark itself — the
@@ -2868,13 +2888,25 @@ fn_block! {
 
 }
 
-expr_fns! {
-    /// `[SubEnd, DynCall argc]` — close the bracket region, dispatch the result.
-    #[inline] fn op_sub_end_dyn_call(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16) -> Result<()> =
-        sub_end_dispatch(interp, code, st, argc, dispatch_dynamic);
-    /// `[SubEnd, Call { cmd_id, argc }]` — the cached-builtin twin.
-    #[inline] fn op_sub_end_call(interp: &mut Interp, code: &ByteCode, st: &mut VmState, argc: u16) -> Result<()> =
-        sub_end_dispatch(interp, code, st, argc, dispatch_call);
+/// `[SubEnd, DynCall argc]` — close the bracket region, dispatch the result.
+#[inline]
+fn op_sub_end_dyn_call(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    argc: u16,
+) -> Result<()> {
+    sub_end_dispatch(interp, code, st, argc, dispatch_dynamic)
+}
+/// `[SubEnd, Call { cmd_id, argc }]` — the cached-builtin twin.
+#[inline]
+fn op_sub_end_call(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    argc: u16,
+) -> Result<()> {
+    sub_end_dispatch(interp, code, st, argc, dispatch_call)
 }
 
 /// `[SubEnd, Add]` — close the bracket region, then add.
@@ -3041,12 +3073,12 @@ fn_block! {
     }
 }
 
-expr_fns! {
-    /// `LoadVar`'s read for the name-keyed superinstructions — the exact
-    /// `eval_var_ref` path (array references, link indirection, canonical
-    /// errors) the unfused window's `LoadVar` would take.
-    #[inline] fn var_read(interp: &mut Interp, code: &ByteCode, idx: u32) -> Result<Value> =
-        var_read_at(interp, code, idx, crate::interp::NO_VAR_SITE);
+/// `LoadVar`'s read for the name-keyed superinstructions — the exact
+/// `eval_var_ref` path (array references, link indirection, canonical
+/// errors) the unfused window's `LoadVar` would take.
+#[inline]
+fn var_read(interp: &mut Interp, code: &ByteCode, idx: u32) -> Result<Value> {
+    var_read_at(interp, code, idx, crate::interp::NO_VAR_SITE)
 }
 
 /// 站点化变量读（P2″）：`site` = 当前执行点位，透传到元素快径的基槽提示。
@@ -3059,15 +3091,47 @@ fn var_read_at(interp: &mut Interp, code: &ByteCode, idx: u32, site: u32) -> Res
     interp.eval_var_ref_at(name, site)
 }
 
-expr_fns! {
-    #[inline] fn op_add_var_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16) -> Result<()> =
-        var_pair(interp, code, a, b).and_then(|(va, vb)| push_num(st, va, vb, '+'));
-    #[inline] fn op_add_var_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64) -> Result<()> =
-        var_read(interp, code, u32::from(a)).and_then(|va| push_num(st, va, Value::from_int(k), '+'));
-    #[inline] fn op_cmp_var_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, b: u16, cc: u8) -> Result<()> =
-        var_pair(interp, code, a, b).and_then(|(va, vb)| push_cmp(st, &va, &vb, cc));
-    #[inline] fn op_cmp_var_imm(interp: &mut Interp, code: &ByteCode, st: &mut VmState, a: u16, k: i64, cc: u8) -> Result<()> =
-        var_read(interp, code, u32::from(a)).and_then(|va| push_cmp(st, &va, &Value::from_int(k), cc));
+#[inline]
+fn op_add_var_var(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    a: u16,
+    b: u16,
+) -> Result<()> {
+    var_pair(interp, code, a, b).and_then(|(va, vb)| push_num(st, va, vb, '+'))
+}
+#[inline]
+fn op_add_var_imm(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    a: u16,
+    k: i64,
+) -> Result<()> {
+    var_read(interp, code, u32::from(a)).and_then(|va| push_num(st, va, Value::from_int(k), '+'))
+}
+#[inline]
+fn op_cmp_var_var(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    a: u16,
+    b: u16,
+    cc: u8,
+) -> Result<()> {
+    var_pair(interp, code, a, b).and_then(|(va, vb)| push_cmp(st, &va, &vb, cc))
+}
+#[inline]
+fn op_cmp_var_imm(
+    interp: &mut Interp,
+    code: &ByteCode,
+    st: &mut VmState,
+    a: u16,
+    k: i64,
+    cc: u8,
+) -> Result<()> {
+    var_read(interp, code, u32::from(a)).and_then(|va| push_cmp(st, &va, &Value::from_int(k), cc))
 }
 
 fn jump_cmp(
@@ -3145,13 +3209,13 @@ fn lappend_slot_fallback(
     super::commands::list::cmd_lappend(interp, &args)
 }
 
-expr_fns! {
-    /// Fused `[LoadVar src, LappendVar dst, Pop]` — the name-keyed
-    /// `lappend <var> $value` statement: read the source, append, discard.
-    #[inline] fn op_lappend_var_var(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16) -> Result<()> =
-        var_read(interp, code, u32::from(src))
-            .and_then(|v| lappend_var_impl(interp, code, u32::from(dst), v))
-            .map(|_| ());
+/// Fused `[LoadVar src, LappendVar dst, Pop]` — the name-keyed
+/// `lappend <var> $value` statement: read the source, append, discard.
+#[inline]
+fn op_lappend_var_var(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16) -> Result<()> {
+    var_read(interp, code, u32::from(src))
+        .and_then(|v| lappend_var_impl(interp, code, u32::from(dst), v))
+        .map(|_| ())
 }
 
 /// Fused `[IncrVar idx, Pop]` — [`op_incr_var`]'s ladder with the
@@ -3225,11 +3289,13 @@ fn op_lappend_slot_slot(interp: &mut Interp, code: &ByteCode, src: u16, dst: u16
     Ok(())
 }
 
-expr_fns! {
-    #[inline] fn op_jump(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> =
-        op_jump_from(interp, st, t, st.pc - 1);
-    #[inline] fn op_jump_raw(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> =
-        op_jump_raw_from(interp, st, t, st.pc - 1);
+#[inline]
+fn op_jump(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> {
+    op_jump_from(interp, st, t, st.pc - 1)
+}
+#[inline]
+fn op_jump_raw(interp: &mut Interp, st: &mut VmState, t: u32) -> Result<()> {
+    op_jump_raw_from(interp, st, t, st.pc - 1)
 }
 
 /// 无区域栈副作用的表达式内部跳转（`&&`/`||`/`?:` 代码生成）：不 pop_region、
@@ -3498,29 +3564,31 @@ fn loop_transfer(interp: &mut Interp, st: &mut VmState, is_break: bool) -> Resul
     Ok(())
 }
 
-expr_fns! {
-    #[inline] fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> =
-        loop_transfer(interp, st, true);
+#[inline]
+fn op_break(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    loop_transfer(interp, st, true)
 }
 
-expr_fns! {
-    /// X13/for-6.17：条件域外传判定——区域栈在**最内层循环** base 之上
-    /// 出现 Cond 区 = 信号发自条件（或其内嵌套域），调用方截场外传。
-    #[inline] fn cond_in_range(l: &LoopFrame, pc: usize) -> bool =
-        l.cond_start != 0 && pc >= l.cond_start as usize && pc < l.cond_end as usize;
+/// X13/for-6.17：条件域外传判定——区域栈在**最内层循环** base 之上
+/// 出现 Cond 区 = 信号发自条件（或其内嵌套域），调用方截场外传。
+#[inline]
+fn cond_in_range(l: &LoopFrame, pc: usize) -> bool {
+    l.cond_start != 0 && pc >= l.cond_start as usize && pc < l.cond_end as usize
 }
 
-expr_fns! {
-    /// X13/for-6.17：条件域外传判定（**pc 范围法**）——st.pc 已越过触发
-    /// op 一格；触发点 = st.pc - 1 落在条件域 [cond_start, cond_end) 内
-    /// （end = JumpFalse 之后一处，覆盖条件全部 op 与条件跳转）。
-    #[inline] fn cond_signal_escape(st: &VmState) -> bool =
-        st.loops.last().is_some_and(|l| cond_in_range(l, st.pc.wrapping_sub(1)));
+/// X13/for-6.17：条件域外传判定（**pc 范围法**）——st.pc 已越过触发
+/// op 一格；触发点 = st.pc - 1 落在条件域 [cond_start, cond_end) 内
+/// （end = JumpFalse 之后一处，覆盖条件全部 op 与条件跳转）。
+#[inline]
+fn cond_signal_escape(st: &VmState) -> bool {
+    st.loops
+        .last()
+        .is_some_and(|l| cond_in_range(l, st.pc.wrapping_sub(1)))
 }
 
-expr_fns! {
-    #[inline] fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> =
-        loop_transfer(interp, st, false);
+#[inline]
+fn op_continue(interp: &mut Interp, st: &mut VmState) -> Result<()> {
+    loop_transfer(interp, st, false)
 }
 
 /// 把惰性 `op_begin_cmd` 挂起的站点信息同步到 `interp.cur_cmd_*`
@@ -3631,9 +3699,9 @@ fn op_sub_end(interp: &mut Interp, code: &ByteCode, st: &mut VmState) {
     }
 }
 
-expr_fns! {
-    #[inline] fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32) -> Result<()> =
-        push_res(st, var_read_at(interp, code, idx, st.pc as u32));
+#[inline]
+fn op_load_var(interp: &mut Interp, code: &ByteCode, st: &mut VmState, idx: u32) -> Result<()> {
+    push_res(st, var_read_at(interp, code, idx, st.pc as u32))
 }
 
 /// 诊断门（RTCL_CONCAT_DBG）进程级缓存——原形每次 concat 一发

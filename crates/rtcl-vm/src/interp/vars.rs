@@ -11,12 +11,6 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::interp::error_code as ec;
 use crate::value::Value;
 
-macro_rules! expr_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
-        $(#[$meta])* $vis fn $name($($params)*) $(-> $ret)? { $($body)* }
-    )*};
-}
-
 enum LinkSlotWrite {
     Wrote,
     SetVar(String),

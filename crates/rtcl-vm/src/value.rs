@@ -41,18 +41,6 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive as _;
 
-macro_rules! expr_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
-        $(#[$meta])* $vis fn $name($($params)*) $(-> $ret)? { $($body)* }
-    )*};
-}
-
-macro_rules! unsafe_expr_fns {
-    ($( $(#[$meta:meta])* $vis:vis unsafe fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
-        $(#[$meta])* $vis unsafe fn $name($($params)*) $(-> $ret)? { $($body)* }
-    )*};
-}
-
 // ── dict-key hashing ───────────────────────────────────────────
 // Unkeyed multiply-mix hasher for dict keys — the same shape and
 // rationale as the interpreter's variable tables (rtcl-core's

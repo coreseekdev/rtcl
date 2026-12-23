@@ -606,11 +606,10 @@ impl Interp {
         r
     }
 
-    expr_fns! {
-        #[inline(never)]
-        fn eval_parse_error(&mut self, script: &str, pe: &rtcl_parser::ParseError) -> Error =
-            self.eval_prefix_stream(script)
-                .unwrap_or_else(|| self.seed_parse_error(script, pe));
+    #[inline(never)]
+    fn eval_parse_error(&mut self, script: &str, pe: &rtcl_parser::ParseError) -> Error {
+        self.eval_prefix_stream(script)
+            .unwrap_or_else(|| self.seed_parse_error(script, pe))
     }
 
     /// Parse-failure → tclsh errorInfo seeding: the logged frame is the
@@ -1029,12 +1028,13 @@ impl Interp {
         }
     }
 
-    expr_fns! {
     /// Record ids of the step-capable execution traces registered on `key`.
-            pub fn trace_step_ids(&self, key: &str) -> Vec<u64> =
-                self.debug.exec_traces.get(key)
-                    .map(|v| v.iter().filter(|t| t.has_step_op()).map(|t| t.id).collect())
-                    .unwrap_or_default();
+    pub fn trace_step_ids(&self, key: &str) -> Vec<u64> {
+        self.debug
+            .exec_traces
+            .get(key)
+            .map(|v| v.iter().filter(|t| t.has_step_op()).map(|t| t.id).collect())
+            .unwrap_or_default()
     }
 
     pub fn completion(
@@ -1565,15 +1565,14 @@ impl Interp {
         }
     }
 
-    expr_fns! {
     /// D-3 `-errorstack` 值：INNER 条目（returnImm/invokeStk 形）+
     /// 传播序 CALL 条目。tclsh 形状实测：`error boom` →
     /// `INNER {returnImm boom {}}`；proc 内 error →
     /// `INNER {returnImm x {}} CALL p1`；nosuchcmd →
     /// `INNER {invokeStk1 nosuchcmd a}`；双层 proc →
     /// `INNER {invokeStk1 nosuch z} CALL p1 CALL outer`。
-            pub fn error_stack_render(&self) -> String =
-                self.error_state.stack.render();
+    pub fn error_stack_render(&self) -> String {
+        self.error_state.stack.render()
     }
 
     fn error_report_impl(&mut self, e: &Error, file: Option<&str>) -> String {
@@ -1753,13 +1752,13 @@ impl Interp {
         r
     }
 
-    expr_fns! {
-        /// Evaluate an expression.
-        pub fn eval_expr(&mut self, expr: &str) -> Result<Value> =
-            Self::eval_expr_checked(self, expr, false);
-        /// Condition-context expr evaluation（`if`/`elseif`/`while`/`for`）.
-        pub fn eval_expr_cond(&mut self, expr: &str) -> Result<Value> =
-            Self::eval_expr_checked(self, expr, true);
+    /// Evaluate an expression.
+    pub fn eval_expr(&mut self, expr: &str) -> Result<Value> {
+        Self::eval_expr_checked(self, expr, false)
+    }
+    /// Condition-context expr evaluation（`if`/`elseif`/`while`/`for`）.
+    pub fn eval_expr_cond(&mut self, expr: &str) -> Result<Value> {
+        Self::eval_expr_checked(self, expr, true)
     }
 
     /// 站点化变量引用求值（P2″）：`site` 透传到 [`Self::read_var_at`]，
@@ -1958,9 +1957,12 @@ fn repr_string_tail(sv: &str) -> String {
     format!("string representation \"{head}{dots}\"")
 }
 
-expr_fns! {
-    fn repr_type_name(v: &Value) -> &'static str =
-        if v.is_string_typed() { "string" } else { "pure string" };
+fn repr_type_name(v: &Value) -> &'static str {
+    if v.is_string_typed() {
+        "string"
+    } else {
+        "pure string"
+    }
 }
 
 fn_block! {
@@ -2218,13 +2220,21 @@ fn resolve_proc_key(interp: &Interp, name: &str) -> Option<String> {
 
 // ── D-3 残差：INNER 的 bytecode 操作码形 ──────────────────────────────
 
-expr_fns! {
-    /// tclsh 8.6 的 ensemble 命令集：这些命令的**派发期**错误（arity/未知
-    /// 子命令）在编译单元里由 ensemble 编译器记 `invokeReplace`。
-    pub fn is_ensemble_name(name: &str) -> bool =
-        matches!(name.strip_prefix("::").unwrap_or(name),
-            "namespace" | "string" | "info" | "dict" | "array"
-            | "file" | "binary" | "chan" | "encoding");
+/// tclsh 8.6 的 ensemble 命令集：这些命令的**派发期**错误（arity/未知
+/// 子命令）在编译单元里由 ensemble 编译器记 `invokeReplace`。
+pub fn is_ensemble_name(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("::").unwrap_or(name),
+        "namespace"
+            | "string"
+            | "info"
+            | "dict"
+            | "array"
+            | "file"
+            | "binary"
+            | "chan"
+            | "encoding"
+    )
 }
 
 /// INNER 载荷 = 已求值词列表本身（不带操作码名）。tclsh 对字面

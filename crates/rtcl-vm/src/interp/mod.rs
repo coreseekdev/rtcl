@@ -38,16 +38,6 @@ macro_rules! pairs {
 }
 
 /// Declare simple functions whose body is a single expression, one row each.
-macro_rules! expr_fns {
-    ($(
-        $(#[$meta:meta])*
-        $vis:vis fn $name:ident($($args:tt)*) -> $ret:ty = $body:expr;
-    )*) => {$(
-        $(#[$meta])*
-        $vis fn $name($($args)*) -> $ret { $body }
-    )*};
-}
-
 pub mod commands;
 // unicode 表已抽独立 crate（rtcl-regexp-spencer 双端共用同一份 Tcl
 // 分类/大小写表）——re-export 保持 crate::interp::unicode 路径不变。

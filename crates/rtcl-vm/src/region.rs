@@ -44,12 +44,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::thread::ThreadId;
 
-macro_rules! expr_fns {
-    ($( $(#[$meta:meta])* $vis:vis fn $name:ident($($params:tt)*) $(-> $ret:ty)? { $($body:tt)* } )*) => {$(
-        $(#[$meta])* $vis fn $name($($params)*) $(-> $ret)? { $($body)* }
-    )*};
-}
-
 /// 区块字节（native 1 MiB；wasm32 linear memory 不回缩——区块复用同样
 /// 不还 OS，但峰值敏感（census R3）取 64 KiB）。
 #[cfg(target_arch = "wasm32")]

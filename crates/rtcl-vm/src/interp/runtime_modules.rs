@@ -580,6 +580,28 @@ impl RuntimeModuleState {
             .cloned()
     }
 
+    pub fn table_insert(&mut self, name: &str, key: (String, String), value: String) {
+        if let Some(entry) = Rc::make_mut(&mut self.module_tables).get_mut(name) {
+            Rc::make_mut(&mut entry.values).insert(key, value);
+        } else {
+            let mut values = BTreeMap::new();
+            values.insert(key, value);
+            Rc::make_mut(&mut self.module_tables).insert(
+                name.to_string(),
+                ModuleTableEntry {
+                    owner: self.loading.clone(),
+                    values: Rc::new(values),
+                },
+            );
+        }
+    }
+
+    pub fn table_remove(&mut self, name: &str, key: &(String, String)) {
+        if let Some(entry) = Rc::make_mut(&mut self.module_tables).get_mut(name) {
+            Rc::make_mut(&mut entry.values).remove(key);
+        }
+    }
+
     pub fn query_service_descriptors(&self) -> Vec<ServiceDescriptor> {
         self.query_services
             .values()
@@ -1289,6 +1311,14 @@ impl Interp {
     /// Look up a value in a module-owned read-only table.
     pub fn module_table_value(&self, name: &str, first: &str, second: &str) -> Option<String> {
         self.runtime_modules.table_value(name, first, second)
+    }
+
+    pub fn module_table_insert(&mut self, name: &str, key: (String, String), value: String) {
+        self.runtime_modules.table_insert(name, key, value);
+    }
+
+    pub fn module_table_remove(&mut self, name: &str, key: &(String, String)) {
+        self.runtime_modules.table_remove(name, key);
     }
 
     /// Register an opaque virtual-command token (no Tcl visible command).

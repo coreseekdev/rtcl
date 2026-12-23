@@ -806,7 +806,15 @@ mod tests {
     fn module_unload_removes_extension_hooks_and_state() {
         let mut interp = Interp::new();
         crate::register_and_load(&mut interp).unwrap();
-        assert!(interp.has_dynamic_query_service("ext.namespace.virtual"));
+        let obj_ns = interp
+            .eval("info object namespace ::oo::object")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(interp
+            .module_table_value("ext.namespace.virtual", &obj_ns, "")
+            .is_some());
+        assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_some());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_some());
@@ -826,6 +834,9 @@ mod tests {
             .module_bytecode_unit("ext.ensemble.target_override")
             .is_none());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
+        assert!(interp
+            .module_table_value("ext.namespace.virtual", &obj_ns, "")
+            .is_none());
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
         assert!(interp.virtual_command("oo.my").is_none());
         assert!(interp
@@ -994,7 +1005,15 @@ mod tests {
             .to_string();
         let mut child = Interp::fork_child(&parent);
         assert!(child.runtime_module_loaded("oo"));
-        assert!(child.has_dynamic_query_service("ext.namespace.virtual"));
+        let obj_ns = child
+            .eval("info object namespace ::oo::object")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(child
+            .module_table_value("ext.namespace.virtual", &obj_ns, "")
+            .is_some());
+        assert!(!child.has_dynamic_query_service("ext.namespace.virtual"));
         assert!(child
             .module_state::<std::cell::RefCell<OoState>>("oo")
             .is_some());
@@ -1071,6 +1090,80 @@ mod tests {
     }
 }
 // ── 通用扩展点钩子实现（模块装载时由 install 注册）────────────────────
+
+const TBL_NS_VIRTUAL: &str = "ext.namespace.virtual";
+const TBL_NS_ALIAS_CHILD: &str = "ext.namespace.alias_child";
+const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
+
+fn predicate_key(ns: &str) -> (String, String) {
+    (ns.to_string(), String::new())
+}
+
+fn set_namespace_predicate(interp: &mut Interp, table: &str, ns: &str, present: bool) {
+    let key = predicate_key(ns);
+    if present {
+        interp.module_table_insert(table, key, "1".to_string());
+    } else {
+        interp.module_table_remove(table, &key);
+    }
+}
+
+fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
+    let (is_virtual, has_delegate_child, is_delegate_parent) = {
+        let st = oo!(interp);
+        (
+            st.is_object_ns(ns),
+            st.ns_has_delegate_child(ns),
+            st.is_delegate_parent_ns(ns),
+        )
+    };
+    set_namespace_predicate(interp, TBL_NS_VIRTUAL, ns, is_virtual);
+    set_namespace_predicate(interp, TBL_NS_ALIAS_CHILD, ns, has_delegate_child);
+    set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, ns, is_delegate_parent);
+    let derived = format!("{ns}:: oo ");
+    set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, &derived, has_delegate_child);
+}
+
+fn refresh_namespace_predicates(interp: &mut Interp) {
+    let rows: Vec<(String, bool, bool, bool)> = {
+        let st = oo!(interp);
+        let mut ids = std::collections::BTreeSet::new();
+        for obj in st.objects.values() {
+            ids.insert(obj.ns);
+        }
+        ids.extend(st.ns_to_owner.keys().copied());
+        ids.into_iter()
+            .filter_map(|id| {
+                let sym = perf_guard::SymId::from_u32(id)?;
+                let ns = st.interner.get(sym).to_string();
+                Some((
+                    ns.clone(),
+                    st.is_object_ns(&ns),
+                    st.ns_has_delegate_child(&ns),
+                    st.is_delegate_parent_ns(&ns),
+                ))
+            })
+            .collect()
+    };
+    let mut virtual_table = std::collections::BTreeMap::new();
+    let mut child_table = std::collections::BTreeMap::new();
+    let mut parent_table = std::collections::BTreeMap::new();
+    for (ns, is_virtual, has_child, is_parent) in rows {
+        if is_virtual {
+            virtual_table.insert(predicate_key(&ns), "1".to_string());
+        }
+        if has_child {
+            child_table.insert(predicate_key(&ns), "1".to_string());
+            parent_table.insert(predicate_key(&format!("{ns}:: oo ")), "1".to_string());
+        }
+        if is_parent {
+            parent_table.insert(predicate_key(&ns), "1".to_string());
+        }
+    }
+    interp.register_module_table(TBL_NS_VIRTUAL, virtual_table);
+    interp.register_module_table(TBL_NS_ALIAS_CHILD, child_table);
+    interp.register_module_table(TBL_NS_ALIAS_PARENT, parent_table);
+}
 
 fn h_namespace_children_override(
     interp: &Interp,
@@ -1521,32 +1614,6 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
     info_subcommands.source = std::rc::Rc::from(info_subcommands_source);
     interp
         .register_module_bytecode_unit("ext.info.subcommands", std::rc::Rc::new(info_subcommands));
-    for (name, pred) in [
-        (
-            "ext.namespace.virtual",
-            (|i: &Interp, ns: &str| oo!(i).is_object_ns(ns)) as fn(&Interp, &str) -> bool,
-        ),
-        (
-            "ext.namespace.alias_parent",
-            (|i: &Interp, ns: &str| oo!(i).is_delegate_parent_ns(ns)) as fn(&Interp, &str) -> bool,
-        ),
-        (
-            "ext.namespace.alias_child",
-            (|i: &Interp, ns: &str| oo!(i).ns_has_delegate_child(ns)) as fn(&Interp, &str) -> bool,
-        ),
-    ] {
-        interp.register_dynamic_query_service(
-            rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-                name: name.to_string(),
-                abi_version: 1,
-                capabilities: Vec::new(),
-            },
-            std::rc::Rc::new(move |i, args| {
-                let ns = args.first().map(Value::as_str).unwrap_or("");
-                Ok(Value::from_bool(pred(i, ns)))
-            }),
-        );
-    }
     interp.register_virtual_command("oo.my", cmd_oo_my_fn());
     interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
     interp.register_dynamic_query_service(
@@ -1884,6 +1951,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
             Ok(Value::empty())
         }),
     );
+    refresh_namespace_predicates(interp);
     Ok(())
 }
 

@@ -16,6 +16,9 @@ const SVC_NAMESPACE_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 /// Read-only dynamic query (`&Interp`) asking a peeled module whether `ns`
 /// has the named classification.  Absent service = false (no extension).
 fn namespace_predicate(interp: &Interp, svc: &str, ns: &str) -> bool {
+    if let Some(present) = interp.module_table_value(svc, ns, "") {
+        return present == "1";
+    }
     if !interp.has_dynamic_query_service(svc) {
         return false;
     }

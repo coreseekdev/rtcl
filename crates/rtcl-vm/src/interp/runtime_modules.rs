@@ -861,6 +861,11 @@ impl RuntimeModuleState {
         self.services
             .get(name)
             .map(|e| e.descriptor.capabilities.clone())
+            .or_else(|| {
+                self.static_services
+                    .get(name)
+                    .map(|e| e.descriptor.capabilities.clone())
+            })
     }
 }
 

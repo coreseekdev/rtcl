@@ -815,7 +815,13 @@ mod tests {
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_some());
         assert!(!interp.has_dynamic_query_service("ext.namespace.virtual"));
-        assert!(interp.has_dynamic_query_service("ext.virtual.local"));
+        assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
+        assert_eq!(
+            interp
+                .module_table_value("ext.virtual.local", &obj_ns, "my")
+                .as_deref(),
+            Some("oo.my")
+        );
         assert!(interp.virtual_command("oo.my").is_some());
         assert!(interp.module_bytecode_unit("oo.bootstrap").is_some());
         assert!(interp
@@ -838,6 +844,9 @@ mod tests {
             .module_table_value("ext.namespace.virtual", &obj_ns, "")
             .is_none());
         assert!(!interp.has_dynamic_query_service("ext.virtual.local"));
+        assert!(interp
+            .module_table_value("ext.virtual.local", &obj_ns, "my")
+            .is_none());
         assert!(interp.virtual_command("oo.my").is_none());
         assert!(interp
             .module_state::<std::cell::RefCell<OoState>>("oo")
@@ -1094,6 +1103,8 @@ mod tests {
 const TBL_NS_VIRTUAL: &str = "ext.namespace.virtual";
 const TBL_NS_ALIAS_CHILD: &str = "ext.namespace.alias_child";
 const TBL_NS_ALIAS_PARENT: &str = "ext.namespace.alias_parent";
+const TBL_VIRTUAL_LOCAL: &str = "ext.virtual.local";
+const TBL_VIRTUAL_QUALIFIED: &str = "ext.virtual.qualified";
 
 fn predicate_key(ns: &str) -> (String, String) {
     (ns.to_string(), String::new())
@@ -1122,6 +1133,112 @@ fn sync_namespace_predicates(interp: &mut Interp, ns: &str) {
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, ns, is_delegate_parent);
     let derived = format!("{ns}:: oo ");
     set_namespace_predicate(interp, TBL_NS_ALIAS_PARENT, &derived, has_delegate_child);
+    sync_virtual_commands(interp, ns);
+}
+
+fn set_virtual_entry(
+    interp: &mut Interp,
+    table: &str,
+    first: String,
+    second: String,
+    target: Option<&str>,
+) {
+    let key = (first, second);
+    match target {
+        Some(target) => interp.module_table_insert(table, key, target.to_string()),
+        None => interp.module_table_remove(table, &key),
+    }
+}
+
+fn sync_virtual_commands(interp: &mut Interp, ns: &str) {
+    let (is_object_ns, has_my) = {
+        let st = oo!(interp);
+        (st.is_object_ns(ns), st.has_virtual_my(ns))
+    };
+    let local = [
+        ("my", has_my.then_some("oo.my")),
+        ("myclass", is_object_ns.then_some("oo.myclass")),
+        ("self", is_object_ns.then_some("::oo::Helpers::self")),
+        ("next", is_object_ns.then_some("::oo::Helpers::next")),
+        ("nextto", is_object_ns.then_some("::oo::Helpers::nextto")),
+        (
+            "classvariable",
+            is_object_ns.then_some("::oo::Helpers::classvariable"),
+        ),
+    ];
+    for (cmd, target) in local {
+        set_virtual_entry(
+            interp,
+            TBL_VIRTUAL_LOCAL,
+            ns.to_string(),
+            cmd.to_string(),
+            target,
+        );
+    }
+    for (suffix, target) in [
+        ("my", has_my.then_some("oo.my")),
+        ("myclass", is_object_ns.then_some("oo.myclass")),
+    ] {
+        set_virtual_entry(
+            interp,
+            TBL_VIRTUAL_QUALIFIED,
+            format!("{ns}::{suffix}"),
+            String::new(),
+            target,
+        );
+    }
+}
+
+fn refresh_virtual_commands(interp: &mut Interp) {
+    let namespaces: Vec<String> = {
+        let st = oo!(interp);
+        let mut ids = std::collections::BTreeSet::new();
+        for obj in st.objects.values() {
+            ids.insert(obj.ns);
+        }
+        ids.extend(st.ns_to_owner.keys().copied());
+        ids.into_iter()
+            .filter_map(|id| {
+                let sym = perf_guard::SymId::from_u32(id)?;
+                Some(st.interner.get(sym).to_string())
+            })
+            .collect()
+    };
+    let mut local_table = std::collections::BTreeMap::new();
+    let mut qualified_table = std::collections::BTreeMap::new();
+    for ns in namespaces {
+        let (is_object_ns, has_my) = {
+            let st = oo!(interp);
+            (st.is_object_ns(&ns), st.has_virtual_my(&ns))
+        };
+        let local = [
+            ("my", has_my.then_some("oo.my")),
+            ("myclass", is_object_ns.then_some("oo.myclass")),
+            ("self", is_object_ns.then_some("::oo::Helpers::self")),
+            ("next", is_object_ns.then_some("::oo::Helpers::next")),
+            ("nextto", is_object_ns.then_some("::oo::Helpers::nextto")),
+            (
+                "classvariable",
+                is_object_ns.then_some("::oo::Helpers::classvariable"),
+            ),
+        ];
+        for (cmd, target) in local {
+            if let Some(target) = target {
+                local_table.insert((ns.clone(), cmd.to_string()), target.to_string());
+            }
+        }
+        if let Some(target) = has_my.then_some("oo.my") {
+            qualified_table.insert((format!("{ns}::my"), String::new()), target.to_string());
+        }
+        if let Some(target) = is_object_ns.then_some("oo.myclass") {
+            qualified_table.insert(
+                (format!("{ns}::myclass"), String::new()),
+                target.to_string(),
+            );
+        }
+    }
+    interp.register_module_table(TBL_VIRTUAL_LOCAL, local_table);
+    interp.register_module_table(TBL_VIRTUAL_QUALIFIED, qualified_table);
 }
 
 fn refresh_namespace_predicates(interp: &mut Interp) {
@@ -1193,49 +1310,6 @@ fn h_namespace_children_override(
         );
     }
     None
-}
-
-fn h_local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<&'static str> {
-    if !matches!(
-        cmd_name,
-        "my" | "myclass" | "self" | "next" | "nextto" | "classvariable"
-    ) || !oo!(interp).is_object_ns(cur_ns)
-    {
-        return None;
-    }
-    match cmd_name {
-        "my" => oo!(interp).has_virtual_my(cur_ns).then_some("oo.my"),
-        "myclass" => Some("oo.myclass"),
-        "self" => Some("::oo::Helpers::self"),
-        "next" => Some("::oo::Helpers::next"),
-        "nextto" => Some("::oo::Helpers::nextto"),
-        _ => Some("::oo::Helpers::classvariable"),
-    }
-}
-
-fn h_qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<&'static str> {
-    if !(cmd_name.ends_with("::my") || cmd_name.ends_with("::myclass")) {
-        return None;
-    }
-    let norm = if cmd_name.starts_with("::") {
-        normalise(cmd_name)
-    } else {
-        let q = qualify(&interp.current_ns_name(), cmd_name);
-        if oo!(interp).resolve_virtual_my_owner(&q).is_some()
-            || oo!(interp).resolve_virtual_myclass_owner(&q).is_some()
-        {
-            q
-        } else {
-            normalise(&format!("::{}", cmd_name))
-        }
-    };
-    if oo!(interp).resolve_virtual_my_owner(&norm).is_some() {
-        Some("oo.my")
-    } else if oo!(interp).resolve_virtual_myclass_owner(&norm).is_some() {
-        Some("oo.myclass")
-    } else {
-        None
-    }
 }
 
 fn h_fallback_command(interp: &Interp, _cur_ns: &str, cmd_name: &str) -> Option<String> {
@@ -1616,37 +1690,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         .register_module_bytecode_unit("ext.info.subcommands", std::rc::Rc::new(info_subcommands));
     interp.register_virtual_command("oo.my", cmd_oo_my_fn());
     interp.register_virtual_command("oo.myclass", cmd_oo_myclass_fn());
-    interp.register_dynamic_query_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.virtual.local".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let cur = args.first().map(Value::as_str).unwrap_or("");
-            let name = args.get(1).map(Value::as_str).unwrap_or("");
-            let out = match h_local_virtual_command(interp, cur, name) {
-                Some(target) => vec![Value::from_int(1), Value::from_str(target)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
-    interp.register_dynamic_query_service(
-        rtcl_vm::interp::runtime_modules::ServiceDescriptor {
-            name: "ext.virtual.qualified".to_string(),
-            abi_version: 1,
-            capabilities: Vec::new(),
-        },
-        std::rc::Rc::new(|interp, args| {
-            let name = args.first().map(Value::as_str).unwrap_or("");
-            let out = match h_qualified_virtual_command(interp, name) {
-                Some(target) => vec![Value::from_int(1), Value::from_str(target)],
-                None => vec![Value::from_int(0)],
-            };
-            Ok(Value::from_list(&out))
-        }),
-    );
+
     interp.register_dynamic_query_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "ext.virtual.fallback".to_string(),
@@ -1952,6 +1996,7 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         }),
     );
     refresh_namespace_predicates(interp);
+    refresh_virtual_commands(interp);
     Ok(())
 }
 

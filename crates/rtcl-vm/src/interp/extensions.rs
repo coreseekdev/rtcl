@@ -107,7 +107,18 @@ const SVC_VIRTUAL_FALLBACK: &str = "ext.virtual.fallback";
 /// Resolve a peeled module's virtual command answer: the query service returns
 /// `[1, builtinName]` (or `[0]` / no service), and the core looks the builtin
 /// command up in its own table.
+fn lookup_virtual_target(interp: &Interp, name: &str) -> Option<CommandFunc> {
+    interp
+        .virtual_command(name)
+        .or_else(|| interp.cmd.builtin_get(name))
+}
+
 fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<CommandFunc> {
+    let first = args.first().map(Value::as_str).unwrap_or("");
+    let second = args.get(1).map(Value::as_str).unwrap_or("");
+    if let Some(name) = interp.module_table_value(svc, first, second) {
+        return lookup_virtual_target(interp, &name);
+    }
     if !interp.has_dynamic_query_service(svc) {
         return None;
     }
@@ -117,9 +128,7 @@ fn query_virtual_command(interp: &Interp, svc: &str, args: &[Value]) -> Option<C
         return None;
     }
     let name = elems.get(1)?.as_str();
-    interp
-        .virtual_command(name)
-        .or_else(|| interp.cmd.builtin_get(name))
+    lookup_virtual_target(interp, name)
 }
 
 pub fn local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> Option<CommandFunc> {
@@ -127,6 +136,20 @@ pub fn local_virtual_command(interp: &Interp, cur_ns: &str, cmd_name: &str) -> O
     query_virtual_command(interp, SVC_VIRTUAL_LOCAL, &args)
 }
 pub fn qualified_virtual_command(interp: &Interp, cmd_name: &str) -> Option<CommandFunc> {
+    let norms: Vec<String> = if cmd_name.starts_with("::") {
+        vec![cmd_name.to_string()]
+    } else {
+        let q = super::commands::namespace::qualify(
+            &interp.syms.borrow().get(interp.current_namespace),
+            cmd_name,
+        );
+        vec![q, format!("::{cmd_name}")]
+    };
+    for norm in &norms {
+        if let Some(name) = interp.module_table_value(SVC_VIRTUAL_QUALIFIED, norm, "") {
+            return lookup_virtual_target(interp, &name);
+        }
+    }
     let args = [Value::from_str(cmd_name)];
     query_virtual_command(interp, SVC_VIRTUAL_QUALIFIED, &args)
 }

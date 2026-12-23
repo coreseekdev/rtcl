@@ -133,6 +133,14 @@ struct ServiceEntry {
     owner: Option<String>,
 }
 
+/// Service whose implementation is a module ByteCode unit (no Rust closure).
+#[derive(Clone)]
+struct StaticServiceEntry {
+    descriptor: ServiceDescriptor,
+    unit: String,
+    owner: Option<String>,
+}
+
 #[derive(Clone)]
 struct BytecodeUnitEntry {
     owner: Option<String>,
@@ -175,6 +183,8 @@ pub struct RuntimeModuleState {
     modules: Rc<FxHashedMap<String, RuntimeModuleDef>>,
     loaded: FxHashedMap<String, ()>,
     services: Rc<FxHashedMap<String, ServiceEntry>>,
+    /// Services implemented by module ByteCode units (no Rust closure).
+    static_services: Rc<FxHashedMap<String, StaticServiceEntry>>,
     /// Read-only query services (`&Interp` handlers for `&self` callers).
     query_services: Rc<FxHashedMap<String, QueryServiceEntry>>,
     /// Opaque virtual-command tokens → builtin dispatch functions (no Tcl
@@ -211,6 +221,7 @@ impl RuntimeModuleState {
             modules: Rc::clone(&self.modules),
             loaded: FxHashedMap::default(),
             services: Rc::clone(&self.services),
+            static_services: Rc::clone(&self.static_services),
             query_services: Rc::clone(&self.query_services),
             virtual_commands: Rc::clone(&self.virtual_commands),
             bytecode_units: Rc::clone(&self.bytecode_units),
@@ -333,6 +344,15 @@ impl RuntimeModuleState {
             .collect();
         for svc in owned_services {
             Rc::make_mut(&mut self.services).remove(&svc);
+        }
+        let owned_static: Vec<String> = self
+            .static_services
+            .iter()
+            .filter(|(_, e)| e.owner.as_deref() == Some(name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for svc in owned_static {
+            Rc::make_mut(&mut self.static_services).remove(&svc);
         }
         let owned_queries: Vec<String> = self
             .query_services
@@ -468,7 +488,26 @@ impl RuntimeModuleState {
     }
 
     pub fn unregister_service(&mut self, name: &str) -> bool {
-        Rc::make_mut(&mut self.services).remove(name).is_some()
+        let removed = Rc::make_mut(&mut self.services).remove(name).is_some();
+        let removed_static = Rc::make_mut(&mut self.static_services)
+            .remove(name)
+            .is_some();
+        removed || removed_static
+    }
+
+    pub fn register_static_service(&mut self, desc: ServiceDescriptor, unit: &str) {
+        Rc::make_mut(&mut self.static_services).insert(
+            desc.name.clone(),
+            StaticServiceEntry {
+                descriptor: desc,
+                unit: unit.to_string(),
+                owner: self.loading.clone(),
+            },
+        );
+    }
+
+    pub fn static_service_unit(&self, name: &str) -> Option<String> {
+        self.static_services.get(name).map(|e| e.unit.clone())
     }
 
     pub fn register_query_service(
@@ -671,20 +710,26 @@ impl RuntimeModuleState {
         self.services
             .values()
             .map(|e| e.descriptor.clone())
+            .chain(self.static_services.values().map(|e| e.descriptor.clone()))
             .collect()
     }
 
     pub fn check_requirement(&self, req: &ServiceRequirement) -> std::result::Result<(), String> {
-        let Some(entry) = self.services.get(&req.name) else {
+        let descriptor = self
+            .services
+            .get(&req.name)
+            .map(|e| &e.descriptor)
+            .or_else(|| self.static_services.get(&req.name).map(|e| &e.descriptor));
+        let Some(descriptor) = descriptor else {
             return Err(format!(
                 "required dynamic service \"{}\" is not registered",
                 req.name
             ));
         };
-        if entry.descriptor.abi_version < req.min_abi {
+        if descriptor.abi_version < req.min_abi {
             return Err(format!(
                 "dynamic service \"{}\" ABI {} < required {}",
-                req.name, entry.descriptor.abi_version, req.min_abi
+                req.name, descriptor.abi_version, req.min_abi
             ));
         }
         Ok(())
@@ -1131,6 +1176,16 @@ impl Interp {
         self.runtime_modules.unregister_service(name)
     }
 
+    /// Register a service implemented by a module ByteCode unit (no closure).
+    pub fn register_module_bytecode_service(
+        &mut self,
+        descriptor: ServiceDescriptor,
+        unit_name: &str,
+    ) {
+        self.runtime_modules
+            .register_static_service(descriptor, unit_name);
+    }
+
     /// Register a read-only dynamic query service (`&Interp` handler).
     pub fn register_dynamic_query_service(
         &mut self,
@@ -1310,16 +1365,22 @@ impl Interp {
     /// 是否已注册某动态服务（缺失时不报错，走扩展回退）。
     pub fn has_dynamic_service(&self, name: &str) -> bool {
         self.runtime_modules.service_handler(name).is_some()
+            || self.runtime_modules.static_service_unit(name).is_some()
     }
 
     pub fn call_dynamic_service(&mut self, name: &str, args: &[Value]) -> Result<Value> {
-        let Some(handler) = self.runtime_modules.service_handler(name) else {
-            return Err(Error::runtime(
-                format!("dynamic service \"{}\" is not registered", name),
-                ErrorCode::Generic,
-            ));
-        };
-        handler(self, args)
+        if let Some(handler) = self.runtime_modules.service_handler(name) {
+            return handler(self, args);
+        }
+        if let Some(unit) = self.runtime_modules.static_service_unit(name) {
+            if let Some(result) = self.eval_module_bytecode_unit_with_args(&unit, args, "::") {
+                return result;
+            }
+        }
+        Err(Error::runtime(
+            format!("dynamic service \"{}\" is not registered", name),
+            ErrorCode::Generic,
+        ))
     }
 
     /// Store opaque module-owned state in this interpreter.

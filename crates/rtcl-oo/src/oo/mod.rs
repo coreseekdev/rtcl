@@ -1679,18 +1679,18 @@ pub(crate) fn install(interp: &mut Interp) -> std::result::Result<(), String> {
         .pkg
         .package_aliases
         .insert("oo".to_string(), "TclOO".to_string());
-    interp.register_dynamic_service(
+    let oo_info_source = "list TclOO 1.3.1";
+    let mut oo_info =
+        rtcl_parser::Compiler::compile_script(oo_info_source).map_err(|e| e.to_string())?;
+    oo_info.source = std::rc::Rc::from(oo_info_source);
+    interp.register_module_bytecode_unit("oo.info", std::rc::Rc::new(oo_info));
+    interp.register_module_bytecode_service(
         rtcl_vm::interp::runtime_modules::ServiceDescriptor {
             name: "oo.info".to_string(),
             abi_version: 1,
             capabilities: vec!["module".to_string(), "version".to_string()],
         },
-        std::rc::Rc::new(|_interp, _args| {
-            Ok(Value::from_list(&[
-                Value::from_str("TclOO"),
-                Value::from_str("1.3.1"),
-            ]))
-        }),
+        "oo.info",
     );
     // S2：字节码/反汇编扩展查询经通用动态服务表，不再占 ExtensionHooks 具名槽。
     interp.register_dynamic_service(
